@@ -903,6 +903,46 @@ describe('Save and Test Connection', () => {
     expect(view.host.querySelector<HTMLInputElement>('#connect-password')?.value).toBe('New#Strong1')
     expect(view.host.querySelector('.connect-outcome [role="status"]')?.textContent).toContain('Password changed, but the saved password could not be updated.')
   })
+
+  it('reconnects a disconnected matching target in place after Change Password instead of leaving a stale offline target', async () => {
+    const saved = sqlProfile(), view = await mount(undefined, { profiles: [saved], savedPasswords: [saved.id] })
+    const setValue = async (selector: string, value: string) => {
+      const input = view.host.querySelector<HTMLInputElement>(selector)!
+      await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })) })
+    }
+    const targetId = crypto.randomUUID()
+    await act(async () => {
+      view.connections.connectionTargets.restore({
+        version: 1,
+        targets: [{
+          id: targetId,
+          options: { server: saved.options.server, database: saved.options.database, authentication: 'sql', username: 'reader', trustServerCertificate: saved.options.trustServerCertificate, encrypt: saved.options.encrypt },
+          details: { autoReconnect: 'inherit' },
+          inExplorer: true,
+          resumeWanted: false,
+          credential: { profileId: saved.id, revision: crypto.randomUUID() }
+        }]
+      })
+    })
+    await view.choose('Sql profile')
+    view.api.connect.mockResolvedValueOnce({
+      ok: false, error: 'Password must be changed.', code: 'SQL_ERROR',
+      details: { number: 18488, state: 1, class: 14, server: saved.options.server }
+    })
+    await act(async () => view.button('Connect').click())
+    await setValue('#connect-new-password', 'Rotated#Pass1')
+    await setValue('#connect-confirm-password', 'Rotated#Pass1')
+    view.api.changePassword.mockResolvedValueOnce({ ok: true, value: { changed: true } })
+    await act(async () => view.button('Change Password & Connect').click())
+    expect(view.api.changePassword).toHaveBeenCalledWith(
+      expect.objectContaining({ newPassword: 'Rotated#Pass1' }),
+      expect.objectContaining({ targetId, profileId: saved.id })
+    )
+    expect(view.api.connect).toHaveBeenLastCalledWith(
+      expect.objectContaining({ server: saved.options.server, password: 'Rotated#Pass1' }),
+      expect.objectContaining({ targetId, credentialIntent: 'update-credentials' })
+    )
+  })
 })
 
 describe('closing with a new, unsaved connection', () => {

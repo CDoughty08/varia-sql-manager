@@ -308,10 +308,11 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     readonly options: ConnectionOptions
     readonly hadSavedPassword: boolean
     readonly profileId?: string
+    readonly targetId?: string
   } | undefined>(() => {
     if (initial.provider === 'bigquery') return undefined
     const code = passwordChangeRequired(initial, initialFailure?.details)
-    return code ? { code, options: { ...initial, password: '' }, hadSavedPassword: false } : undefined
+    return code ? { code, options: { ...initial, password: '' }, hadSavedPassword: false, targetId: initialTargetId } : undefined
   })
   const [currentPasswordInput, setCurrentPasswordInput] = useState('')
   const [newPasswordInput, setNewPasswordInput] = useState('')
@@ -464,9 +465,9 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     changePasswordRequest.current = undefined
     if (id) void window.varia.cancelConnectionRequests([id]).catch(() => {})
   }
-  function openChangePassword(code: 18487 | 18488, targetOptions: ConnectionOptions, savedProfileId?: string) {
+  function openChangePassword(code: 18487 | 18488, targetOptions: ConnectionOptions, savedProfileId?: string, targetId?: string) {
     setProperties('properties')
-    setChangePasswordPrompt({ code, options: targetOptions, hadSavedPassword: !targetOptions.password && !!savedProfileId, profileId: savedProfileId })
+    setChangePasswordPrompt({ code, options: targetOptions, hadSavedPassword: !targetOptions.password && !!savedProfileId, profileId: savedProfileId, targetId })
     setCurrentPasswordInput(''); setNewPasswordInput(''); setConfirmPasswordInput('')
     setShowCurrentPassword(false); setShowNewPassword(false); setShowConfirmPassword(false)
     setChangePasswordError(''); setChangePasswordDetails(undefined)
@@ -828,7 +829,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       if (result.code === 'CANCELLED') { setNotice(kind === 'save' ? saveCancelledNotice : testCancelledNotice); return undefined }
       setError(result.error); setFailure({ error: result.error, code: result.code, details: result.details, server: labelled.server, options: labelled, checking: kind })
       const changeCode = passwordChangeRequired(labelled, result.details)
-      if (changeCode) openChangePassword(changeCode, labelled, saved?.id)
+      if (changeCode) openChangePassword(changeCode, labelled, saved?.id, matchingTarget(labelled))
       if (result.passwordForgotten) passwordRejected()
       else if (result.credentialRejected) credentialQuarantined(labelled)
     } catch (reason) { if (alive.current) { setError(message(reason)); setFailure(undefined) } }
@@ -1247,7 +1248,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     const nextPassword = newPasswordInput
     const requestOptions: ConnectionOptions = { ...changePasswordPrompt.options, password: effectiveCurrent }
     const profileId = changePasswordPrompt.profileId ?? match?.id
-    const prior = initialTarget(requestOptions)
+    const promptTargetId = changePasswordPrompt.targetId
+    const prior = promptTargetId ? connections.connectionTargets.get(promptTargetId) : initialTarget(requestOptions)
     const named = selected ?? baseEntry(requestOptions) ?? savedEntry(library.profiles, entryKeys, requestOptions)
     const credentialPolicy = storage?.available ? remember ? 'remember' : 'forget' : 'preserve'
     let changedOk = false
@@ -1256,6 +1258,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       const result = await window.varia.changePassword(
         { options: requestOptions, newPassword: nextPassword },
         {
+          ...promptTargetId ? { targetId: promptTargetId } : {},
           ...profileId ? { profileId } : {},
           ...named ? { selectedProfileId: named.id } : {},
           ...prior?.credential ? { credential: prior.credential } : {},
@@ -1316,13 +1319,13 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     // storage warning, or unsaved connection never loses the newly changed password.
     setOptions(current => ({ ...current, password: nextPassword }))
     setNotice(changeWarning ? `${changeWarning} Connecting…` : 'Password changed. Connecting…')
-    const connected = await connect(nextOptions, { afterPasswordChange: true, changeWarning })
+    const connected = await connect(nextOptions, { afterPasswordChange: true, changeWarning, targetId: promptTargetId })
     if (!connected && alive.current) {
       void window.varia.loadConnectionLibrary().then(loaded => { if (alive.current && loaded.ok) showLibrary(loaded.value) }).catch(() => {})
     }
   }
   /** Connects with the form's options, or with `chosen` when a fix changed them in the same click. */
-  async function connect(chosen: ConnectionOptions = options, meta?: { afterPasswordChange?: boolean; changeWarning?: string }): Promise<boolean> {
+  async function connect(chosen: ConnectionOptions = options, meta?: { afterPasswordChange?: boolean; changeWarning?: string; targetId?: string }): Promise<boolean> {
     if (connectRequest.current || saving || !loaded) return false
     const labelled = labelledOptions(chosen)
     if (!labelled) return false
@@ -1341,7 +1344,11 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     try {
       await connectionReady
       if (!alive.current || controller.signal.aborted) return false
-      const targetId = matchingTarget(labelled)
+      const explicitTarget = meta?.targetId ? connections.connectionTargets.get(meta.targetId) : undefined
+      const validExplicitTarget = explicitTarget && ['disconnected', 'lost'].includes(explicitTarget.lifecycle.state)
+        && JSON.stringify(explicitTarget.options) === JSON.stringify(connectionTargetOptions(labelled))
+        ? explicitTarget.id : undefined
+      const targetId = validExplicitTarget ?? matchingTarget(labelled)
       // This explicit target now belongs to the foreground attempt, including when that attempt fails.
       if (targetId) startupReconnect.cancel(targetId)
       const prior = targetId ? connections.connectionTargets.get(targetId) : initialTarget(labelled)
@@ -1386,7 +1393,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         connections.failAttempt(attempt, result.connectionFailure ?? 'unknown')
         setError(result.error); setFailure({ error: result.error, code: result.code, details: result.details, server: chosen.server, options: chosen })
         const changeCode = passwordChangeRequired(labelled, result.details)
-        if (changeCode) openChangePassword(changeCode, labelled, saved?.id)
+        if (changeCode) openChangePassword(changeCode, labelled, saved?.id, targetId)
         if (result.passwordForgotten) passwordRejected()
         else if (result.credentialRejected) credentialQuarantined(labelled)
         else if (meta?.afterPasswordChange) setNotice(meta.changeWarning ? `${meta.changeWarning} Connecting still failed.` : 'Your password was changed, but connecting failed.')
