@@ -6,6 +6,7 @@ import { createFakeShortcutsService } from '../src/renderer/src/core/ShortcutsSe
 import { ShortcutsProvider } from '../src/renderer/src/core/ShortcutsContext'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
+import * as optionsFormModule from '../src/renderer/src/settings/options-form'
 import OptionsDialog from '../src/renderer/src/settings/OptionsDialog'
 import { SettingsService } from '../src/renderer/src/settings/SettingsService'
 import { defaultSettings, type SettingsValues } from '../src/shared/settings/catalog'
@@ -111,5 +112,54 @@ describe('Options Modified filter', () => {
     await act(async () => modified().click())
     expect(profile()).toBeNull()
     expect(updateSettings).not.toHaveBeenCalled()
+  })
+
+  it('shows Shortcuts and Color theme in Environment search results, and counts each staged shortcut in Modified (N) and tree badges', async () => {
+    await mount()
+    // Searching "Environment" must render both Environment › General's Color theme section and Environment › Shortcuts.
+    const searchInput = host.querySelector<HTMLInputElement>('input[aria-label="Search Options"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(searchInput, 'Environment')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(host.querySelector('[aria-label="Color theme mode"]')).not.toBeNull()
+    expect(button('Open Shortcuts…')).toBeDefined()
+
+    // Stage 2 shortcut changes (remove Ctrl+N and remove Ctrl+O) and verify Modified (2) matches tree badges and footer.
+    await act(async () => { button('Open Shortcuts…').click() })
+    await act(async () => { button('Remove Ctrl+N').click() })
+    const openRow = host.querySelector<HTMLElement>('tr[data-row="file.open:0"]')!
+    await act(async () => { openRow.click() })
+    await act(async () => { button('Remove Ctrl+O').click() })
+    expect(host.textContent).toContain('2 shortcuts pending')
+    expect(modified().textContent).toBe('Modified (2)')
+
+    // Toggle Modified filter while search "Environment" is still active: tree badge for Shortcuts stays 2.
+    await act(async () => { modified().click() })
+    expect(host.querySelector('[data-page="environment.shortcuts"]')?.getAttribute('data-count')).toBe('2')
+
+    // Clear search while Modified stays active: tree badge for Shortcuts still matches Modified (2).
+    await act(async () => { button('Clear search').click() })
+    expect(host.querySelector('[data-page="environment.shortcuts"]')?.getAttribute('data-count')).toBe('2')
+    expect(modified().textContent).toBe('Modified (2)')
+  })
+
+  it('updates the description bar on row hover without re-rendering OptionsDialog', async () => {
+    await mount()
+    await vi.waitFor(() => expect(host.querySelectorAll('.options-form-row').length).toBeGreaterThan(2))
+    const rows = [...host.querySelectorAll<HTMLElement>('.options-form-row')]
+    const pageFormSpy = vi.spyOn(optionsFormModule, 'pageForm')
+
+    await act(async () => { rows[1].dispatchEvent(new PointerEvent('pointerover', { bubbles: true })) })
+    const secondLabel = rows[1].querySelector('.options-label')?.textContent?.trim()
+    expect(host.querySelector('.options-description strong')?.textContent).toBe(secondLabel)
+
+    await act(async () => { rows[2].dispatchEvent(new PointerEvent('pointerover', { bubbles: true })) })
+    const thirdLabel = rows[2].querySelector('.options-label')?.textContent?.trim()
+    expect(host.querySelector('.options-description strong')?.textContent).toBe(thirdLabel)
+
+    // Hovering rows updates only OptionsDescriptionBar, never re-rendering OptionsDialog root.
+    expect(pageFormSpy).not.toHaveBeenCalled()
+    pageFormSpy.mockRestore()
   })
 })

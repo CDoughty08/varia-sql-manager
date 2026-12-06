@@ -862,8 +862,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .shortcuts-banner[data-kind="info"] { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
 .shortcuts-mouse { flex: 1; overflow: auto; list-style: none; margin: 0; padding: 0; }
 .shortcuts-mouse > li { display: flex; justify-content: space-between; gap: 12px; min-height: var(--varia-row); align-items: center; padding: 0 6px; }
-.shortcuts-scrim { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; background: var(--varia-dialog-backdropBackground); }
-.shortcuts-sheet { width: min(460px, calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto; display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover); }
+.shortcuts-scrim { position: fixed; inset: 0; z-index: 20010; display: grid; place-items: center; background: var(--varia-dialog-backdropBackground); }
+.shortcuts-sheet { width: min(460px, calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto; display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); }
 .shortcuts-sheet:focus { outline: none; }
 .shortcuts-sheet h4 { margin: 0; font-size: var(--varia-size-md); }
 .shortcuts-sheet p { margin: 0; }

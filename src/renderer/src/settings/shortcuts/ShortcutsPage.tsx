@@ -41,6 +41,8 @@ interface Props {
   readonly salvaged?: string
   /** The Options dialog's unsaved value of the settings the Mouse view links to. */
   readonly linked?: LinkedSettings
+  /** Opens another Options page (for linked settings in the Mouse view). */
+  readonly onOpenPage?: (page: string) => void
 }
 
 const chipTitles: Readonly<Record<ChipToken, string>> = { modified: 'Modified', conflicts: 'Conflicts', unbound: 'Unbound' }
@@ -73,7 +75,7 @@ type SheetState =
  * Record Keys; the table lists every command with its shortcuts, and the inspector below edits the selected one.
  * Every change is staged in `draft` until OK.
  */
-export default function ShortcutsPage({ draft, stored, onChange, platform, files, capture, salvaged, linked }: Props) {
+export default function ShortcutsPage({ draft, stored, onChange, platform, files, capture, salvaged, linked, onOpenPage }: Props) {
   const [view, setView] = useState<ShortcutsView>('all')
   const [query, setQuery] = useState('')
   const [recording, setRecording] = useState(false)
@@ -87,26 +89,34 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
   const [busy, setBusy] = useState(false)
   const [pinned, setPinned] = useState<{ readonly command: CommandId; readonly query: string }>()
 
-  const effective = effectiveRules(platform, draft)
+  const effective = useMemo(() => effectiveRules(platform, draft), [platform, draft])
   const rows = useMemo(() => commandRows(draft, platform, effective), [draft, platform, effective])
-  // Record Keys replaces the search box, so the text it hides does not filter (and the chips that edit it are disabled).
-  const searched = recording ? '' : query
-  const parsed = parseShortcutQuery(searched)
-  const groups = filterShortcutRows(rows, searched, recording && record.length ? record : undefined)
-  const gestures = view === 'all' && showsKind(parsed, 'mouse') && !(recording && record.length) && !parsed.tokens.some(token => token.name !== 'kind') ? gestureRows(draft, platform, searched, linked) : []
+  // Record Keys replaces the search box in keyboard views, so the text it hides does not filter (and chips are disabled).
+  const activeRecording = view !== 'mouse' && recording
+  const searched = activeRecording ? '' : query
+  const parsed = useMemo(() => parseShortcutQuery(searched), [searched])
+  const groups = useMemo(() => filterShortcutRows(rows, searched, activeRecording && record.length ? record : undefined), [rows, searched, activeRecording, record])
+  const gestures = useMemo(
+    () => view === 'all' && showsKind(parsed, 'mouse') && !(activeRecording && record.length) && !parsed.tokens.some(token => token.name !== 'kind') ? gestureRows(draft, platform, searched, linked) : [],
+    [view, parsed, activeRecording, record.length, draft, platform, searched, linked]
+  )
   const platformRows = useMemo(() => byPlatform ? Object.fromEntries(allPlatforms.map(item => [item, new Map(commandRows(draft, item).map(row => [row.id, row]))])) as unknown as Record<Platform, ReadonlyMap<CommandId, CommandRow>> : undefined, [byPlatform, draft])
-  const counts = chipCounts(rows)
-  const problems = draftProblems(draft, platform, effective)
+  const counts = useMemo(() => chipCounts(rows), [rows])
+  const problems = useMemo(() => draftProblems(draft, platform, effective), [draft, platform, effective])
   const shownCommands = commandCount(groups)
   // The table's order: with Show other platforms, one row a command.
-  const order = groups.flatMap(group => group.rows.filter(match => !platformRows || match.first))
+  const order = useMemo(() => groups.flatMap(group => group.rows.filter(match => !platformRows || match.first)), [groups, platformRows])
   const current = selectedMatch(order, rows, selected, pinned?.query === searched ? pinned.command : undefined) ?? order[0]
   /** The inspector edited `current`: it stays on that command while the filter is unchanged, even if it no longer matches. */
   const editCurrent = (next: ShortcutFile) => {
     if (current) { setSelected(selectionOf(current)); setPinned({ command: current.row.id, query: searched }) }
     onChange(next)
   }
-  const filtering = !isEmptyQuery(parsed) || (recording && record.length > 0)
+  const filtering = !isEmptyQuery(parsed) || (activeRecording && record.length > 0)
+  const changeView = (next: ShortcutsView) => {
+    setView(next)
+    if (next === 'mouse') { setRecording(false); setRecord([]) }
+  }
 
   const clearFilters = () => { setQuery(''); setRecord([]); setRecording(false) }
   const searchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -151,7 +161,7 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
       <div className="shortcuts-head-main">
         <h4 className="shortcuts-title">Keyboard and mouse shortcuts</h4>
         <span id="shortcuts-view-label" className="visually-hidden">Show</span>
-        <Segmented id="shortcuts-view" labelledBy="shortcuts-view-label" value={view} onChange={value => setView(value as ShortcutsView)}
+        <Segmented id="shortcuts-view" labelledBy="shortcuts-view-label" value={view} onChange={value => changeView(value as ShortcutsView)}
           segments={[{ value: 'all', label: 'All' }, { value: 'keyboard', label: 'Keyboard' }, { value: 'mouse', label: 'Mouse' }]} />
       </div>
       <div className="shortcuts-scheme">
@@ -174,27 +184,27 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
     {notice && <div className="shortcuts-banner" data-kind={notice.kind} role={notice.kind === 'error' ? 'alert' : 'status'}><Icon name={notice.kind === 'error' ? 'error' : 'pass'} /><div>{notice.text}</div>
       <button type="button" className="ui-button icon-button" aria-label="Dismiss" onClick={() => setNotice(undefined)}><Icon name="close" /></button></div>}
     <div className="shortcuts-toolbar">
-      <div className="shortcuts-search" data-recording={recording || undefined}>
+      <div className="shortcuts-search" data-recording={activeRecording || undefined}>
         <Icon name="search" />
-        {recording
+        {activeRecording
           ? <CaptureField id="shortcuts-record" platform={platform} value={record} onChange={setRecord} capture={capture} label="Record keys" autoFocus className="shortcuts-search-input"
             placeholder="Press a shortcut… (Escape and Enter are recorded too; Tab leaves)" />
           : <input type="search" className="ui-field shortcuts-search-input" aria-label="Search shortcuts" maxLength={shortcutSearchChars} value={query}
-            placeholder="Search shortcuts: try @modified, @scope:editor, @source:user" onChange={event => setQuery(event.target.value)} onKeyDown={searchKeyDown} />}
+            placeholder={view === 'mouse' ? 'Search mouse gestures' : 'Search shortcuts: try @modified, @scope:editor, @source:user'} onChange={event => setQuery(event.target.value)} onKeyDown={searchKeyDown} />}
       </div>
-      <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" aria-pressed={recording} title="Record Keys: filter by the exact shortcut you press" onClick={() => { setRecording(!recording); setRecord([]) }}><Icon name="record-keys" />Record Keys</button>
       {view !== 'mouse' && <>
+        <button type="button" className="ui-button" data-control-variant="secondary" data-control-size="dense" aria-pressed={recording} title="Record Keys: filter by the exact shortcut you press" onClick={() => { setRecording(!recording); setRecord([]) }}><Icon name="record-keys" />Record Keys</button>
         <ChipGroup label="Filters">
-          {chipTokens.map(token => <Chip key={token} label={chipTitles[token]} count={counts[token]} pressed={!recording && hasToken(query, token)} disabled={recording} onToggle={() => setQuery(toggleToken(query, token))} />)}
+          {chipTokens.map(token => <Chip key={token} label={chipTitles[token]} count={counts[token]} pressed={!activeRecording && hasToken(query, token)} disabled={activeRecording} onToggle={() => setQuery(toggleToken(query, token))} />)}
         </ChipGroup>
         <label className="shortcuts-check"><input type="checkbox" checked={byPlatform} onChange={event => setByPlatform(event.target.checked)} />Show other platforms</label>
         <span className="shortcuts-count" role="status">{plural(shownCommands, 'command')}{byPlatform ? ` · ${allPlatforms.map(item => platformTitles[item]).join(', ')}` : ''}</span>
       </>}
     </div>
     {view === 'mouse'
-      ? <MouseView draft={draft} onChange={onChange} platform={platform} search={query} multiCursorModifier={linked?.multiCursorModifier} />
+      ? <MouseView draft={draft} onChange={onChange} platform={platform} search={query} onOpenPage={onOpenPage} multiCursorModifier={linked?.multiCursorModifier} />
       : <>
-        <ShortcutTable groups={groups} platform={platform} gestures={gestures} onShowMouse={() => setView('mouse')}
+        <ShortcutTable groups={groups} platform={platform} gestures={gestures} onShowMouse={() => changeView('mouse')}
           selected={current ? selectionOf(current) : undefined}
           onSelect={setSelected} onActivate={() => (windows.activeDocument() ?? document).getElementById(captureFieldId)?.focus()} onReset={binding => { if (current) setPinned({ command: current.row.id, query: searched }); onChange(resetRow(draft, binding)) }}
           builtIn={filtering ? undefined : { open: builtInOpen, onToggle: () => setBuiltInOpen(!builtInOpen) }}

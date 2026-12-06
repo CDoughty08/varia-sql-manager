@@ -236,7 +236,12 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
     const state = this.get(id)
     if (!state?.draft || state.mode !== 'files') return
     const wanted = filesBaseSets(state.draft, state.facts).filter(set => !(state.facts.setFiles && Object.hasOwn(state.facts.setFiles, set.id)))
-    if (wanted.length === 0) { if (state.files !== 'ready') this.patch(id, { files: 'ready' }); return }
+    if (wanted.length === 0) {
+      const pending = this.reads.get(id)?.get('files')
+      if (pending) { this.reads.get(id)!.delete('files'); this.cancel([pending]) }
+      if (state.files !== 'ready') this.patch(id, { files: 'ready' })
+      return
+    }
     this.patch(id, { files: 'loading' })
     for (const set of wanted) {
       const source: RestoreSource = uuid.test(set.id) && restoreSetIdPattern.test(set.id) ? { kind: 'historyFiles', setId: set.id } : { kind: 'mediaFiles', devices: set.devices, file: set.position }
@@ -332,7 +337,11 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
     } else if (patch.destination !== undefined || reread || rechosen) draft = { ...draft, tailLog: tailLogPossible(draft, state.facts) && (patch.tailLog ?? true) }
     this.patch(id, { draft, revision: (this.get(id)?.revision ?? state.revision) + 1, scriptNotice: undefined, runNotice: undefined })
     if (reread) void this.loadSets(id)
-    else { this.schedulePreview(id); if (state.mode === 'database') void this.loadFiles(id) }
+    else {
+      this.schedulePreview(id)
+      if (state.mode === 'database') void this.loadFiles(id)
+      else if (rechosen) void this.loadSetFiles(id)
+    }
   }
   openDialog(id: string, dialog: RestoreSubDialog | undefined): void {
     const state = this.get(id)

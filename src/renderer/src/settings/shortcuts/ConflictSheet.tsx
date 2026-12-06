@@ -42,7 +42,10 @@ export function Sheet({ title, role = 'alertdialog', onCancel, children, classNa
     // submit the Options form either.
     else if (event.key === 'Enter') { event.stopPropagation(); if (!(isElement(event.target) && event.target.tagName === 'BUTTON')) event.preventDefault() }
   }
-  return <div className="shortcuts-scrim">
+  const blockScrim = (event: { target: EventTarget | null; currentTarget: EventTarget | null; preventDefault(): void; stopPropagation(): void }) => {
+    if (event.target === event.currentTarget) { event.preventDefault(); event.stopPropagation() }
+  }
+  return <div className="shortcuts-scrim" onPointerDown={blockScrim} onMouseDown={blockScrim}>
     <div className={'shortcuts-sheet' + (className ? ' ' + className : '')} role={role} aria-modal="true" aria-labelledby={id} tabIndex={-1} onKeyDown={keyDown}>
       <h4 id={id}>{title}</h4>
       {children}

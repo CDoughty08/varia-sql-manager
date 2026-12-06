@@ -158,7 +158,10 @@ export function queryContribution(
         }
       }
     }),
-    commands.register('query.resetClientStatistics', { run: () => { const tab = documents.active; if (tab) queries.statistics.reset(tab.id) } }),
+    commands.register('query.resetClientStatistics', {
+      when: args => { const tab = targetTab(args?.tabId); return !!tab && isQueryDocument(tab) && !tab.multiMode && !queries.isRunning(tab.id) && !documents.getSnapshot().busy },
+      run: args => { const tab = targetTab(args?.tabId); if (tab && isQueryDocument(tab) && !tab.multiMode && !queries.isRunning(tab.id) && !documents.getSnapshot().busy) queries.statistics.reset(tab.id) }
+    }),
     commands.register('query.changeConnection', { run: () => {
       const tab = documents.active
       if (!tab) return

@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
 import { act, createElement, StrictMode, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -17,6 +18,7 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import { defaultSettings } from '../src/shared/settings/catalog'
 
 const shortcutsPageId = 'environment.shortcuts'
+import * as shortcutDraftModule from '../src/renderer/src/settings/shortcuts/shortcut-draft'
 import {
   assignShortcut, commandRows, followStored, importSummary, mergeImport, removeEntries, removeRule, replaceImport, storable, resetAll, resetAllCounts, resetCommand, restoreRule, saveRevision, shortcutsToSave,
   stagedChanges, startShortcutEdit, storedKey, verdictFor, gestureClash, type ShortcutEdit
@@ -549,6 +551,43 @@ describe('Shortcuts page', () => {
     await click(button('Remove'))
     expect(latest.bindings).toEqual([])
   })
+  it('memoizes commandRows across search keystrokes, hides Record Keys in Mouse view, and blocks scrim pointerdown', async () => {
+    const spy = vi.spyOn(shortcutDraftModule, 'commandRows')
+    const store = <T>(value: T) => ({ getSnapshot: () => value, subscribe: () => () => {} })
+    const workbench = { settings: store({ values: defaultSettings }), keybindings: { ...store(0), getRevision: () => 0, lookup: () => undefined } } as unknown as Workbench
+    await act(() => root.render(createElement(WorkbenchProvider, { workbench, children: createElement(Harness, { initial: emptyShortcutFile }) })))
+    const initialCalls = spy.mock.calls.length
+    expect(initialCalls).toBe(1)
+
+    // Typing in search and selecting rows must not recompute commandRows (effectiveRules is memoized).
+    await search('save')
+    await search('save as')
+    expect(spy.mock.calls.length).toBe(initialCalls)
+    spy.mockRestore()
+
+    // Entering Record Keys and switching to Mouse exits recording and hides Record Keys.
+    await click(button('Record Keys'))
+    expect(q('#shortcuts-record')).not.toBeNull()
+    await click([...host.querySelectorAll('[role="radio"]')].find(item => item.textContent === 'Mouse'))
+    expect(button('Record Keys')).toBeUndefined()
+    expect(q('#shortcuts-record')).toBeNull()
+    expect(q<HTMLInputElement>('input[aria-label="Search shortcuts"]')?.value).toBe('save as')
+
+    // Scrim blocks pointerdown/mousedown and styles.css fixes full-dialog coverage and dark-mode shadow token.
+    await click(button('Export…'))
+    await act(async () => {})
+    service.answerImport({ error: 'Invalid.' })
+    await click(button('Import…'))
+    await act(async () => {})
+    const scrim = q('.shortcuts-scrim')!
+    expect(scrim).not.toBeNull()
+    const pd = new Event('pointerdown', { bubbles: true, cancelable: true })
+    scrim.dispatchEvent(pd)
+    expect(pd.defaultPrevented).toBe(true)
+    const css = readFileSync('src/renderer/src/styles.css', 'utf8')
+    expect(css).toMatch(/\.shortcuts-scrim\s*\{[^}]*position:\s*fixed;\s*inset:\s*0;/)
+    expect(css).toMatch(/\.shortcuts-sheet\s*\{[^}]*box-shadow:\s*var\(--varia-shadow-popover\)\s+var\(--varia-widget-shadow\);/)
+  })
 })
 
 // #250: the dialog itself, so dropping saveRevision, the followStored effect or the replace choice fails here.
@@ -568,7 +607,7 @@ describe('Options dialog over the shortcuts service', () => {
       onSettingsChanged: () => () => {}
     } as never)
     settings.openDialog(shortcutsPageId)
-    const workbench = { settings, platform: 'win32', keybindings: { capture: () => () => {} }, documents } as unknown as Workbench
+    const workbench = { settings, platform: 'win32', keybindings: { capture: () => () => {}, subscribe: () => () => {}, getRevision: () => 0, lookup: () => undefined }, documents } as unknown as Workbench
     await act(async () => root.render(createElement(WorkbenchProvider, { workbench, children: createElement(ShortcutsProvider, { shortcuts: service, children: createElement(OptionsDialog, { page: shortcutsPageId }) }) })))
     return settings
   }
@@ -614,5 +653,15 @@ describe('Options dialog over the shortcuts service', () => {
     const revision = service.stored().revision
     await ok()
     expect([service.stored().file, service.stored().revision]).toEqual([theirs, revision])
+  })
+  it('wires onOpenPage from OptionsDialog into ShortcutsPage Mouse view for linked settings', async () => {
+    const service = createFakeShortcutsService()
+    await mount(service)
+    const mouseRadio = [...host.querySelectorAll('[role="radio"]')].find(item => item.textContent === 'Mouse') as HTMLElement
+    await act(async () => { mouseRadio.click() })
+    const link = host.querySelector<HTMLButtonElement>('button.mouse-link')
+    expect(link?.textContent).toBe('Text Editor › General')
+    await act(async () => { link!.click() })
+    expect(host.querySelector('.options-heading')?.textContent).toContain('Text Editor › General')
   })
 })
