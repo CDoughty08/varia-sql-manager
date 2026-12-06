@@ -10,13 +10,14 @@ import type { TableDesignerModel } from './schema.ts'
 export const keptDesignerLimits = {
   /** One designer's state as JSON text: generous headroom above designerLimits.designChars (400,000). */
   stateChars: 1_048_576,
-  serverChars: 256,
-  databaseChars: 128,
-  schemaChars: 128,
-  nameChars: 128,
-  typeTextChars: 256,
-  identityChars: 64,
-  filegroupChars: 128
+  /** Per-field draft bounds sit above SQL Server's save limits so WIP edits with inline validation errors still persist; designProblems gates Save. */
+  serverChars: 512,
+  databaseChars: 256,
+  schemaChars: 512,
+  nameChars: 512,
+  typeTextChars: 512,
+  identityChars: 128,
+  filegroupChars: 256
 } as const
 
 export interface KeptDesignerRow {
@@ -74,7 +75,7 @@ const keptDesignerStateSchema = z.object({
   name: z.string().max(keptDesignerLimits.nameChars),
   nameChosen: z.boolean(),
   rows: z.array(rowSchema).max(designerLimits.columns),
-  primaryKey: z.array(z.number().int().min(0).max(designerLimits.columns - 1)).max(designerLimits.keyColumns),
+  primaryKey: z.array(z.number().int().min(0).max(designerLimits.columns - 1)).max(designerLimits.columns),
   propertiesVisible: z.boolean().optional(),
   identityExpanded: z.boolean().optional(),
   order: z.enum(['categorized', 'alphabetical']).optional(),

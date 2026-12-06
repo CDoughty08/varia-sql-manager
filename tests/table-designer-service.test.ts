@@ -651,6 +651,15 @@ describe('table designer', () => {
     expect(f2.designers.canEdit(restoredDoc.id)).toBe(true)
     expect(f2.designers.canSubmit(restoredDoc.id)).toBe(false)
     expect(f2.designers.attachesOnReconnect(restoredDoc.id)).toBe(true)
+    // Local edit commands stay enabled while disconnected; Generate Change Script stays disabled until reconnect.
+    f2.api.push({ status: 'ready', generation: 1, pid: 1, runtime: '.NET 11', platform: 'win32' })
+    f2.designers.select(restoredDoc.id, 0)
+    expect(f2.commands.isEnabled('tableDesigner.removePrimaryKey')).toBe(true)
+    expect(f2.commands.isEnabled('tableDesigner.insertColumn')).toBe(true)
+    expect(f2.commands.isEnabled('tableDesigner.deleteColumn')).toBe(true)
+    expect(f2.commands.isEnabled('tableDesigner.generateChangeScript')).toBe(false)
+    f2.designers.select(restoredDoc.id, 1)
+    expect(f2.commands.isEnabled('tableDesigner.setPrimaryKey')).toBe(true)
 
     // Reconnecting the same target reattaches the restored designer and refreshes its database model while keeping user edits.
     const attempt2 = f2.connections.beginConnect(connectionOptions, 1, targetId)!
@@ -659,10 +668,23 @@ describe('table designer', () => {
     await settled()
     expect(f2.documents.get(restoredDoc.id)?.connectionId).toBe(handle2)
     expect(f2.designers.canSubmit(restoredDoc.id)).toBe(true)
+    expect(f2.commands.isEnabled('tableDesigner.generateChangeScript')).toBe(true)
     expect(f2.designers.get(restoredDoc.id)?.model?.schemas).toContain('archive')
     expect(f2.designers.get(restoredDoc.id)?.rows).toHaveLength(2)
     expect(f2.designers.get(restoredDoc.id)?.notice).toBe(keptDesignerText.reconnected)
     expect(f2.designers.get(restoredDoc.id)?.restored).toBeUndefined()
+
+    // WIP drafts with inline validation errors (over-128-char column name, invalid data type) still persist and restore cleanly.
+    const overlongName = 'Col_' + 'x'.repeat(160)
+    f2.designers.setCell(restoredDoc.id, 1, 'name', overlongName)
+    f2.designers.setCell(restoredDoc.id, 1, 'type', 'not_a_real_type(999)', true)
+    const wipKept = f2.documents.keepCustom(restoredDoc.id)
+    expect(wipKept).toBeDefined()
+    const wipReopened = f2.designers.reopenKept({ name: 'wip', state: wipKept!, targetId })
+    const wipState = f2.designers.get(wipReopened.id)!
+    expect(wipState.rows[1]?.name).toBe(overlongName)
+    expect(wipState.rows[1]?.typeText).toBe('not_a_real_type(999)')
+    expect(wipState.rows[1]?.typeError).toBeTruthy()
 
     // Corrupt kept state throws cleanly on reopenKept.
     expect(() => f2.designers.reopenKept({ name: 'bad', state: '{"version":1,"kind":"tableDesigner","rows":"nope"}', targetId })).toThrow(/not a table design/)

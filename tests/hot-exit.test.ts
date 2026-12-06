@@ -545,13 +545,14 @@ describe('hot exit byte counting, per-close cache and maxChars guard', () => {
     const dirty = f.documents.openCustom('tableDesigner', 'sql01.AppData - dbo.Orders', undefined, 'AppData')
     f.documents.update(dirty.id, { targetId })
     f.documents.setDirty(dirty.id, true)
+    f.documents.setPinned(dirty.id, true)
 
-    const captured = keptSession(f.documents, () => 'sql01', { connectionTargets })
+    const captured = keptSession(f.documents, () => 'sql01', { connectionTargets, pinnedOnly: true })
     expect([...captured.kept]).toEqual([dirty.id])
     expect(captured.session.documents).toHaveLength(1)
-    expect(captured.session.documents[0]).toMatchObject({ kind: 'tableDesigner', name: 'sql01.AppData - dbo.Orders', dirty: true, targetId, attachWanted: true, database: 'AppData', text: keptState })
+    expect(captured.session.documents[0]).toMatchObject({ kind: 'tableDesigner', name: 'sql01.AppData - dbo.Orders', dirty: true, pinned: true, targetId, attachWanted: true, database: 'AppData', text: keptState })
 
-    // Restore valid and corrupt Table Designer records.
+    // Restore valid (pinned) and corrupt Table Designer records.
     const f2 = fixture({ connectionTargets })
     f2.documents.registerProvider({
       kind: 'tableDesigner', inSaveAll: true, save: async () => true, canClose: () => undefined, revision: () => 1,
@@ -565,7 +566,7 @@ describe('hot exit byte counting, per-close cache and maxChars guard', () => {
       ok: true,
       value: {
         documents: [
-          { name: 'sql01.AppData - dbo.Orders', kind: 'tableDesigner', eol: 'lf', dirty: true, targetId, attachWanted: true, database: 'AppData', text: keptState },
+          { name: 'sql01.AppData - dbo.Orders', kind: 'tableDesigner', eol: 'lf', dirty: true, pinned: true, targetId, attachWanted: true, database: 'AppData', text: keptState },
           { name: 'sql01.AppData - dbo.Broken', kind: 'tableDesigner', eol: 'lf', dirty: true, targetId, attachWanted: true, database: 'AppData', text: 'corrupt' }
         ],
         activeIndex: 0,
@@ -579,7 +580,7 @@ describe('hot exit byte counting, per-close cache and maxChars guard', () => {
     })
     expect(opened).toBe(1)
     expect(f2.documents.getSnapshot().documents).toHaveLength(1)
-    expect(f2.documents.getSnapshot().documents[0]).toMatchObject({ kind: 'tableDesigner', dirty: true, targetId, database: 'AppData' })
+    expect(f2.documents.getSnapshot().documents[0]).toMatchObject({ kind: 'tableDesigner', dirty: true, pinned: true, targetId, database: 'AppData' })
     expect(f2.files.getSnapshot().error).toContain('Broken')
     expect(f2.files.getSnapshot().error).toContain('not a table design this version can read')
   })

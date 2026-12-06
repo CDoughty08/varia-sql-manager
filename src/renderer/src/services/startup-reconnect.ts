@@ -57,14 +57,23 @@ export class StartupReconnectService implements Disposable {
   private readonly rejectedCredentials = new Set<string>()
   private readonly idleWaiters = new Set<() => void>()
   private readonly activeWaiters = new Set<() => void>()
+  private readonly listeners = new Set<() => void>()
+  private lastCanReconnectAll = false
   private readonly unsubscribe: () => void
   private manual = 0
   private closing = 0
   private disposed = false
 
   constructor(private readonly targets: Registry, private readonly connect: StartupReconnect, private readonly globalDefault: () => boolean = () => true, private readonly canStart: () => boolean = () => true) {
+    this.lastCanReconnectAll = this.canReconnectAll()
     this.unsubscribe = targets.subscribe(() => this.refresh())
   }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+  getSnapshot(): boolean { return this.canReconnectAll() }
 
   /** Restored targets must already be registered and presented as disconnected before starting the one pass. */
   start(generation: number): boolean {
@@ -79,7 +88,7 @@ export class StartupReconnectService implements Disposable {
 
   /** Whether at least one offline Explorer target with resume intent is ready for the manual Reconnect All pass. */
   canReconnectAll(): boolean {
-    return !this.disposed && !this.closing && this.targets.getSnapshot().some(target => !this.active.has(target.id) && this.eligibleForBulk(target))
+    return !this.disposed && !this.closing && this.targets.getSnapshot().some(target => !this.active.has(target.id) && !this.queue.includes(target.id) && this.eligibleForBulk(target))
   }
 
   /**
@@ -114,6 +123,7 @@ export class StartupReconnectService implements Disposable {
       pending.preempted = !pending.explicit
       pending.controller.abort()
     }
+    this.emitAvailability()
     let ended = false
     return { dispose: () => {
       if (ended) return
@@ -135,6 +145,7 @@ export class StartupReconnectService implements Disposable {
     const foreground = this.beginManual()
     const pending: PendingAttempt = { explicit: true, target, generation, controller: new AbortController(), preempted: false, accepting: false }
     this.active.set(targetId, pending)
+    this.emitAvailability()
     try {
       const result = await this.run(pending)
       if (result?.review) return { status: 'review', opened: result.review, warning: result.warning }
@@ -163,6 +174,7 @@ export class StartupReconnectService implements Disposable {
       pending.controller.abort()
     }
     this.notifyIdle()
+    this.emitAvailability()
   }
 
   /** Registry changes call this automatically; call it after the global setting changes as well. */
@@ -200,6 +212,7 @@ export class StartupReconnectService implements Disposable {
       void this.run(pending)
     }
     this.notifyIdle()
+    this.emitAvailability()
   }
 
   whenIdle(): Promise<void> {
@@ -223,6 +236,8 @@ export class StartupReconnectService implements Disposable {
     this.idleWaiters.clear()
     for (const resolve of this.activeWaiters) resolve()
     this.activeWaiters.clear()
+    this.emitAvailability()
+    this.listeners.clear()
   }
 
   private wanted(target: ConnectionTarget): boolean { return shouldAutoReconnect(target, this.globalDefault()) }
@@ -268,6 +283,7 @@ export class StartupReconnectService implements Disposable {
       if (result.credentialRejected && binding) {
         this.rejectedCredentials.add(binding)
         for (const other of this.active.values()) if (other !== pending && !other.explicit && !other.accepting && credentialBinding(other.target) === binding) other.controller.abort()
+        this.emitAvailability()
       }
       return result
     } catch {
@@ -284,6 +300,12 @@ export class StartupReconnectService implements Disposable {
       }
       this.refresh()
     }
+  }
+  private emitAvailability(): void {
+    const next = this.canReconnectAll()
+    if (next === this.lastCanReconnectAll) return
+    this.lastCanReconnectAll = next
+    for (const listener of [...this.listeners]) listener()
   }
   private notifyIdle(): void {
     if (!this.active.size) {

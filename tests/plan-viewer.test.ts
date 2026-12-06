@@ -291,6 +291,11 @@ it('exposes estimated cost ranking, outline cost percentages, statement batch sh
   document.body.append(localHost)
   const localRoot = createRoot(localHost)
   const localWorkbench = { ...workbench, planPreparation: localCache } as unknown as Workbench
+  vi.stubGlobal('Worker', class {
+    onmessage?: (event: { data: unknown }) => void
+    postMessage(statements: LayoutStatement[]) { queueMicrotask(() => this.onmessage?.({ data: { ok: true, layout: layoutPlans(statements) } })) }
+    terminate() {}
+  })
   const prepared = {
     notices: [],
     statements: [
@@ -343,6 +348,12 @@ it('exposes estimated cost ranking, outline cost percentages, statement batch sh
     const inspectorText = localHost.querySelector('[aria-label="Plan properties"]')?.textContent ?? ''
     expect(inspectorText).toContain('Statement batch cost share · optimizer estimate25%')
     expect(inspectorText).toContain('Estimated operator cost · optimizer estimate80% (0.8)')
+
+    // Hovering Index Scan mounts the real PlanHoverCard portal with optimizer-labelled operator cost.
+    await act(async () => mocks.canvas.mock.lastCall?.[0].hover({ id: 's1:1', anchor: { x: 10, y: 10, width: 180, height: 66 } }))
+    const hoverText = document.body.querySelector('.plan-hover-card')?.textContent ?? ''
+    expect(hoverText).toContain('Estimated operator cost · optimizer80% (0.8)')
+    await act(async () => mocks.canvas.mock.lastCall?.[0].hover(undefined))
   } finally {
     await act(async () => localRoot.unmount())
     localCache.dispose()

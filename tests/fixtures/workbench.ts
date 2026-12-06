@@ -555,6 +555,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
       return !!(node && obj?.ssisFolder && obj.ssisProject && obj.name && ssisExplorer.runningExecutionId(node.connectionId, obj.ssisFolder, obj.ssisProject, obj.name) !== undefined)
     },
     jobHistory: jobHistory.context,
+    startupReconnect,
     activeElement
   })
   const commands = new CommandService({ state: () => context.getState(), modalOpen: options.modal })

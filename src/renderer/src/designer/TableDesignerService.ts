@@ -659,7 +659,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     for (const state of Object.values(this.getSnapshot().designers)) {
       const targets = this.targets(state)
       byDocument[state.id] = {
-        editable: state.phase === 'ready' && this.live(state.id), rowSelected: targets.length > 0,
+        editable: state.phase === 'ready', rowSelected: targets.length > 0,
         keyRemovable: targets.length > 0 && targets.every(row => state.primaryKey.includes(row.key))
       }
     }

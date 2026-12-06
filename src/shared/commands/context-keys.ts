@@ -110,7 +110,7 @@ export const contextKeys = {
   ssisOperationsPaused: { type: 'boolean', scope: 'state', description: 'The active Integration Services Operations document is paused (Pause): it reads nothing until resumed.' },
   ssisOperationsRefreshable: { type: 'boolean', scope: 'state', description: 'The active Integration Services Operations document reads the catalog, or stopped on a failure that Refresh may get past (not a missing catalog).' },
   ssisOperationsPausable: { type: 'boolean', scope: 'state', description: 'The active Integration Services Operations document has not stopped, so Pause applies.' },
-  designerEditable: { type: 'boolean', scope: 'state', description: "The active table designer has loaded, is not saving or saved, and its server is connected." },
+  designerEditable: { type: 'boolean', scope: 'state', description: "The active table designer has loaded and is not saving or saved." },
   designerSaving: { type: 'boolean', scope: 'state', description: 'A table designer is saving its table (Stop cancels it).' },
   designerRowSelected: { type: 'boolean', scope: 'state', description: 'The active table designer has a column selected.' },
   designerPrimaryKeyRemovable: { type: 'boolean', scope: 'state', description: "Every column selected in the active table designer is a primary key column, so Remove Primary Key replaces Set Primary Key." },

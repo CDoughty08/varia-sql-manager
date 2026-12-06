@@ -138,6 +138,18 @@ describe('backend context keys and commands', () => {
     })
     expect(context.getState().hasReconnectableConnection).toBe(true)
     expect(commands.isEnabled('connection.reconnectAll')).toBe(true)
+    const contextEvents: boolean[] = []
+    const stopContext = context.subscribe(() => contextEvents.push(context.getState().hasReconnectableConnection))
+    // Closing pause immediately notifies ContextKeyService and disables Reconnect All without any connection snapshot change.
+    const closing = startupReconnect.beginManual(true)
+    expect(context.getState().hasReconnectableConnection).toBe(false)
+    expect(commands.isEnabled('connection.reconnectAll')).toBe(false)
+    expect(contextEvents).toEqual([false])
+    closing.dispose()
+    expect(context.getState().hasReconnectableConnection).toBe(true)
+    expect(commands.isEnabled('connection.reconnectAll')).toBe(true)
+    expect(contextEvents).toEqual([false, true])
+    stopContext()
     const spy = vi.spyOn(startupReconnect, 'reconnectAll').mockReturnValue(1)
     await commands.execute('connection.reconnectAll', undefined, 'palette')
     expect(spy).toHaveBeenCalledWith(1)

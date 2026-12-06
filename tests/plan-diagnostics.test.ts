@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { createElement } from 'react'
 import { planDocumentSchema, planNodeSchema, operatorDiagnosticsSchema } from '../src/shared/plans'
 import { allOperatorCosts, batchStatementCostShares, discrepancyLabel, estimatedTotalRows, formatCostPercent, formatPlanMetric, rankOperators, rowComparison, statementOperatorCosts } from '../src/renderer/src/plans/diagnostics'
-import { PlanHoverCard } from '../src/renderer/src/plans/PlanHoverCard'
+import { PlanHoverCardContent } from '../src/renderer/src/plans/PlanHoverCard'
 import { PlanProperties } from '../src/renderer/src/plans/PlanProperties'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -122,6 +122,8 @@ describe('plan diagnostics', () => {
     expect(markup).toContain('Estimated operator cost · optimizer estimate</dt><dd>70% (0.7)')
 
     // Hover card surfaces optimizer-labelled operator cost estimate.
-    expect(typeof PlanHoverCard).toBe('function')
+    const hoverMarkup = renderToStaticMarkup(createElement(PlanHoverCardContent, { node: stmt1.nodes[1], cost: all.get('left') }))
+    expect(hoverMarkup).toContain('Estimated operator cost · optimizer</dt><dd>70% (0.7)')
+    expect(hoverMarkup).toContain('Estimated subtree cost · optimizer</dt><dd>0.7')
   })
 })

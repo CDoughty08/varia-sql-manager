@@ -111,7 +111,7 @@ export interface CustomDocumentProvider {
   canFollowTarget?(id: string, targetId: string): boolean
   /** Main proved these target identities equivalent; migrate only this provider's existing binding. */
   coalesceTarget?(id: string, fromTargetId: string, toTargetId: string): boolean
-  /** Hot exit and AutoRecover (AG-6g, a SQL Server Agent document): its unsaved state as bounded JSON with no secret in it, or undefined
+  /** Hot exit and AutoRecover (SQL Server Agent documents and Table Designer drafts): its unsaved state as bounded JSON with no secret in it, or undefined
    *  when there is nothing it can keep (the tab is then asked about on close, as before hot exit). */
   keep?(id: string): string | undefined
   /** Reopens a kept state, disconnected, on its kept connection target (DocumentService.openKeptCustom). Throws when the state is unreadable. */
@@ -617,7 +617,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   /** Moves a text tab to the boundary between the shelves, keeping the rest in their current order. */
   setPinned(id: string, pinned: boolean): boolean {
     const current = this.getSnapshot(), document = this.get(id)
-    if (!document || !this.entries.has(id) || this.disposed || (pinned && this.isFilling(id)) || !!document.pinned === pinned) return false
+    if (!document || (!this.entries.has(id) && !isKeptCustomKind(document.kind)) || this.disposed || (pinned && this.isFilling(id)) || !!document.pinned === pinned) return false
     const documents = current.documents.filter(tab => tab.id !== id)
     const firstUnpinned = documents.findIndex(tab => !tab.pinned)
     documents.splice(firstUnpinned < 0 ? documents.length : firstUnpinned, 0, { ...document, pinned })

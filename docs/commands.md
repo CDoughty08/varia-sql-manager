@@ -410,7 +410,7 @@ keys it uses are listed below.
 | Remove Primary Key | `tableDesigner.removePrimaryKey` | — | — | — | `activeDocumentIsDesigner && designerEditable && designerPrimaryKeyRemovable` | Table designer context menu › Remove Primary Key |
 | Insert Column | `tableDesigner.insertColumn` | — | — | — | `activeDocumentIsDesigner && designerEditable && designerRowSelected` | Table designer context menu › Insert Column |
 | Delete Column | `tableDesigner.deleteColumn` | — | — | — | `activeDocumentIsDesigner && designerEditable && designerRowSelected` | Table designer context menu › Delete Column |
-| Generate Change Script… | `tableDesigner.generateChangeScript` | — | — | — | `activeDocumentIsDesigner && designerEditable && backendReady` | Table designer context menu › Generate Change Script… |
+| Generate Change Script… | `tableDesigner.generateChangeScript` | — | — | — | `activeDocumentIsDesigner && designerEditable && activeDocumentConnected && backendReady` | Table designer context menu › Generate Change Script… |
 | Properties | `tableDesigner.properties` | F4 (`designerFocus`) | F4 (`designerFocus`) | F4 (`designerFocus`) | `activeDocumentIsDesigner` | Table designer context menu › Properties |
 | Stop | `tableDesigner.stop` | — | — | — | `designerSaving` | — |
 
@@ -1557,7 +1557,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `ssisOperationsPaused` | boolean | state | The active Integration Services Operations document is paused (Pause): it reads nothing until resumed. |
 | `ssisOperationsRefreshable` | boolean | state | The active Integration Services Operations document reads the catalog, or stopped on a failure that Refresh may get past (not a missing catalog). |
 | `ssisOperationsPausable` | boolean | state | The active Integration Services Operations document has not stopped, so Pause applies. |
-| `designerEditable` | boolean | state | The active table designer has loaded, is not saving or saved, and its server is connected. |
+| `designerEditable` | boolean | state | The active table designer has loaded and is not saving or saved. |
 | `designerSaving` | boolean | state | A table designer is saving its table (Stop cancels it). |
 | `designerRowSelected` | boolean | state | The active table designer has a column selected. |
 | `designerPrimaryKeyRemovable` | boolean | state | Every column selected in the active table designer is a primary key column, so Remove Primary Key replaces Set Primary Key. |

@@ -73,8 +73,9 @@ const associations = (documents: readonly QueryDocument[]) => JSON.stringify(doc
 /**
  * The open text tabs as hot exit keeps them, in strip order, within its caps: 64 tabs and 64 MB as main writes them (the
  * file's path, which main adds, counted too). An untitled tab or one with unsaved changes keeps its text; a clean tab with
- * a file keeps only the file. Table designers, Database Properties, monitors and the other custom tabs are not kept (a
- * designer with unsaved changes asks as before), and neither is a value still being appended or a tab past the caps.
+ * a file keeps only the file. Database Properties, monitors and other custom tabs are not kept (one with unsaved changes
+ * asks as before), while dirty SQL Server Agent documents and Table Designer drafts are kept; neither is a value still
+ * being appended or a tab past the caps.
  * With editor groups, the documents are in group order, and the groups they are in are kept by each one's place.
  */
 export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'getModel' | 'isFilling'> & Partial<Pick<DocumentService, 'getText' | 'keepCustom' | 'closeRefusal' | 'editRevision'>>, server: (connectionId: string) => string | undefined,
@@ -104,6 +105,7 @@ export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'ge
       if (!document.dirty || !targetId || documents.closeRefusal?.(document.id)) continue
       const meta: SessionDocumentWrite = {
         name: document.name.slice(0, sessionLimits.nameChars), kind: document.kind, eol: 'lf', dirty: true,
+        ...document.pinned ? { pinned: true } : {},
         targetId, attachWanted: true, database: document.database.slice(0, sessionLimits.databaseChars)
       }
       const cacheKey = cache && documents.editRevision ? JSON.stringify(['custom', documents.editRevision(document.id), meta]) : undefined
@@ -273,6 +275,7 @@ export async function restoreSession({ api, documents, files, groups, connection
           if (!documents.reopenKept) { problems.push(text.notReopened(document.name)); continue }
           let id: string
           try { id = documents.reopenKept(document.kind, { name: document.name, state: document.text, targetId: document.targetId, database: document.database }).id } catch { problems.push(text.unreadable(document.name)); continue }
+          if (document.pinned) documents.setPinned(id, true)
           if (document.recoveryId) resumeRecovery?.(id, document.recoveryId)
           opened++
           ids[index] = id
