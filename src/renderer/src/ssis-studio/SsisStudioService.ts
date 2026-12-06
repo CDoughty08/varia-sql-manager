@@ -136,11 +136,17 @@ import type {
 } from '../../../shared/ssis-studio/env-matrix'
 import type { SsisProjectEnvPreview } from './env-matrix-merge'
 import type {
+  SsisBlueprintCheckUpdatesInput,
+  SsisBlueprintCheckUpdatesResult,
   SsisBlueprintDeleteInput,
   SsisBlueprintDeleteResult,
   SsisBlueprintGetResult,
   SsisBlueprintInstantiateInput,
   SsisBlueprintInstantiateResult,
+  SsisBlueprintPreviewReapplyInput,
+  SsisBlueprintPreviewReapplyResult,
+  SsisBlueprintReapplyInput,
+  SsisBlueprintReapplyResult,
   SsisBlueprintSaveInput,
   SsisBlueprintSaveResult,
   SsisBlueprintSummaryView,
@@ -262,6 +268,9 @@ export interface SsisStudioSnapshot {
   readonly activeScriptBuildOutcome: SsisScriptTierABuildOutcome | null
   readonly sharedScripts: readonly SsisSharedScriptIndexEntry[]
   readonly blueprints: readonly SsisBlueprintSummaryView[]
+  readonly blueprintUpdateModalOpen: boolean
+  readonly blueprintUpdateFilter: SsisBlueprintCheckUpdatesInput | null
+  readonly packageReloadSeqByPackage: Readonly<Record<string, number>>
   readonly winFormsSession: SsisWinFormsActiveSession | null
   readonly executionsByPackage: Readonly<Record<string, SsisPackageExecutionState>>
   readonly perfByPackage: Readonly<Record<string, SsisPerfSnapshot>>
@@ -515,6 +524,9 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       activeScriptBuildOutcome: null,
       sharedScripts: [],
       blueprints: [],
+      blueprintUpdateModalOpen: false,
+      blueprintUpdateFilter: null,
+      packageReloadSeqByPackage: {},
       winFormsSession: null,
       executionsByPackage: {},
       perfByPackage: {},
@@ -757,6 +769,9 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         connectionEditor: null,
         sharedScripts: [],
         blueprints: [],
+        blueprintUpdateModalOpen: false,
+        blueprintUpdateFilter: null,
+        packageReloadSeqByPackage: {},
         searchDockOpen: false,
         searchLoading: false,
         searchError: '',
@@ -2733,6 +2748,60 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const ssis = this.api.ssisStudio
     if (!ssis?.insertSharedScript) throw new Error('Insert Shared Script is unavailable in this session.')
     const result = unwrap(await ssis.insertSharedScript(input))
+    void this.refreshSharedScripts()
+    return result
+  }
+
+  openBlueprintUpdateModal(filter?: SsisBlueprintCheckUpdatesInput): void {
+    this.patch({
+      blueprintUpdateModalOpen: true,
+      blueprintUpdateFilter: filter && (filter.packageId || filter.blueprintName) ? filter : null
+    })
+  }
+
+  closeBlueprintUpdateModal(): void {
+    if (!this.getSnapshot().blueprintUpdateModalOpen) return
+    this.patch({ blueprintUpdateModalOpen: false, blueprintUpdateFilter: null })
+  }
+
+  async checkBlueprintUpdates(input?: SsisBlueprintCheckUpdatesInput): Promise<SsisBlueprintCheckUpdatesResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.checkBlueprintUpdates) throw new Error('Check for Blueprint Updates is unavailable in this session.')
+    return unwrap(await ssis.checkBlueprintUpdates(input))
+  }
+
+  async previewBlueprintReapply(input: SsisBlueprintPreviewReapplyInput): Promise<SsisBlueprintPreviewReapplyResult> {
+    const ssis = this.api.ssisStudio
+    if (!ssis?.previewBlueprintReapply) throw new Error('Blueprint update preview is unavailable in this session.')
+    return unwrap(await ssis.previewBlueprintReapply(input))
+  }
+
+  hasDirtyPackageEdits(packageId: string): boolean {
+    if (this.dirtyMap.has(`pkg:${packageId}`) || this.dirtyMap.has(`ssis-vars:${packageId}`)) return true
+    const dfPrefix = `df:${packageId}:`
+    for (const key of this.dirtyMap.keys()) {
+      if (key.startsWith(dfPrefix)) return true
+    }
+    return false
+  }
+
+  async reapplyBlueprint(input: SsisBlueprintReapplyInput): Promise<SsisBlueprintReapplyResult> {
+    if (this.hasDirtyPackageEdits(input.packageId)) {
+      throw new Error('Save or discard unsaved changes in this package before re-applying a blueprint.')
+    }
+    const ssis = this.api.ssisStudio
+    if (!ssis?.reapplyBlueprint) throw new Error('Blueprint re-apply is unavailable in this session.')
+    const result = unwrap(await ssis.reapplyBlueprint(input))
+    if (result.applied && !this.disposed) {
+      const cur = this.getSnapshot()
+      this.patch({
+        packageReloadSeqByPackage: {
+          ...cur.packageReloadSeqByPackage,
+          [input.packageId]: (cur.packageReloadSeqByPackage[input.packageId] ?? 0) + 1
+        }
+      })
+    }
+    void this.refreshBlueprints()
     void this.refreshSharedScripts()
     return result
   }

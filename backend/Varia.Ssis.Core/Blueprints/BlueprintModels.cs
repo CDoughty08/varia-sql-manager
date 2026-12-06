@@ -30,6 +30,9 @@ public static class BlueprintLimits
     public const int MaxBindings = 256;
     public const int MaxMemberIds = 512;
     public const int MaxLayoutNodes = 1024;
+    public const int MaxHashChars = 128;
+    public const int MaxPackagesPerUpdateCheck = 512;
+    public const int MaxInstancesPerUpdateCheck = 2048;
 }
 
 public sealed record BlueprintConnectionSlot(
@@ -97,6 +100,7 @@ public sealed class BlueprintManifest
     public string Description { get; set; } = string.Empty;
     public required string Kind { get; set; }
     public string Version { get; set; } = "1.0.0";
+    public string? ContentHash { get; set; }
     public BlueprintSlots Slots { get; init; } = new();
     public string GraphFile { get; set; } = DefaultGraphFileName;
     public string LayoutFile { get; set; } = DefaultLayoutFileName;
@@ -120,7 +124,8 @@ public sealed record BlueprintSummary(
     int NodeCount,
     int EdgeCount,
     BlueprintSlots Slots,
-    IReadOnlyList<BlueprintScriptRef> Scripts);
+    IReadOnlyList<BlueprintScriptRef> Scripts,
+    string? ContentHash = null);
 
 public sealed record BlueprintPackage(
     BlueprintManifest Manifest,

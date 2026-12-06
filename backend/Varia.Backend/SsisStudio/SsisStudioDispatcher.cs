@@ -37,6 +37,8 @@ internal sealed class SsisStudioDispatcher : IDisposable
         "ssisStudio.envMatrix.generateSyncScript",
         "ssisStudio.blueprints.list",
         "ssisStudio.blueprints.get",
+        "ssisStudio.blueprints.checkUpdates",
+        "ssisStudio.blueprints.previewReapply",
         "ssisStudio.diff.stageBegin",
         "ssisStudio.diff.stageChunk",
         "ssisStudio.diff.stageAbort",
@@ -121,6 +123,9 @@ internal sealed class SsisStudioDispatcher : IDisposable
         Register(new InstantiateBlueprintHandler(State));
         Register(new DeleteBlueprintHandler());
         Register(new InsertSharedScriptHandler(State));
+        Register(new CheckBlueprintUpdatesHandler(State));
+        Register(new PreviewBlueprintReapplyHandler(State));
+        Register(new ReapplyBlueprintHandler(State));
         Register(new SsisDiffStageBeginHandler(State));
         Register(new SsisDiffStageChunkHandler(State));
         Register(new SsisDiffStageAbortHandler(State));

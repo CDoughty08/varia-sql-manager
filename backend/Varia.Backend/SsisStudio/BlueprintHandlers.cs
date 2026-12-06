@@ -3,7 +3,9 @@ using System.Text.Json;
 using System.Xml.Linq;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Blueprints;
+using Varia.Ssis.Core.Crypto;
 using Varia.Ssis.Core.DataFlow;
+using Varia.Ssis.Core.Diff;
 using Varia.Ssis.Core.Scripts;
 
 namespace Varia.Backend.SsisStudio;
@@ -34,7 +36,8 @@ internal static class BlueprintDtoMapper
         NodeCount: summary.NodeCount,
         EdgeCount: summary.EdgeCount,
         Slots: ToSlotsDto(summary.Slots),
-        Scripts: summary.Scripts.Select(ToScriptRefDto).ToList());
+        Scripts: summary.Scripts.Select(ToScriptRefDto).ToList(),
+        ContentHash: summary.ContentHash);
 
     public static SsisStudioBlueprintInstanceRefDto ToInstanceRefDto(VariaBlueprintInstanceRef instanceRef) => new(
         BlueprintName: instanceRef.BlueprintName,
@@ -43,7 +46,153 @@ internal static class BlueprintDtoMapper
         SlotBindings: instanceRef.SlotBindings is null
             ? new Dictionary<string, string>(StringComparer.Ordinal)
             : new Dictionary<string, string>(instanceRef.SlotBindings, StringComparer.Ordinal),
-        MemberIds: instanceRef.MemberIds?.ToList() ?? []);
+        MemberIds: instanceRef.MemberIds?.ToList() ?? [],
+        ContentHash: instanceRef.ContentHash,
+        InstanceSnapshotHash: instanceRef.InstanceSnapshotHash,
+        NamePrefix: instanceRef.NamePrefix);
+
+    public static SsisStudioSemanticDiffResult ToSemanticDiffDto(SemanticDiffResult diff) => new(
+        FileKind: diff.FileKind,
+        FileStatus: diff.FileStatus,
+        HintsLoaded: diff.HintsLoaded,
+        WasEncrypted: diff.WasEncrypted,
+        Locked: false,
+        LockedCode: null,
+        LockedMessage: null,
+        AddedCount: diff.AddedCount,
+        ModifiedCount: diff.ModifiedCount,
+        RemovedCount: diff.RemovedCount,
+        Items: diff.Items.Select(static item => new SsisStudioSemanticDiffItemDto(
+            item.Id,
+            item.Category,
+            item.Name,
+            item.ChangeKind,
+            item.ObjectType,
+            item.ParentId,
+            item.CanvasNodeId,
+            item.DataFlowTaskId,
+            item.Summary,
+            item.Properties.Select(static prop => new SsisStudioSemanticDiffPropertyDto(
+                prop.Path,
+                prop.Label,
+                prop.ChangeKind,
+                prop.BeforeValue,
+                prop.AfterValue,
+                prop.Language,
+                prop.IsSensitive,
+                prop.IsCodeLike)).ToList())).ToList(),
+        ControlFlowCanvas: diff.ControlFlowCanvas is null
+            ? null
+            : new SsisStudioDiffControlFlowCanvasDto(
+                diff.ControlFlowCanvas.Nodes.Select(static n => new SsisStudioDiffCanvasNodeDto(
+                    n.Id, n.Name, n.Kind, n.CreationName, n.IsContainer, n.ParentId, n.Disabled, n.DiffStatus)).ToList(),
+                diff.ControlFlowCanvas.Edges.Select(static e => new SsisStudioDiffCanvasEdgeDto(
+                    e.Id, e.FromId, e.ToId, e.Value, e.EvalOp, e.Expression, e.LogicalAnd, e.DiffStatus)).ToList(),
+                new Dictionary<string, string>(diff.ControlFlowCanvas.Overlays, StringComparer.Ordinal)),
+        DataFlowCanvases: diff.DataFlowCanvases.Select(static df => new SsisStudioDiffDataFlowCanvasDto(
+            df.TaskId,
+            df.TaskName,
+            df.Components.Select(static c => new SsisStudioDiffDataFlowNodeDto(
+                c.Id, c.Name, c.ComponentClassId, c.Role, c.Kind, c.DisplayLabel, c.ColumnCount, c.DiffStatus)).ToList(),
+            df.Paths.Select(static p => new SsisStudioDiffDataFlowEdgeDto(
+                p.Id, p.SourceComponentId, p.TargetComponentId, p.Name, p.IsErrorOutput, p.DiffStatus)).ToList(),
+            new Dictionary<string, string>(df.Overlays, StringComparer.Ordinal))).ToList(),
+        CodeDocument: diff.CodeDocument is null
+            ? null
+            : new SsisStudioDiffCodeDocumentDto(
+                diff.CodeDocument.BeforeText,
+                diff.CodeDocument.AfterText,
+                diff.CodeDocument.Language,
+                diff.CodeDocument.AddedLines,
+                diff.CodeDocument.RemovedLines));
+
+    public static BlueprintReapplyOptions BuildReapplyOptions(
+        string canonicalRoot,
+        string? projectPath,
+        string? targetServerVersion,
+        string? namePrefixOverride,
+        Dictionary<string, SsisStudioBlueprintConnectionBindingDto>? connectionOverrides,
+        Dictionary<string, string>? parameterOverrides,
+        Dictionary<string, string>? variableOverrides,
+        Dictionary<string, SsisStudioBlueprintInputColumnBindingDto>? inputColumnOverrides)
+    {
+        var connMap = new Dictionary<string, BlueprintConnectionBinding>(StringComparer.OrdinalIgnoreCase);
+        if (connectionOverrides is not null)
+        {
+            if (connectionOverrides.Count > BlueprintLimits.MaxBindings)
+                throw new RequestException("INVALID_PARAMS", "Too many connection binding overrides.");
+            foreach (var (slot, b) in connectionOverrides)
+            {
+                SsisStudioLimits.RequireBounded(slot, "connectionSlot", BlueprintLimits.MaxSlotNameChars);
+                SsisStudioLimits.RequireBounded(b.ConnectionManagerId, "connectionManagerId", SsisGraphLimits.MaxRefIdChars);
+                SsisStudioLimits.RequireBounded(b.ConnectionManagerRefId, "connectionManagerRefId", SsisGraphLimits.MaxRefIdChars);
+                connMap[slot] = new BlueprintConnectionBinding(b.ConnectionManagerId, b.ConnectionManagerRefId);
+            }
+        }
+
+        var paramMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (parameterOverrides is not null)
+        {
+            if (parameterOverrides.Count > BlueprintLimits.MaxBindings)
+                throw new RequestException("INVALID_PARAMS", "Too many parameter binding overrides.");
+            foreach (var (slot, val) in parameterOverrides)
+            {
+                SsisStudioLimits.RequireBounded(slot, "parameterSlot", BlueprintLimits.MaxSlotNameChars);
+                SsisStudioLimits.RequireBounded(val ?? string.Empty, "parameterBinding", SsisGraphLimits.MaxRefIdChars, allowEmpty: true);
+                if (!string.IsNullOrWhiteSpace(val)) paramMap[slot] = val.Trim();
+            }
+        }
+
+        var varMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (variableOverrides is not null)
+        {
+            if (variableOverrides.Count > BlueprintLimits.MaxBindings)
+                throw new RequestException("INVALID_PARAMS", "Too many variable binding overrides.");
+            foreach (var (slot, val) in variableOverrides)
+            {
+                SsisStudioLimits.RequireBounded(slot, "variableSlot", BlueprintLimits.MaxSlotNameChars);
+                SsisStudioLimits.RequireBounded(val ?? string.Empty, "variableBinding", SsisGraphLimits.MaxRefIdChars, allowEmpty: true);
+                if (!string.IsNullOrWhiteSpace(val)) varMap[slot] = val.Trim();
+            }
+        }
+
+        var colMap = new Dictionary<string, BlueprintInputColumnBinding>(StringComparer.OrdinalIgnoreCase);
+        if (inputColumnOverrides is not null)
+        {
+            if (inputColumnOverrides.Count > BlueprintLimits.MaxBindings)
+                throw new RequestException("INVALID_PARAMS", "Too many input column binding overrides.");
+            foreach (var (slot, b) in inputColumnOverrides)
+            {
+                SsisStudioLimits.RequireBounded(slot, "inputColumnSlot", BlueprintLimits.MaxSlotNameChars);
+                SsisStudioLimits.RequireBounded(b.UpstreamComponentId, "upstreamComponentId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+                SsisStudioLimits.RequireBounded(b.UpstreamOutputId, "upstreamOutputId", SsisDataFlowLimits.MaxRefIdChars, allowEmpty: true);
+                SsisStudioLimits.RequireBounded(b.LineageId, "lineageId", SsisDataFlowLimits.MaxRefIdChars);
+                SsisStudioLimits.RequireBounded(b.ColumnName, "columnName", SsisDataFlowLimits.MaxNameChars);
+                colMap[slot] = new BlueprintInputColumnBinding(
+                    b.UpstreamComponentId,
+                    b.UpstreamOutputId,
+                    b.LineageId,
+                    b.ColumnName,
+                    b.DataType,
+                    b.Length,
+                    b.Precision,
+                    b.Scale,
+                    b.CodePage);
+            }
+        }
+
+        var projectConns = LoadProjectConnections(canonicalRoot, projectPath);
+        return new BlueprintReapplyOptions
+        {
+            ConnectionBindingOverrides = connMap,
+            ParameterBindingOverrides = paramMap,
+            VariableBindingOverrides = varMap,
+            InputColumnBindingOverrides = colMap,
+            NamePrefixOverride = string.IsNullOrWhiteSpace(namePrefixOverride) ? null : namePrefixOverride,
+            TargetServerVersion = ParseTargetServerVersion(targetServerVersion),
+            ProjectConnectionManagers = projectConns,
+        };
+    }
 
     public static Dictionary<string, SsisStudioNodeGeometryDto> ToLayoutNodesDto(
         IReadOnlyDictionary<string, VariaNodeGeometry> nodes)
@@ -657,5 +806,426 @@ internal sealed class InsertSharedScriptHandler(SsisStudioWorkspaceState state) 
                 CollectExistingDataFlowComponentRefIds(exec.Executables, target);
             }
         }
+    }
+}
+
+/// <summary>
+/// Scans open solution packages (or a single package/blueprint filter) for tracked blueprint instances
+/// in <c>.varia/&lt;Package&gt;.dtsx.varia.json</c>, reporting version drift, missing blueprints,
+/// local edit warnings, and any new required slots added by updated blueprints.
+/// </summary>
+internal sealed class CheckBlueprintUpdatesHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.blueprints.checkUpdates";
+
+    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioBlueprintsCheckUpdatesArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.RootPath, "rootPath", SsisStudioLimits.MaxPathChars);
+        if (args.PackagePath is not null)
+            SsisStudioLimits.RequireBounded(args.PackagePath, "packagePath", SsisStudioLimits.MaxPathChars, allowEmpty: true);
+        if (args.BlueprintName is not null)
+            SsisStudioLimits.RequireBounded(args.BlueprintName, "blueprintName", BlueprintLimits.MaxNameChars, allowEmpty: true);
+        if (args.SolutionSessionId is not null)
+            SsisStudioLimits.RequireBounded(args.SolutionSessionId, "solutionSessionId", SsisStudioLimits.MaxNameChars, allowEmpty: true);
+        if (args.ProjectKey is not null)
+            SsisStudioLimits.RequireBounded(args.ProjectKey, "projectKey", SsisStudioLimits.MaxNameChars, allowEmpty: true);
+
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+        var targets = ResolveScanTargets(canonicalRoot, args);
+        var results = new List<SsisStudioBlueprintInstanceUpdateDto>();
+
+        foreach (var target in targets)
+        {
+            token.ThrowIfCancellationRequested();
+            if (results.Count >= BlueprintLimits.MaxInstancesPerUpdateCheck)
+            {
+                break;
+            }
+
+            string resolvedPkg;
+            try
+            {
+                resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, target.PackagePath);
+            }
+            catch (SsisCoreException)
+            {
+                continue;
+            }
+            if (!resolvedPkg.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase) || !File.Exists(resolvedPkg))
+            {
+                continue;
+            }
+
+            // Fast-path: skip packages that do not have a .varia/<Package>.dtsx.varia.json sidecar on disk!
+            string sidecarPath;
+            try
+            {
+                sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
+            }
+            catch (SsisCoreException)
+            {
+                continue;
+            }
+            if (!File.Exists(sidecarPath))
+            {
+                continue;
+            }
+
+            VariaLayoutSidecar sidecar;
+            try
+            {
+                var sidecarInfo = new FileInfo(sidecarPath);
+                if (sidecarInfo.Length > VariaLayoutSerializer.MaxSidecarBytes) continue;
+                sidecar = VariaLayoutSerializer.ParseJson(File.ReadAllText(sidecarPath, Encoding.UTF8));
+            }
+            catch (Exception ex) when (ex is SsisCoreException or IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+            if (sidecar.BlueprintInstances is null || sidecar.BlueprintInstances.Count == 0)
+            {
+                continue;
+            }
+
+            DtsxPackage package;
+            try
+            {
+                (package, _) = PackageGraphMapper.LoadPackageForEditing(
+                    state,
+                    canonicalRoot,
+                    resolvedPkg,
+                    args.SolutionSessionId,
+                    target.ProjectKey ?? args.ProjectKey);
+            }
+            catch (Exception ex) when (ex is SsisCoreException or IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            var projectConns = BlueprintDtoMapper.LoadProjectConnections(canonicalRoot, target.ProjectPath);
+            var pkgUpdates = BlueprintUpdater.CheckPackageUpdates(
+                canonicalRoot,
+                resolvedPkg,
+                package,
+                sidecar,
+                args.BlueprintName,
+                projectConns);
+
+            foreach (var item in pkgUpdates)
+            {
+                if (results.Count >= BlueprintLimits.MaxInstancesPerUpdateCheck) break;
+                results.Add(new SsisStudioBlueprintInstanceUpdateDto(
+                    PackageId: target.PackageId,
+                    PackageName: !string.IsNullOrWhiteSpace(target.PackageName) ? target.PackageName : item.PackageName,
+                    InstanceId: item.InstanceId,
+                    BlueprintName: item.BlueprintName,
+                    Kind: item.Kind,
+                    Status: item.Status,
+                    InstalledVersion: item.InstalledVersion,
+                    LatestVersion: item.LatestVersion,
+                    InstalledContentHash: item.InstalledContentHash,
+                    LatestContentHash: item.LatestContentHash,
+                    HasLocalEdits: item.HasLocalEdits,
+                    NamePrefix: item.NamePrefix,
+                    SlotBindings: new Dictionary<string, string>(item.SlotBindings, StringComparer.Ordinal),
+                    MemberIds: item.MemberIds.ToList(),
+                    MissingRequiredSlots: BlueprintDtoMapper.ToSlotsDto(item.MissingRequiredSlots),
+                    LatestSlots: item.LatestSlots is null ? null : BlueprintDtoMapper.ToSlotsDto(item.LatestSlots),
+                    ProjectId: target.ProjectId));
+            }
+        }
+
+        return Task.FromResult<object>(new SsisStudioBlueprintsCheckUpdatesResult(Instances: results));
+    }
+
+    private static List<SsisStudioBlueprintUpdatePackageTargetDto> ResolveScanTargets(
+        string canonicalRoot,
+        SsisStudioBlueprintsCheckUpdatesArgs args)
+    {
+        if (args.Packages is { Count: > 0 })
+        {
+            if (args.Packages.Count > BlueprintLimits.MaxPackagesPerUpdateCheck)
+                throw new RequestException("INVALID_PARAMS", $"Too many packages in update check (max {BlueprintLimits.MaxPackagesPerUpdateCheck}).");
+
+            var list = new List<SsisStudioBlueprintUpdatePackageTargetDto>(args.Packages.Count);
+            foreach (var p in args.Packages)
+            {
+                SsisStudioLimits.RequireBounded(p.PackageId, "packageId", SsisStudioLimits.MaxNameChars);
+                SsisStudioLimits.RequireBounded(p.PackageName, "packageName", SsisStudioLimits.MaxNameChars);
+                SsisStudioLimits.RequireBounded(p.PackagePath, "packagePath", SsisStudioLimits.MaxPathChars);
+                if (p.ProjectId is not null)
+                    SsisStudioLimits.RequireBounded(p.ProjectId, "projectId", SsisStudioLimits.MaxNameChars, allowEmpty: true);
+                if (p.ProjectKey is not null)
+                    SsisStudioLimits.RequireBounded(p.ProjectKey, "projectKey", SsisStudioLimits.MaxNameChars, allowEmpty: true);
+                if (p.ProjectPath is not null)
+                    SsisStudioLimits.RequireBounded(p.ProjectPath, "projectPath", SsisStudioLimits.MaxPathChars, allowEmpty: true);
+                list.Add(p);
+            }
+            return list;
+        }
+
+        if (!string.IsNullOrWhiteSpace(args.PackagePath))
+        {
+            var resolved = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
+            var pkgName = Path.GetFileName(resolved);
+            return [new SsisStudioBlueprintUpdatePackageTargetDto(pkgName, pkgName, resolved, ProjectKey: args.ProjectKey)];
+        }
+
+        // Fallback: enumerate contained .dtsx files beneath canonicalRoot (skipping .git, bin, obj, blueprints).
+        var discovered = new List<SsisStudioBlueprintUpdatePackageTargetDto>();
+        var queue = new Queue<(string Dir, int Depth)>();
+        queue.Enqueue((canonicalRoot, 0));
+        while (queue.Count > 0 && discovered.Count < BlueprintLimits.MaxPackagesPerUpdateCheck)
+        {
+            var (dir, depth) = queue.Dequeue();
+            IEnumerable<string> files;
+            try { files = Directory.EnumerateFiles(dir, "*.dtsx", SearchOption.TopDirectoryOnly); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
+
+            foreach (var f in files.OrderBy(static p => p, StringComparer.OrdinalIgnoreCase))
+            {
+                if (discovered.Count >= BlueprintLimits.MaxPackagesPerUpdateCheck) break;
+                if (!SsisPathGuard.TryResolveContainedPath(canonicalRoot, f, out var safeFile, out _)) continue;
+                var rel = Path.GetRelativePath(canonicalRoot, safeFile).Replace('\\', '/');
+                discovered.Add(new SsisStudioBlueprintUpdatePackageTargetDto(rel, Path.GetFileName(safeFile), safeFile, ProjectKey: args.ProjectKey));
+            }
+
+            if (depth >= 6) continue;
+            IEnumerable<string> subDirs;
+            try { subDirs = Directory.EnumerateDirectories(dir, "*", SearchOption.TopDirectoryOnly); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
+
+            foreach (var sub in subDirs.OrderBy(static d => d, StringComparer.OrdinalIgnoreCase))
+            {
+                var name = Path.GetFileName(sub);
+                if (name.Equals(".git", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals(".varia", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals(BlueprintStore.BlueprintsFolderName, StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("bin", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("obj", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("node_modules", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                if (SsisPathGuard.TryResolveContainedPath(canonicalRoot, sub, out var safeSub, out _, allowRoot: false))
+                {
+                    queue.Enqueue((safeSub, depth + 1));
+                }
+            }
+        }
+        return discovered;
+    }
+}
+
+/// <summary>
+/// Strictly in-memory preview (zero disk writes) of re-applying an updated blueprint to a tracked instance,
+/// returning a full <see cref="SsisStudioSemanticDiffResult"/> along with warnings and any new required slots.
+/// </summary>
+internal sealed class PreviewBlueprintReapplyHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.blueprints.previewReapply";
+
+    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioBlueprintsPreviewReapplyArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.RootPath, "rootPath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.PackagePath, "packagePath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.InstanceId, "instanceId", BlueprintLimits.MaxSlotNameChars);
+        if (args.ProjectPath is not null)
+            SsisStudioLimits.RequireBounded(args.ProjectPath, "projectPath", SsisStudioLimits.MaxPathChars, allowEmpty: true);
+        if (args.SolutionSessionId is not null)
+            SsisStudioLimits.RequireBounded(args.SolutionSessionId, "solutionSessionId", SsisStudioLimits.MaxNameChars, allowEmpty: true);
+        if (args.ProjectKey is not null)
+            SsisStudioLimits.RequireBounded(args.ProjectKey, "projectKey", SsisStudioLimits.MaxNameChars, allowEmpty: true);
+        if (args.NamePrefixOverride is not null)
+            SsisStudioLimits.RequireBounded(args.NamePrefixOverride, "namePrefixOverride", 64, allowEmpty: true);
+
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+        var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
+        if (!resolvedPkg.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
+            throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
+
+        var (package, _) = PackageGraphMapper.LoadPackageForEditing(
+            state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
+        var sidecar = VariaLayoutSerializer.LoadOrSeedFile(canonicalRoot, resolvedPkg, package, persistIfSeeded: false);
+
+        var reapplyOpts = BlueprintDtoMapper.BuildReapplyOptions(
+            canonicalRoot,
+            args.ProjectPath,
+            args.TargetServerVersion,
+            args.NamePrefixOverride,
+            args.ConnectionBindingOverrides,
+            args.ParameterBindingOverrides,
+            args.VariableBindingOverrides,
+            args.InputColumnBindingOverrides);
+
+        var rawProjectDir = !string.IsNullOrWhiteSpace(args.ProjectPath)
+            ? Path.GetDirectoryName(SsisPathGuard.ResolveContainedPath(canonicalRoot, args.ProjectPath))
+            : Path.GetDirectoryName(resolvedPkg);
+        var projectDir = !string.IsNullOrWhiteSpace(rawProjectDir)
+            && !string.Equals(rawProjectDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                canonicalRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
+            ? rawProjectDir
+            : null;
+        var hints = ComponentHintsConfig.LoadForWorkspace(canonicalRoot, projectDir);
+        var relPath = Path.GetRelativePath(canonicalRoot, resolvedPkg).Replace('\\', '/');
+
+        var preview = BlueprintUpdater.PreviewReapply(
+            canonicalRoot,
+            package,
+            sidecar,
+            args.InstanceId,
+            reapplyOpts,
+            relativePath: relPath,
+            hints: hints);
+
+        return Task.FromResult<object>(new SsisStudioBlueprintsPreviewReapplyResult(
+            InstanceId: preview.InstanceId,
+            BlueprintName: preview.BlueprintName,
+            Kind: preview.Kind,
+            InstalledVersion: preview.InstalledVersion,
+            LatestVersion: preview.LatestVersion,
+            HasLocalEdits: preview.HasLocalEdits,
+            CanApply: preview.CanApply,
+            Warnings: preview.Warnings.ToList(),
+            MissingRequiredSlots: BlueprintDtoMapper.ToSlotsDto(preview.MissingRequiredSlots),
+            PreservedSlotBindings: new Dictionary<string, string>(preview.PreservedSlotBindings, StringComparer.Ordinal),
+            SemanticDiff: BlueprintDtoMapper.ToSemanticDiffDto(preview.SemanticDiff),
+            UpdatedMemberIds: preview.UpdatedMemberIds.ToList(),
+            UpdatedContentHash: preview.UpdatedContentHash,
+            UpdatedInstanceSnapshotHash: preview.UpdatedInstanceSnapshotHash));
+    }
+}
+
+/// <summary>
+/// Atomically applies a confirmed blueprint update to a target package (<c>.dtsx</c> + <c>.varia/&lt;Package&gt;.dtsx.varia.json</c>),
+/// validating all paths via <see cref="SsisPathGuard"/>, preserving encryption level and external constraints/paths, and
+/// invalidating solution search caches via <see cref="SsisStudioDispatcher"/>.
+/// </summary>
+internal sealed class ReapplyBlueprintHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.blueprints.reapply";
+
+    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioBlueprintsReapplyArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.RootPath, "rootPath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.PackagePath, "packagePath", SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.InstanceId, "instanceId", BlueprintLimits.MaxSlotNameChars);
+        if (args.ProjectPath is not null)
+            SsisStudioLimits.RequireBounded(args.ProjectPath, "projectPath", SsisStudioLimits.MaxPathChars, allowEmpty: true);
+        if (args.SolutionSessionId is not null)
+            SsisStudioLimits.RequireBounded(args.SolutionSessionId, "solutionSessionId", SsisStudioLimits.MaxNameChars, allowEmpty: true);
+        if (args.ProjectKey is not null)
+            SsisStudioLimits.RequireBounded(args.ProjectKey, "projectKey", SsisStudioLimits.MaxNameChars, allowEmpty: true);
+        if (args.NamePrefixOverride is not null)
+            SsisStudioLimits.RequireBounded(args.NamePrefixOverride, "namePrefixOverride", 64, allowEmpty: true);
+
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+        var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
+        if (!resolvedPkg.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
+            throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
+
+        var (package, passwordUsed) = PackageGraphMapper.LoadPackageForEditing(
+            state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
+
+        // Fail closed on UserKey (DPAPI) or password-protected packages without an unlocked password — never downgrade encryption!
+        if (package.ProtectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
+        {
+            throw new SsisCoreException(
+                SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                "UserKey (DPAPI) encrypted packages cannot be saved in plaintext; change ProtectionLevel or save via Varia.SsisHost.");
+        }
+
+        string? effectivePassword = passwordUsed;
+        if (SsisProjectInspector.RequiresPassword(package.ProtectionLevel))
+        {
+            if (string.IsNullOrEmpty(effectivePassword)
+                && !string.IsNullOrWhiteSpace(args.SolutionSessionId)
+                && !string.IsNullOrWhiteSpace(args.ProjectKey)
+                && state.TryGetProjectPassword(args.SolutionSessionId, args.ProjectKey, out var cached))
+            {
+                effectivePassword = cached;
+            }
+            if (string.IsNullOrEmpty(effectivePassword))
+            {
+                throw new SsisCoreException(
+                    SsisErrorCodes.InvalidPassword,
+                    "Password-protected package requires an unlocked project session before re-applying a blueprint.");
+            }
+        }
+
+        var sidecar = VariaLayoutSerializer.LoadOrSeedFile(canonicalRoot, resolvedPkg, package, persistIfSeeded: false);
+        var reapplyOpts = BlueprintDtoMapper.BuildReapplyOptions(
+            canonicalRoot,
+            args.ProjectPath,
+            args.TargetServerVersion,
+            args.NamePrefixOverride,
+            args.ConnectionBindingOverrides,
+            args.ParameterBindingOverrides,
+            args.VariableBindingOverrides,
+            args.InputColumnBindingOverrides);
+
+        var rawProjectDir = !string.IsNullOrWhiteSpace(args.ProjectPath)
+            ? Path.GetDirectoryName(SsisPathGuard.ResolveContainedPath(canonicalRoot, args.ProjectPath))
+            : Path.GetDirectoryName(resolvedPkg);
+        var projectDir = !string.IsNullOrWhiteSpace(rawProjectDir)
+            && !string.Equals(rawProjectDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                canonicalRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
+            ? rawProjectDir
+            : null;
+        var hints = ComponentHintsConfig.LoadForWorkspace(canonicalRoot, projectDir);
+        var relPath = Path.GetRelativePath(canonicalRoot, resolvedPkg).Replace('\\', '/');
+
+        var applied = BlueprintUpdater.ReapplyInMemory(
+            canonicalRoot,
+            package,
+            sidecar,
+            args.InstanceId,
+            reapplyOpts,
+            relativePath: relPath,
+            hints: hints);
+
+        var saveMode = args.CleanGitMode == true ? DtsxSaveMode.CleanGit : DtsxSaveMode.MixedTeam;
+        var xml = DtsxSerializer.Write(applied.UpdatedPackage, saveMode);
+        if (SsisProjectInspector.RequiresPassword(applied.UpdatedPackage.ProtectionLevel))
+        {
+            xml = state.PasswordCrypto.EncryptPackageXml(xml, effectivePassword!.AsSpan(), applied.UpdatedPackage.ProtectionLevel);
+        }
+
+        BlueprintDtoMapper.WriteTextAtomic(canonicalRoot, resolvedPkg, xml);
+        VariaLayoutSerializer.SaveFile(canonicalRoot, resolvedPkg, applied.UpdatedSidecar);
+
+        if (!string.IsNullOrWhiteSpace(args.SolutionSessionId))
+        {
+            state.InvalidateSearchSnapshot(args.SolutionSessionId);
+        }
+        else
+        {
+            state.InvalidateAllSearchSnapshots();
+        }
+
+        var summary = applied.Summary;
+        return Task.FromResult<object>(new SsisStudioBlueprintsReapplyResult(
+            Applied: true,
+            InstanceId: summary.InstanceId,
+            BlueprintName: summary.BlueprintName,
+            Kind: summary.Kind,
+            PreviousVersion: summary.InstalledVersion,
+            AppliedVersion: summary.LatestVersion,
+            HasLocalEdits: summary.HasLocalEdits,
+            Warnings: summary.Warnings.ToList(),
+            SlotBindings: new Dictionary<string, string>(summary.PreservedSlotBindings, StringComparer.Ordinal),
+            MemberIds: summary.UpdatedMemberIds.ToList(),
+            ContentHash: summary.UpdatedContentHash,
+            InstanceSnapshotHash: summary.UpdatedInstanceSnapshotHash,
+            ExecutableCount: applied.UpdatedPackage.Executables.Count,
+            SemanticDiff: BlueprintDtoMapper.ToSemanticDiffDto(summary.SemanticDiff)));
     }
 }

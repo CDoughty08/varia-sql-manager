@@ -29,6 +29,7 @@ import WinFormsOverlay from './WinFormsOverlay'
 import DeployModal from './DeployModal'
 import ImportSsisdbModal from './ImportSsisdbModal'
 import SemanticDiffView from './SemanticDiffView'
+import BlueprintUpdateModal from './BlueprintUpdateModal'
 
 export interface SsisStudioShellProps {
   /** Whether SSIS Studio is the currently active workspace root; layout persistence is suppressed while inactive. */
@@ -132,6 +133,7 @@ function SsisExplorerPanel(_props: IDockviewPanelProps) {
     onOpenScript={shell.openScript}
     onDeploy={shell.openDeployModal}
     onCompareGitDiff={shell.openSemanticDiff}
+    onCheckBlueprintUpdates={filter => ssisStudio.openBlueprintUpdateModal(filter)}
   />
 }
 
@@ -1530,6 +1532,14 @@ export default function SsisStudioShell({
         onImport={input => ssisStudio.importProject(input)}
         onCancelRequest={reqId => ssisStudio.cancelRequest(reqId)}
         onClose={() => ssisStudio.closeImportModal()}
+      />}
+      {studioState.blueprintUpdateModalOpen && <BlueprintUpdateModal
+        initialFilter={studioState.blueprintUpdateFilter ?? undefined}
+        connectionsByProject={studioState.connectionsByProject}
+        onCheckUpdates={input => ssisStudio.checkBlueprintUpdates(input)}
+        onPreviewReapply={input => ssisStudio.previewBlueprintReapply(input)}
+        onReapply={input => ssisStudio.reapplyBlueprint(input)}
+        onClose={() => ssisStudio.closeBlueprintUpdateModal()}
       />}
     </div>
   </SsisShellContext.Provider>

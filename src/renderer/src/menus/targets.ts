@@ -202,10 +202,11 @@ export interface SsisCanvasTarget {
 
 export interface SsisExplorerTarget {
   readonly kind: 'ssisExplorer'
-  readonly nodeKind: 'solution' | 'project' | 'folder' | 'package' | 'param' | 'connection' | 'script' | 'sidecar'
+  readonly nodeKind: 'solution' | 'project' | 'folder' | 'package' | 'param' | 'connection' | 'script' | 'sidecar' | 'blueprint'
   readonly rootId: string
   readonly projectId?: string
   readonly packageId?: string
+  readonly blueprintName?: string
   readonly relativePath?: string
   readonly projectState?: 'loaded' | 'unloaded' | 'locked' | 'error'
   readonly isStartup?: boolean

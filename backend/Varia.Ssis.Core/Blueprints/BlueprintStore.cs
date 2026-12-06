@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -196,12 +198,123 @@ public static class BlueprintStore
             }
         }
 
+        if (string.IsNullOrWhiteSpace(manifest.ContentHash))
+        {
+            manifest.ContentHash = ComputeContentHash(manifest, fragmentXml, embeddedScripts);
+        }
+
         return new BlueprintPackage(
             Manifest: manifest,
             RelativePath: $"{BlueprintsFolderName}/{safeName}",
             FragmentXml: fragmentXml,
             Layout: layout,
             EmbeddedScriptFiles: embeddedScripts);
+    }
+
+    /// <summary>
+    /// Computes a deterministic lowercase SHA-256 hex digest of a blueprint's canonical XML fragment,
+    /// manifest definition (excluding <c>version</c> and <c>contentHash</c>), and optional embedded script files.
+    /// </summary>
+    public static string ComputeContentHash(BlueprintPackage blueprint)
+    {
+        ArgumentNullException.ThrowIfNull(blueprint);
+        return ComputeContentHash(blueprint.Manifest, blueprint.FragmentXml, blueprint.EmbeddedScriptFiles);
+    }
+
+    public static string ComputeContentHash(
+        BlueprintManifest manifest,
+        string fragmentXml,
+        IReadOnlyDictionary<string, string>? embeddedScriptFiles = null)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(fragmentXml);
+
+        var normalizedFragment = fragmentXml.Replace("\r\n", "\n");
+        if (!normalizedFragment.EndsWith('\n')) normalizedFragment += "\n";
+
+        var canonicalManifest = new
+        {
+            manifest.SchemaVersion,
+            manifest.Name,
+            manifest.Description,
+            manifest.Kind,
+            manifest.GraphFile,
+            manifest.LayoutFile,
+            manifest.NodeCount,
+            manifest.EdgeCount,
+            Slots = new
+            {
+                Connections = manifest.Slots.Connections.OrderBy(static s => s.Name, StringComparer.Ordinal).ToList(),
+                Parameters = manifest.Slots.Parameters.OrderBy(static s => s.Name, StringComparer.Ordinal).ToList(),
+                Variables = manifest.Slots.Variables.OrderBy(static s => s.Name, StringComparer.Ordinal).ToList(),
+                InputColumns = manifest.Slots.InputColumns.OrderBy(static s => s.Name, StringComparer.Ordinal).ToList(),
+            },
+            Scripts = (manifest.Scripts ?? [])
+                .OrderBy(static s => s.TargetKey, StringComparer.Ordinal)
+                .ThenBy(static s => s.Kind, StringComparer.Ordinal)
+                .ToList(),
+        };
+
+        var sb = new StringBuilder();
+        sb.Append("MANIFEST\n");
+        sb.Append(JsonSerializer.Serialize(canonicalManifest, JsonOptions).Replace("\r\n", "\n"));
+        sb.Append("\nFRAGMENT\n");
+        sb.Append(normalizedFragment);
+
+        if (embeddedScriptFiles is { Count: > 0 })
+        {
+            sb.Append("\nEMBEDDED_SCRIPTS\n");
+            foreach (var (rel, content) in embeddedScriptFiles.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+            {
+                var safeRel = SsisPathGuard.NormalizeRelativeSsisPath(rel);
+                sb.Append(safeRel).Append('\n');
+                sb.Append(content.Replace("\r\n", "\n")).Append("\n---\n");
+            }
+        }
+
+        var hashBytes = SHA256.HashData(Utf8NoBom.GetBytes(sb.ToString()));
+        return Convert.ToHexStringLower(hashBytes);
+    }
+
+    /// <summary>
+    /// Increments the patch component of a semantic version string (e.g. <c>1.0.0</c> -> <c>1.0.1</c>).
+    /// </summary>
+    public static string BumpPatchVersion(string version)
+    {
+        if (TryParseSemVer(version, out var major, out var minor, out var patch))
+        {
+            return $"{major}.{minor}.{patch + 1}";
+        }
+        return string.IsNullOrWhiteSpace(version) ? "1.0.1" : $"{version.Trim()}.1";
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when <paramref name="candidate"/> parses as a strictly higher
+    /// semantic version than <paramref name="existing"/>.
+    /// </summary>
+    public static bool IsHigherVersion(string? candidate, string? existing)
+    {
+        if (!TryParseSemVer(candidate, out var cMaj, out var cMin, out var cPatch)) return false;
+        if (!TryParseSemVer(existing, out var eMaj, out var eMin, out var ePatch)) return true;
+        if (cMaj != eMaj) return cMaj > eMaj;
+        if (cMin != eMin) return cMin > eMin;
+        return cPatch > ePatch;
+    }
+
+    private static bool TryParseSemVer(string? raw, out int major, out int minor, out int patch)
+    {
+        major = minor = patch = 0;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        var trimmed = raw.Trim();
+        if (trimmed.StartsWith('v') || trimmed.StartsWith('V')) trimmed = trimmed[1..];
+        var metaIdx = trimmed.IndexOfAny(['-', '+']);
+        if (metaIdx >= 0) trimmed = trimmed[..metaIdx];
+        var parts = trimmed.Split('.');
+        if (parts.Length is < 2 or > 3) return false;
+        if (!int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out major)) return false;
+        if (!int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out minor)) return false;
+        if (parts.Length == 3 && !int.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out patch)) return false;
+        return true;
     }
 
     public static BlueprintSummary SaveBlueprint(
@@ -234,13 +347,37 @@ public static class BlueprintStore
             throw new SsisCoreException(SsisErrorCodes.InvalidFormat, $"Blueprint XML fragment exceeds maximum size of {BlueprintLimits.MaxFragmentBytes} bytes.");
         }
 
+        var layoutRel = SsisPathGuard.NormalizeRelativeSsisPath(
+            string.IsNullOrWhiteSpace(manifest.LayoutFile) ? BlueprintManifest.DefaultLayoutFileName : manifest.LayoutFile);
+        manifest.LayoutFile = layoutRel;
+
+        var newContentHash = ComputeContentHash(manifest, normalizedFragment, embeddedScriptFiles);
+        var manifestPath = SsisPathGuard.ResolveContainedPath(blueprintDir, BlueprintManifest.ManifestFileName);
+        if (File.Exists(manifestPath))
+        {
+            try
+            {
+                var existingBlueprint = LoadBlueprint(canonicalRoot, safeName);
+                var existingHash = existingBlueprint.Manifest.ContentHash ?? ComputeContentHash(existingBlueprint);
+                var contentChanged = !string.Equals(existingHash, newContentHash, StringComparison.OrdinalIgnoreCase);
+                if (!IsHigherVersion(manifest.Version, existingBlueprint.Manifest.Version))
+                {
+                    manifest.Version = contentChanged
+                        ? BumpPatchVersion(existingBlueprint.Manifest.Version)
+                        : existingBlueprint.Manifest.Version;
+                }
+            }
+            catch (Exception ex) when (ex is SsisCoreException or IOException or UnauthorizedAccessException)
+            {
+                // Overwrite corrupted prior blueprint cleanly using caller-supplied version.
+            }
+        }
+        manifest.ContentHash = newContentHash;
+
         var graphRel = SsisPathGuard.NormalizeRelativeSsisPath(manifest.GraphFile);
         var graphPath = SsisPathGuard.ResolveContainedPath(blueprintDir, graphRel);
         WriteTextAtomic(blueprintDir, graphPath, normalizedFragment);
 
-        var layoutRel = SsisPathGuard.NormalizeRelativeSsisPath(
-            string.IsNullOrWhiteSpace(manifest.LayoutFile) ? BlueprintManifest.DefaultLayoutFileName : manifest.LayoutFile);
-        manifest.LayoutFile = layoutRel;
         var layoutJson = WriteLayoutJson(layout ?? new BlueprintLayoutDocument());
         if (Encoding.UTF8.GetByteCount(layoutJson) > BlueprintLimits.MaxLayoutBytes)
         {
@@ -273,7 +410,6 @@ public static class BlueprintStore
         {
             throw new SsisCoreException(SsisErrorCodes.InvalidFormat, $"Blueprint manifest exceeds maximum size of {BlueprintLimits.MaxManifestBytes} bytes.");
         }
-        var manifestPath = SsisPathGuard.ResolveContainedPath(blueprintDir, BlueprintManifest.ManifestFileName);
         WriteTextAtomic(blueprintDir, manifestPath, manifestJson);
 
         return ToSummary(manifest, $"{BlueprintsFolderName}/{safeName}");
@@ -373,7 +509,8 @@ public static class BlueprintStore
         NodeCount: manifest.NodeCount,
         EdgeCount: manifest.EdgeCount,
         Slots: manifest.Slots,
-        Scripts: manifest.Scripts ?? []);
+        Scripts: manifest.Scripts ?? [],
+        ContentHash: manifest.ContentHash);
 
     internal static string ReadBoundedUtf8Text(string resolvedPath, long maxBytes, string label)
     {
@@ -428,6 +565,10 @@ public static class BlueprintStore
         if (string.IsNullOrWhiteSpace(manifest.Version) || manifest.Version.Length > BlueprintLimits.MaxVersionChars)
         {
             throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Blueprint version is invalid.");
+        }
+        if (manifest.ContentHash is not null && (manifest.ContentHash.Length > BlueprintLimits.MaxHashChars || manifest.ContentHash.Contains('\0')))
+        {
+            throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Blueprint contentHash is invalid.");
         }
         _ = SsisPathGuard.NormalizeRelativeSsisPath(manifest.GraphFile);
         if (!string.IsNullOrWhiteSpace(manifest.LayoutFile))

@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (569)
+## Commands (570)
 
 ### File
 
@@ -526,6 +526,7 @@ keys it uses are listed below.
 | Attach Data Viewer to Path | `ssisCanvas.attachDataViewer` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Attach Data Viewer |
 | Find in Live Data Viewer | `ssisDataViewer.find` | Ctrl+F (`outputGridFocus`) | Ctrl+F (`outputGridFocus`) | ⌘F (`outputGridFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
 | Compare with Git HEAD / Branch / PR… | `ssisStudio.compareGitDiff` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Compare with Git HEAD / Branch / PR… |
+| Check for Blueprint Updates… | `ssisStudio.checkBlueprintUpdates` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Check for Blueprint Updates… |
 
 ### Tools
 
@@ -1330,6 +1331,7 @@ Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or 
 | `1_project` | **U**nload Project | `ssisStudio.unloadProject` | `ssisNodeKind == 'project' && ssisProjectState != 'unloaded'` |
 | `1_project` | Unloc**k** Project… | `ssisStudio.unlockProject` | `ssisNodeKind == 'project' && ssisProjectState == 'locked'` |
 | `2_startup` | **S**et as Startup Project | `ssisStudio.setStartupProject` | `ssisNodeKind == 'project' && !ssisProjectStartup && ssisProjectState != 'unloaded'` |
+| `4_blueprints` | Check for **B**lueprint Updates… | `ssisStudio.checkBlueprintUpdates` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project' \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'blueprint'` |
 | `4_diff` | Compare with **G**it HEAD / Branch / PR… | `ssisStudio.compareGitDiff` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project' \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'param' \|\| ssisNodeKind == 'script'` |
 | `5_security` | **R**evoke Folder Trust | `ssisStudio.revokeTrust` | `(ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project') && ssisProjectTrusted` |
 | `5_security` | **T**rust Folder | `ssisStudio.trustFolder` | `(ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project') && !ssisProjectTrusted` |
@@ -1806,7 +1808,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `searchHitQualified` | boolean | target | The Search Objects result the menu is for has a fully qualified name (schema-qualified SQL object, BigQuery path, SSIS Catalog path, or Agent job step). |
 | `searchHitBracketed` | boolean | target | The Search Objects result the menu is for has a bracketed T-SQL name. |
 | `searchHitBigQuery` | boolean | target | The Search Objects result the menu is for is a BigQuery object, whose full name is its backtick-quoted path rather than a bracketed one. |
-| `ssisNodeKind` | `''`, `'solution'`, `'project'`, `'folder'`, `'package'`, `'param'`, `'connection'`, `'script'`, `'sidecar'` | target | The kind of SSIS Studio Solution Explorer node the context menu is for, or '' for none. |
+| `ssisNodeKind` | `''`, `'solution'`, `'project'`, `'folder'`, `'package'`, `'param'`, `'connection'`, `'script'`, `'sidecar'`, `'blueprint'` | target | The kind of SSIS Studio Solution Explorer node the context menu is for, or '' for none. |
 | `ssisProjectState` | `''`, `'loaded'`, `'unloaded'`, `'locked'`, `'error'` | target | The load state of the SSIS project node the context menu is for ('loaded', 'unloaded', 'locked', or 'error'), or '' for non-project nodes. |
 | `ssisProjectStartup` | boolean | target | The SSIS project node the context menu is for is the solution startup project. |
 | `ssisProjectTrusted` | boolean | target | The SSIS solution or project node the context menu is for belongs to a trusted workspace folder. |

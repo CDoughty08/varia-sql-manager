@@ -661,6 +661,9 @@ describe('IPC validation', () => {
       'ssisStudio.blueprints.instantiate',
       'ssisStudio.blueprints.delete',
       'ssisStudio.blueprints.insertSharedScript',
+      'ssisStudio.blueprints.checkUpdates',
+      'ssisStudio.blueprints.previewReapply',
+      'ssisStudio.blueprints.reapply',
       'ssisStudio.perf.listRuns',
       'ssisStudio.perf.loadRun'
     ] as const
@@ -711,6 +714,9 @@ describe('IPC validation', () => {
     expect(methodPolicies['ssisStudio.blueprints.instantiate'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.blueprints.delete'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.blueprints.insertSharedScript'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.blueprints.checkUpdates'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.blueprints.previewReapply'].sensitive).toBeUndefined()
+    expect(methodPolicies['ssisStudio.blueprints.reapply'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.perf.listRuns'].sensitive).toBeUndefined()
     expect(methodPolicies['ssisStudio.perf.loadRun'].sensitive).toBeUndefined()
     expect(requestProvider('ssisStudio.perf.listRuns', { connectionId: 'bq-1' }, lookup)).toBe('bigquery')

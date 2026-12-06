@@ -170,7 +170,9 @@ public static partial class BlueprintInstantiator
         }
 
         var instanceId = $"bp_{nextGuid():N}";
-        var instanceRef = BuildInstanceRef(blueprint.Manifest, options, memberIds);
+        var contentHash = blueprint.Manifest.ContentHash ?? BlueprintStore.ComputeContentHash(blueprint);
+        var snapshotHash = BlueprintUpdater.ComputeControlFlowInstanceSnapshotHash(targetPackage, memberIds);
+        var instanceRef = BuildInstanceRef(blueprint.Manifest, options, memberIds, contentHash, snapshotHash);
 
         if (sidecar is not null)
         {
@@ -284,7 +286,9 @@ public static partial class BlueprintInstantiator
         }
 
         var instanceId = $"bp_{nextGuid():N}";
-        var instanceRef = BuildInstanceRef(blueprint.Manifest, options, memberIds);
+        var contentHash = blueprint.Manifest.ContentHash ?? BlueprintStore.ComputeContentHash(blueprint);
+        var snapshotHash = BlueprintUpdater.ComputeDataFlowInstanceSnapshotHash(targetDataFlowTask, memberIds);
+        var instanceRef = BuildInstanceRef(blueprint.Manifest, options, memberIds, contentHash, snapshotHash);
 
         if (sidecar is not null)
         {
@@ -1558,12 +1562,18 @@ public static partial class BlueprintInstantiator
     private static VariaBlueprintInstanceRef BuildInstanceRef(
         BlueprintManifest manifest,
         BlueprintInstantiationOptions options,
-        List<string> memberIds)
+        List<string> memberIds,
+        string? contentHash,
+        string? instanceSnapshotHash)
     {
         var slotBindings = new SortedDictionary<string, string>(StringComparer.Ordinal);
         foreach (var (slot, b) in options.ConnectionBindings)
         {
             slotBindings[$"connection:{slot}"] = b.ConnectionManagerRefId;
+            if (!string.IsNullOrWhiteSpace(b.ConnectionManagerId))
+            {
+                slotBindings[$"connectionId:{slot}"] = b.ConnectionManagerId;
+            }
         }
         foreach (var (slot, b) in options.ParameterBindings)
         {
@@ -1583,7 +1593,10 @@ public static partial class BlueprintInstantiator
             BlueprintVersion: manifest.Version,
             Kind: manifest.Kind,
             SlotBindings: slotBindings.Count > 0 ? slotBindings : null,
-            MemberIds: memberIds.Count > 0 ? memberIds : null);
+            MemberIds: memberIds.Count > 0 ? memberIds : null,
+            ContentHash: contentHash,
+            InstanceSnapshotHash: instanceSnapshotHash,
+            NamePrefix: string.IsNullOrWhiteSpace(options.NamePrefix) ? null : options.NamePrefix);
     }
 
     private static int ComputeMaxNumericId(DtsxDataFlowPipeline pipeline, HashSet<string> existingLineageIds)

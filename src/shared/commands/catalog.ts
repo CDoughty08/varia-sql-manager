@@ -2140,6 +2140,15 @@ export const commandCatalog = {
     precondition: 'ssisStudioEnabled && ssisSolutionOpen',
     unavailableHint: 'Open an SSIS solution, project, or package to run Semantic Git Diff.',
     menus: [{ menu: 'ssisExplorer.context', group: '4_diff', order: 1, title: 'Compare with Git HEAD / Branch / PR…', mnemonic: 'g', when: "ssisNodeKind == 'solution' || ssisNodeKind == 'project' || ssisNodeKind == 'package' || ssisNodeKind == 'param' || ssisNodeKind == 'script'" }]
+  },
+  // SSIS Studio Opt-in Blueprint Update Check & Semantic Diff Preview (PR 8D).
+  'ssisStudio.checkBlueprintUpdates': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Check for Blueprint Updates…', category: 'Integration Services', icon: 'layers',
+    keywords: ['ssis', 'blueprint', 'update', 'reapply', 'diff', 'template', 'version'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    unavailableHint: 'Open an SSIS solution, project, or package to check for blueprint updates.',
+    menus: [{ menu: 'ssisExplorer.context', group: '4_blueprints', order: 1, title: 'Check for Blueprint Updates…', mnemonic: 'b', when: "ssisNodeKind == 'solution' || ssisNodeKind == 'project' || ssisNodeKind == 'package' || ssisNodeKind == 'blueprint'" }]
   }
 } as const satisfies Record<string, CommandDescriptor>
 

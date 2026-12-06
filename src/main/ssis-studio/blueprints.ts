@@ -2,17 +2,26 @@ import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
 import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import {
+  ssisBlueprintCheckUpdatesSchema,
   ssisBlueprintDeleteSchema,
   ssisBlueprintGetSchema,
   ssisBlueprintInstantiateSchema,
+  ssisBlueprintPreviewReapplySchema,
+  ssisBlueprintReapplySchema,
   ssisBlueprintSaveSchema,
   ssisInsertSharedScriptSchema,
+  type SsisBlueprintCheckUpdatesInput,
+  type SsisBlueprintCheckUpdatesResult,
   type SsisBlueprintDeleteInput,
   type SsisBlueprintDeleteResult,
   type SsisBlueprintGetResult,
   type SsisBlueprintInstantiateInput,
   type SsisBlueprintInstantiateResult,
   type SsisBlueprintListResult,
+  type SsisBlueprintPreviewReapplyInput,
+  type SsisBlueprintPreviewReapplyResult,
+  type SsisBlueprintReapplyInput,
+  type SsisBlueprintReapplyResult,
   type SsisBlueprintSaveInput,
   type SsisBlueprintSaveResult,
   type SsisInsertSharedScriptInput,
@@ -206,6 +215,155 @@ export async function insertSsisSharedScript(
   })
 }
 
+export async function checkSsisBlueprintUpdates(
+  session: SsisStudioSessionService,
+  input?: SsisBlueprintCheckUpdatesInput
+): Promise<SsisBlueprintCheckUpdatesResult> {
+  const ws = await session.getWorkspace()
+  if (ws.kind === 'none') return { instances: [] }
+
+  const solutionRoot = await resolveSolutionRoot(session)
+  if (!solutionRoot) return { instances: [] }
+
+  const packages: {
+    readonly packageId: string
+    readonly packageName: string
+    readonly packagePath: string
+    readonly projectId?: string
+    readonly projectKey?: string
+    readonly projectPath?: string
+  }[] = []
+  let solutionSessionId: string | undefined
+
+  const pushPackage = (pkgId: string, pkgName: string) => {
+    try {
+      const target = session.resolvePackageTarget(pkgId)
+      if (!solutionSessionId && target.solutionSessionId) solutionSessionId = target.solutionSessionId
+      let projectPath: string | undefined
+      if (target.projectId) {
+        try {
+          const projCtx = session.resolveConnectionProject(target.projectId)
+          if (!projCtx.isStandalone) projectPath = projCtx.canonicalPath
+        } catch {
+          // Optional project connections lookup.
+        }
+      }
+      packages.push({
+        packageId: target.packageId,
+        packageName: pkgName,
+        packagePath: target.canonicalPath,
+        ...(target.projectId ? { projectId: target.projectId } : {}),
+        ...(target.projectKey ? { projectKey: target.projectKey } : {}),
+        ...(projectPath ? { projectPath } : {})
+      })
+    } catch {
+      // Skip locked or unavailable package handles.
+    }
+  }
+
+  if (input?.packageId) {
+    const standalone = ws.standalonePackage?.id === input.packageId ? ws.standalonePackage : undefined
+    const projPkg = standalone
+      ?? ws.projects.flatMap(p => p.state === 'loaded' ? p.packages : []).find(p => p.id === input.packageId)
+    pushPackage(input.packageId, projPkg?.name ?? 'Package.dtsx')
+  } else if (ws.kind === 'standalone' && ws.standalonePackage) {
+    pushPackage(ws.standalonePackage.id, ws.standalonePackage.name)
+  } else {
+    for (const proj of ws.projects) {
+      if (proj.state !== 'loaded') continue
+      for (const pkg of proj.packages) {
+        pushPackage(pkg.id, pkg.name)
+      }
+    }
+  }
+
+  if (packages.length === 0) return { instances: [] }
+
+  return session.invokeBackend('ssisStudio.blueprints.checkUpdates', {
+    rootPath: solutionRoot,
+    packages,
+    ...(input?.blueprintName ? { blueprintName: input.blueprintName } : {}),
+    ...(solutionSessionId ? { solutionSessionId } : {})
+  })
+}
+
+export async function previewSsisBlueprintReapply(
+  session: SsisStudioSessionService,
+  input: SsisBlueprintPreviewReapplyInput
+): Promise<SsisBlueprintPreviewReapplyResult> {
+  const target = session.resolvePackageTarget(input.packageId)
+  const solutionRoot = (await resolveSolutionRoot(session)) ?? target.canonicalRoot
+  let projectPath: string | undefined
+  let targetServerVersion = target.targetServerVersion
+  if (target.projectId) {
+    try {
+      const projCtx = session.resolveConnectionProject(target.projectId)
+      if (!projCtx.isStandalone) projectPath = projCtx.canonicalPath
+      targetServerVersion = projCtx.targetServerVersion
+    } catch {
+      // Optional project metadata lookup.
+    }
+  }
+
+  return session.invokeBackend('ssisStudio.blueprints.previewReapply', {
+    rootPath: solutionRoot,
+    packagePath: target.canonicalPath,
+    instanceId: input.instanceId,
+    ...(projectPath ? { projectPath } : {}),
+    ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
+    ...(target.projectKey ? { projectKey: target.projectKey } : {}),
+    ...(targetServerVersion ? { targetServerVersion } : {}),
+    ...(input.namePrefixOverride !== undefined ? { namePrefixOverride: input.namePrefixOverride } : {}),
+    ...(input.connectionBindingOverrides ? { connectionBindingOverrides: input.connectionBindingOverrides } : {}),
+    ...(input.parameterBindingOverrides ? { parameterBindingOverrides: input.parameterBindingOverrides } : {}),
+    ...(input.variableBindingOverrides ? { variableBindingOverrides: input.variableBindingOverrides } : {}),
+    ...(input.inputColumnBindingOverrides ? { inputColumnBindingOverrides: input.inputColumnBindingOverrides } : {})
+  })
+}
+
+export async function reapplySsisBlueprint(
+  session: SsisStudioSessionService,
+  input: SsisBlueprintReapplyInput
+): Promise<SsisBlueprintReapplyResult> {
+  const target = session.resolvePackageTarget(input.packageId)
+  const solutionRoot = (await resolveSolutionRoot(session)) ?? target.canonicalRoot
+  let projectPath: string | undefined
+  let targetServerVersion = target.targetServerVersion
+  if (target.projectId) {
+    try {
+      const projCtx = session.resolveConnectionProject(target.projectId)
+      if (!projCtx.isStandalone) projectPath = projCtx.canonicalPath
+      targetServerVersion = projCtx.targetServerVersion
+    } catch {
+      // Optional project metadata lookup.
+    }
+  }
+
+  const result = await session.invokeBackend('ssisStudio.blueprints.reapply', {
+    rootPath: solutionRoot,
+    packagePath: target.canonicalPath,
+    instanceId: input.instanceId,
+    ...(projectPath ? { projectPath } : {}),
+    ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
+    ...(target.projectKey ? { projectKey: target.projectKey } : {}),
+    ...(targetServerVersion ? { targetServerVersion } : {}),
+    ...(input.namePrefixOverride !== undefined ? { namePrefixOverride: input.namePrefixOverride } : {}),
+    ...(input.cleanGitMode !== undefined ? { cleanGitMode: input.cleanGitMode } : {}),
+    ...(input.connectionBindingOverrides ? { connectionBindingOverrides: input.connectionBindingOverrides } : {}),
+    ...(input.parameterBindingOverrides ? { parameterBindingOverrides: input.parameterBindingOverrides } : {}),
+    ...(input.variableBindingOverrides ? { variableBindingOverrides: input.variableBindingOverrides } : {}),
+    ...(input.inputColumnBindingOverrides ? { inputColumnBindingOverrides: input.inputColumnBindingOverrides } : {})
+  })
+
+  if (result.applied) {
+    session.updatePackageMetadata(target.packageId, {
+      executableCount: result.executableCount,
+      hasLayoutSidecar: true
+    })
+  }
+  return result
+}
+
 export function registerSsisStudioBlueprintsIpc(deps: SsisStudioBlueprintsIpcDeps): void {
   const { ipcMain, trusted, session } = deps
 
@@ -246,4 +404,19 @@ export function registerSsisStudioBlueprintsIpc(deps: SsisStudioBlueprintsIpcDep
     const input = ssisInsertSharedScriptSchema.parse(arg)
     return insertSsisSharedScript(session, input)
   }, 'Could not insert shared script from Solution Library.')
+
+  register('varia:ssis-studio-blueprints-check-updates', async arg => {
+    const input = ssisBlueprintCheckUpdatesSchema.parse(arg ?? {})
+    return checkSsisBlueprintUpdates(session, input)
+  }, 'Could not check for SSIS blueprint updates.')
+
+  register('varia:ssis-studio-blueprints-preview-reapply', async arg => {
+    const input = ssisBlueprintPreviewReapplySchema.parse(arg)
+    return previewSsisBlueprintReapply(session, input)
+  }, 'Could not preview SSIS blueprint update.')
+
+  register('varia:ssis-studio-blueprints-reapply', async arg => {
+    const input = ssisBlueprintReapplySchema.parse(arg)
+    return reapplySsisBlueprint(session, input)
+  }, 'Could not re-apply SSIS blueprint.')
 }
