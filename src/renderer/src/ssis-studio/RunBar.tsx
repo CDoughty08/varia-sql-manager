@@ -34,6 +34,7 @@ export interface RunBarProps {
   readonly disabledReason?: string
   readonly hasPerfMetrics?: boolean
   readonly heatMapEnabled?: boolean
+  readonly perfIsLive?: boolean
   readonly perfSourceLabel?: string
   readonly onToggleHeatMap?: () => void
   readonly onOpenImportSsisDb?: () => void
@@ -138,6 +139,7 @@ export default function RunBar({
   disabledReason,
   hasPerfMetrics = false,
   heatMapEnabled = false,
+  perfIsLive = false,
   perfSourceLabel,
   onToggleHeatMap,
   onOpenImportSsisDb,
@@ -263,18 +265,19 @@ export default function RunBar({
 
     {onToggleHeatMap && <button
       type="button"
-      className={`ui-button ssis-run-btn ssis-heatmap-pill${heatMapEnabled && hasPerfMetrics ? ' is-pressed is-heat-active' : ''}`}
+      className={`ui-button ssis-run-btn ssis-heatmap-pill${heatMapEnabled ? (hasPerfMetrics ? ' is-pressed is-heat-active' : ' is-pressed') : ''}`}
       data-control-variant="secondary"
-      aria-pressed={heatMapEnabled && hasPerfMetrics}
-      disabled={!hasPerfMetrics}
+      aria-pressed={heatMapEnabled}
       title={hasPerfMetrics
         ? `Toggle performance Heat Map overlay on canvas (${perfSourceLabel ?? 'Performance Metrics'})`
-        : 'Run this package locally or import an SSISDB execution run to enable the Heat Map overlay'}
+        : heatMapEnabled
+          ? 'Heat Map armed — metrics will overlay live as soon as the package runs or an SSISDB run is imported'
+          : 'Enable Heat Map overlay (arms live telemetry for the next local run or imported SSISDB run)'}
       onClick={onToggleHeatMap}
     >
       <Icon name="graph-line" />
       <span>Heat Map</span>
-      {hasPerfMetrics && perfSourceLabel && <span className="ssis-sub-tab-count ssis-run-source-badge">{perfSourceLabel}</span>}
+      {hasPerfMetrics && perfSourceLabel && <span className={`ssis-sub-tab-count ssis-run-source-badge${perfIsLive ? ' is-live' : ''}`}>{perfSourceLabel}</span>}
     </button>}
 
     {onOpenImportSsisDb && <button
@@ -470,6 +473,7 @@ export function ExecutionOutputDock({
         >
           <Icon name="graph" />
           <span>Timeline</span>
+          {perfSnapshot?.isLive && <span className="ssis-sub-tab-count is-live">Live</span>}
           {perfSnapshot && perfSnapshot.spans.length > 0 && <span className="ssis-sub-tab-count">{perfSnapshot.spans.length}</span>}
         </button>
       </div>
