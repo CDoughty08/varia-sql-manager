@@ -12,17 +12,20 @@ const reasons: Record<JsonInvalidReason | 'values', string> = {
 export class AppearanceStore {
   private writes: Promise<void> = Promise.resolve()
   constructor(private path: string) {}
-  async load(): Promise<AppearanceLoad> {
-    await this.writes
-    const read = await readJsonFile(this.path, themeLimits.appearanceBytes)
-    if (read.kind === 'missing') return { preference: { ...defaultThemePreference } }
-    if (read.kind === 'ok') {
-      const parsed = themePreferenceSchema.safeParse(read.value)
-      if (parsed.success) return { preference: parsed.data }
-    }
-    await quarantine(this.path)
-    const reason = reasons[read.kind === 'invalid' ? read.reason ?? 'json' : 'values']
-    return { preference: { ...defaultThemePreference }, warning: `Theme preferences were invalid (${reason}) and were reset; the original file was kept.` }
+  load(): Promise<AppearanceLoad> {
+    const next = this.writes.then(async (): Promise<AppearanceLoad> => {
+      const read = await readJsonFile(this.path, themeLimits.appearanceBytes)
+      if (read.kind === 'missing') return { preference: { ...defaultThemePreference } }
+      if (read.kind === 'ok') {
+        const parsed = themePreferenceSchema.safeParse(read.value)
+        if (parsed.success) return { preference: parsed.data }
+      }
+      await quarantine(this.path)
+      const reason = reasons[read.kind === 'invalid' ? read.reason ?? 'json' : 'values']
+      return { preference: { ...defaultThemePreference }, warning: `Theme preferences were invalid (${reason}) and were reset; the original file was kept.` }
+    })
+    this.writes = next.then(() => {}, () => {})
+    return next
   }
   save(preference: ThemePreference): Promise<void> {
     const valid = themePreferenceSchema.parse(preference)

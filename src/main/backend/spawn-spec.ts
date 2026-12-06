@@ -71,13 +71,13 @@ export function resultMemoryEnvironment(limitGiB: unknown): Record<string, strin
   return typeof limitGiB === 'number' && Number.isInteger(limitGiB) && limitGiB > 0 ? { [resultMemoryVariable]: String(Math.min(limitGiB, 1024) * 1024) } : {}
 }
 
+const testHookVariables = new Set(['VARIA_BACKEND_TEST_HOOKS', 'VARIA_RESULT_BUDGET_BYTES', 'VARIA_TEST_FINGERPRINT_FAILS'])
+
 /** The backend honours its test hooks (synthetic results, a budget override, a failing index fingerprint) only when main passes
- *  them: in smoke runs. */
+ *  them: in smoke runs. Case-insensitive removal because spreading `process.env` drops Windows' case-insensitive keys. */
 function withoutTestHooks(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv | undefined {
   if (!env) return undefined
   const copy = { ...env }
-  delete copy.VARIA_BACKEND_TEST_HOOKS
-  delete copy.VARIA_RESULT_BUDGET_BYTES
-  delete copy.VARIA_TEST_FINGERPRINT_FAILS
+  for (const name of Object.keys(copy)) if (testHookVariables.has(name.toUpperCase())) delete copy[name]
   return copy
 }

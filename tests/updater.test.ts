@@ -10,7 +10,7 @@ vi.mock('node:fs/promises', async original => {
   const fs = await original<typeof import('node:fs/promises')>()
   return { ...fs, readdir: (async (...args: Parameters<typeof fs.readdir>) => { listing.calls++; await listing.hold; return fs.readdir(...args) }) as typeof fs.readdir }
 })
-import { classifyUpdateError, httpFailure, StagingBusy, UpdateFailure, Updater, type UpdaterOptions, type UpdateSettings, type UpdateStaging } from '../src/main/updater'
+import { classifyUpdateError, httpFailure, StagingBusy, UpdateFailure, Updater, writeAll, type UpdaterOptions, type UpdateSettings, type UpdateStaging } from '../src/main/updater'
 import { assetFor, compareVersions, legacyAssetKinds, stagedAssetFor, updateFeedUrl, updateLimits, updateManifestSchema, updateStatusText, type UpdateManifest, type UpdateState } from '../src/shared/updates'
 
 const payload = Buffer.from('Varia SQL Manager 1.1.0 installer bytes '.repeat(400))
@@ -678,5 +678,22 @@ describe('Updater, staging the release beside the installation', () => {
     expect(await instance.check(false)).toMatchObject({ status: 'upToDate' })
     await expect.poll(() => calls).toEqual(['remove'])
     expect(held.failure).toBeUndefined()
+  })
+  it('writes every byte across partial writes, fails on zero-byte writes, and uses Windows rename retries', async () => {
+    const written: number[] = []
+    const chunk = new Uint8Array([1, 2, 3, 4, 5, 6, 7])
+    const partialFile = {
+      write: async (buf: Uint8Array, offset = 0, length = buf.byteLength - offset) => {
+        const take = Math.min(3, length)
+        for (let i = 0; i < take; i++) written.push(buf[offset + i]!)
+        return { bytesWritten: take }
+      }
+    }
+    await writeAll(partialFile, chunk)
+    expect(written).toEqual([1, 2, 3, 4, 5, 6, 7])
+    await expect(writeAll({ write: async () => ({ bytesWritten: 0 }) }, chunk)).rejects.toMatchObject({ code: 'disk', detail: 'Short write' })
+    const updaterSource = await readFile(join(__dirname, '..', 'src', 'main', 'updater.ts'), 'utf8')
+    expect(updaterSource).toContain('await writeAll(file, next.value)')
+    expect(updaterSource).toContain('await replaceFile(partial, staged)')
   })
 })

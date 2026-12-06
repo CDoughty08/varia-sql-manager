@@ -85,6 +85,16 @@ describe('appearance preferences file', () => {
     expect(() => store.save({ version: 1, mode: 'dark', darkTheme: '../x', lightTheme: 'varia-light' })).toThrow()
     expect((await store.load()).preference.lightTheme).toBe('harbor')
   })
+  it('serializes concurrent load() calls and saves on a corrupt file without ENOENT or quarantining the new save', async () => {
+    await writeFile(path(), '{broken')
+    const store = new AppearanceStore(path())
+    const next: ThemePreference = { version: 1, mode: 'light', darkTheme: 'varia-dark', lightTheme: 'harbor' }
+    const [first, second] = await Promise.all([store.load(), store.load(), store.save(next)])
+    expect(first.warning).toContain('not valid JSON')
+    expect(second.warning).toBeUndefined()
+    expect((await store.load()).preference).toEqual(next)
+    expect((await readdir(directory)).filter(name => name.includes('.invalid-'))).toHaveLength(1)
+  })
 })
 
 describe('theme folder scan', () => {

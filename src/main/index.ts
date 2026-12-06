@@ -65,6 +65,7 @@ import { ShortcutStore, shortcutHandlers } from './shortcut-store'
 import { effectiveRules } from '../shared/commands/effective'
 import { toPlatform } from '../shared/commands/keybindings'
 import { RecoveryStore, recoveryDiscardSchema, recoveryTakeSchema, recoveryWriteSchema, retentionDays } from './recovery-store'
+import { writePageRecovery } from './recovery-write'
 import { migrateProfile, profileFiles } from './profile-migration'
 import { JobRecordStore, noteJobConnection, profileDeleteJobs } from './job-records'
 import { cancelJobsResultSchema, jobKeySchema, jobLimits, jobsByProject, jobsWithoutTabRequestSchema, restoredJobs, type JobRecord, type RecordedJobsCancel } from '../shared/bigquery/jobs'
@@ -164,6 +165,8 @@ let rendererGeneration = 0
 // The generation of the page the main frame shows. A reload's reset moves `rendererGeneration` as navigation starts, but
 // the page being replaced runs until the next one commits, and what it sends then (an AutoRecover write) is still its own.
 let pageGeneration = 0
+// The outgoing page's file registrations until `did-navigate` commits its replacement (resetRendererState replaces `files` earlier).
+let pageFiles = files
 // Restart SQL Backend while one is pending (a double-click on the banner's Restart) shares it.
 let restarting: Promise<boolean> | undefined
 // The answer to "Workbench not responding", while it waits or shows; repeated closes share it.
@@ -181,12 +184,16 @@ let sessionCheckpoint: SessionCheckpoint | undefined
 const connectionAuthentication = new ConnectionAuthenticationGuard()
 let credentialRequestsPending = () => false
 let connectionOpen: ConnectionOpenService | undefined
+// A packaged smoke run on its debugging port reads no file its profile names (sandbox-guard.ts): every store that
+// keeps file paths, plus BigQuery credentials, refuses profile/env paths.
+const pathsRefused = profilePathsRefused(smokeProfile)
 // BigQuery's credential material (docs/bigquery.md, Authentication): key files by reference, and ADC found and read here.
 const bigQueryKeyFiles = new BigQueryKeyFiles()
 // BigQuery's saved connections (bigquery-connections.json), created with the other stores once the app is ready.
 let bigQueryStore: BigQueryConnectionStore | undefined
 const bigQueryCredentials = new BigQueryCredentials(bigQueryKeyFiles, {
   env: process.env, platform: process.platform, home: homedir(), emulator: bigQueryEmulatorEndpoint({ packaged: app.isPackaged, env: process.env }) !== undefined,
+  pathsRefused,
   sourceConfirmed: async (keyPath, source) => !!bigQueryStore && await bigQueryStore.sourceConfirmed(keyPath, source),
   // The token-file confirmation for gcloud's ADC file: Connect's own question, asked here since no file was picked. Use It is remembered.
   askSource: async (keyPath, source) => {
@@ -216,6 +223,15 @@ const targetedRoleRequest = z.object({
   targetWindow: z.string().refine(name => name === 'main' || anyPopoutWindowName(name) || !!dialogWindowKind(name), 'Invalid target window name.')
 }).strict()
 let closeApproved = false
+// Methods that open connections, run queries/DDL/SSIS/kills or touch BigQuery credentials must not start once close is approved.
+const closeBlockedMethods = new Set([
+  'connections.connect', 'connections.databases', 'connections.changePassword', 'actions.execute',
+  'ssis.execute', 'activity.kill', 'bigquery.account', 'bigquery.projects',
+  'query.execute', 'query.executeMulti', 'query.attach', 'results.remoteQuery'
+])
+function assertOpenForMethod(method: string): void {
+  if (closeApproved && closeBlockedMethods.has(method)) throw new BackendError('BACKEND_UNAVAILABLE', 'The application is closing.')
+}
 // Main asked the page to close (a quit or the window's close button) and the page has not said that its close ended
 // without closing. A page that reloads or crashes first cannot finish it, so it goes to the next page.
 let closePending = false
@@ -241,7 +257,7 @@ const popouts = new PopoutWindows<BrowserWindow>({
   workAreas: () => screen.getAllDisplays().map(display => display.workArea),
   zoomLevel: () => mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.getZoomLevel() : 0,
   setZoomLevel: level => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setZoomLevel(level) },
-  changed: open => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setBackgroundThrottling(open === 0 && process.env.VARIA_SMOKE_TEST !== '1') },
+  changed: open => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setBackgroundThrottling(open === 0 && !testSeams) },
   parent: () => mainWindow ?? undefined,
   parentFocusSeq: () => mainFocusSeq,
   holdClose: () => closePending && !closeApproved && !!mainWindow && !mainWindow.isDestroyed() && rendererCanConfirm(mainWindow),
@@ -269,25 +285,22 @@ let updateTarget: InstallTarget | undefined
 // Smoke runs point updates at their own loopback feed; their install writes a marker instead of running anything.
 const testUpdateFeed = testSeams && /^http:\/\/127\.0\.0\.1:\d{1,5}\/$/.test(process.env.VARIA_TEST_UPDATE_FEED ?? '') ? process.env.VARIA_TEST_UPDATE_FEED : undefined
 // Tests use their own profile so layout checks never modify the user's workspace preferences.
-if (process.env.VARIA_SMOKE_TEST === '1' && process.env.VARIA_TEST_USER_DATA) app.setPath('userData', process.env.VARIA_TEST_USER_DATA)
+if (testSeams && process.env.VARIA_TEST_USER_DATA) app.setPath('userData', process.env.VARIA_TEST_USER_DATA)
 if (smokeProfile) {
   app.setPath('userData', smokeProfile)
   console.error(`Remote debugging is on for a packaged smoke run (${packagedSmokeVariable}=1) on its own profile; saved passwords are locked.`)
 }
 // The main window's place between runs (window-state.ts). Smoke suites open at the default place unless they ask for it
 // (VARIA_TEST_WINDOW_STATE=1), so one suite's resized window never carries into its next launch.
-const windowStateKept = process.env.VARIA_SMOKE_TEST !== '1' || (testSeams && process.env.VARIA_TEST_WINDOW_STATE === '1')
+const windowStateKept = !testSeams || process.env.VARIA_TEST_WINDOW_STATE === '1'
 const windowStates = new WindowStateStore(join(app.getPath('userData'), 'window-state.json'))
 // Read at once, so the first window waits for nothing more than a small file read already done.
 const windowStateRead = windowStateKept ? windowStates.load().catch(() => undefined) : Promise.resolve(undefined)
 let windowTracker = new WindowStateTracker({ platform: process.platform, save: state => windowStates.save(state) })
 // Tools › Options. Constructing it reads nothing; code that acts on a value awaits load(), and current() is for menu titles.
 const settings = new SettingsStore(join(app.getPath('userData'), 'settings.json'), join(app.getPath('userData'), 'scripting-options.json'))
-// A packaged smoke run on its debugging port reads no file its profile names (sandbox-guard.ts): the three stores below
-// that keep file paths hand none out.
-const pathsRefused = profilePathsRefused(smokeProfile)
 // File › Recent Files. macOS's Dock menu follows it, except in smoke runs, which must not add to the user's.
-const systemRecent = process.env.VARIA_SMOKE_TEST === '1' ? undefined : systemRecentDocuments(process.platform, app)
+const systemRecent = testSeams || smokeProfile ? undefined : systemRecentDocuments(process.platform, app)
 const recent = new RecentFilesStore(join(app.getPath('userData'), 'recent-files.json'), { ...systemRecent ? { system: systemRecent } : {}, pathsRefused })
 // AutoRecover's copies of unsaved queries, user-only, in the profile; see recovery-store.ts.
 const recovery = new RecoveryStore(join(app.getPath('userData'), profileFiles.autoRecover.current), { pathsRefused })
@@ -417,7 +430,7 @@ let rendererUnresponsive = false
 // Native context menus on macOS; smoke tests may choose either style on any platform. Either condition shows one: a
 // right-click on an inactive macOS window does not focus it but is input, and VoiceOver's VO+Shift+M is no input but
 // comes from the focused window. Hidden smoke windows are never focused, so their menus need a click or key: no bypass.
-const menuStyle = menuStyleFor(process.platform, process.env)
+const menuStyle = menuStyleFor(process.platform, testSeams ? process.env : {})
 const contextMenus = new ContextMenuPopups<BrowserWindow>({
   style: menuStyle, platform: process.platform, userCanAct: () => (!!mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) || userActivation.recent() || !!popouts.focused() || !!popouts.recent(), build: template => Menu.buildFromTemplate(template),
   title: (id, title) => menuTitle(id, title), rules: shortcutRules
@@ -871,12 +884,12 @@ function createWindow(place: { bounds?: Rectangle; maximized?: boolean } = {}): 
   const placement = place.bounds || !windowStateKept ? undefined : restoredPlacement()
   mainWindow = new BrowserWindow({
     title: 'Varia SQL Manager', width: 1440, height: 960, ...place.bounds, ...placement?.bounds, minWidth: 1024, minHeight: 700,
-    backgroundColor: chrome.backgroundColor, show: process.env.VARIA_SMOKE_TEST !== '1',
+    backgroundColor: chrome.backgroundColor, show: !testSeams,
     ...windowIcon ? { icon: windowIcon } : {},
     titleBarStyle: 'hidden',
     // The header is one --varia-header row; the traffic lights and the window-controls overlay are centred in it.
     ...(process.platform === 'darwin' ? { trafficLightPosition: controls.trafficLights } : { titleBarOverlay: { ...chrome.overlay, height: controls.overlayHeight } }),
-    webPreferences: { preload: join(here, '../preload/index.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: process.env.VARIA_SMOKE_TEST !== '1', additionalArguments: [menuStyleArgument(menuStyle), ...(testSeams ? ['--varia-test-mode'] : []), ...(hotExitAvailable ? [] : ['--varia-no-hot-exit']), ...(followSystemMotion ? ['--varia-follow-system-motion'] : [])],
+    webPreferences: { preload: join(here, '../preload/index.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: !testSeams, additionalArguments: [menuStyleArgument(menuStyle), ...(testSeams ? ['--varia-test-mode'] : []), ...(hotExitAvailable ? [] : ['--varia-no-hot-exit']), ...(followSystemMotion ? ['--varia-follow-system-motion'] : [])],
       // Every build has developer tools, as VS Code does; the page keeps its sandbox, isolation and CSP under them.
       devTools: true }
   })
@@ -889,7 +902,7 @@ function createWindow(place: { bounds?: Rectangle; maximized?: boolean } = {}): 
     if (actual.x !== placed.x || actual.y !== placed.y || actual.width !== placed.width || actual.height !== placed.height) window.setBounds({ x: placed.x, y: placed.y, width: placed.width, height: placed.height })
   }
   // A hidden smoke window stays hidden: maximize() would show it.
-  if (place.maximized || (placement?.maximized && process.env.VARIA_SMOKE_TEST !== '1')) window.maximize()
+  if (place.maximized || (placement?.maximized && !testSeams)) window.maximize()
   if (windowStateKept) windowTracker.track(window, placed?.x !== undefined && placed.y !== undefined ? { x: placed.x, y: placed.y, width: placed.width, height: placed.height } : undefined)
   if (testSeams && placement) Object.assign(globalThis, { __variaWindowPlacement: placement })
   if (process.platform !== 'darwin') {
@@ -902,7 +915,7 @@ function createWindow(place: { bounds?: Rectangle; maximized?: boolean } = {}): 
   }
   window.on('focus', () => { if (mainWindow !== window) return; mainFocusSeq = nextActivationSequence(); mainZSeq = mainFocusSeq })
   // The page may open only its own popout and dialog windows: same-origin about:blank children with Varia's names, on a display.
-  contents.setWindowOpenHandler(details => popouts.open(details, { ...appearance.windowChrome(), show: process.env.VARIA_SMOKE_TEST !== '1' }))
+  contents.setWindowOpenHandler(details => popouts.open(details, { ...appearance.windowChrome(), show: !testSeams }))
   contents.on('did-create-window', (child, details) => popouts.adopt(child, details.frameName))
   // With popouts open the page's own visibility stays visible (no background throttling): main tells it instead.
   const sendHidden = () => { if (!window.isDestroyed()) contents.send('varia:window-hidden', window.isMinimized() || !window.isVisible()) }
@@ -912,6 +925,8 @@ function createWindow(place: { bounds?: Rectangle; maximized?: boolean } = {}): 
   // Chromium's own zoom (Ctrl+wheel, a pinch) in the main window reaches the popouts too.
   contents.on('zoom-changed', () => setImmediate(() => { if (!contents.isDestroyed()) popouts.zoom(contents.getZoomLevel()) }))
   contents.on('will-navigate', event => event.preventDefault())
+  contents.on('will-frame-navigate', event => event.preventDefault())
+  contents.on('will-redirect', event => event.preventDefault())
   mainFocusSeq = 0
   mainZSeq = nextActivationSequence()
   const activation = userActivation = new UserActivation()
@@ -927,7 +942,7 @@ function createWindow(place: { bounds?: Rectangle; maximized?: boolean } = {}): 
   contents.on('did-start-navigation', details => {
     if (details.isMainFrame && !details.isSameDocument && rendererLoaded && details.url === contents.getURL()) resetRendererState({ replacePage: true })
   })
-  contents.on('did-navigate', () => { pageGeneration = rendererGeneration })
+  contents.on('did-navigate', () => { pageGeneration = rendererGeneration; pageFiles = files })
   // The renderer blocks unload only while queries are unsaved or servers are connected. This reload waits; the prompt
   // takes its turn after any open dialog, and Reload starts it again, allowed this time.
   contents.on('will-prevent-unload', event => {
@@ -1094,7 +1109,7 @@ app.whenReady().then(async () => {
   // Read early, but never awaited before the window: the renderer waits at most 1.5 s for it.
   const loaded = settings.load()
   loaded.catch(() => {})
-  backend = new BackendSupervisor(backendSpawnSpec({ packaged: app.isPackaged, root, resourcesPath: process.resourcesPath, platform: process.platform, smokeTest: process.env.VARIA_SMOKE_TEST === '1', env: process.env, locale: app.getSystemLocale(), userData: app.getPath('userData') }), {
+  backend = new BackendSupervisor(backendSpawnSpec({ packaged: app.isPackaged, root, resourcesPath: process.resourcesPath, platform: process.platform, smokeTest: testSeams, env: process.env, locale: app.getSystemLocale(), userData: app.getPath('userData') }), {
     appVersion: app.getVersion(),
     // The backend starts with the result memory limit as it is at each launch: its first launch waits for the settings
     // (a read of one small file). Changes after that go to the running backend (ResultMemoryLimit).
@@ -1117,14 +1132,14 @@ app.whenReady().then(async () => {
     ...liveness
   })
   // Isolated Windows .NET Framework 4.8 SSIS host: stays in Standby (0 MB) until an SSIS Studio operation needs it.
-  ssisHost = new SsisHostSupervisor(ssisHostSpawnSpec({ packaged: app.isPackaged, root, resourcesPath: process.resourcesPath, platform: process.platform, smokeTest: process.env.VARIA_SMOKE_TEST === '1', env: process.env }), {
+  ssisHost = new SsisHostSupervisor(ssisHostSpawnSpec({ packaged: app.isPackaged, root, resourcesPath: process.resourcesPath, platform: process.platform, smokeTest: testSeams, env: process.env }), {
     appVersion: app.getVersion(),
     platform: process.platform,
     trace: !app.isPackaged && process.env.VARIA_IPC_TRACE === '1' ? line => console.error(line) : undefined,
     power: powerMonitor
   })
   // Isolated .NET 11 Roslyn C# script language host: lazy-spawned (0 MB idle until a C# script opens).
-  scriptLang = new ScriptLangSupervisor(scriptLangSpawnSpec({ packaged: app.isPackaged, root, resourcesPath: process.resourcesPath, platform: process.platform, smokeTest: process.env.VARIA_SMOKE_TEST === '1', env: process.env }), {
+  scriptLang = new ScriptLangSupervisor(scriptLangSpawnSpec({ packaged: app.isPackaged, root, resourcesPath: process.resourcesPath, platform: process.platform, smokeTest: testSeams, env: process.env }), {
     appVersion: app.getVersion(),
     trace: !app.isPackaged && process.env.VARIA_IPC_TRACE === '1' ? line => console.error(line) : undefined,
     power: powerMonitor
@@ -1204,7 +1219,7 @@ app.whenReady().then(async () => {
   layouts = new LayoutStore(join(app.getPath('userData'), 'workspace-layouts.json'))
   const inspectorVitals = new InspectorVitalsStore(join(app.getPath('userData'), 'inspector-vitals.json'))
   const connectionStore = new ConnectionStore(join(app.getPath('userData'), profileFiles.connections.current))
-  bigQueryStore = new BigQueryConnectionStore(join(app.getPath('userData'), profileFiles.bigQueryConnections.current), bigQueryKeyFiles)
+  bigQueryStore = new BigQueryConnectionStore(join(app.getPath('userData'), profileFiles.bigQueryConnections.current), bigQueryKeyFiles, undefined, { pathsRefused })
   const history = connectionHistory(connectionStore, bigQueryStore)
   // Remember password: OS-protected ciphertext beside the connections file, read and decrypted only here (saved-passwords.ts).
   // Smoke runs choose a reversible test cipher (test) or a system without a key store (none); every other build uses the operating system's.
@@ -1363,7 +1378,11 @@ app.whenReady().then(async () => {
       const cancel = () => { connectionRequests.cancel([requestId]) }
       signal.addEventListener('abort', cancel, { once: true })
       if (signal.aborted) cancel()
-      try { return await validateOpenedConnection(await backend.request('connections.connect', await withBigQueryCredential(params) as ConnectionOptions, { generation, onSent: load.sent }), generation, handle => backend.request('connections.disconnect', { connectionId: handle.id }, { generation: handle.generation })) }
+      try {
+        const payload = await withBigQueryCredential(params) as ConnectionOptions
+        assertOpenForMethod('connections.connect')
+        return await validateOpenedConnection(await backend.request('connections.connect', payload, { generation, onSent: load.sent }), generation, handle => backend.request('connections.disconnect', { connectionId: handle.id }, { generation: handle.generation }))
+      }
       finally { signal.removeEventListener('abort', cancel); load.end() }
     },
     close: handle => backend.request('connections.disconnect', { connectionId: handle.id }, { generation: handle.generation }),
@@ -1603,7 +1622,7 @@ app.whenReady().then(async () => {
         ? (targeted.targetWindow === 'main' ? { window: main, activation: userActivation } : popouts.byName(targeted.targetWindow))
         : activeWindow()
     if (!target) return
-    const windowFocused = target.window.isFocused() || main.isFocused() || !!popouts.focused() || process.env.VARIA_SMOKE_TEST === '1'
+    const windowFocused = target.window.isFocused() || main.isFocused() || !!popouts.focused() || testSeams
     const recentInput = target.activation.recent() || userActivation.recent() || !!popouts.recent()
     try { runRole(role, target.window, () => windowFocused && recentInput) }
     catch (error) { if (role === 'reload') sessionCheckpoint = undefined; throw error }
@@ -1635,11 +1654,14 @@ app.whenReady().then(async () => {
     }
     try {
       const validated = validateRequest(method, params)
-      if (closeApproved && (['connections.connect', 'connections.databases', 'connections.changePassword', 'actions.execute', 'bigquery.account', 'bigquery.projects'].includes(method) || method === 'query.executeMulti')) throw new BackendError('BACKEND_UNAVAILABLE', 'The application is closing.')
+      assertOpenForMethod(method)
       // A connection goes out on the routes as they stand (Options › Environment › Network), never the ones from before.
-      if (usesNetworkRoutes(method, validated)) await networkProxy.ensure()
+      if (usesNetworkRoutes(method, validated)) {
+        await networkProxy.ensure()
+        assertOpenForMethod(method)
+      }
       if (method === 'connections.connect') {
-        if (closeApproved) throw new BackendError('BACKEND_UNAVAILABLE', 'The application is closing.')
+        assertOpenForMethod(method)
         if (!connectionOpen) throw new Error('The connection owner is unavailable.')
         // Either engine: BigQuery's credential material is added when the owner sends it (withBigQueryCredential).
         const outcome = await connectionOpen.connect(validated as ProviderConnectionOptions, context)
@@ -1654,7 +1676,11 @@ app.whenReady().then(async () => {
           const cancel = () => { connectionRequests.cancel([requestId]) }
           signal.addEventListener('abort', cancel, { once: true })
           if (signal.aborted) cancel()
-          try { return validateResult('connections.databases', await backend.request('connections.databases', await withBigQueryCredential(params) as ConnectionOptions, { onSent: load.sent })) }
+          try {
+            const payload = await withBigQueryCredential(params) as ConnectionOptions
+            assertOpenForMethod('connections.databases')
+            return validateResult('connections.databases', await backend.request('connections.databases', payload, { onSent: load.sent }))
+          }
           finally { signal.removeEventListener('abort', cancel); load.end() }
         })
         if (!outcome.ok) return { ...failure(outcome.error, 'Backend request failed.'), ...(outcome.passwordForgotten ? { passwordForgotten: true as const } : {}), ...(outcome.credentialRejected ? { credentialRejected: true as const } : {}) }
@@ -1667,7 +1693,10 @@ app.whenReady().then(async () => {
           const cancel = () => { connectionRequests.cancel([requestId]) }
           signal.addEventListener('abort', cancel, { once: true })
           if (signal.aborted) cancel()
-          try { return validateResult('connections.changePassword', await backend.request('connections.changePassword', params, { onSent: load.sent })) as RpcMethods['connections.changePassword']['result'] }
+          try {
+            assertOpenForMethod('connections.changePassword')
+            return validateResult('connections.changePassword', await backend.request('connections.changePassword', params, { onSent: load.sent })) as RpcMethods['connections.changePassword']['result']
+          }
           finally { signal.removeEventListener('abort', cancel); load.end() }
         })
         if (!outcome.ok) return { ...failure(outcome.error, 'Password change failed.'), ...(outcome.passwordForgotten ? { passwordForgotten: true as const } : {}), ...(outcome.credentialRejected ? { credentialRejected: true as const } : {}) }
@@ -1678,6 +1707,7 @@ app.whenReady().then(async () => {
         const params = validated as RpcMethods['bigquery.projects']['params']
         // The account line reads itself as the dialog's fields change, so only Browse (bigquery.projects) may ask about a federation token file.
         const credential = await bigQueryCredentials.material(params, { interactive: method === 'bigquery.projects' })
+        assertOpenForMethod(method)
         return { ok: true, value: validateResult(method, await backend.request(method, { ...params, credential })) }
       }
 
@@ -1751,6 +1781,7 @@ app.whenReady().then(async () => {
       let outcome: Settled
       try {
         try {
+          assertOpenForMethod(method)
           if (method === 'actions.execute') bindingMutation = connectionOpen?.beginBindingMutation(validated as RpcMethods['actions.execute']['params'])
           result = await backend.request(method as RpcMethod, prepared.params as never, { ...effectiveQueryId !== undefined ? { onEvent: (queryEvent: import('../shared/contracts').QueryEvent) => { jobs?.event(queryEvent); results.queryEvent(effectiveQueryId, queryEvent) } }
             : load ? { onSent: load.sent, ...progress ? { onActionProgress: progress.event } : {}, ...indexing ? { onIndexProgress: indexing.event } : {} } : {}, ...bindingMutation ? { generation: backend.current?.generation } : named ? { generation: named.generation } : {} })
@@ -1878,13 +1909,15 @@ app.whenReady().then(async () => {
     return answers[response] ?? 'no'
   })
   // AutoRecover. Main adds the path from its own registration of the query's file; nothing is written while AutoRecover is
-  // off (settings that cannot be read leave it on, as Options shows), or once the window is closing.
+  // off (settings that cannot be read leave it on, as Options shows), or once the window is closing or replaced.
   handle('varia:recovery-write', async value => {
-    const request = recoveryWriteSchema.parse(value), generation = pageGeneration
-    const values = (await settings.load().catch(() => ({ values: settings.current() }))).values
-    if (!values['environment.autoRecover.enabled'] || closeApproved) return
-    const file = request.fileId ? files.sessionFile(request.fileId) : undefined
-    await recovery.write({ ...request, ...file }, generation)
+    const request = recoveryWriteSchema.parse(value)
+    await writePageRecovery(recovery, request, {
+      pageGeneration: () => pageGeneration,
+      pageFiles: () => pageFiles,
+      autoRecoverEnabled: async () => (await settings.load().catch(() => ({ values: settings.current() }))).values['environment.autoRecover.enabled'],
+      closeApproved: () => closeApproved
+    })
   })
   handle('varia:recovery-discard', value => recovery.discard(recoveryDiscardSchema.parse(value).ids, pageGeneration))
   handle('varia:recovery-list', () => recovery.list(pageGeneration))
@@ -2087,7 +2120,7 @@ app.whenReady().then(async () => {
     return {
       windows: popouts.windowRects(
         mainWindow && !mainWindow.isDestroyed() ? { window: mainWindow, zSeq: mainZSeq } : undefined,
-        { includeHidden: process.env.VARIA_SMOKE_TEST === '1' }
+        { includeHidden: testSeams }
       ),
       wayland,
       mixedDpi,

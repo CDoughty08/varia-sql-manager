@@ -5,15 +5,18 @@ import { quarantine, readJsonFile, writeJsonAtomic } from './json-file'
 export class LayoutStore {
   private writes: Promise<void> = Promise.resolve()
   constructor(private path: string) {}
-  async load(): Promise<LayoutLoad> {
-    await this.writes
-    const read = await readJsonFile(this.path, maxLayoutStateBytes)
-    if (read.kind === 'missing') return { state: emptyLayoutState() }
-    if (read.kind === 'ok') {
-      try { return { state: parseLayoutState(read.value) } } catch { /* Quarantined below. */ }
-    }
-    await quarantine(this.path)
-    return { state: emptyLayoutState(), warning: 'Saved layout preferences were invalid. The original file was preserved; the default workspace has been restored.' }
+  load(): Promise<LayoutLoad> {
+    const next = this.writes.then(async (): Promise<LayoutLoad> => {
+      const read = await readJsonFile(this.path, maxLayoutStateBytes)
+      if (read.kind === 'missing') return { state: emptyLayoutState() }
+      if (read.kind === 'ok') {
+        try { return { state: parseLayoutState(read.value) } } catch { /* Quarantined below. */ }
+      }
+      await quarantine(this.path)
+      return { state: emptyLayoutState(), warning: 'Saved layout preferences were invalid. The original file was preserved; the default workspace has been restored.' }
+    })
+    this.writes = next.then(() => {}, () => {})
+    return next
   }
   save(value: unknown): Promise<void> {
     const state = parseLayoutState(value)
