@@ -41,6 +41,7 @@ const builtinResolutions: Record<ThemeType, ThemeResolution> = { dark: resolveTh
 const builtinEntries = themeTypes.map((type): CatalogEntry => ({
   summary: { ...builtinThemes[type], source: 'builtin', types: [type], usable: true, errors: 0, warnings: 0 }, resolutions: { [type]: builtinResolutions[type] }, problems: [], problemsOmitted: 0
 }))
+const builtinIds = new Set(builtinEntries.map(entry => entry.summary.id))
 
 function userEntry(file: ThemeFile): CatalogEntry {
   const parsed = file.result.theme, resolutions: CatalogEntry['resolutions'] = {}
@@ -223,7 +224,10 @@ export class AppearanceService {
       warning = `Theme preferences could not be read${detail(error)}; the defaults are used and changes are not saved.`
     }
     const selected = new Set(themeTypes.filter(type => preference.mode === 'system' || preference.mode === type).map(type => preference[slotOf(type)]))
-    const scan = await this.readFolder(id => selected.has(id))
+    // Skip touching the user themes folder on the startup critical path when only built-in themes are selected;
+    // the full catalogue loads asynchronously via scan() after the window is created.
+    const needsUserTheme = [...selected].some(id => !builtinIds.has(id))
+    const scan: ThemeScan = needsUserTheme ? await this.readFolder(id => selected.has(id)) : { themes: [], problems: [], files: 0 }
     this.preference = preference
     this.writable = writable
     this.setCatalogue(scan)

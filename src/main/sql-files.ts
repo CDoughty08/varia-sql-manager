@@ -329,7 +329,7 @@ export class SqlFileStore {
         }
       }
     } finally {
-      if (temporaryCreated) await rm(temporaryPath, { force: true })
+      if (temporaryCreated && !replaced) await rm(temporaryPath, { force: true })
       if (!replaced && restore !== undefined) await chmod(target, restore).catch(() => {})
     }
     const file: SqlFile = { id: existing?.id ?? randomUUID(), name: basename(path), path, encoding, readOnly: false }

@@ -44,10 +44,13 @@ export function connectionLibrary(deps: ConnectionLibraryDeps) {
   }
   return {
     async load(): Promise<ConnectionLibraryView & { warning?: string; passwordStorage: SecretStorageState; passwordWarning?: string; bigQuery: BigQueryLibraryView; bigQueryUnreadable?: true }> {
-      const { library, warning } = await deps.connections.load()
-      const { bigQuery, bigQueryWarning, bigQueryUnreadable } = await bigQueryView()
+      const [{ library, warning }, { bigQuery, bigQueryWarning, bigQueryUnreadable }, passwordStorage] = await Promise.all([
+        deps.connections.load(),
+        bigQueryView(),
+        deps.savedPasswords.state()
+      ])
       const warnings = [warning, bigQueryWarning].filter(Boolean).join(' ')
-      return { ...await view(library), passwordStorage: await deps.savedPasswords.state(), bigQuery, ...(warnings ? { warning: warnings } : {}), ...bigQueryUnreadable ? { bigQueryUnreadable } : {} }
+      return { ...await view(library), passwordStorage, bigQuery, ...(warnings ? { warning: warnings } : {}), ...bigQueryUnreadable ? { bigQueryUnreadable } : {} }
     },
     /**
      * Save. With `rememberPassword`, the typed password is remembered under the saved entry only when a check signed in

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { connectionAutoReconnectSchema, connectionEnvironmentInputSchema, connectionKey, connectionLibrarySchema, connectionProfileInputSchema, matchingAlias, savedConnection, type ConnectionEnvironmentInput, type ConnectionLibrary, type ConnectionProfile, type ConnectionProfileInput } from '../shared/connections'
 import type { ConnectionOptions } from '../shared/contracts'
-import { quarantine, readJsonFile, writeJsonAtomic } from './json-file'
+import { fileFingerprint, quarantine, readJsonFileWithFingerprint, sameFingerprint, writeJsonAtomicWithFingerprint, type FileFingerprint } from './json-file'
 
 const limit = 2_000_000
 export const connectionLibraryLimit = limit
@@ -35,14 +35,30 @@ export class ConnectionStore {
   /** The file was quarantined this run: the library read since is not the one the user had, so nothing keyed by its entry
    *  ids (remembered passwords) may be pruned against it until the next start, when the user may have restored the file. */
   private quarantined = false
+  /** Stat-validated in-memory copy so unchanged reads avoid reopening, re-parsing, and re-validating disk JSON. */
+  private cached: { fingerprint: FileFingerprint; library: ConnectionLibrary } | undefined
   constructor(private path: string, private now: () => Date = () => new Date()) {}
   private async read(): Promise<{ library: ConnectionLibrary; warning?: string; trusted: boolean }> {
-    const read = await readJsonFile(this.path, limit)
-    if (read.kind === 'missing') return { library: { version: 1, profiles: [] }, trusted: !this.quarantined }
+    if (this.cached) {
+      const current = await fileFingerprint(this.path)
+      if (current && sameFingerprint(current, this.cached.fingerprint)) {
+        return { library: structuredClone(this.cached.library), trusted: !this.quarantined }
+      }
+    }
+    const read = await readJsonFileWithFingerprint(this.path, limit)
+    if (read.kind === 'missing') {
+      const library: ConnectionLibrary = { version: 1, profiles: [] }
+      this.cached = { fingerprint: read.fingerprint, library: structuredClone(library) }
+      return { library, trusted: !this.quarantined }
+    }
     if (read.kind === 'ok') {
       const parsed = connectionLibrarySchema.safeParse(read.value)
-      if (parsed.success) return { library: parsed.data, trusted: !this.quarantined }
+      if (parsed.success) {
+        this.cached = { fingerprint: read.fingerprint, library: structuredClone(parsed.data) }
+        return { library: parsed.data, trusted: !this.quarantined }
+      }
     }
+    this.cached = undefined
     await quarantine(this.path)
     this.quarantined = true
     return { library: { version: 1, profiles: [] }, warning: 'The saved connection library was invalid. Its original file was preserved.', trusted: false }
@@ -57,7 +73,14 @@ export class ConnectionStore {
       const { library } = await this.read()
       const value = update(library)
       const valid = connectionLibrarySchema.parse(library)
-      await writeJsonAtomic(this.path, valid, limit, 'Too many saved connections.')
+      let fingerprint: FileFingerprint | undefined
+      try {
+        fingerprint = await writeJsonAtomicWithFingerprint(this.path, valid, limit, 'Too many saved connections.')
+      } catch (error) {
+        this.cached = undefined
+        throw error
+      }
+      this.cached = fingerprint ? { fingerprint, library: structuredClone(valid) } : undefined
       return { library: valid, value }
     })
     this.writes = next.catch(() => {})

@@ -7,7 +7,7 @@ import {
   type BigQueryConnectionProfile, type BigQueryLibraryFile, type BigQueryLibraryView, type BigQueryProfileInput, type BigQueryStarredProjectsView, type BigQueryStoredProfile
 } from '../shared/bigquery-connections'
 import type { BigQueryConnectionOptions } from '../shared/contracts'
-import { quarantine, readJsonFile, writeJsonAtomic } from './json-file'
+import { fileFingerprint, quarantine, readJsonFileWithFingerprint, sameFingerprint, writeJsonAtomicWithFingerprint, type FileFingerprint } from './json-file'
 import type { BigQueryKeyFiles } from './bigquery-credentials'
 
 const limit = 2_000_000
@@ -160,6 +160,8 @@ export class BigQueryConnectionStore {
   private writes: Promise<unknown> = Promise.resolve()
   /** Retained when an internal startup read (e.g. starred projects) quarantines an invalid library so the Connect dialog still surfaces the recovery warning. */
   private pendingWarning: string | undefined
+  /** Stat-validated in-memory copy so unchanged reads avoid reopening, re-parsing, and re-validating disk JSON. */
+  private cached: { fingerprint: FileFingerprint; library: BigQueryLibraryFile } | undefined
   constructor(
     private readonly path: string,
     private readonly keyFiles: BigQueryKeyFiles,
@@ -167,41 +169,72 @@ export class BigQueryConnectionStore {
     private readonly options: { readonly pathsRefused?: boolean } = {}
   ) {}
 
+  private sanitize(library: BigQueryLibraryFile): BigQueryLibraryFile {
+    if (!this.options.pathsRefused) return library
+    // Packaged smoke runs never trust key file paths or confirmed federation token sources planted in their profile.
+    const profiles = library.profiles.map(({ keyPath: _keyPath, ...profile }) => profile)
+    const { keptKeyFiles: _kept, confirmedSources: _confirmed, ...rest } = library
+    return { ...rest, profiles }
+  }
+
+  private rememberKeyFiles(library: BigQueryLibraryFile): void {
+    for (const kept of library.keptKeyFiles ?? []) this.keyFiles.remember(kept.reference, kept.keyPath)
+    for (const profile of library.profiles) if (profile.options.keyFile && profile.keyPath) this.keyFiles.remember(profile.options.keyFile, profile.keyPath)
+  }
+
+  private setCached(library: BigQueryLibraryFile, fingerprint: FileFingerprint | undefined): void {
+    this.cached = fingerprint ? { fingerprint, library: structuredClone(this.sanitize(library)) } : undefined
+  }
+
   private async read(): Promise<{ library: BigQueryLibraryFile; warning?: string; migrated?: boolean }> {
-    const read = await readJsonFile(this.path, limit)
+    if (this.cached) {
+      const current = await fileFingerprint(this.path)
+      if (current && sameFingerprint(current, this.cached.fingerprint)) {
+        if (!this.options.pathsRefused) this.rememberKeyFiles(this.cached.library)
+        return { library: structuredClone(this.cached.library) }
+      }
+    }
+    const read = await readJsonFileWithFingerprint(this.path, limit)
     let library: BigQueryLibraryFile | undefined
+    let fingerprint: FileFingerprint | undefined
     let migrated = false
-    if (read.kind === 'missing') library = empty()
-    else if (read.kind === 'ok') {
+    if (read.kind === 'missing') {
+      library = empty()
+      fingerprint = read.fingerprint
+    } else if (read.kind === 'ok') {
       const legacy = migrateLegacyLibrary(read.value)
       migrated = legacy.migrated
       const parsed = bigQueryLibraryFileSchema.safeParse(legacy.value)
-      if (parsed.success) library = parsed.data
+      if (parsed.success) {
+        library = parsed.data
+        fingerprint = read.fingerprint
+      }
     }
     if (!library) {
+      this.cached = undefined
       await quarantine(this.path)
       const warning = 'The saved BigQuery connections were invalid. Their original file was preserved.'
       this.pendingWarning = warning
       return { library: empty(), warning }
     }
     if (this.options.pathsRefused) {
-      // Packaged smoke runs never trust key file paths or confirmed federation token sources planted in their profile.
-      const profiles = library.profiles.map(({ keyPath: _keyPath, ...profile }) => profile)
-      const { keptKeyFiles: _kept, confirmedSources: _confirmed, ...rest } = library
-      return { library: { ...rest, profiles }, ...migrated ? { migrated: true } : {} }
+      const sanitized = this.sanitize(library)
+      if (fingerprint && !migrated) this.cached = { fingerprint, library: structuredClone(sanitized) }
+      else this.cached = undefined
+      return { library: sanitized, ...migrated ? { migrated: true } : {} }
     }
     // A path this platform cannot use (a Windows path read on Linux or macOS) makes the file invalid too, rather than
     // failing every later read.
-    try {
-      for (const kept of library.keptKeyFiles ?? []) this.keyFiles.remember(kept.reference, kept.keyPath)
-      for (const profile of library.profiles) if (profile.options.keyFile && profile.keyPath) this.keyFiles.remember(profile.options.keyFile, profile.keyPath)
-    }
+    try { this.rememberKeyFiles(library) }
     catch {
+      this.cached = undefined
       await quarantine(this.path)
       const warning = 'The saved BigQuery connections were invalid. Their original file was preserved.'
       this.pendingWarning = warning
       return { library: empty(), warning }
     }
+    if (fingerprint && !migrated) this.cached = { fingerprint, library: structuredClone(library) }
+    else this.cached = undefined
     return { library, ...migrated ? { migrated: true } : {} }
   }
 
@@ -264,7 +297,13 @@ export class BigQueryConnectionStore {
       // Persist the stripped pre-upgrade library inside the same serialized slot so concurrent callers see the migrated state and never race on quarantine.
       if (result.migrated) {
         const valid = bigQueryLibraryFileSchema.parse(result.library)
-        try { await writeJsonAtomic(this.path, valid, limit, 'Too many saved BigQuery connections.') } catch { /* Best-effort migration persistence. */ }
+        try {
+          const fingerprint = await writeJsonAtomicWithFingerprint(this.path, valid, limit, 'Too many saved BigQuery connections.')
+          this.setCached(valid, fingerprint)
+        } catch {
+          this.cached = undefined
+          /* Best-effort migration persistence. */
+        }
         return { library: valid, ...result.warning ? { warning: result.warning } : {} }
       }
       return { library: result.library, ...result.warning ? { warning: result.warning } : {} }
@@ -298,7 +337,14 @@ export class BigQueryConnectionStore {
       const value = update(library)
       const valid = bigQueryLibraryFileSchema.parse(library)
       if (!migrated && !flushedPending && unchanged?.(value)) return { library: valid, value }
-      await writeJsonAtomic(this.path, valid, limit, 'Too many saved BigQuery connections.')
+      let fingerprint: FileFingerprint | undefined
+      try {
+        fingerprint = await writeJsonAtomicWithFingerprint(this.path, valid, limit, 'Too many saved BigQuery connections.')
+      } catch (error) {
+        this.cached = undefined
+        throw error
+      }
+      this.setCached(valid, fingerprint)
       for (const [targetId, projects] of pendingSnapshot) {
         const current = this.pendingTargetProjects.get(targetId)
         if (!current) continue
