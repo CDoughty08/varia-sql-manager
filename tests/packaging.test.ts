@@ -2,8 +2,16 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { spawnSync } from 'node:child_process'
 import { readdirSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { asarProblems, bareImports, builtScripts, isReadyToRun, readAsar, readyToRunAssemblies } from '../scripts/packaged-contents.mjs'
+// @ts-expect-error The script is plain JavaScript without declarations.
+import { mergeDualApphosts } from '../scripts/package-prepare.mjs'
+
+const { parseDirectoryBuildProps } = createRequire(import.meta.url)('../build/backend-tfm.cjs') as {
+  parseDirectoryBuildProps: () => { netTfm: string; netVersion: string; netMajor: number; scriptSdkTfm: string }
+}
+const backendTfms = parseDirectoryBuildProps()
 
 /** An archive as electron-builder writes one: the header's size, the JSON header (both Chromium pickles), then the files. */
 function asar(files: Record<string, string>): Buffer {
@@ -104,11 +112,12 @@ describe('Packaging (issue #163)', () => {
     expect(rids).toEqual(['linux-x64', 'osx-arm64', 'win-x64'])
     expect(/<RuntimeIdentifiers>([^<]+)<\/RuntimeIdentifiers>/.exec(project)?.[1].split(';').sort()).toEqual(rids)
     const lock = JSON.parse(await readFile('backend/Varia.Backend/packages.lock.json', 'utf8'))
-    for (const rid of rids) expect(Object.keys(lock.dependencies), rid).toContain(`net11.0/${rid}`)
+    for (const rid of rids) expect(Object.keys(lock.dependencies), rid).toContain(`${backendTfms.netTfm}/${rid}`)
     // Without locked mode, the RID's restore re-resolves packages silently instead of using the lock file.
     const prepare = await readFile('scripts/package-prepare.mjs', 'utf8')
     expect(pack).toContain('node scripts/package-prepare.mjs --rid ${{ inputs.rid }}')
-    expect(prepare).toContain('dotnet publish backend/Varia.Backend/Varia.Backend.csproj -c Release -r ${rid} --self-contained true -p:RestoreLockedMode=true -o artifacts/release-backend')
+    expect(prepare).toContain('dotnet publish backend/Varia.Backend/Varia.Backend.csproj -c Release -r ${rid} --self-contained true -p:RestoreLockedMode=true -o ${stagingBackendDir}')
+    expect(prepare).toContain('dotnet publish backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj -c Release -r ${rid} --self-contained true -p:RestoreLockedMode=true -o ${stagingLangHostDir}')
     expect(readyToRunAssemblies).toContain('Varia.Backend.dll')
     // CI's Linux benchmarks publish the same way on every pull request and hand it to the node bench, which fails unless
     // those assemblies are ReadyToRun (tests/bench/backend.bench.ts).
@@ -122,13 +131,146 @@ describe('Packaging (issue #163)', () => {
   it('tells ReadyToRun assemblies from IL-only ones, as the packaged smoke test reads the backend', () => {
     // The shared framework ships ReadyToRun; its reference pack is IL only.
     const runtimes = spawnSync('dotnet', ['--list-runtimes'], { encoding: 'utf8' }).stdout
-    const [, version, folder] = /^Microsoft\.NETCore\.App (10\.\S+) \[(.+)\]$/m.exec(runtimes) ?? []
+    const runtimePattern = new RegExp(`^Microsoft\\.NETCore\\.App (${backendTfms.netMajor}\\.\\S+) \\[(.+)\\]$`, 'm')
+    const [, version, folder] = runtimePattern.exec(runtimes) ?? []
     expect(version, runtimes).toBeDefined()
     const shared = join(folder, version)
     expect(isReadyToRun(join(shared, 'System.Text.Json.dll'))).toBe(true)
     const refs = join(dirname(dirname(folder)), 'packs', 'Microsoft.NETCore.App.Ref')
-    const ref = join(refs, readdirSync(refs).filter(name => name.startsWith('11.')).sort().at(-1)!, 'ref', 'net11.0', 'System.Text.Json.dll')
+    const ref = join(refs, readdirSync(refs).filter(name => name.startsWith(`${backendTfms.netMajor}.`)).sort().at(-1)!, 'ref', backendTfms.netTfm, 'System.Text.Json.dll')
     expect(isReadyToRun(ref)).toBe(false)
     expect(isReadyToRun(join(shared, 'Microsoft.NETCore.App.deps.json'))).toBe(false)
+  })
+  it('isolates Windows Varia.SsisHost (.NET Framework 4.8 x64) with zero Microsoft.SqlServer compile refs and wires packaging', async () => {
+    const project = await readFile('backend/Varia.SsisHost/Varia.SsisHost.csproj', 'utf8')
+    const slnx = await readFile('Varia.SsisHost.slnx', 'utf8')
+    const mainSlnx = await readFile('Varia.SqlManager.slnx', 'utf8')
+    expect(slnx).toContain('backend/Varia.SsisHost/Varia.SsisHost.csproj')
+    expect(slnx).toContain('backend/Varia.SsisHost.Tests/Varia.SsisHost.Tests.csproj')
+    expect(mainSlnx).not.toContain('Varia.SsisHost')
+    expect(project).toContain('<TargetFramework>net48</TargetFramework>')
+    expect(project).toContain('<PlatformTarget>x64</PlatformTarget>')
+    expect(project).toContain('<ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>')
+    expect(project).toContain('<RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>')
+    expect(project).toContain('<TreatWarningsAsErrors>true</TreatWarningsAsErrors>')
+    expect(project.replace(/<!--[\s\S]*?-->/g, '')).not.toMatch(/Microsoft\.SqlServer/i)
+    const testProject = await readFile('backend/Varia.SsisHost.Tests/Varia.SsisHost.Tests.csproj', 'utf8')
+    expect(testProject).toContain('<ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>')
+    expect(testProject.replace(/<!--[\s\S]*?-->/g, '')).not.toMatch(/Microsoft\.SqlServer/i)
+    const builder = await readFile('electron-builder.yml', 'utf8')
+    expect(builder).toContain('from: artifacts/ssis-host')
+    expect(builder).toContain('to: ssis-host')
+    const smoke = await readFile('scripts/packaged-smoke.mjs', 'utf8')
+    expect(smoke).toContain("resolve(resources, 'ssis-host', 'Varia.SsisHost.exe')")
+  })
+  it('isolates Varia.Ssis.ScriptLangHost with zero shared ProjectReferences, IL-only Roslyn, and en-only satellites', async () => {
+    const project = await readFile('backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj', 'utf8')
+    const mainSlnx = await readFile('Varia.SqlManager.slnx', 'utf8')
+    expect(mainSlnx).toContain('backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj')
+    expect(project).toContain('<TargetFramework>$(VariaNetTargetFramework)</TargetFramework>')
+    expect(project).toContain('<PublishReadyToRun>false</PublishReadyToRun>')
+    expect(project).toContain('<SatelliteResourceLanguages>en</SatelliteResourceLanguages>')
+    expect(project).toContain('<RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>')
+    expect(project).toContain(`<EnableRuntimePackDownload Condition="'$(RuntimeIdentifier)' == ''">false</EnableRuntimePackDownload>`)
+    expect(project).toContain(`<EnableAppHostPackDownload Condition="'$(RuntimeIdentifier)' == ''">false</EnableAppHostPackDownload>`)
+    const stripped = project.replace(/<!--[\s\S]*?-->/g, '')
+    expect(stripped).not.toContain('<ProjectReference')
+    expect(stripped).not.toContain('InternalsVisibleTo')
+    const smoke = await readFile('scripts/packaged-smoke.mjs', 'utf8')
+    expect(smoke).toContain('Varia.Ssis.ScriptLangHost.dll')
+    const appimage = await readFile('scripts/appimage-check.mjs', 'utf8')
+    expect(appimage).toContain('resources/backend/Varia.Ssis.ScriptLangHost')
+  })
+  it('merges staged dual apphosts deterministically while preserving R2R binaries and failing loudly on DLL version or hash conflicts', async () => {
+    await mkdir('artifacts', { recursive: true })
+    directory = await mkdtemp(join(resolve('artifacts'), 'dual-merge-test-'))
+    const backendDir = join(directory, 'staging-backend')
+    const langHostDir = join(directory, 'staging-langhost')
+    const outputDir = join(directory, 'release-backend')
+    await mkdir(join(langHostDir, 'en'), { recursive: true })
+    await mkdir(backendDir, { recursive: true })
+
+    const makeDeps = (pkgVersion: string, asmVersion: string, projectName: string) => ({
+      runtimeTarget: { name: '.NETCoreApp,Version=v11.0/win-x64' },
+      targets: {
+        '.NETCoreApp,Version=v11.0/win-x64': {
+          [`${projectName}/1.0.0`]: { runtime: { [`${projectName}.dll`]: {} } },
+          [`Shared.Pkg/${pkgVersion}`]: { runtime: { 'lib/net11.0/Shared.Pkg.dll': { assemblyVersion: asmVersion, fileVersion: asmVersion } } }
+        }
+      },
+      libraries: {
+        [`${projectName}/1.0.0`]: { type: 'project' },
+        [`Shared.Pkg/${pkgVersion}`]: { type: 'package' }
+      }
+    })
+
+    await writeFile(join(backendDir, 'Varia.Backend.exe'), 'backend-exe')
+    await writeFile(join(backendDir, 'Varia.Backend.dll'), 'backend-r2r')
+    await writeFile(join(backendDir, 'Varia.Backend.deps.json'), JSON.stringify(makeDeps('1.0.0', '1.0.0.0', 'Varia.Backend')))
+    await writeFile(join(backendDir, 'Shared.Pkg.dll'), 'SHARED-R2R-BINARY')
+    await writeFile(join(backendDir, 'coreclr.dll'), 'IDENTICAL-NATIVE-CORECLR')
+
+    await writeFile(join(langHostDir, 'Varia.Ssis.ScriptLangHost.exe'), 'langhost-exe')
+    await writeFile(join(langHostDir, 'Varia.Ssis.ScriptLangHost.dll'), 'langhost-il')
+    await writeFile(join(langHostDir, 'Varia.Ssis.ScriptLangHost.deps.json'), JSON.stringify(makeDeps('1.0.0', '1.0.0.0', 'Varia.Ssis.ScriptLangHost')))
+    await writeFile(join(langHostDir, 'Shared.Pkg.dll'), 'SHARED-IL-ONLY-BINARY')
+    await writeFile(join(langHostDir, 'coreclr.dll'), 'IDENTICAL-NATIVE-CORECLR')
+    await writeFile(join(langHostDir, 'Microsoft.CodeAnalysis.CSharp.dll'), 'roslyn-il')
+    await writeFile(join(langHostDir, 'en', 'Microsoft.CodeAnalysis.CSharp.resources.dll'), 'roslyn-en')
+
+    // Happy path: identical versions merge cleanly and preserve Varia.Backend's R2R binary (never overwritten by IL-only).
+    const summary = mergeDualApphosts({ backendDir, langHostDir, outputDir, rid: 'win-x64' })
+    expect(summary.langHostUniqueFiles).toBe(5)
+    expect(await readFile(join(outputDir, 'Shared.Pkg.dll'), 'utf8')).toBe('SHARED-R2R-BINARY')
+    expect(await readFile(join(outputDir, 'Microsoft.CodeAnalysis.CSharp.dll'), 'utf8')).toBe('roslyn-il')
+    expect(await readFile(join(outputDir, 'en', 'Microsoft.CodeAnalysis.CSharp.resources.dll'), 'utf8')).toBe('roslyn-en')
+
+    // Conflict 1: package/assembly version mismatch in .deps.json fails loudly.
+    await writeFile(join(langHostDir, 'Varia.Ssis.ScriptLangHost.deps.json'), JSON.stringify(makeDeps('2.0.0', '2.0.0.0', 'Varia.Ssis.ScriptLangHost')))
+    expect(() => mergeDualApphosts({ backendDir, langHostDir, outputDir, rid: 'win-x64' })).toThrow(/Dual-apphost \.deps\.json conflict[\s\S]*Shared\.Pkg/)
+
+    // Restore matching deps, then test Conflict 2: differing SHA-256 hash on an unverified overlapping binary fails loudly.
+    await writeFile(join(langHostDir, 'Varia.Ssis.ScriptLangHost.deps.json'), JSON.stringify(makeDeps('1.0.0', '1.0.0.0', 'Varia.Ssis.ScriptLangHost')))
+    await writeFile(join(langHostDir, 'coreclr.dll'), 'MISMATCHED-NATIVE-CORECLR')
+    expect(() => mergeDualApphosts({ backendDir, langHostDir, outputDir, rid: 'win-x64' })).toThrow(/Dual-apphost file collision[\s\S]*coreclr\.dll/)
+  })
+  it('isolates Tier B Varia.Ssis.ScriptSdk (single-source modern .NET, zero NuGet deps) and Varia.Ssis.ScriptProxyShim (net472, zero SSIS refs) and wires offline resources/ssis-sdk packaging', async () => {
+    const sdkCsproj = await readFile('backend/Varia.Ssis.ScriptSdk/Varia.Ssis.ScriptSdk.csproj', 'utf8')
+    const shimCsproj = await readFile('backend/Varia.Ssis.ScriptProxyShim/Varia.Ssis.ScriptProxyShim.csproj', 'utf8')
+    const mainSlnx = await readFile('Varia.SqlManager.slnx', 'utf8')
+    const hostSlnx = await readFile('Varia.SsisHost.slnx', 'utf8')
+
+    expect(mainSlnx).toContain('backend/Varia.Ssis.ScriptSdk/Varia.Ssis.ScriptSdk.csproj')
+    expect(mainSlnx).toContain('backend/Varia.Ssis.ScriptProxyShim/Varia.Ssis.ScriptProxyShim.csproj')
+    expect(hostSlnx).toContain('backend/Varia.Ssis.ScriptProxyShim/Varia.Ssis.ScriptProxyShim.csproj')
+
+    const sdkStripped = sdkCsproj.replace(/<!--[\s\S]*?-->/g, '')
+    expect(sdkStripped).toContain('<TargetFramework>$(VariaScriptSdkTargetFramework)</TargetFramework>')
+    expect(backendTfms.scriptSdkTfm).toBe(backendTfms.netTfm)
+    expect(sdkStripped).toContain('<ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>')
+    expect(sdkStripped).toContain('<RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>')
+    expect(sdkStripped).not.toContain('<PackageReference')
+
+    const shimStripped = shimCsproj.replace(/<!--[\s\S]*?-->/g, '')
+    expect(shimStripped).toContain('<TargetFramework>net472</TargetFramework>')
+    expect(shimStripped).toContain('<ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>')
+    expect(shimStripped).toContain('<RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>')
+    // Pin the metapackage (not .net472 directly) so Linux/macOS locked restores match Windows without NU1004.
+    expect(shimStripped).toContain('Include="Microsoft.NETFramework.ReferenceAssemblies"')
+    expect(shimStripped).not.toMatch(/Microsoft\.SqlServer/i)
+
+    const builder = await readFile('electron-builder.yml', 'utf8')
+    expect(builder).toContain('from: artifacts/ssis-sdk')
+    expect(builder).toContain('to: ssis-sdk')
+    expect(builder).toContain('Varia.Ssis.ScriptSdk.nupkg')
+    expect(builder).toContain('Varia.Ssis.ScriptProxyShim.dll')
+
+    const smoke = await readFile('scripts/packaged-smoke.mjs', 'utf8')
+    expect(smoke).toContain("resolve(resources, 'ssis-sdk', 'Varia.Ssis.ScriptSdk.nupkg')")
+    expect(smoke).toContain("resolve(resources, 'ssis-sdk', 'Varia.Ssis.ScriptProxyShim.dll')")
+
+    const appimage = await readFile('scripts/appimage-check.mjs', 'utf8')
+    expect(appimage).toContain('resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg')
+    expect(appimage).toContain('resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll')
   })
 })

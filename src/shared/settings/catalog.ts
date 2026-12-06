@@ -10,6 +10,7 @@ import { connectionSettings } from './connections'
 import { documentSettings } from './documents'
 import { environmentSettings } from './environment'
 import { integrationServicesSettings } from './integration-services'
+import { ssisStudioSettings } from './ssis-studio'
 import { liveDataSettings } from './live-data'
 import { objectExplorerSettings, scriptingSettingPrefix } from './object-explorer'
 import { settingPages as pages } from './pages'
@@ -38,6 +39,7 @@ const settingAreas = [
   liveDataSettings,
   activityMonitorSettings,
   integrationServicesSettings,
+  ssisStudioSettings,
   updateSettings,
   networkSettings,
   bigQuerySettings

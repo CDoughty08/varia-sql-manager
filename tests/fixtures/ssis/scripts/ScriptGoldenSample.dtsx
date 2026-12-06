@@ -1,0 +1,355 @@
+<?xml version="1.0" encoding="utf-8"?>
+<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+  DTS:refId="Package"
+  DTS:CreationDate="1/1/2026 12:00:00 AM"
+  DTS:CreationName="Microsoft.Package"
+  DTS:CreatorComputerName="VARIA-FIXTURE"
+  DTS:CreatorName="VARIA\FixtureAuthor"
+  DTS:DTSID="{11111111-2222-3333-4444-555555555555}"
+  DTS:ExecutableType="Microsoft.Package"
+  DTS:LastModifiedProductVersion="17.0.1000.7"
+  DTS:LocaleID="1033"
+  DTS:ObjectName="ScriptGoldenSample"
+  DTS:ProtectionLevel="0"
+  DTS:VersionGUID="{66666666-7777-8888-9999-AAAAAAAAAAAA}">
+  <DTS:Property
+    DTS:Name="PackageFormatVersion">8</DTS:Property>
+  <DTS:Variables>
+    <DTS:Variable
+      DTS:CreationName=""
+      DTS:DTSID="{10000001-0000-0000-0000-000000000001}"
+      DTS:IncludeInDebugDump="6789"
+      DTS:Namespace="User"
+      DTS:ObjectName="BatchId">
+      <DTS:VariableValue
+        DTS:DataType="3">42</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable
+      DTS:CreationName=""
+      DTS:DTSID="{10000001-0000-0000-0000-000000000002}"
+      DTS:IncludeInDebugDump="2345"
+      DTS:Namespace="User"
+      DTS:ObjectName="OutputPath">
+      <DTS:VariableValue
+        DTS:DataType="8">C:\Temp\out.csv</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable
+      DTS:CreationName=""
+      DTS:DTSID="{10000001-0000-0000-0000-000000000003}"
+      DTS:IncludeInDebugDump="6789"
+      DTS:Namespace="User"
+      DTS:ObjectName="ProcessedRows">
+      <DTS:VariableValue
+        DTS:DataType="3">0</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable
+      DTS:CreationName=""
+      DTS:DTSID="{10000001-0000-0000-0000-000000000004}"
+      DTS:IncludeInDebugDump="6789"
+      DTS:Namespace="User"
+      DTS:ObjectName="RunTimestamp">
+      <DTS:VariableValue
+        DTS:DataType="7">1/1/2026 12:00:00 AM</DTS:VariableValue>
+    </DTS:Variable>
+  </DTS:Variables>
+  <DTS:Executables>
+    <DTS:Executable
+      DTS:refId="Package\Format Payload"
+      DTS:CreationName="Microsoft.ScriptTask"
+      DTS:DTSID="{20000001-0000-0000-0000-000000000001}"
+      DTS:ExecutableType="Microsoft.ScriptTask"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Format Payload"
+      DTS:ThreadHint="0">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <ScriptProject
+          Name="ST_a1b2c3d4e5f60718293a4b5c6d7e8f90"
+          VSTAMajorVersion="17"
+          VSTAMinorVersion="0"
+          Language="CSharp"
+          ReadOnlyVariables="User::BatchId,User::OutputPath"
+          ReadWriteVariables="User::ProcessedRows">
+          <ProjectItem
+            Name="Properties\AssemblyInfo.cs"
+            Encoding="UTF8"><![CDATA[using System.Reflection;
+[assembly: AssemblyTitle("ST_a1b2c3d4e5f60718293a4b5c6d7e8f90")]
+]]></ProjectItem>
+          <ProjectItem
+            Name="ScriptMain.cs"
+            Encoding="UTF8"><![CDATA[using System;
+namespace ST_a1b2c3d4e5f60718293a4b5c6d7e8f90
+{
+    public partial class ScriptMain : Microsoft.SqlServer.Dts.Tasks.ScriptTask.VSTARTScriptObjectModelBase
+    {
+        public void Main()
+        {
+            Dts.Variables["User::ProcessedRows"].Value = 1;
+            Dts.TaskResult = (int)Microsoft.SqlServer.Dts.Runtime.DTSExecResult.Success;
+        }
+    }
+}
+]]></ProjectItem>
+          <BinaryItem
+            Name="ST_a1b2c3d4e5f60718293a4b5c6d7e8f90">VmFyaWFTY3JpcHRUYXNrQmlu</BinaryItem>
+        </ScriptProject>
+      </DTS:ObjectData>
+    </DTS:Executable>
+    <DTS:Executable
+      DTS:refId="Package\Transform Orders"
+      DTS:CreationName="Microsoft.Pipeline"
+      DTS:DTSID="{20000001-0000-0000-0000-000000000002}"
+      DTS:ExecutableType="Microsoft.Pipeline"
+      DTS:LocaleID="-1"
+      DTS:ObjectName="Transform Orders"
+      DTS:TaskContact="Performs high-performance data extraction, transformation and loading;Microsoft Corporation; Microsoft SQL Server; (C) Microsoft Corporation; All Rights Reserved;http://www.microsoft.com/sql/support/default.asp;1">
+      <DTS:Variables />
+      <DTS:ObjectData>
+        <pipeline
+          version="1">
+          <components>
+            <component
+              refId="Package\Transform Orders\Customer Source"
+              componentClassID="Microsoft.ManagedComponentHost"
+              contactInfo="Includes and runs custom script code.;Microsoft Corporation; Microsoft SQL Server; All Rights Reserved;14"
+              description="Script source component emitting sample customer columns."
+              name="Customer Source"
+              version="14">
+              <properties>
+                <property
+                  dataType="System.String"
+                  description="Stores the source code of the component"
+                  isArray="true"
+                  name="SourceCode"
+                  state="cdata">
+                  <arrayElements
+                    arrayElementCount="2">
+                    <arrayElement
+                      dataType="System.String"><![CDATA[main.cs]]></arrayElement>
+                    <arrayElement
+                      dataType="System.String"><![CDATA[using System;
+public class ScriptMain : UserComponent
+{
+    public override void CreateNewOutputRows() {}
+}
+]]></arrayElement>
+                  </arrayElements>
+                </property>
+                <property
+                  dataType="System.String"
+                  description="Stores the binary representation of the component"
+                  isArray="true"
+                  name="BinaryCode"
+                  state="cdata">
+                  <arrayElements
+                    arrayElementCount="0" />
+                </property>
+                <property
+                  dataType="System.String"
+                  name="VSTAProjectName"
+                  typeConverter="NOTBROWSABLE">SC_11111111222233334444555566667777</property>
+                <property
+                  dataType="System.String"
+                  name="ScriptLanguage"
+                  typeConverter="Microsoft.SqlServer.VSTAHosting.ScriptingLanguages">CSharp</property>
+                <property
+                  dataType="System.String"
+                  name="ReadOnlyVariables"
+                  UITypeEditor="Microsoft.DataTransformationServices.Controls.ScriptUIVariablePickerDlg"></property>
+                <property
+                  dataType="System.String"
+                  name="ReadWriteVariables"
+                  UITypeEditor="Microsoft.DataTransformationServices.Controls.ScriptUIWriteableVariablePickerDlg"></property>
+                <property
+                  dataType="System.String"
+                  isArray="true"
+                  name="BreakpointCollection"
+                  typeConverter="NOTBROWSABLE">
+                  <arrayElements
+                    arrayElementCount="0" />
+                </property>
+                <property
+                  dataType="System.String"
+                  name="MetadataChecksum140"
+                  typeConverter="NOTBROWSABLE"></property>
+                <property
+                  dataType="System.String"
+                  name="UserComponentTypeName">Microsoft.ScriptComponentHost</property>
+              </properties>
+              <outputs>
+                <output
+                  refId="Package\Transform Orders\Customer Source.Outputs[Output 0]"
+                  name="Output 0">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Transform Orders\Customer Source.Outputs[Output 0].Columns[CustomerId]"
+                      dataType="i4"
+                      lineageId="Package\Transform Orders\Customer Source.Outputs[Output 0].Columns[CustomerId]"
+                      name="CustomerId" />
+                    <outputColumn
+                      refId="Package\Transform Orders\Customer Source.Outputs[Output 0].Columns[CustomerName]"
+                      dataType="wstr"
+                      length="128"
+                      lineageId="Package\Transform Orders\Customer Source.Outputs[Output 0].Columns[CustomerName]"
+                      name="CustomerName" />
+                  </outputColumns>
+                  <externalMetadataColumns />
+                </output>
+              </outputs>
+            </component>
+            <component
+              refId="Package\Transform Orders\Normalize Customer"
+              componentClassID="Microsoft.ManagedComponentHost"
+              contactInfo="Includes and runs custom script code.;Microsoft Corporation; Microsoft SQL Server; All Rights Reserved;14"
+              description="Includes and runs custom script code."
+              name="Normalize Customer"
+              version="14">
+              <properties>
+                <property
+                  dataType="System.String"
+                  description="Stores the source code of the component"
+                  isArray="true"
+                  name="SourceCode"
+                  state="cdata">
+                  <arrayElements
+                    arrayElementCount="6">
+                    <arrayElement
+                      dataType="System.String"><![CDATA[main.cs]]></arrayElement>
+                    <arrayElement
+                      dataType="System.String"><![CDATA[using System;
+public class ScriptMain : UserComponent
+{
+    public override void Input0_ProcessInputRow(Input0Buffer Row)
+    {
+        if (!Row.CustomerName_IsNull)
+        {
+            Row.NormalizedName = Row.CustomerName.Trim().ToUpperInvariant();
+        }
+    }
+}
+]]></arrayElement>
+                    <arrayElement
+                      dataType="System.String"><![CDATA[ComponentWrapper.cs]]></arrayElement>
+                    <arrayElement
+                      dataType="System.String"><![CDATA[public class UserComponent : Microsoft.SqlServer.Dts.Pipeline.ScriptComponent {}
+]]></arrayElement>
+                    <arrayElement
+                      dataType="System.String"><![CDATA[BufferWrapper.cs]]></arrayElement>
+                    <arrayElement
+                      dataType="System.String"><![CDATA[public class Input0Buffer : Microsoft.SqlServer.Dts.Pipeline.ScriptBuffer {}
+]]></arrayElement>
+                  </arrayElements>
+                </property>
+                <property
+                  dataType="System.String"
+                  description="Stores the binary representation of the component"
+                  isArray="true"
+                  name="BinaryCode"
+                  state="cdata">
+                  <arrayElements
+                    arrayElementCount="2">
+                    <arrayElement
+                      dataType="System.String"><![CDATA[bin\SC_0123456789abcdef0123456789abcdef.dll]]></arrayElement>
+                    <arrayElement
+                      dataType="System.String"><![CDATA[VmFyaWFTY3JpcHRDb21wQmlu]]></arrayElement>
+                  </arrayElements>
+                </property>
+                <property
+                  dataType="System.String"
+                  description="Specifies the name of the Microsoft Visual Studio Tools for Applications project. Project names must be unique within a package."
+                  name="VSTAProjectName"
+                  typeConverter="NOTBROWSABLE">SC_0123456789abcdef0123456789abcdef</property>
+                <property
+                  dataType="System.String"
+                  description="Specifies the programming language used by the script."
+                  name="ScriptLanguage"
+                  typeConverter="Microsoft.SqlServer.VSTAHosting.ScriptingLanguages">CSharp</property>
+                <property
+                  dataType="System.String"
+                  description="Specifies a comma-separated list of read-only variables."
+                  name="ReadOnlyVariables"
+                  UITypeEditor="Microsoft.DataTransformationServices.Controls.ScriptUIVariablePickerDlg">User::BatchId</property>
+                <property
+                  dataType="System.String"
+                  description="Specifies a comma-separated list of read/write variables."
+                  name="ReadWriteVariables"
+                  UITypeEditor="Microsoft.DataTransformationServices.Controls.ScriptUIWriteableVariablePickerDlg">User::ProcessedRows</property>
+                <property
+                  dataType="System.String"
+                  description="List of breakpoints present on the script."
+                  isArray="true"
+                  name="BreakpointCollection"
+                  typeConverter="NOTBROWSABLE">
+                  <arrayElements
+                    arrayElementCount="0" />
+                </property>
+                <property
+                  dataType="System.String"
+                  description="Checksum to match component metedata against compiled codes."
+                  name="MetadataChecksum140"
+                  typeConverter="NOTBROWSABLE"></property>
+                <property
+                  dataType="System.String"
+                  name="UserComponentTypeName">Microsoft.ScriptComponentHost</property>
+              </properties>
+              <inputs>
+                <input
+                  refId="Package\Transform Orders\Normalize Customer.Inputs[Input 0]"
+                  hasSideEffects="true"
+                  name="Input 0">
+                  <inputColumns>
+                    <inputColumn
+                      refId="Package\Transform Orders\Normalize Customer.Inputs[Input 0].Columns[CustomerId]"
+                      cachedDataType="i4"
+                      cachedName="CustomerId"
+                      lineageId="Package\Transform Orders\Customer Source.Outputs[Output 0].Columns[CustomerId]"
+                      name="CustomerId"
+                      usageType="readOnly" />
+                    <inputColumn
+                      refId="Package\Transform Orders\Normalize Customer.Inputs[Input 0].Columns[CustomerName]"
+                      cachedDataType="wstr"
+                      cachedLength="128"
+                      cachedName="CustomerName"
+                      lineageId="Package\Transform Orders\Customer Source.Outputs[Output 0].Columns[CustomerName]"
+                      name="CustomerName"
+                      usageType="readWrite" />
+                  </inputColumns>
+                  <externalMetadataColumns />
+                </input>
+              </inputs>
+              <outputs>
+                <output
+                  refId="Package\Transform Orders\Normalize Customer.Outputs[Output 0]"
+                  name="Output 0"
+                  synchronousInputId="Package\Transform Orders\Normalize Customer.Inputs[Input 0]">
+                  <outputColumns>
+                    <outputColumn
+                      refId="Package\Transform Orders\Normalize Customer.Outputs[Output 0].Columns[NormalizedName]"
+                      dataType="wstr"
+                      length="128"
+                      lineageId="Package\Transform Orders\Normalize Customer.Outputs[Output 0].Columns[NormalizedName]"
+                      name="NormalizedName" />
+                    <outputColumn
+                      refId="Package\Transform Orders\Normalize Customer.Outputs[Output 0].Columns[ProcessedAt]"
+                      dataType="dbTimeStamp2"
+                      lineageId="Package\Transform Orders\Normalize Customer.Outputs[Output 0].Columns[ProcessedAt]"
+                      name="ProcessedAt"
+                      scale="7" />
+                  </outputColumns>
+                  <externalMetadataColumns />
+                </output>
+              </outputs>
+            </component>
+          </components>
+          <paths>
+            <path
+              refId="Package\Transform Orders.Paths[Output 0]"
+              endId="Package\Transform Orders\Normalize Customer.Inputs[Input 0]"
+              name="Output 0"
+              startId="Package\Transform Orders\Customer Source.Outputs[Output 0]" />
+          </paths>
+        </pipeline>
+      </DTS:ObjectData>
+    </DTS:Executable>
+  </DTS:Executables>
+</DTS:Executable>

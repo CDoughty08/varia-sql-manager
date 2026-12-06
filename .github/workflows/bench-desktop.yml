@@ -41,7 +41,7 @@ jobs:
         with:
           global-json-file: global.json
           cache: true
-          cache-dependency-path: backend/Varia.Backend/packages.lock.json
+          cache-dependency-path: backend/**/packages.lock.json
       - run: npm ci --no-audit --no-fund
       - name: Build the app and the Release backend
         id: build

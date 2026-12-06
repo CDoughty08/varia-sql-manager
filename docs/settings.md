@@ -444,9 +444,9 @@ Sections: **New monitors**, **Thresholds** (When the overview tiles warn).
 
 ### SQL Server Integration Services
 
-How Varia follows the SSIS Catalog (SSISDB) as it changes. Not in SSMS.
+How Varia follows the SSIS Catalog (SSISDB) as it changes, and SSIS Studio workspace options. Not in SSMS.
 
-Sections: **Object Explorer**, **Operations** (The Operations view of the SSIS Catalog), **Run history** (The run history chart on a package's runs and on a run's page).
+Sections: **Object Explorer**, **Operations** (The Operations view of the SSIS Catalog), **Run history** (The run history chart on a package's runs and on a run's page), **SSIS Studio** (Authoring, scripting, and packaging Integration Services projects inside Varia).
 
 | Section | Setting key | Label | Type and bounds | Default | SSMS default | Platforms | Applies | What it changes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -459,6 +459,7 @@ Sections: **Object Explorer**, **Operations** (The Operations view of the SSIS C
 | Run history | `integrationServices.runHistoryRuns` | Runs a package's run history shows | One of `20` (20), `50` (50), `100` (100), `all` (All) | 50 |  | All | At once | How many of a package's newest runs its run history chart and tiles cover. All is every run the package page lists (at most 1,000). The chart's Runs control changes it too. A run's page always compares the run with the package's 29 runs before it. Not in SSMS. |
 | Run history | `integrationServices.runHistoryExpanded` | Expand the run history on a run's page | Boolean | True |  | All | At once | Whether a run's page shows the run history chart, or folds it to one line with the run's outcome against the median. Its chevron changes it for every run page. Not in SSMS. |
 | Run history | `integrationServices.runTasksExpanded` | Expand the tasks on a run's page | Boolean | True |  | All | At once | Whether a run's page shows the task timeline, or folds it to one line with where the run failed. Its chevron changes it for every run page. Not in SSMS. |
+| SSIS Studio | `ssisStudio.enabled` | Enable SSIS Studio workspace | Boolean | True |  | All | At once | Shows the SQL Workbench and SSIS Studio workspace switcher in the title bar so you can design, script, build, and deploy Integration Services solutions alongside live SQL connections. Not in SSMS. |
 
 ## Storage
 
@@ -493,4 +494,4 @@ Sections: **Object Explorer**, **Operations** (The Operations view of the SSIS C
 | `searchChars` | 256 | Characters in the Options search box |
 | `warningLabels` | 3 | Setting labels a salvage warning names before "and N more" |
 
-A patch holds at most one entry per setting (211 today).
+A patch holds at most one entry per setting (212 today).

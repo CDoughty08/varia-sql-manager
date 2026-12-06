@@ -56,6 +56,10 @@ import { searchContribution } from '../contributions/search'
 import ResultsWorker from '../results/results.worker.ts?worker'
 import { GridStats } from '../grid/stats'
 import { PaneService } from '../services/panes'
+import { WorkspaceService } from '../services/workspace'
+import { workspaceContribution } from '../contributions/workspace'
+import { SsisStudioService } from '../ssis-studio/SsisStudioService'
+import { ssisStudioContribution } from '../contributions/ssis-studio'
 import { EditorGroupService } from '../services/editor-groups'
 import { ExplorerService } from '../explorer/ExplorerService'
 import { ServerDropService } from '../editor-groups/server-drop'
@@ -260,6 +264,10 @@ export interface Workbench extends Disposable {
   /** The query editor's editor groups (docs/editor-groups.md). */
   readonly editorGroups: EditorGroupService
   readonly panes: PaneService
+  /** Active workspace root (`'sql'` or `'ssis'`) and SQL-hidden visibility for lossless workspace switching. */
+  readonly workspace: WorkspaceService
+  /** Local SSIS Studio solution/project tree, Workspace Trust, OS-encrypted vault modals, and dirty close guard. */
+  readonly ssisStudio: SsisStudioService
   /** Object Explorer's tree: its nodes, loads, selection, and context keys. */
   readonly explorer: ExplorerService
   /** Object Explorer's live status chips: one background live view per connected server while the pane shows. */
@@ -398,7 +406,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const connectionTargets = new ConnectionTargetService()
   let connectionRestored!: () => void
   const connectionReady = new Promise<void>(resolve => { connectionRestored = resolve })
-  const events = new EventBus(), connections = new ConnectionService(connectionTargets), editorOptions = new EditorOptionsService(settings), shellOptions = new ShellOptionsService(settings), panes = new PaneService()
+  const events = new EventBus(), connections = new ConnectionService(connectionTargets), editorOptions = new EditorOptionsService(settings), shellOptions = new ShellOptionsService(settings), panes = new PaneService(), workspace = new WorkspaceService({ settings }), ssisStudio = new SsisStudioService(api, workspace, events)
   // Group by Schema follows its setting (the toolbar button and the palette flip it).
   const groupBySchema = { get: () => settings.get('objectExplorer.groupBySchema'), subscribe: settings.subscribe }
   // Smoke runs (followSystemMotion) reduce motion whenever their emulated media asks, whatever the setting says; they
@@ -438,7 +446,9 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const mainPage = eitherHidden(documentPage(document), mainWindowPage(api))
   const resultVisibility = new ResultVisibilityService({
     send: params => api.setResultVisibility(params), generation: () => resultClient.backendGeneration, onGeneration: listener => resultClient.onGeneration(listener),
-    onBackendState: listener => api.onBackendState(listener), backendState: () => api.getBackendState(), onLayout: listener => panes.subscribe(listener), mainPage, mainWindow: window
+    onBackendState: listener => api.onBackendState(listener), backendState: () => api.getBackendState(),
+    onLayout: listener => { const stopPanes = panes.subscribe(listener), stopWorkspace = workspace.subscribe(listener); return () => { stopPanes(); stopWorkspace() } },
+    mainPage, mainWindow: window
   })
   const retainedPlans = new RetainedPlansService()
   // Sorts, filters and value lists of results windowed in BigQuery, each after its estimate and the cost prompts (the cost
@@ -472,7 +482,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const resultMemory = new MemoryUsageService(resultClient, 'results', events)
   const indexMemory = new MemoryUsageService(resultClient, 'index')
   // The backend caps live views per server it reaches; a typed name is the closest this side knows.
-  const live = new LiveService({ client: resultClient, settings, page: mainPage, schedule: callback => { frame(callback) }, serverOf: id => connections.get(id)?.server.trim().toLowerCase() })
+  const live = new LiveService({ client: resultClient, settings, page: mainPage, workspaceHidden: workspace.sqlHidden, schedule: callback => { frame(callback) }, serverOf: id => connections.get(id)?.server.trim().toLowerCase() })
   const explorerStatus = new ExplorerStatusService({ live, connections, panes, settings, schedule: callback => { frame(callback) } })
   // A database's menu follows its live state (Take Offline greys once a sample shows it offline), not only its listing.
   const explorerRuntime = explorer.useStatus(explorerStatus)
@@ -521,6 +531,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const files = new FileService(documents, queries, api, {
     autoReload: () => settings.getSnapshot().values['environment.documents.autoReload'],
+    ssisDirty: ssisStudio.dirtyCloseGuard,
     // The strict workspace keeps target identity and intent, never passwords or runtime transport/session handles.
     hotExit: (final = true, cache) => {
       if (!api.hotExit) return
@@ -574,6 +585,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const longRuns = new LongRunService({ api })
   // The Agent node's Start, Stop and Restart grey while one of them runs on its server (agentServiceRules' busy).
   const explorerLongRuns = explorer.useLongRuns(longRuns)
+  const ssisLongRuns = ssisStudio.useLongRuns(longRuns)
   const disconnectPrompts = new DisconnectPromptService()
   const disconnectCoordinator = createDisconnectCoordinator({
     connectionTargets, documents, queries, files, longRuns, api, prompts: disconnectPrompts,
@@ -796,6 +808,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     backend,
     editorOptions,
     panes,
+    workspace,
+    ssisStudio: ssisStudio.context,
     shell: shellOptions,
     quickInput: quickInput.visibility,
     explorer: explorer.context,
@@ -858,6 +872,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     menubarRect: id => document.getElementById('menubar-' + id)?.getBoundingClientRect(), targets: menuTargets, editorCaret: () => editorCaret(documents, monaco),
     modalContains: element => openModal()?.contains(element) ?? false, style: api.menuStyle, api })
   const keybindings = new KeybindingService({ platform, commands, context, modalOpen, menus,
+    workspace: () => windows.active() !== window ? 'sql' : workspace.active,
     keyArgs: command => { const tabId = actsOnTab(command) ? editorGroups.focusedDocument() : undefined; return tabId ? { tabId } : undefined }, // Peek's editor waits for a chord's second key after Ctrl+K as a query's does (folding works there; the bridge's chords do not).
     editorHasTextFocus: () => {
       const activeDoc = windows.activeDocument()
@@ -957,6 +972,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     serverDrop,
     editorGroups,
     panes,
+    workspace,
+    ssisStudio,
     explorer,
     explorerStatus,
     ssisTree,
@@ -1096,6 +1113,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       agentTree.dispose()
       explorerRuntime.dispose()
       explorerLongRuns.dispose()
+      ssisLongRuns.dispose()
       explorerStatus.dispose()
       live.dispose()
       resultVisibility.dispose()
@@ -1137,6 +1155,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       editorStatus.dispose()
       inputMode.dispose()
       panes.dispose()
+      ssisStudio.dispose()
+      workspace.dispose()
       editorGroups.dispose()
       resultSelection.dispose()
       peek.dispose()
@@ -1153,6 +1173,8 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     }
   }
   const contributions = [
+    workspaceContribution({ commands, workspace }),
+    ssisStudioContribution({ commands, ssisStudio }),
     queryContribution(workbench, api),
     filesContribution(workbench, api),
     editorContribution(workbench),

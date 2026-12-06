@@ -1,0 +1,135 @@
+using System;
+using System.IO;
+using System.Reflection;
+
+namespace Varia.SsisHost.Runtime;
+
+/// <summary>
+/// Runtime reflection helpers for SSIS Data Flow pipeline COM RCWs (<c>System.__ComObject</c> for
+/// <c>MainPipe</c>, <c>IDTSComponentMetaData100</c>, <c>CManagedComponentWrapper</c>,
+/// <c>IDTSOutput100</c>, <c>IDTSOutputColumn100</c>, <c>IDTSCustomProperty100</c>) as well as
+/// normal CLR mocks used in offline tests. Zero compile-time <c>Microsoft.SqlServer.*</c> references.
+/// </summary>
+internal static class DtsPipelineComReflector
+{
+    internal sealed class PipelineWrapInterfaces
+    {
+        public PipelineWrapInterfaces(Assembly? assembly)
+        {
+            Assembly = assembly;
+            MainPipe = assembly?.GetType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.MainPipe", throwOnError: false);
+            ComponentMetaData = assembly?.GetType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.IDTSComponentMetaData100", throwOnError: false);
+            Output = assembly?.GetType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.IDTSOutput100", throwOnError: false);
+            OutputColumn = assembly?.GetType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.IDTSOutputColumn100", throwOnError: false);
+            CustomProperty = assembly?.GetType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.IDTSCustomProperty100", throwOnError: false);
+            ManagedComponentWrapper = assembly?.GetType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.CManagedComponentWrapper", throwOnError: false)
+                ?? assembly?.GetType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.IDTSDesigntimeComponent100", throwOnError: false);
+        }
+
+        public Assembly? Assembly { get; }
+        public Type? MainPipe { get; }
+        public Type? ComponentMetaData { get; }
+        public Type? Output { get; }
+        public Type? OutputColumn { get; }
+        public Type? CustomProperty { get; }
+        public Type? ManagedComponentWrapper { get; }
+    }
+
+    public static Assembly? TryLoadCompanionAssembly(string simpleName, string band)
+    {
+        foreach (var entry in WindowsManagedDtsLocator.SupportedBands)
+        {
+            if (!string.Equals(entry.Band, band, StringComparison.Ordinal)) continue;
+            var strongName = $"{simpleName}, Version={entry.AssemblyVersion}, Culture=neutral, PublicKeyToken={WindowsManagedDtsLocator.PublicKeyToken}";
+            try { return Assembly.Load(new AssemblyName(strongName)); }
+            catch (Exception ex) when (ex is FileNotFoundException || ex is FileLoadException || ex is BadImageFormatException)
+            {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    public static PipelineWrapInterfaces TryLoadPipelineWrap(string band) =>
+        new(TryLoadCompanionAssembly("Microsoft.SqlServer.DTSPipelineWrap", band));
+
+    public static object? ReadProperty(object target, string propertyName, Type? comInterfaceHint = null)
+    {
+        if (target is null) return null;
+
+        var direct = target.GetType().GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance);
+        if (direct is not null) return direct.GetValue(target);
+
+        if (comInterfaceHint is not null)
+        {
+            var prop = FindInterfaceProperty(comInterfaceHint, propertyName);
+            if (prop is not null)
+            {
+                try { return prop.GetValue(target); } catch { }
+            }
+        }
+
+        try
+        {
+            return target.GetType().InvokeMember(propertyName, BindingFlags.GetProperty | BindingFlags.Public | BindingFlags.Instance, null, target, null);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static MethodInfo? FindMethod(object target, string methodName, Type[] argTypes, Type? comInterfaceHint = null)
+    {
+        if (target is null) return null;
+
+        var direct = target.GetType().GetMethod(methodName, BindingFlags.Public | BindingFlags.Instance, null, argTypes, null);
+        if (direct is not null) return direct;
+
+        if (comInterfaceHint is not null)
+        {
+            var ifaceMethod = FindInterfaceMethod(comInterfaceHint, methodName, argTypes);
+            if (ifaceMethod is not null) return ifaceMethod;
+        }
+
+        return null;
+    }
+
+    public static object? InvokeMethod(object target, string methodName, Type[] argTypes, object?[]? args, Type? comInterfaceHint = null)
+    {
+        var method = FindMethod(target, methodName, argTypes, comInterfaceHint);
+        if (method is not null)
+            return method.Invoke(target, args);
+
+        return target.GetType().InvokeMember(
+            methodName,
+            BindingFlags.InvokeMethod | BindingFlags.Public | BindingFlags.Instance,
+            null,
+            target,
+            args);
+    }
+
+    private static PropertyInfo? FindInterfaceProperty(Type iface, string propertyName)
+    {
+        var prop = iface.GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance);
+        if (prop is not null) return prop;
+        foreach (var parent in iface.GetInterfaces())
+        {
+            prop = parent.GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance);
+            if (prop is not null) return prop;
+        }
+        return null;
+    }
+
+    private static MethodInfo? FindInterfaceMethod(Type iface, string methodName, Type[] argTypes)
+    {
+        var method = iface.GetMethod(methodName, BindingFlags.Public | BindingFlags.Instance, null, argTypes, null);
+        if (method is not null) return method;
+        foreach (var parent in iface.GetInterfaces())
+        {
+            method = parent.GetMethod(methodName, BindingFlags.Public | BindingFlags.Instance, null, argTypes, null);
+            if (method is not null) return method;
+        }
+        return null;
+    }
+}

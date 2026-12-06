@@ -23,6 +23,7 @@ using Varia.Backend.Plans;
 using Varia.Backend.Search;
 using Varia.Backend.Scripting;
 using Varia.Backend.Ssis;
+using Varia.Backend.SsisStudio;
 
 namespace Varia.Backend;
 
@@ -44,6 +45,29 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "bigquery.account", "bigquery.projects", "bigquery.connectionProjects", "bigquery.dryRun", "bigquery.properties", "bigquery.indexEstimate", "agent.profile", "agent.historyMessage", "agent.errorLogs", "agent.counterValues", "results.remoteQuery",
         "query.attach", "bigquery.endIdleSessions", "bigquery.cancelJobs", "bigquery.jobs.get", "bigquery.jobs.cancel", "bigquery.resetSessionDefaults", "bigquery.setDefaultDataset",
         "results.diffSeek", "language.parse", "language.lookup", "language.hydrate", "explorer.indexStore.configure", "explorer.indexStore.clear", "explorer.index.setMemoryLimit",
+        "ssisStudio.openSolution", "ssisStudio.openProject", "ssisStudio.createProject", "ssisStudio.closeSolution",
+        "ssisStudio.loadProject", "ssisStudio.unloadProject", "ssisStudio.unlockProject", "ssisStudio.openStandalonePackage",
+        "ssisStudio.setSecret",
+        "ssisStudio.scripts.inspect", "ssisStudio.scripts.extract", "ssisStudio.scripts.stageTierA",
+        "ssisStudio.scripts.finalizeTierA", "ssisStudio.scripts.stageTierB", "ssisStudio.scripts.finalizeTierB",
+        "ssisStudio.scripts.discoverRefs", "ssisStudio.scripts.indexShared", "ssisStudio.scripts.scanContract",
+        "ssisStudio.scripts.updateBindings", "ssisStudio.scripts.detach",
+        "ssisStudio.getProjectParams", "ssisStudio.saveProjectParams", "ssisStudio.getPackageVariables", "ssisStudio.savePackageVariables", "ssisStudio.evaluateExpression",
+        "ssisStudio.listConnections", "ssisStudio.saveConnection", "ssisStudio.deleteConnection",
+        "ssisStudio.moveConnectionScope", "ssisStudio.testConnection",
+        "ssisStudio.loadPackageGraph", "ssisStudio.savePackageGraph", "ssisStudio.savePackageLayout",
+        "ssisStudio.readPackageXml", "ssisStudio.applyPackageXml",
+        "ssisStudio.loadDataFlow", "ssisStudio.saveDataFlow", "ssisStudio.refreshMetadata",
+        "ssisStudio.planSchemaPropagation", "ssisStudio.applySchemaPropagation",
+        "ssisStudio.buildIspac", "ssisStudio.diffDeploy", "ssisStudio.deployProject", "ssisStudio.importProject",
+        "ssisStudio.diagnostics.lintPackage", "ssisStudio.diagnostics.buildValidationProjectStream", "ssisStudio.diagnostics.readValidationProjectStreamChunk",
+        "ssisStudio.search.query", "ssisStudio.search.references",
+        "ssisStudio.envMatrix.load", "ssisStudio.envMatrix.generateSyncScript", "ssisStudio.envMatrix.applySync",
+        "ssisStudio.blueprints.list", "ssisStudio.blueprints.get", "ssisStudio.blueprints.save",
+        "ssisStudio.blueprints.instantiate", "ssisStudio.blueprints.delete", "ssisStudio.blueprints.insertSharedScript",
+        "ssisStudio.blueprints.checkUpdates", "ssisStudio.blueprints.previewReapply", "ssisStudio.blueprints.reapply",
+        "ssisStudio.diff.stageBegin", "ssisStudio.diff.stageChunk", "ssisStudio.diff.stageAbort", "ssisStudio.diff.semantic",
+        "ssisStudio.perf.listRuns", "ssisStudio.perf.loadRun",
         "network.configure"
     ];
     /// <summary>The proxy routes network.configure sets (Tools › Options › Environment › Network); the checks give their own.</summary>
@@ -130,6 +154,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     private readonly ActionService actions;
     private readonly SsisService ssis;
     private readonly SsisActionService ssisActions;
+    private readonly SsisStudioDispatcher ssisStudio;
     private readonly LiveService live;
     private readonly SessionActions sessionActions;
     private readonly EntraService entra;
@@ -356,6 +381,21 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         actions = new ActionService(this, catalog: actionsCatalog);
         ssis = new SsisService(this);
         ssisActions = new SsisActionService(this, ssis);
+        var ssisStudioState = new SsisStudioWorkspaceState();
+        ssisStudio = new SsisStudioDispatcher(
+            ssisStudioState,
+            connectionTestService: new SsisConnectionTestService(
+                ssisStudioState,
+                existingConnectionProbe: ProbeSqlServerConnectionAsync),
+            metadataRefreshService: new SsisMetadataRefreshService(
+                ssisStudioState,
+                liveConnectionDescriber: DescribeSqlServerMetadataAsync),
+            deployService: new SsisDeployService(
+                ssisStudioState,
+                ssisHost: this,
+                ssisService: ssis),
+            ssisHost: this,
+            ssisService: ssis);
         live = new LiveService(this);
         sessionActions = new SessionActions(this, live);
         var readOnlyValidator = new ReadOnlySqlValidator();
@@ -559,6 +599,29 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "explorer.children" or "explorer.peek" or "explorer.peekDependencies" or "explorer.peekDefinition" or "explorer.dependencies" or "explorer.index" or "explorer.indexStatus" or "explorer.search" or "explorer.search.more" or "agent.profile" => RequestLane.Explorer,
         "actions.execute" => RequestLane.Actions,
         "ssis.describe" or "ssis.execute" or "ssis.catalogSetup" or "ssis.execution" or "ssis.packageRuns" => RequestLane.Ssis,
+        "ssisStudio.openSolution" or "ssisStudio.openProject" or "ssisStudio.createProject" or "ssisStudio.closeSolution"
+            or "ssisStudio.loadProject" or "ssisStudio.unloadProject" or "ssisStudio.unlockProject"
+            or "ssisStudio.openStandalonePackage" or "ssisStudio.setSecret"
+            or "ssisStudio.scripts.inspect" or "ssisStudio.scripts.extract" or "ssisStudio.scripts.stageTierA"
+            or "ssisStudio.scripts.finalizeTierA" or "ssisStudio.scripts.stageTierB" or "ssisStudio.scripts.finalizeTierB"
+            or "ssisStudio.scripts.discoverRefs" or "ssisStudio.scripts.indexShared" or "ssisStudio.scripts.scanContract"
+            or "ssisStudio.scripts.updateBindings" or "ssisStudio.scripts.detach"
+            or "ssisStudio.getProjectParams" or "ssisStudio.saveProjectParams" or "ssisStudio.getPackageVariables"
+            or "ssisStudio.savePackageVariables" or "ssisStudio.evaluateExpression"
+            or "ssisStudio.listConnections" or "ssisStudio.saveConnection" or "ssisStudio.deleteConnection"
+            or "ssisStudio.moveConnectionScope" or "ssisStudio.testConnection"
+            or "ssisStudio.loadPackageGraph" or "ssisStudio.savePackageGraph" or "ssisStudio.savePackageLayout"
+            or "ssisStudio.readPackageXml" or "ssisStudio.applyPackageXml"
+            or "ssisStudio.loadDataFlow" or "ssisStudio.saveDataFlow" or "ssisStudio.refreshMetadata"
+            or "ssisStudio.planSchemaPropagation" or "ssisStudio.applySchemaPropagation"
+            or "ssisStudio.buildIspac" or "ssisStudio.diffDeploy" or "ssisStudio.deployProject" or "ssisStudio.importProject"
+            or "ssisStudio.diagnostics.lintPackage" or "ssisStudio.diagnostics.buildValidationProjectStream" or "ssisStudio.diagnostics.readValidationProjectStreamChunk"
+            or "ssisStudio.search.query" or "ssisStudio.search.references"
+            or "ssisStudio.envMatrix.load" or "ssisStudio.envMatrix.generateSyncScript" or "ssisStudio.envMatrix.applySync"
+            or "ssisStudio.blueprints.list" or "ssisStudio.blueprints.get" or "ssisStudio.blueprints.save"
+            or "ssisStudio.blueprints.instantiate" or "ssisStudio.blueprints.delete" or "ssisStudio.blueprints.insertSharedScript"
+            or "ssisStudio.blueprints.checkUpdates" or "ssisStudio.blueprints.previewReapply" or "ssisStudio.blueprints.reapply"
+            or "ssisStudio.perf.listRuns" or "ssisStudio.perf.loadRun" => RequestLane.SsisStudio,
         "live.subscribe" or "activity.details" => RequestLane.Live,
         // Kill Process takes no metadata slot: it runs at once under its own gates, as object actions do under theirs.
         "activity.kill" => RequestLane.Actions,
@@ -576,8 +639,14 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
 
     /// <summary>The methods whose frames may carry a password or a sensitive value: methodPolicies' sensitive entries
     /// (tests/validation.test.ts compares the two lists), zeroed here as main zeroes its copy.</summary>
-    internal static readonly string[] SensitiveMethods = ["connections.connect", "connections.databases", "connections.preview", "ssis.execute", "actions.execute", "bigquery.account", "bigquery.projects", "bigquery.cancelJobs", "explorer.indexStore.configure", "network.configure"];
+    internal static readonly string[] SensitiveMethods = ["connections.connect", "connections.databases", "connections.preview", "ssis.execute", "actions.execute", "bigquery.account", "bigquery.projects", "bigquery.cancelJobs", "explorer.indexStore.configure", "network.configure", "ssisStudio.createProject", "ssisStudio.unlockProject", "ssisStudio.setSecret", "ssisStudio.applyPackageXml", "ssisStudio.buildIspac", "ssisStudio.importProject", "ssisStudio.envMatrix.applySync", "ssisStudio.diff.stageChunk", "ssisStudio.diff.semantic"];
     public bool Sensitive(string method) => Array.IndexOf(SensitiveMethods, method) >= 0;
+
+    /// <summary>The methods whose responses may carry sensitive values (e.g. decrypted package XML): methodPolicies'
+    /// sensitiveResponse entries (tests/validation.test.ts compares the two lists), zeroed here after writing as main
+    /// zeroes its copy after decoding.</summary>
+    internal static readonly string[] SensitiveResponseMethods = ["ssisStudio.readPackageXml", "ssisStudio.diagnostics.buildValidationProjectStream", "ssisStudio.diagnostics.readValidationProjectStreamChunk"];
+    public bool SensitiveResponse(string method) => Array.IndexOf(SensitiveResponseMethods, method) >= 0;
 
     /// <summary>The result memory budget: global, and the most one query may use.</summary>
     public (long GlobalBytes, long QueryBytes) ResultBudget => (store.GlobalBytes, store.QueryBytes);
@@ -743,6 +812,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "language.parse" => await StepParser.ParseAsync(Read<LanguageParseArgs>(parameters, json), Token(context)),
         "language.lookup" => await LookupIndexAsync(Read<LanguageLookupArgs>(parameters, json), context),
         "language.hydrate" => await HydrateIndexAsync(Read<LanguageHydrateArgs>(parameters, json), Token(context)),
+        _ when method.StartsWith("ssisStudio.", StringComparison.Ordinal) => await ssisStudio.DispatchAsync(method, parameters, json, Token(context)),
         SynthesizeMethod when hooks => Synthesize(Read<SynthesizeArgs>(parameters, json), Token(context)),
         _ => throw new RequestException("METHOD_NOT_FOUND", "Unsupported backend method.")
     };
@@ -1357,6 +1427,29 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
 
     internal ServerProfile Profile(string connectionId) =>
         connections.ContainsKey(connectionId) && profiles.TryGetValue(connectionId, out var profile) ? profile : throw new RequestException("NOT_CONNECTED", "Connect to a SQL Server first.");
+
+    private async Task<SqlConnectionProbeResult> ProbeSqlServerConnectionAsync(string connectionId, CancellationToken token)
+    {
+        _ = Profile(connectionId);
+        await using var conn = PoolConnection(connectionId, null, ExplorerPool);
+        await OpenConnectionAsync(conn, token).ConfigureAwait(false);
+        return new SqlConnectionProbeResult(conn.ServerVersion, conn.DataSource, conn.Database);
+    }
+
+    private async Task<List<DescribedSqlColumn>> DescribeSqlServerMetadataAsync(
+        string connectionId,
+        string? database,
+        string? tsql,
+        string? schema,
+        string? table,
+        int timeoutSeconds,
+        CancellationToken token)
+    {
+        _ = Profile(connectionId);
+        await using var conn = PoolConnection(connectionId, null, ExplorerPool);
+        await OpenConnectionAsync(conn, token).ConfigureAwait(false);
+        return await SsisMetadataRefreshService.ExecuteDescribeCommandAsync(conn, database, tsql, schema, table, timeoutSeconds, token).ConfigureAwait(false);
+    }
 
     /// <summary>Object Explorer's own pool: the connection's settings under a distinct program name (as SSMS does), so its
     /// READ UNCOMMITTED and LOCK_TIMEOUT never reach query tabs, SMO or databases.list. It keeps the login's initial
@@ -3940,6 +4033,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         actions.CancelAll();
         ssis.CancelAll();
         ssisActions.CancelAll();
+        ssisStudio.CancelAll();
         live.CancelAll();
     }
     /// <summary>Waits, side by side, for a Create Catalog past its restore and for long object actions (a restore) with their cleanup,
@@ -3963,6 +4057,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         actions.Dispose();
         ssis.Dispose();
         ssisActions.Dispose();
+        ssisStudio.Dispose();
         // Disposal is a stop too, so it never cancels a BigQuery job, also without the host's BeginShutdown first: a request
         // cancelled while still holding its job would send a jobs.cancel that races the client's disposal below.
         BeginShutdown();
