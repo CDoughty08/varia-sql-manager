@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -154,6 +155,44 @@ internal static class ConnectionTestChecks
                 ["connectionString"] = "OpaqueBlob=xyz"
             }, ctxUnknown).GetAwaiter().GetResult();
         check(unknownCustom["ok"] is false && (string?)unknownCustom["code"] == "POLICY_CONNECTION_DENIED", "Unrecognized custom provider with unverifiable target fails closed");
+
+        // H1: Duplicate / alias connection-string key bypass regressions (last-wins providers!).
+        using var ctxDupOleDb = new RequestContext(14, ConnectionTestHandler.MethodName, 5000);
+        var dupOleDb = (Dictionary<string, object?>)strictHandler.HandleAsync(
+            new Dictionary<string, object?>
+            {
+                ["creationName"] = "OLEDB",
+                ["connectionString"] = "Provider=MSOLEDBSQL;Data Source=93.184.216.34;Data Source=169.254.169.254;"
+            }, ctxDupOleDb).GetAwaiter().GetResult();
+        check(dupOleDb["ok"] is false && (string?)dupOleDb["code"] == "SSRF_BLOCKED", "H1: Duplicate OLEDB Data Source with trailing metadata IP returns SSRF_BLOCKED");
+
+        using var ctxAliasAdo = new RequestContext(15, ConnectionTestHandler.MethodName, 5000);
+        var aliasAdo = (Dictionary<string, object?>)strictHandler.HandleAsync(
+            new Dictionary<string, object?>
+            {
+                ["creationName"] = "ADO.NET:System.Data.SqlClient.SqlConnection",
+                ["connectionString"] = "Server=93.184.216.34;Network Address=169.254.169.254;"
+            }, ctxAliasAdo).GetAwaiter().GetResult();
+        check(aliasAdo["ok"] is false && (string?)aliasAdo["code"] == "SSRF_BLOCKED", "H1: Alias Server + Network Address=169.254.169.254 returns SSRF_BLOCKED");
+
+        // H2: Pre-GetFileAttributesW UNC guard blocks both \\ and // UNC paths instantaneously (zero SMB/NTLMv2 relay!).
+        var uncWatch = Stopwatch.StartNew();
+        foreach (var (cn, cs, label) in new[]
+        {
+            ("FILE", @"\\192.0.2.1\share\secret.csv", "FILE backslash UNC"),
+            ("FILE", "//192.0.2.1/share/secret.csv", "FILE forward-slash UNC"),
+            ("EXCEL", @"Provider=Microsoft.ACE.OLEDB.16.0;Data Source=\\192.0.2.1\share\book.xlsx;", "EXCEL backslash UNC"),
+            ("EXCEL", "Provider=Microsoft.ACE.OLEDB.16.0;Data Source=//192.0.2.1/share/book.xlsx;", "EXCEL forward-slash UNC"),
+            ("CUSTOM_FILE", @"FileName=//192.0.2.1/share/x.dat;", "Custom FileName forward-slash UNC")
+        })
+        {
+            using var ctxUnc = new RequestContext(16, ConnectionTestHandler.MethodName, 5000);
+            var rUnc = (Dictionary<string, object?>)strictHandler.HandleAsync(
+                new Dictionary<string, object?> { ["creationName"] = cn, ["connectionString"] = cs }, ctxUnc).GetAwaiter().GetResult();
+            check(rUnc["ok"] is false && (string?)rUnc["code"] == "SSRF_BLOCKED", $"H2: {label} blocked with SSRF_BLOCKED");
+        }
+        uncWatch.Stop();
+        check(uncWatch.ElapsedMilliseconds < 1000, $"H2: All 5 UNC blocks completed in {uncWatch.ElapsedMilliseconds} ms (proving zero outbound SMB TCP/445 attempts)");
     }
 
     private static void CheckSingleDnsToctouFreeHttpAndSmtp(Action<bool, string> check)
@@ -321,6 +360,18 @@ internal static class ConnectionTestChecks
             var rExcel = (Dictionary<string, object?>)handler.HandleAsync(
                 new Dictionary<string, object?> { ["creationName"] = "EXCEL", ["connectionString"] = $"Provider=Microsoft.ACE.OLEDB.16.0;Data Source={outFile};" }, ctxExcel).GetAwaiter().GetResult();
             check(rExcel["ok"] is false && (string?)rExcel["code"] == "POLICY_PATH_DENIED", "EXCEL Data Source outside AllowedRoots denied with POLICY_PATH_DENIED");
+
+            // H1: Duplicate EXCEL Data Source (allowed first, outside second!) MUST be denied!
+            using var ctxDupExcel = new RequestContext(51, ConnectionTestHandler.MethodName, 5000);
+            var rDupExcel = (Dictionary<string, object?>)handler.HandleAsync(
+                new Dictionary<string, object?> { ["creationName"] = "EXCEL", ["connectionString"] = $"Provider=Microsoft.ACE.OLEDB.16.0;Data Source={okFile};Data Source={outFile};" }, ctxDupExcel).GetAwaiter().GetResult();
+            check(rDupExcel["ok"] is false && (string?)rDupExcel["code"] == "POLICY_PATH_DENIED", "H1: Duplicate EXCEL Data Source with trailing outside path denied with POLICY_PATH_DENIED");
+
+            // H1: Custom provider with allowed FileName + blocked ServerName MUST be denied!
+            using var ctxCombo = new RequestContext(52, ConnectionTestHandler.MethodName, 5000);
+            var rCombo = (Dictionary<string, object?>)handler.HandleAsync(
+                new Dictionary<string, object?> { ["creationName"] = "CUSTOM_MIX", ["connectionString"] = $"FileName={okFile};ServerName=169.254.169.254;" }, ctxCombo).GetAwaiter().GetResult();
+            check(rCombo["ok"] is false && (string?)rCombo["code"] == "SSRF_BLOCKED", "H1: Custom provider with allowed FileName + blocked ServerName returns SSRF_BLOCKED");
 
             // H4: Forward-slash device prefixes & ADS denied even when AllowedRoots is empty!
             var emptyRootsHandler = new ConnectionTestHandler(remotePolicy: new RemoteHostPolicyOptions(true, Array.Empty<string>()));
@@ -499,6 +550,36 @@ internal static class ConnectionTestChecks
             try { RemoteHostPolicyGuard.ValidateLoadedManagedDtsPackage(fakeDecryptedExecProcPkg, policy); }
             catch (RequestException ex) { postLoadTaskErr = ex.Code; }
             check(postLoadTaskErr == "POLICY_TASK_DENIED", $"Post-decrypt ValidateLoadedManagedDtsPackage blocks ExecuteProcessTask (got {postLoadTaskErr})");
+
+            // M2: Bounded decompression check rejects sibling zip-bomb .dtsx inside .ispac with TOO_LARGE!
+            using var bombMs = new MemoryStream();
+            using (var zip = new ZipArchive(bombMs, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                var mainEntry = zip.CreateEntry("Main.dtsx");
+                using (var sw = new StreamWriter(mainEntry.Open(), Encoding.UTF8))
+                    sw.Write("<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" />");
+
+                var bombEntry = zip.CreateEntry("Bomb.dtsx", CompressionLevel.Optimal);
+                using (var sw = new StreamWriter(bombEntry.Open(), Encoding.UTF8))
+                {
+                    sw.Write("<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\">");
+                    sw.Write(new string(' ', 200 * 1024));
+                    sw.Write("</DTS:Executable>");
+                }
+            }
+            var bombBytes = bombMs.ToArray();
+            string? bombErr = null;
+            try
+            {
+                RemoteHostPolicyGuard.ValidateProjectArchiveForPolicy(
+                    bombBytes,
+                    bombBytes.Length,
+                    policy,
+                    maxEntryBytes: 64 * 1024,
+                    maxCumulativeBytes: 128 * 1024);
+            }
+            catch (RequestException ex) { bombErr = ex.Code; }
+            check(bombErr == "TOO_LARGE", $"M2: Sibling .dtsx zip-bomb inside .ispac rejected with TOO_LARGE (got {bombErr})");
         }
         finally
         {

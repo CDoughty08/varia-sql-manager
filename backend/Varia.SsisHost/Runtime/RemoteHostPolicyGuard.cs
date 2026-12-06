@@ -476,29 +476,119 @@ internal static class RemoteHostPolicyGuard
         return host.Length > 0;
     }
 
+    public const int MaxArchiveEntries = 512;
+    public const long MaxSingleArchiveEntryBytes = 64L * 1024 * 1024;
+    public const long MaxCumulativeArchiveBytes = 128L * 1024 * 1024;
+
     public static bool IsFileBackedOleDbProvider(string creationName, string connectionString)
     {
         var upperCn = (creationName ?? string.Empty).Trim().ToUpperInvariant();
         if (upperCn == "EXCEL" || upperCn.StartsWith("EXCEL:", StringComparison.Ordinal))
             return true;
 
-        var provider = ExtractConnectionStringKey(connectionString, "Provider") ?? string.Empty;
-        if (provider.IndexOf("ACE.OLEDB", StringComparison.OrdinalIgnoreCase) >= 0
-            || provider.IndexOf("Jet.OLEDB", StringComparison.OrdinalIgnoreCase) >= 0
-            || provider.IndexOf("VFPOLEDB", StringComparison.OrdinalIgnoreCase) >= 0
-            || provider.IndexOf("SQLite", StringComparison.OrdinalIgnoreCase) >= 0)
+        var providers = ExtractAllConnectionStringValues(connectionString, "Provider");
+        for (var i = 0; i < providers.Count; i++)
         {
-            return true;
+            var provider = providers[i];
+            if (provider.IndexOf("ACE.OLEDB", StringComparison.OrdinalIgnoreCase) >= 0
+                || provider.IndexOf("Jet.OLEDB", StringComparison.OrdinalIgnoreCase) >= 0
+                || provider.IndexOf("VFPOLEDB", StringComparison.OrdinalIgnoreCase) >= 0
+                || provider.IndexOf("SQLite", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
         }
 
-        if (!string.IsNullOrEmpty(ExtractConnectionStringKey(connectionString, "DBQ"))
-            || !string.IsNullOrEmpty(ExtractConnectionStringKey(connectionString, "File Name"))
-            || !string.IsNullOrEmpty(ExtractConnectionStringKey(connectionString, "AttachDbFilename")))
-        {
+        if (ExtractAllConnectionStringValues(connectionString, "DBQ", "File Name", "FileName", "AttachDbFilename").Count > 0)
             return true;
-        }
 
         return false;
+    }
+
+    public static bool IsUncPath(string path)
+    {
+        if (string.IsNullOrEmpty(path) || path.Length < 2) return false;
+        if (HasForbiddenDevicePathOrAds(path)) return false;
+        return path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// H2: Validates a filesystem path under remote-host policy with a PRE-GetFileAttributesW UNC guard
+    /// (preventing outbound SMB TCP/445 &amp; NTLMv2 relay before any Win32 API touches the path) AND a
+    /// POST-canonicalization UNC guard (catching local symlinks/junctions targeting a UNC share).
+    /// </summary>
+    public static bool TryValidatePolicyFilePath(
+        string candidatePath,
+        RemoteHostPolicyOptions policy,
+        out string resolvedPath,
+        out string? errorCode,
+        out string? errorMessage)
+    {
+        resolvedPath = string.Empty;
+        errorCode = null;
+        errorMessage = null;
+
+        var trimmed = (candidatePath ?? string.Empty).Trim();
+        if (trimmed.Length == 0)
+        {
+            errorCode = "INVALID_CONNECTION";
+            errorMessage = "Path is empty.";
+            return false;
+        }
+
+        if (HasForbiddenDevicePathOrAds(trimmed))
+        {
+            errorCode = "POLICY_PATH_DENIED";
+            errorMessage = "NT device paths, alternate data streams, or control characters are forbidden.";
+            return false;
+        }
+
+        // H2: Check UNC BEFORE calling CanonicalizeRealPath / GetFileAttributesW!
+        if (IsUncPath(trimmed))
+        {
+            if (!policy.AllowPrivateTargets)
+            {
+                errorCode = "SSRF_BLOCKED";
+                errorMessage = "UNC network paths are blocked unless allowPrivateTargetHosts=true.";
+                return false;
+            }
+            // Even when AllowPrivateTargets=true, if AllowedRoots has no UNC roots, deny BEFORE GetFileAttributesW!
+            if (policy.AllowedRoots.Count > 0)
+            {
+                var hasUncRoot = false;
+                for (var i = 0; i < policy.AllowedRoots.Count; i++)
+                {
+                    if (policy.AllowedRoots[i].StartsWith(@"\\", StringComparison.Ordinal))
+                    {
+                        hasUncRoot = true;
+                        break;
+                    }
+                }
+                if (!hasUncRoot)
+                {
+                    errorCode = "POLICY_PATH_DENIED";
+                    errorMessage = "UNC path is outside configured allowedRoots.";
+                    return false;
+                }
+            }
+        }
+
+        if (!TryValidateContainedPath(trimmed, policy.AllowedRoots, out resolvedPath, out var reason))
+        {
+            errorCode = "POLICY_PATH_DENIED";
+            errorMessage = reason ?? "Target path is outside configured allowedRoots.";
+            return false;
+        }
+
+        // H2: Also check POST-canonicalization path in case a local symlink/junction resolved to a UNC share!
+        if (IsUncPath(resolvedPath) && !policy.AllowPrivateTargets)
+        {
+            errorCode = "SSRF_BLOCKED";
+            errorMessage = "Resolved UNC network path is blocked unless allowPrivateTargetHosts=true.";
+            return false;
+        }
+
+        return true;
     }
 
     public static bool TryValidateContainedPath(
@@ -644,26 +734,64 @@ internal static class RemoteHostPolicyGuard
     }
 
     /// <summary>
-    /// H3: Validates ALL .dtsx and .conmgr entries inside an .ispac archive (covering sibling packages
-    /// invocable via ExecutePackageTask as well as project-level connection managers).
+    /// H3 + M2: Validates ALL .dtsx and .conmgr entries inside an .ispac archive with bounded per-entry (64 MiB)
+    /// and cumulative (128 MiB) decompression limits to prevent zip-bomb OOM on sibling packages.
     /// </summary>
-    public static void ValidateProjectArchiveForPolicy(byte[] archiveBytes, int archiveLength, RemoteHostPolicyOptions policy)
+    public static void ValidateProjectArchiveForPolicy(
+        byte[] archiveBytes,
+        int archiveLength,
+        RemoteHostPolicyOptions policy,
+        long maxEntryBytes = MaxSingleArchiveEntryBytes,
+        long maxCumulativeBytes = MaxCumulativeArchiveBytes)
     {
         if (!policy.RemoteHostPolicyActive) return;
         if (policy.AllowedRoots.Count == 0 && policy.AllowExecuteProcess) return;
         using var ms = new MemoryStream(archiveBytes, 0, archiveLength, writable: false);
         using var zip = new ZipArchive(ms, ZipArchiveMode.Read, leaveOpen: true);
+
+        if (zip.Entries.Count > MaxArchiveEntries)
+            throw new RequestException("TOO_LARGE", $"Staged .ispac archive exceeds maximum of {MaxArchiveEntries} entries.");
+
+        long cumulativeBytes = 0;
         foreach (var entry in zip.Entries)
         {
             var isDtsx = entry.FullName.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase);
             var isConmgr = entry.FullName.EndsWith(".conmgr", StringComparison.OrdinalIgnoreCase);
             if (!isDtsx && !isConmgr) continue;
 
-            using var stream = entry.Open();
-            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-            var xml = reader.ReadToEnd();
+            if (entry.Length > maxEntryBytes)
+                throw new RequestException("TOO_LARGE", $"Archive entry '{entry.Name}' exceeds the {maxEntryBytes / (1024 * 1024)} MiB in-memory limit.");
+
+            var remaining = maxCumulativeBytes - cumulativeBytes;
+            if (remaining <= 0 || entry.Length > remaining)
+                throw new RequestException("TOO_LARGE", $"Staged .ispac archive exceeds cumulative uncompressed limit ({maxCumulativeBytes / (1024 * 1024)} MiB).");
+
+            var entryCap = Math.Min(maxEntryBytes, remaining);
+            var xml = ReadBoundedEntryUtf8(entry, entryCap, out var bytesRead);
+            cumulativeBytes += bytesRead;
             ValidatePackageXmlForPolicy(xml, policy);
         }
+    }
+
+    private static string ReadBoundedEntryUtf8(ZipArchiveEntry entry, long maxBytes, out long bytesRead)
+    {
+        using var stream = entry.Open();
+        using var ms = new MemoryStream();
+        var buf = new byte[16 * 1024];
+        bytesRead = 0;
+        while (true)
+        {
+            var n = stream.Read(buf, 0, buf.Length);
+            if (n == 0) break;
+            bytesRead += n;
+            if (bytesRead > maxBytes)
+            {
+                throw new RequestException("TOO_LARGE", $"Archive entry '{entry.Name}' decompressed past the bounded policy limit ({maxBytes} bytes).");
+            }
+            ms.Write(buf, 0, n);
+        }
+        var text = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+        return text.Length > 0 && text[0] == '\uFEFF' ? text.Substring(1) : text;
     }
 
     /// <summary>
@@ -727,7 +855,7 @@ internal static class RemoteHostPolicyGuard
 
     private static void ValidateConnectionManagerForPolicy(string creationName, string rawConnStr, RemoteHostPolicyOptions policy)
     {
-        if (policy.AllowedRoots.Count == 0) return;
+        if (policy.AllowedRoots.Count == 0 && policy.AllowPrivateTargets) return;
 
         var upper = (creationName ?? string.Empty).Trim().ToUpperInvariant();
         if (upper == "MULTIFILE" || upper.StartsWith("MULTIFILE:", StringComparison.Ordinal))
@@ -736,8 +864,8 @@ internal static class RemoteHostPolicyGuard
             {
                 var seg = part.Trim();
                 if (seg.Length == 0) continue;
-                if (!TryValidateContainedPath(seg, policy.AllowedRoots, out _, out var reason))
-                    throw new RequestException("POLICY_PATH_DENIED", $"MULTIFILE connection path denied by remote host allowedRoots policy: {reason}");
+                if (!TryValidatePolicyFilePath(seg, policy, out _, out var errCode, out var reason))
+                    throw new RequestException(errCode ?? "POLICY_PATH_DENIED", $"MULTIFILE connection path denied by remote host policy: {reason}");
             }
             return;
         }
@@ -746,21 +874,19 @@ internal static class RemoteHostPolicyGuard
             || upper.StartsWith("FILE:", StringComparison.Ordinal)
             || upper.StartsWith("FLATFILE:", StringComparison.Ordinal))
         {
-            if (!TryValidateContainedPath(rawConnStr, policy.AllowedRoots, out _, out var reason))
-                throw new RequestException("POLICY_PATH_DENIED", $"Package connection path denied by remote host allowedRoots policy: {reason}");
+            if (!TryValidatePolicyFilePath(rawConnStr, policy, out _, out var errCode, out var reason))
+                throw new RequestException(errCode ?? "POLICY_PATH_DENIED", $"Package connection path denied by remote host policy: {reason}");
             return;
         }
 
         if (IsFileBackedOleDbProvider(upper, rawConnStr))
         {
-            var filePath = ExtractConnectionStringKey(rawConnStr, "Data Source")
-                ?? ExtractConnectionStringKey(rawConnStr, "DBQ")
-                ?? ExtractConnectionStringKey(rawConnStr, "File Name")
-                ?? ExtractConnectionStringKey(rawConnStr, "AttachDbFilename");
-            if (!string.IsNullOrWhiteSpace(filePath))
+            // H1: Validate EVERY occurrence of Data Source / DBQ / File Name / FileName / AttachDbFilename!
+            var filePaths = ExtractAllConnectionStringValues(rawConnStr, "Data Source", "DBQ", "File Name", "FileName", "AttachDbFilename");
+            for (var i = 0; i < filePaths.Count; i++)
             {
-                if (!TryValidateContainedPath(filePath!, policy.AllowedRoots, out _, out var reason))
-                    throw new RequestException("POLICY_PATH_DENIED", $"File-backed OLE DB/Excel connection path denied by remote host allowedRoots policy: {reason}");
+                if (!TryValidatePolicyFilePath(filePaths[i], policy, out _, out var errCode, out var reason))
+                    throw new RequestException(errCode ?? "POLICY_PATH_DENIED", $"File-backed OLE DB/Excel connection path denied by remote host policy: {reason}");
             }
         }
     }
@@ -911,21 +1037,83 @@ internal static class RemoteHostPolicyGuard
         return null;
     }
 
-    internal static string? ExtractConnectionStringKey(string connStr, string keyName)
+    /// <summary>
+    /// H1: Quote-aware extraction of ALL matching key values across duplicate keys and synonyms
+    /// so last-wins provider parsers (OLE DB / SqlClient / ManagedDTS) can never bypass validation.
+    /// </summary>
+    internal static List<string> ExtractAllConnectionStringValues(string connStr, params string[] keyNames)
     {
-        if (string.IsNullOrEmpty(connStr)) return null;
-        var parts = connStr.Split(';');
-        foreach (var part in parts)
+        var results = new List<string>();
+        if (string.IsNullOrEmpty(connStr) || keyNames.Length == 0) return results;
+
+        var segments = SplitQuotedSegments(connStr);
+        for (var i = 0; i < segments.Count; i++)
         {
-            var eq = part.IndexOf('=');
+            var trimmed = segments[i].Trim();
+            var eq = trimmed.IndexOf('=');
             if (eq <= 0) continue;
-            var k = part.Substring(0, eq).Trim();
-            if (string.Equals(k, keyName, StringComparison.OrdinalIgnoreCase))
+            var key = trimmed.Substring(0, eq).Trim();
+            for (var k = 0; k < keyNames.Length; k++)
             {
-                return part.Substring(eq + 1).Trim().Trim('"', '\'');
+                if (string.Equals(key, keyNames[k], StringComparison.OrdinalIgnoreCase))
+                {
+                    var val = UnquoteValue(trimmed.Substring(eq + 1));
+                    if (!string.IsNullOrWhiteSpace(val))
+                        results.Add(val);
+                    break;
+                }
             }
         }
-        return null;
+        return results;
+    }
+
+    private static List<string> SplitQuotedSegments(string input)
+    {
+        var segments = new List<string>();
+        var current = new StringBuilder(input.Length);
+        char? quote = null;
+        for (var i = 0; i < input.Length; i++)
+        {
+            var ch = input[i];
+            if (quote is not null)
+            {
+                current.Append(ch);
+                if (ch == quote.Value)
+                {
+                    if (i + 1 < input.Length && input[i + 1] == quote.Value)
+                        current.Append(input[++i]);
+                    else
+                        quote = null;
+                }
+            }
+            else if (ch == '"' || ch == '\'')
+            {
+                quote = ch;
+                current.Append(ch);
+            }
+            else if (ch == ';')
+            {
+                segments.Add(current.ToString());
+                current.Clear();
+            }
+            else
+            {
+                current.Append(ch);
+            }
+        }
+        if (current.Length > 0) segments.Add(current.ToString());
+        return segments;
+    }
+
+    private static string UnquoteValue(string value)
+    {
+        var trimmed = value.Trim();
+        if (trimmed.Length >= 2 && ((trimmed[0] == '"' && trimmed[trimmed.Length - 1] == '"') || (trimmed[0] == '\'' && trimmed[trimmed.Length - 1] == '\'')))
+        {
+            var q = trimmed[0];
+            return trimmed.Substring(1, trimmed.Length - 2).Replace(new string(q, 2), q.ToString());
+        }
+        return trimmed;
     }
 
     private static string? TryResolveFinalWin32Path(string existingPath)

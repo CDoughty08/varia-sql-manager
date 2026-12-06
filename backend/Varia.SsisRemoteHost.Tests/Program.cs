@@ -740,6 +740,9 @@ public static class Program
                 await durFactory.ExecRunEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 await t.WaitAsync(TimeSpan.FromSeconds(5));
                 Check(durBridge.ActiveRuns == 0 && durBridge.ActiveSessions == 0, "MaxRunDurationSeconds terminated runaway exec.run and released slot");
+                // M1: Verify duration timeout sent Cancel with Arg = 2 (CancelReason.Deadline), never Arg = 0!
+                Check(durFactory.LastCancelHeader is { Kind: RemoteFrameKind.Cancel, Id: 88, Arg: 2 },
+                    $"MaxRunDurationSeconds sent Cancel(id=88, arg=2 Deadline) (got {durFactory.LastCancelHeader})");
             }
 
             // 9. H6 regression: Event frames (Live Data Viewer rows) from host are zeroed in finally!
@@ -1131,6 +1134,7 @@ public static class Program
     private sealed class ScriptedBackendFactory : ISessionBackendFactory
     {
         public int ForwardedRequestCount;
+        public RemoteFrameHeader? LastCancelHeader;
         public TaskCompletionSource ExecRunEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource? HoldNextExecRun { get; set; }
 
@@ -1162,6 +1166,10 @@ public static class Program
                                 await writer.WriteAsync(pong, cts.Token);
                                 await writer.FlushAsync(cts.Token);
                             }
+                            else if (f.Header.Kind == RemoteFrameKind.Cancel)
+                            {
+                                owner.LastCancelHeader = f.Header;
+                            }
                             else if (f.Header.Kind == RemoteFrameKind.Request)
                             {
                                 Interlocked.Increment(ref owner.ForwardedRequestCount);
@@ -1171,14 +1179,34 @@ public static class Program
                                 {
                                     owner.ExecRunEntered.TrySetResult();
                                     if (owner.HoldNextExecRun is not null)
-                                        await owner.HoldNextExecRun.Task.WaitAsync(cts.Token);
+                                    {
+                                        // Release the read loop asynchronously so incoming Cancel frames are still read!
+                                        var reqId = f.Header.Id;
+                                        var hold = owner.HoldNextExecRun;
+                                        _ = Task.Run(async () =>
+                                        {
+                                            try
+                                            {
+                                                await hold.Task.WaitAsync(cts.Token);
+                                                var okBody = RemoteProtocolV2.EncodeMap(new Dictionary<string, object?>
+                                                {
+                                                    ["result"] = new Dictionary<string, object?> { ["ok"] = true }
+                                                });
+                                                var resp = RemoteProtocolV2.EncodeFrame(RemoteFrameKind.Response, reqId, 0, okBody);
+                                                await writer.WriteAsync(resp, cts.Token);
+                                                await writer.FlushAsync(cts.Token);
+                                            }
+                                            catch { }
+                                        });
+                                        continue;
+                                    }
                                 }
-                                var okBody = RemoteProtocolV2.EncodeMap(new Dictionary<string, object?>
+                                var okBodySync = RemoteProtocolV2.EncodeMap(new Dictionary<string, object?>
                                 {
                                     ["result"] = new Dictionary<string, object?> { ["ok"] = true }
                                 });
-                                var resp = RemoteProtocolV2.EncodeFrame(RemoteFrameKind.Response, f.Header.Id, 0, okBody);
-                                await writer.WriteAsync(resp, cts.Token);
+                                var respSync = RemoteProtocolV2.EncodeFrame(RemoteFrameKind.Response, f.Header.Id, 0, okBodySync);
+                                await writer.WriteAsync(respSync, cts.Token);
                                 await writer.FlushAsync(cts.Token);
                             }
                         }

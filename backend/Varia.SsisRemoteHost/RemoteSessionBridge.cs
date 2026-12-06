@@ -1186,10 +1186,11 @@ public sealed class RemoteSessionBridge
                                 {
                                     try
                                     {
+                                        // M1: CancelReason.Deadline = 2 (Varia.SsisHost ProtocolHost requires Arg in 1..4).
                                         await SendToHostLockedAsync(
                                             hostInput,
                                             hostWriteLock,
-                                            new RemoteFrameHeader(RemoteFrameKind.Cancel, 0, reqId, 0),
+                                            new RemoteFrameHeader(RemoteFrameKind.Cancel, 0, reqId, 2),
                                             ReadOnlyMemory<byte>.Empty,
                                             CancellationToken.None).ConfigureAwait(false);
                                     }
