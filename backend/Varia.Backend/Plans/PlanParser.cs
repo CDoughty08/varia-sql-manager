@@ -187,10 +187,10 @@ internal static class PlanParser
                 if (node is not null)
                 {
                     var thread = name == "RunTimeCountersPerThread" && int.TryParse(xml.GetAttribute("Thread"), NumberStyles.None, CultureInfo.InvariantCulture, out var threadId) ? threadId : (int?)null;
-                    if (name == "Object")
+                    if (name == "Object" && node.Object.Length == 0)
                     {
                         var before = omissions;
-                        node.Object = Core(string.Join('.', new[] { "Database", "Schema", "Table", "Index" }.Select(xml.GetAttribute).Where(value => !string.IsNullOrEmpty(value))), 512);
+                        node.Object = Core(FormatObject(xml), 512);
                         if (omissions != before) { node.IdentityShortened = true; mark += omissions - before; }
                     }
                     if (name == "RunTimeCountersPerThread")
@@ -241,5 +241,22 @@ internal static class PlanParser
         }
         catch (XmlException) { throw new RequestException("INVALID_PARAMS", "The execution plan XML is invalid or exceeds the viewer's XML limit. DTDs and external entities are not allowed."); }
     }
+    private static string FormatObject(XmlReader xml)
+    {
+        var sb = new StringBuilder();
+        AppendPart(sb, xml.GetAttribute("Database"));
+        AppendPart(sb, xml.GetAttribute("Schema"));
+        AppendPart(sb, xml.GetAttribute("Table"));
+        AppendPart(sb, xml.GetAttribute("Index"));
+        return sb.ToString();
+
+        static void AppendPart(StringBuilder target, string? value)
+        {
+            if (string.IsNullOrEmpty(value)) return;
+            if (target.Length > 0) target.Append('.');
+            target.Append(value);
+        }
+    }
+
     internal static double? Number(string? value) => double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && double.IsFinite(number) && number >= 0 ? number : null;
 }

@@ -376,6 +376,93 @@ internal static class TsqlDiagnosticChecks
                 JsonSerializer.SerializeToElement(new LanguageRefreshRequest(entraDoc, 2, "SELECT ( FROM dbo.Accounts;", new("sqlserver", entra, "EntraDb")), Json), Json);
             check(HasCode(entraDiag, "SQL207") && Mentions(entraDiag, "BadCol") && entraSyntax.Items.Count > 0,
                 "Microsoft Entra ID SQL Server connections serve live catalog-binding and syntax diagnostics end-to-end");
+
+            // 8. H45: Per-statement syntax guard resets on top-level statement boundaries (not just semicolons) while rejecting hostile bypasses.
+            var bigSemicolonlessProc = "CREATE PROCEDURE dbo.BigSemicolonlessProc AS\nBEGIN\n"
+                + string.Concat(Enumerable.Range(0, 75).Select(i =>
+                    $"    DECLARE @v{i} INT = ISNULL(ABS({i} + 1), 0)\n"
+                    + $"    SELECT o.OrderId, c.CustomerName, CASE WHEN o.Total > @v{i} THEN o.Total + 1 ELSE 0 END AS Amt FROM dbo.Orders AS o WITH (NOLOCK) INNER JOIN dbo.Customers AS c ON o.CustomerId = c.CustomerId INNER JOIN dbo.Orders AS o2 ON o2.OrderId = o.OrderId WHERE o.Total > 0 AND c.CustomerId > 0\n"))
+                + "    SELECT o.DefinitelyMissingCol FROM dbo.Orders AS o\nEND";
+            var bigProcTokens = new Microsoft.SqlServer.TransactSql.ScriptDom.TSql180Parser(true).GetTokenStream(new StringReader(bigSemicolonlessProc), out _);
+            var bigProcDiag = Analyze(bigSemicolonlessProc, lookup);
+            check(TsqlLanguageService.BoundedCompletionSyntax(bigProcTokens)
+                && TsqlDiagnosticService.BoundedDiagnosticSyntax(bigProcTokens)
+                && !bigProcDiag.IsIncomplete
+                && HasCode(bigProcDiag, "SQL207") && Mentions(bigProcDiag, "DefinitelyMissingCol"),
+                $"semicolon-less ~150+ line stored procedure keeps full AST completion & diagnostic guards ({bigProcTokens.Count} tokens, incomplete={bigProcDiag.IsIncomplete}, items={bigProcDiag.Items.Count})");
+
+            var unionBypass = "SELECT 1" + string.Concat(Enumerable.Repeat(" UNION ALL SELECT 1", 90));
+            var withNolockJoinBypass = "SELECT 1 FROM dbo.Orders WITH (NOLOCK)" + string.Concat(Enumerable.Repeat(" CROSS JOIN dbo.Orders WITH (NOLOCK)", 160));
+            var elseIfBypass = "IF 1=1 SELECT 1" + string.Concat(Enumerable.Repeat(" ELSE IF 1=1 SELECT 1", 80));
+            var semiElseIfBypass = "IF 1=1 SELECT 1;" + string.Concat(Enumerable.Repeat(" ELSE IF 1=1 SELECT 1;", 80));
+            var blockElseIfBypass = "IF 1=1 BEGIN SELECT 1; END" + string.Concat(Enumerable.Repeat(" ELSE IF 1=1 BEGIN SELECT 1; END", 80));
+            var caseOpsBypass = "SELECT " + string.Join(" + ", Enumerable.Range(0, 270).Select(_ => "CASE WHEN 1=1 THEN 1 ELSE 2 END"));
+            var tryIdentOpsBypass = "SELECT try" + string.Concat(Enumerable.Repeat(" + try", 300)) + " FROM dbo.Orders;";
+            var tryAliasJoinBypass = "SELECT 1 FROM dbo.Orders o" + string.Concat(Enumerable.Repeat(" CROSS JOIN dbo.Orders AS try", 160)) + ";";
+            var tryMethodChainBypass = "SELECT x" + string.Concat(Enumerable.Repeat(".try()", 80)) + " FROM dbo.Orders;";
+            var dotSetMethodChainBypass = "SELECT x" + string.Concat(Enumerable.Repeat(".set()", 80)) + " FROM dbo.Orders;";
+            var mergeUpdateSetBypass = "MERGE INTO dbo.Orders AS t USING dbo.Customers AS s ON t.CustomerId = s.CustomerId"
+                + string.Concat(Enumerable.Repeat(" WHEN MATCHED AND t.Total = 1 THEN UPDATE SET t.Total = 1 + 2", 150)) + ";";
+            foreach (var (name, hostileSql) in new[]
+            {
+                ("UNION ALL chain", unionBypass),
+                ("WITH (NOLOCK) CROSS JOIN chain", withNolockJoinBypass),
+                ("ELSE IF chain", elseIfBypass),
+                ("semicolon ELSE IF chain", semiElseIfBypass),
+                ("BEGIN/END ELSE IF chain", blockElseIfBypass),
+                ("CASE ... ELSE ... END operator chain", caseOpsBypass),
+                ("identifier `try` operator chain", tryIdentOpsBypass),
+                ("identifier `AS try` CROSS JOIN chain", tryAliasJoinBypass),
+                ("identifier `.try()` method chain", tryMethodChainBypass),
+                ("keyword `.set()` method chain", dotSetMethodChainBypass),
+                ("MERGE WHEN MATCHED THEN UPDATE SET chain", mergeUpdateSetBypass)
+            })
+            {
+                var hTokens = new Microsoft.SqlServer.TransactSql.ScriptDom.TSql180Parser(true).GetTokenStream(new StringReader(hostileSql), out _);
+                var hDiag = Analyze(hostileSql, lookup);
+                check(!TsqlLanguageService.BoundedCompletionSyntax(hTokens) && !TsqlDiagnosticService.BoundedDiagnosticSyntax(hTokens) && hDiag.IsIncomplete,
+                    $"hostile {name} is still rejected by both BoundedCompletionSyntax and BoundedDiagnosticSyntax");
+            }
+
+            // Positive check: 80 sequential non-chained IF ... BEGIN ... END statements inside a stored procedure stay accepted.
+            var sequentialProcIfs = "CREATE PROCEDURE dbo.SeqIfs AS\nBEGIN\n"
+                + string.Concat(Enumerable.Repeat("    IF 1=1 BEGIN SELECT o.OrderId FROM dbo.Orders AS o; END\n", 80))
+                + "END";
+            var seqProcIfTokens = new Microsoft.SqlServer.TransactSql.ScriptDom.TSql180Parser(true).GetTokenStream(new StringReader(sequentialProcIfs), out _);
+            var seqProcIfDiag = Analyze(sequentialProcIfs, lookup);
+            check(TsqlLanguageService.BoundedCompletionSyntax(seqProcIfTokens)
+                && TsqlDiagnosticService.BoundedDiagnosticSyntax(seqProcIfTokens)
+                && !seqProcIfDiag.IsIncomplete && seqProcIfDiag.Items.Count == 0,
+                "80 sequential non-chained IF ... BEGIN SELECT ...; END statements inside a proc pass both syntax guards");
+
+            // 9. H32: Multi-batch token-stream reuse preserves exact global error offsets, GO counts/comments, lex-error batch isolation, and async execution.
+            const string multiBatchSql = """
+                SELECT o.OrderId FROM dbo.Orders AS o;
+                GO 2 -- repeat batch
+                -- comment before batch 2
+                SELECT o.MissingInBatch2 FROM dbo.Orders AS o;
+                GO
+                SELECT FROM dbo.Orders;
+                GO
+                   
+                GO
+                SELECT o.OrderId FROM dbo.Orders AS o;
+                """;
+            var (asyncDiag, _) = await TsqlDiagnosticService.AnalyzeAsync(
+                new LanguageDiagnosticsRequest(Guid.NewGuid().ToString("D"), 1, multiBatchSql, new("sqlserver", null, "Sales")),
+                lookup, "Sales", attachSequence: null, CancellationToken.None);
+            var missingItem = asyncDiag.Items.FirstOrDefault(i => i.Code == "SQL207");
+            var syntaxItem = asyncDiag.Items.FirstOrDefault(i => i.Code != "SQL207");
+            check(missingItem is not null && missingItem.Range.Start.Line == 3 && Mentions(asyncDiag, "MissingInBatch2")
+                && syntaxItem is not null && syntaxItem.Range.Start.Line == 5
+                && !asyncDiag.IsIncomplete,
+                $"multi-batch AnalyzeAsync reuses initial token stream with exact global line offsets (SQL207 line={missingItem?.Range.Start.Line}, syntax line={syntaxItem?.Range.Start.Line})");
+
+            const string lexErrorMultiBatch = "SELECT 'unterminated\nGO\nSELECT o.MissingAfterLex FROM dbo.Orders AS o;";
+            var (lexDiag, _) = await TsqlDiagnosticService.AnalyzeAsync(
+                new LanguageDiagnosticsRequest(Guid.NewGuid().ToString("D"), 1, lexErrorMultiBatch, new("sqlserver", null, "Sales")),
+                lookup, "Sales", attachSequence: null, CancellationToken.None);
+            check(lexDiag.Items.Count >= 1, "lex-error fallback still reports diagnostics cleanly");
         }
         finally
         {

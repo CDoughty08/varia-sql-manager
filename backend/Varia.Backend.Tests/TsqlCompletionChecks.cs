@@ -509,6 +509,43 @@ internal static class TsqlCompletionChecks
 
             // (q) fe-editor-language-3: Index-free completion and hover sites skip waitForLookup during initial build, while UseDatabase & TableTypeRef LocalVariable still wait.
             await VerifyIndexFreeSitesSkipLookupWaitAsync(check);
+
+            // (r) H32 & H45: Async ReadCompletionAsync/ReadHoverAsync honour in-flight cancellation (including across SELECT INTO) and keep AST completion past long semicolon-less scripts.
+            using (var parseHeld = new ManualResetEventSlim())
+            using (var parseRelease = new ManualResetEventSlim())
+            using (var inFlightCts = new CancellationTokenSource())
+            {
+                var blocker = TsqlScopeReader.RunOnParseThreadAsync(() =>
+                {
+                    parseHeld.Set();
+                    parseRelease.Wait(TimeSpan.FromSeconds(10));
+                    return 0;
+                }, CancellationToken.None);
+                check(parseHeld.Wait(TimeSpan.FromSeconds(5)), "foreground parse worker entered test hold");
+                try
+                {
+                    var queued = TsqlScopeReader.ReadCompletionAsync("SELECT * INTO #t1 FROM dbo.Orders; SELECT t. FROM #t1 t", new(0, 44), "Sales", inFlightCts.Token);
+                    check(!queued.IsCompleted, "ReadCompletionAsync is queued behind the held foreground parse worker");
+                    inFlightCts.Cancel();
+                    var cancelledInFlight = false;
+                    try { _ = await queued.WaitAsync(TimeSpan.FromSeconds(5)); }
+                    catch (OperationCanceledException) { cancelledInFlight = true; }
+                    check(cancelledInFlight, "TsqlScopeReader.ReadCompletionAsync cancels in-flight while foreground parse worker is busy (including SELECT INTO)");
+                }
+                finally
+                {
+                    parseRelease.Set();
+                    await blocker.WaitAsync(TimeSpan.FromSeconds(5));
+                }
+            }
+            var longSemicolonlessScript = string.Concat(Enumerable.Range(0, 70).Select(i =>
+                $"DECLARE @x{i} INT = ISNULL({i} + 1, 0)\nSELECT o.id, o.total FROM dbo.Orders o WITH (NOLOCK) JOIN dbo.Customers c ON o.customer_id = c.id WHERE o.total > @x{i}\n"))
+                + "SELECT c. FROM (SELECT o.id, o.total AS GrossTotal FROM dbo.Orders o) AS c";
+            var longScriptPos = new LanguagePosition(longSemicolonlessScript.Count(ch => ch == '\n'), "SELECT c.".Length);
+            var longCtx = await TsqlScopeReader.ReadCompletionAsync(longSemicolonlessScript, longScriptPos, "Sales", CancellationToken.None);
+            var longComp = TsqlCompletionService.Complete(longCtx, lookup, CancellationToken.None);
+            check(Has(longComp, "[id]") && Has(longComp, "[GrossTotal]") && !Has(longComp, "[customer_id]"),
+                "ReadCompletionAsync keeps full AST derived-table completion at the end of a long semicolon-less script");
         }
         finally
         {
