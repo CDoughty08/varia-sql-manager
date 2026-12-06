@@ -373,6 +373,33 @@ export default function DataFlowView({
     return () => { cancelled = true }
   }, [packageGraph.packageId, resolvedTaskId, ssisStudio, applyLoadedGraph])
 
+  // Reload open Data Flow canvas cleanly from disk after an external disk mutation (e.g., opt-in Blueprint Re-apply).
+  const packageReloadSeq = studioState.packageReloadSeqByPackage[packageGraph.packageId] ?? 0
+  const lastReloadSeqRef = useRef(packageReloadSeq)
+  useEffect(() => {
+    if (packageReloadSeq === lastReloadSeqRef.current) return
+    lastReloadSeqRef.current = packageReloadSeq
+    if (packageReloadSeq === 0 || !resolvedTaskId) return
+    if (layoutTimerRef.current) {
+      clearTimeout(layoutTimerRef.current)
+      layoutTimerRef.current = null
+    }
+    pendingLayoutRef.current = null
+    let cancelled = false
+    void ssisStudio.loadDataFlow({
+      packageId: packageGraph.packageId,
+      taskId: resolvedTaskId
+    }).then(loaded => {
+      if (cancelled || !mountedRef.current) return
+      applyLoadedGraph(loaded)
+    }).catch(error => {
+      if (!cancelled && mountedRef.current) {
+        setLoadError(error instanceof Error ? error.message : 'Could not reload updated SSIS Data Flow pipeline.')
+      }
+    })
+    return () => { cancelled = true }
+  }, [packageReloadSeq, packageGraph.packageId, resolvedTaskId, ssisStudio, applyLoadedGraph])
+
   // Debounced Clean-Git layout-only save to `.varia/<Package>.dtsx.varia.json` (`dataFlows` section ONLY, NEVER touches .dtsx!)
   const scheduleLayoutSave = useCallback((nextTaskLayout: SsisCanvasLayoutDto) => {
     const layoutKey = taskMeta?.taskRefId || resolvedTaskId

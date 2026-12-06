@@ -42,6 +42,7 @@ import SolutionExplorer from '../src/renderer/src/ssis-studio/SolutionExplorer'
 import SaveBlueprintModal, { validateBlueprintFolderName } from '../src/renderer/src/ssis-studio/SaveBlueprintModal'
 import BlueprintInstantiateModal, { type UpstreamColumnOption } from '../src/renderer/src/ssis-studio/BlueprintInstantiateModal'
 import BlueprintUpdateModal from '../src/renderer/src/ssis-studio/BlueprintUpdateModal'
+import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { workbenchFixture } from './fixtures/workbench'
@@ -915,5 +916,185 @@ describe('PR 8D Opt-in Blueprint Update Check, Semantic Diff Preview & Re-apply'
     expect(checkBpBtn).not.toBeNull()
     act(() => { checkBpBtn.click() })
     expect(onCheckBlueprintUpdates).toHaveBeenCalledWith({ blueprintName: 'AuditLogSequence' })
+  })
+
+  it('keeps new required slot inputs mounted while typing and passes the complete override on apply', async () => {
+    const newSlotInstance: SsisBlueprintInstanceUpdateView = {
+      ...outdatedWithLocalEdits,
+      hasLocalEdits: false,
+      missingRequiredSlots: {
+        connections: [],
+        parameters: [{ name: 'EnvironmentTag', originalRef: '$Project::EnvironmentTag', required: true }],
+        variables: [],
+        inputColumns: []
+      }
+    }
+    const onCheckUpdates = vi.fn().mockResolvedValue({ instances: [newSlotInstance] })
+    const onPreviewReapply = vi.fn().mockImplementation(async (input: { parameterBindingOverrides?: Record<string, string> }) => {
+      const bound = Boolean(input.parameterBindingOverrides?.EnvironmentTag?.trim())
+      return {
+        ...samplePreview,
+        hasLocalEdits: false,
+        canApply: bound,
+        missingRequiredSlots: bound ? emptySlots : newSlotInstance.missingRequiredSlots,
+        semanticDiff: { ...samplePreview.semanticDiff, addedCount: 0, modifiedCount: 0, items: [] }
+      }
+    })
+    const onReapply = vi.fn().mockResolvedValue({
+      applied: true,
+      instanceId: 'bp_inst_audit_1',
+      blueprintName: 'AuditLogSequence',
+      kind: 'controlFlow',
+      previousVersion: '1.0.0',
+      appliedVersion: '1.1.0',
+      hasLocalEdits: false,
+      warnings: [],
+      slotBindings: outdatedWithLocalEdits.slotBindings,
+      memberIds: samplePreview.updatedMemberIds,
+      contentHash: 'b'.repeat(64),
+      instanceSnapshotHash: 'd'.repeat(64),
+      executableCount: 4,
+      semanticDiff: samplePreview.semanticDiff
+    })
+
+    const host = mount(createElement(BlueprintUpdateModal, {
+      onCheckUpdates,
+      onPreviewReapply,
+      onReapply,
+      onClose: vi.fn()
+    }))
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    const slotInput = host.querySelector<HTMLInputElement>('input[aria-label="Bind new parameter slot EnvironmentTag"]')!
+    expect(slotInput).not.toBeNull()
+    const setNativeValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+
+    // Type first character: preview now returns missingRequiredSlots empty & canApply: true.
+    // The input MUST remain mounted so the user can finish typing the full reference!
+    await act(async () => {
+      setNativeValue.call(slotInput, '$')
+      slotInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    const sameInputAfterFirstKeystroke = host.querySelector<HTMLInputElement>('input[aria-label="Bind new parameter slot EnvironmentTag"]')
+    expect(sameInputAfterFirstKeystroke).toBe(slotInput)
+    expect(host.textContent).toContain('Bound')
+
+    // Finish typing the full parameter reference
+    await act(async () => {
+      setNativeValue.call(slotInput, '$Project::ProdEnvTag')
+      slotInput.dispatchEvent(new Event('input', { bubbles: true }))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(slotInput.value).toBe('$Project::ProdEnvTag')
+
+    const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Re-apply Selected Blueprint'))!
+    expect(applyBtn.disabled).toBe(false)
+    await act(async () => {
+      applyBtn.click()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(onReapply).toHaveBeenCalledWith({
+      packageId: 'pkg-etl-1',
+      instanceId: 'bp_inst_audit_1',
+      parameterBindingOverrides: { EnvironmentTag: '$Project::ProdEnvTag' }
+    })
+  })
+
+  it('focuses the dialog on mount so pressing Escape closes BlueprintUpdateModal immediately', async () => {
+    const onCheckUpdates = vi.fn().mockResolvedValue({ instances: [upToDateInstance] })
+    const onClose = vi.fn()
+
+    const host = mount(createElement(BlueprintUpdateModal, {
+      onCheckUpdates,
+      onPreviewReapply: vi.fn(),
+      onReapply: vi.fn(),
+      onClose
+    }))
+
+    const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(dialog).not.toBeNull()
+    expect(document.activeElement).toBe(dialog)
+
+    act(() => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(onClose).toHaveBeenCalledTimes(1)
+    // Flush initial checkUpdates promise cleanly before unmount to avoid act() warnings
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+  })
+
+  it('refuses blueprint re-apply when target package has unsaved edits and bumps packageReloadSeq on apply', async () => {
+    const reapplyApi = vi.fn().mockResolvedValue({
+      ok: true,
+      value: {
+        applied: true,
+        instanceId: 'bp_inst_audit_1',
+        blueprintName: 'AuditLogSequence',
+        kind: 'controlFlow',
+        previousVersion: '1.0.0',
+        appliedVersion: '1.1.0',
+        hasLocalEdits: false,
+        warnings: [],
+        slotBindings: {},
+        memberIds: ['{1}'],
+        contentHash: 'b'.repeat(64),
+        instanceSnapshotHash: 'd'.repeat(64),
+        executableCount: 1,
+        semanticDiff: samplePreview.semanticDiff
+      }
+    })
+    const svc = new SsisStudioService({
+      platform: 'win32',
+      ssisStudio: {
+        onWorkspaceChanged: () => () => {},
+        onRecentChanged: () => () => {},
+        getWorkspace: vi.fn().mockResolvedValue({ ok: false, error: 'unused' }),
+        listRecent: vi.fn().mockResolvedValue({ ok: true, value: [] }),
+        listVault: vi.fn().mockResolvedValue({ ok: true, value: { available: false, entries: [] } }),
+        reapplyBlueprint: reapplyApi,
+        listBlueprints: vi.fn().mockResolvedValue({ ok: true, value: { blueprints: [] } }),
+        listSharedScripts: vi.fn().mockResolvedValue({ ok: true, value: { scripts: [] } })
+      }
+    } as unknown as ConstructorParameters<typeof SsisStudioService>[0])
+    cleanups.push(() => svc.dispose())
+
+    // Dirty Control Flow canvas blocks re-apply without calling IPC
+    svc.registerDirtyDocument({ id: 'pkg:pkg-etl-1', name: 'LoadSales.dtsx', revision: 1 }, async () => true)
+    await expect(svc.reapplyBlueprint({ packageId: 'pkg-etl-1', instanceId: 'bp_inst_audit_1' }))
+      .rejects.toThrow(/Save or discard unsaved changes/)
+    expect(reapplyApi).not.toHaveBeenCalled()
+
+    // Clearing Control Flow dirty flag, dirty Data Flow canvas still blocks re-apply
+    svc.markDocumentClean('pkg:pkg-etl-1')
+    svc.registerDirtyDocument({ id: 'df:pkg-etl-1:dft-1', name: 'LoadSales.dtsx — Data Flow', revision: 1 }, async () => true)
+    await expect(svc.reapplyBlueprint({ packageId: 'pkg-etl-1', instanceId: 'bp_inst_audit_1' }))
+      .rejects.toThrow(/Save or discard unsaved changes/)
+    expect(reapplyApi).not.toHaveBeenCalled()
+
+    // Clearing Data Flow dirty flag, dirty Variables editor still blocks re-apply
+    svc.markDocumentClean('df:pkg-etl-1:dft-1')
+    svc.registerDirtyDocument({ id: 'ssis-vars:pkg-etl-1', name: 'LoadSales.dtsx — Variables', revision: 1 }, async () => true)
+    await expect(svc.reapplyBlueprint({ packageId: 'pkg-etl-1', instanceId: 'bp_inst_audit_1' }))
+      .rejects.toThrow(/Save or discard unsaved changes/)
+    expect(reapplyApi).not.toHaveBeenCalled()
+
+    // Once clean, re-apply runs and increments packageReloadSeqByPackage['pkg-etl-1']
+    svc.markDocumentClean('ssis-vars:pkg-etl-1')
+    expect(svc.getSnapshot().packageReloadSeqByPackage['pkg-etl-1']).toBeUndefined()
+    const applied = await svc.reapplyBlueprint({ packageId: 'pkg-etl-1', instanceId: 'bp_inst_audit_1' })
+    expect(applied.applied).toBe(true)
+    expect(reapplyApi).toHaveBeenCalledTimes(1)
+    expect(svc.getSnapshot().packageReloadSeqByPackage['pkg-etl-1']).toBe(1)
   })
 })

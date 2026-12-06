@@ -291,6 +291,27 @@ export default function PackageDesignerTab({
     setRevisionTick(t => t + 1)
   }, [packageId, ssisStudio])
 
+  // Reload open package canvas cleanly from disk after an external disk mutation (e.g., opt-in Blueprint Re-apply).
+  const packageReloadSeq = studioState.packageReloadSeqByPackage[packageId] ?? 0
+  const lastReloadSeqRef = useRef(packageReloadSeq)
+  useEffect(() => {
+    if (packageReloadSeq === lastReloadSeqRef.current) return
+    lastReloadSeqRef.current = packageReloadSeq
+    if (packageReloadSeq === 0) return
+    if (layoutTimerRef.current) {
+      clearTimeout(layoutTimerRef.current)
+      layoutTimerRef.current = null
+    }
+    pendingLayoutRef.current = null
+    void reloadPackageGraph().then(() => {
+      if (mountedRef.current) void ssisStudio.lintPackage(packageId)
+    }).catch(error => {
+      if (mountedRef.current) {
+        setLoadError(error instanceof Error ? error.message : 'Could not reload updated SSIS package.')
+      }
+    })
+  }, [packageReloadSeq, packageId, reloadPackageGraph, ssisStudio])
+
   useEffect(() => {
     let cancelled = false
     setLoading(true)

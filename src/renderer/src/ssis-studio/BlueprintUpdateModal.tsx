@@ -176,11 +176,13 @@ export default function BlueprintUpdateModal({
   const [colOverrides, setColOverrides] = useState<Readonly<Record<string, SsisBlueprintInputColumnBindingInput>>>({})
 
   const [returnFocus] = useState(focusToReturn)
+  const dialogRef = useRef<HTMLDivElement | null>(null)
   const aliveRef = useRef(true)
   const previewSeqRef = useRef(0)
 
   useEffect(() => {
     aliveRef.current = true
+    dialogRef.current?.focus()
     return () => { aliveRef.current = false }
   }, [])
 
@@ -263,11 +265,16 @@ export default function BlueprintUpdateModal({
     for (const [slot, val] of Object.entries(varOverrides)) {
       if (val.trim()) variableBindingOverrides[slot] = val.trim()
     }
+    const inputColumnBindingOverrides: Record<string, SsisBlueprintInputColumnBindingInput> = {}
+    for (const [slot, col] of Object.entries(colOverrides)) {
+      const trimmed = col.lineageId.trim()
+      if (trimmed) inputColumnBindingOverrides[slot] = { ...col, lineageId: trimmed }
+    }
     return {
       ...(Object.keys(connectionBindingOverrides).length > 0 ? { connectionBindingOverrides } : {}),
       ...(Object.keys(parameterBindingOverrides).length > 0 ? { parameterBindingOverrides } : {}),
       ...(Object.keys(variableBindingOverrides).length > 0 ? { variableBindingOverrides } : {}),
-      ...(Object.keys(colOverrides).length > 0 ? { inputColumnBindingOverrides: colOverrides } : {})
+      ...(Object.keys(inputColumnBindingOverrides).length > 0 ? { inputColumnBindingOverrides } : {})
     }
   }, [colOverrides, connById, connOverrides, paramOverrides, varOverrides])
 
@@ -386,10 +393,29 @@ export default function BlueprintUpdateModal({
     }
   }
 
-  const activeMissingSlots = preview?.missingRequiredSlots ?? selectedInstance?.missingRequiredSlots
-  const hasNewRequiredSlots = activeMissingSlots
-    ? (activeMissingSlots.connections.length + activeMissingSlots.parameters.length + activeMissingSlots.variables.length + activeMissingSlots.inputColumns.length) > 0
+  // Always render new required slot controls from the saved instance's missingRequiredSlots so typing
+  // never unmounts the active <input>/<select> mid-keystroke; use preview.missingRequiredSlots for live bound state.
+  const requiredNewSlots = selectedInstance?.missingRequiredSlots
+  const stillMissingSlots = preview?.missingRequiredSlots ?? selectedInstance?.missingRequiredSlots
+  const hasNewRequiredSlots = requiredNewSlots
+    ? (requiredNewSlots.connections.length + requiredNewSlots.parameters.length + requiredNewSlots.variables.length + requiredNewSlots.inputColumns.length) > 0
     : false
+  const stillMissingConnNames = useMemo(
+    () => new Set((stillMissingSlots?.connections ?? []).map(s => s.name.toLowerCase())),
+    [stillMissingSlots]
+  )
+  const stillMissingParamNames = useMemo(
+    () => new Set((stillMissingSlots?.parameters ?? []).map(s => s.name.toLowerCase())),
+    [stillMissingSlots]
+  )
+  const stillMissingVarNames = useMemo(
+    () => new Set((stillMissingSlots?.variables ?? []).map(s => s.name.toLowerCase())),
+    [stillMissingSlots]
+  )
+  const stillMissingColNames = useMemo(
+    () => new Set((stillMissingSlots?.inputColumns ?? []).map(s => s.name.toLowerCase())),
+    [stillMissingSlots]
+  )
   const preservedEntries = useMemo(
     () => visibleSlotEntries(preview?.preservedSlotBindings ?? selectedInstance?.slotBindings ?? {}),
     [preview?.preservedSlotBindings, selectedInstance?.slotBindings]
@@ -398,6 +424,8 @@ export default function BlueprintUpdateModal({
   return (
     <div className="ssis-bp-backdrop ssis-bp-update-backdrop" onClick={event => { if (event.target === event.currentTarget) close() }}>
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="connection-modal ssis-modal ssis-bp-modal ssis-bp-update-modal"
         role="dialog"
         aria-modal="true"
@@ -628,102 +656,122 @@ export default function BlueprintUpdateModal({
                   </section>
                 )}
 
-                {selectedInstance.status === 'updateAvailable' && hasNewRequiredSlots && activeMissingSlots && (
+                {selectedInstance.status === 'updateAvailable' && hasNewRequiredSlots && requiredNewSlots && (
                   <section className="ssis-bp-update-new-slots" aria-label="New Required Slots">
                     <div className="ssis-bp-slot-heading">
                       <Icon name="warning" />
                       <span>Bind New Required Slots</span>
                     </div>
-                    {activeMissingSlots.connections.map(slot => (
-                      <div key={`new-conn:${slot.name}`} className="ssis-bp-slot-row">
-                        <div className="ssis-bp-slot-label">
-                          <code>{slot.name}</code>
-                          {slot.creationName && <span className="ssis-bp-slot-type">{slot.creationName}</span>}
-                          <span className="ssis-binding-req">req</span>
+                    {requiredNewSlots.connections.map(slot => {
+                      const isStillMissing = stillMissingConnNames.has(slot.name.toLowerCase())
+                      return (
+                        <div key={`new-conn:${slot.name}`} className="ssis-bp-slot-row">
+                          <div className="ssis-bp-slot-label">
+                            <code>{slot.name}</code>
+                            {slot.creationName && <span className="ssis-bp-slot-type">{slot.creationName}</span>}
+                            {isStillMissing
+                              ? <span className="ssis-binding-req">req</span>
+                              : <span className="ssis-bp-update-pill is-uptodate">Bound</span>}
+                          </div>
+                          <select
+                            className="ui-field"
+                            aria-label={`Bind new connection slot ${slot.name}`}
+                            value={connOverrides[slot.name] ?? ''}
+                            disabled={busyApply}
+                            onChange={ev => setConnOverrides(prev => ({ ...prev, [slot.name]: ev.target.value }))}
+                          >
+                            <option value="">Select Connection Manager…</option>
+                            {availableConnections.map(c => (
+                              <option key={c.id} value={c.id}>
+                                {c.name} ({c.scope === 'project' ? 'Project' : 'Package'} · {c.creationName})
+                              </option>
+                            ))}
+                          </select>
                         </div>
-                        <select
-                          className="ui-field"
-                          aria-label={`Bind new connection slot ${slot.name}`}
-                          value={connOverrides[slot.name] ?? ''}
-                          disabled={busyApply}
-                          onChange={ev => setConnOverrides(prev => ({ ...prev, [slot.name]: ev.target.value }))}
-                        >
-                          <option value="">Select Connection Manager…</option>
-                          {availableConnections.map(c => (
-                            <option key={c.id} value={c.id}>
-                              {c.name} ({c.scope === 'project' ? 'Project' : 'Package'} · {c.creationName})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    ))}
-                    {activeMissingSlots.parameters.map(slot => (
-                      <div key={`new-param:${slot.name}`} className="ssis-bp-slot-row">
-                        <div className="ssis-bp-slot-label">
-                          <code>{slot.originalRef || `$Project::${slot.name}`}</code>
-                          <span className="ssis-binding-req">req</span>
+                      )
+                    })}
+                    {requiredNewSlots.parameters.map(slot => {
+                      const isStillMissing = stillMissingParamNames.has(slot.name.toLowerCase())
+                      return (
+                        <div key={`new-param:${slot.name}`} className="ssis-bp-slot-row">
+                          <div className="ssis-bp-slot-label">
+                            <code>{slot.originalRef || `$Project::${slot.name}`}</code>
+                            {isStillMissing
+                              ? <span className="ssis-binding-req">req</span>
+                              : <span className="ssis-bp-update-pill is-uptodate">Bound</span>}
+                          </div>
+                          <input
+                            type="text"
+                            className="ui-field"
+                            aria-label={`Bind new parameter slot ${slot.name}`}
+                            placeholder="$Project::ParameterName"
+                            value={paramOverrides[slot.name] ?? ''}
+                            disabled={busyApply}
+                            onChange={ev => setParamOverrides(prev => ({ ...prev, [slot.name]: ev.target.value }))}
+                          />
                         </div>
-                        <input
-                          type="text"
-                          className="ui-field"
-                          aria-label={`Bind new parameter slot ${slot.name}`}
-                          placeholder="$Project::ParameterName"
-                          value={paramOverrides[slot.name] ?? ''}
-                          disabled={busyApply}
-                          onChange={ev => setParamOverrides(prev => ({ ...prev, [slot.name]: ev.target.value }))}
-                        />
-                      </div>
-                    ))}
-                    {activeMissingSlots.variables.map(slot => (
-                      <div key={`new-var:${slot.name}`} className="ssis-bp-slot-row">
-                        <div className="ssis-bp-slot-label">
-                          <code>{slot.originalRef || `User::${slot.name}`}</code>
-                          <span className="ssis-binding-req">req</span>
+                      )
+                    })}
+                    {requiredNewSlots.variables.map(slot => {
+                      const isStillMissing = stillMissingVarNames.has(slot.name.toLowerCase())
+                      return (
+                        <div key={`new-var:${slot.name}`} className="ssis-bp-slot-row">
+                          <div className="ssis-bp-slot-label">
+                            <code>{slot.originalRef || `User::${slot.name}`}</code>
+                            {isStillMissing
+                              ? <span className="ssis-binding-req">req</span>
+                              : <span className="ssis-bp-update-pill is-uptodate">Bound</span>}
+                          </div>
+                          <input
+                            type="text"
+                            className="ui-field"
+                            aria-label={`Bind new variable slot ${slot.name}`}
+                            placeholder="User::VariableName"
+                            value={varOverrides[slot.name] ?? ''}
+                            disabled={busyApply}
+                            onChange={ev => setVarOverrides(prev => ({ ...prev, [slot.name]: ev.target.value }))}
+                          />
                         </div>
-                        <input
-                          type="text"
-                          className="ui-field"
-                          aria-label={`Bind new variable slot ${slot.name}`}
-                          placeholder="User::VariableName"
-                          value={varOverrides[slot.name] ?? ''}
-                          disabled={busyApply}
-                          onChange={ev => setVarOverrides(prev => ({ ...prev, [slot.name]: ev.target.value }))}
-                        />
-                      </div>
-                    ))}
-                    {activeMissingSlots.inputColumns.map(slot => (
-                      <div key={`new-col:${slot.name}`} className="ssis-bp-slot-row">
-                        <div className="ssis-bp-slot-label">
-                          <code>{slot.name}</code>
-                          {slot.dataType && <span className="ssis-bp-slot-type">{slot.dataType}</span>}
-                          <span className="ssis-binding-req">req</span>
-                        </div>
-                        <input
-                          type="text"
-                          className="ui-field"
-                          aria-label={`Bind new input column slot ${slot.name}`}
-                          placeholder="Upstream output column lineageId"
-                          value={colOverrides[slot.name]?.lineageId ?? ''}
-                          disabled={busyApply}
-                          onChange={ev => {
-                            const lid = ev.target.value.trim()
-                            setColOverrides(prev => {
-                              const next = { ...prev }
-                              if (!lid) { delete next[slot.name] }
-                              else {
-                                next[slot.name] = {
-                                  upstreamComponentId: '',
-                                  upstreamOutputId: '',
-                                  lineageId: lid,
-                                  columnName: slot.name
+                      )
+                    })}
+                    {requiredNewSlots.inputColumns.map(slot => {
+                      const isStillMissing = stillMissingColNames.has(slot.name.toLowerCase())
+                      return (
+                        <div key={`new-col:${slot.name}`} className="ssis-bp-slot-row">
+                          <div className="ssis-bp-slot-label">
+                            <code>{slot.name}</code>
+                            {slot.dataType && <span className="ssis-bp-slot-type">{slot.dataType}</span>}
+                            {isStillMissing
+                              ? <span className="ssis-binding-req">req</span>
+                              : <span className="ssis-bp-update-pill is-uptodate">Bound</span>}
+                          </div>
+                          <input
+                            type="text"
+                            className="ui-field"
+                            aria-label={`Bind new input column slot ${slot.name}`}
+                            placeholder="Upstream output column lineageId"
+                            value={colOverrides[slot.name]?.lineageId ?? ''}
+                            disabled={busyApply}
+                            onChange={ev => {
+                              const lid = ev.target.value
+                              setColOverrides(prev => {
+                                const next = { ...prev }
+                                if (!lid) { delete next[slot.name] }
+                                else {
+                                  next[slot.name] = {
+                                    upstreamComponentId: '',
+                                    upstreamOutputId: '',
+                                    lineageId: lid,
+                                    columnName: slot.name
+                                  }
                                 }
-                              }
-                              return next
-                            })
-                          }}
-                        />
-                      </div>
-                    ))}
+                                return next
+                              })
+                            }}
+                          />
+                        </div>
+                      )
+                    })}
                   </section>
                 )}
 
