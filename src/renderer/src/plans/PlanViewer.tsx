@@ -139,8 +139,10 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   const [hovered, setHovered] = useState<HoveredOperator>()
   const [showSql, setShowSql] = useState(false)
   const returnToGraph = useRef(false)
+  const pendingPillFocus = useRef<'graph' | 'filter' | undefined>(undefined)
   const viewer = useRef<HTMLElement>(null)
   const root = useRef<HTMLDivElement>(null), canvas = useRef<PlanCanvas | undefined>(undefined), tree = useRef<HTMLDivElement>(null)
+  const outlineButton = useRef<HTMLButtonElement>(null), filterInput = useRef<HTMLInputElement>(null)
   useLayoutEffect(() => {
     if (!showSql && returnToGraph.current) { returnToGraph.current = false; (root.current?.getClientRects().length ? root.current : tree.current)?.focus() }
   }, [showSql])
@@ -220,8 +222,14 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   const layoutRequest = useRef(0)
   useEffect(() => () => {
     layoutRequest.current++
-    layoutWorker.current?.terminate()
-    layoutWorker.current = undefined
+    const worker = layoutWorker.current
+    if (worker) {
+      worker.onmessage = null
+      worker.onerror = null
+      worker.onmessageerror = null
+      worker.terminate()
+      layoutWorker.current = undefined
+    }
   }, [])
   useEffect(() => {
     if (!graphActive) {
@@ -276,10 +284,35 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
       }
     }
     worker.postMessage({ id: requestId, statements: projection })
-    return () => { stopped = true; clearTimeout(timer) }
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+      const idleError = () => {
+        if (layoutWorker.current === worker) layoutWorker.current = undefined
+        worker.terminate()
+      }
+      worker.onmessage = null
+      worker.onerror = idleError
+      worker.onmessageerror = idleError
+    }
   }, [identity, scope, topology, retry, graphActive, planPreparation])
   const matches = useMemo(() => findOperators(content.statements, query, warningsOnly), [content.statements, query, warningsOnly])
   const filterActive = Boolean(query.trim() || warningsOnly)
+  useLayoutEffect(() => {
+    const target = pendingPillFocus.current
+    if (!target) return
+    if (target === 'filter' && outline) {
+      pendingPillFocus.current = undefined
+      filterInput.current?.focus({ preventScroll: true })
+      if (filterInput.current && filterInput.current.ownerDocument.activeElement !== filterInput.current) outlineButton.current?.focus({ preventScroll: true })
+      return
+    }
+    if (target === 'graph' && !filterActive) {
+      pendingPillFocus.current = undefined
+      if (!showSql && root.current) root.current.focus({ preventScroll: true })
+      if (!root.current || showSql || root.current.ownerDocument.activeElement !== root.current) outlineButton.current?.focus({ preventScroll: true })
+    }
+  }, [outline, filterActive, showSql])
   const matchedIds = useMemo(() => filterActive ? new Set(matches.map(match => match.node.id)) : undefined, [filterActive, matches])
   const palette: CanvasColors = useMemo(() => ({ background: colors['panel.background'], card: colors['input.background'], text: colors.foreground,
     muted: colors.descriptionForeground, border: colors['panel.border'], accent: colors.focusBorder, warning: colors.warningForeground }), [colors])
@@ -491,7 +524,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
         <button type="button" aria-pressed={mode === 'actual'} onClick={() => setMode('actual')} disabled={live.running && !sources.length}>Actual</button>
         <span className="plan-tools-fact">{live.running ? 'Query running' : 'Query ended'}</span>
       </>}
-      <button type="button" aria-pressed={outline} onClick={() => void settings.toggle('queryResults.plan.outline')}>Outline</button>
+      <button ref={outlineButton} type="button" aria-pressed={outline} onClick={() => void settings.toggle('queryResults.plan.outline')}>Outline</button>
       <button type="button" aria-pressed={inspector} onClick={() => { if (compact) setCompactInspector(value => !value); else void settings.toggle('queryResults.plan.properties') }}>Properties</button>
       <button type="button" aria-pressed={minimap} onClick={() => void settings.toggle('queryResults.plan.minimap')}>Minimap</button>
       <button type="button" aria-pressed={flow} aria-description="Edge width uses logarithmic row counts. Actual is measured, Est. is estimated, Live partial is incomplete, and unavailable is unknown. Estimates without execution counts are per execution." onClick={() => void settings.toggle('queryResults.plan.rowFlow')}>Row flow</button>
@@ -517,10 +550,10 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
       <PlanZoomResetButton initial={zoomScale.current} subscribe={subscribeZoom} disabled={!content.layout} onReset={() => canvas.current?.actualSize()} />
       <button type="button" aria-label="Zoom in plan" onClick={() => canvas.current?.zoom(1.2)} disabled={!content.layout}>Zoom in</button>
       {!outline && filterActive && <span className="plan-filter-pill" role="status">
-        <button type="button" className="plan-filter-pill-open" onClick={() => void settings.toggle('queryResults.plan.outline')} title="Show plan outline to edit filter">
+        <button type="button" className="plan-filter-pill-open" onClick={() => { pendingPillFocus.current = 'filter'; void settings.toggle('queryResults.plan.outline') }} title="Show plan outline to edit filter">
           {`Filter: ${matches.length} ${matches.length === 1 ? 'match' : 'matches'}`}
         </button>
-        <button type="button" className="plan-filter-pill-clear" aria-label="Clear plan filter" onClick={clearFilter}>
+        <button type="button" className="plan-filter-pill-clear" aria-label="Clear plan filter" onClick={() => { pendingPillFocus.current = 'graph'; clearFilter() }}>
           <Icon name="close" />
         </button>
       </span>}
@@ -529,7 +562,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     {content.notices.map((notice, index) => <div className="plan-notice" role="status" key={index}>{notice}</div>)}
     <div className="plan-body">
       <aside className="plan-outline" aria-label="Plan outline" hidden={!outline} style={{ flexBasis: outlineWidth }}>
-        <input type="search" aria-label="Find plan operators" placeholder="Find operators or objects" maxLength={256} value={query} onChange={event => { setQuery(event.target.value); setScroll(0); if (tree.current) tree.current.scrollTop = 0 }} />
+        <input ref={filterInput} type="search" aria-label="Find plan operators" placeholder="Find operators or objects" maxLength={256} value={query} onChange={event => { setQuery(event.target.value); setScroll(0); if (tree.current) tree.current.scrollTop = 0 }} />
         <div className="plan-outline-meta">
           <label className="plan-warning-filter"><input type="checkbox" checked={warningsOnly} onChange={event => { setWarningsOnly(event.target.checked); setScroll(0); if (tree.current) tree.current.scrollTop = 0 }} />Warnings only ({warnings})</label>
           <span className="plan-outline-summary" role="status">{shown.length} {query.trim() || warningsOnly ? 'matching' : ''} operators{ranking !== 'plan' ? ' available' : ''}</span>

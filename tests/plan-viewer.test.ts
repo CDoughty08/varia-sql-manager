@@ -399,10 +399,11 @@ it('H25/H26/M1: reuses layout worker across collapse/expand, isolates zoom label
 
   let createdWorkers = 0
   let terminatedWorkers = 0
+  let lastWorker: { onmessage: ((event: { data: unknown }) => void) | null } | undefined
   const posted: { id: number; statements: LayoutStatement[]; complete(): void }[] = []
   vi.stubGlobal('Worker', class {
-    onmessage?: (event: { data: unknown }) => void
-    constructor() { createdWorkers++ }
+    onmessage: ((event: { data: unknown }) => void) | null = null
+    constructor() { createdWorkers++; lastWorker = this }
     postMessage(data: LayoutStatement[] | { id: number; statements: LayoutStatement[] }) {
       const { id = 0, statements } = unpackWorker(data)
       posted.push({ id, statements, complete: () => this.onmessage?.({ data: { id, ok: true, layout: layoutPlans(statements) } }) })
@@ -476,22 +477,32 @@ it('H25/H26/M1: reuses layout worker across collapse/expand, isolates zoom label
     expect(pill.textContent).toContain('Filter: 1 match')
     expect([...(mocks.setFilter.mock.lastCall?.[0] as ReadonlySet<string>)]).toEqual(['s1:1'])
 
-    // Clicking Clear plan filter clears the query, hides the pill, and passes undefined to setFilter.
+    // Clicking the filter pill label reopens Outline and moves focus to the Outline filter input instead of document.body.
+    const pillOpenBtn = localHost.querySelector<HTMLButtonElement>('.plan-filter-pill-open')!
+    await act(async () => { pillOpenBtn.focus(); pillOpenBtn.click() })
+    expect(document.activeElement).toBe(localHost.querySelector('input[aria-label="Find plan operators"]'))
+
+    // Collapsing Outline again and clicking Clear plan filter clears the query, hides the pill,
+    // restores focus to the plan canvas (not document.body), and passes undefined to setFilter.
+    await act(async () => outlineBtn.click())
     const clearBtn = localHost.querySelector<HTMLButtonElement>('button[aria-label="Clear plan filter"]')!
-    await act(async () => clearBtn.click())
+    await act(async () => { clearBtn.focus(); clearBtn.click() })
     expect(localHost.querySelector('.plan-filter-pill')).toBeNull()
+    expect(document.activeElement).toBe(localHost.querySelector('.plan-canvas'))
     expect(mocks.setFilter.mock.lastCall?.[0]).toBeUndefined()
 
-    // H25: collapsing a branch reuses the SAME worker and ignores stale out-of-order replies.
+    // H25: collapsing a branch reuses the SAME worker and ignores stale out-of-order replies;
+    // returning to a cached layout detaches worker.onmessage so no stale effect closure remains pinned.
     await act(async () => localController.current?.selectOperator('s1:0'))
     const collapseBtn = Array.from(localHost.querySelectorAll('button')).find(btn => btn.textContent === 'Collapse inputs')!
     await act(async () => collapseBtn.click())
     expect(createdWorkers).toBe(1)
     expect(terminatedWorkers).toBe(0)
     expect(posted).toHaveLength(2)
-    // Expand before the collapse reply arrives: stale request #2 reply must be ignored.
+    // Expand before the collapse reply arrives: cached initial topology detaches onmessage and ignores stale reply #2.
     const expandAllBtn = Array.from(localHost.querySelectorAll('button')).find(btn => btn.textContent === 'Expand all')!
     await act(async () => expandAllBtn.click())
+    expect(lastWorker?.onmessage).toBeNull()
     const setLayoutsBeforeStale = mocks.setLayout.mock.calls.length
     await act(async () => posted[1].complete())
     expect(mocks.setLayout).toHaveBeenCalledTimes(setLayoutsBeforeStale)

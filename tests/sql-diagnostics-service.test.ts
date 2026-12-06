@@ -176,6 +176,38 @@ describe('versioned SQL diagnostics markers', () => {
     old.resolve({ version: 4, items: [error], isIncomplete: false })
     await vi.advanceTimersByTimeAsync(0)
     expect(f.markers(tab.id)).toEqual([])
+
+    // Clearing to blank while foreground hover/completion is active must clear stale markers and settle to ready immediately.
+    f.model(tab.id).edit('SELECT Missing5')
+    await f.tick()
+    expect(f.markers(tab.id)).toHaveLength(2)
+    f.setForeground(tab.id, true)
+    f.model(tab.id).edit('   ')
+    expect(f.markers(tab.id)).toEqual([])
+    expect(f.service.status(tab.id)?.label).toBe('SQL: no issues')
+    expect(f.service.getSnapshot().documents.get(tab.id)).toEqual({ phase: 'ready', errors: 0, warnings: 0 })
+    f.setForeground(tab.id, false)
+
+    // After an edit aborts an in-flight RPC and arms a fresh debounce timer, a foreground transition before
+    // the aborted promise's finally microtask settles must NOT interrupt the fresh debounce timer or flash paused.
+    f.model(tab.id).edit('SELECT Missing6')
+    await f.tick()
+    expect(f.markers(tab.id)).toHaveLength(2)
+    const inflight = deferred<LanguageDiagnosticResult | undefined>()
+    f.language.diagnostics.mockReturnValueOnce(inflight.promise)
+    f.model(tab.id).edit('SELECT Missing7')
+    await f.tick()
+    const callsBeforeRace = f.language.diagnostics.mock.calls.length
+    f.model(tab.id).edit('SELECT Missing8') // aborts inflight, arms fresh 500ms timer while entry.running is still truthy
+    f.setForeground(tab.id, true)
+    expect(f.service.status(tab.id)?.label).toBe('SQL: 1 error, 1 warning')
+    f.setForeground(tab.id, false)
+    inflight.resolve(undefined)
+    f.language.diagnostics.mockResolvedValueOnce({ version: f.model(tab.id).getVersionId(), items: [], isIncomplete: false })
+    await vi.advanceTimersByTimeAsync(sqlDiagnosticDebounceMs)
+    expect(f.language.diagnostics).toHaveBeenCalledTimes(callsBeforeRace + 1)
+    expect(f.markers(tab.id)).toEqual([])
+    expect(f.service.status(tab.id)?.label).toBe('SQL: no issues')
   })
   it('rejects wrong-version diagnostics and invalid ranges instead of drawing stale or out-of-document markers', async () => {
     const f = fixture(), tab = f.documents.create('query.sql', 'SELECT Missing', 'master')

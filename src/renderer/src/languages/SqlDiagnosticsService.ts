@@ -251,9 +251,11 @@ export class SqlDiagnosticsService extends SnapshotStore<Snapshot> implements Di
     if (entry.foreground === foreground) return
     entry.foreground = foreground
     if (foreground) {
-      // Only abort and pause immediately if a diagnostic RPC is running or already queued.
-      // A pending typing debounce timer keeps counting down and defers only if foreground is still busy when it fires.
-      if (entry.running || this.queue.includes(entry)) this.invalidate(entry, false, true)
+      // Only abort and pause immediately if a non-aborted diagnostic RPC is running or already queued.
+      // A pending typing debounce timer (even while an earlier aborted RPC settles its finally microtask)
+      // keeps counting down and defers only if foreground is still busy when it fires.
+      const activeInFlight = Boolean(entry.controller && !entry.controller.signal.aborted)
+      if (activeInFlight || this.queue.includes(entry)) this.invalidate(entry, false, true)
       return
     }
     if (this.getSnapshot().documents.get(entry.id)?.phase === 'paused') this.invalidate(entry, false, true)
@@ -285,17 +287,17 @@ export class SqlDiagnosticsService extends SnapshotStore<Snapshot> implements Di
     // squiggles and the status-bar badge never flicker blank on every keystroke or hover.
     // Still clear immediately on blank/welcome text or non-foreground pauses (disabled, too large, disconnected, etc.).
     const pause = this.paused(entry)
-    const emptyOrWelcome = !pause && (blank(entry.model) || (mayBeWelcomeQuery(entry.model.getValueLength()) && isWelcomeQuery(entry.model.getValue())))
+    const emptyOrWelcome = (!pause || pause.foregroundOnly) && (blank(entry.model) || (mayBeWelcomeQuery(entry.model.getValueLength()) && isWelcomeQuery(entry.model.getValue())))
     const keepMarkers = preserveMarkers && !emptyOrWelcome && (!pause || pause.foregroundOnly)
     const previous = keepMarkers ? this.getSnapshot().documents.get(entry.id) : undefined
     if (!keepMarkers) this.clearMarkers(entry)
+    if (emptyOrWelcome) {
+      this.put(entry.id, { phase: 'ready', errors: 0, warnings: 0 })
+      return
+    }
     if (pause) {
       this.put(entry.id, { phase: 'paused', errors: previous?.errors ?? 0, warnings: previous?.warnings ?? 0,
         ...previous?.isIncomplete ? { isIncomplete: true } : {}, detail: pause.detail })
-      return
-    }
-    if (emptyOrWelcome) {
-      this.put(entry.id, { phase: 'ready', errors: 0, warnings: 0 })
       return
     }
     if (!(edited && keepMarkers && previous?.phase === 'ready')) {
