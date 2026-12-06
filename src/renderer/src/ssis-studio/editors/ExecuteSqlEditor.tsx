@@ -1,0 +1,675 @@
+// Calm Pro native Execute SQL Task Editor (PR 3C-1).
+// Embeds Varia's Monaco T-SQL editor, PR 2C Connection Manager picker & SQL Workbench jump,
+// Parameter Mapping & Result Set Mapping grids, and PR 2B Expression Editor `fx` hooks.
+import { useMemo, useState } from 'react'
+import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
+import {
+  parseExecuteSqlConfig,
+  serializeExecuteSqlConfig,
+  sqlOleDbDataTypes,
+  sqlParameterDirections,
+  sqlResultSetModes,
+  sqlSourceTypes,
+  type ExecuteSqlConfig,
+  type ExecuteSqlParameterMapping,
+  type ExecuteSqlResultMapping,
+  type SqlParameterDirection,
+  type SqlResultSetMode,
+  type SqlSourceType
+} from '../../../../shared/ssis-studio/editor-codecs'
+import { openExpressionEditor } from '../../../../shared/ssis-studio/expression-hook'
+import type { SsisExecutableDto, SsisPropertyExpressionDto } from '../../../../shared/ssis-studio/graph'
+import Icon from '../../Icon'
+import MonacoSqlField from './MonacoSqlField'
+
+export interface ExecuteSqlEditorProps {
+  readonly executable: SsisExecutableDto
+  readonly projectId?: string
+  readonly packageId: string
+  readonly connections: readonly SsisConnectionManagerView[]
+  readonly onApply: (updated: SsisExecutableDto) => void
+  readonly onCancel: () => void
+  readonly onOpenInSqlWorkbench?: (conn: SsisConnectionManagerView) => Promise<void>
+  readonly onOpenWinForms?: () => void
+  readonly winFormsDisabledReason?: string
+}
+
+type SqlEditorTab = 'general' | 'parameters' | 'resultSet' | 'expressions'
+
+const commonSqlExprProps = [
+  'SqlStatementSource',
+  'Connection',
+  'TimeOut',
+  'BypassPrepare',
+  'Disable',
+  'Description'
+] as const
+
+export default function ExecuteSqlEditor({
+  executable,
+  projectId,
+  packageId,
+  connections,
+  onApply,
+  onCancel,
+  onOpenInSqlWorkbench,
+  onOpenWinForms,
+  winFormsDisabledReason
+}: ExecuteSqlEditorProps) {
+  const [tab, setTab] = useState<SqlEditorTab>('general')
+  const [objectName, setObjectName] = useState(executable.objectName)
+  const [description, setDescription] = useState(executable.description ?? '')
+  const [disabled, setDisabled] = useState(executable.disabled)
+  const [delayValidation, setDelayValidation] = useState(executable.delayValidation)
+  const [config, setConfig] = useState<ExecuteSqlConfig>(() => parseExecuteSqlConfig(executable.objectDataXml))
+  const [propertyExpressions, setPropertyExpressions] = useState<readonly SsisPropertyExpressionDto[]>(executable.propertyExpressions)
+  const [workbenchBusy, setWorkbenchBusy] = useState(false)
+  const [workbenchError, setWorkbenchError] = useState('')
+  const [newExprProp, setNewExprProp] = useState<string>('SqlStatementSource')
+
+  const matchedConnection = useMemo(() => {
+    const raw = config.connection.trim()
+    if (!raw) return undefined
+    const lower = raw.toLowerCase()
+    return connections.find(c =>
+      c.dtsId.toLowerCase() === lower
+      || c.name.toLowerCase() === lower
+      || c.id.toLowerCase() === lower
+      || `Package.ConnectionManagers[${c.name}]`.toLowerCase() === lower
+      || `Project.ConnectionManagers[${c.name}]`.toLowerCase() === lower
+    )
+  }, [config.connection, connections])
+
+  const exprFor = (propName: string): string =>
+    propertyExpressions.find(pe => pe.name.toLowerCase() === propName.toLowerCase())?.expression ?? ''
+
+  const setExprFor = (propName: string, expression: string) => {
+    const trimmed = expression.trim()
+    setPropertyExpressions(prev => {
+      const rest = prev.filter(pe => pe.name.toLowerCase() !== propName.toLowerCase())
+      return trimmed ? [...rest, { name: propName, expression: trimmed }] : rest
+    })
+  }
+
+  const handleOpenFx = async (propName: string) => {
+    const res = await openExpressionEditor({
+      projectId: projectId ?? packageId,
+      packageId,
+      targetLabel: objectName.trim() || executable.objectName,
+      propertyName: propName,
+      initialExpression: exprFor(propName)
+    })
+    if (res.accepted) {
+      setExprFor(propName, res.expression)
+    }
+  }
+
+  const handleJumpWorkbench = async () => {
+    if (!matchedConnection || !onOpenInSqlWorkbench || workbenchBusy) return
+    setWorkbenchBusy(true)
+    setWorkbenchError('')
+    try {
+      await onOpenInSqlWorkbench(matchedConnection)
+    } catch (err) {
+      setWorkbenchError(err instanceof Error ? err.message : 'Could not open connection in SQL Workbench.')
+    } finally {
+      setWorkbenchBusy(false)
+    }
+  }
+
+  const addParameterRow = () => {
+    const nextIdx = config.parameterMappings.length
+    const row: ExecuteSqlParameterMapping = {
+      id: `param-${crypto.randomUUID()}`,
+      variableName: 'User::Param1',
+      direction: 'Input',
+      dataType: '130',
+      parameterName: String(nextIdx),
+      parameterSize: '-1'
+    }
+    setConfig(prev => ({ ...prev, parameterMappings: [...prev.parameterMappings, row] }))
+  }
+
+  const updateParameterRow = (id: string, patch: Partial<ExecuteSqlParameterMapping>) => {
+    setConfig(prev => ({
+      ...prev,
+      parameterMappings: prev.parameterMappings.map(row => row.id === id ? { ...row, ...patch } : row)
+    }))
+  }
+
+  const removeParameterRow = (id: string) => {
+    setConfig(prev => ({
+      ...prev,
+      parameterMappings: prev.parameterMappings.filter(row => row.id !== id)
+    }))
+  }
+
+  const addResultRow = () => {
+    const nextIdx = config.resultMappings.length
+    const row: ExecuteSqlResultMapping = {
+      id: `result-${crypto.randomUUID()}`,
+      resultName: String(nextIdx),
+      variableName: 'User::ResultSet'
+    }
+    setConfig(prev => ({ ...prev, resultMappings: [...prev.resultMappings, row] }))
+  }
+
+  const updateResultRow = (id: string, patch: Partial<ExecuteSqlResultMapping>) => {
+    setConfig(prev => ({
+      ...prev,
+      resultMappings: prev.resultMappings.map(row => row.id === id ? { ...row, ...patch } : row)
+    }))
+  }
+
+  const removeResultRow = (id: string) => {
+    setConfig(prev => ({
+      ...prev,
+      resultMappings: prev.resultMappings.filter(row => row.id !== id)
+    }))
+  }
+
+  const handleSave = () => {
+    const serialized = executable.hasProtectedObjectData
+      ? undefined
+      : serializeExecuteSqlConfig(config)
+    const updated: SsisExecutableDto = {
+      ...executable,
+      objectName: objectName.trim() || executable.objectName,
+      ...(description ? { description } : { description: undefined }),
+      disabled,
+      delayValidation,
+      propertyExpressions,
+      ...(serialized !== undefined ? { objectDataXml: serialized } : {})
+    }
+    onApply(updated)
+  }
+
+  return <div className="ssis-ed-shell">
+    <div className="ssis-ed-tabs" role="tablist" aria-label="Execute SQL Task sections">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={tab === 'general'}
+        className={`ssis-ed-tab${tab === 'general' ? ' is-active' : ''}`}
+        onClick={() => setTab('general')}
+      >
+        <Icon name="database" />
+        <span>General &amp; T-SQL</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={tab === 'parameters'}
+        className={`ssis-ed-tab${tab === 'parameters' ? ' is-active' : ''}`}
+        onClick={() => setTab('parameters')}
+      >
+        <Icon name="symbol-parameter" />
+        <span>Parameter Mapping</span>
+        {config.parameterMappings.length > 0 && <span className="ssis-ed-badge">{config.parameterMappings.length}</span>}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={tab === 'resultSet'}
+        className={`ssis-ed-tab${tab === 'resultSet' ? ' is-active' : ''}`}
+        onClick={() => setTab('resultSet')}
+      >
+        <Icon name="table" />
+        <span>Result Set</span>
+        {config.resultMappings.length > 0 && <span className="ssis-ed-badge">{config.resultMappings.length}</span>}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={tab === 'expressions'}
+        className={`ssis-ed-tab${tab === 'expressions' ? ' is-active' : ''}`}
+        onClick={() => setTab('expressions')}
+      >
+        <Icon name="ssis-expression" />
+        <span>Expressions</span>
+        {propertyExpressions.length > 0 && <span className="ssis-ed-badge">{propertyExpressions.length}</span>}
+      </button>
+    </div>
+
+    <div className="ssis-ed-body">
+      {executable.hasProtectedObjectData && <div className="ssis-ed-banner warn" role="status">
+        <Icon name="lock" />
+        <span>This task has protected XML ObjectData. Its encrypted payload will be preserved untouched on save.</span>
+      </div>}
+
+      {workbenchError && <div className="ssis-ed-banner err" role="alert">
+        <Icon name="error" />
+        <span>{workbenchError}</span>
+      </div>}
+
+      {tab === 'general' && <div className="ssis-ed-stack">
+        <div className="ssis-ed-grid-2">
+          <label className="ssis-ed-field">
+            <span className="ssis-ed-label">Task Name</span>
+            <input
+              type="text"
+              className="ui-field"
+              aria-label="Execute SQL Task Name"
+              maxLength={260}
+              value={objectName}
+              onChange={event => setObjectName(event.target.value)}
+            />
+          </label>
+          <label className="ssis-ed-field">
+            <span className="ssis-ed-label">Description</span>
+            <input
+              type="text"
+              className="ui-field"
+              aria-label="Task Description"
+              maxLength={4096}
+              placeholder="Optional description"
+              value={description}
+              onChange={event => setDescription(event.target.value)}
+            />
+          </label>
+        </div>
+
+        <div className="ssis-ed-conn-row">
+          <label className="ssis-ed-field ssis-ed-grow">
+            <span className="ssis-ed-label-row">
+              <span className="ssis-ed-label">Connection Manager</span>
+              <button
+                type="button"
+                className={`ssis-ed-fx-btn${exprFor('Connection') ? ' has-expr' : ''}`}
+                aria-label="Edit Connection property expression"
+                title="Edit Connection property expression"
+                onClick={() => { void handleOpenFx('Connection') }}
+              >
+                <Icon name="ssis-expression" />
+              </button>
+            </span>
+            <select
+              className="ui-field"
+              aria-label="Connection Manager"
+              value={matchedConnection ? (matchedConnection.dtsId || matchedConnection.name) : config.connection}
+              onChange={event => setConfig(prev => ({ ...prev, connection: event.target.value }))}
+            >
+              <option value="">(Select Connection Manager)</option>
+              {connections.map(conn => {
+                const refValue = conn.dtsId || conn.name
+                return <option key={conn.id} value={refValue}>
+                  {conn.name} ({conn.scope === 'project' ? 'Project' : 'Package'} · {conn.kind.toUpperCase()})
+                </option>
+              })}
+              {config.connection && !matchedConnection && <option value={config.connection}>{config.connection} (Unresolved)</option>}
+            </select>
+          </label>
+
+          <button
+            type="button"
+            className="ui-button ssis-ed-workbench-btn"
+            data-control-variant="secondary"
+            disabled={!matchedConnection || !matchedConnection.isSqlServerTarget || !onOpenInSqlWorkbench || workbenchBusy}
+            title={matchedConnection?.isSqlServerTarget
+              ? `Open ${matchedConnection.name} in SQL Workbench`
+              : 'Select a SQL Server Connection Manager to jump to SQL Workbench'}
+            onClick={() => { void handleJumpWorkbench() }}
+          >
+            <Icon name="database" />
+            <span>Open in SQL Workbench</span>
+            <Icon name="arrow-right" />
+          </button>
+        </div>
+
+        <div className="ssis-ed-grid-3">
+          <label className="ssis-ed-field">
+            <span className="ssis-ed-label">SQL Source Type</span>
+            <select
+              className="ui-field"
+              aria-label="SQL Source Type"
+              value={config.sqlSourceType}
+              onChange={event => setConfig(prev => ({ ...prev, sqlSourceType: event.target.value as SqlSourceType }))}
+            >
+              {sqlSourceTypes.map(st => <option key={st} value={st}>{st}</option>)}
+            </select>
+          </label>
+
+          <label className="ssis-ed-field">
+            <span className="ssis-ed-label">ResultSet</span>
+            <select
+              className="ui-field"
+              aria-label="ResultSet Mode"
+              value={config.resultSet}
+              onChange={event => setConfig(prev => ({ ...prev, resultSet: event.target.value as SqlResultSetMode }))}
+            >
+              {sqlResultSetModes.map(mode => <option key={mode} value={mode}>{mode}</option>)}
+            </select>
+          </label>
+
+          <label className="ssis-ed-field">
+            <span className="ssis-ed-label-row">
+              <span className="ssis-ed-label">TimeOut (sec)</span>
+              <button
+                type="button"
+                className={`ssis-ed-fx-btn${exprFor('TimeOut') ? ' has-expr' : ''}`}
+                aria-label="Edit TimeOut property expression"
+                title="Edit TimeOut property expression"
+                onClick={() => { void handleOpenFx('TimeOut') }}
+              >
+                <Icon name="ssis-expression" />
+              </button>
+            </span>
+            <input
+              type="number"
+              className="ui-field"
+              aria-label="Command Timeout Seconds"
+              min={0}
+              max={86400}
+              value={config.timeOut}
+              onChange={event => {
+                const parsed = Number.parseInt(event.target.value, 10)
+                setConfig(prev => ({ ...prev, timeOut: Number.isFinite(parsed) && parsed >= 0 ? parsed : 0 }))
+              }}
+            />
+          </label>
+        </div>
+
+        <div className="ssis-ed-options-strip" role="group" aria-label="Execution options">
+          <span className="ssis-ed-options-label">Options</span>
+          <label className="ssis-ed-check">
+            <input
+              type="checkbox"
+              checked={config.bypassPrepare}
+              onChange={event => setConfig(prev => ({ ...prev, bypassPrepare: event.target.checked }))}
+            />
+            <span>BypassPrepare</span>
+          </label>
+          <label className="ssis-ed-check">
+            <input
+              type="checkbox"
+              checked={delayValidation}
+              onChange={event => setDelayValidation(event.target.checked)}
+            />
+            <span>DelayValidation</span>
+          </label>
+          <label className="ssis-ed-check">
+            <input
+              type="checkbox"
+              checked={disabled}
+              onChange={event => setDisabled(event.target.checked)}
+            />
+            <span>Disabled</span>
+          </label>
+        </div>
+
+        <div className={`ssis-ed-field${config.sqlSourceType === 'DirectInput' ? ' ssis-ed-field-grow ssis-ed-sql-field' : ''}`}>
+          <div className="ssis-ed-label-row">
+            <span className="ssis-ed-label">
+              {config.sqlSourceType === 'DirectInput'
+                ? 'SQL Statement (T-SQL)'
+                : config.sqlSourceType === 'FileConnection'
+                  ? 'File Connection Reference'
+                  : 'Source Variable (e.g. User::SqlQuery)'}
+            </span>
+            <button
+              type="button"
+              className={`ssis-ed-fx-btn${exprFor('SqlStatementSource') ? ' has-expr' : ''}`}
+              title="Edit SqlStatementSource expression via SSIS Expression Editor"
+              onClick={() => { void handleOpenFx('SqlStatementSource') }}
+            >
+              <Icon name="ssis-expression" />
+              <span>{exprFor('SqlStatementSource') ? 'Expression Active' : 'Expression'}</span>
+            </button>
+          </div>
+
+          {config.sqlSourceType === 'DirectInput' ? <MonacoSqlField
+            ariaLabel="Execute SQL T-SQL Statement"
+            value={config.sqlStatementSource}
+            connection={matchedConnection}
+            connectionName={matchedConnection?.name || config.connection || undefined}
+            onChange={sql => setConfig(prev => ({ ...prev, sqlStatementSource: sql }))}
+          /> : <input
+            type="text"
+            className="ui-field ssis-ed-mono"
+            aria-label="SQL Statement Source"
+            placeholder={config.sqlSourceType === 'Variable' ? 'User::DynamicSql' : 'SqlScriptFileConnection'}
+            value={config.sqlStatementSource}
+            onChange={event => setConfig(prev => ({ ...prev, sqlStatementSource: event.target.value }))}
+          />}
+        </div>
+      </div>}
+
+      {tab === 'parameters' && <div className="ssis-ed-stack">
+        <div className="ssis-ed-section-head">
+          <div>
+            <strong>Parameter Mappings</strong>
+            <span className="ssis-ed-hint">Bind SSIS variables to positional (?) or named (@Param) query parameters.</span>
+          </div>
+          <button type="button" className="ui-button" data-control-variant="secondary" onClick={addParameterRow}>
+            <Icon name="add" />
+            <span>Add Parameter</span>
+          </button>
+        </div>
+
+        <div className="ssis-ed-table-wrap">
+          <table className="ssis-ed-table">
+            <thead>
+              <tr>
+                <th>Variable Name</th>
+                <th>Direction</th>
+                <th>Data Type</th>
+                <th>Parameter Name</th>
+                <th>Size</th>
+                <th aria-label="Actions" />
+              </tr>
+            </thead>
+            <tbody>
+              {config.parameterMappings.length === 0 ? <tr>
+                <td colSpan={6} className="ssis-ed-empty-cell">No parameter mappings configured. Click Add Parameter to bind a variable.</td>
+              </tr> : config.parameterMappings.map(row => <tr key={row.id}>
+                <td>
+                  <input
+                    type="text"
+                    className="ui-field ssis-ed-mono"
+                    aria-label="Parameter variable name"
+                    value={row.variableName}
+                    onChange={event => updateParameterRow(row.id, { variableName: event.target.value })}
+                  />
+                </td>
+                <td>
+                  <select
+                    className="ui-field ssis-ed-dir-select"
+                    aria-label="Parameter direction"
+                    value={row.direction}
+                    onChange={event => updateParameterRow(row.id, { direction: event.target.value as SqlParameterDirection })}
+                  >
+                    {sqlParameterDirections.map(dir => <option key={dir} value={dir}>{dir}</option>)}
+                  </select>
+                </td>
+                <td>
+                  <select
+                    className="ui-field ssis-ed-type-select"
+                    aria-label="Parameter data type"
+                    value={row.dataType}
+                    onChange={event => updateParameterRow(row.id, { dataType: event.target.value })}
+                  >
+                    {sqlOleDbDataTypes.map(dt => <option key={dt.code} value={dt.code}>{dt.label}</option>)}
+                    {!sqlOleDbDataTypes.some(dt => dt.code === row.dataType) && <option value={row.dataType}>Type {row.dataType}</option>}
+                  </select>
+                </td>
+                <td>
+                  <input
+                    type="text"
+                    className="ui-field ssis-ed-mono"
+                    aria-label="Parameter ordinal or name"
+                    value={row.parameterName}
+                    onChange={event => updateParameterRow(row.id, { parameterName: event.target.value })}
+                  />
+                </td>
+                <td>
+                  <input
+                    type="text"
+                    className="ui-field ssis-ed-mono ssis-ed-num-sm"
+                    aria-label="Parameter size"
+                    value={row.parameterSize}
+                    onChange={event => updateParameterRow(row.id, { parameterSize: event.target.value })}
+                  />
+                </td>
+                <td className="ssis-ed-actions-cell">
+                  <button
+                    type="button"
+                    className="ui-button icon-button"
+                    aria-label="Remove parameter mapping"
+                    onClick={() => removeParameterRow(row.id)}
+                  >
+                    <Icon name="trash" />
+                  </button>
+                </td>
+              </tr>)}
+            </tbody>
+          </table>
+        </div>
+      </div>}
+
+      {tab === 'resultSet' && <div className="ssis-ed-stack">
+        <div className="ssis-ed-section-head">
+          <div>
+            <strong>Result Set Mappings</strong>
+            <span className="ssis-ed-hint">
+              {config.resultSet === 'None'
+                ? 'Set ResultSet mode to SingleRow, FullResultSet, or XML on the General tab to populate variables.'
+                : `Active ResultSet mode: ${config.resultSet}. Map column names or 0-based ordinals to package variables.`}
+            </span>
+          </div>
+          <button type="button" className="ui-button" data-control-variant="secondary" onClick={addResultRow}>
+            <Icon name="add" />
+            <span>Add Result Mapping</span>
+          </button>
+        </div>
+
+        <div className="ssis-ed-table-wrap">
+          <table className="ssis-ed-table">
+            <thead>
+              <tr>
+                <th>Result Name / Ordinal</th>
+                <th aria-hidden="true" />
+                <th>Target SSIS Variable</th>
+                <th aria-label="Actions" />
+              </tr>
+            </thead>
+            <tbody>
+              {config.resultMappings.length === 0 ? <tr>
+                <td colSpan={4} className="ssis-ed-empty-cell">No result set bindings configured.</td>
+              </tr> : config.resultMappings.map(row => <tr key={row.id}>
+                <td>
+                  <input
+                    type="text"
+                    className="ui-field ssis-ed-mono"
+                    aria-label="Result name"
+                    value={row.resultName}
+                    onChange={event => updateResultRow(row.id, { resultName: event.target.value })}
+                  />
+                </td>
+                <td className="ssis-ed-arrow-cell" aria-hidden="true">
+                  <Icon name="arrow-right" />
+                </td>
+                <td>
+                  <input
+                    type="text"
+                    className="ui-field ssis-ed-mono"
+                    aria-label="Result target variable"
+                    value={row.variableName}
+                    onChange={event => updateResultRow(row.id, { variableName: event.target.value })}
+                  />
+                </td>
+                <td className="ssis-ed-actions-cell">
+                  <button
+                    type="button"
+                    className="ui-button icon-button"
+                    aria-label="Remove result mapping"
+                    onClick={() => removeResultRow(row.id)}
+                  >
+                    <Icon name="trash" />
+                  </button>
+                </td>
+              </tr>)}
+            </tbody>
+          </table>
+        </div>
+      </div>}
+
+      {tab === 'expressions' && <div className="ssis-ed-stack">
+        <div className="ssis-ed-section-head">
+          <div>
+            <strong>Property Expressions (&lt;DTS:PropertyExpression&gt;)</strong>
+            <span className="ssis-ed-hint">Dynamically override task properties at runtime via SSIS expressions.</span>
+          </div>
+          <div className="ssis-ed-inline-add">
+            <select
+              className="ui-field"
+              aria-label="Property to add expression for"
+              value={newExprProp}
+              onChange={event => setNewExprProp(event.target.value)}
+            >
+              {commonSqlExprProps.map(prop => <option key={prop} value={prop}>{prop}</option>)}
+            </select>
+            <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => { void handleOpenFx(newExprProp) }}>
+              <Icon name="ssis-expression" />
+              <span>Edit Expression…</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="ssis-ed-table-wrap">
+          <table className="ssis-ed-table">
+            <thead>
+              <tr>
+                <th>Property</th>
+                <th>SSIS Expression</th>
+                <th aria-label="Actions" />
+              </tr>
+            </thead>
+            <tbody>
+              {propertyExpressions.length === 0 ? <tr>
+                <td colSpan={3} className="ssis-ed-empty-cell">No property expressions defined on this Execute SQL Task.</td>
+              </tr> : propertyExpressions.map(pe => <tr key={pe.name}>
+                <td className="ssis-ed-mono">{pe.name}</td>
+                <td className="ssis-ed-mono">{pe.expression}</td>
+                <td className="ssis-ed-actions-cell">
+                  <div className="ssis-ed-row-actions">
+                    <button type="button" className="ssis-ed-fx-btn has-expr" aria-label={`Edit ${pe.name} expression`} title={`Edit ${pe.name} expression`} onClick={() => { void handleOpenFx(pe.name) }}>
+                      <Icon name="ssis-expression" />
+                    </button>
+                    <button
+                      type="button"
+                      className="ui-button icon-button"
+                      aria-label={`Remove ${pe.name} expression`}
+                      onClick={() => setExprFor(pe.name, '')}
+                    >
+                      <Icon name="trash" />
+                    </button>
+                  </div>
+                </td>
+              </tr>)}
+            </tbody>
+          </table>
+        </div>
+      </div>}
+    </div>
+
+    <div className="ssis-ed-footer">
+      {onOpenWinForms && <button
+        type="button"
+        className="ui-button"
+        data-control-variant="secondary"
+        disabled={!!winFormsDisabledReason}
+        title={winFormsDisabledReason ?? 'Open native Windows SSIS WinForms editor (IDtsTaskUI)'}
+        onClick={onOpenWinForms}
+      >
+        <Icon name="ssis-host" />
+        <span>Open Native SSIS Editor (WinForms)…</span>
+      </button>}
+      <div className="ssis-ed-spacer" />
+      <button type="button" className="ui-button" data-control-variant="secondary" onClick={onCancel}>Cancel</button>
+      <button type="button" className="ui-button primary" onClick={handleSave}>
+        <Icon name="check" />
+        <span>Apply Changes</span>
+      </button>
+    </div>
+  </div>
+}

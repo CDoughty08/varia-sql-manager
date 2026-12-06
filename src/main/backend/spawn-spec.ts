@@ -1,4 +1,5 @@
 import { isAbsolute, join } from 'node:path'
+import { variaNetTargetFramework } from '../../shared/backend-tfm'
 import type { SpawnSpec } from './connection'
 
 /** The packaged self-contained backend, or the framework-dependent build under `dotnet` in development (Release for
@@ -22,7 +23,7 @@ export function backendSpawnSpec(options: { packaged: boolean; root: string; res
     const [mode, argument] = fake.split(':', 2)
     return { command: node, args: ['--disable-warning=ExperimentalWarning', join(o.root, 'tests/fixtures/backend.mjs'), mode, ...argument === undefined ? [] : [argument]], cwd: o.root, packaged: false }
   }
-  const dll = join(o.root, 'backend/Varia.Backend/bin', o.smokeTest ? 'Release' : 'Debug', 'net11.0/Varia.Backend.dll')
+  const dll = join(o.root, 'backend/Varia.Backend/bin', o.smokeTest ? 'Release' : 'Debug', `${variaNetTargetFramework}/Varia.Backend.dll`)
   return { command: 'dotnet', args: [dll], cwd: o.root, env: withBigQueryEndpoint(o.smokeTest ? o.env : withoutTestHooks(o.env), o), packaged: false, requires: dll }
 }
 

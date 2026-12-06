@@ -1,0 +1,204 @@
+// Event Handlers sub-tab: executable target picker, event type picker (OnError, etc.),
+// and full reuse of SsisCanvasEngine + ControlFlowGraph + Minimap + Toolbox (PR 3A).
+import { useMemo } from 'react'
+import {
+  ssisStandardEventTypes,
+  type SsisCanvasLayoutDto,
+  type SsisEventHandlerDto,
+  type SsisExecutableDto,
+  type SsisExecutableKind
+} from '../../../../shared/ssis-studio/graph'
+import type { SsisExtensionTaskView } from '../../../../shared/ssis-studio/extensions'
+import Icon from '../../Icon'
+import type { Camera } from '../../plans/geometry'
+import { listEventHandlerTargets, type Point } from './ControlFlowGraph'
+import ControlFlowCanvasView, { type ControlFlowCanvasHandle } from './ControlFlowCanvasView'
+
+export interface EventHandlersViewProps {
+  readonly packageId: string
+  readonly packageName: string
+  readonly packageRefId: string
+  readonly packageEventHandlers: readonly SsisEventHandlerDto[]
+  readonly executables: readonly SsisExecutableDto[]
+  readonly selectedTargetId: string
+  readonly selectedEventName: string
+  readonly eventHandlerLayouts: Readonly<Record<string, SsisCanvasLayoutDto>>
+  readonly selectedNodes: ReadonlySet<string>
+  readonly selectedConstraints: ReadonlySet<string>
+  readonly interactionMode: 'select' | 'pan'
+  readonly showMinimap: boolean
+  readonly onSelectTargetId: (targetId: string) => void
+  readonly onSelectEventName: (eventName: string) => void
+  readonly onCreateHandler: (targetId: string, targetRefId: string, eventName: string) => void
+  readonly onDeleteHandler: (targetId: string, eventName: string) => void
+  readonly onInteractionModeChange: (mode: 'select' | 'pan') => void
+  readonly onSelectNodes: (ids: ReadonlySet<string>) => void
+  readonly onSelectConstraint: (id: string | null) => void
+  readonly onToggleContainerCollapse: (containerId: string) => void
+  readonly onCommitDrag: (dx: number, dy: number) => void
+  readonly onConnect: (fromNodeId: string, toNodeId: string) => void
+  readonly onDropToolboxItem: (kind: SsisExecutableKind, position: Point, parentContainerId: string | null) => void
+  readonly onDropExtensionTask?: (extension: SsisExtensionTaskView, position: Point, parentContainerId: string | null) => void
+  readonly resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined
+  readonly onDoubleClickNode: (nodeId: string) => void
+  readonly onDoubleClickConstraint: (constraintId: string) => void
+  readonly onViewportChanged: (camera: Camera) => void
+  readonly canvasHandleRef?: React.MutableRefObject<ControlFlowCanvasHandle | null>
+}
+
+const emptyCanvasLayout: SsisCanvasLayoutDto = { nodes: {}, annotations: [] }
+
+export default function EventHandlersView({
+  packageId,
+  packageName,
+  packageRefId,
+  packageEventHandlers,
+  executables,
+  selectedTargetId,
+  selectedEventName,
+  eventHandlerLayouts,
+  selectedNodes,
+  selectedConstraints,
+  interactionMode,
+  showMinimap,
+  onSelectTargetId,
+  onSelectEventName,
+  onCreateHandler,
+  onDeleteHandler,
+  onInteractionModeChange,
+  onSelectNodes,
+  onSelectConstraint,
+  onToggleContainerCollapse,
+  onCommitDrag,
+  onConnect,
+  onDropToolboxItem,
+  onDropExtensionTask,
+  resolveTaskIcon,
+  onDoubleClickNode,
+  onDoubleClickConstraint,
+  onViewportChanged,
+  canvasHandleRef
+}: EventHandlersViewProps) {
+  const targets = useMemo(
+    () => listEventHandlerTargets(packageName, packageRefId, packageEventHandlers, executables),
+    [packageName, packageRefId, packageEventHandlers, executables]
+  )
+
+  const activeTarget = targets.find(t => t.targetId === selectedTargetId) ?? targets[0]!
+  const activeHandler = activeTarget.eventHandlers.find(
+    eh => eh.eventName.toLowerCase() === selectedEventName.toLowerCase()
+  )
+
+  const existingEventNames = useMemo(
+    () => new Set(activeTarget.eventHandlers.map(eh => eh.eventName)),
+    [activeTarget.eventHandlers]
+  )
+
+  const eventOptions = useMemo(() => {
+    const all = new Set<string>(ssisStandardEventTypes)
+    for (const eh of activeTarget.eventHandlers) all.add(eh.eventName)
+    return [...all]
+  }, [activeTarget.eventHandlers])
+
+  const handlerScopeKey = activeHandler?.refId || `${activeTarget.targetRefId}.EventHandlers[${selectedEventName}]`
+  const handlerLayout = eventHandlerLayouts[handlerScopeKey] ?? (activeHandler ? eventHandlerLayouts[activeHandler.id] : undefined) ?? emptyCanvasLayout
+
+  return <div className="ssis-eh-view">
+    <div className="ssis-eh-bar" role="toolbar" aria-label="Event handler scope">
+      <label className="ssis-eh-field">
+        <span>Executable</span>
+        <select
+          aria-label="Event handler executable target"
+          value={activeTarget.targetId}
+          onChange={event => onSelectTargetId(event.target.value)}
+        >
+          {targets.map(target => <option key={target.targetId} value={target.targetId}>
+            {`${'  '.repeat(target.depth)}${target.label}${target.eventHandlers.length > 0 ? ` (${target.eventHandlers.length})` : ''}`}
+          </option>)}
+        </select>
+      </label>
+
+      <label className="ssis-eh-field">
+        <span>Event handler</span>
+        <select
+          aria-label="Event handler type"
+          value={selectedEventName}
+          onChange={event => onSelectEventName(event.target.value)}
+        >
+          {eventOptions.map(name => <option key={name} value={name}>
+            {existingEventNames.has(name) ? `${name} (active)` : name}
+          </option>)}
+        </select>
+      </label>
+
+      {activeHandler ? <>
+        <span className="ssis-pill accent">
+          <Icon name="zap" />
+          <span>{activeHandler.executables.length} {activeHandler.executables.length === 1 ? 'task' : 'tasks'}</span>
+        </span>
+        <button
+          type="button"
+          className="ui-button ssis-eh-delete"
+          data-control-variant="secondary"
+          title={`Delete ${selectedEventName} event handler`}
+          onClick={() => onDeleteHandler(activeTarget.targetId, activeHandler.eventName)}
+        >
+          <Icon name="trash" />
+          <span>Delete Handler</span>
+        </button>
+      </> : <button
+        type="button"
+        className="ui-button primary"
+        onClick={() => onCreateHandler(activeTarget.targetId, activeTarget.targetRefId, selectedEventName)}
+      >
+        <Icon name="add" />
+        <span>Create {selectedEventName} Handler</span>
+      </button>}
+    </div>
+
+    {activeHandler ? <ControlFlowCanvasView
+      packageId={packageId}
+      scopeKey={handlerScopeKey}
+      executables={activeHandler.executables}
+      precedenceConstraints={activeHandler.precedenceConstraints}
+      layout={handlerLayout}
+      selectedNodes={selectedNodes}
+      selectedConstraints={selectedConstraints}
+      interactionMode={interactionMode}
+      showMinimap={showMinimap}
+      onInteractionModeChange={onInteractionModeChange}
+      onSelectNodes={onSelectNodes}
+      onSelectConstraint={onSelectConstraint}
+      onToggleContainerCollapse={onToggleContainerCollapse}
+      onCommitDrag={onCommitDrag}
+      onConnect={onConnect}
+      onDropToolboxItem={onDropToolboxItem}
+      onDropExtensionTask={onDropExtensionTask}
+      resolveTaskIcon={resolveTaskIcon}
+      onDoubleClickNode={onDoubleClickNode}
+      onDoubleClickConstraint={onDoubleClickConstraint}
+      onViewportChanged={onViewportChanged}
+      canvasHandleRef={canvasHandleRef}
+      emptyMessage={`Drag tasks from the SSIS Toolbox onto this ${activeHandler.eventName} canvas, or double-click a task to insert.`}
+    /> : <div className="ssis-eh-empty">
+      <div className="ssis-eh-empty-card">
+        <div className="ssis-eh-empty-icon" aria-hidden="true">
+          <Icon name="zap" />
+        </div>
+        <h3>No {selectedEventName} handler on {activeTarget.label}</h3>
+        <p>
+          Create an <code>{selectedEventName}</code> event handler to run recovery, logging, or notification tasks
+          whenever this event fires on <strong>{activeTarget.label}</strong>.
+        </p>
+        <button
+          type="button"
+          className="ui-button primary"
+          onClick={() => onCreateHandler(activeTarget.targetId, activeTarget.targetRefId, selectedEventName)}
+        >
+          <Icon name="add" />
+          <span>Create {selectedEventName} Event Handler</span>
+        </button>
+      </div>
+    </div>}
+  </div>
+}

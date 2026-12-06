@@ -1,0 +1,200 @@
+import { useMemo } from 'react'
+import type {
+  SsisConnectionKind,
+  SsisConnectionManagerView,
+  SsisTestConnectionResult
+} from '../../../shared/ssis-studio/connections'
+import {
+  buildExtensionIconIndex,
+  resolveExtensionConnectionIcon,
+  type SsisExtensionsCatalogResult
+} from '../../../shared/ssis-studio/extensions'
+import type { IconId } from '../../../shared/icons'
+import { connectionKindLabel } from '../../../shared/ssis-studio/connections'
+import Icon from '../Icon'
+import SsisComponentIcon from './SsisComponentIcon'
+
+export interface ConnectionManagersTrayProps {
+  readonly connections: readonly SsisConnectionManagerView[]
+  readonly extensions?: SsisExtensionsCatalogResult | null
+  readonly testResults: Readonly<Record<string, SsisTestConnectionResult>>
+  readonly testingIds: ReadonlySet<string>
+  readonly trusted: boolean
+  readonly loading: boolean
+  readonly onOpenStudioTab: () => void
+  readonly onNewConnection: () => void
+  readonly onEditConnection: (conn: SsisConnectionManagerView) => void
+  readonly onTestConnection: (conn: SsisConnectionManagerView) => void
+  readonly onTestAll: () => void
+  readonly onOpenExpression: (conn: SsisConnectionManagerView, propertyName: string, currentExpression: string) => void
+  readonly onOpenInSqlWorkbench: (conn: SsisConnectionManagerView) => void
+}
+
+function kindIcon(kind: SsisConnectionKind): IconId {
+  switch (kind) {
+    case 'oledb':
+    case 'adonet':
+      return 'database'
+    case 'flatfile':
+    case 'file':
+      return 'file'
+    case 'http':
+      return 'cloud'
+    case 'smtp':
+      return 'link-external'
+    case 'excel':
+      return 'table'
+    default:
+      return 'plug'
+  }
+}
+
+function statusPill(result: SsisTestConnectionResult | undefined, testing: boolean): { readonly tone: string; readonly label: string } | null {
+  if (testing) return { tone: 'info', label: 'Testing…' }
+  if (!result) return null
+  if (result.ok) return { tone: 'ok', label: `OK · ${result.elapsedMs} ms` }
+  if (result.status === 'untrusted') return { tone: 'warn', label: 'Restricted' }
+  if (result.status === 'unsupported') return { tone: 'warn', label: 'Windows Only' }
+  return { tone: 'err', label: 'Failed' }
+}
+
+/**
+ * Compact Calm Pro bottom tray showing active Project & Package connection managers with scope badges,
+ * parameterized `fx` chips, Test Connection, and "Open in SQL Workbench" (<Icon name="arrow-right" />).
+ */
+export default function ConnectionManagersTray({
+  connections,
+  extensions,
+  testResults,
+  testingIds,
+  trusted,
+  loading,
+  onOpenStudioTab,
+  onNewConnection,
+  onEditConnection,
+  onTestConnection,
+  onTestAll,
+  onOpenExpression,
+  onOpenInSqlWorkbench
+}: ConnectionManagersTrayProps) {
+  const iconIndex = useMemo(() => buildExtensionIconIndex(extensions), [extensions])
+  return <section className="ssis-conn-tray" aria-label="Connection Managers Tray">
+    <div className="ssis-conn-tray-bar">
+      <div className="ssis-conn-tray-title">
+        <Icon name="plug" />
+        <span>Connection Managers</span>
+        <span className="ssis-pill neutral">{connections.length}</span>
+      </div>
+      <div className="ssis-conn-tray-actions">
+        <button type="button" className="ui-button ssis-tray-btn" data-control-variant="secondary" onClick={onNewConnection}>
+          <Icon name="add" />
+          <span>New</span>
+        </button>
+        <button
+          type="button"
+          className="ui-button ssis-tray-btn"
+          data-control-variant="secondary"
+          disabled={connections.length === 0 || testingIds.size > 0}
+          title={trusted ? 'Test all active connection managers' : 'Trust workspace folder to test connections'}
+          onClick={onTestAll}
+        >
+          <Icon name={trusted ? 'check' : 'lock'} />
+          <span>Test All</span>
+        </button>
+        <button type="button" className="ui-button ssis-tray-btn" data-control-variant="secondary" onClick={onOpenStudioTab}>
+          <Icon name="layout" />
+          <span>Manage All</span>
+        </button>
+      </div>
+    </div>
+
+    <div className="ssis-conn-tray-body">
+      {loading && connections.length === 0 ? <div className="ssis-conn-tray-empty">
+        <Icon name="loading" />
+        <span>Loading connection managers…</span>
+      </div> : connections.length === 0 ? <div className="ssis-conn-tray-empty">
+        <Icon name="plug" />
+        <span>No Project or Package connection managers yet.</span>
+        <button type="button" className="ui-button ssis-tray-btn" data-control-variant="secondary" onClick={onNewConnection}>
+          <Icon name="add" />
+          <span>Add Connection Manager</span>
+        </button>
+      </div> : <div className="ssis-conn-strip">
+        {connections.map(conn => {
+          const testing = testingIds.has(conn.id)
+          const result = testResults[conn.id]
+          const pill = statusPill(result, testing)
+          const primaryExpr = conn.propertyExpressions[0]
+          const customIconUrl = resolveExtensionConnectionIcon(iconIndex, conn)
+
+          return <article key={conn.id} className="ssis-conn-tile" data-connection-scope={conn.scope}>
+            <div className="ssis-conn-tile-top">
+              <span className={`ssis-cm-kind-ic kind-${conn.kind}`} aria-hidden="true">
+                <SsisComponentIcon iconDataUrl={customIconUrl} fallback={kindIcon(conn.kind)} size={16} />
+              </span>
+              <button
+                type="button"
+                className="ssis-conn-tile-name"
+                title={`Edit ${conn.name} (${connectionKindLabel(conn.kind)})`}
+                onClick={() => onEditConnection(conn)}
+              >
+                {conn.name}
+              </button>
+              <span className={`ssis-pill ${conn.scope === 'project' ? 'accent' : 'neutral'}`}>
+                {conn.scope === 'project' ? 'Project' : 'Package'}
+              </span>
+              {pill && <span className={`ssis-pill ${pill.tone}`} title={result?.message}>
+                {pill.label}
+              </span>}
+            </div>
+
+            <div className="ssis-conn-tile-sub" title={conn.sanitizedConnectionString || connectionKindLabel(conn.kind)}>
+              {conn.sanitizedConnectionString || connectionKindLabel(conn.kind)}
+            </div>
+
+            <div className="ssis-conn-tile-foot">
+              <button
+                type="button"
+                className={`ssis-fx-chip${primaryExpr ? '' : ' is-empty'}`}
+                title={primaryExpr ? `${primaryExpr.name}: ${primaryExpr.expression}` : 'Parameterize property with SSIS expression'}
+                onClick={() => onOpenExpression(conn, primaryExpr?.name ?? 'ConnectionString', primaryExpr?.expression ?? '')}
+              >
+                <Icon name="ssis-expression" />
+                <span>{primaryExpr ? primaryExpr.name : 'Expr'}</span>
+              </button>
+
+              {conn.hasPassword && <span className="ssis-cm-secret-badge" title="Password stored write-only (never exposed to renderer)">
+                <Icon name="lock" />
+              </span>}
+
+              <div className="ssis-conn-tile-spacer" />
+
+              <button
+                type="button"
+                className="ui-button ssis-tray-mini-btn"
+                data-control-variant="secondary"
+                disabled={testing}
+                title={trusted ? `Test ${conn.name}` : 'Trust workspace to test connection'}
+                onClick={() => onTestConnection(conn)}
+              >
+                <Icon name={testing ? 'loading' : 'beaker'} />
+                <span>Test</span>
+              </button>
+
+              {conn.isSqlServerTarget && <button
+                type="button"
+                className="ui-button ssis-tray-mini-btn ssis-workbench-bridge-btn"
+                data-control-variant="secondary"
+                title={`Open ${conn.name} in SQL Workbench`}
+                onClick={() => onOpenInSqlWorkbench(conn)}
+              >
+                <span>SQL Workbench</span>
+                <Icon name="arrow-right" />
+              </button>}
+            </div>
+          </article>
+        })}
+      </div>}
+    </div>
+  </section>
+}

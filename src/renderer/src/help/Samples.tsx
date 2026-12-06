@@ -3,6 +3,7 @@ import { authenticationCatalog, authenticationModes, type AuthenticationMode } f
 import { settingValueLabel } from '../../../shared/help/references'
 import { defaultSchedule, formatRun, nextRuns, schedulePresets, scheduleSentence, type AgentMoment, type SchedulePresetId } from '../../../shared/agent/schedule'
 import { checkCrossEngineReadOnly, classifyStatements } from '../../../shared/multi-query'
+import { defaultTierBDisplayName } from '../../../shared/ssis-studio/scripts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 
 /** Bounded teaching illustrations, not another editor, connection dialog or result-grid implementation. */
@@ -161,5 +162,60 @@ export function MultiServerSample() {
     {tags.length > 0 && <p>Detected: <strong>{tags.join(' · ')}</strong></p>}
     <p role="status">{outcome}</p>
     <p className="help-muted">Illustration only. Uses Varia’s real statement classifier and Cross-Engine read-only guard on fictional SQL; it never connects or sends queries.</p>
+  </figure>
+}
+
+export const ssisStudioSampleModes = [
+  { id: 'restricted', label: 'Restricted Mode' },
+  { id: 'trustedTierA', label: 'Trusted · Tier A (net472)' },
+  { id: 'trustedTierB', label: `Trusted · Tier B (${defaultTierBDisplayName} Proxy)` }
+] as const
+export type SsisStudioSampleMode = (typeof ssisStudioSampleModes)[number]['id']
+
+export function ssisStudioSampleSummary(mode: SsisStudioSampleMode): {
+  readonly canInspectAndLint: boolean
+  readonly canBuildAndDeploy: boolean
+  readonly scriptRuntime: string
+  readonly guidance: string
+} {
+  if (mode === 'restricted') {
+    return {
+      canInspectAndLint: true,
+      canBuildAndDeploy: false,
+      scriptRuntime: 'Read-only Roslyn AdhocWorkspace (allowlisted refs only)',
+      guidance: 'Safe for untrusted Git repositories: XML browsing, PixiJS Control/Data Flow, Column Lineage, Solution Search, Offline Linter (SSIS001–SSIS012), Local File Semantic Diff, Expression evaluation and Roslyn diagnostics work while script builds, Git/PR Diff, Test Connection, Metadata Refresh, .ispac deploy, Validate Package and local execution stay blocked.'
+    }
+  }
+  if (mode === 'trustedTierB') {
+    return {
+      canInspectAndLint: true,
+      canBuildAndDeploy: true,
+      scriptRuntime: `Out-of-process ${defaultTierBDisplayName} worker over CurrentUser-DACL Named Pipe (10,000-row batches)`,
+      guidance: `Trusted folder with Tier B opt-in: compile linked or local ${defaultTierBDisplayName} scripts with native or NuGet dependencies via $Project::ProxyPath or SHA-256 Verified Cache, run Semantic Git/PR Diff and Schema Propagation, pack deterministic .ispac into bin/ without dirtying .dtsx, and run locally with Live Data Viewers and Gantt Timelines.`
+    }
+  }
+  return {
+    canInspectAndLint: true,
+    canBuildAndDeploy: true,
+    scriptRuntime: 'Native .NET Framework 4.7.2 assembly with zero-GAC embedded AssemblyResolve',
+    guidance: 'Trusted folder with Tier A default: pure-managed NuGet packages, linked shared scripts and solution-local C# libraries bundle into bin/ outputs without SQL Server GAC installs or modifying source .dtsx files, with full Git/PR Diff, Environment Matrix sync, COM Validate Package and Live Data Viewers.'
+  }
+}
+
+export function SsisStudioWorkflowSample() {
+  const { settings } = useWorkbench(), { values } = useServiceSnapshot(settings)
+  const [mode, setMode] = useState<SsisStudioSampleMode>('restricted')
+  const info = ssisStudioSampleSummary(mode)
+  const switcherState = settingValueLabel('ssisStudio.enabled', values)
+  return <figure className="help-sample"><figcaption>Sample · how Workspace Trust and script tiers shape an SSIS Studio workflow</figcaption>
+    <div className="help-sample-controls" role="group" aria-label="Sample SSIS Studio mode">{ssisStudioSampleModes.map(item =>
+      <button key={item.id} type="button" aria-pressed={item.id === mode} onClick={() => setMode(item.id)}>{item.label}</button>)}</div>
+    <dl className="help-sample-fields">
+      <div><dt>Inspect &amp; Roslyn diagnostics</dt><dd>{info.canInspectAndLint ? 'Available' : 'Blocked'}</dd></div>
+      <div><dt>Build .ispac, Test Connection &amp; Deploy</dt><dd>{info.canBuildAndDeploy ? 'Allowed in Trusted Mode' : 'Blocked until folder is trusted'}</dd></div>
+      <div><dt>Script target</dt><dd>{info.scriptRuntime}</dd></div>
+    </dl>
+    <p role="status">{info.guidance}</p>
+    <p className="help-muted">Follows your Enable SSIS Studio workspace setting ({switcherState}). Fictional illustration only: it opens no files, runs no builds and connects to no server.</p>
   </figure>
 }

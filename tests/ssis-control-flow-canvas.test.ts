@@ -1,0 +1,442 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+import {
+  classifyExecutableKind,
+  ssisControlFlowToolbox,
+  ssisLoadPackageGraphSchema,
+  ssisSavePackageGraphSchema,
+  ssisSavePackageLayoutSchema,
+  type SsisCanvasLayoutDto,
+  type SsisExecutableDto,
+  type SsisLayoutSidecarDto,
+  type SsisPrecedenceConstraintDto
+} from '../src/shared/ssis-studio/graph'
+import {
+  CONTAINER_COLLAPSED_HEIGHT,
+  CONTAINER_COLLAPSED_WIDTH,
+  ControlFlowHistory,
+  addExecutableFromToolbox,
+  addPrecedenceConstraint,
+  autoLayoutCanvasOnly,
+  buildControlFlowScene,
+  constraintBadgeText,
+  createEventHandler,
+  deleteGraphSelection,
+  findContainerAtPoint,
+  hitTestScene,
+  listEventHandlerTargets,
+  moveNodesLayoutOnly,
+  nodesInMarquee,
+  rekeySidecarLayoutsOnRename,
+  renameExecutable,
+  toggleContainerCollapsedLayoutOnly,
+  toggleExecutablesDisabled,
+  updatePrecedenceConstraint,
+  type GraphScopeState,
+  type PackageDesignerModel
+} from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
+
+function makeTask(id: string, name: string, kind: SsisExecutableDto['kind'] = 'ExecuteSql', parentRef = 'Package'): SsisExecutableDto {
+  return {
+    id,
+    refId: `${parentRef}\\${name}`,
+    dtsId: id,
+    objectName: name,
+    creationName: kind === 'DataFlow' ? 'Microsoft.Pipeline' : kind === 'ScriptTask' ? 'Microsoft.ScriptTask' : 'Microsoft.ExecuteSQLTask',
+    kind,
+    isContainer: false,
+    disabled: false,
+    delayValidation: false,
+    hasDataFlow: kind === 'DataFlow',
+    dataFlowComponentCount: kind === 'DataFlow' ? 4 : 0,
+    propertyExpressions: [],
+    executables: [],
+    precedenceConstraints: [],
+    eventHandlers: []
+  }
+}
+
+function makeContainer(
+  id: string,
+  name: string,
+  kind: 'Sequence' | 'ForLoop' | 'ForEachLoop',
+  children: readonly SsisExecutableDto[],
+  constraints: readonly SsisPrecedenceConstraintDto[] = [],
+  parentRef = 'Package'
+): SsisExecutableDto {
+  return {
+    id,
+    refId: `${parentRef}\\${name}`,
+    dtsId: id,
+    objectName: name,
+    creationName: kind === 'Sequence' ? 'STOCK:SEQUENCE' : kind === 'ForLoop' ? 'STOCK:FORLOOP' : 'STOCK:FOREACHLOOP',
+    kind,
+    isContainer: true,
+    disabled: false,
+    delayValidation: false,
+    hasDataFlow: false,
+    dataFlowComponentCount: 0,
+    propertyExpressions: [],
+    executables: children,
+    precedenceConstraints: constraints,
+    eventHandlers: []
+  }
+}
+
+function makeConstraint(
+  id: string,
+  fromRefId: string,
+  toRefId: string,
+  overrides: Partial<SsisPrecedenceConstraintDto> = {}
+): SsisPrecedenceConstraintDto {
+  return {
+    id,
+    refId: `Package.PrecedenceConstraints[${id}]`,
+    dtsId: id,
+    objectName: id,
+    fromRefId,
+    toRefId,
+    value: 'Success',
+    evalOp: 'Constraint',
+    logicalAnd: true,
+    disabled: false,
+    ...overrides
+  }
+}
+
+const emptyLayout: SsisCanvasLayoutDto = { nodes: {}, annotations: [] }
+
+describe('SSIS Control Flow graph engine (PR 3A)', () => {
+  it('classifies standard SSIS executables and containers deterministically', () => {
+    expect(classifyExecutableKind('Microsoft.Pipeline')).toBe('DataFlow')
+    expect(classifyExecutableKind('Microsoft.ExecuteSQLTask')).toBe('ExecuteSql')
+    expect(classifyExecutableKind('Microsoft.ScriptTask')).toBe('ScriptTask')
+    expect(classifyExecutableKind('STOCK:SEQUENCE')).toBe('Sequence')
+    expect(classifyExecutableKind('STOCK:FORLOOP')).toBe('ForLoop')
+    expect(classifyExecutableKind('STOCK:FOREACHLOOP')).toBe('ForEachLoop')
+    expect(classifyExecutableKind('Microsoft.FileSystemTask')).toBe('FileSystem')
+    expect(classifyExecutableKind('Microsoft.FtpTask')).toBe('Ftp')
+    expect(classifyExecutableKind('Microsoft.ExecutePackageTask')).toBe('ExecutePackage')
+    expect(classifyExecutableKind('ThirdParty.CustomTask')).toBe('Other')
+    expect(ssisControlFlowToolbox.length).toBeGreaterThanOrEqual(10)
+  })
+
+  it('auto-sizes nested Sequence & ForEach containers to enclose all descendants and collapses cleanly', () => {
+    const t1 = makeTask('{T1}', 'Load Staging', 'DataFlow', 'Package\\Extract Sequence\\Loop Files')
+    const t2 = makeTask('{T2}', 'Archive File', 'FileSystem', 'Package\\Extract Sequence\\Loop Files')
+    const innerEdge = makeConstraint('{C-INNER}', t1.refId, t2.refId, { value: 'Success' })
+    const forEach = makeContainer('{FE1}', 'Loop Files', 'ForEachLoop', [t1, t2], [innerEdge], 'Package\\Extract Sequence')
+    const seq = makeContainer('{SEQ1}', 'Extract Sequence', 'Sequence', [forEach], [], 'Package')
+    const doneTask = makeTask('{T3}', 'Log Completion', 'ExecuteSql', 'Package')
+    const outerEdge = makeConstraint('{C-OUTER}', seq.refId, doneTask.refId, {
+      value: 'Completion',
+      evalOp: 'ExpressionAndConstraint',
+      expression: '@[User::Rows] > 0',
+      logicalAnd: false
+    })
+
+    const scene = buildControlFlowScene([seq, doneTask], [outerEdge], emptyLayout)
+    expect(scene.nodes.map(n => n.id)).toEqual(['{SEQ1}', '{FE1}', '{T1}', '{T2}', '{T3}'])
+    expect(scene.constraints).toHaveLength(2)
+
+    const placedSeq = scene.nodeById.get('{SEQ1}')!
+    const placedFe = scene.nodeById.get('{FE1}')!
+    const placedT1 = scene.nodeById.get('{T1}')!
+    const placedT2 = scene.nodeById.get('{T2}')!
+
+    // Expanded containers strictly enclose their children
+    expect(placedFe.x).toBeLessThan(placedT1.x)
+    expect(placedFe.x + placedFe.width).toBeGreaterThan(placedT2.x + placedT2.width)
+    expect(placedFe.y + placedFe.height).toBeGreaterThan(placedT2.y + placedT2.height)
+    expect(placedSeq.x).toBeLessThan(placedFe.x)
+    expect(placedSeq.y + placedSeq.height).toBeGreaterThan(placedFe.y + placedFe.height)
+
+    // Constraint badge reflects fx + OR
+    const placedOuter = scene.constraintById.get('{C-OUTER}')!
+    expect(placedOuter.badgeText).toBe('fx · OR')
+    expect(constraintBadgeText({ evalOp: 'Expression', logicalAnd: true })).toBe('fx')
+    expect(constraintBadgeText({ evalOp: 'Constraint', logicalAnd: false })).toBe('OR')
+    expect(constraintBadgeText({ evalOp: 'Constraint', logicalAnd: true })).toBe('')
+
+    // Collapse the outer Sequence container (pure layout-only mutation!)
+    const collapsedLayout = toggleContainerCollapsedLayoutOnly([seq, doneTask], [outerEdge], emptyLayout, '{SEQ1}')
+    expect(collapsedLayout.nodes[seq.refId]?.collapsed).toBe(true)
+
+    const collapsedScene = buildControlFlowScene([seq, doneTask], [outerEdge], collapsedLayout)
+    expect(collapsedScene.nodes.map(n => n.id)).toEqual(['{SEQ1}', '{T3}'])
+    const collapsedSeq = collapsedScene.nodeById.get('{SEQ1}')!
+    expect(collapsedSeq.collapsed).toBe(true)
+    expect(collapsedSeq.width).toBe(CONTAINER_COLLAPSED_WIDTH)
+    expect(collapsedSeq.height).toBe(CONTAINER_COLLAPSED_HEIGHT)
+    expect(collapsedSeq.descendantCount).toBe(3)
+    // Internal constraint hidden while outer constraint stays routed to collapsed container
+    expect(collapsedScene.constraints.map(c => c.id)).toEqual(['{C-OUTER}'])
+  })
+
+  it('hit-tests collapse buttons, ports, child tasks, constraints, containers, and marquee selection accurately', () => {
+    const t1 = makeTask('{T1}', 'Truncate Staging', 'ExecuteSql', 'Package\\Load Seq')
+    const t2 = makeTask('{T2}', 'Load Fact', 'DataFlow', 'Package\\Load Seq')
+    const edge = makeConstraint('{C1}', t1.refId, t2.refId, { value: 'Failure' })
+    const seq = makeContainer('{SEQ1}', 'Load Seq', 'Sequence', [t1, t2], [edge])
+
+    const scene = buildControlFlowScene([seq], [], emptyLayout)
+    const placedSeq = scene.nodeById.get('{SEQ1}')!
+    const placedT1 = scene.nodeById.get('{T1}')!
+    const placedEdge = scene.constraintById.get('{C1}')!
+
+    // Collapse button hit
+    const btn = placedSeq.collapseButtonRect!
+    expect(hitTestScene(scene, btn.x + btn.width / 2, btn.y + btn.height / 2)).toEqual({
+      kind: 'collapseButton',
+      nodeId: '{SEQ1}'
+    })
+
+    // Output port hit
+    expect(hitTestScene(scene, placedT1.outputPort.x, placedT1.outputPort.y)).toEqual({
+      kind: 'port',
+      nodeId: '{T1}',
+      port: 'out'
+    })
+
+    // Task inside container wins over parent container
+    expect(hitTestScene(scene, placedT1.x + 20, placedT1.y + 20)).toEqual({
+      kind: 'node',
+      nodeId: '{T1}',
+      isContainer: false
+    })
+
+    // Constraint curve hit inside container wins over container background
+    expect(hitTestScene(scene, placedEdge.mid.x, placedEdge.mid.y)).toEqual({
+      kind: 'constraint',
+      constraintId: '{C1}'
+    })
+
+    // Container body hit away from children
+    expect(hitTestScene(scene, placedSeq.x + 8, placedSeq.y + 8)).toEqual({
+      kind: 'node',
+      nodeId: '{SEQ1}',
+      isContainer: true
+    })
+
+    // Empty canvas hit
+    expect(hitTestScene(scene, -500, -500)).toEqual({ kind: 'canvas' })
+
+    // Container drop lookup
+    expect(findContainerAtPoint(scene, placedSeq.x + 12, placedSeq.y + 40)?.id).toBe('{SEQ1}')
+
+    // Marquee selection
+    const hits = nodesInMarquee(scene, { x: placedT1.x - 4, y: placedT1.y - 4, width: placedT1.width + 8, height: placedT1.height + 8 })
+    expect(hits).toContain('{T1}')
+    expect(hits).toContain('{SEQ1}')
+    expect(hits).not.toContain('{T2}')
+  })
+
+  it('moves container descendants rigidly on layout-only drag and cascades refIds on rename', () => {
+    const t1 = makeTask('{T1}', 'Step A', 'ExecuteSql', 'Package\\Batch')
+    const t2 = makeTask('{T2}', 'Step B', 'ScriptTask', 'Package\\Batch')
+    const edge = makeConstraint('{C1}', t1.refId, t2.refId)
+    const seq = makeContainer('{SEQ1}', 'Batch', 'Sequence', [t1, t2], [edge])
+
+    const beforeScene = buildControlFlowScene([seq], [], emptyLayout)
+    const beforeT1 = beforeScene.nodeById.get('{T1}')!
+    const movedLayout = moveNodesLayoutOnly([seq], [], emptyLayout, new Set(['{SEQ1}']), 120, 80)
+    const afterScene = buildControlFlowScene([seq], [], movedLayout)
+    const afterT1 = afterScene.nodeById.get('{T1}')!
+
+    expect(afterT1.x - beforeT1.x).toBe(120)
+    expect(afterT1.y - beforeT1.y).toBe(80)
+
+    // Rename parent container cascades RefIds to descendants, constraints, and layout keys
+    const renamed = renameExecutable({ executables: [seq], precedenceConstraints: [], layout: movedLayout }, '{SEQ1}', 'Nightly Batch')
+    const renamedSeq = renamed.executables[0]!
+    expect(renamedSeq.refId).toBe('Package\\Nightly Batch')
+    expect(renamedSeq.executables[0]!.refId).toBe('Package\\Nightly Batch\\Step A')
+    expect(renamedSeq.precedenceConstraints[0]!.fromRefId).toBe('Package\\Nightly Batch\\Step A')
+    expect(renamedSeq.precedenceConstraints[0]!.toRefId).toBe('Package\\Nightly Batch\\Step B')
+    expect(renamed.layout.nodes['Package\\Nightly Batch\\Step A']).toBeDefined()
+    expect(renamed.layout.nodes['Package\\Batch\\Step A']).toBeUndefined()
+
+    // Duplicate sibling rename is refused so DTS:refId never collides
+    const dupAttempt = renameExecutable(renamed, '{T1}', 'step b')
+    expect(dupAttempt.executables[0]!.executables[0]!.objectName).toBe('Step A')
+
+    // Re-keying eventHandlers & dataFlows sidecar layouts preserves geometry after rename
+    const sidecarBefore: SsisLayoutSidecarDto = {
+      schemaVersion: 1,
+      packageName: 'Demo',
+      seededFromDesignTime: false,
+      controlFlow: movedLayout,
+      dataFlows: {
+        'Package\\Batch\\Step A': { nodes: { Src: { x: 10, y: 20, width: 180, height: 50 } }, annotations: [] }
+      },
+      eventHandlers: {
+        'Package\\Batch.EventHandlers[OnError]': {
+          nodes: { 'Package\\Batch.EventHandlers[OnError]\\Log': { x: 40, y: 60, width: 228, height: 64 } },
+          annotations: []
+        }
+      }
+    }
+    const sidecarAfter = rekeySidecarLayoutsOnRename(sidecarBefore, 'Package\\Batch', 'Package\\Nightly Batch')
+    expect(sidecarAfter.dataFlows['Package\\Nightly Batch\\Step A']).toBeDefined()
+    expect(sidecarAfter.dataFlows['Package\\Batch\\Step A']).toBeUndefined()
+    expect(sidecarAfter.eventHandlers['Package\\Nightly Batch.EventHandlers[OnError]']?.nodes['Package\\Nightly Batch.EventHandlers[OnError]\\Log']).toBeDefined()
+
+    // autoLayoutCanvasOnly respects collapsed containers and lays them out at collapsed bounds without huge gaps
+    const tAfter = makeTask('{TA}', 'After Batch', 'ExecuteSql', 'Package')
+    const afterEdge = makeConstraint('{CA}', seq.refId, tAfter.refId)
+    const collapsedLayout = toggleContainerCollapsedLayoutOnly([seq, tAfter], [afterEdge], emptyLayout, '{SEQ1}')
+    const autoCollapsed = autoLayoutCanvasOnly([seq, tAfter], [afterEdge], collapsedLayout)
+    expect(autoCollapsed.nodes[seq.refId]?.collapsed).toBe(true)
+    expect(autoCollapsed.nodes[seq.refId]?.width).toBe(CONTAINER_COLLAPSED_WIDTH)
+    expect(autoCollapsed.nodes[seq.refId]?.height).toBe(CONTAINER_COLLAPSED_HEIGHT)
+    expect(autoCollapsed.nodes[tAfter.refId]!.y).toBeLessThan(autoCollapsed.nodes[seq.refId]!.y + CONTAINER_COLLAPSED_HEIGHT + 120)
+  })
+
+  it('supports toolbox insertion, constraint wiring, toggle disable, delete, and auto-layout', () => {
+    let state: GraphScopeState = { executables: [], precedenceConstraints: [], layout: emptyLayout }
+    const addedSeq = addExecutableFromToolbox(state, 'Sequence', { x: 80, y: 60 }, null)
+    state = addedSeq.state
+    const addedA = addExecutableFromToolbox(state, 'ExecuteSql', { x: 110, y: 110 }, addedSeq.created.id)
+    state = addedA.state
+    const addedB = addExecutableFromToolbox(state, 'DataFlow', { x: 110, y: 220 }, addedSeq.created.id)
+    state = addedB.state
+
+    expect(state.executables).toHaveLength(1)
+    expect(state.executables[0]!.executables).toHaveLength(2)
+
+    // Wire constraint inside container
+    const wired = addPrecedenceConstraint(state, addedA.created.id, addedB.created.id, 'Success')
+    expect(wired.created).toBeDefined()
+    state = wired.state
+
+    // Duplicate constraint is ignored
+    const dup = addPrecedenceConstraint(state, addedA.created.id, addedB.created.id, 'Failure')
+    expect(dup.created).toBeUndefined()
+
+    // Update constraint to Failure + Expression + OR
+    state = updatePrecedenceConstraint(state, wired.created!.id, {
+      value: 'Failure',
+      evalOp: 'ExpressionOrConstraint',
+      expression: '@[User::Retry] == True',
+      logicalAnd: false
+    })
+    const updatedPc = state.executables[0]!.precedenceConstraints[0]!
+    expect(updatedPc.value).toBe('Failure')
+    expect(updatedPc.evalOp).toBe('ExpressionOrConstraint')
+    expect(updatedPc.logicalAnd).toBe(false)
+
+    // Toggle disabled
+    state = toggleExecutablesDisabled(state, new Set([addedA.created.id]))
+    expect(state.executables[0]!.executables[0]!.disabled).toBe(true)
+
+    // Auto-layout preserves nodes without touching logical tree
+    const laidOut = autoLayoutCanvasOnly(state.executables, state.precedenceConstraints, state.layout)
+    expect(Object.keys(laidOut.nodes).length).toBe(3)
+
+    // Delete task removes attached constraints cleanly
+    const deleted = deleteGraphSelection(state, new Set([addedA.created.id]), new Set())
+    expect(deleted.executables[0]!.executables).toHaveLength(1)
+    expect(deleted.executables[0]!.precedenceConstraints).toHaveLength(0)
+  })
+
+  it('separates logical .dtsx dirty state from layout-only .varia.json changes across Undo/Redo', () => {
+    const sidecar: SsisLayoutSidecarDto = {
+      schemaVersion: 1,
+      packageName: 'DailyLoad',
+      seededFromDesignTime: false,
+      controlFlow: emptyLayout,
+      dataFlows: {},
+      eventHandlers: {}
+    }
+    const t1 = makeTask('{T1}', 'Init Audit', 'ExecuteSql')
+    const initial: PackageDesignerModel = {
+      executables: [t1],
+      precedenceConstraints: [],
+      eventHandlers: [],
+      layout: sidecar
+    }
+
+    const history = new ControlFlowHistory(initial)
+    expect(history.isLogicalDirty).toBe(false)
+    expect(history.isLayoutDirty).toBe(false)
+
+    // 1. Layout-only move: .varia.json dirty, .dtsx strictly CLEAN!
+    const movedLayout = moveNodesLayoutOnly([t1], [], emptyLayout, new Set(['{T1}']), 60, 40)
+    history.pushLayout({ ...initial, layout: { ...sidecar, controlFlow: movedLayout } })
+    expect(history.isLayoutDirty).toBe(true)
+    expect(history.isLogicalDirty).toBe(false)
+
+    // 2. Logical mutation (add OnError event handler): marks .dtsx dirty
+    const onError = createEventHandler('Package', 'OnError')
+    const withHandler: PackageDesignerModel = {
+      ...history.current,
+      eventHandlers: [onError]
+    }
+    history.pushLogical(withHandler)
+    expect(history.isLogicalDirty).toBe(true)
+    expect(history.canUndo).toBe(true)
+
+    // 3. Undo logical change restores Clean .dtsx state!
+    const undone = history.undo()!
+    expect(undone.eventHandlers).toHaveLength(0)
+    expect(history.isLogicalDirty).toBe(false)
+    expect(history.canRedo).toBe(true)
+
+    // 4. Redo restores logical change & dirty state; markLogicalSaved clears it
+    const redone = history.redo()!
+    expect(redone.eventHandlers).toHaveLength(1)
+    expect(history.isLogicalDirty).toBe(true)
+    history.markLogicalSaved()
+    expect(history.isLogicalDirty).toBe(false)
+
+    // Event handler target listing includes Package + nested executables
+    const targets = listEventHandlerTargets('DailyLoad', 'Package', redone.eventHandlers, redone.executables)
+    expect(targets.map(t => t.targetId)).toEqual(['__package__', '{T1}'])
+    expect(targets[0]!.eventHandlers[0]!.eventName).toBe('OnError')
+  })
+
+  it('enforces strict zod schemas on package graph & layout IPC payloads', () => {
+    const pkgId = crypto.randomUUID()
+    expect(ssisLoadPackageGraphSchema.safeParse({ packageId: pkgId }).success).toBe(true)
+    expect(ssisLoadPackageGraphSchema.safeParse({ packageId: 'not-a-uuid' }).success).toBe(false)
+    expect(ssisLoadPackageGraphSchema.safeParse({ packageId: pkgId, rootPath: 'C:\\evil' }).success).toBe(false)
+
+    const validLayout: SsisLayoutSidecarDto = {
+      schemaVersion: 1,
+      packageName: 'Orders',
+      seededFromDesignTime: false,
+      controlFlow: { nodes: { 'Package\\Task': { x: 10, y: 20, width: 228, height: 64 } }, annotations: [] },
+      dataFlows: {},
+      eventHandlers: {}
+    }
+    expect(ssisSavePackageLayoutSchema.safeParse({ packageId: pkgId, layout: validLayout }).success).toBe(true)
+    expect(ssisSavePackageLayoutSchema.safeParse({
+      packageId: pkgId,
+      layout: { ...validLayout, controlFlow: { nodes: { x: { x: Number.NaN, y: 0, width: 10, height: 10 } }, annotations: [] } }
+    }).success).toBe(false)
+    expect(ssisSavePackageGraphSchema.safeParse({
+      packageId: pkgId,
+      executables: [],
+      precedenceConstraints: [],
+      eventHandlers: [],
+      layout: validLayout
+    }).success).toBe(true)
+  })
+
+  it('preserves strict CSP, <canvas> minimap (no <svg>), and workspaceHidden zero-resize guards', () => {
+    const engineSrc = readFileSync('src/renderer/src/ssis-studio/canvas/SsisCanvasEngine.ts', 'utf8')
+    expect(engineSrc).toContain('PixiCanvasHost')
+    expect(engineSrc).toContain('ignoreZeroSize: true')
+    expect(engineSrc).toContain('this.host.syncSurface()')
+
+    const pixiBaseSrc = readFileSync('src/renderer/src/core/pixi-canvas.ts', 'utf8')
+    expect(pixiBaseSrc).toContain("import 'pixi.js/unsafe-eval'")
+    expect(pixiBaseSrc).toContain('registerPixiSurface')
+    expect(pixiBaseSrc).toContain('workspaceSurface.sync()')
+    expect(pixiBaseSrc).toContain('if (this.options.ignoreZeroSize && (clientW <= 0 || clientH <= 0)) return')
+
+    const minimapSrc = readFileSync('src/renderer/src/ssis-studio/canvas/Minimap.tsx', 'utf8')
+    expect(minimapSrc).toContain('<canvas')
+    expect(minimapSrc).not.toMatch(/<svg\b/)
+  })
+})

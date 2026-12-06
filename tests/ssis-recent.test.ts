@@ -1,0 +1,170 @@
+import { realpathSync } from 'node:fs'
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { ssisRecentLimits, SsisRecentStore } from '../src/main/ssis-recent'
+
+const dirs: string[] = []
+async function tempDir(): Promise<string> {
+  const dir = realpathSync.native(await mkdtemp(join(tmpdir(), 'varia-ssis-recent-')))
+  dirs.push(dir)
+  return dir
+}
+
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true })))
+})
+
+describe('SsisRecentStore', () => {
+  it('writes atomically, deduplicates case-insensitively on Windows, orders pinned first, and resolves opaque ids', async () => {
+    const dir = await tempDir()
+    const file = join(dir, 'ssis-recent.json')
+    let tick = 0
+    const now = () => new Date(Date.UTC(2026, 11, 4, 12, 0, tick++))
+
+    const store = new SsisRecentStore(file, { platform: 'win32', now })
+    await store.add({ path: 'C:\\repos\\EnterpriseDW\\EnterpriseDW.sln', kind: 'sln', targetSqlVersion: 'SQL 2022', projectCount: 4 })
+    await store.add({ path: 'C:\\repos\\Marketing\\Marketing.dtproj', kind: 'dtproj', targetSqlVersion: 'SQL 2025' })
+    await store.add({ path: 'C:\\temp\\AdHoc.dtsx', kind: 'dtsx' })
+
+    const items = store.list()
+    expect(items.map(item => [item.name, item.kind, item.pinned])).toEqual([
+      ['AdHoc.dtsx', 'dtsx', false],
+      ['Marketing.dtproj', 'dtproj', false],
+      ['EnterpriseDW.sln', 'sln', false]
+    ])
+    expect(store.pathOf(items[2].id)).toBe('C:\\repos\\EnterpriseDW\\EnterpriseDW.sln')
+
+    // Pin EnterpriseDW.sln and re-open with different casing: pinned flag stays and duplicate collapses.
+    await store.setPinned(items[2].id, true)
+    await store.add({ path: 'c:\\repos\\enterprisedw\\EnterpriseDW.sln', kind: 'sln', projectCount: 5 })
+    const afterPin = store.list()
+    expect(afterPin).toHaveLength(3)
+    expect(afterPin[0]).toMatchObject({ name: 'EnterpriseDW.sln', pinned: true, projectCount: 5 })
+
+    // Reload from disk in a fresh store: opaque ids are fresh and never persisted.
+    const raw = JSON.parse(await readFile(file, 'utf8'))
+    expect(raw.version).toBe(1)
+    expect(raw.entries[0]).not.toHaveProperty('id')
+
+    const reloaded = new SsisRecentStore(file, { platform: 'win32' })
+    await reloaded.load()
+    const loadedItems = reloaded.list()
+    expect(loadedItems.map(item => item.name)).toEqual(['EnterpriseDW.sln', 'AdHoc.dtsx', 'Marketing.dtproj'])
+    expect(loadedItems[0].pinned).toBe(true)
+    expect(loadedItems[0].id).not.toBe(afterPin[0].id)
+
+    // Clear keeping pinned leaves only pinned entries; remove drops an entry and invalidates its id.
+    await reloaded.clear({ keepPinned: true })
+    expect(reloaded.list().map(item => item.name)).toEqual(['EnterpriseDW.sln'])
+    const pinnedId = reloaded.list()[0].id
+    await reloaded.remove(pinnedId)
+    expect(reloaded.list()).toEqual([])
+    expect(reloaded.pathOf(pinnedId)).toBeUndefined()
+  })
+
+  it('quarantines corrupt JSON and schema-invalid files instead of overwriting them', async () => {
+    const dir = await tempDir()
+    const file = join(dir, 'ssis-recent.json')
+    await writeFile(file, '{ not valid json', 'utf8')
+
+    const store = new SsisRecentStore(file)
+    await store.load()
+    expect(store.list()).toEqual([])
+
+    const filesAfterCorrupt = await readdir(dir)
+    expect(filesAfterCorrupt.some(name => name.startsWith('ssis-recent.json.invalid-'))).toBe(true)
+
+    // Schema-invalid file (unknown field / bad kind) is also quarantined.
+    await writeFile(file, JSON.stringify({ version: 1, entries: [{ path: '/a.sln', kind: 'bad', openedAt: '2026-12-04T00:00:00.000Z' }] }), 'utf8')
+    const store2 = new SsisRecentStore(file)
+    await store2.load()
+    expect(store2.list()).toEqual([])
+    const filesAfterSchema = await readdir(dir)
+    expect(filesAfterSchema.filter(name => name.startsWith('ssis-recent.json.invalid-'))).toHaveLength(2)
+
+    // Subsequent add writes a clean new file without losing quarantined files.
+    await store2.add({ path: '/repos/demo.slnx', kind: 'slnx' })
+    expect(store2.list()).toHaveLength(1)
+    const persisted = JSON.parse(await readFile(file, 'utf8'))
+    expect(persisted.entries[0].path).toBe('/repos/demo.slnx')
+  })
+
+  it('does not overwrite an unreadable path (directory at target)', async () => {
+    const dir = await tempDir()
+    const target = join(dir, 'ssis-recent.json')
+    await mkdir(target)
+
+    const store = new SsisRecentStore(target)
+    await store.load()
+    await store.add({ path: '/repos/in-memory-only.sln', kind: 'sln' })
+    expect(store.list().map(item => item.name)).toEqual(['in-memory-only.sln'])
+    // Target directory was not replaced or quarantined.
+    expect(await readdir(dir)).toEqual(['ssis-recent.json'])
+  })
+
+  it('honors profilePathsRefused(smokeProfile): never reads or writes disk during packaged smoke runs', async () => {
+    const dir = await tempDir()
+    const file = join(dir, 'ssis-recent.json')
+    const planted = JSON.stringify({
+      version: 1,
+      entries: [{ path: '/Users/victim/Documents/secret.sln', kind: 'sln', openedAt: '2026-12-04T00:00:00.000Z' }]
+    })
+    await writeFile(file, planted, 'utf8')
+
+    const smokeStore = new SsisRecentStore(file, { smokeProfile: '/tmp/varia-smoke-profile' })
+    await smokeStore.load()
+    expect(smokeStore.list()).toEqual([])
+
+    // Adding during the smoke session keeps it in memory only and leaves the disk file untouched.
+    await smokeStore.add({ path: '/tmp/session-only.dtproj', kind: 'dtproj' })
+    expect(smokeStore.list().map(item => item.name)).toEqual(['session-only.dtproj'])
+    expect(await readFile(file, 'utf8')).toBe(planted)
+  })
+
+  it('caps entries at ssisRecentLimits.entries without evicting pinned items ahead of unpinned items', async () => {
+    const dir = await tempDir()
+    const file = join(dir, 'ssis-recent.json')
+    const store = new SsisRecentStore(file, { platform: 'linux' })
+    await store.add({ path: '/repos/pinned.sln', kind: 'sln', pinned: true })
+    for (let index = 0; index < ssisRecentLimits.entries + 5; index++) {
+      await store.add({ path: `/repos/p${index}.dtproj`, kind: 'dtproj' })
+    }
+    const items = store.list()
+    expect(items).toHaveLength(ssisRecentLimits.entries)
+    expect(items[0]).toMatchObject({ name: 'pinned.sln', path: '/repos/pinned.sln', pinned: true })
+
+    // Verify POSIX (darwin) basename does not split on backslashes while win32 does.
+    const macStore = new SsisRecentStore(join(dir, 'ssis-recent-mac.json'), { platform: 'darwin' })
+    await macStore.add({ path: '/Users/dev/etl/Sales.dtsx', kind: 'dtsx' })
+    expect(macStore.list()[0]?.name).toBe('Sales.dtsx')
+  })
+
+  it('clamps list(count) for zero/negative bounds and serializes unawaited add + setPinned/remove across Windows case changes', async () => {
+    const dir = await tempDir()
+    const file = join(dir, 'ssis-recent.json')
+    const store = new SsisRecentStore(file, { platform: 'win32' })
+    await store.add({ path: 'C:\\Repos\\Alpha\\Alpha.sln', kind: 'sln' })
+    await store.add({ path: 'C:\\Repos\\Beta\\Beta.dtproj', kind: 'dtproj' })
+
+    expect(store.list(0)).toEqual([])
+    expect(store.list(-1)).toEqual([])
+    expect(store.list(-50)).toEqual([])
+    expect(store.list(1)).toHaveLength(1)
+
+    const alphaId = store.list().find(item => item.name === 'Alpha.sln')!.id
+    // Queue an unawaited Windows case-changing re-add immediately followed by setPinned using the existing opaque id.
+    const p1 = store.add({ path: 'c:\\repos\\alpha\\Alpha.sln', kind: 'sln' })
+    const p2 = store.setPinned(alphaId, true)
+    await Promise.all([p1, p2])
+    expect(store.list()[0]).toMatchObject({ path: 'c:\\repos\\alpha\\Alpha.sln', pinned: true })
+
+    // Queue an unawaited case-changing re-add immediately followed by remove using the same opaque id.
+    const p3 = store.add({ path: 'C:\\REPOS\\ALPHA\\Alpha.sln', kind: 'sln' })
+    const p4 = store.remove(alphaId)
+    await Promise.all([p3, p4])
+    expect(store.list().map(item => item.name)).toEqual(['Beta.dtproj'])
+    expect(store.pathOf(alphaId)).toBeUndefined()
+  })
+})

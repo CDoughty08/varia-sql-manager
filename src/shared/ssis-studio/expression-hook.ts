@@ -1,0 +1,46 @@
+// Pluggable expression-editor hook seam registered by PR 2B and consumed by PR 2C / PR 3C-1 without import cycles.
+
+export interface SsisExpressionVariableRef {
+  readonly scope: string
+  readonly name: string
+  readonly dataType: string
+  readonly valuePreview?: string
+}
+
+export interface SsisExpressionEditorRequest {
+  readonly projectId: string
+  readonly packageId?: string
+  readonly scopeId?: string
+  readonly targetLabel: string
+  readonly propertyName: string
+  readonly initialExpression: string
+  readonly variables?: readonly SsisExpressionVariableRef[]
+}
+
+export interface SsisExpressionEditorResult {
+  readonly accepted: boolean
+  readonly expression: string
+}
+
+export type SsisExpressionEditorHandler = (request: SsisExpressionEditorRequest) => Promise<SsisExpressionEditorResult>
+
+let registeredHandler: SsisExpressionEditorHandler | undefined
+
+/** Registers the active Expression Editor modal handler (PR 2B). Returns an unregister disposer. */
+export function registerExpressionEditorHook(handler: SsisExpressionEditorHandler): () => void {
+  registeredHandler = handler
+  return () => {
+    if (registeredHandler === handler) registeredHandler = undefined
+  }
+}
+
+/** Returns the registered Expression Editor handler, or undefined before PR 2B registers it. */
+export function getExpressionEditorHook(): SsisExpressionEditorHandler | undefined {
+  return registeredHandler
+}
+
+/** Opens the registered Expression Editor if available; otherwise resolves cancelled without mutating the expression. */
+export async function openExpressionEditor(request: SsisExpressionEditorRequest): Promise<SsisExpressionEditorResult> {
+  if (!registeredHandler) return { accepted: false, expression: request.initialExpression }
+  return registeredHandler(request)
+}

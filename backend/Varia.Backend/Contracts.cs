@@ -1435,3 +1435,1934 @@ internal sealed class RequestException(string code, string message, ErrorDetails
 /// <summary>A droppable op.progress EVENT on a results request (view, profile, distinct, pivot, diff): its phase, and a
 /// percentage of the whole 0 – 99 that never goes back, absent while the phase has no total.</summary>
 internal sealed record OperationProgressEvent(string Type, string Phase, int? Percent);
+
+// ============================================================================
+// SSIS Studio main-only backend RPC contracts (dedicated ssisStudio lane)
+// ============================================================================
+
+internal sealed record SsisStudioOpenSolutionArgs(string RootPath, string SolutionPath);
+internal sealed record SsisStudioOpenProjectArgs(string RootPath, string ProjectPath, string ProjectKey, string? SolutionSessionId = null);
+internal sealed record SsisStudioCreateProjectArgs(
+    string RootPath,
+    string ProjectName,
+    string DeploymentModel,
+    string TargetServerVersion,
+    string ProtectionLevel,
+    bool CleanGitMode,
+    string? SolutionPath = null,
+    string? SolutionName = null,
+    string? SolutionSessionId = null,
+    string? Password = null);
+internal sealed record SsisStudioCloseSolutionArgs(string SolutionSessionId);
+internal sealed record SsisStudioLoadProjectArgs(string SolutionSessionId, string RootPath, string ProjectPath, string ProjectKey);
+internal sealed record SsisStudioUnloadProjectArgs(string SolutionSessionId, string ProjectKey);
+internal sealed record SsisStudioUnlockProjectArgs(string SolutionSessionId, string RootPath, string ProjectPath, string ProjectKey, string Password);
+internal sealed record SsisStudioOpenStandaloneArgs(string RootPath, string PackagePath);
+internal sealed record SsisStudioSetSecretArgs(string SolutionSessionId, string ProjectKey, string SlotKind, string OwnerId, string SecretName, string Value);
+
+internal sealed record SsisStudioPackageInfoDto(
+    string Name,
+    string RelativePath,
+    bool EntryPoint,
+    string? DtsId,
+    string ProtectionLevel,
+    int ExecutableCount,
+    bool HasLayoutSidecar);
+
+internal sealed record SsisStudioConnectionInfoDto(
+    string Name,
+    string RelativePath,
+    string CreationName,
+    bool HasSensitive);
+
+internal sealed record SsisStudioScriptInfoDto(
+    string Name,
+    string RelativePath,
+    string PackageName,
+    string TaskName);
+
+internal sealed record SsisStudioLayoutInfoDto(
+    string Name,
+    string RelativePath);
+
+internal sealed record SsisStudioSolutionProjectEntryDto(
+    string Name,
+    string RelativePath,
+    string ProjectGuid,
+    bool IsExternal);
+
+internal sealed record SsisStudioOpenSolutionResult(
+    string SolutionSessionId,
+    string Name,
+    string Format,
+    List<SsisStudioSolutionProjectEntryDto> Projects);
+
+internal sealed record SsisStudioProjectResult(
+    string SolutionSessionId,
+    string ProjectKey,
+    string Name,
+    string DeploymentModel,
+    string TargetServerVersion,
+    string ProtectionLevel,
+    bool RequiresPassword,
+    bool Locked,
+    bool HasProjectParams,
+    int ProjectParamCount,
+    int SensitiveParamCount,
+    List<SsisStudioPackageInfoDto> Packages,
+    List<SsisStudioConnectionInfoDto> ConnectionManagers,
+    List<SsisStudioScriptInfoDto> ExternalScripts,
+    List<SsisStudioLayoutInfoDto> VariaLayouts);
+
+internal sealed record SsisStudioCreateProjectResult(
+    string SolutionSessionId,
+    string? SolutionPath,
+    string ProjectPath,
+    string ProjectGuid,
+    SsisStudioProjectResult Project);
+
+internal sealed record SsisStudioCloseSolutionResult(bool Closed);
+internal sealed record SsisStudioUnloadProjectResult(bool Unloaded);
+internal sealed record SsisStudioStandaloneResult(string SolutionSessionId, SsisStudioPackageInfoDto Package, bool RequiresPassword, bool Locked);
+internal sealed record SsisStudioSetSecretResult(bool Stored);
+
+// SSIS Studio script staging/extract/inject RPC contracts (PR 4A-1; pure XML/staging only, never spawns dotnet/MSBuild)
+internal sealed record SsisStudioScriptsInspectArgs(string RootPath, string PackagePath);
+internal sealed record SsisStudioPackageScriptDto(
+    string Kind,
+    string TargetId,
+    string DisplayName,
+    string VstaProjectName,
+    string Language,
+    string SourcePath,
+    bool Externalized,
+    bool HasBinary,
+    string? DataFlowRefId,
+    List<string> ReadOnlyVariables,
+    List<string> ReadWriteVariables,
+    string Tier,
+    List<string> SharedLibraries,
+    bool IsLinked = false,
+    Dictionary<string, string>? VariableBindings = null,
+    Dictionary<string, string>? InputColumnBindings = null,
+    Dictionary<string, string>? OutputColumnBindings = null,
+    string? BindingHash = null,
+    string? RuntimeDeployment = null,
+    string? ProxyDeliveryMode = null);
+internal sealed record SsisStudioScriptsInspectResult(string PackageName, List<SsisStudioPackageScriptDto> Scripts);
+
+internal sealed record SsisStudioScriptsExtractArgs(
+    string RootPath,
+    string PackagePath,
+    string TargetId,
+    string? TargetServerVersion = null,
+    string? SourcePath = null,
+    bool? StripSourceBinaries = null,
+    bool? WriteUpdatedPackage = null,
+    bool? CleanGitMode = null);
+internal sealed record SsisStudioScriptsExtractResult(
+    string SourcePath,
+    string VstaProjectName,
+    List<string> WrittenFiles,
+    bool StrippedSourceBinary);
+
+internal sealed record SsisStudioScriptsStageTierAArgs(
+    string RootPath,
+    string StagingRoot,
+    string SourcePath,
+    string? TargetServerVersion = null,
+    string? PackagePath = null,
+    string? TargetId = null,
+    string? ConfiguredRefDir = null,
+    string? LocalRefCacheRoot = null,
+    List<string>? NuGetPackageSources = null,
+    string? PreCachedILRepackExePath = null,
+    string? VstaProjectNameOverride = null,
+    string? TargetServerVersionOverride = null);
+internal sealed record SsisStudioSharedLibraryStagedDto(
+    string SourceRelativePath,
+    string AssemblyName,
+    string TargetFramework,
+    int SourceFileCount);
+internal sealed record SsisStudioScriptsStageTierAResult(
+    string StagingDir,
+    string ProjectFilePath,
+    string NuGetConfigPath,
+    string OutputDir,
+    string VstaProjectName,
+    string TargetBand,
+    string ReferenceSourceKind,
+    List<string> MissingReferences,
+    List<SsisStudioSharedLibraryStagedDto> SharedLibraries,
+    bool UsesILRepack,
+    List<string> Warnings);
+
+internal sealed record SsisStudioScriptsFinalizeTierAArgs(
+    string RootPath,
+    string StagingRoot,
+    string OutputDir,
+    string SourcePath,
+    string VstaProjectName,
+    string? PackagePath = null,
+    string? OutputPackagePath = null,
+    string? TargetId = null,
+    bool? CleanGitMode = null);
+internal sealed record SsisStudioScriptBuildWarningDto(
+    string Code,
+    string Kind,
+    string AssemblyName,
+    string RelativePath,
+    string Message);
+internal sealed record SsisStudioScriptsFinalizeTierAResult(
+    string AssemblyName,
+    int AssemblyByteLength,
+    List<string> EmbeddedDependencies,
+    List<SsisStudioScriptBuildWarningDto> Warnings,
+    bool Injected,
+    string? WrittenPackagePath);
+
+internal sealed record SsisStudioScriptsDiscoverRefsArgs(
+    string? TargetServerVersion = null,
+    string? ConfiguredRefDir = null,
+    string? LocalRefCacheRoot = null,
+    bool? ExtractToCache = null);
+internal sealed record SsisStudioRefAssemblyDto(
+    string AssemblyName,
+    string Version,
+    string PublicKeyToken,
+    string SourceKind,
+    bool MetadataOnly);
+internal sealed record SsisStudioScriptsDiscoverRefsResult(
+    string TargetBand,
+    string SourceKind,
+    bool Complete,
+    List<SsisStudioRefAssemblyDto> Resolved,
+    List<string> Missing);
+
+// PR 4B: Tier B (.NET 11 Script Proxy) staging & finalization
+internal sealed record SsisStudioScriptsStageTierBArgs(
+    string RootPath,
+    string StagingRoot,
+    string SourcePath,
+    string BundledSdkDir,
+    string? TargetServerVersion = null,
+    string? PackagePath = null,
+    string? TargetId = null,
+    string? ConfiguredRefDir = null,
+    string? LocalRefCacheRoot = null,
+    List<string>? NuGetPackageSources = null,
+    string? TargetFramework = null,
+    string? ProxyDeliveryMode = null,
+    int? BatchSize = null,
+    string? RuntimeDeployment = null,
+    string? VstaProjectNameOverride = null,
+    string? TargetServerVersionOverride = null);
+internal sealed record SsisStudioScriptsStageTierBResult(
+    string StagingDir,
+    string WorkerProjectFilePath,
+    string ShimProjectFilePath,
+    string NuGetConfigPath,
+    string WorkerOutputDir,
+    string ShimOutputDir,
+    string VstaProjectName,
+    string WorkerTargetFramework,
+    string DeliveryMode,
+    int BatchSize,
+    string TargetBand,
+    string ReferenceSourceKind,
+    List<string> MissingReferences,
+    List<SsisStudioSharedLibraryStagedDto> SharedLibraries,
+    List<string> Warnings,
+    string RuntimeDeployment = "frameworkDependent");
+internal sealed record SsisStudioScriptsFinalizeTierBArgs(
+    string StagingRoot,
+    string WorkerOutputDir,
+    string VstaProjectName,
+    string? ShimOutputDir = null,
+    string? RuntimeDeployment = null);
+internal sealed record SsisStudioScriptsFinalizeTierBResult(
+    string WorkerAssemblyName,
+    int WorkerAssemblyByteLength,
+    string WorkerSha256Hex,
+    int CompanionFileCount,
+    bool ShimCompiled,
+    int ShimAssemblyByteLength,
+    List<SsisStudioScriptBuildWarningDto> Warnings,
+    string RuntimeDeployment = "frameworkDependent");
+
+// PR 6A: Linked Shared Scripts, Declared Binding Contracts, Reference Index & Detach
+internal sealed record SsisStudioScriptContractSlotDto(
+    string Name,
+    string ClrType,
+    bool Required,
+    string? Description = null,
+    string? DefaultValue = null);
+
+internal sealed record SsisStudioScriptContractColumnSlotDto(
+    string Name,
+    string ClrType,
+    bool Required,
+    bool ReadWrite,
+    string? Description = null);
+
+internal sealed record SsisStudioScriptContractDto(
+    List<SsisStudioScriptContractSlotDto> Inputs,
+    List<SsisStudioScriptContractSlotDto> Outputs,
+    List<SsisStudioScriptContractColumnSlotDto> InputColumns,
+    List<SsisStudioScriptContractColumnSlotDto> OutputColumns);
+
+internal sealed record SsisStudioScriptContractDiagnosticDto(
+    string Code,
+    string Severity,
+    string SlotName,
+    string Message,
+    string? SourceFile = null,
+    int Line = 0);
+
+internal sealed record SsisStudioSharedScriptProjectArg(
+    string ProjectId,
+    string ProjectName,
+    string ProjectDirectoryPath);
+
+internal sealed record SsisStudioScriptsIndexSharedArgs(
+    string RootPath,
+    List<SsisStudioSharedScriptProjectArg>? Projects = null);
+
+internal sealed record SsisStudioSharedScriptUsageDto(
+    string ProjectId,
+    string ProjectName,
+    string PackageName,
+    string PackageRelativePath,
+    string TargetId,
+    string TargetName,
+    string VstaProjectName,
+    string Kind,
+    bool IsLinked,
+    Dictionary<string, string> VariableBindings,
+    Dictionary<string, string> InputColumnBindings,
+    Dictionary<string, string> OutputColumnBindings);
+
+internal sealed record SsisStudioSharedScriptEntryDto(
+    string Name,
+    string SourcePath,
+    string Kind,
+    string Tier,
+    bool ManifestIsShared,
+    int PackageCount,
+    int ProjectCount,
+    string UsageSummary,
+    SsisStudioScriptContractDto Contract,
+    List<SsisStudioSharedScriptUsageDto> Usages);
+
+internal sealed record SsisStudioScriptsIndexSharedResult(
+    List<SsisStudioSharedScriptEntryDto> SharedScripts,
+    int TotalUsages,
+    bool Truncated);
+
+internal sealed record SsisStudioScriptsScanContractArgs(
+    string RootPath,
+    string SourcePath,
+    string? PackagePath = null,
+    string? TargetId = null);
+
+internal sealed record SsisStudioScriptsScanContractResult(
+    bool IsShared,
+    string Kind,
+    string Tier,
+    string? DeclaringNamespace,
+    string? DeclaringClassName,
+    SsisStudioScriptContractDto Contract,
+    Dictionary<string, string> VariableBindings,
+    Dictionary<string, string> InputColumnBindings,
+    Dictionary<string, string> OutputColumnBindings,
+    List<string> AvailableVariables,
+    List<string> AvailableInputColumns,
+    List<string> AvailableOutputColumns,
+    List<SsisStudioScriptContractDiagnosticDto> Diagnostics,
+    string BindingHash);
+
+internal sealed record SsisStudioScriptsUpdateBindingsArgs(
+    string RootPath,
+    string PackagePath,
+    string TargetId,
+    Dictionary<string, string>? VariableBindings = null,
+    Dictionary<string, string>? InputColumnBindings = null,
+    Dictionary<string, string>? OutputColumnBindings = null,
+    bool? IsLinked = null,
+    string? SourcePath = null);
+
+internal sealed record SsisStudioScriptsUpdateBindingsResult(
+    string TargetId,
+    string SourcePath,
+    bool IsLinked,
+    Dictionary<string, string> VariableBindings,
+    Dictionary<string, string> InputColumnBindings,
+    Dictionary<string, string> OutputColumnBindings,
+    string BindingHash,
+    List<SsisStudioScriptContractDiagnosticDto> Diagnostics);
+
+internal sealed record SsisStudioScriptsDetachArgs(
+    string RootPath,
+    string PackagePath,
+    string TargetId,
+    string? TargetServerVersion = null,
+    bool? WriteUpdatedPackage = null,
+    bool? CleanGitMode = null);
+
+internal sealed record SsisStudioScriptsDetachResult(
+    string NewSourcePath,
+    string PreviousSourcePath,
+    string NewVstaProjectName,
+    List<string> CopiedFiles);
+
+// PR 2B: Project Parameters, Scoped Package Variables & Expression Evaluation
+internal sealed record SsisStudioGetProjectParamsArgs(string SolutionSessionId, string RootPath, string ProjectPath, string ProjectKey);
+internal sealed record SsisStudioProjectParamWriteDto(
+    string? Id,
+    string Name,
+    string? PreviousName,
+    int DataType,
+    bool Sensitive,
+    bool Required,
+    string? Value,
+    bool ClearSecret,
+    string? Description);
+internal sealed record SsisStudioSaveProjectParamsArgs(
+    string SolutionSessionId,
+    string RootPath,
+    string ProjectPath,
+    string ProjectKey,
+    string? ProtectionLevel,
+    List<SsisStudioProjectParamWriteDto> Parameters);
+internal sealed record SsisStudioProjectParamDto(
+    string Id,
+    string Name,
+    int DataType,
+    string DataTypeName,
+    bool Sensitive,
+    bool Required,
+    bool HasValue,
+    string? Value,
+    string Description);
+internal sealed record SsisStudioProjectParamsResult(
+    string ProjectKey,
+    string ProtectionLevel,
+    bool RequiresPassword,
+    bool Locked,
+    List<SsisStudioProjectParamDto> Parameters);
+
+internal sealed record SsisStudioGetPackageVariablesArgs(
+    string SolutionSessionId,
+    string RootPath,
+    string PackagePath,
+    string? ProjectPath = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioVariableWriteDto(
+    string? DtsId,
+    string ScopeId,
+    string Namespace,
+    string Name,
+    int DataType,
+    string? Value,
+    bool Sensitive,
+    bool ClearSecret,
+    bool ReadOnly,
+    bool RaiseChangedEvent,
+    bool EvaluateAsExpression,
+    string? Expression);
+internal sealed record SsisStudioSavePackageVariablesArgs(
+    string SolutionSessionId,
+    string RootPath,
+    string PackagePath,
+    string? ProjectPath,
+    string? ProjectKey,
+    List<SsisStudioVariableWriteDto> Variables);
+internal sealed record SsisStudioScopeDto(string Id, string Name, string Kind, string Path, string? ParentScopeId = null);
+internal sealed record SsisStudioVariableDto(
+    string Id,
+    string DtsId,
+    string ScopeId,
+    string ScopeName,
+    string ScopeKind,
+    string Namespace,
+    string Name,
+    int DataType,
+    string DataTypeName,
+    string SsisType,
+    string? Value,
+    bool HasValue,
+    bool Sensitive,
+    bool ReadOnly,
+    bool RaiseChangedEvent,
+    bool EvaluateAsExpression,
+    string Expression,
+    string? EvaluatedPreview,
+    string? EvaluationError);
+internal sealed record SsisStudioSystemVariableDto(
+    string Name,
+    string DataTypeName,
+    string SsisType,
+    string PreviewValue,
+    string Description);
+internal sealed record SsisStudioParamRefDto(
+    string Name,
+    string DataTypeName,
+    string SsisType,
+    bool Sensitive,
+    string? PreviewValue);
+internal sealed record SsisStudioPackageVariablesResult(
+    string PackageName,
+    string ProtectionLevel,
+    List<SsisStudioScopeDto> Scopes,
+    List<SsisStudioVariableDto> Variables,
+    List<SsisStudioSystemVariableDto> SystemVariables,
+    List<SsisStudioParamRefDto> ProjectParameters,
+    List<SsisStudioParamRefDto> PackageParameters);
+
+internal sealed record SsisStudioExpressionOverrideDto(string? Value, string? DataType = null, bool IsNull = false);
+internal sealed record SsisStudioEvaluateExpressionArgs(
+    string SolutionSessionId,
+    string Expression,
+    string? RootPath = null,
+    string? PackagePath = null,
+    string? ProjectPath = null,
+    string? ProjectKey = null,
+    string? ScopeId = null,
+    Dictionary<string, SsisStudioExpressionOverrideDto>? Overrides = null);
+internal sealed record SsisStudioExprTokenDto(string Kind, int Start, int Length);
+internal sealed record SsisStudioExprDiagnosticDto(string Code, string Severity, string Message, int Start, int Length);
+internal sealed record SsisStudioExprRefDto(
+    string Token,
+    string Namespace,
+    string Name,
+    bool IsColumn,
+    string DataType,
+    bool Sensitive,
+    string? ResolvedValue,
+    bool IsOverride);
+internal sealed record SsisStudioEvaluateExpressionResult(
+    bool Valid,
+    string ResultType,
+    string? ResultValue,
+    bool IsNull,
+    List<SsisStudioExprTokenDto> Tokens,
+    List<SsisStudioExprDiagnosticDto> Diagnostics,
+    List<SsisStudioExprRefDto> ReferencedVariables);
+
+// PR 2C: SSIS Studio Connection Managers Studio & Test Connection contracts (main-only ssisStudio lane)
+internal sealed record SsisStudioPropertyExpressionDto(string Name, string Expression);
+internal sealed record SsisStudioListConnectionsArgs(string SolutionSessionId, string RootPath, string ProjectPath, string ProjectKey, bool? IsStandalone = null);
+internal sealed record SsisStudioSaveConnectionArgs(
+    string SolutionSessionId,
+    string RootPath,
+    string ProjectPath,
+    string ProjectKey,
+    string Scope,
+    string Name,
+    string CreationName,
+    bool DelayValidation,
+    bool RetainSameConnection,
+    string ConnectionString,
+    List<SsisStudioPropertyExpressionDto> PropertyExpressions,
+    bool? IsStandalone = null,
+    string? PackageRelativePath = null,
+    string? OriginalDtsId = null,
+    string? OriginalRelativePath = null,
+    string? Description = null,
+    bool? ClearPassword = null,
+    string? SecretSlotOwnerId = null);
+internal sealed record SsisStudioDeleteConnectionArgs(
+    string SolutionSessionId,
+    string RootPath,
+    string ProjectPath,
+    string ProjectKey,
+    string Scope,
+    bool? IsStandalone = null,
+    string? PackageRelativePath = null,
+    string? DtsId = null,
+    string? RelativePath = null);
+internal sealed record SsisStudioMoveConnectionScopeArgs(
+    string SolutionSessionId,
+    string RootPath,
+    string ProjectPath,
+    string ProjectKey,
+    string SourceScope,
+    string TargetScope,
+    string? SourcePackageRelativePath = null,
+    string? TargetPackageRelativePath = null,
+    string? DtsId = null,
+    string? RelativePath = null);
+internal sealed record SsisStudioTestConnectionDraftDto(
+    string CreationName,
+    string ConnectionString,
+    string? SecretSlotOwnerId = null,
+    bool? ClearPassword = null);
+internal sealed record SsisStudioTestConnectionArgs(
+    string SolutionSessionId,
+    string RootPath,
+    string ProjectPath,
+    string ProjectKey,
+    bool Trusted,
+    string Scope,
+    bool? IsStandalone = null,
+    string? PackageRelativePath = null,
+    string? DtsId = null,
+    string? RelativePath = null,
+    SsisStudioTestConnectionDraftDto? Draft = null,
+    string? ConnectionId = null,
+    int? TimeoutSeconds = null);
+internal sealed record SsisStudioConnectionDetailDto(
+    string Scope,
+    string? PackageRelativePath,
+    string DtsId,
+    string Name,
+    string CreationName,
+    string? Description,
+    bool DelayValidation,
+    bool RetainSameConnection,
+    string SanitizedConnectionString,
+    bool HasPassword,
+    string SecretSlotOwnerId,
+    List<SsisStudioPropertyExpressionDto> PropertyExpressions,
+    string? RelativePath = null);
+internal sealed record SsisStudioListConnectionsResult(List<SsisStudioConnectionDetailDto> Connections);
+internal sealed record SsisStudioSaveConnectionResult(SsisStudioConnectionDetailDto Connection);
+internal sealed record SsisStudioDeleteConnectionResult(bool Deleted);
+internal sealed record SsisStudioTestConnectionResult(
+    bool Ok,
+    string Status,
+    string Engine,
+    long ElapsedMs,
+    string Message,
+    string? Details = null,
+    string? Code = null,
+    string? HostCreationName = null,
+    string? HostSanitizedConnectionString = null,
+    string? HostSecretSlotOwnerId = null,
+    bool? HostRequiresSessionPassword = null);
+
+// SSIS Studio PR 3A package graph & sidecar layout contracts
+internal sealed record SsisStudioPrecedenceConstraintDto(
+    string Id,
+    string RefId,
+    string DtsId,
+    string ObjectName,
+    string FromRefId,
+    string ToRefId,
+    string Value,
+    string EvalOp,
+    string? Expression,
+    bool LogicalAnd,
+    bool Disabled);
+internal sealed record SsisStudioEventHandlerDto(
+    string Id,
+    string RefId,
+    string DtsId,
+    string EventName,
+    string? EventId,
+    bool Disabled,
+    List<SsisStudioExecutableDto> Executables,
+    List<SsisStudioPrecedenceConstraintDto> PrecedenceConstraints);
+internal sealed record SsisStudioExecutableDto(
+    string Id,
+    string RefId,
+    string DtsId,
+    string ObjectName,
+    string CreationName,
+    string? ExecutableType,
+    string Kind,
+    bool IsContainer,
+    string? Description,
+    bool Disabled,
+    bool DelayValidation,
+    bool HasDataFlow,
+    int DataFlowComponentCount,
+    List<SsisStudioPropertyExpressionDto> PropertyExpressions,
+    List<SsisStudioExecutableDto> Executables,
+    List<SsisStudioPrecedenceConstraintDto> PrecedenceConstraints,
+    List<SsisStudioEventHandlerDto> EventHandlers,
+    string? ObjectDataXml = null,
+    bool? HasProtectedObjectData = null,
+    Dictionary<string, string>? Attributes = null,
+    string? ForEachXml = null,
+    string? UiTypeName = null);
+internal sealed record SsisStudioNodeGeometryDto(double X, double Y, double Width, double Height, bool? Collapsed = null);
+internal sealed record SsisStudioCanvasAnnotationDto(string Id, string Text, double X, double Y, double Width, double Height);
+internal sealed record SsisStudioViewportDto(double X, double Y, double Zoom);
+internal sealed record SsisStudioCanvasLayoutDto(
+    Dictionary<string, SsisStudioNodeGeometryDto> Nodes,
+    List<SsisStudioCanvasAnnotationDto> Annotations,
+    SsisStudioViewportDto? Viewport = null);
+internal sealed record SsisStudioLayoutSidecarDto(
+    int SchemaVersion,
+    string PackageName,
+    bool SeededFromDesignTime,
+    SsisStudioCanvasLayoutDto ControlFlow,
+    Dictionary<string, SsisStudioCanvasLayoutDto> DataFlows,
+    Dictionary<string, SsisStudioCanvasLayoutDto> EventHandlers);
+internal sealed record SsisStudioLoadPackageGraphArgs(
+    string RootPath,
+    string PackagePath,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioLoadPackageGraphResult(
+    string PackageName,
+    string DtsId,
+    string RefId,
+    string ProtectionLevel,
+    List<SsisStudioExecutableDto> Executables,
+    List<SsisStudioPrecedenceConstraintDto> PrecedenceConstraints,
+    List<SsisStudioEventHandlerDto> EventHandlers,
+    SsisStudioLayoutSidecarDto Layout);
+internal sealed record SsisStudioSavePackageGraphArgs(
+    string RootPath,
+    string PackagePath,
+    List<SsisStudioExecutableDto> Executables,
+    List<SsisStudioPrecedenceConstraintDto> PrecedenceConstraints,
+    List<SsisStudioEventHandlerDto> EventHandlers,
+    SsisStudioLayoutSidecarDto? Layout = null,
+    bool? CleanGitMode = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioSavePackageGraphResult(bool Saved, bool LayoutSaved, int ExecutableCount);
+internal sealed record SsisStudioSavePackageLayoutArgs(string RootPath, string PackagePath, SsisStudioLayoutSidecarDto Layout);
+internal sealed record SsisStudioSavePackageLayoutResult(bool Saved);
+internal sealed record SsisStudioReadPackageXmlArgs(
+    string RootPath,
+    string PackagePath,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioReadPackageXmlResult(
+    string PackageName,
+    string ProtectionLevel,
+    bool CleanGitMode,
+    string PackageXml);
+internal sealed record SsisStudioApplyPackageXmlArgs(
+    string RootPath,
+    string PackagePath,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null,
+    string? PackageXml = null,
+    string? PackageXmlGzipBase64 = null,
+    bool? CleanGitMode = null);
+internal sealed record SsisStudioApplyPackageXmlResult(
+    bool Saved,
+    int ExecutableCount,
+    string ProtectionLevel);
+
+// SSIS Studio Data Flow, Column Lineage & Metadata Refresh contracts (PR 3B)
+internal sealed record SsisStudioDataFlowEndpointDto(
+    string Id,
+    string RefId,
+    string Name,
+    bool IsErrorOut,
+    string? SynchronousInputId,
+    int ColumnCount);
+internal sealed record SsisStudioDataFlowColumnDto(
+    string LineageId,
+    string Name,
+    string? CachedName,
+    string? DataType,
+    int? Length,
+    int? Precision,
+    int? Scale,
+    int? CodePage,
+    string FormattedType,
+    string ComponentId,
+    string ComponentName,
+    string OriginComponentId,
+    string OriginComponentName,
+    string? Expression,
+    string? UsageType,
+    bool IsErrorColumn,
+    bool IsRenamed,
+    string? OriginalName,
+    bool HasBrokenLineage);
+internal sealed record SsisStudioDataFlowPropertyDto(
+    string Name,
+    string? Value = null,
+    string? DataType = null,
+    string? Description = null,
+    bool? IsSensitive = null,
+    bool? IsReadOnly = null);
+internal sealed record SsisStudioDataFlowConnectionRefDto(
+    string Name,
+    string? Id = null,
+    string? RefId = null,
+    string? ConnectionManagerId = null,
+    string? ConnectionManagerRefId = null,
+    string? Description = null);
+internal sealed record SsisStudioDataFlowColumnDetailDto(
+    string Name,
+    string? Id = null,
+    string? RefId = null,
+    string? LineageId = null,
+    string? CachedName = null,
+    string? DataType = null,
+    int? Length = null,
+    int? Precision = null,
+    int? Scale = null,
+    int? CodePage = null,
+    string? ExternalMetadataColumnId = null,
+    string? UsageType = null,
+    string? ErrorRowDisposition = null,
+    string? TruncationRowDisposition = null,
+    List<SsisStudioDataFlowPropertyDto>? Properties = null);
+internal sealed record SsisStudioDataFlowInputDetailDto(
+    string Id,
+    string Name,
+    string? RefId = null,
+    bool? HasSideEffects = null,
+    string? ErrorRowDisposition = null,
+    string? ErrorOrTruncationOperation = null,
+    List<SsisStudioDataFlowColumnDetailDto>? InputColumns = null,
+    List<SsisStudioDataFlowColumnDetailDto>? ExternalMetadataColumns = null);
+internal sealed record SsisStudioDataFlowOutputDetailDto(
+    string Id,
+    string Name,
+    bool IsErrorOut,
+    string? RefId = null,
+    string? SynchronousInputId = null,
+    int? ExclusionGroup = null,
+    List<SsisStudioDataFlowPropertyDto>? Properties = null,
+    List<SsisStudioDataFlowColumnDetailDto>? OutputColumns = null,
+    List<SsisStudioDataFlowColumnDetailDto>? ExternalMetadataColumns = null);
+internal sealed record SsisStudioDataFlowComponentDto(
+    string Id,
+    string RefId,
+    string Name,
+    string ComponentClassId,
+    string Kind,
+    string Role,
+    string DisplayLabel,
+    string? Description,
+    string? ConnectionManagerRef,
+    string? SqlCommand,
+    string? OpenRowset,
+    List<SsisStudioDataFlowEndpointDto> Inputs,
+    List<SsisStudioDataFlowEndpointDto> Outputs,
+    List<SsisStudioDataFlowColumnDto> Columns,
+    List<SsisStudioDataFlowPropertyDto>? Properties = null,
+    List<SsisStudioDataFlowConnectionRefDto>? Connections = null,
+    List<SsisStudioDataFlowInputDetailDto>? InputDetails = null,
+    List<SsisStudioDataFlowOutputDetailDto>? OutputDetails = null);
+internal sealed record SsisStudioDataFlowPathDto(
+    string Id,
+    string RefId,
+    string Name,
+    string StartId,
+    string EndId,
+    string SourceComponentId,
+    string SourceOutputId,
+    string SourceOutputName,
+    string TargetComponentId,
+    string TargetInputId,
+    string TargetInputName,
+    bool IsErrorOutput,
+    string? ConditionExpression,
+    List<string> CarriedLineageIds);
+internal sealed record SsisStudioDataFlowDiagnosticDto(
+    string Code,
+    string Severity,
+    string Message,
+    string? ComponentId,
+    string? PathId,
+    string? LineageId,
+    string? ColumnName);
+internal sealed record SsisStudioLineageHopDto(
+    string ComponentId,
+    string ComponentName,
+    string ComponentRole,
+    string ComponentKind,
+    string HopKind,
+    string Direction,
+    string LineageId,
+    string ColumnName,
+    string? PreviousColumnName,
+    string DataType,
+    string? PreviousDataType,
+    string? Expression,
+    bool IsErrorBranch,
+    string? ExternalColumnName,
+    string? Note);
+internal sealed record SsisStudioColumnTraceDto(
+    string LineageId,
+    string ColumnName,
+    string FormattedType,
+    string OriginComponentId,
+    string OriginComponentName,
+    List<string> UpstreamComponentIds,
+    List<string> DownstreamComponentIds,
+    List<string> HighlightedComponentIds,
+    List<string> HighlightedPathIds,
+    List<string> ErrorBranchPathIds,
+    List<string> HighlightedLineageIds,
+    List<SsisStudioLineageHopDto> Hops,
+    List<SsisStudioDataFlowDiagnosticDto> Diagnostics);
+internal sealed record SsisStudioLoadDataFlowArgs(
+    string RootPath,
+    string PackagePath,
+    string TaskId,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioLoadDataFlowResult(
+    string PackageName,
+    string TaskId,
+    string TaskRefId,
+    string TaskName,
+    string ProtectionLevel,
+    List<SsisStudioDataFlowComponentDto> Components,
+    List<SsisStudioDataFlowPathDto> Paths,
+    Dictionary<string, SsisStudioColumnTraceDto> TracesByLineageId,
+    List<SsisStudioDataFlowDiagnosticDto> Diagnostics,
+    bool HasCycles,
+    List<string> CycleComponentIds,
+    SsisStudioCanvasLayoutDto TaskLayout,
+    SsisStudioLayoutSidecarDto Layout);
+internal sealed record SsisStudioDataFlowColumnEditDto(
+    string Name,
+    string? LineageId = null,
+    string? DataType = null,
+    int? Length = null,
+    int? Precision = null,
+    int? Scale = null,
+    int? CodePage = null);
+internal sealed record SsisStudioDataFlowComponentEditDto(
+    string Id,
+    string Name,
+    string ComponentClassId,
+    string? RefId = null,
+    string? Description = null,
+    List<SsisStudioDataFlowColumnEditDto>? OutputColumns = null,
+    List<SsisStudioDataFlowPropertyDto>? Properties = null,
+    List<SsisStudioDataFlowConnectionRefDto>? Connections = null,
+    List<SsisStudioDataFlowInputDetailDto>? InputDetails = null,
+    List<SsisStudioDataFlowOutputDetailDto>? OutputDetails = null);
+internal sealed record SsisStudioDataFlowPathEditDto(
+    string Id,
+    string StartId,
+    string EndId,
+    string? RefId = null,
+    string? Name = null);
+internal sealed record SsisStudioSaveDataFlowArgs(
+    string RootPath,
+    string PackagePath,
+    string TaskId,
+    List<SsisStudioDataFlowComponentEditDto> Components,
+    List<SsisStudioDataFlowPathEditDto> Paths,
+    SsisStudioCanvasLayoutDto? TaskLayout = null,
+    bool? CleanGitMode = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioSaveDataFlowResult(
+    bool Saved,
+    bool LayoutSaved,
+    int ComponentCount,
+    SsisStudioLoadDataFlowResult DataFlow);
+internal sealed record SsisStudioRefreshMetadataArgs(
+    string RootPath,
+    string PackagePath,
+    string TaskId,
+    bool Trusted,
+    string? ComponentId = null,
+    string? ProjectPath = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null,
+    string? ConnectionId = null,
+    string? Database = null,
+    string? SqlCommand = null,
+    string? TableName = null,
+    string? FlatFilePath = null,
+    string? FlatFileDelimiter = null,
+    bool? FlatFileHasHeader = null,
+    int? TimeoutSeconds = null,
+    bool? PersistToDisk = null,
+    List<SsisStudioDataFlowColumnEditDto>? HostRefreshedColumns = null);
+internal sealed record SsisStudioRefreshMetadataResult(
+    bool Ok,
+    string Status,
+    string Engine,
+    long ElapsedMs,
+    string ComponentId,
+    string ComponentName,
+    int UpdatedColumnCount,
+    bool SavedToDisk,
+    string Message,
+    List<string> Warnings,
+    SsisStudioLoadDataFlowResult? DataFlow = null,
+    string? Code = null);
+
+// PR 7A: One-Click Downstream Schema Propagation (strictly in-memory, zero disk writes)
+internal sealed record SsisStudioSchemaColumnSnapshotDto(
+    string LineageId,
+    string Name,
+    string? DataType = null,
+    int? Length = null,
+    int? Precision = null,
+    int? Scale = null,
+    int? CodePage = null);
+internal sealed record SsisStudioSchemaPropagationChangeDto(
+    string ChangeId,
+    int HopOrder,
+    string ComponentId,
+    string ComponentName,
+    string ComponentKind,
+    string ComponentRole,
+    string ChangeKind,
+    string Severity,
+    bool DefaultSelected,
+    bool CanApply,
+    string LineageId,
+    string ColumnName,
+    string TargetCollection,
+    string? TargetEndpointId,
+    string? TargetEndpointName,
+    string? TargetColumnId,
+    string? BeforeName,
+    string? AfterName,
+    string? BeforeType,
+    string? AfterType,
+    string Summary,
+    string? Detail = null);
+internal sealed record SsisStudioSchemaPropagationPlanDto(
+    string? RefreshedComponentId,
+    string? RefreshedComponentName,
+    List<SsisStudioSchemaPropagationChangeDto> Changes,
+    int SafeCount,
+    int WarningCount,
+    int BreakingCount,
+    int TotalCount,
+    bool HasCycles,
+    List<string> CycleComponentIds,
+    List<string> Warnings);
+internal sealed record SsisStudioPlanSchemaPropagationArgs(
+    string RootPath,
+    string PackagePath,
+    string TaskId,
+    string? RefreshedComponentId = null,
+    List<SsisStudioDataFlowComponentEditDto>? Components = null,
+    List<SsisStudioDataFlowPathEditDto>? Paths = null,
+    List<SsisStudioSchemaColumnSnapshotDto>? PreviousOutputColumns = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioPlanSchemaPropagationResult(
+    SsisStudioSchemaPropagationPlanDto Plan,
+    SsisStudioLoadDataFlowResult DataFlow);
+internal sealed record SsisStudioApplySchemaPropagationArgs(
+    string RootPath,
+    string PackagePath,
+    string TaskId,
+    List<string> SelectedChangeIds,
+    string? RefreshedComponentId = null,
+    List<SsisStudioDataFlowComponentEditDto>? Components = null,
+    List<SsisStudioDataFlowPathEditDto>? Paths = null,
+    List<SsisStudioSchemaColumnSnapshotDto>? PreviousOutputColumns = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioApplySchemaPropagationResult(
+    int AppliedCount,
+    int SkippedCount,
+    List<string> AppliedChangeIds,
+    List<string> Warnings,
+    bool SavedToDisk,
+    SsisStudioSchemaPropagationPlanDto RemainingPlan,
+    SsisStudioLoadDataFlowResult DataFlow);
+
+// PR 5A: Cross-Platform .ispac Builder, Pre-Deploy Diff, Streaming SSISDB Deploy & SSISDB/.ispac Import
+internal sealed record SsisStudioCompiledScriptRefDto(
+    string PackageName,
+    string TargetId,
+    string AssemblyPath,
+    string? Tier = null,
+    string? AssemblyName = null,
+    string? TierBWorkerPath = null,
+    string? TierBWorkerFileName = null,
+    string? TierBDeliveryMode = null);
+internal sealed record SsisStudioBuildIspacArgs(
+    string RootPath,
+    string ProjectPath,
+    bool Trusted,
+    string? Mode = null,
+    string? Configuration = null,
+    string? ProtectionLevel = null,
+    string? Password = null,
+    string? OutputDirectory = null,
+    string? MsdbFolderPath = null,
+    bool? CleanGitStripDesignTime = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null,
+    List<SsisStudioCompiledScriptRefDto>? CompiledScripts = null);
+internal sealed record SsisStudioTierBDiagnosticDto(
+    string PackageName,
+    string ScriptName,
+    string SourcePath,
+    string TargetFramework,
+    string DeliveryMode,
+    string ProxyPathParameter,
+    string RuntimeDeployment = "frameworkDependent");
+internal sealed record SsisStudioBuildIspacResult(
+    string Mode,
+    string ProjectName,
+    string? IspacPath,
+    string StagedBinDirectory,
+    string? ExportDirectory,
+    string? DtsConfigPath,
+    string? MsdbManifestPath,
+    long SizeBytes,
+    string? Sha256Hex,
+    string ProtectionLevel,
+    string TargetServerVersion,
+    List<string> PackageNames,
+    List<string> ConnectionManagerNames,
+    int ProjectParameterCount,
+    int InjectedScriptCount,
+    List<SsisStudioTierBDiagnosticDto> TierBScripts,
+    bool HasProxyPathParameter,
+    List<string> Warnings);
+internal sealed record SsisStudioDiffDeployArgs(
+    string ConnectionId,
+    bool ListCatalogOnly = false,
+    bool? IncludeCatalogList = null,
+    string? RootPath = null,
+    string? ProjectPath = null,
+    string? IspacPath = null,
+    string? Configuration = null,
+    string? FolderName = null,
+    string? ProjectName = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioCatalogProjectDto(
+    long ProjectId,
+    string Name,
+    string? Description,
+    long ObjectVersionLsn,
+    string? LastDeployedTime,
+    int PackageCount);
+internal sealed record SsisStudioCatalogFolderDto(
+    long FolderId,
+    string Name,
+    string? Description,
+    List<SsisStudioCatalogProjectDto> Projects);
+internal sealed record SsisStudioIspacDiffItemDto(
+    string Category,
+    string Name,
+    string Change,
+    string Detail);
+internal sealed record SsisStudioIspacDiffDto(
+    bool IsNewProject,
+    long? RemoteRevisionLsn,
+    string? RemoteLastDeployed,
+    int AddedCount,
+    int RemovedCount,
+    int ModifiedCount,
+    int UnchangedCount,
+    List<SsisStudioIspacDiffItemDto> Items);
+internal sealed record SsisStudioDiffDeployResult(
+    bool CatalogAvailable,
+    string AuthMode,
+    int EngineEdition,
+    bool WindowsAuthBlocked,
+    string? WindowsAuthMessage,
+    string? CatalogError,
+    string? CatalogErrorCode,
+    List<SsisStudioCatalogFolderDto> Folders,
+    SsisStudioIspacDiffDto? Diff,
+    List<string> Warnings);
+internal sealed record SsisStudioDeployProjectArgs(
+    string ConnectionId,
+    string RootPath,
+    string IspacPath,
+    string FolderName,
+    string ProjectName,
+    bool Trusted,
+    bool CreateFolderIfMissing = false);
+internal sealed record SsisStudioDeployProjectResult(
+    bool Ok,
+    string FolderName,
+    string ProjectName,
+    long? OperationId,
+    bool FolderCreated,
+    long IspacSizeBytes,
+    long ElapsedMs,
+    string? ErrorCode,
+    string? ErrorMessage);
+internal sealed record SsisStudioImportProjectArgs(
+    string Source,
+    string DestinationRoot,
+    string? ConnectionId = null,
+    string? FolderName = null,
+    string? ProjectName = null,
+    string? IspacPath = null,
+    string? ProjectNameOverride = null,
+    string? Password = null,
+    bool? CleanGitMode = null,
+    bool? ExtractScripts = null,
+    bool? CreateSolution = null);
+internal sealed record SsisStudioImportProjectResult(
+    bool Ok,
+    string ProjectName,
+    string DestinationRoot,
+    string? SolutionPath,
+    string ProjectFilePath,
+    string ProtectionLevel,
+    string TargetServerVersion,
+    List<string> ImportedPackages,
+    List<string> ImportedConnectionManagers,
+    int ProjectParameterCount,
+    int ExtractedScriptCount,
+    long TotalUncompressedBytes,
+    long ElapsedMs,
+    List<string> Warnings);
+internal sealed record SsisStudioLintPackageArgs(
+    string RootPath,
+    string PackagePath,
+    string? ProjectPath = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioDiagnosticItemDto(
+    string Code,
+    string Severity,
+    string Source,
+    string Message,
+    string? NodeId = null,
+    string? RefId = null,
+    string? ObjectName = null,
+    string? Surface = null,
+    string? ParentTaskId = null,
+    string? RuleTitle = null);
+internal sealed record SsisStudioLintPackageResult(
+    string PackageName,
+    string ProtectionLevel,
+    List<SsisStudioDiagnosticItemDto> Diagnostics,
+    int ErrorCount,
+    int WarningCount,
+    int InfoCount,
+    bool Truncated,
+    bool ConfigLoaded,
+    int RulesEvaluated);
+internal sealed record SsisStudioBuildValidationProjectStreamArgs(
+    string RootPath,
+    string ProjectPath,
+    string PackagePath,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null,
+    int? InlineMaxBytes = null);
+internal sealed record SsisStudioBuildValidationProjectStreamResult(
+    string ProjectName,
+    string PackageEntryName,
+    string TargetServerVersion,
+    int TotalBytes,
+    string Sha256,
+    bool Chunked,
+    string? IspacBase64,
+    string? StreamId,
+    int? ChunkCount,
+    int? ChunkBytes,
+    List<string> Warnings);
+internal sealed record SsisStudioReadValidationStreamChunkArgs(
+    string StreamId,
+    int ChunkIndex,
+    bool Abort = false);
+internal sealed record SsisStudioReadValidationStreamChunkResult(
+    string StreamId,
+    int ChunkIndex,
+    int TotalChunks,
+    int TotalBytes,
+    string DataBase64,
+    bool IsLast,
+    bool Aborted);
+internal sealed record SsisStudioSearchProjectTargetDto(
+    string ProjectKey,
+    string ProjectName,
+    string RootPath,
+    string ProjectPath,
+    bool Locked = false,
+    bool Unloaded = false);
+internal sealed record SsisStudioSearchStandaloneTargetDto(
+    string RootPath,
+    string PackagePath,
+    string PackageName,
+    bool Locked = false);
+internal sealed record SsisStudioSearchQueryArgs(
+    string SolutionSessionId,
+    string Pattern,
+    List<SsisStudioSearchProjectTargetDto>? Projects = null,
+    SsisStudioSearchStandaloneTargetDto? StandalonePackage = null,
+    List<string>? Categories = null,
+    string? ProjectKey = null,
+    bool? CaseSensitive = null,
+    bool? WholeWord = null,
+    bool? UseRegex = null,
+    int? MaxMatches = null,
+    bool? ForceRefresh = null);
+internal sealed record SsisStudioFindReferencesArgs(
+    string SolutionSessionId,
+    string SymbolName,
+    string? SymbolKind = null,
+    List<SsisStudioSearchProjectTargetDto>? Projects = null,
+    SsisStudioSearchStandaloneTargetDto? StandalonePackage = null,
+    string? ProjectKey = null,
+    int? MaxMatches = null,
+    bool? ForceRefresh = null);
+internal sealed record SsisStudioSearchMatchDto(
+    string Category,
+    string ProjectKey,
+    string ProjectName,
+    string? PackageRelativePath,
+    string? PackageName,
+    string Surface,
+    string? NodeId,
+    string? ParentTaskId,
+    string? ScriptRelativePath,
+    int Line,
+    int Column,
+    string SymbolName,
+    string LocationLabel,
+    string Snippet,
+    int MatchStart,
+    int MatchLength,
+    string? ReferenceKind = null);
+internal sealed record SsisStudioSearchResultDto(
+    List<SsisStudioSearchMatchDto> Matches,
+    int TotalMatches,
+    bool Truncated,
+    bool TimedOut,
+    int FilesIndexed,
+    bool FilesTruncated,
+    bool FromCache,
+    List<string> LockedProjectsSkipped,
+    long ElapsedMs,
+    string? NormalizedSymbol = null,
+    string? SymbolKind = null);
+
+// SSIS Studio Cross-Project Blueprints & Solution Library RPC contracts (PR 6B)
+internal sealed record SsisStudioBlueprintConnectionSlotDto(
+    string Name,
+    string? OriginalId = null,
+    string? OriginalRefId = null,
+    string? CreationName = null,
+    bool Required = true,
+    string? Description = null);
+internal sealed record SsisStudioBlueprintParameterSlotDto(
+    string Name,
+    string? OriginalRef = null,
+    string? DataType = null,
+    bool Required = true,
+    string? DefaultValue = null,
+    string? Description = null);
+internal sealed record SsisStudioBlueprintVariableSlotDto(
+    string Name,
+    string? OriginalRef = null,
+    string? DataType = null,
+    bool Required = false,
+    string? DefaultValue = null,
+    string? Description = null);
+internal sealed record SsisStudioBlueprintInputColumnSlotDto(
+    string Name,
+    string? OriginalLineageId = null,
+    string? DataType = null,
+    int? Length = null,
+    int? Precision = null,
+    int? Scale = null,
+    int? CodePage = null,
+    bool Required = true,
+    string? Description = null);
+internal sealed record SsisStudioBlueprintSlotsDto(
+    List<SsisStudioBlueprintConnectionSlotDto> Connections,
+    List<SsisStudioBlueprintParameterSlotDto> Parameters,
+    List<SsisStudioBlueprintVariableSlotDto> Variables,
+    List<SsisStudioBlueprintInputColumnSlotDto> InputColumns);
+internal sealed record SsisStudioBlueprintScriptRefDto(
+    string TargetKey,
+    string Kind,
+    string? SharedSourcePath = null,
+    string? EmbeddedFolder = null,
+    string? OriginalVstaProjectName = null,
+    string Tier = "tierA");
+internal sealed record SsisStudioBlueprintSummaryDto(
+    string Name,
+    string RelativePath,
+    string Description,
+    string Kind,
+    string Version,
+    int NodeCount,
+    int EdgeCount,
+    SsisStudioBlueprintSlotsDto Slots,
+    List<SsisStudioBlueprintScriptRefDto> Scripts,
+    string? ContentHash = null);
+internal sealed record SsisStudioBlueprintInstanceRefDto(
+    string BlueprintName,
+    string BlueprintVersion,
+    string Kind,
+    Dictionary<string, string> SlotBindings,
+    List<string> MemberIds,
+    string? ContentHash = null,
+    string? InstanceSnapshotHash = null,
+    string? NamePrefix = null);
+internal sealed record SsisStudioBlueprintsListArgs(string RootPath);
+internal sealed record SsisStudioBlueprintsListResult(List<SsisStudioBlueprintSummaryDto> Blueprints);
+internal sealed record SsisStudioBlueprintsGetArgs(string RootPath, string Name);
+internal sealed record SsisStudioBlueprintsGetResult(
+    SsisStudioBlueprintSummaryDto Blueprint,
+    Dictionary<string, SsisStudioNodeGeometryDto> LayoutNodes);
+internal sealed record SsisStudioBlueprintsSaveArgs(
+    string RootPath,
+    string PackagePath,
+    string Kind,
+    string Name,
+    List<string> SelectedIds,
+    string? Description = null,
+    string? Version = null,
+    string? ProjectPath = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null,
+    string? TaskId = null,
+    List<SsisStudioExecutableDto>? Executables = null,
+    List<SsisStudioPrecedenceConstraintDto>? PrecedenceConstraints = null,
+    List<SsisStudioEventHandlerDto>? EventHandlers = null,
+    List<SsisStudioDataFlowComponentEditDto>? Components = null,
+    List<SsisStudioDataFlowPathEditDto>? Paths = null);
+internal sealed record SsisStudioBlueprintsSaveResult(
+    bool Saved,
+    SsisStudioBlueprintSummaryDto Blueprint);
+internal sealed record SsisStudioBlueprintConnectionBindingDto(
+    string ConnectionManagerId,
+    string ConnectionManagerRefId);
+internal sealed record SsisStudioBlueprintInputColumnBindingDto(
+    string UpstreamComponentId,
+    string UpstreamOutputId,
+    string LineageId,
+    string ColumnName,
+    string? DataType = null,
+    int? Length = null,
+    int? Precision = null,
+    int? Scale = null,
+    int? CodePage = null);
+internal sealed record SsisStudioBlueprintsInstantiateArgs(
+    string RootPath,
+    string PackagePath,
+    string BlueprintName,
+    double DropX = 0,
+    double DropY = 0,
+    string? TargetContainerId = null,
+    string? TaskId = null,
+    string? NamePrefix = null,
+    string? TargetServerVersion = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null,
+    Dictionary<string, SsisStudioBlueprintConnectionBindingDto>? ConnectionBindings = null,
+    Dictionary<string, string>? ParameterBindings = null,
+    Dictionary<string, string>? VariableBindings = null,
+    Dictionary<string, SsisStudioBlueprintInputColumnBindingDto>? InputColumnBindings = null,
+    List<SsisStudioExecutableDto>? Executables = null,
+    List<SsisStudioPrecedenceConstraintDto>? PrecedenceConstraints = null,
+    List<SsisStudioEventHandlerDto>? EventHandlers = null,
+    List<SsisStudioDataFlowComponentEditDto>? Components = null,
+    List<SsisStudioDataFlowPathEditDto>? Paths = null);
+internal sealed record SsisStudioBlueprintsInstantiateResult(
+    string Kind,
+    string InstanceId,
+    SsisStudioBlueprintInstanceRefDto InstanceRef,
+    List<SsisStudioExecutableDto>? AddedExecutables,
+    List<SsisStudioPrecedenceConstraintDto>? AddedConstraints,
+    Dictionary<string, SsisStudioNodeGeometryDto> AddedLayoutNodes,
+    SsisStudioLoadDataFlowResult? DataFlow,
+    List<string> LinkedScriptTargetIds);
+internal sealed record SsisStudioBlueprintsDeleteArgs(string RootPath, string Name);
+internal sealed record SsisStudioBlueprintsDeleteResult(bool Deleted);
+internal sealed record SsisStudioInsertSharedScriptArgs(
+    string RootPath,
+    string PackagePath,
+    string Kind,
+    string SharedSourcePath,
+    string Mode,
+    string? DisplayName = null,
+    string? TargetPrefix = null,
+    string? TargetServerVersion = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioInsertSharedScriptResult(
+    string Kind,
+    string Mode,
+    bool IsLinked,
+    string TargetId,
+    string DtsId,
+    string DisplayName,
+    string VstaProjectName,
+    string SourcePath,
+    string Tier,
+    string? ObjectDataXml);
+
+// PR 8D: Opt-in Blueprint Update Check, Semantic Diff Preview, and Re-Apply
+internal sealed record SsisStudioBlueprintUpdatePackageTargetDto(
+    string PackageId,
+    string PackageName,
+    string PackagePath,
+    string? ProjectId = null,
+    string? ProjectKey = null,
+    string? ProjectPath = null);
+internal sealed record SsisStudioBlueprintsCheckUpdatesArgs(
+    string RootPath,
+    List<SsisStudioBlueprintUpdatePackageTargetDto>? Packages = null,
+    string? PackagePath = null,
+    string? BlueprintName = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioBlueprintInstanceUpdateDto(
+    string PackageId,
+    string PackageName,
+    string InstanceId,
+    string BlueprintName,
+    string Kind,
+    string Status,
+    string InstalledVersion,
+    string? LatestVersion,
+    string? InstalledContentHash,
+    string? LatestContentHash,
+    bool HasLocalEdits,
+    string? NamePrefix,
+    Dictionary<string, string> SlotBindings,
+    List<string> MemberIds,
+    SsisStudioBlueprintSlotsDto MissingRequiredSlots,
+    SsisStudioBlueprintSlotsDto? LatestSlots = null,
+    string? ProjectId = null);
+internal sealed record SsisStudioBlueprintsCheckUpdatesResult(
+    List<SsisStudioBlueprintInstanceUpdateDto> Instances);
+internal sealed record SsisStudioBlueprintsPreviewReapplyArgs(
+    string RootPath,
+    string PackagePath,
+    string InstanceId,
+    string? ProjectPath = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null,
+    string? TargetServerVersion = null,
+    string? NamePrefixOverride = null,
+    Dictionary<string, SsisStudioBlueprintConnectionBindingDto>? ConnectionBindingOverrides = null,
+    Dictionary<string, string>? ParameterBindingOverrides = null,
+    Dictionary<string, string>? VariableBindingOverrides = null,
+    Dictionary<string, SsisStudioBlueprintInputColumnBindingDto>? InputColumnBindingOverrides = null);
+internal sealed record SsisStudioBlueprintsPreviewReapplyResult(
+    string InstanceId,
+    string BlueprintName,
+    string Kind,
+    string InstalledVersion,
+    string LatestVersion,
+    bool HasLocalEdits,
+    bool CanApply,
+    List<string> Warnings,
+    SsisStudioBlueprintSlotsDto MissingRequiredSlots,
+    Dictionary<string, string> PreservedSlotBindings,
+    SsisStudioSemanticDiffResult SemanticDiff,
+    List<string> UpdatedMemberIds,
+    string UpdatedContentHash,
+    string UpdatedInstanceSnapshotHash);
+internal sealed record SsisStudioBlueprintsReapplyArgs(
+    string RootPath,
+    string PackagePath,
+    string InstanceId,
+    string? ProjectPath = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null,
+    string? TargetServerVersion = null,
+    string? NamePrefixOverride = null,
+    bool? CleanGitMode = null,
+    Dictionary<string, SsisStudioBlueprintConnectionBindingDto>? ConnectionBindingOverrides = null,
+    Dictionary<string, string>? ParameterBindingOverrides = null,
+    Dictionary<string, string>? VariableBindingOverrides = null,
+    Dictionary<string, SsisStudioBlueprintInputColumnBindingDto>? InputColumnBindingOverrides = null);
+internal sealed record SsisStudioBlueprintsReapplyResult(
+    bool Applied,
+    string InstanceId,
+    string BlueprintName,
+    string Kind,
+    string PreviousVersion,
+    string AppliedVersion,
+    bool HasLocalEdits,
+    List<string> Warnings,
+    Dictionary<string, string> SlotBindings,
+    List<string> MemberIds,
+    string ContentHash,
+    string InstanceSnapshotHash,
+    int ExecutableCount,
+    SsisStudioSemanticDiffResult SemanticDiff);
+
+// PR 7D: Live SSISDB Environment Matrix (Dev | QA | Prod vs. Project.params)
+internal sealed record SsisStudioEnvSelectionDto(
+    string FolderName,
+    string EnvironmentName);
+internal sealed record SsisStudioEnvMatrixLoadArgs(
+    string ConnectionId,
+    string SolutionSessionId,
+    string RootPath,
+    string ProjectPath,
+    string ProjectKey,
+    string? FolderName = null,
+    string? ProjectName = null,
+    List<SsisStudioEnvSelectionDto>? SelectedEnvironments = null,
+    bool IncludePackageParameters = true);
+internal sealed record SsisStudioEnvCatalogProjectDto(
+    long ProjectId,
+    string Name);
+internal sealed record SsisStudioEnvCatalogFolderDto(
+    long FolderId,
+    string Name,
+    List<SsisStudioEnvCatalogProjectDto> Projects);
+internal sealed record SsisStudioEnvCatalogEnvironmentDto(
+    string FolderName,
+    long EnvironmentId,
+    string EnvironmentName,
+    string? Description,
+    int VariableCount);
+internal sealed record SsisStudioEnvMatrixColumnDto(
+    string ColumnId,
+    string FolderName,
+    string EnvironmentName,
+    string DisplayLabel,
+    bool IsReferenced,
+    string? ReferenceType,
+    long? ReferenceId,
+    bool ExistsInCatalog,
+    int VariableCount);
+internal sealed record SsisStudioEnvMatrixCellDto(
+    string ColumnId,
+    string FolderName,
+    string EnvironmentName,
+    string Status,
+    string? VariableName,
+    string? VariableDataType,
+    bool? VariableSensitive,
+    string? DisplayValue,
+    bool IsBoundReference,
+    bool HasVariable,
+    bool NeedsBinding,
+    string Detail);
+internal sealed record SsisStudioEnvMatrixRowDto(
+    string RowId,
+    string RowKind,
+    int ObjectType,
+    string ObjectName,
+    string ParameterName,
+    string DataType,
+    bool IsSupportedType,
+    bool Sensitive,
+    bool Required,
+    bool HasLocalDefinition,
+    bool HasRemoteDefinition,
+    string? LocalDisplayValue,
+    string? ReferencedVariableName,
+    string? RemoteValueType,
+    List<SsisStudioEnvMatrixCellDto> Cells);
+internal sealed record SsisStudioEnvMatrixSummaryDto(
+    int TotalParameterRows,
+    int TotalOrphanRows,
+    int MatchedCells,
+    int OverrideActiveCells,
+    int MissingRequiredCells,
+    int TypeMismatchCells,
+    int SensitivityMismatchCells,
+    int UnreferencedLocalParamCells,
+    int OrphanEnvVariableCells);
+internal sealed record SsisStudioEnvMatrixLoadResult(
+    bool CatalogAvailable,
+    string CatalogDatabase,
+    string LocalProjectName,
+    bool LocalLocked,
+    string AuthMode,
+    int EngineEdition,
+    bool WindowsAuthBlocked,
+    string? WindowsAuthMessage,
+    string? CatalogError,
+    string? CatalogErrorCode,
+    string FolderName,
+    string ProjectName,
+    bool ProjectDeployed,
+    List<SsisStudioEnvCatalogFolderDto> Folders,
+    List<SsisStudioEnvCatalogEnvironmentDto> Environments,
+    List<SsisStudioEnvMatrixColumnDto> Columns,
+    List<SsisStudioEnvMatrixRowDto> Rows,
+    SsisStudioEnvMatrixSummaryDto Summary,
+    List<string> Warnings);
+internal sealed record SsisStudioEnvSyncOperationDto(
+    string Kind,
+    string FolderName,
+    string? EnvironmentName = null,
+    string? EnvironmentDescription = null,
+    string? VariableName = null,
+    string? DataType = null,
+    bool Sensitive = false,
+    string? Value = null,
+    string? Description = null,
+    int? ObjectType = null,
+    string? ProjectName = null,
+    string? ObjectName = null,
+    string? ParameterName = null,
+    string? ReferencedVariableName = null);
+internal sealed record SsisStudioEnvSyncScriptArgs(
+    List<SsisStudioEnvSyncOperationDto> Operations,
+    string? CatalogDatabase = null);
+internal sealed record SsisStudioEnvSyncRefusalDto(
+    int OperationIndex,
+    string Code,
+    string Message);
+internal sealed record SsisStudioEnvSyncScriptResult(
+    string Script,
+    string CatalogDatabase,
+    int OperationCount,
+    int SensitivePlaceholderCount,
+    List<string> Warnings,
+    List<SsisStudioEnvSyncRefusalDto> Refusals);
+internal sealed record SsisStudioEnvApplySyncArgs(
+    string ConnectionId,
+    bool Trusted,
+    List<SsisStudioEnvSyncOperationDto> Operations);
+internal sealed record SsisStudioEnvApplyStepResultDto(
+    int OperationIndex,
+    string Kind,
+    string Label,
+    bool Ok,
+    string? ErrorCode = null,
+    string? ErrorMessage = null);
+internal sealed record SsisStudioEnvApplySyncResult(
+    bool Ok,
+    int AppliedCount,
+    long ElapsedMs,
+    List<SsisStudioEnvApplyStepResultDto> Steps,
+    string? ErrorCode = null,
+    string? ErrorMessage = null);
+
+// PR 7E: Semantic SSIS Git Diff (4-Layer + Symmetric In-Memory Blob Staging)
+internal sealed record SsisStudioDiffStageBeginArgs(
+    string SolutionSessionId,
+    long TotalBytes,
+    int ExpectedChunks);
+internal sealed record SsisStudioDiffStageBeginResult(
+    string StageId,
+    int MaxChunkBytes);
+internal sealed record SsisStudioDiffStageChunkArgs(
+    string SolutionSessionId,
+    string StageId,
+    int Index,
+    string DataBase64);
+internal sealed record SsisStudioDiffStageChunkResult(
+    string StageId,
+    int ReceivedChunks,
+    long ReceivedBytes);
+internal sealed record SsisStudioDiffStageAbortArgs(
+    string SolutionSessionId,
+    string StageId);
+internal sealed record SsisStudioDiffStageAbortResult(
+    bool Aborted);
+internal sealed record SsisStudioDiffSideDto(
+    string Kind,
+    string? InlineText = null,
+    string? InlineBase64 = null,
+    string? StageId = null,
+    string? Path = null);
+internal sealed record SsisStudioSemanticDiffArgs(
+    string FileKind,
+    SsisStudioDiffSideDto Before,
+    SsisStudioDiffSideDto After,
+    string? SolutionSessionId = null,
+    string? RootPath = null,
+    string? ProjectDirectory = null,
+    string? ProjectKey = null,
+    string? RelativePath = null);
+internal sealed record SsisStudioSemanticDiffPropertyDto(
+    string Path,
+    string Label,
+    string ChangeKind,
+    string? BeforeValue,
+    string? AfterValue,
+    string Language,
+    bool IsSensitive,
+    bool IsCodeLike);
+internal sealed record SsisStudioSemanticDiffItemDto(
+    string Id,
+    string Category,
+    string Name,
+    string ChangeKind,
+    string? ObjectType,
+    string? ParentId,
+    string? CanvasNodeId,
+    string? DataFlowTaskId,
+    string? Summary,
+    List<SsisStudioSemanticDiffPropertyDto> Properties);
+internal sealed record SsisStudioDiffCanvasNodeDto(
+    string Id,
+    string Name,
+    string Kind,
+    string CreationName,
+    bool IsContainer,
+    string? ParentId,
+    bool Disabled,
+    string DiffStatus);
+internal sealed record SsisStudioDiffCanvasEdgeDto(
+    string Id,
+    string FromId,
+    string ToId,
+    string Value,
+    string EvalOp,
+    string? Expression,
+    bool LogicalAnd,
+    string DiffStatus);
+internal sealed record SsisStudioDiffControlFlowCanvasDto(
+    List<SsisStudioDiffCanvasNodeDto> Nodes,
+    List<SsisStudioDiffCanvasEdgeDto> Edges,
+    Dictionary<string, string> Overlays);
+internal sealed record SsisStudioDiffDataFlowNodeDto(
+    string Id,
+    string Name,
+    string ComponentClassId,
+    string Role,
+    string Kind,
+    string DisplayLabel,
+    int ColumnCount,
+    string DiffStatus);
+internal sealed record SsisStudioDiffDataFlowEdgeDto(
+    string Id,
+    string SourceComponentId,
+    string TargetComponentId,
+    string Name,
+    bool IsErrorOutput,
+    string DiffStatus);
+internal sealed record SsisStudioDiffDataFlowCanvasDto(
+    string TaskId,
+    string TaskName,
+    List<SsisStudioDiffDataFlowNodeDto> Components,
+    List<SsisStudioDiffDataFlowEdgeDto> Paths,
+    Dictionary<string, string> Overlays);
+internal sealed record SsisStudioDiffCodeDocumentDto(
+    string BeforeText,
+    string AfterText,
+    string Language,
+    int AddedLines,
+    int RemovedLines);
+internal sealed record SsisStudioSemanticDiffResult(
+    string FileKind,
+    string FileStatus,
+    bool HintsLoaded,
+    bool WasEncrypted,
+    bool Locked,
+    string? LockedCode,
+    string? LockedMessage,
+    int AddedCount,
+    int ModifiedCount,
+    int RemovedCount,
+    List<SsisStudioSemanticDiffItemDto> Items,
+    SsisStudioDiffControlFlowCanvasDto? ControlFlowCanvas,
+    List<SsisStudioDiffDataFlowCanvasDto> DataFlowCanvases,
+    SsisStudioDiffCodeDocumentDto? CodeDocument);
+
+// PR 7F: Execution Performance Heat Map & Parallel Container Gantt Timeline (SSISDB Historical Import)
+internal sealed record SsisStudioPerfListRunsArgs(
+    string ConnectionId,
+    string FolderName,
+    string ProjectName,
+    string PackageName,
+    string? RequestId = null);
+internal sealed record SsisStudioPerfRunSummaryDto(
+    long ExecutionId,
+    int Status,
+    string StatusLabel,
+    string? Created,
+    string? Started,
+    string? Ended,
+    long? DurationMs,
+    string? Caller,
+    long Errors,
+    long Warnings);
+internal sealed record SsisStudioPerfListRunsResult(
+    bool CatalogAvailable,
+    string? Error,
+    string? ErrorCode,
+    string Folder,
+    string Project,
+    string Package,
+    List<SsisStudioPerfRunSummaryDto> Runs,
+    bool Truncated,
+    string AsOf);
+internal sealed record SsisStudioPerfLoadRunArgs(
+    string ConnectionId,
+    long ExecutionId,
+    string RootPath,
+    string PackagePath,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null,
+    string? RequestId = null);
+internal sealed record SsisStudioPerfSpanDto(
+    string SpanId,
+    string NodeId,
+    string? ParentNodeId,
+    string? MatchedNodeId,
+    string Surface,
+    string? DataFlowTaskId,
+    string ExecutableName,
+    string? ExecutablePath,
+    string Kind,
+    string Status,
+    long StartedAtMs,
+    long EndedAtMs,
+    long DurationMs,
+    int ExecutionCount,
+    bool IsCriticalPath,
+    long? BaselineDurationMs,
+    long? DeltaMs,
+    double? DeltaPercent,
+    string RegressionSeverity,
+    long? RowsProcessed,
+    double? RowsPerSec);
+internal sealed record SsisStudioPerfNodeMetricDto(
+    string NodeId,
+    string? MatchedNodeId,
+    string? ParentNodeId,
+    string Surface,
+    string? DataFlowTaskId,
+    string ExecutableName,
+    string? ExecutablePath,
+    string Kind,
+    string Status,
+    long MinStartMs,
+    long MaxEndMs,
+    long TotalDurationMs,
+    int ExecutionCount,
+    double HeatIntensity,
+    string HeatTier,
+    double DurationShare,
+    bool IsCriticalPath,
+    long? BaselineDurationMs,
+    long? DeltaMs,
+    double? DeltaPercent,
+    string RegressionSeverity,
+    long? RowsProcessed,
+    double? RowsPerSec);
+internal sealed record SsisStudioPerfDataFlowPathDto(
+    string TaskName,
+    string? MatchedTaskId,
+    string PathName,
+    string SourceComponent,
+    string DestinationComponent,
+    long RowsSent,
+    long Buffers);
+internal sealed record SsisStudioPerfLoadRunResult(
+    bool CatalogAvailable,
+    string? Error,
+    string? ErrorCode,
+    long ExecutionId,
+    string Folder,
+    string Project,
+    string Package,
+    int Status,
+    string StatusLabel,
+    string? Started,
+    string? Ended,
+    long TotalDurationMs,
+    long CriticalPathMs,
+    int PeakParallelism,
+    long TotalRowsProcessed,
+    bool SpansTruncated,
+    int MatchedNodeCount,
+    int UnmatchedNodeCount,
+    List<string> Warnings,
+    List<SsisStudioPerfSpanDto> Spans,
+    List<SsisStudioPerfNodeMetricDto> NodeMetrics,
+    List<SsisStudioPerfDataFlowPathDto> DataFlowPaths);

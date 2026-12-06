@@ -1,4 +1,5 @@
-import type { CommandId } from '../../../shared/commands/catalog'
+import { commandAllowsWorkspace, type CommandId } from '../../../shared/commands/catalog'
+import type { WorkspaceId } from '../../../shared/workspace'
 import { findConflicts, isBlockingConflict } from '../../../shared/commands/conflicts'
 import type { ContextKeys } from '../../../shared/commands/context-keys'
 import { chordFromEvent, defaultRules, keybindingLabel, workbenchRules, type KeybindingLabel, type KeyEventLike, type Platform, type ResolvedRule } from '../../../shared/commands/keybindings'
@@ -47,6 +48,8 @@ export interface KeybindingServiceOptions {
   readonly keyDown?: (event: KeyDownEvent) => void
   /** Every key release, after the menus': Peek forgets a Ctrl+hover when Ctrl goes up with the pointer still. Never consumes. */
   readonly keyUp?: (event: KeyDownEvent) => void
+  /** The active workspace for keybinding scoping; defaults to `context.get().activeWorkspace`. Popout SQL windows override to `'sql'`. */
+  readonly workspace?: () => WorkspaceId
   /** The window lost focus, so a held key's release will not be seen: Peek drops its modifier. */
   readonly blur?: () => void
 }
@@ -219,7 +222,9 @@ export class KeybindingService implements Disposable {
         if (!rules.length) return
       }
       const context = this.options.context.get()
-      const rule = rules.find(candidate => !candidate.when || evaluateWhen(candidate.when, context))
+      const workspace = this.options.workspace?.() ?? context.activeWorkspace
+      const scopedContext = workspace === context.activeWorkspace ? context : { ...context, activeWorkspace: workspace }
+      const rule = rules.find(candidate => commandAllowsWorkspace(candidate.command, workspace) && (!candidate.when || evaluateWhen(candidate.when, scopedContext)))
       if (!rule) {
         if (this.macKeyEquivalents.has(chord)) { event.preventDefault(); event.stopPropagation() }
         return
