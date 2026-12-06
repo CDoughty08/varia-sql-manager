@@ -169,6 +169,7 @@ export interface SsisPerfLoadRunView {
 
 export interface SsisPerfSnapshot {
   readonly source: SsisPerfSource
+  readonly isLive?: boolean
   readonly packageId: string
   readonly runId?: string
   readonly executionId?: number
@@ -464,6 +465,7 @@ export function buildSsisDbPerfSnapshot(
 ): SsisPerfSnapshot {
   return {
     source: 'ssisdb',
+    isLive: false,
     packageId,
     executionId: loaded.executionId,
     ...(meta?.connectionId ? { connectionId: meta.connectionId } : {}),
@@ -712,6 +714,7 @@ export function buildLocalPerfSnapshot(input: {
   const statusLabel = input.status === 'succeeded' ? 'Succeeded' : input.status === 'cancelled' ? 'Cancelled' : 'Failed'
   return {
     source: 'local',
+    isLive: false,
     packageId: input.packageId,
     runId: input.runId,
     packageName: input.packageName,
@@ -725,6 +728,515 @@ export function buildLocalPerfSnapshot(input: {
     spansTruncated: input.spansTruncated,
     totalSpanCount: input.totalSpanCount,
     matchedNodeCount: input.nodeStats.length,
+    unmatchedNodeCount: 0,
+    warnings,
+    spans: spansOut,
+    nodeMetrics,
+    dataFlowPaths,
+    heatMapByNodeId: buildHeatMapRecord(nodeMetrics)
+  }
+}
+
+export interface SsisLivePerfSpanInput {
+  readonly spanId: string
+  readonly nodeId: string
+  readonly parentNodeId?: string | null
+  readonly executableId?: string | null
+  readonly executableName: string
+  readonly executablePath?: string | null
+  readonly kind: string
+  readonly status: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'skipped'
+  readonly startedAtMs: number
+  readonly endedAtMs?: number | null
+  readonly durationMs?: number | null
+  readonly iterationIndex: number
+  readonly rowsProcessed?: number | null
+}
+
+export interface SsisLiveNodeStatusInput {
+  readonly nodeId: string
+  readonly parentNodeId?: string | null
+  readonly executableId?: string | null
+  readonly executableName: string
+  readonly executablePath?: string | null
+  readonly kind?: string
+  readonly status: 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped' | 'cancelled'
+  readonly startedAtMs?: number
+  readonly endedAtMs?: number
+  readonly durationMs?: number
+  readonly rowsProcessed?: number
+}
+
+export interface BuildLiveLocalPerfSnapshotInput {
+  readonly packageId: string
+  readonly packageName: string
+  readonly runId: string
+  readonly status: 'starting' | 'paused' | 'running'
+  readonly startedAtMs: number
+  readonly nowMs?: number
+  readonly spans?: readonly SsisLivePerfSpanInput[]
+  readonly nodeStatuses?: readonly SsisLiveNodeStatusInput[]
+  readonly spansTruncated?: boolean
+  readonly totalSpanCount?: number
+  readonly pathRowCounts?: Readonly<Record<string, SsisPathRowCountUpdate>>
+}
+
+function isPerfContainerKind(kind: string): boolean {
+  return kind === 'Package' || kind === 'Sequence' || kind === 'ForLoop' || kind === 'ForEachLoop'
+}
+
+function computePerfRowsPerSec(rows: number | null | undefined, durationMs: number): number | null {
+  if (rows === null || rows === undefined || !Number.isFinite(rows) || rows <= 0 || durationMs <= 0) return null
+  return Math.round(((rows * 1000) / durationMs) * 100) / 100
+}
+
+function deriveParentPathFromRefId(refId: string | null | undefined): string | null {
+  if (!refId) return null
+  const trimmed = refId.trim().replace(/^\\+|\\+$/g, '')
+  const idx = trimmed.lastIndexOf('\\')
+  if (idx <= 0) return null
+  return trimmed.slice(0, idx)
+}
+
+export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInput): SsisPerfSnapshot {
+  const nowMs = input.nowMs ?? Date.now()
+  const nowElapsedMs = Math.max(0, Math.round(nowMs - input.startedAtMs))
+
+  const combinedSpans: SsisLivePerfSpanInput[] = input.spans ? [...input.spans] : []
+  if (input.nodeStatuses && input.nodeStatuses.length > 0) {
+    const coveredNodes = new Set(combinedSpans.map(s => s.nodeId.toLowerCase()))
+    for (const ns of input.nodeStatuses) {
+      if (ns.status === 'pending' || ns.status === 'skipped') continue
+      const key = ns.nodeId.toLowerCase()
+      if (coveredNodes.has(key)) continue
+      coveredNodes.add(key)
+      const start = ns.startedAtMs !== undefined ? Math.max(0, Math.round(ns.startedAtMs)) : 0
+      const end = ns.status === 'running'
+        ? null
+        : (ns.endedAtMs !== undefined
+          ? Math.max(start, Math.round(ns.endedAtMs))
+          : ns.durationMs !== undefined
+            ? start + Math.max(0, Math.round(ns.durationMs))
+            : Math.max(start, nowElapsedMs))
+      combinedSpans.push({
+        spanId: `${ns.nodeId}#1`,
+        nodeId: ns.nodeId,
+        parentNodeId: ns.parentNodeId ?? null,
+        executableId: ns.executableId ?? null,
+        executableName: ns.executableName,
+        executablePath: ns.executablePath ?? null,
+        kind: ns.kind ?? 'Task',
+        status: ns.status,
+        startedAtMs: start,
+        endedAtMs: end,
+        durationMs: ns.durationMs ?? null,
+        iterationIndex: 1,
+        rowsProcessed: ns.rowsProcessed ?? null
+      })
+    }
+  }
+
+  const totalSpanCount = Math.max(input.totalSpanCount ?? combinedSpans.length, combinedSpans.length)
+  const spansTruncated = input.spansTruncated === true || combinedSpans.length > ssisPerfLimits.maxSpans
+  const boundedSpans = combinedSpans.length > ssisPerfLimits.maxSpans
+    ? combinedSpans.slice(0, ssisPerfLimits.maxSpans)
+    : combinedSpans
+
+  // Build alias map so parentNodeId or derived refId parent segments resolve to canonical nodeId.
+  const aliasToNodeId = new Map<string, string>()
+  const registerAlias = (raw: string | null | undefined, canonical: string) => {
+    if (!raw) return
+    const trimmed = raw.trim().toLowerCase()
+    if (trimmed && !aliasToNodeId.has(trimmed)) aliasToNodeId.set(trimmed, canonical)
+    const stripped = trimmed.replace(/^\\+|\\+$/g, '')
+    if (stripped && !aliasToNodeId.has(stripped)) aliasToNodeId.set(stripped, canonical)
+  }
+  for (const s of boundedSpans) {
+    registerAlias(s.nodeId, s.nodeId)
+    registerAlias(s.executableId, s.nodeId)
+    registerAlias(s.executablePath, s.nodeId)
+  }
+
+  const resolveParentId = (
+    explicitParent: string | null | undefined,
+    executablePath: string | null | undefined,
+    selfId: string
+  ): string | null => {
+    const selfKey = selfId.toLowerCase()
+    if (explicitParent) {
+      const trimmed = explicitParent.trim()
+      if (trimmed) {
+        const key = trimmed.toLowerCase()
+        const stripped = key.replace(/^\\+|\\+$/g, '')
+        const resolved = aliasToNodeId.get(key) ?? aliasToNodeId.get(stripped) ?? trimmed
+        if (resolved.toLowerCase() !== selfKey) return resolved
+      }
+    }
+    const derived = deriveParentPathFromRefId(executablePath)
+    if (derived) {
+      const key = derived.toLowerCase()
+      const resolved = aliasToNodeId.get(key)
+      if (resolved && resolved.toLowerCase() !== selfKey) return resolved
+    }
+    return null
+  }
+
+  // First pass: resolve parent links and find maximum observed end/start timestamp.
+  let maxObservedMs = 0
+  const resolvedParents = new Map<string, string | null>()
+  const parentNodeKeys = new Set<string>()
+  for (const s of boundedSpans) {
+    const parentId = resolveParentId(s.parentNodeId, s.executablePath, s.nodeId)
+    resolvedParents.set(s.spanId, parentId)
+    if (parentId) parentNodeKeys.add(parentId.toLowerCase())
+    const start = Math.max(0, Math.round(s.startedAtMs))
+    if (start > maxObservedMs) maxObservedMs = start
+    if (s.status !== 'running') {
+      const end = s.endedAtMs !== undefined && s.endedAtMs !== null
+        ? Math.max(start, Math.round(s.endedAtMs))
+        : start + Math.max(0, Math.round(s.durationMs ?? 0))
+      if (end > maxObservedMs) maxObservedMs = end
+    }
+  }
+
+  const totalDurationMs = Math.max(nowElapsedMs, maxObservedMs)
+
+  // Materialize live intervals with growing ends for every actively running span.
+  interface NormalizedLiveSpan {
+    readonly spanId: string
+    readonly nodeId: string
+    readonly parentNodeId: string | null
+    readonly executableId: string | null
+    readonly executableName: string
+    readonly executablePath: string | null
+    readonly kind: string
+    readonly status: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'skipped'
+    readonly startedAtMs: number
+    readonly endedAtMs: number
+    readonly durationMs: number
+    readonly rowsProcessed: number | null
+  }
+
+  const normalizedSpans: NormalizedLiveSpan[] = boundedSpans.map(s => {
+    const start = Math.max(0, Math.round(s.startedAtMs))
+    const isRunning = s.status === 'running'
+    const end = isRunning
+      ? Math.max(start, totalDurationMs)
+      : (s.endedAtMs !== undefined && s.endedAtMs !== null
+        ? Math.max(start, Math.round(s.endedAtMs))
+        : start + Math.max(0, Math.round(s.durationMs ?? 0)))
+    const dur = isRunning
+      ? Math.max(0, end - start)
+      : (s.durationMs !== undefined && s.durationMs !== null
+        ? Math.max(0, Math.round(s.durationMs))
+        : Math.max(0, end - start))
+    const normalizedPath = s.executablePath?.trim().replace(/^\\+|\\+$/g, '').toLowerCase()
+    const inferredKind = normalizedPath === 'package'
+      ? 'Package'
+      : ((!s.kind || s.kind === 'Task' || s.kind === 'Unknown') && parentNodeKeys.has(s.nodeId.toLowerCase()))
+        ? 'Sequence'
+        : (s.kind || 'Task')
+    return {
+      spanId: s.spanId,
+      nodeId: s.nodeId,
+      parentNodeId: resolvedParents.get(s.spanId) ?? null,
+      executableId: s.executableId ?? null,
+      executableName: s.executableName,
+      executablePath: s.executablePath ?? null,
+      kind: inferredKind,
+      status: s.status,
+      startedAtMs: start,
+      endedAtMs: end,
+      durationMs: dur,
+      rowsProcessed: s.rowsProcessed !== undefined && s.rowsProcessed !== null && s.rowsProcessed > 0 ? s.rowsProcessed : null
+    }
+  })
+
+  const rawIntervals: RawPerfInterval[] = normalizedSpans.map(s => ({
+    spanId: s.spanId,
+    nodeId: s.nodeId,
+    parentNodeId: s.parentNodeId,
+    startedAtMs: s.startedAtMs,
+    endedAtMs: s.endedAtMs,
+    durationMs: s.durationMs,
+    isContainer: isPerfContainerKind(s.kind),
+    isPackageRoot: s.kind === 'Package'
+  }))
+
+  const critical = computeCriticalPath(rawIntervals)
+  const parallelismIntervals: RawPerfInterval[] = normalizedSpans.map(s => ({
+    spanId: s.spanId,
+    nodeId: s.nodeId,
+    parentNodeId: s.parentNodeId,
+    startedAtMs: s.startedAtMs,
+    endedAtMs: s.status === 'running' ? Math.max(s.endedAtMs, totalDurationMs) + 1 : s.endedAtMs,
+    durationMs: s.status === 'running' ? Math.max(1, s.durationMs) : s.durationMs,
+    isContainer: isPerfContainerKind(s.kind),
+    isPackageRoot: s.kind === 'Package'
+  }))
+  const peakParallelism = computePeakParallelism(parallelismIntervals)
+
+  // Aggregate per-node stats across live and completed spans.
+  interface LiveNodeAgg {
+    readonly nodeId: string
+    readonly matchedNodeId: string
+    parentNodeId: string | null
+    readonly executableName: string
+    readonly executablePath: string | null
+    kind: string
+    status: string
+    minStartMs: number
+    maxEndMs: number
+    totalDurationMs: number
+    executionCount: number
+    rowsProcessed: number
+    hasRunningSpan: boolean
+    hasFailedSpan: boolean
+  }
+
+  const nodeAggMap = new Map<string, LiveNodeAgg>()
+  for (const s of normalizedSpans) {
+    const key = s.nodeId.toLowerCase()
+    const existing = nodeAggMap.get(key)
+    if (!existing) {
+      nodeAggMap.set(key, {
+        nodeId: s.nodeId,
+        matchedNodeId: s.executableId ?? s.nodeId,
+        parentNodeId: s.parentNodeId,
+        executableName: s.executableName,
+        executablePath: s.executablePath,
+        kind: s.kind,
+        status: s.status,
+        minStartMs: s.startedAtMs,
+        maxEndMs: s.endedAtMs,
+        totalDurationMs: s.durationMs,
+        executionCount: 1,
+        rowsProcessed: s.rowsProcessed ?? 0,
+        hasRunningSpan: s.status === 'running',
+        hasFailedSpan: s.status === 'failed'
+      })
+    } else {
+      if (s.startedAtMs < existing.minStartMs) existing.minStartMs = s.startedAtMs
+      if (s.endedAtMs > existing.maxEndMs) existing.maxEndMs = s.endedAtMs
+      existing.totalDurationMs += s.durationMs
+      existing.executionCount += 1
+      if (s.rowsProcessed) existing.rowsProcessed += s.rowsProcessed
+      if (s.status === 'running') existing.hasRunningSpan = true
+      if (s.status === 'failed') existing.hasFailedSpan = true
+      if (!existing.parentNodeId && s.parentNodeId) existing.parentNodeId = s.parentNodeId
+      if (existing.kind === 'Task' && s.kind !== 'Task') existing.kind = s.kind
+      existing.status = existing.hasRunningSpan
+        ? 'running'
+        : existing.hasFailedSpan
+          ? 'failed'
+          : s.status
+    }
+  }
+
+  // Derive Data Flow paths and associate live pathRowCounts with Data Flow tasks & components.
+  const dataFlowPaths: SsisPerfDataFlowPathView[] = []
+  const dataFlowComponentMetrics: SsisPerfNodeMetricView[] = []
+  let totalRowsFromDataFlow = 0
+
+  if (input.pathRowCounts && Object.keys(input.pathRowCounts).length > 0) {
+    const allAggs = [...nodeAggMap.values()]
+    const dataFlowTasks = allAggs.filter(n => n.kind.toLowerCase() === 'dataflow')
+    const defaultDataFlowTask = dataFlowTasks.length === 1 ? dataFlowTasks[0]! : null
+
+    const findDataFlowTaskForPath = (rc: SsisPathRowCountUpdate): LiveNodeAgg | null => {
+      if (dataFlowTasks.length === 0) return null
+      const candidates = [rc.pathId, rc.pathName, rc.sourceName, rc.destName]
+        .filter((v): v is string => typeof v === 'string' && v.length > 0)
+        .map(v => v.toLowerCase())
+      for (const task of dataFlowTasks) {
+        const pathPrefix = task.executablePath?.toLowerCase()
+        const taskName = task.executableName.toLowerCase()
+        if (pathPrefix && candidates.some(c => c.startsWith(`${pathPrefix}\\`))) return task
+        if (taskName && candidates.some(c => c.includes(`\\${taskName}\\`))) return task
+      }
+      return defaultDataFlowTask ?? dataFlowTasks[0] ?? null
+    }
+
+    const seenPathKeys = new Set<string>()
+    const compInfo = new Map<string, { rows: number; task: LiveNodeAgg | null }>()
+    const taskMaxRows = new Map<string, number>()
+
+    for (const rc of Object.values(input.pathRowCounts)) {
+      const pKey = `${rc.pathId ?? rc.pathName ?? ''}|${rc.sourceName ?? ''}|${rc.destName ?? ''}`
+      if (seenPathKeys.has(pKey)) continue
+      seenPathKeys.add(pKey)
+      const matchedTask = findDataFlowTaskForPath(rc)
+      if (matchedTask && rc.rows > 0) {
+        const tKey = matchedTask.nodeId.toLowerCase()
+        taskMaxRows.set(tKey, Math.max(taskMaxRows.get(tKey) ?? 0, rc.rows))
+      }
+      if (rc.sourceName && rc.destName) {
+        dataFlowPaths.push({
+          taskName: matchedTask?.executableName ?? input.packageName,
+          matchedTaskId: matchedTask?.nodeId ?? null,
+          pathName: rc.pathName ?? rc.pathId ?? `${rc.sourceName} -> ${rc.destName}`,
+          sourceComponent: rc.sourceName,
+          destinationComponent: rc.destName,
+          rowsSent: rc.rows,
+          buffers: 0
+        })
+      }
+      if (rc.sourceName) {
+        const prev = compInfo.get(rc.sourceName)
+        compInfo.set(rc.sourceName, { rows: Math.max(prev?.rows ?? 0, rc.rows), task: prev?.task ?? matchedTask })
+      }
+      if (rc.destName) {
+        const prev = compInfo.get(rc.destName)
+        compInfo.set(rc.destName, { rows: Math.max(prev?.rows ?? 0, rc.rows), task: prev?.task ?? matchedTask })
+      }
+    }
+
+    for (const [tKey, rows] of taskMaxRows) {
+      const agg = nodeAggMap.get(tKey)
+      if (agg && rows > agg.rowsProcessed) {
+        agg.rowsProcessed = rows
+      }
+    }
+
+    if (compInfo.size > 0) {
+      const maxCompRows = Math.max(1, ...[...compInfo.values()].map(v => v.rows))
+      totalRowsFromDataFlow = maxCompRows
+      for (const [compName, { rows, task }] of compInfo) {
+        const compDurationMs = task && task.totalDurationMs > 0 ? task.totalDurationMs : totalDurationMs
+        const compMinStart = task ? task.minStartMs : 0
+        const compMaxEnd = task ? task.maxEndMs : totalDurationMs
+        const rps = computePerfRowsPerSec(rows, compDurationMs)
+        const { intensity, heatTier } = computeHeatScore(rows, maxCompRows, task?.status ?? input.status, false)
+        dataFlowComponentMetrics.push({
+          nodeId: compName,
+          matchedNodeId: compName,
+          parentNodeId: task?.nodeId ?? null,
+          surface: 'dataFlow',
+          dataFlowTaskId: task?.nodeId ?? null,
+          executableName: compName,
+          executablePath: null,
+          kind: 'DataFlowComponent',
+          status: task?.status ?? input.status,
+          minStartMs: compMinStart,
+          maxEndMs: compMaxEnd,
+          totalDurationMs: compDurationMs,
+          executionCount: task?.executionCount ?? 1,
+          heatIntensity: intensity,
+          heatTier,
+          durationShare: maxCompRows > 0 ? Math.round((rows / maxCompRows) * 10_000) / 10_000 : 0,
+          isCriticalPath: false,
+          baselineDurationMs: null,
+          deltaMs: null,
+          deltaPercent: null,
+          regressionSeverity: 'none',
+          rowsProcessed: rows,
+          rowsPerSec: rps
+        })
+      }
+    }
+  }
+
+  const allNodeAggs = [...nodeAggMap.values()]
+  const leafDurations = allNodeAggs
+    .filter(n => n.kind !== 'Package')
+    .map(n => n.totalDurationMs)
+  const maxNodeDuration = leafDurations.length > 0
+    ? Math.max(1, ...leafDurations)
+    : Math.max(1, totalDurationMs)
+
+  const spansOut: SsisPerfSpanView[] = normalizedSpans.map(s => {
+    const agg = nodeAggMap.get(s.nodeId.toLowerCase())
+    const spanRows = s.rowsProcessed ?? (agg && agg.executionCount === 1 && agg.rowsProcessed > 0 ? agg.rowsProcessed : null)
+    return {
+      spanId: s.spanId,
+      nodeId: s.nodeId,
+      parentNodeId: s.parentNodeId,
+      matchedNodeId: s.executableId ?? s.nodeId,
+      surface: 'controlFlow',
+      dataFlowTaskId: null,
+      executableName: s.executableName,
+      executablePath: s.executablePath,
+      kind: s.kind,
+      status: s.status,
+      startedAtMs: s.startedAtMs,
+      endedAtMs: s.endedAtMs,
+      durationMs: s.durationMs,
+      executionCount: 1,
+      isCriticalPath: critical.criticalSpanIds.has(s.spanId),
+      baselineDurationMs: null,
+      deltaMs: null,
+      deltaPercent: null,
+      regressionSeverity: 'none',
+      rowsProcessed: spanRows,
+      rowsPerSec: computePerfRowsPerSec(spanRows, s.durationMs)
+    }
+  })
+
+  let totalRowsProcessed = 0
+  const nodeMetrics: SsisPerfNodeMetricView[] = allNodeAggs.map(n => {
+    const isCrit = critical.criticalNodeIds.has(n.nodeId)
+    const { intensity, heatTier } = computeHeatScore(n.totalDurationMs, maxNodeDuration, n.status, isCrit)
+    const durationShare = totalDurationMs > 0
+      ? Math.max(0, Math.min(1, Math.round((n.totalDurationMs / totalDurationMs) * 10_000) / 10_000))
+      : 0
+    const rows = n.rowsProcessed > 0 ? n.rowsProcessed : null
+    if (rows) totalRowsProcessed += rows
+    return {
+      nodeId: n.nodeId,
+      matchedNodeId: n.matchedNodeId,
+      parentNodeId: n.parentNodeId,
+      surface: 'controlFlow',
+      dataFlowTaskId: null,
+      executableName: n.executableName,
+      executablePath: n.executablePath,
+      kind: n.kind,
+      status: n.status,
+      minStartMs: n.minStartMs,
+      maxEndMs: n.maxEndMs,
+      totalDurationMs: n.totalDurationMs,
+      executionCount: n.executionCount,
+      heatIntensity: intensity,
+      heatTier,
+      durationShare,
+      isCriticalPath: isCrit,
+      baselineDurationMs: null,
+      deltaMs: null,
+      deltaPercent: null,
+      regressionSeverity: 'none',
+      rowsProcessed: rows,
+      rowsPerSec: computePerfRowsPerSec(rows, n.totalDurationMs)
+    }
+  })
+
+  if (totalRowsProcessed === 0 && totalRowsFromDataFlow > 0) {
+    totalRowsProcessed = totalRowsFromDataFlow
+  }
+  if (dataFlowComponentMetrics.length > 0) {
+    nodeMetrics.push(...dataFlowComponentMetrics)
+  }
+
+  const warnings: string[] = []
+  if (spansTruncated) {
+    warnings.push(`Live execution exceeded ${ssisPerfLimits.maxSpans.toLocaleString()} spans (${totalSpanCount.toLocaleString()} observed); oldest ${ssisPerfLimits.maxSpans.toLocaleString()} spans shown until completion.`)
+  }
+
+  const statusLabel = input.status === 'paused' ? 'Paused' : input.status === 'starting' ? 'Starting' : 'Running'
+  return {
+    source: 'local',
+    isLive: true,
+    packageId: input.packageId,
+    runId: input.runId,
+    packageName: input.packageName,
+    status: input.status,
+    statusLabel,
+    capturedAt: new Date(nowMs).toISOString(),
+    totalDurationMs,
+    criticalPathMs: critical.criticalPathMs,
+    peakParallelism,
+    totalRowsProcessed,
+    spansTruncated,
+    totalSpanCount,
+    matchedNodeCount: allNodeAggs.length,
     unmatchedNodeCount: 0,
     warnings,
     spans: spansOut,

@@ -8946,6 +8946,11 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   color: var(--varia-statusPill-warningForeground);
   border-color: var(--varia-warningForeground);
 }
+.ssis-sub-tab-count.is-live {
+  background: var(--varia-statusPill-runningBackground);
+  color: var(--varia-statusPill-runningForeground);
+  font-weight: 700;
+}
 .ssis-exec-output-dock.is-timeline {
   height: 256px;
 }
@@ -8995,6 +9000,20 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 }
 .ssis-gantt-source-badge {
   font-weight: 600;
+}
+.ssis-gantt-live-badge {
+  font-weight: 700;
+  border: 1px solid var(--varia-focusBorder);
+}
+@keyframes ssis-gantt-live-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+.ssis-gantt-live-badge > .codicon {
+  animation: ssis-gantt-live-pulse var(--varia-motion-pulse) ease-in-out infinite;
+}
+:root.varia-reduced-motion .ssis-gantt-live-badge > .codicon {
+  animation: none;
 }
 .ssis-gantt-kpi {
   display: inline-flex;
@@ -9116,6 +9135,10 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-gantt-row.is-selected {
   background: var(--varia-list-inactiveSelectionBackground);
 }
+.ssis-gantt-row.is-running .ssis-gantt-node-name {
+  font-weight: 600;
+  color: var(--varia-settings-headerForeground);
+}
 .ssis-gantt-twist {
   width: 18px;
   height: 18px;
@@ -9224,6 +9247,27 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-gantt-bar.is-failed {
   background: var(--varia-banner-errorBackground);
   border-color: var(--varia-errorForeground);
+}
+.ssis-gantt-bar.is-running {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--varia-statusPill-runningBackground) 0 6px,
+    var(--varia-list-activeSelectionBackground) 6px 12px
+  );
+  border-color: var(--varia-focusBorder);
+  border-right-width: 3px;
+}
+.ssis-gantt-bar.is-running.is-critical {
+  border-color: var(--varia-errorForeground);
+  border-right-width: 3px;
+}
+.ssis-gantt-running-tag {
+  padding: 0 5px;
+  border-radius: var(--varia-radius-pill);
+  background: var(--varia-statusPill-runningBackground);
+  color: var(--varia-statusPill-runningForeground);
+  font-size: var(--varia-size-xs);
+  font-weight: 700;
 }
 .ssis-gantt-dur {
   font-family: var(--varia-font-mono);

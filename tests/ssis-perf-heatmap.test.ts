@@ -8,6 +8,7 @@ import {
   type SsisExecutionEvent
 } from '../src/shared/ssis-studio/execution'
 import {
+  buildLiveLocalPerfSnapshot,
   buildLocalPerfSnapshot,
   buildSsisDbPerfSnapshot,
   computeBaselineDelta,
@@ -17,6 +18,7 @@ import {
   formatDeltaPercent,
   formatPerfDuration,
   formatRowsPerSec,
+  ssisPerfLimits,
   ssisPerfListRunsSchema,
   ssisPerfLoadRunSchema,
   type SsisPerfLoadRunView,
@@ -912,5 +914,579 @@ describe('PR 7F — Performance Heat Map & Parallel Container Gantt Timeline', (
     expect(service.getSnapshot().perfByPackage).toEqual({})
     expect(service.getSnapshot().heatMapEnabledByPackage).toEqual({})
     service.dispose()
+  })
+})
+
+describe('PR 8B — Live-Streaming Execution Performance Heat Map & Gantt Timeline', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('builds live growing spans, accurate peakParallelism, criticalPathMs, heat intensity, and live rowsPerSec via buildLiveLocalPerfSnapshot', () => {
+    const t0 = 1_700_000_000_000
+    const snap = buildLiveLocalPerfSnapshot({
+      packageId: 'pkg-live',
+      packageName: 'OrdersLive.dtsx',
+      runId: 'run-live-1',
+      status: 'running',
+      startedAtMs: t0,
+      nowMs: t0 + 1800,
+      spans: [
+        {
+          spanId: 'seq-1#1',
+          nodeId: 'seq-1',
+          executableId: 'seq-1',
+          executableName: 'Seq_Extract',
+          executablePath: 'Package\\Seq_Extract',
+          kind: 'Sequence',
+          status: 'running',
+          startedAtMs: 0,
+          iterationIndex: 1
+        },
+        {
+          spanId: 'sql-prep#1',
+          nodeId: 'sql-prep',
+          executableId: 'sql-prep',
+          executableName: 'SQL_TruncateStage',
+          executablePath: 'Package\\Seq_Extract\\SQL_TruncateStage',
+          kind: 'ExecuteSql',
+          status: 'succeeded',
+          startedAtMs: 20,
+          endedAtMs: 320,
+          durationMs: 300,
+          iterationIndex: 1
+        },
+        {
+          spanId: 'dft-orders#1',
+          nodeId: 'dft-orders',
+          executableId: 'dft-orders',
+          executableName: 'DFT_LoadOrders',
+          executablePath: 'Package\\Seq_Extract\\DFT_LoadOrders',
+          kind: 'DataFlow',
+          status: 'running',
+          startedAtMs: 320,
+          iterationIndex: 1
+        },
+        {
+          spanId: 'scr-audit#1',
+          nodeId: 'scr-audit',
+          executableId: 'scr-audit',
+          executableName: 'SCR_AuditParallel',
+          executablePath: 'Package\\Seq_Extract\\SCR_AuditParallel',
+          kind: 'ScriptTask',
+          status: 'running',
+          startedAtMs: 400,
+          iterationIndex: 1
+        }
+      ],
+      pathRowCounts: {
+        p1: {
+          pathId: 'Package\\Seq_Extract\\DFT_LoadOrders.Paths[Src->Dst]',
+          pathName: 'Src->Dst',
+          sourceName: 'OLEDB_OrdersSrc',
+          destName: 'OLEDB_OrdersDst',
+          rows: 74_000,
+          active: true
+        }
+      }
+    })
+
+    expect(snap.isLive).toBe(true)
+    expect(snap.source).toBe('local')
+    expect(snap.status).toBe('running')
+    expect(snap.statusLabel).toBe('Running')
+    expect(snap.totalDurationMs).toBe(1800)
+    // Two leaf tasks running concurrently (DFT_LoadOrders + SCR_AuditParallel); parent Sequence excluded from leaf concurrency
+    expect(snap.peakParallelism).toBe(2)
+    // Critical path: SQL_TruncateStage (300ms) -> DFT_LoadOrders (1480ms) = 1780ms (or Seq_Extract = 1800ms)
+    expect(snap.criticalPathMs).toBeGreaterThanOrEqual(1780)
+
+    const dftSpan = snap.spans.find(s => s.nodeId === 'dft-orders')!
+    expect(dftSpan.status).toBe('running')
+    expect(dftSpan.parentNodeId).toBe('seq-1')
+    expect(dftSpan.endedAtMs).toBe(1800)
+    expect(dftSpan.durationMs).toBe(1480)
+    expect(dftSpan.rowsProcessed).toBe(74_000)
+    expect(dftSpan.rowsPerSec).toBe(50_000)
+
+    const dftMetric = snap.nodeMetrics.find(m => m.nodeId === 'dft-orders')!
+    expect(dftMetric.heatIntensity).toBeGreaterThan(0)
+    expect(dftMetric.heatIntensity).toBeLessThanOrEqual(1)
+    expect(dftMetric.rowsPerSec).toBe(50_000)
+    expect(snap.heatMapByNodeId['dft-orders']?.rowsPerSec).toBe(50_000)
+
+    // Completed task keeps its exact endedAtMs (does not grow with nowElapsedMs)
+    const sqlSpan = snap.spans.find(s => s.nodeId === 'sql-prep')!
+    expect(sqlSpan.status).toBe('succeeded')
+    expect(sqlSpan.endedAtMs).toBe(320)
+    expect(sqlSpan.durationMs).toBe(300)
+
+    // Even on the exact millisecond a second parallel task starts (startedAtMs === nowElapsedMs), live peakParallelism is 2
+    const instantParallel = buildLiveLocalPerfSnapshot({
+      packageId: 'pkg-par',
+      packageName: 'Parallel.dtsx',
+      runId: 'run-par',
+      status: 'running',
+      startedAtMs: t0,
+      nowMs: t0 + 360,
+      spans: [
+        { spanId: 'a#1', nodeId: 'a', executableName: 'DFT_LoadOrders', kind: 'DataFlow', status: 'running', startedAtMs: 280, iterationIndex: 1 },
+        { spanId: 'b#1', nodeId: 'b', executableName: 'SCR_AuditParallel', kind: 'ScriptTask', status: 'running', startedAtMs: 360, iterationIndex: 1 }
+      ]
+    })
+    expect(instantParallel.peakParallelism).toBe(2)
+
+    // Verify bounding to ssisPerfLimits.maxSpans (2,000)
+    const overflowSpans = Array.from({ length: ssisPerfLimits.maxSpans + 25 }, (_, i) => ({
+      spanId: `loop#${i + 1}`,
+      nodeId: 'loop-task',
+      executableName: 'SQL_LoopItem',
+      kind: 'ExecuteSql',
+      status: 'succeeded' as const,
+      startedAtMs: i * 2,
+      endedAtMs: i * 2 + 1,
+      durationMs: 1,
+      iterationIndex: i + 1
+    }))
+    const bounded = buildLiveLocalPerfSnapshot({
+      packageId: 'pkg-overflow',
+      packageName: 'Loop.dtsx',
+      runId: 'run-overflow',
+      status: 'running',
+      startedAtMs: t0,
+      nowMs: t0 + 5000,
+      spans: overflowSpans
+    })
+    expect(bounded.spans.length).toBe(ssisPerfLimits.maxSpans)
+    expect(bounded.spansTruncated).toBe(true)
+    expect(bounded.totalSpanCount).toBe(ssisPerfLimits.maxSpans + 25)
+    expect(bounded.warnings[0]).toMatch(/2,000/)
+  })
+
+  it('streams live perfByPackage snapshots through SsisStudioService across start, progress batches, loop iterations, and authoritative completion while preserving Heat Map toggle preference', async () => {
+    let execListener: ((ev: SsisExecutionEvent) => void) | undefined
+    const fakeApi = {
+      ssisStudio: {
+        getWorkspace: vi.fn(async () => ({
+          ok: true as const,
+          value: {
+            kind: 'solution' as const,
+            name: 'Sales',
+            displayLocation: 'C:\\repo\\Sales.sln',
+            trusted: true,
+            platform: 'win32',
+            vaultAvailable: false,
+            hostState: { supported: true, status: 'standby' as const },
+            projects: [{
+              id: 'proj-1',
+              name: 'OrdersDW',
+              relativePath: 'OrdersDW\\OrdersDW.dtproj',
+              state: 'loaded' as const,
+              startup: true,
+              trusted: true,
+              packages: [{ id: 'pkg-1', name: 'OrdersLoad.dtsx', relativePath: 'OrdersLoad.dtsx', entryPoint: true }],
+              connectionManagers: []
+            }]
+          }
+        })),
+        listRecent: vi.fn(async () => ({ ok: true as const, value: [] })),
+        listVault: vi.fn(async () => ({ ok: true as const, value: { available: false, entries: [] } })),
+        onWorkspaceChanged: vi.fn(() => () => {}),
+        onRecentChanged: vi.fn(() => () => {}),
+        onExecutionEvent: vi.fn((cb: (ev: SsisExecutionEvent) => void) => { execListener = cb; return () => {} }),
+        startExecution: vi.fn(async () => ({
+          ok: true as const,
+          value: {
+            supported: true as const,
+            runId: 'run-stream-1',
+            packageId: 'pkg-1',
+            packageName: 'OrdersLoad.dtsx',
+            scope: 'package' as const,
+            targetBand: '16.0' as const,
+            pauseAtStart: false
+          }
+        })),
+        loadPackageGraph: vi.fn(async () => ({
+          ok: true as const,
+          value: {
+            packageId: 'pkg-1',
+            packageName: 'OrdersLoad.dtsx',
+            relativePath: 'OrdersLoad.dtsx',
+            dtsId: '{PKG-1}',
+            refId: 'Package',
+            protectionLevel: 'DontSaveSensitive',
+            executables: [
+              {
+                id: '{SEQ-1}',
+                dtsId: '{SEQ-1}',
+                refId: 'Package\\Seq_Main',
+                objectName: 'Seq_Main',
+                kind: 'Sequence',
+                isContainer: true,
+                disabled: false,
+                hasDataFlow: false,
+                dataFlowComponentCount: 0,
+                executables: [
+                  {
+                    id: '{SQL-1}',
+                    dtsId: '{SQL-1}',
+                    refId: 'Package\\Seq_Main\\SQL_Init',
+                    objectName: 'SQL_Init',
+                    kind: 'ExecuteSql',
+                    isContainer: false,
+                    disabled: false,
+                    hasDataFlow: false,
+                    dataFlowComponentCount: 0,
+                    executables: [],
+                    precedenceConstraints: [],
+                    eventHandlers: []
+                  },
+                  {
+                    id: '{DFT-1}',
+                    dtsId: '{DFT-1}',
+                    refId: 'Package\\Seq_Main\\DFT_Orders',
+                    objectName: 'DFT_Orders',
+                    kind: 'DataFlow',
+                    isContainer: false,
+                    disabled: false,
+                    hasDataFlow: true,
+                    dataFlowComponentCount: 2,
+                    executables: [],
+                    precedenceConstraints: [],
+                    eventHandlers: []
+                  }
+                ],
+                precedenceConstraints: [],
+                eventHandlers: []
+              }
+            ],
+            precedenceConstraints: [],
+            eventHandlers: [],
+            layout: { controlFlow: { nodes: {}, annotations: [] }, eventHandlers: {}, dataFlows: {} }
+          }
+        }))
+      }
+    }
+
+    const service = new SsisStudioService(
+      fakeApi as unknown as ConstructorParameters<typeof SsisStudioService>[0],
+      new WorkspaceService()
+    )
+
+    // Pre-arm Heat Map BEFORE execution starts
+    service.setHeatMapEnabled('pkg-1', true)
+    expect(service.getSnapshot().heatMapEnabledByPackage['pkg-1']).toBe(true)
+
+    await service.loadPackageGraph('pkg-1')
+
+    // Start local run -> immediately initializes live perf snapshot and preserves Heat Map toggle
+    await service.startLocalExecution({ packageId: 'pkg-1', scope: 'package' }, 'OrdersLoad.dtsx')
+    const startSnap = service.getSnapshot().perfByPackage['pkg-1']
+    expect(startSnap).toBeDefined()
+    expect(startSnap?.isLive).toBe(true)
+    expect(startSnap?.source).toBe('local')
+    expect(startSnap?.status).toBe('starting')
+    expect(service.getSnapshot().heatMapEnabledByPackage['pkg-1']).toBe(true)
+
+    // Emit started + nodeStatus batch 1 (Seq_Main + SQL_Init running)
+    execListener?.({
+      type: 'started',
+      runId: 'run-stream-1',
+      packageId: 'pkg-1',
+      packageName: 'OrdersLoad.dtsx',
+      scope: 'package',
+      targetBand: '16.0',
+      ssisHostPid: 7777,
+      skippedExecutableIds: []
+    })
+    execListener?.({
+      type: 'nodeStatus',
+      runId: 'run-stream-1',
+      packageId: 'pkg-1',
+      updates: [
+        { executableId: '{SEQ-1}', refId: 'Package\\Seq_Main', name: 'Seq_Main', status: 'running', startedAtMs: 10 },
+        { executableId: '{SQL-1}', refId: 'Package\\Seq_Main\\SQL_Init', name: 'SQL_Init', status: 'running', startedAtMs: 25 }
+      ]
+    })
+
+    const mid1 = service.getSnapshot().perfByPackage['pkg-1']!
+    expect(mid1.isLive).toBe(true)
+    expect(mid1.status).toBe('running')
+    expect(mid1.spans.length).toBe(2)
+    expect(mid1.spans.find(s => s.nodeId === '{SQL-1}')?.parentNodeId).toBe('{SEQ-1}')
+    expect(mid1.spans.find(s => s.nodeId === '{SQL-1}')?.status).toBe('running')
+
+    // Emit nodeStatus batch 2 (SQL_Init finishes, DFT_Orders starts, plus a coalesced sub-50ms loop iteration)
+    execListener?.({
+      type: 'nodeStatus',
+      runId: 'run-stream-1',
+      packageId: 'pkg-1',
+      updates: [
+        { executableId: '{SQL-1}', refId: 'Package\\Seq_Main\\SQL_Init', name: 'SQL_Init', status: 'succeeded', startedAtMs: 25, endedAtMs: 185, durationMs: 160 },
+        { executableId: '{SQL-1}', refId: 'Package\\Seq_Main\\SQL_Init', name: 'SQL_Init', status: 'succeeded', startedAtMs: 190, endedAtMs: 210, durationMs: 20 },
+        { executableId: '{DFT-1}', refId: 'Package\\Seq_Main\\DFT_Orders', name: 'DFT_Orders', status: 'running', startedAtMs: 215 }
+      ]
+    })
+    execListener?.({
+      type: 'rowCounts',
+      runId: 'run-stream-1',
+      packageId: 'pkg-1',
+      updates: [
+        { pathId: 'p1', pathName: 'Src->Dst', sourceName: 'OLEDB_Src', destName: 'OLEDB_Dst', rows: 45_000, active: true }
+      ]
+    })
+
+    const mid2 = service.getSnapshot().perfByPackage['pkg-1']!
+    expect(mid2.isLive).toBe(true)
+    expect(mid2.nodeMetrics.find(m => m.nodeId === '{SQL-1}')?.executionCount).toBe(2)
+    expect(mid2.nodeMetrics.find(m => m.nodeId === '{DFT-1}')?.status).toBe('running')
+    expect(mid2.totalRowsProcessed).toBe(45_000)
+
+    // Toggle Heat Map OFF mid-run and back ON -> preference stays intact
+    service.setHeatMapEnabled('pkg-1', false)
+    expect(service.getSnapshot().heatMapEnabledByPackage['pkg-1']).toBe(false)
+    service.setHeatMapEnabled('pkg-1', true)
+    expect(service.getSnapshot().heatMapEnabledByPackage['pkg-1']).toBe(true)
+
+    // Emit authoritative completed event (BuildOutcome) -> seamlessly transitions isLive: false with exact Varia.SsisHost counts
+    execListener?.({
+      type: 'completed',
+      runId: 'run-stream-1',
+      packageId: 'pkg-1',
+      status: 'succeeded',
+      elapsedMs: 1200,
+      errorCount: 0,
+      warningCount: 0,
+      droppedEvents: 0,
+      message: 'Succeeded.',
+      spans: [
+        { spanId: '{SEQ-1}#1', nodeId: '{SEQ-1}', executableId: '{SEQ-1}', executableName: 'Seq_Main', executablePath: 'Package\\Seq_Main', kind: 'Sequence', status: 'succeeded', startedAtMs: 10, endedAtMs: 1190, durationMs: 1180, iterationIndex: 1 },
+        { spanId: '{SQL-1}#1', nodeId: '{SQL-1}', parentNodeId: '{SEQ-1}', executableId: '{SQL-1}', executableName: 'SQL_Init', executablePath: 'Package\\Seq_Main\\SQL_Init', kind: 'ExecuteSql', status: 'succeeded', startedAtMs: 25, endedAtMs: 185, durationMs: 160, iterationIndex: 1 },
+        { spanId: '{SQL-1}#2', nodeId: '{SQL-1}', parentNodeId: '{SEQ-1}', executableId: '{SQL-1}', executableName: 'SQL_Init', executablePath: 'Package\\Seq_Main\\SQL_Init', kind: 'ExecuteSql', status: 'succeeded', startedAtMs: 190, endedAtMs: 210, durationMs: 20, iterationIndex: 2 },
+        { spanId: '{SQL-1}#3', nodeId: '{SQL-1}', parentNodeId: '{SEQ-1}', executableId: '{SQL-1}', executableName: 'SQL_Init', executablePath: 'Package\\Seq_Main\\SQL_Init', kind: 'ExecuteSql', status: 'succeeded', startedAtMs: 211, endedAtMs: 214, durationMs: 3, iterationIndex: 3 },
+        { spanId: '{DFT-1}#1', nodeId: '{DFT-1}', parentNodeId: '{SEQ-1}', executableId: '{DFT-1}', executableName: 'DFT_Orders', executablePath: 'Package\\Seq_Main\\DFT_Orders', kind: 'DataFlow', status: 'succeeded', startedAtMs: 215, endedAtMs: 1180, durationMs: 965, iterationIndex: 1, rowsProcessed: 120_000, rowsPerSec: 124_352.33 }
+      ],
+      nodeStats: [
+        { nodeId: '{SEQ-1}', executableId: '{SEQ-1}', executableName: 'Seq_Main', executablePath: 'Package\\Seq_Main', kind: 'Sequence', status: 'succeeded', minStartMs: 10, maxEndMs: 1190, totalDurationMs: 1180, executionCount: 1 },
+        { nodeId: '{SQL-1}', parentNodeId: '{SEQ-1}', executableId: '{SQL-1}', executableName: 'SQL_Init', executablePath: 'Package\\Seq_Main\\SQL_Init', kind: 'ExecuteSql', status: 'succeeded', minStartMs: 25, maxEndMs: 214, totalDurationMs: 183, executionCount: 3 },
+        { nodeId: '{DFT-1}', parentNodeId: '{SEQ-1}', executableId: '{DFT-1}', executableName: 'DFT_Orders', executablePath: 'Package\\Seq_Main\\DFT_Orders', kind: 'DataFlow', status: 'succeeded', minStartMs: 215, maxEndMs: 1180, totalDurationMs: 965, executionCount: 1, rowsProcessed: 120_000, rowsPerSec: 124_352.33 }
+      ],
+      spansTruncated: false,
+      totalSpanCount: 5
+    })
+
+    const finalSnap = service.getSnapshot().perfByPackage['pkg-1']!
+    expect(finalSnap.isLive).toBe(false)
+    expect(finalSnap.status).toBe('succeeded')
+    expect(finalSnap.totalDurationMs).toBe(1200)
+    // Authoritative sub-50ms 3rd iteration from BuildOutcome preserved
+    expect(finalSnap.nodeMetrics.find(m => m.nodeId === '{SQL-1}')?.executionCount).toBe(3)
+    expect(finalSnap.totalRowsProcessed).toBe(120_000)
+    expect(service.getSnapshot().heatMapEnabledByPackage['pkg-1']).toBe(true)
+
+    // Verify fallback completion (e.g., cancelled run with no BuildOutcome spans) cleanly settles isLive -> false
+    execListener?.({
+      type: 'started',
+      runId: 'run-cancel-2',
+      packageId: 'pkg-1',
+      packageName: 'OrdersLoad.dtsx',
+      scope: 'package',
+      targetBand: '16.0',
+      ssisHostPid: 7778,
+      skippedExecutableIds: []
+    })
+    execListener?.({
+      type: 'nodeStatus',
+      runId: 'run-cancel-2',
+      packageId: 'pkg-1',
+      updates: [
+        { executableId: '{DFT-1}', refId: 'Package\\Seq_Main\\DFT_Orders', name: 'DFT_Orders', status: 'running', startedAtMs: 50 }
+      ]
+    })
+    expect(service.getSnapshot().perfByPackage['pkg-1']?.isLive).toBe(true)
+    execListener?.({
+      type: 'completed',
+      runId: 'run-cancel-2',
+      packageId: 'pkg-1',
+      status: 'cancelled',
+      elapsedMs: 420,
+      errorCount: 0,
+      warningCount: 0,
+      droppedEvents: 0,
+      message: 'Cancelled by user.'
+    })
+    const cancelledSnap = service.getSnapshot().perfByPackage['pkg-1']!
+    expect(cancelledSnap.isLive).toBe(false)
+    expect(cancelledSnap.status).toBe('cancelled')
+    expect(cancelledSnap.spans.length).toBe(1)
+    expect(cancelledSnap.spans[0]?.status).toBe('cancelled')
+    expect(cancelledSnap.spans[0]?.endedAtMs).toBe(420)
+
+    service.dispose()
+  })
+
+  it('allows RunBar Heat Map toggle before, during, and after execution and displays Live badge while streaming', () => {
+    const onToggleHeatMap = vi.fn()
+
+    // 1. Before any run (hasPerfMetrics: false) -> button is enabled and toggleable
+    const preHost = mount(createElement(RunBar, {
+      status: 'idle',
+      selectedCount: 0,
+      pauseAtStart: false,
+      outputOpen: false,
+      errorCount: 0,
+      warningCount: 0,
+      hasPerfMetrics: false,
+      heatMapEnabled: false,
+      onToggleHeatMap,
+      onRunPackage: () => {},
+      onRunSelected: () => {},
+      onTogglePauseAtStart: () => {},
+      onStop: () => {},
+      onToggleOutput: () => {}
+    }))
+    const preBtn = [...preHost.querySelectorAll('button')].find(b => b.textContent?.includes('Heat Map')) as HTMLButtonElement
+    expect(preBtn.disabled).toBe(false)
+    expect(preBtn.getAttribute('aria-pressed')).toBe('false')
+    act(() => { preBtn.click() })
+    expect(onToggleHeatMap).toHaveBeenCalledTimes(1)
+
+    // 2. During a live run -> displays Live source badge and remains toggleable
+    const liveHost = mount(createElement(RunBar, {
+      status: 'running',
+      startedAtMs: Date.now() - 1000,
+      selectedCount: 0,
+      pauseAtStart: false,
+      outputOpen: true,
+      activeDockTab: 'timeline',
+      errorCount: 0,
+      warningCount: 0,
+      hasPerfMetrics: true,
+      heatMapEnabled: true,
+      perfIsLive: true,
+      perfSourceLabel: 'Live',
+      onToggleHeatMap,
+      onRunPackage: () => {},
+      onRunSelected: () => {},
+      onTogglePauseAtStart: () => {},
+      onStop: () => {},
+      onToggleOutput: () => {}
+    }))
+    const liveBtn = [...liveHost.querySelectorAll('button')].find(b => b.textContent?.includes('Heat Map')) as HTMLButtonElement
+    expect(liveBtn.disabled).toBe(false)
+    expect(liveBtn.getAttribute('aria-pressed')).toBe('true')
+    expect(liveBtn.textContent).toContain('Live')
+    expect(liveBtn.querySelector('.ssis-run-source-badge.is-live')).toBeTruthy()
+    act(() => { liveBtn.click() })
+    expect(onToggleHeatMap).toHaveBeenCalledTimes(2)
+  })
+
+  it('renders live running bars in ExecutionTimelineDock, smoothly ticks bar widths, and cleans up timer on completion and unmount', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-05T12:00:00.000Z'))
+
+    const t0 = Date.now() - 1000
+    const liveSnap = buildLiveLocalPerfSnapshot({
+      packageId: 'pkg-live',
+      packageName: 'OrdersLive.dtsx',
+      runId: 'run-tick-1',
+      status: 'running',
+      startedAtMs: t0,
+      nowMs: t0 + 1000,
+      spans: [
+        {
+          spanId: 'done#1',
+          nodeId: 'task-done',
+          executableName: 'SQL_Prepare',
+          kind: 'ExecuteSql',
+          status: 'succeeded',
+          startedAtMs: 0,
+          endedAtMs: 400,
+          durationMs: 400,
+          iterationIndex: 1
+        },
+        {
+          spanId: 'active#1',
+          nodeId: 'task-active',
+          executableName: 'DFT_StreamingLoad',
+          kind: 'DataFlow',
+          status: 'running',
+          startedAtMs: 400,
+          iterationIndex: 1
+        }
+      ]
+    })
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    roots.push(root)
+    containers.push(host)
+
+    act(() => {
+      root.render(createElement(ExecutionTimelineDock, {
+        snapshot: liveSnap,
+        heatMapEnabled: true
+      }))
+    })
+
+    // Zero inline SVG in track, Live badge visible, running bar distinctly styled
+    expect(host.querySelectorAll('.ssis-gantt-track-col svg').length).toBe(0)
+    expect(host.querySelector('[data-testid="ssis-gantt-live-badge"]')?.textContent).toContain('Live')
+    const runningBar = host.querySelector('.ssis-gantt-bar.is-running') as HTMLButtonElement
+    expect(runningBar).toBeTruthy()
+    expect(runningBar.getAttribute('data-span-status')).toBe('running')
+    const initialWidthPct = parseFloat(runningBar.style.width)
+    // Running span starts at 400ms of 1000ms -> 60% width
+    expect(initialWidthPct).toBeCloseTo(60, 1)
+    expect(host.textContent).toContain('Total: 1.00s')
+
+    // Advance 500ms -> running bar grows to (600 + 500) / 1500 = 73.33% and Total ticks to 1.50s
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
+    const grownWidthPct = parseFloat((host.querySelector('.ssis-gantt-bar.is-running') as HTMLButtonElement).style.width)
+    expect(grownWidthPct).toBeGreaterThan(initialWidthPct + 10)
+    expect(host.textContent).toContain('Total: 1.50s')
+
+    // Transition snapshot.isLive -> false -> Live badge gone, running class gone, interval cleaned up
+    const finalSnap = buildLocalPerfSnapshot({
+      packageId: 'pkg-live',
+      packageName: 'OrdersLive.dtsx',
+      runId: 'run-tick-1',
+      status: 'succeeded',
+      elapsedMs: 1500,
+      spans: [
+        { spanId: 'done#1', nodeId: 'task-done', executableName: 'SQL_Prepare', kind: 'ExecuteSql', status: 'succeeded', startedAtMs: 0, endedAtMs: 400, durationMs: 400, iterationIndex: 1 },
+        { spanId: 'active#1', nodeId: 'task-active', executableName: 'DFT_StreamingLoad', kind: 'DataFlow', status: 'succeeded', startedAtMs: 400, endedAtMs: 1500, durationMs: 1100, iterationIndex: 1 }
+      ],
+      nodeStats: [
+        { nodeId: 'task-done', executableName: 'SQL_Prepare', kind: 'ExecuteSql', status: 'succeeded', minStartMs: 0, maxEndMs: 400, totalDurationMs: 400, executionCount: 1 },
+        { nodeId: 'task-active', executableName: 'DFT_StreamingLoad', kind: 'DataFlow', status: 'succeeded', minStartMs: 400, maxEndMs: 1500, totalDurationMs: 1100, executionCount: 1 }
+      ],
+      spansTruncated: false,
+      totalSpanCount: 2
+    })
+    act(() => {
+      root.render(createElement(ExecutionTimelineDock, {
+        snapshot: finalSnap,
+        heatMapEnabled: true
+      }))
+    })
+    expect(host.querySelector('[data-testid="ssis-gantt-live-badge"]')).toBeNull()
+    expect(host.querySelector('.ssis-gantt-bar.is-running')).toBeNull()
+    expect(vi.getTimerCount()).toBe(0)
+
+    // Re-render live snapshot and unmount directly -> interval cleaned up cleanly on unmount
+    act(() => {
+      root.render(createElement(ExecutionTimelineDock, {
+        snapshot: liveSnap,
+        heatMapEnabled: true
+      }))
+    })
+    expect(vi.getTimerCount()).toBe(1)
+    act(() => { root.unmount() })
+    roots.pop()
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

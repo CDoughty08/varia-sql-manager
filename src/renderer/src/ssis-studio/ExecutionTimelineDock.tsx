@@ -1,6 +1,6 @@
-// Calm Pro Parallel Container Gantt Timeline Dock (PR 7F).
+// Calm Pro Parallel Container Gantt Timeline Dock (PR 7F + PR 8B live streaming).
 // Pure HTML/CSS flex tracks using React text nodes and Icon.tsx exclusively (no inline SVG, no color literals).
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { IconId } from '../../../shared/icons'
 import {
   formatDeltaPercent,
@@ -250,6 +250,22 @@ export default function ExecutionTimelineDock({
 }: ExecutionTimelineDockProps) {
   const [criticalOnly, setCriticalOnly] = useState(false)
   const [collapsedKeys, setCollapsedKeys] = useState<ReadonlySet<string>>(() => new Set())
+  const isLive = snapshot?.isLive === true
+  const shouldTick = isLive && snapshot?.status !== 'paused'
+  const [liveExtraMs, setLiveExtraMs] = useState(0)
+
+  useEffect(() => {
+    if (!shouldTick) {
+      setLiveExtraMs(0)
+      return
+    }
+    const anchorMs = Date.now()
+    setLiveExtraMs(0)
+    const handle = setInterval(() => {
+      setLiveExtraMs(Math.max(0, Date.now() - anchorMs))
+    }, 100)
+    return () => clearInterval(handle)
+  }, [shouldTick, snapshot])
 
   const rows = useMemo(
     () => (snapshot ? buildTimelineRows(snapshot, criticalOnly, collapsedKeys) : []),
@@ -277,14 +293,35 @@ export default function ExecutionTimelineDock({
     </div>
   }
 
+  const tickDeltaMs = shouldTick ? liveExtraMs : 0
+  const effectiveTotalDurationMs = snapshot.totalDurationMs + tickDeltaMs
+  const hasRunningCriticalSpan = isLive && snapshot.spans.some(s => s.status === 'running' && s.isCriticalPath)
+  const effectiveCriticalPathMs = hasRunningCriticalSpan
+    ? Math.min(effectiveTotalDurationMs, snapshot.criticalPathMs + tickDeltaMs)
+    : snapshot.criticalPathMs
+
+  const rowComputed = rows.map(row => {
+    const runningSpanCount = isLive ? row.spans.reduce((acc, s) => acc + (s.status === 'running' ? 1 : 0), 0) : 0
+    const rowIsRunning = isLive && (row.status === 'running' || runningSpanCount > 0)
+    const maxEndMs = rowIsRunning
+      ? (row.spans.length > 0
+        ? Math.max(row.maxEndMs, ...row.spans.map(s => (s.status === 'running' ? s.endedAtMs + tickDeltaMs : s.endedAtMs)))
+        : row.maxEndMs + tickDeltaMs)
+      : row.maxEndMs
+    const totalDurationMs = rowIsRunning
+      ? row.totalDurationMs + tickDeltaMs * Math.max(1, runningSpanCount)
+      : row.totalDurationMs
+    return { row, rowIsRunning, maxEndMs, totalDurationMs }
+  })
+
   const axisMaxMs = Math.max(
     1,
-    snapshot.totalDurationMs,
-    ...rows.map(r => r.maxEndMs)
+    effectiveTotalDurationMs,
+    ...rowComputed.map(r => r.maxEndMs)
   )
   const ticks = [0, 0.25, 0.5, 0.75, 1]
-  const critPercent = snapshot.totalDurationMs > 0
-    ? Math.min(100, Math.round((snapshot.criticalPathMs / snapshot.totalDurationMs) * 100))
+  const critPercent = effectiveTotalDurationMs > 0
+    ? Math.min(100, Math.round((effectiveCriticalPathMs / effectiveTotalDurationMs) * 100))
     : 0
 
   const toggleCollapse = (key: string) => {
@@ -312,18 +349,27 @@ export default function ExecutionTimelineDock({
         <span>{sourceLabel}</span>
       </span>
 
+      {isLive && <span
+        className="ssis-pill accent ssis-gantt-live-badge"
+        data-testid="ssis-gantt-live-badge"
+        title="Streaming live execution spans and heat map metrics"
+      >
+        <Icon name="pulse" />
+        <span>Live</span>
+      </span>}
+
       <span className={`ssis-pill ${statusPillTone(snapshot.status)}`}>
         {snapshot.statusLabel}
       </span>
 
       <span className="ssis-gantt-kpi" title="Total execution wall time">
         <Icon name="watch" />
-        <span>Total: <strong>{formatPerfDuration(snapshot.totalDurationMs)}</strong></span>
+        <span>Total: <strong>{formatPerfDuration(effectiveTotalDurationMs)}</strong></span>
       </span>
 
       <span className="ssis-gantt-kpi is-critical" title="Longest blocking chain across sequential and parallel containers">
         <Icon name="pulse" />
-        <span>Critical Path: <strong>{formatPerfDuration(snapshot.criticalPathMs)}</strong> ({critPercent}%)</span>
+        <span>Critical Path: <strong>{formatPerfDuration(effectiveCriticalPathMs)}</strong> ({critPercent}%)</span>
       </span>
 
       <span className="ssis-gantt-kpi" title="Maximum concurrent tasks executing simultaneously">
@@ -409,9 +455,13 @@ export default function ExecutionTimelineDock({
     </div>
 
     <div className="ssis-gantt-rows" role="tree" aria-label="Execution timeline hierarchy">
-      {rows.length === 0 ? <div className="ssis-exec-output-empty">
-        {criticalOnly ? 'No spans matched the critical-path filter.' : 'No completed task spans were recorded for this execution.'}
-      </div> : rows.map(row => {
+      {rowComputed.length === 0 ? <div className="ssis-exec-output-empty">
+        {criticalOnly
+          ? 'No spans matched the critical-path filter.'
+          : isLive
+            ? 'Execution started — streaming live task spans as executables begin…'
+            : 'No completed task spans were recorded for this execution.'}
+      </div> : rowComputed.map(({ row, rowIsRunning, maxEndMs, totalDurationMs }) => {
         const collapsed = collapsedKeys.has(row.key)
         const isSelected = !!selectedNodeId && (
           selectedNodeId.toLowerCase() === row.targetNodeId.toLowerCase()
@@ -438,7 +488,7 @@ export default function ExecutionTimelineDock({
           role="treeitem"
           aria-selected={isSelected}
           aria-expanded={row.hasChildren ? !collapsed : undefined}
-          className={`ssis-gantt-row${isSelected ? ' is-selected' : ''}${row.isCriticalPath ? ' is-critical' : ''}${row.isContainer ? ' is-container' : ''}`}
+          className={`ssis-gantt-row${isSelected ? ' is-selected' : ''}${row.isCriticalPath ? ' is-critical' : ''}${row.isContainer ? ' is-container' : ''}${rowIsRunning ? ' is-running' : ''}`}
         >
           <div
             className="ssis-gantt-label-col"
@@ -481,12 +531,16 @@ export default function ExecutionTimelineDock({
             </div>
 
             {showIndividualSpans ? row.spans.map(span => {
-              const barStyle = computeBarStyle(span.startedAtMs, span.endedAtMs)
-              const barTitle = `${row.name}: ${formatPerfDuration(span.durationMs)} (${formatPerfDuration(span.startedAtMs)} to ${formatPerfDuration(span.endedAtMs)})${span.isCriticalPath ? ' [Critical Path]' : ''}`
+              const spanIsRunning = isLive && span.status === 'running'
+              const spanEndMs = spanIsRunning ? span.endedAtMs + tickDeltaMs : span.endedAtMs
+              const spanDurMs = spanIsRunning ? Math.max(0, spanEndMs - span.startedAtMs) : span.durationMs
+              const barStyle = computeBarStyle(span.startedAtMs, spanEndMs)
+              const barTitle = `${row.name}: ${formatPerfDuration(spanDurMs)} (${formatPerfDuration(span.startedAtMs)} to ${formatPerfDuration(spanEndMs)})${spanIsRunning ? ' [Running]' : ''}${span.isCriticalPath ? ' [Critical Path]' : ''}`
               return <button
                 key={span.spanId}
                 type="button"
-                className={`ssis-gantt-bar tier-${row.heatTier}${span.isCriticalPath ? ' is-critical' : ''}${span.status === 'failed' ? ' is-failed' : ''}${row.isContainer ? ' is-container-bar' : ''}`}
+                data-span-status={span.status}
+                className={`ssis-gantt-bar tier-${row.heatTier}${span.isCriticalPath ? ' is-critical' : ''}${span.status === 'failed' ? ' is-failed' : ''}${spanIsRunning ? ' is-running' : ''}${row.isContainer ? ' is-container-bar' : ''}`}
                 style={barStyle}
                 title={barTitle}
                 aria-label={barTitle}
@@ -497,10 +551,11 @@ export default function ExecutionTimelineDock({
               />
             }) : <button
               type="button"
-              className={`ssis-gantt-bar tier-${row.heatTier}${row.isCriticalPath ? ' is-critical' : ''}${row.status === 'failed' ? ' is-failed' : ''}${row.isContainer ? ' is-container-bar' : ''}`}
-              style={computeBarStyle(row.minStartMs, row.maxEndMs)}
-              title={`${row.name}: ${formatPerfDuration(row.totalDurationMs)} (${row.executionCount} ${row.executionCount === 1 ? 'run' : 'runs'})`}
-              aria-label={`${row.name}: ${formatPerfDuration(row.totalDurationMs)}`}
+              data-span-status={row.status}
+              className={`ssis-gantt-bar tier-${row.heatTier}${row.isCriticalPath ? ' is-critical' : ''}${row.status === 'failed' ? ' is-failed' : ''}${rowIsRunning ? ' is-running' : ''}${row.isContainer ? ' is-container-bar' : ''}`}
+              style={computeBarStyle(row.minStartMs, maxEndMs)}
+              title={`${row.name}: ${formatPerfDuration(totalDurationMs)} (${row.executionCount} ${row.executionCount === 1 ? 'run' : 'runs'})${rowIsRunning ? ' [Running]' : ''}`}
+              aria-label={`${row.name}: ${formatPerfDuration(totalDurationMs)}`}
               onClick={event => {
                 event.stopPropagation()
                 handlePan()
@@ -509,7 +564,7 @@ export default function ExecutionTimelineDock({
           </div>
 
           <div className="ssis-gantt-meta-col">
-            <span className="ssis-gantt-dur">{formatPerfDuration(row.totalDurationMs)}</span>
+            <span className="ssis-gantt-dur">{formatPerfDuration(totalDurationMs)}</span>
             {deltaText && <span
               className={`ssis-gantt-delta is-${row.regressionSeverity}`}
               title={`Baseline median comparison: ${deltaText}`}
@@ -519,7 +574,10 @@ export default function ExecutionTimelineDock({
             {!deltaText && rpsText && <span className="ssis-gantt-rps" title="Throughput">
               {rpsText}
             </span>}
-            {row.isCriticalPath && <span className="ssis-gantt-crit-tag" title="On Critical Path">
+            {rowIsRunning && <span className="ssis-gantt-running-tag" title="Currently executing">
+              Running
+            </span>}
+            {!rowIsRunning && row.isCriticalPath && <span className="ssis-gantt-crit-tag" title="On Critical Path">
               Crit
             </span>}
           </div>

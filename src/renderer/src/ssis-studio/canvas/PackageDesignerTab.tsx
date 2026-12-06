@@ -1120,7 +1120,7 @@ export default function PackageDesignerTab({
     if (outputOpen && activeDockTab === 'output') {
       setOutputOpen(false)
     } else {
-      setActiveDockTab('output')
+      if (activeDockTab !== 'timeline') setActiveDockTab('output')
       setOutputOpen(true)
     }
   }, [outputOpen, activeDockTab])
@@ -1149,13 +1149,14 @@ export default function PackageDesignerTab({
   const perfSourceLabel = perfSnapshot
     ? (perfSnapshot.source === 'ssisdb' && perfSnapshot.executionId !== undefined
       ? `SSISDB #${perfSnapshot.executionId}`
-      : 'Local')
+      : perfSnapshot.isLive
+        ? 'Live'
+        : 'Local')
     : undefined
 
   const handleToggleHeatMap = useCallback(() => {
-    if (!perfSnapshot) return
     ssisStudio.setHeatMapEnabled(packageId, !heatMapEnabled)
-  }, [perfSnapshot, ssisStudio, packageId, heatMapEnabled])
+  }, [ssisStudio, packageId, heatMapEnabled])
 
   const handleSelectPerfNode = useCallback((nodeId: string, surface: 'controlFlow' | 'dataFlow', dataFlowTaskId?: string) => {
     if (!model) return
@@ -1236,7 +1237,7 @@ export default function PackageDesignerTab({
         }
       }
 
-      setActiveDockTab('output')
+      if (activeDockTab !== 'timeline') setActiveDockTab('output')
       setOutputOpen(true)
       const res = await ssisStudio.startLocalExecution({
         packageId,
@@ -1825,6 +1826,7 @@ export default function PackageDesignerTab({
       disabledReason={runDisabledReason}
       hasPerfMetrics={!!perfSnapshot}
       heatMapEnabled={heatMapEnabled}
+      perfIsLive={perfSnapshot?.isLive === true}
       perfSourceLabel={perfSourceLabel}
       onToggleHeatMap={handleToggleHeatMap}
       onOpenImportSsisDb={() => setPerfImportOpen(true)}
