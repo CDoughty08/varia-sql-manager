@@ -318,7 +318,7 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
     }
   }, [clampDockHeight, dockHeight, setDockHeight])
 
-  const tail = useMemo(() => messageTail(tab), [tab.status, tab.messages.length, tab.notices, tab.summary?.completedAt, tab.multiSummary?.completedAt])
+  const tail = useMemo(() => messageTail(tab), [tab.status, tab.messages.length, tab.notices, tab.summary?.completedAt, tab.multiSummary?.completedAt, tab.parseSummary?.completedAt])
   const showTargetLabels = multi && validFilter === 'all'
   const messageDoc = useMemo(
     () => hasMonaco ? buildMessagesDocument(filtered, tail, showTargetLabels ? targetLabels : undefined) : undefined,
