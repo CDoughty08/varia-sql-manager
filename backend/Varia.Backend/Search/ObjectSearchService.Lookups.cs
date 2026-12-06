@@ -259,7 +259,7 @@ internal sealed partial class ObjectSearchService
             started = new InFlightColdLoad(loadable, initialWaiters: 0);
             state.ActiveColdLoad = started;
         }
-        _ = RunColdLoadBatchAsync(connectionId, state, started, lookupReserveBytes: 0, keepFree, loadToken);
+        _ = Task.Run(() => RunColdLoadBatchAsync(connectionId, state, started, lookupReserveBytes: 0, keepFree, loadToken));
         return loadableKeys;
     }
 
@@ -340,7 +340,7 @@ internal sealed partial class ObjectSearchService
                 }
             }
             if (started is not null)
-                _ = RunColdLoadBatchAsync(connectionId, state, started, lookupReserveBytes: 0, lookupKeepFree, loadToken);
+                _ = Task.Run(() => RunColdLoadBatchAsync(connectionId, state, started, lookupReserveBytes: 0, lookupKeepFree, loadToken));
             foreach (var unitKey in loadable.Keys) loadingUnits.Add(unitKey);
             return new(null, loadingUnits, outcomes, TimedOut: false, Capped: capped);
         }
@@ -396,7 +396,7 @@ internal sealed partial class ObjectSearchService
 
             if (isInitiator && loadToWait is not null)
             {
-                _ = RunColdLoadBatchAsync(connectionId, state, loadToWait, lookupReserveBytes, lookupKeepFree, batchToken);
+                _ = Task.Run(() => RunColdLoadBatchAsync(connectionId, state, loadToWait, lookupReserveBytes, lookupKeepFree, batchToken));
             }
 
             foreach (var unitKey in uncovered) loadingUnits.Add(unitKey);
