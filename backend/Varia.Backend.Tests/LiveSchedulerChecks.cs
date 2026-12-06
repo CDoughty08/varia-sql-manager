@@ -1194,7 +1194,13 @@ internal static class LiveSchedulerChecks
             var budgeted = sampler.Recompute([(sorted, false)]);
             var sampleBudgeted = await sampler.SampleAsync([new LiveDue(probe, null, null, null, null, new Dictionary<int, LiveTrackArgs>(), probe.BudgetMs, 15_000)], CancellationToken.None);
             host.Store.ShareWithLive(0.25);
-            reader.Reset();
+            // ReleaseConnection() returns any held pooled connection without calling Idle() on the reader (keeping active caches intact).
+            sampler.ReleaseConnection();
+            var idlesAfterRelease = reader.Idles;
+            var stillCached = sampler.Recompute([(sorted, false)]);
+            // Idle() notifies the reader to release cached memory so a subsequent Recompute reports Unrecomputed for fallback reread.
+            sampler.Idle();
+            var idlesAfterIdle = reader.Idles;
             var missed = sampler.Recompute([(sorted, false)]);
             check(initial.Samples is [{ Tables: [{ Table: 0 }, { Table: 1 }] }]
                 && combined.Errors.Count == 0 && combined.Samples is [{ Resorted: true, Tables: var combinedTables }]
@@ -1202,14 +1208,16 @@ internal static class LiveSchedulerChecks
                 && budgeted.Samples.Count == 0 && budgeted.Errors is [{ Code: "BUDGET", Tables: [1] }]
                 && sampleBudgeted.Errors is [{ Code: "BUDGET", Tables: [0, 1] }]
                 && reader.BudgetTables.SequenceEqual([1, 0, 1])
+                && idlesAfterRelease == 0 && stillCached.Unrecomputed is null && idlesAfterIdle == 1
                 && missed.Unrecomputed is [var missedId] && missedId == historySpec.Id,
-                "SqlSampler.Recompute folds in alsoResort without duplicating recomputed tables, supports beginTick: false, notifies OnTableBudget on BUDGET for both Recompute and SampleAsync, and reports Unrecomputed when cache was reset");
+                "SqlSampler.Recompute folds in alsoResort without duplicating recomputed tables, supports beginTick: false, notifies OnTableBudget on BUDGET for both Recompute and SampleAsync, preserves cache on ReleaseConnection, and notifies Idle() to release cache on pause/idle");
         }
     }
 
     private sealed class StubRecomputeReader(LiveProbeJson spec) : ILiveSqlReader
     {
         private bool hasCache = true;
+        public int Idles { get; private set; }
         public List<int> BudgetTables { get; } = [];
         public Task<(int Spid, bool ServerState)> SessionAsync(SqlConnection connection, string prologue, string permission, CancellationToken token) => Task.FromResult((42, true));
         public (string Reason, string Note)? Unavailable(LiveProbeJson probe, ServerProfile profile) => null;
@@ -1220,6 +1228,7 @@ internal static class LiveSchedulerChecks
         public void OnTableBudget(string probe, IReadOnlyCollection<int> tables) => BudgetTables.AddRange(tables);
         public void Apply(object args) { }
         public void Reset() => hasCache = false;
+        public void Idle() { Idles++; hasCache = false; }
     }
 
     /// <summary>The activity source through SqlService, with no SQL Server: refused as values before any connection.</summary>

@@ -59,6 +59,8 @@ internal sealed class AgentJobsReader(AgentJobsLiveArgs? args = null, AgentCatal
     public const string ListProbe = "agent.jobs.list";
     public const string ServiceProbe = "agent.jobs.service";
     public const string WatchedProbe = "agent.jobs.watched";
+    /// <summary>Force a full LastRunHistory re-read every N ticks even when sp_help_job reports no change on the expanded job.</summary>
+    internal const int FullRereadEveryTicks = 4;
     /// <summary>The execution statuses that count as running (src/shared/agent/catalog.ts runningExecutionStatuses).</summary>
     private static readonly int[] Running = [1, 2, 3, 7];
     private static readonly string[] WatchedFields = ["Status", "Step", "Steps", "Started", "LastOutcome", "LastRun"];
@@ -71,9 +73,12 @@ internal sealed class AgentJobsReader(AgentJobsLiveArgs? args = null, AgentCatal
     private readonly Lock gate = new();
     private AgentJobsLiveArgs current = args ?? new();
     private ListRead? lastList;
+    private LastRunCache? lastRunCache;
+    private long generation;
     private int band = LiveSql.MaxBand;
 
     private sealed record ListRead(List<LiveRow> Rows, bool Truncated);
+    private sealed record LastRunCache(Guid JobId, int? LastRunDate, int? LastRunTime, int LastOutcome, bool WasRunning, List<LiveRow> Rows, long More, int ReuseTicks);
 
     /// <summary>The reader the probes run their statements through (offline checks give one with a TestRun).</summary>
     internal AgentReader Reader { get; init; } = new();
@@ -150,7 +155,12 @@ internal sealed class AgentJobsReader(AgentJobsLiveArgs? args = null, AgentCatal
 
     public void Reset()
     {
-        lock (gate) lastList = null;
+        lock (gate) { lastList = null; lastRunCache = null; generation++; }
+    }
+
+    public void Idle()
+    {
+        lock (gate) { lastList = null; lastRunCache = null; generation++; }
     }
 
     public LiveReaderSample? Recompute(LiveDue item)
@@ -191,6 +201,8 @@ internal sealed class AgentJobsReader(AgentJobsLiveArgs? args = null, AgentCatal
 
     private async Task<LiveReaderSample> ListAsync(SqlConnection? connection, string prologue, LiveDue item, CancellationToken token)
     {
+        long startedGeneration;
+        lock (gate) startedGeneration = generation;
         var (results, errors) = await Reader.ReadAsync(connection, prologue, [AgentSql.JobActivity], NoValues, token).ConfigureAwait(false);
         if (!results.TryGetValue(AgentSql.JobActivity.Id, out var jobs)) return Failed(ListProbe, errors[0]);
         var probeErrors = new List<LiveProbeError>();
@@ -204,7 +216,7 @@ internal sealed class AgentJobsReader(AgentJobsLiveArgs? args = null, AgentCatal
         AgentJobsLiveArgs latest;
         lock (gate)
         {
-            lastList = new(rows, jobs.Truncated);
+            if (generation == startedGeneration) lastList = new(rows, jobs.Truncated);
             latest = current;
         }
         var expandTarget = latest.Expand;
@@ -214,20 +226,46 @@ internal sealed class AgentJobsReader(AgentJobsLiveArgs? args = null, AgentCatal
         {
             lastRunTable = new(1, []);
             lastRunError = null;
-            if (expandTarget is { } expand && Guid.TryParse(expand, out var expanded) && list.Any(job => job.Id == expanded))
+            if (expandTarget is { } expand && Guid.TryParse(expand, out var expanded) && list.FirstOrDefault(job => job.Id == expanded) is { } expandedJob)
             {
-                var (history, failed) = await Reader.ReadAsync(connection, prologue, [AgentSql.LastRunHistory], (_, _) => expanded, token).ConfigureAwait(false);
-                if (history.TryGetValue(AgentSql.LastRunHistory.Id, out var runs))
+                LastRunCache? cached;
+                lock (gate) cached = lastRunCache;
+                if (!item.Refresh && cached is not null && cached.JobId == expanded
+                    && !expandedJob.IsRunning && !cached.WasRunning
+                    && cached.LastRunDate == expandedJob.LastRunDate && cached.LastRunTime == expandedJob.LastRunTime
+                    && cached.LastOutcome == expandedJob.LastOutcome && cached.ReuseTicks < FullRereadEveryTicks - 1)
                 {
-                    var (lastRows, more) = LastRun(runs);
-                    lastRunTable = new(1, lastRows, more);
+                    lock (gate)
+                        if (generation == startedGeneration && ReferenceEquals(lastRunCache, cached))
+                            lastRunCache = cached with { ReuseTicks = cached.ReuseTicks + 1 };
+                    lastRunTable = new(1, cached.Rows, cached.More);
                 }
-                else lastRunError = Error(ListProbe, failed[0]) with { Tables = [1] };
+                else
+                {
+                    var (history, failed) = await Reader.ReadAsync(connection, prologue, [AgentSql.LastRunHistory], (_, _) => expanded, token).ConfigureAwait(false);
+                    if (history.TryGetValue(AgentSql.LastRunHistory.Id, out var runs))
+                    {
+                        var (lastRows, more) = LastRun(runs);
+                        lastRunTable = new(1, lastRows, more);
+                        lock (gate)
+                            if (generation == startedGeneration)
+                                lastRunCache = new(expanded, expandedJob.LastRunDate, expandedJob.LastRunTime, expandedJob.LastOutcome, expandedJob.IsRunning, lastRows, more, 0);
+                    }
+                    else
+                    {
+                        lock (gate) lastRunCache = null;
+                        lastRunError = Error(ListProbe, failed[0]) with { Tables = [1] };
+                    }
+                }
             }
-            else if (expandTarget is not null)
+            else
             {
-                // The expanded job left the list (deleted, or this login no longer sees it): its last run says so, not "no run".
-                lastRunError = LiveErrors.Create(ListProbe, "NOT_FOUND", GoneMessage) with { Tables = [1] };
+                lock (gate) lastRunCache = null;
+                if (expandTarget is not null)
+                {
+                    // The expanded job left the list (deleted, or this login no longer sees it): its last run says so, not "no run".
+                    lastRunError = LiveErrors.Create(ListProbe, "NOT_FOUND", GoneMessage) with { Tables = [1] };
+                }
             }
             lock (gate) latest = current;
             if (SameExpand(latest.Expand, expandTarget)) break;
@@ -414,19 +452,22 @@ internal sealed class AgentJobsReader(AgentJobsLiveArgs? args = null, AgentCatal
     // --- Helpers -----------------------------------------------------------------------------------------------------
 
     private sealed record Job(Guid Id, string? Name, bool Enabled, string? Category, string? Owner, string Created, DateTime? LastRun, int LastOutcome, DateTime? NextRun, int Status,
-        int? Step, string? StepName, int Steps, int Schedules, int RetryAttempt)
+        int? Step, string? StepName, int Steps, int Schedules, int RetryAttempt, int? LastRunDate = null, int? LastRunTime = null)
     {
         public bool IsRunning => Running.Contains(Status);
 
         public static Job Of(AgentResult result, object?[] row)
         {
             var (step, name) = ParseStep(result.Value(row, "current_execution_step") as string);
+            var lastDate = Int(result.Value(row, "last_run_date"));
+            var lastTime = Int(result.Value(row, "last_run_time"));
             return new((Guid)result.Value(row, "job_id")!, result.Value(row, "name") as string, Int(result.Value(row, "enabled")) == 1, result.Value(row, "category") as string,
                 result.Value(row, "owner") as string,
                 result.Value(row, "date_created") is DateTime created ? created.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture) : "",
-                When(Int(result.Value(row, "last_run_date")), Int(result.Value(row, "last_run_time"))), Int(result.Value(row, "last_run_outcome")) ?? 5,
+                When(lastDate, lastTime), Int(result.Value(row, "last_run_outcome")) ?? 5,
                 When(Int(result.Value(row, "next_run_date")), Int(result.Value(row, "next_run_time"))), Int(result.Value(row, "current_execution_status")) ?? 4,
-                step, name, Int(result.Value(row, "has_step")) ?? 0, Int(result.Value(row, "has_schedule")) ?? 0, Int(result.Value(row, "current_retry_attempt")) ?? 0);
+                step, name, Int(result.Value(row, "has_step")) ?? 0, Int(result.Value(row, "has_schedule")) ?? 0, Int(result.Value(row, "current_retry_attempt")) ?? 0,
+                lastDate, lastTime);
         }
     }
 

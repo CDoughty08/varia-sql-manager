@@ -58,6 +58,8 @@ internal interface ILiveSqlReader
     void OnTableBudget(string probe, IReadOnlyCollection<int> tables) { }
     /// <summary>The connection was lost and may reach another server: per-row rates start again.</summary>
     void Reset();
+    /// <summary>Nothing is due for a while (paused or idle): release cached state held only while active.</summary>
+    void Idle() { }
     /// <summary>The prologue the reader's statements run with once its session probe has chosen one (an SSISDB reader reads
     /// committed when the catalog's database has READ_COMMITTED_SNAPSHOT on); null keeps the scope's.</summary>
     string? Prologue => null;

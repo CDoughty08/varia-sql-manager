@@ -19,6 +19,7 @@ internal static class AgentHistoryChecks
         Lint(check);
         Validation(check);
         await ReaderAsync(check);
+        await CachingAndIdleAsync(check);
         await FailuresAsync(check);
         await UsualAsync(check);
     }
@@ -234,7 +235,7 @@ internal static class AgentHistoryChecks
         }
     };
 
-    private static LiveDue Due() => new(new LiveProbeState(LiveCatalog.Current.Probes[AgentHistoryReader.ListProbe], 15000), null, null, null, null, new Dictionary<int, LiveTrackArgs>());
+    private static LiveDue Due(bool refresh = false) => new(new LiveProbeState(LiveCatalog.Current.Probes[AgentHistoryReader.ListProbe], 15000), null, null, null, null, new Dictionary<int, LiveTrackArgs>(), Refresh: refresh);
     private static string[] Texts(LiveRow row) => [.. row.Cells.Select(cell => cell.Text ?? "NULL")];
 
     private static async Task ReaderAsync(Action<bool, string> check)
@@ -477,6 +478,121 @@ internal static class AgentHistoryChecks
         var raced = await racing.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
         check(raced.Tables[1].Rows.Count == 3 && raced.Tables[1].Rows[0].Cells[9].Text == "5",
             "a run selection arriving while a SQL read is in flight is built directly into that sample");
+    }
+
+    private static async Task CachingAndIdleAsync(Action<bool, string> check)
+    {
+        object?[] IdleJob(AgentStatement statement, Guid id, string name, int status = 4, int date = 20261115, int time = 30000, int outcome = 1) =>
+            [.. statement.Columns.Select(column => (object?)(column switch
+            {
+                "job_id" => id, "name" => name, "enabled" => (byte)1, "owner" => "sa", "current_execution_status" => status,
+                "last_run_date" => date, "last_run_time" => time, "last_run_outcome" => outcome, "type" => 1, _ => null
+            }))];
+
+        var nightlyTime = 30000;
+        var nightlyOutcome = 0;
+        var backupStatus = 4;
+        var backupTime = 10000;
+        var ran = new List<string>();
+        var reader = new AgentHistoryReader(new())
+        {
+            Reader = Fake(ran, statement => statement.Id == "jobActivity"
+                ? new(statement.Columns, [IdleJob(statement, Nightly, "Nightly", 4, 20261115, nightlyTime, nightlyOutcome), IdleJob(statement, Backup, "Backup", backupStatus, 20261115, backupTime, 1)], false)
+                : null),
+            TestService = () => (1, 4)
+        };
+
+        // Tick 1: initial read hits historyAll; ticks 2..4 reuse cached rows when all jobs are idle and unchanged; tick 5 forces full re-read.
+        var tick1 = await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        var tick1History = ran.Count(id => id == "historyAll");
+        var reusedCounts = new List<int>();
+        for (var i = 0; i < AgentHistoryReader.FullRereadEveryTicks - 1; i++)
+        {
+            ran.Clear();
+            var tick = await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+            reusedCounts.Add(ran.Count(id => id == "historyAll"));
+            if (tick.Tables[0].Rows.Count != tick1.Tables[0].Rows.Count) reusedCounts.Add(-1);
+        }
+        ran.Clear();
+        await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        var periodicReread = ran.Count(id => id == "historyAll");
+        check(tick1History == 1 && reusedCounts.SequenceEqual([0, 0, 0]) && periodicReread == 1 && reader.HasCache,
+            "idle unchanged jobs skip sp_help_jobhistory across ticks and force a full re-read every FullRereadEveryTicks ticks: " + string.Join(",", reusedCounts) + " -> " + periodicReread);
+
+        // Manual refresh forces an immediate re-read even when idle and unchanged.
+        ran.Clear();
+        await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(refresh: true), null, CancellationToken.None);
+        var manualRefresh = ran.Count(id => id == "historyAll");
+
+        // Changing last_run_time or last_run_outcome forces an immediate re-read; running -> idle transition also forces a re-read.
+        nightlyTime = 40000;
+        ran.Clear();
+        await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        var onTimeChange = ran.Count(id => id == "historyAll");
+        backupStatus = 1;
+        ran.Clear();
+        await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        var onRunning = ran.Count(id => id == "historyAll");
+        backupStatus = 4;
+        ran.Clear();
+        await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        var onRunningToIdle = ran.Count(id => id == "historyAll");
+        check(manualRefresh == 1 && onTimeChange == 1 && onRunning == 1 && onRunningToIdle == 1,
+            "manual refresh, last_run change, running job, and running->idle transition all trigger immediate sp_help_jobhistory re-reads");
+
+        // Per-job partial reuse: when two jobs are checked and only Backup is running, Nightly reuses its cached rows.
+        var perJobCalls = new List<Guid>();
+        var perJobFake = Fake([]);
+        var perJobReader = new AgentHistoryReader(new([Nightly.ToString(), Backup.ToString()]))
+        {
+            Reader = new AgentReader
+            {
+                TestRun = (statement, values, cap) =>
+                {
+                    if (statement.Id == "jobActivity")
+                        return Task.FromResult(new AgentResult(statement.Columns, [IdleJob(statement, Nightly, "Nightly", 4, 20261115, 30000, 0), IdleJob(statement, Backup, "Backup", backupStatus, 20261115, 10000, 1)], false));
+                    if (statement.Id == "history" && values["@job_id"] is Guid jobId) perJobCalls.Add(jobId);
+                    return perJobFake.TestRun!(statement, values, cap);
+                }
+            },
+            TestService = () => (1, 4)
+        };
+        backupStatus = 4;
+        await perJobReader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        perJobCalls.Clear();
+        backupStatus = 1;
+        await perJobReader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        check(perJobCalls.SequenceEqual([Backup]),
+            "with multiple checked jobs, an idle unchanged job reuses its cached history while a running job re-reads: " + string.Join(",", perJobCalls));
+
+        // Idle() clears the cached full-message rows (agent-2), causes Recompute to return null, and seamlessly re-reads on resume;
+        // Idle() called while ReadAsync is in flight does not repopulate the cache.
+        reader.Idle();
+        var afterIdleRecompute = reader.Recompute(Due());
+        var afterIdlePlan = reader.Recomputes(new AgentHistoryLiveArgs(Text: "xxxxxx"));
+        ran.Clear();
+        // Full 600-char message search still works after resume re-reads.
+        reader.Apply(new AgentHistoryLiveArgs(Text: new string('x', 550)));
+        var resumed = await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        check(!afterIdlePlan.Any() && afterIdleRecompute is null && ran.Count(id => id == "historyAll") == 1 && resumed.Tables[0].Rows.Count == 1 && reader.HasCache,
+            "Idle() releases cached history rows so Recompute returns null, and resume seamlessly re-reads full searchable messages");
+
+        AgentHistoryReader? inflight = null;
+        var inflightFake = Fake([]);
+        inflight = new AgentHistoryReader(new())
+        {
+            Reader = new AgentReader
+            {
+                TestRun = (statement, values, cap) =>
+                {
+                    if (statement.Id == "historyAll") inflight!.Idle();
+                    return inflightFake.TestRun!(statement, values, cap);
+                }
+            },
+            TestService = () => (1, 4)
+        };
+        await inflight.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        check(!inflight.HasCache, "Idle() arriving while ReadAsync is in flight keeps cached rows cleared");
     }
 
     private static async Task FailuresAsync(Action<bool, string> check)

@@ -68,6 +68,7 @@
 #### Query editor
 
 - **Faster, more accurate T-SQL IntelliSense:** Completion and hover now resolve CTEs, derived tables, and subquery aliases on the last statement before END, ELSE, END TRY, and END CATCH without splitting CASE ... ELSE ... END expressions; superseded completion requests cancel immediately instead of blocking later keystrokes; keyword, date-part, @@ global, and local-variable completions no longer wait while the search index finishes its initial build; large databases rank the top 500 objects without scanning the full catalog into memory; and cross-database suggestions re-query as you type more characters when capped at 50 matches.
+- **Responsive T-SQL completions during background diagnostics:** Background diagnostics now parse on a separate reserved-stack worker thread so diagnostics on other tabs never block foreground completions, hovers, or Go To Definition, and T-SQL language requests reuse the broker's document fingerprint instead of re-hashing the script multiple times.
 
 #### Google BigQuery
 
@@ -85,6 +86,7 @@
 - **Database and schema name quoting in permission checks:** Permission checks for databases and schemas now quote names containing dots or brackets properly so those databases are no longer skipped when scanning a login's mapped users or checking database actions.
 - **Safer Database Rename and object action error handling:** Database Rename now verifies the database's identity before closing connections or renaming, and if stopped right as SQL Server finishes the rename, restores multi-user or restricted access under the new name instead of leaving it in single-user mode. Unexpected failures during object action steps now report a clean error without exposing internal details while still recording completed steps and running cleanup steps.
 - **Credential scripting warning:** Scripting a credential with CREATE or DROP and CREATE now shows a warning that SQL Server does not store the secret in catalog views and that SECRET must be supplied before running.
+- **Unreachable servers no longer stall Object Explorer for healthy servers:** Object Explorer now opens backend connections outside the global execution gate with a 15-second connect timeout and guarantees every idle server at least one concurrent slot (up to 16 total) in both the renderer and backend so stalled servers cannot starve healthy ones.
 
 #### Integration Services
 
@@ -93,6 +95,7 @@
 #### SQL Server Agent
 
 - **Faster, more reliable Log File Viewer history loading:** Log File Viewer no longer sends extra requests when a history row's message already fits in the grid, and reading full truncated messages without sysadmin now narrows the query to that step and date so older rows load reliably.
+- **Lower idle msdb load and memory use for SQL Server Agent history:** Job history and Job Activity Monitor's Last Run drawer now reuse cached history rows across idle ticks when no job is running and last-run metadata is unchanged (forcing a full re-read every 4th tick, on manual refresh, or on filter changes), and Log File Viewer releases its cached history rows while paused or idle without shortening searchable messages while active.
 
 ## [0.10.1] - 2026-12-04
 

@@ -21,6 +21,7 @@ internal static class AgentJobsChecks
         Args(check);
         Helpers(check);
         await ListAsync(check);
+        await LastRunCachingAsync(check);
         await FailuresAsync(check);
         await WatchedAsync(check);
         await ServiceAsync(check);
@@ -101,7 +102,7 @@ internal static class AgentJobsChecks
         }
     };
 
-    private static LiveDue Due(string probe, string? view = null) => new(new LiveProbeState(LiveCatalog.Current.Probes[probe], 5000), null, null, null, null, new Dictionary<int, LiveTrackArgs>(), View: view);
+    private static LiveDue Due(string probe, string? view = null, bool refresh = false) => new(new LiveProbeState(LiveCatalog.Current.Probes[probe], 5000), null, null, null, null, new Dictionary<int, LiveTrackArgs>(), View: view, Refresh: refresh);
     private static string[] Texts(LiveRow row) => [.. row.Cells.Select(cell => cell.Text ?? "NULL")];
     private static int Col(string id) => Array.IndexOf(AgentJobsReader.Columns, id);
 
@@ -163,6 +164,49 @@ internal static class AgentJobsChecks
         check(!Keeps(filtered.Tables[0], "Nightly") && Keeps(filtered.Tables[0], "Retry") && filtered.Tables[0].FacetScope?.Invoke(filtered.Tables[0].Rows.Single(row => row.Cells[Col("name")].Text == "Nightly")) == true
             && filtered.Tables[1].Rows.Count == 0 && !ran.Contains("lastRunHistory"),
             "a column value filter keeps rows on top of the view, the facets count the view's rows only (so a column's own filter never empties its list), and with no job expanded the last run is empty and unread");
+    }
+
+    private static async Task LastRunCachingAsync(Action<bool, string> check)
+    {
+        var nightlyStatus = 4;
+        var nightlyTime = 23000;
+        var nightlyOutcome = 0;
+        var ran = new List<string>();
+        var reader = new AgentJobsReader(new(Nightly.ToString()))
+        {
+            Reader = Fake(ran, (statement, _) => statement.Id == "jobActivity"
+                ? new(statement.Columns, [JobRow(statement, Nightly, "Nightly", 1, nightlyStatus, "0 (unknown)", nightlyOutcome, 20261115, nightlyTime, 3, category: "ETL")], false)
+                : null)
+        };
+        var first = await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(AgentJobsReader.ListProbe), null, CancellationToken.None);
+        var firstReads = ran.Count(id => id == "lastRunHistory");
+        var reused = new List<int>();
+        for (var i = 0; i < AgentJobsReader.FullRereadEveryTicks - 1; i++)
+        {
+            ran.Clear();
+            var tick = await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(AgentJobsReader.ListProbe), null, CancellationToken.None);
+            reused.Add(ran.Count(id => id == "lastRunHistory"));
+            if (tick.Tables[1].Rows.Count != first.Tables[1].Rows.Count) reused.Add(-1);
+        }
+        ran.Clear();
+        await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(AgentJobsReader.ListProbe), null, CancellationToken.None);
+        var periodic = ran.Count(id => id == "lastRunHistory");
+        // Manual refresh forces an immediate re-read.
+        ran.Clear();
+        await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(AgentJobsReader.ListProbe, refresh: true), null, CancellationToken.None);
+        var refreshed = ran.Count(id => id == "lastRunHistory");
+        // Changing last_run_time or running state forces an immediate re-read, and Idle() clears the cache.
+        nightlyTime = 33000;
+        ran.Clear();
+        await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(AgentJobsReader.ListProbe), null, CancellationToken.None);
+        var changed = ran.Count(id => id == "lastRunHistory");
+        reader.Idle();
+        var idleRecompute = reader.Recompute(Due(AgentJobsReader.ListProbe));
+        ran.Clear();
+        await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(AgentJobsReader.ListProbe), null, CancellationToken.None);
+        var afterIdle = ran.Count(id => id == "lastRunHistory");
+        check(firstReads == 1 && reused.SequenceEqual([0, 0, 0]) && periodic == 1 && refreshed == 1 && changed == 1 && idleRecompute is null && afterIdle == 1,
+            "AgentJobsReader caches LastRunHistory for idle unchanged jobs, forces periodic/manual/change re-reads, and clears cache on Idle(): " + string.Join(",", reused));
     }
 
     private static async Task FailuresAsync(Action<bool, string> check)

@@ -70,6 +70,9 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
 {
     public const string Source = "agent.history";
     public const string ListProbe = "agent.history.list";
+    /// <summary>Force a full sp_help_jobhistory re-read every N ticks even when sp_help_job reports no job runs or changes
+    /// (~60 s at the default 15 s interval) so external history purges or retention trims are picked up promptly.</summary>
+    internal const int FullRereadEveryTicks = 4;
     private static readonly int[] Running = [1, 2, 3, 7];
     public const string InProgressLabel = "In progress";
     public const string UnknownLabel = "Unknown (no job outcome)";
@@ -85,6 +88,8 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
     private AgentHistoryLiveArgs current = args ?? new();
     private AgentHistoryLiveArgs? emitted;
     private Read? last;
+    private int cacheReuseTicks;
+    private long generation;
     private (long? Rows, long? PerJob)? caps;
     private int band = LiveSql.MaxBand;
 
@@ -93,10 +98,15 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
     /// <summary>Reads Agent XPs and the service state in place of the server (offline checks only).</summary>
     internal Func<(int? Xps, int? State)>? TestService { get; init; }
 
+    /// <summary>Whether cached history rows are currently retained in memory (offline checks).</summary>
+    internal bool HasCache { get { lock (gate) return last is not null; } }
+
+    private sealed record PerJobHistory(List<AgentHistoryRow> Rows, bool Truncated, DateTime? Floor, bool Distributed);
+
     /// <summary>One read of the server: the jobs, their states, the history rows, their grouped runs, whether the read was cut, and when.
     /// Floors: the jobs whose history the read holds, each with the oldest start it holds whole from (null: all of it), for <see cref="Removed"/>.</summary>
     private sealed record Read(string Key, List<Job> Jobs, Dictionary<Guid, AgentHistoryJobState> States, List<AgentHistoryRow>? Rows, List<AgentHistoryRun>? Runs, bool Truncated, AgentReadError? HistoryError,
-        DateTime? ServerNow, AgentOrphanLabel Label, List<LiveProbeError> Errors, int Skipped = 0, Dictionary<Guid, DateTime?>? Floors = null);
+        DateTime? ServerNow, AgentOrphanLabel Label, List<LiveProbeError> Errors, int Skipped = 0, Dictionary<Guid, DateTime?>? Floors = null, Dictionary<Guid, PerJobHistory>? PerJob = null);
 
     public async Task<(int Spid, bool ServerState)> SessionAsync(SqlConnection connection, string prologue, string permission, CancellationToken token)
     {
@@ -147,7 +157,13 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
 
     public void Reset()
     {
-        lock (gate) { last = null; emitted = null; caps = null; }
+        lock (gate) { last = null; emitted = null; caps = null; cacheReuseTicks = 0; generation++; }
+    }
+
+    public void Idle()
+    {
+        // Release cached full-message history rows while hidden/paused; resume seamlessly reads fresh rows.
+        lock (gate) { last = null; emitted = null; cacheReuseTicks = 0; generation++; }
     }
 
     public void OnTableBudget(string probe, IReadOnlyCollection<int> tables)
@@ -183,30 +199,44 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
     {
         if (item.Probe.Spec.Id != ListProbe) throw new RequestException("BACKEND_ERROR", "agent.history has no such probe.");
         AgentHistoryLiveArgs now;
-        lock (gate) now = current;
-        var read = await ReadServerAsync(connection, prologue, now, testText, token).ConfigureAwait(false);
+        Read? prev;
+        int reuseTicks;
+        long startedGeneration;
+        lock (gate)
+        {
+            now = current;
+            prev = last;
+            reuseTicks = cacheReuseTicks;
+            startedGeneration = generation;
+        }
+        var (read, reusedAny) = await ReadServerAsync(connection, prologue, now, item.Refresh, prev, reuseTicks, testText, token).ConfigureAwait(false);
         if (read is null) return failedSample!;
         AgentHistoryLiveArgs buildFor;
         lock (gate)
         {
-            last = read;
             // If a same-ReadKey selection or filter arrived while SQL was in flight, build directly with it.
             buildFor = ReadKey(current) == read.Key ? current : now;
-            emitted = buildFor;
+            if (generation == startedGeneration)
+            {
+                last = read;
+                cacheReuseTicks = reusedAny ? reuseTicks + 1 : 0;
+                emitted = buildFor;
+            }
         }
         return Build(read, buildFor);
     }
 
     private LiveReaderSample? failedSample;
 
-    private async Task<Read?> ReadServerAsync(SqlConnection? connection, string prologue, AgentHistoryLiveArgs now, Func<string, string, string>? testText, CancellationToken token)
+    private async Task<(Read? Read, bool ReusedAny)> ReadServerAsync(SqlConnection? connection, string prologue, AgentHistoryLiveArgs now, bool forceRefresh, Read? prev, int reuseTicks,
+        Func<string, string, string>? testText, CancellationToken token)
     {
         var errors = new List<LiveProbeError>();
         var (results, failed) = await Reader.ReadAsync(connection, prologue, [AgentSql.JobActivity], NoValues, token).ConfigureAwait(false);
         if (!results.TryGetValue(AgentSql.JobActivity.Id, out var jobRead))
         {
             failedSample = new(null, [], [Error(failed[0])], Sampled: false);
-            return null;
+            return (null, false);
         }
         var jobs = jobRead.Rows.Select(row => Job.Of(jobRead, row)).ToList();
         var checkedJobs = now.Jobs?.Select(Guid.Parse).ToHashSet();
@@ -234,10 +264,19 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
             if (properties.TryGetValue(AgentSql.Properties.Id, out var read) && read.Rows.Count > 0)
                 caps = (Long(read.Value(read.Rows[0], "jobhistory_max_rows")), Long(read.Value(read.Rows[0], "jobhistory_max_rows_per_job")));
         }
+        var key = ReadKey(now);
+        var canReuse = !forceRefresh && reuseTicks < FullRereadEveryTicks - 1
+            && prev is { Rows: not null, Runs: not null, HistoryError: null, Label: AgentOrphanLabel.Unknown }
+            && prev.Key == key;
+        if (canReuse && (checkedJobs is null || checkedJobs.Count > 0) && AllUnchanged(checkedJobs, prev!.Jobs, jobs))
+            return (prev with { Jobs = jobs, States = states, ServerNow = serverNow, Errors = errors }, true);
+
         List<AgentHistoryRow>? rows = null;
         var truncated = false;
         var skipped = 0;
         var floors = new Dictionary<Guid, DateTime?>();
+        Dictionary<Guid, PerJobHistory>? perJob = null;
+        var reusedSome = false;
         AgentReadError? historyError = null;
         if (checkedJobs is null)
         {
@@ -262,11 +301,25 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
             var cap = catalog.Limit("historyRows");
             var distributed = new HashSet<Guid>();
             var ordered = checkedJobs.Order().ToList();
+            var prevJobsById = canReuse && prev!.PerJob is not null ? IndexJobs(prev.Jobs) : null;
+            var curJobsById = prevJobsById is not null ? IndexJobs(jobs) : null;
+            perJob = new Dictionary<Guid, PerJobHistory>(ordered.Count);
             rows = [];
             for (var index = 0; index < ordered.Count; index++)
             {
                 var one = ordered[index];
                 if (rows.Count >= cap) { truncated = true; skipped = ordered.Count - index; break; }
+                if (prevJobsById is not null && prev!.PerJob!.TryGetValue(one, out var cachedJob) && !cachedJob.Distributed
+                    && prevJobsById.TryGetValue(one, out var beforeJob) && curJobsById!.TryGetValue(one, out var afterJob)
+                    && afterJob.SameIdleHistory(beforeJob))
+                {
+                    rows.AddRange(cachedJob.Rows);
+                    truncated |= cachedJob.Truncated;
+                    if (!cachedJob.Truncated || cachedJob.Floor is not null) floors[one] = cachedJob.Floor;
+                    perJob[one] = cachedJob;
+                    reusedSome = true;
+                    continue;
+                }
                 var (history, refused) = await Reader.ReadAsync(connection, prologue, [statement],
                     (_, parameter) => parameter.Name == "@job_id" ? one : parameter.Name == "@days" ? now.Days : null, token).ConfigureAwait(false);
                 // A checked job deleted since, or no longer the login's (14262, NOT_FOUND), has no history to show: the other jobs' still read.
@@ -275,12 +328,13 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
                     if (refused[0].Code == "NOT_FOUND") continue;
                     historyError = refused[0]; rows = null; break;
                 }
-                if (Distributed(result)) { distributed.Add(one); continue; }
+                if (Distributed(result)) { distributed.Add(one); perJob[one] = new([], false, null, true); continue; }
                 var own = Rows(result).Where(row => row.Job == one).ToList();
                 rows.AddRange(own);
                 truncated |= result.Truncated;
                 var oldest = result.Truncated ? own.Select(row => row.Started).Where(time => time is not null).Min() : null;
                 if (!result.Truncated || oldest is not null) floors[one] = oldest;
+                perJob[one] = new(own, result.Truncated, oldest, false);
             }
             if (rows is not null && distributed.Count > 0)
             {
@@ -303,7 +357,35 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
             if (xps == 0 && state != 1) label = AgentOrphanLabel.XpsOff;
         }
         var grouped = rows is null ? null : Group(rows, states, label, windowed: now.Days is not null);
-        return new(ReadKey(now), jobs, states, rows, grouped, truncated, historyError, serverNow, label, errors, skipped, floors);
+        return (new(key, jobs, states, rows, grouped, truncated, historyError, serverNow, label, errors, skipped, floors, perJob), reusedSome);
+    }
+
+    private static Dictionary<Guid, Job> IndexJobs(List<Job> jobs)
+    {
+        var map = new Dictionary<Guid, Job>(jobs.Count);
+        foreach (var job in jobs) map[job.Id] = job;
+        return map;
+    }
+
+    private static bool AllUnchanged(HashSet<Guid>? checkedJobs, List<Job> previous, List<Job> current)
+    {
+        var prevById = IndexJobs(previous);
+        if (checkedJobs is null)
+        {
+            if (previous.Count != current.Count) return false;
+            foreach (var job in current)
+                if (!prevById.TryGetValue(job.Id, out var before) || !job.SameIdleHistory(before)) return false;
+            return true;
+        }
+        var curById = IndexJobs(current);
+        foreach (var id in checkedJobs)
+        {
+            var hadPrev = prevById.TryGetValue(id, out var before);
+            var hasCur = curById.TryGetValue(id, out var after);
+            if (!hadPrev && !hasCur) continue;
+            if (!hadPrev || !hasCur || !after!.SameIdleHistory(before!)) return false;
+        }
+        return true;
     }
 
     /// <summary>Agent XPs and the service's state (1 stopped), as agent.jobs.service reads them; a failed read is unknown, not an error.</summary>
@@ -569,12 +651,22 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
     // --- Helpers ---------------------------------------------------------------------------------------------------------
 
     /// <summary>A job as sp_help_job lists it, with its last run's start and outcome (sysjobservers) and whether it is local (type 1, or unread).</summary>
-    private sealed record Job(Guid Id, string? Name, string? Owner, bool Enabled, bool IsRunning, DateTime? LastRun = null, int? LastOutcome = null, bool Local = true)
+    private sealed record Job(Guid Id, string? Name, string? Owner, bool Enabled, bool IsRunning, DateTime? LastRun = null, int? LastOutcome = null, bool Local = true,
+        int? LastRunDate = null, int? LastRunTime = null)
     {
-        public static Job Of(AgentResult result, object?[] row) => new((Guid)result.Value(row, "job_id")!, result.Value(row, "name") as string, result.Value(row, "owner") as string,
-            Int(result.Value(row, "enabled")) == 1, Running.Contains(Int(result.Value(row, "current_execution_status")) ?? 4),
-            AgentJobsReader.When(Int(result.Value(row, "last_run_date")), Int(result.Value(row, "last_run_time"))), Int(result.Value(row, "last_run_outcome")),
-            (Int(result.Value(row, "type")) ?? 1) == 1);
+        public static Job Of(AgentResult result, object?[] row)
+        {
+            var lastDate = Int(result.Value(row, "last_run_date"));
+            var lastTime = Int(result.Value(row, "last_run_time"));
+            return new((Guid)result.Value(row, "job_id")!, result.Value(row, "name") as string, result.Value(row, "owner") as string,
+                Int(result.Value(row, "enabled")) == 1, Running.Contains(Int(result.Value(row, "current_execution_status")) ?? 4),
+                AgentJobsReader.When(lastDate, lastTime), Int(result.Value(row, "last_run_outcome")),
+                (Int(result.Value(row, "type")) ?? 1) == 1, lastDate, lastTime);
+        }
+
+        public bool SameIdleHistory(Job other) =>
+            !IsRunning && !other.IsRunning && LastRunDate == other.LastRunDate && LastRunTime == other.LastRunTime
+            && LastOutcome == other.LastOutcome && Local == other.Local;
     }
 
     /// <summary>A result's history rows, leaving out rows with no instance or step (a multi-server job's target-server rows).</summary>

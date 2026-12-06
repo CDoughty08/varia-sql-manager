@@ -30,6 +30,12 @@ internal sealed class ExplorerOptions
 {
     public int PerConnection { get; init; } = 4;
     public int Total { get; init; } = 8;
+    /// <summary>Bounded fairness overflow ceiling: when <see cref="Total"/> is full, a connection with zero running
+    /// executions is guaranteed 1 slot up to this total (defaults to <c>2 * Total</c>, i.e. 16).</summary>
+    public int? MaxTotal { get; init; }
+    /// <summary>Bounded connect timeout for <see cref="IExplorerHost.OpenAsync"/> (outside the global gate), matching
+    /// <see cref="Varia.Backend.Live.SqlSampler"/>'s 15 s connect bound so an unreachable server never stalls other servers.</summary>
+    public TimeSpan ConnectTimeout { get; set; } = TimeSpan.FromSeconds(15);
     /// <summary>Peek's own slots per connection, outside PerConnection and Total: a peek is one small read the user waits on, so
     /// it never queues behind the tree's paging.</summary>
     public int PeekPerConnection { get; init; } = 1;
@@ -69,7 +75,7 @@ internal sealed partial class ExplorerService : IDisposable
     private readonly ConcurrentDictionary<string, SemaphoreSlim> peekGates = new(StringComparer.Ordinal);
     /// <summary>agent.profile's own slot per connection, so the role read never queues behind the tree's paging.</summary>
     private readonly ConcurrentDictionary<string, SemaphoreSlim> agentProfileGates = new(StringComparer.Ordinal);
-    private readonly SemaphoreSlim total;
+    private readonly ExplorerFairGate globalGate;
 
     /// <param name="catalog">A catalogue other than the embedded one, with <paramref name="queries"/> for the ids it lists
     /// (checks of mechanisms no shipped kind uses yet).</param>
@@ -79,13 +85,15 @@ internal sealed partial class ExplorerService : IDisposable
         Options = options ?? new ExplorerOptions();
         this.catalog = catalog ?? ExplorerCatalog.Current;
         this.queries = queries ?? ExplorerQueries.All;
-        total = new SemaphoreSlim(Options.Total);
+        globalGate = new ExplorerFairGate(Options.Total, Options.MaxTotal ?? Options.Total * 2);
         running = new RequestRegistry(Options.MaxRegistered, "Object Explorer");
     }
 
     public ExplorerOptions Options { get; }
     /// <summary>Requests registered and not yet finished.</summary>
     public int RunningCount => running.Count;
+    /// <summary>Shared catalog executions currently holding the global execution gate (offline checks).</summary>
+    internal int GlobalBusy => globalGate.Busy;
 
     public async Task<ExplorerChildrenResult> ChildrenAsync(ExplorerChildrenArgs args, CancellationToken token)
     {
@@ -449,11 +457,26 @@ internal sealed partial class ExplorerService : IDisposable
         Func<SqlCommand, SqlDataReader, Task<ExplorerChildrenResult>> read, CancellationToken token, List<ExplorerNode> partial) =>
         RunAsync(request.ConnectionId, request.Database, Subject(request), profile, scope, statement, values, read, error => new ExplorerChildrenResult(partial, 0, Error: error), token);
 
-    /// <summary>Takes the connection's gate and then the global one (or only <paramref name="lane"/>, a slot of its own), runs
-    /// one batch, and reads it; SQL errors become values (<paramref name="failed"/>).</summary>
+    /// <summary>Opens an Explorer pool connection outside the global execution gate within <see cref="ExplorerOptions.ConnectTimeout"/>,
+    /// throwing <see cref="TimeoutException"/> if the connect bound expires before the caller's token.</summary>
+    private async Task OpenBoundedAsync(SqlConnection connection, CancellationToken token)
+    {
+        using var bound = CancellationTokenSource.CreateLinkedTokenSource(token);
+        bound.CancelAfter(Options.ConnectTimeout);
+        try { await host.OpenAsync(connection, bound.Token); }
+        catch (Exception error) when (bound.IsCancellationRequested && !token.IsCancellationRequested
+            && error is SqlException or InvalidOperationException or OperationCanceledException)
+        {
+            throw new TimeoutException("The Object Explorer connect took longer than its bound.");
+        }
+    }
+
+    /// <summary>Takes the connection's gate, opens the connection outside the global gate within <see cref="ExplorerOptions.ConnectTimeout"/>,
+    /// then takes the fair global execution gate (or skips it for <paramref name="lane"/>, a slot of its own), runs one batch, and reads it;
+    /// SQL and connect-timeout errors become values (<paramref name="failed"/>).</summary>
     /// <param name="requestDatabase">The database the request reads (absent for server-scope statements).</param>
     /// <param name="subject">The folder or object being read, as the tree labels it, for error messages.</param>
-    /// <param name="started">Runs once the slots are taken, before the connection opens (Peek starts its budget there).</param>
+    /// <param name="started">Runs once the per-connection slot is taken, before the connection opens (Peek starts its budget there).</param>
     private async Task<T> RunAsync<T>(string connectionId, string? requestDatabase, string subject, ExplorerProfile profile, QueryScope scope, string statement, Values values,
         Func<SqlCommand, SqlDataReader, Task<T>> read, Func<ExplorerError, T> failed, CancellationToken token, SemaphoreSlim? lane = null, Action? started = null, Action? opened = null)
     {
@@ -466,37 +489,37 @@ internal sealed partial class ExplorerService : IDisposable
         await gate.WaitAsync(token);
         try
         {
-            if (shared) await total.WaitAsync(token);
-            try
+            started?.Invoke();
+            await using var connection = scope == QueryScope.Ssis ? host.SsisConnection(connectionId) : host.Connection(connectionId, perDatabase ? requestDatabase : null);
+            try { await OpenBoundedAsync(connection, token); }
+            catch (TimeoutException)
             {
-                started?.Invoke();
-                await using var connection = scope == QueryScope.Ssis ? host.SsisConnection(connectionId) : host.Connection(connectionId, perDatabase ? requestDatabase : null);
-                try { await host.OpenAsync(connection, token); }
-                // 4060 says the login cannot open the catalog's database, whether it is gone, offline, restoring or closed to the
-                // login: the Explorer pool tells which.
-                catch (SqlException error) when (scope == QueryScope.Ssis && ExplorerErrors.Classify(error.Number, error.Class, ErrorPhase.Statement) is "NO_DB_ACCESS" or "DATABASE_UNAVAILABLE"
-                    && !token.IsCancellationRequested)
-                {
-                    return failed(await SsisOpenFailureAsync(connectionId, subject, database!, token));
-                }
-                opened?.Invoke();
-                if (Options.TestStatementFailure is { } failure) throw await failure(database, statement, token);
-                await using var command = connection.CreateCommand();
-                command.CommandTimeout = 30;
-                var prologue = CatalogSql.Prologue + (Options.TestDelay is { } delay ? "WAITFOR DELAY '" + delay.ToString(@"hh\:mm\:ss", CultureInfo.InvariantCulture) + "';\n" : "");
-                if (phase == ErrorPhase.Scope)
-                {
-                    command.CommandText = prologue + CatalogSql.ModuleCall;
-                    Add(command, "@db", SqlDbType.NVarChar, 128, requestDatabase);
-                    Add(command, "@stmt", SqlDbType.NVarChar, -1, statement);
-                    Add(command, "@decl", SqlDbType.NVarChar, -1, CatalogSql.Declarations);
-                }
-                else command.CommandText = prologue + statement;
-                command.Parameters.AddRange(Bind(values));
-                await using var reader = await command.ExecuteReaderAsync(token);
-                return await read(command, reader);
+                return failed(ExplorerErrors.Create("TIMEOUT", subject, database));
             }
-            finally { if (shared) total.Release(); }
+            // 4060 says the login cannot open the catalog's database, whether it is gone, offline, restoring or closed to the
+            // login: the Explorer pool tells which.
+            catch (SqlException error) when (scope == QueryScope.Ssis && ExplorerErrors.Classify(error.Number, error.Class, ErrorPhase.Statement) is "NO_DB_ACCESS" or "DATABASE_UNAVAILABLE"
+                && !token.IsCancellationRequested)
+            {
+                return failed(await SsisOpenFailureAsync(connectionId, subject, database!, shared, token));
+            }
+            opened?.Invoke();
+            using var globalLease = shared ? await globalGate.WaitAsync(connectionId, token) : null;
+            if (Options.TestStatementFailure is { } failure) throw await failure(database, statement, token);
+            await using var command = connection.CreateCommand();
+            command.CommandTimeout = 30;
+            var prologue = CatalogSql.Prologue + (Options.TestDelay is { } delay ? "WAITFOR DELAY '" + delay.ToString(@"hh\:mm\:ss", CultureInfo.InvariantCulture) + "';\n" : "");
+            if (phase == ErrorPhase.Scope)
+            {
+                command.CommandText = prologue + CatalogSql.ModuleCall;
+                Add(command, "@db", SqlDbType.NVarChar, 128, requestDatabase);
+                Add(command, "@stmt", SqlDbType.NVarChar, -1, statement);
+                Add(command, "@decl", SqlDbType.NVarChar, -1, CatalogSql.Declarations);
+            }
+            else command.CommandText = prologue + statement;
+            command.Parameters.AddRange(Bind(values));
+            await using var reader = await command.ExecuteReaderAsync(token);
+            return await read(command, reader);
         }
         catch (SqlException error) when (!token.IsCancellationRequested)
         {
@@ -517,12 +540,13 @@ internal sealed partial class ExplorerService : IDisposable
 
     /// <summary>The SSIS Catalog's database state, read on the Explorer pool after its own failed to open: it was dropped (the
     /// node is gone), it is unavailable to everyone (offline, restoring, single-user in use), or the login may not open it.</summary>
-    private async Task<ExplorerError> SsisOpenFailureAsync(string connectionId, string subject, string name, CancellationToken token)
+    private async Task<ExplorerError> SsisOpenFailureAsync(string connectionId, string subject, string name, bool shared, CancellationToken token)
     {
         try
         {
             await using var connection = host.Connection(connectionId, null);
-            await host.OpenAsync(connection, token);
+            await OpenBoundedAsync(connection, token);
+            using var globalLease = shared ? await globalGate.WaitAsync(connectionId, token) : null;
             await using var command = connection.CreateCommand();
             command.CommandTimeout = 30;
             command.CommandText = CatalogSql.Prologue + ExplorerQueries.SsisCatalogState;
@@ -533,6 +557,7 @@ internal sealed partial class ExplorerService : IDisposable
                 ? ExplorerErrors.Create("DATABASE_UNAVAILABLE", name, name, 0, reason)
                 : ExplorerErrors.Create("NO_DB_ACCESS", name, name);
         }
+        catch (TimeoutException) { return ExplorerErrors.Create("TIMEOUT", subject, name); }
         catch (SqlException error) when (!token.IsCancellationRequested) { return ExplorerErrors.From(error, ErrorPhase.Statement, subject, name); }
     }
 
@@ -573,5 +598,145 @@ internal sealed partial class ExplorerService : IDisposable
     private static void TryCancel(SqlCommand command)
     {
         try { command.Cancel(); } catch (Exception error) when (error is InvalidOperationException or SqlException) { /* Best effort. */ }
+    }
+}
+
+/// <summary>Global execution gate for Object Explorer reads: admits up to <c>totalLimit</c> concurrent executions normally,
+/// and guarantees any connection with zero active executions at least 1 slot up to <c>maxTotalLimit</c> (bounded fairness
+/// overflow) so stalled pooled executions on unreachable servers cannot starve healthy servers.</summary>
+internal sealed class ExplorerFairGate
+{
+    private readonly Lock gate = new();
+    private readonly int totalLimit;
+    private readonly int maxTotalLimit;
+    private readonly Dictionary<string, int> runningByConnection = new(StringComparer.Ordinal);
+    private readonly LinkedList<Waiter> waiters = new();
+    private int runningTotal;
+
+    private sealed class Waiter(string connectionId, TaskCompletionSource<bool> tcs)
+    {
+        public string ConnectionId { get; } = connectionId;
+        public TaskCompletionSource<bool> Tcs { get; } = tcs;
+        public LinkedListNode<Waiter>? Node;
+        public CancellationTokenRegistration Registration;
+        public bool Completed;
+    }
+
+    public ExplorerFairGate(int totalLimit, int maxTotalLimit)
+    {
+        this.totalLimit = totalLimit;
+        this.maxTotalLimit = Math.Max(totalLimit, maxTotalLimit);
+    }
+
+    internal int Busy { get { lock (gate) return runningTotal; } }
+
+    public async Task<IDisposable> WaitAsync(string connectionId, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        Waiter waiter;
+        lock (gate)
+        {
+            if (CanAdmitLocked(connectionId))
+            {
+                AdmitLocked(connectionId);
+                return new Lease(this, connectionId);
+            }
+            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            waiter = new Waiter(connectionId, tcs);
+            waiter.Node = waiters.AddLast(waiter);
+        }
+        waiter.Registration = token.Register(static state =>
+        {
+            var (self, item, ct) = ((ExplorerFairGate, Waiter, CancellationToken))state!;
+            self.CancelWaiter(item, ct);
+        }, (this, waiter, token));
+        try
+        {
+            await waiter.Tcs.Task.ConfigureAwait(false);
+            return new Lease(this, connectionId);
+        }
+        finally
+        {
+            waiter.Registration.Dispose();
+        }
+    }
+
+    private bool CanAdmitLocked(string connectionId) =>
+        runningTotal < totalLimit || runningTotal < maxTotalLimit && runningByConnection.GetValueOrDefault(connectionId) == 0;
+
+    private void AdmitLocked(string connectionId)
+    {
+        runningTotal++;
+        runningByConnection[connectionId] = runningByConnection.GetValueOrDefault(connectionId) + 1;
+    }
+
+    private void CancelWaiter(Waiter waiter, CancellationToken token)
+    {
+        var cancelled = false;
+        lock (gate)
+        {
+            if (!waiter.Completed)
+            {
+                waiter.Completed = true;
+                if (waiter.Node is { List: not null } node) waiters.Remove(node);
+                cancelled = true;
+            }
+        }
+        if (cancelled) waiter.Tcs.TrySetCanceled(token);
+    }
+
+    private void Release(string connectionId)
+    {
+        List<Waiter>? granted = null;
+        lock (gate)
+        {
+            runningTotal--;
+            if (runningByConnection.TryGetValue(connectionId, out var count))
+            {
+                if (count <= 1) runningByConnection.Remove(connectionId);
+                else runningByConnection[connectionId] = count - 1;
+            }
+            // Pass 1: prioritize starving connections (running == 0) up to maxTotalLimit.
+            var node = waiters.First;
+            while (node is not null && runningTotal < maxTotalLimit)
+            {
+                var next = node.Next;
+                var candidate = node.Value;
+                if (!candidate.Completed && runningByConnection.GetValueOrDefault(candidate.ConnectionId) == 0)
+                {
+                    candidate.Completed = true;
+                    waiters.Remove(node);
+                    AdmitLocked(candidate.ConnectionId);
+                    (granted ??= []).Add(candidate);
+                }
+                node = next;
+            }
+            // Pass 2: fill any remaining normal slots below totalLimit in FIFO order.
+            node = waiters.First;
+            while (node is not null && runningTotal < totalLimit)
+            {
+                var next = node.Next;
+                var candidate = node.Value;
+                if (!candidate.Completed)
+                {
+                    candidate.Completed = true;
+                    waiters.Remove(node);
+                    AdmitLocked(candidate.ConnectionId);
+                    (granted ??= []).Add(candidate);
+                }
+                node = next;
+            }
+        }
+        if (granted is not null)
+            foreach (var item in granted) item.Tcs.TrySetResult(true);
+    }
+
+    private sealed class Lease(ExplorerFairGate owner, string connectionId) : IDisposable
+    {
+        private int released;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref released, 1) == 0) owner.Release(connectionId);
+        }
     }
 }
