@@ -60,6 +60,20 @@ export const createCatalogDrainMs = 130_000
 export const serverFilesDeadlineMs = 15_000
 /** A Restore Database describe: the backend's own 120 s budget for reading backup media (restoreLimits.mediaReadMs) plus room for its answer (critic A2). */
 export const restoreDescribeDeadlineMs = 130_000
+/** Maximum Node.js setTimeout delay (2^31 - 1 ms, ~24.85 days); clamping avoids 32-bit timer overflow to 1 ms. */
+const maxTimerMs = 2_147_483_647
+/** Mode-aware backstop margin: transaction runs pre-flight (<=30 s), prepare (30 s), and commit (30 s) sequentially
+ *  around Phase 1, plus 30 s guard; non-transaction runs pre-flight (<=30 s) plus 30 s guard. */
+const multiQueryMarginSeconds = (params: BackendMethods['query.executeMulti']['params']): number =>
+  params.mode === 'transaction' ? 120 : 60
+/** Multi-server execution waves for main's backstop: transaction runs all targets in parallel (1 wave), sequential runs
+ *  1 target per wave, and parallel Fire-and-Forget / Cross-Engine run up to 8 targets per wave. */
+const multiQueryWaves = (params: BackendMethods['query.executeMulti']['params']): number => {
+  const count = Array.isArray(params.targets) ? params.targets.length : 0
+  if (count <= 1 || params.mode === 'transaction') return 1
+  if (params.sequential) return count
+  return Math.ceil(count / 8)
+}
 
 export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } = {
   'language.status': control,
@@ -113,8 +127,14 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'tables.columns': metadata,
   // The script's own timeout ends it inside the backend (status timedOut); main only guards against a lost answer.
   'query.execute': { kind: 'unary', lane: 'query', deadlineMs: 0, backstopMs: params => params.timeoutSeconds === 0 ? 0 : (params.timeoutSeconds + 30) * 1000, ...both },
-  // Multi-server and cross-engine execution: coordinated barrier + rollback takes up to 30 s more margin than single-server.
-  'query.executeMulti': { kind: 'unary', lane: 'query', deadlineMs: 0, backstopMs: params => params.timeoutSeconds === 0 ? 0 : (params.timeoutSeconds + 60) * 1000, ...both },
+  // Multi-server and cross-engine execution: per-target timers scale by wave count plus mode-aware margin for pre-flight and barrier prepare/commit/rollback.
+  'query.executeMulti': {
+    kind: 'unary',
+    lane: 'query',
+    deadlineMs: 0,
+    backstopMs: params => params.timeoutSeconds === 0 ? 0 : Math.min((multiQueryWaves(params) * params.timeoutSeconds + multiQueryMarginSeconds(params)) * 1000, maxTimerMs),
+    ...both
+  },
   'query.cancel': { ...control, ...both },
   // A re-attached BigQuery job runs like a query, as long as BigQuery takes; Stop is query.cancel.
   'query.attach': { kind: 'unary', lane: 'query', deadlineMs: 0, backstopMs: () => 0, providers: ['bigquery'] },

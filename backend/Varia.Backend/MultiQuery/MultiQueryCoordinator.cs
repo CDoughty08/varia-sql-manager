@@ -20,10 +20,12 @@ internal sealed class MultiQueryCoordinator(
     internal const int MaxConcurrentRuns = 8;
     internal const int MaxTargetParallelism = 8;
     internal const int DefaultTransactionTimeoutSeconds = 300;
+    internal const int PreflightTimeoutSeconds = 30;
     internal const int CommitTimeoutSeconds = 30;
     internal const int RollbackTimeoutSeconds = 10;
 
     internal const string ExecutionTimeoutMessage = "The query exceeded its execution timeout.";
+    internal const string PreflightTimeoutMessage = "Pre-flight validation timed out.";
     internal const string DefaultTransactionTimeoutMessage =
         "Coordinated Transaction runs default to a 5-minute (300 s) timeout when no execution timeout is set. Set an explicit Execution time-out to allow longer runs.";
     internal const string UnconfirmedBigQueryRollbackWarning =
@@ -37,6 +39,18 @@ internal sealed class MultiQueryCoordinator(
     private int activeRuns;
 
     internal int ActiveRuns => Volatile.Read(ref activeRuns);
+    internal TimeSpan PreflightTimeout { get; set; } = TimeSpan.FromSeconds(PreflightTimeoutSeconds);
+    internal Func<int, TimeSpan>? TargetTimeoutForChecks { get; set; }
+
+    private TimeSpan ResolvePreflightTimeout(int effectiveTimeoutSeconds) =>
+        effectiveTimeoutSeconds > 0
+            ? TimeSpan.FromTicks(Math.Min(PreflightTimeout.Ticks, TimeSpan.FromSeconds(effectiveTimeoutSeconds).Ticks))
+            : PreflightTimeout;
+
+    private TimeSpan ResolveTargetTimeout(int effectiveTimeoutSeconds) =>
+        TargetTimeoutForChecks is { } overrideFn
+            ? overrideFn(effectiveTimeoutSeconds)
+            : TimeSpan.FromSeconds(effectiveTimeoutSeconds);
 
     public async Task<QueryMultiResult> ExecuteAsync(QueryMultiArgs args, RequestContext? context)
     {
@@ -53,7 +67,7 @@ internal sealed class MultiQueryCoordinator(
         SqlService.RunningQuery? running = null;
         QueryBudget? budget = null;
         CancellationTokenSource? userCancelCts = null;
-        CancellationTokenSource? timeoutCts = null;
+        CancellationTokenSource? deadlineCts = null;
         CancellationTokenSource? shutdownCts = null;
         CancellationTokenSource? cancellation = null;
         CancellationTokenRegistration contextReg = default;
@@ -90,11 +104,11 @@ internal sealed class MultiQueryCoordinator(
                 : usedDefaultTransactionTimeout ? DefaultTransactionTimeoutSeconds : 0;
 
             userCancelCts = new CancellationTokenSource();
-            timeoutCts = effectiveTimeoutSeconds > 0
-                ? new CancellationTokenSource(TimeSpan.FromSeconds(effectiveTimeoutSeconds))
-                : new CancellationTokenSource();
+            // deadlineCts tracks only external header/backstop deadlines (CancelReason.Deadline/Expired);
+            // pre-flight and each Phase 1 target arm their own bounded timers when they actually start.
+            deadlineCts = new CancellationTokenSource();
             shutdownCts = new CancellationTokenSource();
-            cancellation = CancellationTokenSource.CreateLinkedTokenSource(userCancelCts.Token, timeoutCts.Token, shutdownCts.Token);
+            cancellation = CancellationTokenSource.CreateLinkedTokenSource(userCancelCts.Token, deadlineCts.Token, shutdownCts.Token);
 
             running = new SqlService.RunningQuery(connectionIds, args.SessionId, userCancelCts)
             {
@@ -127,7 +141,7 @@ internal sealed class MultiQueryCoordinator(
             if (context is not null)
             {
                 var localRunning = running;
-                var localTimeoutCts = timeoutCts;
+                var localDeadlineCts = deadlineCts;
                 var localShutdownCts = shutdownCts;
                 contextReg = context.Token.Register(() =>
                 {
@@ -135,7 +149,7 @@ internal sealed class MultiQueryCoordinator(
                     {
                         case CancelReason.Deadline:
                         case CancelReason.Expired:
-                            TryCancel(localTimeoutCts);
+                            TryCancel(localDeadlineCts);
                             break;
                         case CancelReason.Shutdown:
                         case CancelReason.ConsumerGone:
@@ -157,12 +171,12 @@ internal sealed class MultiQueryCoordinator(
             var messages = new QueryMessages(events.Message);
             var token = cancellation.Token;
 
-            var contexts = BuildTargetContexts(args, providers, effectiveTimeoutSeconds, usedDefaultTransactionTimeout, quota, running, timeoutCts, shutdownCts, budget, messages, events);
+            var contexts = BuildTargetContexts(args, providers, effectiveTimeoutSeconds, usedDefaultTransactionTimeout, quota, running, deadlineCts, shutdownCts, budget, messages, events);
 
             // Handle early cancellation (e.g., query.cancel or shutdown arrived before registration).
             if (token.IsCancellationRequested)
             {
-                var isCancelled = running.UserCancelled || shutdownCts.IsCancellationRequested || running.Abandoned || !timeoutCts.IsCancellationRequested;
+                var isCancelled = running.UserCancelled || shutdownCts.IsCancellationRequested || running.Abandoned || !deadlineCts.IsCancellationRequested;
                 var cancelStatus = isCancelled ? "cancelled" : "timedOut";
                 var cancelCode = isCancelled ? "CANCELLED" : "TIMEOUT";
                 var cancelMessage = isCancelled ? "The query was cancelled." : TimeoutMessage(usedDefaultTransactionTimeout);
@@ -177,11 +191,18 @@ internal sealed class MultiQueryCoordinator(
                 return FinalizeResult(args.Mode, cancelStatus, earlyOutcomes, [], quota, budget, messages, watch, combineWarnings: null);
             }
 
-            // Stage 1: Pre-flight.
+            // Stage 1: Pre-flight (runs under its own bounded timeout so slow pre-flight neither hangs unlimited runs nor eats Phase 1 target budgets).
             foreach (var ctx in contexts)
                 events.TargetState(new MultiQueryTargetStateEvent(ctx.Target.TargetKey, "preflight", 0, 0, 0, 0, watch.ElapsedMilliseconds));
 
-            var preflightFailure = await RunPreflightAsync(args, contexts, running, timeoutCts, shutdownCts, usedDefaultTransactionTimeout, messages, events, watch, token).ConfigureAwait(false);
+            PreflightFailure? preflightFailure;
+            using (var preflightTimeoutCts = new CancellationTokenSource(ResolvePreflightTimeout(effectiveTimeoutSeconds)))
+            using (var preflightCts = CancellationTokenSource.CreateLinkedTokenSource(token, preflightTimeoutCts.Token))
+            {
+                preflightFailure = await RunPreflightAsync(
+                    args, contexts, running, deadlineCts, preflightTimeoutCts, shutdownCts,
+                    usedDefaultTransactionTimeout, messages, events, watch, preflightCts.Token).ConfigureAwait(false);
+            }
             if (preflightFailure is not null)
             {
                 return FinalizeResult(args.Mode, preflightFailure.Status, preflightFailure.Outcomes, [], quota, budget, messages, watch, combineWarnings: null);
@@ -194,6 +215,35 @@ internal sealed class MultiQueryCoordinator(
 
             using var phase1Cts = CancellationTokenSource.CreateLinkedTokenSource(token);
 
+            MultiTargetContext WithTargetTimeout(MultiTargetContext ctx, CancellationTokenSource? targetTimeoutCts) =>
+                targetTimeoutCts is null
+                    ? ctx
+                    : ctx with
+                    {
+                        IsTimedOut = () => !running.UserCancelled && !running.Abandoned && !shutdownCts.IsCancellationRequested
+                            && (deadlineCts.IsCancellationRequested || targetTimeoutCts.IsCancellationRequested)
+                    };
+
+            MultiTargetPhase1Outcome BuildUnstartedOutcome(MultiTargetContext ctx, bool treatCancelAsSkippedWhenPeerAborted)
+            {
+                var unstartedStatus = running.UserCancelled || shutdownCts.IsCancellationRequested || running.Abandoned
+                    ? "cancelled"
+                    : deadlineCts.IsCancellationRequested
+                        ? "timedOut"
+                        : treatCancelAsSkippedWhenPeerAborted ? "skipped" : "cancelled";
+                MultiTargetError? unstartedError = unstartedStatus switch
+                {
+                    "cancelled" => new MultiTargetError("CANCELLED", "The query was cancelled."),
+                    "timedOut" => new MultiTargetError("TIMEOUT", TimeoutMessage(usedDefaultTransactionTimeout)),
+                    _ => null
+                };
+                if (unstartedError is not null)
+                    messages.Add(unstartedError.Message, MessageKind.Error, targetKey: ctx.Target.TargetKey, dialect: ctx.Provider);
+                events.TargetState(new MultiQueryTargetStateEvent(ctx.Target.TargetKey, unstartedStatus, 0, 0, 0, 0, watch.ElapsedMilliseconds, ErrorCode: unstartedError?.Code, ErrorMessage: unstartedError?.Message));
+                return new MultiTargetPhase1Outcome(
+                    new MultiTargetPhase1Result(EmptyOutcome(ctx, unstartedStatus, 0, unstartedError), [], NeedsCommit: false));
+            }
+
             if (isSequential)
             {
                 var stopped = false;
@@ -202,22 +252,28 @@ internal sealed class MultiQueryCoordinator(
                     var ctx = contexts[i];
                     if (stopped || phase1Cts.IsCancellationRequested)
                     {
-                        var skipStatus = phase1Cts.IsCancellationRequested
-                            ? (running.UserCancelled || shutdownCts.IsCancellationRequested || running.Abandoned || !timeoutCts.IsCancellationRequested ? "cancelled" : "timedOut")
-                            : "skipped";
-                        MultiTargetError? skipErr = skipStatus == "skipped"
-                            ? null
-                            : new MultiTargetError(skipStatus == "cancelled" ? "CANCELLED" : "TIMEOUT",
-                                skipStatus == "cancelled" ? "The query was cancelled." : TimeoutMessage(usedDefaultTransactionTimeout));
-                        if (skipErr is not null)
-                            messages.Add(skipErr.Message, MessageKind.Error, targetKey: ctx.Target.TargetKey, dialect: ctx.Provider);
-                        events.TargetState(new MultiQueryTargetStateEvent(ctx.Target.TargetKey, skipStatus, 0, 0, 0, 0, watch.ElapsedMilliseconds, ErrorCode: skipErr?.Code, ErrorMessage: skipErr?.Message));
-                        phase1Outcomes[i] = new MultiTargetPhase1Outcome(
-                            new MultiTargetPhase1Result(EmptyOutcome(ctx, skipStatus, 0, skipErr), [], NeedsCommit: false));
+                        if (phase1Cts.IsCancellationRequested)
+                        {
+                            phase1Outcomes[i] = BuildUnstartedOutcome(ctx, treatCancelAsSkippedWhenPeerAborted: false);
+                        }
+                        else
+                        {
+                            events.TargetState(new MultiQueryTargetStateEvent(ctx.Target.TargetKey, "skipped", 0, 0, 0, 0, watch.ElapsedMilliseconds));
+                            phase1Outcomes[i] = new MultiTargetPhase1Outcome(
+                                new MultiTargetPhase1Result(EmptyOutcome(ctx, "skipped", 0, null), [], NeedsCommit: false));
+                        }
                         continue;
                     }
 
-                    var outcome = await ExecuteTargetSafelyAsync(runners[ctx.Provider], ctx, phase1Cts.Token).ConfigureAwait(false);
+                    using var targetTimeoutCts = effectiveTimeoutSeconds > 0
+                        ? new CancellationTokenSource(ResolveTargetTimeout(effectiveTimeoutSeconds))
+                        : null;
+                    using var targetCts = targetTimeoutCts is not null
+                        ? CancellationTokenSource.CreateLinkedTokenSource(phase1Cts.Token, targetTimeoutCts.Token)
+                        : CancellationTokenSource.CreateLinkedTokenSource(phase1Cts.Token);
+                    var targetCtx = WithTargetTimeout(ctx, targetTimeoutCts);
+
+                    var outcome = await ExecuteTargetSafelyAsync(runners[ctx.Provider], targetCtx, targetCts.Token).ConfigureAwait(false);
                     if (outcome.Phase2 is not null) await DisposeQuietlyAsync(outcome.Phase2).ConfigureAwait(false);
                     outcome = outcome with { Phase2 = null };
                     phase1Outcomes[i] = outcome;
@@ -228,6 +284,45 @@ internal sealed class MultiQueryCoordinator(
                         stopped = true;
                     }
                 }
+            }
+            else if (isTransaction)
+            {
+                // Transaction mode runs all targets concurrently (up to 32, bounded by the global 64-ephemeral-connection cap)
+                // without the 8-way wave throttle so wave-1 transactions never hold locks waiting on queued waves.
+                var tasks = new Task[contexts.Length];
+                for (var i = 0; i < contexts.Length; i++)
+                {
+                    var index = i;
+                    var ctx = contexts[i];
+                    var runner = runners[ctx.Provider];
+                    tasks[i] = Task.Run(async () =>
+                    {
+                        if (phase1Cts.IsCancellationRequested)
+                        {
+                            phase1Outcomes[index] = BuildUnstartedOutcome(ctx, treatCancelAsSkippedWhenPeerAborted: true);
+                            return;
+                        }
+
+                        using var targetTimeoutCts = effectiveTimeoutSeconds > 0
+                            ? new CancellationTokenSource(ResolveTargetTimeout(effectiveTimeoutSeconds))
+                            : null;
+                        using var targetCts = targetTimeoutCts is not null
+                            ? CancellationTokenSource.CreateLinkedTokenSource(phase1Cts.Token, targetTimeoutCts.Token)
+                            : CancellationTokenSource.CreateLinkedTokenSource(phase1Cts.Token);
+                        var targetCtx = WithTargetTimeout(ctx, targetTimeoutCts);
+
+                        var outcome = await ExecuteTargetSafelyAsync(runner, targetCtx, targetCts.Token).ConfigureAwait(false);
+                        phase1Outcomes[index] = outcome;
+
+                        var passed = outcome.Result.NeedsCommit && outcome.Phase2 is not null && outcome.Result.Outcome.Status == "succeeded";
+                        if (!passed)
+                        {
+                            TryCancel(phase1Cts);
+                        }
+                    });
+                }
+
+                await Task.WhenAll(tasks).ConfigureAwait(false);
             }
             else
             {
@@ -253,36 +348,21 @@ internal sealed class MultiQueryCoordinator(
                             }
                             catch (OperationCanceledException)
                             {
-                                var unstartedStatus = running.UserCancelled || shutdownCts.IsCancellationRequested || running.Abandoned
-                                    ? "cancelled"
-                                    : timeoutCts.IsCancellationRequested
-                                        ? "timedOut"
-                                        : "skipped";
-                                MultiTargetError? unstartedError = unstartedStatus switch
-                                {
-                                    "cancelled" => new MultiTargetError("CANCELLED", "The query was cancelled."),
-                                    "timedOut" => new MultiTargetError("TIMEOUT", TimeoutMessage(usedDefaultTransactionTimeout)),
-                                    _ => null
-                                };
-                                if (unstartedError is not null)
-                                    messages.Add(unstartedError.Message, MessageKind.Error, targetKey: ctx.Target.TargetKey, dialect: ctx.Provider);
-                                events.TargetState(new MultiQueryTargetStateEvent(ctx.Target.TargetKey, unstartedStatus, 0, 0, 0, 0, watch.ElapsedMilliseconds, ErrorCode: unstartedError?.Code, ErrorMessage: unstartedError?.Message));
-                                phase1Outcomes[index] = new MultiTargetPhase1Outcome(
-                                    new MultiTargetPhase1Result(EmptyOutcome(ctx, unstartedStatus, 0, unstartedError), [], NeedsCommit: false));
+                                phase1Outcomes[index] = BuildUnstartedOutcome(ctx, treatCancelAsSkippedWhenPeerAborted: false);
                                 return;
                             }
 
-                            var outcome = await ExecuteTargetSafelyAsync(runner, ctx, phase1Cts.Token).ConfigureAwait(false);
-                            phase1Outcomes[index] = outcome;
+                            // Arm this target's execution timer only after it acquires its execution slot so queued waves keep their full budget.
+                            using var targetTimeoutCts = effectiveTimeoutSeconds > 0
+                                ? new CancellationTokenSource(ResolveTargetTimeout(effectiveTimeoutSeconds))
+                                : null;
+                            using var targetCts = targetTimeoutCts is not null
+                                ? CancellationTokenSource.CreateLinkedTokenSource(phase1Cts.Token, targetTimeoutCts.Token)
+                                : CancellationTokenSource.CreateLinkedTokenSource(phase1Cts.Token);
+                            var targetCtx = WithTargetTimeout(ctx, targetTimeoutCts);
 
-                            if (isTransaction)
-                            {
-                                var passed = outcome.Result.NeedsCommit && outcome.Phase2 is not null && outcome.Result.Outcome.Status == "succeeded";
-                                if (!passed)
-                                {
-                                    TryCancel(phase1Cts);
-                                }
-                            }
+                            var outcome = await ExecuteTargetSafelyAsync(runner, targetCtx, targetCts.Token).ConfigureAwait(false);
+                            phase1Outcomes[index] = outcome;
                         }
                         finally
                         {
@@ -319,7 +399,7 @@ internal sealed class MultiQueryCoordinator(
                     }
                 }
 
-                var timedOutAtBarrier = allTargetsSucceeded && timeoutCts.IsCancellationRequested && !running.UserCancelled && !shutdownCts.IsCancellationRequested && !running.Abandoned;
+                var timedOutAtBarrier = allTargetsSucceeded && deadlineCts.IsCancellationRequested && !running.UserCancelled && !shutdownCts.IsCancellationRequested && !running.Abandoned;
                 var allPassed = allTargetsSucceeded && !token.IsCancellationRequested && !running.UserCancelled && !shutdownCts.IsCancellationRequested && !running.Abandoned;
 
                 var prepareFailures = new MultiTargetError?[contexts.Length];
@@ -631,7 +711,7 @@ internal sealed class MultiQueryCoordinator(
                 service.UnregisterQuery(args.QueryId, running);
             cancellation?.Dispose();
             shutdownCts?.Dispose();
-            timeoutCts?.Dispose();
+            deadlineCts?.Dispose();
             userCancelCts?.Dispose();
             if (sessionEntered) service.EndSessionRun(args.SessionId, args.QueryId);
             Interlocked.Decrement(ref activeRuns);
@@ -647,7 +727,7 @@ internal sealed class MultiQueryCoordinator(
         bool usedDefaultTransactionTimeout,
         IMultiQueryQuota quota,
         SqlService.RunningQuery running,
-        CancellationTokenSource timeoutCts,
+        CancellationTokenSource deadlineCts,
         CancellationTokenSource shutdownCts,
         QueryBudget budget,
         QueryMessages messages,
@@ -661,7 +741,7 @@ internal sealed class MultiQueryCoordinator(
         var preflightDryRun = args.PreflightDryRun ?? false;
         Func<bool> isAbandoned = () => running.Abandoned || shutdownCts.IsCancellationRequested;
         Func<bool> isUserCancelled = () => running.UserCancelled;
-        Func<bool> isTimedOut = () => !running.UserCancelled && !running.Abandoned && !shutdownCts.IsCancellationRequested && timeoutCts.IsCancellationRequested;
+        Func<bool> isTimedOut = () => !running.UserCancelled && !running.Abandoned && !shutdownCts.IsCancellationRequested && deadlineCts.IsCancellationRequested;
 
         for (var i = 0; i < args.Targets.Length; i++)
         {
@@ -729,7 +809,8 @@ internal sealed class MultiQueryCoordinator(
         QueryMultiArgs args,
         MultiTargetContext[] contexts,
         SqlService.RunningQuery running,
-        CancellationTokenSource timeoutCts,
+        CancellationTokenSource deadlineCts,
+        CancellationTokenSource preflightTimeoutCts,
         CancellationTokenSource shutdownCts,
         bool usedDefaultTransactionTimeout,
         QueryMessages messages,
@@ -749,7 +830,7 @@ internal sealed class MultiQueryCoordinator(
             }
             catch (OperationCanceledException)
             {
-                return BuildCancelledPreflight(contexts, running, timeoutCts, shutdownCts, usedDefaultTransactionTimeout, messages, events, watch);
+                return BuildCancelledPreflight(contexts, running, deadlineCts, preflightTimeoutCts, shutdownCts, usedDefaultTransactionTimeout, messages, events, watch);
             }
 
             if (violations.Count > 0)
@@ -785,7 +866,7 @@ internal sealed class MultiQueryCoordinator(
             }
             catch (OperationCanceledException)
             {
-                return BuildCancelledPreflight(contexts, running, timeoutCts, shutdownCts, usedDefaultTransactionTimeout, messages, events, watch);
+                return BuildCancelledPreflight(contexts, running, deadlineCts, preflightTimeoutCts, shutdownCts, usedDefaultTransactionTimeout, messages, events, watch);
             }
 
             foreach (var item in crossOutcomes)
@@ -809,7 +890,7 @@ internal sealed class MultiQueryCoordinator(
             }
             catch (OperationCanceledException)
             {
-                return BuildCancelledPreflight(contexts, running, timeoutCts, shutdownCts, usedDefaultTransactionTimeout, messages, events, watch);
+                return BuildCancelledPreflight(contexts, running, deadlineCts, preflightTimeoutCts, shutdownCts, usedDefaultTransactionTimeout, messages, events, watch);
             }
             catch (RequestException error)
             {
@@ -864,18 +945,22 @@ internal sealed class MultiQueryCoordinator(
     private static PreflightFailure BuildCancelledPreflight(
         MultiTargetContext[] contexts,
         SqlService.RunningQuery running,
-        CancellationTokenSource timeoutCts,
+        CancellationTokenSource deadlineCts,
+        CancellationTokenSource preflightTimeoutCts,
         CancellationTokenSource shutdownCts,
         bool usedDefaultTransactionTimeout,
         QueryMessages messages,
         QueryEventSink events,
         Stopwatch watch)
     {
-        var isCancelled = running.UserCancelled || shutdownCts.IsCancellationRequested || running.Abandoned || !timeoutCts.IsCancellationRequested;
+        var preflightTimedOut = preflightTimeoutCts.IsCancellationRequested && !deadlineCts.IsCancellationRequested;
+        var isCancelled = running.UserCancelled || shutdownCts.IsCancellationRequested || running.Abandoned || (!deadlineCts.IsCancellationRequested && !preflightTimeoutCts.IsCancellationRequested);
         var status = isCancelled ? "cancelled" : "timedOut";
         var err = isCancelled
             ? new MultiTargetError("CANCELLED", "The query was cancelled during pre-flight.")
-            : new MultiTargetError("TIMEOUT", usedDefaultTransactionTimeout ? DefaultTransactionTimeoutMessage : "The query exceeded its execution timeout during pre-flight.");
+            : new MultiTargetError("TIMEOUT", preflightTimedOut
+                ? PreflightTimeoutMessage
+                : usedDefaultTransactionTimeout ? DefaultTransactionTimeoutMessage : "The query exceeded its execution timeout during pre-flight.");
         messages.Add(err.Message, MessageKind.Error);
         var outcomes = new List<MultiTargetOutcome>(contexts.Length);
         foreach (var ctx in contexts)

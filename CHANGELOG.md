@@ -48,6 +48,13 @@
 #### Queries
 
 - **Coordinated Transaction default timeout and BigQuery rollback notices:** When Execution time-out is 0, the Run Mode dialog and timeout messages now explain the default 5-minute (300 s) Coordinated Transaction safety timeout, and BigQuery rollbacks log a Messages notice when ephemeral session cleanup is not confirmed immediately.
+- **Per-target multi-server timeouts and parallel Coordinated Transaction fan-out:** Multi-server queries now run pre-flight under its own bounded 30-second timeout and start each target's Execution time-out when that target begins executing instead of sharing one run-wide timer across queued waves or sequential steps. Coordinated Transaction now runs all targets in parallel (up to 32, bounded by the global 64-connection cap) without the 8-way wave throttle so wave-1 locks are not held waiting on queued waves.
+- **Honest best-effort commit barrier wording for Coordinated Transaction:** The Run Mode dialog, help guide, and documentation now describe Coordinated Transaction as a best-effort commit barrier (not atomic two-phase commit), noting that a commit-time conflict or refusal on one target cannot undo peers that already committed and is reported as Partial failure.
+- **Disconnected multi-server targets block execution:** Multi-server and Cross-Engine tabs now refuse to execute with a warning naming disconnected enabled targets (rather than silently dropping them or falling through to the single-target shortcut), and the target trigger clearly displays disconnected counts (such as `1/3 SQL Servers · 2 disconnected`).
+
+#### Google BigQuery
+
+- **Windowed Maximum rows Storage Read note:** Load into memory now logs a concise Messages note (and BigQuery docs note for both Load into memory and Save Results As) when Storage Read loads or exports a capped unordered windowed query whose N-row subset may differ from the windowed grid's block cache.
 
 #### Integration Services
 
@@ -100,6 +107,7 @@
 
 - **Stop during BigQuery job submission cancels the job once it appears:** Pressing Stop while a BigQuery query is still being submitted now waits for submission to finish and retries cancelling the job until BigQuery reports it, instead of sending a single cancel before the job exists.
 - **Re-attached BigQuery ORDER BY queries keep their row order:** Re-attaching to a BigQuery query with a top-level ORDER BY (or unknown SQL text) now reads through a single Storage Read stream during initial load, Load into memory, and Save Results As instead of interleaving up to four streams.
+- **More resilient multi-project BigQuery Coordinated Transaction commits:** Ephemeral BigQuery Coordinated Transaction commits now retry retryable unsent refusals (HTTP 429, `rateLimitExceeded`, and transient pre-send transport errors) across the full commit budget instead of aborting after 3 attempts while peers are committing.
 
 #### Search Objects
 
