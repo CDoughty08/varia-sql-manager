@@ -69,6 +69,7 @@ import SsisComponentIcon from '../SsisComponentIcon'
 import AttachDebuggerBanner from '../AttachDebuggerBanner'
 import DataViewerPanel from '../DataViewerPanel'
 import RunBar, { ExecutionOutputDock, type ExecutionDockTab } from '../RunBar'
+import type { ExecutionOutputKnownNode } from '../ExecutionOutputLog'
 import SsisPerfImportModal from '../SsisPerfImportModal'
 import type { SsisDiagnosticItem } from '../../../../shared/ssis-studio/diagnostics'
 import {
@@ -119,6 +120,19 @@ function collectDataFlowTasks(list: readonly SsisExecutableDto[], out: SsisExecu
   for (const exec of list) {
     if (exec.hasDataFlow || exec.kind === 'DataFlow') out.push(exec)
     if (exec.executables.length > 0) collectDataFlowTasks(exec.executables, out)
+  }
+  return out
+}
+
+function collectKnownOutputNodes(list: readonly SsisExecutableDto[], out: ExecutionOutputKnownNode[] = []): ExecutionOutputKnownNode[] {
+  for (const exec of list) {
+    out.push({
+      id: exec.id,
+      objectName: exec.objectName,
+      ...(exec.dtsId ? { dtsId: exec.dtsId } : {}),
+      ...(exec.refId ? { refId: exec.refId } : {})
+    })
+    if (exec.executables.length > 0) collectKnownOutputNodes(exec.executables, out)
   }
   return out
 }
@@ -1646,6 +1660,10 @@ export default function PackageDesignerTab({
     () => (model ? collectDataFlowTasks(model.executables) : []),
     [model]
   )
+  const knownOutputNodes = useMemo(
+    () => (model ? collectKnownOutputNodes(model.executables) : []),
+    [model]
+  )
 
   const canUndo = historyRef.current?.canUndo ?? false
   const canRedo = historyRef.current?.canRedo ?? false
@@ -2212,6 +2230,8 @@ export default function PackageDesignerTab({
       ssisHostPid={execState?.ssisHostPid}
       scriptProxyPid={execState?.scriptProxyPid}
       entries={execState?.logs ?? []}
+      nodeStatuses={execState?.nodeStatuses}
+      knownNodes={knownOutputNodes}
       errorCount={execState?.errorCount ?? 0}
       warningCount={execState?.warningCount ?? 0}
       droppedCount={execState?.droppedCount ?? 0}
@@ -2235,6 +2255,7 @@ export default function PackageDesignerTab({
       onOpenImportSsisDb={() => setPerfImportOpen(true)}
       onClearPerf={() => ssisStudio.setPerfSnapshot(packageId, null)}
       onSelectPerfNode={handleSelectPerfNode}
+      onJumpToOutputNode={handleSelectPerfNode}
       onRefreshLint={handleRefreshLint}
       onValidatePackage={() => { void handleValidatePackage() }}
       onClearValidation={() => ssisStudio.clearValidationDiagnostics(packageId)}

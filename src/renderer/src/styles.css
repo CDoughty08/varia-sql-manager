@@ -7186,30 +7186,83 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-attach-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .ssis-attach-action-btn { height: 22px; padding: 0 9px; font-size: var(--varia-size-xs); }
 
-.ssis-exec-output-dock { flex: none; height: 196px; display: flex; flex-direction: column; background: var(--varia-sideBar-background); border-top: 1px solid var(--varia-panel-border); }
+.ssis-exec-output-dock { flex: none; height: 286px; display: flex; flex-direction: column; background: var(--varia-sideBar-background); border-top: 1px solid var(--varia-panel-border); }
 .ssis-exec-output-dock.is-timeline { height: 224px; }
 .ssis-exec-output-bar { flex: none; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 10px; background: var(--varia-editorGroupHeader-tabsBackground); border-bottom: 1px solid var(--varia-panel-border); }
 .ssis-exec-output-title { display: inline-flex; align-items: center; gap: 6px; font-size: var(--varia-size-xs); font-weight: 600; color: var(--varia-settings-headerForeground); white-space: nowrap; }
-.ssis-exec-output-pkg { font-weight: 400; color: var(--varia-descriptionForeground); }
-.ssis-exec-filter-group { display: inline-flex; align-items: center; gap: 2px; }
+.ssis-exec-output-pkg { font-size: var(--varia-size-xs); font-weight: 400; color: var(--varia-descriptionForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ssis-exec-log-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.ssis-exec-log-toolbar { flex: none; min-height: 30px; display: flex; align-items: center; flex-wrap: nowrap; gap: 6px; padding: 3px 8px 3px 10px; background: var(--varia-sideBar-background); border-bottom: 1px solid var(--varia-panel-border); overflow-x: auto; }
+.ssis-exec-mode-group { display: inline-flex; align-items: center; gap: 1px; padding: 1px; border-radius: var(--varia-radius-sm); background: var(--varia-editor-background); border: 1px solid var(--varia-panel-border); flex: none; }
+.ssis-exec-mode-btn { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; cursor: pointer; white-space: nowrap; }
+.ssis-exec-mode-btn:hover { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
+.ssis-exec-mode-btn.is-active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; }
+.ssis-exec-tool-icon { flex: none; height: 22px; width: 22px; padding: 0; }
+.ssis-exec-action-btn { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; cursor: pointer; white-space: nowrap; flex: none; }
+.ssis-exec-action-btn:hover:not(:disabled) { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
+.ssis-exec-action-btn:disabled { opacity: 0.45; cursor: default; }
+.ssis-exec-action-btn.is-copied { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); border-color: var(--varia-successForeground); font-weight: 600; }
+.ssis-exec-follow-btn.is-following { background: var(--varia-statusPill-runningBackground); color: var(--varia-statusPill-runningForeground); border-color: var(--varia-focusBorder); font-weight: 600; }
+.ssis-exec-follow-btn.is-paused { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); border-color: var(--varia-warningForeground); font-weight: 600; }
+.ssis-exec-filter-group { display: inline-flex; align-items: center; gap: 2px; flex: none; }
 .ssis-exec-filter-btn { height: 22px; padding: 0 8px; border-radius: var(--varia-radius-sm); border: 1px solid transparent; background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); font-weight: 500; cursor: pointer; white-space: nowrap; }
 .ssis-exec-filter-btn:hover { background: var(--varia-list-hoverBackground); color: var(--varia-foreground); }
 .ssis-exec-filter-btn.is-active { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); font-weight: 600; }
-.ssis-exec-meta-pid { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); white-space: nowrap; }
-.ssis-exec-search-box { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 7px; border-radius: var(--varia-radius-sm); background: var(--varia-input-background); border: 1px solid var(--varia-input-border); color: var(--varia-descriptionForeground); width: 170px; }
+.ssis-exec-meta-pid { font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); padding: 1px 7px; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); white-space: nowrap; }
+.ssis-exec-search-box { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 7px; border-radius: var(--varia-radius-sm); background: var(--varia-input-background); border: 1px solid var(--varia-input-border); color: var(--varia-descriptionForeground); width: 184px; flex: none; }
 .ssis-exec-search-box input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--varia-input-foreground); font-size: var(--varia-size-xs); }
-.ssis-exec-output-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 0; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); line-height: 18px; user-select: text; }
+.ssis-exec-output-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 0; font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); line-height: 18px; user-select: text; background: var(--varia-editor-background); }
 .ssis-exec-output-empty { padding: 14px 12px; color: var(--varia-descriptionForeground); font-family: var(--varia-font-ui); font-size: var(--varia-size-xs); }
-.ssis-exec-log-row { display: grid; grid-template-columns: 64px 56px 168px minmax(0, 1fr); gap: 8px; padding: 1px 10px; align-items: baseline; }
+.ssis-exec-groups { display: flex; flex-direction: column; gap: 2px; padding: 2px 6px 6px; }
+.ssis-exec-group { border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-sideBar-background); overflow: hidden; }
+.ssis-exec-group.is-failed { border-left: 2px solid var(--varia-errorForeground); }
+.ssis-exec-group.is-running { border-left: 2px solid var(--varia-focusBorder); }
+.ssis-exec-group.is-cancelled { border-left: 2px solid var(--varia-warningForeground); }
+.ssis-exec-group.is-succeeded { border-left: 2px solid var(--varia-successForeground); }
+.ssis-exec-group-header { display: flex; align-items: center; gap: 4px; padding-right: 4px; background: var(--varia-sideBar-background); }
+.ssis-exec-group-header:hover { background: var(--varia-list-hoverBackground); }
+.ssis-exec-group-toggle { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; min-height: 26px; padding: 3px 8px; border: 0; background: transparent; color: var(--varia-foreground); font-family: var(--varia-font-ui); font-size: var(--varia-size-xs); text-align: left; cursor: pointer; }
+.ssis-exec-group-toggle:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
+.ssis-exec-group-chevron { display: inline-flex; align-items: center; color: var(--varia-descriptionForeground); flex: none; }
+.ssis-exec-group-status { display: inline-flex; align-items: center; flex: none; }
+.ssis-exec-group-status.is-running { color: var(--varia-focusBorder); animation: ssis-exec-pulse var(--varia-motion-pulse) ease-in-out infinite; }
+:root.varia-reduced-motion .ssis-exec-group-status.is-running { animation: none; }
+@keyframes ssis-exec-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+.ssis-exec-group-status.is-succeeded { color: var(--varia-successForeground); }
+.ssis-exec-group-status.is-failed { color: var(--varia-errorForeground); }
+.ssis-exec-group-status.is-cancelled { color: var(--varia-warningForeground); }
+.ssis-exec-group-status.is-info { color: var(--varia-descriptionForeground); }
+.ssis-exec-group-name { font-weight: 600; color: var(--varia-settings-headerForeground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ssis-exec-group-badges { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; flex: none; font-family: var(--varia-font-mono); font-variant-numeric: tabular-nums; }
+.ssis-exec-group-pill { display: inline-flex; align-items: center; height: 17px; padding: 0 6px; border-radius: var(--varia-radius-pill); font-size: var(--varia-size-xs); font-weight: 600; white-space: nowrap; }
+.ssis-exec-group-pill.is-duration, .ssis-exec-group-pill.is-count { background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-weight: 500; }
+.ssis-exec-group-pill.is-rows { background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); }
+.ssis-exec-group-pill.is-iter { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
+.ssis-exec-group-pill.is-err { background: var(--varia-statusPill-criticalBackground); color: var(--varia-statusPill-criticalForeground); }
+.ssis-exec-group-pill.is-warn { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
+.ssis-exec-jump-btn { flex: none; height: 20px; width: 22px; padding: 0; color: var(--varia-descriptionForeground); }
+.ssis-exec-jump-btn:hover { color: var(--varia-foreground); }
+.ssis-exec-group-entries { display: flex; flex-direction: column; border-top: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); }
+.ssis-exec-flat-list { display: flex; flex-direction: column; }
+.ssis-exec-log-row { display: grid; grid-template-columns: 64px 56px 168px minmax(0, 1fr) 24px; gap: 8px; padding: 2px 10px 2px 8px; align-items: start; border-left: 2px solid transparent; }
+.ssis-exec-log-row.is-grouped-entry { grid-template-columns: 64px 56px minmax(0, 1fr) 24px; padding-left: 26px; }
 .ssis-exec-log-row:hover { background: var(--varia-list-hoverBackground); }
-.ssis-exec-log-ts { color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; }
-.ssis-exec-log-lvl { font-weight: 700; font-size: var(--varia-size-xs); letter-spacing: 0.03em; color: var(--varia-descriptionForeground); }
+.ssis-exec-log-ts { color: var(--varia-descriptionForeground); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ssis-exec-log-lvl { font-weight: 700; font-size: var(--varia-size-xs); letter-spacing: 0.03em; color: var(--varia-descriptionForeground); white-space: nowrap; }
 .ssis-exec-log-src { color: var(--varia-settings-headerForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ssis-exec-log-msg { color: var(--varia-foreground); word-break: break-word; }
+.ssis-exec-log-src.is-jumpable { border: 0; padding: 0; background: transparent; font-family: inherit; font-size: inherit; text-align: left; color: var(--varia-list-highlightForeground); cursor: pointer; }
+.ssis-exec-log-src.is-jumpable:hover { text-decoration: underline; }
+.ssis-exec-log-src.is-jumpable:focus-visible { outline: 1px solid var(--varia-focusBorder); border-radius: var(--varia-radius-sm); }
+.ssis-exec-log-msg { color: var(--varia-foreground); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+.ssis-exec-log-row.is-error { border-left-color: var(--varia-errorForeground); background: var(--varia-resultsGrid-rowErrorBackground); }
+.ssis-exec-log-row.is-warning { border-left-color: var(--varia-warningForeground); background: var(--varia-resultsGrid-rowWarningBackground); }
 .ssis-exec-log-row.is-error .ssis-exec-log-lvl, .ssis-exec-log-row.is-error .ssis-exec-log-msg { color: var(--varia-errorForeground); }
 .ssis-exec-log-row.is-warning .ssis-exec-log-lvl, .ssis-exec-log-row.is-warning .ssis-exec-log-msg { color: var(--varia-warningForeground); }
 .ssis-exec-log-row.is-rows .ssis-exec-log-lvl { color: var(--varia-successForeground); }
 .ssis-exec-log-rows { display: inline-block; margin-left: 8px; padding: 0 6px; border-radius: var(--varia-radius-pill); background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); font-weight: 600; font-variant-numeric: tabular-nums; }
+.ssis-exec-row-copy { height: 18px; width: 20px; padding: 0; opacity: 0; }
+.ssis-exec-log-row:hover .ssis-exec-row-copy, .ssis-exec-log-row:focus-within .ssis-exec-row-copy, .ssis-exec-row-copy.is-copied { opacity: 1; }
+.ssis-exec-row-copy.is-copied { color: var(--varia-successForeground); }
 
 /* PR 7G: Unified Output & Problems Dock + ProblemsPanel */
 .ssis-dock-tabs { display: inline-flex; align-items: center; gap: 2px; flex: none; }
