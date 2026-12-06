@@ -164,6 +164,47 @@ internal static class BackendSafetyChecks
             var unsentClean = SpinWait.SpinUntil(() => store.ViewCount == viewsBeforeUnsent && store.UsedBytes == beforeUnsent, 15000);
             check(errReply is not null && unsentClean && store.FindView(set.ResultId, activeId) is not null,
                 $"H4: unsent results.view preserves args.Replaces and releases orphan view budget (views={store.ViewCount}/{viewsBeforeUnsent}, bytes={store.UsedBytes}/{beforeUnsent})");
+
+            // At MaxViewsPerResult without args.Replaces, late-cancelled results.view must not evict any existing view.
+            var fullStore = CheckStores.Unprobed();
+            using var fullService = new SqlService(fullStore);
+            var fullSet = SeedRows(fullStore, 120);
+            var activeIds = new List<uint>();
+            for (var i = 0; i < ResultStore.MaxViewsPerResult; i++)
+            {
+                var v = (ResultsViewResult)await fullService.DispatchAsync("results.view",
+                    JsonSerializer.SerializeToElement(new ResultsViewArgs(fullSet.ResultId, [new ViewSortArgs(i % 2, (i & 1) == 0, "value")]), HostChecks.Json), HostChecks.Json);
+                activeIds.Add(v.ViewId);
+            }
+            var bytesAtCap = fullStore.UsedBytes;
+            var capHeld = new HeldMutationDispatcher(fullService, "results.view");
+            using (var capHost = new HostHarness(dispatcher: () => capHeld))
+            {
+                capHost.Hello();
+                capHost.Request(1, "results.view", new ResultsViewArgs(fullSet.ResultId, [new ViewSortArgs(0, true, "value")]));
+                await capHeld.Returned.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                capHost.Send(FrameKind.Cancel, 1, 1, []);
+                _ = capHost.Next(FrameKind.Response);
+                capHeld.Release.TrySetResult();
+            }
+            var allPreserved = SpinWait.SpinUntil(() => fullStore.ViewCount == ResultStore.MaxViewsPerResult && fullStore.UsedBytes == bytesAtCap, 15000)
+                && activeIds.All(id => fullStore.FindView(fullSet.ResultId, id) is not null);
+            check(allPreserved,
+                $"H4: late-cancelled results.view at MaxViewsPerResult preserves all {ResultStore.MaxViewsPerResult} active views and returns budget (views={fullStore.ViewCount}, bytes={fullStore.UsedBytes}/{bytesAtCap})");
+
+            // A committed results.view at MaxViewsPerResult trims the oldest view once TrySettle wins.
+            var capCommit = new HeldMutationDispatcher(fullService, "results.view");
+            using (var capCommitHost = new HostHarness(dispatcher: () => capCommit))
+            {
+                capCommitHost.Hello();
+                capCommitHost.Request(2, "results.view", new ResultsViewArgs(fullSet.ResultId, [new ViewSortArgs(1, false, "value")]));
+                await capCommit.Returned.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                capCommit.Release.TrySetResult();
+                var committedReply = capCommitHost.Next(FrameKind.Response);
+                var trimmed = SpinWait.SpinUntil(() => fullStore.ViewCount == ResultStore.MaxViewsPerResult && fullStore.FindView(fullSet.ResultId, activeIds[0]) is null, 15000);
+                check(committedReply is not null && trimmed && activeIds.Skip(1).All(id => fullStore.FindView(fullSet.ResultId, id) is not null),
+                    $"H4: committed results.view at MaxViewsPerResult trims oldest view after TrySettle (views={fullStore.ViewCount})");
+            }
         }
 
         // H4b: results.distinct (regular AND BigQuery ValueListSnapshot) dropped on late cancel leaks 0 snapshots & 0 bytes.
@@ -223,6 +264,47 @@ internal static class BackendSafetyChecks
             var swapped = SpinWait.SpinUntil(() => store.FindIdentity(set.ResultId) is { Column: -1 } && store.UsedBytes == beforeBytes, 15000);
             check(okReply is not null && swapped,
                 $"H4: committed results.identify installs new identity and replaces old charge (col={store.FindIdentity(set.ResultId)?.Column}, bytes={store.UsedBytes}/{beforeBytes})");
+
+            // Release between IdentifyAsync returning and TrySettle fails closed with RESULT_RELEASED (not ok) and leaks 0 bytes.
+            var relStore = CheckStores.Unprobed();
+            using var relService = new SqlService(relStore);
+            var relSet = SeedRows(relStore, 100);
+            var relHeld = new HeldMutationDispatcher(relService, "results.identify");
+            using (var relHost = new HostHarness(dispatcher: () => relHeld))
+            {
+                relHost.Hello();
+                relHost.Request(3, "results.identify", new ResultsIdentifyArgs(relSet.ResultId, "row"));
+                await relHeld.Returned.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                relStore.Release(relSet.ResultId);
+                relHeld.Release.TrySetResult();
+                var relReply = relHost.Next(FrameKind.Response);
+                var relErr = relReply is { } f && JsonBridge.ParseControl(f.Body).TryGetProperty("error", out var err) ? err.GetProperty("code").GetString() : null;
+                var relZero = SpinWait.SpinUntil(() => relStore.UsedBytes == 0 && relStore.IdentityCount == 0, 15000);
+                check(relErr == "RESULT_RELEASED" && relZero,
+                    $"H4: results.identify released before TrySettle answers RESULT_RELEASED instead of ok and leaks 0 bytes (err={relErr}, bytes={relStore.UsedBytes})");
+            }
+
+            // Demote between IdentifyAsync returning and TrySettle fails closed with REMOTE_RESULT (not ok) and leaks 0 bytes.
+            var demStore = CheckStores.Unprobed();
+            using var demService = new SqlService(demStore);
+            var demSet = SeedRows(demStore, 100);
+            var demHeld = new HeldMutationDispatcher(demService, "results.identify");
+            using (var demHost = new HostHarness(dispatcher: () => demHeld))
+            {
+                demHost.Hello();
+                demHost.Request(4, "results.identify", new ResultsIdentifyArgs(demSet.ResultId, "row"));
+                await demHeld.Returned.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                using var lane = new SemaphoreSlim(1, 1);
+                var remote = RemoteResult.Create(demStore, demSet.ResultId, demSet.Wires, 100, false, 64, 1L << 20, lane, (_, _, _, _) => Task.CompletedTask);
+                demStore.Demote(demSet, remote, 100);
+                var expectedBytes = demSet.ChargedBytes;
+                demHeld.Release.TrySetResult();
+                var demReply = demHost.Next(FrameKind.Response);
+                var demErr = demReply is { } f && JsonBridge.ParseControl(f.Body).TryGetProperty("error", out var err) ? err.GetProperty("code").GetString() : null;
+                var demClean = SpinWait.SpinUntil(() => demStore.IdentityCount == 0 && demStore.UsedBytes == expectedBytes, 15000);
+                check(demErr == "REMOTE_RESULT" && demClean,
+                    $"H4: results.identify demoted before TrySettle answers REMOTE_RESULT instead of ok and leaks 0 bytes (err={demErr}, bytes={demStore.UsedBytes}/{expectedBytes})");
+            }
         }
     }
 
@@ -252,7 +334,7 @@ internal static class BackendSafetyChecks
         }
     }
 
-    private sealed class ShutdownOrderDispatcher : IRequestDispatcher
+    private sealed class ShutdownOrderDispatcher(ManualResetEventSlim? drainStarted = null, ManualResetEventSlim? releaseDrain = null) : IRequestDispatcher
     {
         public ConcurrentQueue<string> Events { get; } = new();
         public TaskCompletionSource RequestStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -276,34 +358,81 @@ internal static class BackendSafetyChecks
 
         public void BeginShutdown() => Events.Enqueue("BeginShutdown");
         public void CancelAll() => Events.Enqueue("CancelAll");
-        public void DrainCommitted() => Events.Enqueue("DrainCommitted");
+        public void DrainCommitted()
+        {
+            Events.Enqueue("DrainCommitted");
+            drainStarted?.Set();
+            releaseDrain?.Wait(15000);
+            Events.Enqueue("DrainDone");
+        }
         public void Dispose() => Events.Enqueue("Dispose");
     }
 
     private static async Task BrokenStdoutRunsShutdownAsync(Action<bool, string> check)
     {
-        var dispatcher = new ShutdownOrderDispatcher();
-        var stream = new FailOnDemandStream();
-        using var host = new HostHarness(options: new HostOptions { DrainTimeout = TimeSpan.FromSeconds(10) }, output: stream, dispatcher: () => dispatcher);
-        host.Send(FrameKind.Hello, 0, 0, JsonBridge.Encode(new { Versions = new[] { 2, 2 }, Generation = 1 }, HostChecks.Json));
-        // Wait for HELLO to flush through Outbound's BufferedStream before breaking the pipe so a starved writer
-        // cannot coalesce HELLO and the next response into one Write call.
-        await stream.FirstWrite.Task.WaitAsync(TimeSpan.FromSeconds(15));
-        host.Request(1, "test.hold", new { });
-        await dispatcher.RequestStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
-        // Next response triggers IOException("Broken pipe") on stdout.
-        stream.BreakPipe();
-        host.Request(2, "test.write", new { });
-        var exited = host.Exited.Wait(15000);
-        var events = dispatcher.Events.ToArray();
-        var begin = System.Array.IndexOf(events, "BeginShutdown");
-        var cancelAll = System.Array.IndexOf(events, "CancelAll");
-        var drain = System.Array.IndexOf(events, "DrainCommitted");
-        var dispose = System.Array.IndexOf(events, "Dispose");
-        var reqShutdown = System.Array.IndexOf(events, "request:Shutdown");
-        check(exited && host.Exits.TryPeek(out var code) && code == 0
-            && begin >= 0 && cancelAll > begin && drain > cancelAll && dispose > drain && reqShutdown >= 0,
-            $"H5: broken stdout runs full Shutdown (BeginShutdown -> CancelAll -> DrainCommitted -> Dispose) before exit 0: [{string.Join(", ", events)}]");
+        // 1. Broken stdout runs full Shutdown (BeginShutdown -> CancelAll -> DrainCommitted -> Dispose) before exit 0.
+        {
+            var dispatcher = new ShutdownOrderDispatcher();
+            var stream = new FailOnDemandStream();
+            using var host = new HostHarness(options: new HostOptions { DrainTimeout = TimeSpan.FromSeconds(10) }, output: stream, dispatcher: () => dispatcher);
+            host.Send(FrameKind.Hello, 0, 0, JsonBridge.Encode(new { Versions = new[] { 2, 2 }, Generation = 1 }, HostChecks.Json));
+            // Wait for HELLO to flush through Outbound's BufferedStream before breaking the pipe so a starved writer
+            // cannot coalesce HELLO and the next response into one Write call.
+            await stream.FirstWrite.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            host.Request(1, "test.hold", new { });
+            await dispatcher.RequestStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            // Next response triggers IOException("Broken pipe") on stdout.
+            stream.BreakPipe();
+            host.Request(2, "test.write", new { });
+            var exited = host.Exited.Wait(15000);
+            var events = dispatcher.Events.ToArray();
+            var begin = System.Array.IndexOf(events, "BeginShutdown");
+            var cancelAll = System.Array.IndexOf(events, "CancelAll");
+            var drain = System.Array.IndexOf(events, "DrainCommitted");
+            var dispose = System.Array.IndexOf(events, "Dispose");
+            var reqShutdown = System.Array.IndexOf(events, "request:Shutdown");
+            check(exited && host.Exits.TryPeek(out var code) && code == 0
+                && begin >= 0 && cancelAll > begin && drain > cancelAll && dispose > drain && reqShutdown >= 0,
+                $"H5: broken stdout runs full Shutdown (BeginShutdown -> CancelAll -> DrainCommitted -> Dispose) before exit 0: [{string.Join(", ", events)}]");
+        }
+
+        // 2. Concurrent Fatal while Shutdown is inside DrainCommitted never aborts DrainCommitted or exits with 2/-1.
+        {
+            using var drainStarted = new ManualResetEventSlim(false);
+            using var releaseDrain = new ManualResetEventSlim(false);
+            var dispatcher = new ShutdownOrderDispatcher(drainStarted, releaseDrain);
+            var stream = new FailOnDemandStream();
+            using var host = new HostHarness(options: new HostOptions { DrainTimeout = TimeSpan.FromSeconds(10) }, output: stream, dispatcher: () => dispatcher);
+            host.Send(FrameKind.Hello, 0, 0, JsonBridge.Encode(new { Versions = new[] { 2, 2 }, Generation = 1 }, HostChecks.Json));
+            await stream.FirstWrite.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            stream.BreakPipe();
+            host.Request(1, "test.write", new { });
+            var enteredDrain = drainStarted.Wait(15000);
+            // Send a protocol-violating frame (HELLO after HELLO) while Shutdown holds DrainCommitted.
+            host.Send(FrameKind.Hello, 0, 0, JsonBridge.Encode(new { Versions = new[] { 2, 2 }, Generation = 1 }, HostChecks.Json));
+            var exitedEarly = host.Exited.Wait(50);
+            releaseDrain.Set();
+            var exited = host.Exited.Wait(15000);
+            var events = dispatcher.Events.ToArray();
+            var drainDone = System.Array.IndexOf(events, "DrainDone");
+            var dispose = System.Array.IndexOf(events, "Dispose");
+            var hasCode = host.Exits.TryPeek(out var code);
+            check(enteredDrain && !exitedEarly && exited && hasCode && code == 0 && drainDone >= 0 && dispose > drainDone,
+                $"H5: concurrent Fatal during Shutdown waits for DrainCommitted and exits 0 (early={exitedEarly}, hasCode={hasCode}, code={code}, events=[{string.Join(", ", events)}])");
+        }
+
+        // 3. Fatal on a broken stdout pipe keeps its non-zero protocol error exit code (never 0 or -1).
+        {
+            var stream = new FailOnDemandStream();
+            stream.BreakPipe();
+            using var host = new HostHarness(options: new HostOptions { DrainTimeout = TimeSpan.FromSeconds(10) }, output: stream);
+            // Non-HELLO first frame triggers Fatal(ExitProtocolError = 2) while GOAWAY write breaks stdout.
+            host.Send(FrameKind.Ping, 0, 0, []);
+            var exited = host.Exited.Wait(15000);
+            var hasCode = host.Exits.TryPeek(out var code);
+            check(exited && hasCode && code == ProtocolHost.ExitProtocolError,
+                $"H5: Fatal with broken stdout preserves ExitProtocolError ({ProtocolHost.ExitProtocolError}) without racing to 0/-1 (hasCode={hasCode}, code={code})");
+        }
     }
 
     // --- H6: PinnedCredential token-refresh ABA race & exact-token verification ---
@@ -847,10 +976,27 @@ internal static class BackendSafetyChecks
         const long memoBytes = 512;
         var reserved = set.TryReserveSpare(memoBytes);
         var memo = new SearchMemo("row", 0, 50, [SearchNarrowing.Kind.Ordinal, SearchNarrowing.Kind.Ordinal],
-            [SearchNarrowing.Needs.None, SearchNarrowing.Needs.None], [null, null], [1UL], [0UL], false, false, memoBytes);
+            [SearchNarrowing.Needs.None, SearchNarrowing.Needs.None], [null, null], [1UL], [0UL], false, false, memoBytes, revision: 0);
         set.KeepSearchMemo(memo);
         check(demoted && reserved && set.SearchMemo is null && set.ChargedBytes == beforeCharged && store.UsedBytes == beforeUsed,
             $"M46: KeepSearchMemo rejects demoted remote result and returns budget (memoNull={set.SearchMemo is null}, charged={set.ChargedBytes}/{beforeCharged}, used={store.UsedBytes}/{beforeUsed})");
+
+        // Demote -> Promote round-trip (back in memory with remote == null, state == 0, revision bumped) still rejects stale rev-0 memo.
+        var promoted = set.Promote(50);
+        var promotedRev = set.Revision;
+        var beforePromoteUsed = store.UsedBytes;
+        var beforePromoteCharged = set.ChargedBytes;
+        var reservedStale = set.TryReserveSpare(memoBytes);
+        set.KeepSearchMemo(new SearchMemo("row", 0, 50, [SearchNarrowing.Kind.Ordinal, SearchNarrowing.Kind.Ordinal],
+            [SearchNarrowing.Needs.None, SearchNarrowing.Needs.None], [null, null], [1UL], [0UL], false, false, memoBytes, revision: 0));
+        var staleRejected = promoted && promotedRev > 0 && reservedStale && set.SearchMemo is null
+            && set.ChargedBytes == beforePromoteCharged && store.UsedBytes == beforePromoteUsed;
+        // A fresh memo matching the promoted revision is accepted and charged.
+        var reservedFresh = set.TryReserveSpare(memoBytes);
+        set.KeepSearchMemo(new SearchMemo("row", 0, 50, [SearchNarrowing.Kind.Ordinal, SearchNarrowing.Kind.Ordinal],
+            [SearchNarrowing.Needs.None, SearchNarrowing.Needs.None], [null, null], [1UL], [0UL], false, false, memoBytes, revision: promotedRev));
+        check(staleRejected && reservedFresh && set.SearchMemo is { Revision: var keptRev } && keptRev == promotedRev && set.ChargedBytes == beforePromoteCharged + memoBytes,
+            $"M46: Demote->Promote round-trip rejects stale revision-0 memo and accepts current revision {promotedRev} (staleRejected={staleRejected}, keptRev={set.SearchMemo?.Revision})");
     }
 
     // --- M50: ActivitySql.Details casts q.cpu_time to bigint before SUM ---

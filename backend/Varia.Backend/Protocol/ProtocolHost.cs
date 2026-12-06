@@ -67,12 +67,14 @@ internal sealed class ProtocolHost
     private readonly ConcurrentDictionary<Task, byte> work = new();
     private readonly SemaphoreSlim metadataSlots;
     private readonly SemaphoreSlim resultSlots;
+    private const int LifecycleRunning = 0;
+    private const int LifecycleShuttingDown = 1;
+    private const int LifecycleFatal = 2;
     private IRequestDispatcher? dispatcher;
     private int responseLimit = ProtocolLimits.ResponseBody;
     private int exitCode = -1;
-    private int shuttingDown;
-    private int fatal;
-    private readonly ManualResetEventSlim shutdownDone = new();
+    private int lifecycle = LifecycleRunning;
+    private readonly TaskCompletionSource<int> completed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int helloState;
     private bool helloSent;
 
@@ -106,7 +108,7 @@ internal sealed class ProtocolHost
             if (Hello(first.Value.Body) is { } refused) return refused;
             while (reader.Read() is { } frame)
             {
-                if (Volatile.Read(ref exitCode) >= 0 || Volatile.Read(ref shuttingDown) != 0) break;
+                if (Volatile.Read(ref exitCode) >= 0 || Volatile.Read(ref lifecycle) != LifecycleRunning) break;
                 if (Handle(frame) is { } fatal) return fatal;
             }
         }
@@ -283,7 +285,14 @@ internal sealed class ProtocolHost
                 throw;
             }
             // A CANCEL or the deadline answered first: the result is dropped, so what it stored for main goes too.
-            if (context.TrySettle())
+            bool won;
+            try { won = context.TrySettle(context.BeforeSettle); }
+            catch
+            {
+                if (sensitiveResponse) CryptographicOperations.ZeroMemory(answer);
+                throw;
+            }
+            if (won)
             {
                 context.Committed?.Invoke();
                 Respond(answer, context.IsStream, sensitiveResponse);
@@ -436,41 +445,41 @@ internal sealed class ProtocolHost
 
     private bool Event(uint id, object value, bool droppable)
     {
-        if (Volatile.Read(ref exitCode) >= 0 || Volatile.Read(ref shuttingDown) != 0) return false;
+        if (Volatile.Read(ref exitCode) >= 0 || Volatile.Read(ref lifecycle) != LifecycleRunning) return false;
         var limit = droppable ? ProtocolLimits.EventBody : ProtocolLimits.EssentialEventBody;
         byte[]? frame;
         try { frame = JsonBridge.EncodeFrame(FrameKind.Event, id, 0, value, json, limit, out _); }
         catch (InvalidOperationException) { return false; }
         // Events are best effort and bounded at the source; the summary carries everything that matters.
-        if (frame is null || Volatile.Read(ref exitCode) >= 0 || Volatile.Read(ref shuttingDown) != 0) return false;
+        if (frame is null || Volatile.Read(ref exitCode) >= 0 || Volatile.Read(ref lifecycle) != LifecycleRunning) return false;
         return outbound.Control(frame, droppable);
     }
 
     private int Fatal(string code, string message, int exit, string? diagnostic, bool supported = false)
     {
-        if (Volatile.Read(ref shuttingDown) != 0)
+        if (Interlocked.CompareExchange(ref lifecycle, LifecycleFatal, LifecycleRunning) != LifecycleRunning)
+            return completed.Task.GetAwaiter().GetResult();
+        try
         {
-            shutdownDone.Wait();
-            return Volatile.Read(ref exitCode);
-        }
-        Interlocked.Exchange(ref fatal, 1);
-        if (diagnostic is not null) options.Diagnostic("varia-backend: " + diagnostic);
-        outbound.Control(Frames.Encode(FrameKind.GoAway, 0, 0, writer =>
-        {
-            writer.WriteMapHeader(supported ? 3 : 2);
-            writer.WriteString("code");
-            writer.WriteString(code);
-            writer.WriteString("message");
-            writer.WriteString(message);
-            if (supported)
+            if (diagnostic is not null) options.Diagnostic("varia-backend: " + diagnostic);
+            outbound.Control(Frames.Encode(FrameKind.GoAway, 0, 0, writer =>
             {
-                writer.WriteString("versions");
-                writer.WriteArrayHeader(2);
-                writer.WriteInt64(ProtocolLimits.Version);
-                writer.WriteInt64(ProtocolLimits.Version);
-            }
-        }));
-        return Terminate(exit);
+                writer.WriteMapHeader(supported ? 3 : 2);
+                writer.WriteString("code");
+                writer.WriteString(code);
+                writer.WriteString("message");
+                writer.WriteString(message);
+                if (supported)
+                {
+                    writer.WriteString("versions");
+                    writer.WriteArrayHeader(2);
+                    writer.WriteInt64(ProtocolLimits.Version);
+                    writer.WriteInt64(ProtocolLimits.Version);
+                }
+            }));
+            return Terminate(exit);
+        }
+        finally { completed.TrySetResult(Math.Max(0, Volatile.Read(ref exitCode))); }
     }
 
     /// <summary>stdin ended or stdout broke: main closed the pipe or exited. Cancel everything, give work a moment to stop,
@@ -478,13 +487,8 @@ internal sealed class ProtocolHost
     /// connections close).</summary>
     private int Shutdown()
     {
-        if (Volatile.Read(ref exitCode) >= 0) return exitCode;
-        if (Volatile.Read(ref fatal) != 0) return Volatile.Read(ref exitCode);
-        if (Interlocked.CompareExchange(ref shuttingDown, 1, 0) != 0)
-        {
-            shutdownDone.Wait();
-            return Volatile.Read(ref exitCode);
-        }
+        if (Interlocked.CompareExchange(ref lifecycle, LifecycleShuttingDown, LifecycleRunning) != LifecycleRunning)
+            return completed.Task.GetAwaiter().GetResult();
         try
         {
             var active = Volatile.Read(ref dispatcher);
@@ -499,7 +503,7 @@ internal sealed class ProtocolHost
             try { disposed.Wait(options.DrainTimeout); } catch (AggregateException) { /* Best effort while exiting. */ }
             return Terminate(0);
         }
-        finally { shutdownDone.Set(); }
+        finally { completed.TrySetResult(Math.Max(0, Volatile.Read(ref exitCode))); }
     }
 
     private int Terminate(int code)

@@ -775,13 +775,14 @@ internal sealed class ResultSetBuffer
     internal SearchMemo? SearchMemo => Volatile.Read(ref searchMemo);
 
     /// <summary>Keeps a search's memo in place of the last, taking over the spare room its search reserved for it
-    /// (<see cref="TryReserveSpare"/>) and returning the last one's; a released or windowed set keeps none and returns the room.</summary>
+    /// (<see cref="TryReserveSpare"/>) and returning the last one's; a released, windowed, or revision-changed set keeps none
+    /// and returns the room.</summary>
     internal void KeepSearchMemo(SearchMemo memo)
     {
         bool refused;
         lock (gate)
         {
-            if (gone || state == 2 || remote is not null) refused = true;
+            if (gone || state == 2 || remote is not null || revision != memo.Revision) refused = true;
             else
             {
                 refused = false;

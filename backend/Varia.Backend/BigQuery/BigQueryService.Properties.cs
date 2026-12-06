@@ -46,6 +46,7 @@ internal sealed partial class BigQueryService
             token.ThrowIfCancellationRequested();
             if (!ReferenceEquals(Find(args.ConnectionId), connection))
                 throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
+            using var lease = connection.Lease() ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
             if (dataset)
             {
                 var found = await MetadataAsync(connection, BqMethod.DatasetsGet, t => connection.Client.Service.Datasets.Get(args.Project, args.Dataset).ExecuteAsync(t), budget.Token);

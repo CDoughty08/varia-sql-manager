@@ -213,11 +213,11 @@ internal sealed class PinnedCredential(LoadedCredential credential, BigQueryPrin
     {
         var seen = Volatile.Read(ref verified);
         var token = await BigQueryIdentity.TokenAsync(credential.Credential, cancellationToken);
-        if (seen is not null && token == seen.Token) return token;
+        if (Volatile.Read(ref verified) is { } current && token == current.Token) return token;
         await gate.WaitAsync(cancellationToken);
         try
         {
-            if (verified is { } current && token == current.Token) return token;
+            if (verified is { } locked && token == locked.Token) return token;
             // If another caller refreshed and verified a newer token while we waited (or while our outer TokenAsync ran),
             // re-read the credential's current token instead of overwriting `verified` with a stale pre-gate token.
             if (!ReferenceEquals(verified, seen))

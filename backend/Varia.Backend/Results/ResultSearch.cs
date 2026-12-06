@@ -84,7 +84,7 @@ internal static class ResultSearcher
     /// and keep what it finds for the next; false searches every row and keeps nothing (the checks' reference).</param>
     /// <param name="filters">Whether the search may pass over packed pages their filters rule out (<see cref="PageFilter"/>);
     /// false reads them (the checks' reference).</param>
-    public static SearchOutcome? Search(ResultSetBuffer set, StoredPage[] pages, ResultView? view, string text, long fromRow, bool backward, int maxMatches, CancellationToken token, Func<bool>? stopped = null, int? workers = null, ViewSorter.WorkerGate? gate = null, bool narrow = true, bool filters = true)
+    public static SearchOutcome? Search(ResultSetBuffer set, StoredPage[] pages, ResultView? view, string text, long fromRow, bool backward, int maxMatches, CancellationToken token, Func<bool>? stopped = null, int? workers = null, ViewSorter.WorkerGate? gate = null, bool narrow = true, bool filters = true, int? revision = null)
     {
         var columns = set.Wires.Count;
         using var pin = set.Pin();
@@ -97,7 +97,7 @@ internal static class ResultSearcher
         Narrowing? plan = null;
         try
         {
-            plan = narrow ? Narrowing.Plan(set, view, text, matchers, rows) : null;
+            plan = narrow ? Narrowing.Plan(set, view, text, matchers, rows, revision) : null;
             LastNarrowing = plan?.Repeated;
             var found = Search(set, pages, view, matchers, baseRows, rows, text, fromRow, backward, maxMatches, token, stopped, workers, gate, plan, filters);
             if (found is not null && plan is not null) found = plan.Finish(set, found);

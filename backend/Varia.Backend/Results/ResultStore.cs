@@ -773,11 +773,11 @@ internal sealed partial class ResultStore
 
     /// <summary>Keeps a view built for <paramref name="set"/>, whose order and overhead (<paramref name="charged"/> bytes) the
     /// caller has reserved from the set's budget: they are returned when the view goes. <paramref name="replaces"/> names a
-    /// view of the same set this one supersedes immediately; <paramref name="deferReplaces"/> names a view the caller will
-    /// close once its response commits (excluded from <see cref="MaxViewsPerResult"/> eviction meanwhile so a late cancel
-    /// leaves it intact). Past <see cref="MaxViewsPerResult"/> the set's oldest view goes. Throws RESULT_RELEASED, returning
-    /// the charge, when the set was released while the view was built.</summary>
-    public ResultView AddView(ResultSetBuffer set, int[] order, IReadOnlyList<ViewKey> keys, bool approximate, bool complete, long charged, uint? replaces, long baseRows = long.MaxValue, long[]? unitBlocks = null, uint? deferReplaces = null)
+    /// view of the same set this one supersedes immediately; when <paramref name="deferEviction"/> is true, replacement and
+    /// <see cref="MaxViewsPerResult"/> eviction are deferred to <see cref="CommitView"/> so a late cancel or unsent response
+    /// leaves every active view intact. Throws RESULT_RELEASED, returning the charge, when the set was released while the view
+    /// was built.</summary>
+    public ResultView AddView(ResultSetBuffer set, int[] order, IReadOnlyList<ViewKey> keys, bool approximate, bool complete, long charged, uint? replaces, long baseRows = long.MaxValue, long[]? unitBlocks = null, bool deferEviction = false)
     {
         List<ResultView> dropped = [];
         ResultView view;
@@ -795,18 +795,47 @@ internal sealed partial class ResultStore
                 Return(set.Budget, charged);
                 throw SqlService.RemoteRefused();
             }
-            if (replaces is { } old && views.TryGetValue(old, out var replaced) && replaced.Set == set && views.Remove(old)) dropped.Add(replaced);
-            var own = views.Values.Where(item => item.Set == set && item.ViewId != deferReplaces).OrderBy(item => item.ViewId).ToList();
-            for (var i = 0; i <= own.Count - MaxViewsPerResult; i++)
+            if (!deferEviction)
             {
-                views.Remove(own[i].ViewId);
-                dropped.Add(own[i]);
+                if (replaces is { } old && views.TryGetValue(old, out var replaced) && replaced.Set == set && views.Remove(old)) dropped.Add(replaced);
+                var own = views.Values.Where(item => item.Set == set).OrderBy(item => item.ViewId).ToList();
+                for (var i = 0; i <= own.Count - MaxViewsPerResult; i++)
+                {
+                    views.Remove(own[i].ViewId);
+                    dropped.Add(own[i]);
+                }
             }
             view = new ResultView(nextViewId++, set, order, keys, approximate, complete, charged, baseRows) { UnitBlocks = unitBlocks };
             views[view.ViewId] = view;
         }
         foreach (var item in dropped) Return(item.Set.Budget, item.Charged);
         return view;
+    }
+
+    /// <summary>Commits a deferred view created by <see cref="AddView"/>: verifies the result is still stored in memory
+    /// (otherwise throws RESULT_RELEASED or REMOTE_RESULT), closes <paramref name="replaces"/> when present, and trims
+    /// older views past <see cref="MaxViewsPerResult"/> without evicting <paramref name="viewId"/>.</summary>
+    public int CommitView(uint resultId, uint viewId, uint? replaces)
+    {
+        List<ResultView> dropped = [];
+        lock (gate)
+        {
+            if (!sets.TryGetValue(resultId, out var set) || set.IsReleased)
+                throw new RequestException("RESULT_RELEASED", "These results were closed. Execute the query again to see them.");
+            if (set.IsRemote)
+                throw SqlService.RemoteRefused();
+            if (replaces is { } old && old != viewId && views.TryGetValue(old, out var replaced) && replaced.Set == set && views.Remove(old))
+                dropped.Add(replaced);
+            var own = views.Values.Where(item => item.Set == set && item.ViewId != viewId).OrderBy(item => item.ViewId).ToList();
+            var keepOthers = views.ContainsKey(viewId) ? MaxViewsPerResult - 1 : MaxViewsPerResult;
+            for (var i = 0; i < own.Count - keepOthers; i++)
+            {
+                views.Remove(own[i].ViewId);
+                dropped.Add(own[i]);
+            }
+        }
+        foreach (var item in dropped) Return(item.Set.Budget, item.Charged);
+        return dropped.Count;
     }
 
     /// <summary>A view of <paramref name="resultId"/>, or null when there is none by that id for that result (closed,
@@ -910,31 +939,6 @@ internal sealed partial class ResultStore
             identities[set.ResultId] = identity;
         }
         if (replaced is not null) Return(set.Budget, replaced.Charged);
-    }
-
-    /// <summary>Installs <paramref name="identity"/> when its result is still stored in memory; otherwise returns its charge
-    /// without throwing (used on deferred response commit after <c>TrySettle</c>).</summary>
-    public bool TrySetIdentity(ResultIdentity identity)
-    {
-        var set = identity.Set;
-        ResultIdentity? replaced = null;
-        bool installed;
-        lock (gate)
-        {
-            if (!sets.ContainsKey(set.ResultId) || set.IsReleased || set.IsRemote)
-            {
-                installed = false;
-            }
-            else
-            {
-                identities.Remove(set.ResultId, out replaced);
-                identities[set.ResultId] = identity;
-                installed = true;
-            }
-        }
-        if (!installed) Return(set.Budget, identity.Charged);
-        else if (replaced is not null) Return(set.Budget, replaced.Charged);
-        return installed;
     }
 
     public ResultIdentity? FindIdentity(uint resultId)

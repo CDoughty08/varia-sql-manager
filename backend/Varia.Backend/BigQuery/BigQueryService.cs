@@ -290,8 +290,12 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
     /// Results stay readable after a disconnect, as SQL Server's do.</summary>
     public bool Disconnect(string connectionId)
     {
+        if (!connections.TryRemove(connectionId, out var connection))
+        {
+            propertiesRunning.Forget(connectionId);
+            return false;
+        }
         propertiesRunning.Forget(connectionId);
-        if (!connections.TryRemove(connectionId, out var connection)) return false;
         ForgetSessions(connection);
         connection.Dispose();
         return true;
@@ -302,8 +306,12 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
     /// job. FailedAborts counts the ends that failed, each kept for one retry.</summary>
     public async Task<DisconnectResult> DisconnectAsync(string connectionId, CancellationToken token)
     {
+        if (!connections.TryRemove(connectionId, out var connection))
+        {
+            propertiesRunning.Forget(connectionId);
+            return new(false);
+        }
         propertiesRunning.Forget(connectionId);
-        if (!connections.TryRemove(connectionId, out var connection)) return new(false);
         var lease = connection.Lease();
         var idle = ForgetSessions(connection);
         connection.Dispose();
@@ -615,7 +623,7 @@ internal sealed partial class BigQueryService(BigQueryEnvironment environment) :
     {
         // A pending abort ends with the backend: its session is left to expire (docs/bigquery.md, Sessions).
         stopping.Cancel();
-        propertiesRunning.ForgetAll();
         foreach (var id in connections.Keys) Disconnect(id);
+        propertiesRunning.ForgetAll();
     }
 }

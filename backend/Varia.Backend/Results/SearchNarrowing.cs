@@ -101,7 +101,7 @@ internal static class SearchNarrowing
 /// again (<see cref="SearchNarrowing.Recheck"/>). <c>Approximate</c> is the search's own; <c>Elsewhere</c> whether a
 /// truncated cell did not match in a row with neither bit, which a narrowed search never reads but whose answer it must
 /// still report. Never changed once kept; charged to the result's budget as spare memory (<see cref="Bytes"/>).</summary>
-internal sealed class SearchMemo(string text, uint viewId, long rows, SearchNarrowing.Kind[] kinds, SearchNarrowing.Needs[] needs, string?[] folds, ulong[] matched, ulong[] recheck, bool approximate, bool elsewhere, long bytes)
+internal sealed class SearchMemo(string text, uint viewId, long rows, SearchNarrowing.Kind[] kinds, SearchNarrowing.Needs[] needs, string?[] folds, ulong[] matched, ulong[] recheck, bool approximate, bool elsewhere, long bytes, int revision = 0)
 {
     public string Text { get; } = text;
     public uint ViewId { get; } = viewId;
@@ -116,6 +116,8 @@ internal sealed class SearchMemo(string text, uint viewId, long rows, SearchNarr
     public bool Approximate { get; } = approximate;
     public bool Elsewhere { get; } = elsewhere;
     public long Bytes { get; } = bytes;
+    /// <summary>The <see cref="ResultSetBuffer.Revision"/> the memo was built from; a demote/promote revision change rejects it.</summary>
+    public int Revision { get; } = revision;
 
     /// <summary>What a memo of <paramref name="rows"/> positions costs: two bits a position, its text, its columns' folds
     /// (<paramref name="foldLength"/> characters in all: a fold can be longer than its text) and its bookkeeping.</summary>
@@ -133,6 +135,7 @@ internal sealed class Narrowing
 {
     private readonly string text;
     private readonly uint viewId;
+    private readonly int revision;
     private readonly long rows, covered, reserved;
     private readonly SearchNarrowing.Kind[] kinds;
     private readonly string?[] folds;
@@ -157,10 +160,11 @@ internal sealed class Narrowing
     /// <summary>How this search used the last one: null read every row, false narrowed from a shorter text, true repeated it.</summary>
     public bool? Repeated { get; }
 
-    private Narrowing(string text, uint viewId, long rows, SearchNarrowing.Kind[] kinds, string?[] folds, ResultSearcher.Matcher?[] matchers, SearchMemo? from, bool repeated, long reserved)
+    private Narrowing(string text, uint viewId, int revision, long rows, SearchNarrowing.Kind[] kinds, string?[] folds, ResultSearcher.Matcher?[] matchers, SearchMemo? from, bool repeated, long reserved)
     {
         this.text = text;
         this.viewId = viewId;
+        this.revision = revision;
         this.rows = rows;
         this.kinds = kinds;
         this.folds = folds;
@@ -191,8 +195,9 @@ internal sealed class Narrowing
 
     /// <summary>The plan for a search of <paramref name="text"/> over <paramref name="rows"/> positions of
     /// <paramref name="view"/> (base order when null), or null when it can neither narrow nor keep a memo.</summary>
-    public static Narrowing? Plan(ResultSetBuffer set, ResultView? view, string text, ResultSearcher.Matcher?[] matchers, long rows)
+    public static Narrowing? Plan(ResultSetBuffer set, ResultView? view, string text, ResultSearcher.Matcher?[] matchers, long rows, int? expectedRevision = null)
     {
+        var rev = expectedRevision ?? set.Revision;
         var kinds = new SearchNarrowing.Kind[matchers.Length];
         var folds = new string?[matchers.Length];
         for (var c = 0; c < matchers.Length; c++)
@@ -203,9 +208,9 @@ internal sealed class Narrowing
         var viewId = view?.ViewId ?? 0;
         SearchMemo? from = null;
         var repeated = false;
-        // The memo is the same view's (ids are never reused) over no more positions than this search reads: base order only
-        // grows, and a view never changes.
-        if (set.SearchMemo is { } memo && memo.ViewId == viewId && memo.Rows <= rows)
+        // The memo is the same view's and revision's (ids are never reused) over no more positions than this search reads:
+        // base order only grows, and a view never changes.
+        if (set.SearchMemo is { } memo && memo.Revision == rev && memo.ViewId == viewId && memo.Rows <= rows)
         {
             if (memo.Text == text && memo.Kinds.AsSpan().SequenceEqual(kinds)) { from = memo; repeated = true; }
             else if (SearchNarrowing.Extends(memo.Text, memo.Kinds, memo.Needs, memo.Folds, text, kinds, folds, memo.Elsewhere)) from = memo;
@@ -217,7 +222,7 @@ internal sealed class Narrowing
         if (from is null && reserved == 0) return null;
         // Narrowing, most rows read pass the pre-check: it keeps running, as its answer is what rules rows out.
         if (from is not null) foreach (var matcher in matchers) if (matcher is ResultSearcher.CultureMatcher culture) culture.KeepPrechecking = true;
-        try { return new Narrowing(text, viewId, rows, kinds, folds, matchers, from, repeated, reserved); }
+        try { return new Narrowing(text, viewId, rev, rows, kinds, folds, matchers, from, repeated, reserved); }
         catch
         {
             // The plan never reached the search's finally, so its room goes back here.
@@ -263,7 +268,7 @@ internal sealed class Narrowing
             // The rows passed over stay ruled out under the last memo's rules, so what they need carries on.
             var needs = new SearchNarrowing.Needs[matchers.Length];
             for (var c = 0; c < needs.Length; c++) needs[c] = (matchers[c]?.Needs ?? 0) | (from?.Needs[c] ?? 0);
-            set.KeepSearchMemo(new SearchMemo(text, viewId, rows, kinds, needs, folds, keepMatches, keepRechecks, outcome.Approximate, Elsewhere, reserved));
+            set.KeepSearchMemo(new SearchMemo(text, viewId, rows, kinds, needs, folds, keepMatches, keepRechecks, outcome.Approximate, Elsewhere, reserved, revision));
             kept = true;
         }
         return outcome;

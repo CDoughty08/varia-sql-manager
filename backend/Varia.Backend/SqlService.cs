@@ -483,6 +483,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     /// pooled connection is recorded only for freeing a database.</summary>
     private sealed record Owner(string ConnectionId, bool Pooled, string? PrincipalId)
     {
+        private readonly Lock cleanupGate = new();
         private int opening;
         private int abandoned;
         private int own;
@@ -494,8 +495,13 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         internal Task GetOrStartRejectedCleanup(Func<Task> start)
         {
             if (Volatile.Read(ref rejectedCleanup) is { } existing) return existing;
-            var started = start();
-            return Interlocked.CompareExchange(ref rejectedCleanup, started, null) ?? started;
+            lock (cleanupGate)
+            {
+                if (rejectedCleanup is { } locked) return locked;
+                var started = start();
+                Volatile.Write(ref rejectedCleanup, started);
+                return started;
+            }
         }
     }
 
@@ -2544,19 +2550,21 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         // A filtered view keeps only its rows' order (and a diff's, their running totals).
         var charged = 4L * built.Order.Length + ResultStore.ViewOverhead + (unitBlocks is null ? 0 : 8L * unitBlocks.Length);
         store.Return(set.Budget, working + kept - charged);
-        // Under a protocol request, keep args.Replaces alive until TrySettle wins so a late cancel or unsent response never
-        // destroys the grid's active view or leaks the new view's budget.
+        // Under a protocol request, keep args.Replaces and existing views alive until TrySettle wins so a late cancel or unsent
+        // response never destroys the grid's active views or leaks the new view's budget.
         var view = store.AddView(set, built.Order, keys, built.Approximate, complete, charged,
             replaces: context is null ? args.Replaces : null, rows, unitBlocks,
-            deferReplaces: context is not null ? args.Replaces : null);
+            deferEviction: context is not null);
         if (context is not null)
         {
             var settled = 0;
-            context.Committed = () =>
+            var evicted = 0;
+            context.BeforeSettle = () =>
             {
-                if (Interlocked.Exchange(ref settled, 1) == 0 && args.Replaces is { } old && store.CloseViews(args.ResultId, [old]) > 0)
-                    ReportMemory();
+                if (Interlocked.Exchange(ref settled, 1) == 0)
+                    evicted = store.CommitView(args.ResultId, view.ViewId, args.Replaces);
             };
+            context.Committed = () => { if (evicted > 0) ReportMemory(); };
             context.Unsent = context.Dropped = () =>
             {
                 if (Interlocked.Exchange(ref settled, 1) == 0 && store.CloseViews(args.ResultId, [view.ViewId]) > 0)
@@ -2676,7 +2684,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         // A packed result is read fused, never unpacked whole: in page order through a view far from its pages' (a sort),
         // each row placed at its view position (ResultSearcher.ByPages); in base order or near it, row by row.
         var stopped = ResultSearcher.Stopped(store, set, view);
-        var found = await LowMemoryAware(Task.Run(() => ResultSearcher.Search(set, pages, view, args.Text, args.FromRow, args.Backward, args.MaxMatches, token, stopped), token), ResultSearcher.TooLarge);
+        var found = await LowMemoryAware(Task.Run(() => ResultSearcher.Search(set, pages, view, args.Text, args.FromRow, args.Backward, args.MaxMatches, token, stopped, revision: revision), token), ResultSearcher.TooLarge);
         // A release can also come between FindView and the snapshot (which it empties): the search then answers no outcome.
         if (set.IsReleased) throw Unavailable(args.ResultId);
         // Switched to windowed under the search (and perhaps back): its pages were the older revision's.
@@ -2907,14 +2915,12 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         else
         {
             var settled = 0;
-            context.Committed = () =>
+            context.BeforeSettle = () =>
             {
                 if (Interlocked.Exchange(ref settled, 1) == 0)
-                {
-                    store.TrySetIdentity(identity);
-                    ReportMemory();
-                }
+                    store.SetIdentity(identity);
             };
+            context.Committed = ReportMemory;
             context.Unsent = context.Dropped = () =>
             {
                 if (Interlocked.Exchange(ref settled, 1) == 0)
