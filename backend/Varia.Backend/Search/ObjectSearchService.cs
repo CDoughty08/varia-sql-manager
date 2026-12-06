@@ -77,6 +77,33 @@ internal sealed partial class ObjectSearchService : IDisposable
     /// <summary>The code of a database whose objects the index keeps without their columns, indexes, statistics and parameters,
     /// which would have taken it past the objects per connection limit. It still counts as indexed (objectIndexCodes).</summary>
     public const string ChildrenLeftOut = "CHILDREN_LEFT_OUT";
+    /// <summary>The code of an online database excluded from bulk indexing because AUTO_CLOSE is enabled.</summary>
+    public const string AutoCloseSkipCode = "AUTO_CLOSE";
+    /// <summary>The code of an online database excluded from bulk indexing because user_access is SINGLE_USER.</summary>
+    public const string SingleUserSkipCode = "SINGLE_USER";
+
+    /// <summary>An online database skipped during bulk listing because AUTO_CLOSE is on or access is SINGLE_USER.</summary>
+    internal readonly record struct ExcludedDatabase(string Name, bool AutoClose, bool SingleUser);
+    /// <summary>The bulk-indexable and excluded online databases returned by one <see cref="ListAsync"/> batch.</summary>
+    internal readonly record struct DatabaseListing(List<string> Names, List<ExcludedDatabase> Excluded);
+
+    internal static ObjectIndexSkip ExcludedSkip(ExcludedDatabase db) =>
+        db.SingleUser && db.AutoClose
+            ? new(db.Name, SingleUserSkipCode, "Skipped during bulk indexing because the database is in SINGLE_USER mode with AUTO_CLOSE enabled. Refresh the database in Object Explorer to index it.")
+            : db.SingleUser
+                ? new(db.Name, SingleUserSkipCode, "Skipped during bulk indexing because the database is in SINGLE_USER mode. Refresh the database in Object Explorer to index it.")
+                : new(db.Name, AutoCloseSkipCode, "Skipped during bulk indexing because AUTO_CLOSE is enabled. Refresh the database in Object Explorer to index it.");
+
+    private static Dictionary<string, int> BuildSkipOrder(IReadOnlyList<string> names, IReadOnlyList<ExcludedDatabase> excluded)
+    {
+        var all = new List<string>(names.Count + excluded.Count);
+        all.AddRange(names);
+        foreach (var ex in excluded) all.Add(ex.Name);
+        all.Sort(StringComparer.Ordinal);
+        var order = new Dictionary<string, int>(all.Count, StringComparer.Ordinal);
+        for (var i = 0; i < all.Count; i++) order.TryAdd(all[i], i);
+        return order;
+    }
 
     /// <summary>One connection's index and its build.</summary>
     private sealed partial class State(string connectionId, StringPool pool, ResourceCatalog resources, IndexLedger ledger, IndexNamesCapTracker namesCap)
@@ -712,15 +739,24 @@ internal sealed partial class ObjectSearchService : IDisposable
         }
         try
         {
-            var names = SqlListDatabasesForChecks is { } fakeList
-                ? await fakeList(args.ConnectionId, source.Token)
-                : await ListAsync(args.ConnectionId, source.Token);
+            var listing = await ListDatabasesAsync(args.ConnectionId, source.Token);
+            var names = listing.Names;
+            var excluded = listing.Excluded;
             var listed = names.ToHashSet(StringComparer.Ordinal);
+            var excludedMap = new Dictionary<string, ExcludedDatabase>(excluded.Count, StringComparer.Ordinal);
+            foreach (var ex in excluded) excludedMap[ex.Name] = ex;
+            var skipOrder = BuildSkipOrder(names, excluded);
             lock (state.Gate)
             {
                 state.Databases = names.Count;
                 state.Ledger.List(names);
-                if (ReferenceEquals(state.Build, source)) { state.Listed = listed; state.ListedDone = true; PruneLocked(state); }
+                foreach (var ex in excluded)
+                {
+                    var skip = ExcludedSkip(ex);
+                    state.Skipped.Add(skipOrder[ex.Name], skip);
+                    state.Ledger.Done(ex.Name, skip);
+                }
+                if (ReferenceEquals(state.Build, source)) { state.Listed = listed; state.Excluded = excludedMap; state.ListedDone = true; PruneLocked(state); }
                 foreach (var gone in state.SqlStale.Keys.Concat(state.Due.Keys).Where(key => key.Length > 0 && !listed.Contains(key)).ToList())
                 {
                     state.SqlStale.Remove(gone);
@@ -802,7 +838,7 @@ internal sealed partial class ObjectSearchService : IDisposable
                 lock (state.Gate)
                 {
                     if (skip is null or { Code: ChildrenLeftOut }) state.Indexed++;
-                    if (skip is not null) state.Skipped.Add(at, skip);
+                    if (skip is not null) state.Skipped.Add(skipOrder.GetValueOrDefault(names[at], at), skip);
                     state.Ledger.Done(names[at], skip);
                     PulseLocked(state);
                 }
@@ -869,16 +905,35 @@ internal sealed partial class ObjectSearchService : IDisposable
         // A new search on the same tab releases any earlier live cold scan on that tab immediately.
         if (isTabSurface) coldSearches.CloseSurface(args.ConnectionId, args.Surface!);
         if (!states.TryGetValue(args.ConnectionId, out var state)) return new([], 0, false, 0, new("none", 0, 0, 0, 0, 0, [], true, Provider: bigQuery ? Providers.BigQuery : null, Projects: bigQuery ? 0 : null));
-        // A unit the search reads that was checked longer ago than its threshold is due: the status names a new mark, and the
-        // renderer asks one check for it, while this search answers from what is held.
-        lock (state.Gate) DueOnUseLocked(state, args.Database, args.Project, args.Dataset);
-        var status = Status(state);
         var (matcher, problem) = SearchMatcher.Create(query.Text, query.CaseSensitive, query.WholeWord, query.Regex, Limits.MatchTimeout);
-        if (matcher is null) return new([], 0, false, 0, status, problem);
+        var priorityDbs = !bigQuery ? host.PriorityDatabases(args.ConnectionId) : [];
+        if (matcher is null)
+        {
+            lock (state.Gate) DueOnUseLocked(state, args.Database, args.Project, args.Dataset, null, priorityDbs);
+            return new([], 0, false, 0, Status(state), problem);
+        }
         try
         {
             var report = new HotSearchReport();
-            var result = IndexSearch.Run(state.Index, query, matcher, Limits, status, token, ledger, report: report, stampPatchKeys: isTabSurface);
+            var placeholderStatus = new ObjectIndexStatus("none", 0, 0, 0, 0, 0, [], true);
+            var result = IndexSearch.Run(state.Index, query, matcher, Limits, placeholderStatus, token, ledger, report: report, stampPatchKeys: isTabSurface);
+            List<string>? hitDatabases = null;
+            if (!bigQuery && args.Database is null && result.Hits.Count > 0)
+            {
+                var seenDbs = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var hit in result.Hits)
+                    if (hit.Object.Database is { Length: > 0 } db && seenDbs.Add(db))
+                        (hitDatabases ??= []).Add(db);
+            }
+            // A unit the search reads that was checked longer ago than its threshold is due: the status names a new mark, and the
+            // renderer asks one check for it, while this search answers from what is held. Hit and active databases rank first.
+            lock (state.Gate)
+            {
+                if (!bigQuery && args.Database is null) state.LastHitDatabases = hitDatabases ?? [];
+                DueOnUseLocked(state, args.Database, args.Project, args.Dataset, hitDatabases, priorityDbs);
+            }
+            var status = Status(state);
+            result = result with { Index = status };
             ObjectSearchColdState? cold = null;
             if (isTabSurface && state.Index.Sink is { } sink && Store.Saves)
             {
@@ -889,7 +944,11 @@ internal sealed partial class ObjectSearchService : IDisposable
             Finish(build: false, result.ElapsedMs);
             return result;
         }
-        catch (System.Text.RegularExpressions.RegexMatchTimeoutException) { return new([], 0, true, 0, status, "The regular expression took too long on one definition."); }
+        catch (System.Text.RegularExpressions.RegexMatchTimeoutException)
+        {
+            lock (state.Gate) DueOnUseLocked(state, args.Database, args.Project, args.Dataset, null, priorityDbs);
+            return new([], 0, true, 0, Status(state), "The regular expression took too long on one definition.");
+        }
     }
 
     /// <summary>explorer.search.more: fetches the next bounded batch of on-disk hits and patches for a live Search Objects cold scan.</summary>
@@ -1357,22 +1416,42 @@ internal sealed partial class ObjectSearchService : IDisposable
         try { command.Cancel(); } catch (Exception error) when (error is InvalidOperationException or SqlException) { /* Best effort: the reader then drains. */ }
     }
 
-    private async Task<List<string>> ListAsync(string connectionId, CancellationToken token)
+    private async Task<DatabaseListing> ListDatabasesAsync(string connectionId, CancellationToken token)
+    {
+        if (SqlListDatabasesForChecks is { } fakeList)
+        {
+            var fakeNames = await fakeList(connectionId, token);
+            var fakeExcluded = SqlListExcludedForChecks is { } fakeEx ? await fakeEx(connectionId, token) : [];
+            return new(fakeNames, fakeExcluded);
+        }
+        return await ListAsync(connectionId, token);
+    }
+
+    private async Task<DatabaseListing> ListAsync(string connectionId, CancellationToken token)
     {
         await using var connection = host.Connection(connectionId, null);
         await host.OpenAsync(connection, token);
         await using var command = connection.CreateCommand();
         command.CommandTimeout = 0;
-        command.CommandText = ObjectSearchSql.Prologue + ObjectSearchSql.Databases;
+        command.CommandText = ObjectSearchSql.Prologue + ObjectSearchSql.Databases + "\n" + ObjectSearchSql.ExcludedDatabases;
         await using var reader = await command.ExecuteReaderAsync(token);
         var names = new List<string>();
         while (await reader.ReadAsync(token)) names.Add(reader.GetString(0));
-        return names;
+        var excluded = new List<ExcludedDatabase>();
+        if (await reader.NextResultAsync(token))
+        {
+            while (await reader.ReadAsync(token))
+                excluded.Add(new(reader.GetString(0), reader.GetBoolean(1), reader.GetByte(2) == 1));
+        }
+        return new(names, excluded);
     }
 
     /// <summary>Optional offline test seam replacing <see cref="ListAsync"/> (and skipping live server/agent/resource queries)
     /// while exercising the full <c>IndexAsync</c> -&gt; <c>PrepareSqlStartupPlanAsync</c> -&gt; <c>ReloadAsync</c> path.</summary>
     internal Func<string, CancellationToken, Task<List<string>>>? SqlListDatabasesForChecks { get; set; }
+
+    /// <summary>Optional offline test seam supplying excluded AUTO_CLOSE / SINGLE_USER databases alongside <see cref="SqlListDatabasesForChecks"/>.</summary>
+    internal Func<string, CancellationToken, Task<List<ExcludedDatabase>>>? SqlListExcludedForChecks { get; set; }
 
     /// <summary>Optional offline test seam inside <see cref="ReadOnceAsync"/> (replaces the SQL Server connection/batch read
     /// while exercising the full <c>ReadSingleSqlUnitAsync</c> -&gt; <c>ReadAsync</c> -&gt; <c>ReadOnceAsync</c> -&gt; <c>Put</c> path).</summary>

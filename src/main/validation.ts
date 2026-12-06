@@ -306,7 +306,9 @@ export const indexStoreConfigureSchema = z.object({
   limitMiB: z.number().int().min(objectSearchLimits.store.diskMiB.min).max(objectSearchLimits.store.diskMiB.max),
   key: z.base64().length(objectSearchLimits.store.keyChars).refine(value => Buffer.from(value, 'base64').length === 32, 'The key is 32 bytes.').optional(),
   /** Main made a new key because the old one could no longer be read: the saved indexes were reset. */
-  keyReset: z.literal(true).optional()
+  keyReset: z.literal(true).optional(),
+  /** Legacy `userData/SearchIndex` folder to clean up safely under `IndexDbLock` when the default store moved to the OS cache root. */
+  legacyFolder: z.string().min(1).max(objectSearchLimits.store.folderChars).refine(value => !value.includes('\0'), 'The legacy folder holds no NUL.').optional()
 }).strict().refine(value => (value.key !== undefined) === (value.mode === 'encrypted' || value.mode === 'clearText'), 'A key comes exactly with a mode that saves.')
   .refine(value => value.keyReset === undefined || value.mode === 'encrypted', 'A key reset comes only with an encrypted store.')
 /** Whether the system has a key store, as main tells the page (varia:index-store-storage). */

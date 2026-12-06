@@ -84,14 +84,22 @@ internal sealed class PackedText : IEquatable<PackedText>
         return new PackedText(frame, length, byteLength);
     }
 
-    /// <summary>The text, unpacked into <paramref name="scratch"/>'s buffers (grown as needed): valid until the scratch is used again.</summary>
-    public ReadOnlySpan<char> Unpack(Scratch scratch)
+    /// <summary>The text's UTF-8 bytes, unpacked into <paramref name="scratch"/>'s byte buffer (grown as needed) without UTF-16
+    /// transcoding: valid until the scratch is used again.</summary>
+    public ReadOnlySpan<byte> UnpackUtf8(Scratch scratch)
     {
         scratch.Unpacked += Length;
         var bytes = scratch.Bytes(ByteLength);
         if (!ZstandardDecoder.TryDecompress(frame, bytes, out var written) || written != ByteLength) throw new InvalidDataException("A packed definition did not unpack.");
+        return bytes.AsSpan(0, written);
+    }
+
+    /// <summary>The text, unpacked into <paramref name="scratch"/>'s buffers (grown as needed): valid until the scratch is used again.</summary>
+    public ReadOnlySpan<char> Unpack(Scratch scratch)
+    {
+        var utf8 = UnpackUtf8(scratch);
         var chars = scratch.Chars(Length);
-        var decoded = Encoding.UTF8.GetChars(bytes.AsSpan(0, written), chars);
+        var decoded = Encoding.UTF8.GetChars(utf8, chars);
         return chars.AsSpan(0, decoded);
     }
 
@@ -112,6 +120,8 @@ internal sealed class PackedText : IEquatable<PackedText>
 
         private byte[] bytes = [];
         private char[] chars = [];
+
+        internal int CharsCapacity => chars.Length;
 
         public byte[] Bytes(int length) => bytes.Length >= length ? bytes : bytes = new byte[Math.Max(length, Math.Min(2 * bytes.Length, Array.MaxLength))];
         public char[] Chars(int length) => chars.Length >= length ? chars : chars = new char[Math.Max(length, Math.Min(2 * chars.Length, Array.MaxLength))];

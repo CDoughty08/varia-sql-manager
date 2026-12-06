@@ -410,9 +410,11 @@ Notes:
    read (`SettingsStore.onDidLoad`). A failed request is not re-sent: a value set while it was in flight, the generation's
    recovery from unresponsive, the next change or the next launch sends a new one.
 
-4. `explorer.indexStore.configure { mode, folder, limitMiB, key? }`: how the saved Search Objects index stands
-   (docs/object-search.md, Saved index). `mode` is `encrypted`, `clearText`, `disabled` or `noKeyStore`; `folder` is a
-   full path of at most 2,048 characters whose last part is `SearchIndex`; `limitMiB` is 64 to 262,144; `key` is 32
+4. `explorer.indexStore.configure { mode, folder, limitMiB, key?, keyReset?, legacyFolder? }`: how the saved Search Objects index stands
+   (docs/object-search.md, Saved index). `mode` is `encrypted`, `clearText`, `disabled` or `noKeyStore`; `folder` (and
+   optional `legacyFolder`, when the default store moved from `userData/SearchIndex` to the OS cache root so the backend
+   can clean up an unlocked legacy store under `IndexDbLock`) is a full path of at most 2,048 characters whose last part
+   is `SearchIndex`; `limitMiB` is 64 to 262,144; `key` is 32
    bytes in base64 (44 characters), present exactly when the mode is `encrypted` (the files' key) or `clearText` (a
    value that only names files). Anything else is `INVALID_PARAMS`, checked in zod (`indexStoreConfigureSchema`) and in
    C# (`IndexStore.Configure`). It answers the store's status `{ mode, files, bytes, limitBytes, keyReset?, pagesBytes?, fileBytes? }`, where `mode` may
