@@ -26,7 +26,7 @@ internal sealed class QuerySession(string connectionId, SqlConnection connection
         GateTaken?.Invoke();
         if (Volatile.Read(ref closed) == 0) return true;
         // A Close() that ran while this entrant held the gate left the connection to whoever holds it, which is this entrant.
-        try { Connection.Dispose(); }
+        try { if (!ConnectionFailures.HasPendingAbandonedOpen(Connection)) Connection.Dispose(); }
         finally { gate.Release(); }
         throw new RequestException("SESSION_CLOSED", "This query session was closed. Execute again to open a new session.");
     }
@@ -42,7 +42,7 @@ internal sealed class QuerySession(string connectionId, SqlConnection connection
         Interlocked.Exchange(ref closed, 1);
         // An active command owns the connection until it observes cancellation and exits.
         if (!gate.Wait(0)) return;
-        try { Connection.Dispose(); }
+        try { if (!ConnectionFailures.HasPendingAbandonedOpen(Connection)) Connection.Dispose(); }
         finally { gate.Release(); }
     }
 }

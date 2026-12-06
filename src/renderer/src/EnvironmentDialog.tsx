@@ -80,7 +80,7 @@ export default function EnvironmentDialog({ connectionId, onClose }: { readonly 
     if (event.key === 'Escape' && !busy) { event.preventDefault(); event.stopPropagation(); close() }
   }
   const server = connection ? connection.displayName ? `${connection.displayName} (${connection.server})` : connection.server : ''
-  return <div className="modal-backdrop"><form ref={form} className="connection-modal environment-dialog" role="dialog" aria-modal="true" aria-labelledby="environment-title" aria-describedby="environment-server" noValidate
+  return <div className="modal-backdrop"><form ref={form} className="connection-modal environment-dialog" role="dialog" aria-modal="true" aria-labelledby="environment-title" aria-describedby="environment-server" noValidate tabIndex={-1}
     onSubmit={event => { event.preventDefault(); void ok() }} onKeyDown={keyDown}>
     <div className="connection-heading"><h2 id="environment-title">Connection Environment</h2><button type="button" className="icon-button" aria-label="Close Connection Environment" disabled={busy} onClick={close}><Icon name="close" /></button></div>
     <div className="connection-scroll">

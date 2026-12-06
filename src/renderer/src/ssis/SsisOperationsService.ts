@@ -122,6 +122,7 @@ export interface SsisOperationsServiceOptions extends CustomDocumentTargetOption
 
 export const operationsText = {
   stopQuestion: (name: string) => `Stop ${name}? It stops after its current work.`,
+  stoppingOperation: (id: number) => `Stopping operation ${id}…`,
   stopSent: (id: number) => `Stop Operation sent for operation ${id}. The catalog shows it Stopping until it ends.`,
   stopFailed: (message: string) => `Stop Operation failed: ${message}`,
   notStoppable: (id: number) => `Operation ${id} cannot be stopped: only an execution or validation that is running or pending can be.`,
@@ -197,10 +198,14 @@ export function emptyDetail(filters: SsisOperationsFilters): string {
  * was created and never started) is information, as SSMS's message box is, never a failure.
  */
 export function stopNotice(operation: SelectedOperation, result: ApiResult<SsisExecuteResult>): SsisOperationsNotice {
-  if (!result.ok) return { tone: 'error', text: operationsText.stopFailed(result.error), code: result.code }
+  if (!result.ok) {
+    return result.code === 'CANCELLED'
+      ? { tone: 'info', text: result.error, code: result.code }
+      : { tone: 'error', text: operationsText.stopFailed(result.error), code: result.code }
+  }
   const error = result.value.error
   if (!error) return { tone: 'info', text: operationsText.stopSent(operation.id) }
-  return error.code === 'ALREADY_FINAL' || error.code === 'NOT_STARTED'
+  return error.code === 'ALREADY_FINAL' || error.code === 'NOT_STARTED' || error.code === 'CANCELLED'
     ? { tone: 'info', text: error.message, code: error.code }
     : { tone: 'error', text: operationsText.stopFailed(error.message), code: error.code }
 }
@@ -224,7 +229,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   private readonly execGridStates = new Map<string, LiveGridState>()
   private readonly gridStates = new Map<string, LiveGridState>()
   private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; reading?: Promise<void> }>()
-  private readonly stopRequests = new Map<string, Set<string>>()
+  private readonly stopRequests = new Map<string, Map<number, string>>()
   private readonly watches = new Map<string, () => void>()
   private readonly contextStore = new (class extends SnapshotStore<SsisOperationsContextState> { set(value: SsisOperationsContextState) { this.publish(value) } clear() { this.clearListeners() } })({ byDocument: {} })
   private refreshSeconds: number
@@ -682,11 +687,15 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       const connectionId = this.options.documents.get(state.id)?.connectionId
       if (connectionId !== state.connectionId) {
         this.closeLiveExecution(state.id)
+        this.stopRequests.delete(state.id)
         this.patch(state.id, { connectionId, selected: undefined, confirm: undefined, stopping: [], liveExecution: undefined })
         // A Reconnect: the shown page reads again on the new connection (its kept read was the old one's).
         this.show(state.id)
       }
-      else if (!this.live(state.id) && (state.selected || state.confirm || state.stopping.length)) this.patch(state.id, { selected: undefined, confirm: undefined, stopping: [] })
+      else if (!this.live(state.id) && (state.selected || state.confirm || state.stopping.length)) {
+        this.stopRequests.delete(state.id)
+        this.patch(state.id, { selected: undefined, confirm: undefined, stopping: [] })
+      }
       // A lost connection ends the pages' reads; they keep what they showed.
       if (!this.live(state.id)) {
         this.closeLiveExecution(state.id)
@@ -853,6 +862,19 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     this.options.focus?.(id)
   }
 
+  /** Whether an in-flight Stop Operation request for `operationId` can be cancelled from the UI. */
+  canCancelStop(id: string | undefined, operationId: number): boolean {
+    if (id === undefined || this.disposed) return false
+    return !!this.stopRequests.get(id)?.has(operationId)
+  }
+
+  /** Cancels an in-flight Stop Operation request waiting on SSISDB locks; the backend answers with what happened. */
+  cancelStop(id: string, operationId: number): void {
+    if (this.disposed) return
+    const requestId = this.stopRequests.get(id)?.get(operationId)
+    if (requestId) this.cancel([requestId])
+  }
+
   private async stop(id: string, operation: SelectedOperation): Promise<void> {
     const state = this.get(id)
     if (!state?.connectionId || !this.live(id) || state.stopping.includes(operation.id)) return
@@ -860,8 +882,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const generation = this.options.connections.getSnapshot().find(connection => connection.id === connectionId)?.generation
     const requestId = this.newId()
     let requests = this.stopRequests.get(id)
-    if (!requests) this.stopRequests.set(id, requests = new Set())
-    requests.add(requestId)
+    if (!requests) this.stopRequests.set(id, requests = new Map())
+    requests.set(operation.id, requestId)
     this.patch(id, { stopping: [...state.stopping, operation.id], notice: undefined })
     let result: ApiResult<SsisExecuteResult>
     try {
@@ -869,9 +891,11 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     } catch (failure) {
       result = { ok: false, error: failure instanceof Error ? failure.message : String(failure), code: 'BACKEND_ERROR' }
     }
-    requests.delete(requestId)
+    const active = this.stopRequests.get(id) === requests && requests.get(operation.id) === requestId
+    if (requests.get(operation.id) === requestId) requests.delete(operation.id)
+    if (requests.size === 0 && this.stopRequests.get(id) === requests) this.stopRequests.delete(id)
     const now = this.get(id)
-    if (!now || this.stopRequests.get(id) !== requests || now.connectionId !== connectionId || this.options.documents.get(id)?.targetId !== targetId
+    if (!now || !active || now.connectionId !== connectionId || this.options.documents.get(id)?.targetId !== targetId
       || this.options.connections.getSnapshot().find(connection => connection.id === connectionId)?.generation !== generation || !this.live(id)) return
     this.patch(id, { stopping: now.stopping.filter(item => item !== operation.id), notice: stopNotice(operation, result) })
     // The row turns Stopping, then Canceled, on its own from the live view; reading it now shows the change at once.
@@ -933,8 +957,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   dispose(): void {
     if (this.disposed) return
     // The app is closing: stops still on their way are withdrawn rather than left behind with nothing to say how they ended.
-    const requests = [...this.stopRequests.values()].flatMap(set => [...set])
-    if (requests.length) void this.options.api.cancelSsis(requests).catch(onUnexpectedError)
+    const requests = [...this.stopRequests.values()].flatMap(map => [...map.values()])
+    if (requests.length) this.cancel(requests)
     for (const id of Object.keys(this.getSnapshot().documents)) this.closed(id)
     this.disposed = true
     this.targetBindings.clear()
@@ -958,6 +982,11 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   private put(state: SsisOperationsState): void {
     this.publish({ documents: { ...this.getSnapshot().documents, [state.id]: state } })
     this.publishContext()
+  }
+  private cancel(ids: readonly string[]): void {
+    for (let start = 0; start < ids.length; start += ssisLimits.cancelIds) {
+      try { void this.options.api.cancelSsis(ids.slice(start, start + ssisLimits.cancelIds)).then(result => { if (!result.ok) onUnexpectedError(new Error(result.error)) }, onUnexpectedError) } catch (failure) { onUnexpectedError(failure) }
+    }
   }
   private publishContext(): void {
     const byDocument: Record<string, SsisOperationsKeys> = {}

@@ -77,7 +77,7 @@ function DependenciesForm({ open }: { open: OpenDependencies }) {
     event.preventDefault()
     event.stopPropagation()
   }
-  return <div className="modal-backdrop"><div className="connection-modal dependencies-dialog" role="dialog" aria-modal="true" aria-labelledby="dependencies-title" onKeyDown={formKeys}>
+  return <div className="modal-backdrop"><div className="connection-modal dependencies-dialog" role="dialog" aria-modal="true" aria-labelledby="dependencies-title" tabIndex={-1} onKeyDown={formKeys}>
     <div className="connection-heading"><h2 id="dependencies-title">Object Dependencies – {name}</h2>
       <button type="button" className="icon-button" aria-label="Close Object Dependencies" onClick={close}><Icon name="close" /></button></div>
     <div className="connection-scroll dependencies-body">

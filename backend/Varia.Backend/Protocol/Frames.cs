@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 
 namespace Varia.Backend.Protocol;
@@ -64,6 +65,35 @@ internal readonly record struct Frame(FrameHeader Header, byte[] Body, bool Over
 
 internal static class Frames
 {
+    private const int DefaultScratchCapacity = 4096;
+    internal const int MaxRetainedScratchBytes = 256 * 1024;
+    [ThreadStatic] private static ArrayBufferWriter<byte>? msgPackScratch;
+
+    internal static ArrayBufferWriter<byte> RentScratch(ref ArrayBufferWriter<byte>? slot, int minCapacity = DefaultScratchCapacity)
+    {
+        var buffer = slot;
+        if (buffer is not null)
+        {
+            slot = null;
+            buffer.ResetWrittenCount();
+            if (buffer.Capacity >= minCapacity) return buffer;
+            if (minCapacity <= MaxRetainedScratchBytes)
+            {
+                _ = buffer.GetSpan(minCapacity);
+                return buffer;
+            }
+            slot = buffer;
+            return new ArrayBufferWriter<byte>(minCapacity);
+        }
+        return new ArrayBufferWriter<byte>(Math.Max(DefaultScratchCapacity, minCapacity));
+    }
+
+    internal static void ReturnScratch(ref ArrayBufferWriter<byte>? slot, ArrayBufferWriter<byte> buffer)
+    {
+        buffer.ResetWrittenCount();
+        if (buffer.Capacity <= MaxRetainedScratchBytes) slot = buffer;
+    }
+
     /// <summary>One array holding the header and body, for a single write.</summary>
     public static byte[] Encode(FrameKind kind, uint id, uint arg, ReadOnlySpan<byte> body)
     {
@@ -72,6 +102,18 @@ internal static class Frames
         new FrameHeader(kind, (uint)body.Length, id, arg).Write(frame);
         body.CopyTo(frame.AsSpan(FrameHeader.Size));
         return frame;
+    }
+
+    /// <summary>Writes a MessagePack body into a reusable scratch buffer and packs header and body into one final array.</summary>
+    public static byte[] Encode(FrameKind kind, uint id, uint arg, Action<MsgPackWriter> write, int estimatedBodyBytes = DefaultScratchCapacity)
+    {
+        var buffer = RentScratch(ref msgPackScratch, estimatedBodyBytes);
+        try
+        {
+            write(new MsgPackWriter(buffer));
+            return Encode(kind, id, arg, buffer.WrittenSpan);
+        }
+        finally { ReturnScratch(ref msgPackScratch, buffer); }
     }
 }
 

@@ -19,7 +19,7 @@ internal enum CancelReason { None = 0, User = 1, Deadline = 2, ConsumerGone = 3,
 internal sealed class RequestContext : IDisposable
 {
     private readonly CancellationTokenSource source = new();
-    private readonly CancellationTokenRegistration registration;
+    private readonly Timer? deadlineTimer;
     private readonly Action<RequestContext, uint, byte[]>? sendData;
     private readonly Action<RequestContext, object, bool>? sendEvent;
     private readonly Func<RequestContext, object, int>? sendCreditedEvent;
@@ -29,6 +29,7 @@ internal sealed class RequestContext : IDisposable
     private int settled;
     private int reason;
     private int announced;
+    private int disposed;
     private long credit;
     private uint sequence;
     private TaskCompletionSource? creditWaiter;
@@ -50,14 +51,12 @@ internal sealed class RequestContext : IDisposable
         this.sendEvent = sendEvent;
         this.sendCreditedEvent = sendCreditedEvent;
         this.cancelled = cancelled;
-        registration = source.Token.Register(() =>
-        {
-            // A header deadline cancels with no reason recorded; claim it, so a later CANCEL cannot relabel the outcome.
-            Interlocked.CompareExchange(ref reason, (int)CancelReason.Expired, 0);
-            WakeCreditWaiter();
-            Announce();
-        });
-        if (deadlineMs > 0) source.CancelAfter(TimeSpan.FromMilliseconds(deadlineMs));
+        if (deadlineMs > 0)
+            // Claim Expired and announce TIMEOUT before cancelling the token; CancellationTokenSource.CancelAfter runs
+            // callbacks newest-first, which would let a handler's inline WaitAsync/Delay continuation unwind and settle
+            // CANCELLED while Reason is still None.
+            deadlineTimer = new Timer(static state => ((RequestContext)state!).Cancel(CancelReason.Expired), this,
+                TimeSpan.FromMilliseconds(Math.Min(deadlineMs, uint.MaxValue - 1)), Timeout.InfiniteTimeSpan);
     }
 
     public uint Id { get; }
@@ -107,9 +106,9 @@ internal sealed class RequestContext : IDisposable
     /// and the reader must keep answering PING.</summary>
     public void Cancel(CancelReason why, bool offThread = false)
     {
-        if (Interlocked.CompareExchange(ref reason, (int)why, 0) != 0) return;
+        if (Volatile.Read(ref disposed) != 0 || Interlocked.CompareExchange(ref reason, (int)why, 0) != 0) return;
         // Answer before cancelling the token: its callbacks run newest first, so a handler awaiting it would resume (often
-        // inline) and settle with its result ahead of the CANCELLED answer main has already acted on, leaking what it stored.
+        // inline) and settle with its result ahead of the CANCELLED/TIMEOUT answer main has already acted on, leaking what it stored.
         Announce();
         if (offThread) ThreadPool.UnsafeQueueUserWorkItem(static context => context.CancelToken(), this, preferLocal: false);
         else CancelToken();
@@ -117,8 +116,13 @@ internal sealed class RequestContext : IDisposable
 
     private void CancelToken()
     {
-        try { source.Cancel(); }
+        try
+        {
+            if (Volatile.Read(ref disposed) == 0) source.Cancel();
+        }
         catch (ObjectDisposedException) { /* The handler finished concurrently. */ }
+        // Wake credit waiters strictly after source.Cancel() so WaitForAckAsync observes cancellation rather than parking again.
+        finally { WakeCreditWaiter(); }
     }
 
     /// <summary>Adds credit from a CREDIT frame and wakes a producer waiting for it.</summary>
@@ -210,7 +214,8 @@ internal sealed class RequestContext : IDisposable
 
     public void Dispose()
     {
-        registration.Dispose();
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+        deadlineTimer?.Dispose();
         source.Dispose();
     }
 }

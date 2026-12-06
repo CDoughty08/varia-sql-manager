@@ -1,5 +1,6 @@
 import { Component, useEffect, useState, type ErrorInfo, type ReactNode } from 'react'
 import type { Root } from 'react-dom/client'
+import type { ReloadPins } from '../../shared/contracts'
 import { colorKeys, cssVariable } from '../../shared/theme/registry'
 import { resolveBuiltin } from '../../shared/theme/resolve'
 import { onUnexpectedError } from './core/errors'
@@ -40,10 +41,12 @@ async function copy(details: string): Promise<boolean> {
   try { return !!window.varia && (await window.varia.writeClipboardText(details)).ok } catch { return false }
 }
 /** Main reloads the window as View › Reload Window does (it refuses navigation the page starts itself). */
-function reload(): void {
+function reload(reloadPins?: () => ReloadPins | undefined): void {
   const fallback = () => location.reload()
   if (!window.varia) { fallback(); return }
-  window.varia.runRole('reload').then(result => { if (!result.ok) fallback() }, fallback)
+  let pins: ReloadPins | undefined
+  try { pins = reloadPins?.() } catch { /* reload still proceeds; beforeunload refreshes when available */ }
+  ;(pins ? window.varia.runRole('reload', pins) : window.varia.runRole('reload')).then(result => { if (!result.ok) fallback() }, fallback)
 }
 const selectDetails = () => {
   const details = document.querySelector('.shell-failure-details')
@@ -51,17 +54,24 @@ const selectDetails = () => {
 }
 
 /** The whole window when the workbench cannot run: what happened, Reload, and the details to report it. */
-export function FailureScreen({ title, details }: { readonly title: string; readonly details: string }) {
+export function FailureScreen({ title, details, hotExit = false, reloadPins }: {
+  readonly title: string
+  readonly details: string
+  readonly hotExit?: boolean
+  readonly reloadPins?: () => ReloadPins | undefined
+}) {
   const [copied, setCopied] = useState<CopyState>('')
   // Focus went with the workbench; Reload is what most people want next.
   useEffect(() => { document.querySelector<HTMLButtonElement>('.shell-failure button.primary')?.focus() }, [])
   return <main className="shell-failure" aria-labelledby="shell-failure-title">
     <div role="alert">
       <h1 id="shell-failure-title">{title}</h1>
-      <p>Reload starts the workbench again; unsaved queries are lost. Copy details to report what went wrong.</p>
+      <p>{hotExit
+        ? 'Reload starts the workbench again and keeps your open queries. Copy details to report what went wrong.'
+        : 'Reload starts the workbench again; unsaved queries are lost. Copy details to report what went wrong.'}</p>
     </div>
     <div className="shell-failure-actions">
-      <button className="primary" onClick={reload}>Reload</button>
+      <button className="primary" onClick={() => reload(reloadPins)}>Reload</button>
       <button onClick={() => { void copy(details).then(ok => { setCopied(ok ? 'copied' : 'failed'); if (!ok) selectDetails() }) }}>Copy details</button>
       <span role="status">{copied === 'copied' ? 'Details copied.' : copied === 'failed' ? 'The details could not be copied. They are selected below for you to copy.' : ''}</span>
     </div>
@@ -69,19 +79,33 @@ export function FailureScreen({ title, details }: { readonly title: string; read
   </main>
 }
 
+export interface ShellErrorBoundaryProps {
+  readonly children: ReactNode
+  /** Runs once when a rendering fault is caught (e.g. flushing AutoRecover and cancelling React-only prompts). */
+  readonly onFault?: () => void
+  /** Whether hot exit keeps open queries across Reload and Close. */
+  readonly hotExit?: () => boolean
+  /** Captures the reload checkpoint for Reload, as View › Reload Window does. */
+  readonly reloadPins?: () => ReloadPins | undefined
+}
+
 /**
  * Catches a rendering fault anywhere in the workbench and shows the failure screen instead of a blank window. The
- * workbench's services outlive React, so main's prompts still guard unsaved queries when the page reloads.
+ * workbench's services outlive React, so main's prompts and hot exit still guard unsaved queries on reload or close.
  */
-export class ShellErrorBoundary extends Component<{ readonly children: ReactNode }, { readonly failure?: string }> {
+export class ShellErrorBoundary extends Component<ShellErrorBoundaryProps, { readonly failure?: string }> {
   state: { readonly failure?: string } = {}
   static getDerivedStateFromError(error: unknown): { failure: string } { return { failure: failureDetails(error) } }
   componentDidCatch(error: unknown, info: ErrorInfo): void {
     this.setState({ failure: failureDetails(error, info.componentStack) })
+    try { this.props.onFault?.() } catch { /* fault hook must never prevent reporting the shell failure */ }
     reportShellFailure(error)
   }
   render(): ReactNode {
-    return this.state.failure === undefined ? this.props.children : <FailureScreen title="The workbench stopped because of an error." details={this.state.failure} />
+    if (this.state.failure === undefined) return this.props.children
+    let keepsQueries = false
+    try { keepsQueries = !!this.props.hotExit?.() } catch { /* fall back to conservative copy */ }
+    return <FailureScreen title="The workbench stopped because of an error." details={this.state.failure} hotExit={keepsQueries} reloadPins={this.props.reloadPins} />
   }
 }
 

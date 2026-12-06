@@ -118,8 +118,9 @@ certificate, failover partner or network protocol) forgets it, and Save says so.
 Password says which applies.
 
 **Test Connection**, beside Reset, signs in with the form as it is (a typed or remembered password included) through
-the same path and limits as Load databases, so like Load databases it signs in to the login's default database rather
-than Database Name; a Load databases still running finishes first. It saves nothing and opens no session or Explorer node. A pass reports the
+the same path and limits as Load databases, so like Load databases it signs in to the login's default database first
+(so a stale typed database does not break discovery) and falls back to Database Name when that sign-in fails with a
+login or default-database error (such as for a contained database user); a Load databases still running finishes first. It saves nothing and opens no session or Explorer node. A pass reports the
 server, the login and how many databases it sees, fills the Database Name list, and warns when the typed database is
 not among them; a failure shows the same error, details and Copy details as a failed Connect, and its certificate fix trusts the
 certificate and tests again rather than connecting. While it runs the
