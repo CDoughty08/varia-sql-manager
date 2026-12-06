@@ -228,6 +228,46 @@ function union<T extends readonly [number, number]>(ranges: readonly T[]): [numb
   }
   return merged
 }
+export const overlappingSelectionMessage = 'Cannot copy overlapping selections. Select a single range or non-overlapping ranges and try again.'
+
+interface SelectionSpan { readonly rows: RowRange; readonly columns: ColumnRange }
+
+function selectionSpans(selection: GridSelection, columns: number): SelectionSpan[] {
+  if (columns <= 0) return []
+  return selection.blocks.map(block => {
+    const allRows = block.kind === 'columns' || block.kind === 'all', allColumns = block.kind === 'rows' || block.kind === 'all'
+    const rows: RowRange = allRows ? [0, openEnd] : [Math.max(0, Math.min(block.anchor.row, block.focus.row)), Math.max(0, block.anchor.row, block.focus.row)]
+    const cols: ColumnRange = allColumns ? [0, columns - 1] : [clamp(Math.min(block.anchor.column, block.focus.column), 0, columns - 1), clamp(Math.max(block.anchor.column, block.focus.column), 0, columns - 1)]
+    return { rows, columns: cols }
+  })
+}
+
+const sameSpan = (spans: readonly SelectionSpan[], pick: (span: SelectionSpan) => readonly [number, number]): boolean =>
+  spans.every(span => pick(span)[0] === pick(spans[0])[0] && pick(span)[1] === pick(spans[0])[1])
+
+/**
+ * Whether `selection` has overlapping blocks that `copyPlan` cannot merge into one aligned grid (blocks sharing
+ * neither exact columns nor exact rows, with at least one cell in common). Matches Excel's refusal to copy overlapping
+ * multi-selections so cells are never silently duplicated.
+ */
+export function hasOverlappingCopyBlocks(selection: GridSelection, columns: number, rows?: number): boolean {
+  const spans = selectionSpans(selection, columns)
+  if (spans.length < 2) return false
+  if (sameSpan(spans, span => span.columns) || sameSpan(spans, span => span.rows)) return false
+  const limit = rows === undefined ? openEnd : rows - 1
+  if (limit < 0) return false
+  for (let i = 0; i < spans.length; i++) {
+    const a = spans[i], aBottom = Math.min(a.rows[1], limit)
+    if (a.rows[0] > aBottom) continue
+    for (let j = i + 1; j < spans.length; j++) {
+      const b = spans[j], bBottom = Math.min(b.rows[1], limit)
+      if (b.rows[0] > bBottom) continue
+      if (a.rows[0] <= bBottom && b.rows[0] <= aBottom && a.columns[0] <= b.columns[1] && b.columns[0] <= a.columns[1]) return true
+    }
+  }
+  return false
+}
+
 /**
  * What a copy of the selection asks the backend for. Blocks that share their columns become one part with the union
  * of their rows; blocks that share their rows, one part with the union of their columns (Ctrl+click on columns A and
@@ -235,17 +275,10 @@ function union<T extends readonly [number, number]>(ranges: readonly T[]): [numb
  * the end of the result (`openEnd`), which the backend clamps to the rows available when the copy starts.
  */
 export function copyPlan(selection: GridSelection, columns: number): CopyPart[] {
-  if (columns <= 0) return []
-  const spans = selection.blocks.map(block => {
-    const allRows = block.kind === 'columns' || block.kind === 'all', allColumns = block.kind === 'rows' || block.kind === 'all'
-    const rows: RowRange = allRows ? [0, openEnd] : [Math.max(0, Math.min(block.anchor.row, block.focus.row)), Math.max(0, block.anchor.row, block.focus.row)]
-    const cols: ColumnRange = allColumns ? [0, columns - 1] : [clamp(Math.min(block.anchor.column, block.focus.column), 0, columns - 1), clamp(Math.max(block.anchor.column, block.focus.column), 0, columns - 1)]
-    return { rows, columns: cols }
-  })
+  const spans = selectionSpans(selection, columns)
   if (spans.length === 0) return []
-  const sameAs = (pick: (span: typeof spans[number]) => readonly [number, number]) => spans.every(span => pick(span)[0] === pick(spans[0])[0] && pick(span)[1] === pick(spans[0])[1])
-  if (sameAs(span => span.columns)) return [{ rows: union(spans.map(span => span.rows)), columns: [spans[0].columns] }]
-  if (sameAs(span => span.rows)) return [{ rows: [spans[0].rows], columns: union(spans.map(span => span.columns)) }]
+  if (sameSpan(spans, span => span.columns)) return [{ rows: union(spans.map(span => span.rows)), columns: [spans[0].columns] }]
+  if (sameSpan(spans, span => span.rows)) return [{ rows: [spans[0].rows], columns: union(spans.map(span => span.columns)) }]
   return spans.map(span => ({ rows: [span.rows], columns: [span.columns] }))
 }
 
@@ -319,4 +352,10 @@ export function transposedCopyPlan(selection: GridSelection, columns: number): C
   const drawn = withinCap(rotateSelection(selection)), cap = wire.transpose.maxRows
   if (drawn.blocks.every(block => (block.kind === 'cells' || block.kind === 'columns') && Math.min(block.anchor.column, block.focus.column) >= cap)) return []
   return copyPlan(rotateSelection(drawn), columns)
+}
+/** Whether a transposed grid's visible selection has overlapping non-aligned blocks that cannot be merged cleanly. */
+export function hasTransposedOverlappingCopyBlocks(selection: GridSelection, columns: number, rows?: number): boolean {
+  const drawn = withinCap(rotateSelection(selection)), cap = wire.transpose.maxRows
+  if (drawn.blocks.every(block => (block.kind === 'cells' || block.kind === 'columns') && Math.min(block.anchor.column, block.focus.column) >= cap)) return false
+  return hasOverlappingCopyBlocks(rotateSelection(drawn), columns, rows === undefined ? cap : Math.min(rows, cap))
 }

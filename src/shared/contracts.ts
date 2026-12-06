@@ -201,6 +201,12 @@ export interface QueryOptions {
   startColumn?: number
   /** Result sets kept per script, 1..1000 (default 10); later ones are counted, not stored. */
   maxResultSets?: number
+  /** Maximum characters kept per non-XML text cell (1..2,097,152; default 65,535). */
+  maxTextChars?: number
+  /** Maximum characters kept per XML/JSON cell (1..4,194,304; default 2,097,152). */
+  maxDocumentChars?: number
+  /** Maximum raw bytes kept per binary cell (1..4,194,304; default 32,766). */
+  maxBinaryBytes?: number
   /** Stop at the first batch that raises an error (SQLCMD's `:on error exit`). By default the next GO batch still runs, as in SSMS. */
   stopOnError?: boolean
   /** Collect actual execution plans for the statements that run. */
@@ -270,6 +276,12 @@ export interface MultiQueryOptions {
   maxRows: number
   /** Result sets kept across the run, 1..1000 (default 10); later ones are counted, not stored. */
   maxResultSets?: number
+  /** Maximum characters kept per non-XML text cell (1..2,097,152; default 65,535). */
+  maxTextChars?: number
+  /** Maximum characters kept per XML/JSON cell (1..4,194,304; default 2,097,152). */
+  maxDocumentChars?: number
+  /** Maximum raw bytes kept per binary cell (1..4,194,304; default 32,766). */
+  maxBinaryBytes?: number
   discardResults?: boolean
   prices?: boolean
   residence?: ResidenceSetting

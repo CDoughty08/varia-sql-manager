@@ -22,7 +22,7 @@ Right-click a header or cell, or Shift+F10 in the grid. The menu keeps the query
 for (popped-out panels too); column actions refuse a result replaced by another run or lost with the backend. Column
 commands can be given shortcuts in Tools > Options > Environment > Shortcuts.
 
-- **Copy** (`Ctrl+C` / `⌘C`) copies a single selected cell **raw** by default (retaining line breaks, tabs and leading/trailing spaces verbatim, replacing only NUL bytes with a space so the clipboard never truncates). Multi-cell selections follow **Line breaks and tabs when copying multiple cells** (`queryResults.grid.copyMultiline` under Options › Query Results › SQL Server › Results to Grid: Replace with spaces, Quote for spreadsheets, or Retain verbatim (Raw)). **Copy with Headers** (`Ctrl+Shift+C` / `⇧⌘C`), and **Copy** when **Include column headers when copying results** is on, always flattens cells to tab-separated text so header-aligned pastes stay on one line per row.
+- **Copy** (`Ctrl+C` / `⌘C`) copies a single selected cell **raw** by default (retaining line breaks, tabs and leading/trailing spaces verbatim, replacing only NUL bytes with a space so the clipboard never truncates). Multi-cell selections follow **Line breaks and tabs when copying multiple cells** (`queryResults.grid.copyMultiline` under Options › Query Results › SQL Server › Results to Grid: Replace with spaces, Quote for spreadsheets, or Retain verbatim (Raw)). **Copy with Headers** (`Ctrl+Shift+C` / `⇧⌘C`), and **Copy** when **Include column headers when copying results** is on, always flattens cells to tab-separated text so header-aligned pastes stay on one line per row. Overlapping non-aligned Ctrl-selected blocks are refused with a clear message (matching Excel) so cells are never silently duplicated; blocks sharing exact rows or exact columns still merge cleanly.
 - **Copy Raw** copies the current selection (one cell or many) without flattening line breaks or tabs inside cells.
 - **Copy Special** offers **Copy as Quoted TSV (Excel)** (RFC-style double-quoted tab-separated fields so spreadsheets keep multiline cells inside one cell), **Copy as CSV** (RFC 4180), and **Copy as JSON** (JSON array of row objects, one object per line).
 - **Copy Column Name**: the raw name only (an unnamed column copies an empty string).
@@ -178,7 +178,12 @@ grid's strip says so while the query keeps reading and counting, with **Stop que
 Windows and Linux; Tab reaches it from the grid, Enter or Space presses it). Kept rows stay; when the query ends the
 button goes and focus returns to the grid. Messages names the budget's size as the strip does ("<1 MB" for a budget below
 one). The **Maximum rows kept per execution** strip has no button; the toolbar's Cancel still stops the query. That limit
-counts over every result set of one execution, SQL Server's batches and a BigQuery script's statements alike.
+counts over every result set of one execution, SQL Server's batches and a BigQuery script's statements alike. Per-cell
+storage caps (**Maximum characters retrieved (non-XML data)**, **Maximum characters retrieved (XML and JSON data)**, and
+**Maximum bytes retrieved (binary data)** under Options › Query Results › SQL Server › Results to Grid) default to
+65,535 characters, 2,097,152 characters, and 32,766 bytes respectively and can be adjusted up to 2,097,152 characters
+(non-XML text) or 4,194,304 characters/bytes (XML/JSON and binary), always bounded by the 8 MiB per-row limit and the
+result memory limit.
 
 A BigQuery result can instead stay windowed in BigQuery: its rows are read into a bounded cache as the grid scrolls, and
 an Automatic result the budget refuses part way switches to windowed rather than stopping. Its sorts, filters and value

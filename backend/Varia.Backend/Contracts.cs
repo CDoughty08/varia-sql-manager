@@ -72,7 +72,7 @@ internal sealed record TableArgs(string ConnectionId, string Database, string Sc
 internal sealed record QueryArgs(string ConnectionId, string SessionId, string? Database, string Sql, string QueryId, int MaxRows, int TimeoutSeconds, int StartLine = 1, int MaxResultSets = 10,
     bool StopOnError = false, bool IncludeActualPlan = false, bool IncludeClientStatistics = false, bool IncludeLivePlan = false, bool DiscardResults = false, string? Dataset = null,
     long? MaximumBytesBilled = null, bool? Prices = null, int StartColumn = 1, string? Residence = null, int? WindowCacheMiB = null, BigQuery.BigQueryPreviewTarget? Preview = null,
-    string? JobKey = null, bool NoDefaultDataset = false, bool NoSession = false);
+    string? JobKey = null, bool NoDefaultDataset = false, bool NoSession = false, int? MaxTextChars = null, int? MaxDocumentChars = null, int? MaxBinaryBytes = null);
 /// <summary>query.session.close: Transaction "commit" commits the session's open transaction first; "rollback" is a plain close,
 /// since SQL Server rolls back what a closed session left open. AbortOnRefusedCommit (default true) lets a BigQuery commit
 /// refused on an unchecked session fall through to ending the session (docs/bigquery.md, Sessions); SQL Server ignores it,
@@ -216,7 +216,7 @@ internal sealed record MultiQueryStartLines(int? Sqlserver = null, int? Bigquery
 internal sealed record QueryMultiArgs(string QueryId, string SessionId, string Mode, MultiQueryTargetArgs[] Targets, int? MaxRows, int? TimeoutSeconds,
     int MaxResultSets = 10, string? JobKey = null, bool? Sequential = null, bool? PreflightDryRun = null, bool? AutoCombine = null, bool? StopOnError = null,
     bool? DiscardResults = null, bool? Prices = null, string? Residence = null, int? WindowCacheMiB = null, string? Sql = null, int? StartLine = null,
-    int? StartColumn = null, MultiQueryScripts? Scripts = null, MultiQueryStartLines? StartLines = null);
+    int? StartColumn = null, MultiQueryScripts? Scripts = null, MultiQueryStartLines? StartLines = null, int? MaxTextChars = null, int? MaxDocumentChars = null, int? MaxBinaryBytes = null);
 internal sealed record MultiTargetError(string Code, string Message, int? BatchNumber = null, int? Iteration = null, int? Line = null);
 internal sealed record MultiTargetOutcome(string TargetKey, string Provider, string Label, string Status, int BatchesCompleted, int BatchesTotal,
     long RowsAffected, long ElapsedMs, List<uint> ResultSetIds, string? Environment = null, int? Spid = null, string? Login = null,

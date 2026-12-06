@@ -22,6 +22,7 @@ internal static class TextChecks
         await Estimates(check);
         await CopyStream(check);
         await ViewCopy(check);
+        await ScatteredViewCopyAndExport(check);
         await CopyFormats(check);
         await Export(check);
         ForXml(check);
@@ -449,6 +450,138 @@ internal static class TextChecks
         }
         check(store.PackingSnapshot().PagesUnpacked - unpackedBefore == 0 && set.Leases == 0,
             "plain Copy Estimate honours cancellation before unpacking any page");
+    }
+
+    /// <summary>Scattered sorted-view Copy and Save over a packed result: tries TryUnpackAll when budget permits,
+    /// falls back to the bounded-memory block-reordered base-page gather when budget is tight, preserves byte-for-byte
+    /// parity (including NULLs, binary, truncated cells and float ExactValue), bounds working memory, and honours cancel.</summary>
+    private static async Task ScatteredViewCopyAndExport(Action<bool, string> check)
+    {
+        // Enough rows for > ViewPages.UnpackTogether (64) packed base pages (~75-80 pages).
+        const int rows = 90_000;
+        // Stride 10,007 is coprime to 90,000, scattering adjacent view rows across all base pages.
+        var scattered = new int[rows];
+        for (var i = 0; i < rows; i++) scattered[i] = (int)((long)i * 10_007 % rows);
+        var ascending = new int[rows];
+        var reverse = new int[rows];
+        for (var i = 0; i < rows; i++) { ascending[i] = i; reverse[i] = rows - 1 - i; }
+
+        // Reference raw export in the scattered order.
+        var rawStore = new ResultStore(1L << 30, 1L << 29);
+        var rawSet = Synthetic(rawStore, "W1", rows);
+        var rawView = rawStore.AddView(rawSet, scattered, [new ViewKey(0, false, SortMode.Value)], false, true, 0, null)!;
+        var folder = Directory.CreateTempSubdirectory("varia-scattered-");
+        try
+        {
+            var rawPath = Path.Combine(folder.FullName, "raw.csv");
+            var rawJobs = new ResultJobs(rawStore);
+            var rawExport = await rawJobs.ExportAsync(new ResultsExportArgs(rawSet.ResultId, rawPath, "csv", true, "NULL", Guid.NewGuid().ToString("N"), ViewId: rawView.ViewId), null);
+            var expectedBytes = await File.ReadAllBytesAsync(rawPath);
+
+            // 1. IsScattered detects scattered permutations over >64 packed pages, not ascending or reverse views.
+            var roomStore = new ResultStore(1L << 30, 1L << 29) { Packing = PagePacking.OnRequest };
+            var roomSet = Synthetic(roomStore, "W1", rows);
+            roomSet.Pack();
+            var basePages = roomSet.SealedSnapshot().Length;
+            using (roomSet.Pin())
+            {
+                var snap = roomSet.SealedSnapshot();
+                var starts = snap.Select(p => p.FirstRow).ToArray();
+                check(ViewPages.IsScattered(roomSet, snap, starts, scattered, 0, rows, out var packedCount, CancellationToken.None) && packedCount > ViewPages.UnpackTogether
+                    && !ViewPages.IsScattered(roomSet, snap, starts, ascending, 0, rows, out _, CancellationToken.None)
+                    && !ViewPages.IsScattered(roomSet, snap, starts, reverse, 0, rows, out _, CancellationToken.None),
+                    $"ViewPages.IsScattered identifies scattered views over {packedCount} packed pages while leaving ascending and reverse views unflagged");
+            }
+
+            // 2. Room in budget: scattered ExportAsync unpacks whole in place (1x parallel unpack) with exact parity.
+            var roomView = roomStore.AddView(roomSet, scattered, [new ViewKey(0, false, SortMode.Value)], false, true, 0, null)!;
+            var unpackedBefore = roomStore.PackingSnapshot().PagesUnpacked;
+            var roomPath = Path.Combine(folder.FullName, "room.csv");
+            var roomExport = await new ResultJobs(roomStore).ExportAsync(new ResultsExportArgs(roomSet.ResultId, roomPath, "csv", true, "NULL", Guid.NewGuid().ToString("N"), ViewId: roomView.ViewId), null);
+            var roomUnpacked = roomStore.PackingSnapshot().PagesUnpacked - unpackedBefore;
+            var roomBytes = await File.ReadAllBytesAsync(roomPath);
+            check(!roomSet.HasPacked && roomUnpacked <= basePages && roomExport.Rows == rawExport.Rows && roomBytes.AsSpan().SequenceEqual(expectedBytes) && roomSet.Leases == 0,
+                $"scattered Export with budget room unpacks whole once ({roomUnpacked}/{basePages} pages) with byte-for-byte parity");
+
+            // 3. Tight budget: TryUnpackAll is refused (not enough room to expand full raw bytes), so ExportAsync and
+            // CopyAsync fall back to the bounded-memory block-reordered gather, keeping the result packed with exact parity
+            // and drastically fewer page unpacks than 1-page-per-row.
+            long packedUsed;
+            long unpackNeed;
+            var probeStore = new ResultStore(1L << 30, 1L << 29) { Packing = PagePacking.OnRequest };
+            var probeSet = Synthetic(probeStore, "W1", rows);
+            probeSet.Pack();
+            packedUsed = probeStore.UsedBytes;
+            using (probeSet.Pin()) unpackNeed = probeSet.UnpackNeed();
+            // Resize budget so packed result + view + ~4 MiB gather block fits, while full UnpackNeed does NOT fit.
+            var viewBytes = 4L * rows + ResultStore.ViewOverhead;
+            var tightCap = packedUsed + viewBytes + Math.Min(unpackNeed - (1L << 20), 6L << 20);
+            probeStore.Resize(tightCap, tightCap);
+            var tightView = probeStore.AddView(probeSet, scattered, [new ViewKey(0, false, SortMode.Value)], false, true, 0, null)!;
+            var tightUsedBefore = probeStore.UsedBytes;
+            unpackedBefore = probeStore.PackingSnapshot().PagesUnpacked;
+            var tightPath = Path.Combine(folder.FullName, "tight.csv");
+            var tightExport = await new ResultJobs(probeStore).ExportAsync(new ResultsExportArgs(probeSet.ResultId, tightPath, "csv", true, "NULL", Guid.NewGuid().ToString("N"), ViewId: tightView.ViewId), null);
+            var tightUnpacked = probeStore.PackingSnapshot().PagesUnpacked - unpackedBefore;
+            var tightBytes = await File.ReadAllBytesAsync(tightPath);
+            // Without block gather, 90,000 scattered rows over ~75 pages unpacks ~15,000-80,000 pages; block gather walks each base page once per block (~2-8x basePages).
+            check(probeSet.HasPacked && tightUnpacked <= 12L * basePages && tightExport.Rows == rawExport.Rows
+                && tightBytes.AsSpan().SequenceEqual(expectedBytes) && probeSet.Leases == 0 && probeStore.UsedBytes == tightUsedBefore,
+                $"tight-budget scattered Export uses block-reordered gather ({tightUnpacked} unpacks for {basePages} base pages), stays packed, returns all working memory, and matches raw byte-for-byte");
+
+            // 4. Mid-gather cancellation on tight-budget scattered Copy stops promptly and releases all working memory + leases.
+            var cancelPages = 0;
+            using (var midCancel = new RequestContext(1, "results.copy", RequestLane.Results, 0, 16 * 1024 * 1024, sendData: (owner, _, body) => owner.Grant((uint)body.Length)))
+            {
+                var cancelJobs = new ResultJobs(probeStore) { AfterPage = () => { if (++cancelPages == 1) midCancel.Cancel(CancelReason.User); } };
+                var copyArgs = new ResultsCopyArgs(probeSet.ResultId, [Part(0, End, 0, 7)], false, "lf", ResultJobs.MaxCopyBytes, ViewId: tightView.ViewId);
+                try { await cancelJobs.CopyAsync(copyArgs, midCancel); check(false, "a mid-gather cancelled scattered copy finished"); }
+                catch (OperationCanceledException) { }
+            }
+            check(cancelPages == 1 && probeSet.HasPacked && probeSet.Leases == 0 && probeStore.UsedBytes == tightUsedBefore,
+                "mid-gather cancellation on a scattered packed view stops cleanly and releases lease and working memory");
+
+            // 5. Mixed types (NULL, read-error NULL, binary, truncated text, float ExactValue) through BlockGather match raw pages byte-for-byte.
+            const int mixedRows = 20_000;
+            ResultColumn[] mixedCols = [new("id", "int", "text", Nullable: false), new("f", "float", "text"), new("txt", "nvarchar(200)", "text"), new("bin", "varbinary(128)", "binary")];
+            WireKind[] mixedWires = [WireKind.Text, WireKind.Text, WireKind.Text, WireKind.Binary];
+            var mixedStore = new ResultStore(1L << 30, 1L << 29) { Packing = PagePacking.OnRequest };
+            var mixedBudget = mixedStore.BeginQuery("mixed-gather");
+            var mixedSet = mixedStore.Open(mixedBudget, 0, 1, 1, "rows", mixedCols, mixedWires)!;
+            var binPayload = new byte[96];
+            for (var b = 0; b < binPayload.Length; b++) binPayload[b] = (byte)(b * 7 + 3);
+            var pad = new string('p', 900);
+            for (var r = 0; r < mixedRows; r++)
+            {
+                mixedSet.CountRow();
+                var b = mixedSet.BeginRow()!;
+                b.AppendText(r.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                if (r % 11 == 0) b.AppendNull();
+                else if (r % 13 == 0) b.AppendNull(error: true);
+                else b.AppendFloat(r % 2 == 0 ? 1.0 : BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(1.0) + 1));
+                b.AppendText(pad + r, truncated: r % 7 == 0);
+                if (r % 5 == 0) b.AppendNull(); else b.AppendBinary(binPayload, truncated: r % 9 == 0);
+                mixedSet.TryCommitRow();
+            }
+            mixedSet.Complete();
+            var mixedOrder = new int[mixedRows];
+            for (var i = 0; i < mixedRows; i++) mixedOrder[i] = (int)((long)i * 3_001 % mixedRows);
+            var mixedView = mixedStore.AddView(mixedSet, mixedOrder, [new ViewKey(0, false, SortMode.Value)], false, true, 0, null)!;
+            var rawMixedPages = ViewPages.Stored(mixedView, 0, mixedRows, endOnRelease: false, allowUnpackAll: false).ToList();
+            mixedSet.Pack();
+            var packedMixedPages = ViewPages.Stored(mixedView, 0, mixedRows, endOnRelease: false, allowUnpackAll: false).ToList();
+            var exactMatch = rawMixedPages.Count == packedMixedPages.Count;
+            for (var p = 0; exactMatch && p < rawMixedPages.Count; p++)
+            {
+                exactMatch = rawMixedPages[p].FirstRow == packedMixedPages[p].FirstRow
+                    && rawMixedPages[p].Rows == packedMixedPages[p].Rows
+                    && rawMixedPages[p].Body().AsSpan().SequenceEqual(packedMixedPages[p].Body())
+                    && rawMixedPages[p].Lengths.Exacts.SequenceEqual(packedMixedPages[p].Lengths.Exacts);
+            }
+            check(exactMatch && mixedSet.HasPacked && mixedSet.SealedSnapshot().Length > ViewPages.UnpackTogether,
+                $"BlockGather preserves exact page bodies and float ExactValue sidecars across {mixedSet.SealedSnapshot().Length} packed pages");
+        }
+        finally { try { folder.Delete(true); } catch (IOException) { } }
     }
 
     private static async Task Export(Action<bool, string> check)

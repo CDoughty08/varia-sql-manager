@@ -77,7 +77,7 @@ internal sealed class ResultJobs(ResultStore store)
     internal Action? AfterPage { get; init; }
 
     /// <summary>What a job reads: a result's stored rows, or a view of them (rows are then view positions).</summary>
-    private sealed record Source(ResultSetBuffer Set, ResultView? View)
+    private sealed record Source(ResultSetBuffer Set, ResultView? View, bool AllowUnpackAll = false, long? MaxOutputBytes = null)
     {
         public long Available => View?.Rows ?? Set.RowsAvailable;
     }
@@ -213,7 +213,7 @@ internal sealed class ResultJobs(ResultStore store)
             // A windowed result's rows are read through its block cache (docs/bigquery.md, Copy): it has no stored pages.
             var remote = set.Remote;
             if (remote is not null && args.ViewId is not null) throw ViewGone();
-            var source = remote is null ? SourceOf(set, args.ResultId, args.ViewId) : new Source(set, null);
+            var source = remote is null ? SourceOf(set, args.ResultId, args.ViewId, allowUnpackAll: true, maxOutputBytes: args.MaxBytes) : new Source(set, null);
             var available = remote?.Rows ?? source.Available;
             var partial = remote is null && (source.View is { } view ? !view.Complete : set.IsOpen);
             var plans = args.Parts.Select(part => Resolve(part, set.Columns, available)).ToList();
@@ -452,7 +452,7 @@ internal sealed class ResultJobs(ResultStore store)
             // Such a Save reads only BigQuery's table, never the set's pages or cache: holding the lease for the whole stream
             // would keep a refused load's or a closed result's memory charged until it ends.
             if (export is not null) { set.ReleaseLease(); leased = false; }
-            var source = remote is null ? SourceOf(set, args.ResultId, args.ViewId) : new Source(set, null);
+            var source = remote is null ? SourceOf(set, args.ResultId, args.ViewId, allowUnpackAll: true) : new Source(set, null);
             // A view sorted while rows were still arriving lacks the later ones; the grid sorts again once they are in.
             if (source.View is { Complete: false }) throw new RequestException("RESULT_OPEN", "Save the results after they are sorted again.");
             var token = context?.Token ?? CancellationToken.None;
@@ -665,8 +665,8 @@ internal sealed class ResultJobs(ResultStore store)
     }
 
     /// <summary>The result itself, or its view: a view that was closed or replaced is VIEW_NOT_FOUND.</summary>
-    private Source SourceOf(ResultSetBuffer set, uint resultId, uint? viewId) =>
-        new(set, viewId is { } id ? store.FindView(resultId, id) ?? throw new RequestException("VIEW_NOT_FOUND", "This sorted view was closed. Sort the results again.") : null);
+    private Source SourceOf(ResultSetBuffer set, uint resultId, uint? viewId, bool allowUnpackAll = false, long? maxOutputBytes = null) =>
+        new(set, viewId is { } id ? store.FindView(resultId, id) ?? throw new RequestException("VIEW_NOT_FOUND", "This sorted view was closed. Sort the results again.") : null, allowUnpackAll, maxOutputBytes);
 
     /// <summary>Validates a part (1 to 64 ascending, disjoint ranges of each kind) and clamps its rows to the rows stored
     /// now: open-ended blocks end at the last available row. Hidden columns (a tone, a diff's suffix) are left out.</summary>
@@ -735,7 +735,7 @@ internal sealed class ResultJobs(ResultStore store)
     {
         if (source.View is { } view)
         {
-            foreach (var page in ViewPages.Stored(view, first, (int)Math.Min(last - first + 1, int.MaxValue), token: token)) yield return page;
+            foreach (var page in ViewPages.Stored(view, first, (int)Math.Min(last - first + 1, int.MaxValue), token: token, allowUnpackAll: source.AllowUnpackAll, maxOutputBytes: source.MaxOutputBytes)) yield return page;
             yield break;
         }
         var set = source.Set;

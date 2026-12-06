@@ -347,6 +347,26 @@ describe('query orchestration', () => {
     await discarding.queries.execute()
     expect(discarding.queryApi.execute.mock.calls[0][0]).toMatchObject({ discardResults: true })
   })
+  it('sends the per-cell character and binary caps that Options sets', async () => {
+    const custom = fixture(undefined, undefined, {
+      'queryResults.grid.maxTextChars': 200_000,
+      'queryResults.grid.maxDocumentChars': 3_000_000,
+      'queryResults.grid.maxBinaryBytes': 512_000
+    })
+    await custom.queries.execute()
+    expect(custom.queryApi.execute.mock.calls[0][0]).toMatchObject({
+      maxTextChars: 200_000,
+      maxDocumentChars: 3_000_000,
+      maxBinaryBytes: 512_000
+    })
+    const defaults = fixture()
+    await defaults.queries.execute()
+    expect(defaults.queryApi.execute.mock.calls[0][0]).toMatchObject({
+      maxTextChars: 65_535,
+      maxDocumentChars: 2_097_152,
+      maxBinaryBytes: 32_766
+    })
+  })
   it('tells the results a run discards, and the next run after the setting is turned off keeps its rows', async () => {
     const settings: { -readonly [K in keyof SettingsValues]?: SettingsValues[K] } = { 'queryResults.grid.discardResults': true }
     const f = fixture(undefined, undefined, settings)

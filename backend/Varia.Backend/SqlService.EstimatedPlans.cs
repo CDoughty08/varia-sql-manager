@@ -44,6 +44,13 @@ internal sealed partial class SqlService
                     ? " The query session remains open. @@ROWCOUNT and @@ERROR may have changed. SQL Server may have rolled back its transaction (for example with XACT_ABORT ON); check @@TRANCOUNT before continuing."
                     : " No query session remains open."));
         }
+        catch (TimeoutException error)
+        {
+            throw new RequestException("TIMEOUT", error.Message + " No submitted SQL was executed."
+                + (args.Mode != "session" ? "" : sessions.TryGetValue(args.SessionId, out var retained) && retained.HasOpened
+                    ? " The query session remains open. @@ROWCOUNT and @@ERROR may have changed."
+                    : " No query session remains open."));
+        }
         finally
         {
             queries.TryRemove(new(args.RequestId, running));

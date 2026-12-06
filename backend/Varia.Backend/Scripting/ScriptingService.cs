@@ -213,10 +213,10 @@ internal sealed class ScriptingService : IDisposable
         finally
         {
             // SMO switches databases with USE; an idle pooled connection must not hold the object's database open.
-            if (home is not null && connection.State == ConnectionState.Open && connection.Database != home)
+            if (!string.IsNullOrEmpty(home) && connection.State == ConnectionState.Open && connection.Database != home)
             {
-                try { await connection.ChangeDatabaseAsync(home, CancellationToken.None); }
-                catch (Exception error) when (error is SqlException or InvalidOperationException) { /* The pool discards a connection it cannot reset. */ }
+                try { await DatabaseSwitch.UseAsync(connection, home, CancellationToken.None); }
+                catch (Exception error) when (error is SqlException or InvalidOperationException or OperationCanceledException or TimeoutException) { /* The pool discards a connection it cannot reset. */ }
             }
             if (Options.Released is { } released && connection.State == ConnectionState.Open) await released(connection);
         }

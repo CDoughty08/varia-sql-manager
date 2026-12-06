@@ -4,7 +4,7 @@ import { EventBus } from '../src/renderer/src/core/events'
 import { openEnd } from '../src/renderer/src/grid/constants'
 import { gridKeyAction } from '../src/renderer/src/grid/keyboard'
 import {
-  blockRange, columnTitle, contains, copyPlan, covered, describeRange, describeSelection, dragSelection, inRange, isEmptyRange, navigate, pressButton,
+  blockRange, columnTitle, contains, copyPlan, covered, describeRange, describeSelection, dragSelection, hasOverlappingCopyBlocks, hasTransposedOverlappingCopyBlocks, inRange, isEmptyRange, navigate, pressButton,
   pressSelection, rangeOf, resolveBlocks, select, selectAll, windowRanges, type BlockKind, type GridHit, type GridSelection
 } from '../src/renderer/src/grid/selection'
 import { ResultSelectionService } from '../src/renderer/src/services/result-selection'
@@ -247,6 +247,32 @@ describe('copy plan', () => {
       // Ascending and disjoint, every pair first ≤ last.
       for (const ranges of [part.rows, part.columns]) ranges.forEach(([from, to], index) => { expect(from).toBeLessThanOrEqual(to); if (index) expect(from).toBeGreaterThan(ranges[index - 1][1]) })
     }
+  })
+  it('detects overlapping non-aligned Ctrl-selected blocks while allowing aligned or disjoint selections', () => {
+    // Single block, aligned same-column overlapping blocks, aligned same-row overlapping blocks, duplicate identical blocks, and disjoint non-aligned blocks are allowed.
+    expect(hasOverlappingCopyBlocks(cells([0, 0], [2, 2]), 5, 10)).toBe(false)
+    const sameColsOverlap = select(select(cells([0, 1], [3, 2]), cell(2, 1), { entry: 'a', extend: false, add: true }), cell(5, 2), { entry: 'a', extend: true, add: false })
+    expect(hasOverlappingCopyBlocks(sameColsOverlap, 5, 10)).toBe(false)
+    const sameRowsOverlap = select(select(cells([1, 0], [2, 2]), cell(1, 1), { entry: 'a', extend: false, add: true }), cell(2, 4), { entry: 'a', extend: true, add: false })
+    expect(hasOverlappingCopyBlocks(sameRowsOverlap, 5, 10)).toBe(false)
+    const duplicate = select(select(cells([1, 1], [2, 2]), cell(1, 1), { entry: 'a', extend: false, add: true }), cell(2, 2), { entry: 'a', extend: true, add: false })
+    expect(hasOverlappingCopyBlocks(duplicate, 5, 10)).toBe(false)
+    const disjoint = select(select(cells([0, 0], [1, 1]), cell(3, 2), { entry: 'a', extend: false, add: true }), cell(4, 4), { entry: 'a', extend: true, add: false })
+    expect(hasOverlappingCopyBlocks(disjoint, 5, 10)).toBe(false)
+
+    // Non-aligned blocks that overlap in both rows and columns are refused to prevent silent duplication.
+    const cross = select(select(cells([0, 0], [2, 2]), cell(1, 1), { entry: 'a', extend: false, add: true }), cell(3, 3), { entry: 'a', extend: true, add: false })
+    expect(hasOverlappingCopyBlocks(cross, 5, 10)).toBe(true)
+    // Whole row + whole column intersect at one cell.
+    expect(hasOverlappingCopyBlocks(added([{ kind: 'row', row: 2 }, { kind: 'column', column: 3 }]), 5, 10)).toBe(true)
+    // Select All + extra Ctrl-clicked cell overlaps that cell.
+    expect(hasOverlappingCopyBlocks(select(selectAll('a'), cell(1, 1), { entry: 'a', extend: false, add: true }), 5, 10)).toBe(true)
+    // Open-ended column + overlapping finite cell block covering all rows of the result still produces two unmerged parts in copyPlan, so it must be refused.
+    const openColPlusCells = select(select(block('columns', [0, 0], [0, 0]), cell(0, 0), { entry: 'a', extend: false, add: true }), cell(4, 1), { entry: 'a', extend: true, add: false })
+    expect(hasOverlappingCopyBlocks(openColPlusCells, 5, 5)).toBe(true)
+    // Transposed overlap detection mirrors transposedCopyPlan.
+    expect(hasTransposedOverlappingCopyBlocks(cross, 5, 10)).toBe(true)
+    expect(hasTransposedOverlappingCopyBlocks(disjoint, 5, 10)).toBe(false)
   })
 })
 

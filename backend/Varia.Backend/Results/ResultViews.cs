@@ -2250,12 +2250,273 @@ internal static class ViewPages
     /// <summary>Base pages a view read of a packed result unpacks together on the workers (16 MiB of 256 KiB pages): a
     /// screen of a sorted view reads about one page a row, which one thread unpacks in 45 ms and 16 in 5 ms (measured).</summary>
     internal const int UnpackTogether = 64;
+    /// <summary>Working-memory cap for a scattered sorted-view Copy/Save's block-reordered base-page gather when
+    /// <see cref="ResultSetBuffer.TryUnpackAll"/> is refused or skipped: 16 MiB (stepping down to 1 MiB when tight).</summary>
+    internal const long GatherBlockBytes = 16L << 20;
+    internal const long MinGatherBlockBytes = 1L << 20;
+    internal const int MaxGatherRows = 65_536;
+    private const int GatherSlabBytes = 1 << 20;
+
+    /// <summary>Whether reading view positions [firstRow, end) through <paramref name="pages"/> would evict and re-unpack
+    /// packed base pages under the <see cref="UnpackTogether"/> window (monotone ascending/descending views return false).</summary>
+    internal static bool IsScattered(ResultSetBuffer set, StoredPage[] pages, long[] starts, int[] order, long firstRow, long end, out int packedPages, CancellationToken token)
+    {
+        packedPages = 0;
+        var packed = new bool[pages.Length];
+        for (var p = 0; p < pages.Length; p++)
+            if (set.Raw(pages[p]) is null) { packed[p] = true; packedPages++; }
+        if (packedPages <= UnpackTogether || end - firstRow <= UnpackTogether) return false;
+        var visited = new bool[pages.Length];
+        var inGroup = new HashSet<int>();
+        var reunpacks = 0;
+        var prefix = Math.Min(end, firstRow + 65_536);
+        for (var pos = firstRow; pos < prefix; pos++)
+        {
+            if (((pos - firstRow) & 4095) == 0) token.ThrowIfCancellationRequested();
+            var p = IndexOf(starts, order[pos]);
+            if (!packed[p]) continue;
+            if (!inGroup.Contains(p))
+            {
+                if (inGroup.Count >= UnpackTogether) inGroup.Clear();
+                inGroup.Add(p);
+                if (visited[p] && ++reunpacks >= 4) return true;
+                visited[p] = true;
+            }
+        }
+        if (end > prefix)
+        {
+            // Later buckets (for example a low-cardinality sort) may revisit pages already evicted from the prefix's group.
+            var stride = Math.Max(1L, (end - prefix) / 4096);
+            for (var pos = prefix; pos < end; pos += stride)
+            {
+                token.ThrowIfCancellationRequested();
+                var p = IndexOf(starts, order[pos]);
+                if (!packed[p]) continue;
+                if (visited[p] && !inGroup.Contains(p) && ++reunpacks >= 4) return true;
+            }
+        }
+        return false;
+    }
+
+    private static int IndexOf(long[] starts, long row)
+    {
+        var index = Array.BinarySearch(starts, row);
+        return index < 0 ? ~index - 1 : index;
+    }
+
+    /// <summary>Bounded-memory block-reordered base-page gather for scattered sorted-view Copy/Save over a packed result:
+    /// sorts each block's view positions by base page, unpacks each touched base page once via a single <see cref="ReadRoom"/>,
+    /// packs rows into fixed-size slabs strictly within the reserved arena budget, and emits rows in exact view order.
+    /// Any rare outlier row that does not fit the remaining arena is read directly from its base page on emission.</summary>
+    private sealed class BlockGather : IDisposable
+    {
+        private readonly ResultSetBuffer set;
+        private readonly int columns;
+        private readonly IReadOnlyList<WireKind> wires;
+        private readonly IReadOnlyList<ResultColumn>? exactColumns;
+        private readonly long arenaLimit;
+        private readonly int maxSlots;
+        private readonly int[] slotPage;
+        private readonly int[] slotRow;
+        private readonly ulong[] sortKeys;
+        private readonly int[] sortedSlots;
+        private readonly int[] slotSlab;
+        private readonly int[] slotOffset;
+        private readonly List<byte[]> slabs = [];
+        private readonly ReadRoom room;
+        private readonly int[] parseScratch;
+        private long reserved;
+        private long blockStart;
+        private int currentSlab;
+        private int currentPos;
+
+        public long BlockEnd { get; private set; }
+
+        private BlockGather(ResultSetBuffer set, int columns, IReadOnlyList<ResultColumn>? exactColumns, long reserved, long arenaLimit, int maxSlots)
+        {
+            this.set = set;
+            this.columns = columns;
+            wires = set.Wires;
+            this.exactColumns = exactColumns;
+            this.reserved = reserved;
+            this.arenaLimit = arenaLimit;
+            this.maxSlots = maxSlots;
+            slotPage = new int[maxSlots];
+            slotRow = new int[maxSlots];
+            sortKeys = new ulong[maxSlots];
+            sortedSlots = new int[maxSlots];
+            slotSlab = new int[maxSlots];
+            slotOffset = new int[maxSlots];
+            room = new ReadRoom(set);
+            parseScratch = new int[PageView.ScratchLength(columns)];
+        }
+
+        public static BlockGather? TryCreate(ResultSetBuffer set, int columns, IReadOnlyList<ResultColumn>? exactColumns, long? maxOutputBytes)
+        {
+            var cap = maxOutputBytes is { } limit ? Math.Clamp(limit, MinGatherBlockBytes, GatherBlockBytes) : GatherBlockBytes;
+            // Reserve both slab arena and index arrays (28 bytes per slot) from the query's working-memory budget,
+            // stepping down when memory is tight so Copy/Save stays bounded and falls back cleanly if refused.
+            for (var target = cap; target >= MinGatherBlockBytes; target /= 4)
+            {
+                var slots = (int)Math.Min(MaxGatherRows, Math.Max(256, target / 256));
+                var meta = 28L * slots;
+                var arena = Math.Max(GatherSlabBytes, (target - meta) / GatherSlabBytes * GatherSlabBytes);
+                var total = meta + arena;
+                if (set.TryReserveWork(total)) return new BlockGather(set, columns, exactColumns, total, arena, slots);
+            }
+            return null;
+        }
+
+        public void LoadBlock(long start, long end, StoredPage[] pages, long[] starts, int[] order, CancellationToken token)
+        {
+            blockStart = start;
+            currentSlab = 0;
+            currentPos = 0;
+            var limit = (int)Math.Min(end - start, maxSlots);
+            var count = 0;
+            long estBytes = 0;
+            for (; count < limit; count++)
+            {
+                if ((count & 4095) == 0) token.ThrowIfCancellationRequested();
+                var baseRow = order[start + count];
+                var p = IndexOf(starts, baseRow);
+                var page = pages[p];
+                var r = (int)(baseRow - page.FirstRow);
+                var rowEst = Math.Max(32L, (long)page.Length / Math.Max(1, page.Rows) + 5L * columns);
+                if (count > 0 && estBytes + rowEst > arenaLimit) break;
+                slotPage[count] = p;
+                slotRow[count] = r;
+                sortKeys[count] = ((ulong)(uint)p << 32) | (uint)r;
+                sortedSlots[count] = count;
+                slotSlab[count] = -1;
+                estBytes += rowEst;
+            }
+            BlockEnd = start + count;
+            Array.Sort(sortKeys, sortedSlots, 0, count);
+            for (var i = 0; i < count;)
+            {
+                token.ThrowIfCancellationRequested();
+                var p = slotPage[sortedSlots[i]];
+                var page = pages[p];
+                var body = room.Body(page);
+                var view = PageView.Parse(body, columns, parseScratch);
+                for (; i < count && slotPage[sortedSlots[i]] == p; i++)
+                {
+                    var slot = sortedSlots[i];
+                    WriteToArena(slot, view, slotRow[slot], page.Lengths);
+                }
+            }
+        }
+
+        private void WriteToArena(int slot, in PageView source, int row, PageLengths sourceLengths)
+        {
+            var needed = 0;
+            for (var c = 0; c < columns; c++)
+            {
+                needed += 1;
+                if (!source.IsNull(c, row))
+                {
+                    needed += 4 + source.Span(c, row).Length;
+                    if (exactColumns is not null && ColumnTypes.HoldsExact(exactColumns[c]) && sourceLengths.TryExact(row, c, out _))
+                        needed += 8;
+                }
+            }
+            if (needed > GatherSlabBytes) return;
+            if (currentPos + needed > GatherSlabBytes)
+            {
+                if ((long)(currentSlab + 2) * GatherSlabBytes > arenaLimit) return;
+                currentSlab++;
+                currentPos = 0;
+            }
+            if (currentSlab == slabs.Count)
+            {
+                if ((long)(slabs.Count + 1) * GatherSlabBytes > arenaLimit) return;
+                slabs.Add(new byte[GatherSlabBytes]);
+            }
+            var slab = slabs[currentSlab];
+            var at = currentPos;
+            slotSlab[slot] = currentSlab;
+            slotOffset[slot] = at;
+            for (var c = 0; c < columns; c++)
+            {
+                if (source.IsNull(c, row))
+                {
+                    slab[at++] = (byte)(1 | (source.IsError(c, row) ? 2 : 0));
+                    continue;
+                }
+                var span = source.Span(c, row);
+                double exact = 0;
+                var hasExact = exactColumns is not null && wires[c] == WireKind.Text && ColumnTypes.HoldsExact(exactColumns[c]) && sourceLengths.TryExact(row, c, out exact);
+                slab[at++] = (byte)((source.IsTruncated(c, row) ? 4 : 0) | (hasExact ? 8 : 0));
+                BinaryPrimitives.WriteInt32LittleEndian(slab.AsSpan(at, 4), span.Length);
+                at += 4;
+                span.CopyTo(slab.AsSpan(at, span.Length));
+                at += span.Length;
+                if (hasExact)
+                {
+                    BinaryPrimitives.WriteInt64LittleEndian(slab.AsSpan(at, 8), BitConverter.DoubleToInt64Bits(exact));
+                    at += 8;
+                }
+            }
+            currentPos = at;
+        }
+
+        public void EmitRow(long position, PageBuilder builder, StoredPage[] pages, CancellationToken token)
+        {
+            var slot = (int)(position - blockStart);
+            if (slotSlab[slot] < 0)
+            {
+                token.ThrowIfCancellationRequested();
+                var page = pages[slotPage[slot]];
+                var body = room.Body(page);
+                Copy(builder, PageView.Parse(body, columns, parseScratch), slotRow[slot], wires, exactColumns, page.Lengths);
+                return;
+            }
+            var slab = slabs[slotSlab[slot]];
+            var at = slotOffset[slot];
+            builder.BeginRow();
+            for (var c = 0; c < columns; c++)
+            {
+                var flags = slab[at++];
+                if ((flags & 1) != 0)
+                {
+                    builder.AppendNull((flags & 2) != 0);
+                    continue;
+                }
+                var len = BinaryPrimitives.ReadInt32LittleEndian(slab.AsSpan(at, 4));
+                at += 4;
+                var span = slab.AsSpan(at, len);
+                at += len;
+                var truncated = (flags & 4) != 0;
+                if (wires[c] == WireKind.Binary) builder.AppendBinary(span, truncated);
+                else
+                {
+                    builder.AppendUtf8(span, truncated);
+                    if ((flags & 8) != 0)
+                    {
+                        builder.KeepExact(BitConverter.Int64BitsToDouble(BinaryPrimitives.ReadInt64LittleEndian(slab.AsSpan(at, 8))));
+                        at += 8;
+                    }
+                }
+            }
+            builder.CommitRow();
+        }
+
+        public void Dispose()
+        {
+            room.Dispose();
+            slabs.Clear();
+            set.ReturnWork(reserved);
+            reserved = 0;
+        }
+    }
 
     /// <summary>The same pages as stored pages numbered by view position (Copy and Save through a view), with no length
     /// sidecar, which neither reads. The set is pinned while a page is built, not while the caller holds it (a read's wait
     /// for credit). With <paramref name="endOnRelease"/> (a read), a release meanwhile ends the pages at the next one;
     /// without it (Copy and Save, which lease the set, so a release never breaks them) every page is built.</summary>
-    public static IEnumerable<StoredPage> Stored(ResultView view, long firstRow, int maxRows, bool endOnRelease = false, CancellationToken token = default)
+    public static IEnumerable<StoredPage> Stored(ResultView view, long firstRow, int maxRows, bool endOnRelease = false, CancellationToken token = default,
+        bool allowUnpackAll = false, long? maxOutputBytes = null)
     {
         var set = view.Set;
         var end = Math.Min(view.Rows, firstRow + maxRows);
@@ -2266,6 +2527,7 @@ internal static class ViewPages
         // from the store's pool given back with it.
         long held = 0;
         var rooms = new List<byte[]>();
+        BlockGather? gathered = null;
         try
         {
             // A read of a set released before it began finds no pages (or only a lease's).
@@ -2273,79 +2535,99 @@ internal static class ViewPages
             var pages = set.SealedSnapshot();
             var starts = new long[pages.Length];
             for (var i = 0; i < pages.Length; i++) starts[i] = pages[i].FirstRow;
-            int IndexOf(long row)
-            {
-                var index = Array.BinarySearch(starts, row);
-                return index < 0 ? ~index - 1 : index;
-            }
             var parsed = new Dictionary<int, (byte[] Body, int[] Layout, int BlobStart)>();
+            var columns = set.Wires.Count;
+            var exactColumns = set.Columns.Any(ColumnTypes.HoldsExact);
+            // For scattered Copy/Save over a packed result: try unpacking whole in place when the selection is large
+            // enough and the budget permits (1x parallel unpack -> raw speed); otherwise fall back to a bounded-memory
+            // block-reordered base-page gather so each base page is unpacked once per block instead of once per row.
+            if (!endOnRelease && set.HasPacked && IsScattered(set, pages, starts, view.Order, firstRow, end, out var packedPages, token))
+            {
+                var rowCount = end - firstRow;
+                if (allowUnpackAll && rowCount >= Math.Max(UnpackTogether * 2, packedPages)
+                    && (maxOutputBytes is null || set.UnpackNeed() <= maxOutputBytes.Value * 2)
+                    && set.TryUnpackAll(token))
+                {
+                    pages = set.SealedSnapshot();
+                }
+                else if (set.HasPacked)
+                {
+                    gathered = BlockGather.TryCreate(set, columns, exactColumns ? set.Columns : null, maxOutputBytes);
+                }
+            }
             // Groups are unpacked together until the budget refuses one; then pages are read one at a time through the cache.
             var packedSource = set.HasPacked;
             var grouping = packedSource;
-            var columns = set.Wires.Count;
-            var exactColumns = set.Columns.Any(ColumnTypes.HoldsExact);
             var builder = new PageBuilder(set.ResultId, set.Wires, firstRow);
             var start = firstRow;
             for (var position = firstRow; position < end; position++)
             {
                 if (((position - firstRow) & 1023) == 0) token.ThrowIfCancellationRequested();
-                var row = view.Order[position];
-                var index = IndexOf(row);
-                var page = pages[index];
-                if (!parsed.TryGetValue(index, out var layout))
+                if (gathered is not null)
                 {
-                    token.ThrowIfCancellationRequested();
-                    if (grouping)
+                    if (position >= gathered.BlockEnd) gathered.LoadBlock(position, end, pages, starts, view.Order, token);
+                    gathered.EmitRow(position, builder, pages, token);
+                }
+                else
+                {
+                    var row = view.Order[position];
+                    var index = IndexOf(starts, row);
+                    var page = pages[index];
+                    if (!parsed.TryGetValue(index, out var layout))
                     {
-                        // The next distinct pages from this row on, this one first, looking no further ahead than the rows
-                        // so many pages hold, so a small result's scan stays short.
-                        parsed.Clear();
-                        set.ReturnWork(held);
-                        held = 0;
-                        set.ReturnRooms(rooms);
-                        var group = new List<int> { index };
-                        var seen = new HashSet<int> { index };
-                        var horizon = Math.Min(end, position + 1 + (long)UnpackTogether * PageBuilder.MaxRows);
-                        // A read lets its group go with each output page, so it looks no further than the rows this output
-                        // page can still take, by count and by its rows' bytes (each base page's average): a page of wide
-                        // rows holds a row or two, and a group of 64 ahead unpacked about 48 pages a row that it then dropped.
-                        // Copy and Save keep the group across output pages.
-                        if (endOnRelease)
+                        token.ThrowIfCancellationRequested();
+                        if (grouping)
                         {
-                            var limit = Math.Min(horizon, position + PageBuilder.MaxRows - builder.RowCount);
-                            var room = PageBuilder.SealBytes - builder.ByteCount - page.Length / Math.Max(1, page.Rows);
-                            // The row that fills the page is its last, so it is taken too.
-                            for (horizon = position + 1; horizon < limit && room > 0; horizon++)
+                            // The next distinct pages from this row on, this one first, looking no further ahead than the rows
+                            // so many pages hold, so a small result's scan stays short.
+                            parsed.Clear();
+                            set.ReturnWork(held);
+                            held = 0;
+                            set.ReturnRooms(rooms);
+                            var group = new List<int> { index };
+                            var seen = new HashSet<int> { index };
+                            var horizon = Math.Min(end, position + 1 + (long)UnpackTogether * PageBuilder.MaxRows);
+                            // A read lets its group go with each output page, so it looks no further than the rows this output
+                            // page can still take, by count and by its rows' bytes (each base page's average): a page of wide
+                            // rows holds a row or two, and a group of 64 ahead unpacked about 48 pages a row that it then dropped.
+                            // Copy and Save keep the group across output pages.
+                            if (endOnRelease)
                             {
-                                var next = pages[IndexOf(view.Order[horizon])];
-                                room -= next.Length / Math.Max(1, next.Rows);
+                                var limit = Math.Min(horizon, position + PageBuilder.MaxRows - builder.RowCount);
+                                var room = PageBuilder.SealBytes - builder.ByteCount - page.Length / Math.Max(1, page.Rows);
+                                // The row that fills the page is its last, so it is taken too.
+                                for (horizon = position + 1; horizon < limit && room > 0; horizon++)
+                                {
+                                    var next = pages[IndexOf(starts, view.Order[horizon])];
+                                    room -= next.Length / Math.Max(1, next.Rows);
+                                }
+                            }
+                            for (var ahead = position + 1; ahead < horizon && group.Count < UnpackTogether; ahead++)
+                                if (seen.Add(IndexOf(starts, view.Order[ahead]))) group.Add(IndexOf(starts, view.Order[ahead]));
+                            if (group.Count > 1)
+                            {
+                                if (set.BodiesTogether([.. group.Select(at => pages[at])], out held, token: token, rooms: rooms) is { } bodies)
+                                    for (var g = 0; g < group.Count; g++)
+                                    {
+                                        var parse = PageView.Parse(bodies[g].AsSpan(0, pages[group[g]].Length), columns);
+                                        parsed[group[g]] = (bodies[g], parse.Layout, parse.BlobStart);
+                                    }
+                                else grouping = false;
                             }
                         }
-                        for (var ahead = position + 1; ahead < horizon && group.Count < UnpackTogether; ahead++)
-                            if (seen.Add(IndexOf(view.Order[ahead]))) group.Add(IndexOf(view.Order[ahead]));
-                        if (group.Count > 1)
+                        if (!parsed.TryGetValue(index, out layout))
                         {
-                            if (set.BodiesTogether([.. group.Select(at => pages[at])], out held, token: token, rooms: rooms) is { } bodies)
-                                for (var g = 0; g < group.Count; g++)
-                                {
-                                    var parse = PageView.Parse(bodies[g].AsSpan(0, pages[group[g]].Length), columns);
-                                    parsed[group[g]] = (bodies[g], parse.Layout, parse.BlobStart);
-                                }
-                            else grouping = false;
+                            var body = page.Body();
+                            var first = PageView.Parse(body, columns);
+                            layout = (body, first.Layout, first.BlobStart);
+                            // Once grouping is refused, only the latest packed page is kept (uncharged, one page), so rows on
+                            // one page unpack it once and the pages of an output page never pile up uncharged.
+                            if (packedSource && !grouping) parsed.Clear();
+                            parsed[index] = layout;
                         }
                     }
-                    if (!parsed.TryGetValue(index, out layout))
-                    {
-                        var body = page.Body();
-                        var first = PageView.Parse(body, columns);
-                        layout = (body, first.Layout, first.BlobStart);
-                        // Once grouping is refused, only the latest packed page is kept (uncharged, one page), so rows on
-                        // one page unpack it once and the pages of an output page never pile up uncharged.
-                        if (packedSource && !grouping) parsed.Clear();
-                        parsed[index] = layout;
-                    }
+                    Copy(builder, PageView.At(layout.Body.AsSpan(0, page.Length), layout.BlobStart, layout.Layout, page.FirstRow, page.Rows, columns), (int)(row - page.FirstRow), set.Wires, exactColumns ? set.Columns : null, page.Lengths);
                 }
-                Copy(builder, PageView.At(layout.Body.AsSpan(0, page.Length), layout.BlobStart, layout.Layout, page.FirstRow, page.Rows, columns), (int)(row - page.FirstRow), set.Wires, exactColumns ? set.Columns : null, page.Lengths);
                 if (builder.IsFull)
                 {
                     var (sealedBody, sealedLengths) = SealViewPage(builder, exactColumns);
@@ -2374,12 +2656,15 @@ internal static class ViewPages
                 set.ReturnWork(held);
                 held = 0;
                 set.ReturnRooms(rooms);
+                gathered?.Dispose();
+                gathered = null;
                 pin.Dispose();
                 yield return last;
             }
         }
         finally
         {
+            gathered?.Dispose();
             set.ReturnWork(held);
             set.ReturnRooms(rooms);
             pin.Dispose();

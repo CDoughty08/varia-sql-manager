@@ -839,7 +839,7 @@ demand, within the strict CSP; a virtualized DOM outline serves keyboard, screen
 ## Query execution
 
 `query.execute` takes `{ connectionId, sessionId, database?, dataset?, sql, queryId, maxRows, timeoutSeconds, startLine?,
-startColumn?, maxResultSets?, stopOnError?, includeActualPlan?, discardResults?, maximumBytesBilled?, prices?, preview?, residence?,
+startColumn?, maxResultSets?, maxTextChars?, maxDocumentChars?, maxBinaryBytes?, stopOnError?, includeActualPlan?, discardResults?, maximumBytesBilled?, prices?, preview?, residence?,
 windowCacheMiB? }`.
 `startColumn` (1 to 1,000,000) is a selection's first column, which BigQuery's `[line:column]` error positions add on the
 selection's first line. `database` is required for SQL Server; `dataset` (≤ 1,024 characters) is a BigQuery query's
@@ -2564,13 +2564,13 @@ Error details carry only a kind, an offset and a code: never bytes, SQL or serve
 | Control decoding | depth 16; 4,096 map entries; 1,048,576 array items; 128-byte keys; integers within ±(2⁵³ − 1) | both |
 | Page | 1 – 4,096 rows and columns; sealed at 256 KiB or 4,096 rows; first page at 64 rows or 20 ms; idle seal 200 ms | backend; checked by the worker |
 | Encoded row | 8 MiB; later cells become truncated prefixes | backend |
-| Stored cells | text 65,535 characters; xml, json and showplan 2,097,152; vector 65,535; binary and CLR types 32,766 bytes | backend |
+| Stored cells | text 65,535 characters (configurable 1 – 2,097,152 via `maxTextChars`); xml and json 2,097,152 (configurable 1 – 4,194,304 via `maxDocumentChars`; showplan keeps at least 2,097,152); vector follows `maxTextChars` (default 65,535); binary and CLR types 32,766 bytes (configurable 1 – 4,194,304 via `maxBinaryBytes`) — all strictly below the 8 MiB row limit | zod and backend |
 | Result sets kept per query | 1 – 1,000 (default 10) | zod and backend |
 | Rows stored per query | 0 – 2,147,483,647 (0 = budget only) | zod and backend |
 | Result budget | `clamp(available memory / 4, 256 MiB, 16 GiB)`, or the Options limit up to three quarters of memory; 50 % per query; none under high system memory load | backend |
 | Messages | 1,000 entries / 1,000,000 characters, then up to 20 more errors; error text 16,384 characters | backend |
 | Descriptors per summary | 8 MiB (bounded per set by names, types and 120 bytes per column) | backend |
-| FOR XML / FOR JSON value | 2,097,152 characters, the rest marks it truncated | backend |
+| FOR XML / FOR JSON value | `maxDocumentChars` (default 2,097,152; 1 – 4,194,304 characters), the rest marks it truncated | zod and backend |
 | Row sizes a request | `results.rowBytes`: 1 – 16,384 rows (`rowSizes.maxRows`) | zod and backend |
 | Shown results a set names | `results.visibility`: 0 – 4,096 distinct ids (`limits.visibility.maxResults`, `ResultVisibility.MaxResults`), `seq` 1 – 2^31 − 1, `source` a UUID | zod and backend |
 | Row identities | `results.rowIds` 1 – 16,384 rows; `results.findRows` 1 – 10,000 ids, 100,000 matches (`limits.identity`); 8 bytes a row (plus a set of the first 32,768 rows) while identifying, 8 kept, under the query budget | zod and backend |

@@ -701,6 +701,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const settings = this.settings()
     return {
       maxRows: settings['queryResults.grid.maxRows'], maxResultSets: settings['queryResults.grid.maxResultSets'],
+      maxTextChars: settings['queryResults.grid.maxTextChars'], maxDocumentChars: settings['queryResults.grid.maxDocumentChars'], maxBinaryBytes: settings['queryResults.grid.maxBinaryBytes'],
       timeoutSeconds: connection.options?.advanced?.commandTimeout ?? settings['queryExecution.executionTimeout'],
       // Stop on error is SQL Server's (GO batches); a BigQuery query is one job, and main refuses the option for it.
       ...settings['queryExecution.stopOnError'] && connection.providerId !== 'bigquery' ? { stopOnError: true } : {},
@@ -896,6 +897,9 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       timeoutSeconds: maxCommandTimeout ?? settings['queryExecution.executionTimeout'],
       maxRows: settings['queryResults.grid.maxRows'],
       maxResultSets: settings['queryResults.grid.maxResultSets'],
+      maxTextChars: settings['queryResults.grid.maxTextChars'],
+      maxDocumentChars: settings['queryResults.grid.maxDocumentChars'],
+      maxBinaryBytes: settings['queryResults.grid.maxBinaryBytes'],
       ...discardResults ? { discardResults: true } : {},
       ...hasBigQuery && settings['queryExecution.bigQuery.showCost'] === 'bytes' ? { prices: false } : {},
       ...hasBigQuery ? { residence: settings['queryResults.bigQuery.residence'], windowCacheMiB: settings['queryResults.bigQuery.windowCacheMiB'] } : {}

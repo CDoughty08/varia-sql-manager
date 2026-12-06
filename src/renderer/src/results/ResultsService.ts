@@ -7,7 +7,7 @@ import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable, ExternalStore } from '../core/types'
 import { requestFrame } from '../core/windows'
 import { gridLimits as g } from '../grid/constants'
-import { columnSelection, copyPlan, isSingleCellSelection, isTransposedSingleCellSelection, noColumnName, resolveBlocks, selectAll, transposedCopyPlan, type GridSelection } from '../grid/selection'
+import { columnSelection, copyPlan, hasOverlappingCopyBlocks, hasTransposedOverlappingCopyBlocks, isSingleCellSelection, isTransposedSingleCellSelection, noColumnName, overlappingSelectionMessage, resolveBlocks, selectAll, transposedCopyPlan, type GridSelection } from '../grid/selection'
 import { cellPreviewRequests } from './cell-preview'
 import { kindInfo } from '../documents'
 import type { DocumentService, TextDocument } from '../services/documents'
@@ -1943,10 +1943,14 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
   async copy(tabId: string, key: EntryKey, headers: boolean, format?: CopyFormat): Promise<string | undefined> {
     const run = this.runs.get(tabId), set = this.entry(run, key), selection = set && this.selection(tabId, set.key)
     if (!run || !set || !selection) return undefined
-    const state = set.handle.getSnapshot().state
+    const snapshot = set.handle.getSnapshot()
+    const state = snapshot.state
     if (state === 'lost' || state === 'released') return state === 'lost' ? unavailable : closedResults
     // A grid drawn transposed copies as drawn: the selection it shows, written turned.
     const turned = transposedView(this.views.get(tabId)?.grids.get(set.key), set.descriptor)
+    const view = this.drawnView(run, set.key)
+    const available = view ? view.rows : snapshot.rowsAvailable
+    if ((turned ? hasTransposedOverlappingCopyBlocks : hasOverlappingCopyBlocks)(selection, set.descriptor.columns.length, available)) return overlappingSelectionMessage
     const parts = (turned ? transposedCopyPlan : copyPlan)(selection, set.descriptor.columns.length)
     if (parts.length === 0) return undefined
     this.cancelRunning(this.copying)
@@ -1957,8 +1961,6 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     this.schedule(tabId)
     running.timer = this.timers.setTimeout(() => { running.timer = undefined; this.updateJob(running, { visible: true }) }, g.copyStripDelayMs)
     let result
-    // The view the selection's rows are positions in (a sort just built is not it until the grid has swapped to it).
-    const view = this.drawnView(run, set.key)
     try { result = await this.api.copyResults({ jobId, ...jobSource(set.handle, view), headers, parts, ...format && format !== 'tsv' ? { format } : {}, ...turned ? { transposed: true, ...turned } : {} }) }
     finally { this.endJob(running) }
     if (result.ok) {

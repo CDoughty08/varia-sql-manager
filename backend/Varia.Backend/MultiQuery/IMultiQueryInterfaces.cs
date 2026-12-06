@@ -160,7 +160,8 @@ internal sealed record MultiTargetContext(
     Func<bool>? IsUserCancelled = null,
     Func<bool>? IsTimedOut = null,
     bool ReadOnlyValidated = false,
-    bool UsedDefaultTransactionTimeout = false);
+    bool UsedDefaultTransactionTimeout = false,
+    CellCaps? Caps = null);
 
 internal sealed record MultiTargetPhase1Result(
     MultiTargetOutcome Outcome,
