@@ -30,7 +30,7 @@ export const suiteSeconds = {
     'scripts/results-smoke.mjs': 109, 'scripts/grouped-results-smoke.mjs': 8, 'scripts/multi-server-query-smoke.mjs': 8, 'scripts/bigquery-results-smoke.mjs': 8, 'scripts/bigquery-explorer-smoke.mjs': 10, 'scripts/estimated-plans-smoke.mjs': 22, 'scripts/options-resize-smoke.mjs': 9, 'scripts/options-smoke.mjs': 20,
     'scripts/files-smoke.mjs': 17, 'scripts/hot-exit-smoke.mjs': 43, 'scripts/editor-smoke.mjs': 43, 'scripts/language-services-smoke.mjs': 14, 'scripts/language-diagnostics-smoke.mjs': 10,
     'scripts/table-designer-smoke.mjs': 6, 'scripts/document-frame-smoke.mjs': 11, 'scripts/ssis-smoke.mjs': 9,
-    'scripts/ssis-operations-smoke.mjs': 20, 'scripts/ssis-studio-smoke.mjs': 14, 'scripts/bigquery-jobs-smoke.mjs': 15, 'scripts/agent-jobs-smoke.mjs': 21, 'scripts/agent-job-smoke.mjs': 22, 'scripts/agent-flow-smoke.mjs': 7, 'scripts/agent-flow-run-smoke.mjs': 19, 'scripts/agent-proxy-smoke.mjs': 5, 'scripts/agent-hot-exit-smoke.mjs': 7, 'scripts/updates-smoke.mjs': 13
+    'scripts/ssis-operations-smoke.mjs': 20, 'scripts/ssis-studio-smoke.mjs': 19, 'scripts/bigquery-jobs-smoke.mjs': 15, 'scripts/agent-jobs-smoke.mjs': 21, 'scripts/agent-job-smoke.mjs': 22, 'scripts/agent-flow-smoke.mjs': 7, 'scripts/agent-flow-run-smoke.mjs': 19, 'scripts/agent-proxy-smoke.mjs': 5, 'scripts/agent-hot-exit-smoke.mjs': 7, 'scripts/updates-smoke.mjs': 13
   },
   windows: {
     'scripts/retained-plans-smoke.mjs': 17,
@@ -43,7 +43,7 @@ export const suiteSeconds = {
     'scripts/results-smoke.mjs': 103, 'scripts/grouped-results-smoke.mjs': 13, 'scripts/multi-server-query-smoke.mjs': 10, 'scripts/bigquery-results-smoke.mjs': 10, 'scripts/bigquery-explorer-smoke.mjs': 13, 'scripts/estimated-plans-smoke.mjs': 9, 'scripts/options-resize-smoke.mjs': 9, 'scripts/options-smoke.mjs': 29,
     'scripts/files-smoke.mjs': 21, 'scripts/hot-exit-smoke.mjs': 52, 'scripts/editor-smoke.mjs': 47, 'scripts/language-services-smoke.mjs': 19, 'scripts/language-diagnostics-smoke.mjs': 12,
     'scripts/table-designer-smoke.mjs': 8, 'scripts/document-frame-smoke.mjs': 10, 'scripts/ssis-smoke.mjs': 10,
-    'scripts/ssis-operations-smoke.mjs': 21, 'scripts/ssis-studio-smoke.mjs': 16, 'scripts/bigquery-jobs-smoke.mjs': 17, 'scripts/agent-jobs-smoke.mjs': 25, 'scripts/agent-job-smoke.mjs': 28, 'scripts/agent-flow-smoke.mjs': 9, 'scripts/agent-flow-run-smoke.mjs': 19, 'scripts/agent-proxy-smoke.mjs': 7, 'scripts/agent-hot-exit-smoke.mjs': 8, 'scripts/updates-smoke.mjs': 14
+    'scripts/ssis-operations-smoke.mjs': 21, 'scripts/ssis-studio-smoke.mjs': 21, 'scripts/bigquery-jobs-smoke.mjs': 17, 'scripts/agent-jobs-smoke.mjs': 25, 'scripts/agent-job-smoke.mjs': 28, 'scripts/agent-flow-smoke.mjs': 9, 'scripts/agent-flow-run-smoke.mjs': 19, 'scripts/agent-proxy-smoke.mjs': 7, 'scripts/agent-hot-exit-smoke.mjs': 8, 'scripts/updates-smoke.mjs': 14
   }
 }
 

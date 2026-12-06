@@ -13,20 +13,23 @@ import {
   expectEditorShown
 } from './fixtures/ui.mjs'
 
-// Full end-to-end SSIS Studio Electron smoke suite against the real .NET 11 Varia.Backend and
-// Varia.Ssis.ScriptLangHost sidecars with VARIA_TEST_SAFE_STORAGE=test:
+// Full end-to-end SSIS Studio Electron smoke suite against the real .NET 11 Varia.Backend,
+// Varia.Ssis.ScriptLangHost, and Varia.Ssis.Runner sidecars with VARIA_TEST_SAFE_STORAGE=test:
 // 1. Empty Start Surface & lossless SQL Workbench <-> SSIS Studio switching.
 // 2. Multi-project .sln open (non-blocking locked encrypted project beside loaded Clean-Git project),
-//    Load/Unload, safeStorage Unlock & Vault (zero plaintext password on disk), and Workspace Trust toggle.
+//    Load/Unload, safeStorage Unlock & Vault (zero plaintext password on disk), Workspace Trust toggle,
+//    SSIS Cross-Platform Plugins modal (Restricted vs Trusted Mode) & Remote Execution Hosts modal.
 // 3. Project.params (masked sensitive parameter), Scoped Package Variables, and live SSIS Expression Editor eval.
 // 4. Connection Managers Studio & ConnectionManagerEditor OS DialogWindow.
 // 5. PixiJS Control Flow canvas, Data Flow canvas, Column Lineage highlight & Schema Propagation / Refresh Metadata surface.
 // 6. Solution Library (Linked Shared Scripts & Blueprints instantiation), Native Execute SQL Editor OS DialogWindow,
-//    Offline Linter Problems tab, and Execution Timeline (Gantt) / Heat Map controls.
-// 7. Inline Monaco C# Script Editor (Varia.Ssis.ScriptLangHost Roslyn diagnostics & Tier B .NET 11 selector).
-// 8. Solution-Wide Search (Ctrl+Shift+F) & Find All References with zero sensitive value leakage.
-// 9. Semantic SSIS Diff tab (offline local-file diff, zero Git/network, canvas overlay legend & semantic changes).
-// 10. Pure-.NET .ispac build inside DeployModal OS DialogWindow without dirtying source .dtsx, plus ImportSsisdbModal OS DialogWindow.
+//    Offline Linter Problems tab, Timeline/Heat Map controls, and Unified RunBar Target | Portability split-pill + PortabilityDrawer.
+// 7. Live cross-platform package execution on Local (.NET Cross-Platform) via Varia.Ssis.Runner --rpc,
+//    verifying Control Flow completion, Grouped Output & Parallel Container Gantt Timeline.
+// 8. Inline Monaco C# Script Editor (Varia.Ssis.ScriptLangHost Roslyn diagnostics & Tier B .NET 11 selector).
+// 9. Solution-Wide Search (Ctrl+Shift+F) & Find All References with zero sensitive value leakage.
+// 10. Semantic SSIS Diff tab (offline local-file diff, zero Git/network, canvas overlay legend & semantic changes).
+// 11. Pure-.NET .ispac build inside DeployModal OS DialogWindow without dirtying source .dtsx, plus ImportSsisdbModal OS DialogWindow.
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'ssis-studio-profile-'))
@@ -90,6 +93,7 @@ async function scaffoldMultiProjectSolution(rootDir) {
         </SSIS:Properties>
         <SSIS:Packages>
           <SSIS:Package SSIS:Name="LoadSales.dtsx" SSIS:EntryPoint="1" />
+          <SSIS:Package SSIS:Name="CrossPlatformDemo.dtsx" SSIS:EntryPoint="1" />
         </SSIS:Packages>
         <SSIS:ConnectionManagers>
           <SSIS:ConnectionManager SSIS:Name="WarehouseSql.conmgr" />
@@ -247,6 +251,77 @@ async function scaffoldMultiProjectSolution(rootDir) {
 </DTS:Executable>
 `
   await writeFile(join(salesDir, 'LoadSales.dtsx'), dtsx, 'utf8')
+
+  const cpDemoDtsx = `<?xml version="1.0"?>
+<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+  DTS:refId="Package"
+  DTS:CreationName="Microsoft.Package"
+  DTS:DTSID="{A2222222-2222-4222-8222-222222222222}"
+  DTS:ExecutableType="Microsoft.Package"
+  DTS:ObjectName="CrossPlatformDemo"
+  DTS:PackageFormatVersion="8"
+  DTS:ProtectionLevel="0">
+  <DTS:Variables>
+    <DTS:Variable DTS:CreationName="" DTS:DTSID="{A2222222-2222-4222-8222-222222222201}" DTS:IncludeInDebugDump="2345" DTS:Namespace="User" DTS:ObjectName="BatchTag">
+      <DTS:VariableValue DTS:DataType="8"></DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable DTS:CreationName="" DTS:DTSID="{A2222222-2222-4222-8222-222222222202}" DTS:IncludeInDebugDump="6789" DTS:Namespace="User" DTS:ObjectName="Score">
+      <DTS:VariableValue DTS:DataType="3">0</DTS:VariableValue>
+    </DTS:Variable>
+  </DTS:Variables>
+  <DTS:Executables>
+    <DTS:Executable
+      DTS:refId="Package\\Parallel Prep"
+      DTS:CreationName="STOCK:SEQUENCE"
+      DTS:DTSID="{A2222222-2222-4222-8222-222222222210}"
+      DTS:ExecutableType="STOCK:SEQUENCE"
+      DTS:ObjectName="Parallel Prep">
+      <DTS:Executables>
+        <DTS:Executable
+          DTS:refId="Package\\Parallel Prep\\Init BatchTag"
+          DTS:CreationName="Microsoft.ExpressionTask"
+          DTS:DTSID="{A2222222-2222-4222-8222-222222222211}"
+          DTS:ExecutableType="Microsoft.ExpressionTask"
+          DTS:ObjectName="Init BatchTag">
+          <DTS:ObjectData>
+            <ExpressionTask Expression="@[User::BatchTag] = &quot;CP_READY&quot;" xmlns="www.microsoft.com/sqlserver/dts/tasks/expressiontask" />
+          </DTS:ObjectData>
+        </DTS:Executable>
+        <DTS:Executable
+          DTS:refId="Package\\Parallel Prep\\Compute Score"
+          DTS:CreationName="Microsoft.ExpressionTask"
+          DTS:DTSID="{A2222222-2222-4222-8222-222222222212}"
+          DTS:ExecutableType="Microsoft.ExpressionTask"
+          DTS:ObjectName="Compute Score">
+          <DTS:ObjectData>
+            <ExpressionTask Expression="@[User::Score] = 21 * 2" xmlns="www.microsoft.com/sqlserver/dts/tasks/expressiontask" />
+          </DTS:ObjectData>
+        </DTS:Executable>
+      </DTS:Executables>
+    </DTS:Executable>
+    <DTS:Executable
+      DTS:refId="Package\\Finalize Tag"
+      DTS:CreationName="Microsoft.ExpressionTask"
+      DTS:DTSID="{A2222222-2222-4222-8222-222222222220}"
+      DTS:ExecutableType="Microsoft.ExpressionTask"
+      DTS:ObjectName="Finalize Tag">
+      <DTS:ObjectData>
+        <ExpressionTask Expression="@[User::BatchTag] = @[User::BatchTag] + &quot;_&quot; + (DT_WSTR, 10)@[User::Score]" xmlns="www.microsoft.com/sqlserver/dts/tasks/expressiontask" />
+      </DTS:ObjectData>
+    </DTS:Executable>
+  </DTS:Executables>
+  <DTS:PrecedenceConstraints>
+    <DTS:PrecedenceConstraint
+      DTS:refId="Package.PrecedenceConstraints[Prep to Finalize]"
+      DTS:DTSID="{A2222222-2222-4222-8222-222222222230}"
+      DTS:From="Package\\Parallel Prep"
+      DTS:To="Package\\Finalize Tag"
+      DTS:ObjectName="Prep to Finalize"
+      DTS:Value="0" />
+  </DTS:PrecedenceConstraints>
+</DTS:Executable>
+`
+  await writeFile(join(salesDir, 'CrossPlatformDemo.dtsx'), cpDemoDtsx, 'utf8')
 
   const scriptManifest = JSON.stringify({
     version: 1,
@@ -411,7 +486,7 @@ try {
   await expect.poll(() => editorText(page)).not.toContain('SsisSwitchCheck')
   await switcher.getByRole('tab', { name: 'SSIS Studio' }).click()
   await expect(startPage).toBeVisible()
-  console.log('SSIS Studio smoke [1/10]: Empty Start Surface & lossless workspace switching verified.')
+  console.log('SSIS Studio smoke [1/11]: Empty Start Surface & lossless workspace switching verified.')
 
   // 2. Open Multi-Project .sln, Load/Unload, safeStorage Unlock & Vault, and Workspace Trust toggle.
   await startPage.getByRole('button', { name: /Open Solution \/ Project/ }).click()
@@ -453,10 +528,42 @@ try {
   await clickToClose(vaultDialog.getByRole('button', { name: 'Close', exact: true }))
   await dialogClosed(vaultWin, 'Saved SSIS Project Passwords')
 
+  // Verify SSIS Cross-Platform Plugins modal in Restricted Mode before trusting the folder.
+  await overview.getByRole('button', { name: 'Plugins…', exact: true }).click()
+  const restrictedPluginsWin = await dialogWindow(application, 'SSIS Cross-Platform Plugins')
+  const restrictedPluginsDialog = restrictedPluginsWin.getByRole('dialog', { name: 'SSIS Cross-Platform Plugins' })
+  await expect(restrictedPluginsDialog).toBeVisible()
+  await expect(restrictedPluginsDialog.getByText(/Restricted Mode — Plugin Execution/)).toBeVisible()
+  await expect(restrictedPluginsDialog.getByRole('button', { name: 'Install Bundle…', exact: true })).toBeDisabled()
+  await clickToClose(restrictedPluginsDialog.getByRole('button', { name: 'Close', exact: true }))
+  await dialogClosed(restrictedPluginsWin, 'SSIS Cross-Platform Plugins')
+
   // Workspace Trust toggle: Restricted Mode -> Trusted Workspace.
   await overview.getByRole('button', { name: /Trust Folder/ }).first().click()
   await expect(overview.getByText('Trusted Workspace', { exact: true })).toBeVisible()
-  console.log('SSIS Studio smoke [2/10]: Multi-project .sln, Load/Unload, safeStorage Unlock/Vault & Workspace Trust verified.')
+
+  // Verify SSIS Cross-Platform Plugins modal in Trusted Mode (Install enabled, no Restricted Mode banner).
+  await overview.getByRole('button', { name: 'Plugins…', exact: true }).click()
+  const trustedPluginsWin = await dialogWindow(application, 'SSIS Cross-Platform Plugins')
+  const trustedPluginsDialog = trustedPluginsWin.getByRole('dialog', { name: 'SSIS Cross-Platform Plugins' })
+  await expect(trustedPluginsDialog).toBeVisible()
+  await expect(trustedPluginsDialog.getByText(/Restricted Mode — Plugin Execution/)).toHaveCount(0)
+  await expect(trustedPluginsDialog.getByRole('button', { name: 'Install Bundle…', exact: true })).toBeEnabled()
+  await clickToClose(trustedPluginsDialog.getByRole('button', { name: 'Close', exact: true }))
+  await dialogClosed(trustedPluginsWin, 'SSIS Cross-Platform Plugins')
+
+  // Verify Remote Execution Hosts modal (Direct mTLS & Hardened OS-ssh Loopback Tunnel pairing UI).
+  await overview.getByRole('button', { name: 'Remote Execution Hosts…', exact: true }).click()
+  const remoteHostsWin = await dialogWindow(application, 'SSIS Remote Execution Hosts')
+  const remoteHostsDialog = remoteHostsWin.getByRole('dialog', { name: 'SSIS Remote Execution Hosts' })
+  await expect(remoteHostsDialog).toBeVisible()
+  await expect(remoteHostsDialog.getByRole('tab', { name: /Paired Hosts/ })).toBeVisible()
+  await remoteHostsDialog.getByRole('tab', { name: 'Pair New Host', exact: true }).click()
+  await expect(remoteHostsDialog.getByRole('radio', { name: /Direct mTLS/ })).toBeVisible()
+  await expect(remoteHostsDialog.getByRole('radio', { name: /Hardened OS-ssh Loopback Tunnel/ })).toBeVisible()
+  await clickToClose(remoteHostsDialog.getByRole('button', { name: 'Close', exact: true }))
+  await dialogClosed(remoteHostsWin, 'SSIS Remote Execution Hosts')
+  console.log('SSIS Studio smoke [2/11]: Multi-project .sln, Load/Unload, Vault, Workspace Trust, Plugins (Restricted/Trusted) & Remote Hosts verified.')
 
   // 3. Project.params (masked sensitive param), Scoped Package Variables, and live SSIS Expression Editor eval.
   await salesCard.getByRole('button', { name: 'Project.params', exact: true }).click()
@@ -487,7 +594,7 @@ try {
   await expect(exprDialog.getByRole('status')).toContainText('BATCH_500', { timeout: 15_000 })
   await clickToClose(exprDialog.getByRole('button', { name: 'Cancel', exact: true }))
   await dialogClosed(exprWin, 'SSIS Expression Editor')
-  console.log('SSIS Studio smoke [3/10]: Project.params masking, Scoped Variables & live Expression Editor verified.')
+  console.log('SSIS Studio smoke [3/11]: Project.params masking, Scoped Variables & live Expression Editor verified.')
 
   // 4. Connection Managers Studio & ConnectionManagerEditor OS DialogWindow.
   const connTray = page.getByRole('region', { name: 'Connection Managers Tray' })
@@ -501,7 +608,7 @@ try {
   await expect(cmDialog.getByLabel('Initial Catalog / Database', { exact: true })).toHaveValue('RetailDW')
   await clickToClose(cmDialog.getByRole('button', { name: 'Cancel', exact: true }))
   await dialogClosed(cmWin, /Edit Connection Manager/)
-  console.log('SSIS Studio smoke [4/10]: Connection Managers Studio & OS DialogWindow verified.')
+  console.log('SSIS Studio smoke [4/11]: Connection Managers Studio & OS DialogWindow verified.')
 
   // 5. PixiJS Control Flow Canvas, Data Flow Canvas, and Interactive Column Lineage Highlight.
   await startPageDockTab.click()
@@ -531,7 +638,7 @@ try {
   await lineageInspector.getByRole('tab', { name: /Diagnostics/ }).click()
   await expect(lineageInspector.getByRole('tab', { name: /Diagnostics/ })).toHaveAttribute('aria-selected', 'true')
   await lineageInspector.getByRole('tab', { name: /Column Lineage/ }).click()
-  console.log('SSIS Studio smoke [5/10]: PixiJS Control Flow, Data Flow, Column Lineage & Schema Propagation surface verified.')
+  console.log('SSIS Studio smoke [5/11]: PixiJS Control Flow, Data Flow, Column Lineage & Schema Propagation surface verified.')
 
   // 6. Solution Library (Linked Shared Scripts & Blueprints), Native Execute SQL Editor, Offline Linter Problems & Timeline/Heat Map controls.
   await designTabs.getByRole('tab', { name: 'Control Flow', exact: true }).click()
@@ -584,7 +691,63 @@ try {
   const timelineDock = page.getByRole('region', { name: 'Execution Timeline' }).first()
   await expect(timelineDock).toBeVisible()
   await expect(timelineDock.getByRole('button', { name: 'Import SSISDB Run', exact: true })).toBeVisible()
-  console.log('SSIS Studio smoke [6/10]: Solution Library, Execute SQL OS DialogWindow, Linter Problems & Timeline/Heat Map verified.')
+  // Verify Unified RunBar Target | Portability split-pill (single-row, zero overlap) & PortabilityDrawer.
+  const splitPill = runBar.getByRole('group', { name: 'Execution target and portability' })
+  await expect(splitPill).toBeVisible()
+  const runPkgBtn = runBar.getByRole('button', { name: 'Run Package', exact: true })
+  const targetBtn = splitPill.getByRole('button', { name: /^Execution Target:/ })
+  const portabilityBtn = splitPill.getByRole('button', { name: /^Portability:/ })
+  await expect(targetBtn).toBeVisible()
+  await expect(portabilityBtn).toBeVisible()
+  const [runBox, targetBox, portBox] = await Promise.all([
+    runPkgBtn.boundingBox(),
+    targetBtn.boundingBox(),
+    portabilityBtn.boundingBox()
+  ])
+  expect(runBox && targetBox && portBox).toBeTruthy()
+  // Single-row alignment & zero horizontal overlap between Target and Portability segments.
+  expect(Math.abs(runBox.y - targetBox.y)).toBeLessThan(12)
+  expect(Math.abs(targetBox.y - portBox.y)).toBeLessThan(6)
+  expect(targetBox.x + targetBox.width).toBeLessThanOrEqual(portBox.x + 2)
+
+  await portabilityBtn.click()
+  const portabilityDrawer = page.getByRole('region', { name: /Portability Report for LoadSales/ })
+  await expect(portabilityDrawer).toBeVisible({ timeout: 15_000 })
+  await expect(portabilityDrawer).toContainText('PORT003', { timeout: 15_000 })
+  await portabilityDrawer.getByRole('button', { name: 'Close Portability Report', exact: true }).click()
+  await expect(portabilityDrawer).toBeHidden()
+  console.log('SSIS Studio smoke [6/11]: Solution Library, Execute SQL OS DialogWindow, Linter Problems, Timeline/Heat Map & RunBar Split-Pill/PortabilityDrawer verified.')
+
+  // 7. Live Cross-Platform execution on Local (.NET Cross-Platform) via Varia.Ssis.Runner --rpc (Grouped Output + Parallel Container Gantt).
+  const cpPkgItem = page.getByRole('treeitem', { name: /CrossPlatformDemo\.dtsx/ }).first()
+  await expect(cpPkgItem).toBeVisible()
+  await cpPkgItem.dblclick()
+  const cpRunBar = page.getByRole('toolbar', { name: 'Local SSIS execution controls' })
+  await expect(cpRunBar).toBeVisible()
+  const cpTargetBtn = cpRunBar.getByRole('button', { name: /^Execution Target:/ })
+  await cpTargetBtn.click()
+  const targetMenu = page.getByRole('menu', { name: 'Execution targets' })
+  await expect(targetMenu).toBeVisible()
+  await targetMenu.getByRole('menuitemradio', { name: /Local \(\.NET Cross-Platform\)/ }).click()
+  await expect(cpTargetBtn).toHaveAttribute('aria-label', /Local \(\.NET Cross-Platform\)/)
+
+  await cpRunBar.getByRole('button', { name: 'Run Package', exact: true }).click()
+  await expect(cpRunBar.getByRole('status')).toHaveText('Succeeded', { timeout: 30_000 })
+
+  const outputDock = page.getByRole('region', { name: 'Build & Execution Output' })
+  await expect(outputDock).toBeVisible()
+  await expect(outputDock).toContainText('Init BatchTag')
+  await expect(outputDock).toContainText('Compute Score')
+  await expect(outputDock).toContainText('Finalize Tag')
+
+  await outputDock.getByRole('tab', { name: /^Timeline/ }).click()
+  const cpTimeline = page.getByRole('region', { name: 'Execution Timeline' }).first()
+  await expect(cpTimeline).toBeVisible()
+  await expect(cpTimeline).toContainText('Parallel Prep')
+  await expect(cpTimeline).toContainText('Init BatchTag')
+  await expect(cpTimeline).toContainText('Compute Score')
+  await expect(cpTimeline).toContainText('Finalize Tag')
+  console.log('SSIS Studio smoke [7/11]: Live Local (.NET Cross-Platform) execution via Varia.Ssis.Runner --rpc (Grouped Output + Parallel Gantt) verified.')
 
   // 7. Inline Monaco C# Script Editor (Varia.Ssis.ScriptLangHost Roslyn live diagnostics & Tier B .NET 11 selector).
   const scriptsFolder = page.getByRole('treeitem', { name: /Externalized Scripts/ }).first()
@@ -604,7 +767,7 @@ try {
   await expect(tierBBtn).toHaveAttribute('aria-pressed', 'true')
   await expect(scriptSection.getByRole('button', { name: /\$Project::ProxyPath/ })).toBeVisible()
   await scriptSection.getByRole('button', { name: 'Close Script Editor', exact: true }).click()
-  console.log(`SSIS Studio smoke [7/10]: Inline Monaco C# Script Editor, Roslyn ScriptLangHost & Tier B ${variaScriptSdkDisplayName} verified.`)
+  console.log(`SSIS Studio smoke [8/11]: Inline Monaco C# Script Editor, Roslyn ScriptLangHost & Tier B ${variaScriptSdkDisplayName} verified.`)
 
   // 8. Solution-Wide Search (Ctrl+Shift+F) & Find All References (zero sensitive value leakage).
   await page.keyboard.press('ControlOrMeta+Shift+f')
@@ -619,7 +782,7 @@ try {
   await searchDock.getByLabel('Symbol to find references for', { exact: true }).fill('WarehouseSql')
   await searchDock.getByRole('button', { name: 'Find Refs', exact: true }).click()
   await expect(searchResults).toContainText('WarehouseSql', { timeout: 15_000 })
-  console.log('SSIS Studio smoke [8/10]: Solution-Wide Search (Ctrl+Shift+F) & Find All References verified.')
+  console.log('SSIS Studio smoke [9/11]: Solution-Wide Search (Ctrl+Shift+F) & Find All References verified.')
 
   // 9. Semantic SSIS Diff tab (offline local-file diff, zero Git/network).
   await startPageDockTab.click()
@@ -640,7 +803,7 @@ try {
   await diffView.getByRole('button', { name: 'Compare Offline', exact: true }).click()
   await expect(diffView.getByLabel('Diff overlay legend')).toBeVisible({ timeout: 15_000 })
   await expect(diffView.getByRole('region', { name: 'Semantic changes and property inspector' })).toContainText('Prepare Staging')
-  console.log('SSIS Studio smoke [9/10]: Semantic SSIS Diff (offline Local File mode, canvas overlay & inspector) verified.')
+  console.log('SSIS Studio smoke [10/11]: Semantic SSIS Diff (offline Local File mode, canvas overlay & inspector) verified.')
 
   // 10. Pure-.NET .ispac Build Output Verification (without dirtying source .dtsx) & Deploy/Import OS DialogWindows.
   await startPageDockTab.click()
@@ -679,7 +842,7 @@ try {
   await expect(importWin.getByRole('button', { name: 'Maximize window', exact: true })).toBeVisible()
   await clickToClose(importDialog.getByRole('button', { name: 'Cancel', exact: true }))
   await dialogClosed(importWin, /Import SSIS Project/)
-  console.log('SSIS Studio smoke [10/10]: Pure-.NET .ispac build, untouched .dtsx, and Deploy/Import OS DialogWindows verified.')
+  console.log('SSIS Studio smoke [11/11]: Pure-.NET .ispac build, untouched .dtsx, and Deploy/Import OS DialogWindows verified.')
 
   expect(failures).toEqual([])
 } finally {

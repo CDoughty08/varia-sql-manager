@@ -44,11 +44,11 @@ export const ssisWorkflowStages: readonly SsisWorkflowStage[] = [
   },
   {
     number: '4',
-    title: 'Run, Data Viewers & Heat Map',
-    subtitle: 'Live Tap & Gantt',
+    title: 'Run, Portability & Hybrid',
+    subtitle: '4 Modes · Data Viewers · Gantt',
     icon: 'play',
     sectionId: 'run',
-    summary: 'Run locally with Pause at Start, tap Data Flow buffers into GridView, and spot bottlenecks on the Heat Map and Gantt timeline.'
+    summary: 'Run on Local Windows, Local .NET Cross-Platform, Remote Windows Host (mTLS/SSH) or Hybrid Split with Portability feedback, Live Data Viewers and Gantt.'
   },
   {
     number: '5',
@@ -145,7 +145,8 @@ const cleanGitTreeEntries: readonly FolderTreeEntry[] = [
   { path: 'shared-scripts/AuditLogger/', depth: 1, icon: 'ssis-script', kind: 'varia', note: 'Linked C# script + varia.script.json contract' },
   { path: 'blueprints/StagingLoad/', depth: 1, icon: 'folder-library', kind: 'varia', note: 'Secret-stripped cross-project Blueprint template' },
   { path: '.varia/OrdersLoad.dtsx.varia.json', depth: 1, icon: 'json', kind: 'varia', note: 'Canvas layout, collapse state & script bindings' },
-  { path: '.varia/linter.json', depth: 1, icon: 'law', kind: 'varia', note: 'Per-solution SSIS001-SSIS012 rule severities' }
+  { path: '.varia/linter.json', depth: 1, icon: 'law', kind: 'varia', note: 'Per-solution SSIS001-SSIS012 rule severities' },
+  { path: '.varia/plugins.lock.json', depth: 1, icon: 'pinned', kind: 'varia', note: 'SHA-256 pins for .varia-ssis-pkg.zip cross-platform plugins' }
 ]
 
 export function SsisCleanGitTreeVisual() {
@@ -530,6 +531,191 @@ export function SsisReuseWalkthroughVisual() {
   )
 }
 
+export type SsisExecutionModeId = 'local-cp' | 'local-win' | 'remote-win' | 'hybrid'
+
+export interface SsisExecutionModeSpec {
+  readonly id: SsisExecutionModeId
+  readonly label: string
+  readonly shortLabel: string
+  readonly icon: IconId
+  readonly badgeLabel: string
+  readonly badgeTone: 'is-success' | 'is-info' | 'is-warning'
+  readonly engine: string
+  readonly oleDbPolicy: string
+  readonly platforms: string
+  readonly highlights: string
+  readonly telemetryTag: string
+}
+
+export const ssisExecutionModes: readonly SsisExecutionModeSpec[] = [
+  {
+    id: 'local-cp',
+    label: 'Local (.NET Cross-Platform)',
+    shortLabel: 'Local (.NET)',
+    icon: 'layers',
+    badgeLabel: 'Translated (MSOLEDBSQL)',
+    badgeTone: 'is-info',
+    engine: 'Varia.Ssis.Runner (--rpc sidecar & standalone varia-ssis-run CLI) powered by Varia.Ssis.Engine',
+    oleDbPolicy: 'Auto-translates SQL Server OLE DB (MSOLEDBSQL / SQLNCLI11 / SQLOLEDB) to Microsoft.Data.SqlClient and SqlBulkCopy with an explicit PORT003 badge.',
+    platforms: 'Windows, macOS & Linux (zero Windows SSIS install needed; supports Docker/CI via varia-ssis-run)',
+    highlights: 'Runs Control Flow, columnar Data Flow, AES-256-GCM encrypted Sort/Aggregate spill, native zero-splice Live Data Viewers, Tier B .NET scripts in-process, and pure-IL plugins via the ManagedDTS facade.',
+    telemetryTag: 'Local (.NET)'
+  },
+  {
+    id: 'local-win',
+    label: 'Local Windows (Native)',
+    shortLabel: 'Local Windows',
+    icon: 'ssis-host',
+    badgeLabel: 'Native ManagedDTS',
+    badgeTone: 'is-success',
+    engine: 'Varia.SsisHost.exe (.NET Framework 4.8 x64) loading local ManagedDTS 15.0 / 16.0 / 17.0',
+    oleDbPolicy: 'Zero translation: executes against your workstation’s native COM, OLE DB, ACE/Excel, and 3rd-party SSIS drivers untouched.',
+    platforms: 'Windows workstations with SQL Server Integration Services runtime installed',
+    highlights: 'Supports full Package/Container/Subset runs, Pause at Start PID attach, Live Data Viewers, Validate Package, Refresh Metadata, and local WinForms IDtsTaskUI editors.',
+    telemetryTag: 'Local Windows'
+  },
+  {
+    id: 'remote-win',
+    label: 'Remote Windows Host',
+    shortLabel: 'Remote: WIN-ETL-01',
+    icon: 'remote',
+    badgeLabel: 'TLS 1.3 mTLS / OS-ssh',
+    badgeTone: 'is-success',
+    engine: 'Opt-in VariaRemoteHostService wrapping session-scoped Varia.SsisHost.exe + Windows Job Object per connection',
+    oleDbPolicy: 'Zero translation: runs real ManagedDTS, Windows OLE DB/ACE/COM drivers, and 1-hop Windows Auth on the paired Windows host.',
+    platforms: 'Any client OS (macOS, Linux, or SSIS-less Windows) paired via single-use varia-pair:// URI + SHA-256 pinning',
+    highlights: 'Unlocks 100% native execution, Live Data Viewers, Validate Package, Refresh Metadata, Test Connection, Extension/Icon discovery, plus Tier 1 Reflected & Tier 2 Remote WinForms editing.',
+    telemetryTag: '[Remote: WIN-ETL-01]'
+  },
+  {
+    id: 'hybrid',
+    label: 'Hybrid Split Execution',
+    shortLabel: 'Hybrid Split',
+    icon: 'arrow-swap',
+    badgeLabel: '9 .NET + 1 Remote Leaf',
+    badgeTone: 'is-warning',
+    engine: 'HybridExecutionCoordinator splitting execution between local Varia.Ssis.Runner and paired VariaRemoteHostService',
+    oleDbPolicy: 'Cross-platform tasks run locally in .NET; individual Windows-only leaf tasks proxy to the remote Windows host with ReadWrite variable round-trip sync.',
+    platforms: 'macOS, Linux & Windows paired with VariaRemoteHostService (guarded by PORT002 / PORT012 / PORT015-017 checks)',
+    highlights: 'Routes logs, Data Viewers, Stop cancellation, and Gantt spans dynamically across both runtimes, tagging remote rows with [Remote: WIN-ETL-01] while never re-running parent loops remotely.',
+    telemetryTag: '[Remote: WIN-ETL-01]'
+  }
+]
+
+export function getSsisExecutionMode(id: SsisExecutionModeId): SsisExecutionModeSpec {
+  return ssisExecutionModes.find(item => item.id === id) ?? ssisExecutionModes[0]
+}
+
+export function SsisCrossPlatformExecutionVisual() {
+  const [modeId, setModeId] = useState<SsisExecutionModeId>('local-cp')
+  const mode = getSsisExecutionMode(modeId)
+
+  return (
+    <div className="help-ssis-stack">
+      <figure className="help-ssis-card" aria-label="Unified RunBar split-pill and 4 execution modes">
+        <div className="help-ssis-card-head">
+          <figcaption className="help-ssis-card-title">
+            <Icon name="arrow-swap" />
+            <span>Unified RunBar Target | Portability Split-Pill &amp; 4 Execution Modes</span>
+          </figcaption>
+          <span className="help-ssis-pill is-info">Windows · macOS · Linux</span>
+        </div>
+
+        <div className="help-ssis-runbar" aria-label="Interactive RunBar Target and Portability split-pill preview">
+          <div className="help-ssis-runbar-group">
+            <span className="help-ssis-pill is-success"><Icon name="play" /> Run Package</span>
+            <span className="help-ssis-split-pill" role="group" aria-label="Preview Target and Portability split-pill">
+              <span className="help-ssis-split-seg"><Icon name={mode.icon} /> Target: {mode.shortLabel}</span>
+              <span className={`help-ssis-split-seg ${mode.badgeTone}`}>{mode.badgeLabel}</span>
+            </span>
+          </div>
+          <span className="help-ssis-runbar-note">Telemetry tag: <code>{mode.telemetryTag}</code></span>
+        </div>
+
+        <div className="help-sample-controls" role="group" aria-label="Inspect SSIS execution mode">
+          {ssisExecutionModes.map(item => (
+            <button key={item.id} type="button" aria-pressed={item.id === modeId} onClick={() => setModeId(item.id)}>
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        <dl className="help-ssis-compare-grid" role="status">
+          <div className="help-ssis-compare-cell">
+            <dt><Icon name={mode.icon} /> Execution engine</dt>
+            <dd>{mode.engine}</dd>
+          </div>
+          <div className="help-ssis-compare-cell">
+            <dt><Icon name="database" /> OLE DB &amp; driver policy</dt>
+            <dd>{mode.oleDbPolicy}</dd>
+          </div>
+          <div className="help-ssis-compare-cell">
+            <dt><Icon name="server" /> Supported platforms</dt>
+            <dd>{mode.platforms}</dd>
+          </div>
+          <div className="help-ssis-compare-cell">
+            <dt><Icon name="verified" /> Key capabilities</dt>
+            <dd>{mode.highlights}</dd>
+          </div>
+        </dl>
+        <p className="help-muted">Click the right half of the RunBar split-pill at any time to open the <strong>Portability Drawer</strong> (<code>PORT000</code>–<code>PORT017</code>), jump to any flagged node, switch targets, or preview 1-click <strong>Tier A to Tier B</strong> Roslyn C# script migrations.</p>
+      </figure>
+
+      <div className="help-ssis-split">
+        <figure className="help-ssis-card" aria-label="Two-tier remote custom extension editing">
+          <div className="help-ssis-card-head">
+            <figcaption className="help-ssis-card-title">
+              <Icon name="remote" />
+              <span>Remote Custom Extension Editing (Tier 1 &amp; Tier 2)</span>
+            </figcaption>
+            <span className="help-ssis-pill is-info">macOS &amp; Linux</span>
+          </div>
+          <div className="help-ssis-problems" role="list" aria-label="Remote extension editor tiers">
+            <div className="help-ssis-problem-row" role="listitem">
+              <span className="help-ssis-pill is-success">Tier 1 · Default</span>
+              <span><strong>Reflected Editor + Monaco:</strong> Headless &amp; Session 0 safe; reflects <code>TaskHost.Properties</code> / <code>IDTSCustomProperty100</code>, edits scripts in Monaco, and runs real <code>Validate()</code> &amp; <code>ReinitializeMetaData()</code>.</span>
+            </div>
+            <div className="help-ssis-problem-row" role="listitem">
+              <span className="help-ssis-pill is-info">Tier 2A · Stream</span>
+              <span><strong>Embedded PNG-Tile WinForms:</strong> Interactive User-Session hosts stream crisp dirty-rect GDI+ PNG tiles (<code>&lt;= 192 KiB</code>) onto a canvas with wire-zeroed input/clipboard.</span>
+            </div>
+            <div className="help-ssis-problem-row" role="listitem">
+              <span className="help-ssis-pill is-warning">Tier 2B · RDS</span>
+              <span><strong>Verified RDS RemoteApp:</strong> Windows Server RDS / <code>TSAppAllowList</code> handoff using an opaque single-use <code>sessionId</code> and an ACL’d Named Pipe checking exact mapped Windows user SID.</span>
+            </div>
+          </div>
+          <p className="help-muted">On Session 0 Windows Services without RDS, Tier 1 stays fast and full-featured while the Tier 2 button disables cleanly with an explanatory tooltip.</p>
+        </figure>
+
+        <figure className="help-ssis-card" aria-label="Clean-room ManagedDTS facade and cross-platform plugin bundles">
+          <div className="help-ssis-card-head">
+            <figcaption className="help-ssis-card-title">
+              <Icon name="package" />
+              <span>Clean-Room ManagedDTS Facade &amp; Cross-Platform Plugins</span>
+            </figcaption>
+            <span className="help-ssis-pill is-success">SHA-256 Pinned</span>
+          </div>
+          <div className="help-ssis-problems" role="list" aria-label="Cross-platform plugin bundle guarantees">
+            <div className="help-ssis-problem-row" role="listitem">
+              <span className="help-ssis-pill is-info">6 Shims</span>
+              <span><code>dts-facade/</code> ships 6 isolated <code>TypeForwardedTo</code> shims loaded in a collectible <code>AssemblyLoadContext</code> so pure-IL <code>net472</code> custom tasks &amp; Tier A scripts run unmodified on .NET.</span>
+            </div>
+            <div className="help-ssis-problem-row" role="listitem">
+              <span className="help-ssis-pill is-success">Lockfile</span>
+              <span><code>.varia-ssis-pkg.zip</code> bundles install into <code>~/.varia/ssis-plugins/</code> with zip-slip/bomb caps, <code>.varia/plugins.lock.json</code> SHA-256 pinning, and optional Ed25519 signature verification.</span>
+            </div>
+            <div className="help-ssis-problem-row" role="listitem">
+              <span className="help-ssis-pill is-warning">Trust Gate</span>
+              <span><code>PEReader</code> classifies IL portability statically without loading DLLs; installing, loading plugins, and probing <code>externalTools</code> require a Trusted Workspace.</span>
+            </div>
+          </div>
+          <p className="help-muted">Manage bundles from SSIS Studio’s <strong>Plugins…</strong> dialog; Restricted Mode keeps static digests visible while blocking execution and tool probes.</p>
+        </figure>
+      </div>
+    </div>
+  )
+}
+
 export function SsisRunAndGanttVisual() {
   const [viewerPaused, setViewerPaused] = useState(false)
   const [bufferIndex, setBufferIndex] = useState(1)
@@ -554,9 +740,9 @@ export function SsisRunAndGanttVisual() {
         { name: 'SQL_RefreshAggs', container: 'Post-Load', duration: '6.1s', rate: 'Critical Path', delta: '+3% vs avg', tone: 'is-info', barClass: 'is-tail is-accent' }
       ]
     : [
-        { name: 'DF_Orders', container: 'Seq_LoadWarehouse', duration: '31.6s', rate: '210k rows/s', delta: 'Live Heat: High', tone: 'is-warning', barClass: 'is-wide is-warm' },
-        { name: 'DF_Customers', container: 'Seq_LoadWarehouse', duration: '10.8s', rate: '96k rows/s', delta: 'Live Heat: Low', tone: 'is-success', barClass: 'is-med is-cool' },
-        { name: 'SQL_RefreshAggs', container: 'Post-Load', duration: '5.4s', rate: 'In-Memory Run', delta: 'Succeeded', tone: 'is-info', barClass: 'is-tail is-accent' }
+        { name: 'DF_Orders', container: 'Seq_LoadWarehouse · Local (.NET)', duration: '31.6s', rate: '210k rows/s', delta: 'Live Heat: High', tone: 'is-warning', barClass: 'is-wide is-warm' },
+        { name: 'ACE_ExcelExtract', container: 'Seq_LoadWarehouse · [Remote: WIN-ETL-01]', duration: '10.8s', rate: 'Hybrid Leaf', delta: 'Remote Win', tone: 'is-info', barClass: 'is-med is-cool' },
+        { name: 'SQL_RefreshAggs', container: 'Post-Load · Local (.NET)', duration: '5.4s', rate: 'In-Memory Run', delta: 'Succeeded', tone: 'is-success', barClass: 'is-tail is-accent' }
       ]
 
   return (
@@ -568,7 +754,7 @@ export function SsisRunAndGanttVisual() {
           <span className="help-ssis-pill is-info"><Icon name="eye" /> 1 Data Viewer</span>
           <span className="help-ssis-pill is-critical"><Icon name="pulse" /> Heat Map: On</span>
         </div>
-        <span className="help-ssis-runbar-note">Windows · Varia.SsisHost (In-Memory)</span>
+        <span className="help-ssis-runbar-note">Unified Telemetry · Local Windows, Local .NET, Remote &amp; Hybrid</span>
       </div>
 
       <div className="help-ssis-split">
@@ -640,7 +826,7 @@ export function SsisRunAndGanttVisual() {
           <p className="help-muted">
             {ganttSource === 'ssisdb'
               ? 'Imported historical SSISDB execution compared against 30-run baseline medians (works on Windows, Linux and macOS).'
-              : 'Live coalesce-safe spans captured locally via Varia.SsisHost; clicking any bar pans straight to that node on the canvas.'}
+              : 'Live coalesce-safe spans captured from Local Windows, Local .NET, Remote Windows, or Hybrid Split runs; clicking any bar pans straight to that node on the canvas.'}
           </p>
         </div>
       </div>
@@ -832,24 +1018,44 @@ export const ssisSsdtCompatItems: readonly SsdtCompatItem[] = [
     guidance: 'Opt in when you need modern .NET 11 APIs or native NuGet packages; deliver via $Project::ProxyPath or SHA-256 Verified Cache.'
   },
   {
+    id: 'cross-platform-open',
+    artifact: 'Packages with Windows-Only or Missing 3rd-Party Components',
+    category: 'full',
+    statusLabel: 'Lossless Open on Every OS',
+    icon: 'folder-opened',
+    ssdtBehavior: 'Unlike Visual Studio SSDT (which fails to load packages with missing component DLLs), Varia opens and saves any .dtsx losslessly on Windows, macOS and Linux while preserving unknown ObjectData.',
+    runtimeBehavior: 'The Portability Drawer flags Windows-only nodes (PORT000-PORT017); run via Remote Windows Host, Hybrid Split, or a SHA-256-pinned pure-IL plugin bundle.',
+    guidance: 'Inspect, diff, and edit packages safely on macOS or Linux even before pairing a Windows host.'
+  },
+  {
+    id: 'cross-platform-plugins',
+    artifact: 'Cross-Platform .NET Engine, ManagedDTS Facade & .varia/plugins.lock.json',
+    category: 'enhanced',
+    statusLabel: 'Cross-Platform .NET Runtime',
+    icon: 'package',
+    ssdtBehavior: 'Visual Studio SSDT ignores .varia/plugins.lock.json; standard .dtsx tasks and Tier A/B scripts keep their native SSDT format.',
+    runtimeBehavior: 'Varia.Ssis.Engine and varia-ssis-run execute Control Flow, columnar Data Flow, Tier B scripts, and pure-IL net472 tasks (via 6 isolated dts-facade shims) natively on Windows, macOS, Linux and Docker.',
+    guidance: 'Pair VariaRemoteHostService when a package needs native COM/ACE drivers, MSDTC, or Tier 1/2 remote custom extension editors.'
+  },
+  {
     id: 'dpapi-userkey',
     artifact: 'EncryptSensitiveWithUserKey / EncryptAllWithUserKey (DPAPI)',
     category: 'limits',
-    statusLabel: 'Windows Same-User Only',
+    statusLabel: 'Fail-Closed Across All Modes',
     icon: 'lock',
-    ssdtBehavior: 'Windows DPAPI ties keys to the creating Windows user account; breaks on teammates’ machines and fails closed off Windows.',
-    runtimeBehavior: 'Cross-platform .ispac builds and COM validation fail closed on UserKey payloads where DPAPI is unavailable.',
+    ssdtBehavior: 'Windows DPAPI ties keys to the creating Windows user account; breaks on teammates’ machines and fails closed across Local, Cross-Platform and Remote modes.',
+    runtimeBehavior: 'Portability Analyzer flags UserKey payloads as an actionable PORT001 blocker across all execution modes.',
     guidance: 'Prefer DontSaveSensitive + SSISDB Environments (best for CI/CD) or EncryptSensitiveWithPassword for cross-machine, Linux and macOS teams.'
   },
   {
     id: 'winforms-local-auth',
-    artifact: '3rd-Party WinForms Custom UIs, Local Run & SSISDB Deploy Auth',
+    artifact: 'Windows COM/ACE Drivers, WinForms Custom UIs & SSISDB Deploy Auth',
     category: 'limits',
-    statusLabel: 'Windows Runtime / Auth Limits',
+    statusLabel: 'Windows Host / Auth Limits',
     icon: 'ssis-host',
-    ssdtBehavior: 'Authoring, Clean-Git editing, Linter, Semantic Diff, Env Matrix and .ispac builds work natively on Windows, Linux and macOS.',
-    runtimeBehavior: 'Local execution, Live Data Viewers, COM Validate Package and WinForms IDtsTaskUI require Windows with an SSIS runtime. SSISDB deploy/import on box SQL Server requires Windows Auth or Kerberos (Error 27123).',
-    guidance: 'Use Windows Auth / Kerberos for SSISDB server operations; local .ispac builds and T-SQL Environment Matrix scripts remain available under SQL Auth.'
+    ssdtBehavior: 'Authoring, Clean-Git editing, Local .NET execution, Linter, Semantic Diff, Env Matrix and .ispac builds work natively on Windows, Linux and macOS.',
+    runtimeBehavior: 'Native COM/ACE drivers, MSDTC, COM Validate Package and Tier 2 WinForms require Local Windows or a paired VariaRemoteHostService host (User-Session for 2A PNG-tile stream; Windows Server RDS for 2B RemoteApp). SSISDB deploy/import on box SQL Server requires Windows Auth or Kerberos (Error 27123).',
+    guidance: 'Use Local .NET or Hybrid Split for cross-platform workflows, pair VariaRemoteHostService for Windows-only drivers/editors, and use Windows Auth / Kerberos for SSISDB server operations.'
   }
 ]
 
