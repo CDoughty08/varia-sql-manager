@@ -217,6 +217,57 @@ export function parseWorkspaceLayout(value: unknown): WorkspaceLayout {
   }
   return JSON.parse(JSON.stringify(normalized)) as WorkspaceLayout
 }
+/**
+ * The default 5-panel workbench arrangement: Object Explorer on the left (278 px), Query editor above a tabbed
+ * Results / Messages / Execution plan output group (~34% height, at least 180 px). Pure data so DockWorkspace
+ * can apply a saved layout on startup without mounting and tearing down 5 default panels first.
+ */
+export function defaultWorkspaceLayout(width: number, height: number): WorkspaceLayout {
+  const effectiveWidth = positiveSize(width) ?? 800
+  const effectiveHeight = positiveSize(height) ?? 600
+  const explorerWidth = Math.min(278, Math.max(200, effectiveWidth - 320))
+  const rightWidth = Math.max(320, effectiveWidth - explorerWidth)
+  const outputHeight = Math.min(Math.max(180, Math.round(effectiveHeight * 0.34)), Math.max(100, effectiveHeight - 180))
+  const editorHeight = Math.max(180, effectiveHeight - outputHeight)
+  const panel = (id: 'explorer' | 'editor' | 'results' | 'messages' | 'plan', minimumWidth = 200, minimumHeight = 100) => ({
+    id,
+    contentComponent: 'workbench' as const,
+    title: paneTitles[id],
+    renderer: 'always' as const,
+    minimumWidth,
+    minimumHeight
+  })
+  return parseWorkspaceLayout({
+    grid: {
+      width: effectiveWidth,
+      height: effectiveHeight,
+      orientation: 'HORIZONTAL',
+      root: {
+        type: 'branch',
+        size: effectiveHeight,
+        data: [
+          { type: 'leaf', size: explorerWidth, data: { id: '2', views: ['explorer'], activeView: 'explorer' } },
+          {
+            type: 'branch',
+            size: rightWidth,
+            data: [
+              { type: 'leaf', size: editorHeight, data: { id: '1', views: ['editor'], activeView: 'editor' } },
+              { type: 'leaf', size: outputHeight, data: { id: '3', views: ['results', 'messages', 'plan'], activeView: 'results' } }
+            ]
+          }
+        ]
+      }
+    },
+    panels: {
+      editor: panel('editor', 320, 180),
+      explorer: panel('explorer'),
+      results: panel('results'),
+      messages: panel('messages'),
+      plan: panel('plan')
+    },
+    activeGroup: '1'
+  })
+}
 const legacyPaneIds: ReadonlySet<unknown> = new Set(['explorer', 'editor', 'output'])
 /**
  * A version 1 layout as version 2 reads it: its Query output panel becomes Results, Messages and Execution plan, tabbed in

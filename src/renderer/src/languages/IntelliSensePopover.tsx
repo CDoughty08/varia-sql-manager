@@ -218,7 +218,7 @@ export default function IntelliSensePopover({ open, autoFocus = false, popoverId
   const panelRef = useRef<HTMLElement>(null)
   const enterRef = useRef<HTMLSpanElement>(null)
   const pressedRef = useRef(false)
-  const [sourceHealth, setSourceHealth] = useState<ReadonlyMap<string, QuerySourceHealth>>(() => new Map())
+  const [sourceLookup, setSourceLookup] = useState<{ readonly key: string; readonly health: ReadonlyMap<string, QuerySourceHealth> } | undefined>(undefined)
   const [starring, setStarring] = useState<ReadonlySet<string>>(() => new Set())
 
   const focusPanelEdge = useCallback((edge: 'first' | 'last') => {
@@ -249,25 +249,34 @@ export default function IntelliSensePopover({ open, autoFocus = false, popoverId
     return extractBigQueryQuerySources(text, connection.server, defaultDataset)
   }, [open, isBigQuery, connection, model, defaultDataset])
 
+  const needsSourceLookup = open && isBigQuery && connected && querySources.length > 0 && typeof indexCompletion.lookupDocument === 'function'
+  const sourceLookupKey = useMemo(() => {
+    if (!needsSourceLookup) return ''
+    return JSON.stringify([active.id, querySources.map(source => source.path), indexEntry?.status?.builtAt, indexEntry?.status?.objects, indexEntry?.status?.namesOnly])
+  }, [needsSourceLookup, active.id, querySources, indexEntry?.status?.builtAt, indexEntry?.status?.objects, indexEntry?.status?.namesOnly])
+  const lookupPending = needsSourceLookup && sourceLookup?.key !== sourceLookupKey
+  const sourceHealth = lookupPending ? undefined : sourceLookup?.health
+
   useEffect(() => {
-    if (!open || !isBigQuery || !connected || !querySources.length || typeof indexCompletion.lookupDocument !== 'function') {
-      setSourceHealth(new Map())
+    if (!needsSourceLookup) {
+      setSourceLookup(undefined)
       return
     }
     let cancelled = false
+    const key = sourceLookupKey
     const namesOnly = new Set(indexEntry?.status?.namesOnly ?? [])
-    void indexCompletion.lookupDocument(active.id, querySources.map(source => ({ path: [source.project, source.dataset, source.name], limit: 1 })))
+    void indexCompletion.lookupDocument!(active.id, querySources.map(source => ({ path: [source.project, source.dataset, source.name], limit: 1 })))
       .then(answers => {
         if (cancelled) return
         const next = new Map<string, QuerySourceHealth>()
         querySources.forEach((source, index) => {
           next.set(source.path, classifyQuerySourceHealth(answers?.[index], namesOnly.has(source.project)))
         })
-        setSourceHealth(next)
+        setSourceLookup({ key, health: next })
       })
-      .catch(() => { if (!cancelled) setSourceHealth(new Map()) })
+      .catch(() => { if (!cancelled) setSourceLookup({ key, health: new Map() }) })
     return () => { cancelled = true }
-  }, [open, isBigQuery, connected, querySources, indexCompletion, active.id, indexEntry?.status?.builtAt, indexEntry?.status?.objects, indexEntry?.status?.namesOnly])
+  }, [needsSourceLookup, sourceLookupKey, querySources, indexCompletion, active.id, indexEntry?.status?.namesOnly])
 
   useLayoutEffect(() => {
     if (!open || !autoFocus) return
@@ -499,7 +508,7 @@ export default function IntelliSensePopover({ open, autoFocus = false, popoverId
               {querySources.length ? (
                 <div className="intellisense-popover-sources" role="list" aria-label="Active query sources">
                   {querySources.map(source => {
-                    const health = sourceHealth.get(source.path) ?? 'notIndexed'
+                    const health: QuerySourceHealth = lookupPending ? 'loading' : (sourceHealth?.get(source.path) ?? 'notIndexed')
                     const canStar = connected && !!principal && !!bigQueryStarred && source.project !== connection?.server && !starredProjects.includes(source.project) && health !== 'indexed' && health !== 'loading'
                     const healthLabel = health === 'indexed' ? 'Indexed' : health === 'namesOnly' ? 'Names only' : health === 'loading' ? 'Loading' : health === 'building' ? 'Indexing' : 'Not indexed'
                     const healthTone: StatusTone = health === 'indexed' ? 'success' : health === 'building' || health === 'loading' ? 'running' : health === 'namesOnly' ? 'warning' : 'neutral'

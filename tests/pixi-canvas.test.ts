@@ -149,6 +149,7 @@ import {
   createCrispLabelPool,
   placeCrispLabel,
   prunePixiTextCache,
+  quantizeTextResolution,
   snapWorldPosition
 } from '../src/renderer/src/core/pixi-canvas'
 import { buildControlFlowScene } from '../src/renderer/src/ssis-studio/canvas/ControlFlowGraph'
@@ -185,6 +186,20 @@ describe('shared PixiJS clarity helpers (PR 8G)', () => {
     expect(computeTextResolution(1, 0)).toBe(0.25)
     expect(computeTextResolution(Number.NaN, 1)).toBe(0.25)
     expect(computeTextResolution(1, -2)).toBe(0.25)
+  })
+
+  it('quantizeTextResolution snaps to coarse buckets during active zoom and clamps safely', () => {
+    expect(quantizeTextResolution(1, 0.2)).toBe(0.25)
+    expect(quantizeTextResolution(1, 0.45)).toBe(0.5)
+    expect(quantizeTextResolution(1, 0.68)).toBe(0.75)
+    expect(quantizeTextResolution(1, 0.94)).toBe(1)
+    expect(quantizeTextResolution(1, 1.08)).toBe(1)
+    expect(quantizeTextResolution(1, 1.42)).toBe(1.5)
+    expect(quantizeTextResolution(1, 1.85)).toBe(2)
+    expect(quantizeTextResolution(2, 1.4)).toBe(3)
+    expect(quantizeTextResolution(2, 2.5)).toBe(4)
+    expect(quantizeTextResolution(1, 0)).toBe(0.25)
+    expect(quantizeTextResolution(Number.NaN, 1)).toBe(0.25)
   })
 
   it('placeCrispLabel enforces roundPixels, anchor (0, 0), and integer positions for odd-width centered & right-aligned labels', () => {

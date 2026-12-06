@@ -19,7 +19,9 @@ interface IssueState {
   readonly detail?: string
 }
 interface Snapshot { readonly documents: ReadonlyMap<string, IssueState> }
-type Language = Pick<SqlLanguageService, 'diagnostics' | 'diagnosticsEpoch' | 'isForegroundBusy' | 'subscribe' | 'getSnapshot' | 'availability'>
+type Language = Pick<SqlLanguageService, 'diagnostics' | 'diagnosticsEpoch' | 'isForegroundBusy' | 'subscribe' | 'getSnapshot' | 'availability'> & {
+  readonly onForegroundChange?: SqlLanguageService['onForegroundChange']
+}
 type Settings = { enabled(): boolean; subscribe(listener: () => void): () => void }
 type MarkerMonaco = Pick<typeof Monaco, 'MarkerSeverity'> & { editor: Pick<typeof Monaco.editor, 'setModelMarkers'> }
 interface ColdMeta {
@@ -43,6 +45,7 @@ interface Entry {
   readonly id: string
   readonly model: Monaco.editor.ITextModel
   readonly content: Disposable
+  readonly disposing?: Disposable
   key: string
   foreground: boolean
   wasActive: boolean
@@ -75,7 +78,23 @@ export class SqlDiagnosticsService extends SnapshotStore<Snapshot> implements Di
     indexState?: IndexStateStore) {
     super({ documents: new Map() })
     const reconcile = () => this.reconcile()
-    this.subscriptions.push(documents.subscribe(reconcile), connections.subscribe(reconcile), language.subscribe(reconcile), settings.subscribe(reconcile))
+    let lastLanguageSnapshot = language.getSnapshot()
+    const onLanguageSnapshot = language.onForegroundChange
+      ? () => {
+          const next = language.getSnapshot()
+          if (next === lastLanguageSnapshot) return
+          lastLanguageSnapshot = next
+          this.reconcile()
+        }
+      : reconcile
+    this.subscriptions.push(documents.subscribe(reconcile), connections.subscribe(reconcile), language.subscribe(onLanguageSnapshot), settings.subscribe(reconcile))
+    if (language.onForegroundChange) {
+      this.subscriptions.push(language.onForegroundChange((documentId, busy) => {
+        if (this.disposed) return
+        const entry = this.entries.get(documentId)
+        if (entry) this.handleForegroundChange(entry, busy)
+      }))
+    }
     if (backend) this.subscriptions.push(backend.subscribe(reconcile))
     if (indexState) this.bindIndexState(indexState)
     this.reconcile()
@@ -181,15 +200,18 @@ export class SqlDiagnosticsService extends SnapshotStore<Snapshot> implements Di
       if (entry?.model !== model) {
         if (entry) this.remove(entry)
         const id = document.id
-        entry = { id, model, key: '', foreground: false, wasActive: isActive, activation: 0, revision: 0, attachRerunTruncatedCount: 0, content: model.onDidChangeContent(() => {
+        entry = { id, model, key: '', foreground: this.language.isForegroundBusy(id), wasActive: isActive, activation: 0, revision: 0, attachRerunTruncatedCount: 0, content: model.onDidChangeContent(() => {
           const current = this.entries.get(id)
           if (current?.model === model) {
             current.cold = undefined
             current.attachRerunDatabases = undefined
             current.attachRerunTruncatedCount = 0
-            this.invalidate(current, true)
+            this.invalidate(current, true, true)
           }
-        }) }
+        }), disposing: typeof model.onWillDispose === 'function' ? model.onWillDispose(() => {
+          const current = this.entries.get(id)
+          if (current?.model === model) this.clearMarkers(current)
+        }) : undefined }
         this.entries.set(id, entry)
       }
       const becameActive = isActive && !entry.wasActive
@@ -203,15 +225,14 @@ export class SqlDiagnosticsService extends SnapshotStore<Snapshot> implements Di
         this.settings.enabled(), backend?.status, backend && 'generation' in backend ? backend.generation : undefined, this.language.diagnosticsEpoch(document.id),
         this.language.getSnapshot().activities.get(document.id) === 'refreshing',
         this.language.getSnapshot().status?.providers.find(provider => provider.id === (connection?.providerId ?? 'sqlserver'))])
-      const foreground = this.language.isForegroundBusy(document.id), schedulingChanged = entry.foreground !== foreground
-      entry.foreground = foreground
+      const foreground = this.language.isForegroundBusy(document.id)
       if (becameActive) {
         entry.activation++
         entry.attachRerunDatabases = undefined
         entry.attachRerunTruncatedCount = 0
       }
-      if (entry.key !== key) { entry.key = key; entry.cold = undefined; this.invalidate(entry, false) }
-      else if (schedulingChanged && this.getSnapshot().documents.get(entry.id)?.phase !== 'ready') this.invalidate(entry, false, true)
+      if (entry.key !== key) { entry.foreground = foreground; entry.key = key; entry.cold = undefined; this.invalidate(entry, false) }
+      else if (entry.foreground !== foreground) this.handleForegroundChange(entry, foreground)
       else if (becameActive && entry.cold && entry.cold.version === model.getVersionId()) this.invalidate(entry, false, true)
     }
     for (const entry of this.entries.values()) if (!open.has(entry.id)) this.remove(entry)
@@ -226,21 +247,34 @@ export class SqlDiagnosticsService extends SnapshotStore<Snapshot> implements Di
       }
     }
   }
-  private paused(entry: Entry): string | undefined {
-    if (!this.settings.enabled()) return 'SQL error checking is disabled in Options.'
-    if (entry.model.getValueLength() > languageLimits.documentCharacters) return `SQL analysis is limited to ${languageLimits.documentCharacters.toLocaleString()} characters.`
+  private handleForegroundChange(entry: Entry, foreground: boolean): void {
+    if (entry.foreground === foreground) return
+    entry.foreground = foreground
+    if (foreground) {
+      // Only abort and pause immediately if a non-aborted diagnostic RPC is running or already queued.
+      // A pending typing debounce timer (even while an earlier aborted RPC settles its finally microtask)
+      // keeps counting down and defers only if foreground is still busy when it fires.
+      const activeInFlight = Boolean(entry.controller && !entry.controller.signal.aborted)
+      if (activeInFlight || this.queue.includes(entry)) this.invalidate(entry, false, true)
+      return
+    }
+    if (this.getSnapshot().documents.get(entry.id)?.phase === 'paused') this.invalidate(entry, false, true)
+  }
+  private paused(entry: Entry): { readonly detail: string; readonly foregroundOnly: boolean } | undefined {
+    if (!this.settings.enabled()) return { detail: 'SQL error checking is disabled in Options.', foregroundOnly: false }
+    if (entry.model.getValueLength() > languageLimits.documentCharacters) return { detail: `SQL analysis is limited to ${languageLimits.documentCharacters.toLocaleString()} characters.`, foregroundOnly: false }
     const document = this.documents.get(entry.id)
-    if (!document) return 'This query has closed.'
+    if (!document) return { detail: 'This query has closed.', foregroundOnly: false }
     const langContext = this.documents.languageContext(entry.model, id => this.connections.isLive(id))
-    if (langContext?.suspended || (document.multiMode === 'cross' && document.crossView === 'file')) return 'Switch to Split view for per-dialect IntelliSense and syntax checking.'
+    if (langContext?.suspended || (document.multiMode === 'cross' && document.crossView === 'file')) return { detail: 'Switch to Split view for per-dialect IntelliSense and syntax checking.', foregroundOnly: false }
     const connectionId = langContext?.connectionId ?? (!document.multiMode ? document.connectionId : undefined)
-    if (connectionId && !this.connections.isLive(connectionId)) return 'Reconnect this query to restore SQL analysis.'
-    if (this.backend && this.backend.getSnapshot().state.status !== 'ready') return 'SQL analysis will resume when the backend is ready.'
-    if (this.language.getSnapshot().activities.get(entry.id) === 'refreshing') return 'SQL analysis will resume after the IntelliSense cache refresh.'
-    if (this.language.isForegroundBusy(entry.id)) return 'SQL analysis will resume after IntelliSense finishes.'
+    if (connectionId && !this.connections.isLive(connectionId)) return { detail: 'Reconnect this query to restore SQL analysis.', foregroundOnly: false }
+    if (this.backend && this.backend.getSnapshot().state.status !== 'ready') return { detail: 'SQL analysis will resume when the backend is ready.', foregroundOnly: false }
+    if (this.language.getSnapshot().activities.get(entry.id) === 'refreshing') return { detail: 'SQL analysis will resume after the IntelliSense cache refresh.', foregroundOnly: false }
     const connection = connectionId ? this.connections.get(connectionId) : undefined
     const provider = this.language.getSnapshot().status?.providers.find(value => value.id === (connection?.providerId ?? 'sqlserver'))
-    if (provider && (!provider.configured || !provider.diagnostics)) return provider.reason ?? 'This language provider does not support SQL analysis.'
+    if (provider && (!provider.configured || !provider.diagnostics)) return { detail: provider.reason ?? 'This language provider does not support SQL analysis.', foregroundOnly: false }
+    if (this.language.isForegroundBusy(entry.id)) return { detail: 'SQL analysis will resume after IntelliSense finishes.', foregroundOnly: true }
     return
   }
   private invalidate(entry: Entry, edited: boolean, preserveMarkers = false): void {
@@ -249,22 +283,38 @@ export class SqlDiagnosticsService extends SnapshotStore<Snapshot> implements Di
     clearTimeout(entry.timer)
     entry.timer = undefined
     this.dequeue(entry)
-    // Foreground scheduling does not make the current buffer's issues obsolete. In particular, a provider hover
-    // over an existing squiggle must not erase the marker and dismiss its own hover.
-    const previous = preserveMarkers ? this.getSnapshot().documents.get(entry.id) : undefined
-    if (!preserveMarkers) this.clearMarkers(entry)
-    const detail = this.paused(entry)
-    this.put(entry.id, { phase: detail ? 'paused' : 'checking', errors: previous?.errors ?? 0, warnings: previous?.warnings ?? 0,
-      ...previous?.isIncomplete ? { isIncomplete: true } : {}, ...detail ? { detail } : {} })
-    // The welcome query is known to be valid: skip analysis on first launch until it is edited. This runs on every
-    // keystroke, so the whole text is read only when its length could match; analysis reads it once, after the debounce.
-    if (detail || blank(entry.model) || (mayBeWelcomeQuery(entry.model.getValueLength()) && isWelcomeQuery(entry.model.getValue()))) {
-      if (!detail) this.put(entry.id, { phase: 'ready', errors: 0, warnings: 0 })
+    // Preserve existing markers and issue counts across typing debounce and foreground scheduling so
+    // squiggles and the status-bar badge never flicker blank on every keystroke or hover.
+    // Still clear immediately on blank/welcome text or non-foreground pauses (disabled, too large, disconnected, etc.).
+    const pause = this.paused(entry)
+    const emptyOrWelcome = (!pause || pause.foregroundOnly) && (blank(entry.model) || (mayBeWelcomeQuery(entry.model.getValueLength()) && isWelcomeQuery(entry.model.getValue())))
+    const keepMarkers = preserveMarkers && !emptyOrWelcome && (!pause || pause.foregroundOnly)
+    const previous = keepMarkers ? this.getSnapshot().documents.get(entry.id) : undefined
+    if (!keepMarkers) this.clearMarkers(entry)
+    if (emptyOrWelcome) {
+      this.put(entry.id, { phase: 'ready', errors: 0, warnings: 0 })
       return
+    }
+    if (pause) {
+      this.put(entry.id, { phase: 'paused', errors: previous?.errors ?? 0, warnings: previous?.warnings ?? 0,
+        ...previous?.isIncomplete ? { isIncomplete: true } : {}, detail: pause.detail })
+      return
+    }
+    if (!(edited && keepMarkers && previous?.phase === 'ready')) {
+      this.put(entry.id, { phase: 'checking', errors: previous?.errors ?? 0, warnings: previous?.warnings ?? 0,
+        ...previous?.isIncomplete ? { isIncomplete: true } : {} })
     }
     entry.timer = setTimeout(() => {
       entry.timer = undefined
       if (this.disposed || this.entries.get(entry.id) !== entry) return
+      const latePause = this.paused(entry)
+      if (latePause) {
+        if (!latePause.foregroundOnly) this.clearMarkers(entry)
+        const current = latePause.foregroundOnly ? this.getSnapshot().documents.get(entry.id) : undefined
+        this.put(entry.id, { phase: 'paused', errors: current?.errors ?? 0, warnings: current?.warnings ?? 0,
+          ...current?.isIncomplete ? { isIncomplete: true } : {}, detail: latePause.detail })
+        return
+      }
       if (edited || this.documents.getSnapshot().activeId === entry.id) this.queue.unshift(entry)
       else this.queue.push(entry)
       this.pump()
@@ -299,6 +349,7 @@ export class SqlDiagnosticsService extends SnapshotStore<Snapshot> implements Di
           const result = await this.language.diagnostics(entry.model, token)
           if (!current()) return
           if (!result || result.version !== version) {
+            this.clearMarkers(entry)
             this.put(entry.id, { phase: 'unavailable', errors: 0, warnings: 0, detail: this.language.availability(entry.id).detail })
             return
           }
@@ -346,8 +397,11 @@ export class SqlDiagnosticsService extends SnapshotStore<Snapshot> implements Di
             isIncomplete: result.isIncomplete || markers.length !== result.items.length })
           if (needsRerun) this.invalidate(entry, false, true)
         } catch (error) {
-          if (current()) this.put(entry.id, { phase: 'unavailable', errors: 0, warnings: 0,
-            detail: error instanceof Error ? error.message : 'SQL analysis could not complete. Edit the query or refresh IntelliSense to try again.' })
+          if (current()) {
+            this.clearMarkers(entry)
+            this.put(entry.id, { phase: 'unavailable', errors: 0, warnings: 0,
+              detail: error instanceof Error ? error.message : 'SQL analysis could not complete. Edit the query or refresh IntelliSense to try again.' })
+          }
         }
       }).finally(() => {
         if (entry.controller === controller) entry.controller = undefined
@@ -369,6 +423,7 @@ export class SqlDiagnosticsService extends SnapshotStore<Snapshot> implements Di
     clearTimeout(entry.timer)
     entry.controller?.abort()
     entry.content.dispose()
+    entry.disposing?.dispose()
     this.dequeue(entry)
     this.clearMarkers(entry)
     const documents = new Map(this.getSnapshot().documents)

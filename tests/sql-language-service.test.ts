@@ -1963,4 +1963,23 @@ describe('SQL Server lazy schema preview drawer (resolveCompletionItem)', () => 
     expect((await retryComp).suggestions).toEqual([])
     slowRetry.resolve({ ok: true, value: { isIncomplete: false, items: [] } })
   })
+
+  it('H27: emits scoped onForegroundChange transitions without replacing the LanguageSnapshot reference', async () => {
+    const f = await fixture()
+    const tab = f.documents.create('hover.sql', 'SELECT 1', 'master')
+    const hover = deferred<ApiResult<{ contents: string } | null>>()
+    f.api.languageHover.mockReturnValueOnce(hover.promise)
+    const before = f.service.getSnapshot()
+    const transitions: [string, boolean][] = []
+    cleanups.push(f.service.onForegroundChange((documentId, busy) => transitions.push([documentId, busy])))
+
+    const work = f.getHover(tab.id)
+    expect(transitions).toEqual([[tab.id, true]])
+    expect(f.service.getSnapshot()).toBe(before)
+
+    hover.resolve({ ok: true, value: { contents: 'int' } })
+    await work
+    expect(transitions).toEqual([[tab.id, true], [tab.id, false]])
+    expect(f.service.getSnapshot()).toBe(before)
+  })
 })

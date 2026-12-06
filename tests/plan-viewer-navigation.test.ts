@@ -19,7 +19,7 @@ const mocks = vi.hoisted(() => {
 // The first import of the canvas module stays pending until a test releases it.
 vi.mock('../src/renderer/src/plans/PlanCanvas', async () => {
   await mocks.imported
-  return { PlanCanvas: class { constructor(options: unknown) { mocks.canvas(options) } select() {} preferences() {} update() {} colors() {} dispose() {} restoreCamera() {} } }
+  return { PlanCanvas: class { constructor(options: unknown) { mocks.canvas(options) } select() {} preferences() {} setFilter() {} update() {} colors() {} dispose() {} restoreCamera() {} } }
 })
 vi.mock('../src/renderer/src/core/windows', () => ({
   observeIntersection: (_element: Element, callback: (entries: { isIntersecting: boolean }[]) => void) => {
@@ -30,7 +30,11 @@ vi.mock('../src/renderer/src/core/windows', () => ({
 }))
 vi.stubGlobal('Worker', class {
   onmessage?: (event: { data: unknown }) => void
-  postMessage(statements: LayoutStatement[]) { queueMicrotask(() => this.onmessage?.({ data: { ok: true, layout: layoutPlans(statements) } })) }
+  postMessage(data: LayoutStatement[] | { id: number; statements: LayoutStatement[] }) {
+    const id = Array.isArray(data) ? undefined : data.id
+    const statements = Array.isArray(data) ? data : data.statements
+    queueMicrotask(() => this.onmessage?.({ data: id === undefined ? { ok: true, layout: layoutPlans(statements) } : { id, ok: true, layout: layoutPlans(statements) } }))
+  }
   terminate() {}
 })
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })

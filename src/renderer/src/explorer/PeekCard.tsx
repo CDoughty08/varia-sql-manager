@@ -11,6 +11,7 @@ import { onUnexpectedError } from '../core/errors'
 import type { CommandArgs } from '../core/types'
 import { useKeybindingsRevision } from '../core/useCommand'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { observeResize } from '../core/windows'
 import { createQueryEditor } from '../editor/create-editor'
 import type { LocalGridPreset } from '../grid/LocalGrid'
 import ResultsStack from '../grid/ResultsStack'
@@ -709,8 +710,9 @@ function PeekCardView({ placement }: { readonly placement: PeekPlacement }) {
     const schedule = () => { if (!frame) frame = view.requestAnimationFrame(measure) }
     measure()
     tree?.addEventListener('scroll', schedule, { passive: true })
+    const resized = tree ? observeResize(tree, schedule) : undefined
     view.addEventListener('resize', schedule)
-    return () => { if (frame) view.cancelAnimationFrame(frame); tree?.removeEventListener('scroll', schedule); view.removeEventListener('resize', schedule) }
+    return () => { if (frame) view.cancelAnimationFrame(frame); tree?.removeEventListener('scroll', schedule); resized?.dispose(); view.removeEventListener('resize', schedule) }
   }, [open?.id, open?.rowId, open?.anchor])
 
   // The keyboard and the menu move focus into the card (once per peek), so Esc and screen readers reach it.

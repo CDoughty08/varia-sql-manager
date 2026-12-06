@@ -1,6 +1,16 @@
 import { layoutPlans, type LayoutStatement } from './layout'
 
-self.onmessage = (event: MessageEvent<LayoutStatement[]>) => {
-  try { self.postMessage({ ok: true, layout: layoutPlans(event.data) }) }
-  catch { self.postMessage({ ok: false, error: 'The plan could not be laid out. Its operator outline and XML source are available.' }) }
+export type LayoutWorkerRequest = LayoutStatement[] | { readonly id: number; readonly statements: LayoutStatement[] }
+
+self.onmessage = (event: MessageEvent<LayoutWorkerRequest>) => {
+  const data = event.data
+  const id = Array.isArray(data) ? undefined : data.id
+  const statements = Array.isArray(data) ? data : data.statements
+  try {
+    const layout = layoutPlans(statements)
+    self.postMessage(id === undefined ? { ok: true, layout } : { id, ok: true, layout })
+  } catch {
+    const error = 'The plan could not be laid out. Its operator outline and XML source are available.'
+    self.postMessage(id === undefined ? { ok: false, error } : { id, ok: false, error })
+  }
 }

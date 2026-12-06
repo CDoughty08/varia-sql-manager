@@ -9,6 +9,7 @@ import {
   createCrispLabelPool,
   placeCrispLabel,
   prunePixiTextCache,
+  quantizeTextResolution,
   snapWorldPosition
 } from '../core/pixi-canvas'
 import { uiFontFamily } from '../fonts'
@@ -22,11 +23,20 @@ export interface CanvasOptions {
   root: HTMLElement; statements: readonly PlanStatement[]; layout: PlanLayout; camera?: Camera; colors: CanvasColors
   select(id: string): void; cameraChanged(camera: Camera): void; failed(): void
   hover(operator: HoveredOperator | undefined): void
-  minimap?: boolean; rowFlow?: boolean; collapsed?: ReadonlySet<string>
+  minimap?: boolean; rowFlow?: boolean; collapsed?: ReadonlySet<string>; matchedIds?: ReadonlySet<string>
 }
 const hoverDelayMs = 180
 const hoverExitMs = 160
+const zoomSettleMs = 150
 const lowZoomThreshold = 0.15
+const dimmedAlpha = 0.28
+const dimmedGraphicAlpha = 0.25
+const sameFilter = (a: ReadonlySet<string> | undefined, b: ReadonlySet<string> | undefined): boolean => {
+  if (a === b) return true
+  if (!a || !b || a.size !== b.size) return false
+  for (const id of a) if (!b.has(id)) return false
+  return true
+}
 const quantizeEdgeWidth = (width: number) => Math.round(width * 4) / 4
 const sameColors = (a: CanvasColors, b: CanvasColors) =>
   a.background === b.background && a.card === b.card && a.text === b.text && a.muted === b.muted && a.border === b.border && a.accent === b.accent && a.warning === b.warning
@@ -76,7 +86,11 @@ export class PlanCanvas {
   private hovered?: PlacedNode
   private hoverDelay?: ReturnType<typeof setTimeout>
   private hoverExit?: ReturnType<typeof setTimeout>
+  private matchedIds?: ReadonlySet<string>
+  private zoomInteractive = false
+  private zoomSettleTimer?: ReturnType<typeof setTimeout>
   constructor(private readonly options: CanvasOptions) {
+    this.matchedIds = options.matchedIds
     this.index = new SpatialIndex(options.layout.nodes)
     this.placed = new Map(options.layout.nodes.map(node => [node.id, node]))
     this.edgeIndex = new SpatialIndex(options.layout.edges)
@@ -102,7 +116,7 @@ export class PlanCanvas {
       },
       onBeforeResize: () => this.dismissHover(),
       onInitialized: () => { if (!this.cameraRequested) this.fit() },
-      onSuspend: () => this.dismissHover(),
+      onSuspend: () => { this.dismissHover(); this.clearInteractiveZoom() },
       onDraw: () => this.draw(),
       onFailed: () => this.options.failed()
     })
@@ -126,7 +140,33 @@ export class PlanCanvas {
   }
   getCamera(): Camera { return { ...this.camera } }
   /** Apply a linked viewer's camera without echoing it back to the host or fitting over it during initialization. */
-  restoreCamera(camera: Camera): void { this.setCamera(camera, false) }
+  restoreCamera(camera: Camera): void {
+    if (Number.isFinite(camera.scale) && camera.scale > 0 && camera.scale !== this.camera.scale) this.markInteractiveZoom()
+    this.setCamera(camera, false)
+  }
+  setFilter(matchedIds?: ReadonlySet<string>): void {
+    if (sameFilter(this.matchedIds, matchedIds)) return
+    this.matchedIds = matchedIds
+    this.edgesDirty = this.cardsDirty = this.lodEdgesDirty = this.lodCardsDirty = this.overlayDirty = true
+    this.invalidate()
+  }
+  private markInteractiveZoom(): void {
+    this.zoomInteractive = true
+    clearTimeout(this.zoomSettleTimer)
+    this.zoomSettleTimer = setTimeout(() => {
+      this.zoomSettleTimer = undefined
+      if (!this.zoomInteractive) return
+      this.zoomInteractive = false
+      this.invalidate()
+    }, zoomSettleMs)
+  }
+  private clearInteractiveZoom(): void {
+    clearTimeout(this.zoomSettleTimer)
+    this.zoomSettleTimer = undefined
+    this.zoomInteractive = false
+  }
+  private isDimmed(id: string | undefined): boolean { return this.matchedIds !== undefined && (!id || !this.matchedIds.has(id)) }
+  private isMatched(id: string | undefined): boolean { return this.matchedIds !== undefined && !!id && this.matchedIds.has(id) }
   pan(x: number, y: number): void { this.setCamera({ ...this.camera, x: this.camera.x + x, y: this.camera.y + y }) }
   navigateMinimap(x: number, y: number): void {
     const bounds = this.options.layout.bounds
@@ -245,8 +285,10 @@ export class PlanCanvas {
     event.preventDefault()
     const bounds = this.options.root.getBoundingClientRect()
     const multiplier = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.height : 1
-    if (event.ctrlKey || event.metaKey) this.setCamera(zoomAt(this.camera, event.clientX - bounds.left, event.clientY - bounds.top, Math.exp(-event.deltaY * multiplier * 0.005)))
-    else this.setCamera({ ...this.camera, x: this.camera.x - (event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX) * multiplier, y: this.camera.y - (event.shiftKey ? 0 : event.deltaY) * multiplier })
+    if (event.ctrlKey || event.metaKey) {
+      if (event.deltaY !== 0) this.markInteractiveZoom()
+      this.setCamera(zoomAt(this.camera, event.clientX - bounds.left, event.clientY - bounds.top, Math.exp(-event.deltaY * multiplier * 0.005)))
+    } else this.setCamera({ ...this.camera, x: this.camera.x - (event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX) * multiplier, y: this.camera.y - (event.shiftKey ? 0 : event.deltaY) * multiplier })
   }
   private down = (event: PointerEvent) => {
     if (event.button !== 0 && event.button !== 1) return
@@ -275,6 +317,7 @@ export class PlanCanvas {
       const after = Math.max(1, Math.hypot(x - other.x, y - other.y))
       // Keep the world point under the fingers' midpoint as the gesture pans and scales.
       const camera = zoomAt(this.camera, (pointer.x + other.x) / 2 - bounds.left, (pointer.y + other.y) / 2 - bounds.top, after / before)
+      if (after !== before) this.markInteractiveZoom()
       this.setCamera({ ...camera, x: camera.x + dx / 2, y: camera.y + dy / 2 })
     } else {
       if (Math.abs(dx) + Math.abs(dy) > 2) this.dragMoved = true
@@ -371,10 +414,11 @@ export class PlanCanvas {
     const node = edge.statement === undefined || edge.index === undefined ? undefined : this.options.statements[edge.statement]?.nodes[edge.index]
     const partial = (this.options.statements[edge.statement!] as { partial?: boolean } | undefined)?.partial
     const flow = node ? rowFlowMetrics(node, partial) : undefined
+    const baseAlpha = flow?.kind === 'estimated' ? 0.65 : 1
     return {
       color: flow?.kind === 'partial' ? colors.warning : colors.muted,
       width: this.options.rowFlow ? quantizeEdgeWidth(flow?.width ?? 1.5) : 1.5,
-      alpha: flow?.kind === 'estimated' ? 0.65 : 1
+      alpha: this.isDimmed(edge.childId) ? baseAlpha * dimmedGraphicAlpha : baseAlpha
     }
   }
   private rebuildEdges(colors: CanvasColors): void {
@@ -395,7 +439,7 @@ export class PlanCanvas {
       this.edges.stroke({ color: style.color, width: style.width, alpha: style.alpha })
       const angle = Math.atan2(next.y - start.y, next.x - start.x), dx = Math.cos(angle), dy = Math.sin(angle)
       this.edges.moveTo(start.x + dx * 6 - dy * 4, start.y + dy * 6 + dx * 4).lineTo(start.x, start.y)
-        .lineTo(start.x + dx * 6 + dy * 4, start.y + dy * 6 - dx * 4).stroke({ color: style.color, width: 1.5 })
+        .lineTo(start.x + dx * 6 + dy * 4, start.y + dy * 6 - dx * 4).stroke({ color: style.color, width: 1.5, alpha: style.alpha })
     }
     this.edgesDirty = false
   }
@@ -415,12 +459,21 @@ export class PlanCanvas {
       const costBar = pct !== undefined ? Math.round(pct) : -1
       this.cardWarnings[i] = hasWarning
       this.cardCostBars[i] = costBar
-      this.cards.roundRect(placed.x, placed.y, placed.width, placed.height, radii.sm.px).fill(colors.card).stroke({ color: hasWarning ? colors.warning : colors.border, width: 1 })
+      const dimmed = this.isDimmed(node.id)
+      const matched = this.isMatched(node.id)
+      const cardAlpha = dimmed ? dimmedGraphicAlpha : 1
+      const borderColor = matched ? (hasWarning ? colors.warning : colors.accent) : hasWarning ? colors.warning : colors.border
+      this.cards.roundRect(placed.x, placed.y, placed.width, placed.height, radii.sm.px)
+        .fill({ color: colors.card, alpha: cardAlpha })
+        .stroke({ color: borderColor, width: matched ? 1.5 : 1, alpha: cardAlpha })
+      if (matched) {
+        this.cards.roundRect(placed.x, placed.y, placed.width, placed.height, radii.sm.px).fill({ color: colors.accent, alpha: 0.12 })
+      }
       if (costBar > 0) {
         const barWidth = Math.max(2, Math.round((placed.width - 8) * Math.min(100, costBar) / 100))
-        this.cards.rect(placed.x + 4, placed.y + placed.height - 3, barWidth, 2).fill({ color: colors.accent, alpha: 0.55 })
+        this.cards.rect(placed.x + 4, placed.y + placed.height - 3, barWidth, 2).fill({ color: colors.accent, alpha: dimmed ? 0.55 * dimmedGraphicAlpha : 0.55 })
       }
-      this.cardIcons.context.save().translate(placed.x + 8, placed.y + 7).path(iconPaths.get(operatorIcon(node.physicalOp, node.logicalOp))!).stroke({ color: colors.text, width: iconStroke }).restore()
+      this.cardIcons.context.save().translate(placed.x + 8, placed.y + 7).path(iconPaths.get(operatorIcon(node.physicalOp, node.logicalOp))!).stroke({ color: colors.text, width: iconStroke, alpha: dimmed ? dimmedAlpha : 1 }).restore()
     }
     this.cardsDirty = false
   }
@@ -434,7 +487,7 @@ export class PlanCanvas {
       for (let p = 1; p < edge.points.length; p++) this.lodEdges.lineTo(edge.points[p].x, edge.points[p].y)
       drawn = true
     }
-    if (drawn) this.lodEdges.stroke({ color: colors.muted, width: 1.5 })
+    if (drawn) this.lodEdges.stroke({ color: colors.muted, width: 1.5, alpha: this.matchedIds ? dimmedGraphicAlpha : 1 })
     this.lodEdgesDirty = false
   }
   private rebuildLodCards(colors: CanvasColors): void {
@@ -444,8 +497,20 @@ export class PlanCanvas {
       this.lodCards.stroke({ color: colors.border, width: 1 })
     }
     if (this.options.layout.nodes.length) {
-      for (const placed of this.options.layout.nodes) this.lodCards.rect(placed.x, placed.y, placed.width, placed.height)
-      this.lodCards.fill(colors.card)
+      if (!this.matchedIds) {
+        for (const placed of this.options.layout.nodes) this.lodCards.rect(placed.x, placed.y, placed.width, placed.height)
+        this.lodCards.fill(colors.card)
+      } else {
+        let hasDimmed = false, hasMatched = false
+        for (const placed of this.options.layout.nodes) {
+          if (!this.matchedIds.has(placed.id)) { this.lodCards.rect(placed.x, placed.y, placed.width, placed.height); hasDimmed = true }
+        }
+        if (hasDimmed) this.lodCards.fill({ color: colors.card, alpha: dimmedGraphicAlpha })
+        for (const placed of this.options.layout.nodes) {
+          if (this.matchedIds.has(placed.id)) { this.lodCards.rect(placed.x, placed.y, placed.width, placed.height); hasMatched = true }
+        }
+        if (hasMatched) this.lodCards.fill({ color: colors.accent, alpha: 0.85 })
+      }
     }
     this.lodCardsDirty = false
   }
@@ -469,8 +534,11 @@ export class PlanCanvas {
     const colors = this.options.colors, area = viewport(this.camera, this.width, this.height)
     const lowZoom = this.camera.scale < lowZoomThreshold
     // Pixi's automatic text resolution follows the renderer, not the parent transform.
-    // Rasterize at the displayed size so zoom never stretches a lower-resolution label.
-    const textResolution = computeTextResolution(this.app.renderer.resolution, this.camera.scale)
+    // Quantize to coarse buckets during active interactive zoom so gestures reuse cached textures,
+    // then rasterize at the exact displayed size once zoom settles so text stays crisp.
+    const textResolution = this.zoomInteractive
+      ? quantizeTextResolution(this.app.renderer.resolution, this.camera.scale)
+      : computeTextResolution(this.app.renderer.resolution, this.camera.scale)
     if (this.textStyle.fill !== colors.text) this.textStyle.fill = colors.text
     if (this.mutedStyle.fill !== colors.muted) this.mutedStyle.fill = colors.muted
     snapWorldPosition(this.world, this.camera, this.app.renderer.resolution)
@@ -488,8 +556,8 @@ export class PlanCanvas {
     }
     if (this.overlayDirty || this.lastOverlayLowZoom !== lowZoom) this.rebuildOverlay(colors, lowZoom)
     this.pool.begin()
-    const label = (key: string, text: string, x: number, y: number, muted = false) => {
-      placeCrispLabel(this.pool.get(key), text, x, y, muted ? this.mutedStyle : this.textStyle, textResolution)
+    const label = (key: string, text: string, x: number, y: number, muted = false, alpha = 1) => {
+      placeCrispLabel(this.pool.get(key), text, x, y, muted ? this.mutedStyle : this.textStyle, textResolution, 0, undefined, alpha)
     }
     if (this.camera.scale >= 0.3) {
       for (const section of this.options.layout.statements) {
@@ -512,7 +580,8 @@ export class PlanCanvas {
         const end = edge.points.at(-1)
         if (!end) continue
         const bounds = { x: end.x - 108, y: end.y - 18, width: 106, height: typeScale.sm.line }
-        if (intersects(bounds, area)) label('flow:' + edge.childId, this.fitLabel(rowFlow(node, partial).label, bounds.width, this.mutedStyle), bounds.x, bounds.y, true)
+        const alpha = this.isDimmed(edge.childId) ? dimmedAlpha : 1
+        if (intersects(bounds, area)) label('flow:' + edge.childId, this.fitLabel(rowFlow(node, partial).label, bounds.width, this.mutedStyle), bounds.x, bounds.y, true, alpha)
       }
     }
     if (this.camera.scale >= 0.35) {
@@ -520,14 +589,15 @@ export class PlanCanvas {
         const node = this.options.statements[placed.statement]?.nodes[placed.index]
         if (!node) continue
         const labelWidth = placed.width - 38
-        label(placed.id + ':op', this.fitLabel(node.physicalOp, labelWidth, this.textStyle), placed.x + 30, placed.y + 7)
+        const alpha = this.isDimmed(placed.id) ? dimmedAlpha : 1
+        label(placed.id + ':op', this.fitLabel(node.physicalOp, labelWidth, this.textStyle), placed.x + 30, placed.y + 7, false, alpha)
         if (this.camera.scale >= 0.55) {
           const caption = this.options.collapsed?.has(node.id) ? 'Inputs collapsed' : node.object || rowFlow(node, (this.options.statements[placed.statement] as { partial?: boolean } | undefined)?.partial).label
-          if (caption) label(placed.id + ':caption', this.fitLabel(caption, placed.width - 20, this.mutedStyle, !!node.object), placed.x + 10, placed.y + 26, true)
+          if (caption) label(placed.id + ':caption', this.fitLabel(caption, placed.width - 20, this.mutedStyle, !!node.object), placed.x + 10, placed.y + 26, true, alpha)
         }
         if (this.camera.scale >= 0.45) {
           const costPct = this.operatorCosts.get(node.id)?.statementPct
-          if (costPct !== undefined) label(placed.id + ':cost', this.fitLabel(`Est. cost: ${formatCostPercent(costPct, true)}`, placed.width - 20, this.mutedStyle), placed.x + 10, placed.y + 44, true)
+          if (costPct !== undefined) label(placed.id + ':cost', this.fitLabel(`Est. cost: ${formatCostPercent(costPct, true)}`, placed.width - 20, this.mutedStyle), placed.x + 10, placed.y + 44, true, alpha)
         }
       }
     }
@@ -554,6 +624,7 @@ export class PlanCanvas {
   }
   dispose(): void {
     this.dismissHover()
+    this.clearInteractiveZoom()
     const root = this.options.root
     root.removeEventListener('wheel', this.wheel); root.removeEventListener('pointerdown', this.down); root.removeEventListener('pointermove', this.move)
     root.removeEventListener('pointerup', this.up); root.removeEventListener('pointercancel', this.cancelDrag); root.removeEventListener('lostpointercapture', this.cancelDrag)
