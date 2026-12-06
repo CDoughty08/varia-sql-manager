@@ -129,8 +129,10 @@ function ExplorerFooter({ servers, live }: { readonly servers: number; readonly 
   const selected = useServiceSelector(explorer, snapshot => snapshot.selected)
   useServiceSelector(explorer, snapshot => {
     const fresh = explorer.listingFreshness(snapshot.selected)
-    const firstRoot = explorer.rootIds[0]
-    return `${fresh?.label ?? ''}|${fresh?.updatedAt ?? ''}|${fresh?.staleSince ?? ''}|${firstRoot ?? ''}`
+    let root = snapshot.selected === undefined ? undefined : explorer.node(rowOwner(snapshot.selected))
+    while (root && root.parent !== 0) root = explorer.node(root.parent)
+    root ??= explorer.rootIds.length ? explorer.node(explorer.rootIds[0]) : undefined
+    return `${fresh?.label ?? ''}|${fresh?.updatedAt ?? ''}|${fresh?.staleSince ?? ''}|${root?.connectionId ?? ''}|${root?.label ?? ''}`
   })
   const fresh = explorer.listingFreshness(selected)
   // The selected row's server, else the first: Object Explorer's live views there are slowed or waiting (docs/object-explorer.md).

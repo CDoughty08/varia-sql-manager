@@ -140,6 +140,26 @@ function widthWithGap(element: HTMLElement, view: Window | null, selector: strin
 }
 
 /**
+ * Horizontal space `.results-toolbar` can occupy in `head`. Because `.results-toolbar` has `flex-grow: 0` while
+ * `.output-status` / `.output-spacer` has `flex: 1`, widening a folded toolbar sends the new space into those siblings;
+ * including their `width - minWidth` slack lets `fit(false)` unfold immediately with 0 `scrollWidth` reads.
+ */
+function availableWidth(head: HTMLElement, element: HTMLElement, view: Window | null, headDisplay: string): number {
+  let avail = element.clientWidth
+  if (headDisplay === 'grid' || headDisplay === 'inline-grid') return avail
+  for (const child of head.children) {
+    if (child === element || !(child instanceof HTMLElement)) continue
+    const style = view?.getComputedStyle(child)
+    if (!style || style.display === 'none') continue
+    if ((parseFloat(style.flexGrow) || 0) <= 0) continue
+    const width = child.getBoundingClientRect().width || child.clientWidth
+    const minWidth = parseFloat(style.minWidth) || 0
+    if (width > minWidth) avail += width - minWidth
+  }
+  return avail
+}
+
+/**
  * Folds the toolbar to its width (`fitFold`) whenever its container or toolbar content changes: the pane resized,
  * the status line or a job strip came or went, a font arrived, Headers appeared. Thresholds for normal (`fold < 2`)
  * and tight (`fold >= 2`) regimes are measured once per content change and cached across container resizes, observing
@@ -157,24 +177,29 @@ function useToolbarFold(): (element: HTMLDivElement | null) => void {
     let tightOverflowing = false
     let tightGain = 0
     let lastFold = -1
+    let lastHeadDisplay = ''
     const updateMoreStop = (fold: number) => {
       const more = element.querySelector<HTMLButtonElement>('.results-more')
       if (more) more.tabIndex = resolveMoreTabIndex(element, fold)
     }
     const fit = (remeasure = false) => {
       const prevFold = lastFold
-      if (remeasure) {
+      const headDisplay = view?.getComputedStyle(head).display ?? ''
+      const modeChanged = lastHeadDisplay !== '' && headDisplay !== lastHeadDisplay
+      lastHeadDisplay = headDisplay
+      const forceMeasure = remeasure || modeChanged
+      if (forceMeasure) {
         normalNeeds = undefined
         normalOverflowing = false
         tightNeeds = undefined
         tightOverflowing = false
         tightGain = 0
       }
-      let avail = element.clientWidth
+      let avail = availableWidth(head, element, view, headDisplay)
       let availNormal = lastFold >= 2 ? avail - tightGain : avail
       if (!normalNeeds || (normalNeeds[0] <= 0 && avail > 0) || (!normalOverflowing && availNormal < normalNeeds[0] - 0.5)) {
         if (element.dataset.fold) element.dataset.fold = ''
-        availNormal = element.clientWidth
+        availNormal = availableWidth(head, element, view, headDisplay)
         const need0 = element.scrollWidth
         const need1 = Math.max(0, need0 - widthWithGap(element, view, '.results-layout'))
         normalNeeds = [need0, need1]
@@ -192,7 +217,7 @@ function useToolbarFold(): (element: HTMLDivElement | null) => void {
         if (!tightNeeds || (!tightOverflowing && availTight < tightNeeds[0] - 0.5)) {
           const tightWords = foldWords(2)
           if (element.dataset.fold !== tightWords) element.dataset.fold = tightWords
-          availTight = element.clientWidth
+          availTight = availableWidth(head, element, view, headDisplay)
           tightGain = Math.max(0, availTight - availNormal)
           const need2 = element.scrollWidth
           const need3 = Math.max(0, need2 - widthWithGap(element, view, '.results-transpose, .results-compare'))
@@ -206,7 +231,7 @@ function useToolbarFold(): (element: HTMLDivElement | null) => void {
       }
       const words = foldWords(fold)
       if (element.dataset.fold !== words) element.dataset.fold = words
-      if (fold !== prevFold || remeasure) updateMoreStop(fold)
+      if (fold !== prevFold || forceMeasure) updateMoreStop(fold)
       lastFold = fold
     }
     fit(true)

@@ -233,10 +233,15 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
   }, [handle, needProfile])
   useEffect(() => {
     const { handle, view, key } = reading.current
-    if (!base || !handle || !held || key === undefined || !needProfile) return
+    if (!needProfile) {
+      setProfiles(prev => prev?.loading ? { ...prev, loading: false } : prev)
+      return
+    }
+    if (!base || !handle || !held || key === undefined) return
     const wanted = columnKey ? columnKey.split(',').map(Number) : []
     const existing = latest.current
-    if (existing && existing.base === base && existing.of.filters === filters && existing.of.settled === settled && !existing.loading && !existing.error && existing.columns.size === wanted.length) return
+    if (existing && existing.base === base && existing.of.filters === filters && existing.of.settled === settled && !existing.loading && !existing.error
+      && existing.columns.size === wanted.length && wanted.every(col => existing.columns.has(col))) return
     const abort = new AbortController()
     const of: ProfiledRows = { filters, settled }
     // The same filters over more rows (the set completed): the cards stay until their new figures arrive.
@@ -348,14 +353,14 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     lastScrollTop.current = scrollTop
     committed.current = { key: motionKey, entry: entry?.key, places: element ? measureCards(cardEls.current) : new Map(), scrollTop }
   }, [motionKey, entry?.key])
-  // Refresh cached card coordinates after width/side/room layout changes without triggering a FLIP animation.
+  // Refresh cached card coordinates after layout or card-height changes without triggering a FLIP animation.
   useLayoutEffect(() => {
     const element = scroller.current
     if (!element || !committed.current) return
     const scrollTop = element.scrollTop
     lastScrollTop.current = scrollTop
     committed.current = { ...committed.current, places: measureCards(cardEls.current), scrollTop }
-  }, [width, docksLeft, room])
+  }, [width, docksLeft, room, profiles, statistics, held])
   // The active cell's column's card scrolls into view as the selection moves (as little as it takes).
   useLayoutEffect(() => {
     const card = active === undefined ? undefined : cardEls.current.get(active)

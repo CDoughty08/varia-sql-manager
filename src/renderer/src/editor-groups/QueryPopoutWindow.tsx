@@ -34,18 +34,19 @@ export default function QueryPopoutWindow({ record, controller }: {
   const backendDown = useServiceSelector(backend, snapshot => snapshot.state.status !== 'ready' && snapshot.state.status !== 'starting')
   const returnPhrase = useServiceSelector(gestures, () => gestures.phrase('popout.returnToMain'))
   const isQuery = !!activeTab && isQueryDocument(activeTab)
-  const connectionKey = useServiceSelector(connectionService, list => {
-    if (!isQuery) return ''
-    if (activeTab.multiMode) {
-      const ids = new Set((activeTab.multiTargets ?? []).map(target => target.connectionId).filter((id): id is string => !!id))
-      const targetIds = new Set((activeTab.multiTargets ?? []).map(target => target.targetId).filter((id): id is string => !!id))
-      return list
-        .filter(item => ids.has(item.id) || (!!item.targetId && targetIds.has(item.targetId)))
-        .map(item => `${item.id}:${isLiveConnection(item) ? 1 : 0}:${item.color ?? ''}:${item.options.environment ?? ''}:${item.displayName ?? ''}:${item.server}`)
-        .join('|')
-    }
-    const item = activeTab.connectionId ? list.find(entry => entry.id === activeTab.connectionId) : undefined
-    return item ? `${item.id}:${isLiveConnection(item) ? 1 : 0}:${item.color ?? ''}:${item.options.environment ?? ''}:${item.displayName ?? ''}:${item.server}` : ''
+  // Single-connection tabs subscribe directly to the active connection object (Object.is skips unrelated connections while
+  // propagating every field QueryStatusBar reads: generation, spid, login, serverVersion, database, project, bigQuerySession).
+  const singleConnection = useServiceSelector(connectionService, list =>
+    isQuery && !activeTab.multiMode && activeTab.connectionId ? list.find(entry => entry.id === activeTab.connectionId) : undefined
+  )
+  const multiConnectionKey = useServiceSelector(connectionService, list => {
+    if (!isQuery || !activeTab.multiMode) return ''
+    const ids = new Set((activeTab.multiTargets ?? []).map(target => target.connectionId).filter((id): id is string => !!id))
+    const targetIds = new Set((activeTab.multiTargets ?? []).map(target => target.targetId).filter((id): id is string => !!id))
+    return list
+      .filter(item => ids.has(item.id) || (!!item.targetId && targetIds.has(item.targetId)))
+      .map(item => `${item.id}:${isLiveConnection(item) ? 1 : 0}:${item.color ?? ''}:${item.options.environment ?? ''}:${item.displayName ?? ''}:${item.server}`)
+      .join('|')
   })
   const targetKey = useServiceSelector(targets, list => {
     if (!isQuery || !activeTab.multiMode) return ''
@@ -55,10 +56,10 @@ export default function QueryPopoutWindow({ record, controller }: {
       .map(item => `${item.id}:${item.details.color ?? ''}:${item.details.environment ?? ''}:${item.details.displayName ?? ''}:${targetServerName(item.options)}`)
       .join('|')
   })
-  const connections = useMemo(() => connectionService.getSnapshot(), [connectionService, connectionKey])
+  const connections = useMemo(() => connectionService.getSnapshot(), [connectionService, multiConnectionKey, singleConnection])
   const rememberedTargets = useMemo(() => targets.getSnapshot(), [targets, targetKey])
   const displayTab = activeTab ?? emptyTab
-  const connection = isQuery && activeTab.connectionId ? connections.find(item => item.id === activeTab.connectionId) : undefined
+  const connection = singleConnection ?? (isQuery && activeTab.connectionId ? connections.find(item => item.id === activeTab.connectionId) : undefined)
   const liveConnection = connection && isLiveConnection(connection) ? connection : undefined
   const activeConnected = isQuery && (
     activeTab.multiMode

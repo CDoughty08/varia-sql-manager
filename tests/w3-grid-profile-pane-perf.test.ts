@@ -118,32 +118,42 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     await act(async () => {
       root.render(createElement(WorkbenchProvider, {
         workbench: f as unknown as Workbench,
-        children: createElement('div', { className: 'output-toolbar' }, createElement(ResultsToolbar, { tabId: tab.id }))
+        children: createElement(
+          'div',
+          { className: 'output-toolbar', style: { display: 'flex' } },
+          createElement(ResultsToolbar, { tabId: tab.id }),
+          createElement('div', { className: 'output-status', style: { flex: '1 1 0%', minWidth: '96px' } }, 'Completed')
+        )
       }))
     })
     const toolbar = host.querySelector<HTMLDivElement>('.results-toolbar')!
     const head = toolbar.parentElement!
+    const status = head.querySelector<HTMLDivElement>('.output-status')!
     let scrollReads = 0, foldWrites = 0
     const origSetAttr = toolbar.setAttribute.bind(toolbar)
     vi.spyOn(toolbar, 'setAttribute').mockImplementation((name, value) => {
       if (name === 'data-fold') foldWrites++
       return origSetAttr(name, value)
     })
-    Object.defineProperty(head, 'clientWidth', { configurable: true, get: () => 300 })
-    Object.defineProperty(toolbar, 'clientWidth', { configurable: true, get: () => 300 })
+    let headW = 400, toolbarW = 220, statusW = 96
+    Object.defineProperty(head, 'clientWidth', { configurable: true, get: () => headW })
+    Object.defineProperty(toolbar, 'clientWidth', { configurable: true, get: () => toolbarW })
+    Object.defineProperty(status, 'clientWidth', { configurable: true, get: () => statusW })
     Object.defineProperty(toolbar, 'scrollWidth', { configurable: true, get: () => { scrollReads++; return 600 } })
 
     // First narrow resize calibrates normal + tight regimes once (<= 2 scrollWidth reads, not a 6-7x trial loop).
     roCallback?.()
     expect(scrollReads).toBeLessThanOrEqual(2)
     expect(foldWrites).toBeLessThanOrEqual(2)
+    expect(toolbar.dataset.fold).toBe('layout tight view sort space show')
 
-    // Subsequent container resizes reuse cached fold thresholds (0 scrollWidth reads).
+    // Subsequent container resizes reuse cached fold thresholds (0 scrollWidth reads), and widening head where flex:1
+    // .output-status absorbs the new space while toolbar.clientWidth stays pinned at 220px still unfolds cleanly to fold 0.
     scrollReads = 0
-    Object.defineProperty(head, 'clientWidth', { configurable: true, get: () => 350 })
-    Object.defineProperty(toolbar, 'clientWidth', { configurable: true, get: () => 350 })
+    headW = 1200; statusW = 600 // slack = 600 - 96 = 504 -> avail = 220 + 504 = 724 >= 600
     roCallback?.()
     expect(scrollReads).toBe(0)
+    expect(toolbar.dataset.fold).toBe('')
 
     // Toggling aria-pressed does not tear down ResizeObserver or trigger layout reads.
     const createsBefore = roCreates, observesBefore = roObserves
@@ -319,10 +329,10 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     await frame()
     expect(insertSpy).not.toHaveBeenCalled()
 
-    // Once scrolling settles (> 80 ms quiet), DOM rotation catches up cleanly.
-    await new Promise(r => setTimeout(r, 120))
-    await frame()
-    expect(insertSpy).toHaveBeenCalled()
+    // Once scrolling settles (> 80 ms quiet), DOM rotation catches up cleanly (no fixed wall-clock sleep).
+    await vi.waitFor(() => {
+      expect(insertSpy).toHaveBeenCalled()
+    }, { timeout: 1000 })
   })
 
   it('M20 ColumnProfilePanel: performs zero getBoundingClientRect calls in render body under StrictMode', async () => {
@@ -337,6 +347,7 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     const entry = tabResults.sets[0] as ResultSetEntry
 
     const measureSpy = vi.spyOn(profileMotionModule, 'measureCards')
+    const playSpy = vi.spyOn(profileMotionModule, 'playCardMoves')
     const host = document.createElement('div')
     document.body.append(host)
     const root = createRoot(host)
@@ -352,9 +363,17 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
       })))
     })
     measureSpy.mockClear()
+    playSpy.mockClear()
     await act(async () => { await f.settings.choose('queryResults.grid.columnProfileSelectedOnly', true) })
     // StrictMode runs render twice and layout effects once per commit (not per render pass).
     expect(measureSpy.mock.calls.length).toBeLessThanOrEqual(2)
+
+    // Profile arrival / height changes refresh cached card coordinates without triggering FLIP animation.
+    measureSpy.mockClear()
+    playSpy.mockClear()
+    await act(async () => { await f.settings.choose('queryResults.grid.columnProfileWidth', 320) })
+    expect(measureSpy).toHaveBeenCalled()
+    expect(playSpy).not.toHaveBeenCalled()
   })
 
   it('H36 SearchFilters, ObjectSearch & ExplorerPane: avoids ResizeObserver/reflow churn on fresh JSX options and narrows store selectors', async () => {
@@ -537,5 +556,11 @@ describe('Wave 3-4 grid, profile, search, activity, output & popout perf regress
     await act(async () => { f.documents.rename(popoutTab.id, 'PopoutRenamed.sql') })
     expect(appearanceSpy).toHaveBeenCalledTimes(1)
     expect(host.querySelector('.query-popout-title')?.textContent).toBe('PopoutRenamed.sql')
+
+    // Updating a status-bar field (e.g., database via rehome) on the popout's active single connection DOES propagate.
+    appearanceSpy.mockClear()
+    await act(async () => { f.connections.rehome(new Set(['c2']), 'master', 'SalesDb') })
+    expect(appearanceSpy).toHaveBeenCalledTimes(1)
+    expect((appearanceSpy.mock.calls[0][1] as { database?: string } | undefined)?.database).toBe('SalesDb')
   })
 })
