@@ -50,6 +50,7 @@ public static class ScriptLangMethodNames
     public const string Hover = "scriptLang.hover";
     public const string Definition = "scriptLang.definition";
     public const string CloseSession = "scriptLang.closeSession";
+    public const string MigrateTierB = "scriptLang.migrateTierB";
 
     public static readonly IReadOnlyList<string> All =
     [
@@ -61,6 +62,7 @@ public static class ScriptLangMethodNames
         Hover,
         Definition,
         CloseSession,
+        MigrateTierB,
     ];
 }
 
@@ -190,3 +192,30 @@ public sealed record ScriptLangHealthResponse(
     int ActiveSessions,
     int MaxSessions,
     bool AnalyzersEnabled);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record ScriptLangMigrateTierBRequest(
+    string Kind,
+    IReadOnlyList<ScriptLangFileInput> Files,
+    string? ComponentRole = null,
+    IReadOnlyList<string>? ReadOnlyVariables = null,
+    IReadOnlyList<string>? ReadWriteVariables = null);
+
+public sealed record ScriptLangMigrationIssue(
+    string RelativePath,
+    int Line,
+    string Symbol,
+    string Message);
+
+public sealed record ScriptLangMigratedFile(
+    string RelativePath,
+    string OriginalContent,
+    string MigratedContent,
+    bool Changed);
+
+public sealed record ScriptLangMigrateTierBResponse(
+    bool CanMigrate,
+    IReadOnlyList<ScriptLangMigrationIssue> Blockers,
+    IReadOnlyList<ScriptLangMigrationIssue> Warnings,
+    IReadOnlyList<string> Changes,
+    IReadOnlyList<ScriptLangMigratedFile> Files);

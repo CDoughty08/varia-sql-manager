@@ -26,6 +26,7 @@ public sealed class ScriptLangDispatcher(ScriptLangWorkspaceEngine engine) : IDi
             ScriptLangMethodNames.Hover => await engine.HoverAsync(Deserialize<ScriptLangPositionRequest>(parameters, json), cancellationToken).ConfigureAwait(false),
             ScriptLangMethodNames.Definition => await engine.GoToDefinitionAsync(Deserialize<ScriptLangPositionRequest>(parameters, json), cancellationToken).ConfigureAwait(false),
             ScriptLangMethodNames.CloseSession => engine.CloseSession(Deserialize<ScriptLangCloseSessionRequest>(parameters, json)),
+            ScriptLangMethodNames.MigrateTierB => ScriptTierMigrator.Migrate(Deserialize<ScriptLangMigrateTierBRequest>(parameters, json), cancellationToken),
             _ => throw new ScriptLangException(ScriptLangErrorCodes.MethodNotFound, $"Unknown script language method '{method}'."),
         };
     }

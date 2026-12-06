@@ -665,7 +665,9 @@ describe('IPC validation', () => {
       'ssisStudio.blueprints.previewReapply',
       'ssisStudio.blueprints.reapply',
       'ssisStudio.perf.listRuns',
-      'ssisStudio.perf.loadRun'
+      'ssisStudio.perf.loadRun',
+      'ssisStudio.portability.analyze',
+      'ssisStudio.portability.applyTierBMigration'
     ] as const
     for (const method of ssisStudioMethods) {
       expect((mainOnlyMethods as readonly string[]).includes(method), `mainOnlyMethods.${method}`).toBe(true)

@@ -314,6 +314,12 @@ if (args is [SsisBlueprintChecks.Argument])
     Console.WriteLine("Passed " + passed + " SSIS blueprint checks.");
     return;
 }
+if (args is [SsisPortabilityChecks.Argument])
+{
+    await SsisPortabilityChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS portability checks.");
+    return;
+}
 if (args is [IndexBuildLimitChecks.Argument])
 {
     await IndexBuildLimitChecks.RunAsync(Check);
@@ -898,6 +904,7 @@ if (liveGroup is null)
         ("SsisBlueprints", () => SsisBlueprintChecks.RunAsync(Check, json)),
         ("SsisSemanticDiff", () => SsisSemanticDiffChecks.RunAsync(Check, json)),
         ("SsisPerfHistory", () => SsisPerfHistoryChecks.RunAsync(Check, json)),
+        ("SsisPortability", () => SsisPortabilityChecks.RunAsync(Check, json)),
         ("Updater", Sync(() => UpdaterChecks.Run(Check))),
         ("Agent", () => AgentChecks.RunAsync(Check)),
         ("AgentActions", () => AgentActionChecks.RunAsync(Check)),

@@ -118,6 +118,28 @@ const closeSessionResultSchema = z.object({
   closed: z.boolean()
 }).strict()
 
+const migrationIssueSchema = z.object({
+  relativePath: z.string().max(scriptLangLimits.maxRelativePathChars),
+  line: z.number().int().min(1),
+  symbol: z.string().max(512),
+  message: z.string().max(4096)
+}).strict()
+
+const migratedFileSchema = z.object({
+  relativePath: z.string().max(scriptLangLimits.maxRelativePathChars),
+  originalContent: z.string().max(scriptLangLimits.maxFileChars),
+  migratedContent: z.string().max(scriptLangLimits.maxFileChars),
+  changed: z.boolean()
+}).strict()
+
+const migrateTierBResultSchema = z.object({
+  canMigrate: z.boolean(),
+  blockers: z.array(migrationIssueSchema).max(scriptLangLimits.maxDiagnostics),
+  warnings: z.array(migrationIssueSchema).max(scriptLangLimits.maxDiagnostics),
+  changes: z.array(z.string().max(2048)).max(512),
+  files: z.array(migratedFileSchema).max(scriptLangLimits.maxFilesPerSession)
+}).strict()
+
 interface Retired {
   readonly generation: number
   readonly reason: string
@@ -340,7 +362,8 @@ export class ScriptLangSupervisor {
             : method === 'scriptLang.complete' ? completeResultSchema
               : method === 'scriptLang.hover' ? hoverResultSchema
                 : method === 'scriptLang.definition' ? definitionResultSchema
-                  : closeSessionResultSchema
+                  : method === 'scriptLang.migrateTierB' ? migrateTierBResultSchema
+                    : closeSessionResultSchema
     const parsed = schema.safeParse(value)
     if (!parsed.success) throw new ScriptLangError('BACKEND_ERROR', scriptLangSentences.invalid)
     return parsed.data
