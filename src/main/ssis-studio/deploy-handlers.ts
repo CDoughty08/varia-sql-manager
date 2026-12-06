@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, realpath, rm, stat } from 'node:fs/promises'
+import { copyFile, mkdir, rm, stat } from 'node:fs/promises'
 import { basename, dirname, extname, join, relative } from 'node:path'
 import { dialog, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
@@ -27,7 +27,7 @@ import {
   type SsisStudioCompiledScriptRef
 } from '../../shared/ssis-studio/deploy.ts'
 import type { SsisRuntimeDeploymentMode } from '../../shared/ssis-studio/scripts.ts'
-import { displayLocationOf, resolveContainedPath, SsisPathViolationError } from '../ssis-workspace-registry'
+import { canonicalizeWorkspaceRoot, displayLocationOf, nativeRealpath, resolveContainedPath, SsisPathViolationError } from '../ssis-workspace-registry'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import { computeScriptBuildMemoKey, hashScriptSourceTree, type ScriptBuildRunner } from './script-build-runner'
 import type { SsisStudioSessionService } from './session'
@@ -133,7 +133,7 @@ export class SsisDeployCoordinator {
     if (extname(rawPath).toLowerCase() !== '.ispac') {
       throw new SsisPathViolationError('Selected file must have a .ispac extension.')
     }
-    const canonicalPath = await realpath(rawPath)
+    const canonicalPath = await nativeRealpath(rawPath)
     if (canonicalPath.startsWith('\\\\') || canonicalPath.startsWith('//')) {
       throw new SsisPathViolationError('Network/UNC .ispac paths are prohibited.')
     }
@@ -271,14 +271,15 @@ export class SsisDeployCoordinator {
     const buildRunner = this.deps.buildRunner
     if (!buildRunner) return { stagingRoot: null, compiledScripts: [] }
 
-    const projectDir = dirname(project.canonicalPath)
+    const canonicalRoot = await canonicalizeWorkspaceRoot(project.canonicalRoot)
+    const projectDir = await canonicalizeWorkspaceRoot(dirname(project.canonicalPath))
     const targetServerVersion = project.targetServerVersion ?? 'SQLServer2022'
     const compiledScripts: SsisStudioCompiledScriptRef[] = []
     let stagingRoot: string | null = null
 
     const ensureStagingRoot = async (): Promise<string> => {
       if (stagingRoot) return stagingRoot
-      const resolved = await resolveContainedPath(project.canonicalRoot, stagingBaseRel)
+      const resolved = await resolveContainedPath(canonicalRoot, stagingBaseRel)
       onStagingRootCreated?.(resolved)
       await mkdir(resolved, { recursive: true })
       stagingRoot = resolved
@@ -286,12 +287,12 @@ export class SsisDeployCoordinator {
     }
 
     for (const pkg of project.packages) {
-      const pkgRelFromRoot = relative(project.canonicalRoot, join(projectDir, pkg.relativePath)).replace(/\\/g, '/')
-      const resolvedPkgPath = await resolveContainedPath(project.canonicalRoot, pkgRelFromRoot).catch(() => null)
+      const pkgRelFromRoot = relative(canonicalRoot, join(projectDir, pkg.relativePath)).replace(/\\/g, '/')
+      const resolvedPkgPath = await resolveContainedPath(canonicalRoot, pkgRelFromRoot).catch(() => null)
       if (!resolvedPkgPath) continue
 
       const inspected = await this.deps.session.invokeBackend('ssisStudio.scripts.inspect', {
-        rootPath: project.canonicalRoot,
+        rootPath: canonicalRoot,
         packagePath: resolvedPkgPath
       }, requestId)
 
@@ -305,7 +306,7 @@ export class SsisDeployCoordinator {
           ? 'selfContained'
           : 'frameworkDependent'
         const { sourceContentHash, sharedLibsContentHash } = await hashScriptSourceTree(
-          project.canonicalRoot,
+          canonicalRoot,
           script.sourcePath
         )
         const memoKey = computeScriptBuildMemoKey({
@@ -319,11 +320,11 @@ export class SsisDeployCoordinator {
           runtimeDeployment
         })
 
-        // Fast path: reuse memoized workspace-contained artifact strictly scoped to (project.canonicalRoot, memoKey).
-        const cacheKey = `${project.canonicalRoot}\0${memoKey}`
+        // Fast path: reuse memoized workspace-contained artifact strictly scoped to (canonicalRoot, memoKey).
+        const cacheKey = `${canonicalRoot}\0${memoKey}`
         const cached = this.scriptBuildCache.get(cacheKey)
         if (cached
-          && cached.canonicalRoot === project.canonicalRoot
+          && cached.canonicalRoot === canonicalRoot
           && existsSync(cached.assemblyPath)
           && (!cached.tierBWorkerPath || existsSync(cached.tierBWorkerPath))) {
           compiledScripts.push({
@@ -340,12 +341,12 @@ export class SsisDeployCoordinator {
         }
 
         const activeStagingRoot = await ensureStagingRoot()
-        const cacheDir = await resolveContainedPath(project.canonicalRoot, `.varia/script-cache/${memoKey}`)
+        const cacheDir = await resolveContainedPath(canonicalRoot, `.varia/script-cache/${memoKey}`)
         await mkdir(cacheDir, { recursive: true })
 
         if (tier === 'tierB' && buildRunner.runTierBBuild && this.deps.bundledSdkDir) {
           const staged = await this.deps.session.invokeBackend('ssisStudio.scripts.stageTierB', {
-            rootPath: project.canonicalRoot,
+            rootPath: canonicalRoot,
             stagingRoot: activeStagingRoot,
             sourcePath: script.sourcePath,
             bundledSdkDir: this.deps.bundledSdkDir,
@@ -362,7 +363,7 @@ export class SsisDeployCoordinator {
           const buildShim = staged.missingReferences.length === 0
           const buildResult = await buildRunner.runTierBBuild({
             buildId: randomUUID(),
-            workspaceRoot: project.canonicalRoot,
+            workspaceRoot: canonicalRoot,
             stagingDir: staged.stagingDir,
             workerProjectFilePath: staged.workerProjectFilePath,
             shimProjectFilePath: staged.shimProjectFilePath,
@@ -388,19 +389,21 @@ export class SsisDeployCoordinator {
 
           const safeAsm = staged.vstaProjectName
           const workerFileName = `${finalized.workerAssemblyName}${effectiveRuntime === 'selfContained' ? '.exe' : '.dll'}`
-          const stagedWorkerPath = await resolveContainedPath(activeStagingRoot, relative(activeStagingRoot, join(staged.workerOutputDir, workerFileName)))
-          const cachedWorkerPath = await resolveContainedPath(project.canonicalRoot, `.varia/script-cache/${memoKey}/${workerFileName}`)
+          const canonicalWorkerOutDir = await resolveContainedPath(activeStagingRoot, staged.workerOutputDir, {}, { allowRoot: true })
+          const stagedWorkerPath = await resolveContainedPath(canonicalWorkerOutDir, workerFileName)
+          const cachedWorkerPath = await resolveContainedPath(canonicalRoot, `.varia/script-cache/${memoKey}/${workerFileName}`)
           await copyFile(stagedWorkerPath, cachedWorkerPath)
 
           let cachedShimPath = cachedWorkerPath
           if (finalized.shimCompiled) {
-            const stagedShimPath = await resolveContainedPath(activeStagingRoot, relative(activeStagingRoot, join(staged.shimOutputDir, `${safeAsm}.dll`)))
-            cachedShimPath = await resolveContainedPath(project.canonicalRoot, `.varia/script-cache/${memoKey}/${safeAsm}.dll`)
+            const canonicalShimOutDir = await resolveContainedPath(activeStagingRoot, staged.shimOutputDir, {}, { allowRoot: true })
+            const stagedShimPath = await resolveContainedPath(canonicalShimOutDir, `${safeAsm}.dll`)
+            cachedShimPath = await resolveContainedPath(canonicalRoot, `.varia/script-cache/${memoKey}/${safeAsm}.dll`)
             await copyFile(stagedShimPath, cachedShimPath)
           }
 
           const memoRecord: MemoizedScriptBuildArtifact = {
-            canonicalRoot: project.canonicalRoot,
+            canonicalRoot,
             memoKey,
             tier: 'TierB',
             assemblyPath: cachedShimPath,
@@ -422,7 +425,7 @@ export class SsisDeployCoordinator {
           })
         } else {
           const staged = await this.deps.session.invokeBackend('ssisStudio.scripts.stageTierA', {
-            rootPath: project.canonicalRoot,
+            rootPath: canonicalRoot,
             stagingRoot: activeStagingRoot,
             sourcePath: script.sourcePath,
             targetServerVersion,
@@ -434,7 +437,7 @@ export class SsisDeployCoordinator {
 
           const buildResult = await buildRunner.runTierABuild({
             buildId: randomUUID(),
-            workspaceRoot: project.canonicalRoot,
+            workspaceRoot: canonicalRoot,
             stagingDir: staged.stagingDir,
             projectFilePath: staged.projectFilePath,
             nuGetConfigPath: staged.nuGetConfigPath,
@@ -448,7 +451,7 @@ export class SsisDeployCoordinator {
           }
 
           const finalized = await this.deps.session.invokeBackend('ssisStudio.scripts.finalizeTierA', {
-            rootPath: project.canonicalRoot,
+            rootPath: canonicalRoot,
             stagingRoot: activeStagingRoot,
             outputDir: staged.outputDir,
             sourcePath: script.sourcePath,
@@ -456,12 +459,13 @@ export class SsisDeployCoordinator {
           }, requestId)
 
           const dllFileName = finalized.assemblyName.endsWith('.dll') ? finalized.assemblyName : `${finalized.assemblyName}.dll`
-          const stagedDllPath = await resolveContainedPath(activeStagingRoot, relative(activeStagingRoot, join(staged.outputDir, dllFileName)))
-          const cachedDllPath = await resolveContainedPath(project.canonicalRoot, `.varia/script-cache/${memoKey}/${dllFileName}`)
+          const canonicalOutDir = await resolveContainedPath(activeStagingRoot, staged.outputDir, {}, { allowRoot: true })
+          const stagedDllPath = await resolveContainedPath(canonicalOutDir, dllFileName)
+          const cachedDllPath = await resolveContainedPath(canonicalRoot, `.varia/script-cache/${memoKey}/${dllFileName}`)
           await copyFile(stagedDllPath, cachedDllPath)
 
           const memoRecord: MemoizedScriptBuildArtifact = {
-            canonicalRoot: project.canonicalRoot,
+            canonicalRoot,
             memoKey,
             tier: 'TierA',
             assemblyPath: cachedDllPath,

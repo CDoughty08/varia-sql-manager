@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { open as fsOpen, realpath as fsRealpath, stat as fsStat } from 'node:fs/promises'
+import { open as fsOpen, stat as fsStat } from 'node:fs/promises'
 import { basename, dirname, join, relative } from 'node:path'
 import { dialog, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
@@ -20,7 +20,7 @@ import {
   type SsisPrDiffResolution,
   type SsisSemanticDiffResultDto
 } from '../../shared/ssis-studio/diff.ts'
-import { resolveContainedPath } from '../ssis-workspace-registry'
+import { canonicalizeWorkspaceRoot, nativeRealpath, resolveContainedPath } from '../ssis-workspace-registry'
 import {
   GitDiffRunner,
   inferSsisDiffFileKind,
@@ -307,7 +307,7 @@ export class SsisDiffService {
       chosenPath = picked.filePaths[0]!
     }
 
-    const real = await fsRealpath(chosenPath)
+    const real = await nativeRealpath(chosenPath)
     const info = await fsStat(real)
     if (!info.isFile()) throw new Error('Selected path is not a regular file.')
     if (info.size > ssisDiffLimits.maxBlobBytes) {
@@ -365,20 +365,23 @@ export class SsisDiffService {
     if (input.packageId && target.projectId) {
       const ctx = this.deps.session.resolveConnectionProject(target.projectId)
       if (ctx.isStandalone) {
-        const rel = normalizeGitRelativePath(relative(ctx.canonicalRoot, ctx.canonicalPath).replace(/\\/g, '/'))
+        const canonicalRoot = await canonicalizeWorkspaceRoot(ctx.canonicalRoot)
+        const canonicalPath = await nativeRealpath(ctx.canonicalPath)
+        const rel = normalizeGitRelativePath(relative(canonicalRoot, canonicalPath).replace(/\\/g, '/'))
         return {
           relPath: rel,
-          absPath: ctx.canonicalPath,
+          absPath: canonicalPath,
           projectKey: ctx.projectKey,
           projectId: ctx.projectId,
-          projectDir: dirname(ctx.canonicalPath)
+          projectDir: dirname(canonicalPath)
         }
       }
       const pkg = ctx.packages.find(p => p.id === input.packageId)
       if (!pkg) throw new Error('Selected SSIS package handle was not found in this project.')
-      const projDir = dirname(ctx.canonicalPath)
-      const rel = normalizeGitRelativePath(relative(ctx.canonicalRoot, join(projDir, pkg.relativePath)).replace(/\\/g, '/'))
-      const abs = await resolveContainedPath(ctx.canonicalRoot, rel)
+      const canonicalRoot = await canonicalizeWorkspaceRoot(ctx.canonicalRoot)
+      const projDir = await canonicalizeWorkspaceRoot(dirname(ctx.canonicalPath))
+      const rel = normalizeGitRelativePath(relative(canonicalRoot, join(projDir, pkg.relativePath)).replace(/\\/g, '/'))
+      const abs = await resolveContainedPath(canonicalRoot, rel)
       return {
         relPath: rel,
         absPath: abs,

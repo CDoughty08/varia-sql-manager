@@ -11,7 +11,7 @@ import { SsisWorkspaceTrustStore } from '../src/main/ssis-workspace-trust'
 
 const tempDirs: string[] = []
 function makeTempDir(prefix = 'varia-ssis-vault-'): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)))
   tempDirs.push(dir)
   return dir
 }

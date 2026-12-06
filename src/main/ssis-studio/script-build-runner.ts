@@ -1,8 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { open as fsOpen, readdir as fsReaddir, realpath as fsRealpath, stat as fsStat } from 'node:fs/promises'
+import { open as fsOpen, readdir as fsReaddir, stat as fsStat } from 'node:fs/promises'
 import { dirname, extname, join, relative, sep } from 'node:path'
-import { resolveContainedPath } from '../ssis-workspace-registry'
+import { canonicalizeWorkspaceRoot, nativeRealpath, resolveContainedPath } from '../ssis-workspace-registry'
 import {
   ssisScriptBuildLimits,
   ssisScriptBuildRequestSchema,
@@ -139,9 +139,10 @@ async function collectSortedFilesForHash(
  * with symlink-cycle protection and bounded per-file / cumulative byte budgets.
  */
 export async function hashScriptSourceTree(
-  canonicalRoot: string,
+  rootPath: string,
   sourcePath: string
 ): Promise<{ readonly sourceContentHash: string; readonly sharedLibsContentHash: string }> {
+  const canonicalRoot = await canonicalizeWorkspaceRoot(rootPath)
   const scriptDir = await resolveContainedPath(canonicalRoot, sourcePath)
   const visitedDirs = new Set<string>()
   const sourceFiles: Array<{ rel: string; abs: string }> = []
@@ -445,8 +446,8 @@ async function isContainedWithinStaging(stagingDir: string, candidatePath: strin
   let canonicalStage: string
   let canonicalCandidate: string
   try {
-    canonicalStage = await fsRealpath(stagingDir)
-    canonicalCandidate = await fsRealpath(candidatePath)
+    canonicalStage = await nativeRealpath(stagingDir)
+    canonicalCandidate = await nativeRealpath(candidatePath)
     const stageStats = await fsStat(canonicalStage)
     const candidateStats = await fsStat(canonicalCandidate)
     if (!stageStats.isDirectory() || !candidateStats.isFile()) {

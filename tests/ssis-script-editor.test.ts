@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, truncate, writeFile } from 'node:fs/promises'
+import { realpathSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { act, createElement } from 'react'
@@ -656,7 +657,7 @@ describe('SsisScriptEditorHost bounds & atomic validation', () => {
   it('enforces pre-read byte cap, enumeration file cap, baseDir containment, and validates before writing disk on saveFile', async () => {
     const temp = await mkdtemp(join(tmpdir(), 'varia-script-host-bounds-'))
     try {
-      const canonicalRoot = await realpath(temp)
+      const canonicalRoot = realpathSync.native(temp)
       const scriptDir = join(canonicalRoot, 'scripts', 'TaskA')
       const siblingDir = join(canonicalRoot, 'secrets')
       await mkdir(scriptDir, { recursive: true })

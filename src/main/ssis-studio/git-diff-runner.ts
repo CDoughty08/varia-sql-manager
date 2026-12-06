@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { access as fsAccess, constants as fsConstants, lstat as fsLstat, open as fsOpen, realpath as fsRealpath } from 'node:fs/promises'
+import { access as fsAccess, constants as fsConstants, lstat as fsLstat, open as fsOpen } from 'node:fs/promises'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
   isValidGitRevspec,
@@ -12,6 +12,7 @@ import {
   type SsisGitRemoteInfo,
   type SsisPrDiffResolution
 } from '../../shared/ssis-studio/diff.ts'
+import { nativeRealpath } from '../ssis-workspace-registry'
 import { killProcessTree } from './script-build-runner'
 
 export const GIT_DIFF_MAX_STDOUT_BYTES = ssisDiffLimits.maxBlobBytes // 32 MiB
@@ -168,7 +169,7 @@ export async function resolveExternalExecutable(
   const rawPath = env.PATH ?? env.Path ?? ''
   if (!rawPath) return null
 
-  const rootReal = await fsRealpath(canonicalRoot).catch(() => resolve(canonicalRoot))
+  const rootReal = await nativeRealpath(canonicalRoot).catch(() => resolve(canonicalRoot))
   const candidates = platform === 'win32' ? [`${name}.exe`] : [name]
   const dirs = rawPath.split(delimiter)
 
@@ -182,7 +183,7 @@ export async function resolveExternalExecutable(
       if (isUncOrNtDevicePath(full)) continue
       try {
         await fsAccess(full, platform === 'win32' ? fsConstants.F_OK : fsConstants.X_OK)
-        const real = await fsRealpath(full)
+        const real = await nativeRealpath(full)
         if (isUncOrNtDevicePath(real)) continue
         const info = await fsLstat(real)
         if (!info.isFile()) continue
@@ -212,7 +213,7 @@ export async function validateWorkspaceGitEntry(
 ): Promise<{ readonly isGitRepo: boolean; readonly gitDir?: string }> {
   const platform = options.platform ?? process.platform
   const allowExternalWorktree = options.allowExternalWorktreeGitDir ?? true
-  const rootReal = await fsRealpath(canonicalRoot)
+  const rootReal = await nativeRealpath(canonicalRoot)
   const dotGitPath = join(rootReal, '.git')
 
   let stats
@@ -227,7 +228,7 @@ export async function validateWorkspaceGitEntry(
   }
 
   if (stats.isSymbolicLink()) {
-    const realTarget = await fsRealpath(dotGitPath)
+    const realTarget = await nativeRealpath(dotGitPath)
     if (isUncOrNtDevicePath(realTarget)) {
       throw new SsisGitSecurityError('Refused .git symlink pointing to a UNC or NT device path.')
     }
@@ -279,7 +280,7 @@ export async function validateWorkspaceGitEntry(
 
     let realGitDir: string
     try {
-      realGitDir = await fsRealpath(resolvedGitDir)
+      realGitDir = await nativeRealpath(resolvedGitDir)
     } catch {
       throw new SsisGitSecurityError('Refused .git gitdir target that does not exist.')
     }
@@ -344,14 +345,14 @@ export async function validateWorkspaceGitEntry(
         }
         let realBack: string
         try {
-          realBack = await fsRealpath(resolvedBack)
+          realBack = await nativeRealpath(resolvedBack)
         } catch {
           throw new SsisGitSecurityError('Refused external worktree back-pointer that does not resolve.')
         }
         if (isUncOrNtDevicePath(realBack)) {
           throw new SsisGitSecurityError('Refused external worktree back-pointer canonicalizing to a UNC/device path.')
         }
-        const expectedDotGit = await fsRealpath(dotGitPath)
+        const expectedDotGit = await nativeRealpath(dotGitPath)
         const same = platform === 'win32'
           ? realBack.toLowerCase() === expectedDotGit.toLowerCase()
           : realBack === expectedDotGit

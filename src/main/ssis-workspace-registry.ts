@@ -6,7 +6,7 @@ import { ssisStudioLimits } from '../shared/ssis-studio/contracts.ts'
 import { profilePathsRefused } from './sandbox-guard'
 
 /** Native OS canonicalization (expands Windows 8.3 short names like `RUNNER~1` and resolves symlinks). */
-function nativeRealpath(path: string): Promise<string> {
+export function nativeRealpath(path: string): Promise<string> {
   return new Promise<string>((resolvePath, rejectPath) => {
     fsRealpath.native(path, (error, resolved) => (error ? rejectPath(error) : resolvePath(resolved)))
   })
