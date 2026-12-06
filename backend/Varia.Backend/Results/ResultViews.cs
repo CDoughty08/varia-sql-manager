@@ -2245,7 +2245,7 @@ internal static partial class ViewSorter
 internal static class ViewPages
 {
     /// <summary>A read's pages (results.read with a view): they end early, at the next page, when the set is released.</summary>
-    public static IEnumerable<StoredPage> Build(ResultView view, long firstRow, int maxRows) => Stored(view, firstRow, maxRows, endOnRelease: true);
+    public static IEnumerable<StoredPage> Build(ResultView view, long firstRow, int maxRows, CancellationToken token = default) => Stored(view, firstRow, maxRows, endOnRelease: true, token: token);
 
     /// <summary>Base pages a view read of a packed result unpacks together on the workers (16 MiB of 256 KiB pages): a
     /// screen of a sorted view reads about one page a row, which one thread unpacks in 45 ms and 16 in 5 ms (measured).</summary>
@@ -2255,11 +2255,12 @@ internal static class ViewPages
     /// sidecar, which neither reads. The set is pinned while a page is built, not while the caller holds it (a read's wait
     /// for credit). With <paramref name="endOnRelease"/> (a read), a release meanwhile ends the pages at the next one;
     /// without it (Copy and Save, which lease the set, so a release never breaks them) every page is built.</summary>
-    public static IEnumerable<StoredPage> Stored(ResultView view, long firstRow, int maxRows, bool endOnRelease = false)
+    public static IEnumerable<StoredPage> Stored(ResultView view, long firstRow, int maxRows, bool endOnRelease = false, CancellationToken token = default)
     {
         var set = view.Set;
         var end = Math.Min(view.Rows, firstRow + maxRows);
         if (firstRow >= end) yield break;
+        token.ThrowIfCancellationRequested();
         var pin = set.Pin();
         // A packed result's base pages are unpacked a group at a time, as working memory returned with the group, into rooms
         // from the store's pool given back with it.
@@ -2287,11 +2288,13 @@ internal static class ViewPages
             var start = firstRow;
             for (var position = firstRow; position < end; position++)
             {
+                if (((position - firstRow) & 1023) == 0) token.ThrowIfCancellationRequested();
                 var row = view.Order[position];
                 var index = IndexOf(row);
                 var page = pages[index];
                 if (!parsed.TryGetValue(index, out var layout))
                 {
+                    token.ThrowIfCancellationRequested();
                     if (grouping)
                     {
                         // The next distinct pages from this row on, this one first, looking no further ahead than the rows
@@ -2322,7 +2325,7 @@ internal static class ViewPages
                             if (seen.Add(IndexOf(view.Order[ahead]))) group.Add(IndexOf(view.Order[ahead]));
                         if (group.Count > 1)
                         {
-                            if (set.BodiesTogether([.. group.Select(at => pages[at])], out held, rooms: rooms) is { } bodies)
+                            if (set.BodiesTogether([.. group.Select(at => pages[at])], out held, token: token, rooms: rooms) is { } bodies)
                                 for (var g = 0; g < group.Count; g++)
                                 {
                                     var parse = PageView.Parse(bodies[g].AsSpan(0, pages[group[g]].Length), columns);
@@ -2358,6 +2361,7 @@ internal static class ViewPages
                     }
                     pin.Dispose();
                     yield return full;
+                    token.ThrowIfCancellationRequested();
                     pin = set.Pin();
                     if (endOnRelease && set.IsReleased) yield break;
                     start = position + 1;

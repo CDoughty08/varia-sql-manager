@@ -11,6 +11,7 @@
 #### Workbench
 
 - **Choose how Varia reaches the internet:** Tools › Options › Environment › Network sets the proxy for BigQuery, BigQuery Storage Read, Microsoft Entra sign-in and update checks: Automatic (the system's settings, PAC scripts included, now also on Linux desktops), None, or a proxy server of your own (http, https, socks4 or socks5) with a bypass list, for all of them or each on its own. A proxy that asks who you are gets your Windows or Kerberos sign-in, or a user name and password you save under Proxy sign-in, kept protected by the operating system.
+- **Results grid streaming and Copy:** Slow SQL Server queries now surface rows on the 20 ms first-page and 200 ms idle seal intervals even when rows straddle TDS packets mid-row, without per-read timer churn; Copy through a sorted or filtered view refuses selections past the separator floor immediately, builds view pages once instead of twice, stops at the 64 MiB limit, and honours cancellation.
 
 ### Changes to everyday use
 
