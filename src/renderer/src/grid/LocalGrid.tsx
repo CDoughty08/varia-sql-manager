@@ -15,7 +15,7 @@ import { keptRows, localFilterSource, noFilters, withFilter, type LocalFilters }
 import { localDescriptor, LocalSource, sortOrder, type LocalSortKey } from './local-source'
 import { beginCopy, latestCopy } from './copy-generation'
 import { scrollbarSize } from './scrollbar'
-import { copyPlan, isSingleCellSelection } from './selection'
+import { copyPlan, hasOverlappingCopyBlocks, isSingleCellSelection, overlappingSelectionMessage } from './selection'
 import { resolveCopyFormat } from '../../../shared/results/text-writer'
 import { remapSelection } from './swap'
 import { cycleSortKeys, sortKeysBy } from './sort-keys'
@@ -196,13 +196,18 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
       // menu opened before a new table holds this LiveOutput.
       copy: (headers, format) => {
         const source = sourceRef.current, selection = view()?.currentSelection()
-        const parts = source && selection ? copyPlan(selection, source.table.columns.length) : []
-        if (!source || !parts.length) return
+        if (!source || !selection) return
+        const rowCount = source.order?.length ?? source.table.rows.length
+        if (hasOverlappingCopyBlocks(selection, source.table.columns.length, rowCount)) {
+          setNotice({ text: overlappingSelectionMessage, error: true })
+          return
+        }
+        const parts = copyPlan(selection, source.table.columns.length)
+        if (!parts.length) return
         setNotice(undefined)
-        const rows = source.order?.length ?? source.table.rows.length
         const resolvedFormat = format ?? resolveCopyFormat({
           headers,
-          singleCell: isSingleCellSelection(selection, rows, source.table.columns.length),
+          singleCell: isSingleCellSelection(selection, rowCount, source.table.columns.length),
           multiline: settings.getSnapshot().values['queryResults.grid.copyMultiline']
         })
         // Only the latest copy, of any grid, writes the clipboard: one still formatting stops at its next page once a later

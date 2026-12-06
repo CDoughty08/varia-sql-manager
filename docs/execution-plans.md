@@ -107,9 +107,11 @@ Requirements:
   Server 2016 is unsupported for Actual and Live capture; execution remains available.
 - Permission to create, enable, read and drop the Extended Events session, checked by a preflight.
 
-Capture is optional: a failure never prevents ordinary execution or Client Statistics. Setup, read and cleanup have
-independent deadlines. Cleanup removes the collector even after a failed start or read; on SQL Server 2025 and for
-database-scoped sessions, `MAX_DURATION` is a backstop.
+Capture is optional: a failure never prevents ordinary execution or Client Statistics. When capture is unavailable
+(unsupported server version, missing Extended Events permissions, or startup failure), Messages notes the reason and
+points to the manual `SET STATISTICS XML ON` workaround, whose returned Showplan XML opens in the same plan viewer.
+Setup, read and cleanup have independent deadlines. Cleanup removes the collector even after a failed start or read;
+on SQL Server 2025 and for database-scoped sessions, `MAX_DURATION` is a backstop.
 
 ### Collector recovery
 

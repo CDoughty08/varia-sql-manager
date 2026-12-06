@@ -192,9 +192,10 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
     shownRef.current = { handle: sorted ?? entry.handle, keys: sorted ? keysOf(current) : '' }
     results.viewShown(tabId, key, sorted)
     const label = derivedGridName(entry)
+    const cellCaps = results.getSnapshot()[tabId]?.cellCaps
     const view = create({
       handle: shownRef.current.handle, descriptor: entry.descriptor, state: results.gridState(tabId, key),
-      entry: key, resultNumber: entry.number, ...queryName(entry) ? { resultName: queryName(entry) } : {}, ...label ? { label } : {}, resultCount: now.count, stats: gridStats, showTypes: now.showTypes, rowSize: now.rowSize,
+      entry: key, resultNumber: entry.number, ...queryName(entry) ? { resultName: queryName(entry) } : {}, ...label ? { label } : {}, resultCount: now.count, stats: gridStats, showTypes: now.showTypes, rowSize: now.rowSize, ...cellCaps ? { cellCaps } : {},
       ...now.turnedView ? { transposed: true, ...now.headerColumn === undefined ? {} : { headerColumn: now.headerColumn } } : {},
       ...compared ? { diffSides: diffSidesOf(compared, results.getSnapshot()[tabId]?.sets ?? []), diffChanged: compared.columnChanges.map(column => column.changed > 0), diffKeys: diffKeyFlags(compared.match, entry.descriptor.columns.slice(0, visibleColumnCount(entry.descriptor)).map(column => column.name)) } : {},
       onSelection: selection => {

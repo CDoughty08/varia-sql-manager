@@ -2,7 +2,7 @@ import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { explorerRow, explorerStatics, explorerTree } from './fixtures/explorer-tree.mjs'
-import { activeDocumentName, backendReady, connectDialogWindow, documentTabs, editorText as editorTextOf, messages, part, pressToClose, queryDatabase, quickInput, quickInputActive, quickInputBox, quickInputMessage, quickInputRows, searchBox, submitConnect, expectEditorShown, dialogClosed } from './fixtures/ui.mjs'
+import { activeDocumentName, backendReady, connectDialogWindow, documentTabs, editorText as editorTextOf, messages, part, pressToClose, queryDatabase, quickInput, quickInputActive, quickInputBox, quickInputMessage, quickInputRows, searchBox, submitConnect, expectEditorShown, dialogClosed, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'palette-profile-'))
@@ -44,7 +44,7 @@ const menuItem = id => application.evaluate(({ Menu }, itemId) => {
 }, id)
 const clickMenu = id => application.evaluate(({ Menu }, itemId) => Menu.getApplicationMenu().getMenuItemById(itemId).click(), id)
 const calls = method => application.evaluate((_electron, name) => globalThis.variaCalls.filter(call => call.method === name).length, method)
-const textbox = () => page.locator('.monaco-editor [role="textbox"]')
+const textbox = () => editorTextbox(page)
 const editorText = () => editorTextOf(page)
 const tabs = () => documentTabs(page).getByRole('tab')
 const selectedTab = () => activeDocumentName(page)

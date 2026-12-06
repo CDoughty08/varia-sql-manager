@@ -142,6 +142,18 @@ internal static partial class IndexDbFiles
     public const string Damaged = "damaged-index.db";
     private static readonly string[] DamagedFamily = [Damaged, Damaged + "-wal", Damaged + "-shm", Damaged + "-journal"];
 
+    /// <summary>Whether <paramref name="name"/> is the damaged database copy or one of its sidecars.</summary>
+    public static bool IsDamagedFile(string name, out bool database)
+    {
+        if (string.Equals(name, Damaged, StringComparison.Ordinal)) { database = true; return true; }
+        database = false;
+        return name is Damaged + "-wal" or Damaged + "-shm" or Damaged + "-journal";
+    }
+
+    /// <summary>Whether <paramref name="name"/> is a legacy development <c>.vidx</c>, temp, or <c>RF*.TMP</c> file.</summary>
+    public static bool IsLegacyFile(string name) =>
+        LegacyUnit().IsMatch(name) || LegacyTemporary().IsMatch(name) || ReplaceTemporary().IsMatch(name);
+
     /// <summary>Deletes the damaged copy and its sidecars, each link-checked; how many it could not delete.</summary>
     public static int DeleteDamaged(string folder, Action<string>? delete = null)
     {

@@ -203,6 +203,47 @@ internal static class SearchFreshnessLiveChecks
             // Only this suite's database is asked of: DDL other sessions run elsewhere on the server meanwhile leaves theirs unverified.
             await service.Search.IndexAsync(new(connectionId, Guid.NewGuid().ToString()), CancellationToken.None);
             check(service.Search.IndexOf(connectionId)?.Get(database) is { Sync.IsEmpty: false }, "with the fingerprint back, the next build verifies the database again");
+
+            // be-search-index-1 (live): AUTO_CLOSE and SINGLE_USER are excluded from bulk listing and reported as skipped,
+            // RESTRICTED_USER stays indexed, and manual single-database Refresh still indexes an AUTO_CLOSE database.
+            var optDb = database + "_opt";
+            var madeOpt = await sql("CREATE DATABASE " + Bracket(optDb) + ";", "master");
+            check(madeOpt.Error is null, "the freshness checks create a database for AUTO_CLOSE / SINGLE_USER / RESTRICTED_USER checks: " + madeOpt.Error);
+            try
+            {
+                await sql("CREATE TABLE dbo." + marker + "_opt (id int);", optDb);
+                var setRestricted = await sql("ALTER DATABASE " + Bracket(optDb) + " SET RESTRICTED_USER WITH ROLLBACK IMMEDIATE;", "master");
+                check(setRestricted.Error is null, "sets database to RESTRICTED_USER: " + setRestricted.Error);
+                var restrictedBuild = await service.Search.IndexAsync(new(connectionId, Guid.NewGuid().ToString()), CancellationToken.None);
+                check(service.Search.IndexOf(connectionId)?.Get(optDb) is not null
+                    && !restrictedBuild.Status.Skipped.Any(s => s.Database == optDb),
+                    "bulk build still indexes a RESTRICTED_USER database accessible to the DBA");
+
+                var setAutoClose = await sql("ALTER DATABASE " + Bracket(optDb) + " SET MULTI_USER WITH ROLLBACK IMMEDIATE; ALTER DATABASE " + Bracket(optDb) + " SET AUTO_CLOSE ON;", "master");
+                check(setAutoClose.Error is null, "enables AUTO_CLOSE on scratch database: " + setAutoClose.Error);
+                var autoCloseBuild = await service.Search.IndexAsync(new(connectionId, Guid.NewGuid().ToString()), CancellationToken.None);
+                check(service.Search.IndexOf(connectionId)?.Get(optDb) is null
+                    && autoCloseBuild.Status.Skipped.Any(s => s.Database == optDb && s.Code == ObjectSearchService.AutoCloseSkipCode),
+                    "bulk build excludes AUTO_CLOSE database and reports it skipped as AUTO_CLOSE");
+
+                var manualRefresh = await service.Search.IndexAsync(new(connectionId, Guid.NewGuid().ToString(), Stale: true, Database: optDb), CancellationToken.None);
+                check(service.Search.IndexOf(connectionId)?.Get(optDb) is not null
+                    && !manualRefresh.Status.Skipped.Any(s => s.Database == optDb)
+                    && service.Search.Search(new(connectionId, Guid.NewGuid().ToString(), marker + "_opt", In: "names", Database: optDb), CancellationToken.None).Hits.Count == 1,
+                    "manual per-database Refresh still indexes an AUTO_CLOSE database and clears its skip");
+
+                var setSingleUser = await sql("ALTER DATABASE " + Bracket(optDb) + " SET AUTO_CLOSE OFF; ALTER DATABASE " + Bracket(optDb) + " SET SINGLE_USER WITH ROLLBACK IMMEDIATE;", "master");
+                check(setSingleUser.Error is null, "sets scratch database to SINGLE_USER: " + setSingleUser.Error);
+                var singleUserBuild = await service.Search.IndexAsync(new(connectionId, Guid.NewGuid().ToString()), CancellationToken.None);
+                check(service.Search.IndexOf(connectionId)?.Get(optDb) is null
+                    && singleUserBuild.Status.Skipped.Any(s => s.Database == optDb && s.Code == ObjectSearchService.SingleUserSkipCode),
+                    "bulk build excludes SINGLE_USER database and reports it skipped as SINGLE_USER");
+            }
+            finally
+            {
+                SqlConnection.ClearAllPools();
+                await sql("IF DB_ID(N'" + optDb.Replace("'", "''") + "') IS NOT NULL BEGIN ALTER DATABASE " + Bracket(optDb) + " SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE " + Bracket(optDb) + "; END", "master");
+            }
         }
         finally
         {

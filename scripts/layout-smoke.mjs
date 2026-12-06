@@ -4,8 +4,7 @@ import { resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
   backendReady, closePaneButton, dockEmpty, editorText, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, layoutError, movePane, outputPaneIds, pane as paneOf, paneMenuButton, paneTab,
-  part, primaryAction, expectEditorShown
-} from './fixtures/ui.mjs'
+  part, primaryAction, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'layout-profile-'))
@@ -90,7 +89,7 @@ async function windowStateChecks() {
 }
 async function text() { return editorText(page) }
 async function typeSql(sql) {
-  await page.locator('.monaco-editor [role="textbox"]').focus()
+  await editorTextbox(page).focus()
   await page.keyboard.press('Control+A'); await page.keyboard.insertText(sql)
   await expect.poll(text).toContain(sql.replaceAll(' ', '\u00a0'))
 }

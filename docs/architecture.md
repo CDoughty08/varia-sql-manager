@@ -34,8 +34,8 @@ only when a summary line stops being true.
   - A remembered password is only Electron `safeStorage` ciphertext (async API only, `src/main/secret-cipher.ts`) in
     `mssql-saved-passwords.json` (atomic, 0600, quarantined if unreadable), keyed by its history entry's id and bound to its
     server, login and TLS settings by a hash beside it and a check inside the ciphertext. Only main reads or decrypts it;
-    the renderer learns only which entries have one, and main injects it into `connections.connect`/`.databases` only
-    for a matching binding. Save remembers a typed password only when a `connections.databases` check with `remember`
+    the renderer learns only which entries have one (and which saved entries are marked rejected), and main injects it
+    into `connections.connect`/`.databases`/`.changePassword` only for a matching binding. Save remembers a typed password only when a `connections.databases` check with `remember`
     just signed in with it: main keeps a keyed hash of that password per binding for a minute (never the password), and
     Save without a match saves nothing. Remember password is disabled where safeStorage is unavailable, Linux's backend is
     `basic_text`/`unknown`, or its keyring is unreachable: only tags `v11`/`v12` count (`v10` is Electron's fallback key; the tags are not yet confirmed on a Linux desktop).
@@ -59,8 +59,12 @@ only when a summary line stops being true.
     use and keeps only as `safeStorage` ciphertext in `search-index-key.json` (atomic, 0600; a file that does not parse,
     or a ciphertext the key store no longer opens, is quarantined and a new key made: `src/main/search-index-key.ts`).
     Only main holds the key. Each backend gets it in memory, in the sensitive main-only `explorer.indexStore.configure`
-    (`IndexStoreConfig`, `src/main/backend/index-store.ts`), with the store's folder (`SearchIndex` directly under the
-    user-data directory; the backend refuses a folder of any other name) and its disk limit. No renderer sees the key,
+    (`IndexStoreConfig`, `src/main/backend/index-store.ts`), with the store's folder (`SearchIndex` under the
+    per-machine OS cache root when using the default user-data directory — `%LOCALAPPDATA%\Varia\SearchIndex` on
+    Windows, `~/Library/Caches/Varia/SearchIndex` on macOS, `$XDG_CACHE_HOME/varia/SearchIndex` or
+    `~/.cache/varia/SearchIndex` on Linux — or directly under the user-data directory whenever `userData` is overridden;
+    the backend refuses a folder of any other name, while `search-index-key.json` stays in `userData` and any unlocked
+    legacy `userData/SearchIndex` is cleaned up on first run) and its disk limit. No renderer sees the key,
     its ciphertext or the folder: the page learns only the store's mode and figures (`explorer.index.memory`'s `store`),
     whether a key store exists, and a clear's three counts, each through a strict schema. No usable key store (judged as
     for Remember password) means no key and nothing saved, unless `objectExplorer.search.saveUnencrypted` opts in to
@@ -157,8 +161,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
 - **Background connect** is noninteractive: it needs a pinned prior principal and, for passwords, the exact opaque
   credential revision, independent of Remember Password. Each attempt is bounded even with an unlimited stored timeout,
   and interaction-required never opens a browser. A login refusal quarantines that saved revision without deleting
-  ciphertext until fresh typed authentication or exact stored-secret verification; keyring, network, certificate and
-  database failures keep it. The startup/reload pass starts only after session restoration, loaded settings and backend
+  ciphertext (persisting a nonsecret `rejected` flag on SQL saved passwords across restarts) until fresh typed
+  authentication, a password update, or exact stored-secret verification; keyring, network, certificate and database
+  failures keep it. The startup/reload pass starts only after session restoration, loaded settings and backend
   readiness, runs at most two attempts at once, never retries on timers, and does not rerun after an unexpected backend
   restart in the same window. An explicit user-triggered **Reconnect All** (`connection.reconnectAll`, available in the
   palette, Object Explorer, and post-restart banner when eligible servers exist) runs the same bounded two-at-a-time
@@ -187,8 +192,8 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
 - **Language features** belong to each Monaco model, never the globally active editor. The engine-neutral broker routes
   to provider adapters; SQL Server authentication, metadata readiness and dialect rules stay in its adapter. Only typed
   language operations cross IPC. SQL Server completion, hover, diagnostics, and cache refresh (`TsqlLanguageService`) run
-  100% in-process using `ScriptDom` (`TSql180Parser` on a shared 32 MB reserved-stack parse worker thread with
-  bounded-syntax guards) and Search Objects' `IndexLookup`, across SQL Login, Windows, Microsoft Entra ID, and
+  100% in-process using `ScriptDom` (`TSql180Parser` on two lazy 32 MB reserved-stack parse worker threads—foreground for
+  completion, hover, and Go To Definition, and background for diagnostics—with bounded-syntax guards) and Search Objects' `IndexLookup`, across SQL Login, Windows, Microsoft Entra ID, and
   disconnected tabs, with zero external language-server child processes. Stale responses are discarded, management
   actions pause language requests and mark Search Objects stale, and analysis never executes the buffer.
   - Diagnostics carry their model version and a dedicated marker owner; edits, context changes and backend loss clear
@@ -514,7 +519,11 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     (sorted) view (`ResultSearcher.Local`) reads in page order instead, each row placed at its view position through the
     view's inverse, and keeps per run only the rows the answer may take (`ResultSearcher.ByPages`); it never unpacks.
   - A transposed Copy or Save holds the pages its rows lie on (`BodiesTogether`, `TOO_LARGE` when refused); a plain one
-    reads through one `ReadRoom` (refused, through the accessor and cache).
+    reads through one `ReadRoom` (refused, through the accessor and cache). A scattered sorted-view Copy or Save over a
+    packed result (`ViewPages.IsScattered`) tries `TryUnpackAll` when the selection is large enough and the budget
+    permits, and otherwise falls back to a bounded-memory block-reordered base-page gather (`ViewPages.BlockGather`,
+    up to 16 MiB reserved working memory stepping down to 1 MiB, unpacking each touched base page once per block through
+    one `ReadRoom` and emitting rows in exact view order).
   - The Memory panel's state is `partial` while some pages are packed and no whole pass has ended since the last unpack
     (`ResultSetBuffer.Memory`'s `Whole`); `ResultStore.PackingSnapshot` feeds `results.memory`, so its figures are the
     budget's. The checks' stores leave packing off unless a check turns it on (`SqlService`'s `packHidden`).
@@ -623,6 +632,7 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
 
 Every path: constant text, values as parameters, names only through server-side `QUOTENAME`, checked by its offline
 lint, on its own pool or connection with a fixed prologue (the actual-plan collector has none, below). Never log names, SQL, values or messages.
+- **Database switching (`DatabaseSwitch.UseAsync`, sole exception).** Microsoft.Data.SqlClient's `ChangeDatabaseAsync` delegates synchronously to `ChangeDatabase` (ignoring cancellation and hanging indefinitely when `ConnectTimeout` is 0), T-SQL `USE` cannot be parameterized, `EXEC(N'USE ' + QUOTENAME(@db))` does not persist database context after `EXEC` returns, and a session with `SET NOEXEC`/`PARSEONLY`/`SHOWPLAN` cannot run a pre-query `SELECT QUOTENAME(@db)`. Every SQL Server database switch therefore goes exclusively through `DatabaseSwitch.UseAsync` (`backend/Varia.Backend/DatabaseSwitch.cs`), which validates a non-blank, NUL-free `<= 128`-character `sysname`, bracket-escapes `]` to `]]` in `USE [...];`, attaches `SqlService.Attention`, and enforces a bounded 30-second fallback timeout when `ConnectTimeout == 0`. `tests/database-switch-lint.test.ts` forbids `ChangeDatabase`/`ChangeDatabaseAsync` everywhere in the backend and forbids client-constructed `USE [` SQL outside `DatabaseSwitch.cs`.
 Metadata built-ins stay out of every read: they ignore READ UNCOMMITTED, so behind another session's uncommitted DDL they
 wait out LOCK_TIMEOUT and fail with 1222, and `HAS_PERMS_BY_NAME` waits and then answers 0 without an error. The lints
 check names as SQL Server resolves them (`CatalogSql.Uses` and `SecretUses`: bracketed or quoted names unwrapped, comments

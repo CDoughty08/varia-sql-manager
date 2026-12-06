@@ -67,9 +67,12 @@ When parts of an index have been evicted to the encrypted SQLite store (definiti
   whose creation and modification times are unchanged, so only the names are listed again for them; a dataset whose details
   were still being read when the build stopped is read again.
 - **Reading.** First the server's objects, in one constant batch on the server's connection, then every online database
-  the login can open (`HAS_DBACCESS`, not snapshots or `tempdb`), two at a time; an unexpected failure stops the other
-  read in flight. Each database is one constant batch of catalog views on the
-  " - Object Search" pool (`READ UNCOMMITTED`, `LOCK_TIMEOUT 5000`, `DEADLOCK_PRIORITY LOW`) through
+  the login can open (`HAS_DBACCESS`, not snapshots, `tempdb`, `AUTO_CLOSE` databases, or `SINGLE_USER` databases;
+  `RESTRICTED_USER` stays included so DBAs still index it), two at a time; an unexpected failure stops the other
+  read in flight. `AUTO_CLOSE` and `SINGLE_USER` databases are excluded from bulk listing without calling `HAS_DBACCESS`
+  so they are neither woken nor contested, and are reported as skipped (`AUTO_CLOSE`, `SINGLE_USER`); Refresh on an
+  individual database node in Object Explorer still indexes it directly. Each database is one constant batch of catalog
+  views on the " - Object Search" pool (`READ UNCOMMITTED`, `LOCK_TIMEOUT 5000`, `DEADLOCK_PRIORITY LOW`) through
   `QUOTENAME(@db).sys.sp_executesql`; on Azure SQL Database each database gets its own connection. No metadata built-ins.
   Definitions come from `sys.sql_modules`, `sys.check_constraints`, `sys.default_constraints`, `sys.computed_columns`,
   `sys.plan_guides` and `sys.server_sql_modules`.
@@ -171,7 +174,8 @@ States come from the build's skip list, which keeps the first 255 skips and the 
 
 - A failing statement (a catalog view the login may not read, or an edition lacks) lists the server or database as
   skipped. A first build keeps what was read before the failure; a rebuild keeps the earlier build's objects whole.
-- Skip reasons (the build carries on): `TIMEOUT`, `NO_DB_ACCESS`, `DATABASE_UNAVAILABLE`, `CATALOG_ERROR`, `TOO_LARGE`.
+- Skip reasons (the build carries on): `TIMEOUT`, `NO_DB_ACCESS`, `DATABASE_UNAVAILABLE`, `CATALOG_ERROR`, `TOO_LARGE`,
+  `AUTO_CLOSE`, `SINGLE_USER`.
   The status lists the server and system objects first, then databases in listing order, up to 256. A failed SQL Server
   Agent read is listed as `msdb` flagged `agent: true`, and a failed SSIS Catalog read as `SSISDB` flagged `ssis: true`:
   the underlying database itself may still be indexed, so neither is counted as a skipped database.
@@ -188,11 +192,13 @@ States come from the build's skip list, which keeps the first 255 skips and the 
   about a seventh of the string on real module definitions, and charged at its compressed size. The same text always
   compresses to the same frame, so the pool still holds a definition shared by several databases or servers once. A
   search unpacks each definition into reusable buffers of its own (bytes and characters, which grow to as much as
-  about ten times the longest definition it reads, so at most about 10 MB), which makes a search inside definitions
-  about four times slower than over strings, still far inside its time limit; it checks its time limit and Stop after
-  each million or so characters it unpacks, as well as every 64 objects. Packing a definition as it is read borrows
-  pooled buffers of a few times its size while it compresses. Shorter definitions (defaults, most computed columns)
-  stay strings, and so does a text with an unpaired surrogate, which UTF-8 cannot hold exactly.
+  about ten times the longest definition it reads, so at most about 10 MB). For ASCII and ordinal literal searches, the
+  scan matches directly on the zstd-decompressed UTF-8 scratch bytes (skipping UTF-8→UTF-16 transcoding on non-matching
+  definitions, while case-insensitive non-ASCII, wildcard, and regular expression searches still decode to UTF-16); it
+  checks its time limit and Stop after each million or so characters it unpacks, as well as every 64 objects. Packing a
+  definition as it is read borrows pooled buffers of a few times its size while it compresses. Shorter definitions
+  (defaults, most computed columns) stay strings, and so does a text with an unpaired surrogate, which UTF-8 cannot hold
+  exactly.
 - Once less than a quarter of the limit (the names' reserve, 128 MiB at the default) is free, definitions stop being
   kept: a build reads at most each one's first 256 characters, only to keep short texts already pooled (a default's
   `((0))`); others are counted as cut and as left out for memory. A rebuild may reuse its predecessor's memory (and reads
@@ -382,7 +388,11 @@ index](#reloading-a-sql-server-index)).
 
 - **What is saved.** Units of an index: a SQL Server database's read, a server's own objects, SQL Server Agent's
   objects, SSIS Catalog's objects (`IndexUnitKind.Ssis`), a BigQuery dataset's read, or a shared set of system objects. Every unit is a row of one SQLite database,
-  `index-<n>.db` in the `SearchIndex` folder of the Varia profile (the user-data directory), with its sections (names,
+  `index-<n>.db` in the per-machine cache `SearchIndex` folder (`%LOCALAPPDATA%\Varia\SearchIndex` on Windows,
+  `~/Library/Caches/Varia/SearchIndex` on macOS, `$XDG_CACHE_HOME/varia/SearchIndex` or `~/.cache/varia/SearchIndex` on
+  Linux when using the default profile, or `SearchIndex` inside the custom user-data directory when overridden;
+  `search-index-key.json` stays in the user-data directory and any unlocked legacy `userData/SearchIndex` folder is
+  cleaned up on first run), with its sections (names,
   the listing, children, definitions) in sealed blocks beside it. A save writes the unit's blocks under a new generation
   and then makes it current in one statement, so a crash or a stop leaves the earlier generation or none; what a crash
   leaves of an unfinished one is deleted when the store next opens. The whole index is saved, definitions included,
@@ -712,9 +722,13 @@ and BigQuery's background re-read is scheduled by the backend.
   action on a database marks it and the server's own objects. A mark is free: nothing is read until the index is next
   used. A script that only reads or writes rows marks nothing.
 - **Check on use.** A search that uses a unit last checked more than 15 minutes ago (SQL Server) or an hour ago
-  (BigQuery) marks it due. The search answers from what is held, and the window asks one check for each new mark (a
-  query's result, a search's status and a build's status name the newest), so marks set while no window searched are
-  checked at the next search, run or build.
+  (BigQuery) marks it due. On SQL Server whole-server searches, due-by-age databases are prioritized — databases with
+  search hits first, then databases open in active query tabs, then those checked longest ago — and capped at 20
+  due-by-age databases per check cycle so large multi-database servers bound background fingerprint load and advance
+  fairly across subsequent searches; single-database searches, DDL marks, and explicit Refresh are never capped, and
+  excluded `AUTO_CLOSE` / `SINGLE_USER` databases are never marked due by age. The search answers from what is held, and
+  the window asks one check for each new mark (a query's result, a search's status and a build's status name the
+  newest), so marks set while no window searched are checked at the next search, run or build.
 - **What a check does.** On SQL Server it lists the databases again (new ones since the last full build are read whole,
   dropped ones leave) and verifies each marked or due database by its fingerprint: unchanged, the read is kept; changed,
   only what changed is read again, as a reload does ([Reloading a SQL Server index](#reloading-a-sql-server-index)); a
@@ -767,6 +781,7 @@ and BigQuery's background re-read is scheduled by the backend.
 | Limit | Value |
 |---|---|
 | SQL Server database checked on use after | 15 minutes |
+| SQL Server due-by-age databases per whole-server check cycle | 20 (hit and active-tab databases first) |
 | BigQuery dataset checked on use after | 1 hour |
 | BigQuery details re-read after | 4 hours |
 | Background re-read pace | 1 call at a time, 2 s apart |

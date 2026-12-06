@@ -58,6 +58,7 @@ internal sealed class ScriptedSampler(int? periodMs = 10) : ILiveSampler
     public int DelayMs { get; set; }
     public int Calls;
     public int Idles;
+    public int ConnectionReleases;
     public int MostAtOnce;
     public IReadOnlyList<LiveCursor>? ResumedFrom { get; private set; }
     public int? PeriodMs => periodMs;
@@ -95,6 +96,7 @@ internal sealed class ScriptedSampler(int? periodMs = 10) : ILiveSampler
     }
 
     public void Idle() => Interlocked.Increment(ref Idles);
+    public void ReleaseConnection() => Interlocked.Increment(ref ConnectionReleases);
     public void Apply(object args) { }
     public uint[] Keep() => [];
     public void Release() { }

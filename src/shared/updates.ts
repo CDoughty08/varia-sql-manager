@@ -49,7 +49,7 @@ export const updateLimits = {
  * unsupported: they are not code signed, so they only say that a release exists and point to the releases page.
  */
 export type InstallKind = 'nsis' | 'portable' | 'appimage' | 'unsupported'
-export const assetKinds = ['win-setup', 'win-zip', 'win-portable', 'linux-appimage', 'mac-dmg', 'mac-zip'] as const
+export const assetKinds = ['win-setup', 'win-zip', 'win-portable', 'linux-appimage', 'linux-deb', 'mac-dmg', 'mac-zip'] as const
 export type AssetKind = typeof assetKinds[number]
 /** The kinds the first manifest (`legacyManifestName`) may list: builds up to 0.7.0 refuse any other. */
 export const legacyAssetKinds: readonly AssetKind[] = ['win-setup', 'win-portable', 'linux-appimage', 'mac-dmg', 'mac-zip']
@@ -60,7 +60,7 @@ export const stagedAssetKind: AssetKind = 'win-zip'
 
 const version = z.string().max(64).regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, 'Not a version.')
 // Release file names only: no separators or dots that could leave the download folder.
-export const assetNamePattern = /^Varia-SQL-Manager-[0-9A-Za-z._-]+\.(?:exe|AppImage|dmg|zip)$/
+export const assetNamePattern = /^Varia-SQL-Manager-[0-9A-Za-z._-]+\.(?:exe|AppImage|deb|dmg|zip)$/
 const sha512 = z.string().regex(/^[A-Za-z0-9+/]{86}==$/, 'Not a base64 SHA-512.')
 const assetSchema = z.object({
   name: z.string().max(updateLimits.nameChars).regex(assetNamePattern),
@@ -181,4 +181,4 @@ export function updateStatusText(state: UpdateState): string | undefined {
 }
 
 /** The checks that Help › Check for Updates offers once this build cannot install, said once in the tooltip and docs. */
-export const unsupportedUpdateHint = 'This copy of Varia cannot update itself (it is a macOS build, or was not installed with the Windows installer nor run as the portable app or the AppImage). Download new releases from the releases page.'
+export const unsupportedUpdateHint = 'This copy of Varia cannot update itself (it is a macOS or Linux .deb build, or was not installed with the Windows installer nor run as the portable app or the AppImage). Download new releases from the releases page.'

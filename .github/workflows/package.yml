@@ -94,7 +94,7 @@ jobs:
           $full = $env:FULL_RELEASE -eq '1'
           $expected = switch ('${{ inputs.rid }}') {
             'win-x64' { @("dist/Varia-SQL-Manager-$version-Windows-x64-Setup.exe", "dist/Varia-SQL-Manager-$version-Windows-x64-Portable.exe", "dist/Varia-SQL-Manager-$version-win-x64.zip", "dist/win-unpacked/resources/backend/Varia.Ssis.ScriptLangHost.exe", "dist/win-unpacked/resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg", "dist/win-unpacked/resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll", "dist/win-unpacked/resources/updater/Varia.Updater.exe", "dist/win-unpacked/resources/ssis-host/Varia.SsisHost.exe") }
-            'linux-x64' { @("dist/Varia-SQL-Manager-$version-linux-x86_64.AppImage", "dist/linux-unpacked/resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg", "dist/linux-unpacked/resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll") }
+            'linux-x64' { @("dist/Varia-SQL-Manager-$version-linux-x86_64.AppImage", "dist/Varia-SQL-Manager-$version-linux-amd64.deb", "dist/linux-unpacked/resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg", "dist/linux-unpacked/resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll") }
             'osx-arm64' { if ($full) { @("dist/Varia-SQL-Manager-$version-mac-arm64.dmg", "dist/Varia-SQL-Manager-$version-mac-arm64.zip", "dist/mac-arm64/Varia SQL Manager.app/Contents/Resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg", "dist/mac-arm64/Varia SQL Manager.app/Contents/Resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll") } else { @("${{ inputs.executable }}", "dist/mac-arm64/Varia SQL Manager.app/Contents/Resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg", "dist/mac-arm64/Varia SQL Manager.app/Contents/Resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll") } }
           }
           foreach ($file in $expected) { if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing release asset: $file" } }
@@ -146,6 +146,36 @@ jobs:
           xvfb-run -a -s "-screen 0 1600x1000x24" node scripts/appimage-check.mjs refusal "dist/Varia-SQL-Manager-$(node -p "require('./package.json').version")-linux-x86_64.AppImage" || status=$?
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           exit $status
+      # The Linux .deb package: contents, non-setuid chrome-sandbox, desktop entry, MIME associations, AppArmor userns profile,
+      # and real installation running sandboxed under Ubuntu 24.04's userns restriction, then clean removal.
+      - name: Inspect .deb package
+        if: runner.os == 'Linux'
+        shell: bash
+        run: node scripts/deb-check.mjs inspect "dist/Varia-SQL-Manager-$(node -p "require('./package.json').version")-linux-amd64.deb"
+      - name: Smoke test .deb package
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          deb="./dist/Varia-SQL-Manager-${version}-linux-amd64.deb"
+          sudo apt-get update
+          sudo apt-get install -y "$deb"
+          test -f /etc/apparmor.d/varia-sql-manager
+          test ! -u "/opt/Varia SQL Manager/chrome-sandbox"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          status=0
+          VARIA_PACKAGED_EXECUTABLE="/opt/Varia SQL Manager/varia-sql-manager" xvfb-run -a -s "-screen 0 1600x1000x24" node scripts/packaged-smoke.mjs || status=$?
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo dpkg -r varia-sql-manager
+          test ! -e /etc/apparmor.d/varia-sql-manager
+          exit $status
+      # Compact macOS UI smoke on the unpackaged build (main pushes, tags and packaging PRs), keeping CI's 1-macOS-job PR budget intact.
+      - name: Smoke test macOS UI
+        if: runner.os == 'macOS'
+        timeout-minutes: 5
+        shell: bash
+        run: node scripts/macos-ui-smoke.mjs
       - name: Smoke test Windows portable application
         if: runner.os == 'Windows'
         shell: pwsh

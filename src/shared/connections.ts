@@ -55,6 +55,12 @@ export const connectionOptionsSchema = z.object({
   displayName: text.optional(), color: z.string().regex(/^#[\da-f]{6}$/i).optional(), environment: environmentSchema.optional(), advanced: advancedConnectionSchema.optional()
 }).strict().refine(value => !requiresUser(value.authentication) || !!value.username?.trim(), { error: issue => (issue.input as ConnectionOptions).authentication === 'sql' ? 'SQL authentication requires a username.' : 'This authentication requires a user name.' })
 
+/** connections.changePassword: SQL Server Authentication only (error 18487 expired / 18488 must change at first login). */
+export const changePasswordParamsSchema = z.object({
+  options: connectionOptionsSchema.refine(value => value.authentication === 'sql', 'Password changes apply only to SQL Server authentication.'),
+  newPassword: z.string().min(1, 'Enter a new password.').max(128, 'Password cannot exceed 128 characters.')
+}).strict()
+
 /**
  * BigQuery's names, checked per kind in zod and again in C# (BigQueryConnectOptions): Google's project id grammar
  * (domain-scoped `example.com:proj` included) up to 128 characters, datasets of letters, digits and underscores up to 1,024.
@@ -214,8 +220,8 @@ export const connectContextSchema = z.object({
   credential: contextCredential.optional(), expectedPrincipal: contextPrincipal.optional(), credentialIntent: z.enum(['preserve', 'update-credentials']).optional()
 }).strict().refine(value => value.mode !== 'background' || ((!value.credentialPolicy || value.credentialPolicy === 'preserve') && value.remember === undefined && value.credentialIntent !== 'update-credentials'), 'Background connections preserve credentials.')
 export type ConnectContext = z.infer<typeof connectContextSchema>
-/** The library with the ids of the entries that have a remembered password; never the password or its ciphertext. */
-export interface ConnectionLibraryView { library: ConnectionLibrary; savedPasswords: string[] }
+/** The library with the ids of the entries that have a remembered password (and any whose saved revision was rejected); never the password or its ciphertext. */
+export interface ConnectionLibraryView { library: ConnectionLibrary; savedPasswords: string[]; rejectedPasswords?: string[] }
 /** Save's answer: whether the password it was asked to remember was remembered (and replaced a different one), or to
  *  forget was forgotten (absent when neither was asked). */
 export interface ConnectionSaveView extends ConnectionLibraryView { passwordSaved?: boolean; passwordReplaced?: boolean; passwordForgotten?: boolean }

@@ -91,7 +91,12 @@ open on Connection Properties, newly typed passwords offer a show/hide toggle (s
 an inline saved-password indicator instead), **Advanced** opens inline with filtering and a count badge, and **Connection
 String** adds Copy and Parse & Fill Form. Removing a History entry offers inline **Undo** (restoring its recency, though
 any remembered password was already removed and must be re-entered). The footer keeps Test Connection beside Save,
-Connect and Cancel.
+Connect and Cancel. When SQL Server returns error `18487` (password expired) or `18488` (password must be changed at
+first login), Connect opens an inline **Change Password** panel showing the current login and server, prompts for the
+new password and confirmation (plus the current password when none is entered or saved), checks empty or mismatched
+entries before submitting, and supports Enter to submit or Escape to dismiss (or Stop while running). Once SQL Server
+accepts the new password, Varia updates the remembered password if **Remember password** is checked and connects
+automatically, or keeps Connect open with a clear notice if the follow-up sign-in fails.
 
 Opened from the toolbar, File menu or palette, Connect starts a new connection with the default settings (and the server
 type used last); History holds earlier connections. Reconnect, and Execute on a tab that remembers its connection, open
@@ -198,8 +203,11 @@ details confirmation still decides whether an existing target adopts it). Reset 
   revision references; server, database and account metadata stay readable in local session JSON under the user's file
   permissions (the workspace is not encrypted). Account or destination changes cannot silently redirect existing query
   tabs or custom drafts. See [hot exit and query tabs](hot-exit.md#connections) for restoration and storage.
-- If a saved revision is rejected, entering the corrected credentials with Remember restores its eligibility after fresh
-  authentication and successful storage; live-session reuse alone does not verify a rejected secret.
+- If a saved SQL Server password is rejected on sign-in, Varia keeps its encrypted ciphertext intact and persists a
+  nonsecret `rejected` flag on that revision in `mssql-saved-passwords.json`. Startup automatic reconnect skips rejected
+  revisions across app restarts, and Connect shows a notice instead of the saved-password indicator. Entering the
+  corrected password with fresh sign-in proof (or changing the password with Remember password checked) clears the flag
+  and restores automatic reconnect eligibility; live-session reuse alone does not verify a rejected secret.
 - Changing a login password through Varia updates the encrypted copy for connections that already remember it
   (unremembered ones stay unremembered); if storage fails, Varia warns and asks for credentials again. It also retires
   pooled sessions that could make the old password appear valid; existing query sessions stay.

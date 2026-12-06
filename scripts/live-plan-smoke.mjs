@@ -4,7 +4,7 @@ import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { checkLargePlan } from './fixtures/large-plan.mjs'
 import { checkCaptureRecovery } from './fixtures/capture-recovery.mjs'
-import { backendReady, clickQueryPlanOption, documentTabs, gridCell, localGrid, outputStatus, outputView, planCanvas, planViewer, queryBarButton, queryPlanButton } from './fixtures/ui.mjs'
+import { backendReady, clickQueryPlanOption, documentTabs, gridCell, localGrid, outputStatus, outputView, planCanvas, planViewer, queryBarButton, queryPlanButton, editorTextbox } from './fixtures/ui.mjs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
@@ -21,7 +21,7 @@ page.on('pageerror', error => errors.push(error.message))
 let step = 'startup'
 const watchdog = setTimeout(() => { console.error(`Live Plan timed out during ${step}.`); application.process()?.kill('SIGKILL'); process.exit(1) }, 180_000)
 async function sql(text) {
-  const editor = page.locator('.monaco-editor [role="textbox"]')
+  const editor = editorTextbox(page)
   // Use ordinary paste: Monaco can auto-close quotes around Playwright's Input.insertText on Windows.
   await application.evaluate(({ clipboard }, sql) => clipboard.writeText(sql), text)
   await editor.focus(); await page.keyboard.press('Control+A'); await page.keyboard.press('Control+V')
@@ -110,7 +110,7 @@ try {
   console.log('Live Plan: cancellation preserved GO repetitions and partial data.')
   // Estimating after a live execution preserves its results and toggles; the next F5 returns to Live/Actual output.
   step = 'estimation after live capture'
-  const editor = page.locator('.monaco-editor [role="textbox"]')
+  const editor = editorTextbox(page)
   await editor.focus(); await page.keyboard.press('Control+A'); await page.keyboard.insertText('SELECT 1 AS estimated_after_live;')
   await clickQueryPlanOption(page, 'Display Estimated Plan')
   await expect(page.locator('[data-estimated-plan]')).toContainText('Estimated')
