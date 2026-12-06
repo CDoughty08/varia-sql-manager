@@ -482,11 +482,6 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
           }
         })
 
-        // Wait briefly for any trailing remote leaf cleanup promises to settle before zeroing payloadBytes.
-        if (activeRun.remoteLeafPromises.size > 0) {
-          await Promise.allSettled([...activeRun.remoteLeafPromises])
-        }
-
         // Ensure every span & nodeStat carries explicit hostOrigin ('Local .NET' vs 'Remote: <host>').
         const taggedSpans = result.spans?.map(s => (s.hostOrigin ? s : { ...s, hostOrigin: HYBRID_LOCAL_ORIGIN }))
         const taggedNodeStats = result.nodeStats?.map(n => (n.hostOrigin ? n : { ...n, hostOrigin: HYBRID_LOCAL_ORIGIN }))

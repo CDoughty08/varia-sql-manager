@@ -636,6 +636,54 @@ describe('PR 8F-1 — HybridExecutionCoordinator (variable sync, leaf-only proxy
     expect(remoteCancelSpy).toHaveBeenCalledWith(5, 99, cancelReasons.shutdown)
     expect(remoteStopSpy).toHaveBeenCalledTimes(1)
 
+    // H3-R2: Normal-return early exit (e.g. sibling parallel branch failed -> localProvider resolves { ok: false, status: 'failed' })
+    // while an orphaned remote leaf never settles on its own MUST ALSO cancel + stop the remote leaf and return within leafShutdownGraceMs!
+    let r2LeafStarted!: () => void
+    const waitR2LeafStarted = new Promise<void>(r => { r2LeafStarted = r })
+    const r2CancelSpy = vi.fn()
+    const r2StopSpy = vi.fn(async (p: { readonly runId: string }) => ({ runId: p.runId, stopped: true, found: true }))
+    const r2Local: HybridLocalProviderLike = {
+      ...localProvider,
+      runExecution: async (params, options) => {
+        options?.onSent?.(78, 1)
+        options?.onEvent?.({
+          type: 'execution.hybridLeafRequest',
+          runId: params.runId,
+          proxyCallId: 'orphan-normal-return',
+          executableId: '{WIN-LEAF}',
+          executableName: 'Orphan Remote Leaf'
+        }, 64)
+        await waitR2LeafStarted
+        return makeSuccessResult({ ok: false, status: 'failed', message: 'Sibling parallel branch failed.' })
+      }
+    }
+    const r2Remote: ISsisExecutionProvider = {
+      ...remoteProvider,
+      runExecution: async (_params, options) => {
+        options?.onSent?.(105, 6)
+        r2LeafStarted()
+        return new Promise(() => {})
+      },
+      cancel: r2CancelSpy,
+      stopExecution: r2StopSpy
+    }
+    const r2Coordinator = new HybridExecutionCoordinator(r2Local, r2Remote, { leafShutdownGraceMs: 80 })
+    const startedAt = Date.now()
+    const earlyExitRes = await r2Coordinator.runExecution({
+      trusted: true,
+      runId: 'hyb-early-resolve',
+      kind: 'package',
+      scope: 'package',
+      packageXmlBase64: Buffer.from('<DTS:Executable />').toString('base64'),
+      hybridMode: { remoteHostLabel: 'WIN-02', remoteTargetNodeIds: ['{WIN-LEAF}'] }
+    })
+    const elapsedMs = Date.now() - startedAt
+    expect(earlyExitRes.ok).toBe(false)
+    expect(earlyExitRes.status).toBe('failed')
+    expect(r2CancelSpy).toHaveBeenCalledWith(6, 105, cancelReasons.shutdown)
+    expect(r2StopSpy).toHaveBeenCalledTimes(1)
+    expect(elapsedMs).toBeLessThan(2000)
+
     // M6: stagedPayloads enforces max cap and expires via TTL
     await coordinator.stageSnapshot(Buffer.from('pkg-1'), { kind: 'package' })
     await coordinator.stageSnapshot(Buffer.from('pkg-2'), { kind: 'package' })
