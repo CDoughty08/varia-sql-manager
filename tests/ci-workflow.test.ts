@@ -62,6 +62,9 @@ describe('CI workflow', () => {
     }
     expect(own.filter(([, job]) => job.steps.some(smoke)).map(([name]) => name)).toEqual(['smoke-linux', 'smoke-windows'])
     expect(own.filter(([, job]) => job.steps.some(bench)).map(([name]) => name)).toEqual(['bench-linux'])
+    const benchRun = workflow.get('bench-linux')!.steps.find(step => step.run.includes('check-bench.mjs --enforce'))!.run
+    expect(benchRun).toContain('xvfb-run -a -s "-screen 0 1600x1000x24" npm run bench:startup')
+    expect(benchRun.indexOf('npm run bench:startup')).toBeLessThan(benchRun.indexOf('check-bench.mjs --enforce'))
     // The checks run on every platform; the live checks in LiveGroups' groups, and the live vitest suites and the Kerberos
     // check after the first group on Linux, whichever fails.
     expect(workflow.get('check')!.matrix.get('os')).toBe('ubuntu-24.04, windows-latest, macos-latest')

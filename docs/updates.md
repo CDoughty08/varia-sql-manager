@@ -15,8 +15,11 @@ The Windows Setup opens a wizard that installs for the current user or for all u
 `Varia-SQL-Manager-<version>-Windows-x64-Setup.exe --silent`; the standard NSIS `/S` also works (`build/installer.nsh`).
 A fresh silent installation defaults to the current user; `/allusers` requests an all-users installation and may need
 elevation. The Portable executable runs without installing: it extracts the application to a temporary directory and
-uses the normal user profile for settings and saved connections. The Linux AppImage and the extracted macOS ZIP also
-run without installing.
+uses the normal user profile for settings and saved connections. The Linux `.deb` package installs Varia under
+`/opt/Varia SQL Manager`, links `/usr/bin/varia-sql-manager`, registers the desktop entry, application icon, and
+`.sql`/`.sqlplan` MIME associations, and installs `/etc/apparmor.d/varia-sql-manager` granting `userns` on Ubuntu
+23.10+/24.04+ without a setuid-root `chrome-sandbox`. The Linux AppImage and the extracted macOS ZIP run without
+installing.
 
 ## How a release is found
 
@@ -43,8 +46,8 @@ Update** offer it.
 | Windows Setup (installed), in a folder the user can write | `Uninstall Varia SQL Manager.exe` beside the app, and the update helper in its resources | The archive to `<profile>/updates`, then unpacked to `.<installation folder>.update` beside the installation | Swaps the staged folder in (below) and starts Varia. No installer runs. |
 | Windows Setup (installed), anywhere else (for all users, in Program Files) | `Uninstall Varia SQL Manager.exe` beside the app | `<profile>/updates` | Runs the new Setup silently (`--updated /S --force-run`) into the same folder and mode; a per-machine installation asks for elevation. Varia starts again afterwards. |
 | Windows Portable | `PORTABLE_EXECUTABLE_FILE` | A hidden `.…Portable.exe.update` beside the portable executable | Renames the running executable to `.old` (removed at the next start), moves the new one into its place, and starts it. |
-| Linux AppImage | `APPIMAGE` | A hidden `.…AppImage.update` beside the AppImage | Keeps the AppImage as a hidden `.…AppImage.old` (a hard link, or moved aside where links are not possible), puts the new one in its place (renamed to the new version when its name had the old one) and starts it. The new copy removes the previous one when it starts; if it cannot start or exits before then, within 30 seconds, the previous AppImage is put back and Restart to Update reports the failure. After that the previous one stays, hidden, until the new copy or a later start removes it. |
-| macOS, and anything else (an unpacked folder, a development run) | — | — | Not offered: the toast and the status bar point to the releases page. Development builds never check. |
+| Linux AppImage | `APPIMAGE` | A hidden `.…AppImage.update` beside the AppImage | Keeps the AppImage as a hidden `.…AppImage.old` (a hard link, or moved aside where links are not possible), replaces the AppImage in place at `$APPIMAGE` (matching Windows Portable so `.desktop` entries, dock favorites, symlinks and AppImage launchers stay valid) and starts it. The new copy removes the previous one when it starts; if it cannot start or exits before then, within 30 seconds, the previous AppImage is put back and Restart to Update reports the failure. After that the previous one stays, hidden, until the new copy or a later start removes it. |
+| macOS, Linux `.deb`, and anything else (an unpacked folder, a development run) | — | — | Not offered: the toast and the status bar open **Open Release Downloads** (the releases page). Development builds never check. |
 
 macOS builds are not code signed, so they only check, say a release exists and open the releases page.
 

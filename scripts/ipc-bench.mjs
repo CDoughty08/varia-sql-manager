@@ -140,6 +140,44 @@ try {
   if (b1Read.rows !== 20000 || b1Read.cut !== 0) throw new Error('B1 read incomplete: ' + JSON.stringify({ ...b1Read, longTasks: undefined }))
   record('e2e.b1.mbPerSecond', b1.bytesStored / 1e6 / (b1Read.elapsed / 1000), 'MB/s', `${(b1.bytesStored / 1048576).toFixed(0)} MiB stored, ${Math.round(b1Read.elapsed)} ms`)
 
+  // ~64 MiB Copy (perf-hot-paths-4): measures main process event-loop p99 delay during ResultsJobHost.copy (stream decode,
+  // parts.join('') and synchronous clipboard.writeText) on ~63.2 MiB of B1 text (right under wire.jobs.copyBytes = 64 MiB).
+  step = '64 MiB copy event-loop delay'
+  const copyRows = 8100
+  const copySet = await app.evaluate((_, rows) => globalThis.__variaTest.synthesize('B1', rows), copyRows)
+  const copyHandle = await page.evaluate(descriptor => { window.__benchCopyHandle = window.__variaResults.open(descriptor); return { generation: descriptor.generation, resultId: descriptor.resultId } }, copySet)
+  await app.evaluate(() => {
+    const { monitorEventLoopDelay } = process.getBuiltinModule('node:perf_hooks')
+    const monitor = monitorEventLoopDelay({ resolution: 10 })
+    monitor.enable()
+    globalThis.__benchCopyMonitor = monitor
+  })
+  const copyStarted = performance.now()
+  const copyResult = await page.evaluate(async ({ generation, resultId, rows }) => {
+    return window.varia.copyResults({
+      jobId: crypto.randomUUID(),
+      generation,
+      resultId,
+      headers: false,
+      parts: [{ rows: [[0, rows - 1]], columns: [[0, 1]] }]
+    })
+  }, { ...copyHandle, rows: copyRows })
+  const copyElapsedMs = performance.now() - copyStarted
+  const copyLoop = await app.evaluate(async ({ clipboard }) => {
+    const monitor = globalThis.__benchCopyMonitor
+    delete globalThis.__benchCopyMonitor
+    monitor.disable()
+    const p99Ms = monitor.percentile(99) / 1e6
+    const maxMs = monitor.max / 1e6
+    const copiedChars = (await clipboard.readText()).length
+    clipboard.writeText('')
+    return { p99Ms, maxMs, copiedChars }
+  })
+  await page.evaluate(async () => { await window.__benchCopyHandle?.close(); delete window.__benchCopyHandle })
+  if (!copyResult.ok) throw new Error(`64 MiB copy failed: ${JSON.stringify(copyResult)}`)
+  if (!(copyLoop.copiedChars >= 60_000_000)) throw new Error(`64 MiB copy wrote too few characters: ${copyLoop.copiedChars}`)
+  record('e2e.copy64MiB.eventLoopP99Ms', copyLoop.p99Ms, 'ms', `${(copyLoop.copiedChars / 1048576).toFixed(1)} MiB copied in ${Math.round(copyElapsedMs)} ms, main event-loop max ${Math.round(copyLoop.maxMs)} ms`)
+
   if (live) {
     step = 'live ingest'
     const options = { server: process.env.VARIA_TEST_SQL_SERVER, database: 'master', authentication: liveUser ? 'sql' : 'windows', username: liveUser, password: liveUser ? process.env.VARIA_TEST_SQL_PASSWORD : undefined, trustServerCertificate: true }
