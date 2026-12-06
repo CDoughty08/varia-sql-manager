@@ -30,12 +30,16 @@ internal static class TsqlDiagnosticService
         "table", "view", "function", "synonym", "tableType"
     };
 
-    private static readonly IReadOnlySet<string> StatementBoundaryKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-    {
-        "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "WITH", "CREATE", "ALTER", "DROP",
-        "DECLARE", "SET", "IF", "ELSE", "WHILE", "BEGIN", "END", "RETURN", "EXEC", "EXECUTE",
-        "PRINT", "THROW", "RAISERROR", "USE", "TRUNCATE", "COMMIT", "ROLLBACK", "TRY", "CATCH"
-    };
+    internal static readonly HashSet<TSqlTokenType> StatementBoundaryTokens =
+    [
+        TSqlTokenType.Select, TSqlTokenType.Insert, TSqlTokenType.Update, TSqlTokenType.Delete,
+        TSqlTokenType.Merge, TSqlTokenType.With, TSqlTokenType.Create, TSqlTokenType.Alter,
+        TSqlTokenType.Drop, TSqlTokenType.Declare, TSqlTokenType.Set, TSqlTokenType.If,
+        TSqlTokenType.Else, TSqlTokenType.While, TSqlTokenType.Begin, TSqlTokenType.End,
+        TSqlTokenType.Return, TSqlTokenType.Exec, TSqlTokenType.Execute, TSqlTokenType.Print,
+        TSqlTokenType.Raiserror, TSqlTokenType.Use, TSqlTokenType.Truncate,
+        TSqlTokenType.Commit, TSqlTokenType.Rollback
+    ];
 
     internal const int MaxColdDatabases = 16;
     private const int MaxColdDatabaseChars = 128;
@@ -188,8 +192,12 @@ internal static class TsqlDiagnosticService
                 stmtJoins = 0;
                 stmtSelects = 0;
                 unary = 0;
-                controlFlowDepth = 0;
-                inControlHeader = false;
+                var nextType = NextNonTriviaType(tokens, i);
+                if (nextType != TSqlTokenType.Else)
+                {
+                    if (beginDepth == 0) controlFlowDepth = 0;
+                    inControlHeader = false;
+                }
                 prevType = type;
                 continue;
             }
@@ -203,7 +211,7 @@ internal static class TsqlDiagnosticService
                 continue;
             }
 
-            if (parenDepth == 0 && StatementBoundaryKeywords.Contains(text))
+            if (parenDepth == 0 && StatementBoundaryTokens.Contains(type))
             {
                 if (IsTopLevelStatementBoundary(tokens, i, type, prevType, caseDepth))
                 {
@@ -235,7 +243,7 @@ internal static class TsqlDiagnosticService
                         inControlHeader = false;
                     }
                 }
-                else if (caseDepth == 0 && type is TSqlTokenType.Select or TSqlTokenType.Insert or TSqlTokenType.Update or TSqlTokenType.Delete)
+                else if (caseDepth == 0 && type == TSqlTokenType.Select && prevType != TSqlTokenType.Dot)
                 {
                     exprOps = 0;
                     if (chainedDots > 0 && parenDepth <= chainDepth) chainedDots = 0;
@@ -260,7 +268,7 @@ internal static class TsqlDiagnosticService
                     if (++chainedDots > MaxChainedMethodDots) return false;
                 }
             }
-            else if (chainedDots > 0 && parenDepth <= chainDepth
+            else if (chainedDots > 0 && parenDepth <= chainDepth && prevType != TSqlTokenType.Dot
                 && type is not (TSqlTokenType.Identifier or TSqlTokenType.QuotedIdentifier or TSqlTokenType.AsciiStringOrQuotedIdentifier
                     or TSqlTokenType.LeftParenthesis or TSqlTokenType.RightParenthesis))
             {
@@ -312,6 +320,7 @@ internal static class TsqlDiagnosticService
 
     internal static bool IsTopLevelStatementBoundary(IList<TSqlParserToken> tokens, int index, TSqlTokenType type, TSqlTokenType prevType, int caseDepth)
     {
+        if (prevType == TSqlTokenType.Dot) return false;
         if (caseDepth > 0 && type is TSqlTokenType.Else or TSqlTokenType.End) return false;
         return type switch
         {
@@ -320,8 +329,10 @@ internal static class TsqlDiagnosticService
             // Table/index/query hints `WITH (NOLOCK)` stay in the same statement so `FROM t WITH (NOLOCK) CROSS JOIN ...` still trips stmtJoins.
             TSqlTokenType.With => NextNonTriviaType(tokens, index) != TSqlTokenType.LeftParenthesis
                 && prevType is not (TSqlTokenType.Identifier or TSqlTokenType.QuotedIdentifier or TSqlTokenType.AsciiStringOrQuotedIdentifier or TSqlTokenType.RightParenthesis),
-            // MERGE WHEN MATCHED THEN UPDATE/DELETE/INSERT clauses belong to the enclosing MERGE.
-            TSqlTokenType.Insert or TSqlTokenType.Update or TSqlTokenType.Delete => prevType != TSqlTokenType.Then,
+            // `MERGE ... WHEN MATCHED THEN UPDATE SET ...` keeps SET attached to the enclosing MERGE.
+            TSqlTokenType.Set => prevType != TSqlTokenType.Update,
+            // MERGE WHEN MATCHED THEN UPDATE/DELETE/INSERT and ON UPDATE/DELETE clauses belong to the enclosing statement.
+            TSqlTokenType.Insert or TSqlTokenType.Update or TSqlTokenType.Delete => prevType is not (TSqlTokenType.Then or TSqlTokenType.On),
             _ => true
         };
     }

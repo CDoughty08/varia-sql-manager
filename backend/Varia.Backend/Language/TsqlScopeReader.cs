@@ -160,7 +160,15 @@ internal static class TsqlScopeReader
                 try { tcs.TrySetResult(action()); }
                 catch (Exception ex) { tcs.TrySetException(ex); }
             });
-            return cancellationToken.CanBeCanceled ? tcs.Task.WaitAsync(cancellationToken) : tcs.Task;
+            return cancellationToken.CanBeCanceled ? AwaitWithCancellationAsync(tcs, cancellationToken) : tcs.Task;
+        }
+
+        private static async Task<T> AwaitWithCancellationAsync<T>(TaskCompletionSource<T> tcs, CancellationToken cancellationToken)
+        {
+            using var registration = cancellationToken.Register(
+                static (state, token) => ((TaskCompletionSource<T>)state!).TrySetCanceled(token),
+                tcs);
+            return await tcs.Task.ConfigureAwait(false);
         }
     }
 

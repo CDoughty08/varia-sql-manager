@@ -525,7 +525,8 @@ internal static class TsqlCompletionChecks
                 try
                 {
                     var queued = TsqlScopeReader.ReadCompletionAsync("SELECT * INTO #t1 FROM dbo.Orders; SELECT t. FROM #t1 t", new(0, 44), "Sales", inFlightCts.Token);
-                    inFlightCts.CancelAfter(25);
+                    check(!queued.IsCompleted, "ReadCompletionAsync is queued behind the held foreground parse worker");
+                    inFlightCts.Cancel();
                     var cancelledInFlight = false;
                     try { _ = await queued.WaitAsync(TimeSpan.FromSeconds(5)); }
                     catch (OperationCanceledException) { cancelledInFlight = true; }

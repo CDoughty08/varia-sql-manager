@@ -323,54 +323,43 @@ internal static partial class BigQueryIndexChecks
         // M38: tables.list, routines.list and models.list run concurrently per dataset, share a single LargeListings permit across concurrent page > 0 reads, and cancel siblings on failure without leaking permits.
         using var concurrent = new Harness();
         await concurrent.ConnectAsync(key);
-        // Yield on the transport before invoking synchronous route callbacks so Task.WhenAll starts all three requests before any blocks on the barrier.
-        concurrent.Fake.Delay = req => req.Url.Contains("/datasets/sales/", StringComparison.Ordinal) ? 10 : 0;
         var inFlight = 0;
         var peakInFlight = 0;
         var allThreeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var minSlotsDuringMultiPage = BigQueryIndexLimits.LargeListings;
-        void RecordConcurrency()
+        concurrent.Fake.Hold = async (request, ct) =>
         {
+            if (!request.Url.Contains("/datasets/sales/", StringComparison.Ordinal) || request.Uri.Query.Contains("pageToken=", StringComparison.Ordinal))
+                return;
             var cur = Interlocked.Increment(ref inFlight);
             int prev;
             while (cur > (prev = Volatile.Read(ref peakInFlight)) && Interlocked.CompareExchange(ref peakInFlight, cur, prev) != prev) { }
             if (cur >= 3) allThreeEntered.TrySetResult();
+            try { await allThreeEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct); }
+            finally { Interlocked.Decrement(ref inFlight); }
+        };
+        void RecordSlots()
+        {
+            var curSlots = concurrent.Service.BigQuery.LargeListings.CurrentCount;
+            int prevSlots;
+            while (curSlots < (prevSlots = Volatile.Read(ref minSlotsDuringMultiPage)) && Interlocked.CompareExchange(ref minSlotsDuringMultiPage, curSlots, prevSlots) != prevSlots) { }
         }
         concurrent.Fake.On("GET", Sales + "/tables", request =>
         {
             if (!request.Uri.Query.Contains("pageToken=t2", StringComparison.Ordinal))
-            {
-                RecordConcurrency();
-                allThreeEntered.Task.Wait(TimeSpan.FromSeconds(5));
-                Interlocked.Decrement(ref inFlight);
                 return new(200, """{"tables":[{"tableReference":{"projectId":"varia-alpha","datasetId":"sales","tableId":"orders"},"type":"TABLE"}],"nextPageToken":"t2"}""");
-            }
-            var curSlots = concurrent.Service.BigQuery.LargeListings.CurrentCount;
-            int prevSlots;
-            while (curSlots < (prevSlots = Volatile.Read(ref minSlotsDuringMultiPage)) && Interlocked.CompareExchange(ref minSlotsDuringMultiPage, curSlots, prevSlots) != prevSlots) { }
+            RecordSlots();
             return new(200, """{"tables":[{"tableReference":{"projectId":"varia-alpha","datasetId":"sales","tableId":"customers"},"type":"TABLE"}]}""");
         });
         concurrent.Fake.On("GET", Sales + "/routines", request =>
         {
             if (!request.Uri.Query.Contains("pageToken=r2", StringComparison.Ordinal))
-            {
-                RecordConcurrency();
-                allThreeEntered.Task.Wait(TimeSpan.FromSeconds(5));
-                Interlocked.Decrement(ref inFlight);
                 return new(200, """{"routines":[{"routineReference":{"projectId":"varia-alpha","datasetId":"sales","routineId":"fn_a"},"routineType":"SCALAR_FUNCTION"}],"nextPageToken":"r2"}""");
-            }
-            var curSlots = concurrent.Service.BigQuery.LargeListings.CurrentCount;
-            int prevSlots;
-            while (curSlots < (prevSlots = Volatile.Read(ref minSlotsDuringMultiPage)) && Interlocked.CompareExchange(ref minSlotsDuringMultiPage, curSlots, prevSlots) != prevSlots) { }
+            RecordSlots();
             return new(200, """{"routines":[{"routineReference":{"projectId":"varia-alpha","datasetId":"sales","routineId":"fn_b"},"routineType":"SCALAR_FUNCTION"}]}""");
         });
         concurrent.Fake.On("GET", Sales + "/models", _ =>
-        {
-            RecordConcurrency();
-            allThreeEntered.Task.Wait(TimeSpan.FromSeconds(5));
-            Interlocked.Decrement(ref inFlight);
-            return new(200, """{"models":[{"modelReference":{"projectId":"varia-alpha","datasetId":"sales","modelId":"m_1"},"modelType":"LOGISTIC_REGRESSION"}]}""");
-        });
+            new(200, """{"models":[{"modelReference":{"projectId":"varia-alpha","datasetId":"sales","modelId":"m_1"},"modelType":"LOGISTIC_REGRESSION"}]}"""));
         IBigQueryIndexSource source = concurrent.Service.BigQuery;
         var listing = await source.ObjectsAsync(concurrent.ConnectionId, "varia-alpha", "sales", CancellationToken.None);
         check(peakInFlight >= 3 && listing.Tables.Count == 2 && listing.Routines.Count == 2 && listing.Models.Count == 1
@@ -378,7 +367,7 @@ internal static partial class BigQueryIndexChecks
             && concurrent.Service.BigQuery.LargeListings.CurrentCount == BigQueryIndexLimits.LargeListings,
             $"tables/routines/models list concurrently (peak {peakInFlight}), acquire at most one LargeListings slot across concurrent page-2 reads (min {minSlotsDuringMultiPage}), and release it cleanly ({concurrent.Service.BigQuery.LargeListings.CurrentCount})");
 
-        // Failure in one concurrent listing cancels siblings promptly and returns any acquired LargeListings permit.
+        // Failure in task #1 (tables) cancels hung siblings promptly and returns any acquired LargeListings permit.
         using var failing = new Harness();
         await failing.ConnectAsync(key);
         failing.Fake.On("GET", Sales + "/tables", request =>
@@ -393,7 +382,24 @@ internal static partial class BigQueryIndexChecks
         try { _ = await failingSource.ObjectsAsync(failing.ConnectionId, "varia-alpha", "sales", CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)); }
         catch (Google.GoogleApiException) { failedCleanly = true; }
         check(failedCleanly && failing.Service.BigQuery.LargeListings.CurrentCount == BigQueryIndexLimits.LargeListings,
-            $"a failure in one concurrent dataset listing cancels hung siblings and releases the LargeListings slot ({failing.Service.BigQuery.LargeListings.CurrentCount})");
+            $"a failure in tables.list cancels hung routines.list and releases the LargeListings slot ({failing.Service.BigQuery.LargeListings.CurrentCount})");
+
+        // Failure in task #3 (models) while task #1 (tables) hangs still surfaces models's GoogleApiException (not tables's sibling-cancelled OCE) and releases LargeListings.
+        using var failingModels = new Harness();
+        await failingModels.ConnectAsync(key);
+        failingModels.Fake.On("GET", Sales + "/tables", _ => new(200, """{"tables":[]}"""));
+        failingModels.Fake.On("GET", Sales + "/routines", _ => new(200, """{"routines":[]}"""));
+        failingModels.Fake.On("GET", Sales + "/models", request =>
+            !request.Uri.Query.Contains("pageToken=m2", StringComparison.Ordinal)
+                ? new(200, """{"models":[],"nextPageToken":"m2"}""")
+                : new(403, """{"error":{"code":403,"message":"Models Denied","errors":[{"reason":"accessDenied"}]}}"""));
+        failingModels.Fake.Hang = req => req.Url.EndsWith("/tables", StringComparison.Ordinal);
+        IBigQueryIndexSource failingModelsSource = failingModels.Service.BigQuery;
+        var modelsFailedCleanly = false;
+        try { _ = await failingModelsSource.ObjectsAsync(failingModels.ConnectionId, "varia-alpha", "sales", CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5)); }
+        catch (Google.GoogleApiException ex) { modelsFailedCleanly = ex.Message.Contains("Models Denied", StringComparison.Ordinal); }
+        check(modelsFailedCleanly && failingModels.Service.BigQuery.LargeListings.CurrentCount == BigQueryIndexLimits.LargeListings,
+            $"a failure in models.list while tables.list hangs surfaces models's GoogleApiException and releases the LargeListings slot ({failingModels.Service.BigQuery.LargeListings.CurrentCount})");
     }
 
     static async Task BuildAsync(Action<bool, string> check, JsonObject key)

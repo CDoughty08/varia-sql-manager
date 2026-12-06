@@ -242,7 +242,8 @@ internal static class SqlDefinitionChecks
             try
             {
                 var queued = DefinitionNames.FindAsync("SELECT * FROM; SELECT c.Name FROM dbo.C c;", new(0, 26), inFlightCts.Token);
-                inFlightCts.CancelAfter(25);
+                check(!queued.IsCompleted, "DefinitionNames.FindAsync is queued behind the held foreground parse worker");
+                inFlightCts.Cancel();
                 var cancelledDef = false;
                 try { _ = queued.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(); }
                 catch (OperationCanceledException) { cancelledDef = true; }

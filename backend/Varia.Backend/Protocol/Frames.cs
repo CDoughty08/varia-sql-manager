@@ -83,7 +83,7 @@ internal sealed class PooledBufferWriter(int initialCapacity) : IBufferWriter<by
 
     public void Advance(int count)
     {
-        if (count < 0 || buffer is null || written + count > buffer.Length) throw new ArgumentOutOfRangeException(nameof(count));
+        if (count < 0 || count > (buffer?.Length ?? 0) - written) throw new ArgumentOutOfRangeException(nameof(count));
         written += count;
     }
 

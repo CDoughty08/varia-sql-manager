@@ -296,13 +296,23 @@ internal static class DefinitionNames
         {
             if (from == 0 && to == (allTokens.Count > 0 ? allTokens[^1].Offset + (allTokens[^1].Text?.Length ?? 0) : 0))
                 return allTokens;
+            var lo = 0;
+            var hi = allTokens.Count;
+            while (lo < hi)
+            {
+                var mid = lo + ((hi - lo) >> 1);
+                var candidate = allTokens[mid];
+                if (candidate.TokenType == TSqlTokenType.EndOfFile) { hi = mid; continue; }
+                var candidateEnd = candidate.Offset + (candidate.Text?.Length ?? 0);
+                if (candidateEnd <= from) lo = mid + 1;
+                else hi = mid;
+            }
             var slice = new List<TSqlParserToken>();
-            for (var i = 0; i < allTokens.Count; i++)
+            for (var i = lo; i < allTokens.Count; i++)
             {
                 var tok = allTokens[i];
                 if (tok.TokenType == TSqlTokenType.EndOfFile) break;
                 var end = tok.Offset + (tok.Text?.Length ?? 0);
-                if (end <= from) continue;
                 if (tok.Offset >= to) break;
                 // A non-whitespace token straddling the boundary needs re-lexing on the exact substring.
                 if (tok.Offset < from || end > to)

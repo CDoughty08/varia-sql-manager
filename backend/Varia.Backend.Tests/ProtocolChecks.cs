@@ -215,6 +215,21 @@ internal static class ProtocolChecks
         check(warmedFrame is not null && encodeAlloc <= warmedFrame.Length + 4096,
             $"warmed JsonBridge.EncodeFrame allocates near 1x frame bytes ({encodeAlloc} B for {warmedFrame?.Length ?? 0} B frame)");
 
+        // PooledBufferWriter.Advance honours IBufferWriter<byte> contract on Advance(0) (fresh and post-oversized Reset) and rejects negative/overflow counts.
+        using (var pooled = new PooledBufferWriter(64))
+        {
+            pooled.Advance(0);
+            var freshZeroOk = pooled.WrittenCount == 0 && Throws<ArgumentOutOfRangeException>(() => pooled.Advance(1)) && Throws<ArgumentOutOfRangeException>(() => pooled.Advance(-1));
+            _ = pooled.GetSpan(Frames.MaxRetainedScratchBytes + 1024);
+            pooled.Advance(16);
+            var overflowRejected = Throws<ArgumentOutOfRangeException>(() => pooled.Advance(int.MaxValue));
+            pooled.Reset(Frames.MaxRetainedScratchBytes);
+            pooled.Advance(0);
+            var postResetZeroOk = pooled.WrittenCount == 0 && Throws<ArgumentOutOfRangeException>(() => pooled.Advance(1));
+            check(freshZeroOk && overflowRejected && postResetZeroOk,
+                "PooledBufferWriter.Advance accepts Advance(0) before and after oversized Reset and rejects negative, out-of-bounds, and int.MaxValue overflow counts");
+        }
+
         var oversize = new MemoryStream([.. Frames.Encode(FrameKind.Request, 7, 0, new byte[ProtocolLimits.RequestBody + 1]), .. Frames.Encode(FrameKind.Ping, 0, 42, [])]);
         var reader = new FrameReader(oversize, FrameDirection.ToBackend, ProtocolLimits.RequestBody);
         var skipped = reader.Read();

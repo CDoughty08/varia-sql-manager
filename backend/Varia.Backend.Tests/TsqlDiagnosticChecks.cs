@@ -394,13 +394,28 @@ internal static class TsqlDiagnosticChecks
             var unionBypass = "SELECT 1" + string.Concat(Enumerable.Repeat(" UNION ALL SELECT 1", 90));
             var withNolockJoinBypass = "SELECT 1 FROM dbo.Orders WITH (NOLOCK)" + string.Concat(Enumerable.Repeat(" CROSS JOIN dbo.Orders WITH (NOLOCK)", 160));
             var elseIfBypass = "IF 1=1 SELECT 1" + string.Concat(Enumerable.Repeat(" ELSE IF 1=1 SELECT 1", 80));
+            var semiElseIfBypass = "IF 1=1 SELECT 1;" + string.Concat(Enumerable.Repeat(" ELSE IF 1=1 SELECT 1;", 80));
+            var blockElseIfBypass = "IF 1=1 BEGIN SELECT 1; END" + string.Concat(Enumerable.Repeat(" ELSE IF 1=1 BEGIN SELECT 1; END", 80));
             var caseOpsBypass = "SELECT " + string.Join(" + ", Enumerable.Range(0, 270).Select(_ => "CASE WHEN 1=1 THEN 1 ELSE 2 END"));
+            var tryIdentOpsBypass = "SELECT try" + string.Concat(Enumerable.Repeat(" + try", 300)) + " FROM dbo.Orders;";
+            var tryAliasJoinBypass = "SELECT 1 FROM dbo.Orders o" + string.Concat(Enumerable.Repeat(" CROSS JOIN dbo.Orders AS try", 160)) + ";";
+            var tryMethodChainBypass = "SELECT x" + string.Concat(Enumerable.Repeat(".try()", 80)) + " FROM dbo.Orders;";
+            var dotSetMethodChainBypass = "SELECT x" + string.Concat(Enumerable.Repeat(".set()", 80)) + " FROM dbo.Orders;";
+            var mergeUpdateSetBypass = "MERGE INTO dbo.Orders AS t USING dbo.Customers AS s ON t.CustomerId = s.CustomerId"
+                + string.Concat(Enumerable.Repeat(" WHEN MATCHED AND t.Total = 1 THEN UPDATE SET t.Total = 1 + 2", 150)) + ";";
             foreach (var (name, hostileSql) in new[]
             {
                 ("UNION ALL chain", unionBypass),
                 ("WITH (NOLOCK) CROSS JOIN chain", withNolockJoinBypass),
                 ("ELSE IF chain", elseIfBypass),
-                ("CASE ... ELSE ... END operator chain", caseOpsBypass)
+                ("semicolon ELSE IF chain", semiElseIfBypass),
+                ("BEGIN/END ELSE IF chain", blockElseIfBypass),
+                ("CASE ... ELSE ... END operator chain", caseOpsBypass),
+                ("identifier `try` operator chain", tryIdentOpsBypass),
+                ("identifier `AS try` CROSS JOIN chain", tryAliasJoinBypass),
+                ("identifier `.try()` method chain", tryMethodChainBypass),
+                ("keyword `.set()` method chain", dotSetMethodChainBypass),
+                ("MERGE WHEN MATCHED THEN UPDATE SET chain", mergeUpdateSetBypass)
             })
             {
                 var hTokens = new Microsoft.SqlServer.TransactSql.ScriptDom.TSql180Parser(true).GetTokenStream(new StringReader(hostileSql), out _);
@@ -408,6 +423,17 @@ internal static class TsqlDiagnosticChecks
                 check(!TsqlLanguageService.BoundedCompletionSyntax(hTokens) && !TsqlDiagnosticService.BoundedDiagnosticSyntax(hTokens) && hDiag.IsIncomplete,
                     $"hostile {name} is still rejected by both BoundedCompletionSyntax and BoundedDiagnosticSyntax");
             }
+
+            // Positive check: 80 sequential non-chained IF ... BEGIN ... END statements inside a stored procedure stay accepted.
+            var sequentialProcIfs = "CREATE PROCEDURE dbo.SeqIfs AS\nBEGIN\n"
+                + string.Concat(Enumerable.Repeat("    IF 1=1 BEGIN SELECT o.OrderId FROM dbo.Orders AS o; END\n", 80))
+                + "END";
+            var seqProcIfTokens = new Microsoft.SqlServer.TransactSql.ScriptDom.TSql180Parser(true).GetTokenStream(new StringReader(sequentialProcIfs), out _);
+            var seqProcIfDiag = Analyze(sequentialProcIfs, lookup);
+            check(TsqlLanguageService.BoundedCompletionSyntax(seqProcIfTokens)
+                && TsqlDiagnosticService.BoundedDiagnosticSyntax(seqProcIfTokens)
+                && !seqProcIfDiag.IsIncomplete && seqProcIfDiag.Items.Count == 0,
+                "80 sequential non-chained IF ... BEGIN SELECT ...; END statements inside a proc pass both syntax guards");
 
             // 9. H32: Multi-batch token-stream reuse preserves exact global error offsets, GO counts/comments, lex-error batch isolation, and async execution.
             const string multiBatchSql = """

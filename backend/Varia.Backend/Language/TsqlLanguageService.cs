@@ -629,13 +629,6 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
         return start + position.Character;
     }
 
-    private static readonly IReadOnlySet<string> CompletionStatementBoundaryKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-    {
-        "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "WITH", "CREATE", "ALTER", "DROP",
-        "DECLARE", "SET", "IF", "ELSE", "WHILE", "BEGIN", "END", "RETURN", "EXEC", "EXECUTE",
-        "PRINT", "THROW", "RAISERROR", "USE", "TRUNCATE", "COMMIT", "ROLLBACK", "TRY", "CATCH"
-    };
-
     internal static bool BoundedCompletionSyntax(IList<TSqlParserToken> tokens)
     {
         // ScriptDom's grammar is recursive (including left-recursive binary operators such as ||, +, AND/OR, COLLATE, AT, ::
@@ -672,8 +665,12 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
                 stmtRecursiveKeywords = 0;
                 operators = 0;
                 unary = 0;
-                controlFlowDepth = 0;
-                inControlHeader = false;
+                var nextType = TsqlDiagnosticService.NextNonTriviaType(tokens, i);
+                if (nextType != TSqlTokenType.Else)
+                {
+                    if (beginDepth == 0) controlFlowDepth = 0;
+                    inControlHeader = false;
+                }
                 prevType = type;
                 continue;
             }
@@ -687,7 +684,7 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
                 continue;
             }
 
-            if (parentheses == 0 && CompletionStatementBoundaryKeywords.Contains(text))
+            if (parentheses == 0 && TsqlDiagnosticService.StatementBoundaryTokens.Contains(type))
             {
                 if (TsqlDiagnosticService.IsTopLevelStatementBoundary(tokens, i, type, prevType, caseDepth))
                 {
@@ -719,7 +716,7 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
                         inControlHeader = false;
                     }
                 }
-                else if (caseDepth == 0 && type is TSqlTokenType.Select or TSqlTokenType.Insert or TSqlTokenType.Update or TSqlTokenType.Delete)
+                else if (caseDepth == 0 && type == TSqlTokenType.Select && prevType != TSqlTokenType.Dot)
                 {
                     operators = 0;
                     if (chainedDots > 0 && parentheses <= chainDepth) chainedDots = 0;
@@ -742,7 +739,7 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
                     if (++chainedDots > 32) return false;
                 }
             }
-            else if (chainedDots > 0 && parentheses <= chainDepth
+            else if (chainedDots > 0 && parentheses <= chainDepth && prevType != TSqlTokenType.Dot
                 && type is not (TSqlTokenType.Identifier or TSqlTokenType.QuotedIdentifier or TSqlTokenType.AsciiStringOrQuotedIdentifier
                     or TSqlTokenType.LeftParenthesis or TSqlTokenType.RightParenthesis))
             {
