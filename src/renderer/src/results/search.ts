@@ -144,13 +144,13 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
   /** A tab's search, or the idle one. */
   of(tabId: string): TabSearch { return this.getSnapshot()[tabId] ?? idle }
 
-  /** The search box's text: searched once typing pauses (at once with `now`); empty clears the search. */
+  /** The search box's text: searched once typing pauses (at once with `now`, or in purely in-memory `columns` mode); empty clears the search. */
   setText(tabId: string, text: string, now = false): void {
     const tab = this.state(tabId)
     const next = text.slice(0, wire.search.maxText)
     if (next === tab.text && !now) return
     tab.text = next
-    this.restart(tabId, tab, now ? 0 : searchDelayMs)
+    this.restart(tabId, tab, now || tab.mode === 'columns' ? 0 : searchDelayMs)
   }
 
   setMode(tabId: string, mode: SearchMode): void {
@@ -535,8 +535,8 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
     return undefined
   }
 
-  /** Reads the run that holds the active match when the grid's run does not: the next one forward or back from the run it
-   *  has, or the first or last when a step wrapped around. */
+  /** Reads the run that holds the active match when the grid's run does not, stepping run by run from the nearest anchor
+   *  (start, end, or the current run's edges) until the active match lands inside the held run. */
   private async ensureRun(tabId: string, tab: TabState): Promise<void> {
     // A read for an earlier step is stale either way, including when stepping onto a column-name hit in both mode.
     tab.fetch?.abort()
@@ -546,20 +546,44 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
     const { grid, local } = at
     if (local >= grid.first && local < grid.first + grid.rows.length) return
     const abort = tab.fetch = new AbortController()
-    const last = grid.rows.length > 0 ? grid.rows[grid.rows.length - 1] : -1
-    const backward = local === grid.total - 1 ? true : local === 0 ? false : local < grid.first
-    const fromRow = local === grid.total - 1 ? grid.searched : local === 0 ? 0 : backward ? grid.rows[0] ?? grid.searched : last + 1
+    const distanceTo = (first: number, count: number) =>
+      count === 0 ? Number.POSITIVE_INFINITY : local < first ? first - local : local >= first + count ? local - (first + count - 1) : 0
     try {
-      const found = await grid.handle.search(tab.text, fromRow, { maxMatches: this.maxMatches, backward, signal: abort.signal })
+      let changed = false
+      while (local < grid.first || local >= grid.first + grid.rows.length) {
+        const prevDistance = distanceTo(grid.first, grid.rows.length)
+        const fromStart = local
+        const fromEnd = Math.max(0, grid.total - 1 - local)
+        let backward: boolean
+        let fromRow: number
+        if (prevDistance <= fromStart && prevDistance <= fromEnd && grid.rows.length > 0) {
+          backward = local < grid.first
+          fromRow = backward ? grid.rows[0] : grid.rows[grid.rows.length - 1] + 1
+        } else if (fromEnd < fromStart) {
+          backward = true
+          fromRow = grid.searched
+        } else {
+          backward = false
+          fromRow = 0
+        }
+        const found = await grid.handle.search(tab.text, fromRow, { maxMatches: this.maxMatches, backward, signal: abort.signal })
+        if (abort.signal.aborted) return
+        const mergedColumns = found.matchedColumns ?? found.matchColumns
+        const matchedColumns = mergedColumns.length > 0
+          ? [...new Set([...grid.matchedColumns, ...mergedColumns])].sort((a, b) => a - b)
+          : grid.matchedColumns
+        Object.assign(grid, { first: found.first, rows: found.matchRows, columns: found.matchColumns, matchedColumns })
+        changed = true
+        if (found.matchRows.length === 0) break
+        if (local >= grid.first && local < grid.first + grid.rows.length) break
+        if (distanceTo(grid.first, grid.rows.length) >= prevDistance) break
+      }
       if (abort.signal.aborted) return
       tab.fetch = undefined
-      const mergedColumns = found.matchedColumns ?? found.matchColumns
-      const matchedColumns = mergedColumns.length > 0
-        ? [...new Set([...grid.matchedColumns, ...mergedColumns])].sort((a, b) => a - b)
-        : grid.matchedColumns
-      Object.assign(grid, { first: found.first, rows: found.matchRows, columns: found.matchColumns, matchedColumns })
-      if (tab.status === 'failed') { tab.status = 'done'; tab.error = tab.partialError }
-      this.publishTab(tabId, tab)
+      if (changed) {
+        if (tab.status === 'failed') { tab.status = 'done'; tab.error = tab.partialError }
+        this.publishTab(tabId, tab)
+      }
     } catch (error) {
       if (abort.signal.aborted || isAbort(error)) return
       tab.fetch = undefined

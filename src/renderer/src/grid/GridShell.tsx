@@ -88,6 +88,8 @@ export interface GridShellProps {
   readonly update?: { readonly resultCount: number; readonly showTypes?: boolean; readonly rowSize?: boolean; readonly headerColumn?: number | null }
   /** The rows are gone (a released or lost result, a stopped live view): an overlay says why, over the strips. */
   readonly gone?: string
+  /** The grid is live but currently has no rows (e.g. a local table filtered to 0 rows): an overlay says why without blocking funnels. */
+  readonly empty?: string
   /** A note under the rows when nothing failed (a truncation, a highlight, a failed copy), and a button after it that acts on it. */
   /** `quiet`: text that changes often (a load's row count) is no live region, so a screen reader is not read every tick;
    *  its start and end are announced instead. */
@@ -116,7 +118,7 @@ export interface GridShellProps {
  */
 export interface GridShellBusy { readonly shown: boolean; readonly held: boolean; readonly column?: number; readonly percent?: number; readonly label: string }
 
-export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mount, mountKey, sort, onSort, funnels, update, busy, onHeld, gone, strip, expired, head, contents = 'result', whitespace: ownWhitespace, onApi, children }: GridShellProps) {
+export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mount, mountKey, sort, onSort, funnels, update, busy, onHeld, gone, empty, strip, expired, head, contents = 'result', whitespace: ownWhitespace, onApi, children }: GridShellProps) {
   const { resultClient, platform, settings } = useWorkbench()
   const values = useServiceSnapshot(settings).values, setting = values['queryResults.grid.whitespace']
   const filterWidth = values['queryResults.grid.filterPopupWidth'], filterHeight = values['queryResults.grid.filterPopupHeight']
@@ -222,7 +224,7 @@ export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mo
       <div ref={scrollRef} className="rg-scroll" tabIndex={-1} />
     </div>
     {children}
-    {gone && <div className="rg-overlay" role="status">{gone}</div>}
+    {(gone ?? empty) && <div className="rg-overlay" role="status">{gone ?? empty}</div>}
     {!gone && status.renderError ? <div className="rg-strip error" role="status">{failed} <button onClick={retry}>Retry</button></div>
       : !gone && (status.tileError && status.expired || expired?.shown) && expired ? <div className="rg-strip error has-action" role="status"><span className="rg-strip-text">{expired.text ?? expiredText}</span>
         <button type="button" className="rg-strip-action" title={expired.title} aria-keyshortcuts={expired.keys} onClick={expired.run}>{expired.icon && <Icon name={expired.icon} />}{expired.label}</button></div>

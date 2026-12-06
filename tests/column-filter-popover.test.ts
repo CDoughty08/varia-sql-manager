@@ -576,4 +576,40 @@ describe('column filter popover', () => {
     expect(view.results.applyColumnFilter).toHaveBeenCalledWith('t', 'e1', 0, { kind: 'all' })
     view.unmount()
   })
+
+  it('preserves leading spaces in search, flushes pending search on Tick only the matches, and never flashes 0 ticked between chained ticks', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const view = fixture()
+      await view.settle()
+      const search = view.dialog().querySelector('input[type="search"]') as HTMLInputElement
+      const setSearch = (value: string) => act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, value)
+        search.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      // Leading-space / space-only char(N) searches are NOT trimmed away.
+      setSearch('  v0')
+      await act(async () => { vi.advanceTimersByTime(200) })
+      await view.settle()
+      expect(view.reads.at(-1)?.o.search).toBe('  v0')
+      // Now type a refined search and click "Tick only the matches" BEFORE the 200 ms debounce fires.
+      setSearch('  v00')
+      runAction(view, 'Tick only the matches (10,000)')
+      await view.settle()
+      // Tick #1 is untick-all, queued ahead of Tick #2 with the flushed search text '  v00' (not stale '  v0').
+      expect(tickCalls(view)).toEqual([{ checked: false, all: true }])
+      // Resolve Tick #1 with checked: 0 — the UI must NOT flash "0 ticked" because Tick #2 is queued behind it.
+      await act(async () => { view.tickRequests.shift()!.resolve({ checked: 0, nullsChecked: true }); await Promise.resolve() })
+      await view.settle()
+      expect(view.dialog().textContent).toContain('10,000 ticked')
+      expect(view.dialog().textContent).not.toContain('. 0 ticked')
+      expect(tickCalls(view)).toEqual([{ checked: false, all: true }, { checked: true, all: true, search: '  v00' }])
+      // Resolve Tick #2 with the authoritative match count (5); hold subsequent block read so the fake read fixture does not overwrite it with 10,000.
+      view.hold(true)
+      await act(async () => { view.tickRequests.shift()!.resolve({ checked: 5, nullsChecked: true }); await Promise.resolve() })
+      await view.settle()
+      expect(view.dialog().textContent).toContain('5 ticked')
+      view.unmount()
+    } finally { vi.useRealTimers() }
+  })
 })

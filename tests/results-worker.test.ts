@@ -868,4 +868,52 @@ describe('results worker core: live relay', () => {
     core.receive({ t: 'page', rid: 2, seq: 1, body: page(64, 64) })
     expect(core.cachedPages).toBe(1)
   })
+
+  it('fails in-flight reads, waiters, prefetches and closes with PORT_CLOSED when the port is replaced', () => {
+    const { core, sent, of } = live()
+    core.handle({ type: 'window', id: 20, key, wires, first: 0, count: 64, colStart: 0, colEnd: 3, maxCellChars: 100, textBudget: 100_000 })
+    core.handle({ type: 'cell', id: 21, key, wires, row: 128, col: 0 })
+    core.handle({ type: 'prefetch', key, wires, first: 256, count: 64 })
+    core.handle({ type: 'close', id: 22, generation: 1, resultIds: [99] })
+    expect(core.pendingReads).toBe(3)
+    const nextSent: PortRequest[] = []
+    core.attach({ postMessage: message => { nextSent.push(message as PortRequest) } })
+    expect(core.pendingReads).toBe(0)
+    const closed = { code: 'PORT_CLOSED', message: 'The results connection is not open. Reload the workbench.' }
+    expect(of(20)).toEqual([{ type: 'error', id: 20, ...closed }])
+    expect(of(21)).toEqual([{ type: 'error', id: 21, ...closed }])
+    expect(of(22)).toEqual([{ type: 'error', id: 22, ...closed }])
+    // No cancels are sent to the new port for rids from the replaced port, and new requests on the new port work cleanly.
+    expect(nextSent).toEqual([])
+    expect(sent.filter(request => request.t === 'cancel')).toEqual([])
+    core.handle({ type: 'window', id: 23, key, wires, first: 0, count: 16, colStart: 0, colEnd: 3, maxCellChars: 100, textBudget: 100_000 })
+    expect(nextSent).toMatchObject([{ t: 'read', firstRow: 0, maxRows: 16 }])
+    expect(core.pendingReads).toBe(1)
+  })
+
+  it('resolves overlapping cached pages and gaps accurately in O(log P)', () => {
+    const { core, window, reads, answer } = fixture({ cachePages: 64 })
+    // Request [0, 300): seed overlapping pages [0, 100), [50, 150), [120, 200) and a contained page [60, 90) that store() drops, plus [250, 300).
+    const firstId = window(0, 300)
+    const rid = reads()[0].rid
+    core.receive({ t: 'page', rid, seq: 1, body: page(0, 100) })
+    core.receive({ t: 'page', rid, seq: 2, body: page(50, 100) })
+    core.receive({ t: 'page', rid, seq: 3, body: page(60, 30) }) // contained in [50, 150)
+    core.receive({ t: 'page', rid, seq: 4, body: page(120, 80) })
+    core.receive({ t: 'page', rid, seq: 5, body: page(250, 50) })
+    core.receive({ t: 'end', rid, ok: true, result: { nextRow: 300, rowsAvailable: 300, complete: true, pages: 5, rows: 300 } })
+    expect(core.cachedPages).toBe(4)
+    // Window stops at the gap [200, 250): covered is 200 rows.
+    const firstAnswer = answer(firstId)
+    expect(firstAnswer?.type === 'window' && firstAnswer.count).toBe(200)
+    // Missing ranges over [0, 350) find exact gaps [200, 250) and [300, 350).
+    window(0, 350)
+    expect(reads().slice(1).map(r => [r.firstRow, r.maxRows])).toEqual([[200, 50], [300, 50]])
+    // Window inside the overlapping region [40, 190) serves directly from cache with no new read.
+    const readsBefore = reads().length
+    const hitId = window(40, 150, { colStart: 0, colEnd: 1 })
+    expect(reads().length).toBe(readsBefore)
+    const hit = answer(hitId)
+    expect(hit?.type === 'window' && hit.count === 150 && hit.text[0] === '40' && hit.text[149] === '189').toBe(true)
+  })
 })

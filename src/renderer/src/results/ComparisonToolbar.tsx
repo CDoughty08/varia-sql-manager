@@ -54,6 +54,8 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
   const menu = useSyncExternalStore(compare.subscribe, () => { const open = compare.getSnapshot().matchMenu; return open?.tabId === tabId && open.key === entry.key ? open.from : undefined })
   // Read as strings, so the toolbar renders again only when they change.
   const pressed = useSyncExternalStore(results.subscribe, () => compare.pressedKinds(tabId, entry.key).join(',')).split(',').filter(Boolean)
+  // A sort or filter being built for this grid holds kind chips off once shown (matching GridShell and ResultsToolbar).
+  const held = useSyncExternalStore(results.operations.subscribe, () => { const op = results.operations.building(tabId, entry.key); return !!op && op.shown })
   const noticeKey = useSyncExternalStore(compare.subscribe, () => { const { notices, refused, dismissed } = compare.getSnapshot(); return `${notices.get(entry.key) ?? ''}|${refused.has(entry.key)}|${[...dismissed.get(entry.key) ?? []].join('|')}` })
   const profile = !!useServiceSnapshot(settings).values['queryResults.grid.columnProfile']
   const ref = useRef<HTMLDivElement>(null), head = useRef<HTMLDivElement>(null)
@@ -104,8 +106,11 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
   const chip = (kind: Exclude<DiffKindName, 'same'>) => {
     const count = info[kind], on = pressed.includes(kind), off = count === 0 && !on
     const name = `${formatCount(count)} ${kind}`
+    const chipTitle = off ? `No ${kind} rows`
+      : held ? `${on ? `Showing ${kind} rows` : `Show only ${kind} rows`} — Waits until the sort or filter being built finishes`
+      : on ? `Showing ${kind} rows: press again to stop` : `Show only ${kind} rows (with the other kinds pressed)`
     return <button key={kind} type="button" className={`rg-compare-chip is-${kind}`} data-control={`chip-${kind}`} data-fold-group="chips" tabIndex={-1} aria-pressed={on} aria-label={name}
-      {...off ? { 'aria-disabled': true, title: `No ${kind} rows` } : { title: on ? `Showing ${kind} rows: press again to stop` : `Show only ${kind} rows (with the other kinds pressed)` }}
+      {...off || held ? { 'aria-disabled': true } : {}} title={chipTitle}
       onClick={() => { if (!off) compare.toggleKind(tabId, entry.key, kind) }}>
       <span className="rg-compare-chip-sign" aria-hidden="true">{chipSigns[kind]}</span><span aria-hidden="true">{formatCount(count)}</span><span className="rg-compare-chip-word" aria-hidden="true"> {kind}</span>
     </button>

@@ -150,8 +150,14 @@ export class ResultsWorkerCore {
   attach(port: PortLike): void {
     if (this.port && this.port !== port) {
       this.endLives(() => true, 'PORT_CLOSED', portClosed)
-      // Main drops answers meant for the old port, so row sizes asked on it would never settle.
-      for (const requests of [this.sizes, this.viewCloses, this.profiles, this.distincts, this.searches, this.identities]) for (const [rid, id] of [...requests]) {
+      for (const waiter of [...this.waiters.values(), ...this.prefetches]) {
+        this.forget(waiter)
+        this.error(waiter.id, 'PORT_CLOSED', portClosed)
+      }
+      for (const read of this.reads.values()) read.cancelled = true
+      this.reads.clear()
+      // Main drops answers meant for the old port, so requests asked on it would never settle.
+      for (const requests of [this.closes, this.sizes, this.viewCloses, this.profiles, this.distincts, this.searches, this.identities]) for (const [rid, id] of [...requests]) {
         requests.delete(rid)
         this.error(id, 'PORT_CLOSED', portClosed)
       }
@@ -922,35 +928,53 @@ export class ResultsWorkerCore {
     this.cache.set(page.id, page)
   }
 
-  /** The cached page holding `row` that reaches furthest (a windowed result's pages may overlap). */
-  private pageAt(result: string, row: number): CachedPage | undefined {
-    const index = this.indexes.get(result)
-    if (!index) return undefined
-    // The last page starting at or before the row, then back through earlier ones that may hold it too.
+  /** Index of the last cached page starting at or before `row`, or -1 when all start after it. */
+  private lastStartingAtOrBefore(index: readonly CachedPage[], row: number): number {
     let low = 0, high = index.length - 1
     while (low <= high) {
       const middle = (low + high) >>> 1
       if (index[middle].firstRow <= row) low = middle + 1
       else high = middle - 1
     }
-    let best: CachedPage | undefined
-    for (let at = high; at >= 0; at--) {
-      const page = index[at]
-      if (page.firstRow + page.rowCount > row && (!best || page.firstRow + page.rowCount > best.firstRow + best.rowCount)) best = page
-    }
-    return best
+    return high
+  }
+
+  /** The cached page holding `row` that reaches furthest (a windowed result's pages may overlap). Because `store` never
+   *  keeps a page contained inside another, both `firstRow` and `firstRow + rowCount` strictly increase across `index`, so
+   *  the last page starting at or before `row` is also the one reaching furthest. */
+  private pageAt(result: string, row: number): CachedPage | undefined {
+    const index = this.indexes.get(result)
+    if (!index || index.length === 0) return undefined
+    const at = this.lastStartingAtOrBefore(index, row)
+    if (at < 0) return undefined
+    const page = index[at]
+    return page.firstRow + page.rowCount > row ? page : undefined
   }
 
   /** Row ranges in [first, end) that no cached page holds. */
   private missing(result: string, first: number, end: number): [number, number][] {
     const gaps: [number, number][] = []
-    const index = this.indexes.get(result) ?? []
+    if (first >= end) return gaps
+    const index = this.indexes.get(result)
+    if (!index || index.length === 0) {
+      gaps.push([first, end])
+      return gaps
+    }
     let row = first
+    const at = this.lastStartingAtOrBefore(index, row)
+    if (at >= 0) {
+      const pageEnd = index[at].firstRow + index[at].rowCount
+      if (pageEnd > row) row = pageEnd
+    }
+    let next = at + 1
     while (row < end) {
-      const page = this.pageAt(result, row)
-      if (page) { row = page.firstRow + page.rowCount; continue }
-      const next = index.find(item => item.firstRow > row)
-      const gapEnd = Math.min(end, next ? next.firstRow : end)
+      while (next < index.length && index[next].firstRow <= row) {
+        const pageEnd = index[next].firstRow + index[next].rowCount
+        if (pageEnd > row) row = pageEnd
+        next++
+      }
+      if (row >= end) break
+      const gapEnd = next < index.length ? Math.min(end, index[next].firstRow) : end
       gaps.push([row, gapEnd])
       row = gapEnd
     }
@@ -959,11 +983,18 @@ export class ResultsWorkerCore {
 
   /** How many rows from `first` are cached without a gap (fewer than asked when the backend had no more rows yet). */
   private covered(result: string, first: number, count: number): number {
+    const index = this.indexes.get(result)
+    if (!index || index.length === 0 || count <= 0) return 0
+    const end = first + count
     let row = first
-    while (row < first + count) {
-      const page = this.pageAt(result, row)
-      if (!page) break
-      row = page.firstRow + page.rowCount
+    const at = this.lastStartingAtOrBefore(index, row)
+    if (at < 0 || index[at].firstRow + index[at].rowCount <= row) return 0
+    row = index[at].firstRow + index[at].rowCount
+    let next = at + 1
+    while (row < end && next < index.length && index[next].firstRow <= row) {
+      const pageEnd = index[next].firstRow + index[next].rowCount
+      if (pageEnd > row) row = pageEnd
+      next++
     }
     return Math.min(count, row - first)
   }
