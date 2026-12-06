@@ -2,12 +2,13 @@
 // Regression checks for PR W3-Residual (stacked on PR #868):
 // H24 (ComparisonToolbar fold cache, single-element ResizeObserver, no aria-pressed/live-region reflows),
 // M19 (GridShell imperative aria-busy coordination without clobbering GridView's streaming aria-busy),
-// M30 (ResultGrid & GridShell narrow useServiceSelector slices for resultsSearch and settings).
+// M30 (ResultGrid, GridShell & ResultsTabs narrow useServiceSelector slices for resultsSearch and settings).
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement, Profiler } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { VariaApi } from '../src/shared/contracts'
 import { EventBus } from '../src/renderer/src/core/events'
+import { gesturesFor } from '../src/renderer/src/core/gestures'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -20,6 +21,7 @@ import { ResultsService, setKey } from '../src/renderer/src/results/ResultsServi
 import { ResultsSearchService } from '../src/renderer/src/results/search'
 import GridShell, { type GridShellBusy } from '../src/renderer/src/grid/GridShell'
 import ResultGrid from '../src/renderer/src/grid/ResultGrid'
+import ResultsTabs, { selectedEntry } from '../src/renderer/src/grid/ResultsTabs'
 import { descriptor, fakeResultClient, summaryOf } from './fixtures/results'
 import { manualTimers } from './fixtures/workbench'
 
@@ -65,6 +67,7 @@ function resultsFixture() {
   const panes = new Box<any>({})
   const workbench = {
     resultClient: client, platform: 'win32', results, highlights, compare, pivot, resultsSearch, settings, documents, queries, panes,
+    gestures: gesturesFor('win32'),
     commands: { execute: vi.fn() },
     keybindings: { subscribe: () => () => {}, getRevision: () => 0, lookup: () => undefined },
     resultVisibility: { track: () => ({ dispose: () => {} }) },
@@ -276,7 +279,7 @@ describe('M19: GridShell coordinates held aria-busy without clobbering GridView 
   })
 })
 
-describe('M30: ResultGrid & GridShell narrow resultsSearch and settings subscriptions', () => {
+describe('M30: ResultGrid, GridShell & ResultsTabs narrow resultsSearch and settings subscriptions', () => {
   it('skips re-rendering ResultGrid and GridShell on unrelated settings and other-tab search, while reacting to relevant updates', () => {
     const f = resultsFixture()
     f.results.begin('t1', 'q1')
@@ -339,5 +342,76 @@ describe('M30: ResultGrid & GridShell narrow resultsSearch and settings subscrip
       })
     })
     expect(renders).toBe(afterShowTypes + 1)
+  })
+
+  it('skips re-rendering ResultsTabs on other-tab search and non-reveal updates, while reacting to t1 reveal changes', () => {
+    const f = resultsFixture()
+    const col = (name: string) => [{ name, dataType: 'int', wire: 'text' as const, nullable: false }]
+    f.results.begin('t1', 'q1')
+    const d1 = descriptor(1, { index: 0, columns: col('alpha') })
+    const d2 = descriptor(2, { index: 1, columns: col('beta') })
+    f.client.emit('q1', { type: 'resultSet.opened', descriptor: d1 })
+    f.client.emit('q1', { type: 'resultSet.opened', descriptor: d2 })
+    void f.results.finish('t1', 'q1', { summary: summaryOf([d1, d2]) })
+    const [one, two] = f.results.getSnapshot().t1.sets.map(set => set.key)
+
+    f.results.begin('t2', 'q2')
+    const d3 = descriptor(3, { index: 0, columns: col('gamma') })
+    f.client.emit('q2', { type: 'resultSet.opened', descriptor: d3 })
+    void f.results.finish('t2', 'q2', { summary: summaryOf([d3]) })
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => root.unmount()); host.remove() })
+
+    let renders = 0
+    const draw = () => {
+      act(() => {
+        root.render(createElement(WorkbenchProvider, {
+          workbench: f.workbench,
+          children: createElement(Profiler, {
+            id: 'rt-m30',
+            onRender: () => { renders++ },
+            children: createElement(ResultsTabs, { tabId: 't1', tab: f.results.getSnapshot().t1 })
+          })
+        }))
+      })
+    }
+    draw()
+    const baseline = renders
+    expect(selectedEntry(f.results.getSnapshot().t1)?.key).toBe(one)
+
+    // 20 search edits and a live column reveal in another tab (t2) -> 0 re-renders of ResultsTabs(t1).
+    for (let i = 0; i < 20; i++) {
+      act(() => { f.resultsSearch.setText('t2', `other_${i}`) })
+    }
+    act(() => {
+      f.resultsSearch.setMode('t2', 'columns')
+      f.resultsSearch.setText('t2', 'gamma')
+    })
+    expect(renders).toBe(baseline)
+
+    // Non-reveal search state updates on t1 itself (focus + debounced values query) -> 0 re-renders of ResultsTabs(t1).
+    act(() => {
+      f.resultsSearch.focus('t1')
+      f.resultsSearch.setText('t1', 'typing')
+    })
+    expect(renders).toBe(baseline)
+
+    // A reveal targeting Result 2 on t1 DOES re-render ResultsTabs(t1) and switches focus to Result 2.
+    act(() => {
+      f.resultsSearch.setMode('t1', 'columns')
+      f.resultsSearch.setText('t1', 'beta')
+    })
+    expect(renders).toBeGreaterThan(baseline)
+    expect(f.results.getSnapshot().t1.focused).toBe(two)
+
+    // After OutputPane re-renders ResultsTabs with Result 2 selected, revealing Result 1 switches focus back.
+    draw()
+    const afterRedraw = renders
+    act(() => { f.resultsSearch.setText('t1', 'alpha') })
+    expect(renders).toBeGreaterThan(afterRedraw)
+    expect(f.results.getSnapshot().t1.focused).toBe(one)
   })
 })
