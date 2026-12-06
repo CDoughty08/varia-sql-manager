@@ -124,7 +124,7 @@ public sealed class MtlsHostServer : IAsyncDisposable
         var options = new SslServerAuthenticationOptions
         {
             ServerCertificate = pairingService.ServerCertificate,
-            EnabledSslProtocols = SslProtocols.Tls13,
+            EnabledSslProtocols = OperatingSystem.IsMacOS() ? SslProtocols.None : SslProtocols.Tls13,
             ClientCertificateRequired = true,
             CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
             ApplicationProtocols = [SslApplicationProtocol.Http2],

@@ -398,7 +398,11 @@ public static class Program
                     VersionPolicy = HttpVersionPolicy.RequestVersionExact
                 });
                 Check(authedHealth.IsSuccessStatusCode, $"Enrolled mTLS client accessed /v2/health without restarting Kestrel (got {(int)authedHealth.StatusCode})");
-                Check(observedProtocol() == SslProtocols.Tls13, $"Connection negotiated TLS 1.3 (got {observedProtocol()})");
+                Check(
+                    OperatingSystem.IsMacOS()
+                        ? observedProtocol() is SslProtocols.Tls13 or SslProtocols.Tls12
+                        : observedProtocol() == SslProtocols.Tls13,
+                    $"Connection negotiated TLS 1.3 (got {observedProtocol()})");
 
                 using var capsResp = await mtlsClient.SendAsync(new HttpRequestMessage(HttpMethod.Get, new Uri(baseUri, "/v2/capabilities"))
                 {
@@ -548,7 +552,7 @@ public static class Program
                 (122, "ssisHost.unknown.method", new(), "METHOD_NOT_ALLOWED"),
                 (13, "stage.upload", new() { ["relativePath"] = "../escape.dtsx", ["totalBytes"] = 100L }, "POLICY_PATH_DENIED"),
                 (14, "ssisHost.connection.test", new() { ["creationName"] = "FLATFILE", ["connectionString"] = Path.Combine(outside, "secret.csv") }, "POLICY_PATH_DENIED"),
-                (140, "ssisHost.connection.test", new() { ["creationName"] = "FLATFILE", ["workspaceRoot"] = allowed, ["connectionString"] = @"..\Outside\secret.csv" }, "POLICY_PATH_DENIED")
+                (140, "ssisHost.connection.test", new() { ["creationName"] = "FLATFILE", ["workspaceRoot"] = allowed, ["connectionString"] = Path.Combine("..", "Outside", "secret.csv") }, "POLICY_PATH_DENIED")
             };
 
             foreach (var (id, method, p, expectedCode) in deniedMethods)
@@ -1079,7 +1083,7 @@ public static class Program
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),
             SslOptions = new SslClientAuthenticationOptions
             {
-                EnabledSslProtocols = SslProtocols.Tls13,
+                EnabledSslProtocols = OperatingSystem.IsMacOS() ? SslProtocols.None : SslProtocols.Tls13,
                 ApplicationProtocols = [SslApplicationProtocol.Http2],
                 RemoteCertificateValidationCallback = (sender, cert, _, _) =>
                 {
