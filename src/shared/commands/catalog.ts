@@ -324,7 +324,7 @@ export const commandCatalog = {
     title: 'Parse', category: 'Query', icon: 'check', keywords: ['syntax', 'validate', 'parseonly', 'check'], methods: ['query.parse'],
     precondition: 'activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer',
     unavailableHint: 'Connect an idle SQL Server query to parse its T-SQL syntax.',
-    keybindings: [{ key: 'mod+f5', when: 'editorFocus || queryBarFocus' }],
+    keybindings: [{ win: 'ctrl+f5', linux: 'ctrl+f5', mac: 'alt+mod+f5', when: 'editorFocus || queryBarFocus' }],
     menus: [{ menu: 'query', group: '1_execute', order: 3, mnemonic: 'p' }, { menu: 'editor.context', group: '2_execute', order: 3, mnemonic: 'r' }]
   },
   'query.includeActualPlan': {

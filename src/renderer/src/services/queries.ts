@@ -970,7 +970,7 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     const revision = this.documents.revision(tabId)
     this.sources.set(tabId, { queryId: requestId, revision })
     this.update(tabId, { ...previous, running: { queryId: requestId, connectionId, startedAt: this.now(), kind: 'parse' }, error: undefined })
-    this.results.begin(tabId, requestId)
+    this.results.begin(tabId, requestId, undefined, { parseOnly: true })
     this.events.emit({ type: 'query.outputSelected', tabId, view: 'messages' })
     let result: QueryParseResult | undefined, error: string | undefined, code: ErrorCode | undefined
     try {

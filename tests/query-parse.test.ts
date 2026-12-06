@@ -9,6 +9,9 @@ import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import QueryBar from '../src/renderer/src/QueryBar'
 import { messageTail } from '../src/renderer/src/results/MessagesView'
+import { queryStatusModel } from '../src/renderer/src/results/query-status'
+import { runSummary } from '../src/renderer/src/results/status'
+import { defaultSettings } from '../src/shared/settings/catalog'
 import { EditorStatusService } from '../src/renderer/src/services/editor-status'
 import { ConnectionTargetService } from '../src/renderer/src/services/connection-targets'
 import { TargetService } from '../src/renderer/src/services/targets'
@@ -20,7 +23,7 @@ vi.mock('react', async original => {
 })
 
 const cleanups: (() => void)[] = []
-afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()) })
+afterEach(() => { vi.useRealTimers(); cleanups.splice(0).forEach(cleanup => cleanup()) })
 
 const validRequest = {
   connectionId: crypto.randomUUID(),
@@ -100,11 +103,11 @@ describe('query.parse command, service, and QueryBar', () => {
     return { ...value, targets, registry, render, editorStatus }
   }
 
-  it('registers Ctrl+F5 / Cmd+F5 on SQL Server only and shows Parse in QueryBar', () => {
+  it('registers Ctrl+F5 / Option+Cmd+F5 on SQL Server only and shows Parse in QueryBar', () => {
     const descriptor = commandDescriptor('query.parse')
     expect(descriptor.title).toBe('Parse')
     expect(descriptor.icon).toBe('check')
-    expect(descriptor.keybindings).toEqual([{ key: 'mod+f5', when: 'editorFocus || queryBarFocus' }])
+    expect(descriptor.keybindings).toEqual([{ win: 'ctrl+f5', linux: 'ctrl+f5', mac: 'alt+mod+f5', when: 'editorFocus || queryBarFocus' }])
     expect(descriptor.providers).toBeUndefined()
 
     const { connections, documents, render } = setup('win32')
@@ -121,6 +124,7 @@ describe('query.parse command, service, and QueryBar', () => {
   })
 
   it('runs Parse on the active selection, shows Commands completed successfully., and keeps the tab session untouched', async () => {
+    vi.useFakeTimers()
     const { api, connections, documents, queries, results, commands } = setup('win32')
     connections.add(connectionInfo('sql-1'), connectionOptions)
     const tab = documents.create('query.sql', 'SELECT 1\nSELECT 2\nSELECT 3', 'AppData', 'sql-1')
@@ -143,12 +147,33 @@ describe('query.parse command, service, and QueryBar', () => {
       sql: 'SELECT 2\nSELECT 3',
       startLine: 2
     }))
+    vi.advanceTimersByTime(350)
     const tabResults = results.getSnapshot()[tab.id]
     expect(tabResults?.status).toBe('completed')
+    expect(tabResults?.parseOnly).toBe(true)
     expect(tabResults?.view).toBe('messages')
     expect(tabResults?.messages).toEqual([{ text: 'Commands completed successfully.', kind: 'info' }])
     expect(tabResults?.parseSummary).toEqual({ elapsedMs: 4, completedAt: okParseResult.completedAt })
+    expect(tabResults?.announcement).toBe('Query parsed successfully.')
     expect(messageTail(tabResults!)).toEqual(['', 'Completion time: ' + okParseResult.completedAt])
+    expect(runSummary({ status: tabResults!.status, elapsedMs: 4, rows: 0, completedBatches: 1, totalBatches: 1, completedAt: okParseResult.completedAt, parseOnly: tabResults!.parseOnly })).toEqual({
+      tone: 'success',
+      icon: 'pass',
+      outcome: 'Parsed',
+      facts: ['0.004 s', '04:00:00'],
+      sentence: 'Query parsed successfully. · 00:00:00'
+    })
+    const status = queryStatusModel({
+      connection: { server: 'sql-1' },
+      database: 'AppData',
+      run: tabResults!,
+      running: false,
+      now: tabResults!.startedAt + 12_000,
+      settings: defaultSettings
+    })
+    expect(status.text).toBe('Query parsed successfully.')
+    expect(status.segments.find(segment => segment.key === 'rows')).toBeUndefined()
+    expect(status.segments.find(segment => segment.key === 'time')?.text).toBe('00:00:00')
     expect(queries.getSnapshot()[tab.id]?.session).toEqual(sessionBefore)
     expect(queries.getSnapshot()[tab.id]?.running).toBeUndefined()
   })
@@ -183,7 +208,8 @@ describe('query.parse command, service, and QueryBar', () => {
     expect(queries.sourceLine(tab.id, tabResults.queryId, 3)).toBeUndefined()
   })
 
-  it('cancels an in-flight parse via query.cancel and refuses BigQuery tabs', async () => {
+  it('maps cancelled and timed-out parses to cancelled/timedOut with parse-specific wording and refuses BigQuery tabs', async () => {
+    vi.useFakeTimers()
     const { api, connections, documents, queries, results, commands } = setup('win32')
     connections.add(connectionInfo('sql-1'), connectionOptions)
     connections.add({ ...connectionInfo('bq-1'), providerId: 'bigquery' }, { provider: 'bigquery', project: 'p1', authentication: 'gcloud' })
@@ -201,6 +227,16 @@ describe('query.parse command, service, and QueryBar', () => {
     expect(running?.kind).toBe('parse')
     expect(commands.isEnabled('query.cancel')).toBe(true)
 
+    // While parsing, status surfaces say Parsing rather than Executing.
+    const whileRunning = results.getSnapshot()[sqlTab.id]!
+    expect(whileRunning.parseOnly).toBe(true)
+    expect(runSummary({ status: 'running', elapsedMs: 1200, rows: 0, completedBatches: 0, totalBatches: 0, parseOnly: true })).toMatchObject({
+      outcome: 'Parsing',
+      facts: ['00:00:01'],
+      sentence: 'Parsing query… · 00:00:01'
+    })
+    expect(queryStatusModel({ connection: { server: 'sql-1' }, database: 'master', run: whileRunning, running: true, now: whileRunning.startedAt + 1000, settings: defaultSettings }).text).toBe('Parsing query…')
+
     // prepareSessions treats an in-flight isolated parse like an isolated estimate (never prompts as an executing transaction,
     // still checks the tab's real session, and puts the parse request into `stopping`).
     api.querySessionState.mockResolvedValueOnce({ ok: true, value: { transactionCount: 0, checked: true } })
@@ -212,7 +248,20 @@ describe('query.parse command, service, and QueryBar', () => {
     settle({ ok: false, error: 'Parse was cancelled. No submitted SQL was executed.', code: 'CANCELLED' })
     await pending
 
+    vi.advanceTimersByTime(350)
     expect(queries.getSnapshot()[sqlTab.id]?.running).toBeUndefined()
-    expect(results.getSnapshot()[sqlTab.id]?.messages[0]?.text).toBe('Parse was cancelled. No submitted SQL was executed.')
+    const cancelledTab = results.getSnapshot()[sqlTab.id]!
+    expect(cancelledTab.status).toBe('cancelled')
+    expect(cancelledTab.announcement).toBe('Parse was cancelled.')
+    expect(cancelledTab.messages[0]?.text).toBe('Parse was cancelled. No submitted SQL was executed.')
+
+    // Timeout maps to 'timedOut' with parse-specific announcement and status wording.
+    api.parseQuery.mockResolvedValueOnce({ ok: false, error: 'Parse exceeded its 30-second limit. No submitted SQL was executed.', code: 'TIMEOUT' })
+    await queries.parse(sqlTab.id)
+    vi.advanceTimersByTime(350)
+    const timedOutTab = results.getSnapshot()[sqlTab.id]!
+    expect(timedOutTab.status).toBe('timedOut')
+    expect(timedOutTab.announcement).toBe('Parse timed out.')
+    expect(queryStatusModel({ connection: { server: 'sql-1' }, database: 'master', run: timedOutTab, running: false, now: timedOutTab.startedAt + 30_000, settings: defaultSettings }).text).toBe('Parse timed out.')
   })
 })

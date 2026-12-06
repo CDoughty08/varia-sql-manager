@@ -60,6 +60,8 @@ export interface MultiRunState {
 export interface BeginRunOptions {
   readonly bare?: boolean
   readonly discard?: boolean
+  /** True for `query.parse` (`SET PARSEONLY ON`): status surfaces and announcements say parsing/parsed, never executed. */
+  readonly parseOnly?: boolean
   readonly onJob?: (job: Extract<QueryEvent, { type: 'query.job' }>) => void
   readonly multi?: {
     readonly mode: MultiQueryMode

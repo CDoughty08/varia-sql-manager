@@ -32,7 +32,7 @@ internal sealed partial class SqlService
             try
             {
                 await Open(connection, cancellation.Token);
-                return await ParseCapture.ReadAsync(connection, batches, args.StartLine, cancellation.Token);
+                return await ParseCapture.ReadAsync(connection, batches, args.StartLine, args.Database, cancellation.Token);
             }
             catch (SqlException error) when (!cancellation.IsCancellationRequested)
             {

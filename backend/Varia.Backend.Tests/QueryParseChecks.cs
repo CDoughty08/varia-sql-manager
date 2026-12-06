@@ -24,6 +24,13 @@ internal static class QueryParseChecks
             catch (RequestException error) { check(error.Code == "INVALID_SCRIPT" && error.Message.Contains("Line "), "parse guard refuses PARSEONLY with mapped line: " + sql); }
         }
 
+        // Exact token line inside a multi-line batch (with selection startLine and multi-line comments/strings).
+        try { ParseScript.Parse("SELECT 1;\n-- comment\nSET PARSEONLY OFF", 10); check(false, "multiline parse guard"); }
+        catch (RequestException error) { check(error.Code == "INVALID_SCRIPT" && error.Message.StartsWith("Line 12:", StringComparison.Ordinal), "parse guard maps exact token line inside multi-line batch: " + error.Message); }
+
+        try { ParseScript.Parse("SELECT 'a\nb';\n/* line 3\nline 4 */\nSET PARSEONLY OFF", 5); check(false, "multiline comment/string parse guard"); }
+        catch (RequestException error) { check(error.Code == "INVALID_SCRIPT" && error.Message.StartsWith("Line 9:", StringComparison.Ordinal), "parse guard tracks line breaks through strings and block comments: " + error.Message); }
+
         var safe = ParseScript.Parse("SELECT 'SET PARSEONLY OFF', N'PARSEONLY'; -- SET PARSEONLY OFF\n/* /* nested */ SET PARSEONLY OFF */\nGO 3\nSELECT 2;", 5);
         check(safe.Count == 2 && safe[0].StartLine == 1 && safe[0].RepeatCount == 3 && safe[1].StartLine == 4,
             "parse guard allows PARSEONLY in strings and nested comments and preserves GO batch start lines");

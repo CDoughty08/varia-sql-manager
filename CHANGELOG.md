@@ -35,7 +35,7 @@
 
 #### Queries
 
-- **Parse T-SQL syntax without executing (`Ctrl+F5` / `⌘F5`):** Added **Query › Parse** (also in the query toolbar and editor context menu) for SQL Server tabs, validating the selection or full script through SQL Server under `SET PARSEONLY ON` on an isolated non-pooled connection without mutating data or touching the tab's session or open transactions, with mapped line numbers and **Go to line** links in Messages.
+- **Parse T-SQL syntax without executing (`Ctrl+F5` / `⌥⌘F5`):** Added **Query › Parse** (also in the query toolbar and editor context menu) for SQL Server tabs, validating the selection or full script through SQL Server under `SET PARSEONLY ON` on an isolated non-pooled connection without mutating data or touching the tab's session or open transactions, with mapped line numbers and **Go to line** links in Messages.
 
 ### Changes to everyday use
 

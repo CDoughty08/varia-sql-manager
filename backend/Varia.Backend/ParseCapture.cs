@@ -11,7 +11,7 @@ namespace Varia.Backend;
 /// every batch before connecting; strings and nested comments are data.</summary>
 internal static class ParseScript
 {
-    private sealed record Token(string Value, bool Word, bool Identifier = false);
+    private sealed record Token(string Value, bool Word, int Line, bool Identifier = false);
 
     public static List<SqlBatch> Parse(string sql, int startLine)
     {
@@ -22,7 +22,7 @@ internal static class ParseScript
             {
                 if ((token.Word || token.Identifier) && token.Value.Equals("PARSEONLY", StringComparison.OrdinalIgnoreCase))
                     throw new RequestException("INVALID_SCRIPT",
-                        $"Line {startLine + batch.StartLine - 1}: Remove SET PARSEONLY statements before running Parse. No submitted SQL was executed.");
+                        $"Line {(long)startLine + batch.StartLine + token.Line - 2}: Remove SET PARSEONLY statements before running Parse. No submitted SQL was executed.");
             }
         }
         return batches;
@@ -31,9 +31,26 @@ internal static class ParseScript
     private static List<Token> Tokens(string sql)
     {
         var tokens = new List<Token>();
+        var line = 1;
+        void AdvanceLineBreak(ref int index)
+        {
+            if (sql[index] == '\r')
+            {
+                index++;
+                if (index < sql.Length && sql[index] == '\n') index++;
+                line++;
+            }
+            else if (sql[index] == '\n')
+            {
+                index++;
+                line++;
+            }
+        }
+
         for (var i = 0; i < sql.Length;)
         {
             var c = sql[i];
+            if (c is '\r' or '\n') { AdvanceLineBreak(ref i); continue; }
             if (char.IsWhiteSpace(c)) { i++; continue; }
             if (c == '-' && i + 1 < sql.Length && sql[i + 1] == '-')
             { while (i < sql.Length && sql[i] is not ('\r' or '\n')) i++; continue; }
@@ -43,7 +60,8 @@ internal static class ParseScript
                 var depth = 1;
                 while (i < sql.Length && depth > 0)
                 {
-                    if (i + 1 < sql.Length && sql[i] == '/' && sql[i + 1] == '*') { depth++; i += 2; }
+                    if (sql[i] is '\r' or '\n') AdvanceLineBreak(ref i);
+                    else if (i + 1 < sql.Length && sql[i] == '/' && sql[i + 1] == '*') { depth++; i += 2; }
                     else if (i + 1 < sql.Length && sql[i] == '*' && sql[i + 1] == '/') { depth--; i += 2; }
                     else i++;
                 }
@@ -51,11 +69,19 @@ internal static class ParseScript
             }
             if (c is '\'' or '"' or '[')
             {
+                var tokenLine = line;
                 var closing = c == '[' ? ']' : c;
                 var value = new StringBuilder();
                 i++;
                 while (i < sql.Length)
                 {
+                    if (sql[i] is '\r' or '\n')
+                    {
+                        var start = i;
+                        AdvanceLineBreak(ref i);
+                        value.Append(sql, start, i - start);
+                        continue;
+                    }
                     var next = sql[i++];
                     if (next == closing)
                     {
@@ -64,16 +90,17 @@ internal static class ParseScript
                     }
                     value.Append(next);
                 }
-                tokens.Add(new(value.ToString(), false, c != '\''));
+                tokens.Add(new(value.ToString(), false, tokenLine, c != '\''));
                 continue;
             }
             if (char.IsLetterOrDigit(c) || c is '_' or '@' or '#' or '$')
             {
+                var tokenLine = line;
                 var first = i++;
                 while (i < sql.Length && (char.IsLetterOrDigit(sql[i]) || sql[i] is '_' or '@' or '#' or '$')) i++;
-                tokens.Add(new(sql[first..i], true));
+                tokens.Add(new(sql[first..i], true, tokenLine));
             }
-            else { tokens.Add(new(c.ToString(), false)); i++; }
+            else { tokens.Add(new(c.ToString(), false, line)); i++; }
         }
         return tokens;
     }
@@ -86,7 +113,7 @@ internal static class ParseCapture
     internal static readonly TimeSpan Budget = TimeSpan.FromSeconds(30);
     internal const string SuccessMessage = "Commands completed successfully.";
 
-    public static async Task<QueryParseResult> ReadAsync(SqlConnection connection, List<SqlBatch> batches, int startLine, CancellationToken token)
+    public static async Task<QueryParseResult> ReadAsync(SqlConnection connection, List<SqlBatch> batches, int startLine, string fallbackDatabase, CancellationToken token)
     {
         var watch = Stopwatch.StartNew();
         var messages = new QueryMessages();
@@ -209,7 +236,8 @@ internal static class ParseCapture
         }
         var status = failedEarly ? "failed" : raised > 0 ? "completedWithErrors" : "completed";
         var completedAt = DateTimeOffset.Now.ToString("yyyy-MM-ddTHH:mm:ss.fffffffzzz", CultureInfo.InvariantCulture);
-        return new QueryParseResult(status, snapshot, messages.Truncated, completedBatches, batches.Count, watch.ElapsedMilliseconds, completedAt, connection.Database);
+        var database = string.IsNullOrEmpty(connection.Database) ? fallbackDatabase : connection.Database;
+        return new QueryParseResult(status, snapshot, messages.Truncated, completedBatches, batches.Count, watch.ElapsedMilliseconds, completedAt, database);
     }
 
     private static async Task RunControlAsync(SqlConnection connection, string sql, CancellationToken token)

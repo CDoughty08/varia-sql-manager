@@ -41,15 +41,28 @@ export const statusLeads: Readonly<Record<Exclude<StatusKind, 'lost'>, string>> 
   // BigQuery (docs/bigquery.md, Re-attaching to jobs): Leave it running, and a later re-attach taking the job over.
   detached: 'Query left running in BigQuery.', superseded: 'Query was re-attached elsewhere.'
 }
+/** Parse-only wording (`query.parse`, SET PARSEONLY ON): never claims SQL was executed. */
+export const parseStatusLeads: Readonly<Record<Exclude<StatusKind, 'lost'>, string>> = {
+  running: 'Parsing query…', completed: 'Query parsed successfully.', completedWithErrors: 'Parse completed with errors.', failed: 'Parse failed.',
+  cancelled: 'Parse was cancelled.', timedOut: 'Parse timed out.', closed: 'Query parsed successfully.',
+  detached: 'Parse was cancelled.', superseded: 'Parse was cancelled.'
+}
 /** The status line: "Executing query… · 00:00:03 · 1,234 rows", with " · 2/3 batches" when the script has several. */
-export function statusSentence(o: { status: StatusKind; elapsedMs: number; rows: number; completedBatches: number; totalBatches: number }): string {
-  if (o.status === 'lost') return 'The SQL backend stopped while this query was running.'
-  const text = `${statusLeads[o.status]} · ${formatElapsed(o.elapsedMs)} · ${formatCount(o.rows)} ${plural(o.rows, 'row')}`
+export function statusSentence(o: { status: StatusKind; elapsedMs: number; rows: number; completedBatches: number; totalBatches: number; parseOnly?: boolean }): string {
+  if (o.status === 'lost') return o.parseOnly ? 'The SQL backend stopped while this query was parsing.' : 'The SQL backend stopped while this query was running.'
+  const lead = o.parseOnly ? parseStatusLeads[o.status] : statusLeads[o.status]
+  const text = o.parseOnly
+    ? `${lead} · ${formatElapsed(o.elapsedMs)}`
+    : `${lead} · ${formatElapsed(o.elapsedMs)} · ${formatCount(o.rows)} ${plural(o.rows, 'row')}`
   return o.totalBatches > 1 ? `${text} · ${o.completedBatches}/${o.totalBatches} batches` : text
 }
 
 /** What the live region says when a run ends. */
-export function completionSentence(status: StatusKind, sets: number, rows: number): string {
+export function completionSentence(status: StatusKind, sets: number, rows: number, parseOnly = false): string {
+  if (parseOnly) {
+    if (status === 'lost') return 'The SQL backend stopped while this query was parsing.'
+    return parseStatusLeads[status === 'running' ? 'failed' : status]
+  }
   if (status === 'completed' || status === 'completedWithErrors') return `${statusLeads[status]} ${formatCount(sets)} result ${plural(sets, 'set')}, ${formatCount(rows)} ${plural(rows, 'row')}.`
   if (status === 'lost') return 'The SQL backend stopped while this query was running.'
   return statusLeads[status === 'running' ? 'failed' : status]
@@ -69,6 +82,9 @@ export function timeOfDay(completedAt: string | undefined): string {
 const outcomes: Readonly<Record<Exclude<StatusKind, 'lost' | 'closed'>, string>> = {
   running: 'Executing', completed: 'Completed', completedWithErrors: 'Completed with errors', failed: 'Failed', cancelled: 'Cancelled', timedOut: 'Timed out', detached: 'Left running', superseded: 'Re-attached elsewhere'
 }
+const parseOutcomes: Readonly<Record<Exclude<StatusKind, 'lost' | 'closed'>, string>> = {
+  running: 'Parsing', completed: 'Parsed', completedWithErrors: 'Parsed with errors', failed: 'Parse failed', cancelled: 'Cancelled', timedOut: 'Timed out', detached: 'Cancelled', superseded: 'Cancelled'
+}
 export type RunTone = 'running' | 'success' | 'warning' | 'error'
 export type RunIcon = 'loading' | 'pass' | 'warning' | 'error' | 'debug-stop' | 'watch'
 const tones: Readonly<Record<Exclude<StatusKind, 'lost' | 'closed'>, readonly [RunTone, RunIcon]>> = {
@@ -85,18 +101,20 @@ export const endedStatus = (status: StatusKind, closedFrom?: Exclude<StatusKind,
  * how long it took (hh:mm:ss, ticking, while it runs) and when it ended. Results closed to free memory keep how the run
  * ended (`closedFrom`); a run the backend lost says only that, closed or not.
  */
-export function runSummary(o: { status: StatusKind; closedFrom?: Exclude<StatusKind, 'running' | 'closed'>; elapsedMs: number; rows: number; completedBatches: number; totalBatches: number; completedAt?: string; bytesProcessed?: number; prices?: boolean }): RunSummary {
+export function runSummary(o: { status: StatusKind; closedFrom?: Exclude<StatusKind, 'running' | 'closed'>; elapsedMs: number; rows: number; completedBatches: number; totalBatches: number; completedAt?: string; bytesProcessed?: number; prices?: boolean; parseOnly?: boolean }): RunSummary {
   const status = endedStatus(o.status, o.closedFrom)
-  const sentence = statusSentence({ status, elapsedMs: o.elapsedMs, rows: o.rows, completedBatches: o.completedBatches, totalBatches: o.totalBatches })
+  const sentence = statusSentence({ status, elapsedMs: o.elapsedMs, rows: o.rows, completedBatches: o.completedBatches, totalBatches: o.totalBatches, parseOnly: o.parseOnly })
   if (status === 'lost') return { tone: 'error', icon: 'error', outcome: sentence, facts: [], sentence }
   const running = status === 'running', [tone, icon] = tones[status]
-  const facts = [`${formatCount(o.rows)} ${plural(o.rows, 'row')}`, running ? formatElapsed(o.elapsedMs) : formatDuration(o.elapsedMs)]
+  const facts = o.parseOnly
+    ? [running ? formatElapsed(o.elapsedMs) : formatDuration(o.elapsedMs)]
+    : [`${formatCount(o.rows)} ${plural(o.rows, 'row')}`, running ? formatElapsed(o.elapsedMs) : formatDuration(o.elapsedMs)]
   // A BigQuery job's bytes processed and their on-demand price, beside the row count (docs/bigquery.md, Cost).
-  if (o.bytesProcessed !== undefined) facts.splice(1, 0, processedFact(o.bytesProcessed, o.prices !== false))
+  if (!o.parseOnly && o.bytesProcessed !== undefined) facts.splice(1, 0, processedFact(o.bytesProcessed, o.prices !== false))
   const time = running ? '' : timeOfDay(o.completedAt)
   if (time) facts.push(time)
   if (o.totalBatches > 1) facts.push(`${o.completedBatches}/${o.totalBatches} batches`)
-  return { tone, icon, outcome: outcomes[status], facts, sentence }
+  return { tone, icon, outcome: o.parseOnly ? parseOutcomes[status] : outcomes[status], facts, sentence }
 }
 
 /**
