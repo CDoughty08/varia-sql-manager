@@ -334,3 +334,54 @@ it('lowers the effective resolution to the device drawing-buffer limit and falls
     expect(failed).toHaveBeenCalledTimes(2)
   } finally { gpu.limit = gpu.allocatable = 0; canvas.dispose(); frames.mockRestore(); media.mockRestore(); pixelRatio.mockRestore() }
 })
+
+it('swaps layouts in place via setLayout without tearing down Pixi or losing camera, and refreshes overview and hover state', async () => {
+  const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+  const root = document.createElement('div')
+  Object.defineProperty(root, 'clientWidth', { value: 1200 }); Object.defineProperty(root, 'clientHeight', { value: 800 })
+  const makeStatement = (id: string, op: string): PlanStatement => ({
+    id, text: '', type: 'SELECT', estimatedCost: null, warnings: [],
+    nodes: [{ id: `${id}:0`, parentId: null, nodeId: '0', physicalOp: op, logicalOp: op, object: '', warnings: [], properties: [],
+      estimatedRows: 1, actualRows: null, estimatedCost: null, elapsedMs: null, cpuMs: null, executions: null }]
+  })
+  const firstStatement = makeStatement('s1', 'Index Scan')
+  const secondStatement = makeStatement('s2', 'Hash Match')
+  const layout1 = layoutPlans([firstStatement])
+  const layout2 = layoutPlans([firstStatement, secondStatement])
+  const hovered = vi.fn()
+  const canvas = new PlanCanvas({ root, statements: [firstStatement], layout: layout1, camera: { x: 12, y: 24, scale: 1 },
+    colors: { background: '#000000', card: '#000000', text: '#ffffff', muted: '#aaaaaa', border: '#777777', accent: '#8888ff', warning: '#ffff00' },
+    minimap: true, select() {}, cameraChanged() {}, hover: hovered, failed: () => { throw new Error('Canvas initialization failed') } })
+  const rendering = canvas as unknown as {
+    draw(): void; hovered?: unknown; overviewDirty: boolean
+    pool: { active: Map<string, { text: string }> }
+    app: { destroy: ReturnType<typeof vi.fn> }
+  }
+  const destroySpy = vi.spyOn(rendering.app, 'destroy')
+  try {
+    await Promise.resolve()
+    rendering.draw()
+    expect(rendering.overviewDirty).toBe(false)
+    expect(rendering.pool.active.has('s1:0:op')).toBe(true)
+    expect(rendering.pool.active.has('s2:0:op')).toBe(false)
+
+    // Hover the first operator (stays at the same position when a second statement appends below it).
+    rendering.hovered = layout1.nodes[0]
+    canvas.setLayout(layout2, [firstStatement, secondStatement])
+    expect(destroySpy).not.toHaveBeenCalled()
+    expect(canvas.getCamera()).toEqual({ x: 12, y: 24, scale: 1 })
+    expect(rendering.overviewDirty).toBe(true)
+    expect(rendering.hovered).toEqual(layout2.nodes[0])
+    expect(hovered).not.toHaveBeenCalledWith(undefined)
+
+    rendering.draw()
+    expect(rendering.pool.active.has('s1:0:op')).toBe(true)
+    expect(rendering.pool.active.has('s2:0:op')).toBe(true)
+
+    // Removing the hovered operator from the layout dismisses hover cleanly.
+    const layoutOnlySecond = layoutPlans([secondStatement])
+    canvas.setLayout(layoutOnlySecond, [secondStatement])
+    expect(rendering.hovered).toBeUndefined()
+    expect(hovered).toHaveBeenCalledWith(undefined)
+  } finally { canvas.dispose(); frames.mockRestore() }
+})

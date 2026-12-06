@@ -373,4 +373,65 @@ describe('highlights', () => {
     expect(results.getSnapshot().t1.sets[0].handle.getSnapshot()).toMatchObject({ state: 'complete', residence: 'remote' })
     expect(highlights.canHighlight('t1', keyAt(results, 't1', 0))).toBe(false)
   })
+
+  it('resolves selection rows against the drawn view and pins it across a concurrent viewShown swap while pre-computing the incoming sort', async () => {
+    const { results, highlights, run, shown } = fixture()
+    const base = run(1, 5)
+    const key = keyAt(results, 't1', 0)
+
+    const makeView = (viewId: number, idsByRow: number[]) => ({
+      ...base,
+      viewId,
+      base,
+      rows: idsByRow.length,
+      baseRows: idsByRow.length,
+      complete: true,
+      approximate: false,
+      keys: [],
+      filters: [],
+      rowIds: vi.fn<ResultView['rowIds']>(async (first, count) => ({ firstRow: first, rows: idsByRow.length, ids: idsByRow.slice(first, first + count) })),
+      findRows: vi.fn<ResultView['findRows']>(async ids => {
+        const positions: number[] = [], marks: number[] = []
+        idsByRow.forEach((id, pos) => { const idx = ids.indexOf(id); if (idx >= 0) { positions.push(pos); marks.push(idx) } })
+        return { positions, marks, truncated: false, rows: idsByRow.length }
+      }),
+      close: vi.fn<ResultView['close']>(async () => {})
+    })
+
+    // Grid draws viewA ([40, 30, 20, 10, 0]); viewB ([0, 10, 20, 30, 40]) is built but not swapped in yet.
+    const viewA = makeView(1, [40, 30, 20, 10, 0])
+    const viewB = makeView(2, [0, 10, 20, 30, 40])
+    base.sort.mockResolvedValueOnce(viewA)
+    results.sortBy('t1', key, 0, 'descending')
+    await settle()
+    results.viewShown('t1', key, viewA)
+
+    base.sort.mockResolvedValueOnce(viewB)
+    results.sortBy('t1', key, 0, 'ascending')
+    await settle()
+    expect(results.sortOf('t1', key)?.view).toBe(viewB)
+    expect(results.drawnViewOf('t1', key)).toBe(viewA)
+
+    // Hold viewA's rowIds open while viewShown switches the grid to viewB.
+    let resolveIds!: (value: { firstRow: number; rows: number; ids: number[] }) => void
+    viewA.rowIds.mockReturnValueOnce(new Promise(resolve => { resolveIds = resolve }))
+    results.setSelection('t1', key, rows(key, 0, 0))
+    const marking = highlights.highlight('t1', key, 2)
+    await settle()
+    expect(viewA.rowIds).toHaveBeenCalledWith(0, 1, expect.any(AbortSignal))
+    expect(viewB.rowIds).not.toHaveBeenCalled()
+
+    // Swapping to viewB mid-read must keep viewA pinned until rowIds resolves.
+    results.viewShown('t1', key, viewB)
+    expect(viewA.close).not.toHaveBeenCalled()
+
+    resolveIds({ firstRow: 0, rows: 5, ids: [40] })
+    await marking
+    await settle()
+    expect(viewA.close).toHaveBeenCalledTimes(1)
+    // Refresh pre-computed highlights for viewB where id 40 sits at row 4.
+    const viewBRows = shown()?.rows.find(item => item.handle === viewB)
+    expect(viewBRows && [...viewBRows.positions]).toEqual([4])
+    expect(viewBRows && [...viewBRows.colors]).toEqual([2])
+  })
 })

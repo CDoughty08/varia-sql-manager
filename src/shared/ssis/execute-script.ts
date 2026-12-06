@@ -150,9 +150,14 @@ function decimalSqlType(value: string): string {
   return `decimal(38, ${scale})`
 }
 
+/** Unquoted placeholder so a script with sensitive values fails to parse if run unedited (matches <password>/<secret>). */
+export const sensitiveValuePlaceholder = '<sensitive value>'
+/** Header prepended to Execute Package scripts that contain any sensitive parameter or property override. */
+export const sensitiveScriptHeader = '/* Varia leaves sensitive values out of scripts. Replace <sensitive value> with the value before running this script. */'
+
 /** Emits a DECLARE statement when a typed sql_variant value is needed: T-SQL EXEC cannot take CONVERT(...) inline. */
 function parameterBinding(varName: string, dataType: string, value: string, sensitive?: boolean): { readonly decl?: string; readonly expr: string } {
-  if (sensitive) return { expr: "N'/* sensitive value — enter before running */'" }
+  if (sensitive) return { expr: sensitiveValuePlaceholder }
   const lower = dataType.toLowerCase()
   if (lower === 'boolean') return { decl: `DECLARE ${varName} bit = ${/^(true|1)$/i.test(value.trim()) ? 1 : 0};`, expr: varName }
   if (lower === 'byte') return { decl: `DECLARE ${varName} tinyint = ${safeInt(value || '0')};`, expr: varName }
@@ -173,7 +178,9 @@ function parameterBinding(varName: string, dataType: string, value: string, sens
  */
 export function buildExecutePackageScript(action: SsisExecutePackage): string {
   const db = `[${catalogDatabase}]`
+  const hasSensitive = action.parameters.some(param => param.sensitive) || action.propertyOverrides.some(override => override.sensitive)
   const lines: string[] = [
+    ...hasSensitive ? [sensitiveScriptHeader] : [],
     'DECLARE @execution_id bigint;',
     `EXEC ${db}.[catalog].[create_execution]`,
     `    @folder_name = ${sqlLiteral(action.folder)},`,
@@ -230,7 +237,7 @@ export function buildExecutePackageScript(action: SsisExecutePackage): string {
   }
 
   for (const override of action.propertyOverrides) {
-    const valueSql = override.sensitive ? "N'/* sensitive value — enter before running */'" : sqlLiteral(override.value)
+    const valueSql = override.sensitive ? sensitiveValuePlaceholder : sqlLiteral(override.value)
     lines.push(
       `EXEC ${db}.[catalog].[set_execution_property_override_value] @execution_id, @property_path = ${sqlLiteral(override.path)}, @property_value = ${valueSql}, @sensitive = ${override.sensitive ? 1 : 0};`
     )

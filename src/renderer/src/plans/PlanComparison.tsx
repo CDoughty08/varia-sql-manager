@@ -3,7 +3,7 @@ import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { comparisonChoices, snapshotInput, documentInput, type ComparisonInput } from './comparison-inputs'
 import type { ComparisonIndex } from './comparison.worker'
 import ComparisonDetails from './ComparisonDetails'
-import PlanViewer from './PlanViewer'
+import PlanViewer, { type PlanViewerHandle } from './PlanViewer'
 import type { Camera } from './geometry'
 import { loadPlanSources, type SourceStatement } from './sources'
 import './comparison.css'
@@ -29,11 +29,14 @@ export default function PlanComparison({ initialSnapshot, initialDocument, activ
   const [error, setError] = useState('')
   const [linked, setLinked] = useState(true)
   const [selected, setSelected] = useState<[string, string]>(['', ''])
-  const [cameras, setCameras] = useState<[Camera | undefined, Camera | undefined]>([undefined, undefined])
   const [pairIndex, setPairIndex] = useState(0), [operatorIndex, setOperatorIndex] = useState(-1), [page, setPage] = useState(0)
   const [details, setDetails] = useState(false), [pairing, setPairing] = useState(false)
   const linkedRef = useRef(linked)
   const lastSide = useRef(0)
+  const camerasRef = useRef<[Camera | undefined, Camera | undefined]>([undefined, undefined])
+  const leftViewer = useRef<PlanViewerHandle>(null)
+  const rightViewer = useRef<PlanViewerHandle>(null)
+  const viewerRefs = [leftViewer, rightViewer] as const
   linkedRef.current = linked
   const capture = (id: string): ComparisonInput => {
     if (id.startsWith('snapshot:')) {
@@ -59,7 +62,7 @@ export default function PlanComparison({ initialSnapshot, initialDocument, activ
     return () => { for (const side of [0, 1]) planPreparation.close(`${owner}:input:${side}`) }
   }, [owner, active, planPreparation])
   useEffect(() => {
-    setComparison(undefined); setSelected(['', '']); setCameras([undefined, undefined]); setPairIndex(0); setOperatorIndex(-1); setPage(0)
+    setComparison(undefined); setSelected(['', '']); camerasRef.current = [undefined, undefined]; setPairIndex(0); setOperatorIndex(-1); setPage(0)
     if (!run || !active) return
     setError('')
     const stop = new AbortController(), scopes = run.scopes
@@ -140,7 +143,11 @@ export default function PlanComparison({ initialSnapshot, initialDocument, activ
           const side = lastSide.current, found = lookup[side].get(selected[side])
           const operator = found && comparison?.pairs[found.statement].operators[found.operator]
           setSelected([operator?.left ?? '', operator?.right ?? ''])
-          setCameras(previous => previous[side] ? [previous[side], previous[side]] : previous)
+          const target = camerasRef.current[side] ?? viewerRefs[side].current?.getCamera()
+          if (target) {
+            camerasRef.current = [target, target]
+            viewerRefs[1 - side].current?.restoreCamera(target)
+          }
         }
       }} />Link selection, zoom and pan</label>
       <button type="button" aria-pressed={details} onClick={() => setDetails(!details)}>Differences</button>
@@ -178,16 +185,19 @@ export default function PlanComparison({ initialSnapshot, initialDocument, activ
       </div>}
       <div className="comparison-viewers">{sideNames.map((side, index) => <section key={side} aria-label={side + ' plan view'}>
         <div className="comparison-side-note">{side} · {(index === 0 ? pair?.left : pair?.right) ? 'Statement in selected pair' : 'No statement counterpart; the input remains available to inspect'}</div>
-        <PlanViewer key={run.id + side} sources={[run.inputs[index].source]} identity={run.id + ':' + side} scope={run.scopes[index]} visible={active} compact transient
+        <PlanViewer key={run.id + side} controllerRef={viewerRefs[index]} sources={[run.inputs[index].source]} identity={run.id + ':' + side} scope={run.scopes[index]} visible={active} compact transient
           prepared={comparison.prepared[index]} marks={marks[index]} navigation={{ selected: selected[index], statement: linked ? (index === 0 ? pair?.left : pair?.right) ?? '' : undefined,
-            camera: cameras[index], select: id => select(index, id), selectStatement: id => {
+            select: id => select(index, id), selectStatement: id => {
               lastSide.current = index
               const next = comparison.pairs.findIndex(pair => (index === 0 ? pair.left : pair.right) === id)
               if (next >= 0) { setPairIndex(next); setOperatorIndex(-1); setPage(0); setSelected(previous => linked ? ['', ''] : index === 0 ? ['', previous[1]] : [previous[0], '']) }
             }, cameraChanged: camera => {
               lastSide.current = index
-              if (linkedRef.current) setCameras([camera, camera])
-              else setCameras(previous => index === 0 ? [camera, previous[1]] : [previous[0], camera])
+              camerasRef.current[index] = camera
+              if (linkedRef.current) {
+                camerasRef.current[1 - index] = camera
+                viewerRefs[1 - index].current?.restoreCamera(camera)
+              }
             } }} />
       </section>)}</div>
       {details && <ComparisonDetails left={indexes?.[0].nodes.get(operator?.left ?? '')} right={indexes?.[1].nodes.get(operator?.right ?? '')}
