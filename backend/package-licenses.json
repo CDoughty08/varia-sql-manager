@@ -185,6 +185,11 @@
     "license": "MIT"
   },
   {
+    "id": "Microsoft.Extensions.Hosting.WindowsServices",
+    "version": "9.0.21",
+    "license": "MIT"
+  },
+  {
     "id": "Microsoft.Identity.Client",
     "version": "4.92.0",
     "license": "MIT"

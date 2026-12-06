@@ -33,6 +33,7 @@ public static class Program
         RunSuite("StageStore bounded chunked upload & zeroing", CheckStageStore);
         RunSuite("Windows DPAPI UserKey protect/unprotect", CheckDpapiHandlers);
         RunSuite("ConnectionTestHandler (Flat File, credential scrubbing, sensitivity, validation)", CheckConnectionTestHandler);
+        RunSuite("ConnectionTestHandler & ExecutionHandler remote-host policy (TOCTOU-free DNS-SSRF, IPv4-mapped, AllowedRoots & junction escape)", () => ConnectionTestChecks.Run(Check));
         RunSuite("WinFormsHostHandler (IDtsTaskUI/IDtsComponentUI, TypeBuilder IServiceProvider, STA/MTA isolation, bringToFront)", () => WinFormsHostChecks.Run(Check));
         RunSuite("MetadataRefreshHandler (in-memory Reflection ReinitializeMetaData, StageStore, Trust & Encryption)", CheckMetadataRefreshHandler);
         RunSuite("ExecutionHandler (in-memory subset disable, single container, Pause-at-Start PIDs, CANCEL, bounded burst queue)", () => ExecutionHandlerChecks.Run(Check, (act, desc) => CheckThrows<Exception>(act, desc)));

@@ -36,19 +36,22 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
     private readonly DynamicAdapterEmitter adapterEmitter;
     private readonly ExecutionRegistry registry;
     private readonly Func<int?>? scriptProxyPidProbe;
+    private readonly RemoteHostPolicyOptions? remotePolicy;
 
     public ExecutionRunHandler(
         StageStore stageStore,
         RuntimeAssemblyLoader runtimeLoader,
         DynamicAdapterEmitter adapterEmitter,
         ExecutionRegistry registry,
-        Func<int?>? scriptProxyPidProbe = null)
+        Func<int?>? scriptProxyPidProbe = null,
+        RemoteHostPolicyOptions? remotePolicy = null)
     {
         this.stageStore = stageStore ?? throw new ArgumentNullException(nameof(stageStore));
         this.runtimeLoader = runtimeLoader ?? throw new ArgumentNullException(nameof(runtimeLoader));
         this.adapterEmitter = adapterEmitter ?? throw new ArgumentNullException(nameof(adapterEmitter));
         this.registry = registry ?? throw new ArgumentNullException(nameof(registry));
         this.scriptProxyPidProbe = scriptProxyPidProbe;
+        this.remotePolicy = remotePolicy;
     }
 
     public string Method => MethodName;
@@ -160,6 +163,8 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 ownedLength = ownedBytes.Length;
             }
 
+            var effectivePolicy = remotePolicy ?? RemoteHostPolicyOptions.FromEnvironment();
+
             if (kind == "package")
             {
                 var packageXml = Encoding.UTF8.GetString(ownedBytes, 0, ownedLength);
@@ -168,6 +173,9 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
 
                 // Fail closed on UserKey or locked password-protected packages.
                 MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(packageXml, packagePassword);
+
+                // Enforce remote-host AllowedRoots and ExecuteProcessTask policy before loading ManagedDTS.
+                RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(packageXml, effectivePolicy);
 
                 if (scope == "subset")
                 {
@@ -184,6 +192,11 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
             {
                 // Defense-in-depth: reuse PR 7G's fail-closed DPAPI UserKey (1/4) validation on .ispac entries.
                 ValidateHandler.ValidateProjectArchiveEncryptionFailClosed(ownedBytes, ownedLength, packageEntryName!, packagePassword);
+
+                if (effectivePolicy.RemoteHostPolicyActive)
+                {
+                    RemoteHostPolicyGuard.ValidateProjectArchiveForPolicy(ownedBytes, ownedLength, effectivePolicy);
+                }
             }
 
             // 2. Load ManagedDTS runtime assembly for targetBand (zero compile-time Microsoft.SqlServer.* refs).
@@ -387,6 +400,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 secrets,
                 session,
                 batcher,
+                effectivePolicy,
                 ref skippedIds)).ConfigureAwait(false);
 
             batcher.FlushFinal();
@@ -479,6 +493,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         IReadOnlyList<string> secrets,
         ExecutionSession session,
         ExecutionEventBatcher batcher,
+        RemoteHostPolicyOptions effectivePolicy,
         ref IReadOnlyList<string> skippedIds)
     {
         object? loadedProject = null;
@@ -513,6 +528,9 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                     return ("failed", "ManagedDTS could not load package XML in memory.", "SSIS_RUNTIME_ERROR");
             }
 
+            // H3: Post-load / post-decrypt runtime package inspection (catches encrypted packages!).
+            RemoteHostPolicyGuard.ValidateLoadedManagedDtsPackage(loadedPackage, effectivePolicy);
+
             if (session.IsCancelled)
                 return ("cancelled", "Local SSIS execution was cancelled before start.", null);
 
@@ -543,6 +561,10 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
             if (inner is OperationCanceledException || session.IsCancelled)
                 return ("cancelled", "Local SSIS execution was cancelled.", null);
             return ("failed", DtsLoadErrorFormatter.FormatLoadFailureSummary(inner, errorCapture.Snapshot(), secrets), "EXECUTION_FAILED");
+        }
+        catch (RequestException)
+        {
+            throw;
         }
         catch (OperationCanceledException)
         {

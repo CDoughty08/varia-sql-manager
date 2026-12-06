@@ -38,6 +38,7 @@ describe('backend package licenses', () => {
   it('aggregates all shipped backend lock files including Varia.Backend, Varia.Ssis.ScriptLangHost, Varia.SsisHost, Varia.Ssis.ScriptSdk and Varia.Ssis.ScriptProxyShim', () => {
     expect(lockFiles).toContain('backend/Varia.Backend/packages.lock.json')
     expect(lockFiles).toContain('backend/Varia.Ssis.ScriptLangHost/packages.lock.json')
+    expect(lockFiles).toContain('backend/Varia.SsisRemoteHost/packages.lock.json')
     expect(lockFiles).toContain('backend/Varia.SsisHost/packages.lock.json')
     expect(lockFiles).toContain('backend/Varia.Ssis.ScriptSdk/packages.lock.json')
     expect(lockFiles).toContain('backend/Varia.Ssis.ScriptProxyShim/packages.lock.json')

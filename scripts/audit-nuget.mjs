@@ -15,7 +15,14 @@ const outagePattern = /\bNU1301\b|Unable to load the service index|HttpRequestEx
 export const nugetProjects = [
   'backend/Varia.Backend/Varia.Backend.csproj',
   'backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj',
-  'backend/Varia.Updater/Varia.Updater.csproj'
+  'backend/Varia.Updater/Varia.Updater.csproj',
+  'backend/Varia.SsisRemoteHost/Varia.SsisRemoteHost.csproj'
+]
+
+/** Restore roots covering every audited project before `--no-restore` vulnerability listing. */
+export const nugetRestoreTargets = [
+  'backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj',
+  'backend/Varia.SsisRemoteHost/Varia.SsisRemoteHost.csproj'
 ]
 
 /** Seconds allowed for one full audit attempt (restore if needed + all project checks) before treating it as unavailable. */
@@ -117,11 +124,13 @@ export function runNugetAuditAttempt(state, { execDotnet = runDotnet, now = Date
   const exhausted = () => ({ kind: 'unavailable', reason: `NuGet audit exceeded its ${Math.round(budgetMs / 1000)} s attempt budget` })
 
   if (!state.restored) {
-    const timeout = remaining()
-    if (timeout <= 0) return exhausted()
-    // Varia.Backend.Tests references Varia.Backend and Varia.Updater, so one restore prepares all three projects.
-    const restore = execDotnet(['restore', 'backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj', '--nologo', '-v', 'q', '-p:NuGetAudit=false'], timeout)
-    if (restore.error || restore.status !== 0) return classifyRestoreFailure(restore)
+    // Varia.Backend.Tests covers Varia.Backend and Varia.Updater; standalone projects (e.g. Varia.SsisRemoteHost) restore explicitly.
+    for (const target of nugetRestoreTargets) {
+      const timeout = remaining()
+      if (timeout <= 0) return exhausted()
+      const restore = execDotnet(['restore', target, '--nologo', '-v', 'q', '-p:NuGetAudit=false'], timeout)
+      if (restore.error || restore.status !== 0) return classifyRestoreFailure(restore)
+    }
     state.restored = true
   }
 
