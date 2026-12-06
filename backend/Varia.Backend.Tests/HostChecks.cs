@@ -93,6 +93,60 @@ internal static class HostChecks
             check(secret?.Header.Id == 61 && Body(secret.Value).GetProperty("result").GetProperty("value").GetString() == "s3cret" && host.Dispatcher.AskedSensitive.Contains("test.secret"),
                 "the host asks the dispatcher whether a request is sensitive before it parses the frame, and still answers it");
 
+            // H33: Sensitive responses encode byte-for-byte identically to non-sensitive responses (including payloads larger
+            // than the initial 4 KiB pooled buffer), enforce RESPONSE_TOO_LARGE, and zero all pooled buffers on growth and disposal.
+            var sensitivePayload = new { secret = new string('S', 20_000), nested = new { n = 42, ok = true, nothing = (string?)null, items = new[] { "α", "β" } } };
+            host.Request(62, "test.echo", sensitivePayload);
+            var plainResp = host.Next(FrameKind.Response);
+            host.Request(63, "test.secretResponse", sensitivePayload);
+            var sensitiveResp = host.Next(FrameKind.Response);
+            check(plainResp is not null && sensitiveResp is not null
+                && plainResp.Value.Header.Id == 62 && sensitiveResp.Value.Header.Id == 63
+                && plainResp.Value.Body.AsSpan().SequenceEqual(sensitiveResp.Value.Body)
+                && Body(sensitiveResp.Value).GetProperty("result").GetProperty("secret").GetString() == sensitivePayload.secret,
+                "sensitive responses produce identical canonical MessagePack bodies to non-sensitive responses across buffer growth");
+            host.Request(64, "test.secretResponseTooLarge", new { });
+            var sensitiveTooLarge = host.Next(FrameKind.Response);
+            host.Request(65, "test.echo", new { ok = true });
+            var afterSensitiveTooLarge = host.Next(FrameKind.Response);
+            check(sensitiveTooLarge?.Header.Id == 64 && ErrorCode(sensitiveTooLarge.Value) == "RESPONSE_TOO_LARGE"
+                && host.Dispatcher.SensitiveUnsent == 1 && afterSensitiveTooLarge?.Header.Id == 65 && ErrorCode(afterSensitiveTooLarge.Value) is null,
+                "an oversized sensitive response answers RESPONSE_TOO_LARGE, invokes Unsent, and keeps framing healthy");
+
+            // Direct security & contract check on ProtocolHost.ZeroingBufferWriter: every array returned on growth and
+            // on Dispose (including unadvanced slack bytes) must already be completely zeroed.
+            var inspectingPool = new ZeroCheckPool();
+            using (var writerBuf = new ProtocolHost.ZeroingBufferWriter(64, inspectingPool))
+            {
+                var chunk1 = writerBuf.GetSpan(64);
+                chunk1.Fill(0xA5);
+                writerBuf.Advance(64);
+                // Force two growths (64 -> 512 -> 4096).
+                var chunk2 = writerBuf.GetSpan(512);
+                chunk2[..512].Fill(0xB6);
+                writerBuf.Advance(512);
+                var chunk3 = writerBuf.GetSpan(4096);
+                chunk3[..4096].Fill(0xC7);
+                writerBuf.Advance(4096);
+                // Write secret bytes into unadvanced slack (simulating an exception mid-write) before Dispose.
+                var slack = writerBuf.GetSpan(64);
+                slack[..64].Fill(0x5A);
+            }
+            var zeroInitAdvanceOk = false;
+            var overflowRejected = false;
+            var disposedRejected = false;
+            var emptyBuf = new ProtocolHost.ZeroingBufferWriter(0, inspectingPool);
+            emptyBuf.Advance(0);
+            zeroInitAdvanceOk = emptyBuf.WrittenCount == 0 && emptyBuf.WrittenSpan.IsEmpty;
+            var rented = emptyBuf.GetSpan(16);
+            emptyBuf.Advance(4);
+            try { emptyBuf.Advance(int.MaxValue); } catch (InvalidOperationException) { overflowRejected = true; }
+            emptyBuf.Dispose();
+            emptyBuf.Dispose(); // idempotent
+            try { emptyBuf.GetSpan(1); } catch (ObjectDisposedException) { disposedRejected = true; }
+            check(inspectingPool.Returned >= 4 && inspectingPool.NonZeroReturns == 0 && zeroInitAdvanceOk && overflowRejected && disposedRejected,
+                $"ZeroingBufferWriter zeroes entire backing arrays on every growth and Dispose (returned={inspectingPool.Returned}, nonZero={inspectingPool.NonZeroReturns}, zeroInit={zeroInitAdvanceOk}, overflow={overflowRejected}, disposed={disposedRejected})");
+
             // The answer comes at the deadline while the handler is still running: test.park ends only when Release lets it, so
             // an answer that waited for the handler would never come. CancelAfter never fires early, so a deadline rounded to
             // whole seconds answers at 1000 ms or later every time, while a starved CI runner fires the 100 ms timer that late
@@ -594,6 +648,7 @@ internal sealed class StubDispatcher : IRequestDispatcher
     public int Completed;
     public int CancelAllCalls;
     public int Unsent;
+    public int SensitiveUnsent;
     public int LateStarted;
     /// <summary>test.blockingStop: its token callback has started, and it blocks until StopRelease is set.</summary>
     public int StopEntered;
@@ -604,7 +659,7 @@ internal sealed class StubDispatcher : IRequestDispatcher
     public TaskCompletionSource Release { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public bool Disposed;
     public bool Created;
-    public IReadOnlyList<string> Methods { get; } = ["test.echo", "test.slow", "test.hold", "test.park","test.wait", "test.waitAsync", "test.stream", "test.events", "test.unsent", "test.unsentLate", "test.failure", "test.certificate", "test.crash", "test.settle", "test.settleSsis", "test.secret", "test.blockingStop"];
+    public IReadOnlyList<string> Methods { get; } = ["test.echo", "test.slow", "test.hold", "test.park","test.wait", "test.waitAsync", "test.stream", "test.events", "test.unsent", "test.unsentLate", "test.failure", "test.certificate", "test.crash", "test.settle", "test.settleSsis", "test.secret", "test.secretResponse", "test.secretResponseTooLarge", "test.blockingStop"];
     public RequestLane LaneOf(string method) => method switch { "test.slow" or "test.hold" => RequestLane.Metadata, "test.stream" => RequestLane.Results, "test.settle" => RequestLane.Actions, "test.settleSsis" => RequestLane.Ssis, "test.blockingStop" => RequestLane.Query, _ => RequestLane.Control };
     public bool AnswersStop(string method) => method is "test.settle" or "test.settleSsis";
     public readonly ConcurrentQueue<string> AskedSensitive = new();
@@ -613,13 +668,17 @@ internal sealed class StubDispatcher : IRequestDispatcher
         AskedSensitive.Enqueue(method);
         return method == "test.secret";
     }
+    public bool SensitiveResponse(string method) => method is "test.secretResponse" or "test.secretResponseTooLarge";
     public (long GlobalBytes, long QueryBytes) ResultBudget => (256L << 20, 128L << 20);
 
     public async Task<object> DispatchAsync(string method, JsonElement parameters, JsonSerializerOptions json, RequestContext? context)
     {
         switch (method)
         {
-            case "test.echo" or "test.secret": return parameters;
+            case "test.echo" or "test.secret" or "test.secretResponse": return parameters;
+            case "test.secretResponseTooLarge":
+                context!.Unsent = () => Interlocked.Increment(ref SensitiveUnsent);
+                return new { Secret = new string('x', ProtocolLimits.ResponseBody) };
             case "test.slow":
                 await Task.Delay(parameters.GetProperty("ms").GetInt32());
                 Interlocked.Increment(ref Completed);
@@ -860,4 +919,26 @@ internal sealed class ValveStream(Stream inner) : Stream
     public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
     public override void SetLength(long value) => throw new NotSupportedException();
+}
+
+/// <summary>An isolated ArrayPool that inspects every returned array for non-zero bytes before recycling it.</summary>
+internal sealed class ZeroCheckPool : ArrayPool<byte>
+{
+    public int Returned;
+    public int NonZeroReturns;
+
+    public override byte[] Rent(int minimumLength) => new byte[Math.Max(minimumLength, 64)];
+
+    public override void Return(byte[] array, bool clearArray = false)
+    {
+        Interlocked.Increment(ref Returned);
+        foreach (var b in array)
+        {
+            if (b != 0)
+            {
+                Interlocked.Increment(ref NonZeroReturns);
+                break;
+            }
+        }
+    }
 }

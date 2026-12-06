@@ -354,22 +354,124 @@ internal sealed class ProtocolHost
             if (frame is null) throw new RequestException("RESPONSE_TOO_LARGE", "The backend result is too large to return (limit 16 MB).");
             return frame;
         }
-        var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(result, json);
-        var initialCapacity = Math.Min(responseLimit + 4096, checked(jsonBytes.Length * 2 + 1024));
-        var buffer = new ArrayBufferWriter<byte>(initialCapacity);
-        try
+        // Sensitive responses serialize and frame through pooled buffers that zero their entire backing array on every
+        // growth and on disposal before returning to ArrayPool<byte>.Shared, avoiding unpooled intermediate copies while
+        // preserving secret zeroing (docs/architecture.md).
+        var writerOptions = new JsonWriterOptions { Encoder = json.Encoder, Indented = json.WriteIndented, MaxDepth = json.MaxDepth };
+        using var jsonBuffer = new ZeroingBufferWriter(4096);
+        using (var jsonWriter = new Utf8JsonWriter(jsonBuffer, writerOptions))
+            JsonSerializer.Serialize(jsonWriter, result, json);
+        var estimatedFrameBytes = (int)Math.Min((long)responseLimit + FrameHeader.Size + 4096, FrameHeader.Size + Math.Max(64L, (long)jsonBuffer.WrittenCount + 16));
+        using var frameBuffer = new ZeroingBufferWriter(estimatedFrameBytes);
+        _ = frameBuffer.GetSpan(FrameHeader.Size);
+        frameBuffer.Advance(FrameHeader.Size);
+        var writer = new MsgPackWriter(frameBuffer);
+        writer.WriteMapHeader(1);
+        writer.WriteString("result");
+        JsonBridge.FromJson(jsonBuffer.WrittenMemory, writer, depth: 1);
+        var bodyLength = frameBuffer.WrittenCount - FrameHeader.Size;
+        if (bodyLength > responseLimit) throw new RequestException("RESPONSE_TOO_LARGE", "The backend result is too large to return (limit 16 MB).");
+        new FrameHeader(FrameKind.Response, (uint)bodyLength, id, 0).Write(frameBuffer.MutableWrittenSpan);
+        var encoded = GC.AllocateUninitializedArray<byte>(frameBuffer.WrittenCount);
+        frameBuffer.WrittenSpan.CopyTo(encoded);
+        return encoded;
+    }
+
+    /// <summary>Pooled <see cref="IBufferWriter{T}"/> for sensitive frames: zeroes the entire backing array with
+    /// <see cref="CryptographicOperations.ZeroMemory"/> on every growth and on disposal before returning it to the pool.</summary>
+    internal sealed class ZeroingBufferWriter : IBufferWriter<byte>, IDisposable
+    {
+        private readonly ArrayPool<byte> pool;
+        private byte[]? buffer;
+        private int written;
+        private bool disposed;
+
+        public ZeroingBufferWriter(int initialCapacity = 4096, ArrayPool<byte>? pool = null)
         {
-            var writer = new MsgPackWriter(buffer);
-            writer.WriteMapHeader(1);
-            writer.WriteString("result");
-            JsonBridge.FromJson(jsonBytes, writer, depth: 1);
-            if (buffer.WrittenCount > responseLimit) throw new RequestException("RESPONSE_TOO_LARGE", "The backend result is too large to return (limit 16 MB).");
-            return Frames.Encode(FrameKind.Response, id, 0, buffer.WrittenSpan);
+            if (initialCapacity < 0) throw new ArgumentOutOfRangeException(nameof(initialCapacity));
+            this.pool = pool ?? ArrayPool<byte>.Shared;
+            if (initialCapacity > 0) buffer = this.pool.Rent(initialCapacity);
         }
-        finally
+
+        public int WrittenCount => written;
+        public ReadOnlyMemory<byte> WrittenMemory
         {
-            CryptographicOperations.ZeroMemory(jsonBytes);
-            CryptographicOperations.ZeroMemory(MemoryMarshal.AsMemory(buffer.WrittenMemory).Span);
+            get
+            {
+                ObjectDisposedException.ThrowIf(disposed, this);
+                return buffer is null ? ReadOnlyMemory<byte>.Empty : buffer.AsMemory(0, written);
+            }
+        }
+        public ReadOnlySpan<byte> WrittenSpan
+        {
+            get
+            {
+                ObjectDisposedException.ThrowIf(disposed, this);
+                return buffer is null ? ReadOnlySpan<byte>.Empty : buffer.AsSpan(0, written);
+            }
+        }
+        public Span<byte> MutableWrittenSpan
+        {
+            get
+            {
+                ObjectDisposedException.ThrowIf(disposed, this);
+                return buffer is null ? Span<byte>.Empty : buffer.AsSpan(0, written);
+            }
+        }
+
+        public void Advance(int count)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (count < 0) throw new ArgumentOutOfRangeException(nameof(count));
+            if (count == 0) return;
+            if (buffer is null || count > buffer.Length - written) throw new InvalidOperationException("Cannot advance past the end of the buffer.");
+            written += count;
+        }
+
+        public Memory<byte> GetMemory(int sizeHint = 0)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            EnsureCapacity(sizeHint);
+            return buffer.AsMemory(written);
+        }
+
+        public Span<byte> GetSpan(int sizeHint = 0)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            EnsureCapacity(sizeHint);
+            return buffer.AsSpan(written);
+        }
+
+        private void EnsureCapacity(int sizeHint)
+        {
+            if (sizeHint < 0) throw new ArgumentOutOfRangeException(nameof(sizeHint));
+            if (sizeHint == 0) sizeHint = 1;
+            if (buffer is not null && buffer.Length - written >= sizeHint) return;
+            var required = checked(written + sizeHint);
+            var currentLength = buffer?.Length ?? 0;
+            var doubled = currentLength <= Array.MaxLength / 2 ? currentLength * 2 : Array.MaxLength;
+            var nextSize = currentLength == 0 ? Math.Max(256, required) : Math.Max(required, doubled);
+            var next = pool.Rent(nextSize);
+            if (buffer is not null)
+            {
+                if (written > 0) buffer.AsSpan(0, written).CopyTo(next);
+                CryptographicOperations.ZeroMemory(buffer);
+                pool.Return(buffer);
+            }
+            buffer = next;
+        }
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            if (buffer is not null)
+            {
+                CryptographicOperations.ZeroMemory(buffer);
+                pool.Return(buffer);
+                buffer = null;
+            }
+            written = 0;
         }
     }
 

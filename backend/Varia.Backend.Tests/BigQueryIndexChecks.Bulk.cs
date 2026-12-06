@@ -413,5 +413,260 @@ internal static partial class BigQueryIndexChecks
 
         check(harness.Fake.Unmatched.IsEmpty && failing.Fake.Unmatched.IsEmpty && starredBulk.Fake.Unmatched.IsEmpty,
             "every bulk request had a route: " + string.Join(", ", harness.Fake.Unmatched.Concat(failing.Fake.Unmatched).Concat(starredBulk.Fake.Unmatched).Select(request => request.Method + " " + request.Url)));
+
+        await BulkCursorLargeAndPagedAsync(check, key);
+        await IndexEstimateParallelAsync(check, key);
+    }
+
+    static async Task BulkCursorLargeAndPagedAsync(Action<bool, string> check, JsonObject key)
+    {
+        // H31: BulkCursor enumerates rows linearly across multiple pages (including an empty middle page, a dataset
+        // split across the empty page boundary, invalid/malformed rows, 7-cell rows without description, and ARRAY NOT NULL).
+        var page1 = new System.Text.StringBuilder(700_000);
+        page1.Append("{\"jobComplete\":true,\"pageToken\":\"p2\",\"rows\":[");
+        page1.Append("{\"f\":[{\"v\":\"bad`ds\"},{\"v\":\"t\"},{\"v\":\"BASE TABLE\"},{\"v\":\"1\"},{\"v\":\"YES\"},{\"v\":\"c\"},{\"v\":\"STRING\"},{\"v\":null}]}");
+        page1.Append(",{\"f\":[{\"v\":null},{\"v\":\"t\"},{\"v\":\"BASE TABLE\"},{\"v\":\"1\"},{\"v\":\"YES\"},{\"v\":\"c\"},{\"v\":\"STRING\"},{\"v\":null}]}");
+        page1.Append(",{\"bad\":true}");
+        page1.Append(",{\"f\":[{\"v\":\"ds_00\"},{\"v\":\"short_row\"}]}");
+        for (var i = 0; i < 4000; i++)
+        {
+            var ds = "ds_" + (i / 1000).ToString("D2", System.Globalization.CultureInfo.InvariantCulture);
+            var tbl = "tbl_" + ((i / 10) % 100).ToString("D3", System.Globalization.CultureInfo.InvariantCulture);
+            var col = "col_" + (i % 10).ToString("D2", System.Globalization.CultureInfo.InvariantCulture);
+            var ord = ((i % 10) + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var nullable = (i % 2 == 0) ? "NO" : "YES";
+            var type = (i % 10 == 0) ? "ARRAY<STRING>" : "INT64";
+            page1.Append(",{\"f\":[{\"v\":\"").Append(ds).Append("\"},{\"v\":\"").Append(tbl)
+                 .Append("\"},{\"v\":\"BASE TABLE\"},{\"v\":\"").Append(ord)
+                 .Append("\"},{\"v\":\"").Append(nullable).Append("\"},{\"v\":\"").Append(col)
+                 .Append("\"},{\"v\":\"").Append(type).Append("\"},{\"v\":null}]}");
+        }
+        page1.Append("]}");
+        var page1Json = page1.ToString();
+        const string page2Json = "{\"jobComplete\":true,\"pageToken\":\"p3\",\"rows\":[]}";
+        // Page 3 continues ds_03 across the empty page boundary and adds ds_04 with edge-case rows.
+        var page3 = new System.Text.StringBuilder(120_000);
+        page3.Append("{\"jobComplete\":true,\"rows\":[");
+        // Split dataset continuation (ds_03) with 7-cell row (missing description cell), non-numeric ordinal, and skipped table.
+        page3.Append("{\"f\":[{\"v\":\"ds_03\"},{\"v\":\"tail_tbl\"},{\"v\":\"BASE TABLE\"},{\"v\":\"notanumber\"},{\"v\":\"NO\"},{\"v\":\"id\"},{\"v\":\"INT64\"}]}");
+        page3.Append(",{\"f\":[{\"v\":\"ds_03\"},{\"v\":\"skip_me\"},{\"v\":\"BASE TABLE\"},{\"v\":\"1\"},{\"v\":\"YES\"},{\"v\":\"x\"},{\"v\":\"STRING\"},{\"v\":\"ignored\"}]}");
+        for (var i = 0; i < 500; i++)
+        {
+            var tbl = "tbl_" + (i / 10).ToString("D3", System.Globalization.CultureInfo.InvariantCulture);
+            var col = "col_" + (i % 10).ToString("D2", System.Globalization.CultureInfo.InvariantCulture);
+            var ord = ((i % 10) + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            page3.Append(",{\"f\":[{\"v\":\"ds_04\"},{\"v\":\"").Append(tbl)
+                 .Append("\"},{\"v\":\"BASE TABLE\"},{\"v\":\"").Append(ord)
+                 .Append("\"},{\"v\":\"YES\"},{\"v\":\"").Append(col)
+                 .Append("\"},{\"v\":\"STRING\"},{\"v\":\"desc\"}]}");
+        }
+        page3.Append("]}");
+        var page3Json = page3.ToString();
+
+        using var harness = new Harness();
+        harness.Fake.On("POST", BigQueryFake.Jobs, request =>
+        {
+            var body = JsonNode.Parse(request.Body)!;
+            if (body["configuration"]?["dryRun"]?.GetValue<bool>() == true) return BigQueryFake.Fixture("dry-run");
+            var id = body["jobReference"]!["jobId"]!.GetValue<string>();
+            return new(200, "{\"jobReference\":{\"projectId\":\"varia-alpha\",\"jobId\":\"" + id + "\",\"location\":\"US\"},\"status\":{\"state\":\"RUNNING\"}}");
+        });
+        harness.Fake.On("GET", @"https://bigquery\.googleapis\.com/bigquery/v2/projects/varia-alpha/queries/[^/]+", request =>
+            request.Uri.Query.Contains("pageToken=p3", StringComparison.Ordinal) ? new(200, page3Json)
+            : request.Uri.Query.Contains("pageToken=p2", StringComparison.Ordinal) ? new(200, page2Json)
+            : new(200, page1Json));
+        harness.Fake.On("GET", @"https://bigquery\.googleapis\.com/bigquery/v2/projects/varia-alpha/jobs/[^/]+",
+            new BigQueryFake.Reply(200, "{\"jobReference\":{\"projectId\":\"varia-alpha\",\"jobId\":\"x\"},\"status\":{\"state\":\"DONE\"},\"statistics\":{\"query\":{\"statementType\":\"SELECT\",\"totalBytesBilled\":\"31457280\"}}}"));
+        await harness.ConnectAsync(key);
+
+        var budget = new BigQueryBulkBudget(1L << 30);
+        var seenDatasets = new List<string>();
+        var totalFields = 0;
+        var arrayForcedNullableOk = true;
+        var intNotNullOk = true;
+        var splitTailOk = false;
+        var skippedAbsent = true;
+        var descOk = false;
+        await foreach (var dataset in ((IBigQueryIndexSource)harness.Service.BigQuery).BulkAsync(
+            harness.ConnectionId, "varia-alpha", "US", definitions: false, cap: null, budget, (_, table) => table != "skip_me", CancellationToken.None))
+        {
+            seenDatasets.Add(dataset.Dataset);
+            if (dataset.Tables.ContainsKey("skip_me")) skippedAbsent = false;
+            foreach (var (tableName, table) in dataset.Tables)
+            {
+                totalFields += table.Fields.Count;
+                if (dataset.Dataset == "ds_03" && tableName == "tail_tbl" && table.Fields is [{ Path: "id", Type: "INT64", Description: null, Ordinal: long.MaxValue, Nullable: false }])
+                    splitTailOk = true;
+                if (dataset.Dataset == "ds_04" && table.Fields.All(f => f.Description == "desc"))
+                    descOk = true;
+                foreach (var field in table.Fields)
+                {
+                    if (field.Type.StartsWith("ARRAY<", StringComparison.Ordinal) && !field.Nullable) arrayForcedNullableOk = false;
+                    if (dataset.Dataset == "ds_00" && field.Path == "col_02" && field.Nullable) intNotNullOk = false;
+                }
+            }
+        }
+        check(seenDatasets.SequenceEqual(["ds_00", "ds_01", "ds_02", "ds_03", "ds_04"]) && totalFields == 4501
+            && arrayForcedNullableOk && intNotNullOk && splitTailOk && skippedAbsent && descOk && harness.Fake.Unmatched.IsEmpty,
+            $"BulkCursor reads 4,501 valid rows linearly across 3 pages (empty middle page, split dataset, edge cases): datasets=[{string.Join(",", seenDatasets)}], fields={totalFields}, tail={splitTailOk}, desc={descOk}");
+    }
+
+    static async Task IndexEstimateParallelAsync(Action<bool, string> check, JsonObject key)
+    {
+        // M38 (1): Parallel per-project DatasetsAsync with deterministic project order & per-project error skipping.
+        using (var harness = new Harness())
+        {
+            var projectLocations = new Dictionary<string, string[]>(StringComparer.Ordinal)
+            {
+                ["varia-alpha"] = ["US", "EU"],
+                ["varia-s1"] = ["asia-east1"],
+                ["varia-s3"] = ["us-west1"],
+                ["varia-s4"] = ["europe-west1"]
+            };
+            harness.Fake.On("GET", BigQueryFake.DatasetList, request =>
+            {
+                var segments = request.Uri.AbsolutePath.Split('/');
+                var project = segments[Array.IndexOf(segments, "projects") + 1];
+                if (project == "varia-s2") return BigQueryFake.Fixture("error-access-denied", 403);
+                var locs = projectLocations.GetValueOrDefault(project) ?? [];
+                var items = string.Join(",", locs.Select((loc, idx) => "{\"datasetReference\":{\"projectId\":\"" + project + "\",\"datasetId\":\"d" + idx + "\"},\"location\":\"" + loc + "\"}"));
+                return new(200, "{\"datasets\":[" + items + "]}");
+            });
+            harness.Fake.On("POST", BigQueryFake.Jobs, _ => BigQueryFake.Fixture("dry-run"));
+            await harness.ConnectAsync(key);
+
+            var inFlight = 0;
+            var peakInFlight = 0;
+            var reachedThree = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            harness.Fake.Hold = async (request, ct) =>
+            {
+                if (request.Method != "GET" || !request.Url.EndsWith("/datasets", StringComparison.Ordinal)) return;
+                var current = Interlocked.Increment(ref inFlight);
+                int prev;
+                while (current > (prev = Volatile.Read(ref peakInFlight)))
+                    Interlocked.CompareExchange(ref peakInFlight, current, prev);
+                if (current >= 3) reachedThree.TrySetResult();
+                try { await Task.WhenAny(reachedThree.Task, Task.Delay(10_000, ct)); }
+                finally { Interlocked.Decrement(ref inFlight); }
+            };
+
+            var estimate = await harness.Service.BigQuery.IndexEstimateAsync(
+                new BigQueryIndexEstimateArgs(harness.ConnectionId, Definitions: false, StarredProjects: ["varia-s1", "varia-s2", "varia-s3", "varia-s4"]),
+                CancellationToken.None);
+            var actual = estimate.Locations.Select(loc => loc.Project + ":" + loc.Location).ToList();
+            string[] expected = ["varia-alpha:EU", "varia-alpha:US", "varia-s1:asia-east1", "varia-s3:us-west1", "varia-s4:europe-west1"];
+            check(peakInFlight >= 3 && !estimate.Cut && actual.SequenceEqual(expected) && harness.Fake.Unmatched.IsEmpty,
+                $"IndexEstimate lists project datasets concurrently (peak={peakInFlight}), skips failed projects without cancelling siblings, and preserves project order: [{string.Join(", ", actual)}]");
+        }
+
+        // M38 (2): Exact MaxLocations (64) boundary: 64 + 0 -> Cut=false; 65+ -> Cut=true and trailing hung projects are cancelled.
+        using (var harness = new Harness())
+        {
+            static string DatasetsJson(string project, int start, int count) =>
+                "{\"datasets\":[" + string.Join(",", Enumerable.Range(start, count).Select(i =>
+                    "{\"datasetReference\":{\"projectId\":\"" + project + "\",\"datasetId\":\"d" + i + "\"},\"location\":\"loc-" + i.ToString("D2", System.Globalization.CultureInfo.InvariantCulture) + "\"}")) + "]}";
+
+            var cutMode = false;
+            var trailingCancelled = 0;
+            harness.Fake.On("GET", BigQueryFake.DatasetList, request =>
+            {
+                var segments = request.Uri.AbsolutePath.Split('/');
+                var project = segments[Array.IndexOf(segments, "projects") + 1];
+                if (project == "varia-alpha") return new(200, DatasetsJson(project, 0, cutMode ? 33 : 32));
+                if (project == "varia-s1") return new(200, DatasetsJson(project, 33, 32));
+                return new(200, "{\"datasets\":[]}");
+            });
+            harness.Fake.On("POST", BigQueryFake.Jobs, _ => BigQueryFake.Fixture("dry-run"));
+            await harness.ConnectAsync(key);
+
+            var exact64 = await harness.Service.BigQuery.IndexEstimateAsync(
+                new BigQueryIndexEstimateArgs(harness.ConnectionId, Definitions: false, StarredProjects: ["varia-s1", "varia-empty"]),
+                CancellationToken.None);
+
+            cutMode = true;
+            var hangEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var trailingEntered = 0;
+            harness.Fake.Hold = async (request, ct) =>
+            {
+                if (request.Method != "GET" || !request.Url.EndsWith("/datasets", StringComparison.Ordinal)) return;
+                if (request.Url.Contains("/varia-s1/", StringComparison.Ordinal))
+                {
+                    await hangEntered.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+                    return;
+                }
+                if (request.Url.Contains("/varia-hang-", StringComparison.Ordinal))
+                {
+                    Interlocked.Increment(ref trailingEntered);
+                    hangEntered.TrySetResult();
+                    try { await Task.Delay(Timeout.Infinite, ct); }
+                    catch (OperationCanceledException) { Interlocked.Increment(ref trailingCancelled); throw; }
+                }
+            };
+            var trailingProjects = new List<string> { "varia-s1" };
+            for (var i = 0; i < 12; i++) trailingProjects.Add("varia-hang-" + i);
+            var cutEstimate = await harness.Service.BigQuery.IndexEstimateAsync(
+                new BigQueryIndexEstimateArgs(harness.ConnectionId, Definitions: false, StarredProjects: trailingProjects),
+                CancellationToken.None);
+            var alphaCount = cutEstimate.Locations.Count(loc => loc.Project == "varia-alpha");
+            var s1Count = cutEstimate.Locations.Count(loc => loc.Project == "varia-s1");
+            check(exact64.Locations.Count == BigQueryBulkSql.MaxLocations && !exact64.Cut
+                && cutEstimate.Locations.Count == BigQueryBulkSql.MaxLocations && cutEstimate.Cut
+                && alphaCount == 33 && s1Count == 31 && trailingEntered > 0 && trailingCancelled == trailingEntered && trailingEntered < 12,
+                $"IndexEstimate preserves exact MaxLocations=64 cut boundary (exact64.Cut={exact64.Cut}, cut65.Cut={cutEstimate.Cut}, alpha={alphaCount}, s1={s1Count}, trailingEntered={trailingEntered}, trailingCancelled={trailingCancelled})");
+        }
+
+        // M38 (3): NOT_CONNECTED fails fast and cancels hung sibling dataset listings; BulkEstimateLimit throws TIMEOUT.
+        using (var harness = new Harness())
+        {
+            harness.Fake.On("GET", BigQueryFake.DatasetList, _ => new(200, "{\"datasets\":[]}"));
+            await harness.ConnectAsync(key);
+
+            var entered = 0;
+            var cancelledSiblings = 0;
+            var allEightEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseOne = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            harness.Fake.Hold = async (request, ct) =>
+            {
+                if (request.Method != "GET" || !request.Url.EndsWith("/datasets", StringComparison.Ordinal)) return;
+                var slot = Interlocked.Increment(ref entered);
+                if (slot == 8) allEightEntered.TrySetResult();
+                if (slot == 1)
+                {
+                    await releaseOne.Task.WaitAsync(ct);
+                    return;
+                }
+                try { await Task.Delay(Timeout.Infinite, ct); }
+                catch (OperationCanceledException) { Interlocked.Increment(ref cancelledSiblings); throw; }
+            };
+            var projects = Enumerable.Range(1, 9).Select(i => "varia-dc-" + i).ToList();
+            var estimateTask = harness.Service.BigQuery.IndexEstimateAsync(
+                new BigQueryIndexEstimateArgs(harness.ConnectionId, Definitions: false, StarredProjects: projects),
+                CancellationToken.None);
+            await allEightEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            // Disconnect while 8 dataset listings are in flight, then let slot 1 finish so the 9th project hits NOT_CONNECTED.
+            await harness.Call("connections.disconnect", new JsonObject { ["connectionId"] = harness.ConnectionId });
+            releaseOne.TrySetResult();
+            string? notConnectedCode = null;
+            try { await estimateTask.WaitAsync(TimeSpan.FromSeconds(10)); }
+            catch (RequestException error) { notConnectedCode = error.Code; }
+            check(notConnectedCode == "NOT_CONNECTED" && cancelledSiblings >= 7,
+                $"IndexEstimate propagates NOT_CONNECTED immediately and cancels hung siblings (code={notConnectedCode}, cancelledSiblings={cancelledSiblings})");
+        }
+
+        using (var timeoutHarness = new Harness())
+        {
+            timeoutHarness.Fake.Hang = request => request.Method == "GET" && request.Url.EndsWith("/datasets", StringComparison.Ordinal);
+            await timeoutHarness.ConnectAsync(key);
+            timeoutHarness.Service.BigQuery.BulkEstimateLimit = TimeSpan.FromMilliseconds(150);
+            string? timeoutCode = null;
+            try
+            {
+                await timeoutHarness.Service.BigQuery.IndexEstimateAsync(
+                    new BigQueryIndexEstimateArgs(timeoutHarness.ConnectionId, Definitions: false, StarredProjects: ["varia-s1", "varia-s2"]),
+                    CancellationToken.None);
+            }
+            catch (RequestException error) { timeoutCode = error.Code; }
+            check(timeoutCode == "TIMEOUT", $"IndexEstimate enforces BulkEstimateLimit as TIMEOUT across parallel listings (code={timeoutCode})");
+        }
     }
 }
