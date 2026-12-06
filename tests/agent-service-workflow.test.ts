@@ -43,6 +43,8 @@ describe('the Agent service workflow', () => {
     expect(readFileSync('.github/workflows/ci.yml', 'utf8')).not.toContain('VARIA_TEST_SQL_AGENT_SERVICE')
   })
   it('piggybacks a targeted Windows live-SQL Electron smoke slice on the installed named instance', () => {
+    expect(yaml).toContain("id: deps\n        if: (success() || failure()) && steps.install.outcome == 'success'\n        run: npm ci --no-audit --no-fund\n")
+    expect(yaml).toContain("id: build\n        if: (success() || failure()) && steps.install.outcome == 'success' && steps.deps.outcome == 'success'\n")
     expect(yaml).toContain('run: npm run build:smoke\n')
     expect(yaml).toContain("VARIA_REQUIRE_LIVE_SQL: '1'\n")
     expect(yaml).toContain('node scripts/smoke-shards.mjs --suites scripts/backend-smoke.mjs scripts/connections-smoke.mjs scripts/results-smoke.mjs\n')

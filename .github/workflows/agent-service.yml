@@ -86,11 +86,13 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci --no-audit --no-fund
+      - name: Install Node dependencies
+        id: deps
         if: (success() || failure()) && steps.install.outcome == 'success'
+        run: npm ci --no-audit --no-fund
       - name: Build the app and the Release backend
         id: build
-        if: (success() || failure()) && steps.install.outcome == 'success'
+        if: (success() || failure()) && steps.install.outcome == 'success' && steps.deps.outcome == 'success'
         timeout-minutes: 10
         run: npm run build:smoke
       - name: Windows live-SQL Electron smoke tests

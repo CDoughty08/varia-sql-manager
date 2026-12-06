@@ -1,10 +1,10 @@
 // Compact macOS Electron UI smoke check (package.yml): verifies the real native Menu.getApplicationMenu() structure,
 // Meta shortcuts (New Query, Command Palette), and a fake-backend query execution and results grid render.
-import { boundedClose, electron, expect } from './fixtures/smoke.mjs'
+import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { shapes } from '../tests/fixtures/backend/shapes.mjs'
-import { backendReady, documentTabs, expectEditorShown, gridCell, outputStatus, quickInput, resultGrid } from './fixtures/ui.mjs'
+import { backendReady, connectDialogWindow, documentTabs, expectEditorShown, gridCell, outputStatus, quickInput, resultGrid, submitConnect, toolbarButton } from './fixtures/ui.mjs'
 
 if (process.platform !== 'darwin') {
   throw new Error(`scripts/macos-ui-smoke.mjs is a macOS-only smoke check (current platform: ${process.platform}).`)
@@ -78,7 +78,18 @@ try {
   expect(menuInfo.execute).toMatchObject({ id: 'query.execute', label: 'Execute' })
   expect(menuInfo.about).toMatchObject({ id: 'help.about', label: 'About Varia', enabled: true })
 
-  // 2. Real Meta shortcuts: Meta+n (New Query) and Meta+Shift+p (Command Palette).
+  // 2. Connect to the fake workbench server so query execution runs against it (and New Query inherits the connection).
+  await toolbarButton(page, 'Connect').click()
+  const { window: connectWin, dialog: connectDialog } = await connectDialogWindow(application)
+  await connectDialog.getByLabel('Server Name', { exact: true }).fill('server-a')
+  await connectDialog.getByLabel('Authentication', { exact: true }).selectOption('windows')
+  await submitConnect(connectWin, connectDialog)
+  await application.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    if (win) { win.focus(); win.webContents.focus() }
+  })
+
+  // 3. Real Meta shortcuts: Meta+n (New Query) and Meta+Shift+p (Command Palette).
   const textbox = page.locator('.monaco-editor [role="textbox"]').first()
   await textbox.focus()
   const tabsBefore = await documentTabs(page).getByRole('tab').count()
@@ -90,7 +101,7 @@ try {
   await page.keyboard.press('Escape')
   await expect(quickInput(page)).toHaveCount(0)
 
-  // 3. Fake-backend query execution and results grid render.
+  // 4. Fake-backend query execution and results grid render.
   const activeTextbox = page.locator('.monaco-editor [role="textbox"]').last()
   await activeTextbox.focus()
   await page.keyboard.press('Meta+a')
@@ -107,7 +118,7 @@ try {
   console.log('macOS UI smoke passed: native application menu, Meta shortcuts (New Query, Command Palette), and fake-backend results grid verified.')
 } finally {
   clearTimeout(watchdog)
-  if (application) await boundedClose(application, () => application.close())
+  if (application) await application.close()
   await rm(profile, { recursive: true, force: true })
   await rm(control, { recursive: true, force: true })
 }

@@ -11,7 +11,8 @@ import { xvfbArgs } from './fixtures/xvfb.mjs'
 // Startup and memory benchmarks (npm run bench:startup): the built app with the Release backend, launched several times
 // on one profile, then measured idle, with more query tabs, and holding a large result. Writes
 // artifacts/bench/startup.json, which scripts/check-bench.mjs compares with tests/bench/floors.json. Needs the Release
-// backend and out/ (npm run check). Every figure is report only: they describe what the shell costs, for docs/ipc.md.
+// backend and out/ (npm run check). Linux CI enforces floors on startup.readyMs, startup.idle.totalMb and
+// startup.result.backendPerStored; the remaining metrics and desktop runs are report only (docs/ipc.md).
 const launches = 5, extraTabs = 20, resultRows = 500_000
 const output = resolve('artifacts/bench/startup.json')
 await mkdir(resolve('artifacts/bench'), { recursive: true })

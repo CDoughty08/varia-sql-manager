@@ -1486,9 +1486,13 @@ internal static class StoreChecks
         var scaleStore = new ResultStore(16L << 20, 16L << 20);
         var scaleBudget = scaleStore.BeginQuery("scale-ok");
         var sortOk = JsonSerializer.Serialize(AnalysisScalingBench.MeasureSort(scaleStore, scaleBudget, 200, "sort-decimal", 1, 16L << 20, AnalysisScalingBench.SortColumns(200)));
-        var diffOk = JsonSerializer.Serialize(AnalysisScalingBench.MeasureDiff(scaleStore, scaleBudget, 200, "diff-key", true, 16L << 20));
-        check(sortOk.Contains("\"outcome\":\"ok\"") && sortOk.Contains("\"vsDeadline120s\":") && diffOk.Contains("\"outcome\":\"ok\"") && scaleStore.UsedBytes == 0,
-            "AnalysisScalingBench measures sort and diff cleanly and releases its budget");
+        var diffKeyOk = JsonSerializer.Serialize(AnalysisScalingBench.MeasureDiff(scaleStore, scaleBudget, 200, "diff-key", true, 16L << 20));
+        var diffRowsOk = JsonSerializer.Serialize(AnalysisScalingBench.MeasureDiff(scaleStore, scaleBudget, 200, "diff-rows", false, 16L << 20));
+        check(sortOk.Contains("\"outcome\":\"ok\"") && sortOk.Contains("\"vsDeadline120s\":")
+            && diffKeyOk.Contains("\"outcome\":\"ok\"") && diffKeyOk.Contains("\"matchMode\":\"Auto\"") && diffKeyOk.Contains("\"keyPair\":0")
+            && diffRowsOk.Contains("\"outcome\":\"ok\"") && diffRowsOk.Contains("\"matchMode\":\"Rows\"") && diffRowsOk.Contains("\"keyPair\":-1")
+            && scaleStore.UsedBytes == 0,
+            "AnalysisScalingBench measures sort, keyed diff (Auto/keyPair 0) and whole-row diff (Rows/keyPair -1) cleanly and releases its budget");
         var tinyStore = new ResultStore(64L << 10, 64L << 10);
         var tinyBudget = tinyStore.BeginQuery("scale-tiny");
         var sortTooLarge = JsonSerializer.Serialize(AnalysisScalingBench.MeasureSort(tinyStore, tinyBudget, 10_000, "sort-decimal", 1, 64L << 10, AnalysisScalingBench.SortColumns(10_000)));

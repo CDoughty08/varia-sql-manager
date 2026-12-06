@@ -25,6 +25,7 @@ internal static class AnalysisScalingBench
     private static long Pick(long row, long groups) => (long)((ulong)row * 2654435761UL % 4294967291UL % (ulong)groups);
     private static void Integer(PageBuilder builder, long value) => builder.EndFormatted(CellFormat.WriteInteger(builder.BeginFormatted(), value));
     private static Column Id() => new(new ResultColumn("id", "int", "text", Nullable: false), Integer);
+    private static Column IntCol(string name, long groups) => new(new ResultColumn(name, "int", "text", Nullable: false), (builder, row) => Integer(builder, Pick(row, groups)));
     private static Column DecimalCol() => new(new ResultColumn("amount", "decimal(18,2)", "text", Nullable: false), (builder, row) =>
         builder.EndFormatted(CellFormat.WriteDecimal(builder.BeginFormatted(), new decimal((int)(row * 7919 % 100_000_000), 0, 0, row % 11 == 5, 2))));
     private static Column TextCol(string name, long groups) => new(new ResultColumn(name, "nvarchar(40)", "text", Collation: CaseInsensitive), (builder, row) =>
@@ -124,7 +125,8 @@ internal static class AnalysisScalingBench
     {
         Column[] columns = keyed
             ? [Id(), DecimalCol(), TextCol("note", Math.Max(1, rows / 10))]
-            : [DecimalCol(), TextCol("note", Math.Max(1, rows / 5))];
+            : [IntCol("a", Math.Max(1, rows / 3)), TextCol("note", Math.Max(1, rows / 5))];
+        var match = keyed ? DiffMatch.Auto : new DiffMatch(DiffMatchMode.Rows, []);
         var rightRows = Math.Max(1, rows - rows / 97);
         var left = TryFill(store, budget, 0, rows, row => row, columns);
         if (left is null)
@@ -147,14 +149,14 @@ internal static class AnalysisScalingBench
             try
             {
                 var stages = new DiffStages();
-                ResultDiffer.Compare(left, leftPages, right, rightPages, false, default, bytes =>
+                var model = ResultDiffer.Compare(left, leftPages, right, rightPages, false, default, bytes =>
                 {
                     if (!store.TryReserveWork(budget, bytes)) return false;
                     Interlocked.Add(ref extraReserved, bytes);
                     return true;
-                }, stages);
+                }, stages, match);
                 var elapsedMs = Ms(Stopwatch.GetTimestamp() - started);
-                return new { id, rows, outcome = "ok", phase = "completed", elapsedMs, vsDeadline120s = Math.Round(elapsedMs / Deadline120sMs, 4), identityMs = Ms(stages.Identity), matchingMs = Ms(stages.Matching), aligningMs = Ms(stages.Aligning), budgetUsedMb = Mb(store.UsedBytes), budgetLimitMb = Mb(budgetBytes) };
+                return new { id, rows, outcome = "ok", phase = "completed", matchMode = model.Mode.ToString(), keyPair = model.KeyPair, elapsedMs, vsDeadline120s = Math.Round(elapsedMs / Deadline120sMs, 4), identityMs = Ms(stages.Identity), matchingMs = Ms(stages.Matching), aligningMs = Ms(stages.Aligning), budgetUsedMb = Mb(store.UsedBytes), budgetLimitMb = Mb(budgetBytes) };
             }
             catch (RequestException error) when (error.Code == "TOO_LARGE")
             {
