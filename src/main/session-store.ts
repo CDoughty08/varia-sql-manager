@@ -3,12 +3,13 @@ import { chmod, mkdir, readdir, rename, rm, stat, utimes } from 'node:fs/promise
 import { join } from 'node:path'
 import { z } from 'zod'
 import { documentKinds, type DocumentKind } from '../shared/contracts'
-import { isKeptCustomKind, keptCustomKinds, keptCustomMaxChars, sessionLimits, type KeptCustomKind, type SessionWrite } from '../shared/files/session'
+import { isKeptCustomKind, keptCustomKinds, keptCustomMaxChars, sessionLimits, type KeptCustomKind, type RestoredDocument, type SessionWrite } from '../shared/files/session'
 import { editorGroupsLayoutSchema, layoutViews, remapEditorGroups } from '../shared/editor-groups'
 import { connectionWorkspaceSchema } from '../shared/connection-targets'
 import { bigQueryProjectSchema } from '../shared/connections'
 import { providerIds, providerOf, type ProviderId } from '../shared/providers'
-import { jobKeySchema } from '../shared/bigquery/jobs'
+import { jobKeySchema, type RestoredJob } from '../shared/bigquery/jobs'
+import { mapBounded } from './async-pool'
 import { workspaceSealSchema, type WorkspaceSeal } from './connection-workspace-seal'
 import { quarantine, readJsonFile, replaceFile, writeBytesAtomic } from './json-file'
 import { fileKinds, maxDocumentCharacters } from './sql-files'
@@ -374,3 +375,53 @@ export class SessionStore {
 }
 
 const withoutFile = ({ path: _path, fileSha256: _baseline, ...document }: SessionRecordDocument): SessionRecordDocument => document
+
+export const sessionRestoreConcurrency = 8
+
+export interface RestoreSessionDocumentsOptions {
+  readonly documents: readonly SessionRecordDocument[]
+  readonly activeIndex: number
+  readonly reopen: (document: SessionRecordDocument) => Promise<RestoredDocument>
+  readonly resumeReloaded?: (index: number, document: RestoredDocument) => Promise<string | undefined>
+  readonly loadJobs?: () => Promise<boolean>
+  readonly jobsForKey?: (jobKey: string) => readonly RestoredJob[]
+  readonly cancelled?: () => boolean
+  readonly concurrency?: number
+}
+
+/**
+ * Reopens a session's tabs with bounded file I/O concurrency while preserving exact tab order, active index,
+ * editor-group index remapping (`places`), problem order/cap (32), reload recovery handoff, and generation abort.
+ */
+export async function restoreSessionDocuments(options: RestoreSessionDocumentsOptions): Promise<{
+  documents: RestoredDocument[]
+  activeIndex: number
+  places: Map<number, number>
+  problems: string[]
+}> {
+  const { documents: input, activeIndex: savedActiveIndex, reopen, resumeReloaded, loadJobs, jobsForKey, cancelled, concurrency = sessionRestoreConcurrency } = options
+  const needsJobs = !!loadJobs && !!jobsForKey && input.some(document => document.jobKey !== undefined)
+  const jobsLoadedPromise = needsJobs ? loadJobs().catch(() => false) : Promise.resolve(false)
+  const reopened = await mapBounded(input, concurrency, async (document): Promise<{ ok: true; document: RestoredDocument } | { ok: false; problem: string }> => {
+    try { return { ok: true, document: await reopen(document) } }
+    catch (error) { return { ok: false, problem: error instanceof Error ? error.message : 'A query could not be reopened.' } }
+  }, cancelled)
+  const jobsReady = await jobsLoadedPromise
+  const documents: RestoredDocument[] = [], problems: string[] = [], places = new Map<number, number>()
+  let activeIndex = -1
+  for (let index = 0; index < input.length; index++) {
+    if (cancelled?.()) break
+    const slot = reopened[index]
+    if (!slot) break
+    if (!slot.ok) { problems.push(slot.problem); continue }
+    const restored = slot.document
+    if (index === savedActiveIndex) activeIndex = documents.length
+    const recoveryId = restored.dirty && resumeReloaded ? await resumeReloaded(index, restored).catch(() => undefined) : undefined
+    if (cancelled?.()) break
+    places.set(index, documents.length)
+    const jobs = jobsReady && restored.jobKey && jobsForKey ? jobsForKey(restored.jobKey) : []
+    const withJobs = jobs.length ? { ...restored, jobs: [...jobs] } : restored
+    documents.push(recoveryId ? { ...withJobs, recoveryId } : withJobs)
+  }
+  return { documents, activeIndex, places, problems: problems.slice(0, 32) }
+}

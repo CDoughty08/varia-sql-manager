@@ -1,11 +1,36 @@
 import { constants, type BigIntStats } from 'node:fs'
-import { mkdir, open, rename, rm } from 'node:fs/promises'
+import { mkdir, open, rename, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 /** Why a file's content was rejected; fixed values, so callers can show them without echoing file content. */
 export type JsonInvalidReason = 'size' | 'encoding' | 'json'
 export type JsonRead = { kind: 'missing' } | { kind: 'invalid'; tooLarge: boolean; reason?: JsonInvalidReason } | { kind: 'ok'; value: unknown }
+export type FileFingerprint =
+  | { readonly missing: true }
+  | { readonly missing: false; readonly dev: bigint; readonly ino: bigint; readonly size: bigint; readonly mtimeNs: bigint; readonly ctimeNs: bigint }
+export type FingerprintedJsonRead =
+  | { kind: 'missing'; fingerprint: FileFingerprint }
+  | { kind: 'invalid'; tooLarge: boolean; reason?: JsonInvalidReason }
+  | { kind: 'ok'; value: unknown; fingerprint: FileFingerprint }
+
+/** Compares two file stat fingerprints so in-memory caches detect external edits, replacements, and deletions. */
+export function sameFingerprint(left: FileFingerprint, right: FileFingerprint): boolean {
+  if (left.missing || right.missing) return left.missing === right.missing
+  return left.dev === right.dev && left.ino === right.ino && left.size === right.size && left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs
+}
+
+/** Regular-file stat fingerprint for cache validation, or undefined when the path is non-regular or unreadable. */
+export async function fileFingerprint(path: string): Promise<FileFingerprint | undefined> {
+  try {
+    const info = await stat(path, { bigint: true })
+    if (!info.isFile()) return undefined
+    return { missing: false, dev: info.dev, ino: info.ino, size: info.size, mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { missing: true }
+    return undefined
+  }
+}
 
 const posix = process.platform !== 'win32'
 export interface RegularFileOptions {
@@ -15,11 +40,7 @@ export interface RegularFileOptions {
   expect?: Pick<BigIntStats, 'dev' | 'ino'>
 }
 
-/**
- * Reads at most `limit` + 1 bytes of a regular file, or returns undefined when the path holds anything else. The
- * check runs on the opened handle, and O_NONBLOCK keeps a FIFO swapped in after an earlier check from hanging the read.
- */
-export async function readRegularFile(path: string, limit: number, options: RegularFileOptions = {}): Promise<Buffer | undefined> {
+async function readRegularFileInfo(path: string, limit: number, options: RegularFileOptions = {}): Promise<{ bytes: Buffer; fingerprint: FileFingerprint } | undefined> {
   const flags = constants.O_RDONLY | (posix ? constants.O_NONBLOCK | (options.followLinks === false ? constants.O_NOFOLLOW : 0) : 0)
   const file = await open(path, flags)
   try {
@@ -32,8 +53,38 @@ export async function readRegularFile(path: string, limit: number, options: Regu
       if (!bytesRead) break
       length += bytesRead
     }
-    return buffer.subarray(0, length)
+    return {
+      bytes: buffer.subarray(0, length),
+      fingerprint: { missing: false, dev: info.dev, ino: info.ino, size: info.size, mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs }
+    }
   } finally { await file.close() }
+}
+
+/**
+ * Reads at most `limit` + 1 bytes of a regular file, or returns undefined when the path holds anything else. The
+ * check runs on the opened handle, and O_NONBLOCK keeps a FIFO swapped in after an earlier check from hanging the read.
+ */
+export async function readRegularFile(path: string, limit: number, options: RegularFileOptions = {}): Promise<Buffer | undefined> {
+  return (await readRegularFileInfo(path, limit, options))?.bytes
+}
+
+/**
+ * Reads a bounded UTF-8 JSON file along with the opened file's stat fingerprint for cache validation. File-system
+ * failures (permissions, locks, a directory at the path) are thrown so callers never overwrite data they could not
+ * read; only content problems are reported as `invalid`.
+ */
+export async function readJsonFileWithFingerprint(path: string, limit: number): Promise<FingerprintedJsonRead> {
+  let result: { bytes: Buffer; fingerprint: FileFingerprint } | undefined
+  try { result = await readRegularFileInfo(path, limit) } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'missing', fingerprint: { missing: true } }
+    throw error
+  }
+  if (!result) throw new Error('Expected a regular file at ' + path + '.')
+  if (result.bytes.length > limit) return { kind: 'invalid', tooLarge: true, reason: 'size' }
+  let text: string
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(result.bytes) } catch { return { kind: 'invalid', tooLarge: false, reason: 'encoding' } }
+  try { return { kind: 'ok', value: JSON.parse(text), fingerprint: result.fingerprint } }
+  catch { return { kind: 'invalid', tooLarge: false, reason: 'json' } }
 }
 
 /**
@@ -41,17 +92,10 @@ export async function readRegularFile(path: string, limit: number, options: Regu
  * callers never overwrite data they could not read; only content problems are reported as `invalid`.
  */
 export async function readJsonFile(path: string, limit: number): Promise<JsonRead> {
-  let bytes: Buffer | undefined
-  try { bytes = await readRegularFile(path, limit) } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'missing' }
-    throw error
-  }
-  if (!bytes) throw new Error('Expected a regular file at ' + path + '.')
-  if (bytes.length > limit) return { kind: 'invalid', tooLarge: true, reason: 'size' }
-  let text: string
-  try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes) } catch { return { kind: 'invalid', tooLarge: false, reason: 'encoding' } }
-  try { return { kind: 'ok', value: JSON.parse(text) } }
-  catch { return { kind: 'invalid', tooLarge: false, reason: 'json' } }
+  const result = await readJsonFileWithFingerprint(path, limit)
+  if (result.kind === 'missing') return { kind: 'missing' }
+  if (result.kind === 'ok') return { kind: 'ok', value: result.value }
+  return result
 }
 
 /** Preserves an unreadable preferences file beside the original before defaults replace it. */
@@ -79,8 +123,11 @@ export async function writeJsonAtomic(path: string, value: unknown, limit: numbe
 export async function writeBytesAtomic(path: string, bytes: Uint8Array, options: AtomicWriteOptions = {}): Promise<void> {
   if (options.createFolder !== false) await mkdir(dirname(path), { recursive: true })
   const temporary = join(dirname(path), `.varia-${randomUUID()}.tmp`)
+  let created = false
+  let replaced = false
   try {
     const file = await open(temporary, 'wx', options.mode ?? 0o666)
+    created = true
     try {
       // Before any content: open's mode is masked by the umask, chmod's is not.
       if (options.mode !== undefined && posix && !options.umask) await file.chmod(options.mode)
@@ -88,8 +135,10 @@ export async function writeBytesAtomic(path: string, bytes: Uint8Array, options:
       await file.sync()
     } finally { await file.close() }
     // Marked, so a caller can tell a target it could not replace (held open, a folder) from a folder it could not write.
-    try { await replaceFile(temporary, path) } catch (error) { throw Object.assign(error as object, { replacing: true }) }
-  } finally { await rm(temporary, { force: true }) }
+    try { await replaceFile(temporary, path); replaced = true } catch (error) { throw Object.assign(error as object, { replacing: true }) }
+  } finally {
+    if (created && !replaced) await rm(temporary, { force: true })
+  }
 }
 
 const replaceAttempts = 8

@@ -664,7 +664,7 @@ describe('SQL file encodings and save hardening', () => {
     const body = (start: string) => { const from = main.indexOf(start); expect(from, start).toBeGreaterThan(-1); return main.slice(from, main.indexOf('\n}', from)) }
     const restore = main.slice(main.indexOf("handle('varia:session-take'"), main.indexOf("handle('varia:session-restored'"))
     expect(restore.match(/files\.targets\(\)/g)).toHaveLength(1)
-    expect(restore.indexOf('files.targets()')).toBeLessThan(restore.indexOf('for (const [index, document]'))
+    expect(restore.indexOf('files.targets()')).toBeLessThan(restore.indexOf('restoreSessionDocuments('))
     expect(restore).toContain('reopenDocument(document, targets)')
     const reopen = body('async function reopenDocument(')
     expect(reopen).toMatch(/files\.register\([^)]*, targets\)/)

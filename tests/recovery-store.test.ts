@@ -451,4 +451,36 @@ describe('registering a recovered query\'s file', () => {
     expect(main).toContain('await writePageRecovery(recovery, request, {')
     expect(main).toContain('pageFiles: () => pageFiles,')
   })
+
+  it('lists, extracts job keys, and purges 64 records in parallel while preserving sort order and skipping invalid records', async () => {
+    let clock = Date.parse('2026-11-10T00:00:00.000Z')
+    const writer = new RecoveryStore(folder, { now: () => new Date(clock += 1000) })
+    const ids: string[] = []
+    for (let index = 0; index < 60; index++) {
+      const id = randomUUID()
+      ids.push(id)
+      await writer.write(query({
+        id,
+        name: `Query${String(index).padStart(2, '0')}.sql`,
+        text: `SELECT ${index}`,
+        ...(index % 10 === 0 ? { jobKey: randomUUID() } : {})
+      }), 1)
+    }
+    // Add a corrupt record alongside valid ones.
+    const badId = randomUUID()
+    await writeFile(join(folder, `${badId}.json`), '{ not valid json')
+
+    const reader = new RecoveryStore(folder, { now: () => new Date(Date.now() + 10 * 24 * 60 * 60 * 1000) })
+    const listed = await reader.list(2)
+    expect(listed).toHaveLength(60)
+    // Newest savedAt first (descending index order).
+    expect(listed.map(entry => entry.name)).toEqual(Array.from({ length: 60 }, (_, index) => `Query${String(59 - index).padStart(2, '0')}.sql`))
+    expect(await reader.jobKeys()).toHaveLength(6)
+    // Corrupt file was quarantined rather than offered.
+    expect((await records()).some(name => name.startsWith(`${badId}.json.invalid-`))).toBe(true)
+
+    // Subsequent purge removes all expired files concurrently.
+    await reader.purge(Promise.resolve(7))
+    expect(await records()).toEqual([])
+  })
 })

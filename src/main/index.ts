@@ -70,7 +70,7 @@ import { migrateProfile, profileFiles } from './profile-migration'
 import { JobRecordStore, noteJobConnection, profileDeleteJobs } from './job-records'
 import { cancelJobsResultSchema, jobKeySchema, jobLimits, jobsByProject, jobsWithoutTabRequestSchema, restoredJobs, type JobRecord, type RecordedJobsCancel } from '../shared/bigquery/jobs'
 import { connectionKey } from '../shared/connections'
-import { encodeReloadSession, legacyBigQueryExtraProjects, SessionStore, sessionWriteSchema, type SessionInput, type SessionRecord, type SessionRecordDocument } from './session-store'
+import { encodeReloadSession, legacyBigQueryExtraProjects, restoreSessionDocuments, SessionStore, sessionWriteSchema, type SessionInput, type SessionRecord, type SessionRecordDocument } from './session-store'
 import { sessionLimits, type ReloadPins, type RestoredDocument, type RestoredSession, type SessionWrite } from '../shared/files/session'
 import { remapEditorGroups } from '../shared/editor-groups'
 import { lossDetails } from '../shared/files/recovery'
@@ -1099,8 +1099,11 @@ app.whenReady().then(async () => {
   }
   // The page and its popouts share the default session; any download there is the page's own (download-guard.ts).
   refuseDownloads(session.defaultSession)
+  const userData = app.getPath('userData')
   // 0.9.0's files are copied to 0.10.0's names once, before any store reads them; the 0.9.0 files stay as they were.
-  await migrateProfile(app.getPath('userData'))
+  // Run migration, settings load, and theme initialization concurrently with backend launch: none of those read migrated files.
+  const migrated = migrateProfile(userData)
+  migrated.catch(() => {})
   if (!developmentUrl) protocol.handle(appScheme, appProtocolHandler(rendererDir, contentSecurityPolicy(), { keepServed: !app.isPackaged }))
   const root = app.getAppPath()
   // Smoke tests shorten the silence that counts as unresponsive; PING then runs often enough for a healthy backend.
@@ -1109,6 +1112,10 @@ app.whenReady().then(async () => {
   // Read early, but never awaited before the window: the renderer waits at most 1.5 s for it.
   const loaded = settings.load()
   loaded.catch(() => {})
+  // The window's first paint uses the chosen theme; initialize() gives up waiting after 1.5 s and applies late results live.
+  appearance = new AppearanceService({ userData, nativeTheme: settledNativeTheme(nativeTheme, popouts) })
+  const appearanceReady = appearance.initialize()
+  appearanceReady.catch(() => {})
   backend = new BackendSupervisor(backendSpawnSpec({ packaged: app.isPackaged, root, resourcesPath: process.resourcesPath, platform: process.platform, smokeTest: testSeams, env: process.env, locale: app.getSystemLocale(), userData: app.getPath('userData') }), {
     appVersion: app.getVersion(),
     // The backend starts with the result memory limit as it is at each launch: its first launch waits for the settings
@@ -1166,14 +1173,6 @@ app.whenReady().then(async () => {
   const onRefused = (method: string, issues: readonly string[]) => console.error(`Refused a ${method} answer that failed its schema: ${issues.join(', ')}`)
   const results = resultsPort = new ResultsPortHost({ backend: supervisorResults(backend), onRefused, createChannel: () => new MessageChannelMain(), testSources: testSeams })
   const explorerRequests = new ExplorerRequests(backend)
-  // AutoRecover's copies older than Keep AutoRecover information for go before the page can list them; with settings
-  // unreadable, or a retention reset because settings.json was invalid, nothing is deleted under a retention the user
-  // may have changed.
-  void recovery.purge(retentionDays(settings))
-  // Hot exit's quarantined sessions and interrupted writes hold query text too: they go by the same retention.
-  // The job records are read after the purge, which removes interrupted writes in the same folder and so must run alone;
-  // records made meanwhile merge in, and nothing is written until the read succeeds.
-  void openSession.purge(retentionDays(settings)).catch(() => {}).then(() => jobRecords.load()).catch(() => {})
   settings.onDidChange(state => {
     updater?.settingsChanged()
     memoryLimit.settingsChanged()
@@ -1366,7 +1365,7 @@ app.whenReady().then(async () => {
   // Nothing is configured until the settings are read: the first read fires no change, so the store is configured then.
   const indexSettingsLoaded = (): void => { indexSettingsRead = true; indexStore?.settingsChanged() }
   settings.onDidLoad(indexSettingsLoaded)
-  void settings.load().then(indexSettingsLoaded, () => {})
+  void loaded.then(indexSettingsLoaded, () => {})
   // A smoke profile disables secret storage on purpose, as a keyring-less desktop does.
   workspaceSealer = new ConnectionWorkspaceSealer(secretCipher, { trustUnsealed: !!smokeProfile })
   credentialRequestsPending = () => hasPendingCredentialRequests(savedPasswords) || !!connectionOpen?.mutationPending
@@ -1392,9 +1391,16 @@ app.whenReady().then(async () => {
   })
   connectionOpen.backendState(backend.state)
   const library = connectionLibrary({ connections: connectionStore, savedPasswords, bigQuery: bigQueryStore })
-  // The window's first paint uses the chosen theme; initialize() gives up waiting after 1.5 s and applies late results live.
-  appearance = new AppearanceService({ userData: app.getPath('userData'), nativeTheme: settledNativeTheme(nativeTheme, popouts) })
-  await appearance.initialize()
+  // Wait for profile migration and initial theme before any store reads migrated files or the window/menu is created.
+  await Promise.all([migrated, appearanceReady])
+  // AutoRecover's copies older than Keep AutoRecover information for go before the page can list them; with settings
+  // unreadable, or a retention reset because settings.json was invalid, nothing is deleted under a retention the user
+  // may have changed.
+  void recovery.purge(retentionDays(settings))
+  // Hot exit's quarantined sessions and interrupted writes hold query text too: they go by the same retention.
+  // The job records are read after the purge, which removes interrupted writes in the same folder and so must run alone;
+  // records made meanwhile merge in, and nothing is written until the read succeeds.
+  void openSession.purge(retentionDays(settings)).catch(() => {}).then(() => jobRecords.load()).catch(() => {})
   appearance.onDidChange(applyAppearance)
   nativeTheme.on('updated', () => appearance.systemChanged())
   handle('varia:backend-state-get', () => backend.state)
@@ -1990,26 +1996,25 @@ app.whenReady().then(async () => {
       }
       record = { ...record, workspace: checkpoint.kind === 'disk' ? unprovenWithoutAccount(workspace, connectionAuthentication.project(workspace)) : connectionAuthentication.project(workspace) }
     }
-    const documents: RestoredDocument[] = [], problems: string[] = [], places = new Map<number, number>()
-    let activeIndex = -1
     const targets = files.targets()
-    for (const [index, document] of (record?.documents ?? []).entries()) {
-      if (generation !== rendererGeneration) break
-      const restored = await reopenDocument(document, targets).catch(error => { problems.push(error instanceof Error ? error.message : 'A query could not be reopened.'); return undefined })
-      if (generation !== rendererGeneration) break
-      if (!restored) continue
-      if (index === record?.activeIndex) activeIndex = documents.length
-      const recoveryId = checkpoint.kind === 'reload' ? checkpoint.recoveryIds[index] : undefined
-      const resumed = restored.dirty && checkpoint.kind === 'reload' && recoveryId && await recovery.resumeReloaded(recoveryId, checkpoint.sourceGeneration, generation, restored).catch(() => false)
-      places.set(index, documents.length)
-      // A BigQuery tab gets back the jobs main still has records of under its key, to re-attach to once it connects.
-      const jobs = restored.jobKey ? await jobRecords.load().then(() => restoredJobs(jobRecords.forKeys([restored.jobKey!])), () => []) : []
-      const withJobs = jobs.length ? { ...restored, jobs } : restored
-      documents.push(resumed && recoveryId ? { ...withJobs, recoveryId } : withJobs)
-    }
+    const { documents, activeIndex, places, problems } = await restoreSessionDocuments({
+      documents: record?.documents ?? [],
+      activeIndex: record?.activeIndex ?? -1,
+      reopen: document => reopenDocument(document, targets),
+      resumeReloaded: checkpoint.kind === 'reload'
+        ? async (index, restored) => {
+          const recoveryId = checkpoint.recoveryIds[index]
+          if (!recoveryId) return undefined
+          return await recovery.resumeReloaded(recoveryId, checkpoint.sourceGeneration, generation, restored) ? recoveryId : undefined
+        }
+        : undefined,
+      loadJobs: () => jobRecords.load().then(() => true, () => false),
+      jobsForKey: jobKey => restoredJobs(jobRecords.forKeys([jobKey])),
+      cancelled: () => generation !== rendererGeneration
+    })
     // The editor groups follow the tabs that reopened; a group whose files are all gone goes.
     const groups = record?.groups ? remapEditorGroups(record.groups, index => places.get(index)) : undefined
-    return { documents, activeIndex, ...groups ? { groups } : {}, ...record?.workspace ? { workspace: record.workspace } : {}, problems: problems.slice(0, 32), restoreGeneration: generation }
+    return { documents, activeIndex, ...groups ? { groups } : {}, ...record?.workspace ? { workspace: record.workspace } : {}, problems, restoreGeneration: generation }
   })
   handle('varia:session-restored', value => {
     const generation = z.int().parse(value)
