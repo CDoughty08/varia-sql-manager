@@ -108,6 +108,7 @@ internal sealed class ResultSetBuffer
     private TruncationReason refused;
     private volatile bool incomplete;
     private volatile bool rolledBackPreview;
+    private int statementSlot = -1;
     /// <summary>The last search's memo (<see cref="SearchMemo"/>), its bytes counted in <see cref="charged"/>.</summary>
     private SearchMemo? searchMemo;
     /// <summary>Sealed pages waiting to be packed as they sealed (<see cref="ResultStore.PackAtSeal"/>), oldest first, each
@@ -168,7 +169,11 @@ internal sealed class ResultSetBuffer
     public string? TargetLabel { get; init; }
     public string? TargetEnvironment { get; init; }
     public string? TargetProvider { get; init; }
-    public int? StatementSlot { get; init; }
+    public int? StatementSlot
+    {
+        get { var slot = Volatile.Read(ref statementSlot); return slot >= 0 ? slot : null; }
+        internal set => Volatile.Write(ref statementSlot, value is >= 0 ? value.Value : -1);
+    }
     /// <summary>Multi-server: true when this target's transaction was rolled back after producing preview rows.</summary>
     public bool RolledBackPreview { get => rolledBackPreview; set => rolledBackPreview = value; }
     /// <summary>A diff's two input results (results.diff), recorded when it is written: its row identity (results.identify)

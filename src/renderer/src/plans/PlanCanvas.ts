@@ -32,7 +32,7 @@ export class PlanCanvas {
   private readonly labels = new Container()
   private readonly overview = new Graphics()
   private readonly overviewCamera = new Graphics()
-  private readonly overviewCells: { x: number; y: number }[]
+  private overviewCells: { x: number; y: number }[]
   private overviewDirty = true
   private readonly pool = new LabelPool<Text>(() => {
     const sprite = new Text({ text: '', style: this.textStyle, roundPixels: true })
@@ -42,9 +42,9 @@ export class PlanCanvas {
   private readonly textStyle = new TextStyle({ fontFamily: uiFontFamily, fontSize: typeScale.sm.size, fontWeight: '600' })
   private readonly mutedStyle = new TextStyle({ fontFamily: uiFontFamily, fontSize: typeScale.sm.size })
   private readonly fittedLabels = new Map<string, string>()
-  private readonly index: SpatialIndex<PlacedNode>
-  private readonly edgeIndex: SpatialIndex<PlacedEdge>
-  private readonly placed: Map<string, PlacedNode>
+  private index: SpatialIndex<PlacedNode>
+  private edgeIndex: SpatialIndex<PlacedEdge>
+  private placed: Map<string, PlacedNode>
   private camera: Camera
   // An explicit camera, even one equal to the default, replaces the initial Fit.
   private cameraRequested: boolean
@@ -73,13 +73,7 @@ export class PlanCanvas {
     this.index = new SpatialIndex(options.layout.nodes)
     this.placed = new Map(options.layout.nodes.map(node => [node.id, node]))
     this.edgeIndex = new SpatialIndex(options.layout.edges)
-    const bounds = options.layout.bounds, cells = new Map<number, { x: number; y: number }>()
-    // At most 80 × 48 cells. Counter frames never rebuild the overview.
-    for (const node of options.layout.nodes) {
-      const x = Math.min(79, Math.floor((node.x - bounds.x) / bounds.width * 80)), y = Math.min(47, Math.floor((node.y - bounds.y) / bounds.height * 48))
-      cells.set(y * 80 + x, { x: x * 2, y: y * 2 })
-    }
-    this.overviewCells = [...cells.values()]
+    this.overviewCells = this.buildOverview(options.layout)
     this.camera = options.camera ?? { x: 0, y: 0, scale: 1 }
     this.cameraRequested = !!options.camera
     this.owner = windowOf(options.root)
@@ -222,6 +216,31 @@ export class PlanCanvas {
   }
   colors(colors: CanvasColors): void { this.options.colors = colors; this.overviewDirty = true; this.invalidate() }
   update(statements: readonly PlanStatement[]): void { this.options.statements = statements; this.invalidate() }
+  /** Swaps layout and statements in place, preserving the WebGL context, camera and selection. */
+  setLayout(layout: PlanLayout, statements: readonly PlanStatement[]): void {
+    this.options.layout = layout
+    this.options.statements = statements
+    this.index = new SpatialIndex(layout.nodes)
+    this.placed = new Map(layout.nodes.map(node => [node.id, node]))
+    this.edgeIndex = new SpatialIndex(layout.edges)
+    this.overviewCells = this.buildOverview(layout)
+    this.overviewDirty = true
+    if (this.hovered) {
+      const next = this.placed.get(this.hovered.id)
+      if (next && next.x === this.hovered.x && next.y === this.hovered.y && next.width === this.hovered.width && next.height === this.hovered.height) this.hovered = next
+      else this.dismissHover()
+    }
+    this.invalidate()
+  }
+  private buildOverview(layout: PlanLayout): { x: number; y: number }[] {
+    const bounds = layout.bounds, cells = new Map<number, { x: number; y: number }>()
+    // At most 80 × 48 cells. Counter frames never rebuild the overview.
+    for (const node of layout.nodes) {
+      const x = Math.min(79, Math.floor((node.x - bounds.x) / bounds.width * 80)), y = Math.min(47, Math.floor((node.y - bounds.y) / bounds.height * 48))
+      cells.set(y * 80 + x, { x: x * 2, y: y * 2 })
+    }
+    return [...cells.values()]
+  }
   private wheel = (event: WheelEvent) => {
     event.preventDefault()
     const bounds = this.options.root.getBoundingClientRect()
@@ -363,6 +382,7 @@ export class PlanCanvas {
       this.cards.rect(section.x, section.y, section.width, section.height).stroke({ color: colors.border, width: 1 })
       if (this.camera.scale >= 0.3) {
         const statement = this.options.statements[section.index]
+        if (!statement) continue
         const heading = `Statement ${section.index + 1} · ${statement.type} · ${statement.nodes.length} ${statement.nodes.length === 1 ? 'operator' : 'operators'}`
         label('section:' + statement.id, this.fitLabel(heading, section.width - 20, this.mutedStyle), section.x + 10, section.y + 7, true)
       }
@@ -390,7 +410,8 @@ export class PlanCanvas {
       }
     }
     for (const placed of this.index.query(area)) {
-      const node = this.options.statements[placed.statement].nodes[placed.index]
+      const node = this.options.statements[placed.statement]?.nodes[placed.index]
+      if (!node) continue
       const selected = placed.id === this.selected
       const highlighted = selected || placed === this.hovered || node.liveActivity
       const stroke = highlighted ? colors.accent : node.warnings.length ? colors.warning : colors.border
@@ -400,7 +421,7 @@ export class PlanCanvas {
       this.cards.context.save().translate(placed.x + 8, placed.y + 8).path(iconPaths.get(operatorIcon(node.physicalOp, node.logicalOp))!).stroke({ color: colors.text, width: iconStroke }).restore()
       label(placed.id + ':op', this.fitLabel(node.physicalOp, labelWidth, this.textStyle), placed.x + 30, placed.y + 8)
       if (this.camera.scale < 0.55) continue
-      const caption = this.options.collapsed?.has(node.id) ? 'Inputs collapsed' : node.object || rowFlow(node, (this.options.statements[placed.statement] as { partial?: boolean }).partial).label
+      const caption = this.options.collapsed?.has(node.id) ? 'Inputs collapsed' : node.object || rowFlow(node, (this.options.statements[placed.statement] as { partial?: boolean } | undefined)?.partial).label
       if (caption) label(placed.id + ':caption', this.fitLabel(caption, placed.width - 20, this.mutedStyle, !!node.object), placed.x + 10, placed.y + 28, true)
     }
     // Text.destroy returns its managed texture to Pixi's global idle pool. Release that surplus too;

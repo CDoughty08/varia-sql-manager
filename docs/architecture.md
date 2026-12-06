@@ -74,6 +74,13 @@ only when a summary line stops being true.
     its own folder under its own names (`IndexDbFiles`): a link or reparse point is neither followed nor deleted, the
     folder itself must be a real directory, and a file that cannot be deleted is left to the next open as a value.
     Nothing logs a name, a path or the key.
+  - The proxy sign-in (docs/network.md). Only main reads it: `safeStorage` ciphertext with a sealed check in
+    `proxy-credentials.json` (atomic, 0600; `src/main/proxy-credentials.ts`), or memory alone without a key store. It
+    reaches the backend only in the sensitive main-only `network.configure`, with the proxy it was saved for, which the
+    backend answers alone (`NetworkRoutes.CredentialFor`); main holds it back while a route on Proxy server below
+    names another proxy (`signInApplies`), and moving it to another proxy needs the password again, so a page cannot send it elsewhere. The
+    page learns the user name, where it is kept and its proxy, never the password. Connections that go over a route wait
+    for the routes first (`usesNetworkRoutes`, `NetworkProxy.ensure`).
   - New Login's password lives only in `ObjectDialogService`'s secret slot (`setSecret`, never the snapshot), travels
     only in the sensitive `actions.execute`, reaches SQL only as one parameter in a constant batch, and is scrubbed from
     replies; Script writes `<password>`.
@@ -1064,7 +1071,7 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   back silently or block the updater. `scripts/release-notes.mjs` also generates public release bodies and changelog
   sections. Manual downloads use the fixed main-owned releases URL.
 - **Updates** live in `src/shared/updates.ts` (feed, manifest schema, states, failure words); docs/updates.md. Only main
-  fetches (its own in-memory session, `net` through the system proxy and certificate store), verifies size and SHA-512
+  fetches (its own in-memory session, `net` through its Network route, docs/network.md, and the certificate store), verifies size and SHA-512
   against the release's `varia-update-v2.json` (written by `scripts/update-manifest.mjs`), and installs only after
   Restart to Update's quit has closed the windows and stopped the backend (`src/main/update-install.ts`). The page gets
   only `UpdateState` and asks with argument-free calls; it never names a URL or path. The release job keeps writing

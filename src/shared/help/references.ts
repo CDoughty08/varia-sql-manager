@@ -67,5 +67,6 @@ export function settingValueLabel(key: SettingKey, values: SettingsValues): stri
   const def = settingDef(key), value = values[key]
   if (def.type === 'boolean') return value ? 'On' : 'Off'
   if (def.type === 'enum') return def.values.find(option => option.value === value)?.label ?? String(value)
+  if (def.type === 'text') return value === '' ? '(empty)' : String(value)
   return `${value}${def.unit ? ` ${def.unit}` : ''}`
 }

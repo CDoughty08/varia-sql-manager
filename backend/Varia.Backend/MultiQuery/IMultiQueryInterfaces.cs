@@ -15,6 +15,14 @@ internal sealed record MultiCommitResult(
     MultiCommitOutcome Outcome,
     MultiTargetError? Error = null);
 
+internal sealed record MultiPrepareResult(
+    bool Ready,
+    MultiTargetError? Error = null);
+
+internal sealed record MultiTargetBatchStats(
+    int ResultSetCount,
+    bool HadError);
+
 internal sealed record MultiTargetPreflightOutcome(
     string TargetKey,
     bool Passed,
@@ -151,13 +159,16 @@ internal sealed record MultiTargetContext(
     QueryEventSink Events,
     Func<bool>? IsUserCancelled = null,
     Func<bool>? IsTimedOut = null,
-    bool ReadOnlyValidated = false);
+    bool ReadOnlyValidated = false,
+    bool UsedDefaultTransactionTimeout = false);
 
 internal sealed record MultiTargetPhase1Result(
     MultiTargetOutcome Outcome,
     IReadOnlyList<ResultSetBuffer> ResultSets,
     bool NeedsCommit,
-    int DiscardedResultSets = 0);
+    int DiscardedResultSets = 0,
+    IReadOnlyDictionary<(int BatchNumber, int Iteration), MultiTargetBatchStats>? BatchStats = null,
+    IReadOnlyDictionary<uint, int>? ResultSetOrdinals = null);
 
 internal sealed record MultiTargetPhase1Outcome(
     MultiTargetPhase1Result Result,
@@ -174,8 +185,13 @@ internal interface IMultiQueryCoordinator
 
 internal interface IMultiTargetPhase2Handle : IAsyncDisposable
 {
+    /// <summary>Verifies the parked session/transaction is alive and ready to commit before the coordinator makes the
+    /// irrevocable commit decision. Returns Ready = true only when COMMIT can proceed immediately.</summary>
+    Task<MultiPrepareResult> PrepareCommitAsync(CancellationToken token) => Task.FromResult(new MultiPrepareResult(Ready: true));
     Task<MultiCommitResult> CommitAsync(CancellationToken token);
-    Task RollbackAsync(CancellationToken token);
+    /// <summary>Rolls back the transaction and closes the ephemeral connection/session. Returns true when rollback and
+    /// session cleanup were confirmed, or false when ending the remote session was not confirmed.</summary>
+    Task<bool> RollbackAsync(CancellationToken token);
 }
 
 internal interface IMultiTargetRunner

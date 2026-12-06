@@ -16,6 +16,7 @@ using Varia.Backend.Explorer;
 using Varia.Backend.Live;
 using Varia.Backend.Language;
 using Varia.Backend.MultiQuery;
+using Varia.Backend.Network;
 using Varia.Backend.Protocol;
 using Varia.Backend.Results;
 using Varia.Backend.Plans;
@@ -65,8 +66,11 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "ssisStudio.blueprints.list", "ssisStudio.blueprints.get", "ssisStudio.blueprints.save",
         "ssisStudio.blueprints.instantiate", "ssisStudio.blueprints.delete", "ssisStudio.blueprints.insertSharedScript",
         "ssisStudio.diff.stageBegin", "ssisStudio.diff.stageChunk", "ssisStudio.diff.stageAbort", "ssisStudio.diff.semantic",
-        "ssisStudio.perf.listRuns", "ssisStudio.perf.loadRun"
+        "ssisStudio.perf.listRuns", "ssisStudio.perf.loadRun",
+        "network.configure"
     ];
+    /// <summary>The proxy routes network.configure sets (Tools › Options › Environment › Network); the checks give their own.</summary>
+    internal NetworkRoutes Network { get; init; } = NetworkRoutes.Shared;
     /// <summary>Synthetic results for tests and benchmarks; it exists only with VARIA_BACKEND_TEST_HOOKS=1.</summary>
     public const string SynthesizeMethod = "debug.results.synthesize";
     private const long MaxSafeInteger = 9_007_199_254_740_991;
@@ -346,6 +350,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                 throw new RequestException("NOT_CONNECTED", "Connect to a SQL Server first.");
             using var scope = new EntraConnectScope(token, expected?.StartsWith("entra:", StringComparison.Ordinal) == true ? expected : null);
             if (owner is not null) owner.Opening = true;
+            var abandoned = false;
             try
             {
                 await entra.OpenPooledAsync(connection, token, OpenConnection);
@@ -355,16 +360,19 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             }
             catch (Exception error)
             {
+                abandoned = ConnectionFailures.HasPendingAbandonedOpen(connection);
+                if (abandoned && owner is not null) owner.Abandoned = true;
                 // Retire untrusted sessions, but do not evict unrelated healthy pool members for cancellation or a lost socket.
+                // Skip synchronous DisposeAsync() while an abandoned unpooled Open() is still running; its continuation disposes it.
                 if (expected is not null)
                 {
                     if (error is RequestException { Code: "AUTH_IDENTITY" }) SqlConnection.ClearPool(connection);
-                    await connection.DisposeAsync();
+                    if (!abandoned) await connection.DisposeAsync();
                 }
                 if (error is RequestException { Code: "AUTH_IDENTITY" } && owner is not null) await language.ForgetConnectionAsync(owner.ConnectionId);
                 throw;
             }
-            finally { if (owner is not null) owner.Opening = false; }
+            finally { if (owner is not null && !abandoned) owner.Opening = false; }
         };
         explorer = new ExplorerService(this);
         definitions = new DefinitionService(this);
@@ -474,8 +482,11 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     /// pooled connection is recorded only for freeing a database.</summary>
     private sealed record Owner(string ConnectionId, bool Pooled, string? PrincipalId)
     {
+        private int opening;
+        private int abandoned;
         internal bool Own;
-        internal bool Opening;
+        internal bool Opening { get => Volatile.Read(ref opening) != 0; set => Volatile.Write(ref opening, value ? 1 : 0); }
+        internal bool Abandoned { get => Volatile.Read(ref abandoned) != 0; set => Volatile.Write(ref abandoned, value ? 1 : 0); }
         internal Task? RejectedCleanup;
     }
 
@@ -509,7 +520,15 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             if (principal is not null)
                 connection.StateChange += (sender, change) =>
                 {
-                    if (change.CurrentState != System.Data.ConnectionState.Open || owner.Opening) return;
+                    if (change.CurrentState != System.Data.ConnectionState.Open) return;
+                    if (owner.Abandoned)
+                    {
+                        // A cancelled unpooled open finished late: fence any command without clearing unrelated pool
+                        // entries or raising a spurious AUTH_IDENTITY; OpenUnpooledAsync's continuation disposes it.
+                        CommandTracker.RejectConnection(connection);
+                        return;
+                    }
+                    if (owner.Opening) return;
                     // A library must not silently authenticate this target again after central preflight has returned.
                     CommandTracker.RejectConnection(connection);
                     // Close waits for OpenAsync's completion, so calling it from that open's callback waits on itself.
@@ -606,7 +625,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "activity.kill" => RequestLane.Actions,
         // Editor lookups, completion and hover run slotless under the search service's own waiter caps so cold-part waits never consume metadata slots.
         "language.lookup" or "language.complete" or "language.hover" => RequestLane.Lookup,
-        "system.health" or "connections.disconnect" or "bigquery.account" or "bigquery.projects" or "bigquery.endIdleSessions" or "bigquery.cancelJobs" or "bigquery.jobs.cancel" or "query.cancel" or "query.session.close" or "query.session.state" or "results.close" or "results.rowBytes" or "results.viewClose" or "results.distinctClose" or "results.rowIds" or "results.setMemoryLimit" or "results.visibility" or "entra.cache.clear" or "explorer.indexStore.configure" or "explorer.indexStore.clear" or "explorer.index.setMemoryLimit" or "explorer.search.close"
+        "system.health" or "connections.disconnect" or "bigquery.account" or "bigquery.projects" or "bigquery.endIdleSessions" or "bigquery.cancelJobs" or "bigquery.jobs.cancel" or "query.cancel" or "query.session.close" or "query.session.state" or "results.close" or "results.rowBytes" or "results.viewClose" or "results.distinctClose" or "results.rowIds" or "results.setMemoryLimit" or "results.visibility" or "entra.cache.clear" or "explorer.indexStore.configure" or "explorer.indexStore.clear" or "explorer.index.setMemoryLimit" or "explorer.search.close" or "network.configure"
             or "live.update" or "language.status" or "language.refresh" or "language.close" => RequestLane.Control,
         SynthesizeMethod when hooks => RequestLane.Metadata,
         _ when Array.IndexOf(MethodNames, method) < 0 => RequestLane.Control,
@@ -618,7 +637,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
 
     /// <summary>The methods whose frames may carry a password or a sensitive value: methodPolicies' sensitive entries
     /// (tests/validation.test.ts compares the two lists), zeroed here as main zeroes its copy.</summary>
-    internal static readonly string[] SensitiveMethods = ["connections.connect", "connections.databases", "connections.preview", "ssis.execute", "actions.execute", "bigquery.account", "bigquery.projects", "bigquery.cancelJobs", "explorer.indexStore.configure", "ssisStudio.createProject", "ssisStudio.unlockProject", "ssisStudio.setSecret", "ssisStudio.applyPackageXml", "ssisStudio.buildIspac", "ssisStudio.importProject", "ssisStudio.envMatrix.applySync", "ssisStudio.diff.stageChunk", "ssisStudio.diff.semantic"];
+    internal static readonly string[] SensitiveMethods = ["connections.connect", "connections.databases", "connections.preview", "ssis.execute", "actions.execute", "bigquery.account", "bigquery.projects", "bigquery.cancelJobs", "explorer.indexStore.configure", "network.configure", "ssisStudio.createProject", "ssisStudio.unlockProject", "ssisStudio.setSecret", "ssisStudio.applyPackageXml", "ssisStudio.buildIspac", "ssisStudio.importProject", "ssisStudio.envMatrix.applySync", "ssisStudio.diff.stageChunk", "ssisStudio.diff.semantic"];
     public bool Sensitive(string method) => Array.IndexOf(SensitiveMethods, method) >= 0;
 
     /// <summary>The methods whose responses may carry sensitive values (e.g. decrypted package XML): methodPolicies'
@@ -774,6 +793,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "explorer.indexStore.configure" => ConfigureIndexStore(Read<IndexStoreConfigureArgs>(parameters, json)),
         "explorer.indexStore.clear" => await ClearIndexStoreAsync(Read<IndexStoreClearArgs>(parameters, json)),
         "explorer.index.setMemoryLimit" => SetIndexMemoryLimit(Read<IndexMemoryLimitArgs>(parameters, json)),
+        "network.configure" => Network.Apply(Read<NetworkConfigureArgs>(parameters, json)),
         "ssis.describe" => await ssis.DescribeAsync(Read<SsisDescribeArgs>(parameters, json), Token(context)),
         "ssis.execute" => await ssisActions.ExecuteAsync(Read<SsisExecuteArgs>(parameters, json), Token(context)),
         "ssis.catalogSetup" => await ssis.CatalogSetupAsync(Read<SsisCatalogSetupArgs>(parameters, json), Token(context)),
@@ -972,19 +992,43 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         if (options.NonInteractive) background.CancelAfter(EntraConnectScope.BackgroundLimit);
         token = background.Token;
         using var providerScope = new EntraConnectScope(token);
-        // Use the login's default database to discover choices, even if the typed database is stale.
-        var builder = ConnectionSettings.Build(options with { Database = "", Advanced = (options.Advanced ?? new()) with { AttachDbFilename = "" } });
-        if (options.NonInteractive) builder.ConnectTimeout = builder.ConnectTimeout == 0 ? 15 : Math.Min(builder.ConnectTimeout, 15);
-        builder.Pooling = false;
+        static string BuildDiscoveryString(ConnectOptions source)
+        {
+            var builder = ConnectionSettings.Build(source);
+            if (source.NonInteractive) builder.ConnectTimeout = builder.ConnectTimeout == 0 ? 15 : Math.Min(builder.ConnectTimeout, 15);
+            builder.Pooling = false;
+            return builder.ConnectionString;
+        }
+        // Use the login's default database first to discover choices even if the typed database is stale.
+        // FailoverPartner requires a non-empty Initial Catalog in SqlClient, so clear it alongside AttachDbFilename here.
+        var advanced = options.Advanced ?? new();
+        var blankString = BuildDiscoveryString(options with { Database = "", Advanced = advanced with { AttachDbFilename = "", FailoverPartner = "", FailoverPartnerSpn = "" } });
         entra.Refuse(options);
         // One budget for the opens and the read; an MFA sign-in in the browser between two opens has its own 3 minutes.
         var budget = new OpenBudget(DiscoveryLimit);
-        var (opened, _, _) = await OpenForUserAsync(builder.ConnectionString, options, budget, token);
+        SqlConnection opened;
+        try
+        {
+            (opened, _, _) = await OpenForUserAsync(blankString, options, budget, token);
+        }
+        catch (RequestException error) when (ShouldRetryDiscoverWithDatabase(error, options, token, budget))
+        {
+            // Contained database users and logins with an unavailable default database cannot sign in without Database Name;
+            // keep FailoverPartner on this retry since Initial Catalog is present.
+            var databaseString = BuildDiscoveryString(options with { Advanced = advanced with { AttachDbFilename = "" } });
+            (opened, _, _) = await OpenForUserAsync(databaseString, options, budget, token);
+        }
         await using var connection = opened;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(budget.Remaining);
         return await ReadDatabasesAsync(connection, deadline.Token);
     }
+
+    private static bool ShouldRetryDiscoverWithDatabase(RequestException error, ConnectOptions options, CancellationToken token, OpenBudget budget) =>
+        !token.IsCancellationRequested
+        && !string.IsNullOrWhiteSpace(options.Database)
+        && budget.Remaining > TimeSpan.Zero
+        && error is { Code: "SQL_ERROR", Details.Number: 18456 or 4060 or 4064 or 916 };
     /// <summary>Load databases' deadline (30 seconds), not counting a browser sign-in; the checks shorten it.</summary>
     internal TimeSpan DiscoveryLimit { get; set; } = TimeSpan.FromSeconds(30);
 
@@ -1042,7 +1086,12 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     internal static async Task<SqlConnection> OpenAbandonableAsync(SqlConnection connection, CancellationToken token, Func<SqlConnection, CancellationToken, Task>? open = null)
     {
         Task opening;
-        try { opening = open is null ? connection.OpenAsync(token) : open(connection, token); }
+        try
+        {
+            opening = open is not null ? open(connection, token)
+                : ConnectionFailures.IsUnpooled(connection) ? await ConnectionFailures.AcquireAndStartUnpooledOpenAsync(connection, token)
+                : connection.OpenAsync(token);
+        }
         catch { await connection.DisposeAsync(); throw; }
         try
         {
@@ -1051,11 +1100,17 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested && !opening.IsCompleted)
         {
-            _ = opening.ContinueWith(static (task, state) => { _ = task.Exception; ((SqlConnection)state!).Dispose(); }, connection, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+            _ = opening.ContinueWith(static (task, state) =>
+            {
+                _ = task.Exception;
+                try { ((SqlConnection)state!).Dispose(); }
+                catch (Exception error) when (error is not OutOfMemoryException) { }
+            }, connection, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
             throw;
         }
         catch
         {
+            if (opening.IsFaulted) _ = opening.Exception;
             await connection.DisposeAsync();
             throw;
         }
@@ -2134,11 +2189,16 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                 {
                     try
                     {
-                        session.Connection.FireInfoMessageEventOnUserErrors = false;
-                        session.Connection.InfoMessage -= onInfo;
-                        var state = session.Connection.State;
+                        var pendingAbandoned = ConnectionFailures.HasPendingAbandonedOpen(session.Connection);
+                        if (!pendingAbandoned)
+                        {
+                            session.Connection.FireInfoMessageEventOnUserErrors = false;
+                            session.Connection.InfoMessage -= onInfo;
+                        }
+                        var state = pendingAbandoned ? System.Data.ConnectionState.Closed : session.Connection.State;
                         // A severity 20 error ends the session even while its connection still reads Open (IsSessionLost).
-                        var lost = state is System.Data.ConnectionState.Closed or System.Data.ConnectionState.Broken || ended is not null && IsSessionLost(ended, state);
+                        // A session whose initial open never completed (e.g. cancelled mid-open) must always be removed so the next run opens fresh.
+                        var lost = !session.HasOpened || pendingAbandoned || state is System.Data.ConnectionState.Closed or System.Data.ConnectionState.Broken || ended is not null && IsSessionLost(ended, state);
                         if (!lost && state == System.Data.ConnectionState.Open)
                         {
                             // Nothing runs on the user's session after the script, preserving @@ROWCOUNT and @@ERROR.

@@ -112,8 +112,9 @@ npm run test:smoke:wsl -- --all
 CI's live job runs every live suite on SQL Server 2022 only, and a developer's server is usually one version. Two runs
 reach the other versions:
 
-- `sql-matrix.yml` (GitHub Actions, run by hand: docs/ci.md) runs every .NET check, offline and live, on SQL Server 2017,
-  2019, 2022 and 2025 runners, one job per version. It spends runner minutes and needs a pushed branch.
+- `sql-matrix.yml` (GitHub Actions, weekly on main and by hand: docs/ci.md) runs every .NET check, offline and live
+  (with SQL Server Agent enabled), on SQL Server 2017, 2019, 2022 and 2025 runners, one job per version. It spends runner
+  minutes and needs a pushed branch.
 - `npm run test:live:matrix` (`scripts/sql-matrix.mjs`) runs chosen live suites on this machine against SQL Server 2017,
   2019 and 2022 containers, one per version, side by side, from a worktree with uncommitted changes too:
 
@@ -161,9 +162,11 @@ from start to exit:
   exporting the SQL variables once it is ready. After clear or compact it skips `npm install` and the builds; it still ensures the SQL container, the SDK and Node. Without
   Docker, live checks are skipped rather than failing.
 - **Live SQL.** `VARIA_TEST_SQL_SERVER` turns on the live .NET checks and real connections in `connections-smoke.mjs`:
-  SQL authentication with `VARIA_TEST_SQL_USER`/`VARIA_TEST_SQL_PASSWORD`, otherwise Windows authentication. Which checks
-  run depends on server version and authentication (Mixed Mode adds the low-privilege login checks). Never print the
-  password, and never record check counts in docs.
+  SQL authentication with `VARIA_TEST_SQL_USER`/`VARIA_TEST_SQL_PASSWORD`, otherwise Windows authentication. Setting
+  `VARIA_REQUIRE_LIVE_SQL=1` makes `scripts/smoke-shards.mjs` fail loudly if `VARIA_TEST_SQL_SERVER` (or
+  `VARIA_TEST_SQL_PASSWORD` when `VARIA_TEST_SQL_USER` is set) is missing instead of silently skipping live smoke slices.
+  Which checks run depends on server version and authentication (Mixed Mode adds the low-privilege login checks). Never
+  print the password, and never record check counts in docs.
 - **Kerberos.** `VARIA_TEST_KERBEROS_NO_TICKET=1` (with `VARIA_TEST_SQL_SERVER`, Linux or macOS only; CI's Linux job sets
   `KRB5CCNAME` to a cache that does not exist) runs `tests/kerberos-live.test.ts`: Integrated authentication without a
   ticket must fail cleanly. A real Kerberos round trip needs a KDC and a domain-joined SQL Server, so it is a manual

@@ -143,7 +143,7 @@ internal sealed class ProtocolHost
             SqlClientVersion = typeof(SqlConnection).Assembly.GetName().Version?.ToString() ?? "",
             MaxFrameBytes = ProtocolLimits.RequestBody, ResultBudget = new { budget.GlobalBytes, budget.QueryBytes }, Methods = dispatcher.Methods
         };
-        outbound.Control(Frames.Encode(FrameKind.Hello, 0, 0, JsonBridge.Encode(reply, json)));
+        outbound.Control(JsonBridge.EncodeFrame(FrameKind.Hello, 0, 0, reply, json, ProtocolLimits.ResponseBody, out _)!);
         Volatile.Write(ref helloSent, true);
         return null;
     }
@@ -157,7 +157,7 @@ internal sealed class ProtocolHost
                 if (frame.Oversize)
                 {
                     // The body was skipped, so framing is intact: answer this id and carry on.
-                    Respond(header.Id, Error("TOO_LARGE", "The request is too large for the SQL backend (limit 4 MB)."), stream: false);
+                    Respond(Error(header.Id, "TOO_LARGE", "The request is too large for the SQL backend (limit 4 MB)."), stream: false);
                     return null;
                 }
                 return Request(header, frame.Body);
@@ -189,12 +189,12 @@ internal sealed class ProtocolHost
         if (header.Id == 0 || contexts.ContainsKey(header.Id)) return Fatal("PROTOCOL_ERROR", "Invalid request id.", ExitProtocolError, "request id");
         if (start < 0)
         {
-            Respond(header.Id, Error("INVALID_PARAMS", "Invalid request parameters."), stream: false);
+            Respond(Error(header.Id, "INVALID_PARAMS", "Invalid request parameters."), stream: false);
             return null;
         }
         if (contexts.Count >= options.MaxInFlight)
         {
-            Respond(header.Id, Error("BUSY", "The backend is busy. Retry after a running operation finishes."), stream: credit is not null);
+            Respond(Error(header.Id, "BUSY", "The backend is busy. Retry after a running operation finishes."), stream: credit is not null);
             return null;
         }
         var context = new RequestContext(header.Id, method, dispatcher!.LaneOf(method), header.Arg, credit, Cancelled, SendData, SendEvent, SendCreditedEvent);
@@ -272,14 +272,14 @@ internal sealed class ProtocolHost
             }
             var result = await dispatcher!.DispatchAsync(context.Method, parameters, json, context).ConfigureAwait(false);
             byte[] answer;
-            try { answer = Result(result, sensitiveResponse); }
+            try { answer = Result(context.Id, result, sensitiveResponse); }
             catch
             {
                 context.Unsent?.Invoke();
                 throw;
             }
             // A CANCEL or the deadline answered first: the result is dropped, so what it stored for main goes too.
-            if (context.TrySettle()) Respond(context.Id, answer, context.IsStream, sensitiveResponse);
+            if (context.TrySettle()) Respond(answer, context.IsStream, sensitiveResponse);
             else
             {
                 if (sensitiveResponse) CryptographicOperations.ZeroMemory(answer);
@@ -307,8 +307,8 @@ internal sealed class ProtocolHost
     }
 
     private byte[] CancelledError(RequestContext context) => context.Reason == CancelReason.Expired
-        ? Error("TIMEOUT", "The operation exceeded its time limit of " + (context.DeadlineMs + 999) / 1000 + " seconds.")
-        : Error("CANCELLED", "The operation was cancelled.");
+        ? Error(context.Id, "TIMEOUT", "The operation exceeded its time limit of " + (context.DeadlineMs + 999) / 1000 + " seconds.")
+        : Error(context.Id, "CANCELLED", "The operation was cancelled.");
 
     private byte[] Failure(RequestContext context, Exception error)
     {
@@ -316,25 +316,29 @@ internal sealed class ProtocolHost
         if (context.Token.IsCancellationRequested && (error is OperationCanceledException || Find<SqlException>(error) is not null)) return CancelledError(context);
         return error switch
         {
-            RequestException request => Error(request.Code, request.Message, request.Details),
-            JsonException => Error("INVALID_PARAMS", "Invalid request parameters."),
+            RequestException request => Error(context.Id, request.Code, request.Message, request.Details),
+            JsonException => Error(context.Id, "INVALID_PARAMS", "Invalid request parameters."),
             // The operation's own time limit (for example database discovery's 30 seconds), not main's deadline.
-            OperationCanceledException => Error("TIMEOUT", "The operation exceeded its time limit."),
-            _ when Find<SqlException>(error) is { } sql => Error("SQL_ERROR", sql.Message),
+            OperationCanceledException => Error(context.Id, "TIMEOUT", "The operation exceeded its time limit."),
+            _ when Find<SqlException>(error) is { } sql => Error(context.Id, "SQL_ERROR", sql.Message),
             // SMO wraps server failures (permissions, missing objects) in its own exception types.
-            _ when error.GetType().Namespace?.StartsWith("Microsoft.SqlServer.Management", StringComparison.Ordinal) == true => Error("SMO_ERROR", error.GetBaseException().Message),
+            _ when error.GetType().Namespace?.StartsWith("Microsoft.SqlServer.Management", StringComparison.Ordinal) == true => Error(context.Id, "SMO_ERROR", error.GetBaseException().Message),
             // The sentence hides the cause (such as a native library that cannot load from a long install path), so the details
             // name the exception's types for Copy details; never its message.
-            _ => Error("BACKEND_ERROR", "The backend operation failed. Verify the connection and object permissions.", new(null, null, null, null, Exception: ErrorDetailsLimits.Summary(error)))
+            _ => Error(context.Id, "BACKEND_ERROR", "The backend operation failed. Verify the connection and object permissions.", new(null, null, null, null, Exception: ErrorDetailsLimits.Summary(error)))
         };
     }
 
-    private byte[] Result(object result, bool sensitive = false)
+    private byte[] Result(uint id, object result, bool sensitive = false)
     {
+        if (!sensitive)
+        {
+            var frame = JsonBridge.EncodeFrame(FrameKind.Response, id, 0, result, json, responseLimit, out _, wrapperKey: "result");
+            if (frame is null) throw new RequestException("RESPONSE_TOO_LARGE", "The backend result is too large to return (limit 16 MB).");
+            return frame;
+        }
         var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(result, json);
-        var initialCapacity = sensitive
-            ? Math.Min(responseLimit + 4096, checked(jsonBytes.Length * 2 + 1024))
-            : Math.Clamp(jsonBytes.Length + 64, 256, 1 << 20);
+        var initialCapacity = Math.Min(responseLimit + 4096, checked(jsonBytes.Length * 2 + 1024));
         var buffer = new ArrayBufferWriter<byte>(initialCapacity);
         try
         {
@@ -343,61 +347,54 @@ internal sealed class ProtocolHost
             writer.WriteString("result");
             JsonBridge.FromJson(jsonBytes, writer, depth: 1);
             if (buffer.WrittenCount > responseLimit) throw new RequestException("RESPONSE_TOO_LARGE", "The backend result is too large to return (limit 16 MB).");
-            return buffer.WrittenSpan.ToArray();
+            return Frames.Encode(FrameKind.Response, id, 0, buffer.WrittenSpan);
         }
         finally
         {
-            if (sensitive)
-            {
-                CryptographicOperations.ZeroMemory(jsonBytes);
-                CryptographicOperations.ZeroMemory(MemoryMarshal.AsMemory(buffer.WrittenMemory).Span);
-            }
+            CryptographicOperations.ZeroMemory(jsonBytes);
+            CryptographicOperations.ZeroMemory(MemoryMarshal.AsMemory(buffer.WrittenMemory).Span);
         }
     }
 
-    private static byte[] Error(string code, string message, ErrorDetails? details = null)
-    {
-        var buffer = new ArrayBufferWriter<byte>();
-        var writer = new MsgPackWriter(buffer);
-        writer.WriteMapHeader(1);
-        writer.WriteString("error");
-        writer.WriteMapHeader(details is null ? 2 : 3);
-        writer.WriteString("code");
-        writer.WriteString(code);
-        writer.WriteString("message");
-        writer.WriteString(message.Length > MaxErrorCharacters ? message[..MaxErrorCharacters] : message);
-        if (details is not null)
+    private static byte[] Error(uint id, string code, string message, ErrorDetails? details = null) =>
+        Frames.Encode(FrameKind.Response, id, 0, writer =>
         {
-            writer.WriteString("details");
-            writer.WriteMapHeader((details.Number is null ? 0 : 1) + (details.State is null ? 0 : 1) + (details.Class is null ? 0 : 1) + (details.Server is null ? 0 : 1)
-                + (details.Reason is null ? 0 : 1) + (details.Exception is null ? 0 : 1));
-            if (details.Number is { } number) { writer.WriteString("number"); writer.WriteInt64(number); }
-            if (details.State is { } state) { writer.WriteString("state"); writer.WriteInt64(state); }
-            if (details.Class is { } level) { writer.WriteString("class"); writer.WriteInt64(level); }
-            if (details.Server is { } server)
+            writer.WriteMapHeader(1);
+            writer.WriteString("error");
+            writer.WriteMapHeader(details is null ? 2 : 3);
+            writer.WriteString("code");
+            writer.WriteString(code);
+            writer.WriteString("message");
+            writer.WriteString(message.Length > MaxErrorCharacters ? message[..MaxErrorCharacters] : message);
+            if (details is not null)
             {
-                writer.WriteString("server");
-                writer.WriteString(server.Length > ConnectionFailures.MaxServerLength ? server[..ConnectionFailures.MaxServerLength] : server);
+                writer.WriteString("details");
+                writer.WriteMapHeader((details.Number is null ? 0 : 1) + (details.State is null ? 0 : 1) + (details.Class is null ? 0 : 1) + (details.Server is null ? 0 : 1)
+                    + (details.Reason is null ? 0 : 1) + (details.Exception is null ? 0 : 1));
+                if (details.Number is { } number) { writer.WriteString("number"); writer.WriteInt64(number); }
+                if (details.State is { } state) { writer.WriteString("state"); writer.WriteInt64(state); }
+                if (details.Class is { } level) { writer.WriteString("class"); writer.WriteInt64(level); }
+                if (details.Server is { } server)
+                {
+                    writer.WriteString("server");
+                    writer.WriteString(server.Length > ConnectionFailures.MaxServerLength ? server[..ConnectionFailures.MaxServerLength] : server);
+                }
+                if (details.Reason is { } reason) { writer.WriteString("reason"); writer.WriteString(reason); }
+                if (details.Exception is { } exception)
+                {
+                    writer.WriteString("exception");
+                    writer.WriteString(exception.Length > ErrorDetailsLimits.MaxExceptionLength ? exception[..ErrorDetailsLimits.MaxExceptionLength] : exception);
+                }
             }
-            if (details.Reason is { } reason) { writer.WriteString("reason"); writer.WriteString(reason); }
-            if (details.Exception is { } exception)
-            {
-                writer.WriteString("exception");
-                writer.WriteString(exception.Length > ErrorDetailsLimits.MaxExceptionLength ? exception[..ErrorDetailsLimits.MaxExceptionLength] : exception);
-            }
-        }
-        return buffer.WrittenSpan.ToArray();
+        });
+
+    private void Respond(RequestContext context, byte[] frame)
+    {
+        if (context.TrySettle()) Respond(frame, context.IsStream);
     }
 
-    private void Respond(RequestContext context, byte[] body)
+    private void Respond(byte[] frame, bool stream, bool sensitive = false)
     {
-        if (context.TrySettle()) Respond(context.Id, body, context.IsStream);
-    }
-
-    private void Respond(uint id, byte[] body, bool stream, bool sensitive = false)
-    {
-        var frame = Frames.Encode(FrameKind.Response, id, 0, body);
-        if (sensitive) CryptographicOperations.ZeroMemory(body);
         // A stream's terminal RESPONSE follows its DATA frames on the bulk lane.
         if (stream) outbound.Bulk(frame, sensitive);
         else outbound.Control(frame, droppable: false, sensitive: sensitive);
@@ -416,12 +413,13 @@ internal sealed class ProtocolHost
     /// most 256 KiB. Returns its body length, or −1 when it was not queued for its size.</summary>
     private int SendCreditedEvent(RequestContext context, object value)
     {
-        byte[] body;
-        try { body = JsonBridge.Encode(value, json); }
+        byte[]? frame;
+        int length;
+        try { frame = JsonBridge.EncodeFrame(FrameKind.Event, context.Id, 0, value, json, ProtocolLimits.EventBody, out length); }
         catch (InvalidOperationException) { return -1; }
-        if (body.Length > ProtocolLimits.EventBody) return -1;
-        outbound.Control(Frames.Encode(FrameKind.Event, context.Id, 0, body), droppable: false);
-        return body.Length;
+        if (frame is null) return -1;
+        outbound.Control(frame, droppable: false);
+        return length;
     }
 
     /// <summary>A global EVENT (id 0), such as results.memory. Always droppable: false when it was not queued (the control
@@ -430,32 +428,34 @@ internal sealed class ProtocolHost
 
     private bool Event(uint id, object value, bool droppable)
     {
-        byte[] body;
-        try { body = JsonBridge.Encode(value, json); }
+        if (Volatile.Read(ref exitCode) >= 0) return false;
+        var limit = droppable ? ProtocolLimits.EventBody : ProtocolLimits.EssentialEventBody;
+        byte[]? frame;
+        try { frame = JsonBridge.EncodeFrame(FrameKind.Event, id, 0, value, json, limit, out _); }
         catch (InvalidOperationException) { return false; }
         // Events are best effort and bounded at the source; the summary carries everything that matters.
-        if (body.Length > (droppable ? ProtocolLimits.EventBody : ProtocolLimits.EssentialEventBody) || Volatile.Read(ref exitCode) >= 0) return false;
-        return outbound.Control(Frames.Encode(FrameKind.Event, id, 0, body), droppable);
+        if (frame is null || Volatile.Read(ref exitCode) >= 0) return false;
+        return outbound.Control(frame, droppable);
     }
 
     private int Fatal(string code, string message, int exit, string? diagnostic, bool supported = false)
     {
         if (diagnostic is not null) options.Diagnostic("varia-backend: " + diagnostic);
-        var buffer = new ArrayBufferWriter<byte>();
-        var writer = new MsgPackWriter(buffer);
-        writer.WriteMapHeader(supported ? 3 : 2);
-        writer.WriteString("code");
-        writer.WriteString(code);
-        writer.WriteString("message");
-        writer.WriteString(message);
-        if (supported)
+        outbound.Control(Frames.Encode(FrameKind.GoAway, 0, 0, writer =>
         {
-            writer.WriteString("versions");
-            writer.WriteArrayHeader(2);
-            writer.WriteInt64(ProtocolLimits.Version);
-            writer.WriteInt64(ProtocolLimits.Version);
-        }
-        outbound.Control(Frames.Encode(FrameKind.GoAway, 0, 0, buffer.WrittenSpan));
+            writer.WriteMapHeader(supported ? 3 : 2);
+            writer.WriteString("code");
+            writer.WriteString(code);
+            writer.WriteString("message");
+            writer.WriteString(message);
+            if (supported)
+            {
+                writer.WriteString("versions");
+                writer.WriteArrayHeader(2);
+                writer.WriteInt64(ProtocolLimits.Version);
+                writer.WriteInt64(ProtocolLimits.Version);
+            }
+        }));
         return Terminate(exit);
     }
 

@@ -118,7 +118,11 @@ export async function start(root: Root): Promise<void> {
       }
     })
   }
-  root.render(<React.StrictMode><ShellErrorBoundary><WorkbenchProvider workbench={workbench}><ShellFaultProbe /><App /></WorkbenchProvider></ShellErrorBoundary></React.StrictMode>)
+  root.render(<React.StrictMode><ShellErrorBoundary
+    onFault={() => workbench.onShellFault()}
+    hotExit={() => Boolean(window.varia.hotExit && workbench.settings.get('environment.documents.hotExit'))}
+    reloadPins={workbench.reloadPins}
+  ><WorkbenchProvider workbench={workbench}><ShellFaultProbe /><App /></WorkbenchProvider></ShellErrorBoundary></React.StrictMode>)
   // Workbench lifetime is outside React effects, including StrictMode's effect replay.
   // Reloading discards unsaved queries and ends every SQL session; main asks before allowing it.
   // A confirmed exit has already handled each document, so it is never blocked here.

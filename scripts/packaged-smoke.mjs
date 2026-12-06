@@ -116,6 +116,29 @@ async function smoke() {
     return result
   })
   expect(languageDocument.ok, JSON.stringify(languageDocument)).toBe(true)
+  // Exercise the published ReadyToRun connect path on every OS and native SNI loading on Windows against a closed loopback
+  // port: the failure must be a connection/network/timeout error, never BACKEND_ERROR, DllNotFoundException or TypeInitializationException.
+  phase('checking SQL Server connect path')
+  const closedServer = createServer()
+  await new Promise((resolveListen, reject) => closedServer.once('error', reject).listen(0, '127.0.0.1', resolveListen))
+  const closedPort = closedServer.address().port
+  await new Promise(resolveClose => closedServer.close(resolveClose))
+  const connectResult = await page.evaluate(connectPort => window.varia.connect({
+    provider: 'sqlserver',
+    server: `tcp:127.0.0.1,${connectPort}`,
+    database: '',
+    authentication: 'sql',
+    username: 'sa',
+    password: 'not-a-real-password',
+    trustServerCertificate: true,
+    encrypt: 'mandatory',
+    advanced: { connectTimeout: 2, connectRetryCount: 0 }
+  }), closedPort)
+  expect(connectResult.ok, JSON.stringify(connectResult)).toBe(false)
+  expect(connectResult.code, JSON.stringify(connectResult)).not.toBe('BACKEND_ERROR')
+  expect(['SQL_ERROR', 'TIMEOUT'], JSON.stringify(connectResult)).toContain(connectResult.code)
+  expect(`${connectResult.error ?? ''} ${connectResult.details?.exception ?? ''}`, JSON.stringify(connectResult)).not.toMatch(/DllNotFoundException|TypeInitializationException|Unable to load DLL|Microsoft\.Data\.SqlClient\.SNI/i)
+  expect(connectResult.error ?? '', JSON.stringify(connectResult)).toMatch(/network|connect|timeout|time limit|refused|accessible|provider/i)
   // The packaged page cannot read local files either.
   phase('checking file access boundary')
   expect(await page.evaluate(async () => { try { await fetch('file:///'); return 'read' } catch (error) { return error.name } })).toBe('TypeError')

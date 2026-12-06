@@ -19,6 +19,7 @@ import { PopoutMoves } from './popouts/moves'
 import { paneDrag } from './popouts/drag'
 import { requestFrame } from './core/windows'
 import { focusToReturn, focusWindowOf, returnFocusTo } from './core/focus'
+import { trapFocus } from './trap-focus'
 import { OutputYield } from './output-yield'
 
 interface PaneHosts { hosts: Record<PaneId, HTMLElement>; parking: RefObject<HTMLDivElement | null> }
@@ -688,16 +689,11 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
         defaultRenderer="always" disableFloatingGroups dndStrategy="pointer" proportionalLayout={false} onReady={onReady} /></div>
       {popouts.map(record => createPortal(<PopoutFrame view={record} hosts={paneHosts.hosts} parking={parking.current} commands={popoutCommands} />, record.root, record.id))}
     </RestoredContext.Provider></PaneCommandContext.Provider></PaneContext.Provider>
-    {showManager && <div className="modal-backdrop" onKeyDown={event => {
-      if (event.key === 'Escape' && !busy) { event.stopPropagation(); setShowManager(false) }
-      if (event.key === 'Tab') {
-        const targets = Array.from(dialog.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled)') ?? [])
-        const first = targets[0], last = targets.at(-1)
-        if (event.shiftKey && document.activeElement === first && last) { event.preventDefault(); last.focus() }
-        else if (!event.shiftKey && document.activeElement === last && first) { event.preventDefault(); first.focus() }
-      }
-    }}>
-      <section ref={dialog} className="layout-dialog" role="dialog" aria-modal="true" aria-labelledby="layout-title">
+    {showManager && <div className="modal-backdrop">
+      <section ref={dialog} className="layout-dialog" role="dialog" aria-modal="true" aria-labelledby="layout-title" tabIndex={-1} onKeyDown={event => {
+        trapFocus(event)
+        if (event.key === 'Escape' && !busy) { event.preventDefault(); event.stopPropagation(); setShowManager(false) }
+      }}>
         <div className="dialog-heading"><h2 id="layout-title">Workspace layouts</h2><button aria-label="Close layout manager" disabled={busy} onClick={() => setShowManager(false)}><Icon name="close" /></button></div>
         <p className="field-note">Drag panel headers to dock or tab them together. Splitters resize by dragging their edges. Your current layout is remembered automatically.</p>
         <label htmlFor="layout-name">Layout name</label>

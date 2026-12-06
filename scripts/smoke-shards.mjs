@@ -138,6 +138,14 @@ export async function runSuite(suite, limitMs, { graceMs = 5000, stdio = 'inheri
   } finally { lease?.release() }
 }
 
+/** Why a shard that requires live SQL cannot run with `env`, or null when valid (or not required). */
+export function liveSqlConfigProblem(env = process.env) {
+  if (env.VARIA_REQUIRE_LIVE_SQL !== '1') return null
+  if (!env.VARIA_TEST_SQL_SERVER?.trim()) return 'VARIA_REQUIRE_LIVE_SQL=1 requires VARIA_TEST_SQL_SERVER to be set so live smoke slices cannot silently skip.'
+  if (env.VARIA_TEST_SQL_USER?.trim() && !env.VARIA_TEST_SQL_PASSWORD?.trim()) return 'VARIA_REQUIRE_LIVE_SQL=1 with VARIA_TEST_SQL_USER requires VARIA_TEST_SQL_PASSWORD to be set.'
+  return null
+}
+
 /** Splits `suites` into `count` shards of similar time (longest first, each to the lightest shard), each in suite order. */
 export function shardSuites(suites, count, seconds = platformSeconds()) {
   const shards = Array.from({ length: count }, () => ({ total: 0, suites: new Set() }))
@@ -166,6 +174,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   if (!match || shard < 1 || shard > count) {
     console.error('Usage: node scripts/smoke-shards.mjs <shard>/<count>, for example 2/3')
     process.exit(2)
+  }
+  const sqlProblem = liveSqlConfigProblem(process.env)
+  if (sqlProblem) {
+    console.error(sqlProblem)
+    process.exit(1)
   }
   const suites = shardSuites(smokeSuites(), count)[shard - 1], results = []
   console.log(`Smoke shard ${shard}/${count}: ${suites.join(', ')}`)

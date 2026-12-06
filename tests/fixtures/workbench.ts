@@ -66,7 +66,7 @@ import { menusContribution } from '../../src/renderer/src/contributions/menus'
 import { filesContribution } from '../../src/renderer/src/contributions/files'
 import { paletteContribution } from '../../src/renderer/src/contributions/palette'
 import { queryContribution } from '../../src/renderer/src/contributions/query'
-import { shellContribution, type ShellHost } from '../../src/renderer/src/contributions/shell'
+import { shellContribution, windowCloseContribution, type LayoutCloseHost, type ShellHost } from '../../src/renderer/src/contributions/shell'
 import { themeContribution, type ThemeController } from '../../src/renderer/src/contributions/theme'
 import { backendContribution } from '../../src/renderer/src/contributions/backend'
 import { helpContribution } from '../../src/renderer/src/contributions/help'
@@ -576,7 +576,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
   const inspector = new InspectorService({ platform, activeElement })
   const keybindings = new KeybindingService({ platform, commands, context, modalOpen: options.modal ?? (() => false), editorHasTextFocus: () => false,
     keyDown: event => inspector.keyDown(event.key, event.repeat), keyUp: event => inspector.keyUp(event.key), blur: () => inspector.blur() })
-  const host: ShellHost = {
+  const host: ShellHost & LayoutCloseHost = {
     disconnect: vi.fn(async () => {}), removeConnection: vi.fn(), reveal: vi.fn(), manageLayouts: vi.fn(), resetLayout: vi.fn(), flushLayout: vi.fn(async () => {}), layoutCloseCancelled: vi.fn(), showConnect: vi.fn(), reconnect: vi.fn(), editEnvironment: vi.fn(), closePane: vi.fn(),
     paneLocation: vi.fn<ShellHost['paneLocation']>(() => 'grid'), dockPaneAt: vi.fn(), tabPaneWith: vi.fn(), movePaneToWindow: vi.fn(), movePaneToMainWindow: vi.fn(),
     revealOutput: vi.fn(), toggleOutput: vi.fn<ShellHost['toggleOutput']>(() => 'hidden')
@@ -704,6 +704,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     loadIntoMemoryContribution(workbench),
     loadSampleContribution(workbench),
     plansContribution(workbench, api),
+    windowCloseContribution(workbench, () => host),
     shellContribution(workbench, host),
     paletteContribution(workbench, history),
     themeContribution(workbench, api, options.timers),

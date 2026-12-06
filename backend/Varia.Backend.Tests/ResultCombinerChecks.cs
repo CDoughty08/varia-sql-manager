@@ -779,5 +779,28 @@ internal static class ResultCombinerChecks
         svcBudget.EndLoad();
         check(invBeforeBusy == "INVALID_PARAMS" && loadingMsg.StartsWith("BUSY:", StringComparison.Ordinal) && loadingMsg.Contains("loading into memory", StringComparison.OrdinalIgnoreCase),
             $"SqlService results.combine validates params before BUSY ({invBeforeBusy}) and reports distinct Loading message ({loadingMsg})");
+
+        // - Colliding TargetLabels on direct ResultCombiner calls are disambiguated without re-colliding or exceeding 128 chars
+        var dup1 = OpenAndFill(store, budget, 50, "k-dup-1", "prod-sql", [new("Id", "int", "text")], [b => b.AppendText("1")]);
+        var dup2 = OpenAndFill(store, budget, 51, "k-dup-2", "prod-sql", [new("Id", "int", "text")], [b => b.AppendText("2")]);
+        var dup3 = OpenAndFill(store, budget, 52, "k-dup-3", "prod-sql (#2)", [new("Id", "int", "text")], [b => b.AppendText("3")]);
+        var dupComb = (await combiner.CombineAsync(store, budget, [dup1, dup2, dup3], 53, 1, 1, null, false, CancellationToken.None)).Buffer!;
+        var dupRows = ReadAllRows(dupComb);
+        check(dupRows.Count == 3
+            && dupRows[0][0] == "prod-sql"
+            && dupRows[1][0] == "prod-sql (#3)"
+            && dupRows[2][0] == "prod-sql (#2)",
+            $"ResultCombiner disambiguates colliding TargetLabels without colliding with existing suffixes ({string.Join(", ", dupRows.Select(r => r[0]))})");
+
+        var longBase = new string('L', 128);
+        var long1 = OpenAndFill(store, budget, 54, "k-long-1", longBase, [new("Id", "int", "text")], [b => b.AppendText("1")]);
+        var long2 = OpenAndFill(store, budget, 55, "k-long-2", longBase, [new("Id", "int", "text")], [b => b.AppendText("2")]);
+        var longComb = (await combiner.CombineAsync(store, budget, [long1, long2], 56, 1, 1, null, false, CancellationToken.None)).Buffer!;
+        var longRows = ReadAllRows(longComb);
+        check(longRows.Count == 2
+            && longRows[0][0] != longRows[1][0]
+            && longRows[0][0]!.Length <= 128 && longRows[1][0]!.Length <= 128
+            && longRows[1][0]!.EndsWith(" (#2)", StringComparison.Ordinal),
+            $"ResultCombiner disambiguates 128-char colliding TargetLabels within 128-char _server limit (len0={longRows[0][0]?.Length}, len1={longRows[1][0]?.Length})");
     }
 }

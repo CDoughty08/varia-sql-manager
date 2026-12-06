@@ -85,8 +85,8 @@ Connect, Tools › Options, Help › About, and SSIS Studio editors/dialogs (`ss
   dialog window are the dialog's: `modalOpen` (`core/modal.ts`) holds the workbench's keys there and not in the main
   window. File › Connect or Tools › Options… while that dialog is open brings its window forward.
 - **Size and position.** Connect opens at 900 × 730 (at least 640 × 480) with a resizable connection-list rail (`varia.connect.railWidth`), Options opens at 960 × 700 (at least 640 × 440), and SSIS Studio editors open spaciously (e.g. `ssisEditor` at 1060 × 760, `ssisExpression` at 960 × 700, `ssisConnection` at 760 × 680). Resizable kinds remember their normal (non-maximized) bounds (`x`, `y`, `width`, `height`) in `localStorage` (`varia.dialogWindow.<kind>`), a cache with no IPC, as the palette's history is. A stored size that would exceed the current screen falls back to the kind's default size, and an off-screen position falls back to centering on the main window. Fixed-size kinds (`about`, `ssisUnlock`) open centred on the main window.
-- **Closing.** The window's close button, Alt+F4 or ⌘W is the dialog's Cancel (while OK is saving, Options moves over
-  the main window until the save finishes); closing the dialog closes its window
+- **Closing.** The window's close button, Alt+F4 or ⌘W is the dialog's Cancel (while OK is saving, or while Options asks
+  to confirm discarding unsaved edits, Options moves over the main window until the save or confirmation finishes); closing the dialog closes its window
   and gives focus back to where it was, in the main window or the popout/dialog it opened from (or to a dialog opened over the
   main window meanwhile). On Windows and Linux, before an active dialog window goes, main activates the Varia window the
   user was in last (the main window, a popout or another dialog), since the OS may otherwise activate another

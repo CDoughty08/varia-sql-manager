@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (568)
+## Commands (569)
 
 ### File
 
@@ -468,6 +468,7 @@ keys it uses are listed below.
 | Go Forward | `ssis.goForward` | Alt+Right (`activeDocumentIsSsisOperations && !textInputFocus`) | Alt+Right (`activeDocumentIsSsisOperations && !textInputFocus`) | ⌘] (`activeDocumentIsSsisOperations && !textInputFocus`) | `activeDocumentIsSsisOperations && ssisCanGoForward` | — |
 | Execute Package… | `ssis.executePackage` | — | — | — | `backendReady && (ssisVerbPackageProperties == 'enabled' \|\| activeDocumentIsSsis \|\| activeDocumentIsSsisOperations)` | Object Explorer context menu › Execute… |
 | Execute Package | `ssis.runExecutePackage` | — | — | — | `backendReady && activeDocumentIsSsisExecute` | — |
+| Stop Executing Package | `ssis.stopExecutePackage` | — | — | — | `activeDocumentIsSsisExecute` | — |
 | Refresh Execute Package | `ssis.refreshExecutePackage` | — | — | — | `backendReady && activeDocumentIsSsisExecute` | — |
 | Package Executions | `ssis.packageExecutions` | — | — | — | `backendReady && ssisVerbPackageProperties == 'enabled'` | Object Explorer context menu › Executions |
 | Package Last Execution | `ssis.lastRun` | — | — | — | `backendReady && ssisVerbPackageProperties == 'enabled'` | Object Explorer context menu › Last Execution |

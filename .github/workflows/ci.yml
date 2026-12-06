@@ -243,6 +243,7 @@ jobs:
       VARIA_TEST_SQL_USER: sa
       VARIA_TEST_SQL_PASSWORD: 'Varia_Dev_Pw1!'
       VARIA_TEST_SQL_SCRATCH: '1'
+      VARIA_REQUIRE_LIVE_SQL: '1'
     steps:
       - uses: actions/checkout@v7
         with:

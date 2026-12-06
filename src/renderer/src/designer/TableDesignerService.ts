@@ -78,6 +78,8 @@ export interface TableDesignerServiceOptions extends CustomDocumentTargetOptions
   readonly explorer: { reconcile(nodeId: number, options?: { readonly select?: ExplorerNodeRef }): void }
   /** Focuses a designer's grid (the app's DOM); tests leave it out. */
   readonly focus?: (id: string) => void
+  /** False when the React shell is unavailable (e.g. after a render fault), so Choose Name never hangs a close. */
+  readonly canPrompt?: () => boolean
   readonly newId?: () => string
 }
 
@@ -453,7 +455,17 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     this.options.focus?.(id)
     resolve(value)
   }
+  /** Resolves every pending React-UI prompt as Cancel so a close after a shell render fault never hangs on Choose Name. */
+  cancelPrompts(): void {
+    const pending = [...this.prompts]
+    this.prompts.clear()
+    for (const [id, resolve] of pending) {
+      if (this.get(id)?.prompt) this.patch(id, { prompt: undefined })
+      resolve(undefined)
+    }
+  }
   private ask(id: string, value: string): Promise<string | undefined> {
+    if (this.options.canPrompt && !this.options.canPrompt()) return Promise.resolve(undefined)
     return new Promise(resolve => {
       this.prompts.get(id)?.(undefined)
       this.prompts.set(id, resolve)

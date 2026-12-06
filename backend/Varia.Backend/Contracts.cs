@@ -273,6 +273,15 @@ internal sealed record ResultsVisibilityResult(int Visible, bool Applied);
 internal sealed record ResultsMemoryLimitArgs(int? LimitGiB);
 /// <summary>results.setMemoryLimit: whether the limit applied (false with the test hooks' fixed budget) and the figures now.</summary>
 internal sealed record ResultsMemoryLimitResult(bool Applied, long GlobalBytes, long QueryBytes);
+/// <summary>network.configure (main only): each use's route (Tools › Options › Environment › Network) and the proxy
+/// sign-in. Mode is system, direct, manual (Proxy, Bypass) or automatic (Proxy as main's Chromium resolved it, absent for
+/// direct). Bounds: NetworkRoutes' constants.</summary>
+internal sealed record NetworkConfigureArgs(NetworkRoutesArgs? Routes, NetworkCredentialsArgs? Credentials);
+internal sealed record NetworkRoutesArgs(NetworkRouteArgs? BigQuery, NetworkRouteArgs? BigQueryStorage, NetworkRouteArgs? Entra);
+internal sealed record NetworkRouteArgs(string? Mode, string? Proxy = null, List<string>? Bypass = null);
+/// <summary>Integrated: sign in to a proxy as the signed-in system user. User and Password: a proxy's own sign-in, which wins.</summary>
+internal sealed record NetworkCredentialsArgs(bool? Integrated, string? User = null, string? Password = null, string? Proxy = null);
+internal sealed record NetworkConfigureResult(bool Applied);
 internal sealed record ResultsRowBytesArgs(uint ResultId, long FirstRow, int Count, uint? ViewId = null);
 /// <summary>One results.view sort key: a column, its direction, and Mode "value" (by SQL type and collation), "chars" or
 /// "bytes" (each cell's length; text and binary columns only, others sort by value).</summary>

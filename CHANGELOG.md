@@ -24,6 +24,49 @@
 - **Offline Best\-Practices Linter & On\-Demand Validate Package:** Catch 12 static SSIS anti\-patterns \(`SSIS001`–`SSIS012`, configurable via `.varia/linter.json`\) offline even in Restricted Mode, and trigger explicit on\-demand Windows COM `Executable.Validate` \(project and standalone modes\) inside a unified Problems tab with click\-to\-jump navigation\.
 - **SSIS Studio Getting Started guide:** Added and expanded the offline **Build and deploy with SSIS Studio** guide and interactive workflow illustration under Help › Getting Started covering Workspace Trust, visual designers, Linked Scripts & Blueprints, Schema Propagation, Live Data Viewers, Solution Search, Environment Matrix, Semantic Git/PR Diff, Heat Map & Gantt Timeline, and Linter/Validate\.
 
+#### Integration Services
+
+- **Stop blocked SSIS Execute Package and Stop Operation requests:** Execute Package now offers a Stop button while starting, and Operations shows an inline Cancel button while a Stop Operation request is waiting on SSISDB locks.
+
+#### Workbench
+
+- **Choose how Varia reaches the internet:** Tools › Options › Environment › Network sets the proxy for BigQuery, BigQuery Storage Read, Microsoft Entra sign-in and update checks: Automatic (the system's settings, PAC scripts included, now also on Linux desktops), None, or a proxy server of your own (http, https, socks4 or socks5) with a bypass list, for all of them or each on its own. A proxy that asks who you are gets your Windows or Kerberos sign-in, or a user name and password you save under Proxy sign-in, kept protected by the operating system.
+- **Smoother results, execution plans, and query toolbar:** Open Value and row highlighting now follow the grid's currently drawn sort order during swaps, live and streaming execution plans update their layout in place without flashing or recreating the canvas, linked plan comparisons pan and zoom smoothly together, and the query bar's elapsed timer updates in isolation (100 ms under a minute, 1 s thereafter).
+
+### Changes to everyday use
+
+#### Integration Services
+
+- **Unquoted sensitive placeholders in Execute Package scripts:** Execute Package scripts now emit an unquoted `<sensitive value>` placeholder with a header comment when sensitive values are present, so an unedited script fails to parse instead of passing placeholder text as a secret.
+
+#### Queries
+
+- **Coordinated Transaction default timeout and BigQuery rollback notices:** When Execution time-out is 0, the Run Mode dialog and timeout messages now explain the default 5-minute (300 s) Coordinated Transaction safety timeout, and BigQuery rollbacks log a Messages notice when ephemeral session cleanup is not confirmed immediately.
+
+### Fixes
+
+#### Workbench
+
+- **Shell fault close and recovery resilience:** A renderer UI error no longer tears down the window-close, hot-exit, or AutoRecover handlers; AutoRecover flushes immediately on a fault, the failure screen accurately states when Reload keeps open queries, and pending prompts are cancelled so closing cannot hang.
+- **Options window unsaved-changes guard:** Closing the Tools › Options OS window via Alt+F4 or the macOS close button now prompts to confirm discarding unsaved settings, theme, or shortcut edits (moving over the main window with focus on the confirmation bar) instead of discarding them silently.
+- **In-window modal focus trapping:** In-window modal dialogs now mark the background workbench inert while open, keep backdrop clicks from dropping focus to the page body, and retain Escape and Shift+Tab handling across all modal dialogs.
+- **Number-input scroll wheel guard:** Scrolling the mouse wheel over a focused numeric input no longer silently steps its value in the main window or dialog windows, while keeping modal keyboard handling intact.
+
+#### Connections
+
+- **Contained databases and Failover Partner in Connect:** Load databases, Test Connection, and Save with Remember password now clear Failover Partner during blank-database discovery (avoiding an Initial Catalog validation error) and fall back to Database Name when the default-database sign-in fails for a contained database user or an unavailable default database (keeping Failover Partner on the retry). Passive database discovery no longer quarantines a valid remembered password on a redacted login failure, and Connect now replaces the saved-password indicator with a clear notice whenever a rejected credential is quarantined for the session.
+- **Unpooled SQL Server connection opens:** Opening unpooled SQL Server connections (query sessions, Connect, object and SSIS actions, and multi-server targets) now avoids throttling behind slow or unreachable servers while preserving immediate Stop and deadline cancellation.
+- **Request timeout reporting:** Requests whose deadline expires while cancelling now reliably report a timeout error instead of a cancellation.
+
+#### Queries
+
+- **Safer Coordinated Transaction commit barrier:** Coordinated Transaction now verifies every parked SQL Server session (confirming statistics output is off and an active, committable transaction is open) in a cancellable preparation step before issuing commits, and decouples the final commit step from Stop so a late cancel cannot split commits across servers.
+- **Accurate multi-server result alignment and target labels:** Multi-server Combined and Compare views now align result sets by statement order within each batch and iteration instead of arrival order, skipping auto-combine with an explicit warning when a batch errors or returns differing result-set counts across servers. Connections that share a display label are automatically disambiguated in Combined and Messages pills.
+
+#### Integration Services
+
+- **Clearer SSIS Execute Package and catalog action errors:** If Execute Package fails or is stopped after creating an execution, the error now names the created execution ID, and unexpected errors during SSIS action steps record failed and skipped steps and run Create Catalog cleanup cleanly.
+
 ## [0.10.1] - 2026-12-04
 
 Run SSIS packages from Varia and watch them live, a Cell Preview panel and raw copy in results grids, BigQuery sessions you can see and reset, Agent and SSIS objects in Search Objects, saved search indexes that work as a disk cache, Monaco editing commands, and a round of Agent, BigQuery and workbench fixes\.

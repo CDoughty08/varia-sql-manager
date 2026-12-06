@@ -21,6 +21,8 @@ import {
 import PropertyGrid, { controlId } from './PropertyGrid'
 import MonacoAdvancedPreview from './MonacoAdvancedPreview'
 import { indexStorageNote } from './index-storage-note'
+import { ProxySignInSection } from './ProxySignInSection'
+import { usesProxyServer } from '../../../shared/network'
 import type { SecretStorageState } from '../../../shared/connections'
 import { highlightParts, normalizeQuery, searchAllOptions } from './search'
 import { focusToReturn, isElement, returnFocusBeside } from '../core/focus'
@@ -92,6 +94,9 @@ function FormRow({ row, error, focused, label, descriptionSnippet, onFocus, onHo
         onChange={event => onChange(event.target.value)} />
       {hint && <span className="options-hint">{hint}</span>}
     </div>
+  } else if (def.type === 'text') {
+    control = <input {...common} className="ui-field options-control options-text" type="text" spellCheck={false} autoComplete="off" maxLength={def.maxLength} placeholder={def.placeholder} value={row.value}
+      aria-invalid={error ? true : undefined} aria-errormessage={error ? id + '-error' : undefined} onChange={event => onChange(event.target.value)} />
   } else if (isSegmented) {
     control = <Segmented id={id} labelledBy={id + '-label'} segments={def.values} value={row.value} disabled={row.disabled} changed={row.changed} onFocus={onFocus} dataSetting={row.key} onChange={onChange} />
   } else {
@@ -605,7 +610,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   if (stagedShortcuts) pendingParts.push(`${stagedShortcuts} ${stagedShortcuts === 1 ? 'shortcut' : 'shortcuts'}`)
   const pendingSummary = pendingParts.length ? `${pendingParts.join(', ')} pending` : appliedNotice ? 'Changes applied' : ''
 
-  return <DialogWindow kind="options" onClose={finishClose} raise={request}><form ref={setForm} className="connection-modal options-dialog" data-options-dialog role="dialog" aria-modal="true" aria-labelledby="options-title" noValidate tabIndex={-1}
+  return <DialogWindow kind="options" onClose={requestClose} raise={request}><form ref={setForm} className="connection-modal options-dialog" data-options-dialog role="dialog" aria-modal="true" aria-labelledby="options-title" noValidate tabIndex={-1}
     onSubmit={event => { event.preventDefault(); void commit(false) }} onKeyDown={keyDown}>
     <DialogHeading id="options-title" title="Options" closeLabel="Close options" disabled={saving} onClose={requestClose} />
     <ResizableSplit
@@ -627,7 +632,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
           <div className="options-search-box">
             <Icon name="search" />
             <input ref={search} type="search" className="ui-field options-search" data-options-search placeholder={platform === 'darwin' ? 'Search Options (⌘E)' : 'Search Options (Ctrl+E)'} aria-label="Search Options"
-              maxLength={256} value={query} autoFocus onChange={event => changeQuery(event.target.value)} />
+              maxLength={256} value={query} autoFocus={!confirmClose} onChange={event => changeQuery(event.target.value)} />
             {query && <button type="button" className="ui-button icon-button options-search-clear" aria-label="Clear search" title="Clear search" onClick={() => { changeQuery(''); search.current?.focus() }}><Icon name="close" /></button>}
           </div>
           <div className="options-nav-filters">
@@ -702,6 +707,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                   {showMonacoPreview && <MonacoAdvancedPreview draft={draft} theme={themeState?.active} />}
                 </div>}
                 {groups(visibleGroups)}
+                {form.page.id === 'environment.network' && <ProxySignInSection server={String(draft['environment.network.proxyServer'])} usesServer={usesProxyServer(draft)} />}
                 {form.page.id === 'environment.fontsAndColors' && <SqlFontPreview fontSize={Number(draft['environment.fonts.editorFontSize'])} theme={themeState?.active} />}
               </div>}
         </>}

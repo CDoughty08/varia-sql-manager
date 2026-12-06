@@ -202,6 +202,7 @@ export default function DialogWindow({
   const cancelSaveTimerRef = useRef<(() => void) | undefined>(undefined)
   const saveNowRef = useRef<(() => void) | undefined>(undefined)
   const closeRef = useRef(onClose)
+  const fellBack = useRef(false)
   closeRef.current = onClose
   const titleRef = useRef(title)
   titleRef.current = title
@@ -231,12 +232,17 @@ export default function DialogWindow({
     setHost(opened ?? null)
     if (!opened) return undefined
     const { child } = opened
-    let closing = false, timer: ReturnType<typeof setTimeout> | undefined
+    let closing = false, hostDisposed = false, timer: ReturnType<typeof setTimeout> | undefined
     let poll: ReturnType<typeof setInterval> | undefined
     let lastSnapshot = ''
     const cancelPendingSave = () => {
       clearTimeout(timer)
       timer = undefined
+    }
+    const disposeOpened = () => {
+      if (hostDisposed) return
+      hostDisposed = true
+      opened.dispose()
     }
     const saveNow = () => {
       if (child.closed || maximizedRef.current || togglingMaximizeRef.current || childLooksMaximized(child) === true) return
@@ -248,15 +254,19 @@ export default function DialogWindow({
     }
     cancelSaveTimerRef.current = cancelPendingSave
     saveNowRef.current = saveNow
-    // Once, whichever notices first (pagehide or the poll): a dialog still open after it (a save failed) stays open.
+    // Once, whichever notices first (pagehide or the poll): a dialog still open after it (saving or confirming unsaved
+    // edits) moves over the main window.
     const closed = () => {
       if (closing) return
       closing = true
       clearInterval(poll)
       cancelPendingSave()
+      saveNow()
+      disposeOpened()
+      fellBack.current = true
       closeRef.current()
-      // A dialog that stays open (Options while OK saves) shows over the main window from here; one that closed is gone
-      // in the same render.
+      // A dialog that stays open (Options while OK saves or asking to discard unsaved edits) shows over the main window
+      // from here; one that closed is gone in the same render.
       setHost(current => {
         if (current !== opened) return current
         hostRef.current = null
@@ -291,7 +301,7 @@ export default function DialogWindow({
       child.removeEventListener('pagehide', closed)
       child.removeEventListener('resize', resized)
       child.removeEventListener('blur', saveNow)
-      opened.dispose()
+      disposeOpened()
       if (!child.closed) child.close()
       // The main window takes the keyboard back for the focus the dialog returns, when the dialog opened from it;
       // a parent dialog window (e.g. SsisEditorModal -> ExpressionEditorModal) regains focus directly.
@@ -299,11 +309,15 @@ export default function DialogWindow({
       else if (!opener.closed && typeof opener.focus === 'function') opener.focus()
     }
   }
-
   useEffect(() => {
     if (host && !host.child.closed) host.child.document.title = title ?? dialogWindowKinds[kind].title
   }, [host, kind, title])
 
+  useEffect(() => {
+    if (host !== null || !fellBack.current) return
+    fellBack.current = false
+    window.focus()
+  }, [host])
   useEffect(() => { if (raise !== undefined && host && !host.child.closed) host.child.focus() }, [raise, host])
 
   const toggleMaximize = useCallback(() => {

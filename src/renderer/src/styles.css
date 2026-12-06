@@ -624,6 +624,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .options-row-controls select.options-control { width: 210px; max-width: calc(100% - 28px); }
 .options-number-wrap { display: flex; align-items: center; gap: var(--varia-space-2); flex: 1; min-width: 0; }
 .options-number-wrap .options-number { flex: none; width: 84px; text-align: right; font-variant-numeric: tabular-nums; }
+.options-row-controls input.options-text { flex: 1; min-width: 0; width: auto; }
+.options-sign-in-actions .options-hint { flex: 1; margin: 0; }
+.options-sign-in-actions .options-row-controls { justify-content: flex-end; }
 .options-row-controls > .options-row-reset { order: 2; margin-left: auto; flex: none; }
 .options-row-reset { width: 22px; height: 22px; color: var(--varia-descriptionForeground); }
 .options-row-reset:hover { color: var(--varia-foreground); }

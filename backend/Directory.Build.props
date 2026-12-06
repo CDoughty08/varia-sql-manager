@@ -7,6 +7,10 @@
   <PropertyGroup>
     <VariaNetTargetFramework>net11.0</VariaNetTargetFramework>
     <VariaScriptSdkTargetFramework>$(VariaNetTargetFramework)</VariaScriptSdkTargetFramework>
+    <!-- Keep NuGet vulnerability advisories and advisory-feed outages as warnings during build, restore and publish so an
+         advisory or feed outage does not break unrelated PRs or tag releases. .github/workflows/audit.yml enforces high and
+         critical NuGet advisories (docs/ci.md). -->
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1900;NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
   </PropertyGroup>
 
   <ItemGroup Condition="'$(MSBuildProjectName)' == 'Varia.Ssis.Core' Or '$(MSBuildProjectName)' == 'Varia.Ssis.ScriptLangHost'">

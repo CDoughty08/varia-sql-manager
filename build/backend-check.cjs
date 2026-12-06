@@ -121,8 +121,11 @@ function backendProblem(rid, projectDir) {
   // The saved index's SQLite: a RID publish copies the one native for its RID to the publish root, not runtimes/<rid>/native/.
   const native = sqliteNative(rid)
   if (!existsSync(join(dir, native))) return `The published SQL backend in ${where} has no ${native} (SQLite's native library for ${rid}). ${fix}`
+  // Windows SqlClient loads native SNI from the publish root; Linux and macOS use managed SNI.
+  const sni = sniNative(rid)
+  if (sni && !existsSync(join(dir, sni))) return `The published SQL backend in ${where} has no ${sni} (SqlClient's native SNI library for ${rid}). ${fix}`
   // Apple silicon refuses to load native code without a signature; builds are unsigned (mac.identity: null), so both
-  // SQLite's dylib and the apphost Mach-O executables must carry their own ad-hoc signatures.
+  // SQLite's dylib and the apphost Mach-O executables must carry their own ad-hoc signatures. An identity, once configured, re-signs every Mach-O in the app.
   if (rid === 'osx-arm64' && !machOSigned(join(dir, native))) return `The published SQL backend's ${native} in ${where} carries no code signature, which Apple silicon refuses to load. ${fix}`
   if (rid === 'osx-arm64' && !machOSigned(join(dir, backend.executable))) return `The published SQL backend (${backend.executable}) in ${where} carries no code signature, which Apple silicon refuses to load. ${fix}`
   if (rid === 'osx-arm64' && !machOSigned(join(dir, langHost.executable))) return `The published C# script language host (${langHost.executable}) in ${where} carries no code signature, which Apple silicon refuses to load. ${fix}`
@@ -157,6 +160,11 @@ function sqliteNative(rid) {
   return rid.startsWith('win-') ? 'e_sqlite3.dll' : rid.startsWith('osx-') ? 'libe_sqlite3.dylib' : 'libe_sqlite3.so'
 }
 
+/** The file name of SqlClient's native SNI library for a Windows RID (Linux and macOS use managed SNI). */
+function sniNative(rid) {
+  return rid.startsWith('win-') ? 'Microsoft.Data.SqlClient.SNI.dll' : undefined
+}
+
 /** True when a thin 64-bit Mach-O file has an LC_CODE_SIGNATURE load command (an ad-hoc signature is one). */
 function machOSigned(path) {
   let bytes
@@ -172,4 +180,4 @@ function machOSigned(path) {
   return false
 }
 
-module.exports = { backendFramework, backendProblem, depsVersionConflicts, sqliteNative, machOSigned, glibcNeeded, glibcFloor }
+module.exports = { backendFramework, backendProblem, depsVersionConflicts, sqliteNative, sniNative, machOSigned, glibcNeeded, glibcFloor }

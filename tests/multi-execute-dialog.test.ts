@@ -1738,4 +1738,39 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
     await act(async () => { cancelCost.click() })
     await expect(costPromise).resolves.toEqual({ run: false })
   })
+
+  it('shows the 5-minute default timeout note under Coordinated Transaction when executionTimeoutSeconds is 0 and hides it when explicit or disabled', async () => {
+    const zero = await mountDialog({
+      tabId: 'tab-timeout-0',
+      provider: 'sqlserver',
+      sql: 'UPDATE dbo.Orders SET Status = 1;',
+      targets: [sqlTarget(1), sqlTarget(2)],
+      prices: true,
+      executionTimeoutSeconds: 0
+    })
+    expect(zero.form().textContent).toContain('Default 5-minute (300 s) timeout applies when Execution time-out is 0')
+    zero.unmount()
+
+    const explicit = await mountDialog({
+      tabId: 'tab-timeout-600',
+      provider: 'sqlserver',
+      sql: 'UPDATE dbo.Orders SET Status = 1;',
+      targets: [sqlTarget(1), sqlTarget(2)],
+      prices: true,
+      executionTimeoutSeconds: 600
+    })
+    expect(explicit.form().textContent).not.toContain('Default 5-minute (300 s) timeout applies')
+    explicit.unmount()
+
+    const disabled = await mountDialog({
+      tabId: 'tab-timeout-disabled',
+      provider: 'sqlserver',
+      sql: 'BACKUP DATABASE Sales TO DISK = \'NUL\';',
+      targets: [sqlTarget(1), sqlTarget(2)],
+      prices: true,
+      executionTimeoutSeconds: 0
+    })
+    expect(disabled.form().textContent).not.toContain('Default 5-minute (300 s) timeout applies')
+    disabled.unmount()
+  })
 })

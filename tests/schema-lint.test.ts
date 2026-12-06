@@ -162,7 +162,9 @@ const reviewedPatterns: Record<string, string> = {
   // Each repetition starts with `\.`, which no inner repeat matches, so the input splits into repetitions one way only.
   '^[a-z][A-Za-z0-9]*(\\.[a-z][A-Za-z0-9]*){1,4}$': 'settings/catalog.ts settingKeyPattern',
   // The same shape: theme colour keys.
-  '^[a-z][A-Za-z0-9]*(\\.[a-z][A-Za-z0-9]*){0,3}$': 'theme/format.ts themePatterns.colorKey'
+  '^[a-z][A-Za-z0-9]*(\\.[a-z][A-Za-z0-9]*){0,3}$': 'theme/format.ts themePatterns.colorKey',
+  // The same shape: a proxy host's DNS labels, each repetition starting with `\.`, on at most 512 characters.
+  '^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*|\\[[0-9A-Fa-f:.]+\\])(?::\\d{1,5})?$': 'network.ts normalizeProxyServer hostAndPort'
 }
 
 describe('schema lint', () => {
