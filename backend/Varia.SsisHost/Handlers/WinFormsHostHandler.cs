@@ -28,6 +28,10 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
     private readonly Func<StaDispatcher?> staProvider;
     private readonly WinFormsModalTracker modalTracker;
     private readonly IWin32WindowFocus windowFocus;
+    private readonly RemoteWinFormsSessionRegistry? streamRegistry;
+    private readonly IInteractiveDesktopProbe? desktopProbe;
+    private readonly IRemoteWinFormsWindowCapture? windowCapture;
+    private readonly IRemoteWinFormsInputInjector? inputInjector;
 
     public WinFormsOpenHandler(
         StageStore stageStore,
@@ -35,7 +39,11 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
         DynamicAdapterEmitter adapterEmitter,
         Func<StaDispatcher?> staProvider,
         WinFormsModalTracker modalTracker,
-        IWin32WindowFocus windowFocus)
+        IWin32WindowFocus windowFocus,
+        RemoteWinFormsSessionRegistry? streamRegistry = null,
+        IInteractiveDesktopProbe? desktopProbe = null,
+        IRemoteWinFormsWindowCapture? windowCapture = null,
+        IRemoteWinFormsInputInjector? inputInjector = null)
     {
         this.stageStore = stageStore ?? throw new ArgumentNullException(nameof(stageStore));
         this.runtimeLoader = runtimeLoader ?? throw new ArgumentNullException(nameof(runtimeLoader));
@@ -43,6 +51,10 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
         this.staProvider = staProvider ?? throw new ArgumentNullException(nameof(staProvider));
         this.modalTracker = modalTracker ?? throw new ArgumentNullException(nameof(modalTracker));
         this.windowFocus = windowFocus ?? throw new ArgumentNullException(nameof(windowFocus));
+        this.streamRegistry = streamRegistry;
+        this.desktopProbe = desktopProbe;
+        this.windowCapture = windowCapture;
+        this.inputInjector = inputInjector;
     }
 
     public string Method => MethodName;
@@ -62,7 +74,11 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
             "taskRefId",
             "taskName",
             "componentId",
-            "componentName");
+            "componentName",
+            "stream",
+            "viewportWidth",
+            "viewportHeight",
+            "clientDpiScale");
 
         context.Token.ThrowIfCancellationRequested();
 
@@ -90,6 +106,38 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
         var componentName = ParamValidation.OptionalString(parameters, "componentName", 1, MaxIdChars);
         if (targetKind == "component" && componentId is null && componentName is null)
             throw new RequestException("INVALID_PARAMS", "Component targets require 'componentId' or 'componentName'.");
+
+        var enableStream = false;
+        if (parameters.TryGetValue("stream", out var streamRaw) && streamRaw is not null)
+        {
+            if (streamRaw is not bool sb)
+                throw new RequestException("INVALID_PARAMS", "Parameter 'stream' must be a boolean.");
+            enableStream = sb;
+        }
+
+        var clientDpiScale = 1.0;
+        if (parameters.TryGetValue("clientDpiScale", out var dpiRaw) && dpiRaw is not null)
+        {
+            if (dpiRaw is double d) clientDpiScale = d;
+            else if (dpiRaw is long l) clientDpiScale = l;
+            else if (dpiRaw is int i) clientDpiScale = i;
+            else throw new RequestException("INVALID_PARAMS", "Parameter 'clientDpiScale' must be a number.");
+            if (double.IsNaN(clientDpiScale) || double.IsInfinity(clientDpiScale) || clientDpiScale < 0.25 || clientDpiScale > 4.0)
+                throw new RequestException("INVALID_PARAMS", "Parameter 'clientDpiScale' must be between 0.25 and 4.0.");
+        }
+
+        if (parameters.TryGetValue("viewportWidth", out var vwRaw) && vwRaw is not null)
+            _ = ParamValidation.RequireInt64(parameters, "viewportWidth", 320, 3840);
+        if (parameters.TryGetValue("viewportHeight", out var vhRaw) && vhRaw is not null)
+            _ = ParamValidation.RequireInt64(parameters, "viewportHeight", 240, 2160);
+
+        // H1: Fail closed BEFORE loading package XML or instantiating WinForms whenever streaming,
+        // running under Varia.SsisRemoteHost policy (even with stream:false), or running in Session 0!
+        var underRemotePolicy = string.Equals(Environment.GetEnvironmentVariable("VARIA_SSIS_REMOTE_HOST_POLICY"), "1", StringComparison.Ordinal);
+        if (enableStream || underRemotePolicy || (desktopProbe ?? WindowsInteractiveDesktopProbe.Instance).Probe().IsSession0)
+        {
+            RemoteWinFormsStreamSession.EnsureInteractiveDesktopOrThrow(desktopProbe);
+        }
 
         var sta = staProvider();
         if (sta is null || !sta.IsReady)
@@ -128,18 +176,63 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
             throw new RequestException("INVALID_PARAMS", "Package XML payload must not be empty.");
 
         var runner = new WinFormsEditorRunner(runtimeLoader, adapterEmitter, sta, modalTracker, windowFocus);
-        var outcome = await runner.RunAsync(
-            new WinFormsOpenRequest(
+        RemoteWinFormsStreamSession? streamSession = null;
+        if (enableStream)
+        {
+            // H4: Check modalTracker and atomically claim streamRegistry BEFORE starting capture so a concurrent
+            // winforms.open can never hijack or clear an active Session A!
+            if (modalTracker.IsActive)
+                throw new RequestException("BUSY", "Another native Windows SSIS editor dialog is already open.");
+
+            var candidate = new RemoteWinFormsStreamSession(
                 sessionId,
-                targetKind,
-                targetBand,
-                packageXml,
-                taskId,
-                taskRefId,
-                taskName,
-                componentId,
-                componentName),
-            context.Token).ConfigureAwait(false);
+                modalTracker,
+                context,
+                clientDpiScale,
+                desktopProbe,
+                windowCapture,
+                inputInjector);
+            if (streamRegistry is not null && !streamRegistry.TryRegister(candidate))
+            {
+                candidate.Dispose();
+                throw new RequestException("BUSY", "Another remote WinForms streaming session is already active.");
+            }
+            streamSession = candidate;
+            streamSession.Start();
+        }
+
+        WinFormsOpenOutcome outcome;
+        try
+        {
+            outcome = await runner.RunAsync(
+                new WinFormsOpenRequest(
+                    sessionId,
+                    targetKind,
+                    targetBand,
+                    packageXml,
+                    taskId,
+                    taskRefId,
+                    taskName,
+                    componentId,
+                    componentName),
+                context.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (streamSession is not null)
+            {
+                streamRegistry?.Unregister(sessionId);
+                streamSession.Dispose();
+                context.SendEvent(
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["type"] = "winforms.sessionClosed",
+                        ["sessionId"] = sessionId
+                    },
+                    droppable: false,
+                    sensitive: true);
+            }
+        }
 
         var result = new Dictionary<string, object?>(StringComparer.Ordinal)
         {

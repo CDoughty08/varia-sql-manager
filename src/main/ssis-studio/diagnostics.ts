@@ -16,6 +16,7 @@ import {
 } from '../../shared/ssis-studio/diagnostics.ts'
 import type { SsisHostValidateClient } from '../ssis-host/validate-client'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
+import type { SsisExecutionRouter } from './execution-router'
 import type { SsisStudioSessionService } from './session'
 
 export class SsisDiagnosticsUntrustedError extends Error {
@@ -31,6 +32,7 @@ export interface SsisDiagnosticsServiceDeps {
   readonly trust: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
   readonly validateClient?: Pick<SsisHostValidateClient, 'supported' | 'validateStandalone' | 'validateProject'>
   readonly hostSupported?: () => boolean
+  readonly router?: Pick<SsisExecutionRouter, 'resolveProvider' | 'resolveExecutableProvider'>
 }
 
 export interface SsisStudioDiagnosticsIpcDeps {
@@ -107,7 +109,18 @@ export class SsisDiagnosticsService {
       throw new SsisDiagnosticsUntrustedError()
     }
 
-    // 3. Fast non-Windows clean diagnostic before building any project stream.
+    // 3. Respect selected execution target in SsisExecutionRouter before building any project stream.
+    if (this.deps.router && !this.deps.router.resolveExecutableProvider()) {
+      const selected = this.deps.router.resolveProvider()
+      return {
+        supported: false,
+        reason: 'windows-only',
+        packageId: target.packageId,
+        message: selected?.unavailableReason ?? 'The selected SSIS execution target does not support live package validation.'
+      }
+    }
+
+    // 4. Fast non-Windows clean diagnostic before building any project stream.
     const client = this.deps.validateClient
     const supported = this.deps.hostSupported ? this.deps.hostSupported() : (client?.supported ?? false)
     if (!supported || !client) {

@@ -4,8 +4,11 @@ import { basename } from 'node:path'
 import { z } from 'zod'
 import { PROTOCOL_VERSION, limits as wire, type CancelReason } from '../../shared/ipc/wire/protocol'
 import {
+  ssisExtensionCodeLanguages,
+  ssisExtensionPropertyEditorKinds,
   ssisHostDeadlineFor,
   ssisHostDpapiLimits,
+  ssisHostHybridLimits,
   ssisHostStageLimits,
   ssisHostTargetBands,
   type SsisHostMethod,
@@ -14,7 +17,9 @@ import {
   type SsisHostState,
   type SsisHostTargetBand
 } from '../../shared/ssis-host/methods'
+import { boundedRecord } from '../../shared/zod-bounds'
 import { ssisExtensionIconDataUrlSchema } from '../../shared/ssis-studio/extensions'
+import { ssisExecutionLimits, ssisExecutionSpanSchema, ssisNodePerfStatSchema } from '../../shared/ssis-studio/execution'
 import { systemClock, type Clock } from '../backend/connection'
 import type { PowerMonitorLike, RestartPolicy } from '../backend/supervisor'
 import { SsisHostConnection, type SsisHostConnectionDeps, type SsisHostHello, type SsisHostLoss } from './connection'
@@ -23,6 +28,8 @@ import type { SsisHostSpawnSpec } from './spawn-spec'
 
 export interface SsisHostSupervisorDeps extends SsisHostConnectionDeps {
   platform?: NodeJS.Platform
+  /** True for cross-platform sidecars (`Varia.Ssis.Runner --rpc`) that run on Windows, macOS, and Linux. */
+  crossPlatform?: boolean
   policy?: Partial<RestartPolicy>
   unresponsiveMs?: number
   power?: PowerMonitorLike
@@ -49,7 +56,7 @@ const bandProbeSchema = z.object({
 
 const probeResultSchema = z.object({
   supported: z.literal(true),
-  arch: z.enum(['x64', 'x86']),
+  arch: z.enum(['x64', 'x86', 'arm64']),
   runtime: z.string().max(256),
   dpapiAvailable: z.boolean(),
   staReady: z.boolean(),
@@ -115,6 +122,28 @@ const winFormsBringToFrontResultSchema = z.object({
   hasWindow: z.boolean()
 }).strict()
 
+export const winFormsInputResultSchema = z.object({
+  accepted: z.boolean(),
+  active: z.boolean(),
+  screenX: z.number().int().optional(),
+  screenY: z.number().int().optional()
+}).strict()
+
+export const winFormsClipboardResultSchema = z.object({
+  ok: z.boolean(),
+  active: z.boolean(),
+  action: z.enum(['get', 'set']),
+  text: z.string().max(256 * 1024).optional(),
+  truncated: z.boolean().optional()
+}).strict()
+
+export const winFormsResizeResultSchema = z.object({
+  resized: z.boolean(),
+  active: z.boolean(),
+  width: z.number().int().min(1).max(3840),
+  height: z.number().int().min(1).max(2160)
+}).strict()
+
 const refreshedHostColumnSchema = z.object({
   name: z.string().min(1).max(260),
   lineageId: z.string().max(1024).optional(),
@@ -136,7 +165,16 @@ const metadataRefreshResultSchema = z.object({
   code: z.string().max(64).optional()
 }).strict()
 
-const execRunResultSchema = z.object({
+const variableMutationValueSchema = z.object({
+  dataType: z.string().min(1).max(ssisHostHybridLimits.maxOverrideDataTypeChars),
+  value: z.union([
+    z.string().max(ssisHostHybridLimits.maxOverrideValueChars),
+    z.number().finite(),
+    z.boolean()
+  ]).nullable().optional()
+}).strict()
+
+export const execRunResultSchema = z.object({
   ok: z.boolean(),
   status: z.enum(['succeeded', 'failed', 'cancelled', 'unsupported']),
   elapsedMs: z.number().int().min(0),
@@ -147,7 +185,12 @@ const execRunResultSchema = z.object({
   droppedEvents: z.number().int().min(0),
   skippedExecutableIds: z.array(z.string().max(1024)).max(2048),
   message: z.string().max(4096),
-  code: z.string().max(64).optional()
+  code: z.string().max(64).optional(),
+  spans: z.array(ssisExecutionSpanSchema).max(ssisExecutionLimits.maxSpans).optional(),
+  nodeStats: z.array(ssisNodePerfStatSchema).max(ssisExecutionLimits.maxNodeStats).optional(),
+  spansTruncated: z.boolean().optional(),
+  totalSpanCount: z.number().int().min(0).optional(),
+  variableMutations: boundedRecord(z.record(z.string().min(1).max(ssisHostHybridLimits.maxOverrideNameChars), variableMutationValueSchema), ssisHostHybridLimits.maxReturnedVariableMutations, `variableMutations cannot exceed ${ssisHostHybridLimits.maxReturnedVariableMutations} entries.`).optional()
 }).strict()
 
 const execResumeResultSchema = z.object({
@@ -245,6 +288,98 @@ const extensionsListResultSchema = z.object({
   message: z.string().max(1024).optional()
 }).strict()
 
+const extensionPropertyLayoutHintSchema = z.object({
+  tab: z.string().max(128).optional(),
+  section: z.string().max(128).optional(),
+  order: z.number().int().min(0).max(10_000).optional(),
+  rowSpan: z.number().int().min(1).max(32).optional(),
+  controlHint: z.string().max(128).optional()
+}).strict()
+
+const extensionPropertyDescriptorSchema = z.object({
+  name: z.string().min(1).max(260),
+  displayName: z.string().min(1).max(260),
+  category: z.string().min(1).max(128),
+  description: z.string().max(2048).optional(),
+  clrType: z.string().min(1).max(256),
+  editorKind: z.enum(ssisExtensionPropertyEditorKinds),
+  codeLanguage: z.enum(ssisExtensionCodeLanguages).optional(),
+  value: z.union([z.string().max(1_000_000), z.number(), z.boolean()]).optional(),
+  readOnly: z.boolean(),
+  isSensitive: z.boolean(),
+  hasSecretValue: z.boolean().optional(),
+  isCustomProperty: z.boolean().optional(),
+  expressionSupported: z.boolean().optional(),
+  standardValues: z.array(z.string().max(512)).max(256).optional(),
+  standardValuesExclusive: z.boolean().optional(),
+  multiline: z.boolean().optional(),
+  layoutHint: extensionPropertyLayoutHintSchema.optional()
+}).strict()
+
+export const extensionsInspectResultSchema = z.object({
+  ok: z.boolean(),
+  status: z.enum(['succeeded', 'failed', 'unsupported']),
+  targetKind: z.enum(['task', 'component']),
+  targetName: z.string().max(260),
+  creationName: z.string().max(512).optional(),
+  typeName: z.string().max(512).optional(),
+  uiTypeName: z.string().max(512).optional(),
+  usesAceCodeEditor: z.boolean().optional(),
+  reflectionMode: z.enum(['managedDts', 'xmlFallback']),
+  categories: z.array(z.string().min(1).max(128)).max(128),
+  properties: z.array(extensionPropertyDescriptorSchema).max(512),
+  warnings: z.array(z.string().max(2048)).max(128).optional(),
+  message: z.string().max(4096).optional(),
+  code: z.string().max(64).optional()
+}).strict()
+
+const extensionApplyDiagnosticSchema = z.object({
+  code: z.string().min(1).max(64),
+  severity: z.enum(['error', 'warning', 'info']),
+  message: z.string().max(4096),
+  propertyName: z.string().max(260).optional()
+}).strict()
+
+export const extensionsApplyResultSchema = z.object({
+  ok: z.boolean(),
+  status: z.enum(['succeeded', 'failed', 'unsupported']),
+  changed: z.boolean(),
+  changedCount: z.number().int().min(0).max(512),
+  updatedXml: z.string().max(16 * 1024 * 1024).optional(),
+  validationOk: z.boolean(),
+  diagnostics: z.array(extensionApplyDiagnosticSchema).max(512),
+  message: z.string().max(4096),
+  code: z.string().max(64).optional()
+}).strict()
+
+export function validateSsisHostResult<M extends SsisHostMethod>(method: M, value: unknown): SsisHostMethods[M]['result'] {
+  const schema = method === 'ssisHost.probe' ? probeResultSchema
+    : method === 'ssisHost.stage.begin' ? stageBeginResultSchema
+      : method === 'ssisHost.stage.chunk' ? stageChunkResultSchema
+        : method === 'ssisHost.stage.commit' ? stageCommitResultSchema
+          : method === 'ssisHost.stage.abort' ? stageAbortResultSchema
+            : method === 'ssisHost.dpapi.protect' ? dpapiProtectResultSchema
+              : method === 'ssisHost.dpapi.unprotect' ? dpapiUnprotectResultSchema
+                : method === 'ssisHost.connection.test' ? connectionTestResultSchema
+                  : method === 'ssisHost.winforms.open' ? winFormsOpenResultSchema
+                    : method === 'ssisHost.winforms.bringToFront' ? winFormsBringToFrontResultSchema
+                      : method === 'ssisHost.winforms.input' ? winFormsInputResultSchema
+                        : method === 'ssisHost.winforms.clipboard' ? winFormsClipboardResultSchema
+                          : method === 'ssisHost.winforms.resize' ? winFormsResizeResultSchema
+                            : method === 'ssisHost.metadata.refresh' ? metadataRefreshResultSchema
+                        : method === 'ssisHost.exec.run' ? execRunResultSchema
+                          : method === 'ssisHost.exec.resume' ? execResumeResultSchema
+                            : method === 'ssisHost.exec.validate' ? execValidateResultSchema
+                              : method === 'ssisHost.extensions.list' ? extensionsListResultSchema
+                                : method === 'ssisHost.extensions.inspect' ? extensionsInspectResultSchema
+                                  : method === 'ssisHost.extensions.applyAndValidate' ? extensionsApplyResultSchema
+                                    : method === 'ssisHost.exec.viewerControl' ? execViewerControlResultSchema
+                                      : execStopResultSchema
+  const parsed = schema.safeParse(value)
+  if (!parsed.success) throw new SsisHostError('BACKEND_ERROR', ssisHostSentences.invalid)
+  return parsed.data as SsisHostMethods[M]['result']
+}
+
 interface Retired {
   readonly generation: number
   readonly reason: string
@@ -263,6 +398,7 @@ export class SsisHostSupervisor {
   private readonly spec: SsisHostSpawnSpec | undefined
   private readonly deps: SsisHostSupervisorDeps
   private readonly platform: NodeJS.Platform
+  private readonly crossPlatform: boolean
   private readonly clock: Clock
   private readonly policy: RestartPolicy
   private readonly unresponsiveMs: number
@@ -290,6 +426,7 @@ export class SsisHostSupervisor {
     this.spec = spec
     this.deps = deps
     this.platform = deps.platform ?? process.platform
+    this.crossPlatform = deps.crossPlatform === true
     this.clock = deps.clock ?? systemClock
     this.policy = { ...wire.restart, ...deps.policy }
     this.unresponsiveMs = deps.unresponsiveMs ?? wire.timers.unresponsiveMs
@@ -301,7 +438,7 @@ export class SsisHostSupervisor {
     deps.power?.on('resume', () => { this.suspended = false; this.windowStart = this.clock.now() })
   }
 
-  get supported(): boolean { return this.platform === 'win32' && this.spec !== undefined }
+  get supported(): boolean { return (this.crossPlatform || this.platform === 'win32') && this.spec !== undefined }
   get state(): SsisHostState { return this.snapshot }
   get current(): SsisHostConnection | undefined { return this.connection }
   get currentGeneration(): number { return this.generation }
@@ -441,6 +578,33 @@ export class SsisHostSupervisor {
     return this.request('ssisHost.winforms.bringToFront', params, options)
   }
 
+  /** Forwards remote mouse/keyboard input to an active Tier 2A streamed WinForms session (off-STA, sensitive request). */
+  async sendWinFormsInput(
+    params: SsisHostMethods['ssisHost.winforms.input']['params'],
+    options: SsisHostRequestOptions = {}
+  ): Promise<SsisHostMethods['ssisHost.winforms.input']['result']> {
+    if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
+    return this.request('ssisHost.winforms.input', params, options)
+  }
+
+  /** Explicit clipboard get/set bridge for an active Tier 2A streamed WinForms session (off-STA, sensitive req & resp). */
+  async winFormsClipboard(
+    params: SsisHostMethods['ssisHost.winforms.clipboard']['params'],
+    options: SsisHostRequestOptions = {}
+  ): Promise<SsisHostMethods['ssisHost.winforms.clipboard']['result']> {
+    if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
+    return this.request('ssisHost.winforms.clipboard', params, options)
+  }
+
+  /** Synchronizes viewport resize into an active Tier 2A streamed WinForms session (off-STA). */
+  async resizeWinForms(
+    params: SsisHostMethods['ssisHost.winforms.resize']['params'],
+    options: SsisHostRequestOptions = {}
+  ): Promise<SsisHostMethods['ssisHost.winforms.resize']['result']> {
+    if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
+    return this.request('ssisHost.winforms.resize', params, options)
+  }
+
   /** Runs an SSIS package, single container, or Ctrl+Click partial subset strictly in memory inside Varia.SsisHost. */
   async runExecution(
     params: SsisHostMethods['ssisHost.exec.run']['params'],
@@ -486,6 +650,24 @@ export class SsisHostSupervisor {
     return this.request('ssisHost.exec.validate', params, { ...(params.targetBand ? { targetBand: params.targetBand } : {}), ...options })
   }
 
+  /** Reflects custom task or component properties headlessly for the Tier 1 Extension Editor (sensitive wire-zeroed). */
+  async inspectExtension(
+    params: SsisHostMethods['ssisHost.extensions.inspect']['params'],
+    options: SsisHostRequestOptions = {}
+  ): Promise<SsisHostMethods['ssisHost.extensions.inspect']['result']> {
+    if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
+    return this.request('ssisHost.extensions.inspect', params, { ...(params.targetBand ? { targetBand: params.targetBand } : {}), ...options })
+  }
+
+  /** Applies Tier 1 Extension Editor property updates and validates headlessly in Varia.SsisHost (sensitive wire-zeroed). */
+  async applyExtensionProperties(
+    params: SsisHostMethods['ssisHost.extensions.applyAndValidate']['params'],
+    options: SsisHostRequestOptions = {}
+  ): Promise<SsisHostMethods['ssisHost.extensions.applyAndValidate']['result']> {
+    if (!this.supported) throw new SsisHostError('UNSUPPORTED_PLATFORM', ssisHostSentences.unsupportedPlatform)
+    return this.request('ssisHost.extensions.applyAndValidate', params, { ...(params.targetBand ? { targetBand: params.targetBand } : {}), ...options })
+  }
+
   async request<M extends SsisHostMethod>(
     method: M,
     params: SsisHostMethods[M]['params'],
@@ -498,7 +680,7 @@ export class SsisHostSupervisor {
       if (!this.connection || this.connection.lost || this.connection.generation !== options.generation) {
         throw new SsisHostError('HOST_LOST', ssisHostSentences.staleGeneration)
       }
-      if (options.targetBand !== undefined && this.activeBand !== options.targetBand) {
+      if (!this.crossPlatform && options.targetBand !== undefined && this.activeBand !== options.targetBand) {
         throw new SsisHostError('HOST_LOST', ssisHostSentences.staleGeneration)
       }
     }
@@ -507,9 +689,10 @@ export class SsisHostSupervisor {
       throw this.unavailable()
     }
 
-    // Switching ManagedDTS target band (including undefined -> explicit band) retires the active host cleanly,
+    // Switching ManagedDTS target band (including undefined -> explicit band) retires the active Windows host cleanly,
     // re-checking lifecycle invariants after each await so concurrent stop()/crash/band switches never orphan a process.
-    while (options.targetBand !== undefined && this.connection && !this.connection.lost && this.activeBand !== options.targetBand) {
+    // Cross-platform Varia.Ssis.Runner handles all target bands in-process without restarting.
+    while (!this.crossPlatform && options.targetBand !== undefined && this.connection && !this.connection.lost && this.activeBand !== options.targetBand) {
       await this.retireActive('bandSwitch')
       if (this.closing) throw new SsisHostError('HOST_UNAVAILABLE', ssisHostSentences.closing)
       if (this.state.status === 'failed') throw this.unavailable()
@@ -666,26 +849,7 @@ export class SsisHostSupervisor {
   }
 
   private validateResult(method: SsisHostMethod, value: unknown): unknown {
-    const schema = method === 'ssisHost.probe' ? probeResultSchema
-      : method === 'ssisHost.stage.begin' ? stageBeginResultSchema
-        : method === 'ssisHost.stage.chunk' ? stageChunkResultSchema
-          : method === 'ssisHost.stage.commit' ? stageCommitResultSchema
-            : method === 'ssisHost.stage.abort' ? stageAbortResultSchema
-              : method === 'ssisHost.dpapi.protect' ? dpapiProtectResultSchema
-                : method === 'ssisHost.dpapi.unprotect' ? dpapiUnprotectResultSchema
-                  : method === 'ssisHost.connection.test' ? connectionTestResultSchema
-                    : method === 'ssisHost.winforms.open' ? winFormsOpenResultSchema
-                      : method === 'ssisHost.winforms.bringToFront' ? winFormsBringToFrontResultSchema
-                        : method === 'ssisHost.metadata.refresh' ? metadataRefreshResultSchema
-                          : method === 'ssisHost.exec.run' ? execRunResultSchema
-                            : method === 'ssisHost.exec.resume' ? execResumeResultSchema
-                              : method === 'ssisHost.exec.validate' ? execValidateResultSchema
-                                : method === 'ssisHost.extensions.list' ? extensionsListResultSchema
-                                  : method === 'ssisHost.exec.viewerControl' ? execViewerControlResultSchema
-                                    : execStopResultSchema
-    const parsed = schema.safeParse(value)
-    if (!parsed.success) throw new SsisHostError('BACKEND_ERROR', ssisHostSentences.invalid)
-    return parsed.data
+    return validateSsisHostResult(method, value)
   }
 
   private details(status: string): string {

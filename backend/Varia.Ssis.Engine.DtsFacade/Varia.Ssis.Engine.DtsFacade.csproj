@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(VariaNetTargetFramework)</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <!-- Clean-room ManagedDTS / Pipeline / ScriptTask / TxScript runtime surface.
+       ZERO Roslyn dependencies and ZERO third-party NuGet dependencies. -->
+  <ItemGroup>
+    <Compile Remove="Shims\**\*.cs" />
+    <None Remove="Shims\**\*" />
+  </ItemGroup>
+</Project>

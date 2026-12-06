@@ -188,24 +188,28 @@ describe('idle waits', () => {
     type Node = string | { all: Node[] } | { chain: Node[] } | { gate: Node, then: Node }
     const order = (node: Node): string[] => typeof node === 'string' ? [node] : 'all' in node ? node.all.flatMap(order) : 'chain' in node ? node.chain.flatMap(order) : [...order(node.gate), ...order(node.then)]
     const gated = (node: Node, gateName = 'Release build (.NET)'): string[] => typeof node === 'string' ? [] : 'all' in node ? node.all.flatMap(item => gated(item, gateName)) : 'chain' in node ? node.chain.flatMap(item => gated(item, gateName)) : node.gate === gateName ? order(node.then) : []
-    const everyNonWindows = ['Type check', 'vitest', 'electron-vite build', 'Release build (.NET)', 'Offline .NET checks', 'vitest (Release backend)']
+    const everyNonWindows = ['Type check', 'vitest', 'electron-vite build', 'Release build (.NET)', 'Offline .NET checks', 'vitest (Release backend)', 'Release build (SSIS remote host)', 'Offline SSIS remote host checks']
     const everyWindows = [...everyNonWindows, 'Release build (SSIS host)', 'Offline SSIS host checks']
     for (const cpus of [3, 4, 8, 24]) {
       const linuxLayout = plan({ cpus, platform: 'linux' }) as Node
       expect(order(linuxLayout).sort(), `linux ${cpus}`).toEqual([...everyNonWindows].sort())
       expect(gated(linuxLayout).sort(), `linux ${cpus}`).toEqual(['Offline .NET checks', 'vitest (Release backend)'])
+      expect(gated(linuxLayout, 'Release build (SSIS remote host)').sort(), `linux ${cpus}`).toEqual(['Offline SSIS remote host checks'])
       expect(order(plan({ cpus, skip: ['typecheck'], platform: 'linux' }) as Node).sort(), `linux ${cpus}`).toEqual(everyNonWindows.filter(step => step !== 'Type check').sort())
 
       const winLayout = plan({ cpus, platform: 'win32' }) as Node
       expect(order(winLayout).sort(), `win32 ${cpus}`).toEqual([...everyWindows].sort())
       expect(gated(winLayout, 'Release build (.NET)').sort(), `win32 ${cpus}`).toEqual(['Offline .NET checks', 'vitest (Release backend)'])
+      expect(gated(winLayout, 'Release build (SSIS remote host)').sort(), `win32 ${cpus}`).toEqual(['Offline SSIS remote host checks'])
       expect(gated(winLayout, 'Release build (SSIS host)').sort(), `win32 ${cpus}`).toEqual(['Offline SSIS host checks'])
     }
     // Two chains: the build moved behind the .NET lanes balances them (vitest is the longest lane).
-    expect(plan({ cpus: 4, platform: 'linux' })).toEqual({ all: [{ chain: ['Type check', 'vitest'] }, { chain: [{ gate: 'Release build (.NET)', then: { chain: ['Offline .NET checks', 'vitest (Release backend)'] } }, 'electron-vite build'] }] })
-    expect(plan({ cpus: 4, platform: 'win32' })).toEqual({ all: [{ chain: ['Type check', 'vitest'] }, { chain: [{ gate: 'Release build (.NET)', then: { chain: ['Offline .NET checks', 'vitest (Release backend)'] } }, { gate: 'Release build (SSIS host)', then: 'Offline SSIS host checks' }, 'electron-vite build'] }] })
-    expect(order(plan({ cpus: 4, build: true, platform: 'linux' }) as Node).sort()).toEqual(['Prepare Electron', 'Release SSIS SDK', 'Release backend', 'Release script lang host', 'electron-vite build'])
-    expect(order(plan({ cpus: 4, build: true, platform: 'win32' }) as Node).sort()).toEqual(['Prepare Electron', 'Release SSIS SDK', 'Release SSIS host', 'Release backend', 'Release script lang host', 'electron-vite build'])
+    expect(plan({ cpus: 4, platform: 'linux' })).toEqual({ all: [{ chain: ['Type check', 'vitest'] }, { chain: [{ gate: 'Release build (.NET)', then: { chain: ['Offline .NET checks', 'vitest (Release backend)'] } }, { gate: 'Release build (SSIS remote host)', then: 'Offline SSIS remote host checks' }, 'electron-vite build'] }] })
+    expect(plan({ cpus: 4, platform: 'win32' })).toEqual({ all: [{ chain: ['Type check', 'vitest'] }, { chain: [{ gate: 'Release build (.NET)', then: { chain: ['Offline .NET checks', 'vitest (Release backend)'] } }, { gate: 'Release build (SSIS remote host)', then: 'Offline SSIS remote host checks' }, { gate: 'Release build (SSIS host)', then: 'Offline SSIS host checks' }, 'electron-vite build'] }] })
+    expect(order(plan({ cpus: 4, build: true, platform: 'linux' }) as Node).sort()).toEqual(['Prepare Electron', 'Release SSIS SDK', 'Release SSIS runner', 'Release backend', 'Release script lang host', 'electron-vite build'])
+    expect(order(plan({ cpus: 4, build: true, platform: 'win32' }) as Node).sort()).toEqual(['Prepare Electron', 'Release SSIS SDK', 'Release SSIS host', 'Release SSIS runner', 'Release backend', 'Release script lang host', 'electron-vite build'])
+    // Varia.Backend, Varia.Ssis.ScriptSdk, and Varia.Ssis.Runner share Varia.Ssis.Core / ScriptSdk and must stay sequenced inside build:smoke.
+    expect((plan({ cpus: 4, build: true, platform: 'linux' }) as { all: Node[] }).all).toContainEqual({ chain: ['Release backend', 'Release SSIS SDK', 'Release SSIS runner'] })
   })
   // GitHub's Windows runner starts the job below normal priority and the C# compiler server at normal priority: it took the
   // runner's four vCPUs during the build and starved vitest's workers past the 20 s test timeout.
@@ -218,6 +222,8 @@ describe('idle waits', () => {
     expect(steps['Release build (.NET)'].endsWith(sharedCompilation())).toBe(true)
     expect(steps['Release build (SSIS host)']).toMatch(/^dotnet build Varia\.SsisHost\.slnx /)
     expect(steps['Release build (SSIS host)'].endsWith(sharedCompilation())).toBe(true)
+    expect(steps['Release build (SSIS remote host)']).toMatch(/^dotnet build backend\/Varia\.SsisRemoteHost\.Tests\/Varia\.SsisRemoteHost\.Tests\.csproj /)
+    expect(steps['Release build (SSIS remote host)'].endsWith(sharedCompilation())).toBe(true)
   })
   // VARIA_CHECK_SKIP=tsc used to skip nothing while the summary reported it skipped.
   it('refuse an unknown VARIA_CHECK_SKIP name or VARIA_CHECK_SCOPE and report only the lanes left out', async () => {

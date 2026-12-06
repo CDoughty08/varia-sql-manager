@@ -9,12 +9,13 @@ import { MainDiagnostics } from './diagnostics'
 import { BackendError, sentences } from './backend/errors'
 import { backendSpawnSpec, resultMemoryEnvironment } from './backend/spawn-spec'
 import { SsisHostExecutionClient, SsisHostExtensionsClient, SsisHostMetadataClient, SsisHostSupervisor, SsisHostValidateClient, WinFormsModalCoordinator, runWillQuitShutdown, ssisHostSpawnSpec } from './ssis-host'
+import { ssisRunnerSpawnSpec } from './ssis-runner'
 import { ScriptLangSupervisor, scriptLangSpawnSpec } from './ssis-lang-host'
 import { SsisRecentStore } from './ssis-recent'
 import { SsisWorkspaceRegistry } from './ssis-workspace-registry'
 import { SsisWorkspaceTrustStore } from './ssis-workspace-trust'
 import { SsisProjectVault } from './ssis-project-vault'
-import { GitDiffRunner, ScriptBuildRunner, SsisConnectionsService, SsisDiagnosticsService, SsisDiffService, SsisExecutionService, SsisExtensionsService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc } from './ssis-studio'
+import { GitDiffRunner, LocalCrossPlatformExecutionProvider, LocalWindowsExecutionProvider, LocalWindowsRemoteHostManager, RemoteHostRegistry, RemoteWinFormsClient, ScriptBuildRunner, SsisConnectionsService, SsisDiagnosticsService, SsisDiffService, SsisExecutionRouter, SsisExecutionService, SsisExtensionsService, SsisPluginsService, SsisPortabilityService, SsisRemoteExtensionEditorService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, createRoutedSsisHostTransport, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc, syncRemoteHostsToRouter } from './ssis-studio'
 import { ResultMemoryLimit } from './backend/result-memory'
 import { IndexMemoryLimit, stampIndexMemoryLimit } from './backend/index-memory'
 import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings, legacyIndexStoreFolder } from './backend/index-store'
@@ -140,6 +141,7 @@ protocol.registerSchemesAsPrivileged([{ scheme: appScheme, privileges: appScheme
 let mainWindow: BrowserWindow | null = null
 let backend: BackendSupervisor
 let ssisHost: SsisHostSupervisor | undefined
+let ssisRunner: LocalCrossPlatformExecutionProvider | undefined
 let scriptLang: ScriptLangSupervisor | undefined
 let ssisScriptEditorHost: SsisScriptEditorHost | undefined
 let ssisStudioSession: SsisStudioSessionService | undefined
@@ -241,8 +243,13 @@ let closeIntent: CloseIntent | undefined
 let quitting = false
 let backendStopped = false
 let ssisHostStopped = false
+let ssisRunnerStopped = false
 let scriptLangStopped = false
 let scriptBuildsStopped = false
+let remoteHostsStopped = false
+let ssisRemoteHostRegistry: RemoteHostRegistry | undefined
+let ssisRemoteWinFormsClient: RemoteWinFormsClient | undefined
+let ssisExecutionRouterRef: SsisExecutionRouter | undefined
 let quitShutdown: Promise<void> | undefined
 // The title bar starts active, so a window that never gets OS focus (smoke tests) keeps the active colors.
 let windowActive = true
@@ -524,6 +531,7 @@ function resetRendererState({ relaunch = true, replacePage = false } = {}): void
   void ssisWinForms?.reset()
   void ssisExecution?.reset()
   void (relaunch ? ssisHost?.reset() : ssisHost?.stop())
+  void (relaunch ? ssisRunner?.reset() : ssisRunner?.stop())
   void (relaunch ? scriptLang?.reset() : scriptLang?.stop())
   ssisScriptEditorHost?.reset()
   void ssisScriptBuildRunner?.killAll(!relaunch)
@@ -1250,18 +1258,6 @@ app.whenReady().then(async () => {
     onConnectionSecretSet: (projectId, ownerId, value) => ssisConnections?.rememberSessionSecret(projectId, ownerId, value),
     onProjectSecretsCleared: projectId => projectId ? ssisConnections?.scrubProjectSecrets(projectId) : ssisConnections?.scrubAllSecrets()
   })
-  ssisConnections = new SsisConnectionsService({
-    session: ssisStudioSession,
-    backend: {
-      request: (method, params, options) => backend.request(method, params, options),
-      cancel: (generation, id) => backend.cancel(generation, id, 1)
-    },
-    trust: ssisTrust,
-    host: ssisHost,
-    sqlConnections: connectionStore,
-    savedPasswords,
-    providerOfConnection: id => backend.providerOf(id)
-  })
   const winFormsCoordinator = new WinFormsModalCoordinator({
     host: ssisHost,
     onSessionChanged: active => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-winforms-changed', active) }
@@ -1272,9 +1268,69 @@ app.whenReady().then(async () => {
     coordinator: winFormsCoordinator,
     hostSupported: () => ssisHost?.supported ?? false
   })
-  const ssisHostMetadata = new SsisHostMetadataClient({ host: ssisHost })
+  const ssisExecutionRouter = new SsisExecutionRouter({
+    onTargetsChanged: snapshot => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-execution-targets-changed', snapshot)
+    }
+  })
+  ssisExecutionRouterRef = ssisExecutionRouter
+  ssisExecutionRouter.register(new LocalWindowsExecutionProvider(ssisHost))
+  // Cross-platform .NET SSIS runner (Varia.Ssis.Runner --rpc): 0 MB Standby until the user runs/validates on Local (.NET).
+  ssisRunner = new LocalCrossPlatformExecutionProvider(
+    ssisRunnerSpawnSpec({ packaged: app.isPackaged, root, resourcesPath: process.resourcesPath, platform: process.platform, smokeTest: testSeams, env: process.env }),
+    {
+      appVersion: app.getVersion(),
+      platform: process.platform,
+      arch: process.arch,
+      trace: !app.isPackaged && process.env.VARIA_IPC_TRACE === '1' ? line => console.error(line) : undefined,
+      power: powerMonitor
+    }
+  )
+  ssisExecutionRouter.register(ssisRunner)
+  const remoteHostRegistry = new RemoteHostRegistry({
+    filePath: join(app.getPath('userData'), 'ssis-remote-hosts.json'),
+    cipher: secretCipher,
+    onHostsChanged: snapshot => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-remote-hosts-changed', snapshot)
+    }
+  })
+  ssisRemoteHostRegistry = remoteHostRegistry
+  const localRemoteHostManager = new LocalWindowsRemoteHostManager({
+    platform: process.platform,
+    stateFilePath: join(app.getPath('userData'), 'ssis-local-remote-host.json')
+  })
+  const ssisRemoteExtensionEditor = new SsisRemoteExtensionEditorService({
+    session: ssisStudioSession,
+    trust: ssisTrust,
+    router: ssisExecutionRouter
+  })
+  const ssisRemoteWinForms = new RemoteWinFormsClient({
+    session: ssisStudioSession,
+    trust: ssisTrust,
+    router: ssisExecutionRouter,
+    registry: remoteHostRegistry,
+    onEvent: event => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-remote-winforms-event', event)
+    }
+  })
+  ssisRemoteWinFormsClient = ssisRemoteWinForms
+  void syncRemoteHostsToRouter(remoteHostRegistry, ssisExecutionRouter).catch(() => {})
+  const routedSsisHost = createRoutedSsisHostTransport(ssisExecutionRouter)
+  ssisConnections = new SsisConnectionsService({
+    session: ssisStudioSession,
+    backend: {
+      request: (method, params, options) => backend.request(method, params, options),
+      cancel: (generation, id) => backend.cancel(generation, id, 1)
+    },
+    trust: ssisTrust,
+    host: routedSsisHost,
+    sqlConnections: connectionStore,
+    savedPasswords,
+    providerOfConnection: id => backend.providerOf(id)
+  })
+  const ssisHostMetadata = new SsisHostMetadataClient({ host: routedSsisHost })
   const ssisHostExecution = new SsisHostExecutionClient({
-    host: ssisHost,
+    host: routedSsisHost,
     onEvent: event => {
       ssisExecution?.recordExecutionEvent(event)
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-exec-event', event)
@@ -1284,25 +1340,38 @@ app.whenReady().then(async () => {
     session: ssisStudioSession,
     trust: ssisTrust,
     client: ssisHostExecution,
-    hostSupported: () => ssisHost?.supported ?? false,
+    hostSupported: () => Boolean(ssisExecutionRouter.resolveExecutableProvider()),
+    router: ssisExecutionRouter,
     getWindow: () => mainWindow
   })
-  const ssisHostExtensions = new SsisHostExtensionsClient({ host: ssisHost })
+  const ssisHostExtensions = new SsisHostExtensionsClient({ host: routedSsisHost })
   const ssisExtensions = new SsisExtensionsService({
     client: ssisHostExtensions,
     getWorkspace: () => ssisStudioSession!.getWorkspace()
   })
   const ssisBundledSdkDir = app.isPackaged ? join(process.resourcesPath, 'ssis-sdk') : join(root, 'artifacts', 'ssis-sdk')
-  const ssisHostValidate = new SsisHostValidateClient({ host: ssisHost })
+  const ssisHostValidate = new SsisHostValidateClient({ host: routedSsisHost })
   const ssisDiagnostics = new SsisDiagnosticsService({
     session: ssisStudioSession,
     trust: ssisTrust,
     validateClient: ssisHostValidate,
-    hostSupported: () => ssisHost?.supported ?? false
+    hostSupported: () => Boolean(ssisExecutionRouter.resolveExecutableProvider()),
+    router: ssisExecutionRouter
   })
   ssisDiff = new SsisDiffService({
     session: ssisStudioSession,
     gitRunner: gitDiffRunner,
+    getWindow: () => mainWindow
+  })
+  const ssisPortability = new SsisPortabilityService({
+    session: ssisStudioSession,
+    router: ssisExecutionRouter,
+    trust: ssisTrust,
+    scriptLang
+  })
+  const ssisPlugins = new SsisPluginsService({
+    session: ssisStudioSession,
+    trust: ssisTrust,
     getWindow: () => mainWindow
   })
   registerSsisStudioIpc({
@@ -1316,6 +1385,15 @@ app.whenReady().then(async () => {
     extensions: ssisExtensions,
     diagnostics: ssisDiagnostics,
     diff: ssisDiff,
+    portability: ssisPortability,
+    plugins: ssisPlugins,
+    remoteHosts: {
+      registry: remoteHostRegistry,
+      router: ssisExecutionRouter,
+      localHostManager: localRemoteHostManager,
+      extensionEditor: ssisRemoteExtensionEditor,
+      remoteWinForms: ssisRemoteWinForms
+    },
     trust: ssisTrust,
     buildRunner: ssisScriptBuildRunner,
     bundledSdkDir: ssisBundledSdkDir,
@@ -2223,18 +2301,28 @@ app.on('before-quit', event => {
 app.on('will-quit', event => {
   if (quitShutdown) { event.preventDefault(); return }
   ssisStudioSession?.dispose()
-  // Stop Varia.SsisHost, Varia.Ssis.ScriptLangHost and any active ScriptBuildRunner child trees unconditionally (even when backendStopped || !backend) before Varia.Updater swaps files.
+  // Stop Varia.SsisHost, Varia.Ssis.Runner, Varia.Ssis.ScriptLangHost and any active ScriptBuildRunner child trees unconditionally (even when backendStopped || !backend) before Varia.Updater swaps files.
   quitShutdown = runWillQuitShutdown({
     stopBackend: !backendStopped && backend ? () => backend.stop().then(() => jobRecords.flush()) : undefined,
     stopSsisHost: !ssisHostStopped && ssisHost ? () => ssisHost!.stop() : undefined,
+    stopSsisRunner: !ssisRunnerStopped && ssisRunner ? () => ssisRunner!.stop() : undefined,
     stopScriptLang: !scriptLangStopped && scriptLang ? () => scriptLang!.stop() : undefined,
     stopScriptBuilds: !scriptBuildsStopped && (ssisScriptBuildRunner || gitDiffRunner)
       ? () => Promise.allSettled([ssisScriptBuildRunner?.killAll(true), gitDiffRunner?.killAll()]).then(() => {})
       : undefined,
+    stopRemoteHosts: !remoteHostsStopped && (ssisRemoteHostRegistry || ssisExecutionRouterRef)
+      ? () => Promise.allSettled([
+        ...(ssisExecutionRouterRef?.listProviders().filter(p => p.kind === 'remoteWindows').map(p => p.stop?.()) ?? []),
+        ssisRemoteHostRegistry?.tunnels.closeAll()
+      ]).then(() => {})
+      : undefined,
+    stopRemoteWinForms: !remoteHostsStopped && ssisRemoteWinFormsClient
+      ? () => ssisRemoteWinFormsClient!.cleanupAll()
+      : undefined,
     preventDefault: () => event.preventDefault(),
     releaseSingleInstanceLock: () => app.releaseSingleInstanceLock(),
     flushWindowTracker: () => windowTracker.flush(),
-    markStopped: () => { backendStopped = true; ssisHostStopped = true; scriptLangStopped = true; scriptBuildsStopped = true },
+    markStopped: () => { backendStopped = true; ssisHostStopped = true; ssisRunnerStopped = true; scriptLangStopped = true; scriptBuildsStopped = true; remoteHostsStopped = true },
     installArmedUpdate,
     exit: code => app.exit(code)
   })

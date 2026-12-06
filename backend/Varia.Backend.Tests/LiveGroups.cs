@@ -35,9 +35,10 @@ public static class LiveGroups
     /// Live suites no grouped or full run reaches, each run only when `--live-suite` names it: AgentService stops and starts the
     /// server's SQL Server Agent, which `backend:test`'s shared machine lock cannot keep other sessions' Agent checks off, so it runs
     /// through `npm run backend:test:agent-service` (the exclusive lock) and the Windows workflow (agent-service.yml); SsisScriptMatrix
-    /// is the opt-in Windows SQL Server SSISDB/DTExec cross-project script reuse matrix (`VARIA_TEST_SSIS_MATRIX=1`).
+    /// is the opt-in Windows SQL Server SSISDB/DTExec cross-project script reuse matrix (`VARIA_TEST_SSIS_MATRIX=1`); SsisEngineParity
+    /// is the opt-in Windows `Varia.Ssis.Engine` vs. live `DTExec` differential parity harness (`VARIA_TEST_SSIS_PARITY=1`).
     /// </summary>
-    public static readonly (string Name, int Seconds)[] Excluded = [("AgentService", 40), ("SsisScriptMatrix", 120)];
+    public static readonly (string Name, int Seconds)[] Excluded = [("AgentService", 40), ("SsisScriptMatrix", 120), ("SsisEngineParity", 120)];
 
     /// <summary>Group <c>Index</c> of <c>Count</c>, or with <c>Suite</c> only the suites it names, comma-separated (`--live-suite a,b`).</summary>
     public sealed record Group(int Index, int Count, string? Suite = null);

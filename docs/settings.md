@@ -47,7 +47,9 @@ from Microsoft's documentation, so Varia keeps its own.
   - Commands (`objectExplorer.commands`)
   - Scripting (`objectExplorer.scripting`)
 - Activity Monitor (`activityMonitor`)
-- SQL Server Integration Services (`integrationServices`)
+- SQL Server Integration Services
+  - General (`integrationServices.general`)
+  - Remote Execution Host (`integrationServices.remoteHost`)
 
 A node without a page id is a category: selecting it shows its first page. Drag the navigation splitter (or resize with keyboard arrows) to adjust the rail width. The search box (Ctrl+E, ⌘E on macOS) searches across every page into grouped **Search Results** with match highlighting, and **Modified** filters to the edits not saved yet (values saved earlier, in Options or elsewhere, are not counted), each with a **Revert** button that puts back its saved value; elsewhere a row whose value differs from its default shows a dot and a button that resets it to the default. Use **Apply** to save without closing, **OK** to save and close, or **Reset Page** to restore the active page's defaults; closing with unsaved changes asks before discarding.
 
@@ -442,7 +444,7 @@ Sections: **New monitors**, **Thresholds** (When the overview tiles warn).
 | Thresholds | `activityMonitor.fileLatencyWarningMs` | I/O latency warning | Integer 1–10,000 ms | 20 ms |  | All | At once | The Database I/O tile is outlined as a warning, and Data File I/O tones a file as a warning, when reads or writes take this long on average over the interval. Not in SSMS. |
 | Thresholds | `activityMonitor.fileLatencyErrorMs` | I/O latency error | Integer 1–10,000 ms | 50 ms |  | All | At once | The Database I/O tile is outlined as an error, and Data File I/O tones a file as an error, when reads or writes take this long on average over the interval. Below the warning threshold it acts as the warning one. Not in SSMS. |
 
-### SQL Server Integration Services
+### SQL Server Integration Services › General
 
 How Varia follows the SSIS Catalog (SSISDB) as it changes, and SSIS Studio workspace options. Not in SSMS.
 
@@ -460,6 +462,12 @@ Sections: **Object Explorer**, **Operations** (The Operations view of the SSIS C
 | Run history | `integrationServices.runHistoryExpanded` | Expand the run history on a run's page | Boolean | True |  | All | At once | Whether a run's page shows the run history chart, or folds it to one line with the run's outcome against the median. Its chevron changes it for every run page. Not in SSMS. |
 | Run history | `integrationServices.runTasksExpanded` | Expand the tasks on a run's page | Boolean | True |  | All | At once | Whether a run's page shows the task timeline, or folds it to one line with where the run failed. Its chevron changes it for every run page. Not in SSMS. |
 | SSIS Studio | `ssisStudio.enabled` | Enable SSIS Studio workspace | Boolean | True |  | All | At once | Shows the SQL Workbench and SSIS Studio workspace switcher in the title bar so you can design, script, build, and deploy Integration Services solutions alongside live SQL connections. Not in SSMS. |
+
+### SQL Server Integration Services › Remote Execution Host
+
+Opt-in Windows TLS 1.3 + mTLS host (Varia.SsisRemoteHost) that lets paired macOS, Linux, and remote Windows Varia clients execute, validate, and inspect packages with this machine's native SSIS runtime. Not in SSMS.
+
+_No settings yet._
 
 ## Storage
 

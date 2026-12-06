@@ -627,7 +627,13 @@ describe('IPC validation', () => {
       })
       .sort()
     expect([...ssisHostSensitiveResponseMethods].sort()).toEqual(csharpSensitiveResponses)
-    expect([...ssisHostSensitiveResponseMethods].sort()).toEqual(['ssisHost.dpapi.unprotect', 'ssisHost.winforms.open'])
+    expect([...ssisHostSensitiveResponseMethods].sort()).toEqual([
+      'ssisHost.dpapi.unprotect',
+      'ssisHost.extensions.applyAndValidate',
+      'ssisHost.extensions.inspect',
+      'ssisHost.winforms.clipboard',
+      'ssisHost.winforms.open'
+    ])
   })
   it('keeps all ssisStudio.* backend methods main-only on the ssisStudio lane with matching SensitiveMethods', () => {
     const ssisStudioMethods = [
@@ -689,7 +695,14 @@ describe('IPC validation', () => {
       'ssisStudio.blueprints.previewReapply',
       'ssisStudio.blueprints.reapply',
       'ssisStudio.perf.listRuns',
-      'ssisStudio.perf.loadRun'
+      'ssisStudio.perf.loadRun',
+      'ssisStudio.portability.analyze',
+      'ssisStudio.portability.applyTierBMigration',
+      'ssisStudio.plugins.list',
+      'ssisStudio.plugins.install',
+      'ssisStudio.plugins.remove',
+      'ssisStudio.plugins.pin',
+      'ssisStudio.plugins.probeTools'
     ] as const
     for (const method of ssisStudioMethods) {
       expect((mainOnlyMethods as readonly string[]).includes(method), `mainOnlyMethods.${method}`).toBe(true)

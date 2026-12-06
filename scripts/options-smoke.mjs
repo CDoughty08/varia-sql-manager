@@ -155,9 +155,9 @@ try {
     'SQL Server Integration Services'
   ])
   await expect(heading()).toHaveText('SQL Server Object Explorer › Commands')
-  // The SSIS page (S2) is a page of its own at the top level: the tree probe's switch, and its interval, which follows it.
+  // The SSIS category has General (catalog live probe & SSIS Studio) and Remote Execution Host.
   await node('SQL Server Integration Services').click()
-  await expect(heading()).toHaveText('SQL Server Integration Services')
+  await expect(heading()).toHaveText('SQL Server Integration Services › General')
   await expect(field('Update the SSIS Catalog in Object Explorer as it changes')).toBeChecked()
   await expect(field('Check the catalog for changes every')).toHaveValue('30')
   await node('Commands').click()

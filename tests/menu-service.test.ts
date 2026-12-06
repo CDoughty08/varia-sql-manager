@@ -136,7 +136,7 @@ describe('menu access keys', () => {
     expect(menus.handleAccessKey('alt+t', key('t', { alt: true }))).toBe(true)
     const [tools] = menus.controller.view.levels
     expect(menus.controller.view.menubar).toEqual({ focused: 'tools', open: 'tools' })
-    expect(titles(tools.items)).toEqual(['Options…', '-', 'SSIS Saved Passwords…'])
+    expect(titles(tools.items)).toEqual(['Options…', '-', 'SSIS Saved Passwords…', 'SSIS Remote Execution Hosts…'])
     expect(tools.items[tools.active]).toMatchObject({ kind: 'command', id: 'preferences.options', enabled: true, mnemonic: 0 })
     expect(menus.handleKeyDown(key('o'))).toBe('consumed')
     expect(order).toEqual(['closed', 'restore editor', 'execute preferences.options from menu'])

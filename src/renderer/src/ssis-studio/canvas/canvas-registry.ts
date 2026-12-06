@@ -2,6 +2,7 @@
 import type { ReactNode } from 'react'
 import type { SsisConstraintValue, SsisExecutableDto, SsisPackageGraphDto } from '../../../../shared/ssis-studio/graph'
 import type { SsisNodeHeatMetric } from '../../../../shared/ssis-studio/perf'
+import type { SsisPortabilityTier } from '../../../../shared/ssis-studio/portability'
 
 export interface SsisCanvasCommandHandler {
   readonly packageId: string
@@ -75,6 +76,7 @@ export interface SsisDataFlowSlotProps {
   readonly activeTaskId: string | null
   readonly onSelectTask: (taskId: string) => void
   readonly heatMapMetrics?: Readonly<Record<string, SsisNodeHeatMetric>>
+  readonly portabilityTiers?: Readonly<Record<string, SsisPortabilityTier>>
   readonly focusComponentId?: string | null
   readonly focusComponentSeq?: number
 }

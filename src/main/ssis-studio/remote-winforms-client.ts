@@ -1,0 +1,760 @@
+import { spawn, type ChildProcess } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { gzipSync } from 'node:zlib'
+import type { SsisHostTargetBand } from '../../shared/ssis-host/methods'
+import type { SsisTargetServerVersion } from '../../shared/ssis-studio/contracts.ts'
+import {
+  type SsisRemoteWinFormsClipboardInput,
+  type SsisRemoteWinFormsClipboardResult,
+  type SsisRemoteWinFormsEvent,
+  type SsisRemoteWinFormsInputCommand,
+  type SsisRemoteWinFormsInputResult,
+  type SsisRemoteWinFormsOpenInput,
+  type SsisRemoteWinFormsOpenResult,
+  type SsisRemoteWinFormsResizeInput,
+  type SsisRemoteWinFormsResizeResult,
+  type SsisRemoteWinFormsTile
+} from '../../shared/ssis-studio/remote-winforms.ts'
+import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
+import type { ISsisExecutionProvider, SsisExecutionRouter } from './execution-router'
+import type { RemoteHostRegistry } from './remote-hosts'
+import type { SsisStudioSessionService } from './session'
+
+const INLINE_THRESHOLD_BYTES = 1_500_000
+const GZIP_APPLY_THRESHOLD_BYTES = 1_500_000
+const DEFAULT_RDP_GRACE_UNLINK_MS = 30_000
+
+const FORBIDDEN_RDP_CHARS = /[\r\n\0\x01-\x1f\x7f]/
+const SAFE_RDP_HOSTNAME_OR_IPV4 = /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,253}[A-Za-z0-9])?$/
+const SAFE_RDP_BRACKETED_IPV6 = /^\[[0-9A-Fa-f:]{2,45}\]$/
+const SAFE_REMOTEAPP_ALIAS = /^[A-Za-z0-9._\-\\ ]{1,128}$/
+const SAFE_OPAQUE_SESSION_ID = /^[A-Za-z0-9_-]{16,128}$/
+
+function isValidRdpHost(host: string): boolean {
+  if (!host || host.length > 255 || FORBIDDEN_RDP_CHARS.test(host)) return false
+  if (SAFE_RDP_BRACKETED_IPV6.test(host)) return host.includes(':')
+  if (host.includes(':') || host.includes('[') || host.includes(']')) return false
+  return SAFE_RDP_HOSTNAME_OR_IPV4.test(host)
+}
+
+export class SsisRemoteWinFormsUntrustedError extends Error {
+  readonly code = 'SSIS_UNTRUSTED_WORKSPACE'
+  constructor(message = 'This SSIS workspace is in Restricted Mode. Trust the workspace folder before opening remote WinForms editors.') {
+    super(message)
+    this.name = 'SsisRemoteWinFormsUntrustedError'
+  }
+}
+
+export interface SanitizedRdpConfig {
+  readonly rdpHost: string
+  readonly rdpPort: number
+  readonly remoteAppAlias: string
+  readonly sessionId: string
+}
+
+/**
+ * Generates a hardened `.rdp` file for Tier 2B Windows Server RDS RemoteApp handoff:
+ * - Strictly rejects `\r`, `\n`, `\0`, and control chars in EVERY interpolated field (zero CRLF injection!).
+ * - Forces all local resource redirections OFF (`redirectdrives:i:0`, `redirectprinters:i:0`,
+ *   `redirectclipboard:i:0`, `redirectcomports:i:0`, `redirectsmartcards:i:0`, `redirectposdevices:i:0`).
+ * - Passes ONLY the opaque `--remote-winforms-session <sessionId>` (never secrets or XML) on the RemoteApp command line.
+ */
+export function buildSanitizedRdpFile(config: SanitizedRdpConfig): string {
+  const host = config.rdpHost
+  const alias = config.remoteAppAlias
+  const sessionId = config.sessionId
+  const port = config.rdpPort
+
+  if (!isValidRdpHost(host)) {
+    throw new Error('Invalid RDP host: control characters, CRLF/NUL, unbracketed IPv6, embedded port, or unsafe host syntax are forbidden.')
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('Invalid RDP port: must be an integer between 1 and 65535.')
+  }
+  if (!alias || FORBIDDEN_RDP_CHARS.test(alias) || alias.includes('|') || !SAFE_REMOTEAPP_ALIAS.test(alias)) {
+    throw new Error('Invalid RemoteApp alias: control characters, CRLF/NUL, or pipe characters are forbidden.')
+  }
+  if (!sessionId || FORBIDDEN_RDP_CHARS.test(sessionId) || !SAFE_OPAQUE_SESSION_ID.test(sessionId)) {
+    throw new Error('Invalid RemoteApp sessionId: must be a URL-safe opaque token with zero control characters.')
+  }
+
+  const lines = [
+    `full address:s:${host}:${port}`,
+    'remoteapplicationmode:i:1',
+    `remoteapplicationprogram:s:||${alias}`,
+    `remoteapplicationcmdline:s:--remote-winforms-session ${sessionId}`,
+    'disableremoteappcapscheck:i:0',
+    'prompt for credentials:i:1',
+    'authentication level:i:2',
+    'redirectdrives:i:0',
+    'drivestoredirect:s:',
+    'redirectprinters:i:0',
+    'redirectclipboard:i:0',
+    'redirectcomports:i:0',
+    'redirectsmartcards:i:0',
+    'redirectposdevices:i:0',
+    'devicestoredirect:s:',
+    'usbdevicestoredirect:s:',
+    'use multimon:i:0'
+  ]
+  return lines.join('\r\n') + '\r\n'
+}
+
+export interface RdpLaunchSpec {
+  readonly command: string
+  readonly args: readonly string[]
+  /** macOS `open -a` returns immediately after handing the file to Windows App; rely on grace timer rather than exit unlink. */
+  readonly isDetachedLauncher: boolean
+}
+
+export function resolveRdpClientLaunchSpec(rdpFilePath: string, platform: NodeJS.Platform = process.platform): RdpLaunchSpec {
+  if (platform === 'darwin') {
+    return {
+      command: '/usr/bin/open',
+      args: ['-a', 'Windows App', '--', rdpFilePath],
+      isDetachedLauncher: true
+    }
+  }
+  if (platform === 'linux') {
+    return {
+      command: 'xfreerdp3',
+      args: [rdpFilePath],
+      isDetachedLauncher: false
+    }
+  }
+  return {
+    command: 'mstsc.exe',
+    args: [rdpFilePath],
+    isDetachedLauncher: false
+  }
+}
+
+export interface HardenedTempRdpHandle {
+  readonly dirPath: string
+  readonly filePath: string
+  readonly cleanup: () => Promise<void>
+}
+
+/**
+ * Writes a hardened `.rdp` file inside a private `0700` temp directory with `0600` file permissions.
+ */
+export async function writeHardenedTempRdpFile(
+  content: string,
+  baseTempDir: string = tmpdir()
+): Promise<HardenedTempRdpHandle> {
+  const dirPath = await mkdtemp(join(baseTempDir, 'varia-rdp-'))
+  if (process.platform !== 'win32') {
+    await chmod(dirPath, 0o700)
+  }
+  const filePath = join(dirPath, `session-${randomUUID()}.rdp`)
+  await writeFile(filePath, content, { encoding: 'utf8', mode: 0o600 })
+  if (process.platform !== 'win32') {
+    await chmod(filePath, 0o600)
+  }
+  let cleaned = false
+  const cleanup = async (): Promise<void> => {
+    if (cleaned) return
+    cleaned = true
+    await rm(dirPath, { recursive: true, force: true }).catch(() => {})
+  }
+  return { dirPath, filePath, cleanup }
+}
+
+export interface RdpProcessLike {
+  readonly pid?: number
+  once(event: 'exit' | 'error' | 'close', listener: (...args: unknown[]) => void): unknown
+  kill?(signal?: NodeJS.Signals | number): boolean
+}
+
+export interface RemoteWinFormsClientDeps {
+  readonly session: Pick<SsisStudioSessionService, 'resolvePackageTarget' | 'invokeBackend' | 'updatePackageMetadata'>
+  readonly trust: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
+  readonly router: SsisExecutionRouter
+  readonly registry: Pick<RemoteHostRegistry, 'createRemoteAppSession' | 'awaitRemoteAppSession' | 'getProfileView'>
+  readonly onEvent?: (event: SsisRemoteWinFormsEvent) => void
+  readonly platform?: NodeJS.Platform
+  readonly tempRootDir?: string
+  readonly rdpGraceUnlinkMs?: number
+  readonly spawnRdpClient?: (command: string, args: readonly string[]) => RdpProcessLike
+}
+
+interface ActiveTier2Session {
+  readonly sessionId: string
+  readonly mode: 'embedded-stream' | 'rdp-remoteapp'
+  readonly provider?: ISsisExecutionProvider
+  generation?: number
+  requestId?: number
+  readonly abortController?: AbortController
+  readonly cleanupTemp?: () => Promise<void>
+  readonly rdpProcess?: RdpProcessLike
+}
+
+function targetBandFor(version: SsisTargetServerVersion | undefined): SsisHostTargetBand {
+  if (version === 'SQLServer2019') return '15.0'
+  if (version === 'SQLServer2025') return '17.0'
+  return '16.0'
+}
+
+function extractHostIdFromTargetId(targetId: string): string | null {
+  return targetId.startsWith('remote:') ? targetId.slice('remote:'.length) : null
+}
+
+function parseRawTiles(raw: unknown): readonly SsisRemoteWinFormsTile[] {
+  if (!Array.isArray(raw)) return []
+  const tiles: SsisRemoteWinFormsTile[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const t = item as Record<string, unknown>
+    if (typeof t.x !== 'number' || typeof t.y !== 'number' || typeof t.width !== 'number' || typeof t.height !== 'number') continue
+    if (t.format !== 'png' && t.format !== 'jpeg') continue
+    if (typeof t.dataBase64 !== 'string' || t.dataBase64.length === 0) continue
+    tiles.push({
+      x: t.x,
+      y: t.y,
+      width: t.width,
+      height: t.height,
+      format: t.format,
+      dataBase64: t.dataBase64
+    })
+  }
+  return tiles
+}
+
+/**
+ * Main-process Tier 2 Remote WinForms Escape Hatch client (PR 8B-3):
+ * - Tier 2A (`embedded-stream`): Streams GDI+ PNG tiles (<= 192 KiB/event) over `ssisHost.winforms.open`
+ *   and forwards off-STA `input`, `clipboard`, and `resize` RPCs.
+ * - Tier 2B (`rdp-remoteapp`): Allocates an atomically single-use opaque session via mTLS HTTP/2
+ *   `POST /v2/winforms/remoteapp/sessions`, launches a hardened `.rdp` file inside a `0700`/`0600` temp dir
+ *   (with exit, bounded 30 s grace timer, and `will-quit` cleanup), and awaits mutated `.dtsx` XML over
+ *   `POST /v2/winforms/remoteapp/await`, zeroing all sensitive buffers in `finally`.
+ */
+export class RemoteWinFormsClient {
+  private readonly activeSessions = new Map<string, ActiveTier2Session>()
+  private readonly pendingRdpCleanups = new Set<() => Promise<void>>()
+  private readonly graceTimers = new Set<ReturnType<typeof setTimeout>>()
+  private readonly platform: NodeJS.Platform
+  private readonly rdpGraceUnlinkMs: number
+
+  constructor(private readonly deps: RemoteWinFormsClientDeps) {
+    this.platform = deps.platform ?? process.platform
+    this.rdpGraceUnlinkMs = deps.rdpGraceUnlinkMs ?? DEFAULT_RDP_GRACE_UNLINK_MS
+  }
+
+  get activeSessionCount(): number {
+    return this.activeSessions.size
+  }
+
+  async open(input: SsisRemoteWinFormsOpenInput): Promise<SsisRemoteWinFormsOpenResult> {
+    const target = this.deps.session.resolvePackageTarget(input.packageId)
+    if (!(await this.deps.trust.isTrusted(target.canonicalRoot))) {
+      throw new SsisRemoteWinFormsUntrustedError()
+    }
+
+    const provider = this.deps.router.resolveExecutableProvider(input.targetId)
+    if (!provider) {
+      throw new Error('No interactive Windows or paired Remote SSIS host is available for native WinForms editing.')
+    }
+
+    const caps = await this.deps.router.getProviderCapabilities(provider)
+    const supportedModes = caps.remoteWinFormsModes ?? (provider.kind === 'localWindows' ? ['embedded-stream'] : [])
+    if (provider.kind === 'remoteWindows' && !supportedModes.includes(input.mode)) {
+      const msg = input.mode === 'rdp-remoteapp'
+        ? 'This remote host does not advertise verified Windows Server RDS RemoteApp support.'
+        : 'Remote WinForms streaming requires User-Session mode or Windows Server RDS RemoteApp (Session 0 Windows Services cannot stream interactive desktops).'
+      return {
+        supported: false,
+        sessionId: input.sessionId ?? randomUUID(),
+        mode: input.mode,
+        targetId: provider.targetId,
+        targetLabel: provider.label,
+        changed: false,
+        cancelled: true,
+        dialogResult: 'Unsupported',
+        message: msg,
+        code: 'WINFORMS_DESKTOP_UNAVAILABLE'
+      }
+    }
+
+    const readRes = await this.deps.session.invokeBackend('ssisStudio.readPackageXml', {
+      ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
+      ...(target.projectKey ? { projectKey: target.projectKey } : {}),
+      rootPath: target.canonicalRoot,
+      packagePath: target.canonicalPath
+    })
+
+    const targetBand = targetBandFor(target.targetServerVersion)
+    const effectiveCleanGit = input.cleanGitMode ?? readRes.cleanGitMode
+    const targetName = input.targetKind === 'component'
+      ? (input.componentName ?? input.taskName ?? 'Component')
+      : (input.taskName ?? 'Task')
+
+    const applyUpdatedXml = async (updatedXml: string): Promise<number | undefined> => {
+      const outBytes = Buffer.from(updatedXml, 'utf8')
+      let gzBytes: Buffer | undefined
+      try {
+        const useGzip = outBytes.byteLength > GZIP_APPLY_THRESHOLD_BYTES
+        gzBytes = useGzip ? gzipSync(outBytes) : undefined
+        const persisted = await this.deps.session.invokeBackend('ssisStudio.applyPackageXml', {
+          ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
+          ...(target.projectKey ? { projectKey: target.projectKey } : {}),
+          rootPath: target.canonicalRoot,
+          packagePath: target.canonicalPath,
+          ...(gzBytes
+            ? { packageXmlGzipBase64: gzBytes.toString('base64') }
+            : { packageXml: updatedXml }),
+          cleanGitMode: effectiveCleanGit
+        })
+        this.deps.session.updatePackageMetadata(target.packageId, {
+          executableCount: persisted.executableCount
+        })
+        return persisted.executableCount
+      } finally {
+        gzBytes?.fill(0)
+        outBytes.fill(0)
+      }
+    }
+
+    if (input.mode === 'rdp-remoteapp') {
+      return this.openTier2BRemoteApp(input, provider, targetBand, targetName, readRes.packageXml, applyUpdatedXml)
+    }
+    return this.openTier2AEmbeddedStream(input, provider, targetBand, targetName, readRes.packageXml, applyUpdatedXml)
+  }
+
+  private async openTier2AEmbeddedStream(
+    input: SsisRemoteWinFormsOpenInput,
+    provider: ISsisExecutionProvider,
+    targetBand: SsisHostTargetBand,
+    targetName: string,
+    packageXml: string,
+    applyUpdatedXml: (updatedXml: string) => Promise<number | undefined>
+  ): Promise<SsisRemoteWinFormsOpenResult> {
+    if (!provider.openWinForms) {
+      throw new Error(`${provider.label} does not support embedded WinForms streaming.`)
+    }
+
+    const sessionId = input.sessionId ?? randomUUID()
+    const xmlBytes = Buffer.from(packageXml, 'utf8')
+    const entry: ActiveTier2Session = {
+      sessionId,
+      mode: 'embedded-stream',
+      provider
+    }
+    this.activeSessions.set(sessionId, entry)
+
+    let stagedId: string | undefined
+    let stagedGen: number | undefined
+    try {
+      let openParams: {
+        readonly sessionId: string
+        readonly targetKind: 'task' | 'component'
+        readonly targetBand: SsisHostTargetBand
+        readonly stageId?: string
+        readonly packageXmlBase64?: string
+        readonly taskId?: string
+        readonly taskRefId?: string
+        readonly taskName?: string
+        readonly componentId?: string
+        readonly componentName?: string
+        readonly stream: true
+        readonly viewportWidth?: number
+        readonly viewportHeight?: number
+        readonly clientDpiScale?: number
+      }
+
+      if (xmlBytes.byteLength > INLINE_THRESHOLD_BYTES && provider.stageSnapshot) {
+        const staged = await provider.stageSnapshot(xmlBytes, { kind: 'package', targetBand })
+        stagedId = staged.stageId
+        stagedGen = staged.generation
+        entry.generation = staged.generation
+        openParams = {
+          sessionId,
+          targetKind: input.targetKind,
+          targetBand,
+          stageId: staged.stageId,
+          ...(input.taskId ? { taskId: input.taskId } : {}),
+          ...(input.taskRefId ? { taskRefId: input.taskRefId } : {}),
+          ...(input.taskName ? { taskName: input.taskName } : {}),
+          ...(input.componentId ? { componentId: input.componentId } : {}),
+          ...(input.componentName ? { componentName: input.componentName } : {}),
+          stream: true,
+          ...(input.viewportWidth ? { viewportWidth: input.viewportWidth } : {}),
+          ...(input.viewportHeight ? { viewportHeight: input.viewportHeight } : {}),
+          ...(input.clientDpiScale ? { clientDpiScale: input.clientDpiScale } : {})
+        }
+      } else {
+        openParams = {
+          sessionId,
+          targetKind: input.targetKind,
+          targetBand,
+          packageXmlBase64: xmlBytes.toString('base64'),
+          ...(input.taskId ? { taskId: input.taskId } : {}),
+          ...(input.taskRefId ? { taskRefId: input.taskRefId } : {}),
+          ...(input.taskName ? { taskName: input.taskName } : {}),
+          ...(input.componentId ? { componentId: input.componentId } : {}),
+          ...(input.componentName ? { componentName: input.componentName } : {}),
+          stream: true,
+          ...(input.viewportWidth ? { viewportWidth: input.viewportWidth } : {}),
+          ...(input.viewportHeight ? { viewportHeight: input.viewportHeight } : {}),
+          ...(input.clientDpiScale ? { clientDpiScale: input.clientDpiScale } : {})
+        }
+      }
+
+      const outcome = await provider.openWinForms(openParams, {
+        ...(stagedGen !== undefined ? { generation: stagedGen } : {}),
+        targetBand,
+        onSent: (id, gen) => {
+          entry.requestId = id
+          entry.generation = gen
+        },
+        onEvent: raw => {
+          this.forwardStreamEvent(raw, sessionId, provider.label, targetName)
+        }
+      })
+
+      let executableCount: number | undefined
+      if (outcome.changed && outcome.updatedXml) {
+        executableCount = await applyUpdatedXml(outcome.updatedXml)
+      }
+
+      this.emit({
+        type: 'winforms.sessionClosed',
+        sessionId,
+        changed: outcome.changed,
+        cancelled: outcome.cancelled,
+        dialogResult: outcome.dialogResult
+      })
+
+      return {
+        supported: true,
+        sessionId,
+        mode: 'embedded-stream',
+        targetId: provider.targetId,
+        targetLabel: provider.label,
+        changed: outcome.changed,
+        cancelled: outcome.cancelled,
+        dialogResult: outcome.dialogResult,
+        ...(executableCount !== undefined ? { executableCount } : {}),
+        ...(outcome.warnings ? { warnings: outcome.warnings } : {}),
+        ...(outcome.errors ? { errors: outcome.errors } : {})
+      }
+    } catch (error) {
+      if (stagedId && stagedGen !== undefined) {
+        await provider.abortStage?.(stagedId, { generation: stagedGen }).catch(() => {})
+      }
+      const message = error instanceof Error ? error.message : 'Remote WinForms stream failed.'
+      this.emit({
+        type: 'winforms.sessionClosed',
+        sessionId,
+        changed: false,
+        cancelled: true,
+        dialogResult: 'Error',
+        error: message
+      })
+      throw error
+    } finally {
+      xmlBytes.fill(0)
+      this.activeSessions.delete(sessionId)
+    }
+  }
+
+  private async openTier2BRemoteApp(
+    input: SsisRemoteWinFormsOpenInput,
+    provider: ISsisExecutionProvider,
+    targetBand: SsisHostTargetBand,
+    _targetName: string,
+    packageXml: string,
+    applyUpdatedXml: (updatedXml: string) => Promise<number | undefined>
+  ): Promise<SsisRemoteWinFormsOpenResult> {
+    const hostId = extractHostIdFromTargetId(provider.targetId)
+    if (!hostId) {
+      throw new Error('Tier 2B RDS RemoteApp requires a paired remote Windows Server host.')
+    }
+
+    const xmlBytes = Buffer.from(packageXml, 'utf8')
+    const abortController = new AbortController()
+    let tempRdp: HardenedTempRdpHandle | undefined
+    let graceTimer: ReturnType<typeof setTimeout> | undefined
+    let allocatedSessionId = input.sessionId ?? randomUUID()
+
+    try {
+      const allocated = await this.deps.registry.createRemoteAppSession(hostId, {
+        targetKind: input.targetKind,
+        targetBand,
+        packageXmlBase64: xmlBytes.toString('base64'),
+        ...(input.taskId ? { taskId: input.taskId } : {}),
+        ...(input.taskRefId ? { taskRefId: input.taskRefId } : {}),
+        ...(input.taskName ? { taskName: input.taskName } : {}),
+        ...(input.componentId ? { componentId: input.componentId } : {}),
+        ...(input.componentName ? { componentName: input.componentName } : {})
+      })
+      allocatedSessionId = allocated.sessionId
+
+      const rdpContent = buildSanitizedRdpFile({
+        rdpHost: allocated.rdpHost,
+        rdpPort: allocated.rdpPort,
+        remoteAppAlias: allocated.remoteAppAlias,
+        sessionId: allocated.sessionId
+      })
+      tempRdp = await writeHardenedTempRdpFile(rdpContent, this.deps.tempRootDir)
+      this.pendingRdpCleanups.add(tempRdp.cleanup)
+
+      const cleanupRdp = async (): Promise<void> => {
+        if (graceTimer) {
+          clearTimeout(graceTimer)
+          this.graceTimers.delete(graceTimer)
+          graceTimer = undefined
+        }
+        if (tempRdp) {
+          this.pendingRdpCleanups.delete(tempRdp.cleanup)
+          await tempRdp.cleanup()
+        }
+      }
+
+      const spec = resolveRdpClientLaunchSpec(tempRdp.filePath, this.platform)
+      const spawner = this.deps.spawnRdpClient ?? ((cmd, args) => spawn(cmd, [...args], {
+        stdio: 'ignore',
+        detached: false,
+        windowsHide: false,
+        shell: false
+      }) as ChildProcess)
+
+      // Start awaiting BEFORE spawning the RDP client so fast connections never race!
+      const awaitPromise = this.deps.registry.awaitRemoteAppSession(hostId, allocated.sessionId, {
+        signal: abortController.signal
+      })
+
+      const rdpProc = spawner(spec.command, spec.args)
+      const activeEntry: ActiveTier2Session = {
+        sessionId: allocated.sessionId,
+        mode: 'rdp-remoteapp',
+        abortController,
+        cleanupTemp: cleanupRdp,
+        rdpProcess: rdpProc
+      }
+      this.activeSessions.set(allocated.sessionId, activeEntry)
+      if (input.sessionId && input.sessionId !== allocated.sessionId) {
+        this.activeSessions.set(input.sessionId, activeEntry)
+      }
+
+      // Bounded 30 s grace timer guarantees `.rdp` file is unlinked even for detached launchers (macOS `open -a`).
+      graceTimer = setTimeout(() => {
+        void cleanupRdp()
+      }, this.rdpGraceUnlinkMs)
+      graceTimer.unref?.()
+      this.graceTimers.add(graceTimer)
+
+      if (!spec.isDetachedLauncher) {
+        rdpProc.once('exit', () => { void cleanupRdp() })
+      }
+
+      // H7: On RDP client spawn failure (e.g., ENOENT for missing xfreerdp3 / Windows App), immediately abort the
+      // mTLS await, clean up `.rdp`, and reject with an actionable error naming spec.command instead of hanging!
+      let rejectSpawnError: ((err: Error) => void) | undefined
+      const spawnErrorPromise = new Promise<never>((_resolve, reject) => {
+        rejectSpawnError = reject
+      })
+      // Prevent unhandled rejection if awaitPromise settles before any spawn error occurs.
+      spawnErrorPromise.catch(() => {})
+      let capturedSpawnError: Error | undefined
+      rdpProc.once('error', (rawErr: unknown) => {
+        const err = rawErr as NodeJS.ErrnoException | undefined
+        const detail = err?.code ? `${err.code}: ${err.message}` : (err?.message ?? 'spawn error')
+        capturedSpawnError = new Error(`Failed to launch RDP client '${spec.command}' (${detail}). Install or configure the platform RDP client and retry.`)
+        abortController.abort()
+        void cleanupRdp()
+        rejectSpawnError?.(capturedSpawnError)
+      })
+
+      this.emit({
+        type: 'winforms.remoteAppLaunched',
+        sessionId: input.sessionId ?? allocated.sessionId,
+        rdpHost: allocated.rdpHost,
+        rdpPort: allocated.rdpPort,
+        remoteAppAlias: allocated.remoteAppAlias,
+        expiresAtUtc: allocated.expiresAtUtc,
+        clientCommand: spec.command
+      })
+
+      let outcome
+      try {
+        outcome = await Promise.race([awaitPromise, spawnErrorPromise])
+      } catch (err) {
+        awaitPromise.catch(() => {})
+        const finalErr = capturedSpawnError ?? (err instanceof Error ? err : new Error(String(err)))
+        this.emit({
+          type: 'winforms.sessionClosed',
+          sessionId: input.sessionId ?? allocated.sessionId,
+          changed: false,
+          cancelled: false,
+          dialogResult: 'Error',
+          error: finalErr.message
+        })
+        throw finalErr
+      }
+      let executableCount: number | undefined
+      if (outcome.changed && outcome.updatedXml) {
+        executableCount = await applyUpdatedXml(outcome.updatedXml)
+      }
+
+      this.emit({
+        type: 'winforms.sessionClosed',
+        sessionId: input.sessionId ?? allocated.sessionId,
+        changed: outcome.changed,
+        cancelled: outcome.cancelled,
+        dialogResult: outcome.dialogResult
+      })
+
+      return {
+        supported: true,
+        sessionId: allocated.sessionId,
+        mode: 'rdp-remoteapp',
+        targetId: provider.targetId,
+        targetLabel: provider.label,
+        changed: outcome.changed,
+        cancelled: outcome.cancelled,
+        dialogResult: outcome.dialogResult,
+        ...(executableCount !== undefined ? { executableCount } : {}),
+        ...(outcome.warnings ? { warnings: outcome.warnings } : {}),
+        ...(outcome.errors ? { errors: outcome.errors } : {})
+      }
+    } catch (error) {
+      if (tempRdp) {
+        this.pendingRdpCleanups.delete(tempRdp.cleanup)
+        await tempRdp.cleanup()
+      }
+      const message = error instanceof Error ? error.message : 'RDS RemoteApp WinForms session failed.'
+      this.emit({
+        type: 'winforms.sessionClosed',
+        sessionId: input.sessionId ?? allocatedSessionId,
+        changed: false,
+        cancelled: true,
+        dialogResult: 'Error',
+        error: message
+      })
+      throw error
+    } finally {
+      xmlBytes.fill(0)
+      if (graceTimer) {
+        clearTimeout(graceTimer)
+        this.graceTimers.delete(graceTimer)
+      }
+      if (tempRdp) {
+        this.pendingRdpCleanups.delete(tempRdp.cleanup)
+        await tempRdp.cleanup()
+      }
+      this.activeSessions.delete(allocatedSessionId)
+      if (input.sessionId) this.activeSessions.delete(input.sessionId)
+    }
+  }
+
+  async sendInput(input: SsisRemoteWinFormsInputCommand): Promise<SsisRemoteWinFormsInputResult> {
+    const active = this.activeSessions.get(input.sessionId)
+    if (!active || active.mode !== 'embedded-stream' || !active.provider?.sendWinFormsInput) {
+      return { accepted: false, active: false }
+    }
+    return active.provider.sendWinFormsInput(input, active.generation !== undefined ? { generation: active.generation } : {})
+  }
+
+  async clipboard(input: SsisRemoteWinFormsClipboardInput): Promise<SsisRemoteWinFormsClipboardResult> {
+    const active = this.activeSessions.get(input.sessionId)
+    if (!active || active.mode !== 'embedded-stream' || !active.provider?.winFormsClipboard) {
+      return { ok: false, active: false, action: input.action }
+    }
+    return active.provider.winFormsClipboard(input, active.generation !== undefined ? { generation: active.generation } : {})
+  }
+
+  async resize(input: SsisRemoteWinFormsResizeInput): Promise<SsisRemoteWinFormsResizeResult> {
+    const active = this.activeSessions.get(input.sessionId)
+    if (!active || active.mode !== 'embedded-stream' || !active.provider?.resizeWinForms) {
+      return { resized: false, active: false, width: input.width, height: input.height }
+    }
+    return active.provider.resizeWinForms(input, active.generation !== undefined ? { generation: active.generation } : {})
+  }
+
+  async cancel(sessionId: string): Promise<{ readonly cancelled: boolean }> {
+    const active = this.activeSessions.get(sessionId)
+    if (!active) return { cancelled: false }
+    if (active.mode === 'embedded-stream' && active.provider?.cancel && active.generation !== undefined && active.requestId !== undefined) {
+      active.provider.cancel(active.generation, active.requestId, 1)
+      return { cancelled: true }
+    }
+    if (active.mode === 'rdp-remoteapp') {
+      active.abortController?.abort()
+      await active.cleanupTemp?.()
+      return { cancelled: true }
+    }
+    return { cancelled: false }
+  }
+
+  /** Unlinks every remaining `.rdp` temp directory and aborts active sessions on app `will-quit`. */
+  async cleanupAll(): Promise<void> {
+    for (const timer of this.graceTimers) clearTimeout(timer)
+    this.graceTimers.clear()
+    for (const active of new Set(this.activeSessions.values())) {
+      try { active.abortController?.abort() } catch { /* ignore */ }
+      if (active.mode === 'embedded-stream' && active.provider?.cancel && active.generation !== undefined && active.requestId !== undefined) {
+        try { active.provider.cancel(active.generation, active.requestId, 4) } catch { /* ignore */ }
+      }
+    }
+    const cleanups = [...this.pendingRdpCleanups]
+    this.pendingRdpCleanups.clear()
+    await Promise.allSettled(cleanups.map(fn => fn()))
+  }
+
+  private forwardStreamEvent(raw: unknown, sessionId: string, targetLabel: string, targetName: string): void {
+    if (!raw || typeof raw !== 'object') return
+    const ev = raw as Record<string, unknown>
+    if (ev.type === 'winforms.sessionReady') {
+      this.emit({
+        type: 'winforms.sessionReady',
+        sessionId,
+        mode: 'embedded-stream',
+        targetLabel,
+        targetName,
+        width: typeof ev.width === 'number' ? ev.width : 800,
+        height: typeof ev.height === 'number' ? ev.height : 600,
+        dpi: typeof ev.dpi === 'number' ? ev.dpi : 96,
+        dpiScale: typeof ev.dpiScale === 'number' ? ev.dpiScale : 1,
+        virtualOriginX: typeof ev.virtualOriginX === 'number' ? ev.virtualOriginX : 0,
+        virtualOriginY: typeof ev.virtualOriginY === 'number' ? ev.virtualOriginY : 0,
+        hostDesktopVisibleWarning: typeof ev.hostDesktopVisibleWarning === 'string'
+          ? ev.hostDesktopVisibleWarning
+          : 'The native WinForms dialog is currently visible on the interactive Windows host desktop.'
+      })
+    } else if (ev.type === 'winforms.frame') {
+      const tiles = parseRawTiles(ev.tiles)
+      if (tiles.length === 0) return
+      this.emit({
+        type: 'winforms.frame',
+        sessionId,
+        seq: typeof ev.seq === 'number' ? ev.seq : 0,
+        fullFrame: Boolean(ev.fullFrame),
+        width: typeof ev.width === 'number' ? ev.width : 800,
+        height: typeof ev.height === 'number' ? ev.height : 600,
+        dpi: typeof ev.dpi === 'number' ? ev.dpi : 96,
+        dpiScale: typeof ev.dpiScale === 'number' ? ev.dpiScale : 1,
+        virtualOriginX: typeof ev.virtualOriginX === 'number' ? ev.virtualOriginX : 0,
+        virtualOriginY: typeof ev.virtualOriginY === 'number' ? ev.virtualOriginY : 0,
+        tiles
+      })
+    } else if (ev.type === 'winforms.desktopLocked') {
+      this.emit({
+        type: 'winforms.desktopLocked',
+        sessionId,
+        reason: typeof ev.reason === 'string' ? ev.reason : 'Interactive Windows host desktop became locked.'
+      })
+    }
+  }
+
+  private emit(event: SsisRemoteWinFormsEvent): void {
+    try {
+      this.deps.onEvent?.(event)
+    } catch {
+      // Never let listener errors interrupt cleanup or sensitive buffer zeroing.
+    }
+  }
+}

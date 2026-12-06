@@ -9,11 +9,15 @@
   <ItemGroup>
     <ProjectReference Include="../Varia.Backend/Varia.Backend.csproj" />
     <ProjectReference Include="../Varia.Ssis.Core/Varia.Ssis.Core.csproj" />
+    <ProjectReference Include="../Varia.Ssis.Engine/Varia.Ssis.Engine.csproj" />
+    <ProjectReference Include="../Varia.Ssis.Engine.DtsFacade/Varia.Ssis.Engine.DtsFacade.csproj" />
+    <ProjectReference Include="../Varia.Ssis.Runner/Varia.Ssis.Runner.csproj" />
     <ProjectReference Include="../Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj" />
     <ProjectReference Include="../Varia.Ssis.ScriptSdk/Varia.Ssis.ScriptSdk.csproj" />
     <!-- The Windows update helper's file work, which is the same on every platform. -->
     <ProjectReference Include="../Varia.Updater/Varia.Updater.csproj" />
   </ItemGroup>
+  <Import Project="../Varia.Ssis.Engine.DtsFacade/DtsFacadeShims.targets" />
   <ItemGroup>
     <None Include="Fixtures/*.sql" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Fixtures/BigQuery/*.json" CopyToOutputDirectory="PreserveNewest" />

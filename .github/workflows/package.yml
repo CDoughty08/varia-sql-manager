@@ -63,7 +63,7 @@ jobs:
       # Build application, publish ReadyToRun backend and (on Windows) NativeAOT update helper concurrently.
       # Runs in the runner's default shell (not Git Bash on Windows) so `tar` resolves to Windows's BSD tar rather than MSYS2 GNU tar.
       - name: Prepare application, backend and update helper
-        run: node scripts/package-prepare.mjs --rid ${{ inputs.rid }} ${{ runner.os == 'Windows' && '--updater --ssis-host' || '' }}
+        run: node scripts/package-prepare.mjs --rid ${{ inputs.rid }} ${{ runner.os == 'Windows' && '--updater --ssis-host --remote-host' || '' }}
       # Tags, manual runs and the weekly x64 check build full compressed release artifacts (including macOS DMG/ZIP).
       # Non-tag main and PR pushes use store compression on Windows (still building and smoke-testing Setup.exe, Portable.exe,
       # win-x64.zip and the updater) and --mac dir on macOS (still building and smoke-testing the full .app bundle with fuses
@@ -85,6 +85,13 @@ jobs:
           else
             npm run package -- $TARGET_ARGS
           fi
+      - name: Archive standalone Windows SSIS remote host
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json | ConvertFrom-Json).version
+          node scripts/build-ssis-remote-host.mjs --archive-only --output artifacts/remote-host --zip "dist/varia-remote-host-$version-win-x64.zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check release assets
         shell: pwsh
         env:
@@ -93,9 +100,9 @@ jobs:
           $version = (Get-Content package.json | ConvertFrom-Json).version
           $full = $env:FULL_RELEASE -eq '1'
           $expected = switch ('${{ inputs.rid }}') {
-            'win-x64' { @("dist/Varia-SQL-Manager-$version-Windows-x64-Setup.exe", "dist/Varia-SQL-Manager-$version-Windows-x64-Portable.exe", "dist/Varia-SQL-Manager-$version-win-x64.zip", "dist/win-unpacked/resources/backend/Varia.Ssis.ScriptLangHost.exe", "dist/win-unpacked/resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg", "dist/win-unpacked/resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll", "dist/win-unpacked/resources/updater/Varia.Updater.exe", "dist/win-unpacked/resources/ssis-host/Varia.SsisHost.exe") }
-            'linux-x64' { @("dist/Varia-SQL-Manager-$version-linux-x86_64.AppImage", "dist/Varia-SQL-Manager-$version-linux-amd64.deb", "dist/linux-unpacked/resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg", "dist/linux-unpacked/resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll") }
-            'osx-arm64' { if ($full) { @("dist/Varia-SQL-Manager-$version-mac-arm64.dmg", "dist/Varia-SQL-Manager-$version-mac-arm64.zip", "dist/mac-arm64/Varia SQL Manager.app/Contents/Resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg", "dist/mac-arm64/Varia SQL Manager.app/Contents/Resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll") } else { @("${{ inputs.executable }}", "dist/mac-arm64/Varia SQL Manager.app/Contents/Resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg", "dist/mac-arm64/Varia SQL Manager.app/Contents/Resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll") } }
+            'win-x64' { @("dist/Varia-SQL-Manager-$version-Windows-x64-Setup.exe", "dist/Varia-SQL-Manager-$version-Windows-x64-Portable.exe", "dist/Varia-SQL-Manager-$version-win-x64.zip", "dist/varia-remote-host-$version-win-x64.zip", "dist/win-unpacked/resources/backend/Varia.Ssis.ScriptLangHost.exe", "dist/win-unpacked/resources/backend/Varia.Ssis.Runner.exe", "dist/win-unpacked/resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg", "dist/win-unpacked/resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll", "dist/win-unpacked/resources/updater/Varia.Updater.exe", "dist/win-unpacked/resources/ssis-host/Varia.SsisHost.exe") }
+            'linux-x64' { @("dist/Varia-SQL-Manager-$version-linux-x86_64.AppImage", "dist/Varia-SQL-Manager-$version-linux-amd64.deb", "dist/linux-unpacked/resources/backend/Varia.Ssis.Runner", "dist/linux-unpacked/resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg", "dist/linux-unpacked/resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll") }
+            'osx-arm64' { if ($full) { @("dist/Varia-SQL-Manager-$version-mac-arm64.dmg", "dist/Varia-SQL-Manager-$version-mac-arm64.zip", "dist/mac-arm64/Varia SQL Manager.app/Contents/Resources/backend/Varia.Ssis.Runner", "dist/mac-arm64/Varia SQL Manager.app/Contents/Resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg", "dist/mac-arm64/Varia SQL Manager.app/Contents/Resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll") } else { @("${{ inputs.executable }}", "dist/mac-arm64/Varia SQL Manager.app/Contents/Resources/backend/Varia.Ssis.Runner", "dist/mac-arm64/Varia SQL Manager.app/Contents/Resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg", "dist/mac-arm64/Varia SQL Manager.app/Contents/Resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll") } }
           }
           foreach ($file in $expected) { if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing release asset: $file" } }
       # The packaged names must be ones the update manifest recognises, or this platform's copies could never update.

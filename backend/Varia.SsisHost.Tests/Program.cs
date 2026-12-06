@@ -33,13 +33,16 @@ public static class Program
         RunSuite("StageStore bounded chunked upload & zeroing", CheckStageStore);
         RunSuite("Windows DPAPI UserKey protect/unprotect", CheckDpapiHandlers);
         RunSuite("ConnectionTestHandler (Flat File, credential scrubbing, sensitivity, validation)", CheckConnectionTestHandler);
+        RunSuite("ConnectionTestHandler & ExecutionHandler remote-host policy (TOCTOU-free DNS-SSRF, IPv4-mapped, AllowedRoots & junction escape)", () => ConnectionTestChecks.Run(Check));
         RunSuite("WinFormsHostHandler (IDtsTaskUI/IDtsComponentUI, TypeBuilder IServiceProvider, STA/MTA isolation, bringToFront)", () => WinFormsHostChecks.Run(Check));
+        RunSuite("RemoteWinFormsChecks (Tier 2A Session 0/locked refusal, <=192 KiB PNG/JPEG tiles, negative multi-monitor/DPI, sensitive flags, Tier 2B pipe round-trip)", () => RemoteWinFormsChecks.Run(Check));
         RunSuite("MetadataRefreshHandler (in-memory Reflection ReinitializeMetaData, StageStore, Trust & Encryption)", CheckMetadataRefreshHandler);
         RunSuite("ExecutionHandler (in-memory subset disable, single container, Pause-at-Start PIDs, CANCEL, bounded burst queue)", () => ExecutionHandlerChecks.Run(Check, (act, desc) => CheckThrows<Exception>(act, desc)));
         RunSuite("ExecutionPerfSpan (sub-50ms coalesced timestamps, loop aggregation, 2,000-span cap, rowsPerSec, BuildOutcome)", () => ExecutionPerfSpanChecks.Run(Check));
         RunSuite("DataViewerTap (XML/.ispac splice, IsSorted, dynamic PipelineComponent, FindColumnByLineageID, <100ms backpressure, 192 KiB sensitive wire chunks)", () => DataViewerTapChecks.Run(Check, (act, desc) => CheckThrows<Exception>(act, desc)));
         RunSuite("ValidateHandler (package & project OpenProject(Read), UserKey fail-closed, Trust gate, non-droppable collector, cancel)", () => ValidateHandlerChecks.Run(Check));
         RunSuite("ExtensionDiscoveryHandler (TaskInfos, PipelineComponentInfos, ConnectionInfos, filtering, bounds, ManagedDTS Package.LoadFromXML)", () => ExtensionDiscoveryChecks.Run(Check));
+        RunSuite("ExtensionInspectHandler (Tier 1 CLR/XML reflection, Ace.CodeEditor Monaco detection, secret redaction, applyAndValidate, UserKey fail-closed)", () => ExtensionInspectChecks.Run(Check));
         RunSuite("ProtocolHost edge cases (uint deadline, HELLO/PING headers, Fatal zeroing)", CheckProtocolHostEdgeCases);
         RunSuite("End-to-end Varia.SsisHost.exe stdio protocol", CheckLiveSidecarProcess);
         RunSuite("Tier B net472 ScriptProxyShim PipeSecurity ACL, Job Object, timeout/exit race & DACL cache", () => SsisScriptProxyWindowsChecks.Run(Check, (act, desc) => CheckThrows<Exception>(act, desc)));

@@ -1,10 +1,11 @@
+using System.Data.SqlTypes;
 using System.Globalization;
 
 namespace Varia.Ssis.Core.Expressions;
 
 public static class SsisExpressionParser
 {
-    public static SsisExpressionParseResult Parse(string? input, SsisExpressionLimits? limits = null)
+    public static SsisExpressionParseResult Parse(string? input, SsisExpressionLimits? limits = null, bool allowAssignment = false)
     {
         var effectiveLimits = limits ?? SsisExpressionLimits.Default;
         var (allTokens, lexDiagnostics) = SsisExpressionLexer.Tokenize(input, effectiveLimits);
@@ -27,7 +28,7 @@ public static class SsisExpressionParser
             return new SsisExpressionParseResult(null, allTokens, diagnostics, []);
         }
 
-        var parser = new ParserState(significant, effectiveLimits, diagnostics);
+        var parser = new ParserState(significant, effectiveLimits, diagnostics, allowAssignment);
         var root = parser.ParseRoot();
         return new SsisExpressionParseResult(root, allTokens, diagnostics, parser.References);
     }
@@ -35,7 +36,8 @@ public static class SsisExpressionParser
     private sealed class ParserState(
         List<SsisExpressionToken> tokens,
         SsisExpressionLimits limits,
-        List<SsisExpressionDiagnostic> diagnostics)
+        List<SsisExpressionDiagnostic> diagnostics,
+        bool allowAssignment)
     {
         private int index;
         private int depth;
@@ -117,7 +119,7 @@ public static class SsisExpressionParser
 
         public SsisExprNode ParseRoot()
         {
-            var expr = ParseConditional();
+            var expr = ParseAssignment();
             if (!limitTriggered && Current.Kind != SsisExpressionTokenKind.EndOfFile)
             {
                 var tok = Current;
@@ -129,6 +131,37 @@ public static class SsisExpressionParser
                     Math.Max(1, tok.Length)));
             }
             return expr;
+        }
+
+        // Assignment (opt-in via allowAssignment: true, lowest precedence, right-associative):
+        // 2-token lookahead BEFORE ParseConditional() so `@[User::X] = @[User::Flag] ? 1 : 2`
+        // parses with exact SSIS precedence while ParseEquality() keeps emitting EXPR_USE_DOUBLE_EQUALS.
+        private SsisExprNode ParseAssignment()
+        {
+            if (allowAssignment
+                && !limitTriggered
+                && Current.Kind == SsisExpressionTokenKind.VariableRef
+                && Peek(1).Kind == SsisExpressionTokenKind.Operator
+                && Peek(1).Text == "=")
+            {
+                var varTok = Advance();
+                var (ns, name) = ParseVariableName(varTok.Text);
+                References.Add(new SsisExpressionReference(varTok.Text, ns, name, IsColumn: false, varTok.Start, varTok.Length));
+                var target = TrackNode(new SsisVariableRefNode(varTok.Text, ns, name, IsColumn: false, varTok.Start, varTok.Length));
+                var eqTok = Advance();
+                if (!EnterDepth(eqTok)) return new SsisErrorNode(eqTok.Start, eqTok.Length);
+                try
+                {
+                    var rhs = ParseAssignment();
+                    return TrackNode(new SsisAssignmentNode(target, rhs, target.Start, EndOf(rhs) - target.Start));
+                }
+                finally
+                {
+                    depth--;
+                }
+            }
+
+            return ParseConditional();
         }
 
         // Ternary conditional: cond ? thenExpr : elseExpr (right-associative)
@@ -334,6 +367,16 @@ public static class SsisExpressionParser
                         : tok.Text.TrimStart('[');
                     References.Add(new SsisExpressionReference(tok.Text, "Column", colName, IsColumn: true, tok.Start, tok.Length));
                     return TrackNode(new SsisVariableRefNode(tok.Text, "Column", colName, IsColumn: true, tok.Start, tok.Length));
+
+                case SsisExpressionTokenKind.LineageRef:
+                    Advance();
+                    var lineageId = (tok.DecodedString ?? ExtractLineageId(tok.Text)).Trim();
+                    if (lineageId.Length == 0)
+                    {
+                        return TrackNode(new SsisErrorNode(tok.Start, Math.Max(1, tok.Length)));
+                    }
+                    References.Add(new SsisExpressionReference(tok.Text, "Lineage", lineageId, IsColumn: true, tok.Start, tok.Length));
+                    return TrackNode(new SsisLineageRefNode(tok.Text, lineageId, tok.Start, tok.Length));
 
                 case SsisExpressionTokenKind.Identifier:
                     Advance();
@@ -636,17 +679,29 @@ public static class SsisExpressionParser
             }
             else if (upper.EndsWith('M'))
             {
-                if (decimal.TryParse(raw[..^1], NumberStyles.Number, CultureInfo.InvariantCulture, out var m))
+                var bodyM = raw[..^1];
+                if (decimal.TryParse(bodyM, NumberStyles.Number, CultureInfo.InvariantCulture, out var m))
                     return new SsisLiteralNode(SsisValue.FromDecimal(m, ScaleOf(m)), tok.Start, tok.Length);
+                if (SsisValue.TryParseSqlDecimal(bodyM, out var sdm))
+                    return new SsisLiteralNode(SsisValue.FromSqlDecimal(sdm, Math.Clamp(PrecisionOf(bodyM), Math.Max(1, (int)sdm.Scale), 38), sdm.Scale), tok.Start, tok.Length);
             }
             else if (raw.Contains('.') || upper.Contains('E'))
             {
                 // In SSIS, decimal literals like 0.00 or 12.34 evaluate as DT_NUMERIC/decimal unless scientific notation
-                if (!upper.Contains('E') && decimal.TryParse(raw, NumberStyles.Number, CultureInfo.InvariantCulture, out var dec))
+                if (!upper.Contains('E'))
                 {
-                    var scale = ScaleOf(dec);
-                    var precision = Math.Clamp(PrecisionOf(raw), Math.Max(1, scale), 38);
-                    return new SsisLiteralNode(SsisValue.FromNumeric(dec, precision, scale), tok.Start, tok.Length);
+                    if (decimal.TryParse(raw, NumberStyles.Number, CultureInfo.InvariantCulture, out var dec))
+                    {
+                        var scale = ScaleOf(dec);
+                        var precision = Math.Clamp(PrecisionOf(raw), Math.Max(1, scale), 38);
+                        return new SsisLiteralNode(SsisValue.FromNumeric(dec, precision, scale), tok.Start, tok.Length);
+                    }
+                    if (SsisValue.TryParseSqlDecimal(raw, out var sd))
+                    {
+                        var scale = (int)sd.Scale;
+                        var precision = Math.Clamp(PrecisionOf(raw), Math.Max(1, scale), 38);
+                        return new SsisLiteralNode(SsisValue.FromSqlDecimal(sd, precision, scale), tok.Start, tok.Length);
+                    }
                 }
                 if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var dbl) && double.IsFinite(dbl))
                 {
@@ -674,6 +729,8 @@ public static class SsisExpressionParser
                         return new SsisLiteralNode(SsisValue.FromI8(i8), tok.Start, tok.Length);
                     if (decimal.TryParse(body, NumberStyles.Integer, CultureInfo.InvariantCulture, out var dec))
                         return new SsisLiteralNode(SsisValue.FromNumeric(dec, Math.Clamp(body.Length, 1, 38), 0), tok.Start, tok.Length);
+                    if (SsisValue.TryParseSqlDecimal(body, out var sd))
+                        return new SsisLiteralNode(SsisValue.FromSqlDecimal(sd, Math.Clamp(body.Length, 1, 38), 0), tok.Start, tok.Length);
                 }
             }
 
@@ -683,6 +740,19 @@ public static class SsisExpressionParser
                 $"Numeric literal '{raw}' is invalid or out of range.",
                 tok.Start, tok.Length));
             return new SsisErrorNode(tok.Start, tok.Length);
+        }
+
+        private static string ExtractLineageId(string raw)
+        {
+            if (raw.StartsWith("#{", StringComparison.Ordinal))
+            {
+                return raw.EndsWith('}') ? raw[2..^1] : raw[2..];
+            }
+            if (raw.StartsWith('#'))
+            {
+                return raw[1..];
+            }
+            return raw;
         }
 
         private static (string Namespace, string Name) ParseVariableName(string raw)

@@ -46,9 +46,6 @@ internal sealed class BigQueryFake
     /// <summary>How long a request waits before its answer (ms), cut short by its cancellation: an answer that is late for real,
     /// so a caller's other requests and its own cancellation go on meanwhile.</summary>
     public Func<Request, int>? Delay { get; set; }
-    /// <summary>Optional async barrier invoked before routing, so checks can verify concurrent in-flight requests
-    /// deterministically without blocking ThreadPool threads or relying on wall-clock delays.</summary>
-    public Func<Request, CancellationToken, Task>? Hold { get; set; }
 
     public IHttpClientFactory Factory => new FakeFactory(this);
 
@@ -135,7 +132,6 @@ internal sealed class BigQueryFake
         if (Hang?.Invoke(request) == true) await Task.Delay(Timeout.Infinite, token);
         if (Hold is not null) await Hold(request, token);
         if (Delay?.Invoke(request) is > 0 and var delay) await Task.Delay(delay, token);
-        if (Hold is not null) await Hold(request, token);
         Func<Request, Reply>? answer = null;
         lock (gate)
             for (var index = routes.Count - 1; index >= 0 && answer is null; index--)

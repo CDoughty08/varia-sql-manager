@@ -119,6 +119,14 @@ describe('ScriptLangSupervisor (Node mock sidecar)', () => {
 
     const closed = await supervisor.request('scriptLang.closeSession', { sessionId: opened.sessionId }, { generation: 1 })
     expect(closed.closed).toBe(true)
+
+    const migrated = await supervisor.request('scriptLang.migrateTierB', {
+      kind: 'scriptTask',
+      files: [{ relativePath: 'ScriptMain.cs', content: 'public class ScriptMain : VSTARTScriptObjectModelBase {}' }]
+    }, { generation: 1 })
+    expect(migrated.canMigrate).toBe(true)
+    expect(migrated.files[0]?.changed).toBe(true)
+    expect(migrated.files[0]?.migratedContent).toContain('VariaScriptTask')
   })
 
   it('recovers cleanly from crashes via standby and trips crash-loop circuit breaker after repeated losses', async () => {

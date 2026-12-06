@@ -15,6 +15,7 @@ public sealed class DtsxVariable
     public bool ReadOnly { get; set; }
     public bool RaiseChangedEvent { get; set; }
     public int DataType { get; set; } = 8; // BSTR / String
+    public string? DataSubType { get; set; }
     public string Value { get; set; } = string.Empty;
     public bool Sensitive { get; set; }
     public string? Salt { get; set; }
@@ -180,6 +181,20 @@ public sealed class DtsxPackage
             variable.Salt = null;
             variable.Iv = null;
             variable.RawEncryptedElement = null;
+        }
+        else if (variable.RawEncryptedElement is not null)
+        {
+            if (DtsxDataFlowPipeline.IsSensitiveRootElement(variable.RawEncryptedElement))
+            {
+                variable.RawEncryptedElement = null;
+                variable.Value = string.Empty;
+            }
+            else
+            {
+                var cloned = new XElement(variable.RawEncryptedElement);
+                ConnectionManagerDocument.StripSensitiveFromElement(cloned);
+                variable.RawEncryptedElement = cloned;
+            }
         }
         DtsxDataFlowPipeline.StripSensitiveList(variable.UnknownElements);
     }
@@ -848,6 +863,7 @@ public static class DtsxSerializer
                 if (child.Name == SsisNamespaces.Dts + "VariableValue")
                 {
                     variable.DataType = TryParseInt(child.Attribute(SsisNamespaces.Dts + "DataType")?.Value) ?? 8;
+                    variable.DataSubType = child.Attribute(SsisNamespaces.Dts + "DataSubType")?.Value;
                     if (ParseBool(child.Attribute(SsisNamespaces.Dts + "Sensitive")?.Value))
                     {
                         variable.Sensitive = true;
@@ -899,6 +915,10 @@ public static class DtsxSerializer
             var valueEl = new XElement(
                 SsisNamespaces.Dts + "VariableValue",
                 new XAttribute(SsisNamespaces.Dts + "DataType", v.DataType.ToString(CultureInfo.InvariantCulture)));
+            if (!string.IsNullOrEmpty(v.DataSubType))
+            {
+                valueEl.Add(new XAttribute(SsisNamespaces.Dts + "DataSubType", v.DataSubType));
+            }
 
             if (v.Sensitive && stripSensitive)
             {
@@ -923,6 +943,26 @@ public static class DtsxSerializer
                     {
                         valueEl.Value = v.Value;
                     }
+                }
+            }
+            else if (v.RawEncryptedElement is not null)
+            {
+                var cloned = new XElement(v.RawEncryptedElement);
+                if (stripSensitive)
+                {
+                    if (!DtsxDataFlowPipeline.IsSensitiveRootElement(cloned))
+                    {
+                        ConnectionManagerDocument.StripSensitiveFromElement(cloned);
+                        valueEl.Add(cloned);
+                    }
+                    else
+                    {
+                        valueEl.Value = string.Empty;
+                    }
+                }
+                else
+                {
+                    valueEl.Add(cloned);
                 }
             }
             else

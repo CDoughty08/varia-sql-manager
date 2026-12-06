@@ -25,6 +25,7 @@ export function ssisStudioContribution({ commands, ssisStudio }: { readonly comm
     commands.register('ssisStudio.openStandalone', { run: () => ssisStudio.openStandalone().then(() => {}) }),
     commands.register('ssisStudio.closeSolution', { run: () => ssisStudio.closeSolution() }),
     commands.register('ssisStudio.manageVault', { run: () => { ssisStudio.openVaultModal() } }),
+    commands.register('ssisStudio.manageRemoteHosts', { run: () => { ssisStudio.openRemoteHostsModal() } }),
     commands.register('ssisStudio.loadProject', {
       when: args => {
         const id = projectIdFrom(args, ssisStudio)

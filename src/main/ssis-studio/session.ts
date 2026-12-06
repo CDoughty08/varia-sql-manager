@@ -173,6 +173,10 @@ export class SsisStudioSessionService {
     return this.buildSnapshot()
   }
 
+  getActiveWorkspaceRoot(): string | undefined {
+    return this.active.canonicalRoot
+  }
+
   async listRecent(): Promise<readonly SsisRecentView[]> {
     await this.deps.recent.load()
     return this.recentViews()
@@ -1013,6 +1017,11 @@ export class SsisStudioSessionService {
       }
     }
     throw new SsisPathViolationError('Package does not belong to the active SSIS workspace.')
+  }
+
+  /** Returns the main-memory unlocked project password if available (never sent to renderer). */
+  getUnlockedProjectPassword(projectId: string): string | undefined {
+    return this.deps.vault.getSessionPassword(projectId)
   }
 
   /** Updates cached package counts/sidecar flags in memory and broadcasts workspace snapshot. */

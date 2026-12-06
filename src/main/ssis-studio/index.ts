@@ -121,3 +121,92 @@ export {
   registerSsisStudioPerfIpc,
   type SsisStudioPerfIpcDeps
 } from './perf'
+export {
+  LocalCrossPlatformPreviewProvider,
+  SsisExecutionRouter,
+  createRoutedSsisHostTransport,
+  type ISsisExecutionProvider,
+  type SsisExecutionRouterOptions
+} from './execution-router'
+export {
+  LocalWindowsExecutionProvider,
+  type LocalWindowsExecutionProviderOptions,
+  type LocalWindowsHostLike
+} from './local-windows-provider'
+export {
+  LOCAL_CP_REQUIRED_METHODS,
+  LocalCrossPlatformExecutionProvider,
+  type LocalCrossPlatformExecutionProviderOptions
+} from './local-cp-provider'
+export {
+  SsisPortabilityService,
+  SsisPortabilityUntrustedError,
+  registerSsisStudioPortabilityIpc,
+  type SsisPortabilityServiceDeps,
+  type SsisStudioPortabilityIpcDeps
+} from './portability'
+export {
+  SsisPluginsService,
+  SsisPluginUntrustedError,
+  registerSsisStudioPluginsIpc,
+  type SsisPluginsServiceDeps,
+  type SsisStudioPluginsIpcDeps
+} from './plugins'
+export {
+  SshTunnelRunner,
+  SshTunnelValidationError,
+  allocateEphemeralLoopbackPort,
+  buildHardenedSshArgs,
+  buildScrubbedSshEnv,
+  resolveDefaultSshBinary,
+  type ActiveSshTunnel,
+  type SshTunnelConfig,
+  type SshTunnelRunnerDeps
+} from './ssh-tunnel'
+export {
+  LocalWindowsRemoteHostManager,
+  RemoteHostRegistry,
+  connectPinnedHttp2,
+  generateEcdsaP256KeyAndCsr,
+  verifyPinnedServerCert,
+  type DecryptedRemoteHostCredentials,
+  type LocalWindowsRemoteHostManagerDeps,
+  type PinnedHttp2ConnectOptions,
+  type RemoteHostRegistryDeps
+} from './remote-hosts'
+export {
+  REMOTE_REQUIRED_METHODS,
+  RemoteWindowsExecutionProvider
+} from './remote-windows-provider'
+export {
+  SsisRemoteExtensionEditorService,
+  SsisRemoteExtensionUntrustedError,
+  type SsisRemoteExtensionEditorServiceDeps
+} from './remote-extension-editor'
+export {
+  HYBRID_LOCAL_ORIGIN,
+  HybridExecutionCoordinator,
+  filterNonSensitiveHybridMutations,
+  formatRemoteHostOrigin,
+  type HybridEligibilityPlan,
+  type HybridExecutionCoordinatorOptions,
+  type HybridLeafCompleteParams,
+  type HybridLocalProviderLike
+} from './hybrid-coordinator'
+export {
+  registerSsisStudioRemoteHostsIpc,
+  syncRemoteHostsToRouter,
+  type SsisStudioRemoteHostsIpcDeps
+} from './remote-hosts-ipc'
+export {
+  RemoteWinFormsClient,
+  SsisRemoteWinFormsUntrustedError,
+  buildSanitizedRdpFile,
+  resolveRdpClientLaunchSpec,
+  writeHardenedTempRdpFile,
+  type HardenedTempRdpHandle,
+  type RdpLaunchSpec,
+  type RdpProcessLike,
+  type RemoteWinFormsClientDeps,
+  type SanitizedRdpConfig
+} from './remote-winforms-client'

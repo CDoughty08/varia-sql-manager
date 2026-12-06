@@ -4,6 +4,7 @@ import { CommandRef, GestureRef, SettingRef } from '../References'
 import {
   SsisAnalyzeTrioVisual,
   SsisCleanGitTreeVisual,
+  SsisCrossPlatformExecutionVisual,
   SsisDeployPipelineVisual,
   SsisReuseWalkthroughVisual,
   SsisRunAndGanttVisual,
@@ -22,7 +23,7 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
     </>,
     projects: <>
       <ul className="help-ssis-action-list">
-        <li><strong>Open an existing repo:</strong> Run <CommandRef id="ssisStudio.openSolution" context="workbench" /> for <code>.sln</code>, <code>.slnx</code> or <code>.dtproj</code> files, or <CommandRef id="ssisStudio.openStandalone" context="workbench" /> to inspect a single <code>.dtsx</code> package.</li>
+        <li><strong>Open any repo on Windows, macOS or Linux:</strong> Run <CommandRef id="ssisStudio.openSolution" context="workbench" /> for <code>.sln</code>, <code>.slnx</code> or <code>.dtproj</code> files, or <CommandRef id="ssisStudio.openStandalone" context="workbench" /> for a single <code>.dtsx</code> package. Even packages containing Windows-only custom components open and save losslessly (never failing to load like Visual Studio SSDT), with live per-node guidance in the <strong>Portability Drawer</strong>.</li>
         <li><strong>Start fresh with Clean-Git defaults:</strong> Run <CommandRef id="ssisStudio.newProject" context="workbench" /> to create a solution or project, and <CommandRef id="ssisStudio.closeSolution" context="workbench" /> to return to the Start Page.</li>
         <li><strong>Password-protected projects:</strong> 3DES-CBC and AES-256-CBC projects auto-unlock silently from the OS credential store or stay inline in a non-blocking Locked state. Manage saved passwords with <CommandRef id="ssisStudio.manageVault" context="workbench" />.</li>
       </ul>
@@ -41,7 +42,8 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
       <SsisReuseWalkthroughVisual />
     </>,
     run: <>
-      <p>On Windows with a local SSIS runtime, run a full package, container or Ctrl+Click subset in memory via <code>Varia.SsisHost</code> with <strong>Pause at Start</strong> PID attachment. Right-click a Data Flow path and choose <CommandRef id="ssisCanvas.attachDataViewer" context="ssisStudio" /> to inspect live bounded rows in <code>GridView</code> with <CommandRef id="ssisDataViewer.find" context="ssisDataViewer" />, Pause/Next Buffer stepping, Transpose and CSV/TSV/JSON export.</p>
+      <p>Pick an execution target from the Run Bar’s unified <strong>Target | Portability</strong> split-pill to run full packages, containers or Ctrl+Click subsets across four unified modes—<strong>Local Windows</strong> (<code>Varia.SsisHost</code>), <strong>Local .NET Cross-Platform</strong> (<code>Varia.Ssis.Runner</code> / standalone <code>varia-ssis-run</code> CLI), <strong>Remote Windows Host</strong> (opt-in <code>VariaRemoteHostService</code> over TLS 1.3 mTLS or hardened OS-<code>ssh</code> tunnel; manage paired hosts with <CommandRef id="ssisStudio.manageRemoteHosts" context="workbench" />), and <strong>Task-Level Hybrid Split Execution</strong>. Right-click any Data Flow path and choose <CommandRef id="ssisCanvas.attachDataViewer" context="ssisStudio" /> to inspect live bounded rows in <code>GridView</code> with <CommandRef id="ssisDataViewer.find" context="ssisDataViewer" />, Pause/Next Buffer stepping, Transpose and CSV/TSV/JSON export.</p>
+      <SsisCrossPlatformExecutionVisual />
       <SsisRunAndGanttVisual />
     </>,
     analyze: <>
@@ -56,7 +58,7 @@ export default function SsisStudioGuide({ documentId }: GuideProps) {
       <SsisDeployPipelineVisual />
     </>,
     'ssdt-compat': <>
-      <p>Mixed teams can adopt SSIS Studio incrementally alongside Visual Studio SSDT and existing CI/CD pipelines. Filter the matrix below to check exact round-trip behavior for every file type, script tier and platform boundary.</p>
+      <p>Mixed Windows, macOS and Linux teams can adopt SSIS Studio incrementally alongside Visual Studio SSDT, <code>DTExec</code> and existing CI/CD pipelines. Filter the matrix below to check exact round-trip, cross-platform runtime, plugin and remote host behavior.</p>
       <SsisSsdtCompatMatrix />
     </>
   }} />

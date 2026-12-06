@@ -13,6 +13,7 @@ import type { SsisStudioEnvMatrixMainMethods } from './env-matrix.ts'
 import type { SsisStudioBlueprintsMainMethods } from './blueprints.ts'
 import type { SsisStudioDiffMainMethods } from './diff.ts'
 import type { SsisStudioPerfMainMethods } from './perf.ts'
+import type { SsisPluginEntry, SsisPluginToolProbeGroup } from './plugins.ts'
 
 import type {
   SsisEventHandlerDto,
@@ -393,6 +394,172 @@ export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, 
     }
     result: SsisSavePackageLayoutResult
   }
+  'ssisStudio.portability.analyze': {
+    params: {
+      readonly rootPath: string
+      readonly packagePath: string
+      readonly projectPath?: string
+      readonly solutionSessionId?: string
+      readonly projectKey?: string
+      readonly targetCapabilities?: {
+        readonly targetId: string
+        readonly kind: 'localCrossPlatform' | 'localWindows' | 'remoteWindows' | 'hybridSplit'
+        readonly os: 'win32' | 'linux' | 'darwin'
+        readonly arch: string
+        readonly ssisBand?: string
+        readonly supports32BitRuntime?: boolean
+        readonly installedProviders?: readonly string[]
+        readonly installedExtensions?: readonly string[]
+        readonly installedTools?: readonly string[]
+        readonly supportsWindowsAuth?: boolean
+        readonly supportsMsdtc?: boolean
+        readonly supportsUnixOdbc?: boolean
+        readonly remoteWinFormsModes?: readonly ('embedded-stream' | 'rdp-remoteapp')[]
+        readonly latencyMs?: number
+      }
+      readonly sharedFileRoots?: readonly string[]
+    }
+    result: {
+      readonly packageName: string
+      readonly protectionLevel: string
+      readonly overallTier: SsisPortabilityTier
+      readonly summary: {
+        readonly overallTier: SsisPortabilityTier
+        readonly nativeCount: number
+        readonly translatedCount: number
+        readonly windowsRequiredCount: number
+        readonly missingDependencyCount: number
+        readonly hybridEligible: boolean
+        readonly hybridBlockedReasons: readonly string[]
+        readonly hybridLeafNodeIds?: readonly string[]
+      }
+      readonly findings: readonly SsisPortabilityFindingDto[]
+      readonly nodeTiers: Readonly<Record<string, SsisPortabilityTier>>
+      readonly truncated: boolean
+      readonly elapsedMs: number
+      readonly targetVerdict?: {
+        readonly targetId: string
+        readonly targetKind: string
+        readonly canExecute: boolean
+        readonly effectiveTier: SsisPortabilityTier
+        readonly summary: string
+        readonly blockers: readonly SsisPortabilityFindingDto[]
+        readonly warnings: readonly SsisPortabilityFindingDto[]
+        readonly infoNotes: readonly SsisPortabilityFindingDto[]
+        readonly recommendedActions: readonly SsisPortabilityRemediationDto[]
+      }
+    }
+  }
+  'ssisStudio.portability.applyTierBMigration': {
+    params: {
+      readonly rootPath: string
+      readonly sourcePath: string
+      readonly updatedSourceFiles?: Readonly<Record<string, string>>
+      readonly targetFramework?: string
+      readonly solutionSessionId?: string
+    }
+    result: {
+      readonly sourcePath: string
+      readonly previousTier: string
+      readonly newTier: string
+      readonly targetFramework: string
+      readonly updatedFiles: readonly string[]
+    }
+  }
+  'ssisStudio.plugins.list': {
+    params: {
+      readonly workspaceRoot?: string
+      readonly storeRoot?: string
+      readonly trustedPublisherKeys?: readonly string[]
+    }
+    result: {
+      readonly storeRoot: string
+      readonly currentOs: string
+      readonly plugins: readonly SsisPluginEntry[]
+    }
+  }
+  'ssisStudio.plugins.install': {
+    params: {
+      readonly archivePath: string
+      readonly workspaceTrusted: boolean
+      readonly workspaceRoot?: string
+      readonly pinToWorkspace?: boolean
+      readonly storeRoot?: string
+      readonly trustedPublisherKeys?: readonly string[]
+    }
+    result: {
+      readonly plugin: SsisPluginEntry
+    }
+  }
+  'ssisStudio.plugins.remove': {
+    params: {
+      readonly id: string
+      readonly version: string
+      readonly workspaceRoot?: string
+      readonly workspaceTrusted?: boolean
+      readonly storeRoot?: string
+    }
+    result: {
+      readonly id: string
+      readonly version: string
+      readonly removed: boolean
+    }
+  }
+  'ssisStudio.plugins.pin': {
+    params: {
+      readonly workspaceRoot: string
+      readonly id: string
+      readonly version: string
+      readonly workspaceTrusted: boolean
+      readonly storeRoot?: string
+    }
+    result: {
+      readonly plugin: SsisPluginEntry
+    }
+  }
+  'ssisStudio.plugins.probeTools': {
+    params: {
+      readonly workspaceTrusted: boolean
+      readonly workspaceRoot?: string
+      readonly id?: string
+      readonly version?: string
+      readonly timeoutMs?: number
+      readonly storeRoot?: string
+    }
+    result: {
+      readonly results: readonly SsisPluginToolProbeGroup[]
+    }
+  }
+}
+
+export type SsisPortabilityTier =
+  | 'nativeCrossPlatform'
+  | 'translatedCrossPlatform'
+  | 'windowsRequired'
+  | 'missingDependency'
+
+export interface SsisPortabilityRemediationDto {
+  readonly kind: string
+  readonly label: string
+  readonly targetId?: string
+  readonly nodeId?: string
+  readonly scriptSourcePath?: string
+  readonly parameterName?: string
+}
+
+export interface SsisPortabilityFindingDto {
+  readonly id: string
+  readonly ruleCode: string
+  readonly tier: SsisPortabilityTier
+  readonly category: string
+  readonly surface: string
+  readonly nodeName: string
+  readonly title: string
+  readonly message: string
+  readonly nodeId?: string
+  readonly dataFlowTaskId?: string
+  readonly providerOrComponent?: string
+  readonly remediation?: SsisPortabilityRemediationDto
 }
 
 export type SsisStudioBackendMethod = keyof SsisStudioMainMethods

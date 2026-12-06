@@ -1,12 +1,19 @@
 // Calm Pro Local Execution Bar & collapsible Build & Execution Output / Problems Dock (PR 5B + PR 7G).
 // Zero inline <svg>, zero Unicode symbol/arrow glyphs (tests/icons.test.ts), zero raw DOM HTML sinks (tests/grid-lint.test.ts).
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   SsisExecutionStatus,
   SsisNodeExecutionStatus
 } from '../../../shared/ssis-studio/execution'
 import type { SsisDiagnosticItem } from '../../../shared/ssis-studio/diagnostics'
 import type { SsisPerfSnapshot } from '../../../shared/ssis-studio/perf'
+import {
+  SSIS_TARGET_AUTO_ID,
+  buildPortabilityBadge,
+  type SsisExecutionTargetDescriptor,
+  type SsisExecutionTargetsSnapshot,
+  type SsisPortabilityReport
+} from '../../../shared/ssis-studio/portability'
 import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
 import ProblemsPanel from './ProblemsPanel'
@@ -55,6 +62,14 @@ export interface RunBarProps {
   readonly onStop: () => void
   readonly onToggleOutput: () => void
   readonly onToggleProblems?: () => void
+  readonly executionTargets?: SsisExecutionTargetsSnapshot | null
+  readonly portabilityReport?: SsisPortabilityReport | null
+  readonly portabilityLoading?: boolean
+  readonly portabilityOpen?: boolean
+  readonly onSelectTarget?: (targetId: string) => void
+  readonly onRefreshTargets?: () => void
+  readonly onManageRemoteHosts?: () => void
+  readonly onTogglePortability?: () => void
 }
 
 export interface ExecutionOutputDockProps {
@@ -155,10 +170,67 @@ export default function RunBar({
   onTogglePauseAtStart,
   onStop,
   onToggleOutput,
-  onToggleProblems
+  onToggleProblems,
+  executionTargets = null,
+  portabilityReport = null,
+  portabilityLoading = false,
+  portabilityOpen = false,
+  onSelectTarget,
+  onRefreshTargets,
+  onManageRemoteHosts,
+  onTogglePortability
 }: RunBarProps) {
   const isActive = status === 'starting' || status === 'paused' || status === 'running'
   const [liveNow, setLiveNow] = useState(() => Date.now())
+  const [targetMenuOpen, setTargetMenuOpen] = useState(false)
+  const [menuPos, setMenuPos] = useState<{ readonly top: number; readonly left: number } | null>(null)
+  const targetBtnRef = useRef<HTMLButtonElement | null>(null)
+  const targetMenuRef = useRef<HTMLDivElement | null>(null)
+
+  const hasMenuPos = menuPos !== null
+  useEffect(() => {
+    if (!targetMenuOpen || !hasMenuPos) return
+    const frame = requestAnimationFrame(() => {
+      const menuEl = targetMenuRef.current
+      if (!menuEl) return
+      const checked = menuEl.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]')
+      const first = menuEl.querySelector<HTMLElement>('[role="menuitemradio"]')
+      ;(checked ?? first ?? menuEl).focus()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [targetMenuOpen, hasMenuPos])
+
+  useEffect(() => {
+    if (!targetMenuOpen) return
+    const updatePosition = () => {
+      const rect = targetBtnRef.current?.getBoundingClientRect()
+      if (!rect) return
+      if (rect.width === 0 && rect.height === 0) {
+        setTargetMenuOpen(false)
+        return
+      }
+      const menuWidth = 310
+      const maxLeft = Math.max(8, window.innerWidth - menuWidth - 8)
+      setMenuPos({
+        top: Math.round(rect.bottom + 4),
+        left: Math.round(Math.min(Math.max(8, rect.left), maxLeft))
+      })
+    }
+    updatePosition()
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null
+      if (target && (targetBtnRef.current?.contains(target) || targetMenuRef.current?.contains(target))) return
+      setTargetMenuOpen(false)
+    }
+    window.addEventListener('mousedown', onPointerDown)
+    window.addEventListener('resize', updatePosition)
+    window.addEventListener('scroll', updatePosition, true)
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown)
+      window.removeEventListener('resize', updatePosition)
+      window.removeEventListener('scroll', updatePosition, true)
+    }
+  }, [targetMenuOpen])
 
   useEffect(() => {
     if (!isActive || startedAtMs === undefined) return
@@ -189,6 +261,41 @@ export default function RunBar({
   const execOutputOpen = outputOpen && activeDockTab === 'output'
   const totalProblems = problemErrorCount + problemWarningCount + problemInfoCount
 
+  const resolvedTarget: SsisExecutionTargetDescriptor | undefined = useMemo(() => {
+    if (!executionTargets) return undefined
+    return executionTargets.targets.find(t => t.targetId === executionTargets.resolvedTargetId)
+      ?? executionTargets.targets[0]
+  }, [executionTargets])
+
+  const selectedTargetId = executionTargets?.selectedTargetId ?? SSIS_TARGET_AUTO_ID
+  const targetDisplayLabel = useMemo(() => {
+    if (!executionTargets || !resolvedTarget) return 'Auto'
+    if (selectedTargetId === SSIS_TARGET_AUTO_ID) {
+      return `Auto (${resolvedTarget.shortLabel})`
+    }
+    return resolvedTarget.label
+  }, [executionTargets, resolvedTarget, selectedTargetId])
+
+  const targetCompactLabel = useMemo(() => {
+    if (!resolvedTarget) return 'Auto'
+    return selectedTargetId === SSIS_TARGET_AUTO_ID ? 'Auto' : resolvedTarget.shortLabel
+  }, [resolvedTarget, selectedTargetId])
+
+  const targetIcon: IconId = resolvedTarget?.kind === 'hybridSplit'
+    ? 'arrow-swap'
+    : resolvedTarget?.kind === 'remoteWindows'
+      ? 'remote'
+      : resolvedTarget?.kind === 'localCrossPlatform'
+        ? 'layers'
+        : 'ssis-host'
+
+  const portabilityBadge = useMemo(
+    () => buildPortabilityBadge(portabilityReport, portabilityLoading),
+    [portabilityReport, portabilityLoading]
+  )
+
+  const showPortabilitySplitPill = !!(onTogglePortability || onSelectTarget)
+
   return <div className="ssis-run-bar" role="toolbar" aria-label="Local SSIS execution controls">
     <button
       type="button"
@@ -215,40 +322,221 @@ export default function RunBar({
 
     {onValidatePackage && <button
       type="button"
-      className="ui-button ssis-run-btn ssis-validate-btn"
+      className="ui-button ssis-run-btn ssis-validate-btn ssis-run-compactable-md"
       data-control-variant="secondary"
       disabled={validateBlocked}
+      aria-label={validating ? 'Validating...' : 'Validate Package'}
       title={effectiveValidateDisabledReason ?? 'Validate this package via Windows SSIS COM Executable.Validate(...) without executing tasks'}
       onClick={onValidatePackage}
     >
       <Icon name={validating ? 'loading' : 'verified'} spin={validating} />
-      <span>{validating ? 'Validating...' : 'Validate Package'}</span>
+      <span className="ssis-run-compact-label-md">{validating ? 'Validating...' : 'Validate Package'}</span>
     </button>}
 
     <button
       type="button"
-      className={`ui-button ssis-run-btn${pauseAtStart ? ' is-pressed' : ''}`}
+      className={`ui-button ssis-run-btn ssis-run-compactable-md${pauseAtStart ? ' is-pressed' : ''}`}
       data-control-variant="secondary"
       aria-pressed={pauseAtStart}
+      aria-label="Pause at Start"
       disabled={isActive}
       title="Pause before the first task and surface Varia.SsisHost & .NET Script Proxy PIDs for debugger attach"
       onClick={onTogglePauseAtStart}
     >
       <Icon name="debug-pause" />
-      <span>Pause at Start</span>
+      <span className="ssis-run-compact-label-md">Pause at Start</span>
     </button>
 
     <button
       type="button"
-      className="ui-button ssis-run-btn ssis-stop-btn"
+      className="ui-button ssis-run-btn ssis-stop-btn ssis-run-compactable-md"
       data-control-variant="secondary"
+      aria-label="Stop"
       disabled={!isActive}
       title="Stop active local SSIS execution (CANCEL)"
       onClick={onStop}
     >
       <Icon name="debug-stop" />
-      <span>Stop</span>
+      <span className="ssis-run-compact-label-md">Stop</span>
     </button>
+
+    {showPortabilitySplitPill && <div
+      className="ssis-port-split-pill"
+      role="group"
+      aria-label="Execution target and portability"
+      data-testid="ssis-port-split-pill"
+    >
+      <button
+        ref={targetBtnRef}
+        type="button"
+        className={`ui-button ssis-run-btn ssis-port-target-btn${resolvedTarget?.kind === 'hybridSplit' ? ' is-hybrid' : ''}${targetMenuOpen ? ' is-pressed' : ''}`}
+        data-control-variant="secondary"
+        aria-haspopup="menu"
+        aria-expanded={targetMenuOpen}
+        aria-label={`Execution Target: ${targetDisplayLabel}`}
+        title={`Execution Target: ${targetDisplayLabel} (click to switch target or inspect capabilities)`}
+        data-testid="ssis-target-selector-btn"
+        onClick={() => setTargetMenuOpen(v => !v)}
+        onKeyDown={e => {
+          if (e.key === 'Escape' && targetMenuOpen) {
+            e.preventDefault()
+            e.stopPropagation()
+            setTargetMenuOpen(false)
+          } else if (e.key === 'ArrowDown' && !targetMenuOpen) {
+            e.preventDefault()
+            setTargetMenuOpen(true)
+          }
+        }}
+      >
+        <Icon name={targetIcon} />
+        <span className="ssis-port-target-prefix">Target:</span>
+        <span className="ssis-port-target-label">{targetDisplayLabel}</span>
+        <span className="ssis-port-target-label-compact">{targetCompactLabel}</span>
+        <Icon name="chevron-down" />
+      </button>
+
+      {onTogglePortability && <button
+        type="button"
+        className={`ui-button ssis-run-btn ssis-port-badge-btn is-${portabilityBadge.tone}${portabilityOpen ? ' is-pressed' : ''}`}
+        data-control-variant="secondary"
+        aria-expanded={portabilityOpen}
+        aria-label={`Portability: ${portabilityBadge.label}`}
+        title={portabilityBadge.title}
+        data-testid="ssis-portability-badge-btn"
+        onClick={onTogglePortability}
+      >
+        {portabilityLoading && !portabilityReport
+          ? <Icon name="loading" spin />
+          : <span className={`ssis-port-dot is-${portabilityBadge.tone}`} aria-hidden="true" />}
+        <span className="ssis-port-badge-label">{portabilityBadge.label}</span>
+        {portabilityBadge.compactCount && <span className="ssis-port-badge-compact-count">{portabilityBadge.compactCount}</span>}
+      </button>}
+
+      {targetMenuOpen && menuPos && <div
+        ref={targetMenuRef}
+        tabIndex={-1}
+        className="ssis-port-target-menu"
+        role="menu"
+        aria-label="Execution targets"
+        data-testid="ssis-target-selector-menu"
+        style={{ top: `${menuPos.top}px`, left: `${menuPos.left}px` }}
+        onKeyDown={e => {
+          if (e.key === 'Escape') {
+            e.preventDefault()
+            e.stopPropagation()
+            setTargetMenuOpen(false)
+            targetBtnRef.current?.focus()
+            return
+          }
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+            const items = [...(targetMenuRef.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])]
+            if (items.length === 0) return
+            e.preventDefault()
+            const curIdx = items.indexOf(document.activeElement as HTMLElement)
+            let nextIdx = 0
+            if (e.key === 'Home') nextIdx = 0
+            else if (e.key === 'End') nextIdx = items.length - 1
+            else if (e.key === 'ArrowDown') nextIdx = curIdx >= 0 ? (curIdx + 1) % items.length : 0
+            else nextIdx = curIdx >= 0 ? (curIdx - 1 + items.length) % items.length : items.length - 1
+            items[nextIdx]?.focus()
+          }
+        }}
+      >
+        <div className="ssis-port-target-menu-hdr">
+          <span>Execution Target</span>
+          {onRefreshTargets && <button
+            type="button"
+            className="ui-button icon-button"
+            title="Probe live target capabilities"
+            aria-label="Refresh target capabilities"
+            onClick={() => onRefreshTargets()}
+          >
+            <Icon name="refresh" />
+          </button>}
+        </div>
+
+        <button
+          type="button"
+          role="menuitemradio"
+          aria-checked={selectedTargetId === SSIS_TARGET_AUTO_ID}
+          className={`ssis-port-target-option${selectedTargetId === SSIS_TARGET_AUTO_ID ? ' is-selected' : ''}`}
+          data-testid="ssis-target-option-auto"
+          onClick={() => {
+            setTargetMenuOpen(false)
+            onSelectTarget?.(SSIS_TARGET_AUTO_ID)
+            targetBtnRef.current?.focus()
+          }}
+        >
+          <div className="ssis-port-target-option-top">
+            <Icon name={selectedTargetId === SSIS_TARGET_AUTO_ID ? 'check' : 'circle-outline'} />
+            <strong>Auto</strong>
+            <span className={`ssis-port-target-state ${resolvedTarget?.available ? 'is-ready' : 'is-preview'}`}>
+              {resolvedTarget ? resolvedTarget.shortLabel : 'Best Available'}
+            </span>
+          </div>
+          <div className="ssis-port-target-option-sub">
+            Automatically selects the best available runtime for this workstation.
+          </div>
+        </button>
+
+        {(executionTargets?.targets ?? []).map(target => {
+          const isSelected = selectedTargetId === target.targetId
+          const caps = target.capabilities
+          const metaParts = [
+            `${caps.os}/${caps.arch}`,
+            ...(caps.ssisBand ? [`Band ${caps.ssisBand}`] : []),
+            ...(caps.latencyMs !== undefined ? [`${caps.latencyMs} ms`] : [])
+          ]
+          return <button
+            key={target.targetId}
+            type="button"
+            role="menuitemradio"
+            aria-checked={isSelected}
+            className={`ssis-port-target-option${isSelected ? ' is-selected' : ''}${!target.available ? ' is-preview' : ''}`}
+            data-testid={`ssis-target-option-${target.targetId}`}
+            onClick={() => {
+              setTargetMenuOpen(false)
+              onSelectTarget?.(target.targetId)
+              targetBtnRef.current?.focus()
+            }}
+          >
+            <div className="ssis-port-target-option-top">
+              <Icon name={isSelected ? 'check' : target.kind === 'hybridSplit' ? 'arrow-swap' : target.kind === 'remoteWindows' ? 'remote' : target.kind === 'localCrossPlatform' ? 'layers' : 'ssis-host'} />
+              <strong>{target.label}</strong>
+              <span className={`ssis-port-target-state ${!target.available ? 'is-preview' : target.kind === 'hybridSplit' ? 'is-hybrid' : 'is-ready'}`}>
+                {target.available ? (target.kind === 'hybridSplit' ? 'Hybrid Split' : 'Ready') : target.kind === 'localCrossPlatform' ? 'Preview' : 'Unavailable'}
+              </span>
+            </div>
+            <div className="ssis-port-target-option-meta">
+              {metaParts.map((part, idx) => <span key={idx}>{part}</span>)}
+              {caps.supportsWindowsAuth && <span>WinAuth</span>}
+              {caps.supportsMsdtc && <span>MSDTC</span>}
+              {caps.supportsUnixOdbc && <span>UnixODBC</span>}
+            </div>
+            {!target.available && target.unavailableReason && <div className="ssis-port-target-option-sub">
+              {target.unavailableReason}
+            </div>}
+          </button>
+        })}
+
+        {onManageRemoteHosts && <div className="ssis-port-target-menu-footer">
+          <button
+            type="button"
+            role="menuitem"
+            className="ui-button ssis-port-manage-remote-btn"
+            data-control-variant="secondary"
+            data-control-size="dense"
+            onClick={() => {
+              setTargetMenuOpen(false)
+              onManageRemoteHosts()
+            }}
+          >
+            <Icon name="remote" />
+            <span>Manage Remote Execution Hosts…</span>
+          </button>
+        </div>}
+      </div>}
+    </div>}
 
     <span className="ssis-bar-sep" aria-hidden="true" />
 
@@ -270,9 +558,10 @@ export default function RunBar({
 
     {onToggleHeatMap && <button
       type="button"
-      className={`ui-button ssis-run-btn ssis-heatmap-pill${heatMapEnabled ? (hasPerfMetrics ? ' is-pressed is-heat-active' : ' is-pressed') : ''}`}
+      className={`ui-button ssis-run-btn ssis-heatmap-pill ssis-run-compactable-md${heatMapEnabled ? (hasPerfMetrics ? ' is-pressed is-heat-active' : ' is-pressed') : ''}`}
       data-control-variant="secondary"
       aria-pressed={heatMapEnabled}
+      aria-label="Heat Map"
       title={hasPerfMetrics
         ? `Toggle performance Heat Map overlay on canvas (${perfSourceLabel ?? 'Performance Metrics'})`
         : heatMapEnabled
@@ -281,7 +570,7 @@ export default function RunBar({
       onClick={onToggleHeatMap}
     >
       <Icon name="graph-line" />
-      <span>Heat Map</span>
+      <span className="ssis-run-compact-label-md">Heat Map</span>
       {hasPerfMetrics && perfSourceLabel && <span className={`ssis-sub-tab-count ssis-run-source-badge${perfIsLive ? ' is-live' : ''}`}>{perfSourceLabel}</span>}
     </button>}
 
@@ -299,14 +588,15 @@ export default function RunBar({
 
     {onToggleTimeline && <button
       type="button"
-      className={`ui-button ssis-run-btn${timelineOpen ? ' is-pressed' : ''}`}
+      className={`ui-button ssis-run-btn ssis-run-compactable-md${timelineOpen ? ' is-pressed' : ''}`}
       data-control-variant="secondary"
       aria-pressed={timelineOpen}
+      aria-label="Timeline"
       title="Toggle Execution Timeline (Parallel Container Gantt)"
       onClick={onToggleTimeline}
     >
       <Icon name="graph" />
-      <span>Timeline</span>
+      <span className="ssis-run-compact-label-md">Timeline</span>
     </button>}
 
     {onToggleProblems && <button

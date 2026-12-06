@@ -1,0 +1,30 @@
+{
+  "version": 2,
+  "dependencies": {
+    "net11.0": {
+      "Microsoft.Extensions.Hosting.WindowsServices": {
+        "type": "Direct",
+        "requested": "[9.0.21, )",
+        "resolved": "9.0.21",
+        "contentHash": "ulb1RnXQTYKmQEejGeYNzUp12dgYRN0/1ADdpiUpz81zf+5zabtyCg4XZAwxfJIOlLxOe8zNHOVqtd76LGEBlg==",
+        "dependencies": {
+          "System.ServiceProcess.ServiceController": "9.0.21"
+        }
+      },
+      "System.ServiceProcess.ServiceController": {
+        "type": "CentralTransitive",
+        "requested": "[9.0.21, )",
+        "resolved": "9.0.21",
+        "contentHash": "RjiRdRtPhJBhMBrCslytDzH1/wOEsQY8RTgXcYTEYExfuaVfVkV+IO4JliKSeC+RcLSEtrU+ZVzR1qCQkQapqw=="
+      }
+    },
+    "net11.0/win-x64": {
+      "System.ServiceProcess.ServiceController": {
+        "type": "CentralTransitive",
+        "requested": "[9.0.21, )",
+        "resolved": "9.0.21",
+        "contentHash": "RjiRdRtPhJBhMBrCslytDzH1/wOEsQY8RTgXcYTEYExfuaVfVkV+IO4JliKSeC+RcLSEtrU+ZVzR1qCQkQapqw=="
+      }
+    }
+  }
+}

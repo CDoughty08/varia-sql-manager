@@ -68,7 +68,18 @@ describe('Single-source-of-truth .NET TFM wiring (backend/Directory.Build.props)
     const modernNetProjects = [
       'backend/Varia.Backend/Varia.Backend.csproj',
       'backend/Varia.Ssis.Core/Varia.Ssis.Core.csproj',
+      'backend/Varia.Ssis.Engine/Varia.Ssis.Engine.csproj',
+      'backend/Varia.Ssis.Engine.DtsFacade/Varia.Ssis.Engine.DtsFacade.csproj',
+      'backend/Varia.Ssis.Engine.DtsFacade/Shims/Microsoft.SqlServer.ManagedDTS/Microsoft.SqlServer.ManagedDTS.csproj',
+      'backend/Varia.Ssis.Engine.DtsFacade/Shims/Microsoft.SqlServer.PipelineHost/Microsoft.SqlServer.PipelineHost.csproj',
+      'backend/Varia.Ssis.Engine.DtsFacade/Shims/Microsoft.SqlServer.DTSPipelineWrap/Microsoft.SqlServer.DTSPipelineWrap.csproj',
+      'backend/Varia.Ssis.Engine.DtsFacade/Shims/Microsoft.SqlServer.DTSRuntimeWrap/Microsoft.SqlServer.DTSRuntimeWrap.csproj',
+      'backend/Varia.Ssis.Engine.DtsFacade/Shims/Microsoft.SqlServer.ScriptTask/Microsoft.SqlServer.ScriptTask.csproj',
+      'backend/Varia.Ssis.Engine.DtsFacade/Shims/Microsoft.SqlServer.TxScript/Microsoft.SqlServer.TxScript.csproj',
+      'backend/Varia.Ssis.Runner/Varia.Ssis.Runner.csproj',
       'backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj',
+      'backend/Varia.SsisRemoteHost/Varia.SsisRemoteHost.csproj',
+      'backend/Varia.SsisRemoteHost.Tests/Varia.SsisRemoteHost.Tests.csproj',
       'backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj',
       'backend/Varia.Updater/Varia.Updater.csproj'
     ]

@@ -45,6 +45,9 @@ internal sealed class SsisStudioDispatcher : IDisposable
         "ssisStudio.diff.semantic",
         "ssisStudio.perf.listRuns",
         "ssisStudio.perf.loadRun",
+        "ssisStudio.portability.analyze",
+        "ssisStudio.plugins.list",
+        "ssisStudio.plugins.probeTools",
     };
 
     private readonly Dictionary<string, ISsisStudioHandler> handlers = new(StringComparer.Ordinal);
@@ -133,6 +136,13 @@ internal sealed class SsisStudioDispatcher : IDisposable
         var effectivePerfHistory = perfHistoryService ?? new SsisPerfHistoryService(State, ssisService);
         Register(new ListPerfRunsHandler(effectivePerfHistory));
         Register(new LoadPerfRunHandler(effectivePerfHistory));
+        Register(new AnalyzePortabilityHandler(State));
+        Register(new ApplyTierBMigrationHandler());
+        Register(new ListPluginsHandler());
+        Register(new InstallPluginHandler());
+        Register(new RemovePluginHandler());
+        Register(new PinPluginHandler());
+        Register(new ProbePluginToolsHandler());
         if (extraHandlers is not null)
         {
             foreach (var handler in extraHandlers) Register(handler);

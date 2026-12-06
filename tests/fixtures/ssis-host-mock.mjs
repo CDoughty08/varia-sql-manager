@@ -14,6 +14,7 @@ const committedStages = new Map()
 const abortedIds = []
 const activeExecutions = new Map()
 let activeWinFormsSessionId = null
+let mockClipboardText = 'SELECT 1 AS MockRemoteClip'
 let generation = 0
 let helloSent = false
 
@@ -178,6 +179,39 @@ function handleRequest(id, envelope) {
         })
         return
       }
+      if (params.stream) {
+        const sid = params.sessionId ?? 'stream-session'
+        activeWinFormsSessionId = sid
+        const tinyPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='
+        send(FrameKind.EVENT, id, 0, {
+          type: 'winforms.sessionReady',
+          sessionId: sid,
+          width: params.viewportWidth ?? 800,
+          height: params.viewportHeight ?? 600,
+          dpi: 96,
+          dpiScale: 1,
+          virtualOriginX: 0,
+          virtualOriginY: 0,
+          hostDesktopVisibleWarning: 'The native WinForms dialog is currently visible on the interactive Windows host desktop.'
+        })
+        send(FrameKind.EVENT, id, 0, {
+          type: 'winforms.frame',
+          sessionId: sid,
+          seq: 1,
+          fullFrame: true,
+          width: params.viewportWidth ?? 800,
+          height: params.viewportHeight ?? 600,
+          dpi: 96,
+          dpiScale: 1,
+          virtualOriginX: 0,
+          virtualOriginY: 0,
+          tiles: [{ x: 0, y: 0, width: 1, height: 1, format: 'png', dataBase64: tinyPngBase64 }]
+        })
+        if (mode === 'winforms-stream-hold') {
+          return
+        }
+        activeWinFormsSessionId = null
+      }
       const updatedXml = xml.replace('</DTS:Executable>', '<!-- winforms-edited --></DTS:Executable>')
       respondOk(id, {
         changed: true,
@@ -193,6 +227,36 @@ function handleRequest(id, envelope) {
         focused: active,
         active,
         hasWindow: active
+      })
+      return
+    }
+    case 'ssisHost.winforms.input': {
+      const active = activeWinFormsSessionId !== null && params?.sessionId === activeWinFormsSessionId
+      respondOk(id, {
+        accepted: active,
+        active,
+        screenX: Math.round(params?.x ?? 0),
+        screenY: Math.round(params?.y ?? 0)
+      })
+      return
+    }
+    case 'ssisHost.winforms.clipboard': {
+      const active = activeWinFormsSessionId !== null && params?.sessionId === activeWinFormsSessionId
+      if (params?.action === 'set') {
+        if (active && typeof params.text === 'string') mockClipboardText = params.text
+        respondOk(id, { ok: active, active, action: 'set' })
+      } else {
+        respondOk(id, { ok: active, active, action: 'get', ...(active ? { text: mockClipboardText, truncated: false } : {}) })
+      }
+      return
+    }
+    case 'ssisHost.winforms.resize': {
+      const active = activeWinFormsSessionId !== null && params?.sessionId === activeWinFormsSessionId
+      respondOk(id, {
+        resized: active,
+        active,
+        width: params?.width ?? 800,
+        height: params?.height ?? 600
       })
       return
     }
@@ -212,6 +276,30 @@ function handleRequest(id, envelope) {
         xml = Buffer.from(params.packageXmlBase64, 'base64').toString('utf8')
       } else {
         return respondErr(id, 'INVALID_PARAMS', 'stageId or packageXmlBase64 required.')
+      }
+
+      if (params.variableOverrides && typeof params.variableOverrides === 'object') {
+        for (const k of Object.keys(params.variableOverrides)) {
+          if (k.toLowerCase().startsWith('system::')) {
+            return respondErr(id, 'INVALID_PARAMS', `Overriding System:: variable '${k}' is not permitted.`)
+          }
+        }
+      }
+
+      const sensitiveVarPattern = /(password|passwd|(?<![a-z])pwd(?![a-z])|secret|token|key|connection\s*string|connstr|credential|bearer)/i
+      const computeMockVariableMutations = () => {
+        if (!params.variableOverrides || typeof params.variableOverrides !== 'object') return undefined
+        const out = {}
+        for (const [k, spec] of Object.entries(params.variableOverrides)) {
+          if (!k.toLowerCase().startsWith('user::')) continue
+          if (sensitiveVarPattern.test(k)) continue
+          if (!spec || typeof spec !== 'object') continue
+          out[k] = {
+            dataType: typeof spec.dataType === 'string' ? spec.dataType : 'String',
+            ...(spec.value !== undefined ? { value: spec.value } : {})
+          }
+        }
+        return Object.keys(out).length > 0 ? out : undefined
       }
 
       const runId = params.runId ?? randomUUID()
@@ -299,6 +387,7 @@ function handleRequest(id, envelope) {
             ]
           })
           activeExecutions.delete(runId)
+          const mockMutations = computeMockVariableMutations()
           respondOk(id, {
             ok: true,
             status: 'succeeded',
@@ -308,7 +397,70 @@ function handleRequest(id, envelope) {
             warningCount: 0,
             droppedEvents: 0,
             skippedExecutableIds: skipped,
-            message: 'Local SSIS execution succeeded.'
+            message: 'Local SSIS execution succeeded.',
+            ...(mockMutations ? { variableMutations: mockMutations } : {}),
+            ...(mode === 'exec-with-perf' ? {
+              spans: [
+                {
+                  spanId: `span-${runId}-1`,
+                  nodeId: leafTasks[0]?.dtsId ?? first,
+                  executableId: leafTasks[0]?.dtsId ?? first,
+                  executableName: first,
+                  executablePath: `Package\\${first}`,
+                  kind: 'ExecuteSql',
+                  status: 'succeeded',
+                  startedAtMs: 0,
+                  endedAtMs: 84,
+                  durationMs: 84,
+                  iterationIndex: 1
+                },
+                {
+                  spanId: `span-${runId}-2`,
+                  nodeId: leafTasks[1]?.dtsId ?? second,
+                  executableId: leafTasks[1]?.dtsId ?? second,
+                  executableName: second,
+                  executablePath: `Package\\${second}`,
+                  kind: 'DataFlow',
+                  status: 'succeeded',
+                  startedAtMs: 85,
+                  endedAtMs: 160,
+                  durationMs: 75,
+                  iterationIndex: 1,
+                  rowsProcessed: 142800,
+                  rowsPerSec: 1904000
+                }
+              ],
+              nodeStats: [
+                {
+                  nodeId: leafTasks[0]?.dtsId ?? first,
+                  executableId: leafTasks[0]?.dtsId ?? first,
+                  executableName: first,
+                  executablePath: `Package\\${first}`,
+                  kind: 'ExecuteSql',
+                  status: 'succeeded',
+                  minStartMs: 0,
+                  maxEndMs: 84,
+                  totalDurationMs: 84,
+                  executionCount: 1
+                },
+                {
+                  nodeId: leafTasks[1]?.dtsId ?? second,
+                  executableId: leafTasks[1]?.dtsId ?? second,
+                  executableName: second,
+                  executablePath: `Package\\${second}`,
+                  kind: 'DataFlow',
+                  status: 'succeeded',
+                  minStartMs: 85,
+                  maxEndMs: 160,
+                  totalDurationMs: 75,
+                  executionCount: 1,
+                  rowsProcessed: 142800,
+                  rowsPerSec: 1904000
+                }
+              ],
+              spansTruncated: false,
+              totalSpanCount: 2
+            } : {})
           })
         }, mode === 'exec-slow' ? 500 : 15)
       }
@@ -559,6 +711,169 @@ function handleRequest(id, envelope) {
         truncated: false,
         diagnostics: [],
         message: 'Package validation succeeded with no errors.'
+      })
+      return
+    }
+    case 'ssisHost.extensions.inspect': {
+      if (!params?.trusted) {
+        return respondErr(id, 'SSIS_UNTRUSTED_WORKSPACE', 'Extension inspection blocked in Restricted Mode.')
+      }
+      if (params.stageId) {
+        const staged = committedStages.get(params.stageId)
+        if (!staged) return respondErr(id, 'NOT_FOUND', 'Staged payload not found.')
+        committedStages.delete(params.stageId)
+        stages.delete(params.stageId)
+      }
+      const targetName = params.componentName ?? params.taskName ?? 'Custom Extension'
+      respondOk(id, {
+        ok: true,
+        status: 'succeeded',
+        targetKind: params.targetKind ?? 'task',
+        targetName,
+        creationName: 'Vendor.BigQueryTask, Vendor.Ssis, Version=1.0.0.0',
+        typeName: 'Vendor.Ssis.BigQueryQueryTask',
+        uiTypeName: 'Vendor.Ssis.UI.Ace.CodeEditor.BigQueryTaskUI',
+        usesAceCodeEditor: true,
+        reflectionMode: 'managedDts',
+        categories: ['Query & Script', 'General', 'Execution', 'Security'],
+        properties: [
+          {
+            name: 'QueryText',
+            displayName: 'Query Text',
+            category: 'Query & Script',
+            description: 'GoogleSQL query executed on BigQuery (Ace.CodeEditor field).',
+            clrType: 'System.String',
+            editorKind: 'code',
+            codeLanguage: 'googlesql',
+            value: 'SELECT customer_id, SUM(net_amount) AS revenue\nFROM `analytics.prod.fact_orders`\nWHERE order_date >= CURRENT_DATE() - 30\nGROUP BY 1',
+            readOnly: false,
+            isSensitive: false,
+            isCustomProperty: true,
+            expressionSupported: true,
+            multiline: true,
+            layoutHint: { tab: 'Query & Script', section: 'Query & Script', order: 0, rowSpan: 8, controlHint: 'Ace.CodeEditor' }
+          },
+          {
+            name: 'ProjectId',
+            displayName: 'Project Id',
+            category: 'General',
+            description: 'Target GCP billing project.',
+            clrType: 'System.String',
+            editorKind: 'text',
+            value: 'analytics-prod-2026',
+            readOnly: false,
+            isSensitive: false,
+            isCustomProperty: true,
+            expressionSupported: true,
+            multiline: false,
+            layoutHint: { tab: 'Properties', section: 'General', order: 1, rowSpan: 1, controlHint: 'TextBox' }
+          },
+          {
+            name: 'ExecutionMode',
+            displayName: 'Execution Mode',
+            category: 'Execution',
+            description: 'Job execution priority.',
+            clrType: 'Vendor.Ssis.ExecutionMode',
+            editorKind: 'enum',
+            value: 'Interactive',
+            readOnly: false,
+            isSensitive: false,
+            isCustomProperty: true,
+            expressionSupported: false,
+            standardValues: ['Interactive', 'Batch'],
+            standardValuesExclusive: true,
+            multiline: false,
+            layoutHint: { tab: 'Properties', section: 'Execution', order: 2, rowSpan: 1, controlHint: 'ComboBox' }
+          },
+          {
+            name: 'TimeoutSeconds',
+            displayName: 'Timeout Seconds',
+            category: 'Execution',
+            description: 'Maximum query timeout in seconds.',
+            clrType: 'System.Int32',
+            editorKind: 'number',
+            value: 120,
+            readOnly: false,
+            isSensitive: false,
+            isCustomProperty: true,
+            expressionSupported: true,
+            multiline: false,
+            layoutHint: { tab: 'Properties', section: 'Execution', order: 3, rowSpan: 1, controlHint: 'NumericUpDown' }
+          },
+          {
+            name: 'DryRun',
+            displayName: 'Dry Run',
+            category: 'Execution',
+            description: 'Validate query bytes without executing.',
+            clrType: 'System.Boolean',
+            editorKind: 'boolean',
+            value: false,
+            readOnly: false,
+            isSensitive: false,
+            isCustomProperty: true,
+            expressionSupported: false,
+            multiline: false,
+            layoutHint: { tab: 'Properties', section: 'Execution', order: 4, rowSpan: 1, controlHint: 'CheckBox' }
+          },
+          {
+            name: 'ServiceAccountSecret',
+            displayName: 'Service Account Secret',
+            category: 'Security',
+            description: 'Sensitive credential redacted on inspection.',
+            clrType: 'System.String',
+            editorKind: 'password',
+            readOnly: false,
+            isSensitive: true,
+            hasSecretValue: true,
+            isCustomProperty: true,
+            expressionSupported: false,
+            multiline: false,
+            layoutHint: { tab: 'Security', section: 'Security', order: 5, rowSpan: 1, controlHint: 'PasswordBox' }
+          }
+        ]
+      })
+      return
+    }
+    case 'ssisHost.extensions.applyAndValidate': {
+      if (!params?.trusted) {
+        return respondErr(id, 'SSIS_UNTRUSTED_WORKSPACE', 'Extension update blocked in Restricted Mode.')
+      }
+      let xml = ''
+      if (params.stageId) {
+        const staged = committedStages.get(params.stageId)
+        if (!staged) return respondErr(id, 'NOT_FOUND', 'Staged payload not found.')
+        xml = staged.toString('utf8')
+        committedStages.delete(params.stageId)
+        stages.delete(params.stageId)
+      } else if (params.packageXmlBase64) {
+        xml = Buffer.from(params.packageXmlBase64, 'base64').toString('utf8')
+      }
+      const count = Array.isArray(params.updates) ? params.updates.length : 0
+      respondOk(id, {
+        ok: true,
+        status: 'succeeded',
+        changed: count > 0,
+        changedCount: count,
+        ...(count > 0 ? { updatedXml: xml || '<DTS:Executable />' } : {}),
+        validationOk: true,
+        diagnostics: [],
+        message: `Applied ${count} property update${count === 1 ? '' : 's'} cleanly.`
+      })
+      return
+    }
+    case 'ssisHost.exec.viewerControl': {
+      const action = params?.action ?? 'pause'
+      const state = action === 'pause' ? 'paused'
+        : action === 'resume' ? 'streaming'
+          : action === 'stepBuffer' ? 'stepping'
+            : 'detached'
+      respondOk(id, {
+        runId: params?.runId ?? '',
+        viewerId: params?.viewerId ?? '',
+        action,
+        applied: true,
+        found: true,
+        state
       })
       return
     }

@@ -35,17 +35,26 @@ const exceptions = new Map([
 ])
 
 describe('backend package licenses', () => {
-  it('aggregates all shipped backend lock files including Varia.Backend, Varia.Ssis.ScriptLangHost, Varia.SsisHost, Varia.Ssis.ScriptSdk and Varia.Ssis.ScriptProxyShim', () => {
+  it('aggregates all shipped backend lock files including Varia.Backend, Varia.Ssis.ScriptLangHost, Varia.Ssis.Runner, Varia.SsisHost, Varia.Ssis.ScriptSdk and Varia.Ssis.ScriptProxyShim', () => {
     expect(lockFiles).toContain('backend/Varia.Backend/packages.lock.json')
     expect(lockFiles).toContain('backend/Varia.Ssis.ScriptLangHost/packages.lock.json')
+    expect(lockFiles).toContain('backend/Varia.Ssis.Runner/packages.lock.json')
+    expect(lockFiles).toContain('backend/Varia.SsisRemoteHost/packages.lock.json')
     expect(lockFiles).toContain('backend/Varia.SsisHost/packages.lock.json')
     expect(lockFiles).toContain('backend/Varia.Ssis.ScriptSdk/packages.lock.json')
     expect(lockFiles).toContain('backend/Varia.Ssis.ScriptProxyShim/packages.lock.json')
     expect(lockFiles.some(file => file.includes('.Tests/'))).toBe(false)
     const expectedSdkTfm = parseDirectoryBuildProps().scriptSdkTfm
     const sdkLock = JSON.parse(readFileSync('backend/Varia.Ssis.ScriptSdk/packages.lock.json', 'utf8')) as { dependencies: Record<string, Record<string, unknown>> }
-    expect(Object.keys(sdkLock.dependencies)).toEqual([expectedSdkTfm])
-    expect(Object.keys(sdkLock.dependencies[expectedSdkTfm] ?? {})).toEqual([])
+    expect(Object.keys(sdkLock.dependencies).sort()).toEqual([
+      expectedSdkTfm,
+      `${expectedSdkTfm}/linux-x64`,
+      `${expectedSdkTfm}/osx-arm64`,
+      `${expectedSdkTfm}/win-x64`
+    ])
+    for (const [graph, deps] of Object.entries(sdkLock.dependencies)) {
+      expect(Object.keys(deps ?? {}), graph).toEqual([])
+    }
     const roslyn = inventory.filter(entry => entry.id.startsWith('Microsoft.CodeAnalysis.'))
     expect(roslyn.length).toBeGreaterThanOrEqual(4)
     expect(roslyn.every(entry => entry.license === 'MIT')).toBe(true)

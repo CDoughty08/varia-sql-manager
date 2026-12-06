@@ -144,6 +144,7 @@ export default function DataFlowView({
   activeTaskId,
   onSelectTask,
   heatMapMetrics: heatMapMetricsProp,
+  portabilityTiers: portabilityTiersProp,
   focusComponentId,
   focusComponentSeq
 }: SsisDataFlowSlotProps) {
@@ -172,6 +173,7 @@ export default function DataFlowView({
   const perfSnapshot = studioState.perfByPackage[packageGraph.packageId] ?? null
   const heatMapEnabled = studioState.heatMapEnabledByPackage[packageGraph.packageId] === true
   const heatMapMetrics = heatMapMetricsProp ?? (heatMapEnabled && perfSnapshot ? perfSnapshot.heatMapByNodeId : undefined)
+  const portabilityTiers = portabilityTiersProp ?? studioState.portabilityByPackage[packageGraph.packageId]?.report?.nodeTiers
 
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState('')
@@ -1304,6 +1306,7 @@ export default function DataFlowView({
     pathRowCounts,
     attachedViewerPathIds,
     heatMapMetrics,
+    portabilityTiers,
     resolveComponentIcon,
     interactionMode,
     handleCommitDrag,
@@ -1323,6 +1326,7 @@ export default function DataFlowView({
     pathRowCounts,
     attachedViewerPathIds,
     heatMapMetrics,
+    portabilityTiers,
     resolveComponentIcon,
     interactionMode,
     handleCommitDrag,
@@ -1408,6 +1412,7 @@ export default function DataFlowView({
           pathRowCounts: cur.pathRowCounts,
           attachedViewerPathIds: cur.attachedViewerPathIds,
           heatMapMetrics: cur.heatMapMetrics,
+          portabilityTiers: cur.portabilityTiers,
           resolveComponentIcon: cur.resolveComponentIcon,
           onSelectComponents: ids => {
             setSelectedComponents(ids)
@@ -1470,9 +1475,10 @@ export default function DataFlowView({
       resolveComponentIcon,
       attachedViewerPathIds,
       undefined,
-      heatMapMetrics
+      heatMapMetrics,
+      portabilityTiers
     )
-  }, [scene, selectedComponents, selectedPaths, activeTrace, activeLineageId, interactionMode, pathRowCounts, resolveComponentIcon, attachedViewerPathIds, heatMapMetrics])
+  }, [scene, selectedComponents, selectedPaths, activeTrace, activeLineageId, interactionMode, pathRowCounts, resolveComponentIcon, attachedViewerPathIds, heatMapMetrics, portabilityTiers])
 
   useEffect(() => {
     if (!focusComponentId || !focusComponentSeq) return
@@ -1848,6 +1854,28 @@ export default function DataFlowView({
             <span>Rename</span>
           </button>
         </>}
+        <button
+          type="button"
+          className="ui-button"
+          data-control-variant="secondary"
+          disabled={!workspaceTrusted || studioState.busy || !taskMeta}
+          title={workspaceTrusted ? 'Inspect and edit custom component properties with Monaco (Tier 1 headless reflection)' : 'Trust this workspace folder before inspecting extensions'}
+          onClick={() => {
+            if (!taskMeta) return
+            void ssisStudio.openRemoteExtensionEditor({
+              packageId: packageGraph.packageId,
+              targetKind: 'component',
+              taskId: taskMeta.taskId,
+              taskRefId: taskMeta.taskRefId,
+              taskName: taskMeta.taskName,
+              componentId: selectedSingleComp.id,
+              componentName: selectedSingleComp.name
+            }).catch(() => {})
+          }}
+        >
+          <Icon name="code" />
+          <span>Edit Extension Properties…</span>
+        </button>
         <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => openRefreshDrawer(selectedSingleComp.id)}>
           <Icon name={workspaceTrusted ? 'refresh' : 'lock'} />
           <span>Refresh Metadata</span>

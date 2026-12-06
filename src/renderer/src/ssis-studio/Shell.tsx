@@ -25,6 +25,10 @@ import SsisSearchDock from './SsisSearchDock'
 import { getSsisCanvasController } from './canvas/canvas-registry'
 import type { PackageSubTab, SsisPackageNavigationRequest } from './canvas/PackageDesignerTab'
 import VaultModal from './VaultModal'
+import RemoteHostsModal from './RemoteHostsModal'
+import PluginManagerModal from './PluginManagerModal'
+import RemoteExtensionEditorModal from './RemoteExtensionEditorModal'
+import RemoteWinFormsModal from './RemoteWinFormsModal'
 import WinFormsOverlay from './WinFormsOverlay'
 import DeployModal from './DeployModal'
 import ImportSsisdbModal from './ImportSsisdbModal'
@@ -185,6 +189,14 @@ function SsisWorkspaceOverview() {
           <button type="button" className="ui-button" data-control-variant="secondary" onClick={shell.manageVault}>
             <Icon name="key" />
             <span>Saved Passwords</span>
+          </button>
+          <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => ssisStudio.openRemoteHostsModal()}>
+            <Icon name="remote" />
+            <span>Remote Execution Hosts…</span>
+          </button>
+          <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => ssisStudio.openPluginsModal()}>
+            <Icon name="package" />
+            <span>Plugins…</span>
           </button>
           <button type="button" className="ui-button" data-control-variant="secondary" disabled={state.busy} onClick={shell.closeSolution}>
             <Icon name="close" />
@@ -1540,6 +1552,47 @@ export default function SsisStudioShell({
         onPreviewReapply={input => ssisStudio.previewBlueprintReapply(input)}
         onReapply={input => ssisStudio.reapplyBlueprint(input)}
         onClose={() => ssisStudio.closeBlueprintUpdateModal()}
+      />}
+      {studioState.remoteHostsModalOpen && <RemoteHostsModal
+        snapshot={studioState.remoteHosts}
+        busy={studioState.busy}
+        onRefresh={() => ssisStudio.refreshRemoteHosts().then(() => {})}
+        onPair={input => ssisStudio.pairRemoteHost(input)}
+        onTest={hostId => ssisStudio.testRemoteHost(hostId)}
+        onProbe={hostId => ssisStudio.probeRemoteHost(hostId)}
+        onRenew={hostId => ssisStudio.renewRemoteHostCert(hostId)}
+        onRemove={hostId => ssisStudio.removeRemoteHost(hostId)}
+        onClose={() => ssisStudio.closeRemoteHostsModal()}
+      />}
+      {studioState.pluginsModalOpen && <PluginManagerModal
+        snapshot={studioState.plugins}
+        busy={studioState.busy}
+        onRefresh={() => ssisStudio.refreshPlugins({ throwOnError: true }).then(() => {})}
+        onInstall={input => ssisStudio.installPlugin(input)}
+        onPin={input => ssisStudio.pinPlugin(input)}
+        onRemove={input => ssisStudio.removePlugin(input)}
+        onProbeTools={input => ssisStudio.probePluginTools(input)}
+        onTrustWorkspace={() => {
+          void ssisStudio.trustWorkspace().then(() => ssisStudio.refreshPlugins())
+        }}
+        onClose={() => ssisStudio.closePluginsModal()}
+      />}
+      {studioState.remoteExtensionEditor && <RemoteExtensionEditorModal
+        key={`${studioState.remoteExtensionEditor.data.targetId}:${studioState.remoteExtensionEditor.data.inspect.targetKind}:${studioState.remoteExtensionEditor.data.inspect.targetName}`}
+        data={studioState.remoteExtensionEditor.data}
+        busy={studioState.busy}
+        onApply={updates => ssisStudio.applyRemoteExtensionUpdates(updates)}
+        onOpenNativeWinForms={mode => { void ssisStudio.openRemoteWinFormsFromExtension(mode) }}
+        onClose={() => ssisStudio.closeRemoteExtensionEditor()}
+      />}
+      {studioState.remoteWinFormsSession && <RemoteWinFormsModal
+        session={studioState.remoteWinFormsSession}
+        onSendInput={cmd => ssisStudio.sendRemoteWinFormsInput(cmd)}
+        onClipboard={input => ssisStudio.remoteWinFormsClipboard(input)}
+        onResize={input => ssisStudio.resizeRemoteWinForms(input)}
+        onSwitchMode={mode => { void ssisStudio.switchRemoteWinFormsMode(mode) }}
+        onCancel={() => ssisStudio.cancelRemoteWinFormsSession()}
+        onClose={() => ssisStudio.closeRemoteWinFormsModal()}
       />}
     </div>
   </SsisShellContext.Provider>

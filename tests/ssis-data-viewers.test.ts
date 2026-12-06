@@ -41,7 +41,13 @@ function fakeSsisHostProcess() {
 describe('PR 7B — Interactive Live Data Viewers', () => {
   it('zeroes BOTH active and late abandoned FrameKind.EVENT bodies for ssisHost.exec.run without altering ssisHostSensitiveResponseMethods', async () => {
     expect(ssisHostMethodPolicies['ssisHost.exec.run'].sensitiveEvents).toBe(true)
-    expect([...ssisHostSensitiveResponseMethods].sort()).toEqual(['ssisHost.dpapi.unprotect', 'ssisHost.winforms.open'])
+    expect([...ssisHostSensitiveResponseMethods].sort()).toEqual([
+      'ssisHost.dpapi.unprotect',
+      'ssisHost.extensions.applyAndValidate',
+      'ssisHost.extensions.inspect',
+      'ssisHost.winforms.clipboard',
+      'ssisHost.winforms.open'
+    ])
 
     const proc = fakeSsisHostProcess()
     const parser = new FrameParser({ maxBody: 4 * 1024 * 1024, direction: 'toBackend' })

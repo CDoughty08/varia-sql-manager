@@ -1,0 +1,41 @@
+<Project>
+  <!-- Builds the 6 clean-room [assembly: TypeForwardedTo(...)] shim assemblies without adding them
+       to the consuming project's root output directory or .deps.json, and stages them strictly into
+       a private dts-facade/ subfolder for PluginAlc isolation. -->
+  <ItemGroup>
+    <_DtsFacadeShimProject Include="$(MSBuildThisFileDirectory)Shims/Microsoft.SqlServer.ManagedDTS/Microsoft.SqlServer.ManagedDTS.csproj" />
+    <_DtsFacadeShimProject Include="$(MSBuildThisFileDirectory)Shims/Microsoft.SqlServer.PipelineHost/Microsoft.SqlServer.PipelineHost.csproj" />
+    <_DtsFacadeShimProject Include="$(MSBuildThisFileDirectory)Shims/Microsoft.SqlServer.DTSPipelineWrap/Microsoft.SqlServer.DTSPipelineWrap.csproj" />
+    <_DtsFacadeShimProject Include="$(MSBuildThisFileDirectory)Shims/Microsoft.SqlServer.DTSRuntimeWrap/Microsoft.SqlServer.DTSRuntimeWrap.csproj" />
+    <_DtsFacadeShimProject Include="$(MSBuildThisFileDirectory)Shims/Microsoft.SqlServer.ScriptTask/Microsoft.SqlServer.ScriptTask.csproj" />
+    <_DtsFacadeShimProject Include="$(MSBuildThisFileDirectory)Shims/Microsoft.SqlServer.TxScript/Microsoft.SqlServer.TxScript.csproj" />
+
+    <ProjectReference Include="@(_DtsFacadeShimProject)"
+                      ReferenceOutputAssembly="false"
+                      Private="false"
+                      PrivateAssets="all"
+                      ExcludeAssets="all"
+                      GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained" />
+  </ItemGroup>
+
+  <Target Name="_CollectDtsFacadeShimOutputs">
+    <ItemGroup>
+      <_DtsFacadeShimDll Include="$(MSBuildThisFileDirectory)Shims/Microsoft.SqlServer.ManagedDTS/bin/$(Configuration)/$(VariaNetTargetFramework)/Microsoft.SqlServer.ManagedDTS.dll" />
+      <_DtsFacadeShimDll Include="$(MSBuildThisFileDirectory)Shims/Microsoft.SqlServer.PipelineHost/bin/$(Configuration)/$(VariaNetTargetFramework)/Microsoft.SqlServer.PipelineHost.dll" />
+      <_DtsFacadeShimDll Include="$(MSBuildThisFileDirectory)Shims/Microsoft.SqlServer.DTSPipelineWrap/bin/$(Configuration)/$(VariaNetTargetFramework)/Microsoft.SqlServer.DTSPipelineWrap.dll" />
+      <_DtsFacadeShimDll Include="$(MSBuildThisFileDirectory)Shims/Microsoft.SqlServer.DTSRuntimeWrap/bin/$(Configuration)/$(VariaNetTargetFramework)/Microsoft.SqlServer.DTSRuntimeWrap.dll" />
+      <_DtsFacadeShimDll Include="$(MSBuildThisFileDirectory)Shims/Microsoft.SqlServer.ScriptTask/bin/$(Configuration)/$(VariaNetTargetFramework)/Microsoft.SqlServer.ScriptTask.dll" />
+      <_DtsFacadeShimDll Include="$(MSBuildThisFileDirectory)Shims/Microsoft.SqlServer.TxScript/bin/$(Configuration)/$(VariaNetTargetFramework)/Microsoft.SqlServer.TxScript.dll" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="CopyDtsFacadeShimsToOutput" AfterTargets="Build" DependsOnTargets="_CollectDtsFacadeShimOutputs">
+    <MakeDir Directories="$(OutDir)dts-facade" />
+    <Copy SourceFiles="@(_DtsFacadeShimDll)" DestinationFolder="$(OutDir)dts-facade" SkipUnchangedFiles="true" />
+  </Target>
+
+  <Target Name="CopyDtsFacadeShimsToPublish" AfterTargets="Publish" DependsOnTargets="_CollectDtsFacadeShimOutputs" Condition="'$(PublishDir)' != ''">
+    <MakeDir Directories="$(PublishDir)dts-facade" />
+    <Copy SourceFiles="@(_DtsFacadeShimDll)" DestinationFolder="$(PublishDir)dts-facade" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

@@ -695,15 +695,18 @@ internal sealed class ValidateHandler : ISsisHostHandler
     private readonly StageStore stageStore;
     private readonly RuntimeAssemblyLoader runtimeLoader;
     private readonly DynamicAdapterEmitter adapterEmitter;
+    private readonly RemoteHostPolicyOptions? remotePolicy;
 
     public ValidateHandler(
         StageStore stageStore,
         RuntimeAssemblyLoader runtimeLoader,
-        DynamicAdapterEmitter adapterEmitter)
+        DynamicAdapterEmitter adapterEmitter,
+        RemoteHostPolicyOptions? remotePolicy = null)
     {
         this.stageStore = stageStore ?? throw new ArgumentNullException(nameof(stageStore));
         this.runtimeLoader = runtimeLoader ?? throw new ArgumentNullException(nameof(runtimeLoader));
         this.adapterEmitter = adapterEmitter ?? throw new ArgumentNullException(nameof(adapterEmitter));
+        this.remotePolicy = remotePolicy;
     }
 
     public string Method => MethodName;
@@ -781,6 +784,8 @@ internal sealed class ValidateHandler : ISsisHostHandler
 
             context.Token.ThrowIfCancellationRequested();
 
+            var effectivePolicy = remotePolicy ?? RemoteHostPolicyOptions.FromEnvironment();
+
             string? standaloneXml = null;
             if (kind == "package")
             {
@@ -790,11 +795,19 @@ internal sealed class ValidateHandler : ISsisHostHandler
 
                 // Fail closed on UserKey (1/4) or locked password-protected standalone packages.
                 MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(standaloneXml, packagePassword);
+
+                // H3: Enforce remote-host AllowedRoots & AllowExecuteProcess before loading ManagedDTS.
+                RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(standaloneXml, effectivePolicy);
             }
             else
             {
                 // Defense-in-depth fail-closed DPAPI UserKey (1/4) validation on .ispac @Project.manifest & target .dtsx.
                 ValidateProjectArchiveEncryptionFailClosed(ownedBytes, ownedLength, packageEntryName!, packagePassword);
+
+                if (effectivePolicy.RemoteHostPolicyActive)
+                {
+                    RemoteHostPolicyGuard.ValidateProjectArchiveForPolicy(ownedBytes, ownedLength, effectivePolicy);
+                }
             }
 
             // Load ManagedDTS runtime assembly for targetBand (zero compile-time Microsoft.SqlServer.* refs).
@@ -847,6 +860,7 @@ internal sealed class ValidateHandler : ISsisHostHandler
                 eventsProxy,
                 collector,
                 secrets,
+                effectivePolicy,
                 context.Token)).ConfigureAwait(false);
 
             var snapshot = collector.Snapshot();
@@ -1094,6 +1108,7 @@ internal sealed class ValidateHandler : ISsisHostHandler
         object? eventsProxy,
         ValidationEventsCollector collector,
         IReadOnlyList<string> secrets,
+        RemoteHostPolicyOptions effectivePolicy,
         CancellationToken token)
     {
         object? loadedProject = null;
@@ -1123,6 +1138,9 @@ internal sealed class ValidateHandler : ISsisHostHandler
                     return ("failed", "ManagedDTS could not load package XML in memory.", "SSIS_RUNTIME_ERROR");
             }
 
+            // H3: Post-load / post-decrypt runtime inspection before Validate() opens connections.
+            RemoteHostPolicyGuard.ValidateLoadedManagedDtsPackage(loadedPackage, effectivePolicy);
+
             if (token.IsCancellationRequested)
                 return ("cancelled", "SSIS package validation was cancelled before starting.", null);
 
@@ -1146,6 +1164,10 @@ internal sealed class ValidateHandler : ISsisHostHandler
             if (inner is OperationCanceledException || token.IsCancellationRequested)
                 return ("cancelled", "SSIS package validation was cancelled.", null);
             return ("failed", DtsLoadErrorFormatter.FormatLoadFailureSummary(inner, collector.GetErrorDiagnostics(), secrets), "VALIDATION_FAILED");
+        }
+        catch (RequestException)
+        {
+            throw;
         }
         catch (OperationCanceledException)
         {

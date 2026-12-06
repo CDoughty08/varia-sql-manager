@@ -1,5 +1,6 @@
 /** Types for the NuGet dependency audit (scripts/audit-nuget.mjs). */
 export const nugetProjects: string[]
+export const nugetRestoreTargets: string[]
 export const attemptBudgetSeconds: number
 export const retryAfterSeconds: number[]
 export interface NugetAdvisoryEntry {

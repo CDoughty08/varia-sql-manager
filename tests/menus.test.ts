@@ -44,7 +44,7 @@ describe('menu model', () => {
       expect(raw('query', platform)).toEqual(outline('query', platform))
       expect(outline('query.connection', platform)).toEqual(['connection.connect@query.connection', 'query.disconnect', 'query.disconnectAll', 'connection.reconnect@query.connection', '-', 'query.changeConnection', 'connection.environment'])
       expect(outline('theme', platform)).toEqual(['preferences.colorTheme'])
-      expect(outline('tools', platform)).toEqual(['preferences.options', '-', 'ssisStudio.manageVault'])
+      expect(outline('tools', platform)).toEqual(['preferences.options', '-', 'ssisStudio.manageVault', 'ssisStudio.manageRemoteHosts'])
     }
     expect(buildMenuModel('file', 'win32').at(-1)).toMatchObject({ id: 'window.close', title: 'Exit', role: 'quit', accelerator: 'Alt+F4' })
     expect(buildMenuModel('file', 'linux').at(-1)).toMatchObject({ id: 'window.close', title: 'Quit', role: 'quit', accelerator: 'Ctrl+Q' })

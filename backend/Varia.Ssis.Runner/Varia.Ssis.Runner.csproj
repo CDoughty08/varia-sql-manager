@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>$(VariaNetTargetFramework)</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <!-- The release RIDs (release.yml), matching Varia.Backend and Varia.Ssis.ScriptLangHost so locked RID publishes stay in sync. -->
+    <RuntimeIdentifiers>win-x64;linux-x64;osx-arm64</RuntimeIdentifiers>
+    <!-- RID-conditional pack suppression so plain restores avoid downloading foreign runtime packs while RID-specific
+         self-contained publishes never fail with NETSDK1082. -->
+    <EnableRuntimePackDownload Condition="'$(RuntimeIdentifier)' == ''">false</EnableRuntimePackDownload>
+    <EnableAppHostPackDownload Condition="'$(RuntimeIdentifier)' == ''">false</EnableAppHostPackDownload>
+    <!-- IL-only: matches Varia.Ssis.ScriptLangHost and prevents R2R crossgen bloat / shared-project obj races. -->
+    <PublishReadyToRun>false</PublishReadyToRun>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <!-- NO InternalsVisibleTo("Varia.Backend.Tests"): source-linked Protocol files stay internal while the runner
+       types are public, avoiding CS0433 ambiguity in Varia.Backend.Tests. ZERO Roslyn dependencies. -->
+  <ItemGroup>
+    <Compile Include="../Varia.Backend/Protocol/Frames.cs" Link="Protocol/Frames.cs" />
+    <Compile Include="../Varia.Backend/Protocol/MsgPack.cs" Link="Protocol/MsgPack.cs" />
+    <Compile Include="../Varia.Backend/Protocol/JsonBridge.cs" Link="Protocol/JsonBridge.cs" />
+    <Compile Include="../Varia.Backend/Protocol/Outbound.cs" Link="Protocol/Outbound.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Varia.Ssis.Core/Varia.Ssis.Core.csproj" />
+    <ProjectReference Include="../Varia.Ssis.Engine/Varia.Ssis.Engine.csproj" />
+    <ProjectReference Include="../Varia.Ssis.ScriptSdk/Varia.Ssis.ScriptSdk.csproj" />
+  </ItemGroup>
+  <Import Project="../Varia.Ssis.Engine.DtsFacade/DtsFacadeShims.targets" />
+</Project>

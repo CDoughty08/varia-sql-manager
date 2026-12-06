@@ -10,6 +10,7 @@ import {
 } from '../../../../shared/ssis-studio/blueprints'
 import type { SsisNodeExecutionStatus } from '../../../../shared/ssis-studio/execution'
 import type { SsisNodeHeatMetric } from '../../../../shared/ssis-studio/perf'
+import type { SsisPortabilityTier } from '../../../../shared/ssis-studio/portability'
 import { useServiceSnapshot, useWorkbench } from '../../core/WorkbenchContext'
 import Icon from '../../Icon'
 import type { SsisCanvasTarget } from '../../menus/targets'
@@ -50,6 +51,7 @@ export interface ControlFlowCanvasViewProps {
   readonly selectedConstraints: ReadonlySet<string>
   readonly nodeExecutionStatuses?: Readonly<Record<string, SsisNodeExecutionStatus>>
   readonly heatMapMetrics?: Readonly<Record<string, SsisNodeHeatMetric>>
+  readonly portabilityTiers?: Readonly<Record<string, SsisPortabilityTier>>
   readonly resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined
   readonly interactionMode: 'select' | 'pan'
   readonly showMinimap: boolean
@@ -114,6 +116,7 @@ export default function ControlFlowCanvasView({
   selectedConstraints,
   nodeExecutionStatuses,
   heatMapMetrics,
+  portabilityTiers,
   resolveTaskIcon,
   interactionMode,
   showMinimap,
@@ -166,6 +169,7 @@ export default function ControlFlowCanvasView({
     selectedConstraints,
     nodeExecutionStatuses,
     heatMapMetrics,
+    portabilityTiers,
     resolveTaskIcon,
     interactionMode,
     onSelectNodes,
@@ -184,6 +188,7 @@ export default function ControlFlowCanvasView({
     selectedConstraints,
     nodeExecutionStatuses,
     heatMapMetrics,
+    portabilityTiers,
     resolveTaskIcon,
     interactionMode,
     onSelectNodes,
@@ -303,6 +308,7 @@ export default function ControlFlowCanvasView({
         selectedConstraints: cur.selectedConstraints,
         nodeExecutionStatuses: cur.nodeExecutionStatuses,
         heatMapMetrics: cur.heatMapMetrics,
+        portabilityTiers: cur.portabilityTiers,
         resolveTaskIcon: cur.resolveTaskIcon,
         ...(initialCamera ? { camera: initialCamera } : {}),
         interactionMode: cur.interactionMode,
@@ -339,8 +345,8 @@ export default function ControlFlowCanvasView({
   }, [scopeKey, retryCount, platform])
 
   useEffect(() => {
-    engineRef.current?.update(scene, selectedNodes, selectedConstraints, interactionMode, nodeExecutionStatuses, resolveTaskIcon, undefined, heatMapMetrics)
-  }, [scene, selectedNodes, selectedConstraints, interactionMode, nodeExecutionStatuses, resolveTaskIcon, heatMapMetrics])
+    engineRef.current?.update(scene, selectedNodes, selectedConstraints, interactionMode, nodeExecutionStatuses, resolveTaskIcon, undefined, heatMapMetrics, portabilityTiers)
+  }, [scene, selectedNodes, selectedConstraints, interactionMode, nodeExecutionStatuses, resolveTaskIcon, heatMapMetrics, portabilityTiers])
 
   useEffect(() => {
     engineRef.current?.colors(palette)

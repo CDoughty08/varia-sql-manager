@@ -12,6 +12,12 @@ public sealed record SsisVariableRefNode(
     int Start,
     int Length) : SsisExprNode(Start, Length);
 
+public sealed record SsisLineageRefNode(
+    string RawToken,
+    string LineageId,
+    int Start,
+    int Length) : SsisExprNode(Start, Length);
+
 public sealed record SsisUnaryNode(
     string Operator,
     SsisExprNode Operand,
@@ -35,6 +41,12 @@ public sealed record SsisConditionalNode(
     SsisExprNode Condition,
     SsisExprNode WhenTrue,
     SsisExprNode WhenFalse,
+    int Start,
+    int Length) : SsisExprNode(Start, Length);
+
+public sealed record SsisAssignmentNode(
+    SsisVariableRefNode Target,
+    SsisExprNode Value,
     int Start,
     int Length) : SsisExprNode(Start, Length);
 

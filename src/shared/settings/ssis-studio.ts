@@ -6,7 +6,7 @@ import type { SettingDef } from './types'
  */
 export const ssisStudioSettings = [
   {
-    key: 'ssisStudio.enabled', page: 'integrationServices', group: 'SSIS Studio', label: 'Enable SSIS Studio workspace', type: 'boolean', default: true, varia: true,
+    key: 'ssisStudio.enabled', page: 'integrationServices.general', group: 'SSIS Studio', label: 'Enable SSIS Studio workspace', type: 'boolean', default: true, varia: true,
     keywords: ['ssis', 'studio', 'workspace', 'switcher', 'dtsx', 'dtproj', 'ispac', 'etl'],
     description: 'Shows the SQL Workbench and SSIS Studio workspace switcher in the title bar so you can design, script, build, and deploy Integration Services solutions alongside live SQL connections.'
   }

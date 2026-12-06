@@ -94,11 +94,16 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
 
     private readonly StageStore stageStore;
     private readonly RuntimeAssemblyLoader? runtimeLoader;
+    private readonly RemoteHostPolicyOptions? remotePolicy;
 
-    public MetadataRefreshHandler(StageStore stageStore, RuntimeAssemblyLoader? runtimeLoader = null)
+    public MetadataRefreshHandler(
+        StageStore stageStore,
+        RuntimeAssemblyLoader? runtimeLoader = null,
+        RemoteHostPolicyOptions? remotePolicy = null)
     {
         this.stageStore = stageStore ?? throw new ArgumentNullException(nameof(stageStore));
         this.runtimeLoader = runtimeLoader;
+        this.remotePolicy = remotePolicy;
     }
 
     public string Method => MethodName;
@@ -176,6 +181,10 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
             // Fail closed on UserKey or locked password-encrypted packages before invoking ManagedDTS.
             ValidatePackageEncryptionFailClosed(packageXml, packagePassword);
 
+            // H3: Enforce remote-host AllowedRoots & AllowExecuteProcess before invoking ManagedDTS.
+            var effectivePolicy = remotePolicy ?? RemoteHostPolicyOptions.FromEnvironment();
+            RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(packageXml, effectivePolicy);
+
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(context.Token);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
             var outcome = await RunBoundedRefreshAsync(
@@ -184,6 +193,7 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
                 componentId,
                 packagePassword,
                 targetBand,
+                effectivePolicy,
                 sw,
                 timeoutCts.Token).ConfigureAwait(false);
 
@@ -315,6 +325,7 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
         string? componentId,
         string? packagePassword,
         string targetBand,
+        RemoteHostPolicyOptions effectivePolicy,
         Stopwatch sw,
         CancellationToken token)
     {
@@ -328,7 +339,7 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
                 code: "SSIS_RUNTIME_MISSING");
         }
 
-        var workTask = Task.Run(() => ExecuteReflectionRefresh(packageXml, taskId, componentId, packagePassword, targetBand, sw));
+        var workTask = Task.Run(() => ExecuteReflectionRefresh(packageXml, taskId, componentId, packagePassword, targetBand, effectivePolicy, sw));
         var cancelTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var reg = token.Register(() => cancelTcs.TrySetResult(true));
         var completed = await Task.WhenAny(workTask, cancelTcs.Task).ConfigureAwait(false);
@@ -347,6 +358,7 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
         string? componentId,
         string? packagePassword,
         string targetBand,
+        RemoteHostPolicyOptions effectivePolicy,
         Stopwatch sw)
     {
         Assembly managedDts;
@@ -384,6 +396,9 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
             var package = ManagedDtsPackageLoader.TryLoadFromXml(managedDts, app, packageXml, packagePassword, eventsProxy: null);
             if (package is null)
                 return new HostMetadataRefreshOutcome(false, "failed", sw.ElapsedMilliseconds, "ManagedDTS could not load package XML in memory.", code: "SSIS_RUNTIME_ERROR");
+
+            // H3: Post-load / post-decrypt runtime inspection before AcquireConnections / ReinitializeMetaData!
+            RemoteHostPolicyGuard.ValidateLoadedManagedDtsPackage(package, effectivePolicy);
 
             var pipelineWrap = DtsPipelineComReflector.TryLoadPipelineWrap(targetBand);
             try
@@ -458,6 +473,10 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
                     try { disp.Dispose(); } catch { }
                 }
             }
+        }
+        catch (RequestException)
+        {
+            throw;
         }
         catch (TargetInvocationException tie)
         {

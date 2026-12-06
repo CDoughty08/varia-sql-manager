@@ -1,3 +1,31 @@
+import {
+  emptyPluginsSnapshot,
+  type SsisPluginEntry,
+  type SsisPluginsInstallInput,
+  type SsisPluginsPinInput,
+  type SsisPluginsProbeToolsInput,
+  type SsisPluginsRemoveInput,
+  type SsisPluginsSnapshot
+} from '../../../shared/ssis-studio/plugins'
+import type {
+  SsisRemoteExtApplyInput,
+  SsisRemoteExtInspectInput,
+  SsisRemoteExtensionInspectResponse,
+  SsisRemoteHostPairInput,
+  SsisRemoteHostProfileView,
+  SsisRemoteHostsSnapshot,
+  SsisRemoteHostTestResult
+} from '../../../shared/ssis-studio/remote-hosts'
+import type { SsisRemoteWinFormsMode } from '../../../shared/ssis-studio/portability'
+import type {
+  SsisRemoteWinFormsClipboardInput,
+  SsisRemoteWinFormsClipboardResult,
+  SsisRemoteWinFormsInputCommand,
+  SsisRemoteWinFormsInputResult,
+  SsisRemoteWinFormsResizeInput,
+  SsisRemoteWinFormsResizeResult
+} from '../../../shared/ssis-studio/remote-winforms'
+import { applyRemoteWinFormsEvent, type RemoteWinFormsSessionView } from './RemoteWinFormsModal'
 import type { ApiResult, SsisStudioApi, VariaApi } from '../../../shared/contracts'
 import type {
   SsisCreateProjectInput,
@@ -178,6 +206,14 @@ import {
   buildSsisDbPerfSnapshot,
   ssisPerfLimits
 } from '../../../shared/ssis-studio/perf'
+import type {
+  SsisExecutionTargetsSnapshot,
+  SsisPortabilityReport,
+  SsisTierBMigrationApplyInput,
+  SsisTierBMigrationApplyResult,
+  SsisTierBMigrationPreview,
+  SsisTierBMigrationPreviewInput
+} from '../../../shared/ssis-studio/portability'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore, WorkbenchEvent } from '../core/types'
 import type { SsisDirtyCloseGuard, SsisDirtyDocument } from '../services/files'
@@ -241,6 +277,13 @@ export interface SsisPackageDiagnosticsState {
   readonly validateRanAt?: string
 }
 
+export interface SsisPackagePortabilityState {
+  readonly packageId: string
+  readonly report: SsisPortabilityReport | null
+  readonly loading: boolean
+  readonly error?: string
+}
+
 export interface SsisStudioSnapshot {
   readonly workspace: SsisWorkspaceSnapshot
   readonly recent: readonly SsisRecentView[]
@@ -252,6 +295,15 @@ export interface SsisStudioSnapshot {
   readonly selectedNodeKey: string | null
   readonly unlockModalProjectId: string | null
   readonly vaultModalOpen: boolean
+  readonly remoteHostsModalOpen: boolean
+  readonly remoteHosts: SsisRemoteHostsSnapshot
+  readonly pluginsModalOpen: boolean
+  readonly plugins: SsisPluginsSnapshot
+  readonly remoteExtensionEditor: {
+    readonly input: SsisRemoteExtInspectInput
+    readonly data: SsisRemoteExtensionInspectResponse
+  } | null
+  readonly remoteWinFormsSession: RemoteWinFormsSessionView | null
   readonly newProjectModalOpen: boolean
   readonly newProjectMode: 'newSolution' | 'addToSolution'
   readonly dirtyDocuments: readonly SsisDirtyDocument[]
@@ -278,6 +330,8 @@ export interface SsisStudioSnapshot {
   readonly attachedViewersByPackage: Readonly<Record<string, readonly SsisDataViewerAttachSpec[]>>
   readonly liveViewersByPackage: Readonly<Record<string, Readonly<Record<string, SsisLiveDataViewerState>>>>
   readonly diagnosticsByPackage: Readonly<Record<string, SsisPackageDiagnosticsState>>
+  readonly executionTargets: SsisExecutionTargetsSnapshot | null
+  readonly portabilityByPackage: Readonly<Record<string, SsisPackagePortabilityState>>
   readonly deployModalOpen: boolean
   readonly deployModalProjectId: string | null
   readonly importModalOpen: boolean
@@ -329,6 +383,7 @@ export function emptySsisWorkspace(platform: string = 'win32'): SsisWorkspaceSna
 }
 
 const emptyVault: SsisVaultListResult = { available: false, entries: [] }
+const emptyRemoteHosts: SsisRemoteHostsSnapshot = { hosts: [], secretStorageAvailable: true }
 
 type SsisStudioConfirmApi = Pick<VariaApi, 'confirmClose'> & { readonly ssisStudio?: SsisStudioApi; readonly platform?: string }
 
@@ -360,6 +415,7 @@ interface MutableLiveSpan {
   durationMs: number | null
   readonly iterationIndex: number
   rowsProcessed: number | null
+  hostOrigin: string | null
 }
 
 interface LivePerfRunTracker {
@@ -466,6 +522,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   private openingScriptKey: string | null = null
   private readonly lintGenByPackage = new Map<string, number>()
   private readonly validateGenByPackage = new Map<string, number>()
+  private readonly portabilityGenByPackage = new Map<string, number>()
   private readonly packageNodeMetaByPackage = new Map<string, ReadonlyMap<string, LiveNodeMeta>>()
   private readonly livePerfRunsByPackage = new Map<string, LivePerfRunTracker>()
   private readonly unsubscribers: (() => void)[] = []
@@ -508,6 +565,12 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       selectedNodeKey: null,
       unlockModalProjectId: null,
       vaultModalOpen: false,
+      remoteHostsModalOpen: false,
+      remoteHosts: emptyRemoteHosts,
+      pluginsModalOpen: false,
+      plugins: emptyPluginsSnapshot,
+      remoteExtensionEditor: null,
+      remoteWinFormsSession: null,
       newProjectModalOpen: false,
       newProjectMode: 'newSolution',
       dirtyDocuments: [],
@@ -534,6 +597,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       attachedViewersByPackage: {},
       liveViewersByPackage: {},
       diagnosticsByPackage: {},
+      executionTargets: null,
+      portabilityByPackage: {},
       deployModalOpen: false,
       deployModalProjectId: null,
       importModalOpen: false,
@@ -587,7 +652,29 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
           this.applyExecutionEvent(event)
         }))
       }
+      if (ssis.onExecutionTargetsChanged) {
+        this.unsubscribers.push(ssis.onExecutionTargetsChanged(executionTargets => {
+          if (this.disposed) return
+          this.patch({ executionTargets })
+        }))
+      }
+      if (ssis.onRemoteHostsChanged) {
+        this.unsubscribers.push(ssis.onRemoteHostsChanged(remoteHosts => {
+          if (this.disposed) return
+          this.patch({ remoteHosts })
+        }))
+      }
+      if (ssis.onRemoteWinFormsEvent) {
+        this.unsubscribers.push(ssis.onRemoteWinFormsEvent(event => {
+          if (this.disposed) return
+          const cur = this.getSnapshot().remoteWinFormsSession
+          if (!cur) return
+          this.patch({ remoteWinFormsSession: applyRemoteWinFormsEvent(cur, event) })
+        }))
+      }
       void this.hydrate()
+      void this.refreshExecutionTargets()
+      void this.refreshRemoteHosts()
     }
   }
 
@@ -708,6 +795,27 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         if (diagnosticsChanged) nextDiagnostics = prunedDiag
       }
     }
+    let nextPortability = current.portabilityByPackage
+    let portabilityChanged = false
+    if (workspaceCleared) {
+      this.portabilityGenByPackage.clear()
+      if (Object.keys(current.portabilityByPackage).length > 0) {
+        nextPortability = {}
+        portabilityChanged = true
+      }
+    } else {
+      for (const pkgId of [...this.portabilityGenByPackage.keys()]) {
+        if (!validPackageIds.has(pkgId)) this.portabilityGenByPackage.delete(pkgId)
+      }
+      if (Object.keys(current.portabilityByPackage).length > 0) {
+        const prunedPort: Record<string, SsisPackagePortabilityState> = {}
+        for (const [pkgId, entry] of Object.entries(current.portabilityByPackage)) {
+          if (validPackageIds.has(pkgId)) prunedPort[pkgId] = entry
+          else portabilityChanged = true
+        }
+        if (portabilityChanged) nextPortability = prunedPort
+      }
+    }
     let nextPerf = current.perfByPackage
     let perfChanged = false
     let nextHeatMap = current.heatMapEnabledByPackage
@@ -761,6 +869,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       ...(nextAttachedViewers !== current.attachedViewersByPackage ? { attachedViewersByPackage: nextAttachedViewers } : {}),
       ...(nextLiveViewers !== current.liveViewersByPackage ? { liveViewersByPackage: nextLiveViewers } : {}),
       ...(diagnosticsChanged ? { diagnosticsByPackage: nextDiagnostics } : {}),
+      ...(portabilityChanged ? { portabilityByPackage: nextPortability } : {}),
       ...(workspaceCleared ? {
         activeTab: 'overview',
         connectionsByProject: {},
@@ -1644,7 +1753,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       endedAtMs: s.endedAtMs,
       durationMs: s.durationMs,
       iterationIndex: s.iterationIndex,
-      rowsProcessed: s.rowsProcessed
+      rowsProcessed: s.rowsProcessed,
+      ...(s.hostOrigin ? { hostOrigin: s.hostOrigin } : {})
     }))
     return buildLiveLocalPerfSnapshot({
       packageId: tracker.packageId,
@@ -1679,6 +1789,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       maxEndMs: number
       totalDurationMs: number
       executionCount: number
+      hostOrigin?: string
     }>()
 
     for (const s of tracker.spans) {
@@ -1703,7 +1814,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         startedAtMs: start,
         endedAtMs: end,
         durationMs: dur,
-        iterationIndex: s.iterationIndex
+        iterationIndex: s.iterationIndex,
+        ...(s.hostOrigin ? { hostOrigin: s.hostOrigin } : {})
       })
       const key = s.nodeId.toLowerCase()
       const existing = aggByNode.get(key)
@@ -1719,13 +1831,15 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
           minStartMs: start,
           maxEndMs: end,
           totalDurationMs: dur,
-          executionCount: 1
+          executionCount: 1,
+          ...(s.hostOrigin ? { hostOrigin: s.hostOrigin } : {})
         })
       } else {
         if (start < existing.minStartMs) existing.minStartMs = start
         if (end > existing.maxEndMs) existing.maxEndMs = end
         existing.totalDurationMs += dur
         existing.executionCount += 1
+        if (s.hostOrigin && (!existing.hostOrigin || s.hostOrigin.startsWith('Remote:'))) existing.hostOrigin = s.hostOrigin
         if (finalStatus === 'failed') existing.status = 'failed'
         else if (existing.status !== 'failed') existing.status = finalStatus
       }
@@ -2097,7 +2211,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
               endedAtMs: null,
               durationMs: null,
               iterationIndex: iter,
-              rowsProcessed: null
+              rowsProcessed: null,
+              hostOrigin: u.hostOrigin ?? null
             }
             if (!stack) {
               stack = []
@@ -2123,6 +2238,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
                   : Math.max(popped.startedAtMs, nowRelMs)
               popped.endedAtMs = end
               popped.durationMs = u.durationMs !== undefined ? Math.max(0, Math.round(u.durationMs)) : Math.max(0, end - popped.startedAtMs)
+              if (u.hostOrigin) popped.hostOrigin = u.hostOrigin
             } else {
               // Sub-50ms task whose 'running' status was coalesced by Varia.SsisHost batching.
               const iter = (tracker.iterCountByNodeKey.get(nodeKey) ?? 0) + 1
@@ -2147,7 +2263,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
                 endedAtMs: Math.max(start, end),
                 durationMs: dur,
                 iterationIndex: iter,
-                rowsProcessed: null
+                rowsProcessed: null,
+                hostOrigin: u.hostOrigin ?? null
               }
               tracker.totalSpanCount += 1
               if (tracker.spans.length < ssisPerfLimits.maxSpans) {
@@ -3085,6 +3202,493 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       perfByPackage: nextPerf,
       heatMapEnabledByPackage: nextHeat
     })
+  }
+
+  async refreshExecutionTargets(forceRefresh = false): Promise<SsisExecutionTargetsSnapshot | null> {
+    const fn = this.api.ssisStudio?.listExecutionTargets
+    if (!fn || this.disposed) return null
+    try {
+      const res = await fn({ forceRefresh })
+      if (this.disposed || !res.ok) return null
+      this.patch({ executionTargets: res.value })
+      return res.value
+    } catch {
+      return null
+    }
+  }
+
+  async selectExecutionTarget(targetId: string): Promise<SsisExecutionTargetsSnapshot | null> {
+    const fn = this.api.ssisStudio?.selectExecutionTarget
+    if (!fn || this.disposed) return null
+    const snapshot = unwrap(await fn({ targetId }))
+    if (this.disposed) return snapshot
+    this.patch({ executionTargets: snapshot })
+    return snapshot
+  }
+
+  async analyzePortability(packageId: string, targetId?: string): Promise<SsisPortabilityReport | null> {
+    const fn = this.api.ssisStudio?.analyzePortability
+    if (!fn || this.disposed) return null
+    const gen = (this.portabilityGenByPackage.get(packageId) ?? 0) + 1
+    this.portabilityGenByPackage.set(packageId, gen)
+    const cur = this.getSnapshot()
+    const prev = cur.portabilityByPackage[packageId]
+    this.patch({
+      portabilityByPackage: {
+        ...cur.portabilityByPackage,
+        [packageId]: {
+          packageId,
+          report: prev?.report ?? null,
+          loading: true
+        }
+      }
+    })
+    try {
+      const res = await fn({ packageId, ...(targetId ? { targetId } : {}) })
+      if (this.disposed || this.portabilityGenByPackage.get(packageId) !== gen) return null
+      if (!res.ok) {
+        const latest = this.getSnapshot()
+        this.patch({
+          portabilityByPackage: {
+            ...latest.portabilityByPackage,
+            [packageId]: {
+              packageId,
+              report: latest.portabilityByPackage[packageId]?.report ?? null,
+              loading: false,
+              error: res.error
+            }
+          }
+        })
+        return null
+      }
+      const latest = this.getSnapshot()
+      this.patch({
+        portabilityByPackage: {
+          ...latest.portabilityByPackage,
+          [packageId]: {
+            packageId,
+            report: res.value,
+            loading: false
+          }
+        }
+      })
+      return res.value
+    } catch (error) {
+      if (this.disposed || this.portabilityGenByPackage.get(packageId) !== gen) return null
+      const latest = this.getSnapshot()
+      this.patch({
+        portabilityByPackage: {
+          ...latest.portabilityByPackage,
+          [packageId]: {
+            packageId,
+            report: latest.portabilityByPackage[packageId]?.report ?? null,
+            loading: false,
+            error: error instanceof Error ? error.message : 'Could not analyze package portability.'
+          }
+        }
+      })
+      return null
+    }
+  }
+
+  async previewTierBMigration(input: SsisTierBMigrationPreviewInput): Promise<SsisTierBMigrationPreview> {
+    const fn = this.api.ssisStudio?.previewTierBMigration
+    if (!fn) throw new Error('Tier A -> Tier B migration preview bridge is unavailable.')
+    return unwrap(await fn(input))
+  }
+
+  async applyTierBMigration(input: SsisTierBMigrationApplyInput): Promise<SsisTierBMigrationApplyResult> {
+    const fn = this.api.ssisStudio?.applyTierBMigration
+    if (!fn) throw new Error('Tier A -> Tier B migration apply bridge is unavailable.')
+    return unwrap(await fn(input))
+  }
+
+  openRemoteHostsModal(): void {
+    this.patch({ remoteHostsModalOpen: true })
+    void this.refreshRemoteHosts()
+  }
+
+  closeRemoteHostsModal(): void {
+    this.patch({ remoteHostsModalOpen: false })
+  }
+
+  async refreshRemoteHosts(): Promise<SsisRemoteHostsSnapshot | null> {
+    const fn = this.api.ssisStudio?.listRemoteHosts
+    if (!fn || this.disposed) return null
+    try {
+      const res = await fn()
+      if (this.disposed || !res.ok) return null
+      this.patch({ remoteHosts: res.value })
+      return res.value
+    } catch {
+      return null
+    }
+  }
+
+  async pairRemoteHost(input: SsisRemoteHostPairInput): Promise<SsisRemoteHostProfileView> {
+    const fn = this.api.ssisStudio?.pairRemoteHost
+    if (!fn) throw new Error('Remote execution host pairing bridge is unavailable.')
+    const created = unwrap(await fn(input))
+    await this.refreshRemoteHosts()
+    await this.refreshExecutionTargets()
+    return created
+  }
+
+  async testRemoteHost(hostId: string): Promise<SsisRemoteHostTestResult> {
+    const fn = this.api.ssisStudio?.testRemoteHost
+    if (!fn) throw new Error('Remote execution host test bridge is unavailable.')
+    const res = unwrap(await fn(hostId))
+    await this.refreshRemoteHosts()
+    return res
+  }
+
+  async probeRemoteHost(hostId: string): Promise<SsisRemoteHostProfileView> {
+    const fn = this.api.ssisStudio?.probeRemoteHost
+    if (!fn) throw new Error('Remote execution host probe bridge is unavailable.')
+    const res = unwrap(await fn(hostId))
+    await this.refreshRemoteHosts()
+    await this.refreshExecutionTargets()
+    return res
+  }
+
+  async renewRemoteHostCert(hostId: string): Promise<SsisRemoteHostProfileView> {
+    const fn = this.api.ssisStudio?.renewRemoteHostCert
+    if (!fn) throw new Error('Remote execution host renew bridge is unavailable.')
+    const res = unwrap(await fn(hostId))
+    await this.refreshRemoteHosts()
+    return res
+  }
+
+  async removeRemoteHost(hostId: string): Promise<void> {
+    const fn = this.api.ssisStudio?.removeRemoteHost
+    if (!fn) throw new Error('Remote execution host remove bridge is unavailable.')
+    unwrap(await fn(hostId))
+    await this.refreshRemoteHosts()
+    await this.refreshExecutionTargets()
+  }
+
+  private pluginsRefreshSeq = 0
+
+  openPluginsModal(): void {
+    this.patch({ pluginsModalOpen: true })
+    void this.refreshPlugins()
+  }
+
+  closePluginsModal(): void {
+    this.patch({ pluginsModalOpen: false })
+  }
+
+  async refreshPlugins(options?: { readonly throwOnError?: boolean }): Promise<SsisPluginsSnapshot | null> {
+    const fn = this.api.ssisStudio?.listPlugins
+    if (!fn || this.disposed) return null
+    const seq = ++this.pluginsRefreshSeq
+    try {
+      const res = await fn()
+      if (this.disposed || this.pluginsRefreshSeq !== seq) return null
+      if (!res.ok) {
+        if (options?.throwOnError) throw new Error(res.error || 'Could not refresh installed SSIS plugins.')
+        return null
+      }
+      // Preserve existing externalToolProbes across refreshes if workspace remains trusted.
+      const prevProbes = new Map<string, SsisPluginEntry['externalToolProbes']>()
+      const current = this.getSnapshot()
+      if (res.value.workspaceTrusted) {
+        for (const p of current.plugins.plugins) {
+          if (p.externalToolProbes) prevProbes.set(`${p.id}@${p.version}`, p.externalToolProbes)
+        }
+      }
+      const merged: SsisPluginsSnapshot = {
+        ...res.value,
+        plugins: res.value.plugins.map(p => {
+          const prev = prevProbes.get(`${p.id}@${p.version}`)
+          return p.externalToolProbes || !prev ? p : { ...p, externalToolProbes: prev }
+        })
+      }
+      this.patch({ plugins: merged })
+      return merged
+    } catch (err) {
+      if (options?.throwOnError) throw err
+      return null
+    }
+  }
+
+  async installPlugin(input?: SsisPluginsInstallInput): Promise<SsisPluginEntry | null> {
+    const fn = this.api.ssisStudio?.installPlugin
+    if (!fn) throw new Error('SSIS plugin installation bridge is unavailable.')
+    const res = unwrap(await fn(input))
+    if (!res) return null
+    await this.refreshPlugins()
+    return res.plugin
+  }
+
+  async pinPlugin(input: SsisPluginsPinInput): Promise<SsisPluginEntry> {
+    const fn = this.api.ssisStudio?.pinPlugin
+    if (!fn) throw new Error('SSIS plugin pinning bridge is unavailable.')
+    const res = unwrap(await fn(input))
+    await this.refreshPlugins()
+    return res.plugin
+  }
+
+  async removePlugin(input: SsisPluginsRemoveInput): Promise<void> {
+    const fn = this.api.ssisStudio?.removePlugin
+    if (!fn) throw new Error('SSIS plugin removal bridge is unavailable.')
+    unwrap(await fn(input))
+    await this.refreshPlugins()
+  }
+
+  async probePluginTools(input?: SsisPluginsProbeToolsInput): Promise<void> {
+    const fn = this.api.ssisStudio?.probePluginTools
+    if (!fn) throw new Error('SSIS plugin external tool probe bridge is unavailable.')
+    const probed = unwrap(await fn(input))
+    if (this.disposed) return
+    const byKey = new Map(probed.results.map(r => [`${r.id}@${r.version}`, r.tools]))
+    const currentPlugins = this.getSnapshot().plugins
+    const nextPlugins: SsisPluginsSnapshot = {
+      ...currentPlugins,
+      plugins: currentPlugins.plugins.map(p => {
+        const tools = byKey.get(`${p.id}@${p.version}`)
+        return tools ? { ...p, externalToolProbes: tools } : p
+      })
+    }
+    this.patch({ plugins: nextPlugins })
+  }
+
+  private remoteExtInspectSeq = 0
+
+  async openRemoteExtensionEditor(input: SsisRemoteExtInspectInput): Promise<void> {
+    const fn = this.api.ssisStudio?.inspectRemoteExtension
+    if (!fn) throw new Error('Custom extension inspection bridge is unavailable.')
+    const seq = ++this.remoteExtInspectSeq
+    this.patch({ busy: true, error: '' })
+    try {
+      const data = unwrap(await fn(input))
+      if (!this.disposed && this.remoteExtInspectSeq === seq) {
+        this.patch({ busy: false, remoteExtensionEditor: { input, data } })
+      }
+    } catch (error) {
+      if (!this.disposed && this.remoteExtInspectSeq === seq) {
+        this.patch({ busy: false, error: error instanceof Error ? error.message : 'Could not inspect custom extension.' })
+      }
+      throw error
+    }
+  }
+
+  async applyRemoteExtensionUpdates(
+    updates: readonly SsisRemoteExtApplyInput['updates'][number][]
+  ): Promise<{
+    readonly ok: boolean
+    readonly message: string
+    readonly diagnostics: readonly { readonly code: string; readonly severity: 'error' | 'warning' | 'info'; readonly message: string; readonly propertyName?: string }[]
+  }> {
+    const fn = this.api.ssisStudio?.applyRemoteExtension
+    const active = this.getSnapshot().remoteExtensionEditor
+    if (!fn || !active) throw new Error('Custom extension apply bridge is unavailable.')
+    const res = unwrap(await fn({
+      packageId: active.input.packageId,
+      targetKind: active.input.targetKind,
+      ...(active.input.taskId ? { taskId: active.input.taskId } : {}),
+      ...(active.input.taskRefId ? { taskRefId: active.input.taskRefId } : {}),
+      ...(active.input.taskName ? { taskName: active.input.taskName } : {}),
+      ...(active.input.componentId ? { componentId: active.input.componentId } : {}),
+      ...(active.input.componentName ? { componentName: active.input.componentName } : {}),
+      ...(active.input.targetId ? { targetId: active.input.targetId } : {}),
+      updates: [...updates]
+    }))
+    if (res.apply.ok && res.apply.changed) {
+      const cur = this.getSnapshot()
+      const pkgId = active.input.packageId
+      this.patch({
+        packageReloadSeqByPackage: {
+          ...cur.packageReloadSeqByPackage,
+          [pkgId]: (cur.packageReloadSeqByPackage[pkgId] ?? 0) + 1
+        }
+      })
+    }
+    return {
+      ok: res.apply.ok,
+      message: res.apply.message,
+      diagnostics: res.apply.diagnostics
+    }
+  }
+
+  closeRemoteExtensionEditor(): void {
+    this.patch({ remoteExtensionEditor: null })
+  }
+
+  private remoteWinFormsOrigin: {
+    readonly input: SsisRemoteExtInspectInput
+    readonly targetLabel: string
+    readonly targetName: string
+    readonly availableModes: readonly SsisRemoteWinFormsMode[]
+  } | null = null
+  private activeRemoteWinFormsPromise: Promise<void> | null = null
+
+  async openRemoteWinFormsFromExtension(mode: SsisRemoteWinFormsMode): Promise<void> {
+    const active = this.getSnapshot().remoteExtensionEditor
+    if (!active) return
+    const origin = {
+      input: active.input,
+      targetLabel: active.data.targetLabel,
+      targetName: active.data.inspect.targetName,
+      availableModes: active.data.remoteWinFormsModes
+    }
+    this.remoteWinFormsOrigin = origin
+    await this.launchRemoteWinFormsSession(origin, mode)
+  }
+
+  async switchRemoteWinFormsMode(mode: SsisRemoteWinFormsMode): Promise<void> {
+    const origin = this.remoteWinFormsOrigin
+    const current = this.getSnapshot().remoteWinFormsSession
+    if (!origin || !current || current.mode === mode) return
+    // M7: Await prior cancel AND prior openRemoteWinForms settlement before starting the next mode
+    // so the new session never races WinFormsModalTracker (BUSY).
+    const prior = this.activeRemoteWinFormsPromise
+    await this.cancelRemoteWinFormsSession().catch(() => {})
+    if (prior) {
+      await prior.catch(() => {})
+    }
+    await this.launchRemoteWinFormsSession(origin, mode)
+  }
+
+  private launchRemoteWinFormsSession(
+    origin: {
+      readonly input: SsisRemoteExtInspectInput
+      readonly targetLabel: string
+      readonly targetName: string
+      readonly availableModes: readonly SsisRemoteWinFormsMode[]
+    },
+    mode: SsisRemoteWinFormsMode
+  ): Promise<void> {
+    const run = this.executeRemoteWinFormsSession(origin, mode)
+    this.activeRemoteWinFormsPromise = run
+    return run.finally(() => {
+      if (this.activeRemoteWinFormsPromise === run) {
+        this.activeRemoteWinFormsPromise = null
+      }
+    })
+  }
+
+  private async executeRemoteWinFormsSession(
+    origin: {
+      readonly input: SsisRemoteExtInspectInput
+      readonly targetLabel: string
+      readonly targetName: string
+      readonly availableModes: readonly SsisRemoteWinFormsMode[]
+    },
+    mode: SsisRemoteWinFormsMode
+  ): Promise<void> {
+    const fn = this.api.ssisStudio?.openRemoteWinForms
+    if (!fn) throw new Error('Remote WinForms bridge is unavailable.')
+
+    const sessionId = crypto.randomUUID()
+    this.patch({
+      remoteWinFormsSession: {
+        sessionId,
+        mode,
+        availableModes: origin.availableModes,
+        targetLabel: origin.targetLabel,
+        targetName: origin.targetName,
+        status: 'connecting',
+        width: 960,
+        height: 640,
+        dpi: 96,
+        dpiScale: typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1,
+        virtualOriginX: 0,
+        virtualOriginY: 0,
+        frameCount: 0,
+        hostDesktopVisibleWarning: 'The native WinForms dialog is currently visible on the interactive Windows host desktop.',
+        pendingTiles: [],
+        tilesRevision: 0,
+        tileQueue: []
+      }
+    })
+
+    try {
+      const res = unwrap(await fn({
+        sessionId,
+        packageId: origin.input.packageId,
+        targetKind: origin.input.targetKind,
+        ...(origin.input.taskId ? { taskId: origin.input.taskId } : {}),
+        ...(origin.input.taskRefId ? { taskRefId: origin.input.taskRefId } : {}),
+        ...(origin.input.taskName ? { taskName: origin.input.taskName } : {}),
+        ...(origin.input.componentId ? { componentId: origin.input.componentId } : {}),
+        ...(origin.input.componentName ? { componentName: origin.input.componentName } : {}),
+        ...(origin.input.targetId ? { targetId: origin.input.targetId } : {}),
+        mode,
+        viewportWidth: 960,
+        viewportHeight: 640,
+        clientDpiScale: typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1
+      }))
+      if (!this.disposed) {
+        const cur = this.getSnapshot()
+        if (res.changed) {
+          const pkgId = origin.input.packageId
+          this.patch({
+            packageReloadSeqByPackage: {
+              ...cur.packageReloadSeqByPackage,
+              [pkgId]: (cur.packageReloadSeqByPackage[pkgId] ?? 0) + 1
+            }
+          })
+        }
+        const live = this.getSnapshot().remoteWinFormsSession
+        if (live && live.sessionId === sessionId) {
+          this.patch({
+            remoteWinFormsSession: {
+              ...live,
+              status: res.supported ? 'completed' : 'error',
+              statusMessage: res.changed
+                ? 'Saved changes from native WinForms editor.'
+                : (res.message ?? (res.cancelled ? 'Native WinForms editor was cancelled.' : 'Native WinForms session finished.')),
+              ...(!res.supported && res.message ? { errorMessage: res.message } : {})
+            }
+          })
+        }
+      }
+    } catch (error) {
+      if (!this.disposed) {
+        const live = this.getSnapshot().remoteWinFormsSession
+        if (live && live.sessionId === sessionId) {
+          this.patch({
+            remoteWinFormsSession: {
+              ...live,
+              status: 'error',
+              errorMessage: error instanceof Error ? error.message : 'Remote WinForms session failed.'
+            }
+          })
+        }
+      }
+    }
+  }
+
+  async sendRemoteWinFormsInput(input: SsisRemoteWinFormsInputCommand): Promise<SsisRemoteWinFormsInputResult> {
+    const fn = this.api.ssisStudio?.sendRemoteWinFormsInput
+    if (!fn) return { accepted: false, active: false }
+    const res = await fn(input)
+    return res.ok ? res.value : { accepted: false, active: false }
+  }
+
+  async remoteWinFormsClipboard(input: SsisRemoteWinFormsClipboardInput): Promise<SsisRemoteWinFormsClipboardResult> {
+    const fn = this.api.ssisStudio?.remoteWinFormsClipboard
+    if (!fn) return { ok: false, active: false, action: input.action }
+    return unwrap(await fn(input))
+  }
+
+  async resizeRemoteWinForms(input: SsisRemoteWinFormsResizeInput): Promise<SsisRemoteWinFormsResizeResult> {
+    const fn = this.api.ssisStudio?.resizeRemoteWinForms
+    if (!fn) return { resized: false, active: false, width: input.width, height: input.height }
+    const res = await fn(input)
+    return res.ok ? res.value : { resized: false, active: false, width: input.width, height: input.height }
+  }
+
+  async cancelRemoteWinFormsSession(): Promise<void> {
+    const cur = this.getSnapshot().remoteWinFormsSession
+    const fn = this.api.ssisStudio?.cancelRemoteWinForms
+    if (!cur || !fn) return
+    await fn(cur.sessionId).catch(() => {})
+  }
+
+  closeRemoteWinFormsModal(): void {
+    this.patch({ remoteWinFormsSession: null })
   }
 
   private async refreshSideLists(): Promise<void> {

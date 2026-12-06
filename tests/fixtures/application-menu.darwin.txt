@@ -165,6 +165,7 @@
   {"accelerator":"Cmd+,","id":"preferences.options","label":"Options…","registerAccelerator":false,"type":"normal","click":[["command","preferences.options"]]}
   {"type":"separator"}
   {"id":"ssisStudio.manageVault","label":"SSIS Saved Passwords…","registerAccelerator":false,"type":"normal","click":[["command","ssisStudio.manageVault"]]}
+  {"id":"ssisStudio.manageRemoteHosts","label":"SSIS Remote Execution Hosts…","registerAccelerator":false,"type":"normal","click":[["command","ssisStudio.manageRemoteHosts"]]}
 {"id":"menu.window","label":"Window","role":"window"}
   {"id":"window.explorer","label":"Object Explorer","registerAccelerator":false,"type":"normal","click":[["command","window.explorer"]]}
   {"id":"window.editor","label":"Query Editor","registerAccelerator":false,"type":"normal","click":[["command","window.editor"]]}

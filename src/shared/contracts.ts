@@ -52,6 +52,40 @@ import type { ShortcutFile } from './commands/shortcut-schema'
 import type { SortKind } from './results/sort-kind'
 import type { LanguageRequest, LanguageCompleteRequest, LanguageHoverRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageDiagnosticsRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
 import type {
+  SsisPluginEntry,
+  SsisPluginProbeToolsResult,
+  SsisPluginsInstallInput,
+  SsisPluginsPinInput,
+  SsisPluginsProbeToolsInput,
+  SsisPluginsRemoveInput,
+  SsisPluginsSnapshot
+} from './ssis-studio/plugins.ts'
+import type {
+  SsisLocalRemoteHostPairingCode,
+  SsisLocalRemoteHostPolicyUpdateInput,
+  SsisLocalRemoteHostStatus,
+  SsisRemoteExtApplyInput,
+  SsisRemoteExtInspectInput,
+  SsisRemoteExtensionApplyResponse,
+  SsisRemoteExtensionInspectResponse,
+  SsisRemoteHostMode,
+  SsisRemoteHostPairInput,
+  SsisRemoteHostProfileView,
+  SsisRemoteHostsSnapshot,
+  SsisRemoteHostTestResult
+} from './ssis-studio/remote-hosts.ts'
+import type {
+  SsisRemoteWinFormsClipboardInput,
+  SsisRemoteWinFormsClipboardResult,
+  SsisRemoteWinFormsEvent,
+  SsisRemoteWinFormsInputCommand,
+  SsisRemoteWinFormsInputResult,
+  SsisRemoteWinFormsOpenInput,
+  SsisRemoteWinFormsOpenResult,
+  SsisRemoteWinFormsResizeInput,
+  SsisRemoteWinFormsResizeResult
+} from './ssis-studio/remote-winforms.ts'
+import type {
   SsisCreateProjectInput,
   SsisHostStatusView,
   SsisPickedFolder,
@@ -114,6 +148,16 @@ import type {
   SsisPerfLoadRunInput,
   SsisPerfLoadRunView
 } from './ssis-studio/perf.ts'
+import type {
+  SsisExecutionSelectTargetInput,
+  SsisExecutionTargetsSnapshot,
+  SsisPortabilityAnalyzeInput,
+  SsisPortabilityReport,
+  SsisTierBMigrationApplyInput,
+  SsisTierBMigrationApplyResult,
+  SsisTierBMigrationPreview,
+  SsisTierBMigrationPreviewInput
+} from './ssis-studio/portability.ts'
 import type {
   SsisOpenWinFormsInput,
   SsisWinFormsActiveSession,
@@ -1767,11 +1811,43 @@ export interface SsisStudioApi {
   computeSemanticDiff?(input: SsisDiffCompareInput): Promise<ApiResult<SsisSemanticDiffResultDto>>
   listPerfRuns?(input: SsisPerfListRunsInput): Promise<ApiResult<SsisPerfListRunsView>>
   loadPerfRun?(input: SsisPerfLoadRunInput): Promise<ApiResult<SsisPerfLoadRunView>>
+  listExecutionTargets?(options?: { readonly forceRefresh?: boolean }): Promise<ApiResult<SsisExecutionTargetsSnapshot>>
+  selectExecutionTarget?(input: SsisExecutionSelectTargetInput): Promise<ApiResult<SsisExecutionTargetsSnapshot>>
+  analyzePortability?(input: SsisPortabilityAnalyzeInput): Promise<ApiResult<SsisPortabilityReport>>
+  previewTierBMigration?(input: SsisTierBMigrationPreviewInput): Promise<ApiResult<SsisTierBMigrationPreview>>
+  applyTierBMigration?(input: SsisTierBMigrationApplyInput): Promise<ApiResult<SsisTierBMigrationApplyResult>>
+  listRemoteHosts?(): Promise<ApiResult<SsisRemoteHostsSnapshot>>
+  pairRemoteHost?(input: SsisRemoteHostPairInput): Promise<ApiResult<SsisRemoteHostProfileView>>
+  testRemoteHost?(hostId: string): Promise<ApiResult<SsisRemoteHostTestResult>>
+  probeRemoteHost?(hostId: string): Promise<ApiResult<SsisRemoteHostProfileView>>
+  renewRemoteHostCert?(hostId: string): Promise<ApiResult<SsisRemoteHostProfileView>>
+  removeRemoteHost?(hostId: string): Promise<ApiResult<{ readonly removed: boolean }>>
+  getLocalRemoteHostStatus?(): Promise<ApiResult<SsisLocalRemoteHostStatus>>
+  updateLocalRemoteHostPolicy?(input: SsisLocalRemoteHostPolicyUpdateInput): Promise<ApiResult<SsisLocalRemoteHostStatus>>
+  armLocalRemoteHostPairing?(ttlMinutes?: number): Promise<ApiResult<SsisLocalRemoteHostPairingCode>>
+  revokeLocalRemoteHostClient?(thumbprintSha256: string): Promise<ApiResult<SsisLocalRemoteHostStatus>>
+  installLocalRemoteHost?(input: { readonly mode: SsisRemoteHostMode; readonly account?: string }): Promise<ApiResult<SsisLocalRemoteHostStatus>>
+  uninstallLocalRemoteHost?(mode: SsisRemoteHostMode): Promise<ApiResult<SsisLocalRemoteHostStatus>>
+  inspectRemoteExtension?(input: SsisRemoteExtInspectInput): Promise<ApiResult<SsisRemoteExtensionInspectResponse>>
+  applyRemoteExtension?(input: SsisRemoteExtApplyInput): Promise<ApiResult<SsisRemoteExtensionApplyResponse>>
+  openRemoteWinForms?(input: SsisRemoteWinFormsOpenInput): Promise<ApiResult<SsisRemoteWinFormsOpenResult>>
+  sendRemoteWinFormsInput?(input: SsisRemoteWinFormsInputCommand): Promise<ApiResult<SsisRemoteWinFormsInputResult>>
+  remoteWinFormsClipboard?(input: SsisRemoteWinFormsClipboardInput): Promise<ApiResult<SsisRemoteWinFormsClipboardResult>>
+  resizeRemoteWinForms?(input: SsisRemoteWinFormsResizeInput): Promise<ApiResult<SsisRemoteWinFormsResizeResult>>
+  cancelRemoteWinForms?(sessionId: string): Promise<ApiResult<{ readonly cancelled: boolean }>>
+  listPlugins?(): Promise<ApiResult<SsisPluginsSnapshot>>
+  installPlugin?(input?: SsisPluginsInstallInput): Promise<ApiResult<{ readonly plugin: SsisPluginEntry } | null>>
+  removePlugin?(input: SsisPluginsRemoveInput): Promise<ApiResult<{ readonly id: string; readonly version: string; readonly removed: boolean }>>
+  pinPlugin?(input: SsisPluginsPinInput): Promise<ApiResult<{ readonly plugin: SsisPluginEntry }>>
+  probePluginTools?(input?: SsisPluginsProbeToolsInput): Promise<ApiResult<SsisPluginProbeToolsResult>>
   cancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   onWorkspaceChanged(callback: (snapshot: SsisWorkspaceSnapshot) => void): () => void
   onRecentChanged(callback: (items: readonly SsisRecentView[]) => void): () => void
   onWinFormsChanged?(callback: (session: SsisWinFormsActiveSession | null) => void): () => void
   onExecutionEvent?(callback: (event: SsisExecutionEvent) => void): () => void
+  onExecutionTargetsChanged?(callback: (snapshot: SsisExecutionTargetsSnapshot) => void): () => void
+  onRemoteHostsChanged?(callback: (snapshot: SsisRemoteHostsSnapshot) => void): () => void
+  onRemoteWinFormsEvent?(callback: (event: SsisRemoteWinFormsEvent) => void): () => void
   scriptLangState?(): Promise<ApiResult<ScriptLangState>>
   openScript?(input: SsisScriptOpenInput): Promise<ApiResult<SsisScriptEditorSession>>
   updateScriptDocument?(input: SsisScriptUpdateInput): Promise<ApiResult<{ sessionId: string; version: number; fileCount: number }>>
