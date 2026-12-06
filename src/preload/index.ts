@@ -407,6 +407,11 @@ const api: VariaApi = {
     remoteWinFormsClipboard: input => ipcRenderer.invoke('varia:ssis-studio-remote-winforms-clipboard', input),
     resizeRemoteWinForms: input => ipcRenderer.invoke('varia:ssis-studio-remote-winforms-resize', input),
     cancelRemoteWinForms: sessionId => ipcRenderer.invoke('varia:ssis-studio-remote-winforms-cancel', { sessionId }),
+    listPlugins: () => ipcRenderer.invoke('varia:ssis-studio-plugins-list', {}),
+    installPlugin: input => ipcRenderer.invoke('varia:ssis-studio-plugins-install', input ?? {}),
+    removePlugin: input => ipcRenderer.invoke('varia:ssis-studio-plugins-remove', input),
+    pinPlugin: input => ipcRenderer.invoke('varia:ssis-studio-plugins-pin', input),
+    probePluginTools: input => ipcRenderer.invoke('varia:ssis-studio-plugins-probe-tools', input ?? {}),
     cancel: requestIds => ipcRenderer.invoke('varia:ssis-studio-cancel', { requestIds }),
     onWorkspaceChanged: callback => {
       const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisWorkspaceSnapshot) => callback(snapshot)

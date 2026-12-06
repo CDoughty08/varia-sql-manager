@@ -2400,6 +2400,7 @@ export default function PackageDesignerTab({
         onJumpToNode={handleJumpToPortabilityFinding}
         onPreviewTierBMigration={handlePreviewTierBMigration}
         onApplyTierBMigration={handleApplyTierBMigration}
+        onOpenPlugins={() => ssisStudio.openPluginsModal()}
         onClose={() => setPortabilityOpen(false)}
       />
     </div>

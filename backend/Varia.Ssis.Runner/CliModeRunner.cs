@@ -5,6 +5,7 @@ using Varia.Ssis.Core;
 using Varia.Ssis.Core.Crypto;
 using Varia.Ssis.Core.Diagnostics;
 using Varia.Ssis.Core.Expressions;
+using Varia.Ssis.Core.Plugins;
 using Varia.Ssis.Core.Portability;
 using Varia.Ssis.Engine;
 using Varia.Ssis.Engine.ControlFlow;
@@ -254,11 +255,16 @@ public static class CliModeRunner
                 package = DtsxSerializer.Parse(decryptedXml);
             }
 
+            var pluginStore = new PluginBundleStore();
+            var pkgDir = Path.GetDirectoryName(fullPath);
+            var installedPlugins = pluginStore.ListInstalledPlugins(pkgDir);
+
             // Always run offline portability analysis upfront so Windows-only/DPAPI/missing-dependency blockers exit cleanly with code 2.
             var report = SsisPortabilityAnalyzer.Analyze(package, new SsisPortabilityContext(
                 PackagePath: fullPath,
-                ProjectDirectory: Path.GetDirectoryName(fullPath),
-                ProjectConnectionManagers: projectConns));
+                ProjectDirectory: pkgDir,
+                ProjectConnectionManagers: projectConns,
+                InstalledPlugins: installedPlugins));
             var verdict = SsisPortabilityAnalyzer.EvaluateForTarget(report, RpcModeHandler.BuildLocalCrossPlatformCapabilities());
 
             if (verdict.Blockers.Count > 0)
@@ -309,7 +315,7 @@ public static class CliModeRunner
             var options = new SsisExecutionOptions
             {
                 PackagePassword = password,
-                BaseDirectory = Path.GetDirectoryName(fullPath),
+                BaseDirectory = pkgDir,
                 AllowedFileRoots = allowedRoots,
                 ProjectParameters = projectParams,
                 ProjectConnections = projectConns,
@@ -317,6 +323,10 @@ public static class CliModeRunner
                 ParameterOverrides = parsed.ParamOverrides.Count > 0 ? parsed.ParamOverrides : null,
                 VariableOverrides = parsed.VarOverrides.Count > 0 ? parsed.VarOverrides : null,
                 TelemetrySink = sink,
+                WorkspaceTrusted = true,
+                WorkspaceRoot = pkgDir,
+                PluginStore = pluginStore,
+                RequireWorkspacePluginPin = true,
             };
 
             var executor = new SsisEngineExecutor();

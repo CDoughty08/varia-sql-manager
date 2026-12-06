@@ -15,6 +15,14 @@ export const stagingLangHostDir = 'artifacts/staging-langhost'
 export const stagingRunnerDir = 'artifacts/staging-runner'
 export const releaseBackendDir = 'artifacts/release-backend'
 export const remoteHostDir = 'artifacts/remote-host'
+export const dtsFacadeShimNames = [
+  'Microsoft.SqlServer.ManagedDTS.dll',
+  'Microsoft.SqlServer.PipelineHost.dll',
+  'Microsoft.SqlServer.DTSPipelineWrap.dll',
+  'Microsoft.SqlServer.DTSRuntimeWrap.dll',
+  'Microsoft.SqlServer.ScriptTask.dll',
+  'Microsoft.SqlServer.TxScript.dll'
+]
 
 /** Sequential step publishing Varia.Ssis.Runner AFTER Varia.Backend completes (both reference Varia.Ssis.Core). */
 export function runnerPublishStep(rid) {
@@ -252,6 +260,12 @@ export function mergeCoLocatedApphosts({ backendDir, langHostDir, runnerDir, out
       const dst = join(outputDir, rel)
       mkdirSync(dirname(dst), { recursive: true })
       copyFileSync(src, dst)
+    }
+  }
+
+  for (const shim of dtsFacadeShimNames) {
+    if (existsSync(join(outputDir, shim))) {
+      throw new Error(`Clean-room DtsFacade shim "${shim}" polluted ${outputDir} root; shims must stay isolated in dts-facade/.`)
     }
   }
 

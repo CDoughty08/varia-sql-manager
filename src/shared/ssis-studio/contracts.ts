@@ -13,6 +13,7 @@ import type { SsisStudioEnvMatrixMainMethods } from './env-matrix.ts'
 import type { SsisStudioBlueprintsMainMethods } from './blueprints.ts'
 import type { SsisStudioDiffMainMethods } from './diff.ts'
 import type { SsisStudioPerfMainMethods } from './perf.ts'
+import type { SsisPluginEntry, SsisPluginToolProbeGroup } from './plugins.ts'
 
 import type {
   SsisEventHandlerDto,
@@ -461,6 +462,70 @@ export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, 
       readonly newTier: string
       readonly targetFramework: string
       readonly updatedFiles: readonly string[]
+    }
+  }
+  'ssisStudio.plugins.list': {
+    params: {
+      readonly workspaceRoot?: string
+      readonly storeRoot?: string
+      readonly trustedPublisherKeys?: readonly string[]
+    }
+    result: {
+      readonly storeRoot: string
+      readonly currentOs: string
+      readonly plugins: readonly SsisPluginEntry[]
+    }
+  }
+  'ssisStudio.plugins.install': {
+    params: {
+      readonly archivePath: string
+      readonly workspaceTrusted: boolean
+      readonly workspaceRoot?: string
+      readonly pinToWorkspace?: boolean
+      readonly storeRoot?: string
+      readonly trustedPublisherKeys?: readonly string[]
+    }
+    result: {
+      readonly plugin: SsisPluginEntry
+    }
+  }
+  'ssisStudio.plugins.remove': {
+    params: {
+      readonly id: string
+      readonly version: string
+      readonly workspaceRoot?: string
+      readonly workspaceTrusted?: boolean
+      readonly storeRoot?: string
+    }
+    result: {
+      readonly id: string
+      readonly version: string
+      readonly removed: boolean
+    }
+  }
+  'ssisStudio.plugins.pin': {
+    params: {
+      readonly workspaceRoot: string
+      readonly id: string
+      readonly version: string
+      readonly workspaceTrusted: boolean
+      readonly storeRoot?: string
+    }
+    result: {
+      readonly plugin: SsisPluginEntry
+    }
+  }
+  'ssisStudio.plugins.probeTools': {
+    params: {
+      readonly workspaceTrusted: boolean
+      readonly workspaceRoot?: string
+      readonly id?: string
+      readonly version?: string
+      readonly timeoutMs?: number
+      readonly storeRoot?: string
+    }
+    result: {
+      readonly results: readonly SsisPluginToolProbeGroup[]
     }
   }
 }

@@ -363,6 +363,8 @@ export interface SsisHostMethods {
       readonly targetExecutableId?: string
       readonly selectedExecutableIds?: readonly string[]
       readonly pauseAtStart?: boolean
+      readonly workspaceRoot?: string
+      readonly requireWorkspacePluginPin?: boolean
       readonly dataViewers?: readonly {
         readonly viewerId: string
         readonly taskId: string

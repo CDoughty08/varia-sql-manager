@@ -173,6 +173,10 @@ export class SsisStudioSessionService {
     return this.buildSnapshot()
   }
 
+  getActiveWorkspaceRoot(): string | undefined {
+    return this.active.canonicalRoot
+  }
+
   async listRecent(): Promise<readonly SsisRecentView[]> {
     await this.deps.recent.load()
     return this.recentViews()

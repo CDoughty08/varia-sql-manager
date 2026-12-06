@@ -52,6 +52,15 @@ import type { ShortcutFile } from './commands/shortcut-schema'
 import type { SortKind } from './results/sort-kind'
 import type { LanguageRequest, LanguageCompleteRequest, LanguageHoverRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageDiagnosticsRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
 import type {
+  SsisPluginEntry,
+  SsisPluginProbeToolsResult,
+  SsisPluginsInstallInput,
+  SsisPluginsPinInput,
+  SsisPluginsProbeToolsInput,
+  SsisPluginsRemoveInput,
+  SsisPluginsSnapshot
+} from './ssis-studio/plugins.ts'
+import type {
   SsisLocalRemoteHostPairingCode,
   SsisLocalRemoteHostPolicyUpdateInput,
   SsisLocalRemoteHostStatus,
@@ -1826,6 +1835,11 @@ export interface SsisStudioApi {
   remoteWinFormsClipboard?(input: SsisRemoteWinFormsClipboardInput): Promise<ApiResult<SsisRemoteWinFormsClipboardResult>>
   resizeRemoteWinForms?(input: SsisRemoteWinFormsResizeInput): Promise<ApiResult<SsisRemoteWinFormsResizeResult>>
   cancelRemoteWinForms?(sessionId: string): Promise<ApiResult<{ readonly cancelled: boolean }>>
+  listPlugins?(): Promise<ApiResult<SsisPluginsSnapshot>>
+  installPlugin?(input?: SsisPluginsInstallInput): Promise<ApiResult<{ readonly plugin: SsisPluginEntry } | null>>
+  removePlugin?(input: SsisPluginsRemoveInput): Promise<ApiResult<{ readonly id: string; readonly version: string; readonly removed: boolean }>>
+  pinPlugin?(input: SsisPluginsPinInput): Promise<ApiResult<{ readonly plugin: SsisPluginEntry }>>
+  probePluginTools?(input?: SsisPluginsProbeToolsInput): Promise<ApiResult<SsisPluginProbeToolsResult>>
   cancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   onWorkspaceChanged(callback: (snapshot: SsisWorkspaceSnapshot) => void): () => void
   onRecentChanged(callback: (items: readonly SsisRecentView[]) => void): () => void

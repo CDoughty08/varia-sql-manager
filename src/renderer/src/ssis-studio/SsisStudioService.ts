@@ -1,3 +1,12 @@
+import {
+  emptyPluginsSnapshot,
+  type SsisPluginEntry,
+  type SsisPluginsInstallInput,
+  type SsisPluginsPinInput,
+  type SsisPluginsProbeToolsInput,
+  type SsisPluginsRemoveInput,
+  type SsisPluginsSnapshot
+} from '../../../shared/ssis-studio/plugins'
 import type {
   SsisRemoteExtApplyInput,
   SsisRemoteExtInspectInput,
@@ -288,6 +297,8 @@ export interface SsisStudioSnapshot {
   readonly vaultModalOpen: boolean
   readonly remoteHostsModalOpen: boolean
   readonly remoteHosts: SsisRemoteHostsSnapshot
+  readonly pluginsModalOpen: boolean
+  readonly plugins: SsisPluginsSnapshot
   readonly remoteExtensionEditor: {
     readonly input: SsisRemoteExtInspectInput
     readonly data: SsisRemoteExtensionInspectResponse
@@ -555,6 +566,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       vaultModalOpen: false,
       remoteHostsModalOpen: false,
       remoteHosts: emptyRemoteHosts,
+      pluginsModalOpen: false,
+      plugins: emptyPluginsSnapshot,
       remoteExtensionEditor: null,
       remoteWinFormsSession: null,
       newProjectModalOpen: false,
@@ -3343,6 +3356,92 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     unwrap(await fn(hostId))
     await this.refreshRemoteHosts()
     await this.refreshExecutionTargets()
+  }
+
+  private pluginsRefreshSeq = 0
+
+  openPluginsModal(): void {
+    this.patch({ pluginsModalOpen: true })
+    void this.refreshPlugins()
+  }
+
+  closePluginsModal(): void {
+    this.patch({ pluginsModalOpen: false })
+  }
+
+  async refreshPlugins(options?: { readonly throwOnError?: boolean }): Promise<SsisPluginsSnapshot | null> {
+    const fn = this.api.ssisStudio?.listPlugins
+    if (!fn || this.disposed) return null
+    const seq = ++this.pluginsRefreshSeq
+    try {
+      const res = await fn()
+      if (this.disposed || this.pluginsRefreshSeq !== seq) return null
+      if (!res.ok) {
+        if (options?.throwOnError) throw new Error(res.error || 'Could not refresh installed SSIS plugins.')
+        return null
+      }
+      // Preserve existing externalToolProbes across refreshes if workspace remains trusted.
+      const prevProbes = new Map<string, SsisPluginEntry['externalToolProbes']>()
+      const current = this.getSnapshot()
+      if (res.value.workspaceTrusted) {
+        for (const p of current.plugins.plugins) {
+          if (p.externalToolProbes) prevProbes.set(`${p.id}@${p.version}`, p.externalToolProbes)
+        }
+      }
+      const merged: SsisPluginsSnapshot = {
+        ...res.value,
+        plugins: res.value.plugins.map(p => {
+          const prev = prevProbes.get(`${p.id}@${p.version}`)
+          return p.externalToolProbes || !prev ? p : { ...p, externalToolProbes: prev }
+        })
+      }
+      this.patch({ plugins: merged })
+      return merged
+    } catch (err) {
+      if (options?.throwOnError) throw err
+      return null
+    }
+  }
+
+  async installPlugin(input?: SsisPluginsInstallInput): Promise<SsisPluginEntry | null> {
+    const fn = this.api.ssisStudio?.installPlugin
+    if (!fn) throw new Error('SSIS plugin installation bridge is unavailable.')
+    const res = unwrap(await fn(input))
+    if (!res) return null
+    await this.refreshPlugins()
+    return res.plugin
+  }
+
+  async pinPlugin(input: SsisPluginsPinInput): Promise<SsisPluginEntry> {
+    const fn = this.api.ssisStudio?.pinPlugin
+    if (!fn) throw new Error('SSIS plugin pinning bridge is unavailable.')
+    const res = unwrap(await fn(input))
+    await this.refreshPlugins()
+    return res.plugin
+  }
+
+  async removePlugin(input: SsisPluginsRemoveInput): Promise<void> {
+    const fn = this.api.ssisStudio?.removePlugin
+    if (!fn) throw new Error('SSIS plugin removal bridge is unavailable.')
+    unwrap(await fn(input))
+    await this.refreshPlugins()
+  }
+
+  async probePluginTools(input?: SsisPluginsProbeToolsInput): Promise<void> {
+    const fn = this.api.ssisStudio?.probePluginTools
+    if (!fn) throw new Error('SSIS plugin external tool probe bridge is unavailable.')
+    const probed = unwrap(await fn(input))
+    if (this.disposed) return
+    const byKey = new Map(probed.results.map(r => [`${r.id}@${r.version}`, r.tools]))
+    const currentPlugins = this.getSnapshot().plugins
+    const nextPlugins: SsisPluginsSnapshot = {
+      ...currentPlugins,
+      plugins: currentPlugins.plugins.map(p => {
+        const tools = byKey.get(`${p.id}@${p.version}`)
+        return tools ? { ...p, externalToolProbes: tools } : p
+      })
+    }
+    this.patch({ plugins: nextPlugins })
   }
 
   private remoteExtInspectSeq = 0

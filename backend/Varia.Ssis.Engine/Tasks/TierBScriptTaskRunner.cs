@@ -2,7 +2,9 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using Varia.Ssis.Core;
+using Varia.Ssis.Core.Portability;
 using Varia.Ssis.Core.Scripts;
+using Varia.Ssis.Engine.Plugins;
 using Varia.Ssis.ScriptSdk;
 
 namespace Varia.Ssis.Engine.Tasks;
@@ -66,9 +68,22 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
 
     public async Task<SsisTaskExecutionOutcome> ExecuteAsync(SsisTaskExecutionContext context, CancellationToken cancellationToken)
     {
-        var (assemblyPath, tempDir, readOnlyVars, readWriteVars) = ResolveAssemblyAndBindings(context);
+        var (assemblyPath, tempDir, readOnlyVars, readWriteVars, isTierA) = ResolveAssemblyAndBindings(context);
         try
         {
+            if (isTierA)
+            {
+                var facadeResult = await ManagedDtsFacadeHost.ExecuteTierAScriptAssemblyAsync(
+                    assemblyPath: assemblyPath,
+                    context: context,
+                    readOnlyVariables: readOnlyVars,
+                    readWriteVariables: readWriteVars,
+                    workspaceTrusted: context.RuntimeState.Options.WorkspaceTrusted,
+                    facadeShimDirectory: context.RuntimeState.Options.DtsFacadeShimDirectory,
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                return facadeResult.Outcome;
+            }
+
             var result = await ExecuteAssemblyWithUnloadTrackingAsync(
                 assemblyPath,
                 context,
@@ -290,7 +305,7 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
             && typeof(VariaScriptTask).IsAssignableFrom(t));
     }
 
-    private static (string AssemblyPath, string? TempDir, List<string> ReadOnlyVars, List<string> ReadWriteVars) ResolveAssemblyAndBindings(
+    private static (string AssemblyPath, string? TempDir, List<string> ReadOnlyVars, List<string> ReadWriteVars, bool IsTierA) ResolveAssemblyAndBindings(
         SsisTaskExecutionContext context)
     {
         var readOnlyVars = new List<string>();
@@ -313,11 +328,18 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
             }
         }
 
-        // 1. Explicit resolver hook on SsisExecutionOptions (used by hosts & tests).
+        // 1. Explicit Tier B resolver hook on SsisExecutionOptions (used by hosts & tests).
         var resolvedByHook = context.RuntimeState.Options.TierBScriptAssemblyResolver?.Invoke(context.Executable);
         if (!string.IsNullOrWhiteSpace(resolvedByHook))
         {
-            return (resolvedByHook, null, readOnlyVars, readWriteVars);
+            return (resolvedByHook, null, readOnlyVars, readWriteVars, false);
+        }
+
+        // 1b. Explicit Tier A pure-IL resolver hook on SsisExecutionOptions (routed through ManagedDtsFacadeHost).
+        var resolvedTierAByHook = context.RuntimeState.Options.TierAScriptAssemblyResolver?.Invoke(context.Executable);
+        if (!string.IsNullOrWhiteSpace(resolvedTierAByHook))
+        {
+            return (resolvedTierAByHook, null, readOnlyVars, readWriteVars, true);
         }
 
         // 2. Explicit TierBAssemblyPath attribute on <ScriptProject> or <DTS:ObjectData> or PropertyOverrides.
@@ -345,10 +367,10 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
             {
                 resolvedPath = Path.GetFullPath(explicitPath);
             }
-            return (resolvedPath, null, readOnlyVars, readWriteVars);
+            return (resolvedPath, null, readOnlyVars, readWriteVars, false);
         }
 
-        // 3. Embedded Tier B <BinaryItem> inside <ScriptProject>.
+        // 3. Embedded <BinaryItem> inside <ScriptProject> (auto-detects Tier A net472 ScriptTask vs Tier B .NET via zero-execution PEReader).
         if (scriptProject is not null && scriptProject.BinaryItems.Count > 0)
         {
             SsisScriptBinaryItem? dllBinary = null;
@@ -357,7 +379,8 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
             {
                 var safeName = SanitizeBinaryItemFileName(item.Name);
                 if (safeName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
-                    && !safeName.Equals("Varia.Ssis.ScriptSdk.dll", StringComparison.OrdinalIgnoreCase))
+                    && !safeName.Equals("Varia.Ssis.ScriptSdk.dll", StringComparison.OrdinalIgnoreCase)
+                    && !ManagedDtsFacadeHost.RequiredShimFileNames.Contains(safeName, StringComparer.OrdinalIgnoreCase))
                 {
                     dllBinary = item;
                     dllSafeFileName = safeName;
@@ -367,7 +390,7 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
 
             if (dllBinary is not null && dllSafeFileName is not null)
             {
-                var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-tierb-" + Guid.NewGuid().ToString("N"));
+                var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-script-" + Guid.NewGuid().ToString("N"));
                 if (!OperatingSystem.IsWindows())
                 {
                     Directory.CreateDirectory(tempDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
@@ -380,21 +403,27 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
                 foreach (var item in scriptProject.BinaryItems)
                 {
                     var safeName = SanitizeBinaryItemFileName(item.Name);
-                    // Never stage a duplicate copy of Varia.Ssis.ScriptSdk.dll next to the worker DLL.
-                    if (safeName.Equals("Varia.Ssis.ScriptSdk.dll", StringComparison.OrdinalIgnoreCase))
+                    // Never stage a duplicate copy of Varia.Ssis.ScriptSdk.dll or Microsoft DtsFacade shims next to the worker DLL.
+                    if (safeName.Equals("Varia.Ssis.ScriptSdk.dll", StringComparison.OrdinalIgnoreCase)
+                        || ManagedDtsFacadeHost.RequiredShimFileNames.Contains(safeName, StringComparer.OrdinalIgnoreCase))
                     {
                         continue;
                     }
                     var stagedPath = ResolveContainedStageFile(tempDir, safeName);
                     File.WriteAllBytes(stagedPath, item.Bytes);
                 }
-                return (ResolveContainedStageFile(tempDir, dllSafeFileName), tempDir, readOnlyVars, readWriteVars);
+
+                var scan = IlPortabilityScanner.ScanBytes(dllBinary.Bytes, dllSafeFileName);
+                var isTierA = scan.ReferencedDtsTypes.Any(t =>
+                    t.StartsWith("Microsoft.SqlServer.Dts.Tasks.ScriptTask.", StringComparison.Ordinal));
+
+                return (ResolveContainedStageFile(tempDir, dllSafeFileName), tempDir, readOnlyVars, readWriteVars, isTierA);
             }
         }
 
         throw new SsisEngineException(
             SsisEngineErrorCodes.ScriptLoadError,
-            $"Script Task '{context.Executable.ObjectName}' has no compiled Tier B .NET assembly configured.");
+            $"Script Task '{context.Executable.ObjectName}' has no compiled Tier B or pure-IL Tier A assembly configured.");
     }
 
     private static string ResolveContainedStageFile(string tempDir, string safeFileName)

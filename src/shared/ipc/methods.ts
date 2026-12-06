@@ -335,6 +335,11 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'ssisStudio.perf.loadRun': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 45_000 },
   'ssisStudio.portability.analyze': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
   'ssisStudio.portability.applyTierBMigration': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.plugins.list': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.plugins.install': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 60_000 },
+  'ssisStudio.plugins.remove': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 15_000 },
+  'ssisStudio.plugins.pin': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 15_000 },
+  'ssisStudio.plugins.probeTools': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
   'debug.results.synthesize': { kind: 'unary', lane: 'metadata', deadlineMs: 120_000 }
 }
 
@@ -366,7 +371,9 @@ export const mainOnlyMethods = ['results.copy', 'results.export', 'entra.cache.c
   'ssisStudio.blueprints.checkUpdates', 'ssisStudio.blueprints.previewReapply', 'ssisStudio.blueprints.reapply',
   'ssisStudio.diff.stageBegin', 'ssisStudio.diff.stageChunk', 'ssisStudio.diff.stageAbort', 'ssisStudio.diff.semantic',
   'ssisStudio.perf.listRuns', 'ssisStudio.perf.loadRun',
-  'ssisStudio.portability.analyze', 'ssisStudio.portability.applyTierBMigration'] as const satisfies readonly BackendMethod[]
+  'ssisStudio.portability.analyze', 'ssisStudio.portability.applyTierBMigration',
+  'ssisStudio.plugins.list', 'ssisStudio.plugins.install', 'ssisStudio.plugins.remove',
+  'ssisStudio.plugins.pin', 'ssisStudio.plugins.probeTools'] as const satisfies readonly BackendMethod[]
 
 /** Every method main may call; a backend whose HELLO lacks one of them is from a different build. `debug.*` methods
  *  exist only in a backend started with test hooks, so HELLO need not list them. */

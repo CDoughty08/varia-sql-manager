@@ -42,7 +42,7 @@ describe('Release builds', () => {
     expect(triggers(release)).toMatch(/\n {2}push:\n {4}branches: \[main\]\n {4}tags: \['v\*'\]\n {2}workflow_dispatch:/)
     // Everything electron-builder, the fuses and the packaged smoke tests read, and nothing every pull request touches:
     // the smoke selectors (scripts/fixtures/ui.mjs) and main's index changed in a third of recent pull requests.
-    for (const path of ['.github/workflows/release.yml', '.github/workflows/package.yml', 'electron-builder.yml', 'build/**', 'package-lock.json', 'backend/Directory.Build.props', 'backend/Directory.Packages.props', 'backend/Varia.Ssis.Core/Varia.Ssis.Core.csproj', 'backend/Varia.Ssis.Engine/Varia.Ssis.Engine.csproj', 'backend/Varia.Ssis.Runner/**', 'backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj', 'backend/Varia.Ssis.ScriptSdk/**', 'backend/Varia.Ssis.ScriptProxyShim/**', 'scripts/packaged-smoke.mjs', 'scripts/packaged-contents.mjs', 'scripts/package-prepare.mjs', 'scripts/build-ssis-sdk.mjs', 'scripts/build-ssis-host.mjs', 'scripts/build-ssis-remote-host.mjs', 'scripts/portable-smoke.mjs', 'scripts/windows-installer-smoke.ps1', 'scripts/update-manifest.mjs', 'scripts/release-gate.mjs', 'src/shared/backend-tfm.ts', 'src/main/app-protocol.ts', 'src/main/backend/spawn-spec.ts', 'src/main/ssis-lang-host/spawn-spec.ts', 'src/main/ssis-runner/spawn-spec.ts', 'src/main/ssis-host/spawn-spec.ts', 'src/main/update-install.ts', 'src/main/update-staging.ts', 'backend/Varia.Updater/**', 'backend/Varia.SsisHost/**', 'backend/Varia.SsisRemoteHost/**', 'scripts/appimage-check.mjs', 'scripts/deb-check.mjs', 'scripts/macos-ui-smoke.mjs']) expect(releasePaths).toContain(path)
+    for (const path of ['.github/workflows/release.yml', '.github/workflows/package.yml', 'electron-builder.yml', 'build/**', 'package-lock.json', 'backend/Directory.Build.props', 'backend/Directory.Packages.props', 'backend/Varia.Ssis.Core/Varia.Ssis.Core.csproj', 'backend/Varia.Ssis.Engine/Varia.Ssis.Engine.csproj', 'backend/Varia.Ssis.Engine.DtsFacade/**', 'backend/Varia.Ssis.Runner/**', 'backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj', 'backend/Varia.Ssis.ScriptSdk/**', 'backend/Varia.Ssis.ScriptProxyShim/**', 'scripts/packaged-smoke.mjs', 'scripts/packaged-contents.mjs', 'scripts/package-prepare.mjs', 'scripts/build-ssis-sdk.mjs', 'scripts/build-ssis-host.mjs', 'scripts/build-ssis-remote-host.mjs', 'scripts/portable-smoke.mjs', 'scripts/windows-installer-smoke.ps1', 'scripts/update-manifest.mjs', 'scripts/release-gate.mjs', 'src/shared/backend-tfm.ts', 'src/main/app-protocol.ts', 'src/main/backend/spawn-spec.ts', 'src/main/ssis-lang-host/spawn-spec.ts', 'src/main/ssis-runner/spawn-spec.ts', 'src/main/ssis-host/spawn-spec.ts', 'src/main/update-install.ts', 'src/main/update-staging.ts', 'backend/Varia.Updater/**', 'backend/Varia.SsisHost/**', 'backend/Varia.SsisRemoteHost/**', 'scripts/appimage-check.mjs', 'scripts/deb-check.mjs', 'scripts/macos-ui-smoke.mjs']) expect(releasePaths).toContain(path)
     expect(releasePaths).toContain('scripts/prepare-electron.mjs')
     expect(releasePaths).not.toContain('src/main/backend/sqltools-runtime.ts')
     expect(releasePaths).not.toContain('scripts/prepare-sqltools-service.mjs')
@@ -242,7 +242,7 @@ describe('Release builds', () => {
       expect(ssisSdkProblem(sdkProject)).toMatch(/not a valid \.nupkg/)
     } finally { rmSync(sdkProject, { recursive: true, force: true }) }
     // The same for the backend: without its self-contained publish for the target, the app fails at launch (spawn ENOENT).
-    const { backendFramework, backendProblem, sqliteNative, sniNative, machOSigned, glibcNeeded, glibcFloor } = createRequire(import.meta.url)('../build/backend-check.cjs')
+    const { backendFramework, backendProblem, dtsFacadeShims, sqliteNative, sniNative, machOSigned, glibcNeeded, glibcFloor } = createRequire(import.meta.url)('../build/backend-check.cjs')
     expect(backendFramework('.')).toBe(JSON.parse(readFileSync('global.json', 'utf8')).sdk.version.split('.').slice(0, 2).join('.'))
     expect(readFileSync('build/before-pack.cjs', 'utf8')).toMatch(/const backend = backendProblem\(rid, context\.packager\.projectDir\)\n {2}if \(backend\) throw new Error\(backend\)/)
     const project = mkdtempSync(join(tmpdir(), 'varia-backend-check-')), published = join(project, 'artifacts', 'release-backend')
@@ -257,11 +257,12 @@ describe('Release builds', () => {
       bytes.writeUInt32LE(16, 36)
       return bytes
     }
-    const publish = (rid: string, selfContained: boolean, version = '11.0', native: 'signed' | 'unsigned' | 'none' = 'signed', options: boolean | { include?: boolean; includeRunner?: boolean; signed?: boolean; runnerSigned?: boolean; backendSigned?: boolean; pkgVersion?: string; runnerPkgVersion?: string; sni?: boolean } = {}) => {
+    const publish = (rid: string, selfContained: boolean, version = '11.0', native: 'signed' | 'unsigned' | 'none' = 'signed', options: boolean | { include?: boolean; includeRunner?: boolean; includeFacadeShims?: boolean; signed?: boolean; runnerSigned?: boolean; backendSigned?: boolean; pkgVersion?: string; runnerPkgVersion?: string; sni?: boolean } = {}) => {
       const opts = typeof options === 'boolean' ? {} : options
       const sni = typeof options === 'boolean' ? options : (opts.sni ?? true)
       const includeLangHost = opts.include ?? true
       const includeRunner = opts.includeRunner ?? true
+      const includeFacadeShims = opts.includeFacadeShims ?? true
       const langHostSigned = opts.signed ?? true
       const runnerSigned = opts.runnerSigned ?? true
       const backendSigned = opts.backendSigned ?? true
@@ -270,6 +271,10 @@ describe('Release builds', () => {
       const targetKey = `.NETCoreApp,Version=v${version}/${rid}`
       rmSync(published, { recursive: true, force: true })
       mkdirSync(published, { recursive: true })
+      if (includeFacadeShims) {
+        mkdirSync(join(published, 'dts-facade'), { recursive: true })
+        for (const shim of dtsFacadeShims as string[]) writeFileSync(join(published, 'dts-facade', shim), 'MZ')
+      }
       writeFileSync(join(published, rid.startsWith('win-') ? 'Varia.Backend.exe' : 'Varia.Backend'), machO(backendSigned))
       if (native !== 'none') writeFileSync(join(published, sqliteNative(rid)), machO(native === 'signed'))
       const sniFile = sniNative(rid)
@@ -370,6 +375,24 @@ describe('Release builds', () => {
         libraries: { 'Shared.Pkg/1.0.0': { type: 'package' }, 'LangRunnerOnly.Pkg/2.0.0': { type: 'package' } }
       }))
       expect(backendProblem('osx-arm64', project)).toMatch(/Varia\.Ssis\.ScriptLangHost vs Varia\.Ssis\.Runner.*incompatible dependency versions.*LangRunnerOnly\.Pkg/)
+      // Clean-room DtsFacade shim isolation: all 6 shims must live in dts-facade/, NEVER in root or .deps.json.
+      publish('osx-arm64', true, '11.0', 'signed', { includeFacadeShims: false })
+      expect(backendProblem('osx-arm64', project)).toMatch(/Missing required DtsFacade TypeForwardedTo shim .*dts-facade\/Microsoft\.SqlServer\.ManagedDTS\.dll/)
+      publish('osx-arm64', true, '11.0', 'signed')
+      writeFileSync(join(published, 'Microsoft.SqlServer.ManagedDTS.dll'), 'MZ')
+      expect(backendProblem('osx-arm64', project)).toMatch(/must not appear in artifacts\/release-backend\/ root/)
+      publish('osx-arm64', true, '11.0', 'signed')
+      writeFileSync(join(published, 'Varia.Ssis.Runner.deps.json'), JSON.stringify({
+        runtimeTarget: { name: pair3Target },
+        targets: {
+          [pair3Target]: {
+            'Shared.Pkg/1.0.0': { runtime: { 'lib/net11.0/Shared.Pkg.dll': { assemblyVersion: '1.0.0.0', fileVersion: '1.0.0.0' } } },
+            'Microsoft.SqlServer.ScriptTask/1.0.0': { runtime: { 'Microsoft.SqlServer.ScriptTask.dll': { assemblyVersion: '1.0.0.0', fileVersion: '1.0.0.0' } } }
+          }
+        },
+        libraries: { 'Shared.Pkg/1.0.0': { type: 'package' }, 'Microsoft.SqlServer.ScriptTask/1.0.0': { type: 'project' } }
+      }))
+      expect(backendProblem('osx-arm64', project)).toMatch(/must not appear in Varia\.Ssis\.Runner\.deps\.json/)
       expect(machOSigned(join(project, 'no-such-file'))).toBe(false)
       // The Linux native may need glibc up to the documented floor, never past it.
       expect(glibcFloor).toBe('2.34')

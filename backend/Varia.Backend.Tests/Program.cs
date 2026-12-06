@@ -351,6 +351,12 @@ if (args is [SsisRunnerChecks.Argument])
     Console.WriteLine("Passed " + passed + " SSIS runner checks.");
     return;
 }
+if (args is [SsisDtsFacadeChecks.Argument])
+{
+    await SsisDtsFacadeChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS DtsFacade & plugin store checks.");
+    return;
+}
 if (args is [IndexBuildLimitChecks.Argument])
 {
     await IndexBuildLimitChecks.RunAsync(Check);
@@ -965,6 +971,7 @@ if (liveGroup is null)
         ("SsisEngineDataFlow", () => SsisEngineDataFlowChecks.RunAsync(Check)),
         ("SsisEngineParity", () => SsisEngineParityLiveChecks.RunOfflineAsync(Check)),
         ("SsisRunner", () => SsisRunnerChecks.RunAsync(Check)),
+        ("SsisDtsFacade", () => SsisDtsFacadeChecks.RunAsync(Check, json)),
         ("Updater", Sync(() => UpdaterChecks.Run(Check))),
         ("Agent", () => AgentChecks.RunAsync(Check)),
         ("AgentActions", () => AgentActionChecks.RunAsync(Check)),

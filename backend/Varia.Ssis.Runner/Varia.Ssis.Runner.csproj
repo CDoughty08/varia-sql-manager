@@ -31,4 +31,5 @@
     <ProjectReference Include="../Varia.Ssis.Engine/Varia.Ssis.Engine.csproj" />
     <ProjectReference Include="../Varia.Ssis.ScriptSdk/Varia.Ssis.ScriptSdk.csproj" />
   </ItemGroup>
+  <Import Project="../Varia.Ssis.Engine.DtsFacade/DtsFacadeShims.targets" />
 </Project>

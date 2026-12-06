@@ -3452,3 +3452,104 @@ internal sealed record SsisStudioApplyTierBMigrationResult(
     string NewTier,
     string TargetFramework,
     List<string> UpdatedFiles);
+internal sealed record SsisStudioPluginIlFindingDto(
+    string Kind,
+    string Severity,
+    string Symbol,
+    string Message);
+internal sealed record SsisStudioPluginIlScanDto(
+    string AssemblyName,
+    bool IsPureIl,
+    bool IsCrossPlatformCompatible,
+    bool HasDynamicReflectionWarnings,
+    List<SsisStudioPluginIlFindingDto> Findings,
+    List<string> ReferencedDtsTypes,
+    string? Error = null);
+internal sealed record SsisStudioPluginExternalToolDto(
+    string Name,
+    string Command,
+    List<string>? ProbeArgs = null,
+    string? MinVersion = null);
+internal sealed record SsisStudioExternalToolProbeDto(
+    string Name,
+    string Command,
+    bool Available,
+    string Status,
+    string? DetectedVersion = null,
+    string? MinVersion = null,
+    bool? MeetsMinVersion = null,
+    int? ExitCode = null,
+    string? OutputSnippet = null,
+    string? Error = null);
+internal sealed record SsisStudioPluginUiHintsDto(
+    string? Category = null,
+    string? Icon = null,
+    string? MonacoLanguage = null);
+internal sealed record SsisStudioPluginDto(
+    string Id,
+    string Version,
+    string DisplayName,
+    string? Description,
+    List<string> CreationNames,
+    string EntryAssembly,
+    string BundleSha256,
+    string EntryAssemblySha256,
+    List<string> SupportedOs,
+    bool IsSupportedOnCurrentOs,
+    string IntegrityStatus,
+    string PinStatus,
+    string SignatureStatus,
+    string? Publisher,
+    SsisStudioPluginIlScanDto IlPortability,
+    List<SsisStudioPluginExternalToolDto> ExternalTools,
+    List<SsisStudioExternalToolProbeDto>? ExternalToolProbes = null,
+    SsisStudioPluginUiHintsDto? UiHints = null,
+    string? VerificationError = null);
+internal sealed record SsisStudioPluginsListArgs(
+    string? WorkspaceRoot = null,
+    string? StoreRoot = null,
+    List<string>? TrustedPublisherKeys = null);
+internal sealed record SsisStudioPluginsListResult(
+    string StoreRoot,
+    string CurrentOs,
+    List<SsisStudioPluginDto> Plugins);
+internal sealed record SsisStudioPluginsInstallArgs(
+    string ArchivePath,
+    bool WorkspaceTrusted = false,
+    string? WorkspaceRoot = null,
+    bool PinToWorkspace = false,
+    string? StoreRoot = null,
+    List<string>? TrustedPublisherKeys = null);
+internal sealed record SsisStudioPluginsInstallResult(
+    SsisStudioPluginDto Plugin);
+internal sealed record SsisStudioPluginsRemoveArgs(
+    string Id,
+    string Version,
+    string? WorkspaceRoot = null,
+    bool WorkspaceTrusted = false,
+    string? StoreRoot = null);
+internal sealed record SsisStudioPluginsRemoveResult(
+    string Id,
+    string Version,
+    bool Removed);
+internal sealed record SsisStudioPluginsPinArgs(
+    string WorkspaceRoot,
+    string Id,
+    string Version,
+    bool WorkspaceTrusted = false,
+    string? StoreRoot = null);
+internal sealed record SsisStudioPluginsPinResult(
+    SsisStudioPluginDto Plugin);
+internal sealed record SsisStudioPluginsProbeToolsArgs(
+    bool WorkspaceTrusted = false,
+    string? WorkspaceRoot = null,
+    string? Id = null,
+    string? Version = null,
+    int? TimeoutMs = null,
+    string? StoreRoot = null);
+internal sealed record SsisStudioPluginToolProbeGroupDto(
+    string Id,
+    string Version,
+    List<SsisStudioExternalToolProbeDto> Tools);
+internal sealed record SsisStudioPluginsProbeToolsResult(
+    List<SsisStudioPluginToolProbeGroupDto> Results);

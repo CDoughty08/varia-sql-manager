@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(VariaNetTargetFramework)</TargetFramework>
+    <AssemblyName>Microsoft.SqlServer.ScriptTask</AssemblyName>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../Varia.Ssis.Engine.DtsFacade.csproj" />
+  </ItemGroup>
+</Project>

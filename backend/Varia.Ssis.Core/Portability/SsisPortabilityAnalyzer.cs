@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
+using Varia.Ssis.Core.Plugins;
 using Varia.Ssis.Core.Scripts;
 
 namespace Varia.Ssis.Core.Portability;
@@ -649,8 +650,13 @@ public static partial class SsisPortabilityAnalyzer
                     }
                     else
                     {
-                        infoNotes.Add(finding);
+                        infoNotes.Add(finding with { Tier = SsisPortabilityTier.NativeCrossPlatform });
                     }
+                }
+                else if (finding.Tier == SsisPortabilityTier.MissingDependency)
+                {
+                    blockers.Add(finding);
+                    AddAction(finding.Remediation);
                 }
                 else
                 {
@@ -1119,6 +1125,151 @@ public static partial class SsisPortabilityAnalyzer
         SsisPortabilityContext ctx,
         Action<string, SsisPortabilityTier, string, string, string, string, string, string?, string?, string?, SsisPortabilityRemediation?> addFinding)
     {
+        // 1. Check installed cross-platform .varia-ssis-pkg.zip plugin bundles matching CreationNames.
+        if (ctx.InstalledPlugins is { Count: > 0 })
+        {
+            var matchedPlugin = FindMatchingInstalledPlugin(ctx.InstalledPlugins, rawTypeName, shortKind);
+            if (matchedPlugin is not null)
+            {
+                var pluginLabel = $"{matchedPlugin.Manifest.Id}@{matchedPlugin.Manifest.Version}";
+
+                if (!string.Equals(matchedPlugin.IntegrityStatus, "verified", StringComparison.Ordinal)
+                    || string.Equals(matchedPlugin.PinStatus, "tampered", StringComparison.Ordinal)
+                    || string.Equals(matchedPlugin.SignatureStatus, "invalid", StringComparison.Ordinal))
+                {
+                    addFinding(
+                        "PORT009",
+                        SsisPortabilityTier.MissingDependency,
+                        "customExtension",
+                        surface,
+                        displayName,
+                        $"Plugin verification failed ({pluginLabel})",
+                        matchedPlugin.VerificationError
+                            ?? $"Installed plugin '{pluginLabel}' failed SHA-256 digest, lockfile pin, or signature verification.",
+                        nodeId,
+                        dataFlowTaskId,
+                        shortKind,
+                        new SsisPortabilityRemediation("openPlugins", "Inspect in SSIS Plugin Manager…", NodeId: nodeId));
+                    return;
+                }
+
+                if (!matchedPlugin.IsSupportedOnCurrentOs)
+                {
+                    addFinding(
+                        "PORT009",
+                        SsisPortabilityTier.WindowsRequired,
+                        "customExtension",
+                        surface,
+                        displayName,
+                        $"Plugin '{pluginLabel}' does not support this OS",
+                        $"Installed plugin '{pluginLabel}' only declares support for [{string.Join(", ", matchedPlugin.Manifest.SupportedOs)}].",
+                        nodeId,
+                        dataFlowTaskId,
+                        shortKind,
+                        new SsisPortabilityRemediation("switchTarget", "Run on Windows Host", NodeId: nodeId));
+                    return;
+                }
+
+                if (!matchedPlugin.IlScan.IsCrossPlatformCompatible)
+                {
+                    var firstReason = matchedPlugin.IlScan.Findings.FirstOrDefault(f => f.Severity == "blocker")?.Message
+                        ?? "Failed static IL cross-platform scan.";
+                    addFinding(
+                        "PORT009",
+                        SsisPortabilityTier.WindowsRequired,
+                        "customExtension",
+                        surface,
+                        displayName,
+                        $"Plugin '{pluginLabel}' requires Windows",
+                        $"Installed plugin '{pluginLabel}' failed static PEReader IL scan: {firstReason}",
+                        nodeId,
+                        dataFlowTaskId,
+                        shortKind,
+                        new SsisPortabilityRemediation("switchTarget", "Run on Windows Host", NodeId: nodeId));
+                    return;
+                }
+
+                addFinding(
+                    "PORT009",
+                    SsisPortabilityTier.TranslatedCrossPlatform,
+                    "customExtension",
+                    surface,
+                    displayName,
+                    $"Custom extension provided by plugin {pluginLabel}",
+                    $"Extension '{displayName}' is backed by verified cross-platform plugin '{pluginLabel}' (DtsFacade ALC, pin={matchedPlugin.PinStatus}).",
+                    nodeId,
+                    dataFlowTaskId,
+                    shortKind,
+                    null);
+
+                if (matchedPlugin.IlScan.HasDynamicReflectionWarnings)
+                {
+                    var dynSym = matchedPlugin.IlScan.Findings.FirstOrDefault(f => f.Kind == "dynamicReflection")?.Symbol ?? "dynamic reflection";
+                    addFinding(
+                        "PORT009",
+                        SsisPortabilityTier.TranslatedCrossPlatform,
+                        "dynamicReflection",
+                        surface,
+                        displayName,
+                        $"Dynamic reflection warning ({pluginLabel})",
+                        $"Plugin '{pluginLabel}' invokes '{dynSym}'; verify cross-platform behavior on target.",
+                        nodeId,
+                        dataFlowTaskId,
+                        shortKind,
+                        null);
+                }
+
+                if (matchedPlugin.Manifest.ExternalTools is { Count: > 0 })
+                {
+                    foreach (var tool in matchedPlugin.Manifest.ExternalTools)
+                    {
+                        ExternalToolProbeResult? probe = null;
+                        if (ctx.ProbedExternalTools is not null)
+                        {
+                            ctx.ProbedExternalTools.TryGetValue(tool.Name, out probe);
+                        }
+                        probe ??= matchedPlugin.ExternalToolProbes?.FirstOrDefault(p =>
+                            string.Equals(p.Name, tool.Name, StringComparison.OrdinalIgnoreCase));
+
+                        if (probe is not null && !probe.Available && !string.Equals(probe.Status, "blockedUntrusted", StringComparison.Ordinal))
+                        {
+                            addFinding(
+                                "PORT014",
+                                SsisPortabilityTier.MissingDependency,
+                                "externalTool",
+                                surface,
+                                displayName,
+                                $"Missing external tool '{tool.Name}' ({tool.Command})",
+                                probe.Error ?? $"Plugin '{pluginLabel}' requires external tool '{tool.Name}' ({tool.Command}).",
+                                nodeId,
+                                dataFlowTaskId,
+                                tool.Name,
+                                new SsisPortabilityRemediation("openPlugins", "Inspect plugin external tools…", NodeId: nodeId));
+                        }
+                        else
+                        {
+                            addFinding(
+                                "PORT014",
+                                SsisPortabilityTier.NativeCrossPlatform,
+                                "externalTool",
+                                surface,
+                                displayName,
+                                $"Requires external tool '{tool.Name}'",
+                                probe is { Available: true }
+                                    ? $"External tool '{tool.Name}' ({tool.Command}) verified{(probe.DetectedVersion is not null ? $" v{probe.DetectedVersion}" : string.Empty)}."
+                                    : $"Plugin '{pluginLabel}' declares external tool '{tool.Name}' ({tool.Command}), verified against target host capabilities.",
+                                nodeId,
+                                dataFlowTaskId,
+                                tool.Name,
+                                null);
+                        }
+                    }
+                }
+                return;
+            }
+        }
+
+        // 2. Check ad-hoc raw assembly bytes supplied by caller.
         if (ctx.CustomAssemblyBytes is not null
             && (ctx.CustomAssemblyBytes.TryGetValue(rawTypeName, out var asmBytes)
                 || ctx.CustomAssemblyBytes.TryGetValue(shortKind, out asmBytes)))
@@ -1186,6 +1337,32 @@ public static partial class SsisPortabilityAnalyzer
             dataFlowTaskId,
             shortKind,
             new SsisPortabilityRemediation("switchTarget", "Run on Windows Host", NodeId: nodeId));
+    }
+
+    private static InstalledPluginInfo? FindMatchingInstalledPlugin(
+        IReadOnlyList<InstalledPluginInfo> plugins,
+        string rawTypeName,
+        string shortKind)
+    {
+        var rawTrimmed = rawTypeName?.Trim() ?? string.Empty;
+        InstalledPluginInfo? fallback = null;
+        foreach (var plugin in plugins)
+        {
+            var matches = false;
+            foreach (var declared in plugin.Manifest.CreationNames)
+            {
+                if (declared.Equals(rawTrimmed, StringComparison.OrdinalIgnoreCase)
+                    || NormalizeShortType(declared).Equals(shortKind, StringComparison.OrdinalIgnoreCase))
+                {
+                    matches = true;
+                    break;
+                }
+            }
+            if (!matches) continue;
+            if (plugin.IsVerifiedForExecution) return plugin;
+            fallback ??= plugin;
+        }
+        return fallback;
     }
 
     private static void ClassifyDataFlow(

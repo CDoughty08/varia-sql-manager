@@ -31,6 +31,7 @@ export interface PortabilityDrawerProps {
   readonly onJumpToNode: (finding: SsisPortabilityFinding) => void
   readonly onPreviewTierBMigration?: (sourcePath: string, finding?: SsisPortabilityFinding) => Promise<SsisTierBMigrationPreview>
   readonly onApplyTierBMigration?: (preview: SsisTierBMigrationPreview) => Promise<SsisTierBMigrationApplyResult>
+  readonly onOpenPlugins?: () => void
   readonly onClose: () => void
 }
 
@@ -89,6 +90,7 @@ export default function PortabilityDrawer({
   onJumpToNode,
   onPreviewTierBMigration,
   onApplyTierBMigration,
+  onOpenPlugins,
   onClose
 }: PortabilityDrawerProps) {
   const [tierFilter, setTierFilter] = useState<TierFilter>('all')
@@ -297,6 +299,10 @@ export default function PortabilityDrawer({
     if (rem.kind === 'switchTarget' && onSelectTarget) {
       const targetId = resolveSwitchTargetId(rem)
       if (targetId) onSelectTarget(targetId)
+      return
+    }
+    if (rem.kind === 'openPlugins' && onOpenPlugins) {
+      onOpenPlugins()
       return
     }
     if (rem.kind === 'migrateTierB' && rem.scriptSourcePath && onPreviewTierBMigration) {

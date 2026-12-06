@@ -146,6 +146,13 @@ export {
   type SsisStudioPortabilityIpcDeps
 } from './portability'
 export {
+  SsisPluginsService,
+  SsisPluginUntrustedError,
+  registerSsisStudioPluginsIpc,
+  type SsisPluginsServiceDeps,
+  type SsisStudioPluginsIpcDeps
+} from './plugins'
+export {
   SshTunnelRunner,
   SshTunnelValidationError,
   allocateEphemeralLoopbackPort,

@@ -74,6 +74,7 @@ export interface HostExecutionStartParams {
   readonly targetExecutableId?: string
   readonly selectedExecutableIds?: readonly string[]
   readonly pauseAtStart?: boolean
+  readonly workspaceRoot?: string
   readonly dataViewers?: readonly SsisDataViewerAttachSpec[]
 }
 
@@ -512,6 +513,7 @@ export class SsisHostExecutionClient {
           ...(params.targetExecutableId ? { targetExecutableId: params.targetExecutableId } : {}),
           ...(params.selectedExecutableIds && params.selectedExecutableIds.length > 0 ? { selectedExecutableIds: params.selectedExecutableIds } : {}),
           pauseAtStart,
+          ...(params.workspaceRoot ? { workspaceRoot: params.workspaceRoot, requireWorkspacePluginPin: true } : {}),
           ...(viewerParams ? { dataViewers: viewerParams } : {})
         }
       } else {
@@ -540,6 +542,7 @@ export class SsisHostExecutionClient {
           ...(params.targetExecutableId ? { targetExecutableId: params.targetExecutableId } : {}),
           ...(params.selectedExecutableIds && params.selectedExecutableIds.length > 0 ? { selectedExecutableIds: params.selectedExecutableIds } : {}),
           pauseAtStart,
+          ...(params.workspaceRoot ? { workspaceRoot: params.workspaceRoot, requireWorkspacePluginPin: true } : {}),
           ...(viewerParams ? { dataViewers: viewerParams } : {})
         }
       }

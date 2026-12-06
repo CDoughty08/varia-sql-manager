@@ -26,6 +26,7 @@ import { getSsisCanvasController } from './canvas/canvas-registry'
 import type { PackageSubTab, SsisPackageNavigationRequest } from './canvas/PackageDesignerTab'
 import VaultModal from './VaultModal'
 import RemoteHostsModal from './RemoteHostsModal'
+import PluginManagerModal from './PluginManagerModal'
 import RemoteExtensionEditorModal from './RemoteExtensionEditorModal'
 import RemoteWinFormsModal from './RemoteWinFormsModal'
 import WinFormsOverlay from './WinFormsOverlay'
@@ -192,6 +193,10 @@ function SsisWorkspaceOverview() {
           <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => ssisStudio.openRemoteHostsModal()}>
             <Icon name="remote" />
             <span>Remote Execution Hosts…</span>
+          </button>
+          <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => ssisStudio.openPluginsModal()}>
+            <Icon name="package" />
+            <span>Plugins…</span>
           </button>
           <button type="button" className="ui-button" data-control-variant="secondary" disabled={state.busy} onClick={shell.closeSolution}>
             <Icon name="close" />
@@ -1558,6 +1563,19 @@ export default function SsisStudioShell({
         onRenew={hostId => ssisStudio.renewRemoteHostCert(hostId)}
         onRemove={hostId => ssisStudio.removeRemoteHost(hostId)}
         onClose={() => ssisStudio.closeRemoteHostsModal()}
+      />}
+      {studioState.pluginsModalOpen && <PluginManagerModal
+        snapshot={studioState.plugins}
+        busy={studioState.busy}
+        onRefresh={() => ssisStudio.refreshPlugins({ throwOnError: true }).then(() => {})}
+        onInstall={input => ssisStudio.installPlugin(input)}
+        onPin={input => ssisStudio.pinPlugin(input)}
+        onRemove={input => ssisStudio.removePlugin(input)}
+        onProbeTools={input => ssisStudio.probePluginTools(input)}
+        onTrustWorkspace={() => {
+          void ssisStudio.trustWorkspace().then(() => ssisStudio.refreshPlugins())
+        }}
+        onClose={() => ssisStudio.closePluginsModal()}
       />}
       {studioState.remoteExtensionEditor && <RemoteExtensionEditorModal
         key={`${studioState.remoteExtensionEditor.data.targetId}:${studioState.remoteExtensionEditor.data.inspect.targetKind}:${studioState.remoteExtensionEditor.data.inspect.targetName}`}

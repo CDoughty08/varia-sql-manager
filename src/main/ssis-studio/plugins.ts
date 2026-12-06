@@ -1,0 +1,215 @@
+import { dialog, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent } from 'electron'
+import type { ApiResult } from '../../shared/contracts'
+import type { ErrorCode } from '../../shared/ipc/wire/protocol'
+import {
+  ssisPluginsInstallSchema,
+  ssisPluginsListSchema,
+  ssisPluginsPinSchema,
+  ssisPluginsProbeToolsSchema,
+  ssisPluginsRemoveSchema,
+  type SsisPluginEntry,
+  type SsisPluginProbeToolsResult,
+  type SsisPluginsInstallInput,
+  type SsisPluginsPinInput,
+  type SsisPluginsProbeToolsInput,
+  type SsisPluginsRemoveInput,
+  type SsisPluginsSnapshot
+} from '../../shared/ssis-studio/plugins.ts'
+import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
+import type { SsisStudioSessionService } from './session'
+
+export class SsisPluginUntrustedError extends Error {
+  readonly code = 'SSIS_UNTRUSTED_WORKSPACE'
+  constructor(message = 'This SSIS workspace is in Restricted Mode. Trust the workspace folder before installing plugins, pinning digests, or probing external tools.') {
+    super(message)
+    this.name = 'SsisPluginUntrustedError'
+  }
+}
+
+export interface SsisPluginsServiceDeps {
+  readonly session: Pick<SsisStudioSessionService, 'invokeBackend'> & {
+    readonly getActiveWorkspaceRoot?: () => string | undefined
+  }
+  readonly trust?: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
+  readonly getWindow?: () => BrowserWindow | null
+  readonly pickArchivePath?: () => Promise<string | null>
+  readonly storeRoot?: string
+}
+
+export interface SsisStudioPluginsIpcDeps {
+  readonly ipcMain: Pick<IpcMain, 'handle'>
+  readonly trusted: (event: IpcMainInvokeEvent) => boolean
+  readonly plugins: SsisPluginsService
+}
+
+function asFailure(error: unknown, fallback: string): ApiResult<never> {
+  const message = error instanceof Error && error.message ? error.message : fallback
+  const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+    ? (error as { code: ErrorCode }).code
+    : undefined
+  return { ok: false, error: message, ...(code ? { code } : {}) }
+}
+
+/**
+ * Main-process orchestrator for Phase 8E Cross-Platform SSIS Plugins (`.varia-ssis-pkg.zip` store):
+ * - `listPlugins`: Read-only, zero-execution, safe in Restricted Mode (inspects SHA-256 integrity,
+ *   `.varia/plugins.lock.json` pin status, Ed25519 signature status, and `PEReader` static IL scan).
+ * - `installFromDialog` / `installArchive`: Strictly Workspace-Trust-gated; opens native OS file picker
+ *   in Main (renderer never supplies arbitrary filesystem paths).
+ * - `pinPlugin`: Strictly Workspace-Trust-gated; writes verified SHA-256 digests to `.varia/plugins.lock.json`.
+ * - `probeTools`: Strictly Workspace-Trust-gated; runs safe `externalTools` probes via `Varia.Backend`.
+ * - `removePlugin`: Removes installed bundle version and unpins from `.varia/plugins.lock.json`.
+ */
+export class SsisPluginsService {
+  constructor(private readonly deps: SsisPluginsServiceDeps) {}
+
+  private async resolveWorkspaceState(): Promise<{ readonly workspaceRoot?: string; readonly workspaceTrusted: boolean }> {
+    const workspaceRoot = this.deps.session.getActiveWorkspaceRoot?.()
+    if (!workspaceRoot) {
+      return { workspaceTrusted: false }
+    }
+    const workspaceTrusted = this.deps.trust ? await this.deps.trust.isTrusted(workspaceRoot) : false
+    return { workspaceRoot, workspaceTrusted }
+  }
+
+  private async requireTrustedWorkspace(actionLabel: string): Promise<{ readonly workspaceRoot: string; readonly workspaceTrusted: true }> {
+    const { workspaceRoot, workspaceTrusted } = await this.resolveWorkspaceState()
+    if (!workspaceRoot || !workspaceTrusted) {
+      throw new SsisPluginUntrustedError(
+        `This SSIS workspace is in Restricted Mode. Trust the workspace folder before ${actionLabel}.`
+      )
+    }
+    return { workspaceRoot, workspaceTrusted: true }
+  }
+
+  async listPlugins(): Promise<SsisPluginsSnapshot> {
+    const { workspaceRoot, workspaceTrusted } = await this.resolveWorkspaceState()
+    const res = await this.deps.session.invokeBackend('ssisStudio.plugins.list', {
+      ...(workspaceRoot ? { workspaceRoot } : {}),
+      ...(this.deps.storeRoot ? { storeRoot: this.deps.storeRoot } : {})
+    })
+    return {
+      storeRoot: res.storeRoot,
+      currentOs: res.currentOs,
+      workspaceTrusted,
+      hasWorkspace: Boolean(workspaceRoot),
+      plugins: res.plugins
+    }
+  }
+
+  async installFromDialog(input: SsisPluginsInstallInput = {}): Promise<{ readonly plugin: SsisPluginEntry } | null> {
+    const { workspaceRoot } = await this.requireTrustedWorkspace('installing SSIS plugin bundles')
+    const picked = await this.pickArchiveFile()
+    if (!picked) return null
+    return this.installArchivePath(picked, workspaceRoot, input.pinToWorkspace ?? true)
+  }
+
+  async installArchivePath(
+    archivePath: string,
+    workspaceRootOverride?: string,
+    pinToWorkspace = true
+  ): Promise<{ readonly plugin: SsisPluginEntry }> {
+    const { workspaceRoot } = await this.requireTrustedWorkspace('installing SSIS plugin bundles')
+    const effectiveRoot = workspaceRootOverride ?? workspaceRoot
+    return this.deps.session.invokeBackend('ssisStudio.plugins.install', {
+      archivePath,
+      workspaceTrusted: true,
+      workspaceRoot: effectiveRoot,
+      pinToWorkspace,
+      ...(this.deps.storeRoot ? { storeRoot: this.deps.storeRoot } : {})
+    })
+  }
+
+  async removePlugin(input: SsisPluginsRemoveInput): Promise<{ readonly id: string; readonly version: string; readonly removed: boolean }> {
+    const { workspaceRoot, workspaceTrusted } = await this.resolveWorkspaceState()
+    return this.deps.session.invokeBackend('ssisStudio.plugins.remove', {
+      id: input.id,
+      version: input.version,
+      ...(workspaceTrusted && workspaceRoot ? { workspaceRoot, workspaceTrusted: true } : { workspaceTrusted: false }),
+      ...(this.deps.storeRoot ? { storeRoot: this.deps.storeRoot } : {})
+    })
+  }
+
+  async pinPlugin(input: SsisPluginsPinInput): Promise<{ readonly plugin: SsisPluginEntry }> {
+    const { workspaceRoot } = await this.requireTrustedWorkspace('pinning plugin digests to .varia/plugins.lock.json')
+    return this.deps.session.invokeBackend('ssisStudio.plugins.pin', {
+      workspaceRoot,
+      id: input.id,
+      version: input.version,
+      workspaceTrusted: true,
+      ...(this.deps.storeRoot ? { storeRoot: this.deps.storeRoot } : {})
+    })
+  }
+
+  async probeTools(input: SsisPluginsProbeToolsInput = {}): Promise<SsisPluginProbeToolsResult> {
+    const { workspaceRoot } = await this.requireTrustedWorkspace('probing plugin external tools')
+    return this.deps.session.invokeBackend('ssisStudio.plugins.probeTools', {
+      workspaceTrusted: true,
+      workspaceRoot,
+      ...(input.id ? { id: input.id } : {}),
+      ...(input.version ? { version: input.version } : {}),
+      ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+      ...(this.deps.storeRoot ? { storeRoot: this.deps.storeRoot } : {})
+    })
+  }
+
+  private async pickArchiveFile(): Promise<string | null> {
+    if (this.deps.pickArchivePath) {
+      return this.deps.pickArchivePath()
+    }
+    const win = this.deps.getWindow?.() ?? null
+    const options: Electron.OpenDialogOptions = {
+      title: 'Install SSIS Cross-Platform Plugin Bundle',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Varia SSIS Plugin Bundles (.varia-ssis-pkg.zip)', extensions: ['zip'] }
+      ]
+    }
+    const picked = win && !win.isDestroyed()
+      ? await dialog.showOpenDialog(win, options)
+      : await dialog.showOpenDialog(options)
+    if (picked.canceled || picked.filePaths.length === 0) return null
+    return picked.filePaths[0]
+  }
+}
+
+/** Registers strict main-only SSIS Plugin Store IPC channels (`trusted()` + strict zod). */
+export function registerSsisStudioPluginsIpc(deps: SsisStudioPluginsIpcDeps): void {
+  const { ipcMain, trusted, plugins } = deps
+
+  const register = <T>(channel: string, action: (arg: unknown) => Promise<T> | T, fallback: string): void => {
+    ipcMain.handle(channel, async (event, arg): Promise<ApiResult<T>> => {
+      if (!trusted(event)) return { ok: false, error: 'Untrusted IPC sender.' }
+      try {
+        return { ok: true, value: await action(arg) }
+      } catch (error) {
+        return asFailure(error, fallback)
+      }
+    })
+  }
+
+  register('varia:ssis-studio-plugins-list', arg => {
+    ssisPluginsListSchema.parse(arg ?? {})
+    return plugins.listPlugins()
+  }, 'Could not list installed SSIS plugins.')
+
+  register('varia:ssis-studio-plugins-install', arg => {
+    const input = ssisPluginsInstallSchema.parse(arg ?? {})
+    return plugins.installFromDialog(input)
+  }, 'Could not install SSIS plugin bundle.')
+
+  register('varia:ssis-studio-plugins-remove', arg => {
+    const input = ssisPluginsRemoveSchema.parse(arg)
+    return plugins.removePlugin(input)
+  }, 'Could not remove SSIS plugin.')
+
+  register('varia:ssis-studio-plugins-pin', arg => {
+    const input = ssisPluginsPinSchema.parse(arg)
+    return plugins.pinPlugin(input)
+  }, 'Could not pin SSIS plugin to workspace lockfile.')
+
+  register('varia:ssis-studio-plugins-probe-tools', arg => {
+    const input = ssisPluginsProbeToolsSchema.parse(arg ?? {})
+    return plugins.probeTools(input)
+  }, 'Could not probe plugin external tools.')
+}

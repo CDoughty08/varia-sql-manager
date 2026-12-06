@@ -129,8 +129,12 @@
           "Microsoft.SqlServer.TransactSql.ScriptDom": "[180.154.0, )",
           "System.Data.Odbc": "[11.0.0, )",
           "Varia.Ssis.Core": "[1.0.0, )",
+          "Varia.Ssis.Engine.DtsFacade": "[1.0.0, )",
           "Varia.Ssis.ScriptSdk": "[1.0.0, )"
         }
+      },
+      "varia.ssis.engine.dtsfacade": {
+        "type": "Project"
       },
       "varia.ssis.scriptsdk": {
         "type": "Project"
