@@ -155,6 +155,9 @@ function createFakeMonaco() {
       this.mouseDownListeners.add(listener)
       return { dispose: () => { this.mouseDownListeners.delete(listener) } }
     }
+    emitLayout() {
+      for (const listener of this.layoutListeners) listener()
+    }
     emitScroll(startLine: number, endLine: number, scrollTop = 200) {
       this.visibleRanges = [{ startLineNumber: startLine, endLineNumber: endLine }]
       this.scrollTop = scrollTop
@@ -327,10 +330,18 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(errorDeco!.range).toMatchObject({ startLineNumber: 2, endLineNumber: 3 })
     expect(errorDeco!.options.linesDecorationsClassName).toBe('messages-error-gutter')
     expect(errorDeco!.options.overviewRuler?.position).toBe(4)
+    // Short error lines (35 chars in a 96-col viewport) emit no after spacer so rendered DOM text stays exact.
+    expect(editor.decorations.find(d => (d.options as { after?: { inlineClassName?: string } }).after?.inlineClassName === 'messages-link-spacer')).toBeUndefined()
+    // Narrowing the viewport so the error line approaches the right edge injects the non-breaking-space wrap spacer dynamically.
+    editor.viewportColumn = 44
+    act(() => { editor.emitLayout() })
     const spacerDeco = editor.decorations.find(d => (d.options as { after?: { inlineClassName?: string } }).after?.inlineClassName === 'messages-link-spacer')
     expect(spacerDeco).toBeDefined()
     expect(spacerDeco!.range).toMatchObject({ startLineNumber: 2, endLineNumber: 2 })
     expect((spacerDeco!.options as { after?: { content?: string } }).after?.content).toMatch(/^ \u00A0+$/)
+    editor.viewportColumn = 96
+    act(() => { editor.emitLayout() })
+    expect(editor.decorations.find(d => (d.options as { after?: { inlineClassName?: string } }).after?.inlineClassName === 'messages-link-spacer')).toBeUndefined()
     expect(editor.layoutWidgetCalls).toBeGreaterThan(0)
     const activeWidget = [...editor.widgets.values()][0]
     expect(activeWidget.getPosition()?.preference).toEqual([0])

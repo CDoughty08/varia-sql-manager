@@ -90,20 +90,22 @@ function estimatedLinkWidthPx(line: number): number {
   return Math.ceil(`Go to line ${line}`.length * 6.2) + 26
 }
 
-function editorCharWidth(instance: MonacoEditor.IStandaloneCodeEditor | undefined): number {
+function editorWrapMetrics(instance: MonacoEditor.IStandaloneCodeEditor | undefined): { readonly charWidth: number; readonly viewportColumn: number } {
   const layout = instance?.getLayoutInfo?.()
   if (layout && layout.viewportColumn > 0) {
     const usable = layout.contentWidth - layout.verticalScrollbarWidth
-    if (usable > 0) return usable / layout.viewportColumn
+    if (usable > 0) return { charWidth: usable / layout.viewportColumn, viewportColumn: layout.viewportColumn }
+    return { charWidth: 8, viewportColumn: layout.viewportColumn }
   }
-  return 8
+  return { charWidth: 8, viewportColumn: 0 }
 }
 
 function buildDecorations(
   doc: MessagesDocument,
   model: MonacoEditor.ITextModel,
   errorColor: string | undefined,
-  charWidth: number
+  charWidth: number,
+  viewportColumn: number
 ): MonacoEditor.IModelDeltaDecoration[] {
   const decorations: MonacoEditor.IModelDeltaDecoration[] = []
   const maxLines = model.getLineCount()
@@ -138,22 +140,27 @@ function buildDecorations(
       })
       if (span.line !== undefined) {
         const headerEndColumn = model.getLineMaxColumn(span.startLine)
+        const headerLength = headerEndColumn - 1
         const spacerChars = Math.max(8, Math.ceil(estimatedLinkWidthPx(span.line) / Math.max(4, charWidth)))
-        decorations.push({
-          range: {
-            startLineNumber: span.startLine,
-            startColumn: Math.max(1, headerEndColumn - 1),
-            endLineNumber: span.startLine,
-            endColumn: headerEndColumn
-          },
-          options: {
-            after: {
-              content: ' ' + '\u00A0'.repeat(spacerChars),
-              inlineClassName: 'messages-link-spacer',
-              cursorStops: noInjectedCursorStops
+        // Only inject the wrap spacer when the error header line actually approaches or exceeds the viewport width,
+        // keeping short error lines' rendered DOM text clean (no trailing spaces).
+        if (viewportColumn > 0 && headerLength + spacerChars + 2 > viewportColumn) {
+          decorations.push({
+            range: {
+              startLineNumber: span.startLine,
+              startColumn: Math.max(1, headerEndColumn - 1),
+              endLineNumber: span.startLine,
+              endColumn: headerEndColumn
+            },
+            options: {
+              after: {
+                content: ' ' + '\u00A0'.repeat(spacerChars),
+                inlineClassName: 'messages-link-spacer',
+                cursorStops: noInjectedCursorStops
+              }
             }
-          }
-        })
+          })
+        }
       }
     } else if (span.isTruncationNotice) {
       decorations.push({
@@ -333,7 +340,7 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
   const modelStateRef = useRef<ModelSyncState | undefined>(undefined)
   const decorationsRef = useRef<MonacoEditor.IEditorDecorationsCollection | undefined>(undefined)
   const decorationIdsRef = useRef<string[]>([])
-  const lastCharWidthRef = useRef<number>(8)
+  const lastWrapMetricsRef = useRef<{ readonly charWidth: number; readonly viewportColumn: number }>({ charWidth: 8, viewportColumn: 0 })
   const widgetsRef = useRef<Map<number, ActiveWidget>>(new Map())
   const [portalWidgets, setPortalWidgets] = useState<readonly PortalWidget[]>([])
 
@@ -483,9 +490,9 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
       clearDecorations()
       return
     }
-    const charWidth = editorCharWidth(instance)
-    lastCharWidthRef.current = charWidth
-    const decorations = buildDecorations(doc, state.model, resolveErrorColor(ownerDoc), charWidth)
+    const { charWidth, viewportColumn } = editorWrapMetrics(instance)
+    lastWrapMetricsRef.current = { charWidth, viewportColumn }
+    const decorations = buildDecorations(doc, state.model, resolveErrorColor(ownerDoc), charWidth, viewportColumn)
     if (typeof instance.createDecorationsCollection === 'function') {
       if (!decorationsRef.current) decorationsRef.current = instance.createDecorationsCollection(decorations)
       else decorationsRef.current.set(decorations)
@@ -579,8 +586,10 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
       syncVisibleWidgets()
     })
     const onLayout = instance.onDidLayoutChange?.(() => {
-      const nextCharWidth = editorCharWidth(instance)
-      if (Math.abs(nextCharWidth - lastCharWidthRef.current) > 0.25) applyDecorations()
+      const next = editorWrapMetrics(instance)
+      if (Math.abs(next.charWidth - lastWrapMetricsRef.current.charWidth) > 0.25 || next.viewportColumn !== lastWrapMetricsRef.current.viewportColumn) {
+        applyDecorations()
+      }
       syncVisibleWidgets()
       syncDockAria()
     })
