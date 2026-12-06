@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { commandDescriptor } from '../../../shared/commands/catalog'
 import type { QueryResult } from '../../../shared/contracts'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { useKeybindingLabel } from '../core/useCommand'
 import { withKey } from '../query-context'
 import type { ResultHandle } from '../results/ResultClient'
@@ -157,8 +157,8 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
     const tab = results.getSnapshot()[tabId], group = groupOf(tab, entry.key)
     return !!tab && group?.pivot?.key === entry.key && pivotOutOfDate(tab, group)
   })
-  const values = useServiceSnapshot(settings).values
-  const showTypes = values['queryResults.grid.showColumnTypes'], rowSize = values['queryResults.grid.rowSize']
+  const showTypes = useServiceSelector(settings, snapshot => snapshot.values['queryResults.grid.showColumnTypes'])
+  const rowSize = useServiceSelector(settings, snapshot => snapshot.values['queryResults.grid.rowSize'])
   const viewRef = useRef<GridView | undefined>(undefined), apiRef = useRef<GridShellApi | undefined>(undefined)
   // The operation over this grid's result, from the one busy state every result control reads.
   const operation = useSyncExternalStore(results.operations.subscribe, () => gridOperation(results.operations.getSnapshot()[tabId]?.items, entry.key))
@@ -167,9 +167,10 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
     ...operation.kind === 'sort' || operation.kind === 'filter' ? operation.column === undefined ? {} : { column: operation.column } : {}, ...operation.percent === undefined ? {} : { percent: operation.percent }
   }, [operation])
   const snapshot = useSyncExternalStore(entry.handle.subscribe, entry.handle.getSnapshot)
-  // Search in results: this grid's marks, and the tab's reveal of the active match.
-  const search = useServiceSnapshot(resultsSearch)[tabId]
-  const marks = search?.marks.get(entry.key)
+  // Search in results: narrow to this grid's own marks and this tab's reveal counter so other tabs/grids don't re-render.
+  const marks = useServiceSelector(resultsSearch, snapshot => snapshot[tabId]?.marks.get(entry.key))
+  const reveal = useServiceSelector(resultsSearch, snapshot => snapshot[tabId]?.reveal ?? 0)
+  const revealSelect = useServiceSelector(resultsSearch, snapshot => snapshot[tabId]?.revealSelect ?? false)
   // Bumped by each swap, so a reveal waiting for the sorted rows runs once they show.
   const [swaps, setSwaps] = useState(0)
   const filtered = useMemo(() => filteredColumns(sort), [sort])
@@ -254,7 +255,6 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
   useLayoutEffect(() => { viewRef.current?.setHighlights(highlightRows ?? []) }, [highlightRows, tabId, entry, turnedView])
   // The active match scrolls into view once, in the grid that holds it: at once, or when this grid mounts (the stack
   // scrolled to it) or has swapped to the order the matches number.
-  const reveal = search?.reveal ?? 0, revealSelect = search?.revealSelect ?? false
   useEffect(() => {
     const view = viewRef.current
     if (!view) return
