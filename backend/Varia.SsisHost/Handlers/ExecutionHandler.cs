@@ -38,11 +38,11 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
     public const int MaxReturnedVariableMutations = 256;
 
     private static readonly Regex SensitiveVariableNameRegex = new(
-        @"(?i)(password|passwd|(?<![a-z])pwd(?![a-z])|secret|token|key|connection\s*string|connstr|credential|bearer)",
+        @"(?i)(password|passwd|(?<![a-z])pwd(?![a-z])|secret|token|connection\s*string|connstr|credential|bearer|(?:api|access|private|secret|master|account|shared[_-]?access|encryption|signing|auth|client|subscription)[_-]?key)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly Regex SensitiveInlineValueRegex = new(
-        @"(?i)(?:^|;)\s*(?:Password|Pwd|AccountKey|SharedAccessKey|ClientSecret|Client\s*Secret|Access\s*Token)\s*=",
+        @"(?i)(?:(?:^|;)\s*(?:Password|Pwd|ApiKey|Api\s*Key|AccountKey|SharedAccessKey|SharedAccessSignature|PrivateKey|Private\s*Key|ClientSecret|Client\s*Secret|Access\s*Token)\s*=|\bBearer\s+\S{8,}|[a-z][a-z0-9+.-]*://[^\s/@:]+:[^\s/@]+@)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private sealed class VariableOverrideSpec
@@ -575,25 +575,29 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
             if (session.IsCancelled)
                 return ("cancelled", "Local SSIS execution was cancelled before start.", null, null);
 
+            object targetExecutable = loadedPackage;
+            IReadOnlyList<object> scopeChain = new[] { loadedPackage };
+            if (scope == "container")
+            {
+                var foundChain = FindExecutableChainRecursive(loadedPackage, targetExecutableId!);
+                if (foundChain is null || foundChain.Count == 0)
+                    return ("failed", $"Executable '{targetExecutableId}' was not found in the loaded package.", "NOT_FOUND", null);
+                scopeChain = foundChain;
+                targetExecutable = foundChain[foundChain.Count - 1];
+            }
+
             if (parameterOverrides.Count > 0)
                 ApplyParameterOverrides(loadedProject, loadedPackage, parameterOverrides);
             if (variableOverrides.Count > 0)
-                ApplyVariableOverrides(loadedPackage, variableOverrides);
+                ApplyVariableOverrides(scopeChain, variableOverrides);
 
-            object targetExecutable = loadedPackage;
-            if (scope == "container")
-            {
-                var found = FindExecutableRecursive(loadedPackage, targetExecutableId!);
-                if (found is null)
-                    return ("failed", $"Executable '{targetExecutableId}' was not found in the loaded package.", "NOT_FOUND", null);
-                targetExecutable = found;
-            }
+            var preRunSnapshot = SnapshotNonSensitiveScalarVariables(scopeChain);
 
             var dtsResult = InvokeExecute(targetExecutable, loadedPackage, eventsProxy);
             if (session.IsCancelled)
                 return ("cancelled", "Local SSIS execution was cancelled.", null, null);
 
-            var variableMutations = CaptureNonSensitiveVariableMutations(loadedPackage);
+            var variableMutations = CaptureChangedNonSensitiveVariableMutations(scopeChain, preRunSnapshot);
             var outcome = InterpretDtsExecResult(dtsResult);
             return outcome switch
             {
@@ -790,43 +794,55 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         return "failed";
     }
 
-    private static object? FindExecutableRecursive(object container, string targetId)
+    private static IReadOnlyList<object>? FindExecutableChainRecursive(object container, string targetId)
     {
-        var all = new List<object>();
-        CollectExecutables(container, all, 0);
+        var chains = new List<List<object>>();
+        CollectExecutableChains(container, new List<object> { container }, chains, 0);
 
-        foreach (var item in all)
+        foreach (var chain in chains)
         {
+            var item = chain[chain.Count - 1];
             if (MatchesId(item.GetType().GetProperty("ID")?.GetValue(item)?.ToString(), targetId))
-                return item;
+                return chain;
         }
-        foreach (var item in all)
+        foreach (var chain in chains)
         {
+            var item = chain[chain.Count - 1];
             var t = item.GetType();
             var refId = t.GetProperty("RefId")?.GetValue(item)?.ToString()
                 ?? t.GetProperty("PackagePath")?.GetValue(item)?.ToString();
             if (MatchesId(refId, targetId))
-                return item;
+                return chain;
         }
-        foreach (var item in all)
+        foreach (var chain in chains)
         {
+            var item = chain[chain.Count - 1];
             if (MatchesId(item.GetType().GetProperty("Name")?.GetValue(item)?.ToString(), targetId))
-                return item;
+                return chain;
         }
         return null;
     }
 
-    private static void CollectExecutables(object container, List<object> results, int depth)
+    private static void CollectExecutableChains(object container, List<object> currentPath, List<List<object>> results, int depth)
     {
         if (depth > 32) return;
-        if (container.GetType().GetProperty("Executables")?.GetValue(container) is not IEnumerable executables)
-            return;
-        foreach (var exec in executables)
+        var execs = container.GetType().GetProperty("Executables")?.GetValue(container) as IEnumerable;
+        if (execs is null) return;
+        foreach (var child in execs)
         {
-            if (exec is null) continue;
-            results.Add(exec);
-            CollectExecutables(exec, results, depth + 1);
+            if (child is null) continue;
+            var nextPath = new List<object>(currentPath.Count + 1);
+            nextPath.AddRange(currentPath);
+            nextPath.Add(child);
+            results.Add(nextPath);
+            CollectExecutableChains(child, nextPath, results, depth + 1);
         }
+    }
+
+    private static object? FindExecutableRecursive(object container, string targetId)
+    {
+        var chain = FindExecutableChainRecursive(container, targetId);
+        return chain is not null && chain.Count > 0 ? chain[chain.Count - 1] : null;
     }
 
     private static bool MatchesId(string? candidate, string target)
@@ -1080,7 +1096,8 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 }
             }
 
-            result[rawName] = new VariableOverrideSpec(dataType, value);
+            var normalizedKey = string.IsNullOrEmpty(ns) ? localName : $"{ns}::{localName}";
+            result[normalizedKey] = new VariableOverrideSpec(dataType, value);
         }
 
         return result;
@@ -1105,6 +1122,8 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         var trimmed = raw.Trim();
         if (trimmed.StartsWith("@[", StringComparison.Ordinal) && trimmed.EndsWith("]", StringComparison.Ordinal) && trimmed.Length > 3)
             trimmed = trimmed.Substring(2, trimmed.Length - 3).Trim();
+        else if (trimmed.StartsWith("@", StringComparison.Ordinal) && trimmed.Length > 1)
+            trimmed = trimmed.Substring(1).Trim();
         var sep = trimmed.IndexOf("::", StringComparison.Ordinal);
         if (sep >= 0)
             return (trimmed.Substring(0, sep).Trim(), trimmed.Substring(sep + 2).Trim());
@@ -1149,7 +1168,10 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
             var valueProp = itemType.GetProperty("Value", BindingFlags.Public | BindingFlags.Instance);
             if (valueProp is null || !valueProp.CanWrite) return false;
             var targetTypeCode = ReadTypeCode(itemType, item);
-            var converted = ConvertOverrideValue(spec.DataType, spec.Value, targetTypeCode, valueProp.GetValue(item)?.GetType());
+            var existingVal = valueProp.GetValue(item);
+            if (spec.Value is null && IsNonNullableValueTarget(targetTypeCode, existingVal?.GetType()))
+                return true;
+            var converted = ConvertOverrideValue(spec.DataType, spec.Value, targetTypeCode, existingVal?.GetType());
             valueProp.SetValue(item, converted);
             return true;
         }
@@ -1157,93 +1179,168 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
     }
 
     private static void ApplyVariableOverrides(
-        object loadedPackage,
+        IReadOnlyList<object> scopeChain,
         IReadOnlyDictionary<string, VariableOverrideSpec> overrides)
     {
-        var varsObj = loadedPackage.GetType().GetProperty("Variables", BindingFlags.Public | BindingFlags.Instance)?.GetValue(loadedPackage);
-        if (varsObj is not IEnumerable enumerable) return;
+        // Apply from innermost scope (target executable / parent container) outward to loadedPackage
+        // so inner container-scoped variables shadow package-scoped variables of the same name.
+        var appliedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var variable in enumerable)
+        for (var i = scopeChain.Count - 1; i >= 0; i--)
         {
-            if (variable is null) continue;
-            var vType = variable.GetType();
-            var ns = vType.GetProperty("Namespace", BindingFlags.Public | BindingFlags.Instance)?.GetValue(variable)?.ToString() ?? string.Empty;
-            var name = vType.GetProperty("Name", BindingFlags.Public | BindingFlags.Instance)?.GetValue(variable)?.ToString() ?? string.Empty;
-            if (string.IsNullOrEmpty(name)) continue;
+            var container = scopeChain[i];
+            if (container is null) continue;
+            var varsObj = container.GetType().GetProperty("Variables", BindingFlags.Public | BindingFlags.Instance)?.GetValue(container);
+            if (varsObj is not IEnumerable enumerable) continue;
 
-            // Never override System:: variables, read-only variables, or expression-evaluated variables.
-            var isSystem = string.Equals(ns, "System", StringComparison.OrdinalIgnoreCase)
-                || ReadBoolProperty(vType, variable, "SystemVariable");
-            if (isSystem) continue;
-            if (ReadBoolProperty(vType, variable, "ReadOnly")) continue;
-            if (ReadBoolProperty(vType, variable, "EvaluateAsExpression")) continue;
-
-            var qualified = string.IsNullOrEmpty(ns) ? name : $"{ns}::{name}";
-            VariableOverrideSpec? spec = null;
-            if (!overrides.TryGetValue(qualified, out spec)
-                && (string.IsNullOrEmpty(ns) || string.Equals(ns, "User", StringComparison.OrdinalIgnoreCase)))
+            foreach (var variable in enumerable)
             {
-                overrides.TryGetValue(name, out spec);
+                if (variable is null) continue;
+                var vType = variable.GetType();
+                var ns = vType.GetProperty("Namespace", BindingFlags.Public | BindingFlags.Instance)?.GetValue(variable)?.ToString() ?? string.Empty;
+                var name = vType.GetProperty("Name", BindingFlags.Public | BindingFlags.Instance)?.GetValue(variable)?.ToString() ?? string.Empty;
+                if (string.IsNullOrEmpty(name)) continue;
+
+                // Never override System:: variables, read-only variables, or expression-evaluated variables.
+                var isSystem = string.Equals(ns, "System", StringComparison.OrdinalIgnoreCase)
+                    || ReadBoolProperty(vType, variable, "SystemVariable");
+                if (isSystem) continue;
+                if (ReadBoolProperty(vType, variable, "ReadOnly")) continue;
+                if (ReadBoolProperty(vType, variable, "EvaluateAsExpression")) continue;
+
+                var qualified = string.IsNullOrEmpty(ns) ? name : $"{ns}::{name}";
+                if (appliedKeys.Contains(qualified)) continue;
+
+                VariableOverrideSpec? spec = null;
+                if (!overrides.TryGetValue(qualified, out spec)
+                    && (string.IsNullOrEmpty(ns) || string.Equals(ns, "User", StringComparison.OrdinalIgnoreCase)))
+                {
+                    overrides.TryGetValue(name, out spec);
+                }
+                if (spec is null) continue;
+
+                var valueProp = vType.GetProperty("Value", BindingFlags.Public | BindingFlags.Instance);
+                if (valueProp is null || !valueProp.CanWrite) continue;
+
+                var targetTypeCode = ReadTypeCode(vType, variable);
+                var existingVal = valueProp.GetValue(variable);
+                appliedKeys.Add(qualified);
+                if (spec.Value is null && IsNonNullableValueTarget(targetTypeCode, existingVal?.GetType()))
+                    continue;
+
+                var converted = ConvertOverrideValue(spec.DataType, spec.Value, targetTypeCode, existingVal?.GetType());
+                valueProp.SetValue(variable, converted);
             }
-            if (spec is null) continue;
-
-            var valueProp = vType.GetProperty("Value", BindingFlags.Public | BindingFlags.Instance);
-            if (valueProp is null || !valueProp.CanWrite) continue;
-
-            var targetTypeCode = ReadTypeCode(vType, variable);
-            var converted = ConvertOverrideValue(spec.DataType, spec.Value, targetTypeCode, valueProp.GetValue(variable)?.GetType());
-            valueProp.SetValue(variable, converted);
         }
     }
 
-    /// <summary>
-    /// Captures post-run non-sensitive ReadWrite User::* scalar variables.
-    /// UNCONDITIONALLY excludes sensitive variables (v.Sensitive == true OR sensitive name patterns
-    /// such as Password/Secret/Token/Key/ConnectionString OR inline credential values) so
-    /// ssisHost.exec.run keeps IsSensitiveResponse => false safely.
-    /// </summary>
-    private static Dictionary<string, object?>? CaptureNonSensitiveVariableMutations(object loadedPackage)
+    private sealed class SerializedVariableState
     {
-        var varsObj = loadedPackage.GetType().GetProperty("Variables", BindingFlags.Public | BindingFlags.Instance)?.GetValue(loadedPackage);
-        if (varsObj is not IEnumerable enumerable) return null;
+        public SerializedVariableState(string dataType, object? wireVal)
+        {
+            DataType = dataType;
+            WireVal = wireVal;
+        }
 
+        public string DataType { get; }
+        public object? WireVal { get; }
+    }
+
+    /// <summary>
+    /// Snapshots all non-sensitive ReadWrite User::* scalar variables along the ancestor container chain
+    /// (innermost scope shadows outer scopes) immediately before InvokeExecute so post-run return can
+    /// emit ONLY changed variables without clobbering concurrent parallel branches.
+    /// </summary>
+    private static Dictionary<string, SerializedVariableState> SnapshotNonSensitiveScalarVariables(IReadOnlyList<object> scopeChain)
+    {
+        var snapshot = new Dictionary<string, SerializedVariableState>(StringComparer.OrdinalIgnoreCase);
+
+        for (var i = scopeChain.Count - 1; i >= 0; i--)
+        {
+            var container = scopeChain[i];
+            if (container is null) continue;
+            var varsObj = container.GetType().GetProperty("Variables", BindingFlags.Public | BindingFlags.Instance)?.GetValue(container);
+            if (varsObj is not IEnumerable enumerable) continue;
+
+            foreach (var variable in enumerable)
+            {
+                if (variable is null) continue;
+
+                var vType = variable.GetType();
+                var ns = vType.GetProperty("Namespace", BindingFlags.Public | BindingFlags.Instance)?.GetValue(variable)?.ToString() ?? string.Empty;
+                var name = vType.GetProperty("Name", BindingFlags.Public | BindingFlags.Instance)?.GetValue(variable)?.ToString() ?? string.Empty;
+                if (string.IsNullOrEmpty(name)) continue;
+
+                if (!string.Equals(ns, "User", StringComparison.OrdinalIgnoreCase)) continue;
+                if (ReadBoolProperty(vType, variable, "SystemVariable")) continue;
+                if (ReadBoolProperty(vType, variable, "ReadOnly")) continue;
+                if (ReadBoolProperty(vType, variable, "EvaluateAsExpression")) continue;
+
+                if (ReadBoolProperty(vType, variable, "Sensitive")) continue;
+                if (IsSensitiveVariableName(name)) continue;
+
+                var qualified = $"User::{name}";
+                if (qualified.Length > MaxOverrideNameChars) continue;
+                if (snapshot.ContainsKey(qualified)) continue; // Innermost scope wins
+
+                var rawVal = vType.GetProperty("Value", BindingFlags.Public | BindingFlags.Instance)?.GetValue(variable);
+                if (!TrySerializeScalarVariable(rawVal, ReadTypeCode(vType, variable), out var dataType, out var wireVal))
+                    continue;
+
+                snapshot[qualified] = new SerializedVariableState(dataType, wireVal);
+            }
+        }
+
+        return snapshot;
+    }
+
+    /// <summary>
+    /// Captures ONLY post-run non-sensitive ReadWrite User::* scalar variables whose serialized value or type
+    /// actually changed relative to <paramref name="preRunSnapshot"/>.
+    /// UNCONDITIONALLY excludes sensitive variables (v.Sensitive == true OR sensitive name patterns OR inline
+    /// credential values) so ssisHost.exec.run keeps IsSensitiveResponse => false safely.
+    /// </summary>
+    private static Dictionary<string, object?>? CaptureChangedNonSensitiveVariableMutations(
+        IReadOnlyList<object> scopeChain,
+        IReadOnlyDictionary<string, SerializedVariableState> preRunSnapshot)
+    {
+        var postRun = SnapshotNonSensitiveScalarVariables(scopeChain);
         var mutations = new Dictionary<string, object?>(StringComparer.Ordinal);
-        foreach (var variable in enumerable)
+
+        foreach (var kv in postRun)
         {
             if (mutations.Count >= MaxReturnedVariableMutations) break;
-            if (variable is null) continue;
-
-            var vType = variable.GetType();
-            var ns = vType.GetProperty("Namespace", BindingFlags.Public | BindingFlags.Instance)?.GetValue(variable)?.ToString() ?? string.Empty;
-            var name = vType.GetProperty("Name", BindingFlags.Public | BindingFlags.Instance)?.GetValue(variable)?.ToString() ?? string.Empty;
-            if (string.IsNullOrEmpty(name)) continue;
-
-            // Only ReadWrite User::* variables (never System::*, never ReadOnly, never EvaluateAsExpression).
-            if (!string.Equals(ns, "User", StringComparison.OrdinalIgnoreCase)) continue;
-            if (ReadBoolProperty(vType, variable, "SystemVariable")) continue;
-            if (ReadBoolProperty(vType, variable, "ReadOnly")) continue;
-            if (ReadBoolProperty(vType, variable, "EvaluateAsExpression")) continue;
-
-            // UNCONDITIONAL sensitive exclusion (flag AND name pattern).
-            if (ReadBoolProperty(vType, variable, "Sensitive")) continue;
-            if (IsSensitiveVariableName(name)) continue;
-
-            var qualified = $"User::{name}";
-            if (qualified.Length > MaxOverrideNameChars) continue;
-
-            var rawVal = vType.GetProperty("Value", BindingFlags.Public | BindingFlags.Instance)?.GetValue(variable);
-            if (!TrySerializeScalarVariable(rawVal, ReadTypeCode(vType, variable), out var dataType, out var wireVal))
+            if (preRunSnapshot.TryGetValue(kv.Key, out var before) && AreSerializedValuesEqual(before, kv.Value))
                 continue;
 
             var entry = new Dictionary<string, object?>(StringComparer.Ordinal)
             {
-                ["dataType"] = dataType
+                ["dataType"] = kv.Value.DataType
             };
-            if (wireVal is not null) entry["value"] = wireVal;
-            mutations[qualified] = entry;
+            if (kv.Value.WireVal is not null) entry["value"] = kv.Value.WireVal;
+            mutations[kv.Key] = entry;
         }
 
         return mutations.Count > 0 ? mutations : null;
+    }
+
+    private static bool AreSerializedValuesEqual(SerializedVariableState a, SerializedVariableState b)
+    {
+        if (!string.Equals(a.DataType, b.DataType, StringComparison.OrdinalIgnoreCase)) return false;
+        if (a.WireVal is null && b.WireVal is null) return true;
+        if (a.WireVal is null || b.WireVal is null) return false;
+        if (a.WireVal is string sa && b.WireVal is string sb)
+            return string.Equals(sa, sb, StringComparison.Ordinal);
+        return Equals(a.WireVal, b.WireVal);
+    }
+
+    private static bool IsNonNullableValueTarget(TypeCode? targetTypeCode, Type? existingClrType)
+    {
+        if (existingClrType is not null && existingClrType.IsValueType && Nullable.GetUnderlyingType(existingClrType) is null)
+            return true;
+        if (targetTypeCode.HasValue && targetTypeCode.Value is not (TypeCode.Empty or TypeCode.Object or TypeCode.String or TypeCode.DBNull))
+            return true;
+        return false;
     }
 
     private static bool TrySerializeScalarVariable(object? rawVal, TypeCode? declaredTypeCode, out string dataType, out object? wireVal)
@@ -1373,7 +1470,14 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 case "BOOLEAN":
                 case "BOOL":
                 case "DT_BOOL":
-                    return rawVal is bool b ? b : Convert.ToBoolean(rawVal, CultureInfo.InvariantCulture);
+                    if (rawVal is bool b) return b;
+                    if (rawVal is string bs)
+                    {
+                        var bt = bs.Trim();
+                        if (bt == "1") return true;
+                        if (bt == "0") return false;
+                    }
+                    return Convert.ToBoolean(rawVal, CultureInfo.InvariantCulture);
                 case "SBYTE":
                 case "DT_I1":
                     return Convert.ToSByte(rawVal, CultureInfo.InvariantCulture);
@@ -1421,7 +1525,9 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                         : Convert.ToDateTime(rawVal, CultureInfo.InvariantCulture);
                 case "GUID":
                 case "DT_GUID":
-                    return rawVal is string gs ? Guid.Parse(gs) : rawVal;
+                    if (rawVal is Guid g) return g;
+                    if (rawVal is string gs) return Guid.Parse(gs);
+                    throw new FormatException("GUID override must be a string.");
                 case "CHAR":
                     var chStr = Convert.ToString(rawVal, CultureInfo.InvariantCulture);
                     return string.IsNullOrEmpty(chStr) ? '\0' : chStr![0];

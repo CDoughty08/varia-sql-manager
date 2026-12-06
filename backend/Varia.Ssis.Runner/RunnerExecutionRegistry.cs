@@ -61,14 +61,40 @@ public sealed class RunnerExecutionSession : IDisposable
         }
     }
 
-    public async Task<HybridRemoteTaskResult> AwaitHybridLeafAsync(string proxyCallId, CancellationToken cancellationToken)
-    {
-        var tcs = new TaskCompletionSource<HybridRemoteTaskResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!_pendingHybridCalls.TryAdd(proxyCallId, tcs))
-            throw new InvalidOperationException($"Duplicate hybrid proxyCallId '{proxyCallId}'.");
+    public const int MaxPendingHybridCalls = 64;
+    public static readonly TimeSpan DefaultHybridLeafTimeout = TimeSpan.FromMinutes(35);
 
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(_stopCts.Token, cancellationToken);
-        using var reg = linked.Token.Register(() => tcs.TrySetCanceled(linked.Token));
+    public async Task<HybridRemoteTaskResult> AwaitHybridLeafAsync(
+        string proxyCallId,
+        CancellationToken cancellationToken,
+        TimeSpan? timeout = null)
+    {
+        TaskCompletionSource<HybridRemoteTaskResult> tcs;
+        lock (_gate)
+        {
+            if (_disposed || _stopCts.IsCancellationRequested)
+                throw new OperationCanceledException(_stopCts.Token);
+            if (_pendingHybridCalls.Count >= MaxPendingHybridCalls)
+                throw new InvalidOperationException($"Too many concurrent pending hybrid leaf calls (max {MaxPendingHybridCalls}).");
+            tcs = new TaskCompletionSource<HybridRemoteTaskResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!_pendingHybridCalls.TryAdd(proxyCallId, tcs))
+                throw new InvalidOperationException($"Duplicate hybrid proxyCallId '{proxyCallId}'.");
+        }
+
+        var effectiveTimeout = timeout ?? DefaultHybridLeafTimeout;
+        using var timeoutCts = new CancellationTokenSource(effectiveTimeout);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(_stopCts.Token, cancellationToken, timeoutCts.Token);
+        using var reg = linked.Token.Register(() =>
+        {
+            if (timeoutCts.IsCancellationRequested && !_stopCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                tcs.TrySetException(new TimeoutException($"Hybrid remote leaf call '{proxyCallId}' timed out after {(int)effectiveTimeout.TotalSeconds}s without completion."));
+            }
+            else
+            {
+                tcs.TrySetCanceled(linked.Token);
+            }
+        });
         try
         {
             return await tcs.Task.ConfigureAwait(false);
@@ -77,6 +103,13 @@ public sealed class RunnerExecutionSession : IDisposable
         {
             _pendingHybridCalls.TryRemove(proxyCallId, out _);
         }
+    }
+
+    public bool CancelHybridLeaf(string proxyCallId)
+    {
+        if (!_pendingHybridCalls.TryRemove(proxyCallId, out var tcs))
+            return false;
+        return tcs.TrySetCanceled();
     }
 
     public bool CompleteHybridLeaf(string proxyCallId, HybridRemoteTaskResult result)

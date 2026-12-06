@@ -354,12 +354,17 @@ export class SsisExecutionService {
         const proj = this.deps.session.resolveConnectionProject(target.projectId)
         if (!proj.isStandalone) projectPath = proj.canonicalPath
       }
+      const sharedFileRoots = 'sharedFileRoots' in activeProvider
+        && Array.isArray((activeProvider as { sharedFileRoots?: unknown }).sharedFileRoots)
+        ? (activeProvider as { sharedFileRoots: readonly string[] }).sharedFileRoots
+        : undefined
       const report = await this.deps.session.invokeBackend('ssisStudio.portability.analyze', {
         rootPath: target.canonicalRoot,
         packagePath: target.canonicalPath,
         ...(projectPath ? { projectPath } : {}),
         ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
-        ...(target.projectKey ? { projectKey: target.projectKey } : {})
+        ...(target.projectKey ? { projectKey: target.projectKey } : {}),
+        ...(sharedFileRoots && sharedFileRoots.length > 0 ? { sharedFileRoots } : {})
       })
       if (!report.summary.hybridEligible) {
         const reason = report.summary.hybridBlockedReasons.length > 0
@@ -371,9 +376,17 @@ export class SsisExecutionService {
           message: `${reason} Switch target to full Remote Windows execution instead.`
         }
       }
-      const remoteTargetNodeIds = Object.entries(report.nodeTiers)
-        .filter(([, tier]) => tier === 'windowsRequired')
-        .map(([nodeId]) => nodeId)
+      // M4: Consume strictly non-container leaf executable IDs (never Connection Manager IDs from nodeTiers!).
+      const remoteTargetNodeIds = report.summary.hybridLeafNodeIds && report.summary.hybridLeafNodeIds.length > 0
+        ? report.summary.hybridLeafNodeIds
+        : []
+      if (remoteTargetNodeIds.length === 0) {
+        return {
+          supported: false,
+          reason: 'host-unavailable',
+          message: 'No Windows-only leaf tasks were identified for Task-Level Hybrid Split Execution. Run on Local .NET or Remote Windows instead.'
+        }
+      }
       const remoteHostLabel = 'remoteHostLabel' in activeProvider && typeof (activeProvider as { remoteHostLabel?: unknown }).remoteHostLabel === 'string'
         ? (activeProvider as { remoteHostLabel: string }).remoteHostLabel
         : activeProvider.shortLabel

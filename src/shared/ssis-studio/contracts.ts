@@ -417,6 +417,7 @@ export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, 
         readonly remoteWinFormsModes?: readonly ('embedded-stream' | 'rdp-remoteapp')[]
         readonly latencyMs?: number
       }
+      readonly sharedFileRoots?: readonly string[]
     }
     result: {
       readonly packageName: string
@@ -430,6 +431,7 @@ export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, 
         readonly missingDependencyCount: number
         readonly hybridEligible: boolean
         readonly hybridBlockedReasons: readonly string[]
+        readonly hybridLeafNodeIds?: readonly string[]
       }
       readonly findings: readonly SsisPortabilityFindingDto[]
       readonly nodeTiers: Readonly<Record<string, SsisPortabilityTier>>

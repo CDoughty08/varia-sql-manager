@@ -242,8 +242,13 @@ describe('PR 8F-1 — HybridExecutionCoordinator (variable sync, leaf-only proxy
         remoteRunCalls.push(params)
         options?.onSent?.(200 + remoteRunCalls.length, 7)
 
-        // Emit sub-run started (must be suppressed) + remote log + rowCounts (must be tagged Remote: WIN-ETL-01).
+        // Emit sub-run started & nodeStatus (BOTH must be suppressed by H6!) + remote log + rowCounts (must be tagged Remote: WIN-ETL-01).
         options?.onEvent?.({ type: 'execution.started', runId: params.runId, ssisHostPid: 9999 }, 32)
+        options?.onEvent?.({
+          type: 'execution.nodeStatus',
+          runId: params.runId,
+          updates: [{ nodeId: '{LEAF-EXCEL-01}', state: 'running', startedAtMs: 0 }]
+        }, 64)
         options?.onEvent?.({
           type: 'execution.log',
           runId: params.runId,
@@ -318,8 +323,12 @@ describe('PR 8F-1 — HybridExecutionCoordinator (variable sync, leaf-only proxy
     expect(remoteRunCalls[0]?.variableOverrides?.['User::BatchTotal']?.value).toBe(10)
     expect(remoteRunCalls[1]?.variableOverrides?.['User::BatchTotal']?.value).toBe(15)
 
-    // Verify sub-run execution.started was suppressed and remote logs were rewritten to parent runId + Remote origin.
+    // Verify sub-run execution.started AND remote execution.nodeStatus (H6) were suppressed, while remote logs were rewritten to parent runId + Remote origin.
     expect(forwardedEvents.some(e => (e as { type?: string }).type === 'execution.started')).toBe(false)
+    const nodeStatusEvents = forwardedEvents.filter(e => (e as { type?: string }).type === 'execution.nodeStatus') as {
+      updates: { nodeId: string; hostOrigin?: string }[]
+    }[]
+    expect(nodeStatusEvents.every(e => e.updates.every(u => u.nodeId !== '{LEAF-EXCEL-01}'))).toBe(true)
     const logEvents = forwardedEvents.filter(e => (e as { type?: string }).type === 'execution.log') as {
       runId: string
       entries: { hostOrigin?: string; message: string }[]
@@ -513,16 +522,216 @@ describe('PR 8F-1 — HybridExecutionCoordinator (variable sync, leaf-only proxy
     expect(localProvider.runExecution).not.toHaveBeenCalled()
     expect(remoteProvider.runExecution).not.toHaveBeenCalled()
 
-    // Direct helper check on filterNonSensitiveHybridMutations
+    // Direct helper check on filterNonSensitiveHybridMutations (M2: warehouse keys allowed, secrets & inline creds stripped)
     const filtered = filterNonSensitiveHybridMutations({
       'User::RowCount': { dataType: 'Int32', value: 42 },
+      'User::PrimaryKey': { dataType: 'Int32', value: 1001 },
+      'User::BatchKey': { dataType: 'String', value: 'B2026' },
       'User::DbPassword': { dataType: 'String', value: 'p@ss' },
       'User::OAuthToken': { dataType: 'String', value: 'tok' },
       'User::ApiKey': { dataType: 'String', value: 'k' },
       'User::TargetConnectionString': { dataType: 'String', value: 'Server=x' },
+      'User::InlineBearer': { dataType: 'String', value: 'Bearer secret_jwt_token_999' },
+      'User::InlineUrl': { dataType: 'String', value: 'https://etl:mysecret@api.internal/v1' },
+      '@[System::MachineName]': { dataType: 'String', value: 'HOST' },
       'System::MachineName': { dataType: 'String', value: 'HOST' }
     })
-    expect(Object.keys(filtered ?? {})).toEqual(['User::RowCount'])
+    expect(Object.keys(filtered ?? {})).toEqual(['User::RowCount', 'User::PrimaryKey', 'User::BatchKey'])
+  })
+
+  it('H3+H4+M6: enforces trusted/eligibility fail-closed gates, cancels orphaned remote leaves on local crash, safely disposes remote without killing localProvider, and bounds stagedPayloads TTL', async () => {
+    const localStopSpy = vi.fn(async () => {})
+    const remoteStopSpy = vi.fn(async (p: { readonly runId: string }) => ({ runId: p.runId, stopped: true, found: true }))
+    const remoteCancelSpy = vi.fn()
+    let remoteLeafStarted!: () => void
+    const waitLeafStarted = new Promise<void>(r => { remoteLeafStarted = r })
+
+    const localProvider: HybridLocalProviderLike = {
+      targetId: SSIS_TARGET_LOCAL_CP_ID,
+      kind: 'localCrossPlatform',
+      label: 'Local .NET Engine',
+      shortLabel: 'Local .NET',
+      description: 'Cross-platform engine',
+      supported: true,
+      getCapabilities: async () => makeCaps({ targetId: SSIS_TARGET_LOCAL_CP_ID }),
+      stageSnapshot: async (bytes, opts) => ({ stageId: `st-${Math.random().toString(36).slice(2)}`, generation: 1, bytes: bytes.byteLength, sha256: 'abc' + opts.kind }),
+      runExecution: async (params, options) => {
+        options?.onSent?.(77, 1)
+        options?.onEvent?.({
+          type: 'execution.hybridLeafRequest',
+          runId: params.runId,
+          proxyCallId: 'orphan-call',
+          executableId: '{WIN-LEAF}',
+          executableName: 'Slow Remote Leaf'
+        }, 64)
+        await waitLeafStarted
+        // Simulate abrupt local runner crash (HOST_LOST) while remote leaf is still running!
+        throw new Error('HOST_LOST: local runner exited unexpectedly')
+      },
+      completeHybridLeaf: async p => ({ runId: p.runId, proxyCallId: p.proxyCallId, completed: true, found: true }),
+      resumeExecution: async p => ({ runId: p.runId, resumed: true, found: true }),
+      stopExecution: async p => ({ runId: p.runId, stopped: true, found: true }),
+      validatePackage: async () => makeValidateOk(),
+      stop: localStopSpy
+    }
+
+    const remoteProvider: ISsisExecutionProvider = {
+      targetId: 'remote:win-02',
+      kind: 'remoteWindows',
+      label: 'Remote Windows (WIN-02)',
+      shortLabel: 'WIN-02',
+      description: 'Remote host',
+      supported: true,
+      getCapabilities: async () => makeCaps({ targetId: 'remote:win-02', kind: 'remoteWindows', os: 'win32' }),
+      runExecution: async (_params, options) => {
+        options?.onSent?.(99, 5)
+        remoteLeafStarted()
+        // Never settles on its own — proves H3 bounded grace timeout prevents 30-min hang!
+        return new Promise(() => {})
+      },
+      resumeExecution: async p => ({ runId: p.runId, resumed: true, found: true }),
+      stopExecution: remoteStopSpy,
+      cancel: remoteCancelSpy,
+      validatePackage: async () => makeValidateOk()
+    }
+
+    const coordinator = new HybridExecutionCoordinator(localProvider, remoteProvider, {
+      maxStagedPayloads: 2,
+      stagedPayloadTtlMs: 60,
+      leafShutdownGraceMs: 80
+    })
+
+    // H4: Untrusted run fails closed with SSIS_UNTRUSTED_WORKSPACE
+    const untrustedRes = await coordinator.runExecution({
+      trusted: false as unknown as true,
+      runId: 'hyb-untrusted',
+      kind: 'package',
+      scope: 'package',
+      packageXmlBase64: Buffer.from('<DTS:Executable />').toString('base64'),
+      hybridMode: { remoteHostLabel: 'WIN-02', remoteTargetNodeIds: ['{WIN-LEAF}'] }
+    })
+    expect(untrustedRes.ok).toBe(false)
+    expect(untrustedRes.code).toBe('SSIS_UNTRUSTED_WORKSPACE')
+
+    // H4: Missing hybridMode / empty remoteTargetNodeIds without evaluateEligibility fails closed with HYBRID_INELIGIBLE
+    const noTargetsRes = await coordinator.runExecution({
+      trusted: true,
+      runId: 'hyb-no-targets',
+      kind: 'package',
+      scope: 'package',
+      packageXmlBase64: Buffer.from('<DTS:Executable />').toString('base64')
+    })
+    expect(noTargetsRes.ok).toBe(false)
+    expect(noTargetsRes.code).toBe('HYBRID_INELIGIBLE')
+
+    // H3: Local crash cancels + stops orphaned remote leaf and settles within bounded grace timeout
+    await expect(coordinator.runExecution({
+      trusted: true,
+      runId: 'hyb-crash',
+      kind: 'package',
+      scope: 'package',
+      packageXmlBase64: Buffer.from('<DTS:Executable />').toString('base64'),
+      hybridMode: { remoteHostLabel: 'WIN-02', remoteTargetNodeIds: ['{WIN-LEAF}'] }
+    })).rejects.toThrow(/HOST_LOST/)
+    expect(remoteCancelSpy).toHaveBeenCalledWith(5, 99, cancelReasons.shutdown)
+    expect(remoteStopSpy).toHaveBeenCalledTimes(1)
+
+    // M6: stagedPayloads enforces max cap and expires via TTL
+    await coordinator.stageSnapshot(Buffer.from('pkg-1'), { kind: 'package' })
+    await coordinator.stageSnapshot(Buffer.from('pkg-2'), { kind: 'package' })
+    await expect(coordinator.stageSnapshot(Buffer.from('pkg-3'), { kind: 'package' })).rejects.toThrow(/staging cache exceeded limit/)
+    await new Promise(r => setTimeout(r, 90))
+    // After TTL expiry, new snapshot stages cleanly!
+    await expect(coordinator.stageSnapshot(Buffer.from('pkg-4'), { kind: 'package' })).resolves.toMatchObject({ bytes: 5 })
+
+    // H3: disposeRemote() cleans up coordinator without killing shared localProvider!
+    await coordinator.disposeRemote()
+    expect(localStopSpy).not.toHaveBeenCalled()
+  })
+
+  it('M4: SsisExecutionService forwards strictly hybridLeafNodeIds (excluding Connection Managers) and sharedFileRoots', async () => {
+    const startMock = vi.fn(async () => ({ supported: true as const, runId: 'run-m4' }))
+    const invokeBackendMock = vi.fn(async (method: string) => {
+      if (method === 'ssisStudio.portability.analyze') {
+        return {
+          packageName: 'Mixed.dtsx',
+          protectionLevel: 'DontSaveSensitive',
+          overallTier: 'windowsRequired',
+          summary: {
+            overallTier: 'windowsRequired',
+            nativeCount: 1,
+            translatedCount: 0,
+            windowsRequiredCount: 1,
+            missingDependencyCount: 0,
+            hybridEligible: true,
+            hybridBlockedReasons: [],
+            hybridLeafNodeIds: ['{WIN-LEAF-ONLY}']
+          },
+          findings: [],
+          nodeTiers: {
+            '{CONN-MGR-ID}': 'windowsRequired',
+            '{WIN-LEAF-ONLY}': 'windowsRequired'
+          },
+          truncated: false,
+          elapsedMs: 4
+        }
+      }
+      return {
+        packageXmlBase64: Buffer.from('<DTS:Executable />').toString('base64'),
+        packageName: 'Mixed.dtsx'
+      }
+    })
+
+    const fakeHybridProvider = {
+      targetId: 'hybrid:remote:win-01',
+      kind: 'hybridSplit' as const,
+      label: 'Hybrid Split (Local .NET + WIN-01)',
+      shortLabel: 'Hybrid (WIN-01)',
+      remoteHostLabel: 'WIN-01',
+      sharedFileRoots: ['C:\\SharedEtl'],
+      supported: true
+    }
+
+    const svc = new SsisExecutionService({
+      session: {
+        resolvePackageTarget: () => ({
+          workspaceId: 'ws-1',
+          packageId: 'pkg-1',
+          packageName: 'Mixed.dtsx',
+          canonicalRoot: '/tmp/ws',
+          canonicalPath: '/tmp/ws/Mixed.dtsx',
+          isStandalone: true
+        }),
+        invokeBackend: invokeBackendMock
+      } as never,
+      trust: { isTrusted: async () => true },
+      client: {
+        supported: true,
+        getActiveRuns: () => [],
+        start: startMock,
+        resume: vi.fn(),
+        stop: vi.fn(),
+        reset: vi.fn()
+      } as never,
+      router: {
+        resolveProvider: () => fakeHybridProvider as never,
+        resolveExecutableProvider: () => fakeHybridProvider as never
+      }
+    })
+
+    await svc.start({ packageId: 'pkg-1', scope: 'package' })
+    expect(invokeBackendMock).toHaveBeenCalledWith(
+      'ssisStudio.portability.analyze',
+      expect.objectContaining({ sharedFileRoots: ['C:\\SharedEtl'] })
+    )
+    expect(startMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        hybridMode: {
+          remoteHostLabel: 'WIN-01',
+          remoteTargetNodeIds: ['{WIN-LEAF-ONLY}']
+        }
+      })
+    )
   })
 
   it('SsisExecutionService refuses ineligible packages on hybridSplit targets upfront before spawning', async () => {

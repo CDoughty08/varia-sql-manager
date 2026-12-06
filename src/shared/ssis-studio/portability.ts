@@ -105,6 +105,7 @@ export interface SsisPortabilitySummary {
   readonly missingDependencyCount: number
   readonly hybridEligible: boolean
   readonly hybridBlockedReasons: readonly string[]
+  readonly hybridLeafNodeIds?: readonly string[]
 }
 
 export interface SsisTargetPortabilityVerdict {

@@ -1072,32 +1072,102 @@ internal static class SsisPortabilityChecks
             SupportsMsdtc: false,
             SupportsUnixOdbc: true);
         var hybridVerdict = SsisPortabilityAnalyzer.EvaluateForTarget(staticReport, hybridTargetCaps);
-        check(hybridVerdict.CanExecute && hybridVerdict.Blockers.Count == 0,
-            "EvaluateForTarget allows eligible mixed package on hybridSplit target");
+        check(hybridVerdict.CanExecute && hybridVerdict.Blockers.Count == 0
+            && staticReport.Summary.HybridLeafNodeIds is { Count: 1 }
+            && staticReport.Summary.HybridLeafNodeIds[0] == "{E2000000-0000-0000-0000-000000000002}",
+            "EvaluateForTarget allows eligible mixed package on hybridSplit target and HybridLeafNodeIds excludes Connection Managers (M4)");
 
-        //  (2) Guardrail 1: Parent container with TransactionOption=Supported wrapping a Windows-only leaf blocks Hybrid Split.
-        var txParentPkg = new DtsxPackage { ObjectName = "TxParentPkg" };
-        var txSeq = new DtsxExecutable
+        //  (2) Guardrail 1 (M1): Default TransactionOption=Supported with NO Required ancestor does NOT falsely block Hybrid Split;
+        //      TransactionOption=Required parent -> Supported child wrapping Windows-only leaf DOES block; NotSupported child clears it!
+        var supportedOnlyPkg = new DtsxPackage { ObjectName = "SupportedOnlyPkg" };
+        supportedOnlyPkg.Executables.Add(new DtsxExecutable
         {
-            DtsId = "{TX000000-0000-0000-0000-000000000001}",
-            RefId = "Package\\TxSeq",
-            ObjectName = "TxSeq",
+            DtsId = "{TX000000-0000-0000-0000-000000000009}",
+            RefId = "Package\\LocalExpr",
+            ObjectName = "LocalExpr",
+            CreationName = "Microsoft.ExpressionTask",
+        });
+        var supportedSeq = new DtsxExecutable
+        {
+            DtsId = "{TX000000-0000-0000-0000-000000000010}",
+            RefId = "Package\\SupportedSeq",
+            ObjectName = "SupportedSeq",
             CreationName = "STOCK:SEQUENCE",
         };
-        txSeq.UnknownAttributes[SsisNamespaces.Dts + "TransactionOption"] = "Supported";
-        txSeq.Executables.Add(new DtsxExecutable
+        supportedSeq.UnknownAttributes[SsisNamespaces.Dts + "TransactionOption"] = "Supported";
+        supportedSeq.Executables.Add(new DtsxExecutable
         {
-            DtsId = "{TX000000-0000-0000-0000-000000000002}",
-            RefId = "Package\\TxSeq\\WinLeaf",
+            DtsId = "{TX000000-0000-0000-0000-000000000011}",
+            RefId = "Package\\SupportedSeq\\WinLeaf",
             ObjectName = "WinLeaf",
             CreationName = "Microsoft.MessageQueueTask",
         });
-        txParentPkg.Executables.Add(txSeq);
+        supportedOnlyPkg.Executables.Add(supportedSeq);
+        check(SsisPortabilityAnalyzer.EvaluateHybridEligibility(supportedOnlyPkg).Eligible,
+            "M1: Standalone TransactionOption=Supported container without Required ancestor does NOT falsely block Hybrid Split");
+
+        var txParentPkg = new DtsxPackage { ObjectName = "TxParentPkg" };
+        var txReqSeq = new DtsxExecutable
+        {
+            DtsId = "{TX000000-0000-0000-0000-000000000001}",
+            RefId = "Package\\TxReqSeq",
+            ObjectName = "TxReqSeq",
+            CreationName = "STOCK:SEQUENCE",
+        };
+        txReqSeq.UnknownAttributes[SsisNamespaces.Dts + "TransactionOption"] = "Required";
+        var txChildSupported = new DtsxExecutable
+        {
+            DtsId = "{TX000000-0000-0000-0000-000000000003}",
+            RefId = "Package\\TxReqSeq\\TxChildSupported",
+            ObjectName = "TxChildSupported",
+            CreationName = "STOCK:SEQUENCE",
+        };
+        txChildSupported.UnknownAttributes[SsisNamespaces.Dts + "TransactionOption"] = "Supported";
+        txChildSupported.Executables.Add(new DtsxExecutable
+        {
+            DtsId = "{TX000000-0000-0000-0000-000000000002}",
+            RefId = "Package\\TxReqSeq\\TxChildSupported\\WinLeaf",
+            ObjectName = "WinLeaf",
+            CreationName = "Microsoft.MessageQueueTask",
+        });
+        txReqSeq.Executables.Add(txChildSupported);
+        txParentPkg.Executables.Add(txReqSeq);
         var txParentElig = SsisPortabilityAnalyzer.EvaluateHybridEligibility(txParentPkg);
         var txParentVerdict = SsisPortabilityAnalyzer.EvaluateForTarget(SsisPortabilityAnalyzer.Analyze(txParentPkg), hybridTargetCaps);
         check(!txParentElig.Eligible && txParentElig.BlockedReasons.Any(r => r.Contains("TransactionOption", StringComparison.OrdinalIgnoreCase))
             && !txParentVerdict.CanExecute,
-            "Parent container TransactionOption=Supported around Windows-only leaf refuses Hybrid Split");
+            "M1: Required parent -> Supported child around Windows-only leaf refuses Hybrid Split");
+
+        // NotSupported child inside Required parent clears propagated parent transaction on its subtree
+        var txClearPkg = new DtsxPackage { ObjectName = "TxClearPkg" };
+        var txReqOuter = new DtsxExecutable
+        {
+            DtsId = "{TX000000-0000-0000-0000-000000000020}",
+            RefId = "Package\\TxReqOuter",
+            ObjectName = "TxReqOuter",
+            CreationName = "STOCK:SEQUENCE",
+        };
+        txReqOuter.UnknownAttributes[SsisNamespaces.Dts + "TransactionOption"] = "Required";
+        var txNotSupInner = new DtsxExecutable
+        {
+            DtsId = "{TX000000-0000-0000-0000-000000000021}",
+            RefId = "Package\\TxReqOuter\\TxNotSupInner",
+            ObjectName = "TxNotSupInner",
+            CreationName = "STOCK:SEQUENCE",
+        };
+        txNotSupInner.UnknownAttributes[SsisNamespaces.Dts + "TransactionOption"] = "NotSupported";
+        txNotSupInner.Executables.Add(new DtsxExecutable
+        {
+            DtsId = "{TX000000-0000-0000-0000-000000000022}",
+            RefId = "Package\\TxReqOuter\\TxNotSupInner\\WinLeaf",
+            ObjectName = "WinLeaf",
+            CreationName = "Microsoft.MessageQueueTask",
+        });
+        txReqOuter.Executables.Add(txNotSupInner);
+        txClearPkg.Executables.Add(txReqOuter);
+        var txClearReport = SsisPortabilityAnalyzer.Analyze(txClearPkg);
+        check(!txClearReport.Findings.Any(f => f.Category == "hybridGuardrail" && f.NodeId == "{TX000000-0000-0000-0000-000000000022}"),
+            "M1: TransactionOption=NotSupported child container clears propagated parent transaction");
 
         //  (3) Guardrail 2 (PORT015): Non-serializable Object / DataTable variable shared between Windows-only leaf and cross-platform task blocks Hybrid Split.
         var objVarPkg = new DtsxPackage { ObjectName = "ObjVarPkg" };
@@ -1177,6 +1247,63 @@ internal static class SsisPortabilityChecks
         check(unmappedReport.Findings.Any(f => f.RuleCode == "PORT016") && !unmappedReport.Summary.HybridEligible
             && mappedReport.Summary.HybridEligible,
             "Unmapped local file path on Windows-only leaf emits PORT016 & refuses Hybrid Split, while configured SharedFileRoots allows it");
+
+        //  (4b) H5: Path traversal ('..') cannot bypass SharedFileRoots; EXCEL direct connection triggers PORT016 (L3);
+        //           EvaluateForTarget(hybridSplit) rejects 100%-local packages and preserves POSIX PORT013 / local PORT010 blockers!
+        var traversalPkg = new DtsxPackage { ObjectName = "TraversalPkg" };
+        traversalPkg.ConnectionManagers.Add(new ConnectionManagerDocument
+        {
+            DtsId = "{TR000000-0000-0000-0000-000000000001}",
+            RefId = "Package.ConnectionManagers[ExcelEscape]",
+            ObjectName = "ExcelEscape",
+            CreationName = "EXCEL",
+            ConnectionString = "Provider=Microsoft.ACE.OLEDB.16.0;Data Source=C:\\Shared\\..\\Windows\\System32\\secret.xlsx;",
+        });
+        var travDf = new DtsxDataFlowPipeline();
+        travDf.Components.Add(new DtsxPipelineComponent
+        {
+            Id = "1",
+            RefId = "Package\\WinExcelDf\\ExcelSrc",
+            Name = "ExcelSrc",
+            ComponentClassId = "Microsoft.ExcelSource",
+            Connections = { new DtsxComponentConnection { Id = "2", Name = "OleDbConnection", ConnectionManagerId = "{TR000000-0000-0000-0000-000000000001}" } },
+        });
+        traversalPkg.Executables.Add(new DtsxExecutable { DtsId = "{TR000000-0000-0000-0000-000000000002}", RefId = "Package\\LocalPrep", ObjectName = "LocalPrep", CreationName = "Microsoft.ExpressionTask" });
+        traversalPkg.Executables.Add(new DtsxExecutable { DtsId = "{TR000000-0000-0000-0000-000000000003}", RefId = "Package\\WinExcelDf", ObjectName = "WinExcelDf", CreationName = "Microsoft.Pipeline", DataFlow = travDf });
+        var travReport = SsisPortabilityAnalyzer.Analyze(traversalPkg, new SsisPortabilityContext(SharedFileRoots: ["C:\\Shared"]));
+        check(travReport.Findings.Any(f => f.RuleCode == "PORT016") && !travReport.Summary.HybridEligible,
+            "H5+L3: '..' traversal in EXCEL local drive path cannot bypass SharedFileRoots and emits PORT016");
+
+        var pureLocalPkg = new DtsxPackage { ObjectName = "PureLocalPkg" };
+        pureLocalPkg.Executables.Add(new DtsxExecutable { DtsId = "{PL000000-0000-0000-0000-000000000001}", RefId = "Package\\Expr", ObjectName = "Expr", CreationName = "Microsoft.ExpressionTask" });
+        var pureLocalHybridVerdict = SsisPortabilityAnalyzer.EvaluateForTarget(SsisPortabilityAnalyzer.Analyze(pureLocalPkg), hybridTargetCaps);
+        check(!pureLocalHybridVerdict.CanExecute && pureLocalHybridVerdict.Blockers.Count > 0,
+            "H5: EvaluateForTarget(hybridSplit) fails closed on 100%-local package (!HybridEligible)");
+
+        var posixOdbcHybridPkg = BuildMixedSamplePackage();
+        posixOdbcHybridPkg.ConnectionManagers.Add(new ConnectionManagerDocument
+        {
+            DtsId = "{PO000000-0000-0000-0000-000000000001}",
+            RefId = "Package.ConnectionManagers[LocalOdbc]",
+            ObjectName = "LocalOdbc",
+            CreationName = "ODBC",
+            ConnectionString = "Dsn=SalesOdbc;",
+        });
+        posixOdbcHybridPkg.ConnectionManagers.Add(new ConnectionManagerDocument
+        {
+            DtsId = "{PO000000-0000-0000-0000-000000000002}",
+            RefId = "Package.ConnectionManagers[LocalWinCsv]",
+            ObjectName = "LocalWinCsv",
+            CreationName = "FLATFILE",
+            ConnectionString = "C:\\local\\input.csv",
+        });
+        var posixOdbcReport = SsisPortabilityAnalyzer.Analyze(posixOdbcHybridPkg, new SsisPortabilityContext(
+            CustomAssemblyBytes: new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase) { ["Contoso.BigQueryCliTask"] = pureIlBytes }));
+        var posixNoUnixOdbcVerdict = SsisPortabilityAnalyzer.EvaluateForTarget(posixOdbcReport, hybridTargetCaps with { SupportsUnixOdbc = false });
+        check(!posixNoUnixOdbcVerdict.CanExecute
+            && posixNoUnixOdbcVerdict.Blockers.Any(b => b.RuleCode == "PORT013")
+            && posixNoUnixOdbcVerdict.Blockers.Any(b => b.RuleCode == "PORT010"),
+            "H5: EvaluateForTarget(hybridSplit) preserves POSIX PORT013 (!SupportsUnixOdbc) and non-remote-leaf PORT010 blockers");
 
         //  (5) Guardrail 4 (PORT017): Windows-only parent container (unsupported ForEachEnumerator) refuses Hybrid Split.
         var winParentPkg = new DtsxPackage { ObjectName = "WinParentPkg" };

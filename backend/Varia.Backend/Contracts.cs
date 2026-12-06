@@ -3391,7 +3391,8 @@ internal sealed record SsisStudioPortabilityAnalyzeArgs(
     string? ProjectPath = null,
     string? SolutionSessionId = null,
     string? ProjectKey = null,
-    SsisStudioTargetCapabilitiesDto? TargetCapabilities = null);
+    SsisStudioTargetCapabilitiesDto? TargetCapabilities = null,
+    List<string>? SharedFileRoots = null);
 internal sealed record SsisStudioPortabilityRemediationDto(
     string Kind,
     string Label,
@@ -3419,7 +3420,8 @@ internal sealed record SsisStudioPortabilitySummaryDto(
     int WindowsRequiredCount,
     int MissingDependencyCount,
     bool HybridEligible,
-    List<string> HybridBlockedReasons);
+    List<string> HybridBlockedReasons,
+    List<string>? HybridLeafNodeIds = null);
 internal sealed record SsisStudioTargetVerdictDto(
     string TargetId,
     string TargetKind,

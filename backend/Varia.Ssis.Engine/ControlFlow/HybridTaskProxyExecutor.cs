@@ -1,3 +1,4 @@
+using System.Data.SqlTypes;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using Varia.Ssis.Core;
@@ -86,11 +87,14 @@ public static partial class HybridTaskProxyExecutor
     public const int MaxOverrideNameChars = 128;
     public const int MaxOverrideValueChars = 65_536;
 
-    [GeneratedRegex(@"(?i)(password|passwd|(?<![a-z])pwd(?![a-z])|secret|token|key|connection\s*string|connstr|credential|bearer)", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?i)(password|passwd|(?<![a-z])pwd(?![a-z])|secret|token|connection\s*string|connstr|credential|bearer|(?:api|access|private|secret|master|account|shared[_-]?access|encryption|signing|auth|client|subscription)[_-]?key)", RegexOptions.CultureInvariant)]
     private static partial Regex SensitiveVariableNameRegex();
 
-    [GeneratedRegex(@"(?i)(?:^|;)\s*(?:Password|Pwd|AccountKey|SharedAccessKey|ClientSecret|Client\s*Secret|Access\s*Token)\s*=", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?i)(?:(?:^|;)\s*(?:Password|Pwd|ApiKey|Api\s*Key|AccountKey|SharedAccessKey|SharedAccessSignature|PrivateKey|Private\s*Key|ClientSecret|Client\s*Secret|Access\s*Token)\s*=|\bBearer\s+\S{8,}|[a-z][a-z0-9+.-]*://[^\s/@:]+:[^\s/@]+@)", RegexOptions.CultureInvariant)]
     private static partial Regex SensitiveInlineValueRegex();
+
+    public static bool HasSensitiveInlineValue(string? value) =>
+        !string.IsNullOrWhiteSpace(value) && SensitiveInlineValueRegex().IsMatch(value);
 
     public static string FormatRemoteHostOrigin(string? remoteHostLabel)
     {
@@ -165,7 +169,8 @@ public static partial class HybridTaskProxyExecutor
     public static int MergeVariableMutations(
         SsisVariableScope scope,
         SsisExecutionRuntimeState state,
-        IReadOnlyDictionary<string, HybridVariableValue>? mutations)
+        IReadOnlyDictionary<string, HybridVariableValue>? mutations,
+        IReadOnlyDictionary<string, HybridVariableValue>? dispatchedSnapshot = null)
     {
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(state);
@@ -194,12 +199,39 @@ public static partial class HybridTaskProxyExecutor
             if (spec.Value is string s && (s.Length > MaxOverrideValueChars || SensitiveInlineValueRegex().IsMatch(s)))
                 continue;
 
-            var coerced = CoerceRemoteValue(spec, variable.DataType);
+            // H1 defense-in-depth: skip entries unchanged relative to the snapshot dispatched to the remote host
+            // so concurrent parallel branches never clobber another branch's local updates.
+            if (dispatchedSnapshot is not null
+                && dispatchedSnapshot.TryGetValue(variable.QualifiedName, out var dispatched)
+                && AreHybridValuesEquivalent(dispatched, spec))
+            {
+                continue;
+            }
+
+            if (!TryCoerceRemoteValue(spec, variable.DataType, out var coerced))
+            {
+                state.Telemetry.EmitLog(
+                    "warning",
+                    "HybridTaskProxy",
+                    $"Skipped malformed remote variable mutation for '{variable.QualifiedName}' (expected {variable.DataType.Kind}).");
+                continue;
+            }
+
             state.SetVariableValue(scope, variable.QualifiedName, coerced, allowSystemWrite: false);
             applied++;
         }
 
         return applied;
+    }
+
+    private static bool AreHybridValuesEquivalent(HybridVariableValue a, HybridVariableValue b)
+    {
+        if (!string.Equals(a.DataType, b.DataType, StringComparison.OrdinalIgnoreCase)) return false;
+        if (a.Value is null && b.Value is null) return true;
+        if (a.Value is null || b.Value is null) return false;
+        if (a.Value is string sa && b.Value is string sb)
+            return string.Equals(sa, sb, StringComparison.Ordinal);
+        return Equals(a.Value, b.Value);
     }
 
     public static async Task<HybridLeafExecutionOutcome> ExecuteLeafAsync(
@@ -287,7 +319,7 @@ public static partial class HybridTaskProxyExecutor
                 Cancelled: true);
         }
 
-        var mergedCount = MergeVariableMutations(scope, state, result.VariableMutations);
+        var mergedCount = MergeVariableMutations(scope, state, result.VariableMutations, varOverrides);
         if (mergedCount > 0)
         {
             state.Telemetry.EmitLog(
@@ -368,6 +400,14 @@ public static partial class HybridTaskProxyExecutor
             case decimal dec:
                 serialized = new HybridVariableValue("Decimal", dec.ToString(CultureInfo.InvariantCulture));
                 return true;
+            case SqlDecimal sqlDec:
+                if (sqlDec.IsNull)
+                {
+                    serialized = new HybridVariableValue("Decimal", null);
+                    return true;
+                }
+                serialized = new HybridVariableValue("Decimal", sqlDec.ToString());
+                return true;
             case DateTime dt:
                 serialized = new HybridVariableValue("DateTime", dt.ToString("O", CultureInfo.InvariantCulture));
                 return true;
@@ -407,27 +447,108 @@ public static partial class HybridTaskProxyExecutor
         _ => null,
     };
 
-    private static object? CoerceRemoteValue(HybridVariableValue spec, SsisDataType targetType)
+    private static bool TryCoerceRemoteValue(HybridVariableValue spec, SsisDataType targetType, out object? coerced)
     {
-        if (spec.Value is null) return null;
-        return targetType.Kind switch
+        coerced = null;
+        if (spec.Value is null) return true;
+        try
         {
-            SsisDataTypeKind.Bool => spec.Value is bool b ? b : Convert.ToBoolean(spec.Value, CultureInfo.InvariantCulture),
-            SsisDataTypeKind.I1 => Convert.ToSByte(spec.Value, CultureInfo.InvariantCulture),
-            SsisDataTypeKind.UI1 => Convert.ToByte(spec.Value, CultureInfo.InvariantCulture),
-            SsisDataTypeKind.I2 => Convert.ToInt16(spec.Value, CultureInfo.InvariantCulture),
-            SsisDataTypeKind.UI2 => Convert.ToUInt16(spec.Value, CultureInfo.InvariantCulture),
-            SsisDataTypeKind.I4 => Convert.ToInt32(spec.Value, CultureInfo.InvariantCulture),
-            SsisDataTypeKind.UI4 => Convert.ToUInt32(spec.Value, CultureInfo.InvariantCulture),
-            SsisDataTypeKind.I8 => Convert.ToInt64(spec.Value, CultureInfo.InvariantCulture),
-            SsisDataTypeKind.UI8 => Convert.ToUInt64(spec.Value, CultureInfo.InvariantCulture),
-            SsisDataTypeKind.R4 => Convert.ToSingle(spec.Value, CultureInfo.InvariantCulture),
-            SsisDataTypeKind.R8 => Convert.ToDouble(spec.Value, CultureInfo.InvariantCulture),
-            SsisDataTypeKind.Decimal or SsisDataTypeKind.Numeric or SsisDataTypeKind.Cy => Convert.ToDecimal(spec.Value, CultureInfo.InvariantCulture),
-            SsisDataTypeKind.Date or SsisDataTypeKind.DbDate or SsisDataTypeKind.DbTimestamp or SsisDataTypeKind.DbTimestamp2 or SsisDataTypeKind.DbTimestampOffset =>
-                spec.Value is string ds ? DateTime.Parse(ds, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind) : Convert.ToDateTime(spec.Value, CultureInfo.InvariantCulture),
-            SsisDataTypeKind.Guid => spec.Value is string gs ? Guid.Parse(gs) : spec.Value,
-            _ => Convert.ToString(spec.Value, CultureInfo.InvariantCulture) ?? string.Empty,
-        };
+            switch (targetType.Kind)
+            {
+                case SsisDataTypeKind.Bool:
+                    if (spec.Value is bool b) { coerced = b; return true; }
+                    if (spec.Value is string bs)
+                    {
+                        var bt = bs.Trim();
+                        if (bt == "1" || bt.Equals("true", StringComparison.OrdinalIgnoreCase)) { coerced = true; return true; }
+                        if (bt == "0" || bt.Equals("false", StringComparison.OrdinalIgnoreCase)) { coerced = false; return true; }
+                        return false;
+                    }
+                    coerced = Convert.ToBoolean(spec.Value, CultureInfo.InvariantCulture);
+                    return true;
+                case SsisDataTypeKind.I1:
+                    coerced = Convert.ToSByte(spec.Value, CultureInfo.InvariantCulture);
+                    return true;
+                case SsisDataTypeKind.UI1:
+                    coerced = Convert.ToByte(spec.Value, CultureInfo.InvariantCulture);
+                    return true;
+                case SsisDataTypeKind.I2:
+                    coerced = Convert.ToInt16(spec.Value, CultureInfo.InvariantCulture);
+                    return true;
+                case SsisDataTypeKind.UI2:
+                    coerced = Convert.ToUInt16(spec.Value, CultureInfo.InvariantCulture);
+                    return true;
+                case SsisDataTypeKind.I4:
+                    coerced = Convert.ToInt32(spec.Value, CultureInfo.InvariantCulture);
+                    return true;
+                case SsisDataTypeKind.UI4:
+                    coerced = Convert.ToUInt32(spec.Value, CultureInfo.InvariantCulture);
+                    return true;
+                case SsisDataTypeKind.I8:
+                    coerced = Convert.ToInt64(spec.Value, CultureInfo.InvariantCulture);
+                    return true;
+                case SsisDataTypeKind.UI8:
+                    coerced = Convert.ToUInt64(spec.Value, CultureInfo.InvariantCulture);
+                    return true;
+                case SsisDataTypeKind.R4:
+                    coerced = Convert.ToSingle(spec.Value, CultureInfo.InvariantCulture);
+                    return true;
+                case SsisDataTypeKind.R8:
+                    coerced = Convert.ToDouble(spec.Value, CultureInfo.InvariantCulture);
+                    return true;
+                case SsisDataTypeKind.Decimal:
+                case SsisDataTypeKind.Numeric:
+                case SsisDataTypeKind.Cy:
+                    if (spec.Value is SqlDecimal sdVal)
+                    {
+                        coerced = sdVal;
+                        return true;
+                    }
+                    if (spec.Value is string decStr)
+                    {
+                        var sigDigits = 0;
+                        foreach (var c in decStr)
+                        {
+                            if (c >= '0' && c <= '9') sigDigits++;
+                        }
+                        // M3: C# decimal.TryParse silently rounds >28-digit fractional decimals; use SqlDecimal to preserve full 29-38 digit precision!
+                        if (sigDigits > 28)
+                        {
+                            coerced = SqlDecimal.Parse(decStr);
+                            return true;
+                        }
+                        if (decimal.TryParse(decStr, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsedDec))
+                        {
+                            coerced = parsedDec;
+                            return true;
+                        }
+                        coerced = SqlDecimal.Parse(decStr);
+                        return true;
+                    }
+                    coerced = Convert.ToDecimal(spec.Value, CultureInfo.InvariantCulture);
+                    return true;
+                case SsisDataTypeKind.Date:
+                case SsisDataTypeKind.DbDate:
+                case SsisDataTypeKind.DbTimestamp:
+                case SsisDataTypeKind.DbTimestamp2:
+                case SsisDataTypeKind.DbTimestampOffset:
+                    coerced = spec.Value is string ds
+                        ? DateTime.Parse(ds, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind)
+                        : Convert.ToDateTime(spec.Value, CultureInfo.InvariantCulture);
+                    return true;
+                case SsisDataTypeKind.Guid:
+                    if (spec.Value is Guid gVal) { coerced = gVal; return true; }
+                    if (spec.Value is string gs && Guid.TryParse(gs, out var parsedGuid)) { coerced = parsedGuid; return true; }
+                    return false;
+                default:
+                    coerced = Convert.ToString(spec.Value, CultureInfo.InvariantCulture) ?? string.Empty;
+                    return true;
+            }
+        }
+        catch
+        {
+            coerced = null;
+            return false;
+        }
     }
 }

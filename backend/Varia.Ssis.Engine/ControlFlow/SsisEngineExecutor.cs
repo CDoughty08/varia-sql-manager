@@ -695,7 +695,7 @@ public sealed class SsisEngineExecutor
             status = SsisExecutionStatus.Failed;
             errorMessage = ex.Message;
             state.IncrementPackageErrors();
-            state.Telemetry.EmitLog("error", exec.ObjectName, ex.Message);
+            state.Telemetry.EmitLog("error", exec.ObjectName, ex.Message, hostOrigin: nodeHostOrigin);
             await TryFireErrorHandlersSafeAsync(exec.ObjectName, exec.DtsId, -1, ex.Message, childAncestors, state, runners).ConfigureAwait(false);
         }
         finally

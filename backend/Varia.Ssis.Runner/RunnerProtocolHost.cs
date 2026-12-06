@@ -264,9 +264,9 @@ public sealed class RunnerProtocolHost
         }
     }
 
-    private void EmitEvent(uint requestId, object payload, bool droppable, bool sensitive)
+    private bool EmitEvent(uint requestId, object payload, bool droppable, bool sensitive)
     {
-        if (Volatile.Read(ref _exitCode) >= 0) return;
+        if (Volatile.Read(ref _exitCode) >= 0) return false;
 
         var maxBytes = droppable ? ProtocolLimits.EventBody : ProtocolLimits.EssentialEventBody;
         if (sensitive)
@@ -284,23 +284,25 @@ public sealed class RunnerProtocolHost
                 }
                 using var doc = JsonDocument.Parse(jsonBuf.WrittenMemory);
                 JsonBridge.FromJson(doc.RootElement, new MsgPackWriter(msgBuf));
-                if (msgBuf.WrittenCount > maxBytes) return;
+                if (msgBuf.WrittenCount > maxBytes) return false;
                 var frame = Frames.Encode(FrameKind.Event, requestId, 0, msgBuf.WrittenSpan);
                 _outbound.Control(frame, droppable: droppable, sensitive: true);
+                return true;
             }
             finally
             {
                 CryptographicOperations.ZeroMemory(MemoryMarshal.AsMemory(jsonBuf.WrittenMemory).Span);
                 CryptographicOperations.ZeroMemory(MemoryMarshal.AsMemory(msgBuf.WrittenMemory).Span);
             }
-            return;
         }
 
         var encodedFrame = JsonBridge.EncodeFrame(FrameKind.Event, requestId, 0, payload, JsonOptions, maxBytes, out _);
         if (encodedFrame is not null)
         {
             _outbound.Control(encodedFrame, droppable: droppable, sensitive: false);
+            return true;
         }
+        return false;
     }
 
     private void OnRequestCancelled(InFlightRequest req, bool expired)

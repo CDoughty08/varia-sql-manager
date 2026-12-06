@@ -295,6 +295,73 @@ static class SsisRunnerChecks
             && hybridSpans.Any(s => s.TryGetProperty("hostOrigin", out var ho) && ho.GetString() == "Remote: WIN-ETL-01"),
             "Runner --rpc hybrid run succeeds with both Local .NET and Remote: WIN-ETL-01 tagged spans");
 
+        // 9c. C2 & M5 regression checks: @[System::MachineName] override rejected, hybridLeafComplete in SensitiveRequestMethods & strict key check!
+        check(RpcModeHandler.SensitiveRequestMethods.Contains("ssisHost.exec.hybridLeafComplete"),
+            "M5: ssisHost.exec.hybridLeafComplete is registered in RpcModeHandler.SensitiveRequestMethods");
+
+        var (sysOverrideErr, _) = SendAndRead(clientToServer, reader, 912, "ssisHost.exec.run", new
+        {
+            trusted = true,
+            runId = "run-sys-override-bypass",
+            kind = "package",
+            scope = "package",
+            packageXmlBase64 = Convert.ToBase64String(sampleBytes),
+            targetBand = "17.0",
+            variableOverrides = new Dictionary<string, object>
+            {
+                ["@[System::MachineName]"] = new { dataType = "String", value = "SPOOFED" },
+            },
+        });
+        check(sysOverrideErr.TryGetProperty("error", out var sysErr) && sysErr.GetProperty("code").GetString() == RunnerErrorCodes.InvalidParams,
+            "C2: Runner --rpc rejects @[System::MachineName] variable override bypass");
+
+        var (badMutErr, _) = SendAndRead(clientToServer, reader, 913, "ssisHost.exec.hybridLeafComplete", new
+        {
+            runId = "run-hybrid-rpc",
+            proxyCallId = "missing-call",
+            ok = true,
+            hostOrigin = "Remote: WIN-ETL-01",
+            variableMutations = new Dictionary<string, object>
+            {
+                ["User::Counter"] = new { dataType = "Int32", value = 1, extraUnknownKey = "nope" },
+            },
+        });
+        check(badMutErr.TryGetProperty("error", out var mutErr) && mutErr.GetProperty("code").GetString() == RunnerErrorCodes.InvalidParams,
+            "M5: Runner --rpc rejects unknown properties inside hybridLeafComplete.variableMutations");
+
+        // 9d. C1 regression check: SendEvent returning false and AwaitHybridLeafAsync bounded timeout/cap fail fast without deadlock!
+        using (var c1Session = new RunnerExecutionSession("run-c1-bounds", CancellationToken.None))
+        {
+            var timedOut = false;
+            try
+            {
+                await c1Session.AwaitHybridLeafAsync("c1-timeout", CancellationToken.None, TimeSpan.FromMilliseconds(30)).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                timedOut = true;
+            }
+            check(timedOut, "C1: RunnerExecutionSession.AwaitHybridLeafAsync enforces bounded timeout");
+
+            var pendingTasks = new List<Task>();
+            for (var i = 0; i < RunnerExecutionSession.MaxPendingHybridCalls; i++)
+            {
+                pendingTasks.Add(c1Session.AwaitHybridLeafAsync($"cap-{i}", CancellationToken.None, TimeSpan.FromSeconds(10)));
+            }
+            var capEnforced = false;
+            try
+            {
+                await c1Session.AwaitHybridLeafAsync("cap-overflow", CancellationToken.None, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+            }
+            catch (InvalidOperationException)
+            {
+                capEnforced = true;
+            }
+            c1Session.Cancel();
+            try { await Task.WhenAll(pendingTasks).ConfigureAwait(false); } catch { }
+            check(capEnforced, $"C1: RunnerExecutionSession caps concurrent pending hybrid leaf calls at {RunnerExecutionSession.MaxPendingHybridCalls}");
+        }
+
         // 10. Pause-at-Start + Stop
         WriteRequest(clientToServer, 12, "ssisHost.exec.run", new
         {
@@ -669,7 +736,7 @@ static class SsisRunnerChecks
             // RPC: missing password -> SSIS_PASSWORD_REQUIRED; subset run with valid password succeeds; validate with wrong password -> SSIS_INVALID_PASSWORD.
             using (var handler = new RpcModeHandler())
             {
-                var ctx = new RpcRequestContext(CancellationToken.None, (_, _, _) => { });
+                var ctx = new RpcRequestContext(CancellationToken.None, (_, _, _) => true);
                 var encB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(encAllXml));
 
                 string? missCode = null;

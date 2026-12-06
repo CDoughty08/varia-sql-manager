@@ -772,6 +772,68 @@ internal static partial class SsisEngineParityLiveChecks
         }, cancelCts.Token).ConfigureAwait(false);
         check(!cancelledRes.Succeeded && cancelledRes.Status == SsisExecutionStatus.Cancelled,
             $"Offline Hybrid Split honors CancellationToken during active remote leaf execution (status={cancelledRes.Status})");
+
+        // H1/M2/M3/C2/L2 regression checks:
+        //  (1) M3: 34-digit SqlDecimal round-trip + malformed Guid skipped cleanly without crashing merge!
+        var bigDec = SqlDecimal.Parse("12345678901234567890123456.12345678");
+        var serOk = HybridTaskProxyExecutor.TrySerializeScalar(SsisDataType.Numeric(38, 8), bigDec, out var serDec);
+        check(serOk && serDec.DataType == "Decimal" && serDec.Value?.ToString() == "12345678901234567890123456.12345678",
+            $"M3: TrySerializeScalar preserves 34-digit SqlDecimal without overflow (got {serDec?.Value})");
+
+        var m3Scope = new SsisVariableScope("M3");
+        m3Scope.Define(new SsisRuntimeVariable { Namespace = "User", Name = "BigNum", DataType = SsisDataType.Numeric(38, 8), Value = SqlDecimal.Parse("1.00000000") });
+        m3Scope.Define(new SsisRuntimeVariable { Namespace = "User", Name = "PrimaryKey", DataType = SsisDataType.I4, Value = 10 });
+        m3Scope.Define(new SsisRuntimeVariable { Namespace = "User", Name = "ParallelSibling", DataType = SsisDataType.I4, Value = 99 });
+        m3Scope.Define(new SsisRuntimeVariable { Namespace = "User", Name = "BadGuidVar", DataType = SsisDataType.Guid, Value = Guid.Empty });
+        m3Scope.Define(new SsisRuntimeVariable { Namespace = "User", Name = "InlineSecretVar", DataType = SsisDataType.Wstr(200), Value = "ok" });
+        var m3State = new SsisExecutionRuntimeState(
+            pkg,
+            new SsisExecutionOptions
+            {
+                VariableOverrides = new Dictionary<string, object?>
+                {
+                    ["@[System::MachineName]"] = "SPOOFED-HOST",
+                    ["MachineName"] = "SPOOFED-BARE",
+                },
+            },
+            new SsisExecutionTelemetryCollector(),
+            new SsisEngineConnectionManager([], []),
+            Guid.NewGuid().ToString("B"));
+        var machineAfterOverride = m3State.GetVariableValue(m3State.RootScope, "System::MachineName")?.ToString();
+        check(!string.Equals(machineAfterOverride, "SPOOFED-HOST", StringComparison.Ordinal)
+            && !string.Equals(machineAfterOverride, "SPOOFED-BARE", StringComparison.Ordinal),
+            "C2: SsisExecutionRuntimeState.ApplyVariableOverrides refuses @[System::MachineName] and bare MachineName overwrite");
+
+        var dispatchedSnap = new Dictionary<string, HybridVariableValue>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["User::ParallelSibling"] = new("Int32", 0L),
+            ["User::PrimaryKey"] = new("Int32", 10L),
+        };
+        var incomingMuts = new Dictionary<string, HybridVariableValue>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["User::BigNum"] = new("Decimal", "12345678901234567890123456.12345678"),
+            ["User::PrimaryKey"] = new("Int32", 25L),
+            // H1: unchanged relative to dispatchedSnap -> MUST NOT overwrite ParallelSibling (already updated locally to 99)!
+            ["User::ParallelSibling"] = new("Int32", 0L),
+            // M3: malformed Guid -> must be skipped safely without throwing!
+            ["User::BadGuidVar"] = new("Guid", "not-a-valid-guid"),
+            // M2: inline Bearer token -> must be stripped!
+            ["User::InlineSecretVar"] = new("String", "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"),
+        };
+        var m3Applied = HybridTaskProxyExecutor.MergeVariableMutations(m3Scope, m3State, incomingMuts, dispatchedSnap);
+        check(m3Applied == 2
+            && string.Equals(m3State.GetVariableValue(m3Scope, "User::BigNum")?.ToString(), "12345678901234567890123456.12345678", StringComparison.Ordinal)
+            && Convert.ToInt32(m3State.GetVariableValue(m3Scope, "User::PrimaryKey"), CultureInfo.InvariantCulture) == 25
+            && Convert.ToInt32(m3State.GetVariableValue(m3Scope, "User::ParallelSibling"), CultureInfo.InvariantCulture) == 99
+            && Equals(m3State.GetVariableValue(m3Scope, "User::BadGuidVar"), Guid.Empty)
+            && Equals(m3State.GetVariableValue(m3Scope, "User::InlineSecretVar"), "ok"),
+            $"H1+M2+M3: 34-digit SqlDecimal & PrimaryKey merged, unchanged ParallelSibling preserved (99), malformed Guid & Bearer secret skipped (applied={m3Applied})");
+
+        //  (2) L2: Exception log inside SsisEngineExecutor carries HostOrigin in hybrid mode!
+        var failProxy = new OfflineMockHybridProxy("WIN-ETL-01", remoteLeaf.DtsId, (_, _) => throw new InvalidOperationException("Simulated remote transport failure"));
+        var failRes = await executor.ExecutePackageXmlAsync(xml, new SsisExecutionOptions { HybridRemoteProxy = failProxy }).ConfigureAwait(false);
+        check(!failRes.Succeeded && failRes.Events.Any(e => e.Level == "error" && e.Message.Contains("Simulated remote transport failure", StringComparison.Ordinal) && e.HostOrigin == "Remote: WIN-ETL-01"),
+            "L2: SsisEngineExecutor exception catch log preserves HostOrigin on remote leaf failure");
     }
 
     // -------------------------------------------------------------------------

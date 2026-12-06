@@ -78,7 +78,9 @@ public sealed record SsisPortabilitySummary(
     int WindowsRequiredCount,
     int MissingDependencyCount,
     bool HybridEligible,
-    IReadOnlyList<string> HybridBlockedReasons);
+    IReadOnlyList<string> HybridBlockedReasons,
+    IReadOnlyList<string>? HybridLeafNodeIds = null,
+    IReadOnlyList<string>? HybridRemoteOnlyConnectionIds = null);
 
 public sealed record SsisPortabilityReport(
     string PackageName,

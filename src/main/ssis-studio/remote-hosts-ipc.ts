@@ -64,6 +64,9 @@ export async function syncRemoteHostsToRouter(
       await existing.stop?.().catch(() => {})
       router.unregister(existing.targetId)
     } else if (existing.kind === 'hybridSplit' && !wantedHybridIds.has(existing.targetId)) {
+      if (existing instanceof HybridExecutionCoordinator) {
+        await existing.disposeRemote().catch(() => {})
+      }
       router.unregister(existing.targetId)
     }
   }

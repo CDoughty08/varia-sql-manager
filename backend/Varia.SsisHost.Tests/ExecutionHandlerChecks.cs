@@ -767,6 +767,21 @@ internal static class ExecutionHandlerChecks
     <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""RowsetObj"" DTS:DTSID=""{77771010-0000-0000-0000-000000000010}"">
       <DTS:VariableValue DTS:DataType=""13"" />
     </DTS:Variable>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""UnchangedParallelVar"" DTS:DTSID=""{77771011-0000-0000-0000-000000000011}"">
+      <DTS:VariableValue DTS:DataType=""3"">77</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""PrimaryKey"" DTS:DTSID=""{77771012-0000-0000-0000-000000000012}"">
+      <DTS:VariableValue DTS:DataType=""3"">10</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""InlineBearerNote"" DTS:DTSID=""{77771013-0000-0000-0000-000000000013}"">
+      <DTS:VariableValue DTS:DataType=""8"">clean</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""InlineUrlCredNote"" DTS:DTSID=""{77771014-0000-0000-0000-000000000014}"">
+      <DTS:VariableValue DTS:DataType=""8"">clean</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""NullIntGuard"" DTS:DTSID=""{77771015-0000-0000-0000-000000000015}"">
+      <DTS:VariableValue DTS:DataType=""3"">5</DTS:VariableValue>
+    </DTS:Variable>
   </DTS:Variables>
   <DTS:PackageParameters>
     <DTS:PackageParameter DTS:ObjectName=""TargetEnv"" DTS:DataType=""8"">
@@ -774,7 +789,16 @@ internal static class ExecutionHandlerChecks
     </DTS:PackageParameter>
   </DTS:PackageParameters>
   <DTS:Executables>
-    <DTS:Executable DTS:ExecutableType=""Microsoft.ExecuteSQLTask"" DTS:ObjectName=""MutateHybridVars"" DTS:DTSID=""{77772001-0000-0000-0000-000000000001}"" DTS:refId=""Package\MutateHybridVars"" />
+    <DTS:Executable DTS:ExecutableType=""STOCK:SEQUENCE"" DTS:ObjectName=""OuterSeq"" DTS:DTSID=""{77772000-0000-0000-0000-000000000000}"" DTS:refId=""Package\OuterSeq"">
+      <DTS:Variables>
+        <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""ContainerScopedItem"" DTS:DTSID=""{77771099-0000-0000-0000-000000000099}"">
+          <DTS:VariableValue DTS:DataType=""8"">init</DTS:VariableValue>
+        </DTS:Variable>
+      </DTS:Variables>
+      <DTS:Executables>
+        <DTS:Executable DTS:ExecutableType=""Microsoft.ExecuteSQLTask"" DTS:ObjectName=""MutateHybridVars"" DTS:DTSID=""{77772001-0000-0000-0000-000000000001}"" DTS:refId=""Package\OuterSeq\MutateHybridVars"" />
+      </DTS:Executables>
+    </DTS:Executable>
   </DTS:Executables>
 </DTS:Executable>";
 
@@ -790,8 +814,10 @@ internal static class ExecutionHandlerChecks
                 ["targetBand"] = "16.0",
                 ["variableOverrides"] = new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
-                    ["User::BatchDate"] = new Dictionary<string, object?>(StringComparer.Ordinal) { ["dataType"] = "String", ["value"] = "2026-12-06" },
-                    ["User::StagingRowCount"] = new Dictionary<string, object?>(StringComparer.Ordinal) { ["dataType"] = "Int32", ["value"] = 100L }
+                    ["@[User::BatchDate]"] = new Dictionary<string, object?>(StringComparer.Ordinal) { ["dataType"] = "String", ["value"] = "2026-12-06" },
+                    ["User::StagingRowCount"] = new Dictionary<string, object?>(StringComparer.Ordinal) { ["dataType"] = "Int32", ["value"] = 100L },
+                    ["@[User::ContainerScopedItem]"] = new Dictionary<string, object?>(StringComparer.Ordinal) { ["dataType"] = "String", ["value"] = "EMEA" },
+                    ["User::NullIntGuard"] = new Dictionary<string, object?>(StringComparer.Ordinal) { ["dataType"] = "Int32", ["value"] = null }
                 },
                 ["parameterOverrides"] = new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
@@ -799,23 +825,35 @@ internal static class ExecutionHandlerChecks
                 }
             }, ctx).GetAwaiter().GetResult();
 
-            check((bool?)res["ok"] == true, "Hybrid leaf run with variableOverrides & parameterOverrides succeeded");
+            check((bool?)res["ok"] == true, "Hybrid leaf run with normalized/container-scoped variableOverrides, null Int32 guard & parameterOverrides succeeded");
             var mutations = res.TryGetValue("variableMutations", out var mutObj) ? mutObj as Dictionary<string, object?> : null;
             check(mutations is not null, "variableMutations map returned on exec.run outcome");
 
             var batchEntry = mutations!.TryGetValue("User::BatchDate", out var be) ? be as Dictionary<string, object?> : null;
             var countEntry = mutations.TryGetValue("User::StagingRowCount", out var ce) ? ce as Dictionary<string, object?> : null;
+            var scopedEntry = mutations.TryGetValue("User::ContainerScopedItem", out var se) ? se as Dictionary<string, object?> : null;
+            var pkEntry = mutations.TryGetValue("User::PrimaryKey", out var pke) ? pke as Dictionary<string, object?> : null;
             check((string?)batchEntry?["value"] == "2026-12-06@Production",
-                $"MutateHybridVars saw overridden BatchDate + TargetEnv parameter (got '{batchEntry?["value"]}')");
+                $"MutateHybridVars saw normalized @[User::BatchDate] + TargetEnv parameter (got '{batchEntry?["value"]}')");
             check(countEntry?["value"] is long cnt && cnt == 142L,
                 $"MutateHybridVars incremented overridden StagingRowCount 100 -> 142 (got '{countEntry?["value"]}')");
+            check((string?)scopedEntry?["value"] == "EMEA:done",
+                $"H2: Container-scoped User::ContainerScopedItem overridden & returned (got '{scopedEntry?["value"]}')");
+            check(pkEntry?["value"] is long pk && pk == 11L,
+                $"M2: Non-secret ETL warehouse variable User::PrimaryKey allowed through mutation return (got '{pkEntry?["value"]}')");
+            check(!mutations.ContainsKey("User::UnchangedParallelVar"),
+                "H1: Unchanged User::UnchangedParallelVar excluded from variableMutations (pre/post diff prevents parallel clobber)");
+            check(!mutations.ContainsKey("User::NullIntGuard"),
+                "M3: Null override on Int32 value-type variable preserved default without throwing or falsely mutating");
 
             // Unconditional exclusion checks:
             check(!mutations.ContainsKey("User::SecretFlagged"), "Sensitive=true variable unconditionally excluded");
             check(!mutations.ContainsKey("User::DbPassword"), "Password-named variable unconditionally excluded");
             check(!mutations.ContainsKey("User::ApiToken"), "Token-named variable unconditionally excluded");
-            check(!mutations.ContainsKey("User::MasterKey"), "Key-named variable unconditionally excluded");
+            check(!mutations.ContainsKey("User::MasterKey"), "MasterKey-named variable unconditionally excluded");
             check(!mutations.ContainsKey("User::TargetConnectionString"), "ConnectionString-named variable unconditionally excluded");
+            check(!mutations.ContainsKey("User::InlineBearerNote"), "M2: Inline Bearer token value unconditionally excluded");
+            check(!mutations.ContainsKey("User::InlineUrlCredNote"), "M2: Inline URL credential value unconditionally excluded");
             check(!mutations.ContainsKey("User::ReadOnlyNote"), "ReadOnly variable excluded");
             check(!mutations.ContainsKey("User::ComputedExpr"), "EvaluateAsExpression variable excluded");
             check(!mutations.ContainsKey("User::RowsetObj"), "Non-scalar Object variable excluded");
@@ -1219,8 +1257,13 @@ public static class SyntheticDtsRuntimeCore
                 }
             }
         }
+        if (rootParameters is not null && variables.Count > 0)
+            LastLoadedContainerVariables = variables;
+
         return Activator.CreateInstance(packageType, id, refId, name, disabled, children, isSlow, variables, parameters)!;
     }
+
+    private static List<SyntheticVariable>? LastLoadedContainerVariables;
 
     public static string ExecuteNode(object node, object? variables, object? events)
     {
@@ -1241,6 +1284,18 @@ public static class SyntheticDtsRuntimeCore
             var countVar = varList.FirstOrDefault(v => string.Equals(v.Name, "StagingRowCount", StringComparison.OrdinalIgnoreCase));
             if (countVar is not null)
                 countVar.Value = Convert.ToInt32(countVar.Value ?? 0) + 42;
+            var pkVar = varList.FirstOrDefault(v => string.Equals(v.Name, "PrimaryKey", StringComparison.OrdinalIgnoreCase));
+            if (pkVar is not null)
+                pkVar.Value = Convert.ToInt32(pkVar.Value ?? 0) + 1;
+            var bearerVar = varList.FirstOrDefault(v => string.Equals(v.Name, "InlineBearerNote", StringComparison.OrdinalIgnoreCase));
+            if (bearerVar is not null)
+                bearerVar.Value = "Authorization: Bearer supersecret_jwt_token_12345";
+            var urlVar = varList.FirstOrDefault(v => string.Equals(v.Name, "InlineUrlCredNote", StringComparison.OrdinalIgnoreCase));
+            if (urlVar is not null)
+                urlVar.Value = "https://etl_user:SuperSecretPass!@api.internal/v1";
+            var scopedVar = LastLoadedContainerVariables?.FirstOrDefault(v => string.Equals(v.Name, "ContainerScopedItem", StringComparison.OrdinalIgnoreCase));
+            if (scopedVar is not null)
+                scopedVar.Value = $"{scopedVar.Value}:done";
         }
 
         if (events is not null)
