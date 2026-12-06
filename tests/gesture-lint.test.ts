@@ -13,7 +13,8 @@ const allowed: Readonly<Record<string, string>> = {
   'plans/PlanCanvas.ts': 'the plan canvas\'s Ctrl/⌘+wheel zoom and Shift+wheel pan, a fixed widget in the manner of map viewers',
   'agent/SchedulesTimeline.tsx': 'the Schedules Timeline’s Ctrl/⌘+wheel zoom and Shift+wheel scroll, a fixed chart widget like the plan canvas',
   'agent/FlowCanvas.ts': 'the steps Flow canvas\'s Ctrl/⌘+wheel zoom and Shift+wheel pan, the plan canvas\'s widget',
-  'agent/TimelineView.ts': 'the Schedules Timeline’s Shift+click on a run, which opens its schedule instead of its job (Shift+Enter from the keyboard)'
+  'agent/TimelineView.ts': 'the Schedules Timeline’s Shift+click on a run, which opens its schedule instead of its job (Shift+Enter from the keyboard)',
+  'ssis-studio/RemoteWinFormsModal.tsx': 'forwards raw pointer modifier flags to the remote Windows WinForms dialog over Tier 2A streaming'
 }
 
 const modifierRead = /\.(ctrlKey|metaKey|altKey|shiftKey)\b/g

@@ -53,7 +53,7 @@ export interface LocalWindowsHostLike {
     params: SsisHostMethods['ssisHost.connection.test']['params'],
     options?: SsisHostRequestOptions
   ): Promise<SsisHostMethods['ssisHost.connection.test']['result']>
-  request<M extends 'ssisHost.metadata.refresh' | 'ssisHost.extensions.list' | 'ssisHost.extensions.inspect' | 'ssisHost.extensions.applyAndValidate'>(
+  request<M extends 'ssisHost.metadata.refresh' | 'ssisHost.extensions.list' | 'ssisHost.extensions.inspect' | 'ssisHost.extensions.applyAndValidate' | 'ssisHost.winforms.open' | 'ssisHost.winforms.input' | 'ssisHost.winforms.clipboard' | 'ssisHost.winforms.resize'>(
     method: M,
     params: SsisHostMethods[M]['params'],
     options?: SsisHostRequestOptions
@@ -268,6 +268,34 @@ export class LocalWindowsExecutionProvider implements ISsisExecutionProvider {
     options?: SsisHostRequestOptions
   ): Promise<SsisHostMethods['ssisHost.extensions.applyAndValidate']['result']> {
     return this.host.request('ssisHost.extensions.applyAndValidate', params, options)
+  }
+
+  openWinForms(
+    params: SsisHostMethods['ssisHost.winforms.open']['params'],
+    options?: SsisHostRequestOptions
+  ): Promise<SsisHostMethods['ssisHost.winforms.open']['result']> {
+    return this.host.request('ssisHost.winforms.open', params, { targetBand: params.targetBand, ...options })
+  }
+
+  sendWinFormsInput(
+    params: SsisHostMethods['ssisHost.winforms.input']['params'],
+    options?: SsisHostRequestOptions
+  ): Promise<SsisHostMethods['ssisHost.winforms.input']['result']> {
+    return this.host.request('ssisHost.winforms.input', params, options)
+  }
+
+  winFormsClipboard(
+    params: SsisHostMethods['ssisHost.winforms.clipboard']['params'],
+    options?: SsisHostRequestOptions
+  ): Promise<SsisHostMethods['ssisHost.winforms.clipboard']['result']> {
+    return this.host.request('ssisHost.winforms.clipboard', params, options)
+  }
+
+  resizeWinForms(
+    params: SsisHostMethods['ssisHost.winforms.resize']['params'],
+    options?: SsisHostRequestOptions
+  ): Promise<SsisHostMethods['ssisHost.winforms.resize']['result']> {
+    return this.host.request('ssisHost.winforms.resize', params, options)
   }
 
   cancel(generation: number, id: number, reason: CancelReason): void {

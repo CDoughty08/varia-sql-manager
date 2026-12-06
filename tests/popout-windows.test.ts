@@ -427,7 +427,7 @@ describe('dialog windows', () => {
     expect(source).toContain("dialogWindowName.test(text)")
   })
   it('support SSIS Studio dialog kinds with per-kind maximizable flags, bounds checks, and unchanged security preferences', () => {
-    const maximizableKinds = ['ssisEditor', 'ssisExpression', 'ssisConnection', 'ssisDeploy', 'ssisImport'] as const
+    const maximizableKinds = ['ssisEditor', 'ssisExpression', 'ssisConnection', 'ssisDeploy', 'ssisImport', 'ssisRemoteHosts', 'ssisRemoteExtEditor', 'ssisRemoteWinForms'] as const
     const nonMaximizableKinds = ['options', 'about', 'connect', 'ssisNewProject', 'ssisVault', 'ssisUnlock'] as const
 
     for (const kind of maximizableKinds) {

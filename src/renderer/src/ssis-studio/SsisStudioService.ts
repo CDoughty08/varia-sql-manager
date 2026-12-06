@@ -7,6 +7,16 @@ import type {
   SsisRemoteHostsSnapshot,
   SsisRemoteHostTestResult
 } from '../../../shared/ssis-studio/remote-hosts'
+import type { SsisRemoteWinFormsMode } from '../../../shared/ssis-studio/portability'
+import type {
+  SsisRemoteWinFormsClipboardInput,
+  SsisRemoteWinFormsClipboardResult,
+  SsisRemoteWinFormsInputCommand,
+  SsisRemoteWinFormsInputResult,
+  SsisRemoteWinFormsResizeInput,
+  SsisRemoteWinFormsResizeResult
+} from '../../../shared/ssis-studio/remote-winforms'
+import { applyRemoteWinFormsEvent, type RemoteWinFormsSessionView } from './RemoteWinFormsModal'
 import type { ApiResult, SsisStudioApi, VariaApi } from '../../../shared/contracts'
 import type {
   SsisCreateProjectInput,
@@ -282,6 +292,7 @@ export interface SsisStudioSnapshot {
     readonly input: SsisRemoteExtInspectInput
     readonly data: SsisRemoteExtensionInspectResponse
   } | null
+  readonly remoteWinFormsSession: RemoteWinFormsSessionView | null
   readonly newProjectModalOpen: boolean
   readonly newProjectMode: 'newSolution' | 'addToSolution'
   readonly dirtyDocuments: readonly SsisDirtyDocument[]
@@ -545,6 +556,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       remoteHostsModalOpen: false,
       remoteHosts: emptyRemoteHosts,
       remoteExtensionEditor: null,
+      remoteWinFormsSession: null,
       newProjectModalOpen: false,
       newProjectMode: 'newSolution',
       dirtyDocuments: [],
@@ -636,6 +648,14 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         this.unsubscribers.push(ssis.onRemoteHostsChanged(remoteHosts => {
           if (this.disposed) return
           this.patch({ remoteHosts })
+        }))
+      }
+      if (ssis.onRemoteWinFormsEvent) {
+        this.unsubscribers.push(ssis.onRemoteWinFormsEvent(event => {
+          if (this.disposed) return
+          const cur = this.getSnapshot().remoteWinFormsSession
+          if (!cur) return
+          this.patch({ remoteWinFormsSession: applyRemoteWinFormsEvent(cur, event) })
         }))
       }
       void this.hydrate()
@@ -3385,6 +3405,182 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
 
   closeRemoteExtensionEditor(): void {
     this.patch({ remoteExtensionEditor: null })
+  }
+
+  private remoteWinFormsOrigin: {
+    readonly input: SsisRemoteExtInspectInput
+    readonly targetLabel: string
+    readonly targetName: string
+    readonly availableModes: readonly SsisRemoteWinFormsMode[]
+  } | null = null
+  private activeRemoteWinFormsPromise: Promise<void> | null = null
+
+  async openRemoteWinFormsFromExtension(mode: SsisRemoteWinFormsMode): Promise<void> {
+    const active = this.getSnapshot().remoteExtensionEditor
+    if (!active) return
+    const origin = {
+      input: active.input,
+      targetLabel: active.data.targetLabel,
+      targetName: active.data.inspect.targetName,
+      availableModes: active.data.remoteWinFormsModes
+    }
+    this.remoteWinFormsOrigin = origin
+    await this.launchRemoteWinFormsSession(origin, mode)
+  }
+
+  async switchRemoteWinFormsMode(mode: SsisRemoteWinFormsMode): Promise<void> {
+    const origin = this.remoteWinFormsOrigin
+    const current = this.getSnapshot().remoteWinFormsSession
+    if (!origin || !current || current.mode === mode) return
+    // M7: Await prior cancel AND prior openRemoteWinForms settlement before starting the next mode
+    // so the new session never races WinFormsModalTracker (BUSY).
+    const prior = this.activeRemoteWinFormsPromise
+    await this.cancelRemoteWinFormsSession().catch(() => {})
+    if (prior) {
+      await prior.catch(() => {})
+    }
+    await this.launchRemoteWinFormsSession(origin, mode)
+  }
+
+  private launchRemoteWinFormsSession(
+    origin: {
+      readonly input: SsisRemoteExtInspectInput
+      readonly targetLabel: string
+      readonly targetName: string
+      readonly availableModes: readonly SsisRemoteWinFormsMode[]
+    },
+    mode: SsisRemoteWinFormsMode
+  ): Promise<void> {
+    const run = this.executeRemoteWinFormsSession(origin, mode)
+    this.activeRemoteWinFormsPromise = run
+    return run.finally(() => {
+      if (this.activeRemoteWinFormsPromise === run) {
+        this.activeRemoteWinFormsPromise = null
+      }
+    })
+  }
+
+  private async executeRemoteWinFormsSession(
+    origin: {
+      readonly input: SsisRemoteExtInspectInput
+      readonly targetLabel: string
+      readonly targetName: string
+      readonly availableModes: readonly SsisRemoteWinFormsMode[]
+    },
+    mode: SsisRemoteWinFormsMode
+  ): Promise<void> {
+    const fn = this.api.ssisStudio?.openRemoteWinForms
+    if (!fn) throw new Error('Remote WinForms bridge is unavailable.')
+
+    const sessionId = crypto.randomUUID()
+    this.patch({
+      remoteWinFormsSession: {
+        sessionId,
+        mode,
+        availableModes: origin.availableModes,
+        targetLabel: origin.targetLabel,
+        targetName: origin.targetName,
+        status: 'connecting',
+        width: 960,
+        height: 640,
+        dpi: 96,
+        dpiScale: typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1,
+        virtualOriginX: 0,
+        virtualOriginY: 0,
+        frameCount: 0,
+        hostDesktopVisibleWarning: 'The native WinForms dialog is currently visible on the interactive Windows host desktop.',
+        pendingTiles: [],
+        tilesRevision: 0,
+        tileQueue: []
+      }
+    })
+
+    try {
+      const res = unwrap(await fn({
+        sessionId,
+        packageId: origin.input.packageId,
+        targetKind: origin.input.targetKind,
+        ...(origin.input.taskId ? { taskId: origin.input.taskId } : {}),
+        ...(origin.input.taskRefId ? { taskRefId: origin.input.taskRefId } : {}),
+        ...(origin.input.taskName ? { taskName: origin.input.taskName } : {}),
+        ...(origin.input.componentId ? { componentId: origin.input.componentId } : {}),
+        ...(origin.input.componentName ? { componentName: origin.input.componentName } : {}),
+        ...(origin.input.targetId ? { targetId: origin.input.targetId } : {}),
+        mode,
+        viewportWidth: 960,
+        viewportHeight: 640,
+        clientDpiScale: typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1
+      }))
+      if (!this.disposed) {
+        const cur = this.getSnapshot()
+        if (res.changed) {
+          const pkgId = origin.input.packageId
+          this.patch({
+            packageReloadSeqByPackage: {
+              ...cur.packageReloadSeqByPackage,
+              [pkgId]: (cur.packageReloadSeqByPackage[pkgId] ?? 0) + 1
+            }
+          })
+        }
+        const live = this.getSnapshot().remoteWinFormsSession
+        if (live && live.sessionId === sessionId) {
+          this.patch({
+            remoteWinFormsSession: {
+              ...live,
+              status: res.supported ? 'completed' : 'error',
+              statusMessage: res.changed
+                ? 'Saved changes from native WinForms editor.'
+                : (res.message ?? (res.cancelled ? 'Native WinForms editor was cancelled.' : 'Native WinForms session finished.')),
+              ...(!res.supported && res.message ? { errorMessage: res.message } : {})
+            }
+          })
+        }
+      }
+    } catch (error) {
+      if (!this.disposed) {
+        const live = this.getSnapshot().remoteWinFormsSession
+        if (live && live.sessionId === sessionId) {
+          this.patch({
+            remoteWinFormsSession: {
+              ...live,
+              status: 'error',
+              errorMessage: error instanceof Error ? error.message : 'Remote WinForms session failed.'
+            }
+          })
+        }
+      }
+    }
+  }
+
+  async sendRemoteWinFormsInput(input: SsisRemoteWinFormsInputCommand): Promise<SsisRemoteWinFormsInputResult> {
+    const fn = this.api.ssisStudio?.sendRemoteWinFormsInput
+    if (!fn) return { accepted: false, active: false }
+    const res = await fn(input)
+    return res.ok ? res.value : { accepted: false, active: false }
+  }
+
+  async remoteWinFormsClipboard(input: SsisRemoteWinFormsClipboardInput): Promise<SsisRemoteWinFormsClipboardResult> {
+    const fn = this.api.ssisStudio?.remoteWinFormsClipboard
+    if (!fn) return { ok: false, active: false, action: input.action }
+    return unwrap(await fn(input))
+  }
+
+  async resizeRemoteWinForms(input: SsisRemoteWinFormsResizeInput): Promise<SsisRemoteWinFormsResizeResult> {
+    const fn = this.api.ssisStudio?.resizeRemoteWinForms
+    if (!fn) return { resized: false, active: false, width: input.width, height: input.height }
+    const res = await fn(input)
+    return res.ok ? res.value : { resized: false, active: false, width: input.width, height: input.height }
+  }
+
+  async cancelRemoteWinFormsSession(): Promise<void> {
+    const cur = this.getSnapshot().remoteWinFormsSession
+    const fn = this.api.ssisStudio?.cancelRemoteWinForms
+    if (!cur || !fn) return
+    await fn(cur.sessionId).catch(() => {})
+  }
+
+  closeRemoteWinFormsModal(): void {
+    this.patch({ remoteWinFormsSession: null })
   }
 
   private async refreshSideLists(): Promise<void> {

@@ -27,6 +27,7 @@ import type { PackageSubTab, SsisPackageNavigationRequest } from './canvas/Packa
 import VaultModal from './VaultModal'
 import RemoteHostsModal from './RemoteHostsModal'
 import RemoteExtensionEditorModal from './RemoteExtensionEditorModal'
+import RemoteWinFormsModal from './RemoteWinFormsModal'
 import WinFormsOverlay from './WinFormsOverlay'
 import DeployModal from './DeployModal'
 import ImportSsisdbModal from './ImportSsisdbModal'
@@ -1563,7 +1564,17 @@ export default function SsisStudioShell({
         data={studioState.remoteExtensionEditor.data}
         busy={studioState.busy}
         onApply={updates => ssisStudio.applyRemoteExtensionUpdates(updates)}
+        onOpenNativeWinForms={mode => { void ssisStudio.openRemoteWinFormsFromExtension(mode) }}
         onClose={() => ssisStudio.closeRemoteExtensionEditor()}
+      />}
+      {studioState.remoteWinFormsSession && <RemoteWinFormsModal
+        session={studioState.remoteWinFormsSession}
+        onSendInput={cmd => ssisStudio.sendRemoteWinFormsInput(cmd)}
+        onClipboard={input => ssisStudio.remoteWinFormsClipboard(input)}
+        onResize={input => ssisStudio.resizeRemoteWinForms(input)}
+        onSwitchMode={mode => { void ssisStudio.switchRemoteWinFormsMode(mode) }}
+        onCancel={() => ssisStudio.cancelRemoteWinFormsSession()}
+        onClose={() => ssisStudio.closeRemoteWinFormsModal()}
       />}
     </div>
   </SsisShellContext.Provider>

@@ -38,6 +38,16 @@ internal sealed class WinFormsModalTracker
 
     public IntPtr CurrentHandle => new IntPtr(Interlocked.Read(ref activeHwnd));
 
+    public IntPtr GetHandleForSession(string sessionId)
+    {
+        lock (gate)
+        {
+            if (activeSessionId is null || !string.Equals(activeSessionId, sessionId, StringComparison.Ordinal))
+                return IntPtr.Zero;
+            return new IntPtr(Interlocked.Read(ref activeHwnd));
+        }
+    }
+
     public bool TryBeginSession(string sessionId)
     {
         if (string.IsNullOrWhiteSpace(sessionId)) throw new ArgumentException("Session id is required.", nameof(sessionId));

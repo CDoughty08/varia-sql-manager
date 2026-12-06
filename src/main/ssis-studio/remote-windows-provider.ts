@@ -244,6 +244,34 @@ export class RemoteWindowsExecutionProvider implements ISsisExecutionProvider {
     return this.request('ssisHost.extensions.applyAndValidate', params, { ...(params.targetBand ? { targetBand: params.targetBand } : {}), ...options })
   }
 
+  openWinForms(
+    params: SsisHostMethods['ssisHost.winforms.open']['params'],
+    options: SsisHostRequestOptions = {}
+  ): Promise<SsisHostMethods['ssisHost.winforms.open']['result']> {
+    return this.request('ssisHost.winforms.open', params, { targetBand: params.targetBand, ...options })
+  }
+
+  sendWinFormsInput(
+    params: SsisHostMethods['ssisHost.winforms.input']['params'],
+    options: SsisHostRequestOptions = {}
+  ): Promise<SsisHostMethods['ssisHost.winforms.input']['result']> {
+    return this.request('ssisHost.winforms.input', params, options)
+  }
+
+  winFormsClipboard(
+    params: SsisHostMethods['ssisHost.winforms.clipboard']['params'],
+    options: SsisHostRequestOptions = {}
+  ): Promise<SsisHostMethods['ssisHost.winforms.clipboard']['result']> {
+    return this.request('ssisHost.winforms.clipboard', params, options)
+  }
+
+  resizeWinForms(
+    params: SsisHostMethods['ssisHost.winforms.resize']['params'],
+    options: SsisHostRequestOptions = {}
+  ): Promise<SsisHostMethods['ssisHost.winforms.resize']['result']> {
+    return this.request('ssisHost.winforms.resize', params, options)
+  }
+
   cancel(generation: number, id: number, reason: CancelReason): void {
     if (this.connection?.generation === generation) {
       this.connection.cancel(id, reason)

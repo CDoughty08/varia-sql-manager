@@ -13,9 +13,17 @@ import {
   ssisRemoteHostIdSchema,
   ssisRemoteHostPairSchema
 } from '../../shared/ssis-studio/remote-hosts.ts'
+import {
+  ssisRemoteWinFormsCancelSchema,
+  ssisRemoteWinFormsClipboardSchema,
+  ssisRemoteWinFormsInputSchema,
+  ssisRemoteWinFormsOpenSchema,
+  ssisRemoteWinFormsResizeSchema
+} from '../../shared/ssis-studio/remote-winforms.ts'
 import type { SsisExecutionRouter } from './execution-router'
 import type { SsisRemoteExtensionEditorService } from './remote-extension-editor'
 import type { LocalWindowsRemoteHostManager, RemoteHostRegistry } from './remote-hosts'
+import type { RemoteWinFormsClient } from './remote-winforms-client'
 import { RemoteWindowsExecutionProvider } from './remote-windows-provider'
 
 export interface SsisStudioRemoteHostsIpcDeps {
@@ -25,6 +33,7 @@ export interface SsisStudioRemoteHostsIpcDeps {
   readonly router: SsisExecutionRouter
   readonly localHostManager?: LocalWindowsRemoteHostManager
   readonly extensionEditor?: SsisRemoteExtensionEditorService
+  readonly remoteWinForms?: RemoteWinFormsClient
 }
 
 function asFailure(error: unknown, fallback: string): ApiResult<never> {
@@ -66,7 +75,7 @@ export async function syncRemoteHostsToRouter(
 }
 
 export function registerSsisStudioRemoteHostsIpc(deps: SsisStudioRemoteHostsIpcDeps): void {
-  const { ipcMain, trusted, registry, router, localHostManager, extensionEditor } = deps
+  const { ipcMain, trusted, registry, router, localHostManager, extensionEditor, remoteWinForms } = deps
 
   const register = <T>(channel: string, action: (arg: unknown) => Promise<T> | T, fallback: string): void => {
     ipcMain.handle(channel, async (event, arg): Promise<ApiResult<T>> => {
@@ -167,5 +176,32 @@ export function registerSsisStudioRemoteHostsIpc(deps: SsisStudioRemoteHostsIpcD
       const input = ssisRemoteExtApplySchema.parse(arg)
       return extensionEditor.apply(input)
     }, 'Could not apply custom SSIS extension property updates.')
+  }
+
+  if (remoteWinForms) {
+    register('varia:ssis-studio-remote-winforms-open', arg => {
+      const input = ssisRemoteWinFormsOpenSchema.parse(arg)
+      return remoteWinForms.open(input)
+    }, 'Could not open remote native WinForms editor.')
+
+    register('varia:ssis-studio-remote-winforms-input', arg => {
+      const input = ssisRemoteWinFormsInputSchema.parse(arg)
+      return remoteWinForms.sendInput(input)
+    }, 'Could not forward input to remote WinForms editor.')
+
+    register('varia:ssis-studio-remote-winforms-clipboard', arg => {
+      const input = ssisRemoteWinFormsClipboardSchema.parse(arg)
+      return remoteWinForms.clipboard(input)
+    }, 'Could not synchronize clipboard with remote WinForms editor.')
+
+    register('varia:ssis-studio-remote-winforms-resize', arg => {
+      const input = ssisRemoteWinFormsResizeSchema.parse(arg)
+      return remoteWinForms.resize(input)
+    }, 'Could not resize remote WinForms viewport.')
+
+    register('varia:ssis-studio-remote-winforms-cancel', arg => {
+      const { sessionId } = ssisRemoteWinFormsCancelSchema.parse(arg)
+      return remoteWinForms.cancel(sessionId)
+    }, 'Could not cancel remote WinForms session.')
   }
 }

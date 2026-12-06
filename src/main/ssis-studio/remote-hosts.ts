@@ -232,8 +232,11 @@ async function http2JsonRequest<T>(
   method: 'GET' | 'POST',
   path: string,
   body?: unknown,
-  timeoutMs = 15_000
+  timeoutMs = 15_000,
+  options?: { readonly maxResponseBytes?: number; readonly sensitive?: boolean; readonly signal?: AbortSignal }
 ): Promise<{ readonly status: number; readonly data: T | undefined; readonly rawText: string }> {
+  const maxRespBytes = options?.maxResponseBytes ?? MAX_JSON_RESPONSE_BYTES
+  const sensitive = options?.sensitive ?? false
   return new Promise((resolve, reject) => {
     const payload = body !== undefined ? Buffer.from(JSON.stringify(body), 'utf8') : undefined
     const headers: Record<string, string | number> = {
@@ -252,17 +255,37 @@ async function http2JsonRequest<T>(
     let totalBytes = 0
     let settled = false
 
+    const onAbort = () => finish(new Error('Remote host request cancelled.'))
+    if (options?.signal) {
+      if (options.signal.aborted) {
+        if (payload) payload.fill(0)
+        try { req.close() } catch { /* ignore */ }
+        reject(new Error('Remote host request cancelled.'))
+        return
+      }
+      options.signal.addEventListener('abort', onAbort, { once: true })
+    }
+
     const finish = (err?: Error) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      options?.signal?.removeEventListener('abort', onAbort)
       if (payload) payload.fill(0)
       if (err) {
+        if (sensitive) {
+          for (const c of chunks) c.fill(0)
+        }
         try { req.close() } catch { /* ignore */ }
         reject(err)
         return
       }
-      const rawText = Buffer.concat(chunks).toString('utf8')
+      const joined = Buffer.concat(chunks)
+      const rawText = joined.toString('utf8')
+      if (sensitive) {
+        joined.fill(0)
+        for (const c of chunks) c.fill(0)
+      }
       let data: T | undefined
       try { data = rawText ? JSON.parse(rawText) as T : undefined } catch { data = undefined }
       resolve({ status, data, rawText })
@@ -276,7 +299,8 @@ async function http2JsonRequest<T>(
     })
     req.on('data', (chunk: Buffer) => {
       totalBytes += chunk.byteLength
-      if (totalBytes > MAX_JSON_RESPONSE_BYTES) {
+      if (totalBytes > maxRespBytes) {
+        if (sensitive) chunk.fill(0)
         finish(new Error('Remote host JSON response exceeded maximum allowed size.'))
         return
       }
@@ -953,6 +977,128 @@ export class RemoteHostRegistry {
     })
 
     return { session, stream, cleanup }
+  }
+
+  /**
+   * Allocates an atomically single-use Tier 2B RDS RemoteApp session (`POST /v2/winforms/remoteapp/sessions`)
+   * over pinned TLS 1.3 mTLS HTTP/2 (zeroing sensitive payload buffers in finally).
+   */
+  async createRemoteAppSession(
+    hostId: string,
+    payload: {
+      readonly targetKind: 'task' | 'component'
+      readonly targetBand: string
+      readonly packageXmlBase64: string
+      readonly taskId?: string
+      readonly taskRefId?: string
+      readonly taskName?: string
+      readonly componentId?: string
+      readonly componentName?: string
+    }
+  ): Promise<{
+    readonly sessionId: string
+    readonly expiresAtUtc: string
+    readonly rdpHost: string
+    readonly rdpPort: number
+    readonly remoteAppAlias: string
+    readonly pipeName: string
+  }> {
+    const creds = await this.decryptCredentials(hostId)
+    const { session, cleanup } = await this.openAuthenticatedSession(creds)
+    try {
+      const res = await http2JsonRequest<{
+        ok?: boolean
+        error?: string
+        message?: string
+        sessionId?: string
+        expiresAtUtc?: string
+        rdpHost?: string
+        rdpPort?: number
+        remoteAppAlias?: string
+        pipeName?: string
+      }>(session, 'POST', '/v2/winforms/remoteapp/sessions', payload, 30_000, { sensitive: true })
+
+      if (res.status !== 200 || !res.data?.ok || !res.data.sessionId || !res.data.rdpHost || !res.data.remoteAppAlias) {
+        const msg = res.data?.message ?? res.data?.error ?? `RemoteApp session allocation failed (HTTP ${res.status}).`
+        const err = new Error(msg) as Error & { code?: string }
+        if (res.data?.error) err.code = res.data.error
+        throw err
+      }
+
+      return {
+        sessionId: res.data.sessionId,
+        expiresAtUtc: res.data.expiresAtUtc ?? new Date(this.now() + 60_000).toISOString(),
+        rdpHost: res.data.rdpHost,
+        rdpPort: typeof res.data.rdpPort === 'number' ? res.data.rdpPort : 3389,
+        remoteAppAlias: res.data.remoteAppAlias,
+        pipeName: res.data.pipeName ?? 'Varia.SsisRemoteHost.RemoteWinForms'
+      }
+    } finally {
+      await cleanup()
+    }
+  }
+
+  /**
+   * Awaits completion of a Tier 2B RDS RemoteApp session (`POST /v2/winforms/remoteapp/await`) over pinned mTLS HTTP/2,
+   * returning the mutated `.dtsx` XML on OK while zeroing raw wire buffers in finally.
+   */
+  async awaitRemoteAppSession(
+    hostId: string,
+    sessionId: string,
+    options?: { readonly timeoutSeconds?: number; readonly signal?: AbortSignal }
+  ): Promise<{
+    readonly changed: boolean
+    readonly cancelled: boolean
+    readonly dialogResult: string
+    readonly updatedXml?: string
+    readonly warnings?: readonly string[]
+    readonly errors?: readonly string[]
+  }> {
+    const creds = await this.decryptCredentials(hostId)
+    const { session, cleanup } = await this.openAuthenticatedSession(creds)
+    const timeoutSeconds = options?.timeoutSeconds ?? 1800
+    try {
+      const res = await http2JsonRequest<{
+        ok?: boolean
+        error?: string
+        message?: string
+        changed?: boolean
+        cancelled?: boolean
+        dialogResult?: string
+        updatedXml?: string
+        warnings?: readonly string[]
+        errors?: readonly string[]
+      }>(
+        session,
+        'POST',
+        '/v2/winforms/remoteapp/await',
+        { sessionId, timeoutSeconds },
+        (timeoutSeconds + 15) * 1000,
+        {
+          maxResponseBytes: 24 * 1024 * 1024,
+          sensitive: true,
+          signal: options?.signal
+        }
+      )
+
+      if (res.status !== 200 || !res.data?.ok) {
+        const msg = res.data?.message ?? res.data?.error ?? `RemoteApp await failed (HTTP ${res.status}).`
+        const err = new Error(msg) as Error & { code?: string }
+        if (res.data?.error) err.code = res.data.error
+        throw err
+      }
+
+      return {
+        changed: Boolean(res.data.changed),
+        cancelled: Boolean(res.data.cancelled),
+        dialogResult: res.data.dialogResult ?? (res.data.changed ? 'OK' : 'Cancel'),
+        ...(res.data.updatedXml ? { updatedXml: res.data.updatedXml } : {}),
+        ...(res.data.warnings ? { warnings: res.data.warnings } : {}),
+        ...(res.data.errors ? { errors: res.data.errors } : {})
+      }
+    } finally {
+      await cleanup()
+    }
   }
 
   private async openAuthenticatedSession(creds: DecryptedRemoteHostCredentials): Promise<{

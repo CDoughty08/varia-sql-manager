@@ -15,6 +15,7 @@ import type { SsisWinFormsActiveSession } from '../shared/ssis-studio/winforms.t
 import type { SsisExecutionEvent } from '../shared/ssis-studio/execution.ts'
 import type { SsisExecutionTargetsSnapshot } from '../shared/ssis-studio/portability.ts'
 import type { SsisRemoteHostsSnapshot } from '../shared/ssis-studio/remote-hosts.ts'
+import type { SsisRemoteWinFormsEvent } from '../shared/ssis-studio/remote-winforms.ts'
 // Bundled into this one file: a sandboxed preload can require only electron and a few Node built-ins.
 import { installFileDrop } from './drop'
 
@@ -400,6 +401,11 @@ const api: VariaApi = {
     uninstallLocalRemoteHost: mode => ipcRenderer.invoke('varia:ssis-studio-local-remote-host-uninstall', { mode }),
     inspectRemoteExtension: input => ipcRenderer.invoke('varia:ssis-studio-remote-ext-inspect', input),
     applyRemoteExtension: input => ipcRenderer.invoke('varia:ssis-studio-remote-ext-apply', input),
+    openRemoteWinForms: input => ipcRenderer.invoke('varia:ssis-studio-remote-winforms-open', input),
+    sendRemoteWinFormsInput: input => ipcRenderer.invoke('varia:ssis-studio-remote-winforms-input', input),
+    remoteWinFormsClipboard: input => ipcRenderer.invoke('varia:ssis-studio-remote-winforms-clipboard', input),
+    resizeRemoteWinForms: input => ipcRenderer.invoke('varia:ssis-studio-remote-winforms-resize', input),
+    cancelRemoteWinForms: sessionId => ipcRenderer.invoke('varia:ssis-studio-remote-winforms-cancel', { sessionId }),
     cancel: requestIds => ipcRenderer.invoke('varia:ssis-studio-cancel', { requestIds }),
     onWorkspaceChanged: callback => {
       const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisWorkspaceSnapshot) => callback(snapshot)
@@ -430,6 +436,11 @@ const api: VariaApi = {
       const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisRemoteHostsSnapshot) => callback(snapshot)
       ipcRenderer.on('varia:ssis-studio-remote-hosts-changed', listener)
       return () => { ipcRenderer.removeListener('varia:ssis-studio-remote-hosts-changed', listener) }
+    },
+    onRemoteWinFormsEvent: callback => {
+      const listener = (_event: Electron.IpcRendererEvent, event: SsisRemoteWinFormsEvent) => callback(event)
+      ipcRenderer.on('varia:ssis-studio-remote-winforms-event', listener)
+      return () => { ipcRenderer.removeListener('varia:ssis-studio-remote-winforms-event', listener) }
     },
     scriptLangState: () => ipcRenderer.invoke('varia:ssis-studio-script-lang-state'),
     openScript: input => ipcRenderer.invoke('varia:ssis-studio-script-open', input),

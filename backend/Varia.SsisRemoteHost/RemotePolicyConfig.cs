@@ -54,6 +54,10 @@ public sealed class RemotePolicyConfig
     public bool AllowPrivateTargetHosts { get; set; }
     public List<string> BlockedTargetHosts { get; set; } = [];
     public string? MappedUserSid { get; set; }
+    public Dictionary<string, string>? ClientUserSidMap { get; set; }
+    public string? RemoteAppAlias { get; set; }
+    public string? RdpHost { get; set; }
+    public int RdpPort { get; set; } = 3389;
     public string? SsisHostExecutablePath { get; set; }
     public string? DataDirectory { get; set; }
 
@@ -160,6 +164,36 @@ public sealed class RemotePolicyConfig
             }
         }
 
+        var mappedSid = string.IsNullOrWhiteSpace(MappedUserSid) ? null : MappedUserSid.Trim();
+        if (mappedSid is not null && !IsValidMappedWindowsUserSid(mappedSid))
+            throw new PolicyValidationException($"mappedUserSid '{mappedSid}' must be a specific Windows user SID (S-1-5-21-...) and never Everyone, Authenticated Users, or SYSTEM.");
+
+        var normalizedSidMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (ClientUserSidMap is not null)
+        {
+            foreach (var kv in ClientUserSidMap)
+            {
+                var thumb = PairingService.NormalizeThumbprint(kv.Key);
+                var sid = (kv.Value ?? string.Empty).Trim();
+                if (thumb.Length != 64)
+                    throw new PolicyValidationException($"clientUserSidMap key '{kv.Key}' must be a 64-character SHA-256 client certificate thumbprint.");
+                if (!IsValidMappedWindowsUserSid(sid))
+                    throw new PolicyValidationException($"clientUserSidMap value '{sid}' must be a specific Windows user SID (S-1-5-21-...).");
+                normalizedSidMap[thumb] = sid;
+            }
+        }
+
+        var remoteAppAlias = string.IsNullOrWhiteSpace(RemoteAppAlias) ? "VariaSsisHost" : RemoteAppAlias.Trim();
+        if (remoteAppAlias.Length > 128 || remoteAppAlias.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || c == '"' || c == '\'' || c == '|'))
+            throw new PolicyValidationException($"remoteAppAlias '{remoteAppAlias}' contains forbidden characters.");
+
+        var rdpHost = string.IsNullOrWhiteSpace(RdpHost) ? null : RdpHost.Trim();
+        if (rdpHost is not null && (rdpHost.Length > 255 || rdpHost.Any(c => char.IsControl(c) || char.IsWhiteSpace(c))))
+            throw new PolicyValidationException($"rdpHost '{rdpHost}' contains forbidden characters.");
+
+        if (RdpPort < 1 || RdpPort > 65535)
+            throw new PolicyValidationException($"rdpPort must be between 1 and 65535 (got {RdpPort}).");
+
         var dataDir = string.IsNullOrWhiteSpace(DataDirectory)
             ? GetDefaultDataDirectory()
             : Path.GetFullPath(DataDirectory.Trim());
@@ -183,7 +217,11 @@ public sealed class RemotePolicyConfig
             AllowExecuteProcess,
             AllowPrivateTargetHosts,
             blockedHosts,
-            string.IsNullOrWhiteSpace(MappedUserSid) ? null : MappedUserSid.Trim(),
+            mappedSid,
+            normalizedSidMap,
+            remoteAppAlias,
+            rdpHost,
+            RdpPort,
             ssisHostPath,
             dataDir);
     }
@@ -363,6 +401,28 @@ public sealed class RemotePolicyConfig
     }
 
     /// <summary>
+    /// Validates a specific Windows user account SID (S-1-5-21-&lt;domain-subauths&gt;-&lt;rid&gt;),
+    /// strictly rejecting Everyone (S-1-1-0), Authenticated Users (S-1-5-11), SYSTEM (S-1-5-18),
+    /// LocalService/NetworkService, and Builtin group SIDs.
+    /// </summary>
+    public static bool IsValidMappedWindowsUserSid(string? sid)
+    {
+        if (string.IsNullOrWhiteSpace(sid)) return false;
+        var trimmed = sid.Trim();
+        if (trimmed.Length > 128) return false;
+        if (!trimmed.StartsWith("S-1-5-21-", StringComparison.OrdinalIgnoreCase)) return false;
+        var parts = trimmed.Split('-');
+        // S-1-5-21-<sub1>-<sub2>-<sub3>-<rid> => at least 8 parts (S, 1, 5, 21, d1, d2, d3, rid)
+        if (parts.Length < 8 || parts.Length > 16) return false;
+        for (var i = 4; i < parts.Length; i++)
+        {
+            if (parts[i].Length == 0 || !uint.TryParse(parts[i], out _))
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>
     /// Refuses startup when running under NT AUTHORITY\SYSTEM (LocalSystem SID).
     /// </summary>
     public static void EnsureNotRunningAsLocalSystem(Func<bool>? isLocalSystemProbe = null)
@@ -407,6 +467,10 @@ public sealed class ValidatedRemotePolicy
         bool allowPrivateTargetHosts,
         IReadOnlyList<string> blockedTargetHosts,
         string? mappedUserSid,
+        IReadOnlyDictionary<string, string> clientUserSidMap,
+        string remoteAppAlias,
+        string? rdpHost,
+        int rdpPort,
         string ssisHostExecutablePath,
         string dataDirectory)
     {
@@ -425,6 +489,10 @@ public sealed class ValidatedRemotePolicy
         AllowPrivateTargetHosts = allowPrivateTargetHosts;
         BlockedTargetHosts = blockedTargetHosts;
         MappedUserSid = mappedUserSid;
+        ClientUserSidMap = clientUserSidMap;
+        RemoteAppAlias = remoteAppAlias;
+        RdpHost = rdpHost;
+        RdpPort = rdpPort;
         SsisHostExecutablePath = ssisHostExecutablePath;
         DataDirectory = dataDirectory;
     }
@@ -444,8 +512,39 @@ public sealed class ValidatedRemotePolicy
     public bool AllowPrivateTargetHosts { get; }
     public IReadOnlyList<string> BlockedTargetHosts { get; }
     public string? MappedUserSid { get; }
+    public IReadOnlyDictionary<string, string> ClientUserSidMap { get; }
+    public string RemoteAppAlias { get; }
+    public string? RdpHost { get; }
+    public int RdpPort { get; }
     public string SsisHostExecutablePath { get; }
     public string DataDirectory { get; }
+
+    public string? ResolveMappedUserSid(string clientThumbprint)
+    {
+        if (!string.IsNullOrWhiteSpace(clientThumbprint))
+        {
+            var normalized = PairingService.NormalizeThumbprint(clientThumbprint);
+            if (ClientUserSidMap.TryGetValue(normalized, out var perClient)
+                && RemotePolicyConfig.IsValidMappedWindowsUserSid(perClient))
+            {
+                return perClient;
+            }
+        }
+        return RemotePolicyConfig.IsValidMappedWindowsUserSid(MappedUserSid) ? MappedUserSid : null;
+    }
+
+    public IReadOnlyList<string> GetAllMappedUserSids()
+    {
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (RemotePolicyConfig.IsValidMappedWindowsUserSid(MappedUserSid))
+            set.Add(MappedUserSid!);
+        foreach (var sid in ClientUserSidMap.Values)
+        {
+            if (RemotePolicyConfig.IsValidMappedWindowsUserSid(sid))
+                set.Add(sid);
+        }
+        return [.. set];
+    }
 
     public bool TryValidateContainedPath(string candidatePath, out string canonicalPath, out string? denialReason)
     {

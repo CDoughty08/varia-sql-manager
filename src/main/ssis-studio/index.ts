@@ -176,3 +176,15 @@ export {
   syncRemoteHostsToRouter,
   type SsisStudioRemoteHostsIpcDeps
 } from './remote-hosts-ipc'
+export {
+  RemoteWinFormsClient,
+  SsisRemoteWinFormsUntrustedError,
+  buildSanitizedRdpFile,
+  resolveRdpClientLaunchSpec,
+  writeHardenedTempRdpFile,
+  type HardenedTempRdpHandle,
+  type RdpLaunchSpec,
+  type RdpProcessLike,
+  type RemoteWinFormsClientDeps,
+  type SanitizedRdpConfig
+} from './remote-winforms-client'

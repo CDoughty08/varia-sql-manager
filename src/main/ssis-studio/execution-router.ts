@@ -90,6 +90,26 @@ export interface ISsisExecutionProvider {
     options?: SsisHostRequestOptions
   ): Promise<SsisHostMethods['ssisHost.extensions.applyAndValidate']['result']>
 
+  openWinForms?(
+    params: SsisHostMethods['ssisHost.winforms.open']['params'],
+    options?: SsisHostRequestOptions
+  ): Promise<SsisHostMethods['ssisHost.winforms.open']['result']>
+
+  sendWinFormsInput?(
+    params: SsisHostMethods['ssisHost.winforms.input']['params'],
+    options?: SsisHostRequestOptions
+  ): Promise<SsisHostMethods['ssisHost.winforms.input']['result']>
+
+  winFormsClipboard?(
+    params: SsisHostMethods['ssisHost.winforms.clipboard']['params'],
+    options?: SsisHostRequestOptions
+  ): Promise<SsisHostMethods['ssisHost.winforms.clipboard']['result']>
+
+  resizeWinForms?(
+    params: SsisHostMethods['ssisHost.winforms.resize']['params'],
+    options?: SsisHostRequestOptions
+  ): Promise<SsisHostMethods['ssisHost.winforms.resize']['result']>
+
   cancel?(generation: number, id: number, reason: CancelReason): void
   restart?(): Promise<void>
   stop?(): Promise<void>
