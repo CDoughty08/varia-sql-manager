@@ -29,4 +29,9 @@ public static class SsisEngineErrorCodes
     public const string RecursionDepthExceeded = "SSIS_RECURSION_DEPTH_EXCEEDED";
     public const string PathSecurityError = "SSIS_PATH_SECURITY_ERROR";
     public const string Cancelled = "SSIS_EXECUTION_CANCELLED";
+    public const string DataFlowFailed = "SSIS_DATAFLOW_FAILED";
+    public const string UnsupportedComponent = "SSIS_UNSUPPORTED_COMPONENT";
+    public const string UnknownCodePage = "SSIS_UNKNOWN_CODEPAGE";
+    public const string SpillQuotaExceeded = "SSIS_SPILL_QUOTA_EXCEEDED";
+    public const string SpillCorrupted = "SSIS_SPILL_CORRUPTED";
 }

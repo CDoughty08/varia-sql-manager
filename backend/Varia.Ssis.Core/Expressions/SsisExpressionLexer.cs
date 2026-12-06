@@ -226,6 +226,68 @@ public static class SsisExpressionLexer
                 continue;
             }
 
+            // Data Flow lineage reference: #{LineageId} (numeric or RefId) or #123
+            if (ch == '#')
+            {
+                var start = pos++;
+                if (pos < len && input[pos] == '{')
+                {
+                    pos++;
+                    var innerStart = pos;
+                    var closed = false;
+                    while (pos < len)
+                    {
+                        if (input[pos] == '}')
+                        {
+                            closed = true;
+                            pos++;
+                            break;
+                        }
+                        pos++;
+                    }
+                    var innerEnd = closed ? pos - 1 : pos;
+                    var innerText = input[innerStart..innerEnd].Trim();
+                    if (!closed)
+                    {
+                        diagnostics.Add(new SsisExpressionDiagnostic(
+                            SsisExpressionDiagnosticCodes.UnterminatedReference,
+                            SsisExpressionDiagnosticSeverity.Error,
+                            "Unterminated lineage column reference; expected '}'.",
+                            start,
+                            pos - start));
+                    }
+                    else if (innerText.Length == 0)
+                    {
+                        diagnostics.Add(new SsisExpressionDiagnostic(
+                            SsisExpressionDiagnosticCodes.UnexpectedToken,
+                            SsisExpressionDiagnosticSeverity.Error,
+                            "Lineage column reference '#{}' cannot be empty.",
+                            start,
+                            pos - start));
+                    }
+                    tokens.Add(new SsisExpressionToken(SsisExpressionTokenKind.LineageRef, input[start..pos], start, pos - start, innerText));
+                    continue;
+                }
+
+                if (pos < len && char.IsDigit(input[pos]))
+                {
+                    var digitsStart = pos;
+                    while (pos < len && char.IsDigit(input[pos])) pos++;
+                    var digits = input[digitsStart..pos];
+                    tokens.Add(new SsisExpressionToken(SsisExpressionTokenKind.LineageRef, input[start..pos], start, pos - start, digits));
+                    continue;
+                }
+
+                diagnostics.Add(new SsisExpressionDiagnostic(
+                    SsisExpressionDiagnosticCodes.UnexpectedCharacter,
+                    SsisExpressionDiagnosticSeverity.Error,
+                    "Expected '{LineageId}' or numeric lineage ID after '#'.",
+                    start,
+                    1));
+                tokens.Add(new SsisExpressionToken(SsisExpressionTokenKind.Invalid, "#", start, 1));
+                continue;
+            }
+
             // Numeric literal
             if (char.IsDigit(ch) || (ch == '.' && pos + 1 < len && char.IsDigit(input[pos + 1])))
             {

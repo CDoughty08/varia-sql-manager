@@ -41,6 +41,7 @@ public enum SsisExpressionTokenKind
     Punctuation,
     Invalid,
     EndOfFile,
+    LineageRef,
 }
 
 public sealed record SsisExpressionToken(
@@ -66,7 +67,8 @@ public sealed record SsisExpressionVariableBinding(
     bool IsOverride = false,
     bool IsColumn = false,
     string? InvalidDesignValueError = null,
-    bool ReadOnly = false);
+    bool ReadOnly = false,
+    string? LineageId = null);
 
 public sealed record SsisExpressionEvaluationResult(
     bool Valid,

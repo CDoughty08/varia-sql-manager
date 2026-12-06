@@ -333,6 +333,12 @@ if (args is [SsisEngineControlFlowChecks.Argument])
     Console.WriteLine("Passed " + passed + " SSIS engine Control Flow checks.");
     return;
 }
+if (args is [SsisEngineDataFlowChecks.Argument])
+{
+    await SsisEngineDataFlowChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " SSIS engine Data Flow checks.");
+    return;
+}
 if (args is [IndexBuildLimitChecks.Argument])
 {
     await IndexBuildLimitChecks.RunAsync(Check);
@@ -943,6 +949,7 @@ if (liveGroup is null)
         ("SsisPerfHistory", () => SsisPerfHistoryChecks.RunAsync(Check, json)),
         ("SsisPortability", () => SsisPortabilityChecks.RunAsync(Check, json)),
         ("SsisEngineControlFlow", () => SsisEngineControlFlowChecks.RunAsync(Check)),
+        ("SsisEngineDataFlow", () => SsisEngineDataFlowChecks.RunAsync(Check)),
         ("Updater", Sync(() => UpdaterChecks.Run(Check))),
         ("Agent", () => AgentChecks.RunAsync(Check)),
         ("AgentActions", () => AgentActionChecks.RunAsync(Check)),

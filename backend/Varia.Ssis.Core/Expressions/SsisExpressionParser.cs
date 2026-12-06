@@ -368,6 +368,16 @@ public static class SsisExpressionParser
                     References.Add(new SsisExpressionReference(tok.Text, "Column", colName, IsColumn: true, tok.Start, tok.Length));
                     return TrackNode(new SsisVariableRefNode(tok.Text, "Column", colName, IsColumn: true, tok.Start, tok.Length));
 
+                case SsisExpressionTokenKind.LineageRef:
+                    Advance();
+                    var lineageId = (tok.DecodedString ?? ExtractLineageId(tok.Text)).Trim();
+                    if (lineageId.Length == 0)
+                    {
+                        return TrackNode(new SsisErrorNode(tok.Start, Math.Max(1, tok.Length)));
+                    }
+                    References.Add(new SsisExpressionReference(tok.Text, "Lineage", lineageId, IsColumn: true, tok.Start, tok.Length));
+                    return TrackNode(new SsisLineageRefNode(tok.Text, lineageId, tok.Start, tok.Length));
+
                 case SsisExpressionTokenKind.Identifier:
                     Advance();
                     if (Current.Kind == SsisExpressionTokenKind.Punctuation && Current.Text == "(")
@@ -730,6 +740,19 @@ public static class SsisExpressionParser
                 $"Numeric literal '{raw}' is invalid or out of range.",
                 tok.Start, tok.Length));
             return new SsisErrorNode(tok.Start, tok.Length);
+        }
+
+        private static string ExtractLineageId(string raw)
+        {
+            if (raw.StartsWith("#{", StringComparison.Ordinal))
+            {
+                return raw.EndsWith('}') ? raw[2..^1] : raw[2..];
+            }
+            if (raw.StartsWith('#'))
+            {
+                return raw[1..];
+            }
+            return raw;
         }
 
         private static (string Namespace, string Name) ParseVariableName(string raw)

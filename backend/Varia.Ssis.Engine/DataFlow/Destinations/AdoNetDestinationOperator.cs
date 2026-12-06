@@ -1,0 +1,117 @@
+using Microsoft.Data.SqlClient;
+using Varia.Ssis.Engine.ControlFlow;
+
+namespace Varia.Ssis.Engine.DataFlow.Destinations;
+
+/// <summary>
+/// Cross-platform ADO.NET Destination operator supporting <see cref="SqlBulkCopy"/>
+/// when <c>UseBulkInsertWhenPossible</c> is enabled and row-level error redirect is off,
+/// or batched parameterized <c>INSERT</c> otherwise.
+/// </summary>
+public sealed class AdoNetDestinationOperator : IPipelineOperator
+{
+    public async Task<long> ExecuteAsync(PipelineOperatorContext context, CancellationToken cancellationToken)
+    {
+        var input = context.GetPrimaryInput();
+        if (input is null) return 0;
+
+        var tableName = context.GetProperty("TableOrViewName")
+            ?? context.GetProperty("OpenRowset")
+            ?? throw new SsisEngineException(SsisEngineErrorCodes.DataFlowFailed, $"ADO.NET Destination '{context.Component.Name}' is missing TableOrViewName.");
+        var useBulk = context.GetBoolProperty("UseBulkInsertWhenPossible", true);
+        var batchSize = Math.Max(1, context.GetIntProperty("BatchSize", PipelineBatch.DefaultBufferMaxRows));
+        var timeout = context.GetIntProperty("CommandTimeout", 30);
+
+        var errorOut = context.GetErrorOutput();
+        var primaryInputDef = context.Component.Inputs.FirstOrDefault();
+        var errDisp = PipelineTypeConverter.ParseDisposition(primaryInputDef?.ErrorRowDisposition);
+        var mappings = OleDbDestinationOperator.BuildExplicitColumnMappings(primaryInputDef, input.Schema);
+
+        var useRowRedirect = errDisp == PipelineErrorDisposition.RedirectRow && errorOut is not null;
+        var resolvedConn = context.ResolveComponentConnection("IDbConnection");
+        var bulkOverride = context.TaskContext.RuntimeState.Options.SqlBulkCopyOverride;
+
+        if (useBulk && !useRowRedirect && bulkOverride is not null)
+        {
+            long totalOverride = 0;
+            var named = mappings.Select(m => (m.SourceColumn, m.DestinationColumn)).ToList();
+            await foreach (var batch in input.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (batch.RowCount == 0) continue;
+                var req = new SqlBulkCopyRequest(
+                    resolvedConn,
+                    tableName.Trim(),
+                    SqlBulkCopyOptions.Default,
+                    batchSize,
+                    timeout,
+                    named,
+                    batch);
+                totalOverride += await bulkOverride(req, cancellationToken).ConfigureAwait(false);
+            }
+            return totalOverride;
+        }
+
+        var (conn, isRetained, _) = await context.OpenDbConnectionAsync("IDbConnection", cancellationToken).ConfigureAwait(false);
+        try
+        {
+            long total = 0;
+            var errSchema = errorOut?.Schema ?? input.Schema.WithErrorOutputColumns();
+            var errColMap = errorOut is not null ? PipelineBatch.BuildColumnMap(input.Schema, errSchema) : null;
+            PipelineBatch? errorBatch = errorOut is not null ? new PipelineBatch(errSchema, Math.Min(context.ComputeBatchCapacity(errSchema), 2_048)) : null;
+
+            await foreach (var batch in input.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (batch.RowCount == 0) continue;
+
+                if (useBulk && !useRowRedirect && conn is SqlConnection sqlConn)
+                {
+                    using var bulkCopy = new SqlBulkCopy(sqlConn)
+                    {
+                        DestinationTableName = tableName.Trim(),
+                        BatchSize = batchSize,
+                        BulkCopyTimeout = timeout > 0 ? timeout : 30,
+                    };
+                    foreach (var (srcCol, destCol, _) in mappings)
+                    {
+                        bulkCopy.ColumnMappings.Add(srcCol, destCol);
+                    }
+                    using var reader = new PipelineBatchDataReader(batch, mappings);
+                    await bulkCopy.WriteToServerAsync(reader, cancellationToken).ConfigureAwait(false);
+                    total += batch.RowCount;
+                }
+                else
+                {
+                    var (inserted, nextErrBatch) = await OleDbDestinationOperator.InsertBatchParameterizedAsync(
+                        conn,
+                        tableName.Trim(),
+                        mappings,
+                        batch,
+                        errDisp,
+                        errorOut,
+                        errorBatch,
+                        errColMap,
+                        context.Component.Name,
+                        usePositionalQuestionMark: false,
+                        cancellationToken).ConfigureAwait(false);
+                    total += inserted;
+                    errorBatch = nextErrBatch;
+                }
+            }
+
+            if (errorOut is not null && errorBatch is not null && errorBatch.RowCount > 0)
+            {
+                errorBatch.EndOfRowset = true;
+                await errorOut.WriteBatchAsync(errorBatch, cancellationToken).ConfigureAwait(false);
+            }
+            return total;
+        }
+        finally
+        {
+            if (!isRetained)
+            {
+                await conn.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
+}
