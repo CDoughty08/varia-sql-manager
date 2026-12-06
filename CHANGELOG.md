@@ -18,6 +18,7 @@
 #### Queries
 
 - **Virtualized Monaco Messages pane with lifted output limits:** The Messages tab and Messages strip now render through a read-only Monaco editor with `Ctrl+F` find, red error accents and scrollbar markers, virtualized `Go to line` navigation, and a docked BigQuery Job Summary Card area, while raising the message cap to 20,000 entries / 4,000,000 characters (bounded to 4 MiB on the wire with late error retention).
+- **Parse T-SQL syntax without executing (`Ctrl+F5` / `⌥⌘F5`):** Added **Query › Parse** (also in the query toolbar and editor context menu) for SQL Server tabs, validating the selection or full script through SQL Server under `SET PARSEONLY ON` on an isolated non-pooled connection without mutating data or touching the tab's session or open transactions, with mapped line numbers and **Go to line** links in Messages.
 
 #### Connections
 

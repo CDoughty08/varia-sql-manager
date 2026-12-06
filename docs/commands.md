@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (572)
+## Commands (573)
 
 ### File
 
@@ -177,6 +177,7 @@ keys it uses are listed below.
 | --- | --- | --- | --- | --- | --- | --- |
 | Execute | `query.execute` | F5 (`editorFocus \|\| queryBarFocus`), Ctrl+Enter (`editorFocus \|\| queryBarFocus`), Ctrl+E (`editorFocus \|\| queryBarFocus`) | F5 (`editorFocus \|\| queryBarFocus`), Ctrl+Enter (`editorFocus \|\| queryBarFocus`), Ctrl+E (`editorFocus \|\| queryBarFocus`) | F5 (`editorFocus \|\| queryBarFocus`), ⌘↩ (`editorFocus \|\| queryBarFocus`) | `activeDocumentIsQuery && !queryRunning && !documentBusy && (activeDocumentConnected \|\| backendReady)` | Query › Execute; Editor context menu › Execute |
 | Cancel Executing Query | `query.cancel` | Alt+Pause | Alt+Pause | — | `queryRunning` | Query › Cancel Executing Query; Editor context menu › Cancel Executing Query |
+| Parse | `query.parse` | Ctrl+F5 (`editorFocus \|\| queryBarFocus`) | Ctrl+F5 (`editorFocus \|\| queryBarFocus`) | ⌥⌘F5 (`editorFocus \|\| queryBarFocus`) | `activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer` | Query › Parse; Editor context menu › Parse |
 | Include Actual Execution Plan | `query.includeActualPlan` | Ctrl+M (`editorFocus \|\| queryBarFocus`) | Ctrl+M (`editorFocus \|\| queryBarFocus`) | — | `activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer`; checked when `includeActualPlan` | Query › Include Actual Execution Plan |
 | Include Live Execution Plan | `query.includeLivePlan` | — | — | — | `activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer`; checked when `includeLivePlan` | Query › Include Live Execution Plan |
 | Display Estimated Execution Plan | `query.estimatePlan` | Ctrl+L (`editorFocus \|\| queryBarFocus`) | Ctrl+L (`editorFocus \|\| queryBarFocus`) | ⌘L (`editorFocus \|\| queryBarFocus`) | `activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer` | Query › Display Estimated Execution Plan; Editor context menu › Display Estimated Execution Plan |
@@ -838,10 +839,11 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `0_connection` | Change **D**atabase… | `query.changeDatabase` | Always |
 | `1_execute` | E**x**ecute | `query.execute` | Always |
 | `1_execute` | **C**ancel Executing Query | `query.cancel` | Always |
+| `1_execute` | **P**arse | `query.parse` | Always |
 | `1_execute` | **I**nclude Actual Execution Plan | `query.includeActualPlan` | Always |
 | `1_execute` | Include **L**ive Execution Plan | `query.includeLivePlan` | Always |
 | `1_execute` | Display **E**stimated Execution Plan | `query.estimatePlan` | Always |
-| `1_execute` | Display Estimated **P**lan in Query Session | `query.estimateSessionPlan` | Always |
+| `1_execute` | Display Estimated Plan in **Q**uery Session | `query.estimateSessionPlan` | Always |
 | `1_execute` | Include Client **S**tatistics | `query.includeClientStatistics` | Always |
 | `1_execute` | **R**eset Client Statistics | `query.resetClientStatistics` | Always |
 | `2_cost` | **A**sk Before Costly Queries in This Tab | `query.askBeforeCostlyQueries` | Always |
@@ -918,6 +920,7 @@ Right-click the query editor, or press Shift+F10 or the context-menu key in it. 
 | `2_definition` | Open De**f**inition in Peek Tab | `edit.openPeekTab` | Always |
 | `2_execute` | E**x**ecute | `query.execute` | Always |
 | `2_execute` | Ca**n**cel Executing Query | `query.cancel` | Always |
+| `2_execute` | Pa**r**se | `query.parse` | Always |
 | `2_execute` | **D**isplay Estimated Execution Plan | `query.estimatePlan` | Always |
 | `2_execute` | Display **E**stimated Plan in Query Session | `query.estimateSessionPlan` | Always |
 | `3_clipboard` | Cu**t** | `edit.cut` | Always |

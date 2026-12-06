@@ -44,7 +44,7 @@ export function jobText(job: ResultJob): { readonly what: string; readonly done:
 function RunSummaryView({ tab, now }: { tab: TabResults; now: number }) {
   const { settings } = useWorkbench()
   const prices = useServiceSnapshot(settings).values['queryExecution.bigQuery.showCost'] !== 'bytes'
-  const elapsedMs = tab.status === 'running' ? now - tab.startedAt : tab.summary?.elapsedMs ?? tab.multiSummary?.elapsedMs ?? Math.max(0, (tab.endedAt ?? tab.startedAt) - tab.startedAt)
+  const elapsedMs = tab.status === 'running' ? now - tab.startedAt : tab.summary?.elapsedMs ?? tab.multiSummary?.elapsedMs ?? tab.parseSummary?.elapsedMs ?? Math.max(0, (tab.endedAt ?? tab.startedAt) - tab.startedAt)
   if (hasMultiSummary(tab)) {
     const outcome = multiOutcomeInfo(tab)
     const tone = outcome.tone === 'ok' ? 'success' : outcome.tone === 'warn' ? 'warning' : outcome.tone === 'err' ? 'error' : 'running'
@@ -62,8 +62,8 @@ function RunSummaryView({ tab, now }: { tab: TabResults; now: number }) {
     </span>
   }
   const summary = runSummary({
-    status: tab.status, closedFrom: tab.closedFrom, elapsedMs, rows: tab.rowsRead, completedBatches: tab.completedBatches, totalBatches: tab.totalBatches, completedAt: tab.summary?.completedAt,
-    bytesProcessed: tab.summary?.job?.bytesProcessed, prices
+    status: tab.status, closedFrom: tab.closedFrom, elapsedMs, rows: tab.rowsRead, completedBatches: tab.completedBatches, totalBatches: tab.totalBatches, completedAt: tab.summary?.completedAt ?? tab.parseSummary?.completedAt,
+    bytesProcessed: tab.summary?.job?.bytesProcessed, prices, parseOnly: tab.parseOnly
   })
   return <span className="output-status" data-status={tab.status} data-tone={summary.tone} title={summary.sentence}>
     <Icon name={summary.icon} spin={summary.icon === 'loading'} /><strong>{summary.outcome}</strong>{summary.facts.map((fact, index) => <span key={index}> · {fact}</span>)}

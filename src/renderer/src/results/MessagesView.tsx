@@ -49,10 +49,10 @@ const Message = memo(function Message({ entry, tabId, queryId, index, targetLabe
 
 /** What Messages show after the last message: SSMS's line when SQL Server sent nothing (Varia's own notices do not
  *  count), then the completion time. */
-export function messageTail(tab: Pick<TabResults, 'status' | 'messages' | 'notices' | 'summary'> & Partial<Pick<TabResults, 'multiSummary'>>): string[] {
+export function messageTail(tab: Pick<TabResults, 'status' | 'messages' | 'notices' | 'summary'> & Partial<Pick<TabResults, 'multiSummary' | 'parseSummary'>>): string[] {
   if (tab.status === 'running') return []
   const lines = tab.messages.length - tab.notices === 0 && (tab.status === 'completed' || tab.status === 'closed') ? ['Commands completed successfully.'] : []
-  const completedAt = tab.summary?.completedAt ?? tab.multiSummary?.completedAt
+  const completedAt = tab.summary?.completedAt ?? tab.multiSummary?.completedAt ?? tab.parseSummary?.completedAt
   if (completedAt) lines.push('', 'Completion time: ' + completedAt)
   return lines
 }
@@ -318,7 +318,7 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
     }
   }, [clampDockHeight, dockHeight, setDockHeight])
 
-  const tail = useMemo(() => messageTail(tab), [tab.status, tab.messages.length, tab.notices, tab.summary?.completedAt, tab.multiSummary?.completedAt])
+  const tail = useMemo(() => messageTail(tab), [tab.status, tab.messages.length, tab.notices, tab.summary?.completedAt, tab.multiSummary?.completedAt, tab.parseSummary?.completedAt])
   const showTargetLabels = multi && validFilter === 'all'
   const messageDoc = useMemo(
     () => hasMonaco ? buildMessagesDocument(filtered, tail, showTargetLabels ? targetLabels : undefined) : undefined,

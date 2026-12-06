@@ -10,6 +10,7 @@ import type {
   QueryResult
 } from '../../../shared/contracts'
 import type { ErrorCode } from '../../../shared/ipc/wire/protocol'
+import type { QueryParseResult } from '../../../shared/query-parse'
 import type { ProviderId } from '../../../shared/providers'
 import type { PlanExecutionContext } from '../plans/RetainedPlansService'
 import type { CellCapLimits } from './status'
@@ -61,6 +62,8 @@ export interface BeginRunOptions {
   readonly bare?: boolean
   readonly discard?: boolean
   readonly cellCaps?: CellCapLimits
+  /** True for `query.parse` (`SET PARSEONLY ON`): status surfaces and announcements say parsing/parsed, never executed. */
+  readonly parseOnly?: boolean
   readonly onJob?: (job: Extract<QueryEvent, { type: 'query.job' }>) => void
   readonly multi?: {
     readonly mode: MultiQueryMode
@@ -74,6 +77,7 @@ export interface BeginRunOptions {
 export interface MultiRunEnd {
   readonly summary?: QueryResult
   readonly multiSummary?: QueryMultiResult
+  readonly parse?: QueryParseResult
   readonly error?: string
   readonly code?: ErrorCode
   readonly notice?: string
