@@ -51,6 +51,11 @@ internal interface ILiveSqlReader
     /// <summary>Before Apply on live.update: the probes whose args change can be rebuilt immediately in memory without SQL
     /// (e.g. selecting a run or changing in-memory filters on a cached read); empty by default.</summary>
     IReadOnlyCollection<string> Recomputes(object args) => [];
+    /// <summary>Whether a probe's view or memory filter change can be rebuilt immediately in memory via <see cref="Recompute"/>.</summary>
+    bool CanRecomputeProbe(string probe) => false;
+    /// <summary>Whether a probe's sort change changes which rows are kept (e.g. top-N ranking) and should rebuild via <see cref="Recompute"/>
+    /// instead of re-sorting only the previously capped rows.</summary>
+    bool CanRecomputeSort(string probe) => false;
     /// <summary>Rebuilds the probe's snapshot tables in memory from cached rows after an args change (no SQL, no gate, no
     /// connection); null when no cached read is available.</summary>
     LiveReaderSample? Recompute(LiveDue item) => null;

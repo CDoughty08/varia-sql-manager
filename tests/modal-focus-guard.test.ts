@@ -287,4 +287,72 @@ describe('modal focus guard (fe-kit-menus-settings-2)', () => {
       expect(source, `${file} missing tabIndex={-1} on aria-modal="true"`).toMatch(/aria-modal="true"[^>]*tabIndex=\{-1\}/)
     }
   })
+
+  it('trapFocus skips tabIndex=-1 and [inert] elements, includes a[href], and wraps cleanly without letting Tab escape', () => {
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    dialog.setAttribute('aria-modal', 'true')
+    dialog.tabIndex = -1
+    const rect = [{ x: 0, y: 0, width: 80, height: 24 }] as unknown as DOMRectList
+    const withRect = <T extends HTMLElement>(el: T): T => { el.getClientRects = () => rect; return el }
+
+    const leadingHiddenTab = withRect(document.createElement('button'))
+    leadingHiddenTab.tabIndex = -1
+    leadingHiddenTab.setAttribute('tabindex', '-1')
+
+    const link = withRect(document.createElement('a'))
+    link.href = 'https://example.com'
+    link.textContent = 'Docs'
+
+    const inertWrap = document.createElement('div')
+    inertWrap.setAttribute('inert', '')
+    const inertBtn = withRect(document.createElement('button'))
+    inertBtn.textContent = 'Inert'
+    inertWrap.append(inertBtn)
+
+    const lastBtn = withRect(document.createElement('button'))
+    lastBtn.textContent = 'OK'
+
+    const trailingReset = withRect(document.createElement('button'))
+    trailingReset.tabIndex = -1
+    trailingReset.setAttribute('tabindex', '-1')
+    trailingReset.textContent = 'Reset'
+
+    dialog.append(leadingHiddenTab, link, inertWrap, lastBtn, trailingReset)
+    document.body.append(dialog)
+    cleanups.push(() => dialog.remove())
+
+    dialog.addEventListener('keydown', event => trapFocus(event as unknown as Parameters<typeof trapFocus>[0]))
+
+    // Forward Tab from lastBtn must skip trailingReset (tabIndex=-1) and wrap to link (a[href]).
+    lastBtn.focus()
+    const tabFromLast = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    dialog.dispatchEvent(tabFromLast)
+    expect(tabFromLast.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(link)
+
+    // Shift+Tab from link (a[href]) must skip leadingHiddenTab (tabIndex=-1) and inertBtn ([inert]) and wrap to lastBtn.
+    const shiftTabFromLink = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+    dialog.dispatchEvent(shiftTabFromLink)
+    expect(shiftTabFromLink.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(lastBtn)
+
+    // Forward Tab when focus landed on trailingReset (tabIndex=-1 after lastBtn) wraps to link instead of escaping.
+    trailingReset.focus()
+    const tabFromTrailing = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    dialog.dispatchEvent(tabFromTrailing)
+    expect(tabFromTrailing.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(link)
+
+    // Dialog with zero tabbable items prevents Tab default so focus cannot leave.
+    const emptyDialog = document.createElement('div')
+    emptyDialog.tabIndex = -1
+    emptyDialog.addEventListener('keydown', event => trapFocus(event as unknown as Parameters<typeof trapFocus>[0]))
+    document.body.append(emptyDialog)
+    cleanups.push(() => emptyDialog.remove())
+    emptyDialog.focus()
+    const tabEmpty = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    emptyDialog.dispatchEvent(tabEmpty)
+    expect(tabEmpty.defaultPrevented).toBe(true)
+  })
 })

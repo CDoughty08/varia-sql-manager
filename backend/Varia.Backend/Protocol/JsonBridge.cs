@@ -16,8 +16,8 @@ internal static class JsonBridge
     public const int MaxArrayLength = 1_048_576;
     public const int MaxKeyBytes = 128;
     private static readonly JsonWriterOptions WriterOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
-    [ThreadStatic] private static ArrayBufferWriter<byte>? jsonScratch;
-    [ThreadStatic] private static ArrayBufferWriter<byte>? msgPackScratch;
+    [ThreadStatic] private static PooledBufferWriter? jsonScratch;
+    [ThreadStatic] private static PooledBufferWriter? msgPackScratch;
 
     /// <summary>Decodes a control body (JSON-shaped: string keys, no bin, no duplicate or prototype keys, finite numbers,
     /// strict UTF-8, bounded depth and sizes, fully consumed). Throws only <see cref="ProtocolException"/>.
@@ -101,7 +101,7 @@ internal static class JsonBridge
     public static byte[] Encode<T>(T value, JsonSerializerOptions options)
     {
         var jsonBuffer = Frames.RentScratch(ref jsonScratch);
-        ArrayBufferWriter<byte>? msgPackBuffer = null;
+        PooledBufferWriter? msgPackBuffer = null;
         try
         {
             SerializeToBuffer(value, options, jsonBuffer);
@@ -117,20 +117,22 @@ internal static class JsonBridge
         }
     }
 
-    /// <summary>Serializes <paramref name="value"/> with STJ into a reusable scratch buffer, transcodes it to canonical
-    /// MessagePack in a pre-sized scratch buffer (optionally wrapped in a single-key map such as <c>{ "result": value }</c>),
-    /// and packs the 16-byte frame header and body into one final array. Returns null when the encoded body exceeds
-    /// <paramref name="maxBodyBytes"/>.</summary>
+    /// <summary>Serializes <paramref name="value"/> with STJ into a reusable pooled scratch buffer, transcodes it to canonical
+    /// MessagePack in a pre-sized pooled scratch buffer directly after a reserved 16-byte header (optionally wrapped in a
+    /// single-key map such as <c>{ "result": value }</c>), and returns one final frame array. Returns null when the encoded
+    /// body exceeds <paramref name="maxBodyBytes"/>.</summary>
     public static byte[]? EncodeFrame<T>(FrameKind kind, uint id, uint arg, T value, JsonSerializerOptions options, int maxBodyBytes, out int bodyLength, string? wrapperKey = null)
     {
         var jsonBuffer = Frames.RentScratch(ref jsonScratch);
-        ArrayBufferWriter<byte>? msgPackBuffer = null;
+        PooledBufferWriter? msgPackBuffer = null;
         try
         {
             SerializeToBuffer(value, options, jsonBuffer);
             using var document = JsonDocument.Parse(jsonBuffer.WrittenMemory);
-            var estimated = Math.Max(64, jsonBuffer.WrittenCount + (wrapperKey is null ? 0 : wrapperKey.Length + 4));
+            var estimated = checked(FrameHeader.Size + Math.Max(64, jsonBuffer.WrittenCount + (wrapperKey is null ? 0 : wrapperKey.Length + 4)));
             msgPackBuffer = Frames.RentScratch(ref msgPackScratch, estimated);
+            _ = msgPackBuffer.GetSpan(FrameHeader.Size);
+            msgPackBuffer.Advance(FrameHeader.Size);
             var writer = new MsgPackWriter(msgPackBuffer);
             var depth = 0;
             if (wrapperKey is not null)
@@ -140,9 +142,11 @@ internal static class JsonBridge
                 depth = 1;
             }
             FromJson(document.RootElement, writer, depth);
-            bodyLength = msgPackBuffer.WrittenCount;
+            bodyLength = msgPackBuffer.WrittenCount - FrameHeader.Size;
             if (bodyLength > maxBodyBytes) return null;
-            return Frames.Encode(kind, id, arg, msgPackBuffer.WrittenSpan);
+            if ((bodyLength == 0) != FrameHeader.HasEmptyBody(kind)) throw new ArgumentException("Invalid frame body length for its kind.", nameof(kind));
+            new FrameHeader(kind, (uint)bodyLength, id, arg).Write(msgPackBuffer.WrittenMutableSpan);
+            return msgPackBuffer.WrittenSpan.ToArray();
         }
         finally
         {
@@ -151,7 +155,7 @@ internal static class JsonBridge
         }
     }
 
-    private static void SerializeToBuffer<T>(T value, JsonSerializerOptions options, ArrayBufferWriter<byte> destination)
+    private static void SerializeToBuffer<T>(T value, JsonSerializerOptions options, IBufferWriter<byte> destination)
     {
         var writerOptions = new JsonWriterOptions { Encoder = options.Encoder, Indented = options.WriteIndented, MaxDepth = options.MaxDepth };
         using var jsonWriter = new Utf8JsonWriter(destination, writerOptions);
@@ -173,22 +177,38 @@ internal static class JsonBridge
         {
             case JsonValueKind.Object:
                 if (depth >= MaxDepth) throw new InvalidOperationException("The value is nested too deeply for the protocol.");
-                var count = 0;
-                foreach (var property in element.EnumerateObject())
-                    if (++count > MaxMapEntries || Encoding.UTF8.GetByteCount(property.Name) > MaxKeyBytes) throw new InvalidOperationException("The object cannot be encoded for the protocol.");
+                var count = element.GetPropertyCount();
+                if (count > MaxMapEntries) throw new InvalidOperationException("The object cannot be encoded for the protocol.");
                 writer.WriteMapHeader(count);
                 foreach (var property in element.EnumerateObject())
                 {
-                    writer.WriteString(property.Name);
+                    var rawName = JsonMarshal.GetRawUtf8PropertyName(property);
+                    if (rawName.IndexOf((byte)'\\') < 0)
+                    {
+                        if (rawName.Length > MaxKeyBytes) throw new InvalidOperationException("The object cannot be encoded for the protocol.");
+                        writer.WriteStringUtf8(rawName);
+                    }
+                    else
+                    {
+                        var name = property.Name;
+                        if (Encoding.UTF8.GetByteCount(name) > MaxKeyBytes) throw new InvalidOperationException("The object cannot be encoded for the protocol.");
+                        writer.WriteString(name);
+                    }
                     FromJson(property.Value, writer, depth + 1);
                 }
                 break;
             case JsonValueKind.Array:
-                if (depth >= MaxDepth || element.GetArrayLength() > MaxArrayLength) throw new InvalidOperationException("The array cannot be encoded for the protocol.");
-                writer.WriteArrayHeader(element.GetArrayLength());
+                var arrayLength = element.GetArrayLength();
+                if (depth >= MaxDepth || arrayLength > MaxArrayLength) throw new InvalidOperationException("The array cannot be encoded for the protocol.");
+                writer.WriteArrayHeader(arrayLength);
                 foreach (var item in element.EnumerateArray()) FromJson(item, writer, depth + 1);
                 break;
-            case JsonValueKind.String: writer.WriteString(element.GetString()!); break;
+            case JsonValueKind.String:
+                var raw = JsonMarshal.GetRawUtf8Value(element);
+                var inner = raw.Slice(1, raw.Length - 2);
+                if (inner.IndexOf((byte)'\\') < 0) writer.WriteStringUtf8(inner);
+                else writer.WriteString(element.GetString()!);
+                break;
             case JsonValueKind.Number:
                 if (element.TryGetInt64(out var integer) && integer is >= -MsgPackReader.MaxSafeInteger and <= MsgPackReader.MaxSafeInteger) writer.WriteInt64(integer);
                 else writer.WriteNumber(element.GetDouble());

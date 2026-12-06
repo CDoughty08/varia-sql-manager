@@ -146,11 +146,13 @@
 - **Stop during BigQuery job submission cancels the job once it appears:** Pressing Stop while a BigQuery query is still being submitted now waits for submission to finish and retries cancelling the job until BigQuery reports it, instead of sending a single cancel before the job exists.
 - **Re-attached BigQuery ORDER BY queries keep their row order:** Re-attaching to a BigQuery query with a top-level ORDER BY (or unknown SQL text) now reads through a single Storage Read stream during initial load, Load into memory, and Save Results As instead of interleaving up to four streams.
 - **More resilient multi-project BigQuery Coordinated Transaction commits:** Ephemeral BigQuery Coordinated Transaction commits now retry retryable unsent refusals (HTTP 429, `rateLimitExceeded`, and transient pre-send transport errors) across the full commit budget instead of aborting after 3 attempts while peers are committing.
+- **BigQuery properties cancellation and routine parameter filtering:** Superseded or closed BigQuery metadata reads in Search Objects, Peek, and Properties now cancel in-flight requests cleanly, and filtering routine parameters matches implicit `IN` modes and unnamed parameters.
 
 #### Search Objects
 
 - **More responsive editor lookups and Search Objects with large indexes:** Saved Search Objects index parts now load in the background so IntelliSense completion and lookups honour their wait limits instead of blocking while reading from disk. Search Objects also skips redundant memory checks while searching large or partially cached indexes, and BigQuery indexing avoids unnecessary memory scans while loading dataset details.
 - **Skip redundant hit row redraws:** Search Objects now skips re-rendering unchanged hit rows while typing or indexing.
+- **Accurate Search Objects matching and recovery:** Fuzzy Match now honours Match Case, defers to `*`/`?` wildcards, and matches 3-part `database.schema.object` and `project.dataset.object` names; Regular Expression searches without a literal `.` now match qualified `schema.object` labels; Whole Word handles leading and trailing dots (such as `.Sales` and `dbo.`); and pending typing timers or failed search requests clear cleanly without leaving the search pane stuck on "Searching…" or stalling All Servers fanout.
 
 #### Object Explorer
 
@@ -159,6 +161,7 @@
 - **Safer Database Rename and object action error handling:** Database Rename now verifies the database's identity before closing connections or renaming, and if stopped right as SQL Server finishes the rename, restores multi-user or restricted access under the new name instead of leaving it in single-user mode. Unexpected failures during object action steps now report a clean error without exposing internal details while still recording completed steps and running cleanup steps.
 - **Credential scripting warning:** Scripting a credential with CREATE or DROP and CREATE now shows a warning that SQL Server does not store the secret in catalog views and that SECRET must be supplied before running.
 - **Unreachable servers no longer stall Object Explorer for healthy servers:** Object Explorer now opens backend connections outside the global execution gate with a 15-second connect timeout and guarantees every idle server at least one concurrent slot (up to 16 total) in both the renderer and backend so stalled servers cannot starve healthy ones.
+- **Explorer filters, empty first pages, and Table Properties scripting:** Object Explorer's `Does not contain` Owner filter now preserves objects with a `NULL` owner, folders whose first page is empty with more pages available stay expanded to load page 2, and Table Properties Script delivery no longer fails when an edit supersedes an in-flight preview.
 
 #### Integration Services
 
@@ -168,6 +171,7 @@
 
 - **Faster, more reliable Log File Viewer history loading:** Log File Viewer no longer sends extra requests when a history row's message already fits in the grid, and reading full truncated messages without sysadmin now narrows the query to that step and date so older rows load reliably.
 - **Lower idle msdb load and memory use for SQL Server Agent history:** Job history and Job Activity Monitor's Last Run drawer now reuse cached history rows across idle ticks when no job is running and last-run metadata is unchanged (forcing a full re-read every 4th tick, on manual refresh, or on filter changes), and Log File Viewer releases its cached history rows while paused or idle without shortening searchable messages while active.
+- **Immediate Activity Monitor and SQL Server Agent filtering:** Activity Monitor filters, Recent Expensive Queries ranking (across all eligible queries before slicing to the top 200), and Job Activity Monitor view/search filters now recompute immediately in memory without re-querying SQL Server (including while paused); Job Activity Monitor's Between retries tile stays mutually exclusive with Running/Failed/Disabled tiles; Clear filters no longer blur-commits uncommitted filter drafts; and Log File Viewer disables Outcome and Step # in error-log-only mode while debouncing and clamping Step # inputs above 1,000.
 
 ## [0.10.1] - 2026-12-04
 

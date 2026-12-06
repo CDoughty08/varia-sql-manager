@@ -77,9 +77,80 @@ const isPunct = (token: Tok | undefined, a: string, b?: string, c?: string, d?: 
 /** A word an alias can be: an unreserved word, or a quoted identifier. */
 const isAlias = (token: Tok | undefined) => !!token && (token.kind === 'quotedIdentifier' || (token.kind === 'word' && !reserved.has(token.upper)))
 
+/** Pre-scanned GoogleSQL tokens with top-level semicolon indexes for O(log S) statement slicing. */
+export interface GoogleSqlDocumentScan {
+  readonly text: string
+  readonly tokens: readonly GoogleSqlToken[]
+  /** Token indexes in `tokens` that are top-level `;` punctuation tokens, in ascending order. */
+  readonly semicolons: readonly number[]
+}
+
+let lastDocumentScan: GoogleSqlDocumentScan | undefined
+
+const isSemicolonToken = (text: string, token: GoogleSqlToken): boolean =>
+  token.kind === 'punctuation' && token.end - token.start === 1 && text.charCodeAt(token.start) === 59
+
+/** Scans `text` once into a reusable `GoogleSqlDocumentScan` for completion, hover, and statement-source lookups. */
+export function scanGoogleSqlDocument(text: string): GoogleSqlDocumentScan {
+  const tokens = scanGoogleSql(text)
+  const semicolons: number[] = []
+  for (let i = 0; i < tokens.length; i++) {
+    if (isSemicolonToken(text, tokens[i])) semicolons.push(i)
+  }
+  const scan: GoogleSqlDocumentScan = { text, tokens, semicolons }
+  lastDocumentScan = scan
+  return scan
+}
+
+/** Binary search for the last index in `semicolons` whose token ends at or before `offset` (-1 if none). */
+function lastSemicolonBefore(tokens: readonly GoogleSqlToken[], semicolons: readonly number[], offset: number): number {
+  let lo = 0, hi = semicolons.length - 1
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1
+    if (tokens[semicolons[mid]].end <= offset) lo = mid + 1
+    else hi = mid - 1
+  }
+  return hi
+}
+
+/**
+ * Incrementally updates `previous` after edits starting at `dirtyFrom` (the minimum changed character offset): keeps all
+ * tokens up through the last top-level `;` at or before `dirtyFrom` and re-lexes only the tail from that boundary on.
+ * Falls back to a full scan when `dirtyFrom` is non-finite or lies inside the first statement.
+ */
+export function updateGoogleSqlDocumentScan(previous: GoogleSqlDocumentScan, nextText: string, dirtyFrom: number): GoogleSqlDocumentScan {
+  if (previous.text === nextText) return previous
+  if (!Number.isFinite(dirtyFrom) || dirtyFrom <= 0 || previous.semicolons.length === 0) return scanGoogleSqlDocument(nextText)
+  const semiPos = lastSemicolonBefore(previous.tokens, previous.semicolons, dirtyFrom)
+  if (semiPos < 0) return scanGoogleSqlDocument(nextText)
+  const lastSemiToken = previous.semicolons[semiPos]
+  const resumeOffset = previous.tokens[lastSemiToken].end
+  if (resumeOffset <= 0 || resumeOffset > nextText.length || nextText.charCodeAt(resumeOffset - 1) !== 59) {
+    return scanGoogleSqlDocument(nextText)
+  }
+  const tail = scanGoogleSql(nextText.slice(resumeOffset))
+  const prefixCount = lastSemiToken + 1
+  const tokens: GoogleSqlToken[] = previous.tokens.slice(0, prefixCount)
+  const semicolons: number[] = previous.semicolons.slice(0, semiPos + 1)
+  for (let i = 0; i < tail.length; i++) {
+    const raw = tail[i]
+    const shifted: GoogleSqlToken = raw.open
+      ? { kind: raw.kind, start: raw.start + resumeOffset, end: raw.end + resumeOffset, open: true }
+      : { kind: raw.kind, start: raw.start + resumeOffset, end: raw.end + resumeOffset }
+    const idx = prefixCount + i
+    tokens.push(shifted)
+    if (isSemicolonToken(nextText, shifted)) semicolons.push(idx)
+  }
+  const scan: GoogleSqlDocumentScan = { text: nextText, tokens, semicolons }
+  lastDocumentScan = scan
+  return scan
+}
+
 /** The statement around `offset`: its significant tokens (no whitespace or comments), with each parenthesis's match and parent. */
 class Statement {
   readonly toks: Tok[]
+  /** Start character offset of this statement within `text` (0 or right after the preceding top-level `;`). */
+  readonly startOffset: number
   /** For a '(' its ')' (or toks.length when unclosed); -1 for any other token. */
   readonly match: number[]
   /** The innermost '(' around each token, or -1. */
@@ -89,26 +160,35 @@ class Statement {
   /** Each block's top-level token indexes (the statement's under -1), without a parenthesis's closing ')'. */
   private readonly children = new Map<number, number[]>()
 
-  constructor(readonly text: string, readonly offset: number) {
-    const scanned = scanGoogleSql(text)
-    let start = 0, end = text.length
-    for (let i = 0; i < scanned.length; i++) {
-      const token = scanned[i]
-      if (token.kind !== 'punctuation' || token.end - token.start !== 1 || text.charCodeAt(token.start) !== 59) continue
-      if (token.end <= offset) start = token.end
-      else if (token.start >= offset) { end = token.start; break }
+  constructor(readonly text: string, readonly offset: number, preScanned?: GoogleSqlDocumentScan) {
+    const doc = preScanned && preScanned.text === text
+      ? preScanned
+      : lastDocumentScan && lastDocumentScan.text === text
+        ? lastDocumentScan
+        : scanGoogleSqlDocument(text)
+    const scanned = doc.tokens
+    const semiPos = lastSemicolonBefore(scanned, doc.semicolons, offset)
+    const firstToken = semiPos >= 0 ? doc.semicolons[semiPos] + 1 : 0
+    const start = semiPos >= 0 ? scanned[doc.semicolons[semiPos]].end : 0
+    let lastToken = scanned.length, end = text.length
+    const nextSemiPos = semiPos + 1
+    if (nextSemiPos < doc.semicolons.length) {
+      const nextSemiIdx = doc.semicolons[nextSemiPos]
+      if (scanned[nextSemiIdx].start >= offset) {
+        lastToken = nextSemiIdx
+        end = scanned[nextSemiIdx].start
+      }
     }
+    this.startOffset = start
     const toks: Tok[] = []
-    for (let i = 0; i < scanned.length; i++) {
+    for (let i = firstToken; i < lastToken; i++) {
       const token = scanned[i]
-      if (token.end < start) continue
-      if (token.start > end) break
       if (!this.inside && (token.kind === 'comment' || token.kind === 'string' || token.kind === 'quotedIdentifier')
         && token.start < offset && (offset < token.end || (offset === token.end && !!token.open))) {
         const slice = text.slice(token.start, token.end)
         this.inside = { ...token, text: slice, upper: '' }
       }
-      if (token.kind === 'whitespace' || token.kind === 'comment' || token.start < start || token.end > end) continue
+      if (token.kind === 'whitespace' || token.kind === 'comment') continue
       // `my-proj.123`, `my-proj.2024_sales`: the scanner reads `.123` / `.2024` as a number starting with `.`; split off `.` when adjacent to a name/segment.
       if (token.kind === 'number' && text.charCodeAt(token.start) === 46 && token.end - token.start >= 2) {
         const prev = scanned[i - 1]
@@ -851,8 +931,8 @@ function hasUnclosedSquareBracket(statement: Statement, open: number, endIndex: 
 }
 
 /** What completion finds at `offset` in `text`. */
-export function readGoogleSqlCompletion(text: string, offset: number): CompletionRead {
-  const statement = new Statement(text, offset)
+export function readGoogleSqlCompletion(text: string, offset: number, preScanned?: GoogleSqlDocumentScan): CompletionRead {
+  const statement = new Statement(text, offset, preScanned)
   const { toks, inside } = statement
   const none = (word: CompletionWord): CompletionRead => ({ site: { kind: 'none' }, scope: { sources: [], ctes: [] }, word })
   const empty: CompletionWord = { start: offset, end: offset, typed: '', quoted: false }
@@ -1002,7 +1082,7 @@ export function readGoogleSqlCompletion(text: string, offset: number): Completio
     const mayNeedCallContext = !!callee && (castCalls.has(callee) || callee === 'EXTRACT' || datePartArgIndex.has(callee))
     if (mayNeedCallContext && !hasUnclosedSquareBracket(statement, open, chain.first)) {
       const before = prevAtLevel(statement, chain.first, open)
-      const call = googleSqlCallContext(text, offset)
+      const call = googleSqlCallContext(text.slice(statement.startOffset, offset), offset - statement.startOffset)
       const callFn = call?.name.toUpperCase().replace(/^SAFE\./, '')
       if (callFn && castCalls.has(callFn) && before >= 0 && isPunct(toks[before], '<') && isWord(toks[prevAtLevel(statement, before, open)], 'ARRAY', 'RANGE')) {
         site = { kind: 'castType' }
@@ -1022,8 +1102,8 @@ export function readGoogleSqlCompletion(text: string, offset: number): Completio
 }
 
 /** The name chain at `offset` for hover: every part, the one under the caret, and whether it names a table. */
-export function readGoogleSqlHover(text: string, offset: number): HoverRead | undefined {
-  const statement = new Statement(text, offset)
+export function readGoogleSqlHover(text: string, offset: number, preScanned?: GoogleSqlDocumentScan): HoverRead | undefined {
+  const statement = new Statement(text, offset, preScanned)
   const { toks } = statement
   if (statement.inside && statement.inside.kind !== 'quotedIdentifier') return
   const under = toks.findIndex(token => (token.kind === 'word' || token.kind === 'number' || token.kind === 'quotedIdentifier') && token.start <= offset && offset < token.end)
@@ -1107,8 +1187,8 @@ export function readGoogleSqlHover(text: string, offset: number): HoverRead | un
  * All object sources in the statement around `offset`, across every set-operation segment, CTE body, and nested subquery,
  * independent of whether `offset` sits inside a literal, comment or trailing token.
  */
-export function readGoogleSqlStatementSources(text: string, offset: number): ScopeSource[] {
-  const statement = new Statement(text, offset)
+export function readGoogleSqlStatementSources(text: string, offset: number, preScanned?: GoogleSqlDocumentScan): ScopeSource[] {
+  const statement = new Statement(text, offset, preScanned)
   const reader = new BlockReader(statement)
   const blocks = [-1]
   for (let index = 0; index < statement.toks.length; index++) {

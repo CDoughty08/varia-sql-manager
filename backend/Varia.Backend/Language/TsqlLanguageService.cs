@@ -152,12 +152,12 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
             Dictionary<string, IndexLedgerTier> touchedTiers;
             if (kind == LanguagePrepassKind.Completion)
             {
-                completionContext = TsqlScopeReader.ReadCompletion(request.Text, request.Position, db, linked.Token);
+                completionContext = await TsqlScopeReader.ReadCompletionAsync(request.Text, request.Position, db, linked.Token);
                 touchedTiers = TsqlCompletionService.TouchedTiers(completionContext);
             }
             else
             {
-                hoverContext = TsqlScopeReader.ReadHover(request.Text, request.Position, db, linked.Token);
+                hoverContext = await TsqlScopeReader.ReadHoverAsync(request.Text, request.Position, db, linked.Token);
                 touchedTiers = TsqlHoverService.TouchedTiers(hoverContext);
             }
 
@@ -463,7 +463,8 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
             // Never block diagnostics waiting on an index build or cold tier: lease hot tiers lazily inside Analyze.
             var lookup = connectionId is not null ? indexLookup(connectionId) : null;
             using var leaseScope = lookup?.LeaseScope();
-            result = TsqlDiagnosticService.Analyze(request, lookup, db, seq, out var coldTiers, operation.Token);
+            Dictionary<string, IndexLedgerTier> coldTiers;
+            (result, coldTiers) = await TsqlDiagnosticService.AnalyzeAsync(request, lookup, db, seq, operation.Token);
             if (request.Active && coldTiers.Count > 0) coldToLoad = coldTiers;
         }
         finally
@@ -631,39 +632,149 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
     internal static bool BoundedCompletionSyntax(IList<TSqlParserToken> tokens)
     {
         // ScriptDom's grammar is recursive (including left-recursive binary operators such as ||, +, AND/OR, COLLATE, AT, ::
-        // and chained method calls such as x.m().m()...). Tokenize before parsing so hostile nesting or chains fail fast.
+        // and chained method calls such as x.m().m()...). Tokenize before parsing so hostile nesting or chains fail fast,
+        // while resetting per-statement counters on semicolons and top-level statement boundaries so normal multi-statement
+        // scripts and semicolon-less stored procedures keep full AST completion and definition fidelity.
         if (tokens.Count > 16_384) return false;
         var parentheses = 0;
-        var totalParens = 0;
-        var totalDots = 0;
+        var stmtParens = 0;
+        var stmtDots = 0;
         var chainedDots = 0;
-        var recursiveKeywords = 0;
+        var chainDepth = 0;
+        var stmtRecursiveKeywords = 0;
+        var beginDepth = 0;
+        var caseDepth = 0;
+        var controlFlowDepth = 0;
+        var inControlHeader = false;
         var unary = 0;
         var operators = 0;
         var prevType = TSqlTokenType.None;
-        foreach (var token in tokens)
+        for (var i = 0; i < tokens.Count; i++)
         {
-            if (token.TokenType is TSqlTokenType.WhiteSpace or TSqlTokenType.SingleLineComment or TSqlTokenType.MultilineComment) continue;
-            if (token.TokenType == TSqlTokenType.LeftParenthesis && (++parentheses > 64 || ++totalParens > 256)) return false;
-            if (token.TokenType == TSqlTokenType.RightParenthesis && --parentheses < 0) return false;
-            if (token.TokenType == TSqlTokenType.Dot)
+            var token = tokens[i];
+            var type = token.TokenType;
+            if (type is TSqlTokenType.WhiteSpace or TSqlTokenType.SingleLineComment or TSqlTokenType.MultilineComment or TSqlTokenType.EndOfFile) continue;
+
+            var text = token.Text ?? "";
+
+            if (type == TSqlTokenType.Semicolon && parentheses == 0)
             {
-                if (++totalDots > 256) return false;
-                if (prevType == TSqlTokenType.RightParenthesis && ++chainedDots > 32) return false;
+                stmtParens = 0;
+                stmtDots = 0;
+                chainedDots = 0;
+                stmtRecursiveKeywords = 0;
+                operators = 0;
+                unary = 0;
+                var nextType = TsqlDiagnosticService.NextNonTriviaType(tokens, i);
+                if (nextType != TSqlTokenType.Else)
+                {
+                    if (beginDepth == 0) controlFlowDepth = 0;
+                    inControlHeader = false;
+                }
+                prevType = type;
+                continue;
             }
-            if (token.TokenType is TSqlTokenType.Select or TSqlTokenType.Begin or TSqlTokenType.Case or TSqlTokenType.If or TSqlTokenType.While or TSqlTokenType.Join
-                || string.Equals(token.Text, "APPLY", StringComparison.OrdinalIgnoreCase))
-                if (++recursiveKeywords > 64) return false;
-            unary = token.Text is "+" or "-" or "~" || string.Equals(token.Text, "NOT", StringComparison.OrdinalIgnoreCase) ? unary + 1 : 0;
+
+            if (type == TSqlTokenType.Comma && parentheses == 0)
+            {
+                operators = 0;
+                unary = 0;
+                if (chainedDots > 0 && parentheses <= chainDepth) chainedDots = 0;
+                prevType = type;
+                continue;
+            }
+
+            if (parentheses == 0 && TsqlDiagnosticService.StatementBoundaryTokens.Contains(type))
+            {
+                if (TsqlDiagnosticService.IsTopLevelStatementBoundary(tokens, i, type, prevType, caseDepth))
+                {
+                    operators = 0;
+                    if (chainedDots > 0 && parentheses <= chainDepth) chainedDots = 0;
+                    stmtParens = 0;
+                    stmtDots = 0;
+                    stmtRecursiveKeywords = 0;
+                    unary = 0;
+
+                    if (type is TSqlTokenType.If or TSqlTokenType.While)
+                    {
+                        if (inControlHeader)
+                        {
+                            if (++controlFlowDepth > 64) return false;
+                        }
+                        else
+                        {
+                            controlFlowDepth = 1;
+                        }
+                        inControlHeader = true;
+                    }
+                    else if (type == TSqlTokenType.Else)
+                    {
+                        inControlHeader = true;
+                    }
+                    else
+                    {
+                        inControlHeader = false;
+                    }
+                }
+                else if (caseDepth == 0 && type == TSqlTokenType.Select && prevType != TSqlTokenType.Dot)
+                {
+                    operators = 0;
+                    if (chainedDots > 0 && parentheses <= chainDepth) chainedDots = 0;
+                }
+            }
+
+            if (type == TSqlTokenType.LeftParenthesis && (++parentheses > 64 || ++stmtParens > 256)) return false;
+            if (type == TSqlTokenType.RightParenthesis)
+            {
+                if (--parentheses < 0) return false;
+                if (chainedDots > 0 && parentheses < chainDepth) chainedDots = 0;
+            }
+
+            if (type == TSqlTokenType.Dot)
+            {
+                if (++stmtDots > 256) return false;
+                if (prevType == TSqlTokenType.RightParenthesis)
+                {
+                    if (chainedDots == 0) chainDepth = parentheses;
+                    if (++chainedDots > 32) return false;
+                }
+            }
+            else if (chainedDots > 0 && parentheses <= chainDepth && prevType != TSqlTokenType.Dot
+                && type is not (TSqlTokenType.Identifier or TSqlTokenType.QuotedIdentifier or TSqlTokenType.AsciiStringOrQuotedIdentifier
+                    or TSqlTokenType.LeftParenthesis or TSqlTokenType.RightParenthesis))
+            {
+                chainedDots = 0;
+            }
+
+            if (type == TSqlTokenType.Case)
+            {
+                if (++caseDepth + beginDepth > 64) return false;
+            }
+            else if (type == TSqlTokenType.Begin && !TsqlDiagnosticService.IsBeginTransaction(tokens, i))
+            {
+                if (++beginDepth + caseDepth > 64) return false;
+            }
+            else if (type == TSqlTokenType.End)
+            {
+                if (caseDepth > 0) caseDepth--;
+                else if (beginDepth > 0) beginDepth--;
+            }
+
+            if (type is TSqlTokenType.Select or TSqlTokenType.Begin or TSqlTokenType.Case or TSqlTokenType.If or TSqlTokenType.While or TSqlTokenType.Join
+                or TSqlTokenType.Union or TSqlTokenType.Intersect or TSqlTokenType.Except
+                || string.Equals(text, "APPLY", StringComparison.OrdinalIgnoreCase))
+                if (++stmtRecursiveKeywords > 64) return false;
+
+            unary = text is "+" or "-" or "~" || string.Equals(text, "NOT", StringComparison.OrdinalIgnoreCase) ? unary + 1 : 0;
             if (unary > 32) return false;
-            if (token.TokenType is TSqlTokenType.DoubleColon or TSqlTokenType.Collate
-                || token.Text is "+" or "-" or "~" or "*" or "/" or "%" or "^" or "|" or "||" or "&" or "=" or "<" or ">" or "<>" or "<=" or ">=" or "!=" or "!<" or "!>" or "+=" or "-=" or "*=" or "/=" or "%=" or "&=" or "|=" or "^=" or "::"
-                || string.Equals(token.Text, "AND", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(token.Text, "OR", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(token.Text, "COLLATE", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(token.Text, "AT", StringComparison.OrdinalIgnoreCase))
+            if (type is TSqlTokenType.DoubleColon or TSqlTokenType.Collate
+                || text is "+" or "-" or "~" or "*" or "/" or "%" or "^" or "|" or "||" or "&" or "=" or "<" or ">" or "<>" or "<=" or ">=" or "!=" or "!<" or "!>" or "+=" or "-=" or "*=" or "/=" or "%=" or "&=" or "|=" or "^=" or "::"
+                || string.Equals(text, "AND", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(text, "OR", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(text, "COLLATE", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(text, "AT", StringComparison.OrdinalIgnoreCase))
                 if (++operators > 128) return false;
-            prevType = token.TokenType;
+            prevType = type;
         }
         return true;
     }

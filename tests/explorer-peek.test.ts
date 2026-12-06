@@ -1072,4 +1072,49 @@ describe('Peek kinds beyond modules', () => {
     await flush()
     expect(service.getSnapshot().open?.definition).toEqual({ status: 'ready', value: {} })
   })
+
+  it('cancels in-flight bigquery.properties requests via explorerCancel when superseded, closed, or disconnected', () => {
+    const api = {
+      explorerPeek: vi.fn(() => new Promise<never>(() => {})),
+      explorerPeekDependencies: vi.fn(() => new Promise<never>(() => {})),
+      explorerPeekDefinition: vi.fn(() => new Promise<never>(() => {})),
+      explorerCancel: vi.fn(async () => ok({ cancelled: 1 })),
+      scriptObjects: vi.fn(() => new Promise<never>(() => {})),
+      cancelScripting: vi.fn(async () => ok({ cancelled: 1 })),
+      writeClipboardText: vi.fn(async () => ok(undefined)),
+      tableColumns: vi.fn(() => new Promise<never>(() => {})),
+      execute: vi.fn(() => new Promise<never>(() => {})),
+      closeQuerySession: vi.fn(async () => ok(undefined)),
+      bigQueryProperties: vi.fn(() => new Promise<never>(() => {}))
+    }
+    let live = [{ id: connectionId }]
+    const listeners = new Set<() => void>()
+    let ids = 0
+    const service = new PeekService({
+      api: api as never,
+      connections: { getSnapshot: () => live, subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener) } },
+      scriptingOptions: { getSnapshot: () => ({ options: {} as ScriptingOptions }), subscribe: () => () => {} },
+      timers: { setTimeout: () => 1, clearTimeout: () => {} },
+      newId: () => `bq-${++ids}`
+    })
+    const bqNode = (id: number, name: string): ExplorerMenuNode => ({
+      id, connectionId, kind: 'bqTable', label: name, lost: false,
+      ref: { type: 'object', object: { kind: 'bqTable', project: 'varia-alpha', dataset: 'sales', name } }
+    })
+
+    service.peek(bqNode(1, 'orders'), 'keyboard')
+    const firstId = (api.bigQueryProperties.mock.calls[0] as unknown as [{ requestId: string }])[0].requestId
+    service.peek(bqNode(2, 'customers'), 'keyboard')
+    expect(api.explorerCancel).toHaveBeenCalledWith([firstId])
+    const secondId = (api.bigQueryProperties.mock.calls[1] as unknown as [{ requestId: string }])[0].requestId
+    service.close()
+    expect(api.explorerCancel).toHaveBeenCalledWith([secondId])
+
+    service.peek(bqNode(3, 'events'), 'keyboard')
+    const thirdId = (api.bigQueryProperties.mock.calls[2] as unknown as [{ requestId: string }])[0].requestId
+    live = []
+    for (const listener of listeners) listener()
+    expect(api.explorerCancel).toHaveBeenCalledWith([thirdId])
+    service.dispose()
+  })
 })

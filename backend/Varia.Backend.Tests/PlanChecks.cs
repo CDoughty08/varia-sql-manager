@@ -58,6 +58,22 @@ internal static class PlanChecks
         var heavy = Parse(Open + "<StmtSimple><QueryPlan>" + string.Concat(Enumerable.Range(0, 20).Select(i => "<RelOp NodeId=\"" + i + "\" PhysicalOp=\"Index Scan\"><Future " + verbose + "/><Object Table=\"[LastTable]\"/><Warnings NoJoinPredicate=\"true\"/></RelOp>")) + "</QueryPlan></StmtSimple>" + Close);
         check(heavy.Notices.Count == 1 && heavy.Statements[0].Nodes[^1] is { PhysicalOp: "Index Scan", Object: "[LastTable]" } last && last.Warnings.Contains("NoJoinPredicate"),
             "property budget exhaustion preserves later operator labels, objects and warnings");
+        // H53: DML operators list the primary target <Object> first followed by maintained secondary indexes; keep the first non-empty <Object>.
+        var dmlPlan = Parse(Open + "<StmtSimple StatementType=\"UPDATE\" StatementText=\"UPDATE dbo.Orders SET Total = 1\"><QueryPlan>"
+            + "<RelOp NodeId=\"0\" PhysicalOp=\"Clustered Index Update\" LogicalOp=\"Update\"><Update>"
+            + "<Object Database=\"[Sales]\" Schema=\"[dbo]\" Table=\"[Orders]\" Index=\"[PK_Orders]\" IndexKind=\"Clustered\" />"
+            + "<Object Database=\"[Sales]\" Schema=\"[dbo]\" Table=\"[Orders]\" Index=\"[IX_Orders_CustomerId]\" IndexKind=\"NonClustered\" />"
+            + "<Object Database=\"[Sales]\" Schema=\"[dbo]\" Table=\"[Orders]\" Index=\"[" + new string('x', 600) + "]\" IndexKind=\"NonClustered\" />"
+            + "</Update></RelOp>"
+            + "<RelOp NodeId=\"1\" PhysicalOp=\"Table Insert\" LogicalOp=\"Insert\"><Update>"
+            + "<Object />"
+            + "<Object Database=\"[Sales]\" Schema=\"[dbo]\" Table=\"[AuditLog]\" />"
+            + "<Object Database=\"[Sales]\" Schema=\"[dbo]\" Table=\"[AuditLog]\" Index=\"[IX_AuditLog_Created]\" />"
+            + "</Update></RelOp>"
+            + "</QueryPlan></StmtSimple>" + Close);
+        check(dmlPlan.Statements[0].Nodes[0] is { Object: "[Sales].[dbo].[Orders].[PK_Orders]", IdentityShortened: null }
+            && dmlPlan.Statements[0].Nodes[1] is { Object: "[Sales].[dbo].[AuditLog]", IdentityShortened: null },
+            "DML operators keep their primary target Object instead of overwriting with maintained secondary indexes");
         using var zipped = new MemoryStream();
         using (var gzip = new GZipStream(zipped, CompressionLevel.Fastest, leaveOpen: true)) gzip.Write(Encoding.UTF8.GetBytes(fixture));
         check(PlanParser.Read(new(Convert.ToBase64String(zipped.ToArray()), "gzip"), default).Statements.Count == 2, "compressed IPC input parses identically");

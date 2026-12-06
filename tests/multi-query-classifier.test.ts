@@ -1974,4 +1974,39 @@ describe('checkCrossEngineReadOnly & hasExecutableSql', () => {
       expect(checkCrossEngineReadOnly(q, 'sqlserver').some(v => v.keyword === 'TABLE'), q).toBe(true)
     }
   })
+
+  it('blocks SQL Server 2025 INVOKE_EXTERNAL_API and 8 AI_* external functions matching backend ReadOnlySqlValidator (H54)', () => {
+    for (const q of [
+      "SELECT INVOKE_EXTERNAL_API('https://example.com')",
+      "SELECT sys.INVOKE_EXTERNAL_API('https://example.com')",
+      "SELECT master.sys.[INVOKE_EXTERNAL_API]('https://example.com')",
+      "DECLARE @r NVARCHAR(MAX) = INVOKE_EXTERNAL_API('https://example.com'); SELECT @r"
+    ]) {
+      expect(checkCrossEngineReadOnly(q, 'sqlserver').some(v => v.keyword === 'INVOKE_EXTERNAL_API'), q).toBe(true)
+    }
+
+    const aiFuncs = [
+      'AI_GENERATE_EMBEDDINGS', 'AI_GENERATE_RESPONSE', 'AI_ANALYZE_SENTIMENT',
+      'AI_CLASSIFY', 'AI_EXTRACT', 'AI_FIX_GRAMMAR', 'AI_SUMMARIZE', 'AI_TRANSLATE'
+    ]
+    for (const fn of aiFuncs) {
+      for (const q of [
+        `SELECT ${fn}('hello' USE MODEL m)`,
+        `SELECT sys.${fn}('hello')`,
+        `SELECT [sys].[${fn}]('hello')`,
+        `DECLARE @r NVARCHAR(MAX) = ${fn}('hello'); SELECT @r`
+      ]) {
+        expect(checkCrossEngineReadOnly(q, 'sqlserver').some(v => v.keyword === 'EXTERNAL_AI_CALL'), q).toBe(true)
+      }
+    }
+
+    // Non-call identifiers and non-sys schema UDFs are allowed (matching backend IsBuiltInOrSysCall).
+    for (const q of [
+      'SELECT ai_translate, invoke_external_api FROM dbo.Notes',
+      "SELECT dbo.AI_TRANSLATE('hello')",
+      "SELECT dbo.INVOKE_EXTERNAL_API('x')"
+    ]) {
+      expect(checkCrossEngineReadOnly(q, 'sqlserver'), q).toEqual([])
+    }
+  })
 })

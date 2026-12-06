@@ -514,8 +514,9 @@ internal sealed partial class SqlService
     /// values in value order with their counts (n) and whether the kept rows hold them (k), so the snapshot is read from
     /// them rather than grouped. It is complete unless the cap cut the list, so a filter of a cut list drops the cleared
     /// values (NotIn) and keeps those never listed.</summary>
-    private ResultsDistinctResult ValueListSnapshot(ResultSetBuffer set, RemoteValueList list, ResultsDistinctArgs args)
+    private ResultsDistinctResult ValueListSnapshot(ResultSetBuffer set, RemoteValueList list, ResultsDistinctArgs args, RequestContext? context)
     {
+        var token = Token(context);
         if (args.Column != 0 || args.ViewId is not null || args.KeptViewId is not null)
             throw new RequestException("INVALID_PARAMS", "A value list is read whole, from its first column.");
         if (!set.IsComplete) throw new RequestException("RESULT_OPEN", "The column's values are still loading.");
@@ -533,6 +534,8 @@ internal sealed partial class SqlService
             bool nullTicked = false, approximate = false;
             foreach (var page in pages)
             {
+                token.ThrowIfCancellationRequested();
+                if (context?.IsSettled == true) throw new OperationCanceledException();
                 var body = set.Raw(page) ?? page.Body();
                 var view = PageView.Parse(body, set.Wires.Count);
                 for (var local = 0; local < view.Rows; local++)
@@ -552,6 +555,8 @@ internal sealed partial class SqlService
                     ticks.Add(kept);
                 }
             }
+            token.ThrowIfCancellationRequested();
+            if (context?.IsSettled == true) throw new OperationCanceledException();
             var countArray = counts.ToArray();
             var snapshot = new DistinctSnapshot(set, 0, new KeptPages(set, pages, set.Wires.Count), [.. reps], countArray, ViewSorter.ByCount(countArray), [.. ticks], rows, nulls, nullTicked,
                 complete: !list.Capped, approximate) { Charged = charged };
@@ -564,6 +569,11 @@ internal sealed partial class SqlService
         }
         // Outside the catch: a refusal here returns the charge itself.
         store.AddSnapshot(built);
+        if (context is not null)
+        {
+            var id = built.SnapshotId;
+            context.Unsent = context.Dropped = () => { if (store.CloseSnapshots(args.ResultId, [id]) > 0) ReportMemory(); };
+        }
         var (ticked, nullsTicked) = built.Ticks;
         return new ResultsDistinctResult(built.SnapshotId, built.Rows, built.Complete, built.Nulls, built.Distinct, built.Approximate, ticked, nullsTicked);
     }

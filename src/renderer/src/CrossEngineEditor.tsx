@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import type { editor } from 'monaco-editor'
 import { checkCrossEngineReadOnly, parseCrossEngineSql, type ReadOnlyViolation } from '../../shared/multi-query'
 import type { ProviderId } from '../../shared/providers'
-import { useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
+import { useServiceSelector, useWorkbench } from './core/WorkbenchContext'
 import { observeResize, windowOf } from './core/windows'
 import { createQueryEditor, type QueryEditorInstance } from './editor/create-editor'
 import { AreaContext } from './editor-groups/EditorArea'
@@ -92,11 +92,23 @@ export interface CrossEngineEditorProps {
 
 /**
  * Dual-Dialect Split (`Transact-SQL` | `GoogleSQL`) and canonical `-- #Dialect` File editor for Cross-Engine SELECT
- * tabs. Manages the secondary Monaco editor lifecycle, synchronous `activePane` focus updates, responsive auto-stacking
- * (`<= 680 px`), pane-targeted drag-and-drop attributes (`data-cross-dialect`), and the debounced 150 ms live read-only
- * guard with dedicated Monaco markers (`varia-cross-engine-guard`).
+ * tabs. Hidden tabs render only the parked primary slot (disposing the secondary Monaco editor while `documents` retains
+ * its view state) and hold zero store subscriptions; visible tabs subscribe via narrow selectors, manage the secondary
+ * Monaco editor lifecycle, auto-stack (`<= 680 px`), and run the debounced 150 ms live read-only guard.
  */
-export default function CrossEngineEditor({ tabId, visible, primarySlotRef, onActivate, onOpenInSingleEngine }: CrossEngineEditorProps) {
+export default function CrossEngineEditor(props: CrossEngineEditorProps) {
+  const [manualStacked, setManualStacked] = useState<boolean | undefined>(undefined)
+  if (!props.visible) {
+    return <div className="cross-engine-editor" data-tab-id={props.tabId} hidden>
+      <div className="editor-container cross-engine-editor-slot" ref={props.primarySlotRef} data-document-id={props.tabId} />
+    </div>
+  }
+  return <CrossEngineEditorBody {...props} manualStacked={manualStacked} setManualStacked={setManualStacked} />
+}
+
+function CrossEngineEditorBody({
+  tabId, visible, primarySlotRef, onActivate, onOpenInSingleEngine, manualStacked, setManualStacked
+}: CrossEngineEditorProps & { readonly manualStacked: boolean | undefined; readonly setManualStacked: (value: boolean | undefined) => void }) {
   const area = useContext(AreaContext)
   const areaRef = useRef(area)
   areaRef.current = area
@@ -104,23 +116,37 @@ export default function CrossEngineEditor({ tabId, visible, primarySlotRef, onAc
   onActivateRef.current = onActivate
   const workbench = useWorkbench()
   const { documents, connections: connectionService, targets: targetService, queries, theme, monaco } = workbench
-  const docSnapshot = useServiceSnapshot(documents)
-  const connections = useServiceSnapshot(connectionService)
-  const rememberedTargets = useServiceSnapshot(targetService)
-  const queryState = useServiceSnapshot(queries)
-  useServiceSnapshot(theme)
+  const tab = useServiceSelector(documents, snapshot => snapshot.documents.find(doc => doc.id === tabId))
+  const busy = useServiceSelector(documents, snapshot => snapshot.busy)
+  const running = useServiceSelector(queries, snapshot => !!snapshot[tabId]?.running)
+  useServiceSelector(theme, snapshot => snapshot.active)
+  const targetConnIds = useMemo(
+    () => new Set((tab?.multiTargets ?? []).map(target => target.connectionId).filter((id): id is string => !!id)),
+    [tab?.multiTargets]
+  )
+  const targetIds = useMemo(
+    () => new Set((tab?.multiTargets ?? []).map(target => target.targetId).filter((id): id is string => !!id)),
+    [tab?.multiTargets]
+  )
+  const connRev = useServiceSelector(connectionService, list =>
+    list.filter(conn => targetConnIds.has(conn.id) || (!!conn.targetId && targetIds.has(conn.targetId)))
+      .map(conn => `${conn.id}:${conn.targetId ?? ''}:${conn.lost ? 1 : 0}:${conn.lifecycle?.state ?? ''}:${conn.displayName ?? ''}:${conn.server}:${conn.database}:${conn.color ?? ''}:${conn.environment ?? conn.options.environment ?? ''}`)
+      .join('|')
+  )
+  const rememberedRev = useServiceSelector(targetService, list =>
+    list.filter(item => targetIds.has(item.id))
+      .map(item => `${item.id}:${item.details.displayName ?? ''}:${item.options.provider === 'bigquery' ? item.options.project : item.options.server}:${item.details.color ?? ''}:${item.details.environment ?? ''}`)
+      .join('|')
+  )
 
-  const tab = docSnapshot.documents.find(doc => doc.id === tabId)
   const crossView: 'split' | 'file' = tab?.crossView === 'file' ? 'file' : 'split'
   const activePane: 'primary' | 'secondary' = tab?.activePane === 'secondary' ? 'secondary' : 'primary'
-  const running = !!queryState[tabId]?.running
-  const locked = running || docSnapshot.busy
+  const locked = running || busy
 
   const rootRef = useRef<HTMLDivElement>(null)
   const secondarySlotRef = useRef<HTMLDivElement>(null)
   const secondaryEditorRef = useRef<QueryEditorInstance | null>(null)
   const [containerWidth, setContainerWidth] = useState(0)
-  const [manualStacked, setManualStacked] = useState<boolean | undefined>(undefined)
   const [switchError, setSwitchError] = useState<{ readonly target: 'split' | 'file'; readonly reason: string } | undefined>(undefined)
   const [guard, setGuard] = useState<CrossEngineGuardState>({ sqlViolations: [], bqViolations: [] })
   const nextIndexRef = useRef<{ sqlserver: number; bigquery: number; file: number }>({ sqlserver: 0, bigquery: 0, file: 0 })
@@ -141,7 +167,7 @@ export default function CrossEngineEditor({ tabId, visible, primarySlotRef, onAc
     return () => resize.dispose()
   }, [])
 
-  // Mount, bind, and dispose the secondary Monaco editor in Split mode.
+  // Mount, bind, and dispose the secondary Monaco editor in Split mode while this tab is visible.
   useLayoutEffect(() => {
     if (crossView !== 'split') return
     const slot = secondarySlotRef.current
@@ -153,6 +179,7 @@ export default function CrossEngineEditor({ tabId, visible, primarySlotRef, onAc
     secondaryEditorRef.current = created
     const binding = documents.bindSecondaryEditor(created.instance, tabId)
     documents.showIn(created.instance, tabId, 'secondary')
+    created.instance.layout?.()
     areaRef.current?.syncStatus()
     const focusSub = created.instance.onDidFocusEditorWidget(() => {
       documents.setActivePane(tabId, 'secondary')
@@ -171,6 +198,12 @@ export default function CrossEngineEditor({ tabId, visible, primarySlotRef, onAc
     }
     // `visible` and `onActivate` are synchronized below without recreating the Monaco instance.
   }, [crossView, tabId, workbench, documents, monaco])
+
+  // Lay out mounted Monaco instances synchronously on Split <-> File or horizontal <-> vertical stack changes.
+  useLayoutEffect(() => {
+    documents.editorOf(tabId, 'primary')?.layout?.()
+    secondaryEditorRef.current?.instance.layout?.()
+  }, [crossView, stacked, tabId, documents])
 
   useEffect(() => {
     secondaryEditorRef.current?.setVisible(visible)
@@ -232,8 +265,8 @@ export default function CrossEngineEditor({ tabId, visible, primarySlotRef, onAc
   }, [crossView, tabId])
 
   const resolvedTargets = useMemo(
-    () => tab ? resolveMultiTargets(tab, connections, rememberedTargets) : [],
-    [tab, connections, rememberedTargets]
+    () => tab ? resolveMultiTargets(tab, connectionService.getSnapshot(), targetService.getSnapshot()) : [],
+    [tab, connRev, rememberedRev, connectionService, targetService]
   )
   const enabledSql = useMemo(() => resolvedTargets.filter(item => item.target.enabled && item.target.provider === 'sqlserver'), [resolvedTargets])
   const enabledBq = useMemo(() => resolvedTargets.filter(item => item.target.enabled && item.target.provider === 'bigquery'), [resolvedTargets])
@@ -241,7 +274,7 @@ export default function CrossEngineEditor({ tabId, visible, primarySlotRef, onAc
   if (!tab) return null
 
   const switchView = (nextView: 'split' | 'file') => {
-    if (nextView === crossView || docSnapshot.busy) return
+    if (nextView === crossView || busy) return
     const result = documents.setCrossView(tabId, nextView)
     if (!result.ok) {
       setSwitchError({ target: nextView, reason: result.reason })
@@ -286,7 +319,7 @@ export default function CrossEngineEditor({ tabId, visible, primarySlotRef, onAc
   }
 
   const openInSingleEngine = (dialect: ProviderId) => {
-    if (docSnapshot.busy) return
+    if (busy) return
     const scripts = documents.getCrossEngineScripts(tabId)
     const sql = scripts.ok
       ? (dialect === 'bigquery' ? scripts.bigquery : scripts.sqlserver)
@@ -360,7 +393,7 @@ export default function CrossEngineEditor({ tabId, visible, primarySlotRef, onAc
       <span className="cross-engine-guard-text">{formatGuardSummary(violations)}</span>
       <div className="cross-engine-guard-actions">
         <button type="button" className="ui-button cross-engine-guard-next" onClick={() => jumpToNextBlocked(scope, violations)}>Next blocked</button>
-        <button type="button" className="ui-button cross-engine-guard-open" disabled={docSnapshot.busy} onClick={() => openInSingleEngine(openDialect)}>{openLabel}</button>
+        <button type="button" className="ui-button cross-engine-guard-open" disabled={busy} onClick={() => openInSingleEngine(openDialect)}>{openLabel}</button>
       </div>
     </div>
   }
@@ -377,7 +410,7 @@ export default function CrossEngineEditor({ tabId, visible, primarySlotRef, onAc
           type="button"
           className="ui-button cross-engine-view-btn"
           aria-pressed={crossView === 'split'}
-          disabled={docSnapshot.busy}
+          disabled={busy}
           onClick={() => switchView('split')}>
           <Icon name="split-horizontal" /><span>Dual-Dialect Split</span>
         </button>
@@ -385,7 +418,7 @@ export default function CrossEngineEditor({ tabId, visible, primarySlotRef, onAc
           type="button"
           className="ui-button cross-engine-view-btn"
           aria-pressed={crossView === 'file'}
-          disabled={docSnapshot.busy}
+          disabled={busy}
           onClick={() => switchView('file')}>
           <Icon name="file-code" /><span>-- #Dialect File</span>
         </button>
@@ -444,7 +477,7 @@ export default function CrossEngineEditor({ tabId, visible, primarySlotRef, onAc
         <div className="cross-engine-info-strip" role="status">
           <Icon name="info" />
           <span>Switch to Split view for per-dialect IntelliSense and syntax checking.</span>
-          <button type="button" className="ui-button cross-engine-switch-btn" disabled={docSnapshot.busy} onClick={() => switchView('split')}>Switch to Split view</button>
+          <button type="button" className="ui-button cross-engine-switch-btn" disabled={busy} onClick={() => switchView('split')}>Switch to Split view</button>
         </div>
         {guard.parseError && <div className="cross-engine-info-strip is-warning" role="status">
           <Icon name="warning" />

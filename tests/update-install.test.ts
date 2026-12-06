@@ -238,8 +238,19 @@ describe('applyUpdate', () => {
     await expect(applyUpdate('unsupported', '/x', '1.1.0', { env: {}, currentVersion: '1.0.0', spawn })).rejects.toThrow()
     expect(calls).toEqual([])
   })
-  it('starts the new copy without the old launcher\'s variables', () => {
-    expect(relaunchEnv({ PATH: 'p', APPIMAGE: 'a', APPDIR: 'b', PORTABLE_EXECUTABLE_FILE: 'c', ELECTRON_RUN_AS_NODE: '1' })).toEqual({ PATH: 'p' })
+  it('starts the new copy without the old launcher\'s variables, whatever their case', () => {
+    expect(relaunchEnv({
+      PATH: 'p', APPIMAGE: 'a', appdir: 'b', portable_executable_file: 'c',
+      Portable_Executable_Dir: 'd', portable_executable_app_filename: 'e',
+      argv0: 'f', owd: 'g', Electron_Run_As_Node: '1'
+    })).toEqual({ PATH: 'p' })
+  })
+  it('uses Windows rename retries for portable swaps and atomic writes for staging failure records', () => {
+    const installSource = readFileSync(join(__dirname, '..', 'src', 'main', 'update-install.ts'), 'utf8')
+    const stagingSource = readFileSync(join(__dirname, '..', 'src', 'main', 'update-staging.ts'), 'utf8')
+    expect(installSource).toContain('await replaceFile(target, old)')
+    expect(installSource).toContain('await replaceFile(file, target)')
+    expect(stagingSource).toContain('await writeJsonAtomic(host.record,')
   })
 })
 

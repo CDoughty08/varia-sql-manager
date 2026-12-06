@@ -10,31 +10,68 @@ import { liveFilterSource, type LiveValueFilter } from '../live/live-filter'
 export type LocalFilters = ReadonlyMap<number, LiveValueFilter>
 export const noFilters: LocalFilters = new Map()
 
+interface CompiledFilter {
+  readonly column: number
+  readonly blanks: boolean
+  readonly nonBlanks: boolean
+  readonly exclude: boolean
+  readonly values: ReadonlySet<string> | undefined
+}
+
+const compileFilters = (filters: LocalFilters, except?: number): CompiledFilter[] => {
+  const compiled: CompiledFilter[] = []
+  for (const [column, filter] of filters) {
+    if (column === except) continue
+    compiled.push({
+      column,
+      blanks: !!filter.blanks,
+      nonBlanks: !!filter.nonBlanks,
+      exclude: !!filter.exclude,
+      values: filter.values?.length ? new Set(filter.values) : undefined
+    })
+  }
+  return compiled
+}
+
+const cellPassesCompiled = (cell: LocalCell, filter: CompiledFilter): boolean => {
+  if (cell === null || cell === '') return filter.blanks
+  return filter.exclude ? !filter.values?.has(cell) : filter.nonBlanks || !!filter.values?.has(cell)
+}
+
+const rowPassesCompiled = (row: readonly LocalCell[], filters: readonly CompiledFilter[]): boolean => {
+  for (let i = 0; i < filters.length; i++) {
+    const filter = filters[i]
+    if (!cellPassesCompiled(row[filter.column] ?? null, filter)) return false
+  }
+  return true
+}
+
 /** Whether a cell passes a column's value filter: a blank (NULL or empty) cell passes only with (Blanks), another value when
  *  it is named (or, with `exclude`, when it is not), or with (Non-blanks). */
 export function cellPasses(cell: LocalCell, filter: LiveValueFilter): boolean {
   if (cell === null || cell === '') return !!filter.blanks
   return filter.exclude ? !filter.values?.includes(cell) : !!filter.nonBlanks || !!filter.values?.includes(cell)
 }
-const rowPasses = (row: readonly LocalCell[], filters: LocalFilters, except?: number): boolean => {
-  for (const [column, filter] of filters) if (column !== except && !cellPasses(row[column] ?? null, filter)) return false
-  return true
-}
 
 /** The indexes of the table's rows every filter keeps, in table order, or undefined when nothing filters. */
 export function keptRows(table: LocalTableData, filters: LocalFilters): number[] | undefined {
   if (filters.size === 0) return undefined
+  const compiled = compileFilters(filters)
   const kept: number[] = []
-  table.rows.forEach((row, index) => { if (rowPasses(row, filters)) kept.push(index) })
+  for (let index = 0; index < table.rows.length; index++) {
+    if (rowPassesCompiled(table.rows[index], compiled)) kept.push(index)
+  }
   return kept
 }
 
 /** A column's values and counts over the rows the other columns' filters keep (blank text is (Blanks)), so the popover lists
  *  what the grid can show and a column's own filter never empties its list. */
 export function localFacet(table: LocalTableData, column: number, filters: LocalFilters): LiveFacet {
+  const compiled = compileFilters(filters, column)
   const counts = new Map<string, number>()
-  for (const row of table.rows) {
-    if (!rowPasses(row, filters, column)) continue
+  for (let index = 0; index < table.rows.length; index++) {
+    const row = table.rows[index]
+    if (compiled.length > 0 && !rowPassesCompiled(row, compiled)) continue
     const text = row[column] ?? ''
     counts.set(text, (counts.get(text) ?? 0) + 1)
   }

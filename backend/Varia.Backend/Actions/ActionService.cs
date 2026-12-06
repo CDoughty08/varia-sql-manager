@@ -780,7 +780,7 @@ internal sealed partial class ActionService : IDisposable
             var (facts, loginRow) = await LoginAsync(connection, target.Name!, newName, null, token);
             if (facts is null) return (null, Error("NOT_FOUND", "The login " + display + " no longer exists. Refresh Object Explorer."));
             // The login by the name the catalog holds: the rules judged that principal, so the DDL names exactly it.
-            return (new ActionSubject(target with { Name = loginRow!.Text("name") }, display, title, facts.Subtype, loginRow, warnings, false, facts), null);
+            return (new ActionSubject(target with { Name = loginRow!.NameOrNull("name") ?? target.Name }, display, title, facts.Subtype, loginRow, warnings, false, facts), null);
         }
         if (target.Kind == "database")
         {
@@ -881,7 +881,7 @@ internal sealed partial class ActionService : IDisposable
         var principalId = row.Int("principal_id");
         // By the catalog's name, never the request's: the server collation finds "##x## " and a fullwidth ＃ spelling of
         // SQL Server's own ##x##, whose subtype the request's spelling would hide.
-        var subtype = catalog.Logins.SubtypeOf(principalId, type, row.Text("name") ?? "");
+        var subtype = catalog.Logins.SubtypeOf(principalId, type, row.Name("name"));
         if (subtype is null) return (null, null);
         int? sessions = row.Long("sessions") is { } count ? (int)count : null;
         var created = DatabaseProperties.Iso(row.Raw("create_date")) ?? "";
@@ -1476,7 +1476,7 @@ internal sealed partial class ActionService : IDisposable
         await RunAsync(connection, ActionSql.FactsIsolation, token);
         var (facts, row) = await LoginAsync(connection, target.Name!, null, 0, token);
         if (facts is null) return new(null, 0, Error("NOT_FOUND", "The login " + Display(target) + " no longer exists. Refresh Object Explorer."));
-        var service = facts.Type == "U" ? await LoginServiceAsync(connection, row!.Text("name") ?? target.Name!, token) : null;
+        var service = facts.Type == "U" ? await LoginServiceAsync(connection, row!.NameOrNull("name") ?? target.Name!, token) : null;
         return new(null, 0, Login: facts with { Service = service });
     }
 

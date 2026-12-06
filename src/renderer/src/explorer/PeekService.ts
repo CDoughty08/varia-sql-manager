@@ -924,7 +924,11 @@ export class PeekView extends SnapshotStore<PeekSnapshot> {
   }
 
   private stopBigQuery(): void {
+    const requestId = this.bqRequestId
     this.bqRequestId = undefined
+    if (requestId) {
+      try { report(this.reads.api.explorerCancel([requestId])) } catch (error) { onUnexpectedError(error) }
+    }
     this.stopBigQueryDdl()
     this.releaseBigQueryPreview()
   }

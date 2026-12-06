@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { encodeReloadSession, legacyBigQueryExtraProjects, SessionStore, sessionCapMessage, sessionWriteSchema, type SessionInput } from '../src/main/session-store'
+import { encodeReloadSession, legacyBigQueryExtraProjects, restoreSessionDocuments, SessionStore, sessionCapMessage, sessionWriteSchema, type SessionInput, type SessionRecordDocument } from '../src/main/session-store'
 import { ConnectionWorkspaceSealer } from '../src/main/connection-workspace-seal'
 import * as jsonFile from '../src/main/json-file'
 import { maxSqlFileBytes } from '../src/main/sql-files'
@@ -698,5 +698,115 @@ describe('tab names', () => {
     expect(saveDefaultPath(join(folder, 'orders.sql'), 'orders.sql', documents, 'sql')).toBe(join(folder, 'orders.sql'))
     expect(saveDefaultPath(join(folder, 'orders.sql'), 'Orders by month', documents, 'sql')).toBe(join(folder, 'Orders by month.sql'))
     expect(saveDefaultPath(undefined, 'plan', documents, 'sqlplan')).toBe(join(documents, 'plan.sqlplan'))
+  })
+})
+
+describe('restoreSessionDocuments (M37 bounded concurrency)', () => {
+  const doc = (index: number, patch: Partial<SessionRecordDocument> = {}): SessionRecordDocument => ({
+    name: `Query${index}.sql`, kind: 'sql', eol: 'lf', dirty: false, path: `/sql/q${index}.sql`, ...patch
+  })
+
+  it('reopens tabs with bounded concurrency while preserving exact tab order, activeIndex, places, problems cap, and single hoisted job load', async () => {
+    const inputs = Array.from({ length: 40 }, (_, index) => doc(index, {
+      dirty: index === 5,
+      ...(index === 5 ? { text: 'SELECT 5' } : {}),
+      ...(index % 7 === 0 ? { jobKey: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}` } : {})
+    }))
+    let active = 0, peak = 0
+    const pending: Array<() => void> = []
+    const loadJobs = vi.fn(async () => true)
+    const resultPromise = restoreSessionDocuments({
+      documents: inputs,
+      activeIndex: 5,
+      concurrency: 4,
+      loadJobs,
+      jobsForKey: jobKey => [{ jobId: `job-${jobKey}`, project: 'proj-a', location: 'US', state: 'running', transaction: 'none', createdAt: 1 }],
+      resumeReloaded: async (index, restored) => (index === 5 && restored.dirty ? 'rec-5' : undefined),
+      reopen: async item => {
+        active++
+        peak = Math.max(peak, active)
+        await new Promise<void>(resolve => { pending.push(resolve) })
+        active--
+        const index = Number(item.name.slice(5, -4))
+        // Fail 35 tabs (> 32 cap) except 5, 14, 21, 28, 35 so we test both out-of-order completion and the 32-problem cap.
+        if (![0, 5, 14, 21, 28].includes(index)) throw new Error(`missing-${index}`)
+        return { name: item.name, kind: 'sql', eol: item.eol, text: `SELECT ${index}`, dirty: item.dirty, ...(item.jobKey ? { jobKey: item.jobKey } : {}) }
+      }
+    })
+    // Release queued reopens in LIFO order to prove output order does not depend on completion order.
+    while (pending.length || active > 0) {
+      await Promise.resolve()
+      const next = pending.pop()
+      if (next) next()
+      else await new Promise<void>(resolve => setImmediate(resolve))
+    }
+    const result = await resultPromise
+    expect(peak).toBe(4)
+    expect(loadJobs).toHaveBeenCalledTimes(1)
+    expect(result.documents.map(d => d.name)).toEqual(['Query0.sql', 'Query5.sql', 'Query14.sql', 'Query21.sql', 'Query28.sql'])
+    expect(result.activeIndex).toBe(1)
+    expect(result.documents[1]?.recoveryId).toBe('rec-5')
+    expect(result.documents[0]?.jobs?.[0]?.jobId).toBe('job-00000000-0000-4000-8000-000000000000')
+    expect(result.documents[1]?.jobs).toBeUndefined()
+    expect(Object.fromEntries(result.places)).toEqual({ 0: 0, 5: 1, 14: 2, 21: 3, 28: 4 })
+    expect(result.problems).toHaveLength(32)
+    expect(result.problems[0]).toBe('missing-1')
+    expect(result.problems[31]).toBe('missing-36')
+  })
+
+  it('stops starting new reopens and skips resumeReloaded when cancelled mid-restore', async () => {
+    const inputs = Array.from({ length: 12 }, (_, index) => doc(index, { dirty: true, text: `SELECT ${index}` }))
+    let cancelled = false
+    const started: number[] = []
+    const resumed: number[] = []
+    const result = await restoreSessionDocuments({
+      documents: inputs,
+      activeIndex: 0,
+      concurrency: 2,
+      cancelled: () => cancelled,
+      resumeReloaded: async index => { resumed.push(index); return `rec-${index}` },
+      reopen: async item => {
+        const index = Number(item.name.slice(5, -4))
+        started.push(index)
+        if (index === 1) cancelled = true
+        return { name: item.name, kind: 'sql', eol: 'lf', text: item.text!, dirty: true }
+      }
+    })
+    expect(started.length).toBeLessThan(inputs.length)
+    expect(resumed).toEqual([])
+    expect(result.documents).toEqual([])
+    expect(result.activeIndex).toBe(-1)
+  })
+
+  it('never leaves activeIndex out of bounds when cancelled during resumeReloaded on the active tab', async () => {
+    const inputs = [doc(0, { dirty: true, text: 'SELECT 0' }), doc(1, { dirty: true, text: 'SELECT 1' })]
+    let cancelled = false
+    const result = await restoreSessionDocuments({
+      documents: inputs,
+      activeIndex: 0,
+      cancelled: () => cancelled,
+      reopen: async item => ({ name: item.name, kind: 'sql', eol: 'lf', text: item.text!, dirty: true }),
+      resumeReloaded: async index => {
+        if (index === 0) cancelled = true
+        return `rec-${index}`
+      }
+    })
+    expect(result.documents).toEqual([])
+    expect(result.activeIndex).toBe(-1)
+
+    // When cancelled during a later tab's resumeReloaded, activeIndex stays in bounds for the already-pushed active tab.
+    cancelled = false
+    const partial = await restoreSessionDocuments({
+      documents: inputs,
+      activeIndex: 0,
+      cancelled: () => cancelled,
+      reopen: async item => ({ name: item.name, kind: 'sql', eol: 'lf', text: item.text!, dirty: true }),
+      resumeReloaded: async index => {
+        if (index === 1) cancelled = true
+        return `rec-${index}`
+      }
+    })
+    expect(partial.documents).toHaveLength(1)
+    expect(partial.activeIndex).toBe(0)
   })
 })

@@ -148,6 +148,10 @@ export class ServerFilePickerService extends SnapshotStore<ServerFilePickerSnaps
   private readonly loadRequests = new Map<string, string>()
   /** Each listed folder's path by key, so Files of type can list the expanded folders again. */
   private readonly paths = new Map<string, string>()
+  /** Expanded folders still displaying entries from a previous Files-of-type filter until their in-place refresh completes. */
+  private readonly staleKeys = new Set<string>()
+  /** Monotonic generation incremented on every filter change or close so superseded relist loops exit cleanly. */
+  private relistEpoch = 0
   private readonly timers = new Set<ReturnType<typeof setTimeout>>()
   private disposed = false
 
@@ -194,9 +198,10 @@ export class ServerFilePickerService extends SnapshotStore<ServerFilePickerSnaps
     const expanded = new Set(open.expanded)
     if (expanded.has(key)) {
       expanded.delete(key)
-      // A folder collapsed while it lists: its listing is cancelled, and expanding it again lists it afresh.
-      if (open.listings.get(key)?.status === 'loading') {
+      // A folder collapsed while it lists or holds a stale pre-filter listing: cancel/drop so re-expanding lists afresh.
+      if (this.loads.has(key) || this.staleKeys.has(key) || open.listings.get(key)?.status === 'loading') {
         this.dropLoad(key)
+        this.staleKeys.delete(key)
         const listings = new Map(open.listings)
         listings.delete(key)
         this.update(open, { expanded, listings })
@@ -208,15 +213,26 @@ export class ServerFilePickerService extends SnapshotStore<ServerFilePickerSnaps
     void this.load(open, path)
   }
   setFileName(fileName: string): void { const open = this.current; if (open) this.update(open, { fileName, error: undefined }) }
-  /** Files of type: the expanded folders are listed again with the new filter; the selection stays when it still shows. */
+  /** Files of type: the expanded folders are listed again in place with the new filter, keeping existing rows visible until each folder refreshes. */
   setAllFiles(allFiles: boolean): void {
     const open = this.current
     if (!open || open.allFiles === allFiles || open.purpose === 'folder') return
     // Listings for the old filter are cancelled, not left to hold the server's gate.
     for (const key of [...this.loads.keys()]) this.dropLoad(key)
+    // Keep ready listings for currently expanded folders visible while refreshing in place; drop collapsed folders' cached
+    // listings so re-expanding them later fetches under the new filter.
+    this.staleKeys.clear()
+    const listings = new Map<string, FolderListing>()
+    for (const [key, listing] of open.listings) {
+      if (open.expanded.has(key) && listing.status === 'ready') {
+        listings.set(key, listing)
+        this.staleKeys.add(key)
+      }
+    }
     const selected = open.selected && open.separator && !open.selected.endsWith(open.separator) ? selectedFolder(open) : open.selected
-    this.update(open, { allFiles, listings: new Map(), selected, fileName: selected === open.selected ? open.fileName : '' })
-    void this.relist(open)
+    const epoch = ++this.relistEpoch
+    this.update(open, { allFiles, listings, selected, fileName: selected === open.selected ? open.fileName : '' })
+    void this.relist(open, epoch)
   }
 
   /**
@@ -300,12 +316,12 @@ export class ServerFilePickerService extends SnapshotStore<ServerFilePickerSnaps
     this.clearListeners()
   }
 
-  /** The expanded folders, listed again one at a time from the top, as they were expanded. */
-  private async relist(open: OpenServerFilePicker): Promise<void> {
+  /** The expanded folders, listed again in place one at a time from the top, as they were expanded. */
+  private async relist(open: OpenServerFilePicker, epoch: number): Promise<void> {
     for (const key of [...open.expanded]) {
       const path = this.paths.get(key)
-      if (!this.live(open)) return
-      if (path && this.current?.expanded.has(key)) await this.load(open, path)
+      if (!this.live(open) || this.relistEpoch !== epoch) return
+      if (path && this.current?.expanded.has(key)) await this.load(open, path, true)
     }
   }
 
@@ -385,25 +401,29 @@ export class ServerFilePickerService extends SnapshotStore<ServerFilePickerSnaps
   }
 
   /** A folder's listing, from the cache, the request already running, or a new request. */
-  private load(open: OpenServerFilePicker, folder: string): Promise<FolderListing> {
+  private load(open: OpenServerFilePicker, folder: string, keepExisting = false): Promise<FolderListing> {
     const separator = open.separator ?? '\\'
     const key = folderKey(folder, separator)
     const cached = this.current?.listings.get(key)
-    if (cached?.status === 'ready') return Promise.resolve(cached)
+    if (cached?.status === 'ready' && !this.staleKeys.has(key)) return Promise.resolve(cached)
     const running = this.loads.get(key)
     if (running) return running
-    return this.reload(open, folder)
+    return this.reload(open, folder, keepExisting)
   }
-  private reload(open: OpenServerFilePicker, folder: string): Promise<FolderListing> {
+  private reload(open: OpenServerFilePicker, folder: string, keepExisting = false): Promise<FolderListing> {
     const separator = open.separator ?? '\\'
     const key = folderKey(folder, separator)
     this.paths.set(key, folder)
-    const listings = new Map(this.current?.listings)
-    listings.set(key, { status: 'loading', slow: false })
-    this.update(open, { listings })
+    const existing = this.current?.listings.get(key)
+    const preserve = keepExisting && existing?.status === 'ready'
+    if (!preserve) {
+      const listings = new Map(this.current?.listings)
+      listings.set(key, { status: 'loading', slow: false })
+      this.update(open, { listings })
+    }
     const started = this.now()
     let promise: Promise<FolderListing> | undefined
-    const timer = this.after(() => {
+    const timer = preserve ? undefined : this.after(() => {
       const state = this.current
       if (state?.id !== open.id || !promise || this.loads.get(key) !== promise) return
       const now = new Map(state.listings)
@@ -413,7 +433,7 @@ export class ServerFilePickerService extends SnapshotStore<ServerFilePickerSnaps
     promise = (async (): Promise<FolderListing> => {
       const allFiles = this.current?.allFiles ?? false
       const result = await this.request(open, folder, allFiles ? { allFiles } : {}, requestId => this.loadRequests.set(key, requestId))
-      clearTimeout(timer)
+      if (timer !== undefined) clearTimeout(timer)
       if (this.loads.get(key) === promise) this.loadRequests.delete(key)
       const listing: FolderListing = 'error' in result ? { status: 'failed', error: result.error }
         : { status: 'ready', entries: result.listing.entries, truncated: result.listing.truncated, ...(result.listing.notice ? { notice: result.listing.notice } : {}) }
@@ -421,6 +441,7 @@ export class ServerFilePickerService extends SnapshotStore<ServerFilePickerSnaps
       // An answer for a picker that closed, or for the filter before Files of type changed, is dropped.
       if (state?.id !== open.id || this.loads.get(key) !== promise || state.allFiles !== allFiles) return listing
       this.loads.delete(key)
+      this.staleKeys.delete(key)
       const listings = new Map(state.listings)
       listings.set(key, listing)
       this.update(open, { listings, ...(listing.status === 'ready' ? { last: { count: listing.entries.length, ms: Math.round(this.now() - started) } } : {}) })
@@ -463,6 +484,8 @@ export class ServerFilePickerService extends SnapshotStore<ServerFilePickerSnaps
     this.loads.clear()
     this.loadRequests.clear()
     this.paths.clear()
+    this.staleKeys.clear()
+    this.relistEpoch++
     // Requests still waiting on the old lane end unsent once its listing answers; the next picker never waits behind them.
     this.lane = new ListingLane()
     const resolve = this.resolve

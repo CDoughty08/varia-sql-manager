@@ -72,9 +72,21 @@ export class TabShelfLayout {
     const view = windowOf(this.list)
     this.pointer = afterPointer(view)
     const resize = observeResize([this.list, group.element], () => this.schedule())
-    // A new tab's React content can arrive after the group's panel list changes.
+    // A new tab's React content can arrive after the group's panel list changes; ignore inner dirty-dot/spinner mutations.
     const Observer = view.MutationObserver ?? MutationObserver
-    const mutations = new Observer(() => this.schedule())
+    const affectsTabSlots = (records: readonly MutationRecord[]): boolean => {
+      for (const record of records) {
+        if (record.target === this.list) return true
+        for (const node of record.addedNodes) {
+          if (isElement(node) && (node.hasAttribute('data-tab-id') || node.querySelector('[data-tab-id]'))) return true
+        }
+        for (const node of record.removedNodes) {
+          if (isElement(node) && (node.hasAttribute('data-tab-id') || node.querySelector('[data-tab-id]'))) return true
+        }
+      }
+      return false
+    }
+    const mutations = new Observer(records => { if (affectsTabSlots(records)) this.schedule() })
     mutations.observe(this.list, { childList: true, subtree: true })
     group.element.addEventListener('wheel', this.wheel, { passive: false, capture: true })
     this.list.addEventListener('pointerdown', this.freeze, true)
@@ -133,10 +145,14 @@ export class TabShelfLayout {
   }
 
   readonly refresh = (): void => {
-    if (this.disposed || !this.list.clientWidth) return
+    if (this.disposed) return
+    // Batch all geometric reads up front before any DOM style writes to avoid forced synchronous layouts.
     const width = this.list.clientWidth
+    if (!width) return
     const view = windowOf(this.list)
     const rowHeight = parseFloat(view.getComputedStyle(this.list).getPropertyValue('--varia-documentTab')) || densities[defaultDensity].documentTab
+    const groupHeight = this.group.element.clientHeight
+    const headerTop = this.header.offsetTop
     const tabs = this.group.panels.map(panel => this.workbench.documents.get(panel.id)).filter(tab => tab !== undefined)
     const pinned = tabs.filter(tab => tab.pinned), unpinned = tabs.filter(tab => !tab.pinned)
     const membership = JSON.stringify([pinned.map(tab => tab.id), unpinned.map(tab => tab.id)])
@@ -146,11 +162,12 @@ export class TabShelfLayout {
     const sections = [pinned, unpinned]
     const allocated = sections.map((section, index) => Math.min(section.length ? this.rows[index ? 'unpinned' : 'pinned'] : 0, Math.ceil(section.length / columns)))
     this.contentHeight = Math.max(rowHeight, allocated.reduce((sum, rows) => sum + rows, 0) * rowHeight)
-    this.viewportHeight = Math.min(this.contentHeight, Math.max(rowHeight, this.group.element.clientHeight - this.header.offsetTop))
+    this.viewportHeight = Math.min(this.contentHeight, Math.max(rowHeight, groupHeight - headerTop))
     const focused = this.list.ownerDocument.activeElement?.closest('.dv-tab')?.querySelector<HTMLElement>('[data-tab-id]')?.dataset.tabId
     const priorities = [this.workbench.tabRename.getSnapshot().id, this.group.activePanel?.id, focused]
     const nodes = new Map(Array.from(this.list.querySelectorAll<HTMLElement>(':scope > .dv-tab')).map(node => [node.querySelector<HTMLElement>('[data-tab-id]')?.dataset.tabId, node]))
     const positions = new Map<string, number>()
+    const planned: { node: HTMLElement; key: string; overflow: boolean; left: number }[] = []
     let top = 0
     const shelves: ShelfState[] = []
     for (const [sectionIndex, section] of sections.entries()) {
@@ -188,15 +205,9 @@ export class TabShelfLayout {
         const node = nodes.get(tab.id)
         if (!node) continue
         const slot = visible.indexOf(tab), overflow = slot < 0
-        // Overflow tabs keep real boxes below the group. Keyboard focus can reach and promote them, while native
-        // 2-D drag hit testing keeps them out of the visible rows' insertion slots.
-        node.dataset.tabShelf = key
-        node.toggleAttribute('data-tab-overflow', overflow)
-        node.style.left = `${overflow ? width + (index + 1) * cellWidth : rows === 1 ? index * cellWidth - offset : (slot % columns) * cellWidth}px`
-        node.style.top = `${overflow ? this.group.element.clientHeight + rowHeight : top + (rows === 1 ? 0 : Math.floor(slot / columns) * rowHeight)}px`
+        const left = overflow ? width + (index + 1) * cellWidth : rows === 1 ? index * cellWidth - offset : (slot % columns) * cellWidth
         if (!overflow) positions.set(tab.id, top + (rows === 1 ? 0 : Math.floor(slot / columns) * rowHeight))
-        node.style.width = `${cellWidth}px`
-        node.style.height = `${rowHeight}px`
+        planned.push({ node, key, overflow, left })
       }
       shelves.push({ pinned: isPinned, top, height: rows * rowHeight, rows, limit, scrollTop: 0, viewportHeight: this.viewportHeight, cellWidth, overflowLeft: ((slots - 1) % columns) * cellWidth, overflowTop: (rows - 1) * rowHeight, hidden })
       top += rows * rowHeight
@@ -211,9 +222,20 @@ export class TabShelfLayout {
       if (position !== undefined) this.scrollTop = Math.max(position + rowHeight - this.viewportHeight, Math.min(this.scrollTop, position))
       this.verticalReveal = { key: verticalKey, active: priorities[1], focused, focusedIndex }
     }
+    // Single write pass: apply all tab styles and shelf heights with zero interleaved layout reads.
+    const overflowTop = Math.max(groupHeight, this.contentHeight) + rowHeight
+    for (const item of planned) {
+      // Overflow tabs keep real boxes below the group. Keyboard focus can reach and promote them, while native
+      // 2-D drag hit testing keeps them out of the visible rows' insertion slots.
+      item.node.dataset.tabShelf = item.key
+      item.node.toggleAttribute('data-tab-overflow', item.overflow)
+      item.node.style.left = `${item.left}px`
+      item.node.style.width = `${cellWidth}px`
+      item.node.style.height = `${rowHeight}px`
+    }
     for (const [id, node] of nodes) {
       const position = id === undefined ? undefined : positions.get(id)
-      node.style.top = `${position === undefined ? Math.max(this.group.element.clientHeight, this.contentHeight) + rowHeight : position - this.scrollTop}px`
+      node.style.top = `${position === undefined ? overflowTop : position - this.scrollTop}px`
     }
     const heightChanged = this.header.style.height !== `${this.viewportHeight}px`
     this.list.style.height = `${this.viewportHeight}px`

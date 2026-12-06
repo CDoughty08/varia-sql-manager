@@ -109,7 +109,7 @@ export interface SearchDetailsSnapshot {
 
 export interface SearchDetailsOptions {
   readonly api: Pick<VariaApi, 'scriptObjects' | 'cancelScripting'>
-    & Partial<Pick<VariaApi, 'bigQueryProperties' | 'describeObject' | 'cancelObjectActions' | 'describeSsis' | 'cancelSsis' | 'packageRunsSsis'>>
+    & Partial<Pick<VariaApi, 'bigQueryProperties' | 'explorerCancel' | 'describeObject' | 'cancelObjectActions' | 'describeSsis' | 'cancelSsis' | 'packageRunsSsis'>>
   /** BigQuery's cost prompts before a table's billed CREATE statement is read (BigQueryCostService.beforeScript); without it the pane offers none. */
   readonly billedGate?: (connectionId: string, estimate: BigQueryDryRunResult, signal: AbortSignal) => Promise<{ readonly run: boolean; readonly maximumBytesBilled?: number }>
   readonly peek: { read(target: PeekTarget, fresh: boolean, update: (change: PeekChange) => void, maxChars?: number): PeekReader }
@@ -493,6 +493,7 @@ export class SearchDetailsService extends SnapshotStore<SearchDetailsSnapshot> i
     reads.peek?.release(true)
     reads.prompt?.abort()
     try {
+      if (reads.properties && this.options.api.explorerCancel) report(this.options.api.explorerCancel([reads.properties]))
       if (reads.script) report(this.options.api.cancelScripting([reads.script]))
       if (reads.action && this.options.api.cancelObjectActions) report(this.options.api.cancelObjectActions([reads.action]))
       const ssisIds = [reads.ssis, reads.ssisRuns].filter((id): id is string => !!id)

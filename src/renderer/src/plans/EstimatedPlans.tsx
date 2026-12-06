@@ -1,11 +1,26 @@
 import { useMemo } from 'react'
 import type { EstimatedPlanState } from '../services/queries'
-import { useWorkbench } from '../core/WorkbenchContext'
+import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
+import { documentProvider } from '../documents'
 import EmptyState from '../kit/EmptyState'
 import PlanViewer from './PlanViewer'
 
 export default function EstimatedPlans({ state, tabId, visible }: { state: EstimatedPlanState; tabId: string; visible: boolean }) {
-  const { documents, queries, planPreparation } = useWorkbench()
+  const { documents, queries, connections, planPreparation } = useWorkbench()
+  useServiceSelector(queries, snapshot => !!snapshot[tabId]?.running)
+  const docState = useServiceSelector(documents, snapshot => {
+    const tab = snapshot.documents.find(item => item.id === tabId)
+    return tab ? `${tab.connectionId ?? ''}:${tab.multiMode ? 1 : 0}:${documentProvider(tab)}` : ''
+  })
+  const connectionId = docState.split(':')[0]
+  const tab = documents.get(tabId)
+  useServiceSelector(documents, snapshot => snapshot.busy)
+  const connState = useServiceSelector(connections, list => {
+    const conn = connectionId ? list.find(item => item.id === connectionId) : undefined
+    return conn ? `${conn.id}:${conn.providerId}:${conn.lost ? 1 : 0}:${conn.lifecycle?.state ?? ''}` : ''
+  })
+  const isBigQuery = documentProvider(tab) === 'bigquery' || connState.includes(':bigquery:')
+  const canEstimate = !!tab && !tab.multiMode && !isBigQuery && queries.canExecute(tabId)
   const sources = useMemo(() => state.result?.plans.map((plan, index) => ({
     key: `${state.requestId}:${index}`, label: `Estimated plan ${index + 1} · Batch ${plan.batchNumber}, repetition ${plan.iteration}`,
     batchLabel: `Estimated · Batch ${plan.batchNumber}${plan.iteration > 1 ? `, repetition ${plan.iteration}` : ''}`,
@@ -16,8 +31,8 @@ export default function EstimatedPlans({ state, tabId, visible }: { state: Estim
       {state.mode === 'session'
         ? 'Uses this tab’s temporary objects, SET options, impersonation and uncommitted changes. Capture resets @@ROWCOUNT and @@ERROR. SQL Server can roll back a transaction on cancellation or error, including with XACT_ABORT ON. Database context is restored. If cleanup fails, the session closes and its open transaction is rolled back.'
         : 'Uses an isolated connection with the query database and Varia defaults; local temporary objects, prior session SET options and uncommitted changes are unavailable.'}{' '}
-      <button type="button" disabled={!queries.canExecute()} title={state.mode === 'session' ? 'Compile on a fresh connection' : 'Compile in this tab’s SQL session; resets @@ROWCOUNT and @@ERROR'}
-        onClick={() => void queries.estimate(undefined, state.mode === 'session' ? 'isolated' : 'session')}>
+      <button type="button" disabled={!canEstimate} title={state.mode === 'session' ? 'Compile on a fresh connection' : 'Compile in this tab’s SQL session; resets @@ROWCOUNT and @@ERROR'}
+        onClick={() => void queries.estimate(tabId, state.mode === 'session' ? 'isolated' : 'session')}>
         {state.mode === 'session' ? 'Estimate in isolation' : 'Estimate in query session'}
       </button>
     </div>

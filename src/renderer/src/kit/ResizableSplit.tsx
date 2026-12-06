@@ -2,7 +2,7 @@ import {
   useEffect, useRef, useState,
   type FocusEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode
 } from 'react'
-import { observeResize } from '../core/windows'
+import { observeResize, windowOf } from '../core/windows'
 import { followPointerDrag } from './pointer-drag'
 import {
   clampSplitWidth, dynamicSplitMax, isSplitNarrowStacked, loadSplitWidth, saveSplitWidth,
@@ -48,7 +48,18 @@ export function SplitSash({
     startWidth: number
     previewed: boolean
     aborted: boolean
+    rafId: number | undefined
+    rafView: (Window & typeof globalThis) | undefined
+    pendingPreview: number | undefined
+    lastPreview: number | undefined
   } | undefined>(undefined)
+  const cancelPreviewFrame = (drag: NonNullable<typeof activeDragRef.current>) => {
+    if (drag.rafId !== undefined) {
+      drag.rafView?.cancelAnimationFrame?.(drag.rafId)
+      drag.rafId = undefined
+    }
+    drag.pendingPreview = undefined
+  }
   const onDragPreviewRef = useRef(onDragPreview)
   onDragPreviewRef.current = onDragPreview
   const onDragCancelRef = useRef(onDragCancel)
@@ -62,6 +73,7 @@ export function SplitSash({
       const drag = activeDragRef.current
       if (drag) {
         drag.aborted = true
+        cancelPreviewFrame(drag)
         activeDragRef.current = undefined
       }
     }
@@ -71,6 +83,7 @@ export function SplitSash({
     const drag = activeDragRef.current
     if (!drag) return
     drag.aborted = true
+    cancelPreviewFrame(drag)
     activeDragRef.current = undefined
     try {
       if (drag.target.hasPointerCapture?.(drag.pointerId)) drag.target.releasePointerCapture(drag.pointerId)
@@ -100,8 +113,27 @@ export function SplitSash({
     const splitWidth = getContainerWidth?.() ?? containerWidth
     let moved = false
     let latest = startWidth
-    const drag = { target, pointerId, startWidth, previewed: false, aborted: false }
+    const drag: NonNullable<typeof activeDragRef.current> = {
+      target, pointerId, startWidth, previewed: false, aborted: false,
+      rafId: undefined, rafView: undefined, pendingPreview: undefined, lastPreview: undefined
+    }
     activeDragRef.current = drag
+    const scheduleFrame = (view: Window & typeof globalThis) => {
+      if (typeof view.requestAnimationFrame !== 'function') return
+      drag.rafView = view
+      drag.rafId = view.requestAnimationFrame(() => {
+        drag.rafId = undefined
+        if (!mountedRef.current || drag.aborted || activeDragRef.current !== drag) return
+        const queued = drag.pendingPreview
+        drag.pendingPreview = undefined
+        if (queued !== undefined && queued !== drag.lastPreview) {
+          drag.previewed = true
+          drag.lastPreview = queued
+          onDragPreviewRef.current?.(queued)
+          scheduleFrame(view)
+        }
+      })
+    }
     const started = followPointerDrag(
       event.currentTarget,
       event.pointerId,
@@ -112,11 +144,19 @@ export function SplitSash({
         const next = clampSplitWidth(raw, bounds, splitWidth)
         if (next !== startWidth) moved = true
         latest = next
-        drag.previewed = true
-        onDragPreviewRef.current?.(next)
+        if (drag.rafId === undefined) {
+          if (next === drag.lastPreview) return
+          drag.previewed = true
+          drag.lastPreview = next
+          onDragPreviewRef.current?.(next)
+          scheduleFrame(windowOf(target))
+        } else {
+          drag.pendingPreview = next
+        }
       },
       ended => {
         if (!mountedRef.current || drag.aborted || activeDragRef.current !== drag) return
+        cancelPreviewFrame(drag)
         activeDragRef.current = undefined
         setDragging(false)
         const cancelled = revertOnCancelRef.current && (ended.type === 'pointercancel' || ended.type === 'lostpointercapture')

@@ -15,12 +15,16 @@ internal static class DefinitionNames
 {
     internal const int MaxCandidates = 8;
 
-    internal static DefinitionLookup? Find(string text, LanguagePosition position)
+    internal static DefinitionLookup? Find(string text, LanguagePosition position, CancellationToken cancellationToken = default) =>
+        FindAsync(text, position, cancellationToken).GetAwaiter().GetResult();
+
+    internal static async Task<DefinitionLookup?> FindAsync(string text, LanguagePosition position, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var offset = TsqlLanguageService.CompletionOffset(text, position);
         if (offset < 0) return null;
         var parser = new TSql180Parser(initialQuotedIdentifiers: true);
-        var tokens = parser.GetTokenStream(new StringReader(text), out _);
+        var tokens = parser.GetTokenStream(new StringReader(text), out var allLexErrors);
         if (tokens.Count > 1_000_000) return null;
         var at = TokenAt(tokens, offset);
         if (at < 0) return null;
@@ -70,7 +74,7 @@ internal static class DefinitionNames
         for (var index = 0; index < first; index++)
             if (tokens[index].TokenType == TSqlTokenType.Use && Ahead(index) is var database && Name(database) && !Is(Ahead(database), TSqlTokenType.LeftParenthesis)
                 && Unquote(tokens[database]) is { Length: > 0 and <= 128 } named) use = named;
-        var scope = Scope.Read(text, tokens, offset);
+        var scope = await Scope.ReadAsync(text, tokens, allLexErrors.Count == 0, offset, cancellationToken);
         if (parts.Count == 4 && (!scope.Column || call)) return null;
         var candidates = new List<DefinitionName>();
         void Add(DefinitionName? name)
@@ -218,8 +222,9 @@ internal static class DefinitionNames
 
         public bool Knows(string name, out DefinitionName? target) => aliases.TryGetValue(name, out target);
 
-        public static Scope Read(string text, IList<TSqlParserToken> tokens, int offset)
+        public static async Task<Scope> ReadAsync(string text, IList<TSqlParserToken> tokens, bool canReuseTokens, int offset, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             // Only the caret's batch: an unfinished statement in another batch must not hide this one's aliases.
             var from = 0;
             var to = text.Length;
@@ -235,7 +240,7 @@ internal static class DefinitionNames
                 if (count < tokens.Count && tokens[count].TokenType == TSqlTokenType.Integer) after = tokens[count].Offset + tokens[count].Text.Length;
                 if (after <= offset) from = after;
             }
-            if (Parse(text[from..to], offset - from) is { } whole) return whole;
+            if (await ParseSpanAsync(text, tokens, canReuseTokens, from, to, offset, cancellationToken) is { } whole) return whole;
             // A batch that does not parse (a half-typed statement before or after this one, or one too long) may still hold a
             // caret statement that does. Statements start after a semicolon or at a statement keyword outside parentheses; the
             // widest span of up to four statements around the caret that parses wins (keywords like SET or WITH also occur
@@ -245,6 +250,7 @@ internal static class DefinitionNames
             List<(int From, int To)> tried = [(from, to)];
             foreach (var lines in (bool[])[false, true])
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 List<int> bounds = [from];
                 var depth = 0;
                 var lineStart = true;
@@ -270,8 +276,9 @@ internal static class DefinitionNames
                         if (!tried.Contains((bounds[left], bounds[right]))) spans.Add((bounds[left], bounds[right]));
                 foreach (var span in spans.OrderByDescending(span => span.To - span.From))
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     tried.Add(span);
-                    if (Parse(text[span.From..span.To], offset - span.From) is { } scope) return scope;
+                    if (await ParseSpanAsync(text, tokens, canReuseTokens, span.From, span.To, offset, cancellationToken) is { } scope) return scope;
                 }
             }
             return None;
@@ -285,18 +292,65 @@ internal static class DefinitionNames
             TSqlTokenType.Print, TSqlTokenType.Return
         ];
 
-        private static Scope? Parse(string batch, int offset)
+        private static IList<TSqlParserToken>? TrySliceTokens(IList<TSqlParserToken> allTokens, int from, int to)
         {
+            if (from == 0 && to == (allTokens.Count > 0 ? allTokens[^1].Offset + (allTokens[^1].Text?.Length ?? 0) : 0))
+                return allTokens;
+            var lo = 0;
+            var hi = allTokens.Count;
+            while (lo < hi)
+            {
+                var mid = lo + ((hi - lo) >> 1);
+                var candidate = allTokens[mid];
+                if (candidate.TokenType == TSqlTokenType.EndOfFile) { hi = mid; continue; }
+                var candidateEnd = candidate.Offset + (candidate.Text?.Length ?? 0);
+                if (candidateEnd <= from) lo = mid + 1;
+                else hi = mid;
+            }
+            var slice = new List<TSqlParserToken>();
+            for (var i = lo; i < allTokens.Count; i++)
+            {
+                var tok = allTokens[i];
+                if (tok.TokenType == TSqlTokenType.EndOfFile) break;
+                var end = tok.Offset + (tok.Text?.Length ?? 0);
+                if (tok.Offset >= to) break;
+                // A non-whitespace token straddling the boundary needs re-lexing on the exact substring.
+                if (tok.Offset < from || end > to)
+                {
+                    if (tok.TokenType == TSqlTokenType.WhiteSpace) continue;
+                    return null;
+                }
+                slice.Add(tok);
+            }
+            slice.Add(new TSqlParserToken(TSqlTokenType.EndOfFile, to, "", 1, 1));
+            return slice;
+        }
+
+        private static async Task<Scope?> ParseSpanAsync(string text, IList<TSqlParserToken> allTokens, bool canReuseTokens, int from, int to, int globalOffset, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             var parser = new TSql180Parser(initialQuotedIdentifiers: true);
-            var batchTokens = parser.GetTokenStream(new StringReader(batch), out var errors);
-            if (errors.Count != 0 || !TsqlLanguageService.BoundedCompletionSyntax(batchTokens)) return null;
-            var (fragment, parseErrors) = TsqlScopeReader.RunOnParseThread(() =>
+            IList<TSqlParserToken> batchTokens;
+            int caretOffset;
+            if (canReuseTokens && TrySliceTokens(allTokens, from, to) is { } sliced)
+            {
+                batchTokens = sliced;
+                caretOffset = globalOffset;
+            }
+            else
+            {
+                batchTokens = parser.GetTokenStream(new StringReader(text[from..to]), out var errors);
+                if (errors.Count != 0) return null;
+                caretOffset = globalOffset - from;
+            }
+            if (!TsqlLanguageService.BoundedCompletionSyntax(batchTokens)) return null;
+            var (fragment, parseErrors) = await TsqlScopeReader.RunOnParseThreadAsync(() =>
             {
                 var parsed = parser.Parse(batchTokens, out var pe);
                 return (parsed, pe);
-            }, CancellationToken.None);
+            }, cancellationToken);
             if (parseErrors.Count != 0) return null;
-            var visitor = new CaretVisitor(offset);
+            var visitor = new CaretVisitor(caretOffset);
             fragment.Accept(visitor);
             var scope = new Scope { Parsed = true, Column = visitor.Column is not null, Star = visitor.Star, TableFunction = visitor.TableFunction || visitor.TableName is not null };
             if (visitor.Statement is null) return scope;

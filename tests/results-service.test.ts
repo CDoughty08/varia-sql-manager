@@ -1897,6 +1897,37 @@ describe('results service filters', () => {
     expect(service.sortOf('t1', keyAt(service, 't1', 0))?.filters.at(-1)?.label).toBe('Duplicates in Id')
   })
 
+  it('replaces an existing header-funnel groups filter on the same column for in, notIn, and notNull selection filters, but keeps it for between', async () => {
+    const { service, handle, select } = filtered()
+    const key = keyAt(service, 't1', 0)
+    handle.sort.mockImplementation(async (_keys, o) => resolvedView(handle, 1, (o?.filters ?? []).map((filter): ResolvedViewFilter =>
+      filter.op === 'groups' ? { ...filter, keep: true, values: 1, nulls: false, digest: 'a'.repeat(32) }
+        : filter.op === 'duplicates' || filter.op === 'keepRows' || filter.op === 'kind' ? filter as ResolvedViewFilter
+          : { op: filter.op, column: filter.column, rows: 'rows' in filter ? filter.rows : [0], nulls: 'nulls' in filter ? !!filter.nulls : false })))
+    for (const kind of ['in', 'notIn', 'notNull'] as const) {
+      const list = await handle.distinct(1)
+      service.applyColumnFilter('t1', key, 1, { kind: 'list', list })
+      await settle()
+      expect(service.sortOf('t1', key)?.filters.map(item => item.filter.op)).toEqual(['groups'])
+      select([{ top: 0, bottom: 0, left: 1, right: 1 }])
+      expect(service.filterSelection('t1', key, kind)).toBe(true)
+      await settle()
+      expect(service.sortOf('t1', key)?.filters.map(item => item.filter.op)).toEqual([kind === 'notNull' ? 'notIn' : kind])
+      expect(list.close).toHaveBeenCalledTimes(1)
+      service.clearFilters('t1', key)
+      await settle()
+    }
+    // Between is a separate range family and coexists with a groups filter on the same column.
+    const list = await handle.distinct(1)
+    service.applyColumnFilter('t1', key, 1, { kind: 'list', list })
+    await settle()
+    select([{ top: 0, bottom: 2, left: 1, right: 1 }])
+    expect(service.filterSelection('t1', key, 'between')).toBe(true)
+    await settle()
+    expect(service.sortOf('t1', key)?.filters.map(item => item.filter.op)).toEqual(['groups', 'between'])
+    expect(list.close).not.toHaveBeenCalled()
+  })
+
   it('filters a selection across columns by each column\'s selected cells, contiguous or not, and replaces only those columns\' filters', async () => {
     const { service, handle, select } = filtered()
     const key = keyAt(service, 't1', 0)

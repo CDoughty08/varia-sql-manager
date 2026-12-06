@@ -150,13 +150,16 @@ internal sealed partial class ObjectSearchService
     private void StartSweep(string connectionId, State state, IBigQueryIndexSource source)
     {
         CancellationTokenSource sweep;
+        CancellationToken stop;
         lock (state.Gate)
         {
             if (state.Sweep is not null || state.Closed) return;
             state.Sweep = sweep = new CancellationTokenSource();
+            stop = sweep.Token;
         }
         Interlocked.Increment(ref sweepStarts);
-        _ = Task.Run(() => SweepAsync(connectionId, state, source, sweep.Token));
+        Interlocked.Increment(ref sweeps);
+        _ = Task.Run(() => SweepAsync(connectionId, state, source, sweep, stop));
     }
 
     /// <summary>Stops a connection's background re-read (its connection closed, or the backend stops).</summary>
@@ -165,16 +168,15 @@ internal sealed partial class ObjectSearchService
         CancellationTokenSource? sweep;
         lock (state.Gate) { sweep = state.Sweep; state.Sweep = null; }
         if (sweep is null) return;
+        // Cancel only; SweepAsync owns disposal in its finally block once nothing uses its token.
         try { sweep.Cancel(); } catch (ObjectDisposedException) { }
-        sweep.Dispose();
     }
 
     /// <summary>The background re-read (see the class): until the connection closes, picks the held dataset whose details are
     /// oldest, and when they are older than <see cref="SweepAfter"/> gets its objects' details again one at a time, then holds what
     /// changed (<see cref="Apply"/>). A dataset is dropped from a pass when a build or check starts, and tried again after it.</summary>
-    private async Task SweepAsync(string connectionId, State state, IBigQueryIndexSource source, CancellationToken stop)
+    private async Task SweepAsync(string connectionId, State state, IBigQueryIndexSource source, CancellationTokenSource sweep, CancellationToken stop)
     {
-        Interlocked.Increment(ref sweeps);
         try
         {
             while (!stop.IsCancellationRequested)
@@ -191,7 +193,12 @@ internal sealed partial class ObjectSearchService
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         catch (RequestException error) when (error.Code == "NOT_CONNECTED") { }
-        finally { Interlocked.Decrement(ref sweeps); }
+        finally
+        {
+            lock (state.Gate) { if (ReferenceEquals(state.Sweep, sweep)) state.Sweep = null; }
+            sweep.Dispose();
+            Interlocked.Decrement(ref sweeps);
+        }
     }
 
     /// <summary>The held dataset whose details are oldest when it is due, else how long to wait before looking again.</summary>

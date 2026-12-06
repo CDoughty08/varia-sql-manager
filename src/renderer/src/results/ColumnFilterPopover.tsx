@@ -180,9 +180,9 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
     }
   }, [source, column, setTicks])
 
-  // A search narrows the list in the backend once typing pauses.
+  // A search narrows the list in the backend once typing pauses; spaces are preserved for char(N) and padded text.
   useEffect(() => {
-    const text = search.trim().slice(0, wire.search.maxText)
+    const text = search.slice(0, wire.search.maxText)
     if (!text) { setNeedle(''); return }
     const timer = setTimeout(() => setNeedle(text), searchPauseMs)
     return () => clearTimeout(timer)
@@ -320,10 +320,11 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
   /** Sends a tick after those before it; a failure reads the list again, which carries the snapshot's true ticks. */
   const send = useCallback((tick: Omit<ResultsDistinctTickParams, 'resultId' | 'snapshotId'>, reread = false) => {
     if (!list) return
-    epoch.current++
+    const myEpoch = ++epoch.current
     setTicking(value => value + 1)
     chain.current = chain.current.then(() => list.tick(tick)).then(answer => {
-      setTicks({ checked: answer.checked, nullChecked: answer.nullsChecked })
+      // Only the latest queued tick updates the shown count, so a two-step "Tick only…" never flashes "0 ticked" in between.
+      if (epoch.current === myEpoch) setTicks({ checked: answer.checked, nullChecked: answer.nullsChecked })
       // A toggle over rows not read decided in the backend: the rows shown are read again with their ticks.
       if (reread) { blocks.current = new Map(); setVersion(value => value + 1) }
     }, (failure: unknown) => {
@@ -354,7 +355,7 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
   }
   /** Ticks or unticks the selected rows (the active row when none is), or, with `checked` undefined, toggles them as Space
    *  does: all ticked when any is unticked, else all unticked. Rows not read decide in the backend (`toggle`). */
-  const tickSelection = (checked: boolean | undefined) => {
+  const tickSelection = (checked: boolean | undefined, only = false) => {
     if (!listing || !summary || listRows === 0) return
     const chosen = selection.length ? selection : selectRange(active, active)
     const { nulls, ranges } = selectionTicks(chosen, nullRows)
@@ -384,7 +385,10 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
     patch((_, row) => isSelected(chosen, row) ? set : undefined)
     // The note's count moves at once when every selected value was read; otherwise the answer sets it.
     const now = ticksNow.current
-    setTicks({ checked: allSeen ? now.checked + (set ? seen - seenTicked : -seenTicked) : now.checked, nullChecked: nulls ? set : now.nullChecked })
+    setTicks({
+      checked: allSeen ? (only ? seen : now.checked + (set ? seen - seenTicked : -seenTicked)) : now.checked,
+      nullChecked: nulls ? set : only ? false : now.nullChecked
+    })
     if (ranges.length) send({ checked: set, ...where, ranges, ...nulls ? { nulls: set } : {} })
     else if (nulls) send({ checked: set, nulls: set })
   }
@@ -398,19 +402,30 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
       setTicks({ checked: summary.distinct - now.checked, nullChecked: hasNull ? !now.nullChecked : now.nullChecked })
       return send({ checked: true, invert: true, ...hasNull ? { nulls: !now.nullChecked } : {} })
     }
-    const everything = (checked: boolean) => {
+    const everything = (checked: boolean, quiet = false) => {
       patch(() => checked)
-      setTicks({ checked: checked ? summary.distinct : 0, nullChecked: hasNull ? checked : ticksNow.current.nullChecked })
+      if (!quiet) setTicks({ checked: checked ? summary.distinct : 0, nullChecked: hasNull ? checked : ticksNow.current.nullChecked })
       send({ checked, all: true, ...hasNull ? { nulls: checked } : {} })
     }
     if (action.kind === 'all') return everything(action.checked)
-    if (action.only) everything(false)
-    if (action.kind === 'selected') return tickSelection(action.checked)
-    if (!needle) return
-    patch(() => action.checked)
-    // After unticking everything, the matches are exactly what is ticked; otherwise the answer sets the count.
-    setTicks({ checked: action.only && total !== undefined ? total : ticksNow.current.checked, nullChecked: showNull ? action.checked : ticksNow.current.nullChecked })
-    send({ checked: action.checked, all: true, search: needle, ...showNull ? { nulls: action.checked } : {} })
+    if (action.kind === 'selected') {
+      if (action.only) everything(false, true)
+      return tickSelection(action.checked, action.only)
+    }
+    // Act on the search box's current text even before the 200 ms debounce fires, flushing `needle` in step.
+    const query = search.slice(0, wire.search.maxText)
+    if (!query) return
+    const freshQuery = query !== needle
+    if (freshQuery) setNeedle(query)
+    const matchesNull = hasNull && nullText.toLowerCase().includes(query.toLowerCase())
+    if (action.only) everything(false, true)
+    if (!freshQuery) patch(() => action.checked)
+    // After unticking everything, the matches are exactly what is ticked; when the query just changed or its total is pending, wait for the backend's answer.
+    setTicks({
+      checked: action.only && !freshQuery && total !== undefined ? total : ticksNow.current.checked,
+      nullChecked: matchesNull ? action.checked : action.only ? false : ticksNow.current.nullChecked
+    })
+    send({ checked: action.checked, all: true, search: query, ...matchesNull ? { nulls: action.checked } : {} })
   }
 
   // Equals and Between choose among the values in value order, the first window of a search's matches.
@@ -630,7 +645,9 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
   const clickToggle = useCallback((value: DistinctValue, event: GestureEvent) => { if (plainClick(event)) toggle(value) }, [plainClick, toggle])
 
   // The action list: by context (checklistActions), one highlighted action that Enter or Space runs.
-  const matches = needle ? (total ?? 0) + nullRows : undefined
+  // Drive the Matches group from live `search` so users can act before the 200 ms debounce fires, without stale counts.
+  const liveQuery = search.slice(0, wire.search.maxText)
+  const matches: number | 'pending' | undefined = !liveQuery ? undefined : liveQuery === needle && total !== undefined ? total + nullRows : 'pending'
   const everyValue = summary ? summary.distinct + (summary.nulls > 0 ? 1 : 0) : 0
   const actionGroups = checklistActions({ selected: selectedCount(selection), matches, total: everyValue })
   const actionList = actionGroups.flatMap(group => group.actions)

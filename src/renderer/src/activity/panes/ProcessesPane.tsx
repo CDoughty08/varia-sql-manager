@@ -50,6 +50,7 @@ export default function ProcessesPane({ state, handle, snapshot, facts, labelled
   const waiting = paneWaiting(snapshot, probe)
   // A draft in the filter box counts for Clear filters, so its click is not lost to the blur that commits the draft.
   const [drafting, setDrafting] = useState(false)
+  const [clearSeq, setClearSeq] = useState(0)
   // Find in Results (Ctrl+F) in the grid moves to the filter box: a live view has no Find of its own.
   const tools = useRef<HTMLDivElement>(null)
   const find = () => { const box = tools.current?.querySelector<HTMLInputElement>('input[type="search"]'); box?.focus(); box?.select() }
@@ -77,8 +78,10 @@ export default function ProcessesPane({ state, handle, snapshot, facts, labelled
         <Chip label={sessionToggles.showSystem.label} title={sessionToggles.showSystem.note} pressed={filter.showSystem} onToggle={() => set({ showSystem: !filter.showSystem })} />
         <Chip label={sessionToggles.showVaria.label} title={sessionToggles.showVaria.note} pressed={filter.showVaria} onToggle={() => set({ showVaria: !filter.showVaria })} />
       </ChipGroup>
-      <FilterBox id={state.id} value={filter.text} onCommit={text => set({ text })} onDraft={setDrafting} />
-      <button type="button" className="activity-tool icon-only" disabled={activeFilters(filter) === 0 && !drafting} onClick={() => activity.clearProcessesFilter(state.id)}
+      <FilterBox id={state.id} value={filter.text} clearSeq={clearSeq} onCommit={text => set({ text })} onDraft={setDrafting} />
+      <button type="button" className="activity-tool icon-only" disabled={activeFilters(filter) === 0 && !drafting}
+        onMouseDown={event => event.preventDefault()}
+        onClick={() => { setClearSeq(seq => seq + 1); activity.clearProcessesFilter(state.id) }}
         aria-label="Clear filters" title="Clear filters: the view, the filter box and the column filters">
         <Icon name="clear-all" />
       </button>
@@ -93,11 +96,11 @@ export default function ProcessesPane({ state, handle, snapshot, facts, labelled
 }
 
 /** The filter box: sent when typing pauses, on Enter, or when it loses focus; Escape puts back what was sent. */
-function FilterBox({ id, value, onCommit, onDraft }: { readonly id: string; readonly value: string; readonly onCommit: (text: string) => void; readonly onDraft: (drafting: boolean) => void }) {
+function FilterBox({ id, value, clearSeq, onCommit, onDraft }: { readonly id: string; readonly value: string; readonly clearSeq: number; readonly onCommit: (text: string) => void; readonly onDraft: (drafting: boolean) => void }) {
   const [draft, setDraft] = useState(value)
   const commit = useRef(onCommit)
   commit.current = onCommit
-  useEffect(() => setDraft(value), [value])
+  useEffect(() => setDraft(value), [value, clearSeq])
   useEffect(() => onDraft(draft !== value), [draft, value, onDraft])
   // Typing settles before a filter goes out, so each keystroke is not a live.update of its own.
   useEffect(() => {

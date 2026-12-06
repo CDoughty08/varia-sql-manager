@@ -508,4 +508,15 @@ describe('layout preferences and files', () => {
     await expect(store.save(emptyLayoutState())).rejects.toThrow()
     expect(await readdir(directory)).toEqual([])
   })
+  it('serializes concurrent load() calls and saves on a corrupt file without ENOENT or clobbering the new write', async () => {
+    const path = join(directory, 'preferences.json')
+    await writeFile(path, '{unfinished')
+    const store = new LayoutStore(path)
+    const next = { version: 3 as const, current: fixture(), saved: [{ id: crypto.randomUUID(), name: 'Kept', layout: fixture() }] }
+    const [first, second] = await Promise.all([store.load(), store.load(), store.save(next)])
+    expect(first.warning).toContain('preserved')
+    expect(second.warning).toBeUndefined()
+    expect((await store.load()).state).toEqual(next)
+    expect((await readdir(directory)).filter(name => name.includes('.invalid-'))).toHaveLength(1)
+  })
 })

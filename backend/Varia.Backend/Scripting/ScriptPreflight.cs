@@ -334,8 +334,8 @@ internal static partial class ScriptPreflight
         return new Row(values);
     }
 
-    private static TypeRow TypeOf(Row row) => new(row.Text("type_name") ?? "", row.Text("type_schema"), row.Bool("is_user_defined"), row.Int("max_length"), row.Int("type_precision"),
-        row.Int("type_scale"), row.Text("xml_schema"), row.Text("xml_collection"), row.Long("vector_size") is { } size ? (int)size : null, row.Bool("is_cursor_ref"));
+    private static TypeRow TypeOf(Row row) => new(row.Name("type_name"), row.NameOrNull("type_schema"), row.Bool("is_user_defined"), row.Int("max_length"), row.Int("type_precision"),
+        row.Int("type_scale"), row.NameOrNull("xml_schema"), row.NameOrNull("xml_collection"), row.Long("vector_size") is { } size ? (int)size : null, row.Bool("is_cursor_ref"));
 
     /// <summary>A column of the rowset; names keep their spaces (Text trims, which a name must not lose).</summary>
     public static ColumnRow Column(Row row) => new(row.Name("column_name"), TypeOf(row), row.Bool("is_identity"), row.Bool("is_computed"), row.Bool("is_sparse"),
@@ -361,6 +361,8 @@ internal static partial class ScriptPreflight
         public string? Text(string name) => values.TryGetValue(name, out var value) && value is not null ? Convert.ToString(value, CultureInfo.InvariantCulture)?.Trim() : null;
         /// <summary>An identifier exactly as stored ('' when absent).</summary>
         public string Name(string name) => values.TryGetValue(name, out var value) && value is string text ? text : "";
+        /// <summary>An optional identifier exactly as stored (null when absent or DBNull).</summary>
+        public string? NameOrNull(string name) => values.TryGetValue(name, out var value) && value is string text ? text : null;
         public bool Has(string name) => values.ContainsKey(name);
         /// <summary>The value as read, or null.</summary>
         public object? Raw(string name) => values.TryGetValue(name, out var value) ? value : null;
@@ -412,9 +414,9 @@ internal static partial class ScriptPreflight
         // A rowset that reached its TOP read one row past its limit.
         if (rowset != RowsetKind.None && rows!.Count >= Take(rowset, catalog)) return new(null, ScriptingErrors.Create(catalog, "TOO_LARGE", subject), []);
         var resolved = new ResolvedTarget(target, database, kind, subtype, catalogRow, subject, target.Parent?.Kind switch { "table" => "Table", "view" => "View", _ => null },
-            row.Text("column_name"), sqlModule, encrypted, visible, bytes, row.Has("can_view_definition") ? row.Bool("can_view_definition") : null, row.Text("object_type"),
+            row.NameOrNull("column_name"), sqlModule, encrypted, visible, bytes, row.Has("can_view_definition") ? row.Bool("can_view_definition") : null, row.Text("object_type"),
             rowset == RowsetKind.Columns ? [.. rows!.Select(Column)] : null, rowset == RowsetKind.Parameters ? [.. rows!.Select(Parameter)] : null,
-            row.Has("credential_identity") ? row.Name("credential_identity") : null, row.Has("provider_name") ? row.Text("provider_name") : null,
+            row.Has("credential_identity") ? row.Name("credential_identity") : null, row.Has("provider_name") ? row.NameOrNull("provider_name") : null,
             row.Has("category_id") ? row.Int("category_id") : null, row.Has("sees_proxies") ? row.Bool("sees_proxies") : null);
         // SMO reads a module's definition for every verb that writes its body.
         if (sqlModule && verb.Verb is ScriptVerb.Create or ScriptVerb.Alter or ScriptVerb.CreateOrAlter or ScriptVerb.DropAndCreate)

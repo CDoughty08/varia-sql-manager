@@ -122,9 +122,9 @@ export function truncationText(o: { truncated?: string; rowsStored: number; rows
  *  default), reached as they asked, so its strip only says so and the toolbar's Cancel stays where it always is. */
 export const stopsQuery = (truncated: string | undefined) => truncated === 'queryBudget' || truncated === 'globalBudget' || truncated === 'systemMemory'
 
-/** The sort's keys and filters as a string: a new order or other rows put the grid back at its first row; the same view
- *  built again (once every row is in) keeps its place. */
-const keysOf = (sort: GridSort | undefined) => (sort?.keys.map(key => `${key.column}${key.descending ? 'd' : 'a'}`).join(',') ?? '') + '|' + JSON.stringify(sort?.filters.map(item => item.filter) ?? [])
+/** The sort's keys and filters as a string: a new order, text sort mode or other rows put the grid back at its first row;
+ *  the same view built again (once every row is in) keeps its place. */
+export const keysOf = (sort: GridSort | undefined) => (sort?.keys.map(key => `${key.column}${key.descending ? 'd' : 'a'}${key.mode}`).join(',') ?? '') + '|' + JSON.stringify(sort?.filters.map(item => item.filter) ?? [])
 
 /**
  * A query's result set in the results grid (GridShell): the set's handle and its sorted views, ResultsService's sort and
@@ -199,7 +199,7 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
       ...now.turnedView ? { transposed: true, ...now.headerColumn === undefined ? {} : { headerColumn: now.headerColumn } } : {},
       ...compared ? { diffSides: diffSidesOf(compared, results.getSnapshot()[tabId]?.sets ?? []), diffChanged: compared.columnChanges.map(column => column.changed > 0), diffKeys: diffKeyFlags(compared.match, entry.descriptor.columns.slice(0, visibleColumnCount(entry.descriptor)).map(column => column.name)) } : {},
       onSelection: selection => {
-        const current = entry.handle.getSnapshot()
+        const current = shownRef.current.handle.getSnapshot()
         results.announceSelection(tabId, describeSelection(selection, current.rowsAvailable, visibleColumnCount(entry.descriptor)))
         results.selectionChanged()
       },

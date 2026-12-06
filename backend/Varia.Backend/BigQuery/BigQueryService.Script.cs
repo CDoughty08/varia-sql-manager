@@ -121,14 +121,17 @@ internal sealed partial class BigQueryService
     /// including one that ends while jobs.insert is in flight, since the job id is Varia's own.</summary>
     async Task<string?> DdlAsync(BigQueryConnection connection, string sql, string name, string dataset, string project, long? cap, CancellationToken token)
     {
+        using var lease = connection.Lease() ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
         var location = connection.DatasetLocations.TryGetValue(project + ":" + dataset, out var known) ? known
             : await MetadataAsync(connection, BqMethod.DatasetsGet, t => DatasetLocationAsync(connection.Client, project, dataset, t), token);
         connection.DatasetLocations[project + ":" + dataset] = location;
         var request = CreateJob(connection, sql, name, location, cap, dryRun: false);
         var reference = request.JobReference;
+        var sent = false;
         var read = false;
         try
         {
+            sent = true;
             var job = await InsertJobAsync(connection, request, null, token);
             if (BigQueryJobException.Of(job) is { } refused) { read = true; throw refused; }
             reference = job.JobReference ?? reference;
@@ -145,21 +148,32 @@ internal sealed partial class BigQueryService
         }
         finally
         {
-            if (!read) _ = CancelDdlAsync(connection, reference);
+            if (sent && !read) _ = CancelDdlAsync(connection, reference);
         }
     }
 
-    /// <summary>Cancels a CREATE query its budget or Stop abandoned, so it bills nothing more; failures are ignored.</summary>
-    async Task CancelDdlAsync(BigQueryConnection connection, JobReference reference)
+    /// <summary>Cancels a CREATE or bulk-index query its budget, Stop or Disconnect abandoned, so it bills nothing more.
+    /// Leases the client synchronously before launching the background cancel so a Disconnect cannot dispose the client
+    /// before jobs.cancel reaches BigQuery; failures are ignored.</summary>
+    Task CancelDdlAsync(BigQueryConnection connection, JobReference reference)
     {
-        try
+        var lease = connection.Lease();
+        if (lease is null) return Task.CompletedTask;
+        return Task.Run(async () =>
         {
-            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            var call = connection.Client.Service.Jobs.Cancel(reference.ProjectId, reference.JobId);
-            call.Location = reference.Location;
-            await call.ExecuteAsync(limit.Token);
-        }
-        catch (Exception) { }
+            using (lease)
+            {
+                try
+                {
+                    using var limit = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token);
+                    limit.CancelAfter(TimeSpan.FromSeconds(10));
+                    var call = connection.Client.Service.Jobs.Cancel(reference.ProjectId, reference.JobId);
+                    call.Location = reference.Location;
+                    await ReadAsync(t => call.ExecuteAsync(t), limit.Token);
+                }
+                catch (Exception) { }
+            }
+        });
     }
 
     async Task<string?> RoutineDropAsync(BigQueryConnection connection, string project, string dataset, string name, CancellationToken token)

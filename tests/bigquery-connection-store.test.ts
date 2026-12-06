@@ -560,4 +560,25 @@ describe('Connection library and history across both engines', () => {
     expect(profiles.some(profile => profile.options.project === 'proj-0')).toBe(true)
     expect(profiles.some(profile => profile.options.project === 'proj-1')).toBe(false)
   })
+
+  it('refuses planted keyPath, keptKeyFiles and confirmedSources when pathsRefused is enabled (packaged smoke)', async () => {
+    const directory = await folder(), path = join(directory, 'bigquery-connections.json')
+    const keyFile = '6f0c2b8e-4d1a-4c3b-9e2f-1a2b3c4d5e6f', keptRef = '7f0c2b8e-4d1a-4c3b-9e2f-1a2b3c4d5e6f'
+    const secretKey = join(directory, 'secret.json'), tokenFile = join(directory, 'token.txt')
+    await writeFile(path, JSON.stringify({
+      version: 1,
+      profiles: [{ id: '8f0c2b8e-4d1a-4c3b-9e2f-1a2b3c4d5e6f', options: { provider: 'bigquery', project: 'varia-alpha', authentication: 'externalAccount', keyFile }, favorite: false, keyPath: secretKey }],
+      keptKeyFiles: [{ reference: keptRef, keyPath: secretKey }],
+      confirmedSources: [{ keyPath: secretKey, source: tokenFile }]
+    }))
+    const keyFiles = new BigQueryKeyFiles()
+    const store = new BigQueryConnectionStore(path, keyFiles, () => new Date(), { pathsRefused: true })
+    const loaded = await store.load()
+    expect(keyFiles.path(keyFile)).toBeUndefined()
+    expect(keyFiles.path(keptRef)).toBeUndefined()
+    expect(loaded.library.profiles[0]?.keyPath).toBeUndefined()
+    expect(loaded.library.keptKeyFiles).toBeUndefined()
+    expect(loaded.library.confirmedSources).toBeUndefined()
+    expect(await store.sourceConfirmed(secretKey, tokenFile)).toBe(false)
+  })
 })

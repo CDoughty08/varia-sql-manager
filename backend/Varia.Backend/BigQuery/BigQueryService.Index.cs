@@ -101,73 +101,131 @@ internal sealed partial class BigQueryService : IBigQueryIndexSource
     async Task<BigQueryListing> IBigQueryIndexSource.ObjectsAsync(string connectionId, string project, string dataset, CancellationToken token)
     {
         var connection = Connection(connectionId);
+        using var acquireGate = new SemaphoreSlim(1, 1);
         var large = false;
-        try { return await ObjectsAsync(connection, project, dataset, token, async () => { if (!large) { await LargeListings.WaitAsync(token); large = true; } }); }
-        finally { if (large) LargeListings.Release(); }
-    }
-
-    async Task<BigQueryListing> ObjectsAsync(BigQueryConnection connection, string project, string dataset, CancellationToken token, Func<Task> morePages)
-    {
-        var tables = new List<TableList.TablesData>();
-        var routines = new List<Routine>();
-        var models = new List<Model>();
-        var cut = false;
-        string? pageToken = null;
-        for (var page = 0; ; page++)
+        async Task EnsureLargeAsync(CancellationToken ct)
         {
-            if (page == BigQueryIndexLimits.ListPages) { cut = true; break; }
-            if (page > 0) await morePages();
-            var list = await IndexCallAsync(connection, BqMethod.TablesList, t =>
-            {
-                var call = connection.Client.Service.Tables.List(project, dataset);
-                call.MaxResults = ExplorerPageMax;
-                call.PageToken = pageToken;
-                return call.ExecuteAsync(t);
-            }, token);
-            tables.AddRange(list.Tables ?? []);
-            pageToken = list.NextPageToken is { Length: > 0 and <= BigQueryLimits.PageToken } next ? next : null;
-            if (pageToken is null) break;
-        }
-        pageToken = null;
-        for (var page = 0; ; page++)
-        {
-            if (page == BigQueryIndexLimits.ListPages) { cut = true; break; }
-            if (page > 0) await morePages();
-            ListRoutinesResponse list;
+            if (Volatile.Read(ref large)) return;
+            await acquireGate.WaitAsync(ct);
             try
             {
-                list = await IndexCallAsync(connection, BqMethod.RoutinesList, t =>
-                {
-                    var call = connection.Client.Service.Routines.List(project, dataset);
-                    call.MaxResults = ExplorerPageMax;
-                    call.PageToken = pageToken;
-                    return call.ExecuteAsync(t);
-                }, token);
+                if (Volatile.Read(ref large)) return;
+                await LargeListings.WaitAsync(ct);
+                Volatile.Write(ref large, true);
             }
-            // The emulator (unpackaged test builds only) has no routines.list: it answers 500 "unsupported", and its datasets have no
-            // routines, so its index lists none rather than skipping every dataset.
-            catch (Google.GoogleApiException error) when (environment.Emulator && page == 0 && error.Message.Contains("unsupported bigquery.routines.list", StringComparison.Ordinal)) { break; }
-            routines.AddRange(list.Routines ?? []);
-            pageToken = list.NextPageToken is { Length: > 0 and <= BigQueryLimits.PageToken } next ? next : null;
-            if (pageToken is null) break;
+            finally { acquireGate.Release(); }
         }
-        pageToken = null;
-        for (var page = 0; ; page++)
+        try { return await ObjectsAsync(connection, project, dataset, token, EnsureLargeAsync); }
+        finally { if (Volatile.Read(ref large)) LargeListings.Release(); }
+    }
+
+    async Task<BigQueryListing> ObjectsAsync(BigQueryConnection connection, string project, string dataset, CancellationToken token, Func<CancellationToken, Task> morePages)
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var ct = linked.Token;
+
+        async Task<(List<TableList.TablesData> Items, bool Cut)> ListTablesAsync()
         {
-            if (page == BigQueryIndexLimits.ListPages) { cut = true; break; }
-            if (page > 0) await morePages();
-            var list = await IndexCallAsync(connection, BqMethod.ModelsList, t =>
+            try
             {
-                var call = connection.Client.Service.Models.List(project, dataset);
-                call.MaxResults = ExplorerPageMax;
-                call.PageToken = pageToken;
-                return call.ExecuteAsync(t);
-            }, token);
-            models.AddRange(list.Models ?? []);
-            pageToken = list.NextPageToken is { Length: > 0 and <= BigQueryLimits.PageToken } next ? next : null;
-            if (pageToken is null) break;
+                var tables = new List<TableList.TablesData>();
+                string? pageToken = null;
+                for (var page = 0; ; page++)
+                {
+                    if (page == BigQueryIndexLimits.ListPages) return (tables, true);
+                    if (page > 0) await morePages(ct);
+                    var list = await IndexCallAsync(connection, BqMethod.TablesList, t =>
+                    {
+                        var call = connection.Client.Service.Tables.List(project, dataset);
+                        call.MaxResults = ExplorerPageMax;
+                        call.PageToken = pageToken;
+                        return call.ExecuteAsync(t);
+                    }, ct);
+                    tables.AddRange(list.Tables ?? []);
+                    pageToken = list.NextPageToken is { Length: > 0 and <= BigQueryLimits.PageToken } next ? next : null;
+                    if (pageToken is null) return (tables, false);
+                }
+            }
+            catch
+            {
+                linked.Cancel();
+                throw;
+            }
         }
-        return new(tables, routines, models, cut);
+
+        async Task<(List<Routine> Items, bool Cut)> ListRoutinesAsync()
+        {
+            try
+            {
+                var routines = new List<Routine>();
+                string? pageToken = null;
+                for (var page = 0; ; page++)
+                {
+                    if (page == BigQueryIndexLimits.ListPages) return (routines, true);
+                    if (page > 0) await morePages(ct);
+                    ListRoutinesResponse list;
+                    try
+                    {
+                        list = await IndexCallAsync(connection, BqMethod.RoutinesList, t =>
+                        {
+                            var call = connection.Client.Service.Routines.List(project, dataset);
+                            call.MaxResults = ExplorerPageMax;
+                            call.PageToken = pageToken;
+                            return call.ExecuteAsync(t);
+                        }, ct);
+                    }
+                    // The emulator (unpackaged test builds only) has no routines.list: it answers 500 "unsupported", and its datasets have no
+                    // routines, so its index lists none rather than skipping every dataset.
+                    catch (Google.GoogleApiException error) when (environment.Emulator && page == 0 && error.Message.Contains("unsupported bigquery.routines.list", StringComparison.Ordinal)) { return (routines, false); }
+                    routines.AddRange(list.Routines ?? []);
+                    pageToken = list.NextPageToken is { Length: > 0 and <= BigQueryLimits.PageToken } next ? next : null;
+                    if (pageToken is null) return (routines, false);
+                }
+            }
+            catch
+            {
+                linked.Cancel();
+                throw;
+            }
+        }
+
+        async Task<(List<Model> Items, bool Cut)> ListModelsAsync()
+        {
+            try
+            {
+                var models = new List<Model>();
+                string? pageToken = null;
+                for (var page = 0; ; page++)
+                {
+                    if (page == BigQueryIndexLimits.ListPages) return (models, true);
+                    if (page > 0) await morePages(ct);
+                    var list = await IndexCallAsync(connection, BqMethod.ModelsList, t =>
+                    {
+                        var call = connection.Client.Service.Models.List(project, dataset);
+                        call.MaxResults = ExplorerPageMax;
+                        call.PageToken = pageToken;
+                        return call.ExecuteAsync(t);
+                    }, ct);
+                    models.AddRange(list.Models ?? []);
+                    pageToken = list.NextPageToken is { Length: > 0 and <= BigQueryLimits.PageToken } next ? next : null;
+                    if (pageToken is null) return (models, false);
+                }
+            }
+            catch
+            {
+                linked.Cancel();
+                throw;
+            }
+        }
+
+        var tablesTask = ListTablesAsync();
+        var routinesTask = ListRoutinesAsync();
+        var modelsTask = ListModelsAsync();
+        await Task.WhenAll(tablesTask, routinesTask, modelsTask);
+        var (tables, tablesCut) = tablesTask.Result;
+        var (routines, routinesCut) = routinesTask.Result;
+        var (models, modelsCut) = modelsTask.Result;
+        return new(tables, routines, models, tablesCut || routinesCut || modelsCut);
     }
 
     Task<Table> IBigQueryIndexSource.TableAsync(string connectionId, string project, string dataset, string table, CancellationToken token)

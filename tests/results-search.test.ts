@@ -921,4 +921,52 @@ describe('both mode (column names and cell values)', () => {
     service.setMode('t1', 'values')
     expect(search().columns).toBe(0)
   })
+
+  it('searches columns mode synchronously on setText without the 200 ms debounce', () => {
+    const { service, set, show, search, searches } = fixture()
+    show([set(0, ['OrderId', 'CustomerName', 'OrderDate'], [])])
+    service.setMode('t1', 'columns')
+    // Without advancing timers (and with now=false), columns mode finishes immediately.
+    service.setText('t1', 'order')
+    expect(search()).toMatchObject({ mode: 'columns', status: 'done', total: 2, current: 0, columnHits: 2, columns: 3 })
+    expect([...search().marks.get('e1')!.columns!]).toEqual([1, 0, 1])
+    expect(searches).toHaveLength(0)
+    service.setText('t1', 'cust')
+    expect(search()).toMatchObject({ status: 'done', total: 1, current: 0 })
+    expect(search().marks.get('e1')!.currentColumn).toBe(1)
+  })
+
+  it('fetches across multiple runs in ensureRun until the active match lands in the held run', async () => {
+    const { service, searches, set, show, answerAll, settle, search } = fixture({ maxMatches: 2 })
+    // 10 matches across 10 rows -> 5 runs of 2 matches each: [0,2), [2,4), [4,6), [6,8), [8,10).
+    const matches: [number, number][] = Array.from({ length: 10 }, (_, i) => [i * 3, 0])
+    show([set(0, ['a'], matches, 40)])
+    service.setText('t1', 'x', true)
+    await answerAll()
+    expect(search()).toMatchObject({ total: 10, current: 0 })
+    // Rapidly step 5 times to match index 5 (row 15, inside run [4,6) — two runs past [0,2)).
+    for (let i = 0; i < 5; i++) service.step('t1', 1)
+    expect(search().current).toBe(5)
+    // First hop fetches [2,4), second hop fetches [4,6) containing local=5!
+    await answerAll()
+    expect(search().marks.get('e1')?.current).toEqual({ row: 15, column: 0 })
+    // Now step rapidly to match 8 (row 24, near the end) after jumping back to 0: should anchor from the end in 1 hop.
+    service.step('t1', 1) // 6
+    service.step('t1', 1) // 7
+    service.step('t1', 1) // 8
+    await answerAll()
+    expect(search().marks.get('e1')?.current).toEqual({ row: 24, column: 0 })
+    // Guard against stalled backend runs (empty matchRows): terminates cleanly without looping or wiping existing marks.
+    const g = set(0, ['a'], matches, 40)
+    show([g], 'q2')
+    await answerAll()
+    const beforeEmpty = search().marks.get('e1')?.cells
+    expect(beforeEmpty?.size).toBe(2)
+    ;(g.handle.search as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ rows: 40, total: 10, first: 0, matchRows: [], matchColumns: [], complete: true, approximate: false, matchedColumns: [] })
+    service.step('t1', 1)
+    service.step('t1', 1)
+    await settle()
+    expect(searches.length).toBe(0)
+    expect([...search().marks.get('e1')!.cells!]).toEqual([...beforeEmpty!])
+  })
 })

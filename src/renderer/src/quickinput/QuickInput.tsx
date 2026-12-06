@@ -37,23 +37,41 @@ function Highlighted({ text, ranges }: { text: string; ranges: readonly MatchRan
 const accessibleName = ({ item, group }: QuickInputRow): string => item.ariaLabel ?? [item.label, item.description, item.keybinding?.aria, group].filter(Boolean).join(', ')
 
 /** The quick input widget, rendered once at the root of the app; it shows whatever picker `QuickInputService` holds. */
+const liveAnchorDocument = (anchor: QuickInputView['anchor']): Document | undefined => {
+  if (!anchor || anchor.isConnected === false) return undefined
+  const doc = anchor.ownerDocument
+  if (!doc || !doc.defaultView || doc.defaultView.closed) return undefined
+  return doc
+}
+const isAnchorLiveOn = (anchor: QuickInputView['anchor'], surface: Document): anchor is NonNullable<QuickInputView['anchor']> =>
+  !!anchor && anchor.isConnected !== false && (!anchor.ownerDocument || liveAnchorDocument(anchor) === surface)
+
 export default function QuickInput() {
   const { quickInput } = useWorkbench()
   const view = useServiceSnapshot(quickInput)
-  // It opens in the window the user is in (a popout's, when F1 is pressed there) and stays there until it closes.
-  const surface = useMemo(() => view.visible ? windows.activeDocument() ?? document : undefined, [view.visible])
-  // Its popout closing takes it too: left open, it would hold the keyboard with nothing on screen.
+  const anchorDoc = liveAnchorDocument(view.anchor)
+  // Opens in the anchor's window (or the currently active window) and follows re-invocations across windows.
+  const surface = useMemo(
+    () => view.visible ? anchorDoc ?? windows.activeDocument() ?? document : undefined,
+    [view.visible, view.session, view.anchor, anchorDoc, view.input.version]
+  )
+  // Its popout closing takes it too, and focusing another workbench window dismisses a background picker.
   useEffect(() => {
     const owner = surface?.defaultView
-    if (!owner || owner === window) return
+    if (!owner) return
     const gone = () => quickInput.hide('blur')
-    owner.addEventListener('pagehide', gone)
-    return () => owner.removeEventListener('pagehide', gone)
+    const others = windows.all().filter(win => win !== owner)
+    if (owner !== window) owner.addEventListener('pagehide', gone)
+    for (const other of others) other.addEventListener('focus', gone)
+    return () => {
+      if (owner !== window) owner.removeEventListener('pagehide', gone)
+      for (const other of others) other.removeEventListener('focus', gone)
+    }
   }, [surface, quickInput])
-  return view.visible && surface ? createPortal(<Widget view={view} />, surface.body) : null
+  return view.visible && surface ? createPortal(<Widget view={view} surface={surface} />, surface.body) : null
 }
 
-function Widget({ view }: { view: QuickInputView }) {
+function Widget({ view, surface }: { view: QuickInputView; surface: Document }) {
   const { quickInput, platform } = useWorkbench()
   const root = useRef<HTMLDivElement>(null), input = useRef<HTMLInputElement>(null), list = useRef<HTMLDivElement>(null)
   const composing = useRef(false)
@@ -74,7 +92,7 @@ function Widget({ view }: { view: QuickInputView }) {
     element.setSelectionRange(start, value.length)
     // Only a new request moves the selection; a prefix change from typing must leave the caret alone.
   }, [view.input])
-  useLayoutEffect(() => { if (input.current && input.current.ownerDocument.activeElement !== input.current) input.current.focus({ preventScroll: true }) }, [view.session])
+  useLayoutEffect(() => { if (input.current && input.current.ownerDocument.activeElement !== input.current) input.current.focus({ preventScroll: true }) }, [view.session, view.input.version, surface])
   // The active row is always scrolled into the list (and so rendered), which keeps aria-activedescendant resolvable.
   useLayoutEffect(() => {
     const element = list.current
@@ -89,9 +107,10 @@ function Widget({ view }: { view: QuickInputView }) {
   // Opened from the header's search box, the widget drops down from it, centred on it and kept inside the window.
   useLayoutEffect(() => {
     const { anchor } = view, element = root.current
-    if (!anchor || !element) { setPlacement(undefined); return }
+    if (!isAnchorLiveOn(anchor, surface) || !element) { setPlacement(undefined); return }
     const host = element.ownerDocument.defaultView ?? window
     const place = () => {
+      if (!isAnchorLiveOn(anchor, surface)) { setPlacement(undefined); return }
       const box = anchor.getBoundingClientRect(), width = element.offsetWidth
       const left = Math.min(Math.max(windowMargin, (box.left + box.right - width) / 2), host.innerWidth - width - windowMargin)
       // Whole pixels keep its text and icons sharp.
@@ -100,7 +119,7 @@ function Widget({ view }: { view: QuickInputView }) {
     place()
     host.addEventListener('resize', place)
     return () => host.removeEventListener('resize', place)
-  }, [view.anchor])
+  }, [view.anchor, surface])
   const statusText = resultStatus(view)
   useEffect(() => {
     const timer = setTimeout(() => setStatus(statusText), 300)
@@ -147,7 +166,8 @@ function Widget({ view }: { view: QuickInputView }) {
     </div>
   })
 
-  return <div ref={root} className="quick-input" role="dialog" aria-label={view.title ?? view.ariaLabel} style={placement ? { left: placement.left, right: 'auto', top: placement.top, margin: 0 } : undefined}
+  const activePlacement = isAnchorLiveOn(view.anchor, surface) ? placement : undefined
+  return <div ref={root} className="quick-input" role="dialog" aria-label={view.title ?? view.ariaLabel} style={activePlacement ? { left: activePlacement.left, right: 'auto', top: activePlacement.top, margin: 0 } : undefined}
     // Clicks inside the widget keep focus in the input (rows accept on click); the input itself still places the caret.
     onMouseDown={event => { if (event.target !== input.current) event.preventDefault() }}>
     {view.title && <div className="quick-input-title">{view.title}</div>}
@@ -162,8 +182,8 @@ function Widget({ view }: { view: QuickInputView }) {
         onBlur={event => {
           const next = event.relatedTarget
           if (next && root.current?.contains(next as Node)) return
-          // Switching windows leaves the widget open; clicking elsewhere in the app closes it.
-          if (event.currentTarget.ownerDocument.hasFocus()) quickInput.hide('blur')
+          // Switching to another OS app leaves the widget open; clicking elsewhere in any Varia window closes it.
+          if (event.currentTarget.ownerDocument.hasFocus() || windows.all().some(win => win.document?.hasFocus?.())) quickInput.hide('blur')
         }} />
     </div>
     <div className={`quick-input-progress${view.busy ? ' busy' : ''}`} />

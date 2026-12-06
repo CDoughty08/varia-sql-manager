@@ -29,7 +29,7 @@ export default function StepList({ steps, labelledBy, className }: { readonly st
         <span className="step-list-text">{words && <span className="visually-hidden">{words}: </span>}{step.text}</span>
         {step.meta && <span className="step-list-meta">{step.meta}</span>}
         {percent !== undefined && <div className="step-list-progress" role="progressbar" aria-label={step.text} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent)}
-          aria-valuetext={step.progressText ?? `About ${Math.round(percent)} %`}><div className="step-list-fill" style={{ width: `${percent}%` }} /></div>}
+          aria-valuetext={step.progressText ?? `About ${Math.round(percent)} %`}><div className="step-list-fill" style={{ transform: `scaleX(${percent / 100})` }} /></div>}
       </li>
     })}
   </ol>

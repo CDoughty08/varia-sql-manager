@@ -1,5 +1,8 @@
+using System.Diagnostics;
 using System.IO.Compression;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text.Json;
 using Varia.Updater;
 
@@ -119,7 +122,54 @@ internal static class UpdaterChecks
             check(Throws<UpdateFiles.ForeignRootException>(() => UpdateFiles.Stage(archive, sha, foreign, beside, Exe, "1.1.0")) && File.ReadAllText(Path.Combine(foreign, "app", Exe)) == "planted", "nothing is staged into a folder that is not this user's alone, and nothing in it is removed");
             check(Throws<UpdateFiles.ForeignRootException>(() => UpdateFiles.PrepareRoot(foreign)) && !UpdateFiles.IsOwnRoot(Path.Combine(temp, "foreign", "absent")), "such a folder is refused, and one that is not there is not anybody's");
             check(!UpdateFiles.RemoveStaging(beside) && File.ReadAllText(Path.Combine(foreign, "app", Exe)) == "planted", "uninstalling leaves a staging folder that is not this user's alone exactly as it is");
+
+            // A protected DACL that still grants access to Users/Everyone (or has an empty DACL) is refused too.
+            var permissive = Path.Combine(temp, "permissive", ".Varia SQL Manager.update");
+            UpdateFiles.PrepareRoot(permissive);
+            var permissiveInfo = new DirectoryInfo(permissive);
+            var permissiveSecurity = permissiveInfo.GetAccessControl(AccessControlSections.Access);
+            permissiveSecurity.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null), FileSystemRights.Modify, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+            permissiveInfo.SetAccessControl(permissiveSecurity);
+            check(!UpdateFiles.IsOwnRoot(permissive) && Throws<UpdateFiles.ForeignRootException>(() => UpdateFiles.PrepareRoot(permissive)),
+                "a protected staging folder that grants access to Everyone is refused");
+
+            var emptyDacl = Path.Combine(temp, "empty-dacl", ".Varia SQL Manager.update");
+            UpdateFiles.PrepareRoot(emptyDacl);
+            var emptyInfo = new DirectoryInfo(emptyDacl);
+            var emptySecurity = new DirectorySecurity();
+            emptySecurity.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            emptyInfo.SetAccessControl(emptySecurity);
+            try
+            {
+                check(!UpdateFiles.IsOwnRoot(emptyDacl), "a protected staging folder with no allow rules is refused");
+            }
+            finally
+            {
+                // Restore user access so temp cleanup can remove the folder.
+                using var current = WindowsIdentity.GetCurrent();
+                emptySecurity.AddAccessRule(new FileSystemAccessRule(current.User!, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                emptyInfo.SetAccessControl(emptySecurity);
+            }
         }
+        // M14: Swap verifies the PID belongs to the target executable so a recycled Windows PID never stalls for 30 s.
+        var targetExe = Path.Combine(temp, "Varia SQL Manager", Exe);
+        check(Varia.Updater.Program.IsTargetProcess(targetExe, null, targetExe)
+            && !Varia.Updater.Program.IsTargetProcess(Path.Combine(temp, "Other", Exe), "Varia SQL Manager", targetExe)
+            && !Varia.Updater.Program.IsTargetProcess(Path.Combine(temp, "svchost.exe"), "svchost", targetExe)
+            && Varia.Updater.Program.IsTargetProcess(null, "Varia SQL Manager", targetExe)
+            && Varia.Updater.Program.IsTargetProcess("", "Varia SQL Manager", targetExe)
+            && Varia.Updater.Program.IsTargetProcess("   ", "Varia SQL Manager", targetExe)
+            && !Varia.Updater.Program.IsTargetProcess("", "svchost", targetExe)
+            && !Varia.Updater.Program.IsTargetProcess(null, "svchost", targetExe)
+            && !Varia.Updater.Program.IsTargetProcess(null, null, targetExe)
+            && !Varia.Updater.Program.IsTargetProcess(targetExe, "Varia SQL Manager", "")
+            && !Varia.Updater.Program.IsTargetProcess(targetExe, "Varia SQL Manager", "   "),
+            "process identity matches the exact target image path, falling back to process name when the path is unreadable or empty");
+        var sw = Stopwatch.StartNew();
+        var waitedOther = Varia.Updater.Program.WaitForTargetExit(Environment.ProcessId, Path.Combine(temp, "UnrelatedApp.exe"), TimeSpan.FromSeconds(30));
+        sw.Stop();
+        check(!waitedOther && sw.Elapsed < TimeSpan.FromSeconds(5),
+            "WaitForTargetExit returns immediately when a PID belongs to an unrelated executable instead of stalling on a recycled PID");
     }
 
     private static void Refusals(Action<bool, string> check, string temp)

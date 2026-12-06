@@ -636,6 +636,73 @@ internal static class ActivitySourceChecks
         StatementErrors(check);
         Facets(check);
         AgentNames(check);
+        InMemoryRecompute(check);
+    }
+
+    /// <summary>H11: ActivityReader recomputes in-memory filters (Sessions, Waits, Data File I/O including latency tones)
+    /// from its cached snapshots with zero SQL, including after Idle() (user pause).</summary>
+    private static void InMemoryRecompute(Action<bool, string> check)
+    {
+        var scripted = new Scripted
+        {
+            SessionRows = [
+                WithRequest(Session(51), status: "running", command: "SELECT"),
+                WithRequest(Session(52), status: "suspended", blocker: 51, waitType: "LCK_M_S", waitTime: 100),
+                Session(53)
+            ]
+        };
+        scripted.Connect();
+        var reader = scripted.Reader;
+        var sessionsSpec = LiveCatalog.Current.Probes[ActivityReader.SessionsProbe];
+        LiveDue DueFor(LiveProbeJson spec) => new(new LiveProbeState(spec, 2_000), null, null, null, null, new Dictionary<int, LiveTrackArgs>(), TakenAt: scripted.Ticks);
+
+        // Before first sample, no cached snapshot exists so filter changes cannot recompute.
+        var blockedArgs = ActivityReader.Check(new(Filters: [new("sessions", View: "blocked")]), Catalog);
+        check(!reader.CanRecomputeProbe(ActivityReader.SessionsProbe) && reader.Recomputes(blockedArgs).Count == 0,
+            "H11: ActivityReader does not claim in-memory recompute before a probe has sampled");
+
+        // After first sessions sample, filter changes recompute in memory with 0 SQL — even after Idle() (paused).
+        scripted.Read(ActivityReader.SessionsProbe, "baseline");
+        scripted.Asked.Clear();
+        check(reader.CanRecomputeProbe(ActivityReader.SessionsProbe) && reader.Recomputes(blockedArgs).SequenceEqual([ActivityReader.SessionsProbe]) && reader.Rereads(blockedArgs)?.Count == 0,
+            "H11: ActivityReader reports sessions filter changes as in-memory recomputes with no SQL reread");
+        ((ILiveSqlReader)reader).Idle();
+        reader.Apply(blockedArgs);
+        var recomputed = reader.Recompute(DueFor(sessionsSpec));
+        var sessionsTable = recomputed?.Tables.Single(table => table.Table == 0);
+        var shownCount = sessionsTable?.Rows.Count(row => sessionsTable.View is null || sessionsTable.View(row)) ?? -1;
+        check(scripted.Asked.Count == 0 && recomputed is { Sampled: true } && shownCount == 1,
+            $"H11: ActivityReader recomputes cached sessions filter in memory while paused with zero SQL (shown={shownCount}, sql={scripted.Asked.Count})");
+
+        // Recomputing with a focusSession change still rereads rather than recomputing.
+        var focusArgs = ActivityReader.Check(new(FocusSession: 51), Catalog);
+        check(reader.Recomputes(focusArgs).Count == 0 && reader.Rereads(focusArgs)?.SequenceEqual([ActivityReader.SessionsProbe]) == true,
+            "H11: focusSession changes still trigger a sessions reread");
+
+        // Data File I/O latency thresholds retone cached file rows in memory without re-sampling SQL.
+        var resRows = new ActivityResourceRows(Catalog);
+        var filesStmt = Statement(ActivityReader.ResourcesProbe, "files");
+        var waitsStmt = Statement(ActivityReader.ResourcesProbe, "waitStats");
+        ActivityResult FileRow(long reads, long readStallMs) => Result(filesStmt, new Dictionary<string, object?>
+        {
+            ["database_id"] = 5, ["file_id"] = 1, ["database_name"] = "Sales", ["file_name"] = "Sales_data",
+            ["type_desc"] = "ROWS", ["physical_name"] = "C:\\Sales.mdf",
+            ["num_of_bytes_read"] = reads * 8192L, ["num_of_bytes_written"] = 0L,
+            ["num_of_reads"] = reads, ["num_of_writes"] = 0L,
+            ["io_stall_read_ms"] = readStallMs, ["io_stall_write_ms"] = 0L,
+            ["io_stall_queued_read_ms"] = 0L, ["io_stall_queued_write_ms"] = 0L,
+            ["size_on_disk_bytes"] = 10L * 1024 * 1024
+        });
+        resRows.Build(new Dictionary<string, ActivityResult> { ["waitStats"] = Result(waitsStmt), ["files"] = FileRow(10L, 100L) }, 10_000, [], 20, 50);
+        // Second sample gives 30 ms read latency (300 ms / 10 reads: between 20 ms warning and 50 ms error).
+        var secondRes = resRows.Build(new Dictionary<string, ActivityResult> { ["waitStats"] = Result(waitsStmt), ["files"] = FileRow(20L, 400L) }, 15_000, [], 20, 50);
+        var retonedLow = resRows.RetoneFiles(secondRes.Files!, secondRes.FileFacts, secondRes.FileWorstLatency, 5, 25);
+        var retonedHigh = resRows.RetoneFiles(secondRes.Files!, secondRes.FileFacts, secondRes.FileWorstLatency, 40, 80);
+        var toneIdx = LiveCatalog.Current.Probes[ActivityReader.ResourcesProbe].Tables[2].Columns.FindIndex(c => c.Role == "tone");
+        check(secondRes.Files![0].Cells[toneIdx].Text == "warning" && secondRes.FileFacts[secondRes.Files![0]].OverThreshold
+            && retonedLow.Rows[0].Cells[toneIdx].Text == "error" && retonedLow.Facts[retonedLow.Rows[0]].OverThreshold
+            && retonedHigh.Rows[0].Cells[toneIdx].Text is null && !retonedHigh.Facts[retonedHigh.Rows[0]].OverThreshold,
+            "H11: RetoneFiles re-evaluates file latency tones and OverThreshold in memory when thresholds change");
     }
 
     /// <summary>AG-16 through the reader: the Agent name reads after a sessions sample with a job step's session, their slots

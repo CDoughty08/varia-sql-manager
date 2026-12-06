@@ -119,11 +119,10 @@ await import(${JSON.stringify(core)})`
     const spec = readFileSync(join('src', 'main', 'backend', 'spawn-spec.ts'), 'utf8')
     expect(spec.indexOf('if (o.packaged) return')).toBeLessThan(spec.indexOf('VARIA_TEST_BACKEND :'))
     expect(spec).toContain('const fake = o.smokeTest ? o.env?.VARIA_TEST_BACKEND : undefined')
-    // The backend's own hooks (synthetic results, a budget override) are removed from its environment outside smoke runs.
+    // The backend's own hooks (synthetic results, a budget override) are removed case-insensitively outside smoke runs.
     expect(spec.match(/withoutTestHooks\(o\.env\)/g)).toHaveLength(2)
-    expect(spec).toContain('delete copy.VARIA_BACKEND_TEST_HOOKS')
-    expect(spec).toContain('delete copy.VARIA_RESULT_BUDGET_BYTES')
-    expect(spec).toContain('delete copy.VARIA_TEST_FINGERPRINT_FAILS')
+    expect(spec).toContain("const testHookVariables = new Set(['VARIA_BACKEND_TEST_HOOKS', 'VARIA_RESULT_BUDGET_BYTES', 'VARIA_TEST_FINGERPRINT_FAILS'])")
+    expect(spec).toContain('for (const name of Object.keys(copy)) if (testHookVariables.has(name.toUpperCase())) delete copy[name]')
   })
   it('checks the backend answers that have a result schema before the renderer sees them', () => {
     const main = readFileSync(join('src', 'main', 'index.ts'), 'utf8')

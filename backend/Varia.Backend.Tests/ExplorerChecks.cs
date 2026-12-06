@@ -249,6 +249,9 @@ internal static class ExplorerChecks
         }
         problems.AddRange(CatalogSql.Lint(ExplorerQueries.DatabaseState, new SqlRender(17), list: false, mayCheckAccess: true));
         problems.AddRange(CatalogSql.Lint(AgentListings.Access, new SqlRender(17), list: false, mayCheckAccess: false, AgentListings.AccessLiterals).Select(problem => "agent access: " + problem));
+        check(CatalogSql.Text("owner", "notContains", "@fowner") == "owner IS NULL OR owner NOT LIKE N'%' + @fowner + N'%' ESCAPE N'\\'"
+            && ExplorerQueries.All["tables"].Render(new SqlRender(16, Filter: new(Owner: "notContains"))).Contains("IS NULL OR ", StringComparison.Ordinal),
+            "M3: Explorer notContains text filter preserves NULL values (such as NULL owners)");
         check(renders > 5000 && problems.Count == 0, "every query renders for bands 12-17, both probe flags, every filter shape and parent kind, and passes the lint ("
             + renders + " renders" + (problems.Count > 0 ? "; first problem: " + problems[0] : ")"));
         // The wrapper names @db only through QUOTENAME, and the prologue fixes the isolation level and lock timeout.
@@ -732,16 +735,16 @@ internal static class ExplorerChecks
     {
         check(CatalogSql.EscapeLike("50%_off") == "50\\%\\_off" && CatalogSql.EscapeLike("[x]") == "\\[x]" && CatalogSql.EscapeLike("a\\b") == "a\\\\b" && CatalogSql.EscapeLike("plain") == "plain",
             "LIKE operands escape %, _, [ and the escape character");
-        check(CatalogSql.Text("t.name", "contains", "@fname") == "t.name LIKE N'%' + @fname + N'%' ESCAPE N'\\'" && CatalogSql.Text("t.name", "notContains", "@fname") == "t.name NOT LIKE N'%' + @fname + N'%' ESCAPE N'\\'"
+        check(CatalogSql.Text("t.name", "contains", "@fname") == "t.name LIKE N'%' + @fname + N'%' ESCAPE N'\\'" && CatalogSql.Text("t.name", "notContains", "@fname") == "t.name IS NULL OR t.name NOT LIKE N'%' + @fname + N'%' ESCAPE N'\\'"
             && CatalogSql.Text("own.name", "equals", "@fowner") == "own.name = @fowner", "text filter fragments");
         var dateOps = new[] { "equals", "lessThan", "lessOrEqual", "greaterThan", "greaterOrEqual", "between", "notBetween" };
         check(string.Join(" | ", dateOps.Select(op => CatalogSql.Date("c", op))) == "CONVERT(date, c) = @d1 | CONVERT(date, c) < @d1 | CONVERT(date, c) <= @d1 | CONVERT(date, c) > @d1 | "
             + "CONVERT(date, c) >= @d1 | CONVERT(date, c) BETWEEN @d1 AND @d2 | CONVERT(date, c) NOT BETWEEN @d1 AND @d2" && dateOps.All(op => !CatalogSql.Date("c", op).Contains("DATEADD", StringComparison.Ordinal)),
             "date filter fragments compare the date part, so 9999-12-31 never overflows");
         var text = ExplorerQueries.All["tables"].Render(new SqlRender(16, false, new FilterShape("contains", "equals", "notContains", "between")));
-        check(text.Contains(" AND (t.name LIKE N'%' + @fname + N'%' ESCAPE N'\\') AND (s.name = @fschema) AND (own.name NOT LIKE N'%' + @fowner + N'%' ESCAPE N'\\') AND (CONVERT(date, t.create_date) BETWEEN @d1 AND @d2)")
+        check(text.Contains(" AND (t.name LIKE N'%' + @fname + N'%' ESCAPE N'\\') AND (s.name = @fschema) AND (own.name IS NULL OR own.name NOT LIKE N'%' + @fowner + N'%' ESCAPE N'\\') AND (CONVERT(date, t.create_date) BETWEEN @d1 AND @d2)")
             && text.Contains("WHERE o.type = 'U' AND (@k1 IS NULL OR s.name > @k1 OR (s.name = @k1 AND o.name > @k2)) AND (o.name LIKE N'%' + @fname + N'%' ESCAPE N'\\') AND (s.name = @fschema) "
-                + "AND (own.name NOT LIKE N'%' + @fowner + N'%' ESCAPE N'\\') AND (CONVERT(date, o.create_date) BETWEEN @d1 AND @d2) ORDER BY s.name, o.name)")
+                + "AND (own.name IS NULL OR own.name NOT LIKE N'%' + @fowner + N'%' ESCAPE N'\\') AND (CONVERT(date, o.create_date) BETWEEN @d1 AND @d2) ORDER BY s.name, o.name)")
             && text.Split("LEFT JOIN sys.database_principals AS own").Length == 4, "filters combine with AND, and the count and Tables' candidate keys join the owner only when filtering by it");
         var tables = ExplorerQueries.All["tables"].Render(new SqlRender(16));
         var candidates = tables[tables.IndexOf("WITH k AS (", StringComparison.Ordinal)..tables.IndexOf(")\nSELECT k.k1", StringComparison.Ordinal)];

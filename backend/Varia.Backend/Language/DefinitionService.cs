@@ -75,7 +75,7 @@ internal sealed class DefinitionService(IExplorerHost host)
     {
         TsqlLanguageService.Validate(request);
         if (request.Context.ConnectionId is not { } connectionId) return null;
-        var lookup = DefinitionNames.Find(request.Text, request.Position);
+        var lookup = await DefinitionNames.FindAsync(request.Text, request.Position, token);
         if (lookup is null) return null;
         var cloud = host.Profile(connectionId).Explorer(ExplorerCatalog.Current).Cloud;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);

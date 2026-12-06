@@ -45,6 +45,14 @@ internal sealed class ActivityReader : ILiveSqlReader
     /// <summary>Each table's filter as last applied, serialized: an update reads again only the probes whose filters changed.</summary>
     private readonly Dictionary<string, string> applied = new(StringComparer.Ordinal);
     private ServerProfile? profile;
+    private long generation;
+    private CachedSessions? lastSessions;
+    private CachedResources? lastResources;
+    private CachedQueries? lastQueries;
+
+    private sealed record CachedSessions(LiveProbeJson Spec, ActivitySessionsSample Built, bool HasSessions, bool HasEdges);
+    private sealed record CachedResources(LiveProbeJson Spec, ActivityResourcesSample Built, int WarningMs, int ErrorMs);
+    private sealed record CachedQueries(LiveProbeJson Spec, QuerySample Sample, bool TextsRefused);
 
     /// <param name="jobClock">The Agent name cache's clock in milliseconds; checks pass one they can move.</param>
     public ActivityReader(ILiveHost host, string connectionId, ActivityLiveArgs? args = null, ActivityCatalog? catalog = null, Func<long>? jobClock = null)
@@ -107,8 +115,78 @@ internal sealed class ActivityReader : ILiveSqlReader
         }
     }
 
-    /// <summary>The probes holding the tables whose filters change, and the sessions probe when the focus moves: a Sessions
-    /// filter does not run the plan-cache probe early.</summary>
+    /// <summary>Atomically classifies args changes into in-memory recomputes (when a cached sample exists) vs. SQL rereads
+    /// (focus session changes or probes without a cached sample yet) and commits the updated filters.</summary>
+    public LiveArgsPlan ApplyArgs(object value)
+    {
+        var args = (ActivityLiveArgs)value;
+        var recomputes = new HashSet<string>(StringComparer.Ordinal);
+        var rereads = new HashSet<string>(StringComparer.Ordinal);
+        lock (gate)
+        {
+            var changedProbes = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var dto in args.Filters ?? [])
+            {
+                if (dto?.Table is not { } table || !catalog.Tables.TryGetValue(table, out var spec)) continue;
+                var serialized = JsonSerializer.Serialize(dto);
+                if (!applied.TryGetValue(table, out var before) || before != serialized) changedProbes.Add(spec.Probe);
+                filters[table] = ActivityFilter.Compile(catalog, dto);
+                applied[table] = serialized;
+            }
+            if (args.FocusSession is { } session && session != focus)
+            {
+                focus = session;
+                focusMoved = true;
+                if (catalog.Tables.TryGetValue("sessions", out var owner)) rereads.Add(owner.Probe);
+            }
+            foreach (var probe in changedProbes)
+            {
+                if (rereads.Contains(probe)) continue;
+                if (HasCachedLocked(probe)) recomputes.Add(probe);
+                else rereads.Add(probe);
+            }
+        }
+        return new(recomputes, rereads);
+    }
+
+    private bool HasCachedLocked(string probe) => probe switch
+    {
+        SessionsProbe => lastSessions is not null,
+        ResourcesProbe => lastResources is not null,
+        QueriesProbe => lastQueries is not null,
+        _ => false
+    };
+
+    public IReadOnlyCollection<string> Recomputes(object value)
+    {
+        var args = (ActivityLiveArgs)value;
+        var probes = new HashSet<string>(StringComparer.Ordinal);
+        lock (gate)
+        {
+            var focusChanged = args.FocusSession is { } session && session != focus;
+            foreach (var dto in args.Filters ?? [])
+            {
+                if (dto?.Table is not { } table || !catalog.Tables.TryGetValue(table, out var spec)) continue;
+                if (focusChanged && spec.Probe == SessionsProbe) continue;
+                if ((!applied.TryGetValue(table, out var before) || before != JsonSerializer.Serialize(dto)) && HasCachedLocked(spec.Probe)) probes.Add(spec.Probe);
+            }
+        }
+        return probes;
+    }
+
+    public bool CanRecomputeProbe(string probe)
+    {
+        lock (gate) return HasCachedLocked(probe);
+    }
+
+    public bool CanRecomputeSort(string probe)
+    {
+        if (probe != QueriesProbe) return false;
+        lock (gate) return lastQueries is not null;
+    }
+
+    /// <summary>The probes holding the tables whose filters change (when no cached sample can recompute them), and the sessions
+    /// probe when the focus moves: a Sessions filter does not run the plan-cache probe early.</summary>
     public IReadOnlyCollection<string>? Rereads(object value)
     {
         var args = (ActivityLiveArgs)value;
@@ -116,14 +194,68 @@ internal sealed class ActivityReader : ILiveSqlReader
         lock (gate)
         {
             foreach (var dto in args.Filters ?? [])
-                if (dto?.Table is { } table && catalog.Tables.TryGetValue(table, out var spec) && (!applied.TryGetValue(table, out var before) || before != JsonSerializer.Serialize(dto))) probes.Add(spec.Probe);
+                if (dto?.Table is { } table && catalog.Tables.TryGetValue(table, out var spec)
+                    && (!applied.TryGetValue(table, out var before) || before != JsonSerializer.Serialize(dto))
+                    && !HasCachedLocked(spec.Probe)) probes.Add(spec.Probe);
             if (args.FocusSession is { } session && session != focus && catalog.Tables.TryGetValue("sessions", out var owner)) probes.Add(owner.Probe);
         }
         return probes;
     }
 
+    public LiveReaderSample? Recompute(LiveDue item)
+    {
+        var id = item.Probe.Spec.Id;
+        if (id == SessionsProbe)
+        {
+            CachedSessions? cached;
+            Dictionary<string, ActivityFilter> current;
+            lock (gate)
+            {
+                if (lastSessions is null) return null;
+                cached = lastSessions;
+                current = new(filters, StringComparer.Ordinal);
+            }
+            return new(null, SessionTables(cached.Spec, cached.Built, cached.HasSessions, cached.HasEdges, current, refiltered: true), []);
+        }
+        if (id == ResourcesProbe)
+        {
+            CachedResources? cached;
+            Dictionary<string, ActivityFilter> current;
+            lock (gate)
+            {
+                if (lastResources is null) return null;
+                cached = lastResources;
+                current = new(filters, StringComparer.Ordinal);
+            }
+            return new(null, ResourceTables(cached.Spec, cached.Built, cached.WarningMs, cached.ErrorMs, current, refiltered: true), []);
+        }
+        if (id == QueriesProbe)
+        {
+            CachedQueries? cached;
+            ActivityFilter filter;
+            lock (gate)
+            {
+                if (lastQueries is null) return null;
+                cached = lastQueries;
+                filter = filters.GetValueOrDefault("recentQueries") ?? ActivityFilter.Compile(catalog, new("recentQueries"));
+            }
+            var ranked = queries.Rerank(cached.Sample, item.Sort);
+            var rows = queries.Rows(ranked, cached.TextsRefused);
+            var cells = queries.FilterCells();
+            return new(null, [new(Index(cached.Spec, "recentQueries"), rows, ranked.More, row => filter.Matches(cells(row)), Refiltered: true)], []);
+        }
+        return null;
+    }
+
     public void Reset()
     {
+        lock (gate)
+        {
+            generation++;
+            lastSessions = null;
+            lastResources = null;
+            lastQueries = null;
+        }
         sessions.Reset();
         resources.Reset();
         queries.Reset(texts: true);
@@ -170,7 +302,9 @@ internal sealed class ActivityReader : ILiveSqlReader
         var statements = ActivitySql.Statements(spec.Id, render);
         var results = new Dictionary<string, ActivityResult>(StringComparer.Ordinal);
         var errors = new List<LiveProbeError>();
-        if (spec.Id == QueriesProbe) return await Queries(connection, prologue, item, spec, statements, render, capabilities, testText, token).ConfigureAwait(false);
+        long startedGeneration;
+        lock (gate) startedGeneration = generation;
+        if (spec.Id == QueriesProbe) return await Queries(connection, prologue, item, spec, statements, render, capabilities, startedGeneration, testText, token).ConfigureAwait(false);
         for (var at = 0; at < statements.Count; at++)
         {
             var statement = statements[at];
@@ -183,10 +317,10 @@ internal sealed class ActivityReader : ILiveSqlReader
         if (results.Count == 0) return Nothing(spec, errors);
 
         if (spec.Id == OverviewProbe) return new(ActivityOverview.Raw([.. spec.Series.Select(series => series.Id)], results, catalog, io), [], errors);
-        if (spec.Id == ResourcesProbe) return Resources(spec, sampleTime, results, errors);
+        if (spec.Id == ResourcesProbe) return Resources(spec, sampleTime, results, errors, startedGeneration);
         if (spec.Id != SessionsProbe) throw Bug("No reader for this Activity Monitor probe.");
         if (capabilities.ServerState && results.TryGetValue("sessions", out var sessionRows)) await AgentJobsAsync(connection, prologue, sessionRows, testText, token).ConfigureAwait(false);
-        return Sessions(spec, sampleTime, results, errors, capabilities);
+        return Sessions(spec, sampleTime, results, errors, capabilities, startedGeneration);
     }
 
     private static LiveReaderSample Nothing(LiveProbeJson spec, List<LiveProbeError> errors) =>
@@ -228,7 +362,7 @@ internal sealed class ActivityReader : ILiveSqlReader
     /// once the rows are grouped, the text statement once per batch of the shown rows' missing texts. Rows arrive without texts
     /// when a text statement fails; ones whose text the login may not read stay blank.</summary>
     private async Task<LiveReaderSample> Queries(SqlConnection connection, string prologue, LiveDue item, LiveProbeJson spec, IReadOnlyList<ActivityStatement> statements, ActivityRender render,
-        ActivityCapabilities capabilities, Func<string, string, string>? testText, CancellationToken token)
+        ActivityCapabilities capabilities, long startedGeneration, Func<string, string, string>? testText, CancellationToken token)
     {
         var results = new Dictionary<string, ActivityResult>(StringComparer.Ordinal);
         var errors = new List<LiveProbeError>();
@@ -241,7 +375,7 @@ internal sealed class ActivityReader : ILiveSqlReader
         var (stats, statsStop) = await Attempt(connection, prologue, spec, render, statements, statsAt,
             parameter => parameter.Name == "@since" ? since : Value(statements[statsAt], parameter), testText, errors, token).ConfigureAwait(false);
         if (stats is null) return Nothing(spec, errors);
-        var built = queries.Apply(stats, at, ServerLocal(results), capabilities.TotalSpills);
+        var built = queries.Apply(stats, at, ServerLocal(results), capabilities.TotalSpills, item.Sort);
         // A text statement refused for good is reported each sample, as Attempt would, without grouping texts it will not read.
         var refused = skipped.TryGetValue(SkipKey(spec, statements[textAt], render), out var refusal);
         if (refusal is not null) errors.Add(refusal);
@@ -266,7 +400,11 @@ internal sealed class ActivityReader : ILiveSqlReader
             refused = skipped.ContainsKey(SkipKey(spec, statements[textAt], render));
         }
         ActivityFilter filter;
-        lock (gate) filter = filters.GetValueOrDefault("recentQueries") ?? ActivityFilter.Compile(catalog, new("recentQueries"));
+        lock (gate)
+        {
+            if (generation == startedGeneration) lastQueries = new(spec, built, refused);
+            filter = filters.GetValueOrDefault("recentQueries") ?? ActivityFilter.Compile(catalog, new("recentQueries"));
+        }
         var rows = queries.Rows(built, refused);
         var cells = queries.FilterCells();
         // No series: the rates are per row, worked out here.
@@ -324,14 +462,12 @@ internal sealed class ActivityReader : ILiveSqlReader
         }
     }
 
-    private LiveReaderSample Sessions(LiveProbeJson spec, long at, Dictionary<string, ActivityResult> results, List<LiveProbeError> errors, ActivityCapabilities capabilities)
+    private LiveReaderSample Sessions(LiveProbeJson spec, long at, Dictionary<string, ActivityResult> results, List<LiveProbeError> errors, ActivityCapabilities capabilities, long startedGeneration)
     {
-        Dictionary<string, ActivityFilter> current;
         int focusSession;
         bool moved;
         lock (gate)
         {
-            current = new(filters, StringComparer.Ordinal);
             focusSession = focus;
             moved = focusMoved;
             focusMoved = false;
@@ -339,23 +475,15 @@ internal sealed class ActivityReader : ILiveSqlReader
         var (msTicks, startTicks) = ActivityOverview.Clock(results);
         var varia = new VariaSessions(catalog, Environment.ProcessId, host.Clients, host.OwnSessions(connectionId));
         var built = sessions.Build(results, at, varia, capabilities.Spid, focusSession, hideMonitor: capabilities.ServerState, jobs: jobNames.Resolve);
-        ActivityFilter Filter(string table) => current.GetValueOrDefault(table) ?? ActivityFilter.Compile(catalog, new(table));
-        var tables = new List<LiveReaderTable>();
-        if (results.ContainsKey("sessions"))
+        var hasSessions = results.ContainsKey("sessions");
+        var hasEdges = results.ContainsKey("edges");
+        Dictionary<string, ActivityFilter> current;
+        lock (gate)
         {
-            var processes = Filter("sessions");
-            var writer = sessions.SessionsWriter;
-            tables.Add(new(Index(spec, "sessions"), built.Sessions, built.SessionsMore, row => processes.Matches(writer.Reader(row), built.Facts.GetValueOrDefault(row)),
-                row => processes.Shows(built.Facts.GetValueOrDefault(row))));
-            var chains = Filter("blocking");
-            // Without the waiting tasks (no server state) the chains are unknown: the error names the table instead.
-            if (results.ContainsKey("edges")) tables.Add(new(Index(spec, "blocking"), built.Blocking, built.BlockingMore, row => chains.Matches(sessions.BlockingWriter.Reader(row))));
+            if (generation == startedGeneration) lastSessions = new(spec, built, hasSessions, hasEdges);
+            current = new(filters, StringComparer.Ordinal);
         }
-        if (built.Active is { } active)
-        {
-            var queries = Filter("activeQueries");
-            tables.Add(new(Index(spec, "activeQueries"), active, built.ActiveMore, row => queries.Matches(sessions.ActiveWriter.Reader(row))));
-        }
+        var tables = SessionTables(spec, built, hasSessions, hasEdges, current, refiltered: false);
         if (!capabilities.ServerState)
             errors.Add(LiveErrors.Create(spec.Id, "PERMISSION_DENIED", LiveErrors.PermissionMessage) with { Tables = [Index(spec, "blocking"), Index(spec, "activeQueries")] });
         // Every sample says what the connection's login may do, so a view that attaches later, or keeps only the latest sample,
@@ -364,31 +492,72 @@ internal sealed class ActivityReader : ILiveSqlReader
         return new(new LiveRawSample(msTicks, startTicks, [built.FocusCpuRate, built.FocusReadsRate], [null, null]), tables, errors, Status: status, SeriesReset: moved);
     }
 
-    private LiveReaderSample Resources(LiveProbeJson spec, long at, Dictionary<string, ActivityResult> results, List<LiveProbeError> errors)
+    private List<LiveReaderTable> SessionTables(LiveProbeJson spec, ActivitySessionsSample built, bool hasSessions, bool hasEdges, Dictionary<string, ActivityFilter> current, bool refiltered)
     {
+        ActivityFilter Filter(string table) => current.GetValueOrDefault(table) ?? ActivityFilter.Compile(catalog, new(table));
+        var tables = new List<LiveReaderTable>();
+        if (hasSessions)
+        {
+            var processes = Filter("sessions");
+            var writer = sessions.SessionsWriter;
+            tables.Add(new(Index(spec, "sessions"), built.Sessions, built.SessionsMore, row => processes.Matches(writer.Reader(row), built.Facts.GetValueOrDefault(row)),
+                row => processes.Shows(built.Facts.GetValueOrDefault(row)), Refiltered: refiltered));
+            var chains = Filter("blocking");
+            // Without the waiting tasks (no server state) the chains are unknown: the error names the table instead.
+            if (hasEdges) tables.Add(new(Index(spec, "blocking"), built.Blocking, built.BlockingMore, row => chains.Matches(sessions.BlockingWriter.Reader(row)), Refiltered: refiltered));
+        }
+        if (built.Active is { } active)
+        {
+            var queries = Filter("activeQueries");
+            tables.Add(new(Index(spec, "activeQueries"), active, built.ActiveMore, row => queries.Matches(sessions.ActiveWriter.Reader(row)), Refiltered: refiltered));
+        }
+        return tables;
+    }
+
+    private LiveReaderSample Resources(LiveProbeJson spec, long at, Dictionary<string, ActivityResult> results, List<LiveProbeError> errors, long startedGeneration)
+    {
+        Dictionary<string, ActivityFilter> beforeBuild;
+        lock (gate) beforeBuild = new(filters, StringComparer.Ordinal);
+        var ioBefore = beforeBuild.GetValueOrDefault("files") ?? ActivityFilter.Compile(catalog, new("files"));
+        var built = resources.Build(results, at, [.. spec.Series.Select(series => series.Id)], ioBefore.LatencyWarningMs, ioBefore.LatencyErrorMs);
         Dictionary<string, ActivityFilter> current;
-        lock (gate) current = new(filters, StringComparer.Ordinal);
+        lock (gate)
+        {
+            if (generation == startedGeneration) lastResources = new(spec, built, ioBefore.LatencyWarningMs, ioBefore.LatencyErrorMs);
+            current = new(filters, StringComparer.Ordinal);
+        }
+        var tables = ResourceTables(spec, built, ioBefore.LatencyWarningMs, ioBefore.LatencyErrorMs, current, refiltered: false);
+        var (msTicks, startTicks) = ActivityOverview.Clock(results);
+        return new(new LiveRawSample(msTicks, startTicks, built.Series, new double?[built.Series.Length]), tables, errors);
+    }
+
+    private List<LiveReaderTable> ResourceTables(LiveProbeJson spec, ActivityResourcesSample built, int builtWarningMs, int builtErrorMs, Dictionary<string, ActivityFilter> current, bool refiltered)
+    {
         ActivityFilter Filter(string table) => current.GetValueOrDefault(table) ?? ActivityFilter.Compile(catalog, new(table));
         var io = Filter("files");
-        var built = resources.Build(results, at, [.. spec.Series.Select(series => series.Id)], io.LatencyWarningMs, io.LatencyErrorMs);
         var tables = new List<LiveReaderTable>();
         if (built.Categories is { } categories)
         {
             var filter = Filter("waitCategories");
             tables.Add(new(Index(spec, "waitCategories"), categories, 0, row => filter.Matches(resources.CategoriesWriter.Reader(row), benign: built.Benign.Contains(row)),
-                row => filter.Shows(benign: built.Benign.Contains(row))));
+                row => filter.Shows(benign: built.Benign.Contains(row)), Refiltered: refiltered));
         }
         if (built.Types is { } types)
         {
             var filter = Filter("waitTypes");
             tables.Add(new(Index(spec, "waitTypes"), types, built.TypesMore, row => filter.Matches(resources.TypesWriter.Reader(row), benign: built.Benign.Contains(row)),
-                row => filter.Shows(benign: built.Benign.Contains(row))));
+                row => filter.Shows(benign: built.Benign.Contains(row)), Refiltered: refiltered));
         }
         if (built.Files is { } fileRows)
-            tables.Add(new(Index(spec, "files"), fileRows, built.FilesMore, row => io.Matches(resources.FilesWriter.Reader(row), file: built.FileFacts.GetValueOrDefault(row)),
-                row => io.Shows(file: built.FileFacts.GetValueOrDefault(row))));
-        var (msTicks, startTicks) = ActivityOverview.Clock(results);
-        return new(new LiveRawSample(msTicks, startTicks, built.Series, new double?[built.Series.Length]), tables, errors);
+        {
+            var rows = fileRows;
+            var fileFacts = built.FileFacts;
+            if (io.LatencyWarningMs != builtWarningMs || io.LatencyErrorMs != builtErrorMs)
+                (rows, fileFacts) = resources.RetoneFiles(fileRows, built.FileFacts, built.FileWorstLatency, io.LatencyWarningMs, io.LatencyErrorMs);
+            tables.Add(new(Index(spec, "files"), rows, built.FilesMore, row => io.Matches(resources.FilesWriter.Reader(row), file: fileFacts.GetValueOrDefault(row)),
+                row => io.Shows(file: fileFacts.GetValueOrDefault(row)), Refiltered: refiltered));
+        }
+        return tables;
     }
 
     /// <summary>The server's local time the probe's clock statement read (GETDATE(), the time query statistics are in).</summary>

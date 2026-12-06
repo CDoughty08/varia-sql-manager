@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { documentKinds, type DocumentKind } from '../shared/contracts'
 import { recoveryCapMessage, recoveryLimits, type RecoveryEntry, type RecoveryWrite } from '../shared/files/recovery'
+import { mapBounded } from './async-pool'
 import { quarantine, readJsonFile, writeBytesAtomic } from './json-file'
 import type { SettingsStore } from './settings-store'
 import { fileKinds, maxDocumentCharacters } from './sql-files'
@@ -144,16 +145,20 @@ export class RecoveryStore {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
       throw error
     }
-    const found: RecordFile[] = []
+    const matching: { id: string; file: string }[] = []
     for (const file of names) {
       const id = recordName.exec(file)?.[1]?.toLowerCase()
       if (!id || (except !== undefined && file === except + '.json')) continue
+      matching.push({ id, file })
+    }
+    const stated = await mapBounded(matching, 16, async ({ id, file }): Promise<RecordFile | undefined> => {
       try {
         const info = await stat(join(this.dir, file))
-        if (info.isFile()) found.push({ id, file, canonical: file === id + '.json', size: info.size, mtimeMs: info.mtimeMs })
+        if (info.isFile()) return { id, file, canonical: file === id + '.json', size: info.size, mtimeMs: info.mtimeMs }
       } catch { /* Removed meanwhile. */ }
-    }
-    return found
+      return undefined
+    })
+    return stated.filter((item): item is RecordFile => item !== undefined)
   }
 
   /**
@@ -198,17 +203,31 @@ export class RecoveryStore {
    */
   list(generation: number): Promise<RecoveryEntry[]> {
     return this.serial(async () => {
-      const entries: RecoveryEntry[] = []
-      for (const file of await this.records()) {
-        if (!file.canonical) { await quarantine(join(this.dir, file.file)).catch(() => {}); continue }
-        let listed = this.listed.get(file.id)
-        if (!listed || listed.size !== file.size || listed.mtimeMs !== file.mtimeMs) {
-          // One record that cannot be read now (locked, access denied) is left for a later list.
-          const record = await this.read(file.id).catch(() => undefined)
-          if (!record) continue
-          listed = { size: file.size, mtimeMs: file.mtimeMs, owner: record.owner, entry: entryOf(record) }
-          this.listed.set(file.id, listed)
+      const files = await this.records()
+      const nonCanonical = files.filter(file => !file.canonical)
+      if (nonCanonical.length) {
+        await mapBounded(nonCanonical, 16, file => quarantine(join(this.dir, file.file)).catch(() => {}))
+      }
+      const canonical = files.filter(file => file.canonical)
+      const toRead = canonical.filter(file => {
+        const listed = this.listed.get(file.id)
+        return !listed || listed.size !== file.size || listed.mtimeMs !== file.mtimeMs
+      })
+      const unreadable = new Set<string>()
+      if (toRead.length) {
+        // One record that cannot be read now (locked, access denied) is left for a later list.
+        const loaded = await mapBounded(toRead, 8, async file => ({ file, record: await this.read(file.id).catch(() => undefined) }))
+        for (const item of loaded) {
+          if (!item) continue
+          if (!item.record) { unreadable.add(item.file.id); continue }
+          this.listed.set(item.file.id, { size: item.file.size, mtimeMs: item.file.mtimeMs, owner: item.record.owner, entry: entryOf(item.record) })
         }
+      }
+      const entries: RecoveryEntry[] = []
+      for (const file of canonical) {
+        if (unreadable.has(file.id)) continue
+        const listed = this.listed.get(file.id)
+        if (!listed) continue
         const owner = this.owned.get(file.id) ?? (listed.owner.instance === this.instance ? listed.owner.generation : undefined)
         if (owner === generation) continue
         this.offered.set(file.id, generation)
@@ -221,13 +240,11 @@ export class RecoveryStore {
   /** The job keys of every readable copy, whoever owns it: a BigQuery query that may still be recovered keeps its jobs. */
   jobKeys(): Promise<string[]> {
     return this.serial(async () => {
+      const canonical = (await this.records()).filter(file => file.canonical)
+      // A copy that cannot be read now may still reopen: the caller asks about nothing rather than about its jobs.
+      const loaded = await mapBounded(canonical, 8, file => this.read(file.id))
       const keys: string[] = []
-      for (const file of await this.records()) {
-        if (!file.canonical) continue
-        // A copy that cannot be read now may still reopen: the caller asks about nothing rather than about its jobs.
-        const record = await this.read(file.id)
-        if (record?.jobKey) keys.push(record.jobKey)
-      }
+      for (const record of loaded) if (record?.jobKey) keys.push(record.jobKey)
       return keys
     })
   }
@@ -286,15 +303,19 @@ export class RecoveryStore {
       let names: string[]
       try { names = await readdir(this.dir) } catch { return }
       const cutoff = this.now().getTime() - days * dayMs
+      const candidates: { file: string; id: string | undefined; temporary: boolean }[] = []
       for (const file of names) {
         const id = recordName.exec(file)?.[1]?.toLowerCase(), temporary = file.startsWith('.varia-')
         if ((!id && !leftover.test(file)) || (id && file === id + '.json' && this.owned.has(id))) continue
+        candidates.push({ file, id, temporary })
+      }
+      await mapBounded(candidates, 16, async ({ file, id, temporary }) => {
         try {
           const info = await stat(join(this.dir, file))
           if (info.isFile() && (temporary || info.mtimeMs < cutoff)) await rm(join(this.dir, file), { force: true })
         } catch { /* Removed meanwhile, or locked: the next start tries again. */ }
         if (id) { this.listed.delete(id); this.offered.delete(id) }
-      }
+      })
     })
   }
 

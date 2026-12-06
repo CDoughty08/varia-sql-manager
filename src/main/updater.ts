@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
-import { chmod, mkdir, open, readdir, rename, rm, stat } from 'node:fs/promises'
+import { chmod, mkdir, open, readdir, rm, stat } from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
 import { join } from 'node:path'
 import { assetFor, compareVersions, stagedAssetFor, updateErrors, updateLimits, updateManifestSchema, type InstallKind, type UpdateAsset, type UpdateErrorCode, type UpdateManifest, type UpdatePhase, type UpdateState } from '../shared/updates'
+import { replaceFile } from './json-file'
 
 /** A failure the updater recognised, with its code and a short detail for Copy details (never a path or a URL's query). */
 export class UpdateFailure extends Error {
@@ -96,6 +97,16 @@ export interface UpdaterOptions {
   readonly publish: (state: UpdateState) => void
   readonly now?: () => number
   readonly timers?: { setTimeout(callback: () => void, ms: number): Timer; clearTimeout(timer: Timer): void }
+}
+
+/** Writes every byte of `chunk` to `file`, retrying short writes and failing if a write makes no progress. */
+export async function writeAll(file: { write(buffer: Uint8Array, offset?: number, length?: number): Promise<{ bytesWritten: number }> }, chunk: Uint8Array): Promise<void> {
+  let offset = 0
+  while (offset < chunk.byteLength) {
+    const { bytesWritten } = await file.write(chunk, offset, chunk.byteLength - offset)
+    if (bytesWritten <= 0) throw new UpdateFailure('disk', 'Short write')
+    offset += bytesWritten
+  }
 }
 
 const hashFile = (path: string) => new Promise<string>((resolve, reject) => {
@@ -462,7 +473,7 @@ export class Updater {
           received += next.value.byteLength
           if (received > asset.size) { await reader.cancel(); throw new UpdateFailure('integrity', 'Larger than the release says') }
           hash.update(next.value)
-          await file.write(next.value)
+          await writeAll(file, next.value)
           if (this.now() - shown >= updateLimits.progressIntervalMs) {
             shown = this.now()
             this.set({ status: 'downloading', version, received, total: asset.size })
@@ -475,7 +486,7 @@ export class Updater {
       } finally { clear() }
       await file.close()
       file = undefined
-      await rename(partial, staged)
+      await replaceFile(partial, staged)
       return staged
     } catch (error) {
       await file?.close().catch(() => {})

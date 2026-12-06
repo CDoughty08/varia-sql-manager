@@ -3,6 +3,7 @@ import { existsSync, watch, type FSWatcher } from 'node:fs'
 import { link, rename, rm } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import type { InstallKind } from '../shared/updates'
+import { replaceFile } from './json-file'
 import type { StagingPaths } from './update-staging'
 
 /** How this copy was started, as far as updates care. */
@@ -113,10 +114,12 @@ function launchConfirmed(host: ApplyHost, command: string, env: NodeJS.ProcessEn
   })
 }
 
+const strippedRelaunchVariables = new Set(['PORTABLE_EXECUTABLE_FILE', 'PORTABLE_EXECUTABLE_DIR', 'PORTABLE_EXECUTABLE_APP_FILENAME', 'APPIMAGE', 'APPDIR', 'ARGV0', 'OWD', 'ELECTRON_RUN_AS_NODE'])
+
 /** The environment a relaunched copy starts with: none of this one's launcher's variables, which name the old file. */
 export function relaunchEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const copy = { ...env }
-  for (const key of ['PORTABLE_EXECUTABLE_FILE', 'PORTABLE_EXECUTABLE_DIR', 'PORTABLE_EXECUTABLE_APP_FILENAME', 'APPIMAGE', 'APPDIR', 'ARGV0', 'OWD', 'ELECTRON_RUN_AS_NODE']) delete copy[key]
+  for (const key of Object.keys(copy)) if (strippedRelaunchVariables.has(key.toUpperCase())) delete copy[key]
   return copy
 }
 
@@ -137,9 +140,9 @@ export async function applyUpdate(kind: InstallKind, file: string, _version: str
     const target = host.env.PORTABLE_EXECUTABLE_FILE
     if (!target) throw new Error('The portable executable is unknown.')
     const old = `${target}.old`
-    await rm(old, { force: true })
-    await rename(target, old)
-    try { await rename(file, target) } catch (error) { await rename(old, target).catch(() => {}); throw error }
+    await rm(old, { force: true, maxRetries: 4 })
+    await replaceFile(target, old)
+    try { await replaceFile(file, target) } catch (error) { await replaceFile(old, target).catch(() => {}); throw error }
     return launch(host, target, [], relaunchEnv(host.env))
   }
   if (kind === 'appimage') {

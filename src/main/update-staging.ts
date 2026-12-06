@@ -1,7 +1,8 @@
 import { spawn, type SpawnOptions } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { copyFile, mkdir, open, readFile, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, open, readFile, rm, rmdir, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { writeJsonAtomic } from './json-file'
 import { StagingBusy, type UpdateStaging } from './updater'
 
 /** Where the installed Windows build stages a release, and the helper that unpacks and swaps it. */
@@ -59,9 +60,7 @@ function run(paths: StagingPaths, host: StagingHost, args: readonly string[], op
 const where = (paths: StagingPaths) => ['--root', paths.root, '--install', paths.installDir] as const
 
 async function writeFailure(host: StagingHost, version: string, reported: boolean): Promise<void> {
-  await mkdir(dirname(host.record), { recursive: true })
-  await writeFile(`${host.record}.tmp`, JSON.stringify({ version, reported }))
-  await rename(`${host.record}.tmp`, host.record)
+  await writeJsonAtomic(host.record, { version, reported }, stagingLimits.markerBytes, 'The update failure record is too large.')
 }
 
 /**

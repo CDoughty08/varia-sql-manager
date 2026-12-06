@@ -1,8 +1,8 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { describe, expect, it } from 'vitest'
 import { join, resolve, sep } from 'node:path'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { RecentFilesStore } from '../src/main/recent-files-store'
 import { RecoveryStore } from '../src/main/recovery-store'
@@ -69,7 +69,7 @@ describe('Chromium sandbox guard', () => {
     const commandLine = (switches: Record<string, string>) => ({ hasSwitch: (name: string) => name in switches, getSwitchValue: (name: string) => switches[name] ?? '' })
     const smoke = { [packagedSmokeVariable]: '1' }
     const allowed = (options: { packaged?: boolean, env?: NodeJS.ProcessEnv, switches: Record<string, string> }) =>
-      smokeDebuggingProfile({ packaged: options.packaged ?? true, env: options.env ?? smoke, commandLine: commandLine(options.switches), defaultProfile, platform: process.platform })
+      smokeDebuggingProfile({ packaged: options.packaged ?? true, env: options.env ?? smoke, commandLine: commandLine(options.switches), defaultProfile, platform: process.platform, realpath: p => p })
     const port = { 'remote-debugging-port': '9222', 'user-data-dir': throwaway }
     expect(allowed({ switches: port })).toBe(throwaway)
     expect(packagedSmokeVariable).toBe('VARIA_PACKAGED_SMOKE')
@@ -96,6 +96,84 @@ describe('Chromium sandbox guard', () => {
     expect([...present]).toEqual(['remote-debugging-port', 'user-data-dir'])
     expect(stripRemoteDebugging(line, true, null)).toBe(true)
     expect([...present]).toEqual(['user-data-dir'])
+    // Ancestors, descendants, UNC/device paths, 8.3 short aliases, and canonicalization errors are refused.
+    expect(allowed({ switches: { ...port, 'user-data-dir': home } })).toBeNull()
+    expect(allowed({ switches: { ...port, 'user-data-dir': join(defaultProfile, 'child') } })).toBeNull()
+    expect(allowed({ switches: { ...port, 'user-data-dir': '\\\\localhost\\c$\\smoke' } })).toBeNull()
+    const shortAlias = process.platform === 'win32' ? 'C:\\Users\\ME~1\\AppData\\Roaming\\VARIA~1' : '/home/me/.config/alias'
+    expect(smokeDebuggingProfile({
+      packaged: true, env: smoke, commandLine: commandLine({ 'remote-debugging-port': '9222', 'user-data-dir': shortAlias }),
+      defaultProfile, platform: process.platform,
+      realpath: p => p === resolve(shortAlias) ? defaultProfile : p
+    })).toBeNull()
+    expect(smokeDebuggingProfile({
+      packaged: true, env: smoke, commandLine: commandLine(port),
+      defaultProfile, platform: process.platform,
+      realpath: () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }) }
+    })).toBeNull()
+    // OS-level ancestor redirects (such as macOS /home -> /System/Volumes/Data/home) return the canonicalized profile and still catch overlap.
+    const ancestorRoot = process.platform === 'win32' ? 'C:\\Users' : '/home'
+    const redirectedRoot = process.platform === 'win32' ? 'D:\\Users' : '/System/Volumes/Data/home'
+    const redirectedRealpath = (p: string) => {
+      if (p === ancestorRoot || p === redirectedRoot) return redirectedRoot
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    }
+    expect(smokeDebuggingProfile({
+      packaged: true, env: smoke, commandLine: commandLine(port),
+      defaultProfile, platform: process.platform, realpath: redirectedRealpath
+    })).toBe(throwaway.replace(ancestorRoot, redirectedRoot))
+    expect(smokeDebuggingProfile({
+      packaged: true, env: smoke,
+      commandLine: commandLine({ 'remote-debugging-port': '9222', 'user-data-dir': defaultProfile.replace(ancestorRoot, redirectedRoot) }),
+      defaultProfile, platform: process.platform, realpath: redirectedRealpath
+    })).toBeNull()
+  })
+
+  it('refuses a symlink or junction pointing at the user\'s default profile (or an ancestor of it)', async () => {
+    await mkdir('artifacts', { recursive: true })
+    const directory = await mkdtemp(join(resolve('artifacts'), 'smoke-link-test-'))
+    try {
+      const realDefault = join(directory, 'Varia SQL Manager')
+      const linkToDefault = join(directory, 'link-to-default')
+      await mkdir(realDefault, { recursive: true })
+      await symlink(realDefault, linkToDefault, process.platform === 'win32' ? 'junction' : 'dir')
+      const commandLine = (userDataDir: string) => ({
+        hasSwitch: (name: string) => name === 'remote-debugging-port' || name === 'user-data-dir',
+        getSwitchValue: (name: string) => name === 'user-data-dir' ? userDataDir : '9222'
+      })
+      const check = (userDataDir: string) => smokeDebuggingProfile({
+        packaged: true, env: { [packagedSmokeVariable]: '1' }, commandLine: commandLine(userDataDir),
+        defaultProfile: realDefault, platform: process.platform
+      })
+      expect(check(linkToDefault)).toBeNull()
+      expect(check(join(linkToDefault, 'nested'))).toBeNull()
+      // Dangling symlink/junction to a not-yet-created default profile is refused both directly and as an ancestor.
+      const missingDefault = join(directory, 'Missing Default Profile')
+      const danglingLink = join(directory, 'dangling-to-default')
+      await symlink(missingDefault, danglingLink, process.platform === 'win32' ? 'junction' : 'dir')
+      const checkMissing = (userDataDir: string) => smokeDebuggingProfile({
+        packaged: true, env: { [packagedSmokeVariable]: '1' }, commandLine: commandLine(userDataDir),
+        defaultProfile: missingDefault, platform: process.platform
+      })
+      expect(checkMissing(danglingLink)).toBeNull()
+      expect(checkMissing(join(danglingLink, 'nested'))).toBeNull()
+      expect(check(join(directory, 'separate-profile'))).toBe(join(realpathSync.native(directory).replace(/^\\\\\?\\([A-Za-z]:[\\/])/, '$1'), 'separate-profile'))
+    } finally {
+      expect(directory.startsWith(resolve('artifacts') + sep)).toBe(true)
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('honours VARIA_SMOKE_TEST only through unpackaged testSeams, and blocks main-window subframe and redirect navigation', () => {
+    const main = readFileSync('src/main/index.ts', 'utf8')
+    expect(main.match(/VARIA_SMOKE_TEST/g)).toEqual(['VARIA_SMOKE_TEST'])
+    expect(main).toContain("const testSeams = process.env.VARIA_SMOKE_TEST === '1' && !app.isPackaged")
+    expect(main).toContain('const menuStyle = menuStyleFor(process.platform, testSeams ? process.env : {})')
+    expect(main).toContain("contents.on('will-navigate', event => event.preventDefault())")
+    expect(main).toContain("contents.on('will-frame-navigate', event => event.preventDefault())")
+    expect(main).toContain("contents.on('will-redirect', event => event.preventDefault())")
+    expect(main).toContain('new BigQueryConnectionStore(join(app.getPath(\'userData\'), profileFiles.bigQueryConnections.current), bigQueryKeyFiles, undefined, { pathsRefused })')
+    expect(main).toMatch(/const bigQueryCredentials = new BigQueryCredentials\(bigQueryKeyFiles, \{[\s\S]{0,400}pathsRefused,/)
   })
 
   it('runs a packaged smoke run on its own profile with saved passwords locked', async () => {
@@ -201,8 +279,8 @@ describe('Chromium sandbox guard', () => {
     expect(main).toContain("const openSession = new SessionStore(join(app.getPath('userData'), profileFiles.session.current), { pathsRefused })")
     for (const store of ['RecentFilesStore', 'RecoveryStore', 'SessionStore']) expect(main.match(new RegExp(`new ${store}\\(`, 'g')), store).toHaveLength(1)
     // Every read or registration of a path in main: launch files, Recent Files and the Open dialog (openPath), a restored
-    // session (reopenDocument, twice), and a recovered query. A new one needs its source checked against this rule.
-    expect(main.match(/files\.(read|register)\(/g)).toHaveLength(4)
+    // session (reopenDocument via generation-captured restoreFiles, twice), and a recovered query. A new one needs its source checked against this rule.
+    expect(main.match(/\b(?:files|restoreFiles)\.(read|register)\(/g)).toHaveLength(4)
     expect(main).toContain('const file = record.path && !isKeptCustomKind(record.kind) && generation === rendererGeneration ? await files.register(record.path, record.kind, { baseSha256: record.fileSha256 }) : undefined')
     expect(main.match(/(?<!shell\.)\bopenPath\(/g)).toHaveLength(2)
     expect(main).toContain('open: openPath, describe: openFailure,')
