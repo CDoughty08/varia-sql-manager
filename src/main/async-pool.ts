@@ -1,6 +1,7 @@
 /**
  * Runs `work` across `items` with at most `concurrency` promises in flight, preserving input index order.
- * When `cancelled` returns true, workers stop claiming new indices; unclaimed slots remain `undefined`.
+ * When `cancelled` returns true or any worker throws, workers stop claiming new indices and all in-flight
+ * work settles before `mapBounded` resolves or rethrows the first error.
  */
 export async function mapBounded<T, R>(
   items: readonly T[],
@@ -12,14 +13,22 @@ export async function mapBounded<T, R>(
   if (!items.length) return results
   const limit = Math.max(1, Math.min(concurrency, items.length))
   let cursor = 0
+  let failed = false
+  let firstError: unknown
   const workers = Array.from({ length: limit }, async () => {
     while (true) {
-      if (cancelled?.()) return
+      if (failed || cancelled?.()) return
       const index = cursor++
       if (index >= items.length) return
-      results[index] = await work(items[index]!, index)
+      try {
+        results[index] = await work(items[index]!, index)
+      } catch (error) {
+        if (!failed) { failed = true; firstError = error }
+        return
+      }
     }
   })
   await Promise.all(workers)
+  if (failed) throw firstError
   return results
 }

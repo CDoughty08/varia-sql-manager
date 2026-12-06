@@ -1,10 +1,10 @@
-import { mkdir, mkdtemp, open, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, open, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
-  return { ...actual, open: vi.fn(actual.open) }
+  return { ...actual, open: vi.fn(actual.open), stat: vi.fn(actual.stat) }
 })
 
 import { ConnectionStore } from '../src/main/connection-store'
@@ -26,6 +26,8 @@ afterEach(async () => {
   const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
   vi.mocked(open).mockImplementation(actual.open)
   vi.mocked(open).mockClear()
+  vi.mocked(stat).mockImplementation(actual.stat)
+  vi.mocked(stat).mockClear()
   while (dirs.length) await rm(dirs.pop()!, { recursive: true, force: true })
 })
 
@@ -160,5 +162,52 @@ describe('connection store stat-validated cache (M36)', () => {
     const secondOpenedPaths = openSpy.mock.calls.map(call => String(call[0]))
     expect(secondOpenedPaths.filter(p => p === sqlPath)).toHaveLength(0)
     expect(secondOpenedPaths.filter(p => p === bqPath)).toHaveLength(0)
+  })
+
+  it('never caches stale data when the file is deleted or externally replaced between replaceFile and post-write stat', async () => {
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    const dir = await tempDir()
+    const sqlPath = join(dir, 'mssql-connections.json')
+    const sqlStore = new ConnectionStore(sqlPath)
+
+    // Case A: File disappears right after replaceFile before post-write stat -> must NOT cache { missing: true } with written profiles.
+    const statSpy = vi.mocked(stat)
+    let deleteOnce = true
+    statSpy.mockImplementation((async (targetPath: Parameters<typeof actual.stat>[0], options?: Parameters<typeof actual.stat>[1]) => {
+      if (deleteOnce && String(targetPath) === sqlPath) {
+        deleteOnce = false
+        await rm(sqlPath, { force: true })
+      }
+      return actual.stat(targetPath, options)
+    }) as typeof actual.stat)
+    await sqlStore.save({ options: { provider: 'sqlserver', server: 'ephemeral', database: 'master', authentication: 'windows', trustServerCertificate: true }, saved: true })
+    statSpy.mockImplementation(actual.stat)
+    expect((await sqlStore.load()).library.profiles).toEqual([])
+
+    // Case B: External process atomically replaces the file between replaceFile and post-write stat -> must NOT pair external fingerprint with our stale write.
+    const bqPath = join(dir, 'bigquery-connections.json')
+    const bqStore = new BigQueryConnectionStore(bqPath, new BigQueryKeyFiles())
+    let replaceOnce = true
+    const externalPayload = JSON.stringify({
+      version: 1,
+      profiles: [{
+        id: '8f0c2b8e-4d1a-4c3b-9e2f-1a2b3c4d5e6f',
+        options: { provider: 'bigquery', project: 'external-winner', authentication: 'gcloud' },
+        favorite: true
+      }]
+    })
+    statSpy.mockImplementation((async (targetPath: Parameters<typeof actual.stat>[0], options?: Parameters<typeof actual.stat>[1]) => {
+      if (replaceOnce && String(targetPath) === bqPath) {
+        replaceOnce = false
+        const other = join(dir, 'external-replacement.tmp')
+        await writeFile(other, externalPayload)
+        await actual.rename(other, bqPath)
+      }
+      return actual.stat(targetPath, options)
+    }) as typeof actual.stat)
+    await bqStore.upsert({ options: { provider: 'bigquery', project: 'stale-local', authentication: 'gcloud' }, saved: true })
+    statSpy.mockImplementation(actual.stat)
+    const afterExternal = await bqStore.load()
+    expect(afterExternal.library.profiles.map(p => p.options.project)).toEqual(['external-winner'])
   })
 })

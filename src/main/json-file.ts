@@ -116,15 +116,27 @@ export interface AtomicWriteOptions {
 export async function writeJsonAtomic(path: string, value: unknown, limit: number, tooLarge: string, options: AtomicWriteOptions = {}): Promise<void> {
   const bytes = Buffer.from(JSON.stringify(value, null, 2) + '\n')
   if (bytes.length > limit) throw new Error(tooLarge)
-  await writeBytesAtomic(path, bytes, options)
+  await writeBytesAtomicCore(path, bytes, options, false)
+}
+
+/** Writes JSON atomically and returns the post-rename stat fingerprint only when it still identifies the file we wrote. */
+export async function writeJsonAtomicWithFingerprint(path: string, value: unknown, limit: number, tooLarge: string, options: AtomicWriteOptions = {}): Promise<FileFingerprint | undefined> {
+  const bytes = Buffer.from(JSON.stringify(value, null, 2) + '\n')
+  if (bytes.length > limit) throw new Error(tooLarge)
+  return writeBytesAtomicCore(path, bytes, options, true)
 }
 
 /** Writes a temporary file beside `path` and renames it over `path`, so a failed write leaves the old file as it was. */
 export async function writeBytesAtomic(path: string, bytes: Uint8Array, options: AtomicWriteOptions = {}): Promise<void> {
+  await writeBytesAtomicCore(path, bytes, options, false)
+}
+
+async function writeBytesAtomicCore(path: string, bytes: Uint8Array, options: AtomicWriteOptions, verifyFingerprint: boolean): Promise<FileFingerprint | undefined> {
   if (options.createFolder !== false) await mkdir(dirname(path), { recursive: true })
   const temporary = join(dirname(path), `.varia-${randomUUID()}.tmp`)
   let created = false
   let replaced = false
+  let before: BigIntStats | undefined
   try {
     const file = await open(temporary, 'wx', options.mode ?? 0o666)
     created = true
@@ -133,12 +145,19 @@ export async function writeBytesAtomic(path: string, bytes: Uint8Array, options:
       if (options.mode !== undefined && posix && !options.umask) await file.chmod(options.mode)
       await file.writeFile(bytes)
       await file.sync()
+      if (verifyFingerprint) before = await file.stat({ bigint: true })
     } finally { await file.close() }
     // Marked, so a caller can tell a target it could not replace (held open, a folder) from a folder it could not write.
     try { await replaceFile(temporary, path); replaced = true } catch (error) { throw Object.assign(error as object, { replacing: true }) }
   } finally {
     if (created && !replaced) await rm(temporary, { force: true })
   }
+  if (!verifyFingerprint || !before) return undefined
+  const after = await fileFingerprint(path)
+  if (after && !after.missing && after.dev === before.dev && after.ino === before.ino && after.size === before.size && after.mtimeNs === before.mtimeNs) {
+    return after
+  }
+  return undefined
 }
 
 const replaceAttempts = 8

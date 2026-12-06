@@ -7,7 +7,7 @@ import {
   type BigQueryConnectionProfile, type BigQueryLibraryFile, type BigQueryLibraryView, type BigQueryProfileInput, type BigQueryStarredProjectsView, type BigQueryStoredProfile
 } from '../shared/bigquery-connections'
 import type { BigQueryConnectionOptions } from '../shared/contracts'
-import { fileFingerprint, quarantine, readJsonFileWithFingerprint, sameFingerprint, writeJsonAtomic, type FileFingerprint } from './json-file'
+import { fileFingerprint, quarantine, readJsonFileWithFingerprint, sameFingerprint, writeJsonAtomicWithFingerprint, type FileFingerprint } from './json-file'
 import type { BigQueryKeyFiles } from './bigquery-credentials'
 
 const limit = 2_000_000
@@ -182,8 +182,7 @@ export class BigQueryConnectionStore {
     for (const profile of library.profiles) if (profile.options.keyFile && profile.keyPath) this.keyFiles.remember(profile.options.keyFile, profile.keyPath)
   }
 
-  private async cacheAfterWrite(library: BigQueryLibraryFile): Promise<void> {
-    const fingerprint = await fileFingerprint(this.path)
+  private setCached(library: BigQueryLibraryFile, fingerprint: FileFingerprint | undefined): void {
     this.cached = fingerprint ? { fingerprint, library: structuredClone(this.sanitize(library)) } : undefined
   }
 
@@ -299,8 +298,8 @@ export class BigQueryConnectionStore {
       if (result.migrated) {
         const valid = bigQueryLibraryFileSchema.parse(result.library)
         try {
-          await writeJsonAtomic(this.path, valid, limit, 'Too many saved BigQuery connections.')
-          await this.cacheAfterWrite(valid)
+          const fingerprint = await writeJsonAtomicWithFingerprint(this.path, valid, limit, 'Too many saved BigQuery connections.')
+          this.setCached(valid, fingerprint)
         } catch {
           this.cached = undefined
           /* Best-effort migration persistence. */
@@ -338,13 +337,14 @@ export class BigQueryConnectionStore {
       const value = update(library)
       const valid = bigQueryLibraryFileSchema.parse(library)
       if (!migrated && !flushedPending && unchanged?.(value)) return { library: valid, value }
+      let fingerprint: FileFingerprint | undefined
       try {
-        await writeJsonAtomic(this.path, valid, limit, 'Too many saved BigQuery connections.')
+        fingerprint = await writeJsonAtomicWithFingerprint(this.path, valid, limit, 'Too many saved BigQuery connections.')
       } catch (error) {
         this.cached = undefined
         throw error
       }
-      await this.cacheAfterWrite(valid)
+      this.setCached(valid, fingerprint)
       for (const [targetId, projects] of pendingSnapshot) {
         const current = this.pendingTargetProjects.get(targetId)
         if (!current) continue

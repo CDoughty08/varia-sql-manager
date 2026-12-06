@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { connectionAutoReconnectSchema, connectionEnvironmentInputSchema, connectionKey, connectionLibrarySchema, connectionProfileInputSchema, matchingAlias, savedConnection, type ConnectionEnvironmentInput, type ConnectionLibrary, type ConnectionProfile, type ConnectionProfileInput } from '../shared/connections'
 import type { ConnectionOptions } from '../shared/contracts'
-import { fileFingerprint, quarantine, readJsonFileWithFingerprint, sameFingerprint, writeJsonAtomic, type FileFingerprint } from './json-file'
+import { fileFingerprint, quarantine, readJsonFileWithFingerprint, sameFingerprint, writeJsonAtomicWithFingerprint, type FileFingerprint } from './json-file'
 
 const limit = 2_000_000
 export const connectionLibraryLimit = limit
@@ -73,13 +73,13 @@ export class ConnectionStore {
       const { library } = await this.read()
       const value = update(library)
       const valid = connectionLibrarySchema.parse(library)
+      let fingerprint: FileFingerprint | undefined
       try {
-        await writeJsonAtomic(this.path, valid, limit, 'Too many saved connections.')
+        fingerprint = await writeJsonAtomicWithFingerprint(this.path, valid, limit, 'Too many saved connections.')
       } catch (error) {
         this.cached = undefined
         throw error
       }
-      const fingerprint = await fileFingerprint(this.path)
       this.cached = fingerprint ? { fingerprint, library: structuredClone(valid) } : undefined
       return { library: valid, value }
     })

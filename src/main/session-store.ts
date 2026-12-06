@@ -415,9 +415,9 @@ export async function restoreSessionDocuments(options: RestoreSessionDocumentsOp
     if (!slot) break
     if (!slot.ok) { problems.push(slot.problem); continue }
     const restored = slot.document
-    if (index === savedActiveIndex) activeIndex = documents.length
     const recoveryId = restored.dirty && resumeReloaded ? await resumeReloaded(index, restored).catch(() => undefined) : undefined
     if (cancelled?.()) break
+    if (index === savedActiveIndex) activeIndex = documents.length
     places.set(index, documents.length)
     const jobs = jobsReady && restored.jobKey && jobsForKey ? jobsForKey(restored.jobKey) : []
     const withJobs = jobs.length ? { ...restored, jobs: [...jobs] } : restored

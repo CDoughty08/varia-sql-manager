@@ -777,4 +777,36 @@ describe('restoreSessionDocuments (M37 bounded concurrency)', () => {
     expect(result.documents).toEqual([])
     expect(result.activeIndex).toBe(-1)
   })
+
+  it('never leaves activeIndex out of bounds when cancelled during resumeReloaded on the active tab', async () => {
+    const inputs = [doc(0, { dirty: true, text: 'SELECT 0' }), doc(1, { dirty: true, text: 'SELECT 1' })]
+    let cancelled = false
+    const result = await restoreSessionDocuments({
+      documents: inputs,
+      activeIndex: 0,
+      cancelled: () => cancelled,
+      reopen: async item => ({ name: item.name, kind: 'sql', eol: 'lf', text: item.text!, dirty: true }),
+      resumeReloaded: async index => {
+        if (index === 0) cancelled = true
+        return `rec-${index}`
+      }
+    })
+    expect(result.documents).toEqual([])
+    expect(result.activeIndex).toBe(-1)
+
+    // When cancelled during a later tab's resumeReloaded, activeIndex stays in bounds for the already-pushed active tab.
+    cancelled = false
+    const partial = await restoreSessionDocuments({
+      documents: inputs,
+      activeIndex: 0,
+      cancelled: () => cancelled,
+      reopen: async item => ({ name: item.name, kind: 'sql', eol: 'lf', text: item.text!, dirty: true }),
+      resumeReloaded: async index => {
+        if (index === 1) cancelled = true
+        return `rec-${index}`
+      }
+    })
+    expect(partial.documents).toHaveLength(1)
+    expect(partial.activeIndex).toBe(0)
+  })
 })

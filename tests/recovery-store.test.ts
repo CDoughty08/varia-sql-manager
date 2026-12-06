@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { mapBounded } from '../src/main/async-pool'
 import { RecoveryStore, recoveryDiscardSchema, recoveryTakeSchema, recoveryWriteSchema, retentionDays } from '../src/main/recovery-store'
 import { writePageRecovery } from '../src/main/recovery-write'
 import { SettingsStore } from '../src/main/settings-store'
@@ -482,5 +483,38 @@ describe('registering a recovered query\'s file', () => {
     // Subsequent purge removes all expired files concurrently.
     await reader.purge(Promise.resolve(7))
     expect(await records()).toEqual([])
+  })
+
+  it('drains all in-flight mapBounded workers and stops claiming new items before rejecting on error', async () => {
+    const claimed: number[] = []
+    let releaseSlow!: () => void
+    let slowSettled = false
+    let rejected = false
+    const run = mapBounded([0, 1, 2, 3, 4, 5], 2, async item => {
+      claimed.push(item)
+      if (item === 0) {
+        await new Promise<void>(resolve => { releaseSlow = resolve })
+        slowSettled = true
+        return 'slow-ok'
+      }
+      if (item === 1) throw new Error('boom-1')
+      return `item-${item}`
+    })
+    const handled = run.catch(error => { rejected = true; return error })
+    // Let worker 1 fail while worker 0 is still blocked on releaseSlow.
+    await vi.waitFor(() => expect(claimed).toEqual([0, 1]))
+    await new Promise<void>(resolve => setImmediate(resolve))
+    // Neither has mapBounded rejected early nor have items 2..5 been claimed.
+    expect(rejected).toBe(false)
+    expect(slowSettled).toBe(false)
+    expect(claimed).toEqual([0, 1])
+    // Once worker 0 settles, mapBounded rejects with worker 1's error and still never claims 2..5.
+    releaseSlow()
+    const error = await handled
+    expect(slowSettled).toBe(true)
+    expect(rejected).toBe(true)
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toBe('boom-1')
+    expect(claimed).toEqual([0, 1])
   })
 })

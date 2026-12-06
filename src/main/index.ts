@@ -635,16 +635,16 @@ function pendingReload(): boolean {
 }
 
 /** Reopens a kept tab. A clean file reads from disk again, and a dirty tab has its saved text even if the file is gone. */
-async function reopenDocument(document: SessionRecordDocument, targets: TargetCache): Promise<RestoredDocument> {
+async function reopenDocument(document: SessionRecordDocument, targets: TargetCache, restoreFiles: SqlFileStore = files): Promise<RestoredDocument> {
   const { path, text, fileSha256, ...rest } = document
   if (text !== undefined) {
     // A kept custom document's text is its kept state: it never has a file.
-    const file = path && !isKeptCustomKind(document.kind) ? await files.register(path, document.kind, { baseSha256: fileSha256 }, targets) : undefined
+    const file = path && !isKeptCustomKind(document.kind) ? await restoreFiles.register(path, document.kind, { baseSha256: fileSha256 }, targets) : undefined
     return { ...rest, text, ...file ? { file } : {} }
   }
   if (!path || isKeptCustomKind(document.kind)) throw new Error(`${document.name} could not be reopened.`)
   try {
-    const file = await files.read(path, { kind: document.kind, targets })
+    const file = await restoreFiles.read(path, { kind: document.kind, targets })
     return { ...rest, eol: file.eol, text: file.content, dirty: false, file: { id: file.id, name: file.name, path: file.path, encoding: file.encoding, ...file.codePage ? { codePage: file.codePage } : {}, readOnly: file.readOnly } }
   } catch (error) { throw new Error(`${basename(path)} could not be reopened: ${openError(error)}`.slice(0, 600)) }
 }
@@ -1996,11 +1996,12 @@ app.whenReady().then(async () => {
       }
       record = { ...record, workspace: checkpoint.kind === 'disk' ? unprovenWithoutAccount(workspace, connectionAuthentication.project(workspace)) : connectionAuthentication.project(workspace) }
     }
-    const targets = files.targets()
+    const restoreFiles = files
+    const targets = restoreFiles.targets()
     const { documents, activeIndex, places, problems } = await restoreSessionDocuments({
       documents: record?.documents ?? [],
       activeIndex: record?.activeIndex ?? -1,
-      reopen: document => reopenDocument(document, targets),
+      reopen: document => reopenDocument(document, targets, restoreFiles),
       resumeReloaded: checkpoint.kind === 'reload'
         ? async (index, restored) => {
           const recoveryId = checkpoint.recoveryIds[index]
