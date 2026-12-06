@@ -9,6 +9,8 @@ import type { GridSelection } from '../src/renderer/src/grid/selection'
 import { MenuTargetService, outputTarget } from '../src/renderer/src/menus/targets'
 import type { ResultHandle, RowWindow, WindowOptions, WindowShape } from '../src/renderer/src/results/ResultClient'
 import type { GridViewState } from '../src/renderer/src/results/ResultsService'
+import type { CellCapLimits } from '../src/renderer/src/results/status'
+import { FLAG_TRUNCATED } from '../src/renderer/src/results/worker-protocol'
 
 // GridView itself over a stand-in result, in a scroller that reports a size (happy-dom lays nothing out): the seams
 // between what it draws and the result's rows and columns. Each is the identity in a table; these checks hold them in
@@ -396,5 +398,62 @@ describe('natural-height outer-scroll virtualization', () => {
     expect(smallOffscreen.cellAt(4, 0)?.textContent).toBe('4:0')
     smallOffscreen.view.dispose()
     smallOffscreen.outer.remove()
+  })
+
+  it('shows per-run cellCaps in truncated cell hover tooltips', async () => {
+    const columns = [
+      { name: 'txt', dataType: 'nvarchar(max)', wire: 'text' as const, nullable: true },
+      { name: 'doc', dataType: 'xml', wire: 'text' as const, role: 'xml' as const, nullable: true },
+      { name: 'bin', dataType: 'varbinary(max)', wire: 'binary' as const, nullable: true }
+    ]
+    const cache = new Map<string, RowWindow>()
+    const keyOf = (first: number, count: number, s: WindowShape) => `${first}:${count}:${s.colStart}:${s.colEnd}`
+    const snapshot = { rowsRead: 1, rowsStored: 1, rowsAvailable: 1, bytesStored: 0, truncatedCells: 3, state: 'complete' as const, incomplete: false }
+    const handle = {
+      key: { generation: 1, resultId: 1 },
+      columns,
+      getSnapshot: () => snapshot,
+      subscribe: () => () => {},
+      getWindow: async (first: number, count: number, s: WindowOptions = {}) => {
+        await Promise.resolve()
+        const colStart = s.colStart ?? 0, colEnd = Math.min(columns.length, s.colEnd ?? columns.length)
+        const width = colEnd - colStart
+        const window: RowWindow = {
+          first, count: 1, colStart, colEnd,
+          text: Array.from({ length: width }, (_, index) => `val:${colStart + index}`),
+          flags: new Uint8Array(width).fill(FLAG_TRUNCATED)
+        }
+        cache.set(keyOf(first, count, { colStart, colEnd }), window)
+        return window
+      },
+      peekWindow: (first: number, count: number, s: WindowShape = {}) => cache.get(keyOf(first, count, { colStart: s.colStart ?? 0, colEnd: Math.min(columns.length, s.colEnd ?? columns.length) })),
+      prefetch: vi.fn(),
+      measure: vi.fn(async () => ({ rows: 1, widths: Uint16Array.from([12, 12, 12]) })),
+      rowBytes: vi.fn(async (first: number) => ({ first, bytes: [], rowsAvailable: 1, estimated: [] }))
+    } as unknown as ResultHandle
+    const root = document.createElement('div'), scroller = document.createElement('div')
+    root.append(scroller)
+    document.body.append(root)
+    for (const [name, value] of [['clientWidth', 900], ['offsetWidth', 900], ['clientHeight', 300]] as const) Object.defineProperty(scroller, name, { value })
+    const state: GridViewState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true, widths: Float64Array.from([120, 120, 120]) }
+    const cellCaps: CellCapLimits = { text: 100_000, document: 500_000, binary: 64_000 }
+    const view = new GridView({
+      root, scroller, handle, client: { windowsInFlight: 0 }, descriptor: descriptor(handle), state, entry: 'e1',
+      resultNumber: 1, resultCount: 1, platform: 'win32', cellCaps,
+      onSelection: () => {}, onCopy: () => {}, onEscape: () => false, onStatus: () => {}, onError: error => { throw error }
+    })
+    await new Promise(done => setImmediate(done))
+    view.invalidate()
+    await new Promise(done => requestAnimationFrame(() => done(undefined)))
+    await new Promise(done => setImmediate(done))
+
+    const cellAt = (col: number) => root.querySelector<HTMLElement>(`[role="row"][aria-rowindex="2"] > [role="gridcell"][aria-colindex="${col + 2}"]`)!
+    for (const [col, expected] of [[0, 'This value was truncated at 100,000 characters.'], [1, 'This value was truncated at 500,000 characters.'], [2, 'This value was truncated at 64,000 bytes.']] as const) {
+      const cell = cellAt(col)
+      cell.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }))
+      expect(cell.title).toBe(expected)
+    }
+    view.dispose()
+    root.remove()
   })
 })

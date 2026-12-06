@@ -50,6 +50,59 @@ internal static class SessionChecks
         catch (RequestException error) { again = error.Code; }
         check(refused == "SESSION_CLOSED" && again == "SESSION_CLOSED" && raced.ConnectionString.Length == 0,
             "an entrant that takes the gate while the session closes refuses with SESSION_CLOSED, disposes the connection and frees the gate (" + refused + ")");
+
+        DatabaseSwitchAndActualPlanMessages(check);
+    }
+
+    private static void DatabaseSwitchAndActualPlanMessages(Action<bool, string> check)
+    {
+        // Normal and hostile database names: bracket-escaped as one USE [...]; statement.
+        check(DatabaseSwitch.BuildUseSql("master") == "USE [master];"
+            && DatabaseSwitch.BuildUseSql("Sales]DB") == "USE [Sales]]DB];"
+            && DatabaseSwitch.BuildUseSql("a]; DROP TABLE x; --") == "USE [a]]; DROP TABLE x; --];"
+            && DatabaseSwitch.BuildUseSql("a 'quote' \"dbl\"\r\n/*c*/") == "USE [a 'quote' \"dbl\"\r\n/*c*/];"
+            && DatabaseSwitch.BuildUseSql(new string(']', DatabaseSwitch.MaxNameLength)) == "USE [" + new string(']', DatabaseSwitch.MaxNameLength * 2) + "];",
+            "DatabaseSwitch.BuildUseSql escapes brackets and preserves hostile sysname characters inside one bracketed identifier");
+
+        // Invalid names: empty, whitespace, over 128 chars, or containing NUL are rejected with INVALID_PARAMS.
+        var rejected = 0;
+        foreach (var bad in new[] { "", "   ", new string('a', DatabaseSwitch.MaxNameLength + 1), "db\0name", "\0" })
+        {
+            try { _ = DatabaseSwitch.BuildUseSql(bad); }
+            catch (RequestException error) when (error.Code == "INVALID_PARAMS") { rejected++; }
+        }
+        check(rejected == 5, "DatabaseSwitch.BuildUseSql rejects empty, whitespace, >128-char, and NUL-containing names with INVALID_PARAMS (" + rejected + "/5)");
+
+        // EffectiveTimeoutSeconds preserves positive ConnectTimeout and bounds ConnectTimeout == 0 to FallbackTimeoutSeconds.
+        check(DatabaseSwitch.EffectiveTimeoutSeconds(15) == 15
+            && DatabaseSwitch.EffectiveTimeoutSeconds(60) == 60
+            && DatabaseSwitch.EffectiveTimeoutSeconds(0) == DatabaseSwitch.FallbackTimeoutSeconds
+            && DatabaseSwitch.EffectiveTimeoutSeconds(-1) == DatabaseSwitch.FallbackTimeoutSeconds,
+            "DatabaseSwitch.EffectiveTimeoutSeconds keeps positive ConnectTimeout and bounds 0 to FallbackTimeoutSeconds");
+
+        // UseAsync checks validation and pre-cancellation before touching the connection.
+        using var offline = new SqlConnection("Data Source=offline;Connect Timeout=0");
+        var cancelledEarly = false;
+        using (var cts = new CancellationTokenSource())
+        {
+            cts.Cancel();
+            try { DatabaseSwitch.UseAsync(offline, "master", cts.Token).GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) { cancelledEarly = true; }
+        }
+        var invalidEarly = false;
+        try { DatabaseSwitch.UseAsync(offline, "bad\0db", CancellationToken.None).GetAwaiter().GetResult(); }
+        catch (RequestException error) when (error.Code == "INVALID_PARAMS") { invalidEarly = true; }
+        check(cancelledEarly && invalidEarly, "DatabaseSwitch.UseAsync honors pre-cancelled tokens and rejects invalid names before touching the connection");
+
+        // All three ActualPlanCapture degradation messages point users to the manual SET STATISTICS XML ON workaround.
+        var msgs = new[]
+        {
+            Varia.Backend.Plans.ActualPlanCapture.UnsupportedServerMessage,
+            Varia.Backend.Plans.ActualPlanCapture.PermissionsMessage,
+            Varia.Backend.Plans.ActualPlanCapture.StartFailedMessage
+        };
+        check(msgs.All(m => m.Contains("SET STATISTICS XML ON", StringComparison.Ordinal)),
+            "all three ActualPlanCapture unavailability messages mention the manual SET STATISTICS XML ON workaround");
     }
 
     /// <summary>A tab's first execute stores its new session under sessionGate after checking the target; a disconnect landing

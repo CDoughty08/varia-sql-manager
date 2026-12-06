@@ -34,7 +34,7 @@ internal static class EstimatedPlanCapture
             // SHOWPLAN is nvarchar(max), so the user's TEXTSIZE would otherwise silently truncate XML on the server.
             if (options is not null) await Run("SET TEXTSIZE 2147483647", token);
             if (sessionDatabase is not null && connection.Database != sessionDatabase)
-                await connection.ChangeDatabaseAsync(sessionDatabase, token);
+                await DatabaseSwitch.UseAsync(connection, sessionDatabase, token);
             // Alone in its own batch, on a connection whose compile options no submitted SQL has touched.
             await Run("SET SHOWPLAN_XML ON", token);
             for (var b = 0; b < batches.Count; b++)
@@ -46,9 +46,9 @@ internal static class EstimatedPlanCapture
                     if (batch.Database is { } database)
                     {
                         // USE itself is not executed under SHOWPLAN. Apply only a validated standalone USE, through
-                        // SqlClient's identifier-safe API, with SHOWPLAN off, then re-enable it before any user SQL.
+                        // DatabaseSwitch.UseAsync (cancellable USE [escaped]), with SHOWPLAN off, then re-enable it before any user SQL.
                         await Run("SET SHOWPLAN_XML OFF", token);
-                        await connection.ChangeDatabaseAsync(database, token);
+                        await DatabaseSwitch.UseAsync(connection, database, token);
                         await Run("SET SHOWPLAN_XML ON", token);
                         continue;
                     }
@@ -117,7 +117,8 @@ internal static class EstimatedPlanCapture
                         await Options(cleanup.Token);
                         await Run("SET QUOTED_IDENTIFIER " + ((prior.Options & 256) != 0 ? "ON" : "OFF") + "; SET TEXTSIZE "
                             + prior.TextSize.ToString(System.Globalization.CultureInfo.InvariantCulture), cleanup.Token);
-                        if (connection.Database != originalDatabase) await connection.ChangeDatabaseAsync(originalDatabase, cleanup.Token);
+                        if (!string.IsNullOrEmpty(originalDatabase) && connection.Database != originalDatabase)
+                            await DatabaseSwitch.UseAsync(connection, originalDatabase, cleanup.Token);
                     }
                 }
                 catch (Exception error)

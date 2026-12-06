@@ -4,8 +4,9 @@ import type { ResultHandle, ResultView } from '../src/renderer/src/results/Resul
 import type { DocumentService } from '../src/renderer/src/services/documents'
 import { EventBus } from '../src/renderer/src/core/events'
 import { entryName, expiredRefusal, filterLabel, filteredColumns, fitsFreeMemory, kindLabel, ResultsService, resultLimits, transposedView } from '../src/renderer/src/results/ResultsService'
+import { truncationLimitFor } from '../src/renderer/src/results/status'
 import { limits } from '../src/shared/ipc/wire/protocol'
-import { selectAll } from '../src/renderer/src/grid/selection'
+import { overlappingSelectionMessage, select, selectAll } from '../src/renderer/src/grid/selection'
 import { openEnd } from '../src/renderer/src/grid/constants'
 import { deferred } from './fixtures/documents'
 import { descriptor, fakeResultClient, summaryOf, type FakeHandle } from './fixtures/results'
@@ -425,6 +426,44 @@ describe('results service', () => {
     client.lose()
     expect(await service.copy('t1', keyAt(service, 't1', 0), false)).toBe('These results are no longer available because the SQL backend restarted.')
     expect(api.copyResults).not.toHaveBeenCalled()
+  })
+  it('refuses to copy overlapping non-aligned Ctrl-selected blocks without calling the backend', async () => {
+    const { api, service } = fixture()
+    service.begin('t1', 'q1')
+    service.finish('t1', 'q1', { summary: summaryOf([descriptor(1, { columns: [
+      { name: 'a', dataType: 'int', wire: 'text', nullable: false },
+      { name: 'b', dataType: 'int', wire: 'text', nullable: false },
+      { name: 'c', dataType: 'int', wire: 'text', nullable: false },
+      { name: 'd', dataType: 'int', wire: 'text', nullable: false }
+    ], rowsStored: 10 })]) })
+    const key = keyAt(service, 't1', 0)
+    // Two overlapping non-aligned blocks: (0..2, 0..2) and (1..3, 1..3).
+    let overlapping = select(undefined, { kind: 'cell', row: 0, column: 0 }, { entry: key, extend: false, add: false })
+    overlapping = select(overlapping, { kind: 'cell', row: 2, column: 2 }, { entry: key, extend: true, add: false })
+    overlapping = select(overlapping, { kind: 'cell', row: 1, column: 1 }, { entry: key, extend: false, add: true })
+    overlapping = select(overlapping, { kind: 'cell', row: 3, column: 3 }, { entry: key, extend: true, add: false })
+    service.setSelection('t1', key, overlapping)
+    expect(await service.copy('t1', key, false)).toBe(overlappingSelectionMessage)
+    expect(api.copyResults).not.toHaveBeenCalled()
+
+    // Aligned overlapping blocks in the same columns still merge and copy cleanly.
+    let aligned = select(undefined, { kind: 'cell', row: 0, column: 1 }, { entry: key, extend: false, add: false })
+    aligned = select(aligned, { kind: 'cell', row: 2, column: 2 }, { entry: key, extend: true, add: false })
+    aligned = select(aligned, { kind: 'cell', row: 1, column: 1 }, { entry: key, extend: false, add: true })
+    aligned = select(aligned, { kind: 'cell', row: 4, column: 2 }, { entry: key, extend: true, add: false })
+    service.setSelection('t1', key, aligned)
+    expect(await service.copy('t1', key, false)).toBeUndefined()
+    expect(api.copyResults).toHaveBeenCalledTimes(1)
+    expect(api.copyResults.mock.calls[0][0].parts).toEqual([{ rows: [[0, 4]], columns: [[1, 2]] }])
+
+    // Disjoint non-aligned blocks still copy cleanly.
+    let disjoint = select(undefined, { kind: 'cell', row: 0, column: 0 }, { entry: key, extend: false, add: false })
+    disjoint = select(disjoint, { kind: 'cell', row: 1, column: 1 }, { entry: key, extend: true, add: false })
+    disjoint = select(disjoint, { kind: 'cell', row: 3, column: 2 }, { entry: key, extend: false, add: true })
+    disjoint = select(disjoint, { kind: 'cell', row: 4, column: 3 }, { entry: key, extend: true, add: false })
+    service.setSelection('t1', key, disjoint)
+    expect(await service.copy('t1', key, false)).toBeUndefined()
+    expect(api.copyResults).toHaveBeenCalledTimes(2)
   })
   it("labels a named result's save by its name and suggests a file named after it", async () => {
     const { api, service, tab, flush } = fixture()
@@ -2781,6 +2820,57 @@ describe('drawn-view openValue pinning and O(1) setKeys lookup', () => {
     expect(service.removeEntry('t1', pivotKey!)).toBe(true)
     // After dropping resultId 3, re-adding a pivot with resultId 3 succeeds cleanly.
     expect(service.addSet('t1', pivot2, 'Pivot 3', ['1:1'])).toBeDefined()
+    service.dispose()
+  })
+
+  it('formats per-run cell truncation caps and reports them from openValue', async () => {
+    expect(truncationLimitFor({ wire: 'text' })).toBe('65,535 characters')
+    expect(truncationLimitFor({ wire: 'text', role: 'xml' })).toBe('2,097,152 characters')
+    expect(truncationLimitFor({ wire: 'text', role: 'json' })).toBe('2,097,152 characters')
+    expect(truncationLimitFor({ wire: 'text', role: 'plan' })).toBe('2,097,152 characters')
+    expect(truncationLimitFor({ wire: 'binary' })).toBe('32,766 bytes')
+
+    const lowered = { text: 1, document: 500_000, binary: 1 }
+    expect(truncationLimitFor({ wire: 'text' }, lowered)).toBe('1 character')
+    expect(truncationLimitFor({ wire: 'text', role: 'xml' }, lowered)).toBe('500,000 characters')
+    expect(truncationLimitFor({ wire: 'text', role: 'plan' }, lowered)).toBe('2,097,152 characters')
+    expect(truncationLimitFor({ wire: 'binary' }, lowered)).toBe('1 byte')
+
+    const raised = { text: 200_000, document: 3_000_000, binary: 512_000 }
+    expect(truncationLimitFor({ wire: 'text', role: 'plan' }, raised)).toBe('3,000,000 characters')
+    expect(truncationLimitFor({ wire: 'binary' }, raised)).toBe('512,000 bytes')
+
+    const { service, client, flush, documents, tab } = fixture()
+    service.begin('t1', 'q1', undefined, { cellCaps: { text: 120_000, document: 500_000, binary: 64_000 } })
+    expect(tab().cellCaps).toEqual({ text: 120_000, document: 500_000, binary: 64_000 })
+    const desc = descriptor(1, {
+      index: 0,
+      columns: [
+        { name: 'doc', dataType: 'xml', wire: 'text', role: 'xml', nullable: true },
+        { name: 'plan', dataType: 'nvarchar(max)', wire: 'text', role: 'plan', nullable: true },
+        { name: 'txt', dataType: 'nvarchar(max)', wire: 'text', nullable: true }
+      ]
+    })
+    client.emit('q1', { type: 'resultSet.closed', descriptor: desc })
+    flush()
+    const key = keyAt(service, 't1', 0)
+    const handle = client.handle(1)!
+    handle.getCell.mockResolvedValueOnce({ text: '<a/>', isNull: false, truncated: true, error: false, formatted: false })
+    expect(await service.openValue('t1', key, 0, 0)).toEqual({
+      opened: true,
+      message: 'This XML value was truncated at 500,000 characters, so it opened unformatted.'
+    })
+    handle.getCell.mockResolvedValueOnce({ text: '<ShowPlanXML/>', isNull: false, truncated: true, error: false, formatted: false })
+    expect(await service.openValue('t1', key, 0, 1)).toEqual({
+      opened: true,
+      message: 'This execution plan value was truncated at 2,097,152 characters, so it opened unformatted.'
+    })
+    handle.getCell.mockResolvedValueOnce({ text: '{"a":1}', isNull: false, truncated: true, error: false, formatted: false })
+    expect(await service.openValue('t1', key, 0, 2, false, 'json')).toEqual({
+      opened: true,
+      message: 'This JSON value was truncated at 120,000 characters, so it opened unformatted.'
+    })
+    expect(documents.openText).toHaveBeenCalledTimes(3)
     service.dispose()
   })
 })

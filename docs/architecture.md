@@ -516,7 +516,11 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     (sorted) view (`ResultSearcher.Local`) reads in page order instead, each row placed at its view position through the
     view's inverse, and keeps per run only the rows the answer may take (`ResultSearcher.ByPages`); it never unpacks.
   - A transposed Copy or Save holds the pages its rows lie on (`BodiesTogether`, `TOO_LARGE` when refused); a plain one
-    reads through one `ReadRoom` (refused, through the accessor and cache).
+    reads through one `ReadRoom` (refused, through the accessor and cache). A scattered sorted-view Copy or Save over a
+    packed result (`ViewPages.IsScattered`) tries `TryUnpackAll` when the selection is large enough and the budget
+    permits, and otherwise falls back to a bounded-memory block-reordered base-page gather (`ViewPages.BlockGather`,
+    up to 16 MiB reserved working memory stepping down to 1 MiB, unpacking each touched base page once per block through
+    one `ReadRoom` and emitting rows in exact view order).
   - The Memory panel's state is `partial` while some pages are packed and no whole pass has ended since the last unpack
     (`ResultSetBuffer.Memory`'s `Whole`); `ResultStore.PackingSnapshot` feeds `results.memory`, so its figures are the
     budget's. The checks' stores leave packing off unless a check turns it on (`SqlService`'s `packHidden`).
@@ -625,6 +629,7 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
 
 Every path: constant text, values as parameters, names only through server-side `QUOTENAME`, checked by its offline
 lint, on its own pool or connection with a fixed prologue (the actual-plan collector has none, below). Never log names, SQL, values or messages.
+- **Database switching (`DatabaseSwitch.UseAsync`, sole exception).** Microsoft.Data.SqlClient's `ChangeDatabaseAsync` delegates synchronously to `ChangeDatabase` (ignoring cancellation and hanging indefinitely when `ConnectTimeout` is 0), T-SQL `USE` cannot be parameterized, `EXEC(N'USE ' + QUOTENAME(@db))` does not persist database context after `EXEC` returns, and a session with `SET NOEXEC`/`PARSEONLY`/`SHOWPLAN` cannot run a pre-query `SELECT QUOTENAME(@db)`. Every SQL Server database switch therefore goes exclusively through `DatabaseSwitch.UseAsync` (`backend/Varia.Backend/DatabaseSwitch.cs`), which validates a non-blank, NUL-free `<= 128`-character `sysname`, bracket-escapes `]` to `]]` in `USE [...];`, attaches `SqlService.Attention`, and enforces a bounded 30-second fallback timeout when `ConnectTimeout == 0`. `tests/database-switch-lint.test.ts` forbids `ChangeDatabase`/`ChangeDatabaseAsync` everywhere in the backend and forbids client-constructed `USE [` SQL outside `DatabaseSwitch.cs`.
 Metadata built-ins stay out of every read: they ignore READ UNCOMMITTED, so behind another session's uncommitted DDL they
 wait out LOCK_TIMEOUT and fail with 1222, and `HAS_PERMS_BY_NAME` waits and then answers 0 without an error. The lints
 check names as SQL Server resolves them (`CatalogSql.Uses` and `SecretUses`: bracketed or quoted names unwrapped, comments

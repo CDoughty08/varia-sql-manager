@@ -1676,6 +1676,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         if (string.IsNullOrWhiteSpace(args.Sql) || args.Sql.Length > 1_000_000 || args.MaxRows < 0 || args.MaxResultSets is < 1 or > 1000
             || args.TimeoutSeconds is < 0 or > 86400 || args.StartLine is < 1 or > 1_000_000 || !Guid.TryParse(args.QueryId, out _) || !Guid.TryParse(args.SessionId, out _))
             throw new RequestException("INVALID_PARAMS", "Query text, ID, session, timeout, or row limit is invalid.");
+        var cellCaps = CellCaps.Resolve(args.MaxTextChars, args.MaxDocumentChars, args.MaxBinaryBytes);
         if (bigQuery.Find(args.ConnectionId) is { } bigQueryConnection)
             return args.Preview is { } preview ? await PreviewBigQueryAsync(args, preview, bigQueryConnection, context) : await ExecuteBigQueryAsync(args, bigQueryConnection, context);
         if (args.Preview is not null) throw new RequestException("INVALID_PARAMS", "Preview Rows through tabledata.list applies only to BigQuery connections.");
@@ -1842,19 +1843,22 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             connection.InfoMessage += onInfo;
             await OpenSessionAsync(session, token);
             if (session.Spid is { } openedSpid) events.SessionOpened(openedSpid, session.Login);
-            // ChangeDatabase must still throw for a missing database, so user errors become events only for script batches.
+            // DatabaseSwitch.UseAsync must still throw for a missing database, so user errors become events only for script batches.
             if (!string.Equals(connection.Database, args.Database, StringComparison.Ordinal))
             {
                 var before = connection.Database;
-                await connection.ChangeDatabaseAsync(args.Database!, token);
-                // SqlClient learns the catalog only from SQL Server's change notice, and a session with NOEXEC, PARSEONLY,
-                // FMTONLY or SHOWPLAN_* on compiles the USE without running it and sends none, so the script would run in
-                // the old database. So an unchanged catalog is confirmed by the server (a case-only difference from the
-                // session's name leaves it unchanged too). The confirmation is a query of Varia's own, not part of the
-                // switch, so its messages (SET STATISTICS TIME's) stay out of Messages.
                 bool confirmed;
                 connection.InfoMessage -= onInfo;
-                try { confirmed = !string.Equals(connection.Database, before, StringComparison.Ordinal) || await InDatabaseAsync(connection, args.Database!, token); }
+                try
+                {
+                    await DatabaseSwitch.UseAsync(connection, args.Database!, token);
+                    // SqlClient learns the catalog only from SQL Server's change notice, and a session with NOEXEC, PARSEONLY,
+                    // FMTONLY or SHOWPLAN_* on compiles the USE without running it and sends none, so the script would run in
+                    // the old database. So an unchanged catalog is confirmed by the server (a case-only difference from the
+                    // session's name leaves it unchanged too). Both USE and confirmation are Varia's own commands, so their
+                    // informational messages (such as SET STATISTICS TIME) stay out of Messages.
+                    confirmed = !string.Equals(connection.Database, before, StringComparison.Ordinal) || await InDatabaseAsync(connection, args.Database!, token);
+                }
                 finally { connection.InfoMessage += onInfo; }
                 if (!confirmed)
                 {
@@ -1869,7 +1873,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             {
                 var profile = Profile(args.ConnectionId);
                 if (profile.Major is > 0 and < 14 && profile.EngineEdition is not (5 or 8))
-                    messages.Add("This SQL Server does not support lightweight actual plan capture.");
+                    messages.Add(ActualPlanCapture.UnsupportedServerMessage);
                 else
                 {
                     using var setup = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -1885,7 +1889,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                     catch (Exception error) when (error is SqlException or RequestException or InvalidOperationException or OperationCanceledException or IOException)
                     {
                         token.ThrowIfCancellationRequested();
-                        messages.Add("Actual plan capture could not start. Check Extended Events permissions and lightweight profiling support on this server.");
+                        messages.Add(ActualPlanCapture.StartFailedMessage);
                     }
                 }
             }
@@ -1963,7 +1967,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                                         var current = reader;
                                         (var fate, prefetched, plan) = await tally.SortAsync(reader, args.DiscardResults, sets.Count, args.MaxResultSets, prefix =>
                                         {
-                                            var built = ColumnPlan.From(current, prefix);
+                                            var built = ColumnPlan.From(current, prefix, cellCaps);
                                             return (built, built.IsPlan, built.DescriptorBytes + descriptorBytes > MaxSummaryDescriptorBytes);
                                         }, token);
                                         // Every set with columns is counted, kept or not; once sets are no longer kept, none is named.
@@ -1988,7 +1992,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                                     else if (plan?.ForXml is not null && currentSet is not null)
                                     {
                                         // FOR XML and FOR JSON output: every row is a chunk of one value, stored as the set's one row.
-                                        using var collector = new ForXmlCollector(store, budget!);
+                                        using var collector = new ForXmlCollector(store, budget!, cellCaps.Document);
                                         while (await reader.ReadAsync(CancellationToken.None)) collector.AppendRow(reader, token);
                                         if (collector.Rows > 0)
                                         {
@@ -2164,6 +2168,13 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             var sentence = running.UserCancelled ? CancelledSentence : TimedOutSentence;
             messages.Add(sentence, MessageKind.Error);
             failure = new(running.UserCancelled ? "CANCELLED" : "TIMEOUT", Stopped(sentence), batchNumber, iteration);
+        }
+        catch (TimeoutException error)
+        {
+            if (currentSet is not null) currentSet.Incomplete = true;
+            status = "timedOut";
+            messages.Add(error.Message, MessageKind.Error);
+            failure = new("TIMEOUT", Stopped(error.Message), batchNumber, iteration);
         }
         catch (Exception error) when (error is not RequestException)
         {
@@ -3270,6 +3281,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             throw new RequestException("INVALID_PARAMS", "Multi-server query arguments are invalid.");
         ResidenceOf(args.Residence);
         CacheBytesOf(args.WindowCacheMiB);
+        CellCaps.Resolve(args.MaxTextChars, args.MaxDocumentChars, args.MaxBinaryBytes);
         if (args.Mode == "crossEngineReadOnly")
         {
             if (args.Sql is not null || args.StartLine is not null || args.StartColumn is not null

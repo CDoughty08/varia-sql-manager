@@ -384,6 +384,45 @@ internal static class ExecutionLiveChecks
             var colons = await Run("SELECT TOP (1) name\nFROM\n::fn_helpcollations();\nGO\nSELECT geography\n::Point(1, 2, 4326).STAsText() AS p;");
             check(colons.Status == "completed" && colons.ResultSets.Count == 2 && LiveResultChecks.RowsOf(store, colons.ResultSets[1])[0][0] == "POINT (2 1)",
                 "lines starting with :: run as T-SQL: " + (colons.Error?.Message ?? colons.Status));
+
+            // Hostile database name passed to DatabaseSwitch.UseAsync is escaped as one bracketed identifier (911 missing DB, never injected SQL).
+            var hostile = await Run("SELECT 1;", database: "master]; SELECT 1/0; --");
+            check(hostile.Status == "failed" && hostile.Error?.Message.Contains("Msg 911", StringComparison.Ordinal) == true
+                && !hostile.Error.Message.Contains("Msg 8134", StringComparison.Ordinal),
+                "hostile database switch name stays quoted as one identifier and never executes injected SQL: " + (hostile.Error?.Message ?? hostile.Status));
+            if (Environment.GetEnvironmentVariable("VARIA_TEST_SQL_SCRATCH") == "1")
+            {
+                var hostileDb = "VariaScratch_" + Guid.NewGuid().ToString("N")[..12] + "_]';--";
+                var created = await Run("DECLARE @n sysname = N'" + hostileDb.Replace("'", "''") + "'; DECLARE @sql nvarchar(max) = N'CREATE DATABASE ' + QUOTENAME(@n) + N';'; EXEC(@sql);");
+                check(created.Status == "completed",
+                    "created scratch database with hostile bracket/quote/semicolon characters: " + (created.Error?.Message ?? created.Status));
+                try
+                {
+                    var switched = await Run("SELECT DB_NAME();", database: hostileDb);
+                    check(switched.Status == "completed" && LiveResultChecks.RowsOf(store, switched.ResultSets[0])[0][0] == hostileDb,
+                        "DatabaseSwitch.UseAsync switches cleanly into a database with hostile bracket/quote/semicolon characters: " + (switched.Error?.Message ?? switched.Status));
+                    var back = await Run("SELECT DB_NAME();", database: "master");
+                    check(back.Status == "completed" && LiveResultChecks.RowsOf(store, back.ResultSets[0])[0][0] == "master",
+                        "DatabaseSwitch.UseAsync switches cleanly back to master: " + (back.Error?.Message ?? back.Status));
+                }
+                finally
+                {
+                    await Run("DECLARE @n sysname = N'" + hostileDb.Replace("'", "''") + "'; IF DB_ID(@n) IS NOT NULL BEGIN DECLARE @sql nvarchar(max) = N'ALTER DATABASE ' + QUOTENAME(@n) + N' SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ' + QUOTENAME(@n) + N';'; EXEC(@sql); END");
+                }
+            }
+
+            // Configurable per-cell caps on query.execute (both lower and higher than default TextCap/BinaryCap).
+            var capped = (QueryResult)await Call("query.execute", new QueryArgs(info.Id, session, "master",
+                "SELECT REPLICATE(CONVERT(nvarchar(max), N'a'), 500) AS txt, CONVERT(varbinary(max), REPLICATE(CONVERT(varbinary(max), 0xAB), 500)) AS bin;",
+                Guid.NewGuid().ToString(), 1000, 30, MaxTextChars: 120, MaxBinaryBytes: 80));
+            var cappedRow = LiveResultChecks.RowsOf(store, capped.ResultSets[0])[0];
+            var raised = (QueryResult)await Call("query.execute", new QueryArgs(info.Id, session, "master",
+                "SELECT REPLICATE(CONVERT(nvarchar(max), N'a'), 70000) AS txt;",
+                Guid.NewGuid().ToString(), 1000, 30, MaxTextChars: 70_000));
+            var raisedRow = LiveResultChecks.RowsOf(store, raised.ResultSets[0])[0];
+            check(capped.Status == "completed" && cappedRow[0]?.Length == 120 && cappedRow[1]?.Length == 2 + 2 * 80 && capped.ResultSets[0].TruncatedCells == 2
+                && raised.Status == "completed" && raisedRow[0]?.Length == 70_000 && raised.ResultSets[0].TruncatedCells == 0,
+                "query.execute honors custom lower and raised per-cell text and binary caps");
         }
         finally { await Call("query.session.close", new SessionArgs(session)); }
     }

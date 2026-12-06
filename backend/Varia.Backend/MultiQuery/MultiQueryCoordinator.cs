@@ -797,7 +797,8 @@ internal sealed class MultiQueryCoordinator(
                 events,
                 isUserCancelled,
                 isTimedOut,
-                UsedDefaultTransactionTimeout: usedDefaultTransactionTimeout);
+                UsedDefaultTransactionTimeout: usedDefaultTransactionTimeout,
+                Caps: CellCaps.Resolve(args.MaxTextChars, args.MaxDocumentChars, args.MaxBinaryBytes));
         }
 
         return contexts;

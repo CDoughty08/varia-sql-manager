@@ -42,6 +42,10 @@
 
 - **Stop blocked SSIS Execute Package and Stop Operation requests:** Execute Package now offers a Stop button while starting, and Operations shows an inline Cancel button while a Stop Operation request is waiting on SSISDB locks.
 
+#### Results grids
+
+- **Configurable per-cell character and binary retrieval limits:** Tools › Options › Query Results › SQL Server › Results to Grid now exposes bounded limits for non-XML text characters (default 65,535, up to 2,097,152), XML/JSON characters (default 2,097,152, up to 4,194,304), and binary bytes (default 32,766, up to 4,194,304), charged to the result memory budget and strictly bounded below the 8 MiB per-row limit.
+
 ### Changes to everyday use
 
 #### Workbench
@@ -59,6 +63,11 @@
 - **Per-target multi-server timeouts and parallel Coordinated Transaction fan-out:** Multi-server queries now run pre-flight under its own bounded 30-second timeout and start each target's Execution time-out when that target begins executing instead of sharing one run-wide timer across queued waves or sequential steps. Coordinated Transaction now runs all targets in parallel (up to 32, bounded by the global 64-connection cap) without the 8-way wave throttle so wave-1 locks are not held waiting on queued waves.
 - **Honest best-effort commit barrier wording for Coordinated Transaction:** The Run Mode dialog, help guide, and documentation now describe Coordinated Transaction as a best-effort commit barrier (not atomic two-phase commit), noting that a commit-time conflict or refusal on one target cannot undo peers that already committed and is reported as Partial failure.
 - **Disconnected multi-server targets block execution:** Multi-server and Cross-Engine tabs now refuse to execute with a warning naming disconnected enabled targets (rather than silently dropping them or falling through to the single-target shortcut), and the target trigger clearly displays disconnected counts (such as `1/3 SQL Servers · 2 disconnected`).
+- **Actual execution plan fallback guidance:** Messages shown when lightweight Extended Events actual plan capture is unavailable (unsupported SQL Server 2016, missing Extended Events permissions, or startup failure) now point to the manual `SET STATISTICS XML ON` workaround.
+
+#### Results grids
+
+- **Refuse Copy on overlapping non-aligned multi-selections:** Copying Ctrl-selected blocks that overlap without sharing exact rows or exact columns now refuses Copy with a clear notice (matching Excel) instead of duplicating overlapping cells, while aligned overlapping blocks continue to merge cleanly.
 
 #### Google BigQuery
 
@@ -98,6 +107,7 @@
 
 #### Queries
 
+- **Cancellable SQL Server database switches:** Switching databases before query execution, during estimated plan capture/cleanup, in SSIS Create Catalog, and when restoring pooled scripting connections now uses a single cancellable `USE [escaped];` helper with TDS Attention and a bounded 30-second fallback timeout when Connect Timeout is 0, instead of SqlClient's blocking non-cancellable `ChangeDatabaseAsync`.
 - **Safer Coordinated Transaction commit barrier:** Coordinated Transaction now verifies every parked SQL Server session (confirming statistics output is off and an active, committable transaction is open) in a cancellable preparation step before issuing commits, and decouples the final commit step from Stop so a late cancel cannot split commits across servers.
 - **Accurate multi-server result alignment and target labels:** Multi-server Combined and Compare views now align result sets by statement order within each batch and iteration instead of arrival order, skipping auto-combine with an explicit warning when a batch errors or returns differing result-set counts across servers. Connections that share a display label are automatically disambiguated in Combined and Messages pills.
 - **Smoother execution plans and query toolbar:** Live and streaming execution plans now update their layout in place without flashing or recreating the canvas, linked plan comparisons pan and zoom smoothly together, and the query bar's elapsed timer updates in isolation (every 100 ms under a minute, every 1 s thereafter).
@@ -106,6 +116,7 @@
 
 - **Open Value and row highlighting follow the drawn sort order:** Open Value and row highlighting now follow the grid's currently drawn sort order while a new sort or filter view is being swapped in.
 - **Results grid streaming and Copy:** Slow SQL Server queries now surface rows on the 20 ms first-page and 200 ms idle intervals even when rows span network packets mid-row. Copying from a sorted or filtered view now rejects selections past the copy size floor immediately, builds view pages once instead of twice, stops at the 64 MiB limit, and honours cancellation.
+- **Faster Copy and Save through scattered sorted views of packed results:** Large scattered sorted-view Copy and Save Results As over packed results now unpack once in parallel when budget allows and otherwise fall back to a bounded-memory block-reordered base-page gather instead of unpacking roughly one page per row.
 
 #### Query editor
 

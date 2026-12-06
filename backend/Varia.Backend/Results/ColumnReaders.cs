@@ -17,6 +17,28 @@ internal enum CellCodec : byte
     ShortChars, Chars, Xml, Bytes, Timestamp, Stream, Variant, Vector, Value, LongText, Json, Unreadable
 }
 
+/// <summary>Bounded per-cell storage caps for a query execution: defaults match <see cref="ColumnPlan.TextCap"/>,
+/// <see cref="ColumnPlan.DocumentCap"/> and <see cref="ColumnPlan.BinaryCap"/>, and upper bounds stay strictly below
+/// <see cref="PageBuilder.MaxRowBytes"/> (8 MiB).</summary>
+internal readonly record struct CellCaps(int Text, int Document, int Binary)
+{
+    public const int MinCap = 1;
+    public const int MaxText = 2_097_152;
+    public const int MaxDocument = 4_194_304;
+    public const int MaxBinary = 4_194_304;
+    public static readonly CellCaps Default = new(ColumnPlan.TextCap, ColumnPlan.DocumentCap, ColumnPlan.BinaryCap);
+
+    public static CellCaps Resolve(int? maxTextChars, int? maxDocumentChars, int? maxBinaryBytes)
+    {
+        var text = maxTextChars ?? ColumnPlan.TextCap;
+        var document = maxDocumentChars ?? ColumnPlan.DocumentCap;
+        var binary = maxBinaryBytes ?? ColumnPlan.BinaryCap;
+        if (text is < MinCap or > MaxText || document is < MinCap or > MaxDocument || binary is < MinCap or > MaxBinary)
+            throw new RequestException("INVALID_PARAMS", "Cell cap limits are outside their supported range.");
+        return new(text, document, binary);
+    }
+}
+
 /// <summary>The codecs for one result set, chosen once from its schema (never by catching exceptions per cell). Reads
 /// follow CommandBehavior.SequentialAccess: IsDBNull first, then each column once, in ordinal order. Long values are kept
 /// up to their cap plus one unit, read in 8,192-unit chunks, and the rest of a longer value is read past in chunks too, so
@@ -34,6 +56,8 @@ internal sealed class ColumnPlan
     private const int JsonType = 35, VectorType = 36;
     private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
     private readonly Column[] columns;
+    private readonly CellCaps caps;
+    private readonly int maxCharCap;
     private char[] chars = new char[Chunk];
     private byte[] bytes = new byte[Chunk];
     private readonly Decoder utf8 = new UTF8Encoding(false).GetDecoder();
@@ -67,9 +91,11 @@ internal sealed class ColumnPlan
         public bool TailWarned;
     }
 
-    private ColumnPlan(Column[] columns, IReadOnlyList<ResultColumn> descriptors, bool isPlan, bool hasLong)
+    private ColumnPlan(Column[] columns, IReadOnlyList<ResultColumn> descriptors, bool isPlan, bool hasLong, CellCaps caps)
     {
         this.columns = columns;
+        this.caps = caps;
+        maxCharCap = Math.Max(Math.Max(caps.Text, caps.Document), DocumentCap);
         Columns = descriptors;
         Wires = [.. columns.Select(column => column.Wire)];
         Lengths = [.. columns.Select(column => column.Length)];
@@ -127,8 +153,9 @@ internal sealed class ColumnPlan
         catch (XmlException) { return false; }
     }
 
-    public static ColumnPlan From(SqlDataReader reader, string? prefetchedText = null)
+    public static ColumnPlan From(SqlDataReader reader, string? prefetchedText = null, CellCaps? caps = null)
     {
+        var resolvedCaps = caps ?? CellCaps.Default;
         var count = reader.FieldCount;
         var schema = reader.GetSchemaTable() ?? throw new InvalidOperationException("The result set has no schema.");
         var isPlan = IsShowplan(prefetchedText);
@@ -151,7 +178,7 @@ internal sealed class ColumnPlan
             hasLong |= isLong;
             var nullable = row["AllowDBNull"] is not false;
             var clrType = row["DataType"] as Type;
-            var (codec, wire, role, cap) = Choose(provider, precision, isLong, clrType, isPlan);
+            var (codec, wire, role, cap) = Choose(provider, precision, isLong, clrType, isPlan, resolvedCaps);
             if (count == 1 && ForXmlCollector.RoleOf(name, provider) is { } documentRole) role = forXml = documentRole;
             var timeScale = scale is >= 0 and <= 7 ? scale.Value : 7;
             var collation = IsCharType(provider) ? SqlClientCollation.Of(reader, i) : null;
@@ -162,7 +189,7 @@ internal sealed class ColumnPlan
                 MaxLength: !isLong && size is > 0 and < int.MaxValue && codec is CellCodec.ShortChars or CellCodec.Chars or CellCodec.Bytes ? size : null,
                 Precision: exact ? precision : null, Scale: exact || scaled ? scale : null, Nullable: nullable, Collation: collation?.Info);
         }
-        return new ColumnPlan(columns, descriptors, isPlan, hasLong) { ForXml = forXml, firstText = prefetchedText };
+        return new ColumnPlan(columns, descriptors, isPlan, hasLong, resolvedCaps) { ForXml = forXml, firstText = prefetchedText };
     }
 
     private static bool IsCharType(int provider) => provider is (int)SqlDbType.Char or (int)SqlDbType.VarChar or (int)SqlDbType.Text
@@ -198,10 +225,11 @@ internal sealed class ColumnPlan
 
     private static int? Int(DataRow row, string column) => row.Table.Columns.Contains(column) && row[column] is not DBNull and var value ? Convert.ToInt32(value, Invariant) : null;
 
-    internal static (CellCodec Codec, WireKind Wire, string? Role, int Cap) Choose(int provider, int? precision, bool isLong, Type? clrType, bool isPlan)
+    internal static (CellCodec Codec, WireKind Wire, string? Role, int Cap) Choose(int provider, int? precision, bool isLong, Type? clrType, bool isPlan, CellCaps? caps = null)
     {
+        var resolved = caps ?? CellCaps.Default;
         const WireKind text = WireKind.Text, binary = WireKind.Binary;
-        if (isPlan) return (provider == (int)SqlDbType.Xml ? CellCodec.Xml : CellCodec.Chars, text, "plan", DocumentCap);
+        if (isPlan) return (provider == (int)SqlDbType.Xml ? CellCodec.Xml : CellCodec.Chars, text, "plan", Math.Max(DocumentCap, resolved.Document));
         return provider switch
         {
             (int)SqlDbType.Bit => (CellCodec.Bit, text, null, 0),
@@ -220,21 +248,21 @@ internal sealed class ColumnPlan
             (int)SqlDbType.DateTime2 => (CellCodec.DateTime2, text, null, 0),
             (int)SqlDbType.DateTimeOffset => (CellCodec.DateTimeOffset, text, null, 0),
             (int)SqlDbType.UniqueIdentifier => (CellCodec.Guid, text, null, 0),
-            (int)SqlDbType.Char or (int)SqlDbType.VarChar or (int)SqlDbType.NChar or (int)SqlDbType.NVarChar => (isLong ? CellCodec.Chars : CellCodec.ShortChars, text, null, TextCap),
+            (int)SqlDbType.Char or (int)SqlDbType.VarChar or (int)SqlDbType.NChar or (int)SqlDbType.NVarChar => (isLong ? CellCodec.Chars : CellCodec.ShortChars, text, null, resolved.Text),
             // GetChars on text and ntext reads the whole value at its first call; GetTextReader streams it.
-            (int)SqlDbType.Text or (int)SqlDbType.NText => (CellCodec.LongText, text, null, TextCap),
-            (int)SqlDbType.Xml => (CellCodec.Xml, text, "xml", DocumentCap),
-            JsonType => (CellCodec.Json, text, "json", DocumentCap),
-            VectorType => (CellCodec.Vector, text, "vector", VectorCap),
-            (int)SqlDbType.Binary or (int)SqlDbType.VarBinary or (int)SqlDbType.Image => (CellCodec.Bytes, binary, null, BinaryCap),
-            (int)SqlDbType.Timestamp => (CellCodec.Timestamp, binary, null, BinaryCap),
+            (int)SqlDbType.Text or (int)SqlDbType.NText => (CellCodec.LongText, text, null, resolved.Text),
+            (int)SqlDbType.Xml => (CellCodec.Xml, text, "xml", resolved.Document),
+            JsonType => (CellCodec.Json, text, "json", resolved.Document),
+            VectorType => (CellCodec.Vector, text, "vector", resolved.Text),
+            (int)SqlDbType.Binary or (int)SqlDbType.VarBinary or (int)SqlDbType.Image => (CellCodec.Bytes, binary, null, resolved.Binary),
+            (int)SqlDbType.Timestamp => (CellCodec.Timestamp, binary, null, resolved.Binary),
             // SSMS shows CLR UDT values (hierarchyid, geometry, geography) as their serialized bytes; no assembly is loaded.
-            (int)SqlDbType.Udt => (CellCodec.Stream, binary, "udt", BinaryCap),
-            (int)SqlDbType.Variant => (CellCodec.Variant, text, null, TextCap),
-            _ when !isLong => (CellCodec.Value, text, null, TextCap),
-            _ when clrType == typeof(string) => (CellCodec.LongText, text, null, TextCap),
-            _ when clrType == typeof(byte[]) => (CellCodec.Stream, binary, null, BinaryCap),
-            _ => (CellCodec.Unreadable, text, null, TextCap)
+            (int)SqlDbType.Udt => (CellCodec.Stream, binary, "udt", resolved.Binary),
+            (int)SqlDbType.Variant => (CellCodec.Variant, text, null, resolved.Text),
+            _ when !isLong => (CellCodec.Value, text, null, resolved.Text),
+            _ when clrType == typeof(string) => (CellCodec.LongText, text, null, resolved.Text),
+            _ when clrType == typeof(byte[]) => (CellCodec.Stream, binary, null, resolved.Binary),
+            _ => (CellCodec.Unreadable, text, null, resolved.Text)
         };
     }
 
@@ -470,7 +498,7 @@ internal sealed class ColumnPlan
             case CellCodec.Vector:
             {
                 var values = reader.GetFieldValue<SqlVector<float>>(i).Memory.Span;
-                var text = CellFormat.Vector(values, VectorCap, out var cut, out var length);
+                var text = CellFormat.Vector(values, column.Cap, out var cut, out var length);
                 // A vector is stored as an 8-byte header and 4 bytes per float32 dimension.
                 cellChars = length;
                 cellBytes = 8 + 4L * values.Length;
@@ -509,10 +537,10 @@ internal sealed class ColumnPlan
         return false;
     }
 
-    /// <summary>Appends a whole text cell, applying <see cref="TextCap"/> when a fixed-width column (<c>Cap == 0</c>)
-    /// falls back to <see cref="CellCodec.Value"/>.</summary>
-    internal static bool AppendWhole(ReadOnlySpan<char> value, int columnCap, PageBuilder builder) =>
-        Text(value, columnCap > 0 ? columnCap : TextCap, builder);
+    /// <summary>Appends a whole text cell, applying <paramref name="fallbackCap"/> when a fixed-width column
+    /// (<c>Cap == 0</c>) falls back to <see cref="CellCodec.Value"/>.</summary>
+    internal static bool AppendWhole(ReadOnlySpan<char> value, int columnCap, PageBuilder builder, int fallbackCap = TextCap) =>
+        Text(value, columnCap > 0 ? columnCap : fallbackCap, builder);
 
     /// <summary>A value read whole as text: its lengths are the text's, its bytes by the column's rule.</summary>
     private bool Whole(Column column, ReadOnlySpan<char> value, PageBuilder builder, object? gate)
@@ -522,7 +550,7 @@ internal sealed class ColumnPlan
         Counted(column, value.Length);
         using (new OptionalLock(gate))
         {
-            var truncated = AppendWhole(value, column.Cap, builder);
+            var truncated = AppendWhole(value, column.Cap, builder, caps.Text);
             Measure(column, builder);
             return truncated;
         }
@@ -547,7 +575,7 @@ internal sealed class ColumnPlan
 
     private Span<char> Chars(int length)
     {
-        if (chars.Length < length) Array.Resize(ref chars, Math.Max(length, Math.Min(chars.Length * 2, DocumentCap + 1)));
+        if (chars.Length < length) Array.Resize(ref chars, Math.Max(length, Math.Min(chars.Length * 2, maxCharCap + 1)));
         return chars;
     }
 
@@ -855,11 +883,13 @@ internal sealed class ColumnPlan
             case SqlBinary binary:
             {
                 var bytes = binary.Value;
-                var fits = Math.Min(bytes.Length, (TextCap - 2) / 2);
-                builder.AppendText("0x" + Convert.ToHexString(bytes, 0, fits), fits < bytes.Length);
+                var fits = Math.Min(bytes.Length, Math.Max(0, (caps.Text - 2) / 2));
+                var hex = "0x" + Convert.ToHexString(bytes, 0, fits);
+                var truncated = fits < bytes.Length || hex.Length > caps.Text;
+                builder.AppendText(hex.Length > caps.Text ? hex.AsSpan(0, caps.Text) : hex, truncated);
                 cellChars = 2 + 2L * bytes.Length;
                 cellBytes = bytes.Length;
-                return fits < bytes.Length;
+                return truncated;
             }
             default: return Estimated(Unicode(Convert.ToString(value, Invariant) ?? "", builder));
         }
@@ -883,6 +913,6 @@ internal sealed class ColumnPlan
     {
         cellChars = value.Length;
         cellBytes = 2L * value.Length;
-        return Text(value, TextCap, builder);
+        return Text(value, caps.Text, builder);
     }
 }
