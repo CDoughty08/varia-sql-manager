@@ -7,8 +7,8 @@ import type { ObjectSearchHit } from '../src/shared/explorer/search'
 import { SnapshotStore } from '../src/renderer/src/core/store'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
-import type { ObjectSearchSnapshot } from '../src/renderer/src/search/ObjectSearchService'
-import SearchPanel from '../src/renderer/src/search/SearchPanel'
+import { hitKey, serverHitKey, type ObjectSearchSnapshot } from '../src/renderer/src/search/ObjectSearchService'
+import SearchPanel, { captureLogicalAnchor, pageFromLogical, searchVirtualThreshold, sliceVirtualWindow } from '../src/renderer/src/search/SearchPanel'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cleanups: (() => void)[] = []
@@ -127,5 +127,328 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     })
     expect(panelRenders).toBe(rendersBeforeUnrelated)
     expect(labelSpy).toHaveBeenCalledTimes(0)
+  })
+
+  it('H37: precomputed searchKindBadge and delimiter hitKey/serverHitKey match all kinds and distinguish edge cases without JSON.stringify', () => {
+    for (const kind of [...searchShared.searchKinds, ...searchShared.bigQuerySearchKinds]) {
+      const badge = searchShared.searchKindBadge(kind)
+      expect(badge).not.toBe(searchShared.unknownKindBadge)
+      expect(badge.letters.length).toBeGreaterThan(0)
+      // Precomputed Map returns the exact same frozen reference on repeated lookups.
+      expect(searchShared.searchKindBadge(kind)).toBe(badge)
+    }
+    expect(searchShared.searchKindBadge('bqTable:snapshot')).toBe(searchShared.unknownKindBadge)
+    expect(searchShared.searchKindBadge('unknownKind')).toBe(searchShared.unknownKindBadge)
+
+    const a: ObjectSearchHit = { object: { kind: 'column', database: 'App', schema: 'dbo', name: 'Id', parent: { kind: 'table', schema: 'dbo', name: 'Orders' } }, folder: 'columns', label: 'dbo.Orders.Id' }
+    const b: ObjectSearchHit = { object: { kind: 'column', database: 'App', schema: 'dbo', name: 'Id', parent: { kind: 'view', schema: 'dbo', name: 'Orders' } }, folder: 'columns', label: 'dbo.Orders.Id' }
+    const emptySchema: ObjectSearchHit = { object: { kind: 'table', database: 'App', schema: '', name: 'T' }, folder: 'tables', label: 'T' }
+    const undefSchema: ObjectSearchHit = { object: { kind: 'table', database: 'App', name: 'T' }, folder: 'tables', label: 'T' }
+    expect(hitKey(a)).not.toBe(hitKey(b))
+    expect(hitKey(emptySchema)).not.toBe(hitKey(undefSchema))
+    expect(serverHitKey('c1', a)).not.toBe(serverHitKey('c2', a))
+    expect(hitKey(a)).toBe(hitKey(a))
+  })
+
+  it('H37: virtualizes large All-Servers hit lists, navigates with zero querySelectorAll calls, and preserves focus across off-screen scrolls', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const indexStatus = { state: 'ready' as const, objects: 2000, modules: 100, databases: 4, indexed: 4, definitions: true, cut: 0, skipped: [] }
+    const makeHits = (prefix: string, count: number): ObjectSearchHit[] => Array.from({ length: count }, (_, i) => ({
+      object: { kind: 'table', database: 'AppData', schema: 'dbo', name: `${prefix}_Table_${i}` },
+      folder: 'tables',
+      label: `dbo.${prefix}_Table_${i}`,
+      match: [4, 5] as const
+    }))
+    const servers = [
+      { connectionId: 'c1', label: 'srv-1', result: { hits: makeHits('S1', 500), total: 500, partial: false, elapsedMs: 5, index: indexStatus } },
+      { connectionId: 'c2', label: 'srv-2', result: { hits: makeHits('S2', 500), total: 500, partial: false, elapsedMs: 5, index: indexStatus } }
+    ]
+    const mergedHits = servers.flatMap(s => s.result.hits)
+    const objectSearch = new FakeSearchStore({
+      documents: {
+        s1: {
+          id: 's1', connectionId: 'c1', allServers: true, text: 'Table', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false,
+          asked: { text: 'Table', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false },
+          servers,
+          result: { hits: mergedHits, total: mergedHits.length, partial: false, elapsedMs: 5, index: indexStatus },
+          current: 0
+        }
+      },
+      indexes: {
+        c1: { connectionId: 'c1', done: 4, total: 4, objects: 1000, status: indexStatus },
+        c2: { connectionId: 'c2', done: 4, total: 4, objects: 1000, status: indexStatus }
+      },
+      paneFocus: 0
+    })
+    objectSearch.pick.mockImplementation((id: string, index: number) => {
+      const snap = objectSearch.getSnapshot()
+      objectSearch.update({ ...snap, documents: { ...snap.documents, [id]: { ...snap.documents[id]!, current: index } } })
+    })
+    const connections = new SnapshotStore([
+      { id: 'c1', server: 'srv-1', displayName: 'srv-1', database: 'master', options: { server: 'srv-1', database: 'master', authentication: 'sql', trustServerCertificate: false }, lost: false },
+      { id: 'c2', server: 'srv-2', displayName: 'srv-2', database: 'master', options: { server: 'srv-2', database: 'master', authentication: 'sql', trustServerCertificate: false }, lost: false }
+    ])
+    const searchDetails = Object.assign(new SnapshotStore({ hidden: true, size: 0.35 }), { show: vi.fn(), setHidden: vi.fn(), setSize: vi.fn() })
+    const workbench = {
+      objectSearch,
+      theme: Object.assign(new SnapshotStore({ type: 'dark' }), { accent: (c: string | undefined) => c }),
+      connections: Object.assign(connections, { get: (id: string) => connections.getSnapshot().find(item => item.id === id), live: () => connections.getSnapshot(), isLive: () => true }),
+      explorer: {},
+      commands: { execute: vi.fn(), reportError: vi.fn() },
+      platform: 'win32',
+      searchDetails,
+      menuTargets: { register: vi.fn() }
+    } as unknown as Workbench
+
+    const root = createRoot(host)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench, children: createElement(SearchPanel, { searchId: 's1', layout: 'tab' }) }))
+    })
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+
+    // 1,000 hits (> searchVirtualThreshold) virtualizes to only visible window + overscan (<< 100 rows mounted).
+    expect(mergedHits.length).toBeGreaterThan(searchVirtualThreshold)
+    const mountedInitial = host.querySelectorAll('[data-hit]').length
+    expect(mountedInitial).toBeGreaterThan(0)
+    expect(mountedInitial).toBeLessThan(80)
+
+    // Keyboard navigation runs with zero querySelectorAll sweeps on the list container, and End jumps to hit 999 across virtualized groups.
+    const listEl = host.querySelector<HTMLElement>('[data-search-hits]')!
+    const qsaSpy = vi.spyOn(listEl, 'querySelectorAll')
+    const firstHit = host.querySelector<HTMLElement>('[data-hit][data-index="0"]')!
+    await act(async () => { firstHit.focus() })
+    await act(async () => {
+      firstHit.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+    expect(objectSearch.getSnapshot().documents.s1?.current).toBe(1)
+    expect((document.activeElement as HTMLElement)?.dataset.index).toBe('1')
+    expect(qsaSpy).not.toHaveBeenCalled()
+
+    await act(async () => {
+      (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
+    })
+    expect(objectSearch.getSnapshot().documents.s1?.current).toBe(999)
+    expect((document.activeElement as HTMLElement)?.dataset.index).toBe('999')
+    expect(host.querySelectorAll('[data-hit]').length).toBeLessThan(80)
+    expect(qsaSpy).not.toHaveBeenCalled()
+
+    // Pure window slicing & pageFromLogical helpers preserve total height and pin off-screen focused rows.
+    const items = Array.from({ length: 200 }, (_, i) => ({ top: i * 28, height: 28 }))
+    const win = sliceVirtualWindow(items, 200 * 28, 0, 2800, 3400, 5, 0)
+    expect(win.pinnedBefore).toBe(0)
+    expect(win.first).toBeGreaterThan(80)
+    expect(win.topPad + 28 + (win.last - win.first) * 28 + win.bottomPad).toBe(200 * 28)
+    expect(pageFromLogical(items, 0, 1, 0, 280)).toBe(9)
+    expect(pageFromLogical(items, 9, 1, 0, 280)).toBe(18)
+  })
+
+  it('M25: ArrowDown from the search input reaches collapsed server group headers in All-Servers mode', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const indexStatus = { state: 'ready' as const, objects: 10, modules: 0, databases: 1, indexed: 1, definitions: true, cut: 0, skipped: [] }
+    const hitA: ObjectSearchHit = { object: { kind: 'table', database: 'App', schema: 'dbo', name: 'OrdersA' }, folder: 'tables', label: 'dbo.OrdersA' }
+    const hitB: ObjectSearchHit = { object: { kind: 'table', database: 'App', schema: 'dbo', name: 'OrdersB' }, folder: 'tables', label: 'dbo.OrdersB' }
+    const objectSearch = new FakeSearchStore({
+      documents: {
+        s1: {
+          id: 's1', connectionId: 'c1', allServers: true, text: 'Orders', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false,
+          asked: { text: 'Orders', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false },
+          collapsed: ['c1', 'c2'],
+          servers: [
+            { connectionId: 'c1', label: 'srv-a', result: { hits: [hitA], total: 1, partial: false, elapsedMs: 1, index: indexStatus } },
+            { connectionId: 'c2', label: 'srv-b', result: { hits: [hitB], total: 1, partial: false, elapsedMs: 1, index: indexStatus } }
+          ],
+          result: { hits: [hitA, hitB], total: 2, partial: false, elapsedMs: 1, index: indexStatus }
+        }
+      },
+      indexes: {
+        c1: { connectionId: 'c1', done: 1, total: 1, objects: 10, status: indexStatus },
+        c2: { connectionId: 'c2', done: 1, total: 1, objects: 10, status: indexStatus }
+      },
+      paneFocus: 0
+    })
+    const connections = new SnapshotStore([
+      { id: 'c1', server: 'srv-a', displayName: 'srv-a', database: 'master', options: { server: 'srv-a', database: 'master', authentication: 'sql', trustServerCertificate: false }, lost: false },
+      { id: 'c2', server: 'srv-b', displayName: 'srv-b', database: 'master', options: { server: 'srv-b', database: 'master', authentication: 'sql', trustServerCertificate: false }, lost: false }
+    ])
+    const searchDetails = Object.assign(new SnapshotStore({ hidden: true, size: 0.35 }), { show: vi.fn(), setHidden: vi.fn(), setSize: vi.fn() })
+    const workbench = {
+      objectSearch,
+      theme: Object.assign(new SnapshotStore({ type: 'dark' }), { accent: (c: string | undefined) => c }),
+      connections: Object.assign(connections, { get: (id: string) => connections.getSnapshot().find(item => item.id === id), live: () => connections.getSnapshot(), isLive: () => true }),
+      explorer: {},
+      commands: { execute: vi.fn(), reportError: vi.fn() },
+      platform: 'win32',
+      searchDetails,
+      menuTargets: { register: vi.fn() }
+    } as unknown as Workbench
+
+    const root = createRoot(host)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench, children: createElement(SearchPanel, { searchId: 's1', layout: 'tab' }) }))
+    })
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+
+    expect(host.querySelectorAll('[data-hit]')).toHaveLength(0)
+    const input = host.querySelector<HTMLInputElement>('[data-object-search-focus]')!
+    await act(async () => { input.focus() })
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+    expect((document.activeElement as HTMLElement)?.dataset.groupHead).toBe('c1')
+
+    await act(async () => {
+      (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    })
+    expect((document.activeElement as HTMLElement)?.dataset.groupHead).toBe('c2')
+
+    await act(async () => {
+      (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+    })
+    expect(objectSearch.toggleGroup).toHaveBeenCalledWith('s1', 'c2')
+  })
+
+  it('H37 Round-1 regressions: resets scrollTop across 0-hit EmptyState, avoids insertBefore on focused pinned rows, clears stale pendingFocus, and uses 0-DOM logical scroll anchoring across large insertions', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const indexStatus = { state: 'ready' as const, objects: 2000, modules: 0, databases: 2, indexed: 2, definitions: true, cut: 0, skipped: [] }
+    const makeHits = (prefix: string, count: number): ObjectSearchHit[] => Array.from({ length: count }, (_, i) => ({
+      object: { kind: 'table', database: 'AppData', schema: 'dbo', name: `${prefix}_${i}` },
+      folder: 'tables',
+      label: `dbo.${prefix}_${i}`,
+      match: [4, prefix.length] as const
+    }))
+    const hitsA = makeHits('First', 1000)
+    const hitsB = makeHits('Second', 1000)
+    const objectSearch = new FakeSearchStore({
+      documents: {
+        s1: {
+          id: 's1', connectionId: 'c1', text: 'First', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false,
+          asked: { text: 'First', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false },
+          result: { hits: hitsA, total: hitsA.length, partial: false, elapsedMs: 3, index: indexStatus },
+          current: 0
+        }
+      },
+      indexes: { c1: { connectionId: 'c1', done: 2, total: 2, objects: 2000, status: indexStatus } },
+      paneFocus: 0
+    })
+    objectSearch.pick.mockImplementation((id: string, index: number) => {
+      const snap = objectSearch.getSnapshot()
+      objectSearch.update({ ...snap, documents: { ...snap.documents, [id]: { ...snap.documents[id]!, current: index } } })
+    })
+    const connections = new SnapshotStore([
+      { id: 'c1', server: 'srv-1', displayName: 'srv-1', database: 'master', options: { server: 'srv-1', database: 'master', authentication: 'sql', trustServerCertificate: false }, lost: false }
+    ])
+    const searchDetails = Object.assign(new SnapshotStore({ hidden: true, size: 0.35 }), { show: vi.fn(), setHidden: vi.fn(), setSize: vi.fn() })
+    const workbench = {
+      objectSearch,
+      theme: Object.assign(new SnapshotStore({ type: 'dark' }), { accent: (c: string | undefined) => c }),
+      connections: Object.assign(connections, { get: (id: string) => connections.getSnapshot().find(item => item.id === id), live: () => connections.getSnapshot(), isLive: () => true }),
+      explorer: {},
+      commands: { execute: vi.fn(), reportError: vi.fn() },
+      platform: 'win32',
+      searchDetails,
+      menuTargets: { register: vi.fn() }
+    } as unknown as Workbench
+
+    const root = createRoot(host)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench, children: createElement(SearchPanel, { searchId: 's1', layout: 'tab' }) }))
+    })
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+
+    // Finding 2 + 4: Focus hit 0, spy on ul.insertBefore & querySelectorAll, then scroll past win.first (scrollTop = 5000).
+    // Focused <li> must NOT be moved via insertBefore, activeElement stays on hit 0, and scroll triggers 0 querySelectorAll calls.
+    const listEl = host.querySelector<HTMLElement>('[data-search-hits]')!
+    const hit0 = host.querySelector<HTMLElement>('[data-hit][data-index="0"]')!
+    const hit0Li = hit0.parentElement!
+    await act(async () => { hit0.focus() })
+    const qsaSpy = vi.spyOn(listEl, 'querySelectorAll')
+    const movedNodes: Node[] = []
+    const origInsertBefore = listEl.insertBefore.bind(listEl)
+    const insertSpy = vi.spyOn(listEl, 'insertBefore').mockImplementation((node, child) => {
+      movedNodes.push(node)
+      return origInsertBefore(node, child)
+    })
+    await act(async () => {
+      listEl.scrollTop = 5000
+      listEl.dispatchEvent(new Event('scroll'))
+    })
+    expect(movedNodes).not.toContain(hit0Li)
+    expect(document.activeElement).toBe(hit0)
+    expect(qsaSpy).not.toHaveBeenCalled()
+    insertSpy.mockRestore()
+    qsaSpy.mockRestore()
+
+    // Finding 4: Streaming 50 rows inserted above the scrolled viewport preserves logical scroll anchor (shifts scrollTop by +50*28).
+    const prepended = [...makeHits('Inserted', 50), ...hitsA]
+    await act(async () => {
+      const snap = objectSearch.getSnapshot()
+      objectSearch.update({
+        ...snap,
+        documents: {
+          ...snap.documents,
+          s1: {
+            ...snap.documents.s1!,
+            result: { hits: prepended, total: prepended.length, partial: false, elapsedMs: 4, index: indexStatus },
+            current: 50
+          }
+        }
+      })
+    })
+    expect(listEl.scrollTop).toBe(5000 + 50 * 28)
+
+    // Finding 1 + 3: Transition 1,000 scrolled hits -> 0-hit EmptyState -> new 1,000-hit query resets scrollTop to 0 and renders hit 0 (no blank spacer).
+    const input = host.querySelector<HTMLInputElement>('[data-object-search-focus]')!
+    await act(async () => {
+      const snap = objectSearch.getSnapshot()
+      objectSearch.update({
+        ...snap,
+        documents: {
+          ...snap.documents,
+          s1: {
+            ...snap.documents.s1!,
+            text: 'None',
+            asked: { text: 'None', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false },
+            result: { hits: [], total: 0, partial: false, elapsedMs: 1, index: indexStatus },
+            current: undefined
+          }
+        }
+      })
+    })
+    expect(host.querySelector('[data-search-hits]')).toBeNull()
+
+    await act(async () => { input.focus() })
+    await act(async () => {
+      const snap = objectSearch.getSnapshot()
+      objectSearch.update({
+        ...snap,
+        documents: {
+          ...snap.documents,
+          s1: {
+            ...snap.documents.s1!,
+            text: 'Second',
+            asked: { text: 'Second', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false },
+            result: { hits: hitsB, total: hitsB.length, partial: false, elapsedMs: 2, index: indexStatus },
+            current: 0
+          }
+        }
+      })
+    })
+    const freshHit0 = host.querySelector<HTMLElement>('[data-hit][data-index="0"]')
+    expect(freshHit0).not.toBeNull()
+    const padTop = host.querySelector<HTMLElement>('[data-search-hits] > li[aria-hidden="true"]')
+    expect(padTop?.style.height).toBe('0px')
+    // Focus stays on the search input (no stale pendingFocus hijack).
+    expect(document.activeElement).toBe(input)
+
+    // Unit checks for sliceVirtualWindow off-screen below + captureLogicalAnchor.
+    const items = Array.from({ length: 100 }, (_, i) => ({ top: i * 28, height: 28 }))
+    const belowWin = sliceVirtualWindow(items, 2800, 5000, 0, 600, 10, 4)
+    expect(belowWin).toEqual({ first: 0, last: 0, topPad: 0, bottomPad: 2800 - 28, pinnedAfter: 4 })
+    const anchors = items.map((item, i) => ({ key: `k${i}`, top: item.top, height: item.height }))
+    expect(captureLogicalAnchor(anchors, 0)).toBeNull()
+    expect(captureLogicalAnchor(anchors, 300)).toEqual({ key: 'k10', offset: -20 })
   })
 })

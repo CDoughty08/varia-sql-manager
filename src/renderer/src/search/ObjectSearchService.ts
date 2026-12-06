@@ -309,10 +309,19 @@ export function revealPaths(hit: ObjectSearchHit, grouped = false): RevealPath[]
   const under = (folder: FolderId): RevealPath[] => belows.map(below => [...folderChain(server, folder), { type: 'object', object: database }, ...below, { type: 'object', object: target }])
   return systemDatabases.has(name.toLowerCase()) ? [...under('systemDatabases'), ...under('databases')] : [...under('databases'), ...under('systemDatabases')]
 }
+const hitKeyCache = new WeakMap<ObjectSearchHit, string>()
+const keyPart = (value: string | undefined): string => value === undefined ? '\u0001' : value
 /** The hit's identity across answers: its object, folder, and subtype (e.g. category class), as the list keys its rows. */
-export const hitKey = (hit: ObjectSearchHit): string => JSON.stringify([hit.object, hit.folder, hit.subtype ?? null])
+export function hitKey(hit: ObjectSearchHit): string {
+  const cached = hitKeyCache.get(hit)
+  if (cached !== undefined) return cached
+  const o = hit.object, p = o.parent
+  const key = `${o.kind}\u0000${keyPart(o.database)}\u0000${keyPart(o.schema)}\u0000${keyPart(o.name)}\u0000${p ? `${p.kind}\u0000${p.schema}\u0000${p.name}` : '\u0001'}\u0000${keyPart(o.ssisFolder)}\u0000${keyPart(o.ssisProject)}\u0000${keyPart(o.project)}\u0000${keyPart(o.dataset)}\u0000${keyPart(o.table)}\u0000${keyPart(hit.folder)}\u0000${keyPart(hit.subtype)}`
+  hitKeyCache.set(hit, key)
+  return key
+}
 /** A hit's identity across servers: the same object may be on several. */
-export const serverHitKey = (connectionId: string, hit: ObjectSearchHit): string => JSON.stringify([connectionId, hit.object, hit.folder, hit.subtype ?? null])
+export const serverHitKey = (connectionId: string, hit: ObjectSearchHit): string => `${connectionId}\u0000${hitKey(hit)}`
 
 /** An All servers search's groups: each server's answer with where its hits start in the merged result. */
 export interface ServerGroup extends ServerAnswer { readonly start: number; readonly hits: readonly ObjectSearchHit[] }

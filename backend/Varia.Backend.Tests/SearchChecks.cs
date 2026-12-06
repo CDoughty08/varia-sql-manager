@@ -355,6 +355,31 @@ internal static class SearchChecks
             && bqThreePart.Hits is [{ Object.Project: "myproj", Object.Dataset: "myds", Object.Name: "mytable", Approximate: true }],
             "M5: 3-part dotted fuzzy matches database/project qualifiers cleanly: " + Labels(sqlThreePart) + " | " + Labels(bqThreePart));
         threePart.Dispose();
+
+        // M41: Dotted child fuzzy scans allocate zero bytes in steady state and accurately update the qualifier cache across qualifier changes.
+        var fuzzyChild = FuzzyName.Create("slaes.custmer.adress", wholeWord: false)!;
+        var parentTables = Enumerable.Range(0, 500).Select(i => i == 42 ? "Customer" : "Table_" + i).ToArray();
+        var colNames = new[] { "Id", "AddressLine1", "CreatedAt", "UpdatedAt", "Status", "Notes", "Amount", "Currency", "Region", "PostalCode" };
+        // Warm up scratch buffers before measuring steady-state allocations.
+        _ = fuzzyChild.Match("AddressLine1", "AppData", null, "Sales", "Customer", out _, out _, out _, out _);
+        var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        var matchedCount = 0;
+        for (var repeat = 0; repeat < 20; repeat++)
+            for (var t = 0; t < parentTables.Length; t++)
+            {
+                var parent = parentTables[t];
+                var parentSchema = (t & 1) == 0 ? "Sales" : "dbo";
+                for (var c = 0; c < colNames.Length; c++)
+                    if (fuzzyChild.Match(colNames[c], "AppData", null, parentSchema, parent, out _, out _, out _, out _))
+                        matchedCount++;
+            }
+        var allocAfter = GC.GetAllocatedBytesForCurrentThread();
+        // Also verify cache invalidates accurately on immediate match -> non-match -> match transitions.
+        var m1 = fuzzyChild.Match("AddressLine1", "AppData", null, "Sales", "Customer", out var t1, out var c1, out _, out _);
+        var m2 = fuzzyChild.Match("AddressLine1", "AppData", null, "dbo", "Orders", out _, out _, out _, out _);
+        var m3 = fuzzyChild.Match("AddressLine1", "AppData", null, "Sales", "Customer", out var t3, out var c3, out _, out _);
+        check(allocAfter - allocBefore == 0 && matchedCount == 20 && m1 && !m2 && m3 && t1 == t3 && c1 == c3,
+            $"M41: 100k dotted child fuzzy scan allocates 0 bytes and preserves exact qualifier results (bytes={allocAfter - allocBefore}, matches={matchedCount})");
         index.Dispose();
     }
 

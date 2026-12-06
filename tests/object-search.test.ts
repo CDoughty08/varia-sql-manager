@@ -1192,10 +1192,12 @@ describe('ObjectSearchService', () => {
     expect(['ArrowLeft', 'ArrowRight', 'Enter', 'Escape', ' ', 'a'].map(key => reach(2, key))).toEqual(Array(6).fill(undefined))
     // The panel walks through it on both: neither a header nor a hit keeps Home, End or a Page key of its own.
     const panel = readFileSync(new URL('../src/renderer/src/search/SearchPanel.tsx', import.meta.url), 'utf8')
-    const headKeys = panel.slice(panel.indexOf('const onHeadKey'), panel.indexOf('const onListKey')), spanningKeys = panel.slice(panel.indexOf('if (spanning) {', panel.indexOf('const onListKey')), panel.indexOf('const next = '))
-    expect(headKeys).toContain('walk(all, at, event.key)')
+    const headKeys = panel.slice(panel.indexOf('const onHeadKey'), panel.indexOf('const onListKey'))
+    const listKeys = panel.slice(panel.indexOf('const onListKey'), panel.indexOf('const asked ='))
+    expect(headKeys).toContain('walkStop(at, event.key)')
     expect(headKeys).not.toMatch(/'Home'|'End'|'Page/)
-    expect(spanningKeys).toContain('walk(items, position, event.key)')
+    expect(listKeys).toContain('walkStop(at, event.key)')
+    expect(listKeys).not.toMatch(/'Home'|'End'|'Page/)
   })
 
   it('roves the All servers list\'s one tab stop to the group header that has focus, so Tab from a header leaves the list', () => {
