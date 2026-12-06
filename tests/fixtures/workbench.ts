@@ -308,6 +308,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     onConnectionBindingsChanged: vi.fn<VariaApi['onConnectionBindingsChanged']>(listener => { bindingListeners.add(listener); return () => { bindingListeners.delete(listener) } }),
     pushConnectionBindings: (update: Parameters<Parameters<VariaApi['onConnectionBindingsChanged']>[0]>[0]) => { for (const listener of bindingListeners) listener(update) },
     connect: vi.fn<VariaApi['connect']>(async () => ({ ok: false, error: 'No connection response configured in this fixture.' })),
+    changePassword: vi.fn<VariaApi['changePassword']>(async () => ({ ok: false, error: 'No password change response configured in this fixture.' })),
     disconnect: vi.fn<VariaApi['disconnect']>(async () => ({ ok: true, value: { disconnected: true } })),
     cancelConnectionRequests: vi.fn<VariaApi['cancelConnectionRequests']>(async ids => ({ ok: true, value: { cancelled: ids.length } })),
     acceptConnectionRequest: vi.fn<VariaApi['acceptConnectionRequest']>(async () => ({ ok: true, value: { accepted: true, retained: true } })),

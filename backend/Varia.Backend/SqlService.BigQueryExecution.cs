@@ -129,6 +129,7 @@ internal sealed partial class SqlService
         if (attach is null && BigQueryErrors.IsLegacySql(args.Sql)) throw new RequestException("LEGACY_SQL", BigQueryErrors.LegacySql);
         if (args.MaximumBytesBilled is < 1 or > BigQueryLimits.MaxSafeInteger) throw new RequestException("INVALID_PARAMS", "Maximum bytes billed is outside its supported range.");
         // Checked before any job runs, so a bad setting costs nothing.
+        var cellCaps = CellCaps.Resolve(args.MaxTextChars, args.MaxDocumentChars, args.MaxBinaryBytes);
         ResidenceOf(args.Residence);
         CacheBytesOf(args.WindowCacheMiB);
         // The connection's own cap (Advanced Properties) wins over Tools › Options' default.
@@ -292,7 +293,7 @@ internal sealed partial class SqlService
                 }
                 if (sets.Count >= args.MaxResultSets) { nameBinder?.RefusedChild(child, incompleteListing, "the run kept no more result sets"); discarded++; return; }
                 var first = await ReadBigQueryChildFirstPageAsync(connection, project, child.Id, child.Location ?? location, token);
-                var childPlan = BigQueryColumnPlan.From(first.Schema);
+                var childPlan = BigQueryColumnPlan.From(first.Schema, cellCaps);
                 var rows = first.TotalRows ?? 0;
                 if (childPlan is null)
                 {
@@ -665,7 +666,7 @@ internal sealed partial class SqlService
                 else
                 {
                     if (script && children is null) messages.Add("Varia could not list the script's statements, so only the last statement's rows are shown.");
-                    plan = BigQueryColumnPlan.From(page!.Schema);
+                    plan = BigQueryColumnPlan.From(page!.Schema, cellCaps);
                     var totalRows = page.TotalRows ?? 0;
                     if (page.NumDmlAffectedRows is { } affected) recordsAffected = affected;
                     if (plan is not null && args.DiscardResults)

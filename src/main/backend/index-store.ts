@@ -1,4 +1,4 @@
-import { join } from 'node:path'
+import { join, posix, win32 } from 'node:path'
 import type { BackendMethods, BackendState } from '../../shared/contracts'
 import { objectSearchLimits } from '../../shared/explorer/search.ts'
 import type { SearchIndexKey } from '../search-index-key'
@@ -6,8 +6,62 @@ import { indexStoreConfigureSchema } from '../validation'
 
 type ConfigureParams = BackendMethods['explorer.indexStore.configure']['params']
 
-/** The saved index's folder: always this name directly under the user-data directory, which the backend checks again. */
-export const indexStoreFolder = (userData: string): string => join(userData, objectSearchLimits.store.folder)
+export interface IndexStoreFolderOptions {
+  /** Electron's default user-data path (join(app.getPath('appData'), app.getName())). */
+  readonly defaultUserData: string
+  readonly platform: NodeJS.Platform
+  readonly env: NodeJS.ProcessEnv
+  readonly homeDir: string
+  /** True when the user explicitly passed --user-data-dir on the command line. */
+  readonly customUserDataDir?: boolean
+}
+
+const samePath = (a: string, b: string, platform: NodeJS.Platform): boolean => {
+  const pathApi = platform === 'win32' ? win32 : posix
+  const left = pathApi.resolve(a), right = pathApi.resolve(b)
+  return platform === 'linux' ? left === right : left.toLowerCase() === right.toLowerCase()
+}
+
+/** Drive-qualified local path on Windows (rejects drive-relative `\foo` and UNC `\\server\share`). */
+const isWindowsDrivePath = (value: string): boolean => /^[a-zA-Z]:[\\/]/.test(value)
+
+/**
+ * The saved index's folder: always named `SearchIndex` (which the backend checks again).
+ * In production on the default user-data profile, it lives under the per-machine OS cache root
+ * (`%LOCALAPPDATA%\Varia\SearchIndex`, `~/Library/Caches/Varia/SearchIndex`, or
+ * `$XDG_CACHE_HOME/varia/SearchIndex` / `~/.cache/varia/SearchIndex`) so multi-GiB rebuildable
+ * SQLite caches stay out of roaming profiles and backups. Whenever `userData` is overridden
+ * (tests, smoke profiles, custom `--user-data-dir`), or when no options are provided, it stays
+ * directly under `userData`.
+ */
+export function indexStoreFolder(userData: string, options?: IndexStoreFolderOptions): string {
+  const folderName = objectSearchLimits.store.folder
+  if (!options) return join(userData, folderName)
+  const pathApi = options.platform === 'win32' ? win32 : posix
+  if (options.customUserDataDir || !samePath(userData, options.defaultUserData, options.platform)) return pathApi.join(userData, folderName)
+  const home = options.homeDir.trim()
+  if (options.platform === 'win32') {
+    const localAppData = options.env.LOCALAPPDATA?.trim()
+    if (localAppData && isWindowsDrivePath(localAppData)) return pathApi.join(pathApi.resolve(localAppData), 'Varia', folderName)
+    if (home && isWindowsDrivePath(home)) return pathApi.join(pathApi.resolve(home), 'AppData', 'Local', 'Varia', folderName)
+    return pathApi.join(userData, folderName)
+  }
+  if (options.platform === 'darwin') {
+    if (home && pathApi.isAbsolute(home)) return pathApi.join(pathApi.resolve(home), 'Library', 'Caches', 'Varia', folderName)
+    return pathApi.join(userData, folderName)
+  }
+  const xdgCache = options.env.XDG_CACHE_HOME?.trim()
+  if (xdgCache && pathApi.isAbsolute(xdgCache)) return pathApi.join(pathApi.resolve(xdgCache), 'varia', folderName)
+  if (home && pathApi.isAbsolute(home)) return pathApi.join(pathApi.resolve(home), '.cache', 'varia', folderName)
+  return pathApi.join(userData, folderName)
+}
+
+/** Returns the legacy `userData/SearchIndex` path when the active store moved elsewhere, else undefined. */
+export function legacyIndexStoreFolder(userData: string, activeFolder: string, platform: NodeJS.Platform = process.platform): string | undefined {
+  const pathApi = platform === 'win32' ? win32 : posix
+  const legacy = pathApi.join(pathApi.resolve(userData), objectSearchLimits.store.folder)
+  return samePath(legacy, activeFolder, platform) ? undefined : legacy
+}
 
 export const indexStoreSettingKeys = ['objectExplorer.search.saveIndex', 'objectExplorer.search.diskLimitMiB', 'objectExplorer.search.saveUnencrypted'] as const
 
@@ -32,8 +86,10 @@ export interface IndexStoreConfigDeps {
   /** Undefined until the settings have been read, and while one of the three holds its default only because settings.json
    *  could not be read (SettingsStore.wasReset): a default acted on then could delete what the user's value kept. */
   settings(): IndexStoreSettings | undefined
-  /** The store's folder (indexStoreFolder of the user-data directory). */
+  /** The store's folder (indexStoreFolder). */
   folder: string
+  /** Optional legacy `userData/SearchIndex` folder for the backend to clean up safely under `IndexDbLock` when different from `folder`. */
+  legacyFolder?: string
   keys: { key(): Promise<SearchIndexKey>; names(): Promise<Buffer | undefined> }
   /** How long to wait before asking a key store that did not answer again; doubles each time up to 10 minutes. */
   retryMs?: number
@@ -105,7 +161,9 @@ export class IndexStoreConfig {
     const settings = this.deps.settings()
     if (!settings) return undefined
     const { save, limitMiB, clearText } = settings
-    const base = { folder: this.deps.folder, limitMiB }
+    const legacy = this.deps.legacyFolder && this.deps.legacyFolder.length <= objectSearchLimits.store.folderChars && !this.deps.legacyFolder.includes('\0')
+      ? this.deps.legacyFolder : undefined
+    const base = { folder: this.deps.folder, limitMiB, ...legacy ? { legacyFolder: legacy } : {} }
     let params: ConfigureParams
     if (!save) params = { mode: 'disabled', ...base }
     else {

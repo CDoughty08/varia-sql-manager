@@ -42,6 +42,8 @@ on:
       - scripts/prepare-electron.mjs
       - scripts/portable-smoke.mjs
       - scripts/appimage-check.mjs
+      - scripts/deb-check.mjs
+      - scripts/macos-ui-smoke.mjs
       - scripts/windows-installer-smoke.ps1
       - scripts/update-manifest.mjs
       - scripts/release-gate.mjs
@@ -74,9 +76,11 @@ jobs:
               dist/*.zip
           - runner: ubuntu-24.04
             rid: linux-x64
-            target: --linux AppImage --x64
+            target: --linux AppImage deb --x64
             executable: dist/linux-unpacked/varia-sql-manager
-            asset: dist/*.AppImage
+            asset: |
+              dist/*.AppImage
+              dist/*.deb
           - runner: macos-15
             rid: osx-arm64
             target: --mac dmg zip --arm64

@@ -140,6 +140,13 @@ if (args is [ResultWorkBench.Argument, ..])
     return;
 }
 
+// Large-result analysis scaling benchmark (sort and diff wall-clock vs working-memory TOO_LARGE), run by hand: measures only.
+if (args is [AnalysisScalingBench.Argument, ..])
+{
+    AnalysisScalingBench.Run(args);
+    return;
+}
+
 // A store's close waits up to a second in the product; a starved runner passes that, and the file then keeps its lock or the
 // store is given up under whichever check is running. Every host the checks make waits longer; a stuck-close check sets the
 // product's limit on its own host. Set once here, before any suite runs beside another.
@@ -719,15 +726,39 @@ if (liveGroup is null)
         "only located SQL errors carry a positive source line in stored and streamed Messages");
     messages = new QueryMessages();
     messages.Add(new string('x', 1_000_001));
-    Check(messages.Truncated && messages.Snapshot()[0].Text.Length == 1_000_000 && messages.Snapshot().Last().Text.Contains("truncated"), "message text budget is explicit");
+    Check(messages.Truncated && messages.Snapshot()[0].Text.Length == QueryMessages.MaxEntryCharacters && messages.Snapshot().Last().Text.Contains("truncated"), "single-entry message text budget is explicit");
     messages = new QueryMessages();
-    for (var i = 0; i < 1001; i++) messages.Add("message");
-    Check(messages.Truncated && messages.Snapshot().Count == 1001, "message count budget is explicit");
+    for (var i = 0; i < QueryMessages.MaxMessages + 1; i++) messages.Add("message");
+    Check(messages.Truncated && messages.Snapshot().Count == QueryMessages.MaxMessages + 1, "message count budget (20,000) is explicit");
     for (var i = 0; i < 25; i++) messages.Add("Msg 50000, Level 16, State 1, Line 1\n" + new string('e', 20_000), MessageKind.Error);
     messages.Add("printed later");
     var late = messages.Snapshot();
-    Check(late.Count == 1000 + 1 + QueryMessages.MaxLateErrors && late[1000].Text.StartsWith("Messages were truncated") && late.Skip(1001).All(entry => entry.Kind == "error" && entry.Text.Length == 16_384),
-        "after the message caps, up to 20 errors are still kept (cut at 16,384 characters), after the truncation note");
+    Check(late.Count == QueryMessages.MaxMessages + 1 + QueryMessages.MaxLateErrors && late[QueryMessages.MaxMessages].Text.StartsWith("Messages were truncated") && late.Skip(QueryMessages.MaxMessages + 1).All(entry => entry.Kind == "error" && entry.Text.Length == 16_384),
+        "after the 20,000 message cap, up to 20 errors are still kept (cut at 16,384 characters), after the truncation note");
+    // Multi-byte Unicode respects the 4 MiB wire byte budget without splitting UTF-16 surrogate pairs, and keeps the encoded summary well below 16 MiB.
+    messages = new QueryMessages();
+    var emojiChunk = string.Concat(Enumerable.Repeat("😀", 100_000)); // 200,000 UTF-16 chars, 400,000 UTF-8 bytes
+    for (var i = 0; i < 15; i++) messages.Add(emojiChunk);
+    messages.Add("Msg 50000, Level 16, State 1, Line 1\nFinal error after Unicode flood.", MessageKind.Error, 1);
+    var unicodeSnap = messages.Snapshot();
+    var unicodeWire = Varia.Backend.Protocol.JsonBridge.Encode(new { Messages = unicodeSnap }, json).Length;
+    var noSplitSurrogates = unicodeSnap.All(entry => entry.Text.Length == 0 || (!char.IsHighSurrogate(entry.Text[^1]) && !char.IsLowSurrogate(entry.Text[0])));
+    Check(messages.Truncated && noSplitSurrogates && unicodeWire < 6 * 1024 * 1024 && unicodeSnap.Any(entry => entry.Kind == "error" && entry.Line == 1),
+        $"UTF-8 wire byte budget bounds multi-byte Unicode messages cleanly without splitting surrogates ({unicodeWire / 1024} KiB)");
+    // QueryEventSink chunks >1,000 messages into <=MaxEventMessages batches under EventBody (256 KiB) and skips oversized single entries safely.
+    var emittedEvents = new List<byte[]>();
+    using (var sink = new Varia.Backend.Results.QueryEventSink((body, _) => emittedEvents.Add(Varia.Backend.Protocol.JsonBridge.Encode(body, json))))
+    {
+        var streamed = new QueryMessages(sink.Message);
+        for (var i = 0; i < 2_500; i++) streamed.Add($"line {i}", MessageKind.Print);
+        streamed.Add(new string('z', 250_000), MessageKind.Info);
+    }
+    Check(emittedEvents.Count >= 3 && emittedEvents.All(frame => frame.Length <= Varia.Backend.Protocol.ProtocolLimits.EventBody),
+        $"QueryEventSink chunks large message streams into bounded EVENT frames (<= 256 KiB; {emittedEvents.Count} frames, max {emittedEvents.Max(f => f.Length)} B)");
+    var worstCaseEntry = new MessageEntry("Msg 50000, Level 16, State 1, Line 123456\nDivide by zero error.", QueryMessages.Error, 123_456, new string('k', 64), "sqlserver");
+    var encodedWorstCase = Varia.Backend.Protocol.JsonBridge.Encode(worstCaseEntry, json).Length;
+    Check(encodedWorstCase <= QueryMessages.EstimateWireBytes(worstCaseEntry),
+        $"EstimateWireBytes ({QueryMessages.EstimateWireBytes(worstCaseEntry)} B) is a conservative upper bound for encoded multi-server error entries ({encodedWorstCase} B)");
     messages = new QueryMessages();
     messages.Add("(1 row affected)");
     messages.Add("printed", MessageKind.Print);

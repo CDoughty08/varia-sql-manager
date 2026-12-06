@@ -21,7 +21,7 @@ import {
 } from './cell-preview'
 import type { CellValue } from './ResultClient'
 import { entryOf, type EntryKey, type TabResults } from './ResultsService'
-import { formatCount, plural } from './status'
+import { formatCount, plural, truncationLimitFor, type CellCapLimits } from './status'
 
 const widthSaveDelay = 300
 const languageLabels: Readonly<Record<ResolvedPreviewLanguage, string>> = { json: 'JSON', xml: 'XML', sql: 'SQL', plaintext: 'Plain Text' }
@@ -34,6 +34,7 @@ interface PinnedSnapshot {
   readonly column: ResultColumn
   readonly raw: CellValue
   readonly pretty?: PrettyCache
+  readonly cellCaps?: CellCapLimits
 }
 interface LoadedCell {
   readonly key: string
@@ -462,7 +463,7 @@ export default function CellPreviewPanel({
 
   const pinCurrent = () => {
     if (!target || !columnInfo || !currentLoaded || currentLoaded.loading) return
-    setPinned({ cell: target, column: columnInfo, raw: currentLoaded.raw, pretty: currentLoaded.pretty })
+    setPinned({ cell: target, column: columnInfo, raw: currentLoaded.raw, pretty: currentLoaded.pretty, ...tab.cellCaps ? { cellCaps: tab.cellCaps } : {} })
   }
 
   const unpin = () => {
@@ -488,7 +489,7 @@ export default function CellPreviewPanel({
     })
   }
 
-  const truncCap = columnInfo?.wire === 'binary' ? '32,766 bytes' : (columnInfo?.role === 'xml' || columnInfo?.role === 'json' || columnInfo?.role === 'plan') ? '2,097,152 characters' : '65,535 characters'
+  const truncCap = truncationLimitFor(columnInfo, pinned ? pinned.cellCaps : tab.cellCaps)
   const canOpenTab = !!entry && !!target && !!columnInfo && !!currentLoaded && !currentLoaded.loading && !currentLoaded.raw.isNull && !currentLoaded.raw.error
     && !pinnedMissing && (columnInfo.role === 'json' || columnInfo.role === 'xml' || columnInfo.role === 'plan' || resolvedLang === 'json' || resolvedLang === 'xml')
 

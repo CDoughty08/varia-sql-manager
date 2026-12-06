@@ -94,8 +94,10 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ job, tabId, connectionId
   const connectionList = useServiceSnapshot(connections)
   const prices = useServiceSelector(settings, snapshot => snapshot.values['queryExecution.bigQuery.showCost'] !== 'bytes')
   const [expanded, setExpanded] = useState(false)
+  const [childrenOpen, setChildrenOpen] = useState(true)
   const { copiedId, announcement, copy } = useCopyFeedback()
   const detailsId = useId()
+  const childrenId = useId()
   const detailsRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -242,8 +244,9 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ job, tabId, connectionId
   const badge = jobBadge(status, job.cacheHit)
   const allChildrenTemp = childTables.length > 0 && childTables.every(child => child.destination.temporary)
   const childrenHeading = allChildrenTemp ? 'Script temporary tables' : 'Script destination tables'
+  const hasBody = !!destination || childTables.length > 0 || expanded
 
-  return <section className="bq-job-card" aria-label={`BigQuery job ${qualifiedId}`} data-bq-job-card="">
+  return <section className="bq-job-card" aria-label={`BigQuery job ${qualifiedId}`} data-bq-job-card="" data-has-body={hasBody || undefined}>
     <div className="bq-job-card-head">
       <div className="bq-job-card-identity">
         {targetLabel && <span className="message-target-tag">[{targetLabel}]</span>}
@@ -277,6 +280,21 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ job, tabId, connectionId
         </button>
       </div>
     </div>
+
+    {expanded && <div id={detailsId} ref={detailsRef} className="bq-job-details">
+      <dl className="bq-job-facts">
+        {facts.map(fact => <div key={fact.label} className="bq-job-fact">
+          <dt>{fact.label}</dt>
+          <dd className={fact.mono ? 'bq-job-mono' : undefined}>{fact.value}</dd>
+        </div>)}
+        {job.labels && job.labels.length > 0 && <div className="bq-job-fact">
+          <dt>Labels</dt>
+          <dd className="bq-job-labels">
+            {job.labels.map(label => <span key={label.key} className="bq-job-label-chip">{label.key}={label.value}</span>)}
+          </dd>
+        </div>}
+      </dl>
+    </div>}
 
     {destination && <div className="bq-job-dest" data-expired={destExpired || undefined}>
       <div className="bq-job-dest-info">
@@ -328,17 +346,21 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ job, tabId, connectionId
       </div>
     </div>}
 
-    {!destination && childTables.length > 0 && <div className="bq-job-children" data-expired={(allChildrenTemp && tempExpired) || undefined}>
+    {!destination && childTables.length > 0 && <div className="bq-job-children" data-expired={(allChildrenTemp && tempExpired) || undefined} data-collapsed={!childrenOpen || undefined}>
       <div className="bq-job-children-head">
-        <span className="bq-job-dest-kind">
-          <Icon name="table" />
-          <span>{childrenHeading} ({formatCount(childTables.length)} {plural(childTables.length, 'result set')})</span>
-        </span>
+        <button type="button" className="bq-job-children-toggle" aria-expanded={childrenOpen} aria-controls={childrenId}
+          onClick={() => setChildrenOpen(value => !value)}>
+          <Icon name={childrenOpen ? 'chevron-down' : 'chevron-right'} />
+          <span className="bq-job-dest-kind">
+            <Icon name="table" />
+            <span>{childrenHeading} ({formatCount(childTables.length)} {plural(childTables.length, 'result set')})</span>
+          </span>
+        </button>
         {hasAnyTemporary && expiry && <span className="bq-job-pill" data-tone={expiry.expired ? 'critical' : 'warning'} title={expiry.title}>
           <Icon name={expiry.expired ? 'warning' : 'watch'} /><span>{expiry.label}</span>
         </span>}
       </div>
-      <div className="bq-job-children-list">
+      {childrenOpen && <div id={childrenId} className="bq-job-children-list">
         {childTables.map(child => {
           const refText = destinationSqlRef(child.destination)
           const childLabel = child.name ?? entryNumber({ number: child.resultIndex })
@@ -392,22 +414,7 @@ const BigQueryJobCard = memo(function BigQueryJobCard({ job, tabId, connectionId
             </div>
           </div>
         })}
-      </div>
-    </div>}
-
-    {expanded && <div id={detailsId} ref={detailsRef} className="bq-job-details">
-      <dl className="bq-job-facts">
-        {facts.map(fact => <div key={fact.label} className="bq-job-fact">
-          <dt>{fact.label}</dt>
-          <dd className={fact.mono ? 'bq-job-mono' : undefined}>{fact.value}</dd>
-        </div>)}
-        {job.labels && job.labels.length > 0 && <div className="bq-job-fact">
-          <dt>Labels</dt>
-          <dd className="bq-job-labels">
-            {job.labels.map(label => <span key={label.key} className="bq-job-label-chip">{label.key}={label.value}</span>)}
-          </dd>
-        </div>}
-      </dl>
+      </div>}
     </div>}
     <div role="status" aria-live="polite" className="visually-hidden">{announcement}</div>
   </section>

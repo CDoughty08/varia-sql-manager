@@ -226,7 +226,7 @@ export function installExplorerStub({ ipcMain }, { statics }) {
       case 'query.session.state': return ok({ transactionCount: 0, checked: true })
       case 'query.execute': {
         const summary = {
-          resultSets: [], discardedResultSets: 0, messages: [`Executed in ${params.database}`], recordsAffected: -1, elapsedMs: 1, status: 'completed', completedBatches: 1, totalBatches: 1,
+          resultSets: [], discardedResultSets: 0, messages: [{ text: `Executed in ${params.database}`, kind: 'info' }], recordsAffected: -1, elapsedMs: 1, status: 'completed', completedBatches: 1, totalBatches: 1,
           database: params.database, messagesTruncated: false, budget: { usedBytes: 0, globalBytes: 1, queryBytes: 1, generation: 1, seq: 1 }
         }
         // Peek's Top rows (one result set of at most 10 rows): the first run fails, so the smoke walks Retry; later ones store ten

@@ -117,21 +117,22 @@ internal static class TsqlScopeReader
     private const int MaxLocalTables = 256;
     private const int MaxLocalVariables = 512;
     private const int MaxSelectIntoParses = 16;
-    /// <summary>Reserved virtual stack for the single reusable ScriptDom AST parser thread (committed lazily by the OS),
+    /// <summary>Reserved virtual stack for each reusable ScriptDom AST parser thread (committed lazily by the OS),
     /// eliminating StackOverflowException across all T-SQL grammar rules within BoundedCompletionSyntax's 16,384-token limit
     /// on both 512 KB macOS and 1 MB Windows ThreadPool stacks without per-keystroke thread creation cost.</summary>
     private const int ParseThreadStackBytes = 32 * 1024 * 1024;
 
-    private static readonly Lazy<ParseWorker> ScriptDomWorker = new(() => new ParseWorker(), LazyThreadSafetyMode.ExecutionAndPublication);
+    private static readonly Lazy<ParseWorker> ForegroundParseWorker = new(() => new ParseWorker("Varia.ScriptDomParser.Foreground"), LazyThreadSafetyMode.ExecutionAndPublication);
+    private static readonly Lazy<ParseWorker> BackgroundParseWorker = new(() => new ParseWorker("Varia.ScriptDomParser.Background"), LazyThreadSafetyMode.ExecutionAndPublication);
 
     private sealed class ParseWorker
     {
         private readonly BlockingCollection<Action> queue = [];
         private readonly int threadId;
 
-        public ParseWorker()
+        public ParseWorker(string name)
         {
-            var thread = new Thread(Run, ParseThreadStackBytes) { IsBackground = true, Name = "Varia.ScriptDomParser" };
+            var thread = new Thread(Run, ParseThreadStackBytes) { IsBackground = true, Name = name };
             threadId = thread.ManagedThreadId;
             thread.Start();
         }
@@ -157,7 +158,10 @@ internal static class TsqlScopeReader
     }
 
     internal static T RunOnParseThread<T>(Func<T> action, CancellationToken cancellationToken) =>
-        ScriptDomWorker.Value.Invoke(action, cancellationToken);
+        ForegroundParseWorker.Value.Invoke(action, cancellationToken);
+
+    internal static T RunOnBackgroundParseThread<T>(Func<T> action, CancellationToken cancellationToken) =>
+        BackgroundParseWorker.Value.Invoke(action, cancellationToken);
 
     private static readonly HashSet<TSqlTokenType> StatementStarters =
     [

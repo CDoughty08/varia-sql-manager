@@ -82,6 +82,7 @@ import { createHash } from 'node:crypto'
 import { access, appendFile, open, rename, rm, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 import { FrameKind, FrameParser, encodeFrame } from '../../src/shared/ipc/wire/frames.ts'
+import { limits } from '../../src/shared/ipc/wire/protocol.ts'
 import { decodeControl, encodeControl } from '../../src/shared/ipc/wire/msgpack.ts'
 import { decodePage, encodePage } from '../../src/shared/ipc/wire/pages.ts'
 import { copyText, exportText, isHidden, validTurn } from '../../src/shared/results/text-writer.ts'
@@ -109,6 +110,7 @@ const cancelled = new Set()
 const lives = new Map()
 const runningDirectives = new Set()
 const cancelledQueries = new Set()
+const changedPasswords = new Map()
 const controlDirectory = process.env.VARIA_TEST_BACKEND_DIR
 let answered = 0
 let generation = 0
@@ -1392,13 +1394,15 @@ async function runDirective(id, params, directive) {
     const messages = [
       ...Array.from({ length: directive.messages }, (_, i) => print(`Message ${i + 1}`)),
       ...Array.from({ length: directive.errors }, (_, i) => ({ text: `Msg 50000, Level 16, State 1, Line ${i + 1}\nFake error ${i + 1}.`, kind: 'error' }))
-    ].slice(0, 1000)
+    ].slice(0, limits.messages.count)
     if (params.discardResults && discarded.length) {
       const rows = discarded.reduce((sum, set) => sum + set.rows, 0)
       messages.push(info(`Discard results after execution is on: ${discarded.length} result ${discarded.length === 1 ? 'set' : 'sets'} (${rows} ${rows === 1 ? 'row' : 'rows'}) ${discarded.length === 1 ? 'was' : 'were'} read and not kept.`))
     }
     if (status === 'cancelled') messages.push({ text: 'The script was cancelled. Remaining batches were not executed.', kind: 'error' })
-    if (messages.length) write(FrameKind.EVENT, id, 0, { type: 'messages', messages })
+    for (let at = 0; at < messages.length; at += limits.messages.eventCount) {
+      write(FrameKind.EVENT, id, 0, { type: 'messages', messages: messages.slice(at, at + limits.messages.eventCount) })
+    }
     while (directive.hold && !cancelledQueries.has(queryId) && await controlled(join('hold', 'query.execute'))) await sleep(25)
     if (status === 'completed' && cancelledQueries.has(queryId)) status = 'cancelled'
     // Its one batch ran to its end, so errors leave the run completed with errors, as SqlService reports one.
@@ -2672,10 +2676,16 @@ async function entraWait(id, method) {
 
 async function workbench(id, method, params, credit) {
   if (controlDirectory) {
-    const unpassworded = params?.password === undefined ? params : { ...params, password: '<redacted>' }
-    // A credential's secret (the proxy and Credential documents) is never written in clear, even a test one: the log shows it was sent.
-    const redacted = unpassworded?.secrets?.secret === undefined ? unpassworded : { ...unpassworded, secrets: { ...unpassworded.secrets, secret: '<redacted>' } }
-    const line = JSON.stringify({ generation, method, params: method === 'entra.cache.import' && redacted?.data !== undefined ? { ...redacted, data: '<redacted>' } : redacted }) + '\n'
+    let sanitized = params
+    if (sanitized && typeof sanitized === 'object') {
+      if (sanitized.password !== undefined) sanitized = { ...sanitized, password: '<redacted>' }
+      if (sanitized.newPassword !== undefined) sanitized = { ...sanitized, newPassword: '<redacted>' }
+      if (sanitized.options?.password !== undefined) sanitized = { ...sanitized, options: { ...sanitized.options, password: '<redacted>' } }
+      // A credential's secret (the proxy and Credential documents) is never written in clear, even a test one: the log shows it was sent.
+      if (sanitized.secrets?.secret !== undefined) sanitized = { ...sanitized, secrets: { ...sanitized.secrets, secret: '<redacted>' } }
+      if (method === 'entra.cache.import' && sanitized.data !== undefined) sanitized = { ...sanitized, data: '<redacted>' }
+    }
+    const line = JSON.stringify({ generation, method, params: sanitized }) + '\n'
     const entry = logged.then(() => appendFile(join(controlDirectory, 'calls.jsonl'), line))
     logged = entry.catch(() => {})
     await entry
@@ -2832,7 +2842,14 @@ async function workbench(id, method, params, credit) {
       if (params.server === 'password-check' && !params.trustServerCertificate && await controlled('untrusted-certificate')) {
         return write(FrameKind.RESPONSE, id, 0, { error: { code: 'SQL_ERROR', message: 'The certificate chain was issued by an authority that is not trusted.', details: { number: -2146893019, state: 0, class: 20, server: params.server, reason: 'certificate' } } })
       }
-      if (params.server === 'password-check' && (params.password !== 'correct-horse-marker' || await controlled('reject-passwords'))) return write(FrameKind.RESPONSE, id, 0, { error: { code: 'SQL_ERROR', message: "Login failed for user 'reader'.", details: { number: 18456, state: 8, class: 14, server: params.server } } })
+      if (params.server === 'password-check' && await controlled('must-change-password') && !changedPasswords.has(`${params.server}:${params.username ?? ''}`)) {
+        return write(FrameKind.RESPONSE, id, 0, { error: { code: 'SQL_ERROR', message: `Login failed for user '${params.username || 'reader'}'. Reason: The password of the account must be changed.`, details: { number: 18488, state: 1, class: 14, server: params.server } } })
+      }
+      if (params.server === 'password-check' && await controlled('password-expired') && !changedPasswords.has(`${params.server}:${params.username ?? ''}`)) {
+        return write(FrameKind.RESPONSE, id, 0, { error: { code: 'SQL_ERROR', message: `Login failed for user '${params.username || 'reader'}'. Reason: The password of the account has expired.`, details: { number: 18487, state: 1, class: 14, server: params.server } } })
+      }
+      const expectedPassword = changedPasswords.get(`${params.server}:${params.username ?? ''}`) ?? 'correct-horse-marker'
+      if (params.server === 'password-check' && (params.password !== expectedPassword || await controlled('reject-passwords'))) return write(FrameKind.RESPONSE, id, 0, { error: { code: 'SQL_ERROR', message: "Login failed for user 'reader'.", details: { number: 18456, state: 8, class: 14, server: params.server } } })
       // The name and colour come back as the backend echoes them; the environment stays in the renderer's options.
       const login = ['windows', 'entraIntegrated'].includes(params.authentication) ? 'fake-login' : params.username || 'fake-login'
       const account = createHash('sha256').update(JSON.stringify([params.server, params.authentication, login])).digest('hex')
@@ -2846,8 +2863,23 @@ async function workbench(id, method, params, credit) {
     case 'connections.databases':
       if (params.provider === 'bigquery') return respond(id, Object.keys(bigQueryIndex[params.project] ?? {}).sort().map(name => ({ name, isSystem: false, isSnapshot: false })))
       if (params.server === 'entra-wait') return entraWait(id, method)
-      if (params.server === 'password-check' && (params.password !== 'correct-horse-marker' || await controlled('reject-passwords'))) return write(FrameKind.RESPONSE, id, 0, { error: { code: 'SQL_ERROR', message: "Login failed for user 'reader'.", details: { number: 18456, state: 8, class: 14, server: params.server } } })
+      if (params.server === 'password-check' && await controlled('must-change-password') && !changedPasswords.has(`${params.server}:${params.username ?? ''}`)) {
+        return write(FrameKind.RESPONSE, id, 0, { error: { code: 'SQL_ERROR', message: `Login failed for user '${params.username || 'reader'}'. Reason: The password of the account must be changed.`, details: { number: 18488, state: 1, class: 14, server: params.server } } })
+      }
+      if (params.server === 'password-check' && (params.password !== (changedPasswords.get(`${params.server}:${params.username ?? ''}`) ?? 'correct-horse-marker') || await controlled('reject-passwords'))) return write(FrameKind.RESPONSE, id, 0, { error: { code: 'SQL_ERROR', message: "Login failed for user 'reader'.", details: { number: 18456, state: 8, class: 14, server: params.server } } })
       return respond(id, await databaseRows())
+    case 'connections.changePassword': {
+      const target = params.options
+      const expected = changedPasswords.get(`${target.server}:${target.username ?? ''}`) ?? 'correct-horse-marker'
+      if (target.server === 'password-check' && (target.password !== expected || await controlled('reject-passwords'))) {
+        return write(FrameKind.RESPONSE, id, 0, { error: { code: 'SQL_ERROR', message: `Login failed for user '${target.username || 'reader'}'.`, details: { number: 18456, state: 1, class: 14, server: target.server } } })
+      }
+      if (await controlled('fail-change-password')) {
+        return write(FrameKind.RESPONSE, id, 0, { error: { code: 'SQL_ERROR', message: 'Password validation failed. The password does not meet Windows policy requirements because it is not complex enough.', details: { number: 15118, state: 1, class: 16, server: target.server } } })
+      }
+      changedPasswords.set(`${target.server}:${target.username ?? ''}`, params.newPassword)
+      return respond(id, { changed: true })
+    }
     case 'connections.discover': return respond(id, { servers: [] })
     case 'entra.cache.clear': return respond(id, { cleared: true })
     case 'explorer.indexStore.configure': {

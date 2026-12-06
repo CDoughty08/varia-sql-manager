@@ -685,7 +685,13 @@ internal sealed class SqlSampler(ILiveHost host, LiveGates gates, string subscri
         else if (!await HeldAnswersAsync().ConfigureAwait(false)) Drop();
     }
 
-    public void Idle() => Drop(healthy: true);
+    public void Idle()
+    {
+        Drop(healthy: true);
+        sourceReader?.Idle();
+    }
+
+    public void ReleaseConnection() => Drop(healthy: true);
 
     public void Apply(object args) => sourceReader?.Apply(args);
     public LiveArgsPlan ApplyArgs(object args) => sourceReader is null ? new([], []) : sourceReader.ApplyArgs(args);
@@ -731,5 +737,9 @@ internal sealed class SqlSampler(ILiveHost host, LiveGates gates, string subscri
     public LiveSampleBatch Resort(IReadOnlyList<LiveDue> probes) => tables.Resort(probes);
     public uint[] Keep() => tables.Keep(limits.Kept);
     public void Release() => tables.Release();
-    public void Dispose() => Drop(healthy: true);
+    public void Dispose()
+    {
+        Drop(healthy: true);
+        sourceReader?.Idle();
+    }
 }

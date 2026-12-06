@@ -76,6 +76,8 @@ internal sealed class LiveProbeState(LiveProbeJson spec, int intervalMs)
     /// <summary>The slot a Refresh or Reread asked for since the probe was last taken: the sample under way, finishing, moves the
     /// slot to the interval in force (an idle interval, the load guard's) and must not lose it.</summary>
     public long? AskedAt { get; set; }
+    /// <summary>A manual refresh (live.update with Refresh = true) requested a fresh read of this probe.</summary>
+    public bool RefreshRequested { get; set; }
     public long LastSampleAt { get; set; } = -1;
     /// <summary>The next sample follows a pause: rates restart (gap resumed).</summary>
     public bool Resumed { get; set; }
@@ -98,7 +100,7 @@ internal sealed class LiveProbeState(LiveProbeJson spec, int intervalMs)
 /// settings an update may change (as they were when it came due: sort, track lists, view and filter), its statement budget,
 /// and the interval in force.</summary>
 internal sealed record LiveDue(LiveProbeState Probe, string? Gap, int? Skipped, long? ElapsedMs, LiveSortArgs[]? Sort, IReadOnlyDictionary<int, LiveTrackArgs> Tracks,
-    int BudgetMs = 0, int EffectiveIntervalMs = 0, long TakenAt = 0, string? View = null, LiveFilterArgs? Filter = null);
+    int BudgetMs = 0, int EffectiveIntervalMs = 0, long TakenAt = 0, string? View = null, LiveFilterArgs? Filter = null, bool Refresh = false);
 /// <summary>One tick's samples and errors; Spid when the source opened a new session for it, Cursors where its append
 /// tables settled (the resume token follows them), and Unrecomputed for probes whose in-memory Recompute found no cache
 /// (e.g. after Reset) so the scheduler falls back to a SQL reread.</summary>
@@ -158,8 +160,10 @@ internal interface ILiveSampler : IDisposable
     /// progress, or one stopped by new args). A sample that made no progress says no, so a stalled source keeps its schedule.</summary>
     bool Hurry(string probe) => false;
     /// <summary>Nothing is due for a while (every probe paused, or the next one far off): give back what is held between
-    /// ticks, such as a pooled connection.</summary>
+    /// ticks, such as a pooled connection and idle in-memory caches.</summary>
     void Idle() { }
+    /// <summary>Returns any held pooled connection between shared turns without discarding active in-memory caches.</summary>
+    void ReleaseConnection() => Idle();
 }
 
 /// <summary>A running live.subscribe: one task that samples its due probes on one schedule and sends one tick at a time.
@@ -318,6 +322,7 @@ internal sealed class LiveSubscription : IDisposable
         foreach (var probe in Probes)
         {
             if (probe.Paused || probe.Gated) continue;
+            probe.RefreshRequested = true;
             var due = RefreshDue(probe, now);
             if (probe.Stopped is not null)
             {
@@ -397,13 +402,15 @@ internal sealed class LiveSubscription : IDisposable
             var period = PeriodOf(probe);
             var missed = (int)Math.Min(int.MaxValue, (now - probe.DueAt) / period);
             var gap = probe.LastSampleAt < 0 ? "baseline" : probe.Resumed ? "resumed" : missed > 0 ? "late" : null;
+            var refresh = probe.RefreshRequested;
             // The settings an update may change, as they are now: the sampler reads them outside the lock.
             // A first sample has no slots before it to miss, however long the opened frame waited for its acknowledgement.
             due.Add(new LiveDue(probe, gap, missed > 0 && probe.LastSampleAt >= 0 ? missed : null, probe.LastSampleAt < 0 ? null : now - probe.LastSampleAt, probe.Sort,
-                new Dictionary<int, LiveTrackArgs>(probe.Tracks), probe.BudgetMs, probe.EffectiveIntervalMs, now, probe.View, probe.Filter));
+                new Dictionary<int, LiveTrackArgs>(probe.Tracks), probe.BudgetMs, probe.EffectiveIntervalMs, now, probe.View, probe.Filter, refresh));
             probe.DueAt += (long)(missed + 1) * period;
             probe.LastSampleAt = now;
             probe.AskedAt = null;
+            probe.RefreshRequested = false;
             probe.Resumed = false;
             // The sample is written with the latest args and sort taken above.
             probe.Resort = false;
@@ -851,8 +858,10 @@ internal sealed partial class LiveService(ILiveHost host, LiveCatalog? catalog =
                 var waitMs = subscription.WaitMs(Now);
                 if (waitMs != 0)
                 {
-                    // Nothing due for a while: the connection goes back to the pool rather than sit idle on the server.
-                    if (subscription.IdleFor(waitMs)) subscription.Sampler.Idle();
+                    // Paused/stopped (waitMs < 0): give back connection AND release idle in-memory caches.
+                    // Active slow-interval wait (waitMs > 0 && IdleFor): give back pooled connection only, preserving active caches.
+                    if (waitMs < 0) subscription.Sampler.Idle();
+                    else if (subscription.IdleFor(waitMs)) subscription.Sampler.ReleaseConnection();
                     await subscription.WaitAsync(waitMs, token).ConfigureAwait(false);
                     continue;
                 }
@@ -872,8 +881,8 @@ internal sealed partial class LiveService(ILiveHost host, LiveCatalog? catalog =
                         var sampled = await subscription.Sampler.SampleAsync(due, token).ConfigureAwait(false);
                         var views = running.Values.Count(other => other.Server == subscription.Server);
                         // More views than turns on the server: the session goes back to the pool before the turn passes on, so
-                        // the server never holds more live sessions than it has turns.
-                        if (views > Limits.PerServer) subscription.Sampler.Idle();
+                        // the server never holds more live sessions than it has turns, without discarding active in-memory caches.
+                        if (views > Limits.PerServer) subscription.Sampler.ReleaseConnection();
                         var sharing = waited >= SharedWaitMs || views > Limits.PerServer;
                         if (sharing) shared = views;
                         batch = subscription.Complete(due, sampled, Now, sharing);

@@ -367,7 +367,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                     return;
                 }
                 var first = await service.ReadBigQueryChildFirstPageAsync(connection, project, child.Id, child.Location ?? location, token);
-                var childPlan = BigQueryColumnPlan.From(first.Schema);
+                var childPlan = BigQueryColumnPlan.From(first.Schema, target.Caps);
                 var rows = first.TotalRows ?? 0;
                 if (childPlan is null)
                 {
@@ -790,7 +790,7 @@ internal sealed class BigQueryMultiRunner(SqlService service, CrossEngineRunner?
                     if (script && children is null)
                         target.Messages.Add("Varia could not list the script's statements, so only the last statement's rows are shown.",
                             MessageKind.Info, targetKey: target.Target.TargetKey, dialect: Providers.BigQuery);
-                    var plan = page is null ? null : BigQueryColumnPlan.From(page.Schema);
+                    var plan = page is null ? null : BigQueryColumnPlan.From(page.Schema, target.Caps);
                     var totalRows = page?.TotalRows ?? 0;
                     if (page?.NumDmlAffectedRows is { } affected) recordsAffected = affected;
                     if (plan is not null && target.DiscardResults)

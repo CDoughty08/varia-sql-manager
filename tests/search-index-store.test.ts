@@ -2,9 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, posix, resolve, win32 } from 'node:path'
 import type { BackendMethods, BackendState } from '../src/shared/contracts'
-import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings, type IndexStoreSettings } from '../src/main/backend/index-store'
+import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings, legacyIndexStoreFolder, type IndexStoreSettings } from '../src/main/backend/index-store'
 import { SearchIndexKeyStore, searchIndexKeyBytes, searchIndexKeyFile, type SearchIndexKey } from '../src/main/search-index-key'
 import { lockedCipher, safeStorageCipher, testCipher, type SafeStorageApi, type SecretCipher } from '../src/main/secret-cipher'
 import { indexStoreClearedSchema, indexStoreConfigureSchema, requestSchemas, secretStorageStateSchema, validateRequest } from '../src/main/validation'
@@ -229,7 +229,7 @@ type Configure = BackendMethods['explorer.indexStore.configure']['params']
 const dataKey = Buffer.alloc(32, 0xa7), namesKey = Buffer.alloc(32, 0x1d)
 
 /** A supervisor's state and request, with each request answered by hand. */
-function harness(options: { settings?: Partial<IndexStoreSettings>; unread?: boolean; key?: SearchIndexKey; names?: Buffer | undefined; folder?: string; initial?: BackendState; retryMs?: number } = {}) {
+function harness(options: { settings?: Partial<IndexStoreSettings>; unread?: boolean; key?: SearchIndexKey; names?: Buffer | undefined; folder?: string; legacyFolder?: string; initial?: BackendState; retryMs?: number } = {}) {
   let settings: IndexStoreSettings = { save: true, limitMiB: 2048, clearText: false, ...options.settings }
   let read = !options.unread
   let key: SearchIndexKey = options.key ?? { kind: 'key', key: dataKey }
@@ -245,6 +245,7 @@ function harness(options: { settings?: Partial<IndexStoreSettings>; unread?: boo
     state: () => options.initial ?? { status: 'starting', generation: 0 } as BackendState,
     settings: () => read ? settings : undefined,
     folder: options.folder ?? indexStoreFolder(resolve('profile')),
+    legacyFolder: options.legacyFolder,
     keys: { key: async () => key, names: async () => 'names' in options ? options.names : namesKey },
     retryMs: options.retryMs
   })
@@ -458,6 +459,10 @@ describe('the saved index\'s inputs and what the renderer may see', () => {
     for (const keyReset of [false, 'true', 1, null]) expect(accepts({ ...valid, keyReset }), String(keyReset)).toBe(false)
     expect(accepts({ mode: 'clearText', folder: folderPath, limitMiB: 2048, key: namesKey.toString('base64'), keyReset: true })).toBe(false)
     expect(accepts({ mode: 'disabled', folder: folderPath, limitMiB: 2048, keyReset: true })).toBe(false)
+    // Optional legacyFolder shares the same folder length and NUL bounds and works with any mode.
+    expect(accepts({ ...valid, legacyFolder: join(resolve('legacy'), 'SearchIndex') })).toBe(true)
+    expect(accepts({ mode: 'disabled', folder: folderPath, limitMiB: 2048, legacyFolder: 'x'.repeat(objectSearchLimits.store.folderChars) })).toBe(true)
+    for (const legacyFolder of ['', 'x'.repeat(objectSearchLimits.store.folderChars + 1), 'a\0b', 7, null]) expect(accepts({ ...valid, legacyFolder }), String(legacyFolder)).toBe(false)
   })
   it('types configure\'s mode as the schema\'s modes, never a state only the store reports', () => {
     // The typecheck holds the type to the four modes: a status-only mode does not compile as a configure mode.
@@ -544,5 +549,127 @@ describe('the saved index\'s inputs and what the renderer may see', () => {
     for (const bad of [{ mode: 'plain' }, { files: -1 }, { bytes: 1.5 }, { limitBytes: '1' }]) expect(indexStoreStatusSchema.safeParse({ ...store, ...bad }).success).toBe(false)
     // Results' event has no store.
     expect(memoryEventSchema.safeParse({ type: 'results.memory', usedBytes: 1, globalBytes: 2, seq: 1, store }).success).toBe(false)
+  })
+})
+
+describe('per-machine OS cache folder and legacy SearchIndex cleanup', () => {
+  it('places default production SearchIndex in the per-machine OS cache root on Windows, macOS, and Linux', () => {
+    // Windows default userData -> %LOCALAPPDATA%\Varia\SearchIndex
+    expect(indexStoreFolder('C:\\Users\\Alice\\AppData\\Roaming\\Varia SQL Manager', {
+      defaultUserData: 'c:\\users\\alice\\appdata\\roaming\\varia sql manager\\',
+      platform: 'win32',
+      env: { LOCALAPPDATA: 'C:\\Users\\Alice\\AppData\\Local' },
+      homeDir: 'C:\\Users\\Alice'
+    })).toBe(win32.join('C:\\Users\\Alice\\AppData\\Local', 'Varia', 'SearchIndex'))
+    // Windows fallback when LOCALAPPDATA is unset, relative, drive-relative, or UNC
+    for (const badLocal of ['', 'relative\\path', '\\AppData\\Local', '\\\\server\\share\\local']) {
+      expect(indexStoreFolder('C:\\Users\\Alice\\AppData\\Roaming\\Varia SQL Manager', {
+        defaultUserData: 'C:\\Users\\Alice\\AppData\\Roaming\\Varia SQL Manager',
+        platform: 'win32',
+        env: { LOCALAPPDATA: badLocal },
+        homeDir: 'C:\\Users\\Alice'
+      }), badLocal).toBe(win32.join('C:\\Users\\Alice', 'AppData', 'Local', 'Varia', 'SearchIndex'))
+    }
+    // Windows falls back to userData/SearchIndex when both LOCALAPPDATA and homeDir are drive-relative or UNC
+    for (const badHome of ['', 'relative\\home', '\\Users\\Alice', '\\\\server\\home\\alice']) {
+      expect(indexStoreFolder('C:\\Users\\Alice\\AppData\\Roaming\\Varia SQL Manager', {
+        defaultUserData: 'C:\\Users\\Alice\\AppData\\Roaming\\Varia SQL Manager',
+        platform: 'win32',
+        env: { LOCALAPPDATA: '\\\\server\\share\\local' },
+        homeDir: badHome
+      }), badHome).toBe(win32.join('C:\\Users\\Alice\\AppData\\Roaming\\Varia SQL Manager', 'SearchIndex'))
+    }
+
+    // macOS default userData -> ~/Library/Caches/Varia/SearchIndex
+    expect(indexStoreFolder('/Users/alice/Library/Application Support/Varia SQL Manager', {
+      defaultUserData: '/Users/Alice/Library/Application Support/Varia SQL Manager',
+      platform: 'darwin',
+      env: {},
+      homeDir: '/Users/alice'
+    })).toBe(posix.join('/Users/alice', 'Library', 'Caches', 'Varia', 'SearchIndex'))
+
+    // Linux default userData -> $XDG_CACHE_HOME/varia/SearchIndex when absolute, else ~/.cache/varia/SearchIndex
+    expect(indexStoreFolder('/home/alice/.config/Varia SQL Manager', {
+      defaultUserData: '/home/alice/.config/Varia SQL Manager',
+      platform: 'linux',
+      env: { XDG_CACHE_HOME: '/var/cache/alice' },
+      homeDir: '/home/alice'
+    })).toBe(posix.join('/var/cache/alice', 'varia', 'SearchIndex'))
+    expect(indexStoreFolder('/home/alice/.config/Varia SQL Manager', {
+      defaultUserData: '/home/alice/.config/Varia SQL Manager',
+      platform: 'linux',
+      env: { XDG_CACHE_HOME: 'relative/cache' },
+      homeDir: '/home/alice'
+    })).toBe(posix.join('/home/alice', '.cache', 'varia', 'SearchIndex'))
+    expect(indexStoreFolder('/home/alice/.config/Varia SQL Manager', {
+      defaultUserData: '/home/alice/.config/Varia SQL Manager',
+      platform: 'linux',
+      env: {},
+      homeDir: '/home/alice'
+    })).toBe(posix.join('/home/alice', '.cache', 'varia', 'SearchIndex'))
+  })
+
+  it('preserves join(userData, SearchIndex) whenever userData is overridden (tests, smoke, custom --user-data-dir)', () => {
+    expect(indexStoreFolder('C:\\Temp\\varia-smoke-1', {
+      defaultUserData: 'C:\\Users\\Alice\\AppData\\Roaming\\Varia SQL Manager',
+      platform: 'win32',
+      env: { LOCALAPPDATA: 'C:\\Users\\Alice\\AppData\\Local' },
+      homeDir: 'C:\\Users\\Alice'
+    })).toBe(win32.join('C:\\Temp\\varia-smoke-1', 'SearchIndex'))
+    expect(indexStoreFolder('C:\\Users\\Alice\\AppData\\Roaming\\Varia SQL Manager', {
+      defaultUserData: 'C:\\Users\\Alice\\AppData\\Roaming\\Varia SQL Manager',
+      platform: 'win32',
+      env: { LOCALAPPDATA: 'C:\\Users\\Alice\\AppData\\Local' },
+      homeDir: 'C:\\Users\\Alice',
+      customUserDataDir: true
+    })).toBe(win32.join('C:\\Users\\Alice\\AppData\\Roaming\\Varia SQL Manager', 'SearchIndex'))
+    expect(indexStoreFolder('/tmp/varia-smoke-2', {
+      defaultUserData: '/Users/alice/Library/Application Support/Varia SQL Manager',
+      platform: 'darwin',
+      env: {},
+      homeDir: '/Users/alice'
+    })).toBe(posix.join('/tmp/varia-smoke-2', 'SearchIndex'))
+    // Linux path comparison is case-sensitive.
+    expect(indexStoreFolder('/home/Alice/.config/Varia SQL Manager', {
+      defaultUserData: '/home/alice/.config/Varia SQL Manager',
+      platform: 'linux',
+      env: {},
+      homeDir: '/home/alice'
+    })).toBe(posix.join('/home/Alice/.config/Varia SQL Manager', 'SearchIndex'))
+  })
+
+  it('keeps search-index-key.json in userData and forwards legacyFolder to the backend only when the store moved', async () => {
+    const main = readFileSync(join('src', 'main', 'index.ts'), 'utf8')
+    expect(main).toContain("const searchIndexKeys = new SearchIndexKeyStore(join(app.getPath('userData'), searchIndexKeyFile), secretCipher)")
+    expect(main).toContain("const legacyStoreFolder = legacyIndexStoreFolder(app.getPath('userData'), storeFolder, process.platform)")
+    expect(main).toContain('...legacyStoreFolder ? { legacyFolder: legacyStoreFolder } : {}')
+
+    // Same folder (overridden userData): no legacyFolder is sent.
+    expect(legacyIndexStoreFolder('C:\\Temp\\varia-smoke-1', 'C:\\Temp\\varia-smoke-1\\SearchIndex', 'win32')).toBeUndefined()
+    expect(legacyIndexStoreFolder('C:\\Temp\\varia-smoke-1', 'c:\\temp\\varia-smoke-1\\searchindex\\', 'win32')).toBeUndefined()
+    expect(legacyIndexStoreFolder('/tmp/varia-smoke-2', '/tmp/varia-smoke-2/SearchIndex', 'linux')).toBeUndefined()
+    // Default userData moved to OS cache root: returns userData/SearchIndex.
+    expect(legacyIndexStoreFolder('C:\\Users\\Alice\\AppData\\Roaming\\Varia SQL Manager', 'C:\\Users\\Alice\\AppData\\Local\\Varia\\SearchIndex', 'win32'))
+      .toBe(win32.join('C:\\Users\\Alice\\AppData\\Roaming\\Varia SQL Manager', 'SearchIndex'))
+    expect(legacyIndexStoreFolder('/Users/alice/Library/Application Support/Varia SQL Manager', '/Users/alice/Library/Caches/Varia/SearchIndex', 'darwin'))
+      .toBe(posix.join('/Users/alice/Library/Application Support/Varia SQL Manager', 'SearchIndex'))
+    expect(legacyIndexStoreFolder('/home/alice/.config/Varia SQL Manager', '/home/alice/.cache/varia/SearchIndex', 'linux'))
+      .toBe(posix.join('/home/alice/.config/Varia SQL Manager', 'SearchIndex'))
+
+    // IndexStoreConfig forwards valid legacyFolder and drops overlong / NUL legacyFolder without blocking configure.
+    const legacy = join(resolve('legacy-profile'), 'SearchIndex')
+    const moved = harness({ legacyFolder: legacy })
+    await moved.state(ready(1))
+    expect(moved.sent).toEqual([{ mode: 'encrypted', folder: join(resolve('profile'), 'SearchIndex'), legacyFolder: legacy, limitMiB: 2048, key: dataKey.toString('base64'), generation: 1 }])
+
+    const overlong = harness({ legacyFolder: 'x'.repeat(objectSearchLimits.store.folderChars + 1) })
+    await overlong.state(ready(1))
+    expect(overlong.sent).toHaveLength(1)
+    expect(overlong.sent[0]).not.toHaveProperty('legacyFolder')
+
+    const withNul = harness({ legacyFolder: join(resolve('bad\0profile'), 'SearchIndex') })
+    await withNul.state(ready(1))
+    expect(withNul.sent).toHaveLength(1)
+    expect(withNul.sent[0]).not.toHaveProperty('legacyFolder')
   })
 })

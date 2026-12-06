@@ -2,7 +2,7 @@ import { electron, expect, within } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { explorerRow } from './fixtures/explorer-tree.mjs'
-import { anyResultGrid, backendBanner, backendReady, clickToClose, connectDialogWindow, connectionDot, dialogClosed, errorMessages, explorerSearchBox, explorerLabel, explorerTree, gridCell as gridCellOf, lostServerRows, menuItemNames, messages as messagesOf, openMenus, outputStatus, outputView, pressToClose, queryStatus, statusBar as statusBarOf, queryBarButton, submitConnect, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
+import { anyResultGrid, backendBanner, backendReady, clickToClose, connectDialogWindow, connectionDot, dialogClosed, errorMessagesText, explorerSearchBox, explorerLabel, explorerTree, gridCell as gridCellOf, lostServerRows, menuItemNames, messages as messagesOf, openMenus, outputStatus, outputView, pressToClose, queryStatus, statusBar as statusBarOf, queryBarButton, submitConnect, toolbarButton, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 // Backend restarts end to end: the real backend's readiness and reload, a fake backend (tests/fixtures/backend.mjs)
@@ -59,7 +59,7 @@ const banner = () => backendBanner(page)
 const statusBar = () => statusBarOf(page)
 async function size(width, height) { await app.evaluate(({ BrowserWindow }, dimensions) => { BrowserWindow.getAllWindows()[0].setContentSize(...dimensions) }, [width, height]) }
 async function typeSql(sql) {
-  await page.locator('.monaco-editor [role="textbox"]').focus()
+  await editorTextbox(page).focus()
   await page.keyboard.press('Control+A')
   await page.keyboard.insertText(sql)
 }
@@ -216,7 +216,7 @@ try {
     await running()
     const before = await hooks()
     await app.evaluate(() => globalThis.__variaTest.kill())
-    await expect(errorMessages(page)).toContainText(lostQuery, { timeout: 30000 })
+    await expect.poll(() => errorMessagesText(page), { timeout: 30000 }).toContain(lostQuery)
     await expect(outputStatus(page)).toHaveText('The SQL backend stopped while this query was running.')
     const after = await ready(before.state.generation + 1)
     expect(after.pid).not.toBe(before.pid)
@@ -285,7 +285,7 @@ try {
   const crashed = await hooks()
   await writeFile(join(control, 'crash-next'), '')
   await rm(join(control, 'hold', 'query.execute'))
-  await expect(errorMessages(page)).toContainText(lostQuery)
+  await expect.poll(() => errorMessagesText(page)).toContain(lostQuery)
   const restarted = await ready(2)
   expect(restarted.pid).not.toBe(crashed.pid)
   const history = await states()

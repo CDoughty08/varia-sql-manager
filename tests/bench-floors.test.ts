@@ -28,6 +28,11 @@ describe('benchmark floors', () => {
       // A floor never asks for more than the target.
       if (spec.floor !== null) expect(spec.better === 'higher' ? spec.floor <= spec.target : spec.floor >= spec.target, id).toBe(true)
     }
+    // Key startup and memory metrics have enforced Linux CI floors; 64 MiB copy main event-loop p99 starts report-only.
+    for (const id of ['startup.readyMs', 'startup.idle.totalMb', 'startup.result.backendPerStored']) {
+      expect(floors.metrics[id].floor, id).not.toBeNull()
+    }
+    expect(floors.metrics['e2e.copy64MiB.eventLoopP99Ms'].floor).toBeNull()
   })
 
   // A jump's main-thread task time is measured around the wait for its paint. A wait that looked at the view every

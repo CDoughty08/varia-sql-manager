@@ -10,6 +10,10 @@ namespace Varia.Backend.Plans;
 internal sealed class ActualPlanCapture(SqlConnection observer, bool databaseScoped, string? recoveryName = null,
     Func<SqlConnection, CancellationToken, Task>? open = null)
 {
+    internal const string UnsupportedServerMessage = "This SQL Server does not support lightweight actual plan capture. Run SET STATISTICS XML ON in your script to capture actual plans manually.";
+    internal const string PermissionsMessage = "Actual plan capture requires permission to create, start, read and drop Extended Events sessions. Run SET STATISTICS XML ON in your script to capture actual plans manually.";
+    internal const string StartFailedMessage = "Actual plan capture could not start. Check Extended Events permissions and lightweight profiling support on this server, or run SET STATISTICS XML ON in your script to capture actual plans manually.";
+
     private const string PlanEvent = ActualPlanSql.PlanEvent;
     private const string BatchEvent = ActualPlanSql.BatchEvent;
     private const int MaxTargetCharacters = 4 * 1024 * 1024;
@@ -29,7 +33,7 @@ internal sealed class ActualPlanCapture(SqlConnection observer, bool databaseSco
         command.CommandTimeout = 0;
         command.CommandText = ActualPlanSql.Permissions(databaseScoped);
         if (await command.ExecuteScalarAsync(token) is not 1)
-            return "Actual plan capture requires permission to create, start, read and drop Extended Events sessions.";
+            return PermissionsMessage;
 
         command.Parameters.Add("@spid", SqlDbType.Int).Value = spid;
         string? notice = null;

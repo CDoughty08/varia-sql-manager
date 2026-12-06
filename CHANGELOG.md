@@ -8,6 +8,15 @@
 
 - **Choose how Varia reaches the internet:** Tools › Options › Environment › Network sets the proxy for BigQuery, BigQuery Storage Read, Microsoft Entra sign-in and update checks: Automatic (the system's settings, PAC scripts included, now also on Linux desktops), None, or a proxy server of your own (http, https, socks4 or socks5) with a bypass list, for all of them or each on its own. A proxy that asks who you are gets your Windows or Kerberos sign-in, or a user name and password you save under Proxy sign-in, kept protected by the operating system.
 - **Application icons and .sql / .sqlplan file associations:** Packaged builds now ship Varia's operating-system application icon on Windows, macOS, and Linux (including Linux main and popout windows) and register `.sql` and `.sqlplan` file associations.
+- **Linux `.deb` package with AppArmor sandbox profile:** Linux releases now include a Debian/Ubuntu `.deb` package alongside the AppImage, installing Varia's desktop entry, icon, `.sql`/`.sqlplan` MIME associations, and `/etc/apparmor.d/varia-sql-manager` (`userns`) so Chromium's sandbox works out of the box on stock Ubuntu 23.10+/24.04+ without a setuid-root helper.
+
+#### Queries
+
+- **Virtualized Monaco Messages pane with lifted output limits:** The Messages tab and Messages strip now render through a read-only Monaco editor with `Ctrl+F` find, red error accents and scrollbar markers, virtualized `Go to line` navigation, and a docked BigQuery Job Summary Card area, while raising the message cap to 20,000 entries / 4,000,000 characters (bounded to 4 MiB on the wire with late error retention).
+
+#### Connections
+
+- **Change expired SQL Server passwords in Connect:** When SQL Server requires a password change at login (errors 18487 and 18488), Connect now opens an inline Change Password panel to enter and confirm a new password, updates any remembered password automatically, and signs in right away.
 
 #### SSIS Studio
 
@@ -33,11 +42,16 @@
 
 - **Stop blocked SSIS Execute Package and Stop Operation requests:** Execute Package now offers a Stop button while starting, and Operations shows an inline Cancel button while a Stop Operation request is waiting on SSISDB locks.
 
+#### Results grids
+
+- **Configurable per-cell character and binary retrieval limits:** Tools › Options › Query Results › SQL Server › Results to Grid now exposes bounded limits for non-XML text characters (default 65,535, up to 2,097,152), XML/JSON characters (default 2,097,152, up to 4,194,304), and binary bytes (default 32,766, up to 4,194,304), charged to the result memory budget and strictly bounded below the 8 MiB per-row limit.
+
 ### Changes to everyday use
 
 #### Workbench
 
 - **Linux keyring and AppArmor guidance:** Keyring notices and docs now explain starting Varia with `--password-store=gnome-libsecret` or `--password-store=kwallet6` on Linux window managers that Chromium does not auto-detect, and the Linux sandbox refusal now points to AppArmor user-namespace install notes instead of a nonexistent setuid package.
+- **In-place Linux AppImage self-updates:** Updating a Linux AppImage now replaces the running AppImage file in place at `$APPIMAGE` (matching Windows Portable) instead of renaming it to the new version, keeping `.desktop` entries, dock favorites, symlinks, and AppImage launchers working across updates.
 
 #### Connections
 
@@ -46,6 +60,18 @@
 #### Queries
 
 - **Coordinated Transaction default timeout and BigQuery rollback notices:** When Execution time-out is 0, the Run Mode dialog and timeout messages now explain the default 5-minute (300 s) Coordinated Transaction safety timeout, and BigQuery rollbacks log a Messages notice when ephemeral session cleanup is not confirmed immediately.
+- **Per-target multi-server timeouts and parallel Coordinated Transaction fan-out:** Multi-server queries now run pre-flight under its own bounded 30-second timeout and start each target's Execution time-out when that target begins executing instead of sharing one run-wide timer across queued waves or sequential steps. Coordinated Transaction now runs all targets in parallel (up to 32, bounded by the global 64-connection cap) without the 8-way wave throttle so wave-1 locks are not held waiting on queued waves.
+- **Honest best-effort commit barrier wording for Coordinated Transaction:** The Run Mode dialog, help guide, and documentation now describe Coordinated Transaction as a best-effort commit barrier (not atomic two-phase commit), noting that a commit-time conflict or refusal on one target cannot undo peers that already committed and is reported as Partial failure.
+- **Disconnected multi-server targets block execution:** Multi-server and Cross-Engine tabs now refuse to execute with a warning naming disconnected enabled targets (rather than silently dropping them or falling through to the single-target shortcut), and the target trigger clearly displays disconnected counts (such as `1/3 SQL Servers · 2 disconnected`).
+- **Actual execution plan fallback guidance:** Messages shown when lightweight Extended Events actual plan capture is unavailable (unsupported SQL Server 2016, missing Extended Events permissions, or startup failure) now point to the manual `SET STATISTICS XML ON` workaround.
+
+#### Results grids
+
+- **Refuse Copy on overlapping non-aligned multi-selections:** Copying Ctrl-selected blocks that overlap without sharing exact rows or exact columns now refuses Copy with a clear notice (matching Excel) instead of duplicating overlapping cells, while aligned overlapping blocks continue to merge cleanly.
+
+#### Google BigQuery
+
+- **Windowed Maximum rows Storage Read note:** Load into memory now logs a concise Messages note (and BigQuery docs note for both Load into memory and Save Results As) when Storage Read loads or exports a capped unordered windowed query whose N-row subset may differ from the windowed grid's block cache.
 
 #### Integration Services
 
@@ -54,6 +80,10 @@
 #### SQL Server Agent
 
 - **Cross-platform guidance in SQL Server Agent:** Replaced Windows-only SSMS instructions across SQL Server Agent job steps, mail checks, schedules, and Agent Properties with cross-platform T-SQL and query window guidance.
+
+#### Search Objects
+
+- **Saved search index moved to OS cache and safer multi-database indexing:** Production Search Objects disk caches now live in the per-machine OS cache folder (`%LOCALAPPDATA%\Varia\SearchIndex`, `~/Library/Caches/Varia/SearchIndex`, or `$XDG_CACHE_HOME/varia/SearchIndex` / `~/.cache/varia/SearchIndex`) rather than roaming profile directories (keeping `search-index-key.json` in `userData`, preserving custom `--user-data-dir` isolation, and safely cleaning up any unlocked legacy folder). Bulk SQL Server indexing now skips `AUTO_CLOSE` and `SINGLE_USER` databases cleanly (keeping `RESTRICTED_USER` accessible to DBAs, with manual per-database Refresh still indexing skipped databases), and whole-server freshness checks prioritize hit and active-tab databases and cap due-by-age checks at 20 databases per cycle while advancing fairly across passes. Literal definition searches also scan compressed UTF-8 definitions directly without UTF-16 transcoding.
 
 ### Fixes
 
@@ -68,6 +98,7 @@
 
 #### Connections
 
+- **Rejected saved SQL passwords stay suppressed across restarts:** When a saved SQL Server password is rejected on sign-in, Varia now persists a nonsecret rejected flag on that revision (keeping its encrypted ciphertext intact) so startup auto-reconnect does not replay it after a restart and Connect shows a clear notice until fresh sign-in proof or a password update clears it.
 - **Contained databases and Failover Partner in Connect:** Load databases, Test Connection, and Save with Remember password now clear Failover Partner during blank-database discovery (avoiding an Initial Catalog validation error) and fall back to Database Name when the default-database sign-in fails for a contained database user or an unavailable default database (keeping Failover Partner on the retry). Passive database discovery no longer quarantines a valid remembered password on a redacted login failure, and Connect now replaces the saved-password indicator with a clear notice whenever a rejected credential is quarantined for the session.
 - **Unpooled SQL Server connection opens:** Opening unpooled SQL Server connections (query sessions, Connect, object and SSIS actions, and multi-server targets) now avoids throttling behind slow or unreachable servers while preserving immediate Stop and deadline cancellation.
 - **Request timeout reporting:** Requests whose deadline expires while cancelling now reliably report a timeout error instead of a cancellation.
@@ -76,6 +107,7 @@
 
 #### Queries
 
+- **Cancellable SQL Server database switches:** Switching databases before query execution, during estimated plan capture/cleanup, in SSIS Create Catalog, and when restoring pooled scripting connections now uses a single cancellable `USE [escaped];` helper with TDS Attention and a bounded 30-second fallback timeout when Connect Timeout is 0, instead of SqlClient's blocking non-cancellable `ChangeDatabaseAsync`.
 - **Safer Coordinated Transaction commit barrier:** Coordinated Transaction now verifies every parked SQL Server session (confirming statistics output is off and an active, committable transaction is open) in a cancellable preparation step before issuing commits, and decouples the final commit step from Stop so a late cancel cannot split commits across servers.
 - **Accurate multi-server result alignment and target labels:** Multi-server Combined and Compare views now align result sets by statement order within each batch and iteration instead of arrival order, skipping auto-combine with an explicit warning when a batch errors or returns differing result-set counts across servers. Connections that share a display label are automatically disambiguated in Combined and Messages pills.
 - **Smoother execution plans and query toolbar:** Live and streaming execution plans now update their layout in place without flashing or recreating the canvas, linked plan comparisons pan and zoom smoothly together, and the query bar's elapsed timer updates in isolation (every 100 ms under a minute, every 1 s thereafter).
@@ -84,15 +116,18 @@
 
 - **Open Value and row highlighting follow the drawn sort order:** Open Value and row highlighting now follow the grid's currently drawn sort order while a new sort or filter view is being swapped in.
 - **Results grid streaming and Copy:** Slow SQL Server queries now surface rows on the 20 ms first-page and 200 ms idle intervals even when rows span network packets mid-row. Copying from a sorted or filtered view now rejects selections past the copy size floor immediately, builds view pages once instead of twice, stops at the 64 MiB limit, and honours cancellation.
+- **Faster Copy and Save through scattered sorted views of packed results:** Large scattered sorted-view Copy and Save Results As over packed results now unpack once in parallel when budget allows and otherwise fall back to a bounded-memory block-reordered base-page gather instead of unpacking roughly one page per row.
 
 #### Query editor
 
 - **Faster, more accurate T-SQL IntelliSense:** Completion and hover now resolve CTEs, derived tables, and subquery aliases on the last statement before END, ELSE, END TRY, and END CATCH without splitting CASE ... ELSE ... END expressions; superseded completion requests cancel immediately instead of blocking later keystrokes; keyword, date-part, @@ global, and local-variable completions no longer wait while the search index finishes its initial build; large databases rank the top 500 objects without scanning the full catalog into memory; and cross-database suggestions re-query as you type more characters when capped at 50 matches.
+- **Responsive T-SQL completions during background diagnostics:** Background diagnostics now parse on a separate reserved-stack worker thread so diagnostics on other tabs never block foreground completions, hovers, or Go To Definition, and T-SQL language requests reuse the broker's document fingerprint instead of re-hashing the script multiple times.
 
 #### Google BigQuery
 
 - **Stop during BigQuery job submission cancels the job once it appears:** Pressing Stop while a BigQuery query is still being submitted now waits for submission to finish and retries cancelling the job until BigQuery reports it, instead of sending a single cancel before the job exists.
 - **Re-attached BigQuery ORDER BY queries keep their row order:** Re-attaching to a BigQuery query with a top-level ORDER BY (or unknown SQL text) now reads through a single Storage Read stream during initial load, Load into memory, and Save Results As instead of interleaving up to four streams.
+- **More resilient multi-project BigQuery Coordinated Transaction commits:** Ephemeral BigQuery Coordinated Transaction commits now retry retryable unsent refusals (HTTP 429, `rateLimitExceeded`, and transient pre-send transport errors) across the full commit budget instead of aborting after 3 attempts while peers are committing.
 
 #### Search Objects
 
@@ -105,6 +140,7 @@
 - **Database and schema name quoting in permission checks:** Permission checks for databases and schemas now quote names containing dots or brackets properly so those databases are no longer skipped when scanning a login's mapped users or checking database actions.
 - **Safer Database Rename and object action error handling:** Database Rename now verifies the database's identity before closing connections or renaming, and if stopped right as SQL Server finishes the rename, restores multi-user or restricted access under the new name instead of leaving it in single-user mode. Unexpected failures during object action steps now report a clean error without exposing internal details while still recording completed steps and running cleanup steps.
 - **Credential scripting warning:** Scripting a credential with CREATE or DROP and CREATE now shows a warning that SQL Server does not store the secret in catalog views and that SECRET must be supplied before running.
+- **Unreachable servers no longer stall Object Explorer for healthy servers:** Object Explorer now opens backend connections outside the global execution gate with a 15-second connect timeout and guarantees every idle server at least one concurrent slot (up to 16 total) in both the renderer and backend so stalled servers cannot starve healthy ones.
 
 #### Integration Services
 
@@ -113,6 +149,7 @@
 #### SQL Server Agent
 
 - **Faster, more reliable Log File Viewer history loading:** Log File Viewer no longer sends extra requests when a history row's message already fits in the grid, and reading full truncated messages without sysadmin now narrows the query to that step and date so older rows load reliably.
+- **Lower idle msdb load and memory use for SQL Server Agent history:** Job history and Job Activity Monitor's Last Run drawer now reuse cached history rows across idle ticks when no job is running and last-run metadata is unchanged (forcing a full re-read every 4th tick, on manual refresh, or on filter changes), and Log File Viewer releases its cached history rows while paused or idle without shortening searchable messages while active.
 
 ## [0.10.1] - 2026-12-04
 

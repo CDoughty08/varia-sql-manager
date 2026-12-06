@@ -46,11 +46,16 @@ mac:
   target: [dmg, zip]
   identity: null
 linux:
-  target: AppImage
+  target: [AppImage, deb]
   category: Development
+  maintainer: Varia SQL Manager <noreply@github.com>
   # electron-builder's default desktop entry runs AppRun --no-sandbox; main refuses to run without the sandbox.
   executableArgs: []
   extraResources:
     - from: build/icons
       to: icons
       filter: ['256x256.png']
+deb:
+  packageName: varia-sql-manager
+  afterInstall: build/linux-after-install.sh
+  afterRemove: build/linux-after-remove.sh

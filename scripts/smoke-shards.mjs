@@ -169,19 +169,33 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     const suites = shardSuites(smokeSuites(), count)[shard - 1]
     process.exit(suites.includes(suite) ? 0 : 1)
   }
-  const match = /^(\d+)\/(\d+)$/.exec(process.argv[2] ?? '')
-  const shard = Number(match?.[1]), count = Number(match?.[2])
-  if (!match || shard < 1 || shard > count) {
-    console.error('Usage: node scripts/smoke-shards.mjs <shard>/<count>, for example 2/3')
-    process.exit(2)
+  let suites, label
+  if (process.argv[2] === '--suites') {
+    const requested = process.argv.slice(3), known = new Set(smokeSuites())
+    const unknown = requested.filter(suite => !known.has(suite))
+    if (!requested.length || unknown.length) {
+      console.error(unknown.length ? `Unknown smoke suite(s): ${unknown.join(', ')}` : 'Usage: node scripts/smoke-shards.mjs --suites <suite>...')
+      process.exit(2)
+    }
+    suites = requested
+    label = `Smoke suites (${suites.length})`
+  } else {
+    const match = /^(\d+)\/(\d+)$/.exec(process.argv[2] ?? '')
+    const shard = Number(match?.[1]), count = Number(match?.[2])
+    if (!match || shard < 1 || shard > count) {
+      console.error('Usage: node scripts/smoke-shards.mjs <shard>/<count>, for example 2/3')
+      process.exit(2)
+    }
+    suites = shardSuites(smokeSuites(), count)[shard - 1]
+    label = `Smoke shard ${shard}/${count}`
   }
   const sqlProblem = liveSqlConfigProblem(process.env)
   if (sqlProblem) {
     console.error(sqlProblem)
     process.exit(1)
   }
-  const suites = shardSuites(smokeSuites(), count)[shard - 1], results = []
-  console.log(`Smoke shard ${shard}/${count}: ${suites.join(', ')}`)
+  const results = []
+  console.log(`${label}: ${suites.join(', ')}`)
   // A suite leads its own process group on POSIX, out of the terminal's reach, so Ctrl+C or a SIGTERM stops it here, tree and
   // all, before the shard ends.
   const interrupt = new AbortController()
