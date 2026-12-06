@@ -1,7 +1,7 @@
 import { createContext, forwardRef, memo, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { DockviewDefaultTab, DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewGroupPanel, type DockviewReadyEvent, type IDockviewPanelHeaderProps, type IDockviewPanelProps, type Position } from 'dockview-react'
-import { canPopOut, dockReference, emptyLayoutState, hidesHeader, isOutputPane, outputIndex, outputPaneIds, paneIds, paneTitles, parseWorkspaceLayout, withoutHeaderState, type LayoutLoad, type LayoutState, type OutputPaneId, type PaneId, type PopoutLayout, type PopoutPaneId, type WorkspaceLayout } from '../../shared/layouts'
+import { canPopOut, defaultWorkspaceLayout, dockReference, emptyLayoutState, hidesHeader, isOutputPane, outputIndex, outputPaneIds, paneIds, paneTitles, parseWorkspaceLayout, withoutHeaderState, type LayoutLoad, type LayoutState, type OutputPaneId, type PaneId, type PopoutLayout, type PopoutPaneId, type WorkspaceLayout } from '../../shared/layouts'
 import { popoutLimits } from '../../shared/popouts'
 import type { ThemeType } from '../../shared/theme/types'
 import { DockingGuides } from './docking-guides'
@@ -135,7 +135,6 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
   const [state, setState] = useState<LayoutState>(emptyLayoutState)
   const stateRef = useRef(state)
   const apiRef = useRef<DockviewApi | null>(null)
-  const defaultRef = useRef<WorkspaceLayout | null>(null)
   const subscription = useRef<{ dispose(): void } | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const restoring = useRef(false)
@@ -518,7 +517,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
       // Reuse live panels so layout changes never recreate Monaco or lose its undo history.
       api.fromJSON(validated, { reuseExistingPanels: true })
       syncHeaders(api)
-      api.layout(width, height)
+      if (width > 0 && height > 0) api.layout(width, height)
     } catch (error) {
       api.fromJSON(previous, { reuseExistingPanels: true })
       restoring.current = false
@@ -536,8 +535,9 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
     setDialogError(''); setNotice(''); setShowManager(true)
   }
   useImperativeHandle(ref, () => ({ manage, flush: async closingNow => { if (closingNow) { cancelTimer(); closing.current = true } await flush() }, closeCancelled, reset: () => {
-    if (!defaultRef.current) return
-    try { apply(defaultRef.current) } catch (error) { setError(message(error)) }
+    const api = apiRef.current
+    if (!api || !ready.current) return
+    try { apply(defaultWorkspaceLayout(api.width, api.height)) } catch (error) { setError(message(error)) }
   }, reveal, close, location, moveToWindow, moveToMainWindow: id => moveToMainWindow(id), dockAt, tabWith, revealOutput, toggleOutput, yieldOutput }))
   /** Showing: open, its tab selected in a visible group, and not behind another maximized group. */
   function publishVisibility(api: DockviewApi) {
@@ -605,18 +605,19 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
         setError('Could not load workspace preferences: ' + message(error) + ' Layout changes will not be remembered in this session.')
       }
       if (apiRef.current !== api) return
-      api.addPanel({ id: 'editor', title: paneTitles.editor, component: 'workbench', renderer: 'always', minimumWidth: 320, minimumHeight: 180 })
-      api.addPanel({ id: 'explorer', title: paneTitles.explorer, component: 'workbench', renderer: 'always', minimumWidth: 200, minimumHeight: 100, initialWidth: 278, position: { referencePanel: 'editor', direction: 'left' } })
-      // The output panels share one group below the editor, Results selected; their toolbar tabs between them.
-      api.addPanel({ id: 'results', title: paneTitles.results, component: 'workbench', renderer: 'always', minimumWidth: 200, minimumHeight: 100, initialHeight: Math.max(180, Math.round(api.height * .34)), position: { referencePanel: 'editor', direction: 'below' } })
-      for (const id of ['messages', 'plan'] as const) api.addPanel({ id, title: paneTitles[id], component: 'workbench', renderer: 'always', minimumWidth: 200, minimumHeight: 100, inactive: true, position: { referencePanel: 'results', direction: 'within' } })
-      api.getPanel('results')!.api.setActive()
-      api.getPanel('editor')!.api.setActive()
-      defaultRef.current = snapshot()
       update(loaded.state)
       if (!persistBlocked.current) lastPersisted.current = JSON.stringify(loaded.state)
-      // A saved layout that cannot be applied leaves the default arrangement; the workspace stays usable.
-      if (loaded.state.current) { try { apply(loaded.state.current) } catch (error) { setError('Could not restore the saved workspace layout: ' + message(error)) } }
+      // Apply the saved layout directly without mounting and tearing down 5 default panels first;
+      // fall back to the pure default layout when no saved layout exists or restoring fails.
+      if (loaded.state.current) {
+        try { apply(loaded.state.current) }
+        catch (error) {
+          setError('Could not restore the saved workspace layout: ' + message(error))
+          apply(defaultWorkspaceLayout(api.width, api.height))
+        }
+      } else {
+        apply(defaultWorkspaceLayout(api.width, api.height))
+      }
       if (loaded.warning) setError(loaded.warning)
       ready.current = true
       const layout = api.onDidLayoutChange(() => {
@@ -715,7 +716,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
         <div className="layout-file-actions">
           <button disabled={busy} onClick={() => void action(async () => { const layout = value(await window.varia.importLayout()); if (layout) { apply(layout); await flush(); setNotice('Layout imported. Give it a name to keep a saved copy.') } })}>Import layout…</button>
           <button disabled={busy} onClick={() => void action(async () => { if (value(await window.varia.exportLayout(snapshot()))) setNotice('Current layout exported.') })}>Export current layout…</button>
-          <button disabled={busy} onClick={() => void action(async () => { apply(defaultRef.current!); await flush(); setNotice('Default layout restored.') })}>Reset default layout</button>
+          <button disabled={busy} onClick={() => void action(async () => { const api = apiRef.current; if (!api || !ready.current) return; apply(defaultWorkspaceLayout(api.width, api.height)); await flush(); setNotice('Default layout restored.') })}>Reset default layout</button>
         </div>
         {dialogError && <p className="connect-error" role="alert">{dialogError}</p>}
         {notice && <p className="layout-notice" role="status">{notice}</p>}
