@@ -507,24 +507,26 @@ export function SsisReuseWalkthroughVisual() {
           ))}
         </div>
 
-        <dl className="help-ssis-compare-grid" role="status">
-          <div className="help-ssis-compare-cell">
-            <dt><Icon name="folder" /> Solution folder</dt>
-            <dd><code>{mode.folder}</code></dd>
-          </div>
-          <div className="help-ssis-compare-cell">
-            <dt><Icon name="insert" /> How insertion works</dt>
-            <dd>{mode.whenInserted}</dd>
-          </div>
-          <div className="help-ssis-compare-cell">
-            <dt><Icon name="sync" /> Propagating updates</dt>
-            <dd>{mode.updateModel}</dd>
-          </div>
-          <div className="help-ssis-compare-cell">
-            <dt><Icon name="verified" /> Visual Studio SSDT &amp; runtime</dt>
-            <dd>{mode.ssdtStory}</dd>
-          </div>
-        </dl>
+        <div role="status">
+          <dl className="help-ssis-compare-grid">
+            <div className="help-ssis-compare-cell">
+              <dt><Icon name="folder" /> Solution folder</dt>
+              <dd><code>{mode.folder}</code></dd>
+            </div>
+            <div className="help-ssis-compare-cell">
+              <dt><Icon name="insert" /> How insertion works</dt>
+              <dd>{mode.whenInserted}</dd>
+            </div>
+            <div className="help-ssis-compare-cell">
+              <dt><Icon name="sync" /> Propagating updates</dt>
+              <dd>{mode.updateModel}</dd>
+            </div>
+            <div className="help-ssis-compare-cell">
+              <dt><Icon name="verified" /> Visual Studio SSDT &amp; runtime</dt>
+              <dd>{mode.ssdtStory}</dd>
+            </div>
+          </dl>
+        </div>
         <p className="help-muted"><strong>Best for:</strong> {mode.bestFor}</p>
       </figure>
     </div>
@@ -640,24 +642,26 @@ export function SsisCrossPlatformExecutionVisual() {
           ))}
         </div>
 
-        <dl className="help-ssis-compare-grid" role="status">
-          <div className="help-ssis-compare-cell">
-            <dt><Icon name={mode.icon} /> Execution engine</dt>
-            <dd>{mode.engine}</dd>
-          </div>
-          <div className="help-ssis-compare-cell">
-            <dt><Icon name="database" /> OLE DB &amp; driver policy</dt>
-            <dd>{mode.oleDbPolicy}</dd>
-          </div>
-          <div className="help-ssis-compare-cell">
-            <dt><Icon name="server" /> Supported platforms</dt>
-            <dd>{mode.platforms}</dd>
-          </div>
-          <div className="help-ssis-compare-cell">
-            <dt><Icon name="verified" /> Key capabilities</dt>
-            <dd>{mode.highlights}</dd>
-          </div>
-        </dl>
+        <div role="status">
+          <dl className="help-ssis-compare-grid">
+            <div className="help-ssis-compare-cell">
+              <dt><Icon name={mode.icon} /> Execution engine</dt>
+              <dd>{mode.engine}</dd>
+            </div>
+            <div className="help-ssis-compare-cell">
+              <dt><Icon name="database" /> OLE DB &amp; driver policy</dt>
+              <dd>{mode.oleDbPolicy}</dd>
+            </div>
+            <div className="help-ssis-compare-cell">
+              <dt><Icon name="server" /> Supported platforms</dt>
+              <dd>{mode.platforms}</dd>
+            </div>
+            <div className="help-ssis-compare-cell">
+              <dt><Icon name="verified" /> Key capabilities</dt>
+              <dd>{mode.highlights}</dd>
+            </div>
+          </dl>
+        </div>
         <p className="help-muted">Click the right half of the RunBar split-pill at any time to open the <strong>Portability Drawer</strong> (<code>PORT000</code>–<code>PORT017</code>), jump to any flagged node, switch targets, or preview 1-click <strong>Tier A to Tier B</strong> Roslyn C# script migrations.</p>
       </figure>
 

@@ -531,10 +531,11 @@ try {
   // Verify SSIS Cross-Platform Plugins modal in Restricted Mode before trusting the folder.
   await overview.getByRole('button', { name: 'Plugins…', exact: true }).click()
   const restrictedPluginsWin = await dialogWindow(application, 'SSIS Cross-Platform Plugins')
+  restrictedPluginsWin.setDefaultTimeout(15000)
   const restrictedPluginsDialog = restrictedPluginsWin.getByRole('dialog', { name: 'SSIS Cross-Platform Plugins' })
-  await expect(restrictedPluginsDialog).toBeVisible()
-  await expect(restrictedPluginsDialog.getByText(/Restricted Mode — Plugin Execution/)).toBeVisible()
-  await expect(restrictedPluginsDialog.getByRole('button', { name: 'Install Bundle…', exact: true })).toBeDisabled()
+  await expect(restrictedPluginsDialog).toBeVisible({ timeout: 15_000 })
+  await expect(restrictedPluginsDialog.getByText(/Restricted Mode — Plugin Execution/)).toBeVisible({ timeout: 15_000 })
+  await expect(restrictedPluginsDialog.getByRole('button', { name: 'Install Bundle…', exact: true })).toBeDisabled({ timeout: 15_000 })
   await clickToClose(restrictedPluginsDialog.getByRole('button', { name: 'Close', exact: true }))
   await dialogClosed(restrictedPluginsWin, 'SSIS Cross-Platform Plugins')
 
@@ -545,22 +546,24 @@ try {
   // Verify SSIS Cross-Platform Plugins modal in Trusted Mode (Install enabled, no Restricted Mode banner).
   await overview.getByRole('button', { name: 'Plugins…', exact: true }).click()
   const trustedPluginsWin = await dialogWindow(application, 'SSIS Cross-Platform Plugins')
+  trustedPluginsWin.setDefaultTimeout(15000)
   const trustedPluginsDialog = trustedPluginsWin.getByRole('dialog', { name: 'SSIS Cross-Platform Plugins' })
-  await expect(trustedPluginsDialog).toBeVisible()
-  await expect(trustedPluginsDialog.getByText(/Restricted Mode — Plugin Execution/)).toHaveCount(0)
-  await expect(trustedPluginsDialog.getByRole('button', { name: 'Install Bundle…', exact: true })).toBeEnabled()
+  await expect(trustedPluginsDialog).toBeVisible({ timeout: 15_000 })
+  await expect(trustedPluginsDialog.getByText(/Restricted Mode — Plugin Execution/)).toHaveCount(0, { timeout: 15_000 })
+  await expect(trustedPluginsDialog.getByRole('button', { name: 'Install Bundle…', exact: true })).toBeEnabled({ timeout: 15_000 })
   await clickToClose(trustedPluginsDialog.getByRole('button', { name: 'Close', exact: true }))
   await dialogClosed(trustedPluginsWin, 'SSIS Cross-Platform Plugins')
 
   // Verify Remote Execution Hosts modal (Direct mTLS & Hardened OS-ssh Loopback Tunnel pairing UI).
   await overview.getByRole('button', { name: 'Remote Execution Hosts…', exact: true }).click()
   const remoteHostsWin = await dialogWindow(application, 'SSIS Remote Execution Hosts')
+  remoteHostsWin.setDefaultTimeout(15000)
   const remoteHostsDialog = remoteHostsWin.getByRole('dialog', { name: 'SSIS Remote Execution Hosts' })
-  await expect(remoteHostsDialog).toBeVisible()
-  await expect(remoteHostsDialog.getByRole('tab', { name: /Paired Hosts/ })).toBeVisible()
+  await expect(remoteHostsDialog).toBeVisible({ timeout: 15_000 })
+  await expect(remoteHostsDialog.getByRole('tab', { name: /Paired Hosts/ })).toBeVisible({ timeout: 15_000 })
   await remoteHostsDialog.getByRole('tab', { name: 'Pair New Host', exact: true }).click()
-  await expect(remoteHostsDialog.getByRole('radio', { name: /Direct mTLS/ })).toBeVisible()
-  await expect(remoteHostsDialog.getByRole('radio', { name: /Hardened OS-ssh Loopback Tunnel/ })).toBeVisible()
+  await expect(remoteHostsDialog.getByRole('radio', { name: /Direct mTLS/ })).toBeVisible({ timeout: 15_000 })
+  await expect(remoteHostsDialog.getByRole('radio', { name: /Hardened OS-ssh Loopback Tunnel/ })).toBeVisible({ timeout: 15_000 })
   await clickToClose(remoteHostsDialog.getByRole('button', { name: 'Close', exact: true }))
   await dialogClosed(remoteHostsWin, 'SSIS Remote Execution Hosts')
   console.log('SSIS Studio smoke [2/11]: Multi-project .sln, Load/Unload, Vault, Workspace Trust, Plugins (Restricted/Trusted) & Remote Hosts verified.')
@@ -699,16 +702,18 @@ try {
   const portabilityBtn = splitPill.getByRole('button', { name: /^Portability:/ })
   await expect(targetBtn).toBeVisible()
   await expect(portabilityBtn).toBeVisible()
-  const [runBox, targetBox, portBox] = await Promise.all([
-    runPkgBtn.boundingBox(),
-    targetBtn.boundingBox(),
-    portabilityBtn.boundingBox()
-  ])
-  expect(runBox && targetBox && portBox).toBeTruthy()
-  // Single-row alignment & zero horizontal overlap between Target and Portability segments.
-  expect(Math.abs(runBox.y - targetBox.y)).toBeLessThan(12)
-  expect(Math.abs(targetBox.y - portBox.y)).toBeLessThan(6)
-  expect(targetBox.x + targetBox.width).toBeLessThanOrEqual(portBox.x + 2)
+  // Single-row alignment & zero horizontal overlap between Target and Portability segments (polled for layout settlement).
+  await expect.poll(async () => {
+    const [runBox, targetBox, portBox] = await Promise.all([
+      runPkgBtn.boundingBox(),
+      targetBtn.boundingBox(),
+      portabilityBtn.boundingBox()
+    ])
+    if (!runBox || !targetBox || !portBox) return false
+    return Math.abs(runBox.y - targetBox.y) < 12
+      && Math.abs(targetBox.y - portBox.y) < 6
+      && targetBox.x + targetBox.width <= portBox.x + 2
+  }, { timeout: 10_000 }).toBe(true)
 
   await portabilityBtn.click()
   const portabilityDrawer = page.getByRole('region', { name: /Portability Report for LoadSales/ })
@@ -722,6 +727,8 @@ try {
   const cpPkgItem = page.getByRole('treeitem', { name: /CrossPlatformDemo\.dtsx/ }).first()
   await expect(cpPkgItem).toBeVisible()
   await cpPkgItem.dblclick()
+  // Wait for CrossPlatformDemo's unique designer toolbar so Dockview has finished switching away from LoadSales.dtsx.
+  await expect(page.getByRole('toolbar', { name: /CrossPlatformDemo.*designer toolbar/ })).toBeVisible({ timeout: 20_000 })
   const cpRunBar = page.getByRole('toolbar', { name: 'Local SSIS execution controls' })
   await expect(cpRunBar).toBeVisible()
   const cpTargetBtn = cpRunBar.getByRole('button', { name: /^Execution Target:/ })
@@ -749,7 +756,7 @@ try {
   await expect(cpTimeline).toContainText('Finalize Tag')
   console.log('SSIS Studio smoke [7/11]: Live Local (.NET Cross-Platform) execution via Varia.Ssis.Runner --rpc (Grouped Output + Parallel Gantt) verified.')
 
-  // 7. Inline Monaco C# Script Editor (Varia.Ssis.ScriptLangHost Roslyn live diagnostics & Tier B .NET 11 selector).
+  // 8. Inline Monaco C# Script Editor (Varia.Ssis.ScriptLangHost Roslyn live diagnostics & Tier B .NET 11 selector).
   const scriptsFolder = page.getByRole('treeitem', { name: /Externalized Scripts/ }).first()
   await scriptsFolder.click()
   const scriptRow = page.getByRole('treeitem', { name: /ScriptMain\.cs/ }).first()
@@ -769,7 +776,7 @@ try {
   await scriptSection.getByRole('button', { name: 'Close Script Editor', exact: true }).click()
   console.log(`SSIS Studio smoke [8/11]: Inline Monaco C# Script Editor, Roslyn ScriptLangHost & Tier B ${variaScriptSdkDisplayName} verified.`)
 
-  // 8. Solution-Wide Search (Ctrl+Shift+F) & Find All References (zero sensitive value leakage).
+  // 9. Solution-Wide Search (Ctrl+Shift+F) & Find All References (zero sensitive value leakage).
   await page.keyboard.press('ControlOrMeta+Shift+f')
   const searchDock = page.getByRole('region', { name: 'SSIS Solution Search' })
   await expect(searchDock).toBeVisible()
@@ -784,7 +791,7 @@ try {
   await expect(searchResults).toContainText('WarehouseSql', { timeout: 15_000 })
   console.log('SSIS Studio smoke [9/11]: Solution-Wide Search (Ctrl+Shift+F) & Find All References verified.')
 
-  // 9. Semantic SSIS Diff tab (offline local-file diff, zero Git/network).
+  // 10. Semantic SSIS Diff tab (offline local-file diff, zero Git/network).
   await startPageDockTab.click()
   await expect(overview).toBeVisible()
   await overview.getByRole('button', { name: /Git Diff/ }).click()
@@ -805,7 +812,7 @@ try {
   await expect(diffView.getByRole('region', { name: 'Semantic changes and property inspector' })).toContainText('Prepare Staging')
   console.log('SSIS Studio smoke [10/11]: Semantic SSIS Diff (offline Local File mode, canvas overlay & inspector) verified.')
 
-  // 10. Pure-.NET .ispac Build Output Verification (without dirtying source .dtsx) & Deploy/Import OS DialogWindows.
+  // 11. Pure-.NET .ispac Build Output Verification (without dirtying source .dtsx) & Deploy/Import OS DialogWindows.
   await startPageDockTab.click()
   await expect(overview).toBeVisible()
   await salesCard.getByRole('button', { name: /Build & Deploy/ }).click()

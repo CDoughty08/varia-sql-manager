@@ -946,10 +946,12 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     runtime guards so `Varia.SqlManager.slnx` restores and builds cross-OS under `dotnet restore --locked-mode`. Packaged strictly
     as a standalone Windows GitHub Release zip (`dist/varia-remote-host-<version>-win-x64.zip` bundling `ssis-host/Varia.SsisHost.exe`,
     verified by `build/remote-host-check.cjs`, never embedded in desktop installers or auto-updates). `MtlsHostServer` enforces
-    TLS 1.3 + mandatory mTLS over HTTP/2 bidirectional binary streams (`POST /v2/session`) via per-connection
-    `ServerOptionsSelectionCallback` (rejecting `cert == null` when disarmed) plus fail-closed auth middleware on every non-`/pair`
-    route (`/pair` `404` when disarmed), single-use 128-bit `varia-pair://` URIs, CSR extension stripping (`CA=false`,
-    `EKU=clientAuth`, `<= 180 d`), `/renew`, and hot-reloaded revocation; hard-refuses `NT AUTHORITY\SYSTEM` at startup.
+    TLS 1.3 + mandatory mTLS over HTTP/2 (`GET /v2/health`, `GET /v2/capabilities`, `POST /v2/renew`, `POST /v2/pair` with
+    `/pair` & `/renew` compatibility aliases, and bidirectional binary streams `POST /v2/session`) via per-connection
+    `ServerOptionsSelectionCallback` (rejecting `cert == null` when disarmed) plus fail-closed auth middleware on every
+    non-`/v2/pair` route (`/v2/pair` `404` when disarmed), single-use 192-bit `varia-pair://` URIs (`15`-minute default TTL),
+    CSR extension stripping (`CA=false`, `EKU=clientAuth`, `<= 180 d`), `/v2/renew`, and hot-reloaded revocation; hard-refuses
+    `NT AUTHORITY\SYSTEM` at startup.
     `RemoteSessionBridge` performs frame-aware quota/payload enforcement (`<= 64 MiB`, `CryptographicOperations.ZeroMemory`) and
     binds 1 child `Varia.SsisHost.exe` to 1 `WindowsJobObject` per session, passing policy via trusted startup environment variables
     so `ConnectionTestHandler` enforces TOCTOU-free single-DNS IPv4-mapped SSRF blocking (`169.254.0.0/16`, `fe80::/10`,

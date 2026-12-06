@@ -30,7 +30,7 @@ Runs under your logged-in Windows user account (`mode: "userSession"`):
 Install from **Tools › Options › SQL Server Integration Services › Remote Execution Host** on Windows, or via CLI:
 
 ```powershell
-# Register a per-user HKCU logon task
+# Register a per-user Windows Task Scheduler logon task (schtasks.exe /SC ONLOGON /RL LIMITED)
 .\Varia.SsisRemoteHost.exe --install-user-session [--policy C:\path\to\remote-host.policy.json]
 
 # Or run interactively in the current console
@@ -65,26 +65,26 @@ Runs unattended in Session 0 even when no user is logged in (`mode: "windowsServ
 
 ### Direct TLS 1.3 + Mutual TLS (mTLS) over HTTP/2
 
-`Varia.SsisRemoteHost` serves Kestrel **TLS 1.3 + mandatory mTLS** over HTTP/2 bidirectional binary streams (`POST /v2/session?band=<15.0|16.0|17.0>`, `Content-Type: application/x-varia-protocol-v2`), carrying intact Protocol v2 MessagePack frames with zero protocol translation:
+`Varia.SsisRemoteHost` serves Kestrel **TLS 1.3 + mandatory mTLS** over HTTP/2, exposing authenticated management endpoints (`GET /v2/health`, `GET /v2/capabilities`, `POST /v2/renew`), out-of-band pairing (`POST /v2/pair`; `/pair` and `/renew` are retained as backwards-compatible aliases), RemoteApp handoff endpoints (`POST /v2/winforms/remoteapp/sessions`, `POST /v2/winforms/remoteapp/await`), and bidirectional binary session streams (`POST /v2/session?band=<15.0|16.0|17.0>`, `Content-Type: application/x-varia-protocol-v2`) carrying intact Protocol v2 MessagePack frames with zero protocol translation:
 
 - **Per-connection TLS handshake enforcement:** Kestrel configures a per-connection `ServerOptionsSelectionCallback` that rejects `cert == null` at TLS handshake time whenever pairing is disarmed.
-- **Fail-closed route middleware:** Unconditional ASP.NET Core authentication middleware requires a valid, non-revoked pinned client certificate on every non-`/pair` route (preventing reuse of an unauthenticated HTTP/2 connection opened while pairing was temporarily armed). `/pair` returns `404` whenever disarmed.
+- **Fail-closed route middleware:** Unconditional ASP.NET Core authentication middleware requires a valid, non-revoked pinned client certificate on every non-`/v2/pair` route (preventing reuse of an unauthenticated HTTP/2 connection opened while pairing was temporarily armed). `/v2/pair` (and `/pair`) returns `404` whenever disarmed.
 
 ### Out-of-Band Single-Use Pairing (`varia-pair://`)
 
 1. On the Windows host, click **Generate Pairing Code** in **Tools › Options › SQL Server Integration Services › Remote Execution Host**, or run:
    ```powershell
-   .\Varia.SsisRemoteHost.exe --pair [--ttl-minutes 10] [--policy C:\path\to\remote-host.policy.json]
+   .\Varia.SsisRemoteHost.exe --pair [--ttl-minutes 15] [--policy C:\path\to\remote-host.policy.json]
    ```
-   This emits a single-use URI: `varia-pair://<host>:<port>?fp=<sha256>&token=<128+ bit base64url>` (default 10-minute TTL, constant-time token comparison, auto-burned after 5 failed attempts, per-IP rate limited).
+   This emits a single-use URI: `varia-pair://<host>:<port>?fp=<sha256>&token=<192-bit base64url>` (default `15`-minute TTL, configurable `1`–`60` minutes, constant-time token comparison, auto-burned after 5 failed attempts, per-IP rate limited).
 2. On your macOS, Linux, or Windows Varia Desktop client, open **SSIS Studio › Remote Execution Hosts…** (`Tools › SSIS Remote Execution Hosts…`), switch to **Pair New Host**, choose **Direct mTLS** or **Hardened OS-ssh Loopback Tunnel**, paste the URI, and click **Pair & Verify Host**.
-3. Varia Desktop generates an ECDSA P-256 keypair in memory, pins the host's SHA-256 TLS certificate fingerprint on **both** `/pair` and every subsequent mTLS connection, and submits a CSR.
+3. Varia Desktop generates an ECDSA P-256 keypair in memory, pins the host's SHA-256 TLS certificate fingerprint on **both** `/v2/pair` and every subsequent mTLS connection, and submits a CSR.
 4. `Varia.SsisRemoteHost` **strips all client-supplied CSR extensions** and issues a leaf client certificate strictly forcing `CA=false`, `EKU=clientAuth`, and bounded validity `<= 180 days`.
 5. Varia Desktop seals the client private key strictly via OS credential storage (`safeStorageCipher`), failing closed whenever a secure OS keyring is unavailable (never falling back to plaintext or `basic_text`).
 
 ### Renewal & Instant Revocation
 
-- Renew expiring certificates from **Remote Execution Hosts… › Renew Cert** (over the authenticated `/renew` mTLS endpoint).
+- Renew expiring certificates from **Remote Execution Hosts… › Renew Cert** (over the authenticated `POST /v2/renew` mTLS endpoint).
 - Revoke a compromised or retired client immediately on the host (hot-reloaded without restarting the service):
   ```powershell
   .\Varia.SsisRemoteHost.exe --revoke-client <64-char-sha256-thumbprint> [--policy C:\path\to\remote-host.policy.json]
@@ -95,12 +95,13 @@ Runs unattended in Session 0 even when no user is logged in (`mode: "windowsServ
 For hosts behind a corporate SSH bastion or already running Windows OpenSSH Server (`AllowTcpForwarding yes`), select **Hardened OS-ssh Loopback Tunnel** in **Remote Execution Hosts…**:
 
 - Keep `Varia.SsisRemoteHost` bound strictly to loopback (`"bindAddress": "127.0.0.1"`, `"allowLanBind": false`) with zero inbound LAN firewall rules.
-- Varia Desktop invokes the client OS's absolute `ssh` binary directly via `execFile` (zero shell interpolation, scrubbed environment, rejecting any `host`/`user` starting with `-` or containing whitespace/control characters) with hardened flags:
+- Varia Desktop invokes the client OS's absolute `ssh` binary directly via `spawn` (`shell: false`, `windowsHide: true`, scrubbed environment, rejecting any `host`/`user` starting with `-` or containing whitespace/control characters) with hardened flags (`buildHardenedSshArgs`):
   ```text
-  ssh -N -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes \
-      -o ClearAllForwardings=yes -o ForwardAgent=no -o ForwardX11=no \
-      -o PermitLocalCommand=no -o IdentitiesOnly=yes \
-      -L 127.0.0.1:<ephemeral>:127.0.0.1:<remotePort> -- <user>@<host>
+  ssh -N -T -o BatchMode=yes -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes \
+      -o ClearAllForwardings=yes -o ForwardAgent=no -o ForwardX11=no -o PermitLocalCommand=no \
+      -o ControlMaster=no -o ControlPath=none -o ControlPersist=no -o IdentitiesOnly=yes \
+      -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ConnectTimeout=15 \
+      -p <sshPort> -L 127.0.0.1:<ephemeral>:127.0.0.1:<remotePort> -- <user>@<host>
   ```
 - Full TLS 1.3 + mTLS and SHA-256 server fingerprint pinning remain enforced end-to-end inside the forwarded tunnel, and active `ssh` tunnel child processes tear down cleanly on disconnect and app `will-quit`.
 
@@ -156,6 +157,8 @@ Default location: `%LOCALAPPDATA%\Varia\RemoteHost\remote-host.policy.json` (ove
 | `mappedUserSid` | `null` | Specific Windows user SID (`S-1-5-21-...`) required for Tier 2B RDS RemoteApp Named Pipe verification. Strictly rejects `Everyone` (`S-1-1-0`), `Authenticated Users` (`S-1-5-11`), `SYSTEM` (`S-1-5-18`), and built-in groups. |
 | `clientUserSidMap` | `{}` | Optional per-client map of `64-char SHA-256 client cert thumbprint` → specific `S-1-5-21-...` Windows user SID for multi-user RDS hosts (overrides `mappedUserSid`). |
 | `remoteAppAlias` / `rdpHost` / `rdpPort` | `"VariaSsisHost"` / `null` / `3389` | Published Windows Server RDS `TSAppAllowList` RemoteApp alias and RDP endpoint for Tier 2B. |
+| `ssisHostExecutablePath` | `ssis-host\Varia.SsisHost.exe` | Optional explicit path override to `Varia.SsisHost.exe` (defaults to the bundled `ssis-host\Varia.SsisHost.exe` beside `Varia.SsisRemoteHost.exe`). |
+| `dataDirectory` | `%LOCALAPPDATA%\Varia\RemoteHost` | Directory storing the host TLS keypair, paired/revoked client registry, and `<DataDirectory>\audit.jsonl`. |
 
 ---
 
@@ -164,7 +167,7 @@ Default location: `%LOCALAPPDATA%\Varia\RemoteHost\remote-host.policy.json` (ove
 - **1-Session-to-1-Job-Object isolation:** Each open `/v2/session` HTTP/2 stream spawns one dedicated `Varia.SsisHost.exe` bound to its own `WindowsJobObject` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`). Client disconnect, cancellation, or timeout terminates only that session's Job Object (including any Tier B `ScriptProxy` child processes) without affecting concurrent sessions.
 - **Frame-aware proxy & memory zeroing:** `RemoteSessionBridge` inspects outer Protocol v2 headers to enforce payload, concurrency, and duration quotas and zeroes sensitive frame buffers via `CryptographicOperations.ZeroMemory`. Decrypted packages and credentials stay in memory (`StageStore`) and never persist to disk.
 - **TOCTOU-free DNS-SSRF protection:** Policy flags pass into child `Varia.SsisHost.exe` strictly via trusted startup environment variables (`VARIA_SSIS_REMOTE_HOST_POLICY=1`, never client-supplied RPC parameters). `ConnectionTestHandler` resolves DNS once, unwraps IPv4-mapped IPv6 addresses (`MapToIPv4()`), unconditionally rejects cloud/link-local metadata ranges (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`), and connects directly to the validated `IPAddress` (using direct `TcpClient` + `SslStream` HTTP `HEAD` probes rather than double-DNS `HttpWebRequest`).
-- **Confined ephemeral file staging:** Explicitly approved input/output file staging enforces the `<= 64 MiB` total ceiling, rejects `..`, rooted/UNC paths, drive letters, NTFS ADS (`:`), and reparse points, injects sandbox paths strictly through named SSIS parameters, and wipes the per-run temp directory in `finally`.
+- **Bounded in-memory chunked staging & path guards:** Staged `.dtsx` / `.ispac` payloads transfer strictly in memory (`ssisHost.stage.*` into zeroed `StageStore`, never persisted to temp files). `RemoteSessionBridge` enforces the `<= 64 MiB` `maxStagedPayloadBytes` ceiling on `ssisHost.stage.begin` / `stage.upload` and validates any supplied `relativePath` via `ValidatedRemotePolicy.ValidateConfinedRelativePath` (rejecting `..`, rooted/UNC paths, drive letters, NTFS ADS `:`, and control characters), while host-side file connections stay strictly confined to canonical `allowedRoots`.
 - **Immutable audit log:** `RemoteAuditLogger` appends structured JSONL records (`<DataDirectory>\audit.jsonl`) recording UTC timestamp, client cert CN/thumbprint, remote IP, RPC method, package name, staged payload SHA-256, start/end timestamps, exit code, and cancellation reason — never logging secrets, connection strings, SQL text, or Data Viewer rows.
 
 ---
