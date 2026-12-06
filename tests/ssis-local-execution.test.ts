@@ -1118,4 +1118,143 @@ describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jum
     expect(followBtn().textContent).toContain('Follow')
     expect(body.scrollTop).toBe(900)
   })
+
+  it('preserves manual collapse when perfSnapshot arrives mid-run and prevents Control Flow name collisions from shadowing Data Flow jump targets', () => {
+    const nodeStatuses: Record<string, SsisNodeExecutionStatus> = {
+      'node-df': 'running',
+      'OLE DB Source': 'running'
+    }
+    const knownNodes = [
+      { id: 'node-prep', objectName: 'Prepare Staging' },
+      { id: 'node-df', objectName: 'Load FactSales' },
+      // Deliberate name collision with Data Flow component 'OLE DB Source'
+      { id: 'cf-shadow-id', objectName: 'OLE DB Source' }
+    ]
+    const initialEntries: ExecutionOutputLogEntry[] = [
+      { seq: 1, timestamp: '2026-12-06T03:00:01.000Z', level: 'warning', source: 'Load FactSales', message: '36 unmatched rows.' },
+      { seq: 2, timestamp: '2026-12-06T03:00:02.000Z', level: 'rows', source: 'OLE DB Source', message: 'Read rows.', rows: 92400 }
+    ]
+
+    const onJumpToNode = vi.fn()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => {
+      act(() => { root.unmount() })
+      host.remove()
+    })
+
+    const renderWith = (perfSnapshot: SsisPerfSnapshot | null) => {
+      act(() => {
+        root.render(createElement(ExecutionOutputLog, {
+          status: 'running',
+          packageName: 'DailyWarehouseLoad',
+          entries: initialEntries,
+          errorCount: 0,
+          warningCount: 1,
+          droppedCount: 0,
+          nodeStatuses,
+          knownNodes,
+          perfSnapshot,
+          onJumpToNode,
+          onClear: vi.fn()
+        }))
+      })
+    }
+
+    // 1. Mount BEFORE perfSnapshot arrives; manually collapse Load FactSales.
+    renderWith(null)
+    const toggleFor = (label: string) =>
+      Array.from(host.querySelectorAll('button.ssis-exec-group-toggle')).find(b => b.textContent?.includes(label)) as HTMLButtonElement
+    expect(toggleFor('Load FactSales').getAttribute('aria-expanded')).toBe('true')
+    act(() => { toggleFor('Load FactSales').click() })
+    expect(toggleFor('Load FactSales').getAttribute('aria-expanded')).toBe('false')
+
+    // 2. Live perfSnapshot arrives mid-run: manual collapse MUST persist AND duration/rows badges appear!
+    renderWith(samplePerfSnapshot())
+    expect(toggleFor('Load FactSales').getAttribute('aria-expanded')).toBe('false')
+    expect(toggleFor('Load FactSales').textContent).toContain('2.46s')
+    expect(toggleFor('Load FactSales').textContent).toContain('92,400 rows')
+
+    // 3. Clicking Jump on Data Flow component 'OLE DB Source' MUST target Data Flow component, NOT colliding Control Flow 'cf-shadow-id'!
+    const jumpDf = host.querySelector('button[aria-label="Jump to OLE DB Source on canvas"]') as HTMLButtonElement
+    act(() => { jumpDf.click() })
+    expect(onJumpToNode).toHaveBeenCalledWith('OLE DB Source', 'dataFlow', 'node-df')
+  })
+
+  it('keeps auto-scrolling at constant ring-buffer length, ignores stale async programmatic scroll events, and guards unmount during async copy', async () => {
+    // 1. Sliding-window constant-length batch & async programmatic scroll guard.
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => {
+      act(() => { root.unmount() })
+      host.remove()
+    })
+
+    let resolveCopy!: () => void
+    const pendingCopy = new Promise<void>(r => { resolveCopy = r })
+    const onCopyText = vi.fn(() => pendingCopy)
+
+    const makeWindow = (startSeq: number): ExecutionOutputLogEntry[] => [
+      { seq: startSeq, timestamp: '2026-12-06T03:00:00.000Z', level: 'info', source: 'Prepare Staging', message: `Event ${startSeq}` },
+      { seq: startSeq + 1, timestamp: '2026-12-06T03:00:01.000Z', level: 'info', source: 'Load FactSales', message: `Event ${startSeq + 1}` }
+    ]
+
+    const renderWindow = (entries: readonly ExecutionOutputLogEntry[], status: 'running' | 'succeeded' = 'running') => {
+      act(() => {
+        root.render(createElement(ExecutionOutputLog, {
+          status,
+          packageName: 'DailyWarehouseLoad',
+          entries,
+          errorCount: 0,
+          warningCount: 0,
+          droppedCount: 0,
+          onCopyText,
+          onClear: vi.fn()
+        }))
+      })
+    }
+
+    renderWindow(makeWindow(1))
+    const body = host.querySelector('.ssis-exec-output-body') as HTMLDivElement
+    const followBtn = () => host.querySelector('button.ssis-exec-follow-btn') as HTMLButtonElement
+
+    let mockScrollHeight = 600
+    Object.defineProperty(body, 'scrollHeight', { get: () => mockScrollHeight, configurable: true })
+    Object.defineProperty(body, 'clientHeight', { value: 200, configurable: true })
+
+    // Re-render with sliding window (same length=2, new seq 2..3) and larger scrollHeight.
+    mockScrollHeight = 760
+    renderWindow(makeWindow(2))
+    expect(body.scrollTop).toBe(760)
+
+    // Simulate async browser scroll event firing after content grew further while scrollTop is still at programmatic value:
+    // Follow MUST NOT falsely pause!
+    mockScrollHeight = 900
+    act(() => { body.dispatchEvent(new Event('scroll')) })
+    expect(followBtn().getAttribute('aria-pressed')).toBe('true')
+
+    // Another constant-length sliding window batch (seq 3..4) must advance scrollTop to new scrollHeight (900).
+    renderWindow(makeWindow(3), 'succeeded')
+    expect(body.scrollTop).toBe(900)
+
+    // Switching viewMode while Follow is active re-pins to latest scrollHeight.
+    mockScrollHeight = 1040
+    const flatTab = Array.from(host.querySelectorAll('button[role="tab"]')).find(b => b.textContent?.trim() === 'Flat') as HTMLButtonElement
+    act(() => { flatTab.click() })
+    expect(body.scrollTop).toBe(1040)
+
+    // 2. Start async copy, then unmount BEFORE copy resolves: must not throw or leave dangling timer.
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout')
+    const copyBtn = host.querySelector('button[aria-label="Copy visible execution output"]') as HTMLButtonElement
+    const callsBefore = setTimeoutSpy.mock.calls.length
+    act(() => { copyBtn.click() })
+    act(() => { root.unmount() })
+    await act(async () => {
+      resolveCopy()
+      await pendingCopy
+    })
+    expect(setTimeoutSpy.mock.calls.length).toBe(callsBefore)
+  })
 })

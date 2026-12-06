@@ -230,33 +230,45 @@ function resolveEntryCorrelation(
     ?? (sourceNorm ? ctx.metricByAlias.get(sourceNorm) : undefined)
     ?? (sourceTailNorm ? ctx.metricByAlias.get(sourceTailNorm) : undefined)
 
-  const known = (entryNodeNorm ? ctx.knownByAlias.get(entryNodeNorm) : undefined)
-    ?? (metric?.matchedNodeId ? ctx.knownByAlias.get(normalizeAlias(metric.matchedNodeId)) : undefined)
-    ?? (metric?.nodeId ? ctx.knownByAlias.get(normalizeAlias(metric.nodeId)) : undefined)
-    ?? (sourceNorm ? ctx.knownByAlias.get(sourceNorm) : undefined)
-    ?? (sourceTailNorm ? ctx.knownByAlias.get(sourceTailNorm) : undefined)
+  const isDataFlowMetric = metric?.surface === 'dataFlow'
+
+  // Never let a Control Flow executable with a colliding name shadow a Data Flow component metric.
+  const known = isDataFlowMetric
+    ? undefined
+    : ((entryNodeNorm ? ctx.knownByAlias.get(entryNodeNorm) : undefined)
+      ?? (metric?.matchedNodeId ? ctx.knownByAlias.get(normalizeAlias(metric.matchedNodeId)) : undefined)
+      ?? (metric?.nodeId ? ctx.knownByAlias.get(normalizeAlias(metric.nodeId)) : undefined)
+      ?? (sourceNorm ? ctx.knownByAlias.get(sourceNorm) : undefined)
+      ?? (sourceTailNorm ? ctx.knownByAlias.get(sourceTailNorm) : undefined))
 
   const dfComp = (sourceNorm ? ctx.dfCompByAlias.get(sourceNorm) : undefined)
     ?? (sourceTailNorm ? ctx.dfCompByAlias.get(sourceTailNorm) : undefined)
 
-  const resolvedNodeId = entry.nodeId?.trim()
-    || known?.id
-    || (metric && metric.kind !== 'Package' ? (metric.matchedNodeId ?? metric.nodeId) : undefined)
-    || undefined
+  const resolvedNodeId = isDataFlowMetric
+    ? (metric.matchedNodeId ?? metric.nodeId)
+    : (entry.nodeId?.trim()
+      || known?.id
+      || (metric && metric.kind !== 'Package' ? (metric.matchedNodeId ?? metric.nodeId) : undefined)
+      || undefined)
 
-  const key = metric
-    ? `m:${normalizeAlias(metric.matchedNodeId ?? metric.nodeId)}`
+  // Use a single stable canonical key that does not churn when perfSnapshot arrives mid-run:
+  // Control Flow nodes key on known.id (when catalog is present), explicit entry.nodeId, or normalized source;
+  // Data Flow component metrics stay on src:<id> so they neither churn on perfSnapshot arrival nor collide with Control Flow node:<id>.
+  const key = isDataFlowMetric
+    ? `src:${normalizeAlias(metric.matchedNodeId ?? metric.nodeId)}`
     : known
-      ? `k:${normalizeAlias(known.id)}`
+      ? `node:${normalizeAlias(known.id)}`
       : entryNodeNorm
-        ? `n:${entryNodeNorm}`
-        : `s:${sourceNorm || ctx.packageNameNorm || 'package'}`
+        ? `node:${entryNodeNorm}`
+        : `src:${sourceTailNorm || sourceNorm || ctx.packageNameNorm || 'package'}`
 
-  const label = known?.objectName
-    || metric?.executableName
-    || sourceTrimmed
-    || packageName
-    || 'Package'
+  const label = isDataFlowMetric
+    ? (metric.executableName || sourceTrimmed || packageName || 'Package')
+    : (known?.objectName
+      || metric?.executableName
+      || sourceTrimmed
+      || packageName
+      || 'Package')
 
   let jumpTarget: ExecutionOutputJumpTarget | null = null
   const isSystemSource = sourceNorm === 'varia.ssishost' || sourceNorm === ''
@@ -264,7 +276,7 @@ function resolveEntryCorrelation(
 
   if (metric && metric.kind !== 'Package') {
     jumpTarget = {
-      nodeId: known?.id ?? metric.matchedNodeId ?? metric.nodeId,
+      nodeId: isDataFlowMetric ? (metric.matchedNodeId ?? metric.nodeId) : (known?.id ?? metric.matchedNodeId ?? metric.nodeId),
       surface: metric.surface,
       ...(metric.dataFlowTaskId ? { dataFlowTaskId: metric.dataFlowTaskId } : {})
     }
@@ -511,16 +523,31 @@ export default function ExecutionOutputLog({
   const [copiedAll, setCopiedAll] = useState(false)
   const [copiedRowKey, setCopiedRowKey] = useState<string | null>(null)
 
+  const lastEntryKey = entries.length > 0
+    ? `${entries[entries.length - 1]!.seq}:${entries[entries.length - 1]!.timestamp}`
+    : ''
+
   const bodyRef = useRef<HTMLDivElement | null>(null)
+  const mountedRef = useRef(true)
   const lastScrollTopRef = useRef(0)
   const programmaticScrollRef = useRef(false)
-  const prevEntriesLenRef = useRef(entries.length)
+  const scrollRafRef = useRef<number | null>(null)
+  const prevLastEntryKeyRef = useRef(lastEntryKey)
+  const prevViewModeRef = useRef(viewMode)
   const copyAllTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const copyRowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  useEffect(() => () => {
-    if (copyAllTimerRef.current) clearTimeout(copyAllTimerRef.current)
-    if (copyRowTimerRef.current) clearTimeout(copyRowTimerRef.current)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (copyAllTimerRef.current) clearTimeout(copyAllTimerRef.current)
+      if (copyRowTimerRef.current) clearTimeout(copyRowTimerRef.current)
+      if (scrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(scrollRafRef.current)
+        scrollRafRef.current = null
+      }
+    }
   }, [])
 
   useEffect(() => {
@@ -603,22 +630,46 @@ export default function ExecutionOutputLog({
     programmaticScrollRef.current = true
     el.scrollTop = el.scrollHeight
     lastScrollTopRef.current = el.scrollTop
-    programmaticScrollRef.current = false
+    if (scrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(scrollRafRef.current)
+      scrollRafRef.current = null
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = null
+        programmaticScrollRef.current = false
+      })
+    } else {
+      programmaticScrollRef.current = false
+    }
   }, [])
 
-  // Auto-scroll to latest entries while Follow is locked on during active streaming.
+  // Auto-scroll to latest entries while Follow is locked on during active streaming,
+  // including when the 2,000-entry ring buffer slides at constant length or when switching viewMode.
   useEffect(() => {
-    const grew = entries.length > prevEntriesLenRef.current
-    prevEntriesLenRef.current = entries.length
+    const entryAdvanced = lastEntryKey !== prevLastEntryKeyRef.current
+    const viewSwitched = viewMode !== prevViewModeRef.current
+    prevLastEntryKeyRef.current = lastEntryKey
+    prevViewModeRef.current = viewMode
     const isLive = status === 'running' || status === 'starting' || status === 'paused'
-    if (follow && (isLive || grew)) {
+    if (follow && (isLive || entryAdvanced || viewSwitched)) {
       scrollToLatest()
     }
-  }, [entries.length, visibleEntries.length, follow, status, scrollToLatest])
+  }, [lastEntryKey, visibleEntries.length, viewMode, follow, status, scrollToLatest])
 
   const handleBodyScroll = useCallback(() => {
     const el = bodyRef.current
-    if (!el || programmaticScrollRef.current) return
+    if (!el) return
+    if (programmaticScrollRef.current) {
+      // Ignore the async scroll event caused by our own scrollTop assignment,
+      // while immediately honoring a real user scroll that moves scrollTop away.
+      if (el.scrollTop === lastScrollTopRef.current) return
+      programmaticScrollRef.current = false
+      if (scrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(scrollRafRef.current)
+        scrollRafRef.current = null
+      }
+    }
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
     const scrolledDown = el.scrollTop > lastScrollTopRef.current
     lastScrollTopRef.current = el.scrollTop
@@ -630,35 +681,33 @@ export default function ExecutionOutputLog({
   }, [follow])
 
   const handleToggleFollow = useCallback(() => {
-    setFollow(prev => {
-      const next = !prev
-      if (next) scrollToLatest()
-      return next
-    })
-  }, [scrollToLatest])
+    const next = !follow
+    setFollow(next)
+    if (next) scrollToLatest()
+  }, [follow, scrollToLatest])
 
   const handleCopyVisible = useCallback(async () => {
     if (visibleEntries.length === 0) return
     const text = formatVisibleOutputForCopy(visibleEntries)
     const ok = await copyTextViaBridge(text, onCopyText)
-    if (!ok) return
+    if (!ok || !mountedRef.current) return
     setCopiedAll(true)
     if (copyAllTimerRef.current) clearTimeout(copyAllTimerRef.current)
     copyAllTimerRef.current = setTimeout(() => {
       copyAllTimerRef.current = null
-      setCopiedAll(false)
+      if (mountedRef.current) setCopiedAll(false)
     }, 2000)
   }, [visibleEntries, onCopyText])
 
   const handleCopyRow = useCallback(async (entry: ExecutionOutputLogEntry, rowKey: string) => {
     const text = formatLogEntryForCopy(entry)
     const ok = await copyTextViaBridge(text, onCopyText)
-    if (!ok) return
+    if (!ok || !mountedRef.current) return
     setCopiedRowKey(rowKey)
     if (copyRowTimerRef.current) clearTimeout(copyRowTimerRef.current)
     copyRowTimerRef.current = setTimeout(() => {
       copyRowTimerRef.current = null
-      setCopiedRowKey(null)
+      if (mountedRef.current) setCopiedRowKey(null)
     }, 1500)
   }, [onCopyText])
 
