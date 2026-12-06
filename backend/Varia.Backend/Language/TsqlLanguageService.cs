@@ -1,5 +1,3 @@
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.SqlServer.TransactSql.ScriptDom;
 using Varia.Backend.Search;
@@ -33,6 +31,10 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
     private readonly Func<TimeSpan> completionWaitBudget;
     private readonly Func<TimeSpan, TimeSpan?, TimeSpan>? clampWaitBudget;
     private bool disposed;
+    private int fingerprintComputations;
+
+    /// <summary>Number of SHA-256 text fingerprints computed directly by this service (0 when supplied by <see cref="LanguageServiceBroker"/>).</summary>
+    internal int FingerprintComputations => Volatile.Read(ref fingerprintComputations);
 
     private sealed class Document(string id)
     {
@@ -50,6 +52,8 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
 
     private sealed class TsqlPrepass(
         LanguagePrepassKind kind,
+        string text,
+        string fingerprint,
         TsqlCompletionContext? completionContext,
         TsqlHoverContext? hoverContext,
         Dictionary<string, IndexLedgerTier> touchedTiers,
@@ -57,6 +61,8 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
         IndexReservation? legacyReservation) : IDisposable
     {
         public LanguagePrepassKind Kind { get; } = kind;
+        public string Text { get; } = text;
+        public string Fingerprint { get; } = fingerprint;
         public TsqlCompletionContext? CompletionContext { get; } = completionContext;
         public TsqlHoverContext? HoverContext { get; } = hoverContext;
         public Dictionary<string, IndexLedgerTier> TouchedTiers { get; } = touchedTiers;
@@ -104,13 +110,16 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
     /// <summary>Parses once and warms cold index tiers + lookup-array reservation outside <c>document.Serial</c> and any lease.
     /// Registered in <see cref="Document.Pending"/> so close, refresh, reset and dispose cancel an in-flight wait.</summary>
     public Task<IDisposable?> PrepassAsync(LanguageRequest request, LanguagePrepassKind kind, CancellationToken token) =>
-        PrepassAsync(request, kind, token, remainingDeadline: null);
+        PrepassAsync(request, kind, token, remainingDeadline: null, textFingerprint: null);
 
-    public async Task<IDisposable?> PrepassAsync(LanguageRequest request, LanguagePrepassKind kind, CancellationToken token, TimeSpan? remainingDeadline)
+    public Task<IDisposable?> PrepassAsync(LanguageRequest request, LanguagePrepassKind kind, CancellationToken token, TimeSpan? remainingDeadline) =>
+        PrepassAsync(request, kind, token, remainingDeadline, textFingerprint: null);
+
+    public async Task<IDisposable?> PrepassAsync(LanguageRequest request, LanguagePrepassKind kind, CancellationToken token, TimeSpan? remainingDeadline, string? textFingerprint)
     {
         Validate(request);
         token.ThrowIfCancellationRequested();
-        var fingerprint = TextFingerprint(request.Text);
+        var fingerprint = textFingerprint ?? ComputeFingerprint(request.Text);
         using var pending = new CancellationTokenSource();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, pending.Token);
         Document document;
@@ -167,7 +176,7 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
                 }
             }
 
-            return new TsqlPrepass(kind, completionContext, hoverContext, touchedTiers, prepared, legacyReservation);
+            return new TsqlPrepass(kind, request.Text, fingerprint, completionContext, hoverContext, touchedTiers, prepared, legacyReservation);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
@@ -217,17 +226,21 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
         return true;
     }
 
-    public async Task<LanguageRefreshResult> RefreshAsync(LanguageRefreshRequest request, CancellationToken token)
+    public Task<LanguageRefreshResult> RefreshAsync(LanguageRefreshRequest request, CancellationToken token) =>
+        RefreshAsync(request, token, textFingerprint: null);
+
+    public async Task<LanguageRefreshResult> RefreshAsync(LanguageRefreshRequest request, CancellationToken token, string? textFingerprint)
     {
         var document = new LanguageRequest(request.DocumentId, request.Version, request.Text, request.Context, new(0, 0));
         Validate(document);
         if (request.Context.ConnectionId is null) return new(false);
+        var fingerprint = textFingerprint ?? ComputeFingerprint(request.Text);
         var refreshContext = JsonSerializer.Serialize(request.Context);
         lock (gate)
         {
             if (documents.TryGetValue(request.DocumentId, out var current))
             {
-                if (request.Version < current.AcceptedVersion || request.Version == current.AcceptedVersion && current.AcceptedFingerprint is not null && TextFingerprint(request.Text) != current.AcceptedFingerprint)
+                if (request.Version < current.AcceptedVersion || request.Version == current.AcceptedVersion && current.AcceptedFingerprint is not null && fingerprint != current.AcceptedFingerprint)
                     throw new RequestException("STALE", "The language refresh refers to an older document version.");
                 if (current.AcceptedContextKey is { } context && context != refreshContext)
                     throw new RequestException("STALE", "The language refresh refers to an older connection context.");
@@ -248,7 +261,7 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
         }
         try
         {
-            AcceptVersionLocked(doc, document, checkContextMatch: true, active);
+            AcceptVersionLocked(doc, document, checkContextMatch: true, active, fingerprint);
             // Verify connection is live (supports SQL Login, Windows, and Microsoft Entra ID).
             _ = activeDatabase(request.Context);
             if (refreshIndex is not null)
@@ -267,18 +280,22 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
     }
 
     public Task<LanguageCompletionResult> CompleteAsync(LanguageRequest request, CancellationToken token) =>
-        CompleteAsync(request, token, prepass: null);
+        CompleteAsync(request, token, prepass: null, textFingerprint: null);
 
-    public async Task<LanguageCompletionResult> CompleteAsync(LanguageRequest request, CancellationToken token, IDisposable? prepass)
+    public Task<LanguageCompletionResult> CompleteAsync(LanguageRequest request, CancellationToken token, IDisposable? prepass) =>
+        CompleteAsync(request, token, prepass, textFingerprint: null);
+
+    public async Task<LanguageCompletionResult> CompleteAsync(LanguageRequest request, CancellationToken token, IDisposable? prepass, string? textFingerprint)
     {
         Validate(request);
         TsqlPrepass? ownedPrepass = null;
         var state = prepass as TsqlPrepass;
         if (state is null || state.Kind != LanguagePrepassKind.Completion)
         {
-            ownedPrepass = (TsqlPrepass?)await PrepassAsync(request, LanguagePrepassKind.Completion, token);
+            ownedPrepass = (TsqlPrepass?)await PrepassAsync(request, LanguagePrepassKind.Completion, token, remainingDeadline: null, textFingerprint: textFingerprint);
             state = ownedPrepass!;
         }
+        var fingerprint = textFingerprint ?? (ReferenceEquals(state.Text, request.Text) ? state.Fingerprint : null);
 
         Dictionary<string, IndexLedgerTier>? evictedInGap = null;
         var connectionId = request.Context.ConnectionId;
@@ -291,7 +308,7 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
             await document.Serial.WaitAsync(operation.Token);
             try
             {
-                AcceptVersionLocked(document, request, checkContextMatch: false, operation);
+                AcceptVersionLocked(document, request, checkContextMatch: false, operation, fingerprint);
                 var lookup = connectionId is not null ? indexLookup(connectionId)?.WithReservation(state.LookupReservation) : null;
                 using var leaseScope = lookup?.LeaseScope();
                 var incomplete = state.Prepared?.TimedOut == true || state.Prepared?.Capped == true;
@@ -344,18 +361,22 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
     }
 
     public Task<LanguageHover?> HoverAsync(LanguageRequest request, CancellationToken token) =>
-        HoverAsync(request, token, prepass: null);
+        HoverAsync(request, token, prepass: null, textFingerprint: null);
 
-    public async Task<LanguageHover?> HoverAsync(LanguageRequest request, CancellationToken token, IDisposable? prepass)
+    public Task<LanguageHover?> HoverAsync(LanguageRequest request, CancellationToken token, IDisposable? prepass) =>
+        HoverAsync(request, token, prepass, textFingerprint: null);
+
+    public async Task<LanguageHover?> HoverAsync(LanguageRequest request, CancellationToken token, IDisposable? prepass, string? textFingerprint)
     {
         Validate(request);
         TsqlPrepass? ownedPrepass = null;
         var state = prepass as TsqlPrepass;
         if (state is null || state.Kind != LanguagePrepassKind.Hover)
         {
-            ownedPrepass = (TsqlPrepass?)await PrepassAsync(request, LanguagePrepassKind.Hover, token);
+            ownedPrepass = (TsqlPrepass?)await PrepassAsync(request, LanguagePrepassKind.Hover, token, remainingDeadline: null, textFingerprint: textFingerprint);
             state = ownedPrepass!;
         }
+        var fingerprint = textFingerprint ?? (ReferenceEquals(state.Text, request.Text) ? state.Fingerprint : null);
 
         Dictionary<string, IndexLedgerTier>? evictedInGap = null;
         var connectionId = request.Context.ConnectionId;
@@ -368,7 +389,7 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
             await document.Serial.WaitAsync(operation.Token);
             try
             {
-                AcceptVersionLocked(document, request, checkContextMatch: false, operation);
+                AcceptVersionLocked(document, request, checkContextMatch: false, operation, fingerprint);
                 var lookup = connectionId is not null ? indexLookup(connectionId)?.WithReservation(state.LookupReservation) : null;
                 using var leaseScope = lookup?.LeaseScope();
                 HashSet<string>? loadingDatabases = null;
@@ -418,7 +439,10 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
         return result;
     }
 
-    public async Task<LanguageDiagnosticResult> DiagnosticsAsync(LanguageDiagnosticsRequest request, CancellationToken token)
+    public Task<LanguageDiagnosticResult> DiagnosticsAsync(LanguageDiagnosticsRequest request, CancellationToken token) =>
+        DiagnosticsAsync(request, token, textFingerprint: null);
+
+    public async Task<LanguageDiagnosticResult> DiagnosticsAsync(LanguageDiagnosticsRequest request, CancellationToken token, string? textFingerprint)
     {
         var docRequest = new LanguageRequest(request.DocumentId, request.Version, request.Text, request.Context, new(0, 0));
         Validate(docRequest);
@@ -431,7 +455,7 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
         LanguageDiagnosticResult result;
         try
         {
-            AcceptVersionLocked(document, docRequest, checkContextMatch: false, operation);
+            AcceptVersionLocked(document, docRequest, checkContextMatch: false, operation, textFingerprint);
             var db = activeDatabase(request.Context);
             // Capture the attach sequence BEFORE taking the snapshot so an attach concurrent with Analyze
             // produces an event with sequence > result.AttachSequence and is never missed.
@@ -454,9 +478,9 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
         return result;
     }
 
-    private void AcceptVersionLocked(Document document, LanguageRequest request, bool checkContextMatch, CancellationTokenSource operation)
+    private void AcceptVersionLocked(Document document, LanguageRequest request, bool checkContextMatch, CancellationTokenSource operation, string? textFingerprint = null)
     {
-        var fingerprint = TextFingerprint(request.Text);
+        var fingerprint = textFingerprint ?? ComputeFingerprint(request.Text);
         if (request.Version < document.AcceptedVersion
             || request.Version == document.AcceptedVersion && document.AcceptedFingerprint is not null && fingerprint != document.AcceptedFingerprint)
             throw new RequestException("STALE", "The SQL language request refers to an older document version.");
@@ -553,7 +577,11 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
         if (!Guid.TryParseExact(id, "D", out _)) throw new RequestException("INVALID_PARAMS", "A document or connection ID is required.");
     }
 
-    private static string TextFingerprint(string text) => Convert.ToBase64String(SHA256.HashData(MemoryMarshal.AsBytes(text.AsSpan())));
+    private string ComputeFingerprint(string text)
+    {
+        Interlocked.Increment(ref fingerprintComputations);
+        return LanguageServiceBroker.ComputeTextFingerprint(text);
+    }
 
     internal static bool PositionInText(string text, LanguagePosition position)
     {
