@@ -55,6 +55,11 @@
 - **Unpooled SQL Server connection opens:** Opening unpooled SQL Server connections (query sessions, Connect, object and SSIS actions, and multi-server targets) now avoids throttling behind slow or unreachable servers while preserving immediate Stop and deadline cancellation.
 - **Request timeout reporting:** Requests whose deadline expires while cancelling now reliably report a timeout error instead of a cancellation.
 
+#### Google BigQuery
+
+- **Stop during BigQuery job submission cancels the job once it appears:** Pressing Stop while a BigQuery query is still being submitted now waits for submission to finish and retries cancelling the job until BigQuery reports it, instead of sending a single cancel before the job exists.
+- **Re-attached BigQuery ORDER BY queries keep their row order:** Re-attaching to a BigQuery query with a top-level ORDER BY (or unknown SQL text) now reads through a single Storage Read stream during initial load, Load into memory, and Save Results As instead of interleaving up to four streams.
+
 #### Queries
 
 - **Safer Coordinated Transaction commit barrier:** Coordinated Transaction now verifies every parked SQL Server session (confirming statistics output is off and an active, committable transaction is open) in a cancellable preparation step before issuing commits, and decouples the final commit step from Stop so a late cancel cannot split commits across servers.

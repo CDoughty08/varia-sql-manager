@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
@@ -406,6 +407,8 @@ internal static partial class BigQueryExecutionChecks
         await EdgesAsync(check);
         Trace("CancelAsync");
         await CancelAsync(check);
+        Trace("PageBufferAsync");
+        await PageBufferAsync(check);
         Trace("JobSummaryMetadataAsync");
         await JobSummaryMetadataAsync(check);
     }
@@ -848,7 +851,9 @@ internal static partial class BigQueryExecutionChecks
         }
 
         // The result budget stops storing as it does for SQL Server, and execution completes.
-        jobs = new Jobs { Schema = jobs.Schema, Rows = jobs.Rows, PageCap = 400 };
+        // PageCap = 200 keeps each page's retained pooled buffer (64 KiB) plus index under the 128 KiB query budget so early
+        // pages store before the budget fills.
+        jobs = new Jobs { Schema = jobs.Schema, Rows = jobs.Rows, PageCap = 200 };
         using (var harness = new Harness(jobs, new ResultStore(256 * 1024, 128 * 1024)))
         {
             await harness.ConnectAsync();
@@ -1220,6 +1225,147 @@ internal static partial class BigQueryExecutionChecks
         check(timed.Result is { Status: "timedOut", Error.Code: "TIMEOUT" } && Says(timed.Result, "exceeded its execution timeout")
             && jobs.InsertBodies.Last()["configuration"]?["jobTimeoutMs"]?.ToString() == "1000",
             $"the execution timeout ends the request as timedOut, and the job carries it as jobTimeoutMs: {timed.Result?.Status} {timed.Result?.Error}");
+
+        // Stop while jobs.insert is still in flight: BigQuery may create the job after a cancel sent at once would have
+        // found nothing, so Stop waits for the insert to settle and asks again while jobs.cancel answers 404.
+        jobs.Hang = false;
+        jobs.HangInsert = true;
+        harness.Service.BigQuery.UnbornCancelPoll = TimeSpan.FromMilliseconds(10);
+        jobs.Polling = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var inserting = harness.Query("SELECT n FROM slow");
+        var insertRun = harness.Call("query.execute", inserting);
+        var insertHeld = await Task.WhenAny(jobs.Polling.Task, insertRun).WaitAsync(TimeSpan.FromSeconds(30)) == jobs.Polling.Task;
+        var unbornJob = jobs.Unborn.Keys.SingleOrDefault();
+        await harness.Call("query.cancel", new JsonObject { ["queryId"] = inserting["queryId"]!.GetValue<string>() });
+        var (insertCode, insertValue, _) = await insertRun.WaitAsync(TimeSpan.FromSeconds(30));
+        var insertResult = insertValue as QueryResult;
+        var insertCancelled = unbornJob is not null && await BigQuerySessionChecks.Poll(() => jobs.Cancels.Contains(unbornJob));
+        check(insertHeld && insertCode == "ok" && insertResult is { Status: "cancelled", Error.Code: "CANCELLED" }
+            && unbornJob is not null && insertCancelled && jobs.MissedCancels.Contains(unbornJob)
+            && Says(insertResult, "If BigQuery received job varia-emulator:" + unbornJob + ", Varia asked it to cancel the job"),
+            $"Stop during jobs.insert waits for insert to settle and retries 404 until the job is cancelled: held={insertHeld} code={insertCode} status={insertResult?.Status} job={unbornJob} missed={string.Join(",", jobs.MissedCancels)} cancels={string.Join(",", jobs.Cancels)}");
+        jobs.HangInsert = false;
+
+        // An insert refused outright (NeverCreated, e.g. 400 Bad Request) clears sent so no cancel or "If BigQuery received" note goes out.
+        var cancelsBeforeRefused = jobs.Cancels.Count;
+        jobs.InsertReplies.Enqueue((400, "{\"error\":{\"code\":400,\"message\":\"Invalid dataset name.\",\"errors\":[{\"reason\":\"invalid\",\"message\":\"Invalid dataset name.\"}]}}"));
+        var refused = await harness.Execute("SELECT 1");
+        check(refused is { Code: "ok", Result.Status: "failed" } && !Says(refused.Result, "If BigQuery received the job")
+            && jobs.Cancels.Count == cancelsBeforeRefused,
+            $"an outright 400 insert refusal does not claim BigQuery received the job or cancel it: {refused.Result?.Status} {Texts(refused.Result?.Messages ?? [])}");
+
+        // Stop while waiting for a session tail whose insert was cut off (!tail.Created) passes maybeUnborn: true to jobs.cancel.
+        var tailTab = Guid.NewGuid().ToString();
+        var conn = harness.Service.BigQuery.Find(harness.ConnectionId)!;
+        var tailSession = harness.Service.BigQuery.Session(tailTab, conn);
+        tailSession.Id = "sess-unborn-tail";
+        var unbornTailId = BigQueryService.NewJobId();
+        jobs.Unborn[unbornTailId] = true;
+        tailSession.Tail = new BigQueryTail(unbornTailId, null, cancelled: false, created: false);
+        var tailWaiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var previousHang = harness.Fake.Hang;
+        harness.Fake.Hang = request =>
+        {
+            if (request.Method == "GET" && request.Url == Base + "/jobs/" + unbornTailId)
+            {
+                tailWaiting.TrySetResult();
+                return true;
+            }
+            return previousHang?.Invoke(request) ?? false;
+        };
+        var tailArgs = harness.Query("SELECT 1", q => q["sessionId"] = tailTab);
+        var tailRun = harness.Call("query.execute", tailArgs);
+        var tailHeld = await Task.WhenAny(tailWaiting.Task, tailRun).WaitAsync(TimeSpan.FromSeconds(30)) == tailWaiting.Task;
+        await harness.Call("query.cancel", new JsonObject { ["queryId"] = tailArgs["queryId"]!.GetValue<string>() });
+        var (tailCode, tailValue, _) = await tailRun.WaitAsync(TimeSpan.FromSeconds(30));
+        harness.Fake.Hang = previousHang;
+        var tailCancelled = await BigQuerySessionChecks.Poll(() => jobs.Cancels.Contains(unbornTailId));
+        check(tailHeld && tailCode == "ok" && (tailValue as QueryResult)?.Status == "cancelled"
+            && tailCancelled && jobs.MissedCancels.Contains(unbornTailId),
+            $"StopTail on an unborn tail retries 404 until the job is cancelled: held={tailHeld} code={tailCode} missed={string.Join(",", jobs.MissedCancels)} cancels={string.Join(",", jobs.Cancels)}");
+        tailSession.Tail = null;
+        tailSession.Id = null;
+    }
+
+    sealed class ChunkedContent(byte[] payload) : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, System.Net.TransportContext? context) => stream.WriteAsync(payload, 0, payload.Length);
+        protected override bool TryComputeLength(out long length) { length = 0; return false; }
+    }
+
+    sealed class ChunkedHandler(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => Task.FromResult(answer(request));
+    }
+
+    sealed class ChunkedFactory(Func<HttpRequestMessage, HttpResponseMessage> answer) : Google.Apis.Http.HttpClientFactory
+    {
+        protected override HttpMessageHandler CreateHandler(Google.Apis.Http.CreateHttpClientArgs args) => new ChunkedHandler(answer);
+    }
+
+    static async Task PageBufferAsync(Action<bool, string> check)
+    {
+        // BigQueryPage charges its retained pooled buffer capacity (not only payload length) and disposes idempotently.
+        var json = Encoding.UTF8.GetBytes("{\"jobComplete\":true,\"rows\":[{\"f\":[{\"v\":\"1\"}]}]}");
+        var pooled = ArrayPool<byte>.Shared.Rent(131_072);
+        Buffer.BlockCopy(json, 0, pooled, 0, json.Length);
+        var rentedLength = pooled.Length;
+        var page = new BigQueryPage(JsonDocument.Parse(pooled.AsMemory(0, json.Length)), json.Length, pooled);
+        var expectedCost = rentedLength + 12L * 1 * (2 + 2L * 1);
+        check(page.Bytes == json.Length && page.RetainedBytes == rentedLength && page.RetainedBytes > page.Bytes && page.Cost(1) == expectedCost,
+            $"BigQueryPage charges retained buffer capacity while keeping payload length in Bytes: bytes={page.Bytes} retained={page.RetainedBytes} cost={page.Cost(1)} expected={expectedCost}");
+        var doubleDisposed = true;
+        try { page.Dispose(); page.Dispose(); }
+        catch (Exception) { doubleDisposed = false; }
+        check(doubleDisposed, "BigQueryPage.Dispose is idempotent and returns its pooled buffer once");
+
+        // SendRawAsync grows a pooled response buffer for chunked responses (no Content-Length) past 64 KiB, enforces MaxPageBytes/limit, and cleans up on parse failure.
+        var largeRows = new JsonArray([.. Enumerable.Range(0, 600).Select(i => (JsonNode)Row(i.ToString(Inv), new string('a', 200)))]);
+        var largePayload = Encoding.UTF8.GetBytes(new JsonObject
+        {
+            ["kind"] = "bigquery#getQueryResultsResponse", ["jobComplete"] = true, ["totalRows"] = "600",
+            ["schema"] = Schema(Field("n", "INTEGER"), Field("s", "STRING")), ["rows"] = largeRows
+        }.ToJsonString());
+        byte[] currentPayload = largePayload;
+        var useContentLength = false;
+        using var bqService = new Google.Apis.Bigquery.v2.BigqueryService(new Google.Apis.Services.BaseClientService.Initializer
+        {
+            BaseUri = "http://localhost:9050/bigquery/v2/",
+            HttpClientFactory = new ChunkedFactory(_ => new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = useContentLength
+                    ? new ByteArrayContent(currentPayload)
+                    : new ChunkedContent(currentPayload)
+            })
+        });
+        using var service = new BigQueryService(new BigQueryEnvironment(new Uri("http://localhost:9050/"), new BigQueryFake().Factory, new SubjectTokens([])));
+        using (var chunkedPage = await service.SendRawAsync(bqService, bqService.Jobs.GetQueryResults("varia-emulator", "j1"), CancellationToken.None))
+        {
+            check(chunkedPage.Bytes == largePayload.Length && chunkedPage.RetainedBytes >= largePayload.Length
+                && chunkedPage.Cost(2) == chunkedPage.RetainedBytes + 12L * 600 * (2 + 2L * 2) && chunkedPage.RowCount == 600,
+                $"SendRawAsync buffers chunked >64 KiB responses via ArrayPool and accounts for retained capacity: bytes={chunkedPage.Bytes} retained={chunkedPage.RetainedBytes} rows={chunkedPage.RowCount}");
+        }
+
+        // MaxPageBytes cap enforced on chunked streams (no Content-Length) and on Content-Length responses; caller limit throws BigQueryOverLimit.
+        service.MaxPageBytes = 80_000;
+        var chunkedCapFailed = false;
+        try { using var _ = await service.SendRawAsync(bqService, bqService.Jobs.GetQueryResults("varia-emulator", "j2"), CancellationToken.None); }
+        catch (RequestException error) when (error.Code == "BACKEND_ERROR") { chunkedCapFailed = true; }
+        useContentLength = true;
+        var lengthCapFailed = false;
+        try { using var _ = await service.SendRawAsync(bqService, bqService.Jobs.GetQueryResults("varia-emulator", "j3"), CancellationToken.None); }
+        catch (RequestException error) when (error.Code == "BACKEND_ERROR") { lengthCapFailed = true; }
+        useContentLength = false;
+        service.MaxPageBytes = 64 << 20;
+        var overLimitThrown = false;
+        try { using var _ = await service.SendRawAsync(bqService, bqService.Jobs.GetQueryResults("varia-emulator", "j4"), CancellationToken.None, limit: 80_000); }
+        catch (BigQueryOverLimit) { overLimitThrown = true; }
+        currentPayload = Encoding.UTF8.GetBytes("{\"broken\":");
+        var parseFailed = false;
+        try { using var _ = await service.SendRawAsync(bqService, bqService.Jobs.GetQueryResults("varia-emulator", "j5"), CancellationToken.None); }
+        catch (JsonException) { parseFailed = true; }
+        check(chunkedCapFailed && lengthCapFailed && overLimitThrown && parseFailed,
+            $"SendRawAsync enforces MaxPageBytes (chunked and Content-Length), throws BigQueryOverLimit on caller limit, and cleans up on malformed JSON: chunked={chunkedCapFailed} length={lengthCapFailed} limit={overLimitThrown} parse={parseFailed}");
     }
 
     static async Task JobSummaryMetadataAsync(Action<bool, string> check)
