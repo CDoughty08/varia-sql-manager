@@ -30,6 +30,8 @@ export interface MonacoDiffFieldProps {
   readonly afterLabel?: string
   readonly height?: number
   readonly ariaLabel?: string
+  readonly onClose?: () => void
+  readonly closeLabel?: string
 }
 
 export default function MonacoDiffField({
@@ -42,7 +44,9 @@ export default function MonacoDiffField({
   beforeLabel,
   afterLabel,
   height = 280,
-  ariaLabel = 'Semantic property diff'
+  ariaLabel = 'Semantic property diff',
+  onClose,
+  closeLabel = 'Close Monaco diff'
 }: MonacoDiffFieldProps) {
   const workbench = useOptionalWorkbench()
   const monacoApi = workbench?.monaco
@@ -223,6 +227,16 @@ export default function MonacoDiffField({
           <Icon name="split-horizontal" />
           <span>{sideBySide ? 'Side-by-Side' : 'Inline'}</span>
         </button>
+        {onClose && <button
+          type="button"
+          className="ui-button icon-button"
+          title={closeLabel}
+          aria-label={closeLabel}
+          data-testid="ssis-monaco-diff-close-btn"
+          onClick={onClose}
+        >
+          <Icon name="close" />
+        </button>}
       </div>
     </div>
 

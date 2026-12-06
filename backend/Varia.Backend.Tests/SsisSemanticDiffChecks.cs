@@ -207,6 +207,45 @@ internal static class SsisSemanticDiffChecks
 
         var psLang = SsisSemanticDiffEngine.DetectLanguage("Custom.ShellTask", "ScriptText", "Write-Host 'Starting ETL'\n$ErrorActionPreference = 'Stop'");
         check(psLang == SemanticDiffLanguages.PowerShell, "Layer 3 sniffs PowerShell script");
+
+        var bqDescLang = SsisSemanticDiffEngine.DetectLanguage("Google.BigQuery.QueryTask", "Description", "Sync daily regional orders to BigQuery mart");
+        check(bqDescLang == SemanticDiffLanguages.PlainText, "Layer 3 keeps BigQuery Description as plaintext rather than googlesql");
+
+        // PR 8A: Verify scalar options / expressions <= 120 chars stay IsCodeLike=false while SQL & >120-char / multi-line stay IsCodeLike=true
+        var optsBefore = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="OptsPkg">
+              <DTS:Executables>
+                <DTS:Executable DTS:refId="Package\Stage Orders" DTS:CreationName="Microsoft.ExecuteSQLTask" DTS:DTSID="{22222222-2222-2222-2222-222222222222}" DTS:ExecutableType="Microsoft.ExecuteSQLTask" DTS:ObjectName="Stage Orders" DTS:DelayValidation="False">
+                  <DTS:PropertyExpression DTS:Name="Description">"Batch: " + @[User::BatchDate]</DTS:PropertyExpression>
+                  <DTS:ObjectData>
+                    <SQLTask:SqlTaskData SQLTask:TimeOut="30" SQLTask:ResultSetType="1" SQLTask:BypassPrepare="False" SQLTask:SqlStatementSource="SELECT COUNT(*) FROM staging.Orders;" xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask" />
+                  </DTS:ObjectData>
+                </DTS:Executable>
+              </DTS:Executables>
+            </DTS:Executable>
+            """;
+        var optsAfter = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="OptsPkg">
+              <DTS:Executables>
+                <DTS:Executable DTS:refId="Package\Stage Orders" DTS:CreationName="Microsoft.ExecuteSQLTask" DTS:DTSID="{22222222-2222-2222-2222-222222222222}" DTS:ExecutableType="Microsoft.ExecuteSQLTask" DTS:ObjectName="Stage Orders" DTS:DelayValidation="True">
+                  <DTS:PropertyExpression DTS:Name="Description">"Batch: " + @[User::BatchDate] + " [Prod]"</DTS:PropertyExpression>
+                  <DTS:ObjectData>
+                    <SQLTask:SqlTaskData SQLTask:TimeOut="120" SQLTask:ResultSetType="2" SQLTask:BypassPrepare="True" SQLTask:SqlStatementSource="SELECT COUNT(*) AS ReadyRows FROM staging.Orders WHERE IsActive = 1;" xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask" />
+                  </DTS:ObjectData>
+                </DTS:Executable>
+              </DTS:Executables>
+            </DTS:Executable>
+            """;
+        var optsDiff = SsisSemanticDiffEngine.Compare(SemanticDiffFileKinds.Dtsx, optsBefore, optsAfter, "OptsPkg.dtsx");
+        var stageItem = optsDiff.Items.FirstOrDefault(i => i.Name == "Stage Orders");
+        check(stageItem is not null
+            && stageItem.Properties.Any(p => p.Path == "SqlTaskData.TimeOut" && !p.IsCodeLike)
+            && stageItem.Properties.Any(p => p.Path == "DelayValidation" && !p.IsCodeLike)
+            && stageItem.Properties.Any(p => p.Path == "Expression.Description" && !p.IsCodeLike)
+            && stageItem.Properties.Any(p => p.Path == "SqlTaskData.SqlStatementSource" && p.IsCodeLike && p.Language == SemanticDiffLanguages.Sql),
+            "PR 8A keeps scalar Execute SQL options & short PropertyExpressions non-code while flagging SqlStatementSource as code-like SQL");
     }
 
     private static void TestQuotedConnectionStringAndVariableExpressionRedaction(Action<bool, string> check)
@@ -344,6 +383,10 @@ internal static class SsisSemanticDiffChecks
             "Layer 4 applies displayName from component-hints.json");
         check(bqItem!.Properties.Any(p => p.Path.Contains("CustomQuery", StringComparison.Ordinal) && p.Language == SemanticDiffLanguages.GoogleSql),
             "Layer 4 sets googlesql language for BigQuery CustomQuery property");
+        check(SsisSemanticDiffEngine.DetectLanguage("Google.BigQuery.QueryTask", "WriteDisposition", "WRITE_TRUNCATE", loadedHints) == SemanticDiffLanguages.PlainText
+            && SsisSemanticDiffEngine.DetectLanguage("Google.BigQuery.QueryTask", "TimeoutSeconds", "180", loadedHints) == SemanticDiffLanguages.PlainText
+            && SsisSemanticDiffEngine.DetectLanguage("Google.BigQuery.QueryTask", "UseLegacySql", "False", loadedHints) == SemanticDiffLanguages.PlainText,
+            "Layer 4 defaultLanguage keeps scalar BigQuery options as plaintext rather than code-like googlesql");
 
         var serialized = JsonSerializer.Serialize(diff);
         check(!serialized.Contains("super-secret-bq-1", StringComparison.Ordinal)

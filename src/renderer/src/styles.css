@@ -8712,77 +8712,344 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
-.ssis-diff-prop-list {
+.ssis-diff-detail-counts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.ssis-diff-prop-table-card {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  max-height: 132px;
-  overflow-y: auto;
+  flex: 0 1 auto;
+  min-height: 0;
   border: 1px solid var(--varia-panel-border);
-  border-radius: var(--varia-radius-sm);
-  padding: 4px;
-  background: var(--varia-sideBar-background);
+  border-radius: var(--varia-radius-lg);
+  background: var(--varia-editor-background);
+  overflow: hidden;
 }
-.ssis-diff-prop-row {
+.ssis-diff-prop-table-card.is-compact {
+  flex: 0 0 auto;
+  max-height: 256px;
+}
+.ssis-diff-section-bar {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  padding: 4px 8px;
-  border: 1px solid transparent;
-  border-radius: var(--varia-radius-sm);
-  background: transparent;
-  color: var(--varia-foreground);
+  padding: 5px 10px;
+  background: var(--varia-sideBar-background);
+  border-bottom: 1px solid var(--varia-panel-border);
   font-size: var(--varia-size-xs);
-  cursor: pointer;
+  flex-shrink: 0;
+}
+.ssis-diff-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--varia-settings-headerForeground);
+}
+.ssis-diff-section-hint {
+  color: var(--varia-descriptionForeground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ssis-diff-prop-table-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+.ssis-diff-prop-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: var(--varia-size-xs);
+}
+.ssis-diff-prop-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   text-align: left;
+  padding: 6px 10px;
+  font-weight: 600;
+  color: var(--varia-resultsGrid-headerForeground);
+  background: var(--varia-resultsGrid-headerBackground);
+  border-bottom: 1px solid var(--varia-panel-border);
+  white-space: nowrap;
 }
-.ssis-diff-prop-row:hover { background: var(--varia-list-hoverBackground); }
-.ssis-diff-prop-row.is-selected {
+.ssis-diff-prop-table th.col-prop { width: 28%; }
+.ssis-diff-prop-table th.col-before { width: 29%; }
+.ssis-diff-prop-table th.col-after { width: 29%; }
+.ssis-diff-prop-table th.col-status { width: 14%; text-align: right; }
+.ssis-diff-prop-tr {
+  border-bottom: 1px solid var(--varia-resultsGrid-gridlines);
+  cursor: pointer;
+}
+.ssis-diff-prop-tr:last-child {
+  border-bottom: none;
+}
+.ssis-diff-prop-tr:hover {
+  background: var(--varia-list-hoverBackground);
+}
+.ssis-diff-prop-tr.is-selected {
   background: var(--varia-list-inactiveSelectionBackground);
-  border-color: var(--varia-focusBorder);
 }
-.ssis-diff-prop-path {
-  flex: 1;
-  min-width: 0;
+.ssis-diff-prop-tr.is-inspecting {
+  background: var(--varia-list-activeSelectionBackground);
+}
+.ssis-diff-prop-table td {
+  padding: 6px 10px;
+  vertical-align: middle;
+  color: var(--varia-foreground);
+  overflow-wrap: anywhere;
+}
+.ssis-diff-prop-name-cell {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-family: var(--varia-font-mono);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
 }
-.ssis-diff-prop-lang {
-  font-size: var(--varia-size-xs);
-  padding: 1px 6px;
-  border-radius: var(--varia-radius-pill);
-  background: var(--varia-editor-background);
-  border: 1px solid var(--varia-panel-border);
+.ssis-diff-prop-label {
+  font-family: var(--varia-font-mono);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ssis-diff-prop-prefix {
   color: var(--varia-descriptionForeground);
 }
-.ssis-diff-prop-kind {
+.ssis-diff-prop-leaf {
+  font-weight: 600;
+  color: var(--varia-settings-headerForeground);
+}
+.ssis-diff-fx-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 5px;
+  border-radius: var(--varia-radius-pill);
+  background: var(--varia-statusPill-infoBackground);
+  color: var(--varia-statusPill-infoForeground);
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.ssis-diff-val-unset {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--varia-radius-pill);
+  background: var(--varia-statusPill-neutralBackground);
+  color: var(--varia-statusPill-neutralForeground);
+  font-style: italic;
+  font-size: var(--varia-size-xs);
+}
+.ssis-diff-val-redacted {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-warningForeground);
+  background: var(--varia-statusPill-warningBackground);
+  color: var(--varia-statusPill-warningForeground);
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+  font-weight: 600;
+  line-height: 1.4;
+  max-width: 100%;
+}
+.ssis-diff-val-bool {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: var(--varia-radius-pill);
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+  font-weight: 600;
+}
+.ssis-diff-val-bool.is-removed {
+  background: var(--varia-statusPill-criticalBackground);
+  color: var(--varia-statusPill-criticalForeground);
+}
+.ssis-diff-val-bool.is-added {
+  background: var(--varia-statusPill-successBackground);
+  color: var(--varia-statusPill-successForeground);
+}
+.ssis-diff-val-pill {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: var(--varia-radius-sm);
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+  line-height: 1.4;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.ssis-diff-val-pill.is-badge {
+  border-radius: var(--varia-radius-pill);
+  font-weight: 600;
+  padding: 1px 8px;
+}
+.ssis-diff-val-pill.is-removed {
+  background: var(--varia-statusPill-criticalBackground);
+  color: var(--varia-statusPill-criticalForeground);
+}
+.ssis-diff-val-pill.is-added {
+  background: var(--varia-statusPill-successBackground);
+  color: var(--varia-statusPill-successForeground);
+}
+.ssis-diff-val-expr {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: var(--varia-radius-sm);
+  border: 1px solid var(--varia-panel-border);
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+  line-height: 1.4;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.ssis-diff-val-expr.is-removed {
+  background: var(--varia-statusPill-criticalBackground);
+  color: var(--varia-statusPill-criticalForeground);
+}
+.ssis-diff-val-expr.is-added {
+  background: var(--varia-statusPill-successBackground);
+  color: var(--varia-statusPill-successForeground);
+}
+.ssis-diff-meta-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+.ssis-diff-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--varia-radius-sm);
+  background: var(--varia-statusPill-neutralBackground);
+  color: var(--varia-statusPill-neutralForeground);
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+}
+.ssis-diff-meta-chip.is-removed {
+  background: var(--varia-statusPill-criticalBackground);
+  color: var(--varia-statusPill-criticalForeground);
+  font-weight: 600;
+}
+.ssis-diff-meta-chip.is-added {
+  background: var(--varia-statusPill-successBackground);
+  color: var(--varia-statusPill-successForeground);
+  font-weight: 600;
+}
+.ssis-diff-status-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  width: 100%;
+}
+.ssis-diff-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--varia-radius-pill);
   font-size: var(--varia-size-xs);
   font-weight: 600;
   text-transform: capitalize;
+  white-space: nowrap;
 }
-.ssis-diff-prop-kind.is-added { color: var(--varia-successForeground); }
-.ssis-diff-prop-kind.is-modified { color: var(--varia-warningForeground); }
-.ssis-diff-prop-kind.is-removed { color: var(--varia-errorForeground); }
-.ssis-diff-redacted-box {
+.ssis-diff-status-pill.is-added {
+  background: var(--varia-statusPill-successBackground);
+  color: var(--varia-statusPill-successForeground);
+}
+.ssis-diff-status-pill.is-modified {
+  background: var(--varia-statusPill-warningBackground);
+  color: var(--varia-statusPill-warningForeground);
+}
+.ssis-diff-status-pill.is-removed {
+  background: var(--varia-statusPill-criticalBackground);
+  color: var(--varia-statusPill-criticalForeground);
+}
+.ssis-diff-inspect-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--varia-button-border);
+  border-radius: var(--varia-radius-sm);
+  background: transparent;
+  color: var(--varia-button-secondaryForeground);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.ssis-diff-inspect-btn:hover {
+  background: var(--varia-button-secondaryHoverBackground);
+  color: var(--varia-button-secondaryHoverForeground);
+}
+.ssis-diff-inspect-btn.is-active {
+  background: var(--varia-list-activeSelectionBackground);
+  color: var(--varia-list-activeSelectionForeground);
+  border-color: var(--varia-focusBorder);
+}
+.ssis-diff-code-surface {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 240px;
+  min-height: 220px;
+  gap: 6px;
+}
+.ssis-diff-code-tabs {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 12px 14px;
-  border-radius: var(--varia-radius-lg);
-  border: 1px solid var(--varia-warningForeground);
-  background: var(--varia-editorWidget-background);
-  font-size: var(--varia-size-sm);
+  gap: 4px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
 }
-.ssis-diff-redacted-box p {
-  margin: 2px 0 0;
+.ssis-diff-code-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--varia-panel-border);
+  border-radius: var(--varia-radius-pill);
+  background: var(--varia-sideBar-background);
   color: var(--varia-descriptionForeground);
   font-size: var(--varia-size-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+.ssis-diff-code-tab:hover {
+  color: var(--varia-foreground);
+  background: var(--varia-list-hoverBackground);
+}
+.ssis-diff-code-tab.is-active {
+  background: var(--varia-list-activeSelectionBackground);
+  color: var(--varia-list-activeSelectionForeground);
+  border-color: var(--varia-focusBorder);
+  font-weight: 600;
+}
+.ssis-diff-code-tab.is-manual {
+  cursor: default;
+}
+.ssis-diff-code-tab-lang {
+  padding: 0 5px;
+  border-radius: var(--varia-radius-pill);
+  background: var(--varia-statusPill-infoBackground);
+  color: var(--varia-statusPill-infoForeground);
+  font-size: var(--varia-size-xs);
+  font-weight: 600;
 }
 .ssis-diff-script-surface {
   flex: 1;
