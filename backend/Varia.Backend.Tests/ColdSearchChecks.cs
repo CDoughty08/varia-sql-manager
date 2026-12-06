@@ -350,6 +350,10 @@ internal static class ColdSearchChecks
                     new("Id", false, "INT64", false, null),
                     new("CustomerEmail", false, "STRING", true, null)
                 ])),
+            new("bqTable", "bqTables", null, "Billing", 1_700_000_000_000L, null,
+                Detail: new BigQueryDetail(null, 1_700_000_000_000L, null, [
+                    new("Amount", false, "NUMERIC", false, null)
+                ])),
             new("bqView", "bqViews", null, "vLongS", 1_700_000_000_000L, null,
                 Detail: new BigQueryDetail(null, 1_700_000_000_000L, "SELECT 'proce\u017Fs_order' AS a, 'chec\u212A_item' AS b", [])),
             new("bqView", "bqViews", null, "vRawUtf16", 1_700_000_000_000L, null,
@@ -372,7 +376,9 @@ internal static class ColdSearchChecks
             ("regex kelvin check", new(connId, Guid.NewGuid().ToString(), "check", Regex: true, In: "definitions", Surface: "tab:eq5")),
             ("raw UTF-16 block", new(connId, Guid.NewGuid().ToString(), "RawNeedleToken", In: "definitions", Surface: "tab:eq6")),
             ("fuzzy name", new(connId, Guid.NewGuid().ToString(), "CustmerEmail", Match: "fuzzy", In: "names", Surface: "tab:eq7")),
-            ("project name match", new(connId, Guid.NewGuid().ToString(), "proj1", In: "names", Surface: "tab:eq8"))
+            ("project name match", new(connId, Guid.NewGuid().ToString(), "proj1", In: "names", Surface: "tab:eq8")),
+            ("H14 dot-free regex parent table Billing\\W", new(connId, Guid.NewGuid().ToString(), @"Billing\W", Regex: true, In: "names", Surface: "tab:eq9")),
+            ("H14 dot-free regex parent schema ^ds_sales", new(connId, Guid.NewGuid().ToString(), "^ds_sales", Regex: true, In: "names", Surface: "tab:eq10"))
         };
 
         foreach (var phase in new[] { "hot-names", "stub-only" })
@@ -398,6 +404,16 @@ internal static class ColdSearchChecks
                 {
                     var idHit = aHot.Hits.Concat(aCold).FirstOrDefault(h => h.Object.Kind == "bqColumn" && h.Object.Name == "Id");
                     check(idHit is { Type: "INT64" }, $"T-5: BigQuery cold column hit preserves Type from Children range 1 ({phase}: hot={aHot.Hits.Count}, cold={aCold.Count}, coldObj={aHot.Cold is not null}, disk={ds.DiskCopy}, gen={ds.Generation}, found={idHit is not null}, type={idHit?.Type})");
+                }
+                if (label == "H14 dot-free regex parent table Billing\\W")
+                {
+                    var amountHit = aHot.Hits.Concat(aCold).FirstOrDefault(h => h.Object.Kind == "bqColumn" && h.Object.Name == "Amount");
+                    check(amountHit is not null, $"H14: dot-free regex targeting parent table finds cold ChildNames column ({phase}: hot={aHot.Hits.Count}, cold={aCold.Count})");
+                }
+                if (label == "H14 dot-free regex parent schema ^ds_sales")
+                {
+                    var amountHit = aHot.Hits.Concat(aCold).FirstOrDefault(h => h.Object.Kind == "bqColumn" && h.Object.Name == "Amount");
+                    check(amountHit is not null, $"H14: dot-free regex targeting parent schema finds cold ChildNames column ({phase}: hot={aHot.Hits.Count}, cold={aCold.Count})");
                 }
             }
         }

@@ -11,6 +11,7 @@ import type { ErrorCode } from '../src/shared/ipc/wire/protocol'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import ColumnProfilePanel, { profiledEntry, profiledRevision, profiledRows, profileTarget } from '../src/renderer/src/results/ColumnProfilePanel'
+import * as profileMotion from '../src/renderer/src/results/profile-motion'
 import type { ResultSnapshot } from '../src/renderer/src/results/ResultClient'
 import type { ResultSetEntry, TabResults } from '../src/renderer/src/results/ResultsService'
 import { ResultOperations } from '../src/renderer/src/results/operations'
@@ -390,11 +391,13 @@ describe('column profile panel', () => {
     view.unmount()
   })
 
-  it('shows a comparison\'s changes on each card, its key column marked, and its value statistics only when asked for', async () => {
+  it('shows a comparison\'s changes on each card, its key column marked, and skips backend profiling until value statistics are asked for', async () => {
     // c0 is the key; c1 has 3 changed and 1 collation-only cell; 12 entries matched (10 same, 2 changed), 1 added, 0 removed.
     const compared = { match: { mode: 'columns', columns: ['C0'] }, same: 10, changed: 2, added: 1, removed: 0, columnChanges: [{ changed: 0, soft: 0 }, { changed: 1, soft: 1 }] }
     const view = fixture(2, 'e1', undefined, { kind: 'diff', label: 'Differences: Result 1 → Result 2', number: 3 }, compared)
-    await view.answer(0, 13, 0)
+    // H39: value statistics default to off on a comparison, so no backend profile request runs yet.
+    expect(view.asked).toHaveLength(0)
+    expect(view.container.querySelector('.profile-panel')?.hasAttribute('aria-busy')).toBe(false)
     const key = view.card('c0, key column')!, other = view.card('c1')!
     expect(key.querySelector('.profile-change-counts')?.textContent).toBe('0 changed · 1 added · 0 removed · 12 same')
     expect(other.querySelector('.profile-change-counts')?.textContent).toBe('1 changed · 1 differs only by collation · 1 added · 0 removed · 10 same')
@@ -410,10 +413,16 @@ describe('column profile panel', () => {
     expect(view.container.textContent).not.toContain('Values shown')
     act(() => { toggle.click() })
     expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    expect(view.asked).toHaveLength(1)
+    await view.answer(0, 13, 0)
     expect(view.nulls('c1')).toBe('0')
     expect(view.container.querySelector('.profile-statistics')?.textContent).toContain('Values shown: new side, old side for removed rows')
+    // Toggling off and back on reuses the cached profile figures without issuing another backend request.
     act(() => { toggle.click() })
     expect(view.nulls('c1')).toBeUndefined()
+    act(() => { toggle.click() })
+    expect(view.asked).toHaveLength(1)
+    expect(view.nulls('c1')).toBe('0')
     view.unmount()
     // A result that is not a comparison has its figures and no toggle, bar or key.
     const original = fixture(2, 'e1')
@@ -421,6 +430,44 @@ describe('column profile panel', () => {
     expect(original.nulls('c1')).toBe('0')
     expect(original.container.querySelector('.profile-changes, .profile-statistics, .profile-key')).toBeNull()
     original.unmount()
+  })
+
+  it('clears aria-busy when Show value statistics is toggled off mid-request, re-triggers when turned back on, and refreshes cached card rects on profile/statistics height changes without FLIP', async () => {
+    const compared = { match: { mode: 'columns', columns: ['C0'] }, same: 5, changed: 1, added: 0, removed: 0, columnChanges: [{ changed: 0, soft: 0 }, { changed: 1, soft: 0 }] }
+    const view = fixture(2, 'e1', undefined, { kind: 'diff', label: 'Differences: Result 1 → Result 2', number: 3 }, compared)
+    const panel = view.container.querySelector('.profile-panel')!
+    const toggle = [...view.container.querySelectorAll('button')].find(button => button.textContent === 'Show value statistics')!
+    const measureSpy = vi.spyOn(profileMotion, 'measureCards')
+    const playSpy = vi.spyOn(profileMotion, 'playCardMoves')
+
+    // Turn ON -> starts backend profile request (aria-busy="true") and refreshes cached rects without FLIP.
+    measureSpy.mockClear()
+    playSpy.mockClear()
+    act(() => { toggle.click() })
+    expect(view.asked).toHaveLength(1)
+    expect(panel.getAttribute('aria-busy')).toBe('true')
+    expect(measureSpy).toHaveBeenCalled()
+    expect(playSpy).not.toHaveBeenCalled()
+
+    // Turn OFF while request is still in flight -> aborts request and clears aria-busy immediately.
+    act(() => { toggle.click() })
+    expect(view.asked[0].signal?.aborted).toBe(true)
+    expect(panel.hasAttribute('aria-busy')).toBe(false)
+
+    // Turn back ON -> issues a fresh backend request; completing it refreshes cached card coordinates without FLIP.
+    act(() => { toggle.click() })
+    expect(view.asked).toHaveLength(2)
+    expect(panel.getAttribute('aria-busy')).toBe('true')
+    measureSpy.mockClear()
+    playSpy.mockClear()
+    await view.answer(1, 6, 0)
+    expect(panel.hasAttribute('aria-busy')).toBe(false)
+    expect(view.nulls('c1')).toBe('0')
+    expect(measureSpy).toHaveBeenCalled()
+    expect(playSpy).not.toHaveBeenCalled()
+    measureSpy.mockRestore()
+    playSpy.mockRestore()
+    view.unmount()
   })
 
   it('names a Pivot by its own name, and an original result has no line under the title', async () => {

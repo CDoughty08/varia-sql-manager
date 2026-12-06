@@ -60,7 +60,7 @@ internal static partial class CatalogSql
     public static string Text(string column, string op, string parameter) => op switch
     {
         "contains" => column + " LIKE N'%' + " + parameter + " + N'%' ESCAPE N'\\'",
-        "notContains" => column + " NOT LIKE N'%' + " + parameter + " + N'%' ESCAPE N'\\'",
+        "notContains" => column + " IS NULL OR " + column + " NOT LIKE N'%' + " + parameter + " + N'%' ESCAPE N'\\'",
         "equals" => column + " = " + parameter,
         _ => throw new InvalidOperationException("Unknown text filter operator.")
     };

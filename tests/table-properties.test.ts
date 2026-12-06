@@ -528,4 +528,32 @@ describe('Table Properties unified inspector helpers and view', () => {
     expect(singleHtml).toContain('(1 permission or predicate)')
     expect(singleHtml).toContain('(1 extended property)')
   })
+
+  it('delivers the latest script instead of failing with "No script was produced." when an edit supersedes an in-flight preview', async () => {
+    const { tableProperties, id, state, api, clock } = opened()
+    await settled()
+    tableProperties.setFrame(id, setScriptOpen(state().frame, true))
+    tableProperties.updateDraft(id, { lockEscalation: 'DISABLE' })
+
+    const resolvers: ((value: ApiResult<ActionScriptResult>) => void)[] = []
+    api.scriptObjectAction.mockImplementation(() => new Promise<ApiResult<ActionScriptResult>>(resolve => { resolvers.push(resolve) }))
+
+    const delivering = tableProperties.deliver(id, 'clipboard')
+    expect(resolvers).toHaveLength(1)
+
+    // While the first preview is in flight, a new edit starts a second preview and supersedes the first.
+    tableProperties.updateDraft(id, { lockEscalation: 'AUTO' })
+    clock.advance(previewDelayMs)
+    expect(resolvers).toHaveLength(2)
+
+    // Resolving the superseded first preview must not produce "No script was produced."; delivering waits for the second preview.
+    resolvers[0]!({ ok: false, error: 'Cancelled', code: 'CANCELLED' })
+    await settled()
+    expect(state().scriptNotice).toBeUndefined()
+
+    resolvers[1]!({ ok: true, value: { text: 'ALTER TABLE [Sales].[Orders] SET (LOCK_ESCALATION = AUTO);', database: 'AppData', warnings: [] } })
+    await delivering
+    expect(api.writeClipboardText).toHaveBeenCalledWith('ALTER TABLE [Sales].[Orders] SET (LOCK_ESCALATION = AUTO);')
+    expect(state().scriptNotice).not.toBe('No script was produced.')
+  })
 })

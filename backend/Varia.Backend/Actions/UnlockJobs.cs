@@ -54,7 +54,7 @@ internal sealed partial class ActionService
     {
         var (facts, row) = await LoginAsync(connection, target.Name!, null, null, token);
         if (facts is null) return new(null, 0, Error("NOT_FOUND", "The login " + Display(target) + " no longer exists. Refresh Object Explorer."));
-        var state = await LoginLockAsync(connection, row!.Text("name") ?? target.Name!, token);
+        var state = await LoginLockAsync(connection, row!.NameOrNull("name") ?? target.Name!, token);
         return new(null, 0, Login: facts, Lock: state);
     }
 

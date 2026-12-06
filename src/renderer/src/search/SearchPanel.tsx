@@ -1,9 +1,10 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref, type RefCallback } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from 'react'
 import { folderSpecs, type FolderId } from '../../../shared/explorer/catalog.ts'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { childrenLeftOut, objectSearchLimits, searchHitLabel, searchKindBadge, type DefinitionMatch, type ObjectIndexLeftOutCause, type ObjectIndexSkip, type ObjectIndexStatus, type ObjectIndexStoreState, type ObjectSearchHit, type ObjectSearchOnDiskKind } from '../../../shared/explorer/search.ts'
 import { pagePath, settingDef } from '../../../shared/settings/catalog.ts'
 import { onUnexpectedError } from '../core/errors'
+import { observeResize } from '../core/windows'
 import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import EmptyState from '../kit/EmptyState'
@@ -13,7 +14,7 @@ import { useMenuTarget } from '../menus/useMenuTarget'
 import EnvironmentTag from '../EnvironmentTag'
 import { isBigQueryConnection, isLiveConnection } from '../services/connection-availability'
 import type { ProviderId } from '../../../shared/providers.ts'
-import { hitServer, serverGroups, serverHitKey, shownHits, type IndexEntry, type SearchDocumentState, type SearchQueryState, type ServerGroup } from './ObjectSearchService'
+import { hitServer, serverGroups, serverHitKey, type IndexEntry, type SearchDocumentState, type SearchQueryState, type ServerGroup } from './ObjectSearchService'
 import { hitOpenTitle, isCopyKey, openHit, searchHitTarget } from './hit-actions'
 import SearchFilters from './SearchFilters'
 import PaneSearchFilters from './PaneSearchFilters'
@@ -24,29 +25,160 @@ import { paneBandDrag, paneBandKey, paneBandLimits } from './pane-band'
 import { applyScrollAnchor, captureScrollAnchor, type ScrollAnchor } from './scroll-anchor'
 
 const numbers = new Intl.NumberFormat('en-US')
-/** A stop's row in the list: a hit's list item, or a group header itself. */
-const stopRow = (stop: HTMLElement) => stop.dataset.hit !== undefined ? stop.parentElement ?? stop : stop
-/** The stop Page Down (`direction` 1) or Page Up (-1) reaches from `at` in `list`, the scrolling box, as lists do: the last
- *  (first) stop fully in view, or when `at` is already there, the furthest whose rows from `at` fit in the list's height, at
- *  least one away. Rows differ in height (a definition hit has a second line), so it adds up the rows it passes. `rows` are the
- *  hits, or with All servers the group headers and hits, which page as one list across the groups. */
-function pageFrom(list: HTMLElement | null, rows: readonly HTMLElement[], at: number, direction: 1 | -1): number {
-  if (!list || !rows[at]) return at
-  const top = list.getBoundingClientRect().top + list.clientTop, height = list.clientHeight, bottom = top + height
+/** Lists with more than this many rendered items virtualize so 1,000–2,000 hits mount only the visible window + overscan. */
+export const searchVirtualThreshold = 60
+const virtualOverscan = 10
+const defaultViewportHeight = 600
+const groupHeadHeight = 28
+const coldHeadHeight = 26
+const groupMoreHeight = 24
+const estimateHitHeight = (hit: ObjectSearchHit, pane: boolean): number =>
+  pane ? (hit.definition ? 60 : 42) : (hit.definition ? 46 : 28)
+
+/** Pure arithmetic Page Down (1) / Page Up (-1) over logical stop positions: zero DOM reads per row and works across virtualized rows. */
+export function pageFromLogical(stops: readonly { readonly top: number; readonly height: number }[], at: number, direction: 1 | -1, scrollTop: number, viewportHeight: number): number {
+  if (!stops[at]) return at
+  const height = viewportHeight > 0 ? viewportHeight : defaultViewportHeight
+  const top = scrollTop, bottom = top + height
   let edge = at
-  for (let index = at + direction; index >= 0 && index < rows.length; index += direction) {
-    const box = stopRow(rows[index]!).getBoundingClientRect()
-    if (direction > 0 ? box.bottom > bottom + 0.5 : box.top < top - 0.5) break
+  for (let index = at + direction; index >= 0 && index < stops.length; index += direction) {
+    const stop = stops[index]!
+    if (direction > 0 ? stop.top + stop.height > bottom + 0.5 : stop.top < top - 0.5) break
     edge = index
   }
   if (edge !== at) return edge
-  let to = at, used = stopRow(rows[at]!).offsetHeight
-  while (to + direction >= 0 && to + direction < rows.length) {
-    used += stopRow(rows[to + direction]!).offsetHeight
+  let to = at, used = stops[at]!.height
+  while (to + direction >= 0 && to + direction < stops.length) {
+    used += stops[to + direction]!.height
     if (used > height && to !== at) break
     to += direction
   }
   return to
+}
+
+export interface VirtualWindow {
+  readonly first: number
+  readonly last: number
+  readonly topPad: number
+  readonly bottomPad: number
+  readonly pinnedBefore?: number
+  readonly pinnedAfter?: number
+}
+
+/** Slices a contiguous list of positioned rows to the visible `[viewTop, viewBottom]` range + overscan while preserving exact total height
+ *  and pinning `pinnedLocalIndex` (e.g. a focused row scrolled off-screen) so keyboard focus never unexpectedly drops. */
+export function sliceVirtualWindow(
+  items: readonly { readonly top: number; readonly height: number }[],
+  totalHeight: number,
+  containerOffset: number,
+  viewTop: number,
+  viewBottom: number,
+  overscan: number,
+  pinnedLocalIndex?: number
+): VirtualWindow {
+  const n = items.length
+  if (n === 0) return { first: 0, last: 0, topPad: 0, bottomPad: 0 }
+  const relTop = viewTop - containerOffset
+  const relBottom = viewBottom - containerOffset
+  // Binary search first item whose bottom edge > relTop.
+  let lo = 0, hi = n
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (items[mid]!.top + items[mid]!.height <= relTop) lo = mid + 1
+    else hi = mid
+  }
+  const firstVis = lo
+  if (firstVis >= n) {
+    if (pinnedLocalIndex !== undefined && pinnedLocalIndex >= 0 && pinnedLocalIndex < n) {
+      return { first: 0, last: 0, topPad: Math.max(0, totalHeight - items[pinnedLocalIndex]!.height), bottomPad: 0, pinnedBefore: pinnedLocalIndex }
+    }
+    return { first: 0, last: 0, topPad: totalHeight, bottomPad: 0 }
+  }
+  if (items[0]!.top >= relBottom) {
+    if (pinnedLocalIndex !== undefined && pinnedLocalIndex >= 0 && pinnedLocalIndex < n) {
+      return { first: 0, last: 0, topPad: 0, bottomPad: Math.max(0, totalHeight - items[pinnedLocalIndex]!.height), pinnedAfter: pinnedLocalIndex }
+    }
+    return { first: 0, last: 0, topPad: 0, bottomPad: totalHeight }
+  }
+  // Binary search first item whose top edge >= relBottom.
+  lo = firstVis
+  hi = n
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (items[mid]!.top < relBottom) lo = mid + 1
+    else hi = mid
+  }
+  const lastVis = Math.max(firstVis + 1, lo)
+  const first = Math.max(0, firstVis - overscan)
+  const last = Math.min(n, lastVis + overscan)
+  let topPad = items[first]!.top
+  const tail = items[last - 1]!
+  let bottomPad = Math.max(0, totalHeight - (tail.top + tail.height))
+  let pinnedBefore: number | undefined
+  let pinnedAfter: number | undefined
+  if (pinnedLocalIndex !== undefined && pinnedLocalIndex >= 0 && pinnedLocalIndex < n) {
+    if (pinnedLocalIndex < first) {
+      pinnedBefore = pinnedLocalIndex
+      topPad = Math.max(0, topPad - items[pinnedLocalIndex]!.height)
+    } else if (pinnedLocalIndex >= last) {
+      pinnedAfter = pinnedLocalIndex
+      bottomPad = Math.max(0, bottomPad - items[pinnedLocalIndex]!.height)
+    }
+  }
+  return { first, last, topPad, bottomPad, pinnedBefore, pinnedAfter }
+}
+
+type ListRowItem =
+  | { readonly kind: 'hit'; readonly hit: ObjectSearchHit; readonly index: number; readonly server: string; readonly rowKey: string; readonly top: number; readonly height: number }
+  | { readonly kind: 'coldHead'; readonly rowKey: string; readonly coldCount: number; readonly scanning: boolean; readonly done: number; readonly total: number; readonly subhead: boolean; readonly top: number; readonly height: number }
+
+type LogicalStop =
+  | { readonly kind: 'hit'; readonly index: number; readonly connectionId: string; readonly top: number; readonly height: number }
+  | { readonly kind: 'head'; readonly connectionId: string; readonly expanded: boolean; readonly top: number; readonly height: number }
+
+interface GroupLayout {
+  readonly group: ServerGroup
+  readonly expanded: boolean
+  readonly controls: string
+  readonly ulTop: number
+  readonly ulHeight: number
+  readonly items: readonly ListRowItem[]
+  readonly localByHit: ReadonlyMap<number, number>
+  readonly moreCount: number
+}
+
+interface AnchorEntry {
+  readonly key: string
+  readonly top: number
+  readonly height: number
+}
+
+interface SearchListLayout {
+  readonly totalItems: number
+  readonly totalHeight: number
+  readonly singleItems: readonly ListRowItem[]
+  readonly singleLocalByHit: ReadonlyMap<number, number>
+  readonly groups: readonly GroupLayout[]
+  readonly stops: readonly LogicalStop[]
+  readonly stopByHit: ReadonlyMap<number, number>
+  readonly stopByHead: ReadonlyMap<string, number>
+  readonly firstHitStop: number | undefined
+  readonly headIds: readonly string[]
+  readonly anchors: readonly AnchorEntry[]
+  readonly anchorTopByKey: ReadonlyMap<string, number>
+}
+
+/** Binary-searches the first non-sticky logical anchor whose bottom edge lies below `scrollTop` (0 DOM queries on scroll). */
+export function captureLogicalAnchor(anchors: readonly AnchorEntry[], scrollTop: number): ScrollAnchor | null {
+  if (scrollTop <= 0 || anchors.length === 0) return null
+  let lo = 0, hi = anchors.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (anchors[mid]!.top + anchors[mid]!.height <= scrollTop + 0.5) lo = mid + 1
+    else hi = mid
+  }
+  const found = anchors[lo]
+  return found ? { key: found.key, offset: found.top - scrollTop } : null
 }
 /**
  * The stop a walking key reaches from stop `at` of an All servers list's `count` (its group headers and shown hits, in order),
@@ -485,14 +617,22 @@ export function BigQueryScope({ project, dataset, onClear }: { readonly project:
 }
 
 /** An All servers group's header: a button that collapses or expands it, with the server's colour, name, environment and note. */
-function GroupHead({ group, color, environment, note, expanded, controls, tabbable, onToggle }: {
+const GroupHead = memo(function GroupHead({ group, color, environment, note, expanded, controls, tabbable, onToggle, registerHead }: {
   readonly group: ServerGroup; readonly color: string | undefined; readonly environment: string | undefined; readonly note: string
-  readonly expanded: boolean; readonly controls: string; readonly tabbable: boolean; readonly onToggle: () => void
+  readonly expanded: boolean; readonly controls: string; readonly tabbable: boolean; readonly onToggle: (connectionId: string) => void
+  readonly registerHead: (connectionId: string, element: HTMLElement | null, previous?: HTMLElement) => void
 }) {
   const accent = useConnectionAccent(color)
+  const elRef = useRef<HTMLElement | null>(null)
+  const bindRef = useCallback((element: HTMLButtonElement | null) => {
+    const previous = elRef.current
+    elRef.current = element
+    if (element) registerHead(group.connectionId, element)
+    else if (previous) registerHead(group.connectionId, null, previous)
+  }, [group.connectionId, registerHead])
   // The list's one tab stop roves to a header while it has focus (listTabStop), so Tab from a header leaves the list.
   return <h3 className="object-search-group-head">
-    <button type="button" data-group-head={group.connectionId} tabIndex={tabbable ? 0 : -1} aria-expanded={expanded} aria-controls={expanded ? controls : undefined} onClick={onToggle}
+    <button ref={bindRef} type="button" data-group-head={group.connectionId} tabIndex={tabbable ? 0 : -1} aria-expanded={expanded} aria-controls={expanded ? controls : undefined} onClick={() => onToggle(group.connectionId)}
       title={expanded ? 'Collapse (Left Arrow)' : 'Expand (Right Arrow)'}>
       <Icon name={expanded ? 'chevron-down' : 'chevron-right'} />
       <span className="object-search-group-dot" aria-hidden="true" style={{ background: accent ?? 'var(--varia-connection-default)' }} />
@@ -501,7 +641,7 @@ function GroupHead({ group, color, environment, note, expanded, controls, tabbab
       {note && <span className={`object-search-group-note${group.error || group.result?.problem ? ' error' : ''}`}>{note}</span>}
     </button>
   </h3>
-}
+})
 
 const emptyIndexes: Readonly<Record<string, IndexEntry>> = {}
 
@@ -512,18 +652,25 @@ export interface SearchHitRowProps {
   readonly selected: boolean
   readonly tabbable: boolean
   readonly pane: boolean
-  readonly menuTarget: RefCallback<HTMLElement>
+  readonly registerHit: (index: number, element: HTMLElement | null, previous?: HTMLElement) => void
   readonly onSelect: (index: number) => void
   readonly onOpen: (index: number) => void
 }
 
 /** One search result row: memoized so typing in the search box or unrelated index progress ticks do not re-render unchanged hits. */
-export const SearchHitRow = memo(function SearchHitRow({ hit, index, rowKey, selected, tabbable, pane, menuTarget, onSelect, onOpen }: SearchHitRowProps) {
+export const SearchHitRow = memo(function SearchHitRow({ hit, index, rowKey, selected, tabbable, pane, registerHit, onSelect, onOpen }: SearchHitRowProps) {
   const path = searchHitPath(hit), label = searchHitLabel(hit)
+  const elRef = useRef<HTMLElement | null>(null)
+  const bindRef = useCallback((element: HTMLDivElement | null) => {
+    const previous = elRef.current
+    elRef.current = element
+    if (element) registerHit(index, element)
+    else if (previous) registerHit(index, null, previous)
+  }, [index, registerHit])
   // A click selects; in the tab only a double-click (or Enter) opens or reveals, so a click never takes focus away from the list.
   // Each hit is an option, the tab stop on the selected one, which a screen reader announces as selected.
   return <li data-anchor-key={rowKey} role="presentation" className="object-search-hit">
-    <div ref={menuTarget} role="option" className="object-search-open" data-hit data-index={index} tabIndex={tabbable ? 0 : -1} aria-selected={selected}
+    <div ref={bindRef} role="option" className="object-search-open" data-hit data-index={index} tabIndex={tabbable ? 0 : -1} aria-selected={selected}
       title={hitOpenTitle(hit, pane)} onClick={() => { if (pane) onOpen(index); else onSelect(index) }} onDoubleClick={pane ? undefined : () => onOpen(index)}>
       <KindBadge kind={hit.object.kind} />
       <span className="object-search-name"><Marked text={label.text} range={label.range} approximate={hit.approximate} /></span>
@@ -574,6 +721,30 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const body = useRef<HTMLDivElement>(null)
   const root = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLElement>(null)
+  const [listNode, setListNode] = useState<HTMLElement | null>(null)
+  const setListRef = useCallback((element: HTMLElement | null) => {
+    list.current = element
+    setListNode(prev => prev === element ? prev : element)
+    const nextTop = element ? Math.round(element.scrollTop) : 0
+    setScrollTop(prev => prev === nextTop ? prev : nextTop)
+  }, [])
+  const [scrollTop, setScrollTop] = useState(0)
+  const [viewportHeight, setViewportHeight] = useState(defaultViewportHeight)
+  const [heightsVersion, setHeightsVersion] = useState(0)
+  const measuredHeights = useRef(new Map<string, number>())
+  const hitElements = useRef(new Map<number, HTMLElement>())
+  const headElements = useRef(new Map<string, HTMLElement>())
+  const pendingFocus = useRef<{ readonly kind: 'hit'; readonly index: number } | { readonly kind: 'head'; readonly connectionId: string } | null>(null)
+  useEffect(() => {
+    if (!listNode) return
+    const sync = () => {
+      const h = listNode.clientHeight
+      if (h > 0) setViewportHeight(prev => Math.abs(prev - h) >= 1 ? h : prev)
+    }
+    sync()
+    const observer = observeResize(listNode, sync)
+    return () => observer.dispose()
+  }, [listNode])
   // The selected hit (the one Enter or the arrows reached) stays in view in the list.
   const current = state?.current
   const onSelectHit = useCallback((index: number) => { objectSearch.pick(searchId, index) }, [objectSearch, searchId])
@@ -584,11 +755,18 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     objectSearch.pick(searchId, index)
     openHit(workbench, server, hit, pane)
   }, [objectSearch, searchId, workbench, pane])
+  const onToggleGroup = useCallback((id: string) => { objectSearch.toggleGroup(searchId, id) }, [objectSearch, searchId])
   // Whether keyboard focus is on a hit (the list's focus and blur events keep it): a new answer that drops the focused hit hands
   // focus to the list's tab stop, or to the box when no hits are left, rather than leaving it on the page, where keys reach nothing.
   const focusInList = useRef(false)
   // The group header that has focus (All servers): it holds the list's tab stop while it does.
   const [focusedHead, setFocusedHead] = useState<string | undefined>(undefined)
+  const focusedHeadRef = useRef<string | undefined>(undefined)
+  const updateFocusedHead = (next: string | undefined) => {
+    if (focusedHeadRef.current === next) return
+    focusedHeadRef.current = next
+    setFocusedHead(next)
+  }
   // A hit's menu is for the hit it opens on, which it selects first, as Object Explorer's does; its Object Explorer commands read
   // the hit's own selection keys, not the tree's.
   const menuTarget = useMenuTarget<HTMLElement>(element => {
@@ -598,7 +776,22 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     objectSearch.pick(searchId, index)
     return searchHitTarget(explorer, server, searchId, index, hit, layout === 'pane')
   })
-  const focusInput = () => root.current?.querySelector<HTMLElement>('[data-object-search-focus]')?.focus()
+  const registerHit = useCallback((index: number, element: HTMLElement | null, previous?: HTMLElement) => {
+    if (element) {
+      hitElements.current.set(index, element)
+      menuTarget(element)
+    } else if (!previous || hitElements.current.get(index) === previous) {
+      hitElements.current.delete(index)
+    }
+  }, [menuTarget])
+  const registerHead = useCallback((id: string, element: HTMLElement | null, previous?: HTMLElement) => {
+    if (element) headElements.current.set(id, element)
+    else if (!previous || headElements.current.get(id) === previous) headElements.current.delete(id)
+  }, [])
+  const focusInput = () => {
+    pendingFocus.current = null
+    root.current?.querySelector<HTMLElement>('[data-object-search-focus]')?.focus()
+  }
   // The selected hit's identity: the list scrolls to the selection only when another hit is selected, so a search run again that
   // keeps the selection (at whatever index) leaves the list where the user scrolled it, focused or not.
   const selectedHit = current === undefined ? undefined : state?.result?.hits[current]
@@ -610,25 +803,249 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const askedKey = state?.asked ? JSON.stringify(state.asked) : undefined
   const askedKeyRef = useRef<string | undefined>(undefined)
   const shownJumpSeq = useRef<number | undefined>(undefined)
+  const prevListData = useRef<{ readonly result: unknown; readonly collapsed: unknown; readonly servers: unknown }>({ result: undefined, collapsed: undefined, servers: undefined })
+  // Build the positioned item + stop layout once per result/collapse/measured-height change (never on keystrokes or unrelated index ticks).
+  const layoutModel = useMemo<SearchListLayout>(() => {
+    const empty: SearchListLayout = {
+      totalItems: 0, totalHeight: 0, singleItems: [], singleLocalByHit: new Map(), groups: [],
+      stops: [], stopByHit: new Map(), stopByHead: new Map(), firstHitStop: undefined, headIds: [],
+      anchors: [], anchorTopByKey: new Map()
+    }
+    if (!state) return empty
+    const measured = measuredHeights.current
+    const seenRowKeys = new Map<string, number>()
+    const nextRowKey = (server: string, hit: ObjectSearchHit) => {
+      const baseKey = serverHitKey(server, hit)
+      const seen = seenRowKeys.get(baseKey) ?? 0
+      seenRowKeys.set(baseKey, seen + 1)
+      return seen === 0 ? baseKey : `${baseKey}#${seen}`
+    }
+    const rowHeight = (rowKey: string, hit: ObjectSearchHit) => measured.get(rowKey) ?? estimateHitHeight(hit, pane)
+    const stops: LogicalStop[] = []
+    const stopByHit = new Map<number, number>()
+    const stopByHead = new Map<string, number>()
+    const anchors: AnchorEntry[] = []
+    const anchorTopByKey = new Map<string, number>()
+    const addAnchor = (key: string, top: number, height: number) => {
+      anchors.push({ key, top, height })
+      anchorTopByKey.set(key, top)
+    }
+    let firstHitStop: number | undefined
+    if (spanning) {
+      const groups = serverGroups(state)
+      const collapsedSet = new Set(state.collapsed ?? [])
+      const groupLayouts: GroupLayout[] = []
+      const headIds: string[] = []
+      let y = 0, totalItems = 0
+      for (const group of groups) {
+        const expanded = !collapsedSet.has(group.connectionId)
+        const controls = `${searchId}-group-${group.connectionId}`
+        const headH = measured.get(`head:${group.connectionId}`) ?? groupHeadHeight
+        headIds.push(group.connectionId)
+        stopByHead.set(group.connectionId, stops.length)
+        stops.push({ kind: 'head', connectionId: group.connectionId, expanded, top: y, height: headH })
+        if (!expanded) addAnchor(`group:${group.connectionId}`, y, headH)
+        y += headH
+        const ulTop = y
+        const items: ListRowItem[] = []
+        const localByHit = new Map<number, number>()
+        let localY = 0
+        if (expanded) {
+          const gColdStart = group.coldStart ?? group.hits.length
+          const gColdCount = Math.max(0, group.hits.length - gColdStart)
+          const gShowCold = gColdCount > 0 || !!group.coldScanning
+          for (let offset = 0; offset < gColdStart; offset++) {
+            const hit = group.hits[offset]!, index = group.start + offset
+            const rowKey = nextRowKey(group.connectionId, hit)
+            const h = rowHeight(rowKey, hit)
+            localByHit.set(index, items.length)
+            items.push({ kind: 'hit', hit, index, server: group.connectionId, rowKey, top: localY, height: h })
+            addAnchor(rowKey, ulTop + localY, h)
+            if (firstHitStop === undefined) firstHitStop = stops.length
+            stopByHit.set(index, stops.length)
+            stops.push({ kind: 'hit', index, connectionId: group.connectionId, top: ulTop + localY, height: h })
+            localY += h
+          }
+          if (gShowCold) {
+            const key = `cold-head:${group.connectionId}`
+            const h = measured.get(key) ?? coldHeadHeight
+            items.push({ kind: 'coldHead', rowKey: key, coldCount: gColdCount, scanning: !!group.coldScanning, done: group.coldUnitsDone ?? 0, total: group.coldUnitsTotal ?? 0, subhead: true, top: localY, height: h })
+            addAnchor(key, ulTop + localY, h)
+            localY += h
+          }
+          for (let offset = gColdStart; offset < group.hits.length; offset++) {
+            const hit = group.hits[offset]!, index = group.start + offset
+            const rowKey = nextRowKey(group.connectionId, hit)
+            const h = rowHeight(rowKey, hit)
+            localByHit.set(index, items.length)
+            items.push({ kind: 'hit', hit, index, server: group.connectionId, rowKey, top: localY, height: h })
+            addAnchor(rowKey, ulTop + localY, h)
+            if (firstHitStop === undefined) firstHitStop = stops.length
+            stopByHit.set(index, stops.length)
+            stops.push({ kind: 'hit', index, connectionId: group.connectionId, top: ulTop + localY, height: h })
+            localY += h
+          }
+          totalItems += items.length
+          y += localY
+          const moreCount = group.result && group.result.total > group.hits.length ? group.result.total - group.hits.length : 0
+          if (moreCount > 0) y += groupMoreHeight
+          groupLayouts.push({ group, expanded, controls, ulTop, ulHeight: localY, items, localByHit, moreCount })
+        } else {
+          groupLayouts.push({ group, expanded, controls, ulTop, ulHeight: 0, items, localByHit, moreCount: 0 })
+        }
+      }
+      return { totalItems, totalHeight: y, singleItems: [], singleLocalByHit: new Map(), groups: groupLayouts, stops, stopByHit, stopByHead, firstHitStop, headIds, anchors, anchorTopByKey }
+    }
+    const hits = state.result?.hits ?? []
+    const singleColdStart = !pane ? (state.coldStart ?? hits.length) : hits.length
+    const singleColdCount = Math.max(0, hits.length - singleColdStart)
+    const showSingleCold = !pane && (singleColdCount > 0 || !!state.coldScanning)
+    const singleItems: ListRowItem[] = []
+    const singleLocalByHit = new Map<number, number>()
+    let y = 0
+    for (let index = 0; index < singleColdStart; index++) {
+      const hit = hits[index]!, rowKey = nextRowKey(state.connectionId, hit), h = rowHeight(rowKey, hit)
+      singleLocalByHit.set(index, singleItems.length)
+      singleItems.push({ kind: 'hit', hit, index, server: state.connectionId, rowKey, top: y, height: h })
+      addAnchor(rowKey, y, h)
+      if (firstHitStop === undefined) firstHitStop = stops.length
+      stopByHit.set(index, stops.length)
+      stops.push({ kind: 'hit', index, connectionId: state.connectionId, top: y, height: h })
+      y += h
+    }
+    if (showSingleCold) {
+      const h = measured.get('cold-head') ?? coldHeadHeight
+      singleItems.push({ kind: 'coldHead', rowKey: 'cold-head', coldCount: singleColdCount, scanning: !!state.coldScanning, done: state.coldUnitsDone ?? 0, total: state.coldUnitsTotal ?? 0, subhead: false, top: y, height: h })
+      addAnchor('cold-head', y, h)
+      y += h
+    }
+    for (let index = singleColdStart; index < hits.length; index++) {
+      const hit = hits[index]!, rowKey = nextRowKey(state.connectionId, hit), h = rowHeight(rowKey, hit)
+      singleLocalByHit.set(index, singleItems.length)
+      singleItems.push({ kind: 'hit', hit, index, server: state.connectionId, rowKey, top: y, height: h })
+      addAnchor(rowKey, y, h)
+      if (firstHitStop === undefined) firstHitStop = stops.length
+      stopByHit.set(index, stops.length)
+      stops.push({ kind: 'hit', index, connectionId: state.connectionId, top: y, height: h })
+      y += h
+    }
+    return { totalItems: singleItems.length, totalHeight: y, singleItems, singleLocalByHit, groups: [], stops, stopByHit, stopByHead, firstHitStop, headIds: [], anchors, anchorTopByKey }
+  }, [spanning, pane, searchId, state?.connectionId, state?.result, state?.coldStart, state?.coldScanning, state?.coldUnitsDone, state?.coldUnitsTotal, state?.servers, state?.collapsed, heightsVersion])
+  const virtualized = layoutModel.totalItems > searchVirtualThreshold
+  const scrollStopIntoView = (stop: LogicalStop) => {
+    const el = list.current
+    if (!el) return
+    const vh = el.clientHeight > 0 ? el.clientHeight : defaultViewportHeight
+    const cur = el.scrollTop
+    const topInset = spanning && stop.kind === 'hit' ? (measuredHeights.current.get(`head:${stop.connectionId}`) ?? groupHeadHeight) : 0
+    let next = cur
+    if (stop.top < cur + topInset) next = Math.max(0, stop.top - topInset)
+    else if (stop.top + stop.height > cur + vh) next = Math.max(0, stop.top + stop.height - vh)
+    if (next !== cur) {
+      el.scrollTop = next
+      if (virtualized) setScrollTop(next)
+    }
+  }
   useLayoutEffect(() => {
-    const hits = list.current, rows = [...hits?.querySelectorAll<HTMLElement>('[data-hit]') ?? []]
-    // Rows are found by their hit's index: a collapsed group (All servers) leaves its hits out of the list.
-    const rowOf = (index: number | undefined) => index === undefined ? undefined : rows.find(row => Number(row.dataset.index) === index)
-    const focused = !!hits && hits.contains(hits.ownerDocument.activeElement)
+    const hits = list.current
+    const dataChanged = prevListData.current.result !== state?.result || prevListData.current.collapsed !== state?.collapsed || prevListData.current.servers !== state?.servers
+    prevListData.current = { result: state?.result, collapsed: state?.collapsed, servers: state?.servers }
     const queryChanged = askedKey !== askedKeyRef.current
     askedKeyRef.current = askedKey
-    if (queryChanged) scrollAnchor.current = null
+    if (queryChanged) {
+      pendingFocus.current = null
+      scrollAnchor.current = null
+      measuredHeights.current.clear()
+      if (hits && hits.scrollTop !== 0) hits.scrollTop = 0
+      setScrollTop(0)
+    }
+    // Complete any deferred focus onto a newly mounted virtualized stop, or clear if the target vanished from layoutModel.
+    if (pendingFocus.current) {
+      const target = pendingFocus.current
+      const exists = target.kind === 'hit' ? layoutModel.stopByHit.has(target.index) : layoutModel.stopByHead.has(target.connectionId)
+      if (!exists) {
+        pendingFocus.current = null
+      } else {
+        const dom = target.kind === 'hit' ? hitElements.current.get(target.index) : headElements.current.get(target.connectionId)
+        if (dom) {
+          pendingFocus.current = null
+          dom.focus({ preventScroll: true })
+        }
+      }
+    }
+    const focused = !!hits && hits.contains(hits.ownerDocument.activeElement)
     const selectionChanged = current !== undefined && (selectedKey !== shownKey.current || state?.jumpSeq !== shownJumpSeq.current)
-    if (selectionChanged) rowOf(current)?.scrollIntoView({ block: 'nearest' })
-    else if (!queryChanged) applyScrollAnchor(hits, scrollAnchor.current)
-    scrollAnchor.current = captureScrollAnchor(hits)
+    if (selectionChanged) {
+      scrollAnchor.current = null
+      const stopIndex = layoutModel.stopByHit.get(current)
+      const targetStop = stopIndex !== undefined ? layoutModel.stops[stopIndex] : undefined
+      if (virtualized && targetStop) scrollStopIntoView(targetStop)
+      else hitElements.current.get(current)?.scrollIntoView({ block: 'nearest' })
+    } else if (!queryChanged && dataChanged) {
+      if (virtualized) {
+        if (hits && scrollAnchor.current && hits.scrollTop > 0) {
+          const newTop = layoutModel.anchorTopByKey.get(scrollAnchor.current.key)
+          if (newTop !== undefined) {
+            const nextTop = Math.max(0, Math.round(newTop - scrollAnchor.current.offset))
+            if (Math.abs(nextTop - hits.scrollTop) >= 1) {
+              hits.scrollTop = nextTop
+              setScrollTop(prev => prev === nextTop ? prev : nextTop)
+            }
+          }
+        }
+      } else {
+        applyScrollAnchor(hits, scrollAnchor.current)
+      }
+    }
+    if (dataChanged || queryChanged) {
+      scrollAnchor.current = virtualized
+        ? captureLogicalAnchor(layoutModel.anchors, hits ? Math.round(hits.scrollTop) : 0)
+        : captureScrollAnchor(hits)
+    }
     shownKey.current = selectedKey
     shownJumpSeq.current = state?.jumpSeq
-    if (!focusInList.current || focused) return
-    const row = rowOf(current) ?? rows[0]
-    if (row) row.focus()
-    else { focusInList.current = false; focusInput() }
-  }, [current, selectedKey, askedKey, state?.jumpSeq, state?.result, state?.collapsed, state?.coldScanning, state?.servers])
+    // Measure mounted rows & group headers once layout exists so variable-height hits and Compact/Comfortable densities stay pixel-accurate.
+    if (virtualized && hits && hits.clientHeight > 0) {
+      let changed = false
+      for (const [, el] of hitElements.current) {
+        const li = el.parentElement
+        const key = li?.dataset.anchorKey
+        const h = li?.offsetHeight ?? 0
+        if (key && h > 0) {
+          const prev = measuredHeights.current.get(key)
+          if (prev === undefined || Math.abs(prev - h) >= 1) {
+            measuredHeights.current.set(key, h)
+            changed = true
+          }
+        }
+      }
+      for (const [id, el] of headElements.current) {
+        const h = el.parentElement?.offsetHeight || el.offsetHeight
+        if (h > 0) {
+          const key = `head:${id}`
+          const prev = measuredHeights.current.get(key)
+          if (prev === undefined || Math.abs(prev - h) >= 1) {
+            measuredHeights.current.set(key, h)
+            changed = true
+          }
+        }
+      }
+      if (changed) setHeightsVersion(v => v + 1)
+    }
+    if (!focusInList.current || focused || !dataChanged) return
+    const fallbackHit = current !== undefined ? hitElements.current.get(current) : undefined
+    const firstHitIndex = layoutModel.firstHitStop !== undefined ? (layoutModel.stops[layoutModel.firstHitStop] as Extract<LogicalStop, { kind: 'hit' }>).index : undefined
+    const fallbackEl = fallbackHit ?? (firstHitIndex !== undefined ? hitElements.current.get(firstHitIndex) : undefined) ?? (layoutModel.headIds[0] !== undefined ? headElements.current.get(layoutModel.headIds[0]) : undefined)
+    if (fallbackEl) fallbackEl.focus()
+    else if (layoutModel.stops.length > 0) {
+      const firstStop = layoutModel.stops[0]!
+      scrollStopIntoView(firstStop)
+      pendingFocus.current = firstStop.kind === 'hit' ? { kind: 'hit', index: firstStop.index } : { kind: 'head', connectionId: firstStop.connectionId }
+    } else {
+      focusInList.current = false
+      focusInput()
+    }
+  }, [current, selectedKey, askedKey, state?.jumpSeq, state?.result, state?.collapsed, state?.coldScanning, state?.servers, scrollTop, virtualized, layoutModel])
   // The tab's details pane follows the selection (and reads it once the selection settles), on the hit's own server; Object
   // Explorer's band has none.
   useEffect(() => {
@@ -647,12 +1064,36 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     return <button type="button" className="icon-button object-search-toggle" aria-pressed={state[key] && !off} aria-label={label} title={title} disabled={off} onClick={() => set({ [key]: !state[key] })}><Icon name={icon} /></button>
   }
   const optionsActive = state.caseSensitive || state.wholeWord || state.regex || state.fuzzy
-  const rows = () => [...(list.current?.querySelectorAll<HTMLElement>('[data-hit]') ?? [])]
   /** Copy on a focused hit (its key, or Edit › Copy's copy event) copies the hit's name; hits have no text to select. */
   const copyName = (event: { preventDefault(): void }) => {
     event.preventDefault()
     objectSearch.markInteracted(searchId)
     void commands.execute('search.copyName', undefined, 'keybinding')
+  }
+  /** Focuses a logical stop (scrolling & deferring focus if virtualized off-screen); a hit is selected too. */
+  const moveToStop = (stop: LogicalStop | undefined) => {
+    if (!stop) return
+    objectSearch.markInteracted(searchId)
+    if (stop.kind === 'hit') objectSearch.pick(searchId, stop.index)
+    if (virtualized) scrollStopIntoView(stop)
+    const dom = stop.kind === 'hit' ? hitElements.current.get(stop.index) : headElements.current.get(stop.connectionId)
+    if (dom) {
+      pendingFocus.current = null
+      dom.focus({ preventScroll: virtualized })
+      if (!virtualized) dom.scrollIntoView({ block: 'nearest' })
+    } else {
+      pendingFocus.current = stop.kind === 'hit' ? { kind: 'hit', index: stop.index } : { kind: 'head', connectionId: stop.connectionId }
+    }
+  }
+  const effectiveViewport = (list.current?.clientHeight ?? 0) > 0 ? list.current!.clientHeight : viewportHeight
+  const currentScrollTop = list.current?.scrollTop ?? scrollTop
+  /** Walks `layoutModel.stops` from `at` on a walking key (stopForKey), or returns to the input above stop 0. */
+  const walkStop = (at: number, key: string): boolean => {
+    const to = stopForKey(layoutModel.stops.length, at, key, direction => pageFromLogical(layoutModel.stops, at, direction, currentScrollTop, effectiveViewport))
+    if (to === undefined) return false
+    if (to < 0) focusInput()
+    else moveToStop(layoutModel.stops[to])
+    return true
   }
   const onInputKey = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.ctrlKey || event.metaKey || event.altKey || (event.shiftKey && !(pane && event.key === 'Enter'))) return
@@ -660,9 +1101,22 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     // so Enter again goes on to the next one. The tab's Enter searches at once; its hits reveal with Enter or a double-click.
     if (event.key === 'Enter' && state.text.trim() && pane) void objectSearch.step(searchId, event.shiftKey ? -1 : 1).then(hit => { if (hit) openHit(workbench, state.connectionId, hit, true) }, onUnexpectedError)
     else if (event.key === 'Enter' && state.text.trim()) void objectSearch.search(searchId)
-    else if (event.key === 'ArrowDown' && rows().length) {
-      objectSearch.markInteracted(searchId)
-      ;(rows().find(row => Number(row.dataset.index) === current) ?? rows()[0])?.focus()
+    else if (event.key === 'ArrowDown' && layoutModel.stops.length > 0) {
+      // M25: reach the selected hit, else first shown hit, else first collapsed group header in All-Servers mode.
+      const selectedStop = current !== undefined ? layoutModel.stopByHit.get(current) : undefined
+      const targetIndex = selectedStop ?? layoutModel.firstHitStop ?? 0
+      const target = layoutModel.stops[targetIndex]
+      if (target) {
+        objectSearch.markInteracted(searchId)
+        if (virtualized) scrollStopIntoView(target)
+        const dom = target.kind === 'hit' ? hitElements.current.get(target.index) : headElements.current.get(target.connectionId)
+        if (dom) {
+          pendingFocus.current = null
+          dom.focus({ preventScroll: virtualized })
+        } else {
+          pendingFocus.current = target.kind === 'hit' ? { kind: 'hit', index: target.index } : { kind: 'head', connectionId: target.connectionId }
+        }
+      }
     }
     else if (event.key === 'Escape' && state.text) set({ text: '' })
     else if (onLeave && (event.key === 'Escape' || event.key === 'ArrowDown' || event.key === 'Enter')) onLeave()
@@ -670,73 +1124,52 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     event.preventDefault()
     event.stopPropagation()
   }
-  /** The list is one tab stop on the selected hit; the arrows, Page keys, Home and End move the selection and focus with it,
-   *  Enter reveals the selected hit (focus stays here), ↑ on the first hit and Escape return to the box. Ctrl+C (⌘C) copies its
-   *  name: the key is the clipboard's, so the catalogue's rule only labels it (`native`) and the list runs it. */
-  /** The list's stops in order: with All servers, each group's header and then its shown hits. */
-  const stops = () => [...(list.current?.querySelectorAll<HTMLElement>('[data-hit], [data-group-head]') ?? [])]
-  /** Focuses a stop; a hit is selected too. */
-  const moveTo = (stop: HTMLElement | undefined) => {
-    if (!stop) return
-    objectSearch.markInteracted(searchId)
-    if (stop.dataset.hit !== undefined) objectSearch.pick(searchId, Number(stop.dataset.index))
-    stop.focus()
-  }
-  /** All servers: a walking key (stopForKey) on stop `at` of `all` moves there, or to the box above the first stop. */
-  const walk = (all: readonly HTMLElement[], at: number, key: string): boolean => {
-    const to = stopForKey(all.length, at, key, direction => pageFrom(list.current, all, at, direction))
-    if (to === undefined) return false
-    if (to < 0) focusInput()
-    else moveTo(all[to])
-    return true
-  }
   /** A group header, as a tree grid's group row: ↑ and ↓ walk the stops, ← collapses, → expands (or, expanded, goes to the
    *  first hit), Home and End go to the first and last stop and the Page keys a page of stops, as they do on a hit, Escape
    *  returns to the box; Enter and Space are the button's own. */
   const onHeadKey = (event: KeyboardEvent<HTMLElement>, head: HTMLElement) => {
     if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
-    const all = stops(), at = all.indexOf(head), expanded = head.getAttribute('aria-expanded') === 'true', connectionId = head.dataset.groupHead!
-    const below = all[at + 1], hitBelow = below?.dataset.hit !== undefined ? below : undefined
-    if (walk(all, at, event.key)) { /* Moved. */ }
-    else if (event.key === 'ArrowLeft') { if (expanded) objectSearch.toggleGroup(searchId, connectionId) }
-    else if (event.key === 'ArrowRight') { if (!expanded) objectSearch.toggleGroup(searchId, connectionId); else moveTo(hitBelow) }
+    const headId = head.dataset.groupHead!
+    const at = layoutModel.stopByHead.get(headId)
+    if (at === undefined) return
+    const expanded = head.getAttribute('aria-expanded') === 'true'
+    const below = layoutModel.stops[at + 1]
+    const hitBelow = below?.kind === 'hit' ? below : undefined
+    if (walkStop(at, event.key)) { /* Moved. */ }
+    else if (event.key === 'ArrowLeft') { if (expanded) objectSearch.toggleGroup(searchId, headId) }
+    else if (event.key === 'ArrowRight') { if (!expanded) objectSearch.toggleGroup(searchId, headId); else moveToStop(hitBelow) }
     else if (event.key === 'Escape') focusInput()
     else return
     event.preventDefault()
     event.stopPropagation()
   }
   const onListKey = (event: KeyboardEvent<HTMLElement>) => {
-    const head = spanning ? (event.target as HTMLElement).closest<HTMLElement>('[data-group-head]') : null
+    const targetEl = event.target as HTMLElement
+    const head = spanning ? targetEl.closest<HTMLElement>('[data-group-head]') : null
     if (head) { onHeadKey(event, head); return }
-    const all = rows(), at = all.findIndex(row => row === event.target)
-    if (at < 0) return
+    if (targetEl.dataset.hit === undefined) return
+    const hitIndex = Number(targetEl.dataset.index)
+    const at = layoutModel.stopByHit.get(hitIndex)
+    if (at === undefined) return
     if (isCopyKey(event, platform)) { copyName(event); return }
     // Shift+Enter reveals too, as in the box (where it goes back a hit).
     if (event.ctrlKey || event.metaKey || event.altKey || (event.shiftKey && event.key !== 'Enter')) return
-    // All servers: the walking keys count the headers too, as they do on a header (↑ on a group's first hit reaches its header,
-    // Home the first group's), and ← goes to the hit's header.
-    if (spanning) {
-      const items = stops(), position = items.indexOf(all[at]!)
-      const left = event.key === 'ArrowLeft'
-      if (left) moveTo(items.slice(0, position).reverse().find(item => item.dataset.groupHead !== undefined))
-      if (left || walk(items, position, event.key)) { event.preventDefault(); return }
-    }
-    const next = event.key === 'ArrowDown' ? at + 1 : event.key === 'ArrowUp' ? at - 1 : event.key === 'PageDown' ? pageFrom(list.current, all, at, 1)
-      : event.key === 'PageUp' ? pageFrom(list.current, all, at, -1) : event.key === 'Home' ? 0 : event.key === 'End' ? all.length - 1 : undefined
     if (event.key === 'Enter' || event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
       if (event.key === 'Escape') focusInput()
-      else onOpenHit(Number(all[at]!.dataset.index))
+      else onOpenHit(hitIndex)
       return
     }
-    if (next === undefined) return
-    event.preventDefault()
-    if (next < 0) { focusInput(); return }
-    const row = all[Math.min(next, all.length - 1)]
-    if (!row) return
-    objectSearch.pick(searchId, Number(row.dataset.index))
-    row.focus()
+    // All servers: ← on a hit jumps to its own group header.
+    if (spanning && event.key === 'ArrowLeft') {
+      const stop = layoutModel.stops[at]!
+      const headAt = layoutModel.stopByHead.get(stop.connectionId)
+      if (headAt !== undefined) moveToStop(layoutModel.stops[headAt])
+      event.preventDefault()
+      return
+    }
+    if (walkStop(at, event.key)) event.preventDefault()
   }
   const asked = !!(result && state.asked?.text)
   // An All servers search on its way shows what has landed, its pending servers named, once one server has answered.
@@ -829,86 +1262,89 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     event.stopPropagation()
     objectSearch.setPaneSize(next)
   }
-  // All servers: one group per server, its header a button that collapses it; a collapsed group's hits leave the list.
-  const groups = spanning ? serverGroups(state) : []
-  const collapsed = new Set(spanning ? state.collapsed ?? [] : [])
-  const shown = spanning ? shownHits(state) : undefined
-  // One tab stop for the list (listTabStop): the focused header, the selected hit, the first shown, or the first header.
-  const stop = shown ? listTabStop(groups.map(group => group.connectionId), shown, current, focusedHead) : { hit: current ?? 0 }
-  const tabStop = stop.hit
-  const seenRowKeys = new Map<string, number>()
-  const hitRow = (hit: ObjectSearchHit, index: number, server: string) => {
-    const baseKey = serverHitKey(server, hit)
-    const seen = seenRowKeys.get(baseKey) ?? 0
-    seenRowKeys.set(baseKey, seen + 1)
-    const rowKey = seen === 0 ? baseKey : `${baseKey}#${seen}`
-    return <SearchHitRow key={rowKey} hit={hit} index={index} rowKey={rowKey} selected={index === current} tabbable={index === tabStop} pane={pane}
-      menuTarget={menuTarget} onSelect={onSelectHit} onOpen={onOpenHit} />
-  }
-  const coldHead = (anchorKey: string, coldCount: number, scanning: boolean, done: number, total: number, subhead: boolean) =>
-    <li key={anchorKey} data-anchor-key={anchorKey} role="presentation" className={`object-search-cold-head${subhead ? ' object-search-cold-subhead' : ''}`}>
+  // One tab stop for the list (matching listTabStop in O(1)): the focused header, the selected hit, the first shown hit, or the first header.
+  const tabStopHead = spanning && focusedHead !== undefined && layoutModel.stopByHead.has(focusedHead) ? focusedHead : undefined
+  const tabStop = tabStopHead !== undefined ? undefined
+    : current !== undefined && layoutModel.stopByHit.has(current) ? current
+    : layoutModel.firstHitStop !== undefined ? (layoutModel.stops[layoutModel.firstHitStop] as Extract<LogicalStop, { kind: 'hit' }>).index : undefined
+  const activeHeadStop = tabStopHead ?? (tabStop === undefined ? layoutModel.headIds[0] : undefined)
+  const renderItem = (item: ListRowItem) => item.kind === 'hit'
+    ? <SearchHitRow key={item.rowKey} hit={item.hit} index={item.index} rowKey={item.rowKey} selected={item.index === current} tabbable={item.index === tabStop} pane={pane}
+      registerHit={registerHit} onSelect={onSelectHit} onOpen={onOpenHit} />
+    : <li key={item.rowKey} data-anchor-key={item.rowKey} role="presentation" className={`object-search-cold-head${item.subhead ? ' object-search-cold-subhead' : ''}`}>
       <Icon name="database" />
       <span className="object-search-cold-title">On disk</span>
-      {coldCount > 0 && <span className="object-search-cold-count">{count(coldCount, 'result')}</span>}
-      {scanning && <span className="object-search-cold-progress">Scanning {numbers.format(done)} of {numbers.format(total)}…</span>}
+      {item.coldCount > 0 && <span className="object-search-cold-count">{count(item.coldCount, 'result')}</span>}
+      {item.scanning && <span className="object-search-cold-progress">Scanning {numbers.format(item.done)} of {numbers.format(item.total)}…</span>}
     </li>
+  const renderItems = (items: readonly ListRowItem[], totalHeight: number, containerOffset: number, pinnedLocalIndex: number | undefined): ReactNode => {
+    if (!virtualized) return items.map(renderItem)
+    const viewTop = scrollTop
+    const viewBottom = viewTop + viewportHeight
+    const win = sliceVirtualWindow(items, totalHeight, containerOffset, viewTop, viewBottom, virtualOverscan, pinnedLocalIndex)
+    // Keep both spacers mounted around all rendered rows so a focused row crossing win.first/win.last never triggers insertBefore (which blurs in Chromium).
+    const nodes: ReactNode[] = [<li key="__pad-top" aria-hidden="true" role="presentation" style={{ height: win.topPad }} />]
+    if (win.pinnedBefore !== undefined) nodes.push(renderItem(items[win.pinnedBefore]!))
+    for (let i = win.first; i < win.last; i++) nodes.push(renderItem(items[i]!))
+    if (win.pinnedAfter !== undefined) nodes.push(renderItem(items[win.pinnedAfter]!))
+    nodes.push(<li key="__pad-bot" aria-hidden="true" role="presentation" style={{ height: win.bottomPad }} />)
+    return nodes
+  }
   const listEvents = {
     onKeyDown: onListKey,
     onScroll: () => {
       const element = list.current
       if (!element) return
-      if (element.scrollTop > 0) objectSearch.markInteracted(searchId)
-      scrollAnchor.current = captureScrollAnchor(element)
+      const nextTop = Math.round(element.scrollTop)
+      if (nextTop > 0) objectSearch.markInteracted(searchId)
+      if (virtualized) {
+        setScrollTop(prev => prev === nextTop ? prev : nextTop)
+        scrollAnchor.current = captureLogicalAnchor(layoutModel.anchors, nextTop)
+      } else {
+        scrollAnchor.current = captureScrollAnchor(element)
+      }
     },
-    onCopy: (event: { target: EventTarget; preventDefault(): void }) => { if (rows().some(row => row.contains(event.target as Node))) copyName(event) },
+    onCopy: (event: { target: EventTarget; preventDefault(): void }) => { if ((event.target as HTMLElement | null)?.closest?.('[data-hit]')) copyName(event) },
     onFocus: (event: { target: EventTarget }) => {
       focusInList.current = true
       objectSearch.listFocused(searchId, true)
-      setFocusedHead((event.target as HTMLElement).dataset?.groupHead)
+      updateFocusedHead((event.target as HTMLElement).dataset?.groupHead)
     },
     onBlur: (event: { relatedTarget: EventTarget | null; currentTarget: HTMLElement; target: EventTarget }) => {
       const next = event.relatedTarget
       if (next && event.currentTarget.contains(next as Node)) return
-      setFocusedHead(undefined)
+      updateFocusedHead(undefined)
       // A hit a new answer removes may blur as it goes; focus that leaves with its element is still the list's, for the
       // effect above to hand on.
       const left = event.target as Node
-      queueMicrotask(() => { if (left.isConnected) { focusInList.current = false; objectSearch.listFocused(searchId, false) } })
+      queueMicrotask(() => {
+        if (pendingFocus.current) return
+        if (left.isConnected) { focusInList.current = false; objectSearch.listFocused(searchId, false) }
+      })
     }
   }
-  const singleColdStart = !spanning && !pane ? (state.coldStart ?? (result?.hits.length ?? 0)) : (result?.hits.length ?? 0)
-  const singleHotHits = result ? result.hits.slice(0, singleColdStart) : []
-  const singleColdHits = result ? result.hits.slice(singleColdStart) : []
-  const showSingleCold = !spanning && !pane && (singleColdHits.length > 0 || !!state.coldScanning)
+  const pinHitIndex = focusInList.current ? current : undefined
   const hitsView = asked && !result!.problem && result!.hits.length === 0 && !state.requestId && !state.coldScanning
     ? <EmptyState icon="search" title="No objects match" detail={(spanning ? Object.values(indexes).some(item => item.requestId) : entry?.requestId) ? 'The index is still being built; results update when it finishes.' : `Try another spelling, turn off Match Case or Whole Word, or search names and definitions${state.types.length ? ' of every type' : ''}.`} />
     : spanning
       // Each server's hits are a list of their own, named by the server, below a header that collapses it; the arrows walk
       // every shown hit, across the groups. Each server keeps its own On disk subgroup below its hot hits.
-      ? <div ref={element => { list.current = element }} data-search-hits className="object-search-hits object-search-groups" {...listEvents}>
-        {groups.map(group => {
+      ? <div ref={setListRef} data-search-hits className="object-search-hits object-search-groups" {...listEvents}>
+        {layoutModel.groups.map(({ group, expanded, controls, ulTop, ulHeight, items, localByHit, moreCount }) => {
           const connection = connectionList.find(item => item.id === group.connectionId)
-          const expanded = !collapsed.has(group.connectionId), controls = `${searchId}-group-${group.connectionId}`
-          const gColdStart = group.coldStart ?? group.hits.length
-          const gHot = group.hits.slice(0, gColdStart)
-          const gCold = group.hits.slice(gColdStart)
-          const gShowCold = gCold.length > 0 || !!group.coldScanning
+          const pinnedLocal = pinHitIndex !== undefined ? localByHit.get(pinHitIndex) : undefined
           return <section key={group.connectionId} data-anchor-key={!expanded ? `group:${group.connectionId}` : undefined} className="object-search-group">
             <GroupHead group={group} color={connection?.color} environment={connection?.options.environment} note={groupNote(group, indexes[group.connectionId])}
-              expanded={expanded} controls={controls} tabbable={stop.head === group.connectionId} onToggle={() => objectSearch.toggleGroup(searchId, group.connectionId)} />
-            {expanded && (gHot.length > 0 || gShowCold) && <ul id={controls} role="listbox" className="object-search-group-hits" aria-label={`Results on ${group.label}`}>
-              {gHot.map((hit, offset) => hitRow(hit, group.start + offset, group.connectionId))}
-              {gShowCold && coldHead(`cold-head:${group.connectionId}`, gCold.length, !!group.coldScanning, group.coldUnitsDone ?? 0, group.coldUnitsTotal ?? 0, true)}
-              {gCold.map((hit, offset) => hitRow(hit, group.start + gColdStart + offset, group.connectionId))}
+              expanded={expanded} controls={controls} tabbable={activeHeadStop === group.connectionId} onToggle={onToggleGroup} registerHead={registerHead} />
+            {expanded && items.length > 0 && <ul id={controls} role="listbox" className="object-search-group-hits" aria-label={`Results on ${group.label}`}>
+              {renderItems(items, ulHeight, ulTop, pinnedLocal)}
             </ul>}
-            {expanded && group.result && group.result.total > group.hits.length && <p className="object-search-group-more">… {numbers.format(group.result.total - group.hits.length)} more</p>}
+            {expanded && moreCount > 0 && <p className="object-search-group-more">… {numbers.format(moreCount)} more</p>}
           </section>
         })}
       </div>
-      : <ul ref={element => { list.current = element }} role="listbox" data-search-hits className="object-search-hits" aria-label={pane ? 'Search results' : 'Results'} {...listEvents}>
-        {singleHotHits.map((hit, index) => hitRow(hit, index, state.connectionId))}
-        {showSingleCold && coldHead('cold-head', singleColdHits.length, !!state.coldScanning, state.coldUnitsDone ?? 0, state.coldUnitsTotal ?? 0, false)}
-        {singleColdHits.map((hit, offset) => hitRow(hit, singleColdStart + offset, state.connectionId))}
+      : <ul ref={setListRef} role="listbox" data-search-hits className="object-search-hits" aria-label={pane ? 'Search results' : 'Results'} {...listEvents}>
+        {renderItems(layoutModel.singleItems, layoutModel.totalHeight, 0, pinHitIndex !== undefined ? layoutModel.singleLocalByHit.get(pinHitIndex) : undefined)}
       </ul>
   const openPaneInTab = () => {
     try {

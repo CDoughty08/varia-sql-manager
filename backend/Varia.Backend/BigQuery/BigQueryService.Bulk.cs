@@ -21,6 +21,7 @@ internal sealed partial class BigQueryService
     internal TimeSpan BulkLimit { get; set; } = TimeSpan.FromMinutes(5);
     /// <summary>The estimate's own time limit inside its 120 s deadline.</summary>
     internal TimeSpan BulkEstimateLimit { get; set; } = TimeSpan.FromSeconds(110);
+    private const int MaxEstimateDatasetConcurrency = 8;
 
     /// <summary>bigquery.indexEstimate: the locations a full build's bulk path would read and what their queries would bill.</summary>
     public async Task<BigQueryIndexEstimateResult> IndexEstimateAsync(BigQueryIndexEstimateArgs args, CancellationToken token)
@@ -38,19 +39,16 @@ internal sealed partial class BigQueryService
         budget.CancelAfter(BulkEstimateLimit);
         try
         {
+            var perProject = await ListEstimateLocationsAsync(source, args.ConnectionId, projects, budget.Token);
             var locations = new List<BigQueryIndexLocation>();
             var cut = false;
-            foreach (var project in projects)
+            for (var index = 0; index < projects.Count; index++)
             {
-                BigQueryDatasetList list;
-                // A project whose datasets cannot be listed is skipped by the build too: there is nothing of it to estimate.
-                try { list = await source.DatasetsAsync(args.ConnectionId, project, budget.Token); }
-                catch (Exception error) when (!budget.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" }) { continue; }
-                // Location ids are case-insensitive; each is kept as datasets.list spelled it first.
-                foreach (var location in (list.Locations?.Values ?? []).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase))
+                if (perProject[index] is not { } projectLocations) continue;
+                foreach (var location in projectLocations)
                 {
                     if (locations.Count == BigQueryBulkSql.MaxLocations) { cut = true; break; }
-                    locations.Add(new(project, location));
+                    locations.Add(new(projects[index], location));
                 }
                 if (cut) break;
             }
@@ -88,6 +86,87 @@ internal sealed partial class BigQueryService
         }
     }
 
+    /// <summary>Location ids are case-insensitive; each is kept as datasets.list spelled it first.</summary>
+    static string[] DistinctLocations(BigQueryDatasetList list) =>
+        [.. (list.Locations?.Values ?? []).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase)];
+
+    /// <summary>Lists every project's dataset locations concurrently (bounded concurrency) while preserving the caller's
+    /// project ordering, skipping per-project failures, failing fast on NOT_CONNECTED, and cancelling trailing projects
+    /// once a contiguous prefix already exceeds <see cref="BigQueryBulkSql.MaxLocations"/>.</summary>
+    static async Task<string[]?[]> ListEstimateLocationsAsync(IBigQueryIndexSource source, string connectionId, List<string> projects, CancellationToken budgetToken)
+    {
+        if (projects.Count == 1)
+        {
+            try { return [DistinctLocations(await source.DatasetsAsync(connectionId, projects[0], budgetToken))]; }
+            catch (Exception error) when (!budgetToken.IsCancellationRequested && error is not RequestException { Code: "NOT_CONNECTED" }) { return [null]; }
+        }
+
+        using var listCancel = CancellationTokenSource.CreateLinkedTokenSource(budgetToken);
+        using var gate = new SemaphoreSlim(Math.Min(MaxEstimateDatasetConcurrency, projects.Count));
+        var done = new bool[projects.Count];
+        var locationCounts = new int[projects.Count];
+        var prefixGate = new Lock();
+        var prefixNext = 0;
+        var prefixTotal = 0;
+
+        void MarkComplete(int index, int count)
+        {
+            var cancelRest = false;
+            lock (prefixGate)
+            {
+                locationCounts[index] = count;
+                done[index] = true;
+                while (prefixNext < projects.Count && done[prefixNext])
+                {
+                    prefixTotal += locationCounts[prefixNext++];
+                    if (prefixTotal > BigQueryBulkSql.MaxLocations)
+                    {
+                        cancelRest = true;
+                        break;
+                    }
+                }
+            }
+            if (cancelRest) listCancel.Cancel();
+        }
+
+        async Task<string[]?> FetchOneAsync(int index)
+        {
+            var acquired = false;
+            try
+            {
+                await gate.WaitAsync(listCancel.Token);
+                acquired = true;
+                var list = await source.DatasetsAsync(connectionId, projects[index], listCancel.Token);
+                var distinct = DistinctLocations(list);
+                MarkComplete(index, distinct.Length);
+                return distinct;
+            }
+            catch (RequestException error) when (error.Code == "NOT_CONNECTED")
+            {
+                listCancel.Cancel();
+                throw;
+            }
+            catch (OperationCanceledException) when (listCancel.IsCancellationRequested && !budgetToken.IsCancellationRequested)
+            {
+                return null;
+            }
+            // A project whose datasets cannot be listed is skipped by the build too: there is nothing of it to estimate.
+            catch (Exception) when (!budgetToken.IsCancellationRequested)
+            {
+                MarkComplete(index, 0);
+                return null;
+            }
+            finally
+            {
+                if (acquired) gate.Release();
+            }
+        }
+
+        var tasks = new Task<string[]?>[projects.Count];
+        for (var i = 0; i < projects.Count; i++) tasks[i] = FetchOneAsync(i);
+        return await Task.WhenAll(tasks);
+    }
+
     Job BulkJob(BigQueryConnection connection, string sql, string location, long? cap) => new()
     {
         JobReference = new JobReference { ProjectId = connection.Options.Project, JobId = NewJobId(), Location = location },
@@ -102,6 +181,8 @@ internal sealed partial class BigQueryService
         BigQueryBulkBudget budget, Func<string, string, bool> wanted, [EnumeratorCancellation] CancellationToken token)
     {
         var connection = Connection(connectionId);
+        // Keep the client open past a concurrent Disconnect so finally's CancelDdlAsync can still lease it and cancel billed jobs.
+        using var lease = connection.Lease() ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
         var limit = connection.Options.MaximumBytesBilled ?? cap;
         var queries = BigQueryBulkSql.Queries(project, location, definitions);
         // A location the budget cannot give every job its floor is not started: its datasets get the free calls.
@@ -172,14 +253,11 @@ internal sealed partial class BigQueryService
                 {
                     await columns.TakeAsync(next, row =>
                     {
-                        if (BulkCursor.Cell(row, 1) is { } table && wanted(next, table) && BulkCursor.Cell(row, 5) is { } path && BulkCursor.Cell(row, 6) is { } type)
-                            rows.Add(table, BulkCursor.Cell(row, 2), new(path, type, BulkCursor.Cell(row, 7),
-                                long.TryParse(BulkCursor.Cell(row, 3), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var ordinal) ? ordinal : long.MaxValue,
-                                // tables.get's REPEATED mode is nullable to pass 2 (Mode != REQUIRED), while COLUMNS says an array is never NULL.
-                                BulkCursor.Cell(row, 4) != "NO" || type.StartsWith("ARRAY<", StringComparison.OrdinalIgnoreCase)));
+                        if (BulkCursor.TryReadColumn(row, next, wanted, out var table, out var tableType, out var path, out var type, out var description, out var ordinal, out var nullable))
+                            rows.Add(table, tableType, new(path, type, description, ordinal, nullable));
                     });
-                    if (views is not null) await views.TakeAsync(next, row => { if (BulkCursor.Cell(row, 1) is { } name && wanted(next, name) && BulkCursor.Cell(row, 2) is { } text) rows.AddText(rows.Views, name, text); });
-                    if (routines is not null) await routines.TakeAsync(next, row => { if (BulkCursor.Cell(row, 1) is { } name && wanted(next, name) && BulkCursor.Cell(row, 2) is { } text) rows.AddText(rows.Routines, name, text); });
+                    if (views is not null) await views.TakeAsync(next, row => { if (BulkCursor.TryReadText(row, next, wanted, out var name, out var text)) rows.AddText(rows.Views, name, text); });
+                    if (routines is not null) await routines.TakeAsync(next, row => { if (BulkCursor.TryReadText(row, next, wanted, out var name, out var text)) rows.AddText(rows.Routines, name, text); });
                 }
                 catch
                 {
@@ -221,32 +299,131 @@ internal sealed partial class BigQueryService
     sealed class BulkCursor(BigQueryService service, BigQueryConnection connection, JobReference job, string location, long? cap, string project, CancellationToken token) : IDisposable
     {
         BigQueryPage? page;
-        int at;
+        JsonElement.ArrayEnumerator rows;
+        bool hasRows;
+        JsonElement? peeked;
+        string? peekedDataset;
         bool ended;
 
-        public static string? Cell(JsonElement row, int index) =>
-            row.TryGetProperty("f", out var cells) && cells.ValueKind == JsonValueKind.Array && index < cells.GetArrayLength()
-            && cells[index].TryGetProperty("v", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        static string? CellString(JsonElement cell) =>
+            cell.TryGetProperty("v", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+        static string? FirstCell(JsonElement row)
+        {
+            if (!row.TryGetProperty("f", out var cells) || cells.ValueKind != JsonValueKind.Array) return null;
+            var enumerator = cells.EnumerateArray();
+            return enumerator.MoveNext() ? CellString(enumerator.Current) : null;
+        }
+
+        /// <summary>Reads a column query row's cells in a single forward pass over <c>f</c>, avoiding repeated indexed lookups.</summary>
+        public static bool TryReadColumn(JsonElement row, string dataset, Func<string, string, bool> wanted, out string table, out string? tableType,
+            out string path, out string type, out string? description, out long ordinal, out bool nullable)
+        {
+            table = "";
+            tableType = null;
+            path = "";
+            type = "";
+            description = null;
+            ordinal = long.MaxValue;
+            nullable = true;
+            if (!row.TryGetProperty("f", out var cells) || cells.ValueKind != JsonValueKind.Array) return false;
+            var enumerator = cells.EnumerateArray();
+            // Cell 0: dataset (already matched by TakeAsync).
+            if (!enumerator.MoveNext()) return false;
+            // Cell 1: table name.
+            if (!enumerator.MoveNext() || CellString(enumerator.Current) is not { } tableName || !wanted(dataset, tableName)) return false;
+            // Cell 2: table type.
+            if (!enumerator.MoveNext()) return false;
+            tableType = CellString(enumerator.Current);
+            // Cell 3: ordinal position.
+            if (!enumerator.MoveNext()) return false;
+            if (long.TryParse(CellString(enumerator.Current), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var parsedOrdinal))
+                ordinal = parsedOrdinal;
+            // Cell 4: is_nullable ("NO" means NOT NULL; avoid allocating a managed string for "YES"/"NO").
+            if (!enumerator.MoveNext()) return false;
+            var isNo = enumerator.Current.TryGetProperty("v", out var nullableValue) && nullableValue.ValueKind == JsonValueKind.String && nullableValue.ValueEquals("NO");
+            // Cell 5: field path.
+            if (!enumerator.MoveNext() || CellString(enumerator.Current) is not { } fieldPath) return false;
+            // Cell 6: data type.
+            if (!enumerator.MoveNext() || CellString(enumerator.Current) is not { } dataType) return false;
+            // Cell 7: description (optional).
+            if (enumerator.MoveNext()) description = CellString(enumerator.Current);
+            table = tableName;
+            path = fieldPath;
+            type = dataType;
+            // tables.get's REPEATED mode is nullable to pass 2 (Mode != REQUIRED), while COLUMNS says an array is never NULL.
+            nullable = !isNo || dataType.StartsWith("ARRAY<", StringComparison.OrdinalIgnoreCase);
+            return true;
+        }
+
+        /// <summary>Reads a view or routine row's (name, text) cells in a single forward pass over <c>f</c>.</summary>
+        public static bool TryReadText(JsonElement row, string dataset, Func<string, string, bool> wanted, out string name, out string text)
+        {
+            name = "";
+            text = "";
+            if (!row.TryGetProperty("f", out var cells) || cells.ValueKind != JsonValueKind.Array) return false;
+            var enumerator = cells.EnumerateArray();
+            // Cell 0: dataset (already matched by TakeAsync).
+            if (!enumerator.MoveNext()) return false;
+            // Cell 1: object name.
+            if (!enumerator.MoveNext() || CellString(enumerator.Current) is not { } objectName || !wanted(dataset, objectName)) return false;
+            // Cell 2: definition text.
+            if (!enumerator.MoveNext() || CellString(enumerator.Current) is not { } body) return false;
+            name = objectName;
+            text = body;
+            return true;
+        }
+
+        void AttachPage(BigQueryPage loaded)
+        {
+            page = loaded;
+            peeked = null;
+            peekedDataset = null;
+            var element = loaded.Rows;
+            if (element.ValueKind == JsonValueKind.Array)
+            {
+                rows = element.EnumerateArray();
+                hasRows = true;
+            }
+            else
+            {
+                rows = default;
+                hasRows = false;
+            }
+        }
 
         async Task<JsonElement?> PeekAsync()
         {
+            if (peeked is { } current) return current;
             while (true)
             {
                 if (page is not null)
                 {
-                    for (; at < page.RowCount; at++)
-                        if (BqNames.IsDataset(Cell(page.Rows[at], 0))) return page.Rows[at];
+                    if (hasRows)
+                    {
+                        while (rows.MoveNext())
+                        {
+                            var candidate = rows.Current;
+                            var dataset = FirstCell(candidate);
+                            if (BqNames.IsDataset(dataset))
+                            {
+                                peeked = candidate;
+                                peekedDataset = dataset;
+                                return candidate;
+                            }
+                        }
+                    }
                     var next = page.PageToken;
                     page.Dispose();
                     page = null;
+                    rows = default;
+                    hasRows = false;
                     if (next is null) ended = true;
-                    else page = await ReadAsync(next);
-                    at = 0;
+                    else AttachPage(await ReadAsync(next));
                     continue;
                 }
                 if (ended) return null;
-                page = await ReadAsync(null);
-                at = 0;
+                AttachPage(await ReadAsync(null));
             }
         }
 
@@ -269,16 +446,20 @@ internal sealed partial class BigQueryService
         public JobReference Job => job;
 
         /// <summary>Waits for the job to finish and keeps its first page.</summary>
-        public async Task StartAsync() => page ??= await ReadAsync(null);
+        public async Task StartAsync()
+        {
+            if (page is null && !ended) AttachPage(await ReadAsync(null));
+        }
 
-        public async Task<string?> DatasetAsync() => await PeekAsync() is { } row ? Cell(row, 0) : null;
+        public async Task<string?> DatasetAsync() => await PeekAsync() is not null ? peekedDataset : null;
 
         public async Task TakeAsync(string dataset, Action<JsonElement> each)
         {
-            while (await PeekAsync() is { } row && Cell(row, 0) == dataset)
+            while (await PeekAsync() is { } row && peekedDataset == dataset)
             {
                 each(row);
-                at++;
+                peeked = null;
+                peekedDataset = null;
             }
         }
 
@@ -286,6 +467,10 @@ internal sealed partial class BigQueryService
         {
             page?.Dispose();
             page = null;
+            rows = default;
+            hasRows = false;
+            peeked = null;
+            peekedDataset = null;
         }
     }
 }

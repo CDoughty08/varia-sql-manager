@@ -485,12 +485,26 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     /// pooled connection is recorded only for freeing a database.</summary>
     private sealed record Owner(string ConnectionId, bool Pooled, string? PrincipalId)
     {
+        private readonly Lock cleanupGate = new();
         private int opening;
         private int abandoned;
-        internal bool Own;
+        private int own;
+        private Task? rejectedCleanup;
+        internal bool Own { get => Volatile.Read(ref own) != 0; set => Volatile.Write(ref own, value ? 1 : 0); }
         internal bool Opening { get => Volatile.Read(ref opening) != 0; set => Volatile.Write(ref opening, value ? 1 : 0); }
         internal bool Abandoned { get => Volatile.Read(ref abandoned) != 0; set => Volatile.Write(ref abandoned, value ? 1 : 0); }
-        internal Task? RejectedCleanup;
+        internal Task? RejectedCleanup => Volatile.Read(ref rejectedCleanup);
+        internal Task GetOrStartRejectedCleanup(Func<Task> start)
+        {
+            if (Volatile.Read(ref rejectedCleanup) is { } existing) return existing;
+            lock (cleanupGate)
+            {
+                if (rejectedCleanup is { } locked) return locked;
+                var started = start();
+                Volatile.Write(ref rejectedCleanup, started);
+                return started;
+            }
+        }
     }
 
     /// <summary>Marks a connection made for a connection id under one of Varia's own program names (a pool's, Object
@@ -509,7 +523,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                 if (existing.ConnectionId != connectionId) throw new RequestException("AUTH_IDENTITY", ConnectionPrincipal.ChangedMessage);
                 // A plain factory can be promoted to an own-session role (isolated estimated plans), but its
                 // identity and the single state-change guard must keep the same Owner that Open marks as opening.
-                existing.Own |= own;
+                if (own) existing.Own = true;
                 return connection;
             }
             // Session recovery can authenticate again during a later command, outside the guarded Open above.
@@ -537,8 +551,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                     // Close waits for OpenAsync's completion, so calling it from that open's callback waits on itself.
                     // Refuse all commands first, remove its pool's unverified physical session, then close after unwinding.
                     SqlConnection.ClearPool(connection);
-                    owner.RejectedCleanup ??= CloseRejectedConnection(connection);
-                    _ = owner.RejectedCleanup.ContinueWith(static task => { _ = task.Exception; }, CancellationToken.None,
+                    var cleanup = owner.GetOrStartRejectedCleanup(() => CloseRejectedConnection(connection));
+                    _ = cleanup.ContinueWith(static task => { _ = task.Exception; }, CancellationToken.None,
                         TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
                     throw new RequestException("AUTH_IDENTITY", ConnectionPrincipal.ChangedMessage);
                 };
@@ -714,7 +728,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             ? await bigQuery.DiscoverDatasetsAsync(Read<BigQueryConnectOptions>(parameters, json), Token(context))
             : await DiscoverDatabasesAsync(ReadConnect(parameters, json), Token(context)),
         "connections.changePassword" => await ChangePasswordAsync(Read<ChangePasswordArgs>(parameters, json), Token(context)),
-        "connections.discover" => await discovery.DiscoverAsync(Read<DiscoveryArgs>(parameters, json)),
+        "connections.discover" => await discovery.DiscoverAsync(Read<DiscoveryArgs>(parameters, json), Token(context)),
         "connections.preview" => ConnectionSettings.Preview(ReadConnect(parameters, json)),
         "connections.disconnect" => await DisconnectAsync(Read<ConnectionArgs>(parameters, json)),
         "bigquery.account" => await bigQuery.AccountAsync(Read<BigQueryCredentialArgs>(parameters, json), Token(context)),
@@ -758,7 +772,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "results.rowBytes" => RowBytes(Read<ResultsRowBytesArgs>(parameters, json)),
         "results.view" => await ViewAsync(Read<ResultsViewArgs>(parameters, json), context),
         "results.viewClose" => CloseViews(Read<ResultsViewCloseArgs>(parameters, json)),
-        "results.identify" => await IdentifyAsync(Read<ResultsIdentifyArgs>(parameters, json), Token(context)),
+        "results.identify" => await IdentifyAsync(Read<ResultsIdentifyArgs>(parameters, json), context),
         "results.rowIds" => RowIds(Read<ResultsRowIdsArgs>(parameters, json)),
         "results.findRows" => await FindRowsAsync(Read<ResultsFindRowsArgs>(parameters, json), Token(context)),
         "results.diff" => await DiffAsync(Read<ResultsDiffArgs>(parameters, json), context),
@@ -2519,6 +2533,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                 unitBlocks = index?.ViewBlocks(order.Order, work);
                 return order;
             }, token, ProgressOf(context), set);
+            // Cancelled or already settled by a CANCEL/deadline: release working memory without mutating views or args.Replaces.
+            token.ThrowIfCancellationRequested();
+            if (context?.IsSettled == true) throw new OperationCanceledException();
         }
         // A packed result's rooms or extracts (a fused read) refused: the result released meanwhile, or low system memory,
         // answers as it would anywhere else.
@@ -2537,7 +2554,27 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         // A filtered view keeps only its rows' order (and a diff's, their running totals).
         var charged = 4L * built.Order.Length + ResultStore.ViewOverhead + (unitBlocks is null ? 0 : 8L * unitBlocks.Length);
         store.Return(set.Budget, working + kept - charged);
-        var view = store.AddView(set, built.Order, keys, built.Approximate, complete, charged, args.Replaces, rows, unitBlocks);
+        // Under a protocol request, keep args.Replaces and existing views alive until TrySettle wins so a late cancel or unsent
+        // response never destroys the grid's active views or leaks the new view's budget.
+        var view = store.AddView(set, built.Order, keys, built.Approximate, complete, charged,
+            replaces: context is null ? args.Replaces : null, rows, unitBlocks,
+            deferEviction: context is not null);
+        if (context is not null)
+        {
+            var settled = 0;
+            var evicted = 0;
+            context.BeforeSettle = () =>
+            {
+                if (Interlocked.Exchange(ref settled, 1) == 0)
+                    evicted = store.CommitView(args.ResultId, view.ViewId, args.Replaces);
+            };
+            context.Committed = () => { if (evicted > 0) ReportMemory(); };
+            context.Unsent = context.Dropped = () =>
+            {
+                if (Interlocked.Exchange(ref settled, 1) == 0 && store.CloseViews(args.ResultId, [view.ViewId]) > 0)
+                    ReportMemory();
+            };
+        }
         return new ResultsViewResult(view.ViewId, view.Rows, rows, view.Complete, view.Approximate, args.Filters is null ? null : [.. built.Filters.Select(FilterResult)]);
     }
 
@@ -2651,7 +2688,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         // A packed result is read fused, never unpacked whole: in page order through a view far from its pages' (a sort),
         // each row placed at its view position (ResultSearcher.ByPages); in base order or near it, row by row.
         var stopped = ResultSearcher.Stopped(store, set, view);
-        var found = await LowMemoryAware(Task.Run(() => ResultSearcher.Search(set, pages, view, args.Text, args.FromRow, args.Backward, args.MaxMatches, token, stopped), token), ResultSearcher.TooLarge);
+        var found = await LowMemoryAware(Task.Run(() => ResultSearcher.Search(set, pages, view, args.Text, args.FromRow, args.Backward, args.MaxMatches, token, stopped, revision: revision), token), ResultSearcher.TooLarge);
         // A release can also come between FindView and the snapshot (which it empties): the search then answers no outcome.
         if (set.IsReleased) throw Unavailable(args.ResultId);
         // Switched to windowed under the search (and perhaps back): its pages were the older revision's.
@@ -2734,7 +2771,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             throw new RequestException("INVALID_PARAMS", "Distinct values need a result, a column and views of that result.");
         var set = Stored(store.Find(args.ResultId) ?? throw Unavailable(args.ResultId));
         // A BigQuery value list is already grouped (SqlService.BigQueryViews.cs).
-        if (set.ValueList is { } valueList) return ValueListSnapshot(set, valueList, args);
+        if (set.ValueList is { } valueList) return ValueListSnapshot(set, valueList, args, context);
         if (!Shown(set, args.Column))
             throw new RequestException("INVALID_PARAMS", "The column is not one of the result's.");
         var view = args.ViewId is { } viewId ? FindView(args.ResultId, viewId) : null;
@@ -2757,6 +2794,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             if ((view is not null && !store.HasView(view)) || (keptView is not null && !store.HasView(keptView))) throw ViewClosed();
             // Cancelled once built: nobody waits for it, so it is not kept.
             token.ThrowIfCancellationRequested();
+            if (context?.IsSettled == true) throw new OperationCanceledException();
         }
         catch
         {
@@ -2767,6 +2805,11 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         snapshot.Charged = ViewSorter.DistinctSnapshotBytes(snapshot.Distinct);
         store.Return(set.Budget, working - snapshot.Charged);
         store.AddSnapshot(snapshot);
+        if (context is not null)
+        {
+            var id = snapshot.SnapshotId;
+            context.Unsent = context.Dropped = () => { if (store.CloseSnapshots(args.ResultId, [id]) > 0) ReportMemory(); };
+        }
         var (ticked, nullTicked) = snapshot.Ticks;
         return new ResultsDistinctResult(snapshot.SnapshotId, snapshot.Rows, snapshot.Complete, snapshot.Nulls, snapshot.Distinct, snapshot.Approximate, ticked, nullTicked);
     }
@@ -2831,8 +2874,9 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
 
     /// <summary>results.identify: hashes each row's identity (RowIdentity) off the frame loop, charging the check's working
     /// memory and then the identities to the result's query budget; replaces the result's identities.</summary>
-    private async Task<ResultsIdentifyResult> IdentifyAsync(ResultsIdentifyArgs args, CancellationToken token)
+    private async Task<ResultsIdentifyResult> IdentifyAsync(ResultsIdentifyArgs args, RequestContext? context)
     {
+        var token = Token(context);
         var by = args.By switch { "auto" => IdentityBy.Auto, "column" => IdentityBy.Column, "row" => IdentityBy.Row, _ => (IdentityBy?)null };
         if (args.ResultId == 0 || by is null || (by == IdentityBy.Column) != args.Column.HasValue)
             throw new RequestException("INVALID_PARAMS", "Rows are told apart by auto, column (with a column) or row.");
@@ -2853,14 +2897,43 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         if (!store.TryReserveWork(set.Budget, working + kept))
             throw TooLarge(RowIdentity.TooLarge);
         (int Column, bool Unique, bool Approximate, long[] Ids) built;
-        try { built = await LowMemoryAware(UntilReleased(work => RowIdentity.Build(set, pages, by.Value, args.Column ?? -1, work), token, set), RowIdentity.TooLarge); }
+        try
+        {
+            built = await LowMemoryAware(UntilReleased(work => RowIdentity.Build(set, pages, by.Value, args.Column ?? -1, work), token, set), RowIdentity.TooLarge);
+            if (set.IsReleased) throw Unavailable(args.ResultId);
+            if (set.IsRemote) throw RemoteRefused();
+            token.ThrowIfCancellationRequested();
+            if (context?.IsSettled == true) throw new OperationCanceledException();
+        }
         catch
         {
             store.Return(set.Budget, working + kept);
             throw;
         }
         store.Return(set.Budget, working);
-        store.SetIdentity(new ResultIdentity(set, built.Column, built.Unique, built.Approximate, built.Ids, kept));
+        var identity = new ResultIdentity(set, built.Column, built.Unique, built.Approximate, built.Ids, kept);
+        if (context is null)
+        {
+            store.SetIdentity(identity);
+        }
+        else
+        {
+            var settled = 0;
+            context.BeforeSettle = () =>
+            {
+                if (Interlocked.Exchange(ref settled, 1) == 0)
+                    store.SetIdentity(identity);
+            };
+            context.Committed = ReportMemory;
+            context.Unsent = context.Dropped = () =>
+            {
+                if (Interlocked.Exchange(ref settled, 1) == 0)
+                {
+                    store.Return(set.Budget, kept);
+                    ReportMemory();
+                }
+            };
+        }
         return new ResultsIdentifyResult(built.Column, built.Unique, built.Approximate, built.Ids.LongLength);
     }
 

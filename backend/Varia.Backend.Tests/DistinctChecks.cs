@@ -198,6 +198,68 @@ internal static class DistinctChecks
         check(bit.Nulls == 0 && bit.Ticks == (1, true) && bit.Freeze() is { Op: FilterOp.In, Rows: [0], Nulls: false }, "a column without NULL keeps no NULL");
         var all = Snapshot(set, 3);
         check(all.Freeze() is { Op: FilterOp.NotIn, Rows: [], Nulls: false } && Kept(set, all).Length == 6, "every value and NULL ticked drops nothing");
+
+        // C2: A snapshot built over a filtered view (a subset of a finished set) always freezes as FilterOp.In so clearing the
+        // other filter never reveals unseen values or unseen NULLs regardless of how many visible values stayed ticked.
+        var multi = Fill(store, [new("a", "varchar", "text", Collation: Bin2), new("b", "int", "text")],
+        [
+            ["X", "1"],
+            ["Y", "1"],
+            ["W", "1"],
+            ["Z", "2"],
+            [null, "2"]
+        ]);
+        var colB1 = store.AddView(multi, [0, 1, 2], [], false, true, 0, null);
+        // Unticking 1 of 3 visible values leaves 2 > 1 ticked; scoped must still freeze as In(['X', 'Y'], nulls: false).
+        var scopedTwo = Snapshot(multi, 0, colB1);
+        scopedTwo.Tick(false, [0], false, null, null, CancellationToken.None); // value order: W=0, X=1, Y=2
+        var frozenTwo = scopedTwo.Freeze();
+        var keptTwo = Kept(multi, scopedTwo);
+        check(frozenTwo is { Op: FilterOp.In, Rows: [0, 1], Nulls: false } && keptTwo.SequenceEqual([0, 1]),
+            "a scoped snapshot over a filtered view freezes as In even when most visible values stay ticked, keeping unseen values and NULL excluded");
+        // Unticking 2 of 3 visible values freezes with the exact same polarity (In(['X'], nulls: false)).
+        var scopedOne = Snapshot(multi, 0, colB1);
+        scopedOne.Tick(false, [0, 2], false, null, null, CancellationToken.None);
+        var frozenOne = scopedOne.Freeze();
+        check(frozenOne is { Op: FilterOp.In, Rows: [0], Nulls: false } && Kept(multi, scopedOne).SequenceEqual([0]),
+            "a scoped snapshot leaving one visible value ticked also freezes as In");
+        // A scoped view that includes a NULL honors NULL's tick explicitly without flipping to NotIn.
+        var withNull = Fill(store, [new("a_null", "varchar", "text", Collation: Bin2), new("b", "int", "text")],
+        [
+            ["X", "1"],
+            ["Y", "1"],
+            ["W", "1"],
+            [null, "1"],
+            ["Z", "2"]
+        ]);
+        var colB1Null = store.AddView(withNull, [0, 1, 2, 3], [], false, true, 0, null);
+        var scopedKeepNull = Snapshot(withNull, 0, colB1Null);
+        scopedKeepNull.Tick(false, [0], false, null, null, CancellationToken.None); // untick W, keep X, Y, NULL
+        check(scopedKeepNull.Freeze() is { Op: FilterOp.In, Rows: [0, 1], Nulls: true } && Kept(withNull, scopedKeepNull).SequenceEqual([0, 1, 3]),
+            "a scoped snapshot keeping NULL freezes as In with Nulls=true and still excludes unseen values");
+        var scopedDropNull = Snapshot(withNull, 0, colB1Null);
+        scopedDropNull.Tick(false, [0], false, null, false, CancellationToken.None); // untick W and NULL
+        check(scopedDropNull.Freeze() is { Op: FilterOp.In, Rows: [0, 1], Nulls: false } && Kept(withNull, scopedDropNull).SequenceEqual([0, 1]),
+            "a scoped snapshot clearing NULL freezes as In with Nulls=false");
+        // An unfiltered sorted-only view of a complete set sees every row (not scoped) and keeps the NotIn optimization.
+        var sortedOnly = store.AddView(multi, [4, 3, 2, 1, 0], [new ViewKey(0, true, SortMode.Value)], false, true, 0, null);
+        var fullSorted = Snapshot(multi, 0, sortedOnly);
+        fullSorted.Tick(false, [0], false, null, null, CancellationToken.None); // untick W out of W, X, Y, Z
+        check(fullSorted.Freeze() is { Op: FilterOp.NotIn, Rows: [2], Nulls: false } && Kept(multi, fullSorted).SequenceEqual([0, 1, 3, 4]),
+            "a sorted-only view of a finished set is not scoped and keeps the NotIn optimization");
+        // Streaming (!Complete) over a scoped view still freezes as NotIn so rows arriving later stay shown.
+        var streaming = Fill(store, [new("a_stream", "varchar", "text", Collation: Bin2), new("b", "int", "text")],
+        [
+            ["X", "1"],
+            ["Y", "1"],
+            ["W", "1"],
+            ["Z", "2"]
+        ], complete: false);
+        var streamScoped = store.AddView(streaming, [0, 1, 2], [], false, false, 0, null);
+        var streamSnap = Snapshot(streaming, 0, streamScoped);
+        streamSnap.Tick(false, [0], false, null, null, CancellationToken.None);
+        check(!streamSnap.Complete && streamSnap.Freeze() is { Op: FilterOp.NotIn, Rows: [2], Nulls: false },
+            "a scoped snapshot of a streaming set still freezes as NotIn so newly arriving values stay shown");
     }
 
     /// <summary>No cap: every value of a column with more of them than an In filter holds lists, ticks and filters.</summary>

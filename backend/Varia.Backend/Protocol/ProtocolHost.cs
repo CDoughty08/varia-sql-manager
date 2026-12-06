@@ -67,9 +67,14 @@ internal sealed class ProtocolHost
     private readonly ConcurrentDictionary<Task, byte> work = new();
     private readonly SemaphoreSlim metadataSlots;
     private readonly SemaphoreSlim resultSlots;
+    private const int LifecycleRunning = 0;
+    private const int LifecycleShuttingDown = 1;
+    private const int LifecycleFatal = 2;
     private IRequestDispatcher? dispatcher;
     private int responseLimit = ProtocolLimits.ResponseBody;
     private int exitCode = -1;
+    private int lifecycle = LifecycleRunning;
+    private readonly TaskCompletionSource<int> completed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int helloState;
     private bool helloSent;
 
@@ -77,7 +82,7 @@ internal sealed class ProtocolHost
     {
         this.options = options ?? new HostOptions();
         reader = new FrameReader(input, FrameDirection.ToBackend, ProtocolLimits.RequestBody);
-        outbound = new Outbound(output, () => Terminate(0));
+        outbound = new Outbound(output, () => _ = Shutdown());
         this.createDispatcher = createDispatcher;
         this.json = json;
         metadataSlots = new SemaphoreSlim(this.options.MetadataSlots);
@@ -103,7 +108,7 @@ internal sealed class ProtocolHost
             if (Hello(first.Value.Body) is { } refused) return refused;
             while (reader.Read() is { } frame)
             {
-                if (Volatile.Read(ref exitCode) >= 0) break;
+                if (Volatile.Read(ref exitCode) >= 0 || Volatile.Read(ref lifecycle) != LifecycleRunning) break;
                 if (Handle(frame) is { } fatal) return fatal;
             }
         }
@@ -134,14 +139,15 @@ internal sealed class ProtocolHost
         if (hello.TryGetProperty("maxFrameBytes", out var maxFrame) && maxFrame.TryGetInt32(out var mainLimit) && mainLimit > 0)
             responseLimit = Math.Min(ProtocolLimits.ResponseBody, mainLimit);
         // SqlService (and the SQL client stack) starts only once main has proven it speaks this protocol.
-        dispatcher = createDispatcher();
-        var budget = dispatcher.ResultBudget;
+        var created = createDispatcher();
+        Volatile.Write(ref dispatcher, created);
+        var budget = created.ResultBudget;
         var reply = new
         {
             Version = ProtocolLimits.Version, Generation = generation, Pid = Environment.ProcessId,
             Runtime = RuntimeInformation.FrameworkDescription, Platform = RuntimeInformation.OSDescription,
             SqlClientVersion = typeof(SqlConnection).Assembly.GetName().Version?.ToString() ?? "",
-            MaxFrameBytes = ProtocolLimits.RequestBody, ResultBudget = new { budget.GlobalBytes, budget.QueryBytes }, Methods = dispatcher.Methods
+            MaxFrameBytes = ProtocolLimits.RequestBody, ResultBudget = new { budget.GlobalBytes, budget.QueryBytes }, Methods = created.Methods
         };
         outbound.Control(JsonBridge.EncodeFrame(FrameKind.Hello, 0, 0, reply, json, ProtocolLimits.ResponseBody, out _)!);
         Volatile.Write(ref helloSent, true);
@@ -279,7 +285,18 @@ internal sealed class ProtocolHost
                 throw;
             }
             // A CANCEL or the deadline answered first: the result is dropped, so what it stored for main goes too.
-            if (context.TrySettle()) Respond(answer, context.IsStream, sensitiveResponse);
+            bool won;
+            try { won = context.TrySettle(context.BeforeSettle); }
+            catch
+            {
+                if (sensitiveResponse) CryptographicOperations.ZeroMemory(answer);
+                throw;
+            }
+            if (won)
+            {
+                context.Committed?.Invoke();
+                Respond(answer, context.IsStream, sensitiveResponse);
+            }
             else
             {
                 if (sensitiveResponse) CryptographicOperations.ZeroMemory(answer);
@@ -337,22 +354,124 @@ internal sealed class ProtocolHost
             if (frame is null) throw new RequestException("RESPONSE_TOO_LARGE", "The backend result is too large to return (limit 16 MB).");
             return frame;
         }
-        var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(result, json);
-        var initialCapacity = Math.Min(responseLimit + 4096, checked(jsonBytes.Length * 2 + 1024));
-        var buffer = new ArrayBufferWriter<byte>(initialCapacity);
-        try
+        // Sensitive responses serialize and frame through pooled buffers that zero their entire backing array on every
+        // growth and on disposal before returning to ArrayPool<byte>.Shared, avoiding unpooled intermediate copies while
+        // preserving secret zeroing (docs/architecture.md).
+        var writerOptions = new JsonWriterOptions { Encoder = json.Encoder, Indented = json.WriteIndented, MaxDepth = json.MaxDepth };
+        using var jsonBuffer = new ZeroingBufferWriter(4096);
+        using (var jsonWriter = new Utf8JsonWriter(jsonBuffer, writerOptions))
+            JsonSerializer.Serialize(jsonWriter, result, json);
+        var estimatedFrameBytes = (int)Math.Min((long)responseLimit + FrameHeader.Size + 4096, FrameHeader.Size + Math.Max(64L, (long)jsonBuffer.WrittenCount + 16));
+        using var frameBuffer = new ZeroingBufferWriter(estimatedFrameBytes);
+        _ = frameBuffer.GetSpan(FrameHeader.Size);
+        frameBuffer.Advance(FrameHeader.Size);
+        var writer = new MsgPackWriter(frameBuffer);
+        writer.WriteMapHeader(1);
+        writer.WriteString("result");
+        JsonBridge.FromJson(jsonBuffer.WrittenMemory, writer, depth: 1);
+        var bodyLength = frameBuffer.WrittenCount - FrameHeader.Size;
+        if (bodyLength > responseLimit) throw new RequestException("RESPONSE_TOO_LARGE", "The backend result is too large to return (limit 16 MB).");
+        new FrameHeader(FrameKind.Response, (uint)bodyLength, id, 0).Write(frameBuffer.MutableWrittenSpan);
+        var encoded = GC.AllocateUninitializedArray<byte>(frameBuffer.WrittenCount);
+        frameBuffer.WrittenSpan.CopyTo(encoded);
+        return encoded;
+    }
+
+    /// <summary>Pooled <see cref="IBufferWriter{T}"/> for sensitive frames: zeroes the entire backing array with
+    /// <see cref="CryptographicOperations.ZeroMemory"/> on every growth and on disposal before returning it to the pool.</summary>
+    internal sealed class ZeroingBufferWriter : IBufferWriter<byte>, IDisposable
+    {
+        private readonly ArrayPool<byte> pool;
+        private byte[]? buffer;
+        private int written;
+        private bool disposed;
+
+        public ZeroingBufferWriter(int initialCapacity = 4096, ArrayPool<byte>? pool = null)
         {
-            var writer = new MsgPackWriter(buffer);
-            writer.WriteMapHeader(1);
-            writer.WriteString("result");
-            JsonBridge.FromJson(jsonBytes, writer, depth: 1);
-            if (buffer.WrittenCount > responseLimit) throw new RequestException("RESPONSE_TOO_LARGE", "The backend result is too large to return (limit 16 MB).");
-            return Frames.Encode(FrameKind.Response, id, 0, buffer.WrittenSpan);
+            if (initialCapacity < 0) throw new ArgumentOutOfRangeException(nameof(initialCapacity));
+            this.pool = pool ?? ArrayPool<byte>.Shared;
+            if (initialCapacity > 0) buffer = this.pool.Rent(initialCapacity);
         }
-        finally
+
+        public int WrittenCount => written;
+        public ReadOnlyMemory<byte> WrittenMemory
         {
-            CryptographicOperations.ZeroMemory(jsonBytes);
-            CryptographicOperations.ZeroMemory(MemoryMarshal.AsMemory(buffer.WrittenMemory).Span);
+            get
+            {
+                ObjectDisposedException.ThrowIf(disposed, this);
+                return buffer is null ? ReadOnlyMemory<byte>.Empty : buffer.AsMemory(0, written);
+            }
+        }
+        public ReadOnlySpan<byte> WrittenSpan
+        {
+            get
+            {
+                ObjectDisposedException.ThrowIf(disposed, this);
+                return buffer is null ? ReadOnlySpan<byte>.Empty : buffer.AsSpan(0, written);
+            }
+        }
+        public Span<byte> MutableWrittenSpan
+        {
+            get
+            {
+                ObjectDisposedException.ThrowIf(disposed, this);
+                return buffer is null ? Span<byte>.Empty : buffer.AsSpan(0, written);
+            }
+        }
+
+        public void Advance(int count)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (count < 0) throw new ArgumentOutOfRangeException(nameof(count));
+            if (count == 0) return;
+            if (buffer is null || count > buffer.Length - written) throw new InvalidOperationException("Cannot advance past the end of the buffer.");
+            written += count;
+        }
+
+        public Memory<byte> GetMemory(int sizeHint = 0)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            EnsureCapacity(sizeHint);
+            return buffer.AsMemory(written);
+        }
+
+        public Span<byte> GetSpan(int sizeHint = 0)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            EnsureCapacity(sizeHint);
+            return buffer.AsSpan(written);
+        }
+
+        private void EnsureCapacity(int sizeHint)
+        {
+            if (sizeHint < 0) throw new ArgumentOutOfRangeException(nameof(sizeHint));
+            if (sizeHint == 0) sizeHint = 1;
+            if (buffer is not null && buffer.Length - written >= sizeHint) return;
+            var required = checked(written + sizeHint);
+            var currentLength = buffer?.Length ?? 0;
+            var doubled = currentLength <= Array.MaxLength / 2 ? currentLength * 2 : Array.MaxLength;
+            var nextSize = currentLength == 0 ? Math.Max(256, required) : Math.Max(required, doubled);
+            var next = pool.Rent(nextSize);
+            if (buffer is not null)
+            {
+                if (written > 0) buffer.AsSpan(0, written).CopyTo(next);
+                CryptographicOperations.ZeroMemory(buffer);
+                pool.Return(buffer);
+            }
+            buffer = next;
+        }
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            if (buffer is not null)
+            {
+                CryptographicOperations.ZeroMemory(buffer);
+                pool.Return(buffer);
+                buffer = null;
+            }
+            written = 0;
         }
     }
 
@@ -428,52 +547,65 @@ internal sealed class ProtocolHost
 
     private bool Event(uint id, object value, bool droppable)
     {
-        if (Volatile.Read(ref exitCode) >= 0) return false;
+        if (Volatile.Read(ref exitCode) >= 0 || Volatile.Read(ref lifecycle) != LifecycleRunning) return false;
         var limit = droppable ? ProtocolLimits.EventBody : ProtocolLimits.EssentialEventBody;
         byte[]? frame;
         try { frame = JsonBridge.EncodeFrame(FrameKind.Event, id, 0, value, json, limit, out _); }
         catch (InvalidOperationException) { return false; }
         // Events are best effort and bounded at the source; the summary carries everything that matters.
-        if (frame is null || Volatile.Read(ref exitCode) >= 0) return false;
+        if (frame is null || Volatile.Read(ref exitCode) >= 0 || Volatile.Read(ref lifecycle) != LifecycleRunning) return false;
         return outbound.Control(frame, droppable);
     }
 
     private int Fatal(string code, string message, int exit, string? diagnostic, bool supported = false)
     {
-        if (diagnostic is not null) options.Diagnostic("varia-backend: " + diagnostic);
-        outbound.Control(Frames.Encode(FrameKind.GoAway, 0, 0, writer =>
+        if (Interlocked.CompareExchange(ref lifecycle, LifecycleFatal, LifecycleRunning) != LifecycleRunning)
+            return completed.Task.GetAwaiter().GetResult();
+        try
         {
-            writer.WriteMapHeader(supported ? 3 : 2);
-            writer.WriteString("code");
-            writer.WriteString(code);
-            writer.WriteString("message");
-            writer.WriteString(message);
-            if (supported)
+            if (diagnostic is not null) options.Diagnostic("varia-backend: " + diagnostic);
+            outbound.Control(Frames.Encode(FrameKind.GoAway, 0, 0, writer =>
             {
-                writer.WriteString("versions");
-                writer.WriteArrayHeader(2);
-                writer.WriteInt64(ProtocolLimits.Version);
-                writer.WriteInt64(ProtocolLimits.Version);
-            }
-        }));
-        return Terminate(exit);
+                writer.WriteMapHeader(supported ? 3 : 2);
+                writer.WriteString("code");
+                writer.WriteString(code);
+                writer.WriteString("message");
+                writer.WriteString(message);
+                if (supported)
+                {
+                    writer.WriteString("versions");
+                    writer.WriteArrayHeader(2);
+                    writer.WriteInt64(ProtocolLimits.Version);
+                    writer.WriteInt64(ProtocolLimits.Version);
+                }
+            }));
+            return Terminate(exit);
+        }
+        finally { completed.TrySetResult(Math.Max(0, Volatile.Read(ref exitCode))); }
     }
 
-    /// <summary>stdin ended: main closed the pipe or exited. Cancel everything, give work a moment to stop, wait (bounded) for work
-    /// that must not end half done, and end every session (open transactions roll back when their connections close).</summary>
+    /// <summary>stdin ended or stdout broke: main closed the pipe or exited. Cancel everything, give work a moment to stop,
+    /// wait (bounded) for work that must not end half done, and end every session (open transactions roll back when their
+    /// connections close).</summary>
     private int Shutdown()
     {
-        if (Volatile.Read(ref exitCode) >= 0) return exitCode;
-        try { dispatcher?.BeginShutdown(); } catch (Exception) { /* Best effort while exiting. */ }
-        foreach (var context in contexts.Values) context.Cancel(CancelReason.Shutdown, offThread: true);
-        try { dispatcher?.CancelAll(); } catch (Exception) { /* Best effort while exiting. */ }
-        try { Task.WaitAll([.. work.Keys], options.DrainTimeout); } catch (AggregateException) { }
-        // Main gives a generation with such work a longer grace (methodPolicies' drainMs) before it kills the process.
-        try { dispatcher?.DrainCommitted(); } catch (Exception) { /* Best effort while exiting. */ }
-        // Closing a session can wait on the network; main may already be gone, so never let that keep the process alive.
-        var disposed = Task.Run(() => dispatcher?.Dispose());
-        try { disposed.Wait(options.DrainTimeout); } catch (AggregateException) { /* Best effort while exiting. */ }
-        return Terminate(0);
+        if (Interlocked.CompareExchange(ref lifecycle, LifecycleShuttingDown, LifecycleRunning) != LifecycleRunning)
+            return completed.Task.GetAwaiter().GetResult();
+        try
+        {
+            var active = Volatile.Read(ref dispatcher);
+            try { active?.BeginShutdown(); } catch (Exception) { /* Best effort while exiting. */ }
+            foreach (var context in contexts.Values) context.Cancel(CancelReason.Shutdown, offThread: true);
+            try { active?.CancelAll(); } catch (Exception) { /* Best effort while exiting. */ }
+            try { Task.WaitAll([.. work.Keys], options.DrainTimeout); } catch (AggregateException) { }
+            // Main gives a generation with such work a longer grace (methodPolicies' drainMs) before it kills the process.
+            try { active?.DrainCommitted(); } catch (Exception) { /* Best effort while exiting. */ }
+            // Closing a session can wait on the network; main may already be gone, so never let that keep the process alive.
+            var disposed = Task.Run(() => active?.Dispose());
+            try { disposed.Wait(options.DrainTimeout); } catch (AggregateException) { /* Best effort while exiting. */ }
+            return Terminate(0);
+        }
+        finally { completed.TrySetResult(Math.Max(0, Volatile.Read(ref exitCode))); }
     }
 
     private int Terminate(int code)

@@ -1,8 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { mapBounded } from '../src/main/async-pool'
 import { RecoveryStore, recoveryDiscardSchema, recoveryTakeSchema, recoveryWriteSchema, retentionDays } from '../src/main/recovery-store'
+import { writePageRecovery } from '../src/main/recovery-write'
 import { SettingsStore } from '../src/main/settings-store'
 import { writeJsonAtomic } from '../src/main/json-file'
 import { SqlFileStore } from '../src/main/sql-files'
@@ -387,5 +389,132 @@ describe('registering a recovered query\'s file', () => {
     const listed = await new RecoveryStore(folder).list(3)
     expect(listed.some(entry => entry.id === v2Id)).toBe(true)
     expect(listed.some(entry => entry.id === badV2Id)).toBe(false)
+  })
+
+  it('preserves file path and baseline across reload reset, and skips writes once a replacement page commits or close is approved', async () => {
+    const store = new RecoveryStore(folder)
+    const sqlPath = join(directory, 'query.sql')
+    await writeFile(sqlPath, 'SELECT 1')
+    const oldFiles = new SqlFileStore()
+    const opened = await oldFiles.read(sqlPath)
+    let pageGeneration = 1
+    let pageFiles = oldFiles
+    let closeApproved = false
+    // Reload begins: resetRendererState replaces `files`, while `pageFiles` and `pageGeneration` stay on the outgoing page until `did-navigate`.
+    let resolveSettings!: (enabled: boolean) => void
+    const pendingSettings = new Promise<boolean>(done => { resolveSettings = done })
+    const item = query({ fileId: opened.id, text: 'SELECT 2' })
+    const duringReload = writePageRecovery(store, item, {
+      pageGeneration: () => pageGeneration,
+      pageFiles: () => pageFiles,
+      autoRecoverEnabled: () => pendingSettings,
+      closeApproved: () => closeApproved
+    })
+    resolveSettings(true)
+    expect(await duringReload).toBe(true)
+    await store.list(2)
+    const recovered = await store.take(item.id, 2)
+    expect(recovered.path).toBe(opened.path)
+    expect(recovered.fileSha256).toMatch(/^[0-9a-f]{64}$/)
+
+    // Replacement page commits (`did-navigate`) while settings.load() is still pending -> stale write is dropped and creates no orphan.
+    let resolveStale!: (enabled: boolean) => void
+    const staleItem = query({ fileId: opened.id, text: 'SELECT 3' })
+    const staleWrite = writePageRecovery(store, staleItem, {
+      pageGeneration: () => pageGeneration,
+      pageFiles: () => pageFiles,
+      autoRecoverEnabled: () => new Promise<boolean>(done => { resolveStale = done }),
+      closeApproved: () => closeApproved
+    })
+    pageGeneration = 2
+    pageFiles = new SqlFileStore()
+    resolveStale(true)
+    expect(await staleWrite).toBe(false)
+    expect(await records()).not.toContain(`${staleItem.id}.json`)
+
+    // Close approved while settings.load() is pending -> write is skipped.
+    let resolveClosing!: (enabled: boolean) => void
+    const closingItem = query({ text: 'SELECT 4' })
+    const closingWrite = writePageRecovery(store, closingItem, {
+      pageGeneration: () => pageGeneration,
+      pageFiles: () => pageFiles,
+      autoRecoverEnabled: () => new Promise<boolean>(done => { resolveClosing = done }),
+      closeApproved: () => closeApproved
+    })
+    closeApproved = true
+    resolveClosing(true)
+    expect(await closingWrite).toBe(false)
+    expect(await records()).not.toContain(`${closingItem.id}.json`)
+
+    // Wired in main: `did-navigate` advances `pageFiles` alongside `pageGeneration`, and `varia:recovery-write` uses `writePageRecovery` with `pageFiles`.
+    const main = await readFile(join(resolve('src'), 'main', 'index.ts'), 'utf8')
+    expect(main).toContain("contents.on('did-navigate', () => { pageGeneration = rendererGeneration; pageFiles = files })")
+    expect(main).toContain('await writePageRecovery(recovery, request, {')
+    expect(main).toContain('pageFiles: () => pageFiles,')
+  })
+
+  it('lists, extracts job keys, and purges 64 records in parallel while preserving sort order and skipping invalid records', async () => {
+    let clock = Date.parse('2026-11-10T00:00:00.000Z')
+    const writer = new RecoveryStore(folder, { now: () => new Date(clock += 1000) })
+    const ids: string[] = []
+    for (let index = 0; index < 60; index++) {
+      const id = randomUUID()
+      ids.push(id)
+      await writer.write(query({
+        id,
+        name: `Query${String(index).padStart(2, '0')}.sql`,
+        text: `SELECT ${index}`,
+        ...(index % 10 === 0 ? { jobKey: randomUUID() } : {})
+      }), 1)
+    }
+    // Add a corrupt record alongside valid ones.
+    const badId = randomUUID()
+    await writeFile(join(folder, `${badId}.json`), '{ not valid json')
+
+    const reader = new RecoveryStore(folder, { now: () => new Date(Date.now() + 10 * 24 * 60 * 60 * 1000) })
+    const listed = await reader.list(2)
+    expect(listed).toHaveLength(60)
+    // Newest savedAt first (descending index order).
+    expect(listed.map(entry => entry.name)).toEqual(Array.from({ length: 60 }, (_, index) => `Query${String(59 - index).padStart(2, '0')}.sql`))
+    expect(await reader.jobKeys()).toHaveLength(6)
+    // Corrupt file was quarantined rather than offered.
+    expect((await records()).some(name => name.startsWith(`${badId}.json.invalid-`))).toBe(true)
+
+    // Subsequent purge removes all expired files concurrently.
+    await reader.purge(Promise.resolve(7))
+    expect(await records()).toEqual([])
+  })
+
+  it('drains all in-flight mapBounded workers and stops claiming new items before rejecting on error', async () => {
+    const claimed: number[] = []
+    let releaseSlow!: () => void
+    let slowSettled = false
+    let rejected = false
+    const run = mapBounded([0, 1, 2, 3, 4, 5], 2, async item => {
+      claimed.push(item)
+      if (item === 0) {
+        await new Promise<void>(resolve => { releaseSlow = resolve })
+        slowSettled = true
+        return 'slow-ok'
+      }
+      if (item === 1) throw new Error('boom-1')
+      return `item-${item}`
+    })
+    const handled = run.catch(error => { rejected = true; return error })
+    // Let worker 1 fail while worker 0 is still blocked on releaseSlow.
+    await vi.waitFor(() => expect(claimed).toEqual([0, 1]))
+    await new Promise<void>(resolve => setImmediate(resolve))
+    // Neither has mapBounded rejected early nor have items 2..5 been claimed.
+    expect(rejected).toBe(false)
+    expect(slowSettled).toBe(false)
+    expect(claimed).toEqual([0, 1])
+    // Once worker 0 settles, mapBounded rejects with worker 1's error and still never claims 2..5.
+    releaseSlow()
+    const error = await handled
+    expect(slowSettled).toBe(true)
+    expect(rejected).toBe(true)
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toBe('boom-1')
+    expect(claimed).toEqual([0, 1])
   })
 })

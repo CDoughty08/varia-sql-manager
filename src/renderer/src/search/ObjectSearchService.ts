@@ -309,10 +309,19 @@ export function revealPaths(hit: ObjectSearchHit, grouped = false): RevealPath[]
   const under = (folder: FolderId): RevealPath[] => belows.map(below => [...folderChain(server, folder), { type: 'object', object: database }, ...below, { type: 'object', object: target }])
   return systemDatabases.has(name.toLowerCase()) ? [...under('systemDatabases'), ...under('databases')] : [...under('databases'), ...under('systemDatabases')]
 }
+const hitKeyCache = new WeakMap<ObjectSearchHit, string>()
+const keyPart = (value: string | undefined): string => value === undefined ? '\u0001' : value
 /** The hit's identity across answers: its object, folder, and subtype (e.g. category class), as the list keys its rows. */
-export const hitKey = (hit: ObjectSearchHit): string => JSON.stringify([hit.object, hit.folder, hit.subtype ?? null])
+export function hitKey(hit: ObjectSearchHit): string {
+  const cached = hitKeyCache.get(hit)
+  if (cached !== undefined) return cached
+  const o = hit.object, p = o.parent
+  const key = `${o.kind}\u0000${keyPart(o.database)}\u0000${keyPart(o.schema)}\u0000${keyPart(o.name)}\u0000${p ? `${p.kind}\u0000${p.schema}\u0000${p.name}` : '\u0001'}\u0000${keyPart(o.ssisFolder)}\u0000${keyPart(o.ssisProject)}\u0000${keyPart(o.project)}\u0000${keyPart(o.dataset)}\u0000${keyPart(o.table)}\u0000${keyPart(hit.folder)}\u0000${keyPart(hit.subtype)}`
+  hitKeyCache.set(hit, key)
+  return key
+}
 /** A hit's identity across servers: the same object may be on several. */
-export const serverHitKey = (connectionId: string, hit: ObjectSearchHit): string => JSON.stringify([connectionId, hit.object, hit.folder, hit.subtype ?? null])
+export const serverHitKey = (connectionId: string, hit: ObjectSearchHit): string => `${connectionId}\u0000${hitKey(hit)}`
 
 /** An All servers search's groups: each server's answer with where its hits start in the merged result. */
 export interface ServerGroup extends ServerAnswer { readonly start: number; readonly hits: readonly ObjectSearchHit[] }
@@ -993,14 +1002,18 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     if (next !== previous) this.publish(next === undefined ? rest : { ...rest, paneSize: next })
   }
 
+  private clearTyping(id: string): void {
+    const pending = this.typing.get(id)
+    if (pending !== undefined) this.timers.clearTimeout(pending)
+    this.typing.delete(id)
+  }
+
   /** Changes what a tab asks; text changes search after a short pause, option changes at once. */
   setQuery(id: string, patch: Partial<SearchQueryState>): void {
     const document = this.getSnapshot().documents[id]
     if (!document) return
     this.putDocument({ ...document, ...patch })
-    const pending = this.typing.get(id)
-    if (pending !== undefined) this.timers.clearTimeout(pending)
-    this.typing.delete(id)
+    this.clearTyping(id)
     if (patch.text !== undefined && patch.text.trim()) this.typing.set(id, this.timers.setTimeout(() => { this.typing.delete(id); void this.search(id) }, objectSearchLimits.typingMs))
     else void this.search(id)
   }
@@ -1009,6 +1022,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
   setConnection(id: string, connectionId: string): void {
     const document = this.getSnapshot().documents[id]
     if (!document || (document.connectionId === connectionId && !document.allServers) || !live(this.o.connections.get(connectionId))) return
+    this.clearTyping(id)
     this.cancelSearch(document)
     const { database: _database, project: _project, dataset: _dataset, ...query } = this.query(document)
     this.putDocument({ id, connectionId, ...query })
@@ -1024,6 +1038,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
   setAllServers(id: string): void {
     const document = this.getSnapshot().documents[id]
     if (!document || document.allServers || id === explorerSearchId) return
+    this.clearTyping(id)
     this.cancelSearch(document)
     const { database: _database, project: _project, dataset: _dataset, ...query } = this.query(document)
     this.putDocument({ id, connectionId: document.connectionId, ...query, allServers: true })
@@ -1096,6 +1111,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
 
   /** Runs a tab's search now; a search still on its way is cancelled. Settles once the hot phase has answered. */
   search(id: string): Promise<void> {
+    this.clearTyping(id)
     const document = this.getSnapshot().documents[id]
     if (!document || this.disposed) return Promise.resolve()
     this.cancelSearch(document)
@@ -1133,7 +1149,13 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
       }
       else if (result.code !== 'CANCELLED') this.putDocument({ ...rest, error: result.error })
       else this.putDocument(rest)
-    }, onUnexpectedError)
+    }, error => {
+      onUnexpectedError(error)
+      const current = this.getSnapshot().documents[id]
+      if (this.disposed || current?.requestId !== requestId || current.connectionId !== document.connectionId) return
+      const { requestId: _done, ...rest } = current
+      this.putDocument({ ...rest, error: error instanceof Error ? error.message : String(error) })
+    })
   }
 
   /**
@@ -1359,7 +1381,14 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
         : result.code === 'CANCELLED' ? null : { connectionId, label, error: result.error })
       this.land(id, fanout)
       if (cold) this.startColdSearch(id, connectionId, cold.searchId, requestId)
-    }, onUnexpectedError)
+    }, error => {
+      onUnexpectedError(error)
+      if (this.disposed || this.fanouts.get(id) !== fanout || fanout.requests.get(connectionId) !== requestId) return
+      fanout.requests.delete(connectionId)
+      const label = fanout.order.find(server => server.connectionId === connectionId)?.label ?? connectionId
+      fanout.answers.set(connectionId, { connectionId, label, error: error instanceof Error ? error.message : String(error) })
+      this.land(id, fanout)
+    })
   }
 
   /**

@@ -1,7 +1,20 @@
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+const jsonWrites = vi.hoisted(() => ({ count: 0, active: 0 }))
+vi.mock('../src/main/json-file', async original => {
+  const actual = await original<typeof import('../src/main/json-file')>()
+  return {
+    ...actual,
+    writeJsonAtomic: async (...args: Parameters<typeof actual.writeJsonAtomic>) => {
+      jsonWrites.count++
+      jsonWrites.active++
+      try { return await actual.writeJsonAtomic(...args) }
+      finally { jsonWrites.active-- }
+    }
+  }
+})
 import { JobRecordStore, noteJobConnection, profileDeleteJobs, type JobEventInput } from '../src/main/job-records'
 import type { JobRecord } from '../src/shared/bigquery/jobs'
 import { jobLimits, jobRecordsFileSchema, queryAttachParamsSchema } from '../src/shared/bigquery/jobs'
@@ -319,5 +332,51 @@ describe('BigQuery job records (WorkbenchSession/jobs.json)', () => {
     expect(connections.get('job_long')).toBe('bq-a')
     expect(connections.get('job_4')).toBe('bq-b')
     expect(connections.size).toBeLessThanOrEqual(3)
+  })
+
+  it('does not resurrect records dropped before load() finishes, while preserving records added after the drop', async () => {
+    const directory = await folder()
+    const seed = new JobRecordStore(directory)
+    await seed.load()
+    seed.record(keyA, job('varia_old_a1', 'running'))
+    seed.record(keyA, job('varia_old_a2', 'done'))
+    seed.record(keyB, job('varia_old_b1', 'running'))
+    seed.record(keyB, job('varia_old_b2', 'running'))
+    await seed.flush()
+
+    // Fresh store: drop(keyA), record a new job on keyA, predicate-drop on keyB, and dropJobs(['varia_old_b2']) all before load().
+    const reloaded = new JobRecordStore(directory)
+    reloaded.drop(keyA)
+    reloaded.record(keyA, job('varia_new_a', 'running'))
+    reloaded.drop(keyB, record => record.jobId === 'varia_old_b1')
+    reloaded.dropJobs(['varia_old_b2'])
+    await reloaded.load()
+    await reloaded.flush()
+    expect(reloaded.list().map(record => record.jobId)).toEqual(['varia_new_a'])
+    expect((await onDisk(directory)).records.map(record => record.jobId)).toEqual(['varia_new_a'])
+
+    // Dropping before load() on a store with no new records still removes the disk record after flush().
+    const dropOnly = new JobRecordStore(directory)
+    dropOnly.drop(keyA)
+    await dropOnly.flush()
+    expect(dropOnly.list()).toEqual([])
+    expect((await onDisk(directory)).records).toEqual([])
+  })
+
+  it('performs a single write with no trailing disk write after flush() when record() precedes load()', async () => {
+    const directory = await folder()
+    const seed = new JobRecordStore(directory)
+    await seed.load()
+    seed.record(keyA, job('varia_old', 'running'))
+    await seed.flush()
+
+    jsonWrites.count = 0
+    jsonWrites.active = 0
+    const second = new JobRecordStore(directory)
+    second.record(keyB, job('varia_new', 'running'))
+    await second.flush()
+    expect(jsonWrites.active).toBe(0)
+    expect(jsonWrites.count).toBe(1)
+    expect((await onDisk(directory)).records.map(record => record.jobId).sort()).toEqual(['varia_new', 'varia_old'])
   })
 })

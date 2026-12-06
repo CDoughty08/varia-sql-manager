@@ -106,7 +106,21 @@ public static class UpdateFiles
             var security = folder.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
             using var identity = WindowsIdentity.GetCurrent();
             // What this user makes is owned by the user, or (elevated) by the token's owner, the Administrators group.
-            return security.GetOwner(typeof(SecurityIdentifier)) is SecurityIdentifier owner && (owner == identity.User || owner == identity.Owner) && security.AreAccessRulesProtected;
+            if (identity.User is null || security.GetOwner(typeof(SecurityIdentifier)) is not SecurityIdentifier owner || (owner != identity.User && owner != identity.Owner)) return false;
+            if (!security.AreAccessRulesProtected) return false;
+            var localSystem = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            var rules = security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier));
+            var hasAllow = false;
+            foreach (AuthorizationRule entry in rules)
+            {
+                if (entry is not FileSystemAccessRule rule || rule.IsInherited) return false;
+                if (rule.AccessControlType != AccessControlType.Allow) continue;
+                if (rule.IdentityReference is not SecurityIdentifier sid) return false;
+                if (sid != identity.User && (identity.Owner is null || sid != identity.Owner) && sid != localSystem && sid != administrators) return false;
+                hasAllow = true;
+            }
+            return hasAllow;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or System.Security.SecurityException) { return false; }
     }

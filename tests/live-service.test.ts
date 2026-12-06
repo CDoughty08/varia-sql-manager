@@ -489,25 +489,38 @@ describe('LiveService', () => {
     expect(fake.updates).toHaveLength(2)
   })
 
-  it('debounces settings changes into one update, and clears what a change drops', async () => {
+  it('flushes discrete probe changes immediately while debouncing interval-only changes, and clears what a change drops', async () => {
     makeService()
     const handle = service.open(spec(['debug.synthetic.table', 'debug.synthetic.status']), owner().value)
     const fake = client.last
     deliver(fake, opened(fake))
-    handle.setProbe('debug.synthetic.table', { sort: [{ column: 'value', descending: true }] })
-    vi.advanceTimersByTime(100)
+    // Interval-only changes debounce by settingsDebounceMs and coalesce into one update.
     handle.setProbe('debug.synthetic.status', { intervalMs: 3000 })
+    vi.advanceTimersByTime(100)
     handle.setProbe('debug.synthetic.table', { intervalMs: 5000 })
     vi.advanceTimersByTime(149)
     await settle()
     expect(fake.updates).toEqual([])
     vi.advanceTimersByTime(1)
     await settle()
-    expect(fake.updates).toEqual([{ probes: [{ probe: 'debug.synthetic.table', intervalMs: 5000, sort: [{ column: 'value', descending: true }] }, { probe: 'debug.synthetic.status', intervalMs: 3000 }] }])
-    handle.setProbe('debug.synthetic.table', { sort: undefined, intervalMs: undefined })
-    vi.advanceTimersByTime(150)
+    expect(fake.updates).toEqual([{ probes: [{ probe: 'debug.synthetic.table', intervalMs: 5000 }, { probe: 'debug.synthetic.status', intervalMs: 3000 }] }])
+    // Discrete user clicks (sort, view, filter, paused) notify listeners immediately and flush on microtask without waiting 150 ms.
+    let notified = 0
+    const off = handle.subscribe(() => { notified++ })
+    handle.setProbe('debug.synthetic.table', { sort: [{ column: 'value', descending: true }] })
+    expect(notified).toBe(1)
+    expect(handle.probeOptions('debug.synthetic.table')?.sort).toEqual([{ column: 'value', descending: true }])
     await settle()
-    expect(fake.updates.at(-1)).toEqual({ probes: [{ probe: 'debug.synthetic.table', intervalMs: 1000, clear: ['sort'] }] })
+    expect(fake.updates.at(-1)).toEqual({ probes: [{ probe: 'debug.synthetic.table', sort: [{ column: 'value', descending: true }] }] })
+    // Coalescing two discrete calls in the same turn produces one update without waiting for the debounce timer.
+    handle.setProbe('debug.synthetic.table', { view: 'running' })
+    handle.setProbe('debug.synthetic.table', { filter: { text: 'nightly' } })
+    await settle()
+    expect(fake.updates.at(-1)).toEqual({ probes: [{ probe: 'debug.synthetic.table', view: 'running', filter: { text: 'nightly' } }] })
+    off()
+    handle.setProbe('debug.synthetic.table', { sort: undefined, view: undefined, filter: undefined, intervalMs: undefined })
+    await settle()
+    expect(fake.updates.at(-1)).toEqual({ probes: [{ probe: 'debug.synthetic.table', intervalMs: 1000, clear: ['sort', 'view', 'filter'] }] })
     expect(handle.getSnapshot().probes['debug.synthetic.table'].intervalMs).toBe(1000)
     // Intervals are clamped to the probe's own minimum: below it is the minimum, which changes nothing here.
     handle.setProbe('debug.synthetic.status', { intervalMs: 500 })

@@ -207,6 +207,10 @@ describe('column filter', () => {
   it('lists the checklist actions by context, each with how many values it touches', () => {
     const labels = (o: Parameters<typeof checklistActions>[0]) => checklistActions(o).map(group => [group.label, group.actions.map(item => item.count === undefined ? item.label : `${item.label} ${item.count}`)])
     expect(labels({ selected: 1, matches: undefined, total: 36 })).toEqual([[undefined, ['Tick all 36', 'Untick all 36', 'Invert ticks']]])
+    expect(labels({ selected: 1, matches: 'pending', total: 36 })).toEqual([
+      ['Matches', ['Tick the matches', 'Tick only the matches', 'Untick the matches']],
+      ['Every value', ['Tick all 36', 'Untick all 36']]
+    ])
     expect(labels({ selected: 1, matches: 1, total: 36 })).toEqual([
       ['1 match', ['Tick the matches 1', 'Tick only the matches 1', 'Untick the matches 1']],
       ['Every value', ['Tick all 36', 'Untick all 36']]

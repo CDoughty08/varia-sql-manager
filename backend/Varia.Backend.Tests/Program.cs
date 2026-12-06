@@ -172,6 +172,12 @@ void Check(bool condition, string name)
 }
 // CI's live jobs (`--live-group k/n`) run only their share of the live suites (LiveGroups), and no offline checks: Check (ubuntu) runs those.
 // The BigQuery engine against the offline fake, reporting every failing check rather than the first (docs/bigquery.md).
+if (args is [BackendSafetyChecks.Argument])
+{
+    await BackendSafetyChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " backend safety checks.");
+    return;
+}
 if (args is ["--bigquery-checks"])
 {
     var failed = new System.Collections.Concurrent.ConcurrentQueue<string>();
@@ -990,7 +996,8 @@ if (liveGroup is null)
         ("MultiQueryBigQuery", () => MultiQueryBigQueryChecks.RunAsync(Check)),
         ("ResultCombiner", () => ResultCombinerChecks.RunAsync(Check)),
         ("IndexRebuilds", () => IndexRebuildsChecks.RunAsync(Check)),
-        ("IndexReloadTier", () => IndexReloadTierChecks.RunAsync(Check))
+        ("IndexReloadTier", () => IndexReloadTierChecks.RunAsync(Check)),
+        ("BackendSafety", () => BackendSafetyChecks.RunAsync(Check))
     ];
     var suiteNames = offlineSuites.Select(suite => suite.Name).ToArray();
     Check(suiteNames.Distinct().Count() == suiteNames.Length && OfflineSuites.Alone.All(suiteNames.Contains) && OfflineSuites.Weights.Keys.All(suiteNames.Contains)

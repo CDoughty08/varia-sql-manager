@@ -147,7 +147,7 @@ describe('result page access', () => {
       }
     }
     // Store is the search service's saved-index store (IndexStore), which holds no result.
-    expect([...receivers].sort()).toEqual(['DefinitionNames', 'IdentityMatches', 'Probes', 'Samples', 'Store', 'accounts', 'all', 'bigQuery', 'cache', 'matcher', 'service', 'store'])
+    expect([...receivers].sort()).toEqual(['IdentityMatches', 'Probes', 'Samples', 'Store', 'accounts', 'all', 'bigQuery', 'cache', 'matcher', 'service', 'store'])
     // SqlService's Stored is the only one that takes a set.
     const storedDeclaration = /\bStored\s*(?:<[^>]*>)?\s*\(\s*(?:this\s+|in\s+|ref\s+)?[\w.<>?\[\]]+\s+\w+\s*(?:=[^)]*)?\)/g
     expect(' private static ResultSetBuffer? Stored( ResultSetBuffer? set) => set;'.match(storedDeclaration)).toHaveLength(1)

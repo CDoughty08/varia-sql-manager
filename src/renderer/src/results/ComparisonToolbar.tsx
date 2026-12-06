@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from 'react'
 import type { DiffKindName, DiffLayout } from '../../../shared/contracts'
 import Icon from '../Icon'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
+import { isElement } from '../core/focus'
 import { observeResize } from '../core/windows'
-import { fitFold } from './ResultsToolbar'
 import MatchMenu from './MatchMenu'
 import { chipKinds, fallbackText, matchLabel, noticeId, type CompareInfo, type CompareSource, type ComparisonNotice, type NoticeAction } from './CompareService'
 import { entryName, type EntryKey, type ResultSetEntry } from './ResultsService'
@@ -54,8 +54,10 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
   const menu = useSyncExternalStore(compare.subscribe, () => { const open = compare.getSnapshot().matchMenu; return open?.tabId === tabId && open.key === entry.key ? open.from : undefined })
   // Read as strings, so the toolbar renders again only when they change.
   const pressed = useSyncExternalStore(results.subscribe, () => compare.pressedKinds(tabId, entry.key).join(',')).split(',').filter(Boolean)
+  // A sort or filter being built for this grid holds kind chips off once shown (matching GridShell and ResultsToolbar).
+  const held = useSyncExternalStore(results.operations.subscribe, () => { const op = results.operations.building(tabId, entry.key); return !!op && op.shown })
   const noticeKey = useSyncExternalStore(compare.subscribe, () => { const { notices, refused, dismissed } = compare.getSnapshot(); return `${notices.get(entry.key) ?? ''}|${refused.has(entry.key)}|${[...dismissed.get(entry.key) ?? []].join('|')}` })
-  const profile = !!useServiceSnapshot(settings).values['queryResults.grid.columnProfile']
+  const profile = useServiceSelector(settings, snapshot => !!snapshot.values['queryResults.grid.columnProfile'])
   const ref = useRef<HTMLDivElement>(null), head = useRef<HTMLDivElement>(null)
   const closed = sources?.find(source => source.entry === undefined)
   // Why the controls that re-run are unavailable: an input closed (D10).
@@ -104,8 +106,11 @@ export default function ComparisonToolbar({ tabId, entry, info, sources, goTo }:
   const chip = (kind: Exclude<DiffKindName, 'same'>) => {
     const count = info[kind], on = pressed.includes(kind), off = count === 0 && !on
     const name = `${formatCount(count)} ${kind}`
+    const chipTitle = off ? `No ${kind} rows`
+      : held ? `${on ? `Showing ${kind} rows` : `Show only ${kind} rows`} — Waits until the sort or filter being built finishes`
+      : on ? `Showing ${kind} rows: press again to stop` : `Show only ${kind} rows (with the other kinds pressed)`
     return <button key={kind} type="button" className={`rg-compare-chip is-${kind}`} data-control={`chip-${kind}`} data-fold-group="chips" tabIndex={-1} aria-pressed={on} aria-label={name}
-      {...off ? { 'aria-disabled': true, title: `No ${kind} rows` } : { title: on ? `Showing ${kind} rows: press again to stop` : `Show only ${kind} rows (with the other kinds pressed)` }}
+      {...off || held ? { 'aria-disabled': true } : {}} title={chipTitle}
       onClick={() => { if (!off) compare.toggleKind(tabId, entry.key, kind) }}>
       <span className="rg-compare-chip-sign" aria-hidden="true">{chipSigns[kind]}</span><span aria-hidden="true">{formatCount(count)}</span><span className="rg-compare-chip-word" aria-hidden="true"> {kind}</span>
     </button>
@@ -234,29 +239,96 @@ function toolbarButtons(element: HTMLElement): HTMLButtonElement[] {
   return [...element.querySelectorAll<HTMLButtonElement>('button')].filter(button => !folded.has(button.closest<HTMLElement>('[data-fold-group]')?.dataset.foldGroup as FoldGroup))
 }
 
+const foldAttr = (fold: number): string => comparisonFolds.slice(0, fold).join(' ')
+
 /**
- * Folds the toolbar to its width (`comparisonFolds`, as the results toolbar does) whenever it or its groups change size,
- * and keeps its one Tab stop on its first button that shows (a fold can take the one it had). Written to the element, so a
- * fold never renders the toolbar again.
+ * Folds the toolbar to its width (`comparisonFolds`, as the results toolbar does) whenever the bar changes width or its
+ * content mutates, caching per-level width bounds so steady-state resizes run with zero `scrollWidth` reflows, zero child
+ * ResizeObserver feedback loops, and zero `aria-pressed` triggers. Keeps its one Tab stop on its first shown button.
  */
 function useComparisonFold(ref: RefObject<HTMLDivElement | null>): void {
   useLayoutEffect(() => {
     const element = ref.current
     if (!element) return
-    const fit = () => {
-      const fold = fitFold(trial => { element.dataset.fold = comparisonFolds.slice(0, trial).join(' '); return element.scrollWidth > element.clientWidth + 0.5 }, comparisonFolds.length)
-      element.dataset.fold = comparisonFolds.slice(0, fold).join(' ')
+    const maxFold = comparisonFolds.length
+    // Cached per-level bounds invalidated only when real toolbar content mutates (never on resize or aria-pressed):
+    // - `needed[k]`: exact minimum width when fold `k` overflowed (flex-shrink items are already at min-width).
+    // - `fitsAt[k]`: tight upper bound where fold `k` fit (`min(clientWidth - gapWidth, scrollWidth)`).
+    const needed: (number | undefined)[] = Array(maxFold + 1).fill(undefined)
+    const fitsAt: (number | undefined)[] = Array(maxFold + 1).fill(undefined)
+    let currentFold = -1
+    let lastClientWidth = -1
+
+    const setFoldAttr = (fold: number) => {
+      const next = foldAttr(fold)
+      if ((element.dataset.fold ?? '') !== next) element.dataset.fold = next
+    }
+    const syncTabStop = () => {
       const shown = toolbarButtons(element), focused = element.ownerDocument.activeElement
       const stop = shown.find(button => button.tabIndex === 0) ?? shown[0]
       for (const button of element.querySelectorAll<HTMLButtonElement>('button')) button.tabIndex = button === stop ? 0 : -1
       // A folded control that had the focus hands it to the Tab stop rather than the page.
-      if (focused instanceof HTMLElement && element.contains(focused) && !shown.includes(focused as HTMLButtonElement)) stop?.focus({ preventScroll: true })
+      if (isElement(focused) && element.contains(focused) && !shown.includes(focused as HTMLButtonElement)) stop?.focus({ preventScroll: true })
     }
-    fit()
-    const watched = observeResize([element, ...element.children], fit)
+    const resolveCached = (cw: number): number | undefined => {
+      for (let k = 0; k <= maxFold; k++) {
+        const need = needed[k]
+        if (need !== undefined) {
+          if (cw + 0.5 < need) continue
+          return k
+        }
+        const fitW = fitsAt[k]
+        if (fitW !== undefined && cw + 0.5 >= fitW) return k
+        return undefined
+      }
+      return maxFold
+    }
+    const fit = (force: boolean) => {
+      const cw = element.clientWidth
+      if (cw <= 0) {
+        if (currentFold < 0) setFoldAttr(0)
+        if (force) syncTabStop()
+        return
+      }
+      if (!force && cw === lastClientWidth && currentFold >= 0) return
+      lastClientWidth = cw
+      let fold = force ? undefined : resolveCached(cw)
+      if (fold === undefined) {
+        let start = 0
+        while (start < maxFold && needed[start] !== undefined && cw + 0.5 < needed[start]!) start++
+        fold = maxFold
+        for (let trial = start; trial <= maxFold; trial++) {
+          setFoldAttr(trial)
+          const sw = element.scrollWidth
+          if (sw > cw + 0.5) {
+            needed[trial] = sw
+            continue
+          }
+          const gap = element.querySelector<HTMLElement>('.rg-compare-gap')?.getBoundingClientRect().width ?? 0
+          const bound = Math.max(0, Math.min(cw - gap, sw))
+          fitsAt[trial] = fitsAt[trial] === undefined ? bound : Math.min(fitsAt[trial]!, bound)
+          fold = trial
+          break
+        }
+      }
+      setFoldAttr(fold)
+      if (fold !== currentFold || force) {
+        currentFold = fold
+        syncTabStop()
+      }
+    }
+    fit(true)
+    const watched = observeResize([element], () => fit(false))
     const view = element.ownerDocument.defaultView
-    const added = view ? new view.MutationObserver(fit) : undefined
-    added?.observe(element, { childList: true, subtree: true, attributeFilter: ['aria-pressed'] })
+    const isLiveRegion = (node: Node | null) =>
+      (node?.nodeType === 1 ? node as Element : node?.parentElement)?.closest('[aria-live], .visually-hidden') !== null
+    const added = view ? new view.MutationObserver(records => {
+      if (!records.some(record => !isLiveRegion(record.target))) return
+      needed.fill(undefined)
+      fitsAt.fill(undefined)
+      fit(true)
+    }) : undefined
+    added?.observe(element, { childList: true, subtree: true, characterData: true })
     return () => { added?.disconnect(); watched.dispose() }
   }, [])
 }

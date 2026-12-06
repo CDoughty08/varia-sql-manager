@@ -16,6 +16,7 @@ import type { RestoredSession } from '../src/shared/contracts'
 import { CommandService } from '../src/renderer/src/core/commands'
 import { designerContribution } from '../src/renderer/src/contributions/designer'
 import { selectorPress, TableDesignerService } from '../src/renderer/src/designer/TableDesignerService'
+import { columnGroups } from '../src/renderer/src/designer/TableDesigner'
 import type { ExplorerMenuNode } from '../src/renderer/src/menus/targets'
 import { tempTableMessage } from '../src/shared/designer/schema'
 import { deferred, TestEditor } from './fixtures/documents'
@@ -140,6 +141,63 @@ describe('table designer', () => {
     designers.setCell(id, 0, 'type', 'nvarchar(10)')
     designers.setColumnProperty(id, 0, 'length', 'max')
     expect(state().rows[0].typeText).toBe('nvarchar(MAX)')
+  })
+  it('keeps Column Properties length, precision, and scale editable through empty/intermediate states without losing sibling parameters', async () => {
+    const { designers, id, state } = designer()
+    await settled()
+    designers.setCell(id, 0, 'name', 'Title')
+    designers.setCell(id, 0, 'type', 'varchar(50)')
+
+    // Clearing length then typing MAX character-by-character must not freeze on empty or 'M'.
+    designers.setColumnProperty(id, 0, 'length', '')
+    expect(state().rows[0]).toMatchObject({ typeText: 'varchar()', type: undefined })
+    designers.setColumnProperty(id, 0, 'length', 'M')
+    expect(state().rows[0]).toMatchObject({ typeText: 'varchar(M)', type: undefined })
+    designers.setColumnProperty(id, 0, 'length', 'MA')
+    expect(state().rows[0]).toMatchObject({ typeText: 'varchar(MA)', type: undefined })
+    designers.setColumnProperty(id, 0, 'length', 'MAX')
+    expect(state().rows[0]).toMatchObject({ typeText: 'varchar(MAX)', type: { system: 'varchar', max: true }, typeError: undefined })
+
+    // Clearing length then typing 100 works cleanly.
+    designers.setColumnProperty(id, 0, 'length', '')
+    designers.setColumnProperty(id, 0, 'length', '1')
+    designers.setColumnProperty(id, 0, 'length', '100')
+    expect(state().rows[0]).toMatchObject({ typeText: 'varchar(100)', type: { system: 'varchar', length: 100 } })
+
+    // Clearing Precision on decimal(18, 2) preserves Scale (2) and stays editable.
+    designers.setCell(id, 0, 'type', 'decimal(18, 2)')
+    designers.setColumnProperty(id, 0, 'precision', '')
+    expect(state().rows[0]).toMatchObject({ typeText: 'decimal(, 2)', type: undefined })
+    const propVal = (key: string) => columnGroups(state(), state().rows[0], true, false)[0].rows.find(r => r.key === key)?.value
+    expect(propVal('precision')).toBe('')
+    expect(propVal('scale')).toBe('2')
+    designers.setColumnProperty(id, 0, 'precision', '1')
+    expect(state().rows[0]).toMatchObject({ typeText: 'decimal(1, 2)', type: undefined })
+    designers.setColumnProperty(id, 0, 'precision', '10')
+    expect(state().rows[0]).toMatchObject({ typeText: 'decimal(10, 2)', type: { system: 'decimal', precision: 10, scale: 2 } })
+
+    // Clearing Scale on decimal(10, 2) preserves Precision (10) and stays editable.
+    designers.setColumnProperty(id, 0, 'scale', '')
+    expect(state().rows[0]).toMatchObject({ typeText: 'decimal(10, )', type: undefined })
+    expect(propVal('precision')).toBe('10')
+    expect(propVal('scale')).toBe('')
+    designers.setColumnProperty(id, 0, 'scale', '4')
+    expect(state().rows[0]).toMatchObject({ typeText: 'decimal(10, 4)', type: { system: 'decimal', precision: 10, scale: 4 } })
+
+    // Invalid single-argument decimal(99) does not mirror precision into Scale, and editing Precision recovers decimal(18, 0).
+    designers.setCell(id, 0, 'type', 'decimal(99)', true)
+    expect(propVal('precision')).toBe('99')
+    expect(propVal('scale')).toBe('')
+    designers.setColumnProperty(id, 0, 'precision', '18')
+    expect(state().rows[0]).toMatchObject({ typeText: 'decimal(18, 0)', type: { system: 'decimal', precision: 18, scale: 0 } })
+
+    // Single-parameter scale type (datetime2) clears and recovers cleanly.
+    designers.setCell(id, 0, 'type', 'datetime2(7)')
+    designers.setColumnProperty(id, 0, 'scale', '')
+    expect(state().rows[0]).toMatchObject({ typeText: 'datetime2()', type: undefined })
+    expect(propVal('scale')).toBe('')
+    designers.setColumnProperty(id, 0, 'scale', '3')
+    expect(state().rows[0]).toMatchObject({ typeText: 'datetime2(3)', type: { system: 'datetime2', scale: 3 } })
   })
   it('asks Choose Name on the first save only; Cancel sends nothing and leaves it dirty', async () => {
     const { designers, documents, id, state, requests } = designer()

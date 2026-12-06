@@ -242,6 +242,20 @@ describe('saved connection library', () => {
     expect(await library.load()).toMatchObject({ library: { version: 1, profiles: [] }, warning: expect.any(String) })
     expect((await readdir(directory)).some(name => name.includes('.invalid-'))).toBe(true)
   })
+  it('serializes concurrent load() calls and saves so quarantine never races with writes', async () => {
+    const { store: library, path, directory } = await store()
+    await writeFile(path, '{ broken')
+    const [first, second, saved] = await Promise.all([
+      library.load(),
+      library.load(),
+      library.save({ options: { ...connectionDefaults('win32'), server: 'after-quarantine' }, favorite: true })
+    ])
+    expect(first.warning).toBeTruthy()
+    expect(second.warning).toBeUndefined()
+    expect(saved.profiles.map(profile => profile.options.server)).toEqual(['after-quarantine'])
+    expect((await library.load()).library.profiles.map(profile => profile.options.server)).toEqual(['after-quarantine'])
+    expect((await readdir(directory)).filter(name => name.includes('.invalid-'))).toHaveLength(1)
+  })
 })
 
 describe('Advanced Properties OK', () => {

@@ -1,4 +1,4 @@
-import { Component, useLayoutEffect, useRef, useState, type ErrorInfo, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { Component, useCallback, useLayoutEffect, useRef, useState, type ErrorInfo, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { onUnexpectedError } from '../core/errors'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -79,15 +79,20 @@ function MenuLevelView({ view, depth, controller }: { view: MenuView; depth: num
     }
     setPlacement(placeScrollingMenu(level.anchor, { width, height }, { width: root.clientWidth, height: root.clientHeight }, main ? controlsArea() : undefined, widthAt))
   }, [level.anchor])
-  const report = () => { const element = ref.current; if (element) controller.setLevelRect(depth, rectOf(element), [...element.children].map(rectOf)) }
-  useLayoutEffect(() => { if (placement) report() })
+  const report = useCallback(() => {
+    const element = ref.current
+    if (element) controller.setLevelRect(depth, rectOf(element), [...element.children].map(rectOf))
+  }, [controller, depth])
+  useLayoutEffect(() => { if (placement) report() }, [placement, level.items, report])
   useLayoutEffect(() => {
     const element = ref.current
     if (!placement || !innermost || !element) return
     const target = level.active >= 0 ? element.children[level.active] as HTMLElement | undefined : element
+    const prevScroll = element.scrollTop
     target?.focus({ preventScroll: true })
     if (target !== element) target?.scrollIntoView({ block: 'nearest' })
-  }, [placement, innermost, level.active])
+    if (element.scrollTop !== prevScroll) report()
+  }, [placement, innermost, level.active, report])
   const labelledBy = depth === 0 && view.source === 'menubar' && view.menubar.open ? 'menubar-' + view.menubar.open : undefined
   return <div ref={ref} className="menu" role="menu" id={level.id} aria-label={labelledBy ? undefined : level.label} aria-labelledby={labelledBy} aria-orientation="vertical"
     tabIndex={-1} data-level={depth} style={placement ? { left: placement.x, top: placement.y, maxHeight: placement.maxHeight } : { left: 0, top: 0, visibility: 'hidden' }}

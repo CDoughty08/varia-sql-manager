@@ -9,7 +9,8 @@ import {
 } from '../../../shared/activity/catalog'
 import type { LiveProbeId } from '../../../shared/live/catalog'
 import { chartSeriesColors } from '../../../shared/theme/charts'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
+import { observeResize } from '../core/windows'
 import Icon from '../Icon'
 import { useTicker } from '../core/useTicker'
 import DocumentFrame from '../kit/DocumentFrame'
@@ -36,6 +37,11 @@ import { followPointerDrag } from '../kit/pointer-drag'
 import { chartScaleOf, gridRows, latestValue, monitorFacts, monitorNotice, nextAnnouncement, overviewProbe, seriesIndex, tileReadings, type Announcement, type TileReading } from './tiles'
 
 const noHandle = { subscribe: () => () => {}, getSnapshot: () => undefined }
+const activitySettingKeys: readonly string[] = [
+  'activityMonitor.fileLatencyWarningMs',
+  'activityMonitor.fileLatencyErrorMs',
+  ...new Set(tileSpecs.flatMap(tile => tile.thresholds.flatMap(spec => [spec.settings?.warning, spec.settings?.error].filter((k): k is string => k !== undefined))))
+]
 /** Where the panes sit side by side: below it they stack (D-am §3.2). */
 export const sideBySideWidth = 1400
 /** Each stacked pane's least height in split view, so the split never squeezes both panes into one pane's room. */
@@ -43,34 +49,40 @@ export const paneFloor = 200
 /** The splitter's thickness (styles.css .activity-splitter). */
 const splitterSize = 6
 
+/** Leaf status badge so its 1 s clock updates freshness without re-rendering ActivityMonitor or its charts. */
+function ActivityStateBadge({ snapshot }: { readonly snapshot: LiveSnapshot }) {
+  const now = useTicker(true)
+  const fresh = freshness(snapshot, now), pill = pillStatus(snapshot)
+  if (!pill) return null
+  return <><LivePill {...pill} /><StaleBadge updatedAt={fresh.updatedAt} stale={fresh.stale} now={now} /></>
+}
+
 export default function ActivityMonitor({ documentId }: { readonly documentId: string }) {
   const workbench = useWorkbench()
   const { activity, connections } = workbench
-  const state = useServiceSnapshot(activity).monitors[documentId]
-  const tab = useServiceSnapshot(workbench.documents).documents.find(item => item.id === documentId)
-  const connectionList = useServiceSnapshot(connections)
-  const { values: settings } = useServiceSnapshot(workbench.settings)
+  const state = useServiceSelector(activity, snapshot => snapshot.monitors[documentId])
+  const tabConnectionId = useServiceSelector(workbench.documents, snapshot => snapshot.documents.find(item => item.id === documentId)?.connectionId)
+  const connection = useServiceSelector(connections, list => tabConnectionId ? list.find(item => item.id === tabConnectionId) : undefined)
+  const settingsKey = useServiceSelector(workbench.settings, snapshot => activitySettingKeys.map(key => String((snapshot.values as Record<string, unknown>)[key] ?? '')).join('|'))
+  const settings = useMemo(() => workbench.settings.getSnapshot().values, [workbench.settings, settingsKey])
   // Data File I/O's thresholds are the settings' (they tone its rows in the backend), so a change reaches an open monitor.
   const warningMs = Number(settings['activityMonitor.fileLatencyWarningMs']), errorMs = Number(settings['activityMonitor.fileLatencyErrorMs'])
   useEffect(() => activity.setFilesFilter(documentId, { warningMs, errorMs }), [activity, documentId, warningMs, errorMs])
   // A new handle comes with Retry, which bumps the generation.
   const handle = useMemo(() => activity.handle(documentId), [activity, documentId, state?.generation]) // eslint-disable-line react-hooks/exhaustive-deps
   const snapshot = useSyncExternalStore(handle?.subscribe ?? noHandle.subscribe, handle?.getSnapshot ?? noHandle.getSnapshot)
-  const now = useTicker(true)
   const link = useMemo(() => new ChartLink(), [handle])
+  const verbs = useMemo(() => [
+    { command: 'activity.togglePause' as const, args: { tabId: documentId } },
+    { command: 'activity.refresh' as const, args: { tabId: documentId } },
+    { command: 'activity.toggleSplit' as const, args: { tabId: documentId } }
+  ] as const, [documentId])
   if (!state || !handle || !snapshot) return null
-  const connection = connectionList.find(item => item.id === tab?.connectionId)
   const server = connection?.displayName || connection?.server || state.server
   const ring = handle.ring(overviewProbe)
   const readings = tileReadings(ring, settings)
-  const fresh = freshness(snapshot, now), pill = pillStatus(snapshot)
-  const verbs = [
-    { command: 'activity.togglePause', args: { tabId: documentId } },
-    { command: 'activity.refresh', args: { tabId: documentId } },
-    { command: 'activity.toggleSplit', args: { tabId: documentId } }
-  ] as const
   return <DocumentFrame id={`activity-${documentId}`} title="Activity Monitor" crumbs={[{ label: server, title: connection ? `${connection.server} · ${connection.serverVersion}` : state.server }]}
-    state={pill && <><LivePill {...pill} /><StaleBadge updatedAt={fresh.updatedAt} stale={fresh.stale} now={now} /></>}
+    state={<ActivityStateBadge snapshot={snapshot} />}
     tools={<HeaderTools state={state} snapshot={snapshot} />} verbs={verbs} facts={monitorFacts(connection)} attributes={{ 'data-activity-monitor': documentId }}
     // The Details flyout sits beside the monitor, which keeps sampling and stays usable (nonmodal).
     body={<div className="document-body activity-layout">
@@ -147,7 +159,7 @@ function Tiles({ documentId, state, handle, readings, snapshot }: { readonly doc
   useEffect(() => {
     const said = activity.noteTones(documentId, readings)
     if (said) setAnnouncement(previous => nextAnnouncement(previous, said))
-  })
+  }, [activity, documentId, readings])
   const notice = monitorNotice(snapshot)
   const missing = notice?.kind === 'permission' ? 'No permission' : notice?.kind === 'unavailable' ? 'Not available' : undefined
   return <section className="activity-tiles" aria-label="Server overview" data-activity-region="tiles">
@@ -184,7 +196,8 @@ function Sparkline({ handle, series, title, windowMinutes }: { readonly handle: 
   const { scale, factor } = chartScaleOf(series)
   const chartHandle = useChartHandle(handle, factor)
   const entries = useMemo<ChartSeries[]>(() => [{ index: seriesIndex(series), label: title, color: chartSeriesColors[0], style: 'area' }], [series, title])
-  return <LiveChart handle={chartHandle} probe={overviewProbe} title={title} series={entries} scale={scale} window={{ spanMs: windowMinutes * 60_000, end: 'live' }} variant="sparkline" labels="none" surface="tile.background" className="activity-sparkline" />
+  const chartWindow = useMemo(() => ({ spanMs: windowMinutes * 60_000, end: 'live' as const }), [windowMinutes])
+  return <LiveChart handle={chartHandle} probe={overviewProbe} title={title} series={entries} scale={scale} window={chartWindow} variant="sparkline" labels="none" surface="tile.background" className="activity-sparkline" />
 }
 
 /** The expanded charts, any number of them: each row keeps a chart's floor (styles.css reads --activity-chart-rows), so
@@ -195,12 +208,11 @@ function Charts({ count, children }: { readonly count: number; readonly children
   useLayoutEffect(() => {
     const element = box.current
     if (!element) return
-    const measure = () => setRows(gridRows(count, getComputedStyle(element).gridTemplateColumns))
+    const view = element.ownerDocument.defaultView ?? window
+    const measure = () => setRows(gridRows(count, view.getComputedStyle(element).gridTemplateColumns))
     measure()
-    if (typeof ResizeObserver !== 'function') return
-    const observer = new ResizeObserver(measure)
-    observer.observe(element)
-    return () => observer.disconnect()
+    const watch = observeResize(element, measure)
+    return () => watch.dispose()
   }, [count])
   return <section ref={box} className="activity-charts" aria-label="Charts" data-activity-region="charts" style={{ '--activity-chart-rows': rows } as CSSProperties}>{children}</section>
 }
@@ -215,12 +227,13 @@ function ExpandedChart({ index, handle, state, link }: { readonly index: number;
   // Secondary series in the same unit share the axis (read and write latency do not share Database I/O's MB/s).
   const series = useMemo<ChartSeries[]>(() => [tile.series, ...tile.secondary.filter(id => chartScaleOf(id).scale.unit === scale.unit && chartScaleOf(id).factor === factor)]
     .map((id, at) => ({ index: seriesIndex(id), label: seriesSpecs[id]!.label, color: chartSeriesColors[at % chartSeriesColors.length], style: at === 0 ? 'area' : 'line' })), [tile, scale.unit, factor])
+  const chartWindow = useMemo(() => ({ spanMs: state.windowMinutes * 60_000, end: 'live' as const }), [state.windowMinutes])
   return <div className="activity-chart">
     <div className="activity-chart-head">
       <h2 className="activity-chart-title">{tile.caption}</h2>
       <button type="button" className="activity-chart-close" aria-label={`Hide the ${tile.caption} chart`} title="Hide the chart" onClick={() => activity.toggleTile(state.id, index)}><Icon name="close" /></button>
     </div>
-    <LiveChart handle={chartHandle} probe={overviewProbe} title={tile.caption} series={series} scale={scale} window={{ spanMs: state.windowMinutes * 60_000, end: 'live' }} labels="axes" surface="tile.background" link={link} tableRows={60} className="activity-chart-plot" />
+    <LiveChart handle={chartHandle} probe={overviewProbe} title={tile.caption} series={series} scale={scale} window={chartWindow} labels="axes" surface="tile.background" link={link} tableRows={60} className="activity-chart-plot" />
   </div>
 }
 
@@ -234,10 +247,8 @@ function Panes({ state, ring, handle, snapshot }: { readonly state: MonitorState
     if (!element) return
     const measure = () => setWide(element.clientWidth >= sideBySideWidth)
     measure()
-    if (typeof ResizeObserver !== 'function') return
-    const observer = new ResizeObserver(measure)
-    observer.observe(element)
-    return () => observer.disconnect()
+    const watch = observeResize(element, measure)
+    return () => watch.dispose()
   }, [])
   const orientation = wide ? 'row' : 'column'
   const blocked = latestValue(ring, 'blockedSessions')

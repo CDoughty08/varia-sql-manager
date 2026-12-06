@@ -30,12 +30,16 @@ internal static class TsqlDiagnosticService
         "table", "view", "function", "synonym", "tableType"
     };
 
-    private static readonly IReadOnlySet<string> StatementBoundaryKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-    {
-        "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "WITH", "CREATE", "ALTER", "DROP",
-        "DECLARE", "SET", "IF", "ELSE", "WHILE", "BEGIN", "END", "RETURN", "EXEC", "EXECUTE",
-        "PRINT", "THROW", "RAISERROR", "USE", "TRUNCATE", "COMMIT", "ROLLBACK", "TRY", "CATCH"
-    };
+    internal static readonly HashSet<TSqlTokenType> StatementBoundaryTokens =
+    [
+        TSqlTokenType.Select, TSqlTokenType.Insert, TSqlTokenType.Update, TSqlTokenType.Delete,
+        TSqlTokenType.Merge, TSqlTokenType.With, TSqlTokenType.Create, TSqlTokenType.Alter,
+        TSqlTokenType.Drop, TSqlTokenType.Declare, TSqlTokenType.Set, TSqlTokenType.If,
+        TSqlTokenType.Else, TSqlTokenType.While, TSqlTokenType.Begin, TSqlTokenType.End,
+        TSqlTokenType.Return, TSqlTokenType.Exec, TSqlTokenType.Execute, TSqlTokenType.Print,
+        TSqlTokenType.Raiserror, TSqlTokenType.Use, TSqlTokenType.Truncate,
+        TSqlTokenType.Commit, TSqlTokenType.Rollback
+    ];
 
     internal const int MaxColdDatabases = 16;
     private const int MaxColdDatabaseChars = 128;
@@ -55,45 +59,70 @@ internal static class TsqlDiagnosticService
         out Dictionary<string, IndexLedgerTier> coldTiers,
         CancellationToken cancellationToken = default)
     {
-        coldTiers = new Dictionary<string, IndexLedgerTier>(StringComparer.OrdinalIgnoreCase);
+        var (result, tiers) = AnalyzeAsync(request, lookup, defaultDatabase, attachSequence, cancellationToken).GetAwaiter().GetResult();
+        coldTiers = tiers;
+        return result;
+    }
+
+    internal static async Task<(LanguageDiagnosticResult Result, Dictionary<string, IndexLedgerTier> ColdTiers)> AnalyzeAsync(
+        LanguageDiagnosticsRequest request,
+        IndexLookup? lookup,
+        string? defaultDatabase,
+        long? attachSequence,
+        CancellationToken cancellationToken = default)
+    {
+        var coldTiers = new Dictionary<string, IndexLedgerTier>(StringComparer.OrdinalIgnoreCase);
         cancellationToken.ThrowIfCancellationRequested();
         var text = request.Text;
         if (string.IsNullOrWhiteSpace(text))
-            return new(request.Version, [], false, AttachSequence: attachSequence);
+            return (new(request.Version, [], false, AttachSequence: attachSequence), coldTiers);
         if (text.Length > TsqlLanguageService.MaxTextCharacters)
-            return new(request.Version, [], true, AttachSequence: attachSequence);
+            return (new(request.Version, [], true, AttachSequence: attachSequence), coldTiers);
 
         var lines = new LineIndex(text);
         var collector = new DiagnosticCollector(lines);
 
         var parser = new TSql180Parser(initialQuotedIdentifiers: true);
-        var allTokens = parser.GetTokenStream(new StringReader(text), out _);
+        var allTokens = parser.GetTokenStream(new StringReader(text), out var allLexErrors);
         if (allTokens.Count == 0)
-            return new(request.Version, [], false, AttachSequence: attachSequence);
+            return (new(request.Version, [], false, AttachSequence: attachSequence), coldTiers);
         if (allTokens.Count > MaxScriptTokens)
-            return new(request.Version, [], true, AttachSequence: attachSequence);
+            return (new(request.Version, [], true, AttachSequence: attachSequence), coldTiers);
 
         using var leaseScope = lookup?.LeaseScope();
         var batches = SplitBatches(allTokens, text.Length);
         var state = new ScriptState(defaultDatabase, lookup);
+        var canReuseTokens = allLexErrors.Count == 0;
 
         foreach (var batch in batches)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (collector.IsTruncated) break;
             if (batch.End <= batch.Start) continue;
-            var slice = text[batch.Start..batch.End];
-            if (string.IsNullOrWhiteSpace(slice)) continue;
 
-            var batchTokens = parser.GetTokenStream(new StringReader(slice), out var lexErrors);
-            if (lexErrors.Count > 0)
+            IList<TSqlParserToken> batchTokens;
+            int batchBaseOffset;
+            if (canReuseTokens)
             {
-                foreach (var err in lexErrors)
+                if (!HasNonWhitespaceTokens(allTokens, batch.StartToken, batch.EndToken)) continue;
+                batchTokens = SliceBatchTokens(allTokens, batch, lines);
+                batchBaseOffset = 0;
+            }
+            else
+            {
+                var slice = text[batch.Start..batch.End];
+                if (string.IsNullOrWhiteSpace(slice)) continue;
+                batchTokens = parser.GetTokenStream(new StringReader(slice), out var lexErrors);
+                batchBaseOffset = batch.Start;
+                if (lexErrors.Count > 0)
                 {
-                    var range = MapErrorRange(lines, text, batch.Start, err, batchTokens);
-                    collector.Add(range, err.Message, severity: 1, code: $"SQL{err.Number}");
+                    foreach (var err in lexErrors)
+                    {
+                        var range = MapErrorRange(lines, text, batchBaseOffset, err, batchTokens);
+                        collector.Add(range, err.Message, severity: 1, code: $"SQL{err.Number}");
+                    }
+                    continue;
                 }
-                continue;
             }
 
             if (!BoundedDiagnosticSyntax(batchTokens))
@@ -102,29 +131,31 @@ internal static class TsqlDiagnosticService
                 continue;
             }
 
-            var parseErrors = TsqlScopeReader.RunOnBackgroundParseThread(() =>
+            // Keep only ScriptDom recursive-descent parsing on the 32 MB background parse thread;
+            // run catalog BindingVisitor on the caller's ThreadPool thread so other tabs don't stall behind binding.
+            var (parsed, parseErrors) = await TsqlScopeReader.RunOnBackgroundParseThreadAsync(() =>
             {
-                var parsed = parser.Parse(batchTokens, out var errors);
-                if (errors.Count == 0 && parsed is TSqlScript script)
-                {
-                    var binder = new BindingVisitor(lookup, state, batch.Start, collector, cancellationToken);
-                    script.Accept(binder);
-                }
-                return errors;
+                var fragment = parser.Parse(batchTokens, out var errors);
+                return (fragment, errors);
             }, cancellationToken);
 
-            if (parseErrors.Count > 0)
+            if (parseErrors.Count == 0 && parsed is TSqlScript script)
+            {
+                var binder = new BindingVisitor(lookup, state, batchBaseOffset, collector, cancellationToken);
+                script.Accept(binder);
+            }
+            else if (parseErrors.Count > 0)
             {
                 foreach (var err in parseErrors)
                 {
-                    var range = MapErrorRange(lines, text, batch.Start, err, batchTokens);
+                    var range = MapErrorRange(lines, text, batchBaseOffset, err, batchTokens);
                     collector.Add(range, err.Message, severity: 1, code: $"SQL{err.Number}");
                 }
             }
         }
 
         foreach (var (db, tier) in state.ColdTiers) coldTiers[db] = tier;
-        return collector.Build(request.Version, state.ColdOrder, attachSequence);
+        return (collector.Build(request.Version, state.ColdOrder, attachSequence), coldTiers);
     }
 
     internal static bool BoundedDiagnosticSyntax(IList<TSqlParserToken> tokens)
@@ -136,7 +167,8 @@ internal static class TsqlDiagnosticService
         var chainDepth = 0;
         var unary = 0;
         var exprOps = 0;
-        var blockDepth = 0;
+        var beginDepth = 0;
+        var caseDepth = 0;
         var controlFlowDepth = 0;
         var inControlHeader = false;
         var stmtJoins = 0;
@@ -160,8 +192,12 @@ internal static class TsqlDiagnosticService
                 stmtJoins = 0;
                 stmtSelects = 0;
                 unary = 0;
-                controlFlowDepth = 0;
-                inControlHeader = false;
+                var nextType = NextNonTriviaType(tokens, i);
+                if (nextType != TSqlTokenType.Else)
+                {
+                    if (beginDepth == 0) controlFlowDepth = 0;
+                    inControlHeader = false;
+                }
                 prevType = type;
                 continue;
             }
@@ -175,30 +211,42 @@ internal static class TsqlDiagnosticService
                 continue;
             }
 
-            if (parenDepth == 0 && StatementBoundaryKeywords.Contains(text))
+            if (parenDepth == 0 && StatementBoundaryTokens.Contains(type))
             {
-                exprOps = 0;
-                if (chainedDots > 0 && parenDepth <= chainDepth) chainedDots = 0;
-
-                if (type is TSqlTokenType.If or TSqlTokenType.While)
+                if (IsTopLevelStatementBoundary(tokens, i, type, prevType, caseDepth))
                 {
-                    if (inControlHeader)
+                    exprOps = 0;
+                    if (chainedDots > 0 && parenDepth <= chainDepth) chainedDots = 0;
+                    stmtParens = 0;
+                    stmtJoins = 0;
+                    stmtSelects = 0;
+                    unary = 0;
+
+                    if (type is TSqlTokenType.If or TSqlTokenType.While)
                     {
-                        if (++controlFlowDepth > MaxControlFlowDepth) return false;
+                        if (inControlHeader)
+                        {
+                            if (++controlFlowDepth > MaxControlFlowDepth) return false;
+                        }
+                        else
+                        {
+                            controlFlowDepth = 1;
+                        }
+                        inControlHeader = true;
+                    }
+                    else if (type == TSqlTokenType.Else)
+                    {
+                        inControlHeader = true;
                     }
                     else
                     {
-                        controlFlowDepth = 1;
+                        inControlHeader = false;
                     }
-                    inControlHeader = true;
                 }
-                else if (type == TSqlTokenType.Else)
+                else if (caseDepth == 0 && type == TSqlTokenType.Select && prevType != TSqlTokenType.Dot)
                 {
-                    inControlHeader = true;
-                }
-                else
-                {
-                    inControlHeader = false;
+                    exprOps = 0;
+                    if (chainedDots > 0 && parenDepth <= chainDepth) chainedDots = 0;
                 }
             }
 
@@ -220,20 +268,25 @@ internal static class TsqlDiagnosticService
                     if (++chainedDots > MaxChainedMethodDots) return false;
                 }
             }
-            else if (chainedDots > 0 && parenDepth <= chainDepth
+            else if (chainedDots > 0 && parenDepth <= chainDepth && prevType != TSqlTokenType.Dot
                 && type is not (TSqlTokenType.Identifier or TSqlTokenType.QuotedIdentifier or TSqlTokenType.AsciiStringOrQuotedIdentifier
                     or TSqlTokenType.LeftParenthesis or TSqlTokenType.RightParenthesis))
             {
                 chainedDots = 0;
             }
 
-            if (type is TSqlTokenType.Begin or TSqlTokenType.Case)
+            if (type == TSqlTokenType.Case)
             {
-                if (++blockDepth > MaxBlockDepth) return false;
+                if (++caseDepth + beginDepth > MaxBlockDepth) return false;
+            }
+            else if (type == TSqlTokenType.Begin && !IsBeginTransaction(tokens, i))
+            {
+                if (++beginDepth + caseDepth > MaxBlockDepth) return false;
             }
             else if (type == TSqlTokenType.End)
             {
-                if (blockDepth > 0) blockDepth--;
+                if (caseDepth > 0) caseDepth--;
+                else if (beginDepth > 0) beginDepth--;
             }
 
             if (type == TSqlTokenType.Join || string.Equals(text, "APPLY", StringComparison.OrdinalIgnoreCase))
@@ -265,12 +318,88 @@ internal static class TsqlDiagnosticService
         return true;
     }
 
-    private readonly record struct BatchSpan(int Start, int End);
+    internal static bool IsTopLevelStatementBoundary(IList<TSqlParserToken> tokens, int index, TSqlTokenType type, TSqlTokenType prevType, int caseDepth)
+    {
+        if (prevType == TSqlTokenType.Dot) return false;
+        if (caseDepth > 0 && type is TSqlTokenType.Else or TSqlTokenType.End) return false;
+        return type switch
+        {
+            // UNION / INTERSECT / EXCEPT branches stay in the same query so hostile set-op chains still trip stmtSelects.
+            TSqlTokenType.Select => prevType is not (TSqlTokenType.Union or TSqlTokenType.All or TSqlTokenType.Intersect or TSqlTokenType.Except),
+            // Table/index/query hints `WITH (NOLOCK)` stay in the same statement so `FROM t WITH (NOLOCK) CROSS JOIN ...` still trips stmtJoins.
+            TSqlTokenType.With => NextNonTriviaType(tokens, index) != TSqlTokenType.LeftParenthesis
+                && prevType is not (TSqlTokenType.Identifier or TSqlTokenType.QuotedIdentifier or TSqlTokenType.AsciiStringOrQuotedIdentifier or TSqlTokenType.RightParenthesis),
+            // `MERGE ... WHEN MATCHED THEN UPDATE SET ...` keeps SET attached to the enclosing MERGE.
+            TSqlTokenType.Set => prevType != TSqlTokenType.Update,
+            // MERGE WHEN MATCHED THEN UPDATE/DELETE/INSERT and ON UPDATE/DELETE clauses belong to the enclosing statement.
+            TSqlTokenType.Insert or TSqlTokenType.Update or TSqlTokenType.Delete => prevType is not (TSqlTokenType.Then or TSqlTokenType.On),
+            _ => true
+        };
+    }
+
+    internal static bool IsBeginTransaction(IList<TSqlParserToken> tokens, int index)
+    {
+        for (var j = index + 1; j < tokens.Count; j++)
+        {
+            var t = tokens[j];
+            if (t.TokenType is TSqlTokenType.WhiteSpace or TSqlTokenType.SingleLineComment or TSqlTokenType.MultilineComment) continue;
+            return t.TokenType is TSqlTokenType.Transaction or TSqlTokenType.Distributed
+                || string.Equals(t.Text, "TRAN", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(t.Text, "TRANSACTION", StringComparison.OrdinalIgnoreCase);
+        }
+        return false;
+    }
+
+    internal static TSqlTokenType NextNonTriviaType(IList<TSqlParserToken> tokens, int index)
+    {
+        for (var j = index + 1; j < tokens.Count; j++)
+        {
+            var t = tokens[j].TokenType;
+            if (t is not (TSqlTokenType.WhiteSpace or TSqlTokenType.SingleLineComment or TSqlTokenType.MultilineComment)) return t;
+        }
+        return TSqlTokenType.EndOfFile;
+    }
+
+    private readonly record struct BatchSpan(int Start, int End, int StartToken, int EndToken);
+
+    private static bool HasNonWhitespaceTokens(IList<TSqlParserToken> tokens, int startToken, int endToken)
+    {
+        for (var i = startToken; i < endToken && i < tokens.Count; i++)
+        {
+            if (tokens[i].TokenType is not (TSqlTokenType.WhiteSpace or TSqlTokenType.EndOfFile))
+                return true;
+        }
+        return false;
+    }
+
+    private static IList<TSqlParserToken> SliceBatchTokens(IList<TSqlParserToken> allTokens, BatchSpan batch, LineIndex lines)
+    {
+        if (batch.StartToken == 0 && batch.EndToken == allTokens.Count)
+            return allTokens;
+        var endToken = Math.Min(batch.EndToken, allTokens.Count);
+        while (endToken > batch.StartToken && allTokens[endToken - 1].TokenType == TSqlTokenType.EndOfFile)
+            endToken--;
+        var count = Math.Max(0, endToken - batch.StartToken);
+        var slice = new List<TSqlParserToken>(count + 1);
+        for (var i = batch.StartToken; i < endToken; i++)
+            slice.Add(allTokens[i]);
+        if (endToken < allTokens.Count && allTokens[endToken].TokenType == TSqlTokenType.EndOfFile)
+        {
+            slice.Add(allTokens[endToken]);
+        }
+        else
+        {
+            var endPos = lines.PositionOf(batch.End);
+            slice.Add(new TSqlParserToken(TSqlTokenType.EndOfFile, batch.End, "", endPos.Line + 1, endPos.Character + 1));
+        }
+        return slice;
+    }
 
     private static List<BatchSpan> SplitBatches(IList<TSqlParserToken> tokens, int textLength)
     {
         var batches = new List<BatchSpan>();
         var batchStart = 0;
+        var batchStartToken = 0;
 
         for (var i = 0; i < tokens.Count; i++)
         {
@@ -278,12 +407,13 @@ internal static class TsqlDiagnosticService
             if (tok.TokenType != TSqlTokenType.Go) continue;
 
             if (tok.Offset > batchStart)
-                batches.Add(new BatchSpan(batchStart, tok.Offset));
+                batches.Add(new BatchSpan(batchStart, tok.Offset, batchStartToken, i));
 
             // Advance past `GO`, optional same-line repeat count (`GO 5`), and same-line comments/whitespace.
             var afterGo = tok.Offset + (tok.Text?.Length ?? 0);
             var j = i + 1;
             var sawCount = false;
+            var nextStartToken = j;
             while (j < tokens.Count)
             {
                 var next = tokens[j];
@@ -296,22 +426,26 @@ internal static class TsqlDiagnosticService
                         if (next.Text[nlIdx] == '\r' && nlIdx + 1 < next.Text.Length && next.Text[nlIdx + 1] == '\n')
                             endOfLine++;
                         afterGo = next.Offset + endOfLine + 1;
+                        nextStartToken = j + 1;
                         break;
                     }
                     afterGo = next.Offset + next.Text.Length;
                     j++;
+                    nextStartToken = j;
                     continue;
                 }
                 if (next.TokenType == TSqlTokenType.SingleLineComment)
                 {
                     afterGo = next.Offset + next.Text.Length;
                     j++;
+                    nextStartToken = j;
                     continue;
                 }
                 if (next.TokenType == TSqlTokenType.MultilineComment && !next.Text.Contains('\n') && !next.Text.Contains('\r'))
                 {
                     afterGo = next.Offset + next.Text.Length;
                     j++;
+                    nextStartToken = j;
                     continue;
                 }
                 if (!sawCount && next.TokenType == TSqlTokenType.Integer)
@@ -319,17 +453,20 @@ internal static class TsqlDiagnosticService
                     sawCount = true;
                     afterGo = next.Offset + next.Text.Length;
                     j++;
+                    nextStartToken = j;
                     continue;
                 }
                 // Any unexpected non-trivia token on the GO line stays at the start of the next batch so ScriptDom flags it.
+                nextStartToken = j;
                 break;
             }
             batchStart = Math.Min(textLength, afterGo);
-            i = Math.Max(i, j - 1);
+            batchStartToken = nextStartToken;
+            i = Math.Max(i, nextStartToken - 1);
         }
 
         if (batchStart < textLength)
-            batches.Add(new BatchSpan(batchStart, textLength));
+            batches.Add(new BatchSpan(batchStart, textLength, batchStartToken, tokens.Count));
 
         return batches;
     }

@@ -313,7 +313,7 @@ internal static partial class ActivitySql
             + "LEFT JOIN (SELECT q.session_id, q.request_id, q.status, q.command, q.total_elapsed_time, q.blocking_session_id, q.wait_type, q.wait_time, q.wait_resource,\n"
             + "                  q.percent_complete, q.granted_query_memory, q.dop, q.database_id,\n"
             + "                  ROW_NUMBER() OVER (ORDER BY CASE WHEN q.blocking_session_id > 0 THEN 0 ELSE 1 END, q.request_id) AS request_rank, COUNT(*) OVER () AS request_count,\n"
-            + "                  SUM(q.cpu_time) OVER () AS request_cpu_ms, SUM(q.logical_reads) OVER () AS request_logical_reads, SUM(q.reads) OVER () AS request_reads,\n"
+            + "                  SUM(CONVERT(bigint, q.cpu_time)) OVER () AS request_cpu_ms, SUM(q.logical_reads) OVER () AS request_logical_reads, SUM(q.reads) OVER () AS request_reads,\n"
             + "                  SUM(q.writes) OVER () AS request_writes\n"
             + "           FROM sys.dm_exec_requests AS q WHERE q.session_id = @session_id) AS r ON r.session_id = s.session_id AND r.request_rank = 1\n"
             + "LEFT JOIN sys.databases AS d ON d.database_id = COALESCE(r.database_id, s.database_id)\n"

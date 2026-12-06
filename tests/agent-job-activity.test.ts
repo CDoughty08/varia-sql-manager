@@ -831,4 +831,63 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     })
     expect(host.querySelector('[role="region"][aria-label="Step message preview"]')!.textContent).toContain('Backup step 1 message.')
   })
+
+  it('keeps Between retries mutually exclusive with view tiles, coalesces Clear filters, and prevents blur-commit on Clear filters', async () => {
+    const fixture = workbenchFixture({ windowsClient: true })
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const id = fixture.jobActivity.open('c1')
+    const handle = (fixture.live.handles as FakeLiveHandle[]).find(item => item.spec.probes.some(probe => probe.probe === 'agent.jobs.list'))!
+
+    // Activating Failed then Between retries clears view; activating Running clears status filter.
+    fixture.jobActivity.applyTile(id, { view: 'failed' })
+    expect(fixture.jobActivity.get(id)).toMatchObject({ view: 'failed', columnFilters: [] })
+    fixture.jobActivity.applyTile(id, { status: 'Between retries' })
+    expect(fixture.jobActivity.get(id)).toMatchObject({ view: 'all', columnFilters: [{ column: 'status', values: ['Between retries'] }] })
+    fixture.jobActivity.applyTile(id, { view: 'running' })
+    expect(fixture.jobActivity.get(id)).toMatchObject({ view: 'running', columnFilters: [] })
+
+    // Clear filters sends one coalesced setProbe patch instead of splitting view and filter.
+    fixture.jobActivity.setText(id, 'nightly')
+    fixture.jobActivity.setColumnFilter(id, 'category', { values: ['ETL'] })
+    const beforeClear = handle.probes.length
+    fixture.jobActivity.clearFilters(id)
+    expect(handle.probes.slice(beforeClear)).toEqual([
+      { probe: 'agent.jobs.list', patch: { view: undefined, filter: undefined } }
+    ])
+    expect(fixture.jobActivity.get(id)).toMatchObject({ view: 'all', text: '', columnFilters: [] })
+
+    // Rendered FilterBox enables Clear filters while drafting and clears without blur-committing.
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(JobActivityMonitor, { documentId: id }) }))
+    })
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+
+    const input = host.querySelector<HTMLInputElement>('input[type="search"]')!
+    const clearBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Clear filters"]')!
+    expect(clearBtn.disabled).toBe(true)
+
+    await act(async () => {
+      input.focus()
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(input, 'draft-job')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(clearBtn.disabled).toBe(false)
+    expect(fixture.jobActivity.get(id)?.text).toBe('')
+
+    const mousedown = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    await act(async () => {
+      clearBtn.dispatchEvent(mousedown)
+      clearBtn.click()
+    })
+    expect(mousedown.defaultPrevented).toBe(true)
+    expect(input.value).toBe('')
+    expect(fixture.jobActivity.get(id)?.text).toBe('')
+    expect(clearBtn.disabled).toBe(true)
+  })
 })

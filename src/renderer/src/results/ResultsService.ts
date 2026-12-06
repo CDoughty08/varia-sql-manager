@@ -2176,8 +2176,9 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       return kind === 'notNull' ? { filter, label: `${name} is not NULL`, named: true } : { filter, label: `${name}: filtering…` }
     })
     // Exclude NULLs is a notIn of its own: it and Exclude Selected Values on a column each replace only their own kind.
-    const same = (other: GridFilter) => items.some(({ filter }) => other.filter.op === filter.op && 'column' in other.filter && 'column' in filter
-      && other.filter.column === filter.column && isNotNull(other.filter) === (kind === 'notNull'))
+    // A header-funnel checklist (`groups`) covers both values and NULLs on that column, so any non-range selection filter replaces it.
+    const same = (other: GridFilter) => items.some(({ filter }) => 'column' in other.filter && 'column' in filter && other.filter.column === filter.column
+      && (other.filter.op === 'groups' ? kind !== 'between' : other.filter.op === filter.op && isNotNull(other.filter) === (kind === 'notNull')))
     return this.addFilter(tabId, run, index, (run.sorts.get(index)?.filters ?? []).filter(other => !same(other)), items)
   }
 

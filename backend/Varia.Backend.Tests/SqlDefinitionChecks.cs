@@ -227,6 +227,41 @@ internal static class SqlDefinitionChecks
             && Candidates("SELECT * FROM; SELECT c.Na|me FROM dbo.C c;") is [{ Schema: "dbo", Name: "C" }],
             "a broken statement before or after the caret's does not hide its aliases");
 
+        // H32 & H45: DefinitionNames.FindAsync honours in-flight cancellation while parse worker is busy and resolves aliases at the end of a long semicolon-less procedure.
+        using (var started = new ManualResetEventSlim())
+        using (var release = new ManualResetEventSlim())
+        using (var inFlightCts = new CancellationTokenSource())
+        {
+            var blocker = TsqlScopeReader.RunOnParseThreadAsync(() =>
+            {
+                started.Set();
+                release.Wait(TimeSpan.FromSeconds(10));
+                return 0;
+            }, CancellationToken.None);
+            check(started.Wait(TimeSpan.FromSeconds(5)), "foreground parse worker entered definition cancellation hold");
+            try
+            {
+                var queued = DefinitionNames.FindAsync("SELECT * FROM; SELECT c.Name FROM dbo.C c;", new(0, 26), inFlightCts.Token);
+                check(!queued.IsCompleted, "DefinitionNames.FindAsync is queued behind the held foreground parse worker");
+                inFlightCts.Cancel();
+                var cancelledDef = false;
+                try { _ = queued.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(); }
+                catch (OperationCanceledException) { cancelledDef = true; }
+                check(cancelledDef, "DefinitionNames.FindAsync cancels in-flight while foreground parse worker is busy");
+            }
+            finally
+            {
+                release.Set();
+                blocker.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            }
+        }
+        var longProcDef = "CREATE PROCEDURE dbo.LongDefProc AS\nBEGIN\n"
+            + string.Concat(Enumerable.Range(0, 70).Select(i =>
+                $"    DECLARE @p{i} INT = ISNULL({i} + 1, 0)\n    SELECT o.Id FROM dbo.Orders o WITH (NOLOCK) JOIN dbo.Lines l ON o.Id = l.OrderId WHERE o.Total > @p{i}\n"))
+            + "    SELECT ord.Tot|al FROM dbo.Orders AS ord\nEND";
+        check(Candidates(longProcDef) is [{ Schema: "dbo", Name: "Orders" }],
+            "DefinitionNames resolves aliased columns inside a long semicolon-less stored procedure");
+
         var lookup = At("SELECT 1;\r\nSELECT * FROM [dbo].Cust|omer\r\n");
         check(lookup?.Range == new LanguageRange(new(1, 14), new(1, 28)), "the range spans the whole name in UTF-16 positions, CRLF counted once");
         check(Candidates("SELECT * FROM dbo.🙂T|able") is [{ Name: "🙂Table" }] && At("SELECT * FROM dbo.🙂Table|")?.Range.End == new LanguagePosition(0, 25),

@@ -1,11 +1,11 @@
 import {
-  useCallback, useEffect, useLayoutEffect, useRef, useState,
+  useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore,
   type CSSProperties, type FocusEvent, type KeyboardEvent, type ReactNode, type Ref, type WheelEvent
 } from 'react'
 import type { Platform } from '../../../shared/commands/keybindings'
 import { reducedMotionClass } from '../../../shared/theme/metrics'
 import type { GestureService } from '../core/gestures'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { observeResize, requestFrame } from '../core/windows'
 import Icon from '../Icon'
 import { formatCount } from '../results/status'
@@ -521,10 +521,13 @@ export default function ObjectInspectorFrame({ leadingVerbs, verbs = [], extraVe
   const allVerbs = leadingVerbs?.length || extraVerbs?.length
     ? [...(leadingVerbs ?? []), ...resolvedVerbs, ...(extraVerbs ?? [])]
     : resolvedVerbs
-  const vitalsPrefs = useServiceSnapshot(workbench.inspector.vitals)
-  const modHeld = useServiceSnapshot(workbench.inspector.modHeld)
-  const surfacePrefs = vitalsPrefs[surface]
+  const surfacePrefs = useServiceSelector(workbench.inspector.vitals, vitals => vitals[surface])
   const frameRef = useRef<HTMLDivElement | null>(null)
+  const [focusWithin, setFocusWithin] = useState(false)
+  const watchModHeld = surface === 'full' && props.modHeld === undefined && focusWithin
+  const subscribeModHeld = useCallback((listener: () => void) => watchModHeld ? workbench.inspector.modHeld.subscribe(listener) : () => {}, [watchModHeld, workbench.inspector.modHeld])
+  const readModHeld = useCallback(() => watchModHeld ? workbench.inspector.modHeld.getSnapshot() : false, [watchModHeld, workbench.inspector.modHeld])
+  const modHeld = useSyncExternalStore(subscribeModHeld, readModHeld, () => false)
   const latest = useRef({ tabs: props.tabs, activeTab: props.activeTab, onSelectTab: props.onSelectTab })
   latest.current = { tabs: props.tabs, activeTab: props.activeTab, onSelectTab: props.onSelectTab }
 
@@ -545,8 +548,25 @@ export default function ObjectInspectorFrame({ leadingVerbs, verbs = [], extraVe
       if (tab.id !== activeTab) onSelectTab(tab.id)
       return true
     })
-    return () => registration.dispose()
-  }, [workbench.inspector])
+    if (surface !== 'full' || props.modHeld !== undefined) {
+      setFocusWithin(false)
+      return () => registration.dispose()
+    }
+    const ownerDoc = element.ownerDocument
+    setFocusWithin(element.contains(ownerDoc.activeElement))
+    const onFocusIn = () => setFocusWithin(true)
+    const onFocusOut = (event: globalThis.FocusEvent) => {
+      const next = event.relatedTarget as Node | null
+      if (!next || !element.contains(next)) setFocusWithin(false)
+    }
+    element.addEventListener('focusin', onFocusIn)
+    element.addEventListener('focusout', onFocusOut)
+    return () => {
+      element.removeEventListener('focusin', onFocusIn)
+      element.removeEventListener('focusout', onFocusOut)
+      registration.dispose()
+    }
+  }, [workbench.inspector, surface, props.modHeld])
 
   return <ObjectInspectorFrameView
     {...props}

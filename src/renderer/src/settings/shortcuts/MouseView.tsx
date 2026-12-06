@@ -1,4 +1,4 @@
-import { Fragment, type JSX } from 'react'
+import { Fragment, useMemo, type JSX } from 'react'
 import { commandDescriptor } from '../../../../shared/commands/catalog'
 import { gesturePhrase, isGestureId } from '../../../../shared/commands/gestures'
 import type { Platform } from '../../../../shared/commands/keybindings'
@@ -73,7 +73,8 @@ function Details({ row }: { row: GestureRow }) {
 export default function MouseView({ draft, onChange, platform, search, onOpenPage, multiCursorModifier }: MouseViewProps): JSX.Element {
   const { settings } = useWorkbench()
   const saved = useServiceSelector(settings, snapshot => snapshot.values['textEditor.multiCursorModifier'])
-  const rows = gestureRows(draft, platform, search, { multiCursorModifier: multiCursorModifier ?? saved })
+  const modifier = multiCursorModifier ?? saved
+  const rows = useMemo(() => gestureRows(draft, platform, search, { multiCursorModifier: modifier }), [draft, platform, search, modifier])
   if (!rows.length) return <p className="mouse-empty" role="status">No gestures match.</p>
   const pick = (row: GestureRow, token: string | undefined) => {
     if (!isGestureId(row.id)) return

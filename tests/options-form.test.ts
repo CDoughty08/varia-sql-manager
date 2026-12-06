@@ -217,6 +217,17 @@ describe('Options v2 search, reset, rail clamping and Apply/theme commit', () =>
     const keys = searchAllOptions('shortcut', 'win32')!
     expect(keys.pages.find(entry => entry.page.id === 'environment.shortcuts')?.matchShortcuts).toBe(true)
 
+    // Matching by page path ("Environment") includes both Shortcuts and General's Color theme section with matching counts.
+    const env = searchAllOptions('Environment', 'win32')!
+    const envShortcuts = env.pages.find(entry => entry.page.id === 'environment.shortcuts')
+    const envGeneral = env.pages.find(entry => entry.page.id === 'environment.general')
+    expect(envShortcuts).toMatchObject({ matchShortcuts: true, count: 1 })
+    expect(envGeneral?.matchTheme).toBe(true)
+    expect(envGeneral?.count).toBe((envGeneral?.settings.length ?? 0) + 1)
+    // Matching a specific setting on Environment › General does not drag in ThemeSection.
+    const motion = searchAllOptions('reduce motion', 'win32')!
+    expect(motion.pages.find(entry => entry.page.id === 'environment.general')?.matchTheme).toBe(false)
+
     const defs = [fixture({ key: 'fixture.mac', label: 'Unicorn option', platforms: ['darwin'] }), fixture({ key: 'fixture.hidden', label: 'Unicorn hidden', hidden: true })]
     expect(searchAllOptions('unicorn', 'win32', defs)?.pages).toEqual([])
     expect(searchAllOptions('unicorn', 'darwin', defs)?.pages).toHaveLength(1)

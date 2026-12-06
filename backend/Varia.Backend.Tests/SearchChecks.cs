@@ -201,9 +201,9 @@ internal static class SearchChecks
     private static readonly ObjectIndexStatus Ready = new("ready", 2, 2, 7, 1, 0, [], true);
 
     private static ObjectSearchResult Search(ConnectionIndex index, string text, bool names = true, bool definitions = true, int limit = 200, HashSet<string>? kinds = null, string? database = null,
-        bool wholeWord = false, ObjectIndexLimits? limits = null, CancellationToken token = default, bool fuzzy = false, bool regex = false) =>
+        bool wholeWord = false, ObjectIndexLimits? limits = null, CancellationToken token = default, bool fuzzy = false, bool regex = false, bool caseSensitive = false) =>
         // The default budget is widened so a starved CI runner cannot turn a small search partial; Deadline sets its own.
-        IndexSearch.Run(index, new(text, false, wholeWord, regex, names, definitions, kinds, database, limit, fuzzy), Make(text, wholeWord: wholeWord, regex: regex), limits ?? new ObjectIndexLimits { SearchBudget = TimeSpan.FromMinutes(1) }, Ready, token);
+        IndexSearch.Run(index, new(text, caseSensitive, wholeWord, regex, names, definitions, kinds, database, limit, fuzzy), Make(text, caseSensitive: caseSensitive, wholeWord: wholeWord, regex: regex), limits ?? new ObjectIndexLimits { SearchBudget = TimeSpan.FromMinutes(1) }, Ready, token);
 
     /// <summary>Fuzzy Match: how names split into words, the sound key, the bounded edit distance, and how approximate hits rank
     /// below exact ones, mark their words, honour Whole Word and dots, and leave definitions exact.</summary>
@@ -301,6 +301,85 @@ internal static class SearchChecks
         crowded.Dispose();
         result = IndexSearch.Run(index, new("custmer", false, false, true, true, false, null, null, 200, true), Make("custmer", regex: true), new ObjectIndexLimits(), Ready, CancellationToken.None);
         check(result.Hits.Count == 0, "a regular expression never matches approximately");
+
+        // H12: Match Case + Fuzzy respects exact character casing (rejects case mismatches & phonetic sound-alikes, allows same-case typos).
+        var cased = new ConnectionIndex(new IndexBudget(1 << 20));
+        cased.Put(new DatabaseIndex("CaseDb", [
+            new("table", "tables", "dbo", "Orders"),
+            new("table", "tables", "dbo", "ORDERS"),
+            new("table", "tables", "dbo", "orders"),
+            new("table", "tables", "dbo", "PhoneNumber")
+        ], 0, 0, 0));
+        var lowerCaseFuzzy = Search(cased, "orders", caseSensitive: true, definitions: false, fuzzy: true);
+        var upperTypoFuzzy = Search(cased, "ORDRES", caseSensitive: true, definitions: false, fuzzy: true);
+        var phoneticCaseFuzzy = Search(cased, "fone", caseSensitive: true, definitions: false, fuzzy: true);
+        check(Labels(lowerCaseFuzzy) == "dbo.orders" && Labels(upperTypoFuzzy) == "dbo.ORDERS~" && phoneticCaseFuzzy.Hits.Count == 0,
+            "H12: Match Case + Fuzzy rejects case mismatches and phonetic substitutions while allowing same-case typos: "
+            + Labels(lowerCaseFuzzy) + " | " + Labels(upperTypoFuzzy) + " | " + Labels(phoneticCaseFuzzy));
+        cased.Dispose();
+
+        // H13: Wildcards (*, ?) disable fuzzy fallback so wildcard anchoring and ordering are preserved.
+        var wildFuzzy = Search(index, "ord*s", definitions: false, fuzzy: true);
+        var qmarkWild = Search(index, "ord?rs", definitions: false, fuzzy: true);
+        var reversedWild = Search(index, "addr*cust", definitions: false, fuzzy: true);
+        check(Labels(wildFuzzy) == "dbo.Orders" && Labels(qmarkWild) == "dbo.Orders" && reversedWild.Hits.Count == 0,
+            "H13: Fuzzy Match does not bypass * or ? wildcards: " + Labels(wildFuzzy) + " | " + Labels(qmarkWild) + " | " + Labels(reversedWild));
+
+        // H14: Regex without a literal '.' still searches the schema/parent qualified label.
+        var rxSchema = IndexSearch.Run(index, new("^Sales", false, false, true, true, false, null, null, 200), Make("^Sales", regex: true), new ObjectIndexLimits(), Ready, CancellationToken.None);
+        var rxNonDot = IndexSearch.Run(index, new(@"Sales\WCustomer$", false, false, true, true, false, null, null, 200), Make(@"Sales\WCustomer$", regex: true), new ObjectIndexLimits(), Ready, CancellationToken.None);
+        check(rxSchema.Hits.Any(hit => hit.Label == "Sales.Customer") && rxNonDot.Hits is [{ Label: "Sales.Customer" }],
+            "H14: Regex without a literal dot still matches against schema.name: " + Labels(rxSchema) + " | " + Labels(rxNonDot));
+
+        // M4: Whole Word with leading or trailing dots matches part boundaries cleanly, and all-dot queries do not match everything.
+        var dotBefore = Search(index, ".Customer", wholeWord: true, definitions: false);
+        var dotAfter = Search(index, "dbo.", wholeWord: true, definitions: false);
+        var dotWild = Search(index, ".Ord*", wholeWord: true, definitions: false);
+        var singleDot = Search(index, ".", wholeWord: true, definitions: false);
+        var doubleDot = Search(index, "..", wholeWord: true, definitions: false);
+        check(Labels(dotBefore) == "dbo.Customer, Sales.Customer"
+            && dotAfter.Hits.Count > 0 && dotAfter.Hits.All(hit => hit.Object.Schema == "dbo")
+            && Labels(dotWild) == "dbo.Order, dbo.Orders"
+            && singleDot.Hits.Count == 0 && doubleDot.Hits.Count == 0,
+            "M4: Whole Word handles leading/trailing dots and wildcards across qualified boundaries without matching all-dot text: "
+            + Labels(dotBefore) + " | " + Labels(dotAfter) + " | " + Labels(dotWild) + " | dots=" + singleDot.Hits.Count + "," + doubleDot.Hits.Count);
+
+        // M5: 3-part dotted fuzzy matches database/project + schema/dataset + object name while 2-part still excludes DB-only match.
+        var threePart = new ConnectionIndex(new IndexBudget(1 << 20));
+        threePart.Put(new DatabaseIndex("AppData", [new("table", "tables", "dbo", "Orders")], 0, 0, 0));
+        threePart.Put(new DatabaseIndex("Archive", [new("table", "tables", "dbo", "Orders")], 0, 0, 0));
+        threePart.Put(new DatabaseIndex("myproj", [new("bqTable", "bqTables", "myds", "mytable")], 0, 0, 0));
+        var sqlThreePart = Search(threePart, "appdata.dbo.ordres", definitions: false, fuzzy: true);
+        var bqThreePart = Search(threePart, "myproj.myds.mytble", definitions: false, fuzzy: true);
+        check(sqlThreePart.Hits is [{ Object.Database: "AppData", Label: "dbo.Orders", Approximate: true }]
+            && bqThreePart.Hits is [{ Object.Project: "myproj", Object.Dataset: "myds", Object.Name: "mytable", Approximate: true }],
+            "M5: 3-part dotted fuzzy matches database/project qualifiers cleanly: " + Labels(sqlThreePart) + " | " + Labels(bqThreePart));
+        threePart.Dispose();
+
+        // M41: Dotted child fuzzy scans allocate zero bytes in steady state and accurately update the qualifier cache across qualifier changes.
+        var fuzzyChild = FuzzyName.Create("slaes.custmer.adress", wholeWord: false)!;
+        var parentTables = Enumerable.Range(0, 500).Select(i => i == 42 ? "Customer" : "Table_" + i).ToArray();
+        var colNames = new[] { "Id", "AddressLine1", "CreatedAt", "UpdatedAt", "Status", "Notes", "Amount", "Currency", "Region", "PostalCode" };
+        // Warm up scratch buffers before measuring steady-state allocations.
+        _ = fuzzyChild.Match("AddressLine1", "AppData", null, "Sales", "Customer", out _, out _, out _, out _);
+        var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        var matchedCount = 0;
+        for (var repeat = 0; repeat < 20; repeat++)
+            for (var t = 0; t < parentTables.Length; t++)
+            {
+                var parent = parentTables[t];
+                var parentSchema = (t & 1) == 0 ? "Sales" : "dbo";
+                for (var c = 0; c < colNames.Length; c++)
+                    if (fuzzyChild.Match(colNames[c], "AppData", null, parentSchema, parent, out _, out _, out _, out _))
+                        matchedCount++;
+            }
+        var allocAfter = GC.GetAllocatedBytesForCurrentThread();
+        // Also verify cache invalidates accurately on immediate match -> non-match -> match transitions.
+        var m1 = fuzzyChild.Match("AddressLine1", "AppData", null, "Sales", "Customer", out var t1, out var c1, out _, out _);
+        var m2 = fuzzyChild.Match("AddressLine1", "AppData", null, "dbo", "Orders", out _, out _, out _, out _);
+        var m3 = fuzzyChild.Match("AddressLine1", "AppData", null, "Sales", "Customer", out var t3, out var c3, out _, out _);
+        check(allocAfter - allocBefore == 0 && matchedCount == 20 && m1 && !m2 && m3 && t1 == t3 && c1 == c3,
+            $"M41: 100k dotted child fuzzy scan allocates 0 bytes and preserves exact qualifier results (bytes={allocAfter - allocBefore}, matches={matchedCount})");
         index.Dispose();
     }
 

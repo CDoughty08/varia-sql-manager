@@ -8,7 +8,7 @@ import { paneProblem, paneWaiting } from '../src/renderer/src/activity/panes/Pan
 import type { LiveProbeSnapshot, LiveSnapshot } from '../src/renderer/src/live/LiveService'
 import { activeStatus, activeToneLabel, blockingStatus, blockingToneLabel, emptyNote, sessionTableIndex, type TableFacts } from '../src/renderer/src/activity/panes/SessionTablePanes'
 import { liveProbes } from '../src/shared/live/catalog'
-import { pressedRank, rankSort, recentQueriesEmpty, recentQueriesStatus } from '../src/renderer/src/activity/panes/RecentQueriesPane'
+import { pressedRank, rankSort, recentQueriesEmpty, recentQueriesRanking, recentQueriesStatus } from '../src/renderer/src/activity/panes/RecentQueriesPane'
 
 const probe = (patch: Partial<LiveProbeSnapshot>): LiveProbeSnapshot => ({ state: 'fresh', intervalMs: 2000, effectiveIntervalMs: 2000, ...patch })
 const view = (patch: Partial<LiveSnapshot>, sessions?: Partial<LiveProbeSnapshot>): LiveSnapshot => ({ status: 'live', connectionId: 'c1', probes: sessions ? { 'activity.sessions': probe(sessions) } : {}, ...patch })
@@ -215,6 +215,21 @@ describe('Recent Expensive Queries pane', () => {
   it('says what the table holds, what cut it, and why there is nothing', () => {
     expect(recentQueriesStatus(facts({ rows: 1 }))).toBe('1 query by query hash')
     expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }))).toBe(`200 queries by query hash · the ${tableSpecs.recentQueries.rowCap} that used the most CPU`)
+    expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }), 'duration')).toBe(`200 queries by query hash · the ${tableSpecs.recentQueries.rowCap} with the longest average duration`)
+    expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }), 'logicalReads')).toBe(`200 queries by query hash · the ${tableSpecs.recentQueries.rowCap} with the most logical reads`)
+    expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }), 'executions')).toBe(`200 queries by query hash · the ${tableSpecs.recentQueries.rowCap} with the most executions`)
+    expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }), 'ranked')).toBe(`200 queries by query hash · the top ${tableSpecs.recentQueries.rowCap} in the current order`)
+    expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }), null)).toBe(`200 queries by query hash · the top ${tableSpecs.recentQueries.rowCap} in the current order`)
+    // M2: non-ranked column sorts (query, database, planCount, cachedSince, queryHash) still slice top 200 by CPU, while ranked metric sorts report the current order.
+    expect(recentQueriesRanking(undefined)).toBe('cpu')
+    expect(recentQueriesRanking(rankSort('duration'))).toBe('duration')
+    expect(recentQueriesRanking([{ column: 'avgCpuMs', descending: true, table: 0 }])).toBe('ranked')
+    expect(recentQueriesRanking([{ column: 'maxDurationMs', descending: true, table: 0 }])).toBe('ranked')
+    expect(recentQueriesRanking([{ column: 'cpuRate', descending: false, table: 0 }])).toBe('ranked')
+    for (const column of ['query', 'database', 'planCount', 'cachedSince', 'queryHash']) {
+      expect(recentQueriesRanking([{ column, descending: true, table: 0 }])).toBe('cpu')
+      expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }), recentQueriesRanking([{ column, descending: true, table: 0 }]))).toBe(`200 queries by query hash · the ${tableSpecs.recentQueries.rowCap} that used the most CPU`)
+    }
     expect(recentQueriesStatus(facts({ rows: 9, truncated: 'globalBudget' }))).toBe('9 queries by query hash · cut to stay inside the memory budget')
     expect(recentQueriesStatus(facts({}))).toBe('No statement finished since the previous sample.')
     expect(recentQueriesStatus(facts({ live: false }))).toBe('No statements in the last sample.')

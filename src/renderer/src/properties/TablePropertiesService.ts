@@ -130,6 +130,9 @@ export class TablePropertiesService extends SnapshotStore<TablePropertiesSnapsho
   private readonly lazyRequests = new Map<string, LazyRequests>()
   private readonly previewRuns = new Map<string, PreviewRun>()
   private readonly previews = new Map<string, string>()
+  private readonly previewFlights = new Map<string, { readonly requestId: string; readonly revision: number; readonly promise: Promise<PreviewOutcome> }>()
+  private readonly delivers = new Map<string, number>()
+  private nextDeliver = 0
   private readonly previewTimers = new Map<string, unknown>()
   private readonly applies = new Map<string, Promise<boolean>>()
   private rows = 0
@@ -413,24 +416,46 @@ export class TablePropertiesService extends SnapshotStore<TablePropertiesSnapsho
   // --- Script ----------------------------------------------------------------------------------------------------------
 
   async deliver(id: string, destination: ScriptDestination): Promise<void> {
-    const state = this.get(id), connectionId = this.connectionOf(id)
-    if (!state || !connectionId) return
-    let text = this.currentScript(id)
-    if (text === undefined) {
-      this.clearPreviewTimer(id)
-      text = await this.preview(id)
-    }
-    const current = this.get(id)
-    if (!current || this.disposed) return
-    if (text === undefined) {
-      const script = current.script
-      this.patch(id, { scriptNotice: script.state === 'failed' ? script.error.message : script.state === 'idle' ? script.message : 'No script was produced.' })
-      return
-    }
+    const token = ++this.nextDeliver
+    this.delivers.set(id, token)
+    const isCurrentDeliver = () => !this.disposed && this.delivers.get(id) === token && !!this.get(id)
     try {
-      const notice = await deliverScript({ destination, text, database: current.scriptDatabase ?? current.target.database ?? 'master', connectionId, fileName: scriptFileName(current.target) }, this.options)
-      this.patch(id, { scriptNotice: notice })
-    } catch (failure) { this.patch(id, { scriptNotice: failure instanceof Error ? failure.message : 'The script could not be delivered.' }) }
+      let text: string | undefined
+      while (isCurrentDeliver()) {
+        const state = this.get(id), connectionId = this.connectionOf(id)
+        if (!state || !connectionId) return
+        text = this.currentScript(id)
+        if (text !== undefined) break
+        this.clearPreviewTimer(id)
+        const inflight = this.previewFlights.get(id)
+        const outcome = inflight && inflight.revision === state.revision
+          ? await inflight.promise
+          : await this.preview(id)
+        if (!isCurrentDeliver()) return
+        if (outcome.status === 'superseded') continue
+        if (outcome.status === 'ready') {
+          if (this.get(id)?.revision !== outcome.revision) continue
+          text = outcome.text
+          break
+        }
+        break
+      }
+      const current = this.get(id), connectionId = this.connectionOf(id)
+      if (!current || !connectionId || !isCurrentDeliver()) return
+      if (text === undefined) {
+        const script = current.script
+        this.patch(id, { scriptNotice: script.state === 'failed' ? script.error.message : script.state === 'idle' ? script.message : 'No script was produced.' })
+        return
+      }
+      try {
+        const notice = await deliverScript({ destination, text, database: current.scriptDatabase ?? current.target.database ?? 'master', connectionId, fileName: scriptFileName(current.target) }, this.options)
+        if (isCurrentDeliver()) this.patch(id, { scriptNotice: notice })
+      } catch (failure) {
+        if (isCurrentDeliver()) this.patch(id, { scriptNotice: failure instanceof Error ? failure.message : 'The script could not be delivered.' })
+      }
+    } finally {
+      if (this.delivers.get(id) === token) this.delivers.delete(id)
+    }
   }
   private schedulePreview(id: string, delay = previewDelayMs): void {
     const state = this.get(id)
@@ -447,30 +472,35 @@ export class TablePropertiesService extends SnapshotStore<TablePropertiesSnapsho
     const state = this.get(id)
     return state?.script.state === 'ready' && state.scriptRevision === state.revision ? state.script.text : undefined
   }
-  private async preview(id: string): Promise<string | undefined> {
+  private preview(id: string): Promise<PreviewOutcome> {
     const state = this.get(id), connectionId = this.connectionOf(id)
-    if (!state?.model || !state.draft || !connectionId) return undefined
+    if (!state?.model || !state.draft || !connectionId) return Promise.resolve({ status: 'none' })
     const revision = state.revision
     const built = tableRequest(state.target, state.model, state.draft)
-    if (!built) { this.patch(id, { script: { state: 'idle', message: noScriptNotice }, scriptRevision: revision }); return undefined }
-    if ('problem' in built) { this.patch(id, { script: { state: 'idle', message: built.problem }, scriptRevision: revision }); return undefined }
-    if (!this.live(id)) { this.patch(id, { script: { state: 'failed', error: { message: tablePropertiesMessages.disconnected, code: 'CONNECTION_LOST' } }, scriptRevision: revision }); return undefined }
+    if (!built) { this.patch(id, { script: { state: 'idle', message: noScriptNotice }, scriptRevision: revision }); return Promise.resolve({ status: 'none' }) }
+    if ('problem' in built) { this.patch(id, { script: { state: 'idle', message: built.problem }, scriptRevision: revision }); return Promise.resolve({ status: 'none' }) }
+    if (!this.live(id)) { this.patch(id, { script: { state: 'failed', error: { message: tablePropertiesMessages.disconnected, code: 'CONNECTION_LOST' } }, scriptRevision: revision }); return Promise.resolve({ status: 'none' }) }
     const previous = this.previews.get(id)
     if (previous) this.cancel([previous])
     const requestId = this.newId()
     this.previews.set(id, requestId)
     this.patch(id, { script: { state: 'loading' } })
-    const result = await this.call(() => this.options.api.scriptObjectAction({ ...built, connectionId, requestId } as ActionRequest))
-    // A newer preview replaced this one: its answer is the drawer's.
-    if (this.previews.get(id) !== requestId) return undefined
-    this.previews.delete(id)
-    if (this.disposed || !this.get(id) || this.connectionOf(id) !== connectionId || !this.live(id)) return undefined
-    const failure = !result.ok ? { message: result.error, ...result.code ? { code: result.code } : {} } : result.value.error ? { message: result.value.error.message, code: result.value.error.code } : undefined
-    const text = result.ok ? result.value.text : undefined
-    if (failure || text === undefined) { this.patch(id, { script: { state: 'failed', error: failure ?? { message: 'No script was produced.' } }, scriptRevision: revision }); return undefined }
-    this.patch(id, { script: { state: 'ready', text }, scriptRevision: revision, scriptDatabase: result.ok ? result.value.database : undefined })
-    if (this.get(id)?.revision !== revision) this.schedulePreview(id)
-    return text
+    const promise = (async (): Promise<PreviewOutcome> => {
+      const result = await this.call(() => this.options.api.scriptObjectAction({ ...built, connectionId, requestId } as ActionRequest))
+      // A newer preview replaced this one: its answer is the drawer's.
+      if (this.previews.get(id) !== requestId) return { status: 'superseded' }
+      this.previews.delete(id)
+      if (this.previewFlights.get(id)?.requestId === requestId) this.previewFlights.delete(id)
+      if (this.disposed || !this.get(id) || this.connectionOf(id) !== connectionId || !this.live(id)) return { status: 'none' }
+      const failure = !result.ok ? { message: result.error, ...result.code ? { code: result.code } : {} } : result.value.error ? { message: result.value.error.message, code: result.value.error.code } : undefined
+      const text = result.ok ? result.value.text : undefined
+      if (failure || text === undefined) { this.patch(id, { script: { state: 'failed', error: failure ?? { message: 'No script was produced.' } }, scriptRevision: revision }); return { status: 'none' } }
+      this.patch(id, { script: { state: 'ready', text }, scriptRevision: revision, scriptDatabase: result.ok ? result.value.database : undefined })
+      if (this.get(id)?.revision !== revision) this.schedulePreview(id)
+      return { status: 'ready', text, revision }
+    })()
+    this.previewFlights.set(id, { requestId, revision, promise })
+    return promise
   }
 
   // --- CustomDocumentProvider ----------------------------------------------------------------------------------------
@@ -491,6 +521,8 @@ export class TablePropertiesService extends SnapshotStore<TablePropertiesSnapsho
     this.releasePreview(id)
     this.requests.delete(id)
     this.previews.delete(id)
+    this.previewFlights.delete(id)
+    this.delivers.delete(id)
     this.clearPreviewTimer(id)
     this.publish({ documents: Object.fromEntries(Object.entries(this.getSnapshot().documents).filter(([key]) => key !== id)) })
     this.publishContext()
@@ -505,6 +537,8 @@ export class TablePropertiesService extends SnapshotStore<TablePropertiesSnapsho
     for (const timer of this.previewTimers.values()) this.timers.clearTimeout(timer)
     this.requests.clear()
     this.previews.clear()
+    this.previewFlights.clear()
+    this.delivers.clear()
     this.previewTimers.clear()
     this.registration.dispose()
     this.unsubscribe.forEach(unsubscribe => unsubscribe())
@@ -834,7 +868,7 @@ export class TablePropertiesService extends SnapshotStore<TablePropertiesSnapsho
       }
       if (Object.keys(lazyPatch).length > 0) this.patch(state.id, lazyPatch)
       const request = this.requests.get(state.id), preview = this.previews.get(state.id)
-      if (preview) { this.previews.delete(state.id); this.cancel([preview]); this.patch(state.id, { script: { state: 'failed', error: { message: tablePropertiesMessages.disconnected, code: 'CONNECTION_LOST' } } }) }
+      if (preview) { this.previews.delete(state.id); this.previewFlights.delete(state.id); this.cancel([preview]); this.patch(state.id, { script: { state: 'failed', error: { message: tablePropertiesMessages.disconnected, code: 'CONNECTION_LOST' } } }) }
       if (state.phase === 'confirming') this.patch(state.id, { phase: 'ready' })
       if (!request || request.dropped) continue
       request.dropped = true
@@ -852,6 +886,7 @@ export class TablePropertiesService extends SnapshotStore<TablePropertiesSnapsho
   }
 }
 
+type PreviewOutcome = { readonly status: 'ready'; readonly text: string; readonly revision: number } | { readonly status: 'superseded' } | { readonly status: 'none' }
 type LazyTab = 'definition' | 'columns' | 'indexes' | 'dependencies' | 'preview'
 const isLazyTab = (tab: TableInspectorTabId): tab is LazyTab =>
   tab === 'definition' || tab === 'columns' || tab === 'indexes' || tab === 'dependencies' || tab === 'preview'

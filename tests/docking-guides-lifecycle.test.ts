@@ -260,6 +260,45 @@ describe('docking guide drag cleanup', () => {
     vi.runAllTimers()
     expect(f.moveTo).toHaveBeenCalledExactlyOnceWith({ group: upper, position: 'center' })
   })
+
+  it('reuses the 9 guide cells across pointermove bursts and rAF-coalesces moves while flushing synchronously on resolve', () => {
+    const f = fixture()
+    fixture()
+    // Idle DockingGuides instances keep pooled cells detached so multiple instances never duplicate guide DOM nodes.
+    expect(document.querySelectorAll('.docking-guides')).toHaveLength(2)
+    expect(document.querySelectorAll('.docking-guide-cell')).toHaveLength(0)
+    f.start(400, 300)
+    const initialCells = [...f.layer.querySelectorAll<HTMLElement>('.docking-guide-cell')]
+    expect(initialCells).toHaveLength(9)
+    expect(document.querySelectorAll('.docking-guide-cell')).toHaveLength(9)
+    expect(document.querySelectorAll('[data-guide-position="right"][data-guide-scope="panel"]')).toHaveLength(1)
+    const createSpy = vi.spyOn(document, 'createElement')
+    const replaceSpy = vi.spyOn(f.layer.querySelector('.docking-compass')!, 'replaceChildren')
+    const rectSpy = vi.spyOn(f.root, 'getBoundingClientRect')
+    // 50 rapid pointermove events within a single animation frame coalesce into one rAF flush.
+    for (let i = 0; i < 50; i++) {
+      f.root.dispatchEvent(f.pointer('pointermove', 1, 380 + i, 300))
+    }
+    expect(rectSpy).not.toHaveBeenCalled()
+    vi.advanceTimersToNextFrame()
+    expect(rectSpy).toHaveBeenCalledTimes(1)
+    expect(createSpy).not.toHaveBeenCalled()
+    expect(replaceSpy).not.toHaveBeenCalled()
+    expect([...f.layer.querySelectorAll<HTMLElement>('.docking-guide-cell')]).toEqual(initialCells)
+    // A pointermove followed immediately by resolve() flushes before hit-testing so Dockview never sees stale state.
+    f.root.dispatchEvent(f.pointer('pointermove', 1, 436, 300))
+    expect(f.guides.resolve({ event: f.pointer('pointermove', 1, 436, 300), zones: new Set(['right', 'center']), x: 436, y: 276, width: 800, height: 576 } as PositionResolverArgs)).toEqual({ position: 'right', edge: false })
+    expect(initialCells.find(el => el.dataset.guidePosition === 'right' && el.dataset.guideScope === 'panel')?.classList.contains('active')).toBe(true)
+    // Cancelling detaches the cells, and a subsequent drag re-attaches the exact same 9 pooled nodes with zero createElement calls.
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(document.querySelectorAll('.docking-guide-cell')).toHaveLength(0)
+    f.start(400, 300)
+    expect(createSpy).not.toHaveBeenCalled()
+    expect([...f.layer.querySelectorAll<HTMLElement>('.docking-guide-cell')]).toEqual(initialCells)
+    createSpy.mockRestore()
+    replaceSpy.mockRestore()
+    rectSpy.mockRestore()
+  })
 })
 
 describe('cross-window docking guides', () => {
@@ -356,6 +395,7 @@ describe('cross-window docking guides', () => {
     await flushMicrotasks()
     // Move outside main (innerWidth ~ 1024 in happy-dom) into varia-editor-b: 100 + 1100 * 1.25 = 1475 DIPs (inside [1100, 1800]).
     f.root.dispatchEvent(f.pointer('pointermove', 1, 1100, 200))
+    vi.advanceTimersToNextFrame()
     expect(f.host.dragOverWindow).toHaveBeenCalledWith('varia-editor-b', ['q1'], (100 + 1100 * 1.25 - 1100) / 1.25, (100 + 200 * 1.25 - 100) / 1.25)
     f.root.dispatchEvent(f.pointer('pointerup', 0, 1100, 200))
     vi.runAllTimers()

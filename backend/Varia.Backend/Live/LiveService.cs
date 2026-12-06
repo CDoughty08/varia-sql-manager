@@ -127,6 +127,10 @@ internal interface ILiveSampler : IDisposable
     LiveSampleBatch Resort(IReadOnlyList<LiveDue> probes) => new([], []);
     /// <summary>Before Apply: the probes whose args change can be rebuilt immediately in memory without SQL; empty by default.</summary>
     IReadOnlyCollection<string> Recomputes(object args) => [];
+    /// <summary>Whether a probe's view or memory filter change can be rebuilt immediately in memory via <see cref="Recompute"/>.</summary>
+    bool CanRecomputeProbe(string probe) => false;
+    /// <summary>Whether a probe's sort change should rebuild via <see cref="Recompute"/> (e.g. re-ranking top-N cached rows).</summary>
+    bool CanRecomputeSort(string probe) => false;
     /// <summary>Rebuilds the given probes' snapshot tables in memory from cached rows after an args change (no SQL, no gate,
     /// no connection), folding in any pending re-sort on the same probe. <paramref name="beginTick"/> is false when
     /// <see cref="SampleAsync"/> already began the tick's per-tick budget/facet accounting.</summary>
@@ -762,7 +766,8 @@ internal sealed partial class LiveService(ILiveHost host, LiveCatalog? catalog =
                     if (state.Paused && !paused) subscription.ResumeProbe(state, now);
                     state.Paused = paused;
                 }
-                if (patch.Sort is not null || patch.Clear?.Contains("sort", StringComparer.Ordinal) == true) state.Resort = true;
+                var sortChanged = patch.Sort is not null || patch.Clear?.Contains("sort", StringComparer.Ordinal) == true;
+                var viewOrFilterChanged = patch.View is not null || patch.Filter is not null || patch.Clear?.Any(setting => setting is "view" or "filter") == true;
                 if (patch.Sort is not null) state.Sort = patch.Sort;
                 if (patch.View is not null) state.View = patch.View;
                 if (patch.Filter is not null) state.Filter = patch.Filter;
@@ -772,7 +777,16 @@ internal sealed partial class LiveService(ILiveHost host, LiveCatalog? catalog =
                     else if (setting == "view") state.View = null;
                     else state.Filter = null;
                 }
-                if (patch.View is not null || patch.Filter is not null || patch.Clear?.Any(setting => setting is "view" or "filter") == true) subscription.Reread(state, now);
+                if (sortChanged)
+                {
+                    if (subscription.Sampler.CanRecomputeSort(state.Spec.Id)) state.Recompute = true;
+                    else state.Resort = true;
+                }
+                if (viewOrFilterChanged)
+                {
+                    if (subscription.Sampler.CanRecomputeProbe(state.Spec.Id)) state.Recompute = true;
+                    else subscription.Reread(state, now);
+                }
             }
             foreach (var track in args.Track ?? []) subscription.Probes.Find(probe => probe.Spec.Id == track.Probe)!.Tracks[track.Table] = track;
             if (sourceArgs is not null)

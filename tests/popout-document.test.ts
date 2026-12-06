@@ -1,0 +1,126 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { popoutStylesFallbackMs, preparePopoutDocument } from '../src/renderer/src/popouts/popout-document'
+
+const cleanups: (() => void)[] = []
+afterEach(() => {
+  cleanups.splice(0).reverse().forEach(fn => fn())
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+function makeChildWindow(): Window {
+  const childDoc = document.implementation.createHTMLDocument('')
+  const child = { document: childDoc, closed: false } as unknown as Window
+  return child
+}
+
+describe('preparePopoutDocument (H23 FOUC guard & head MutationObserver filtering)', () => {
+  it('hides the popout document while cloned external stylesheet links load and reveals once all settle', () => {
+    const main = document.implementation.createHTMLDocument('Main')
+    const linkA = main.createElement('link')
+    linkA.setAttribute('rel', 'stylesheet')
+    const linkB = main.createElement('link')
+    linkB.setAttribute('rel', 'stylesheet')
+    main.head.append(linkA, linkB)
+
+    const child = makeChildWindow()
+    const prepared = preparePopoutDocument(child, main, 'Connect')
+    cleanups.push(() => prepared.dispose())
+
+    const clonedLinks = [...child.document.head.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')]
+    expect(clonedLinks).toHaveLength(2)
+    expect(child.document.documentElement.style.opacity).toBe('0')
+    expect(child.document.documentElement.style.visibility).toBe('')
+
+    // Settling the first link keeps opacity hidden until the second settles too.
+    clonedLinks[0].dispatchEvent(new Event('load'))
+    expect(child.document.documentElement.style.opacity).toBe('0')
+
+    // Error on the second link still reveals so a failed stylesheet never traps a hidden window.
+    clonedLinks[1].dispatchEvent(new Event('error'))
+    expect(child.document.documentElement.style.opacity).toBe('')
+  })
+
+  it('reveals after popoutStylesFallbackMs if a cloned stylesheet link never emits load/error', async () => {
+    vi.useFakeTimers()
+    const main = document.implementation.createHTMLDocument('Main')
+    const link = main.createElement('link')
+    link.setAttribute('rel', 'stylesheet')
+    main.head.append(link)
+
+    const child = makeChildWindow()
+    const prepared = preparePopoutDocument(child, main, 'Options')
+    cleanups.push(() => prepared.dispose())
+
+    expect(child.document.documentElement.style.opacity).toBe('0')
+    expect(child.document.documentElement.style.visibility).toBe('')
+    // Theme/root attribute sync while waiting must not prematurely reveal the unstyled popout.
+    main.documentElement.setAttribute('style', '--varia-dock-background: #111;')
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(child.document.documentElement.style.opacity).toBe('0')
+    vi.advanceTimersByTime(popoutStylesFallbackMs - 1)
+    expect(child.document.documentElement.style.opacity).toBe('0')
+    vi.advanceTimersByTime(1)
+    expect(child.document.documentElement.style.opacity).toBe('')
+    // After the fallback reveals the popout, subsequent root attribute changes must not re-hide it.
+    main.documentElement.setAttribute('style', '--varia-dock-background: #222;')
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(child.document.documentElement.style.opacity).toBe('')
+  })
+
+  it('does not hide visibility when main.head has only inline style elements', () => {
+    const main = document.implementation.createHTMLDocument('Main')
+    const style = main.createElement('style')
+    style.textContent = '.popout-body { color: red; }'
+    main.head.append(style)
+
+    const child = makeChildWindow()
+    const prepared = preparePopoutDocument(child, main, 'About')
+    cleanups.push(() => prepared.dispose())
+
+    expect(child.document.documentElement.style.opacity).toBe('')
+    expect(child.document.documentElement.style.visibility).toBe('')
+    expect(child.document.head.querySelector('style')?.textContent).toBe('.popout-body { color: red; }')
+  })
+
+  it('ignores main document title mutations and only runs syncStyles on actual style/link changes', async () => {
+    const main = document.implementation.createHTMLDocument('Query 1 - Varia')
+    const style = main.createElement('style')
+    style.textContent = 'body { margin: 0; }'
+    main.head.append(style)
+
+    const child = makeChildWindow()
+    const prepared = preparePopoutDocument(child, main, 'Popout')
+    cleanups.push(() => prepared.dispose())
+
+    const querySpy = vi.spyOn(main.head, 'querySelectorAll')
+    // Title changes on tab switch / dirty dot must not trigger syncStyles().
+    main.title = 'Query 2 * - Varia'
+    main.title = 'Query 3 - Varia'
+    const titleEl = main.head.querySelector('title')!
+    titleEl.textContent = 'Query 4 - Varia'
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(querySpy).not.toHaveBeenCalled()
+
+    // Editing an inline <style> (HMR) or adding a new <style> DOES trigger syncStyles().
+    style.textContent = 'body { margin: 4px; }'
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(querySpy).toHaveBeenCalledTimes(1)
+    expect(child.document.head.querySelector('style')?.textContent).toBe('body { margin: 4px; }')
+
+    // Adding a Monaco-owned style (<style data-monaco-style>) is ignored.
+    querySpy.mockClear()
+    const monacoStyle = main.createElement('style')
+    monacoStyle.setAttribute('data-monaco-style', '')
+    monacoStyle.textContent = '.monaco-editor {}'
+    main.head.append(monacoStyle)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(querySpy).not.toHaveBeenCalled()
+  })
+})

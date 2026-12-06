@@ -1,6 +1,6 @@
 import { Component, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ErrorInfo, type HTMLAttributes, type KeyboardEvent, type ReactNode, type RefCallback } from 'react'
 import { onUnexpectedError } from '../core/errors'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { ColumnFilterPopover, type ColumnFilterSource, type ColumnFilterTarget } from '../results/ColumnFilterPopover'
 import { GridView, type GridStatus, type GridViewOptions, type HeaderNotes, type HeaderSortKey } from './GridView'
 import type { WhitespaceMode } from './whitespace'
@@ -88,6 +88,8 @@ export interface GridShellProps {
   readonly update?: { readonly resultCount: number; readonly showTypes?: boolean; readonly rowSize?: boolean; readonly headerColumn?: number | null }
   /** The rows are gone (a released or lost result, a stopped live view): an overlay says why, over the strips. */
   readonly gone?: string
+  /** The grid is live but currently has no rows (e.g. a local table filtered to 0 rows): an overlay says why without blocking funnels. */
+  readonly empty?: string
   /** A note under the rows when nothing failed (a truncation, a highlight, a failed copy), and a button after it that acts on it. */
   /** `quiet`: text that changes often (a load's row count) is no live region, so a screen reader is not read every tick;
    *  its start and end are announced instead. */
@@ -116,10 +118,11 @@ export interface GridShellProps {
  */
 export interface GridShellBusy { readonly shown: boolean; readonly held: boolean; readonly column?: number; readonly percent?: number; readonly label: string }
 
-export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mount, mountKey, sort, onSort, funnels, update, busy, onHeld, gone, strip, expired, head, contents = 'result', whitespace: ownWhitespace, onApi, children }: GridShellProps) {
+export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mount, mountKey, sort, onSort, funnels, update, busy, onHeld, gone, empty, strip, expired, head, contents = 'result', whitespace: ownWhitespace, onApi, children }: GridShellProps) {
   const { resultClient, platform, settings } = useWorkbench()
-  const values = useServiceSnapshot(settings).values, setting = values['queryResults.grid.whitespace']
-  const filterWidth = values['queryResults.grid.filterPopupWidth'], filterHeight = values['queryResults.grid.filterPopupHeight']
+  const setting = useServiceSelector(settings, snapshot => ownWhitespace ?? snapshot.values['queryResults.grid.whitespace'])
+  const filterWidth = useServiceSelector(settings, snapshot => funnels ? snapshot.values['queryResults.grid.filterPopupWidth'] : undefined)
+  const filterHeight = useServiceSelector(settings, snapshot => funnels ? snapshot.values['queryResults.grid.filterPopupHeight'] : undefined)
   const filterSize = useMemo(() => ({ width: filterWidth ?? 440, height: filterHeight ?? 0 }), [filterWidth, filterHeight])
   // A drag of the popover's grip remembers its size for every grid's popover, in Options.
   const filterResized = useCallback((size: { width: number; height: number }) => {
@@ -188,6 +191,47 @@ export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mo
   // Marked busy and dimmed only once the operation shows: one quicker than the delay holds clicks off without a flash.
   const heldShown = heldNow && !!busy?.shown
   useEffect(() => { if (heldNow) setFunnel(undefined) }, [heldNow])
+  // Coordinate held-operation `aria-busy` imperatively so React never clobbers GridView's streaming `aria-busy`.
+  const baseBusyRef = useRef<string | null | undefined>(undefined)
+  const lastBusyMountKey = useRef(mountKey)
+  useLayoutEffect(() => {
+    if (lastBusyMountKey.current !== mountKey) {
+      lastBusyMountKey.current = mountKey
+      baseBusyRef.current = undefined
+    }
+    const root = rootRef.current
+    if (!root) return
+    if (!heldShown) {
+      if (baseBusyRef.current !== undefined) {
+        const restore = baseBusyRef.current
+        baseBusyRef.current = undefined
+        if (restore === null) root.removeAttribute('aria-busy')
+        else root.setAttribute('aria-busy', restore)
+      }
+      return
+    }
+    if (baseBusyRef.current === undefined) baseBusyRef.current = root.getAttribute('aria-busy')
+    let observer: MutationObserver | undefined
+    const apply = () => {
+      if (root.getAttribute('aria-busy') === 'true') return
+      root.setAttribute('aria-busy', 'true')
+      observer?.takeRecords()
+    }
+    const view = root.ownerDocument.defaultView
+    if (view && typeof view.MutationObserver === 'function') {
+      observer = new view.MutationObserver(() => {
+        const next = root.getAttribute('aria-busy')
+        baseBusyRef.current = next
+        if (next !== 'true') apply()
+      })
+      observer.observe(root, { attributes: true, attributeFilter: ['aria-busy'] })
+    }
+    apply()
+    return () => {
+      if (observer?.takeRecords().length) baseBusyRef.current = root.getAttribute('aria-busy')
+      observer?.disconnect()
+    }
+  }, [heldShown, mountKey])
   // Closing the popover gives the focus back to the grid, as a menu does, unless a press elsewhere took it.
   const closeFunnel = useCallback((refocus = true) => {
     setFunnel(undefined)
@@ -218,11 +262,11 @@ export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mo
     {head}
     {busy?.shown && <div className={'rg-op-bar' + (busy.percent === undefined ? ' indeterminate' : '')} aria-hidden="true" title={busy.label}><span style={busy.percent === undefined ? undefined : { width: `${busy.percent}%` }} /></div>}
     <div {...rootProps} ref={setRoot} className={'results-grid rg' + (rootProps.className ? ' ' + rootProps.className : '')} role="grid" tabIndex={0}
-      aria-multiselectable="true" aria-readonly="true" aria-busy={heldShown ? true : undefined} data-held={heldShown ? '' : undefined} onKeyDown={keyDown}>
+      aria-multiselectable="true" aria-readonly="true" data-held={heldShown ? '' : undefined} onKeyDown={keyDown}>
       <div ref={scrollRef} className="rg-scroll" tabIndex={-1} />
     </div>
     {children}
-    {gone && <div className="rg-overlay" role="status">{gone}</div>}
+    {(gone ?? empty) && <div className="rg-overlay" role="status" data-empty={gone ? undefined : ''}>{gone ?? empty}</div>}
     {!gone && status.renderError ? <div className="rg-strip error" role="status">{failed} <button onClick={retry}>Retry</button></div>
       : !gone && (status.tileError && status.expired || expired?.shown) && expired ? <div className="rg-strip error has-action" role="status"><span className="rg-strip-text">{expired.text ?? expiredText}</span>
         <button type="button" className="rg-strip-action" title={expired.title} aria-keyshortcuts={expired.keys} onClick={expired.run}>{expired.icon && <Icon name={expired.icon} />}{expired.label}</button></div>

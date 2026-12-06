@@ -365,4 +365,99 @@ describe('Restore Files and Filegroups\' run', () => {
     expect(state().run).toMatchObject({ phase: 'running', existed: true })
     expect(state().run!.planned.map(step => step.title)).toEqual([restoreStepTitles.files, `${restoreStepTitles.log} 1 of 2`, `${restoreStepTitles.log} 2 of 2`, restoreStepTitles.logBackup, restoreStepTitles.logBackupRestore])
   })
+  it('loads the new database\'s set files when switching deviceDatabase on multi-database backup media', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.connect(connectionInfo(conn))
+    const beta = { name: 'Beta', id: 8, created: '2026-01-03T00:00:00.000', state: 'ONLINE', recoveryModel: 'FULL' }
+    const multiServer: RestoreServerFacts = { ...server, destinations: [sales, beta, simple] }
+    const mediaSets: BackupSetRow[] = [
+      row('media-1', 'sales_full', 'full', '100', '200', '21:05:00', ['B:\\Backup\\multi.bak'], { database: 'Sales', position: 1 }),
+      row('media-2', 'beta_full', 'full', '300', '400', '21:06:00', ['B:\\Backup\\multi.bak'], { database: 'Beta', position: 2 })
+    ]
+    const betaFiles = [file('Beta_Data', 'D:\\DATA\\Beta.mdf', 'data', 'PRIMARY', 1), file('Beta_FG2', 'D:\\DATA\\Beta_2.ndf', 'data', 'FG2', 2)]
+    fixture.api.describeObject.mockImplementation(async params => {
+      const source = params.restore
+      const model: RestoreModel = !source ? {}
+        : source.kind === 'history' ? { server: multiServer, historyDatabases: ['Sales', 'Beta'], sets: [], setsTruncated: false }
+        : source.kind === 'devices' ? { sets: mediaSets, setsTruncated: false }
+        : source.kind === 'mediaFiles' ? { files: source.file === 2 ? betaFiles : fullFiles, filesTruncated: false }
+        : { files: [], filesTruncated: false }
+      return { ok: true, value: { elapsedMs: 1, restore: model } as ActionDescribeResult }
+    })
+    const id = fixture.restore.open(conn, 'Sales', 41, 'files')
+    await settled()
+    fixture.restore.updateDraft(id, { source: 'device', devices: ['B:\\Backup\\multi.bak'] })
+    await settled()
+    expect(filesGridRows(fixture.restore.get(id)!.draft!, fixture.restore.get(id)!.facts).map(item => item.name)).toEqual(['Sales', 'Sales_2', 'Sales_3'])
+
+    // Switching deviceDatabase to Beta must immediately load Beta's mediaFiles instead of leaving the grid empty.
+    fixture.restore.updateDraft(id, { deviceDatabase: 'Beta' })
+    await settled()
+    const afterSwitch = fixture.restore.get(id)!
+    expect(afterSwitch.files).toBe('ready')
+    expect(filesGridRows(afterSwitch.draft!, afterSwitch.facts).map(item => item.name)).toEqual(['Beta_Data', 'Beta_FG2'])
+    const mediaFileCalls = fixture.api.describeObject.mock.calls.map(([req]) => req.restore).filter(r => r?.kind === 'mediaFiles')
+    expect(mediaFileCalls).toEqual([
+      { kind: 'mediaFiles', devices: ['B:\\Backup\\multi.bak'], file: 1 },
+      { kind: 'mediaFiles', devices: ['B:\\Backup\\multi.bak'], file: 2 }
+    ])
+
+    // Switching back to Sales uses cached setFiles with no extra mediaFiles read.
+    fixture.restore.updateDraft(id, { deviceDatabase: 'Sales' })
+    await settled()
+    expect(filesGridRows(fixture.restore.get(id)!.draft!, fixture.restore.get(id)!.facts).map(item => item.name)).toEqual(['Sales', 'Sales_2', 'Sales_3'])
+    expect(fixture.api.describeObject.mock.calls.map(([req]) => req.restore).filter(r => r?.kind === 'mediaFiles')).toHaveLength(2)
+  })
+  it('clears a stale mediaFiles error when switching deviceDatabase to a cached or uncached database', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.connect(connectionInfo(conn))
+    const beta = { name: 'Beta', id: 8, created: '2026-01-03T00:00:00.000', state: 'ONLINE', recoveryModel: 'FULL' }
+    const gamma = { name: 'Gamma', id: 9, created: '2026-01-04T00:00:00.000', state: 'ONLINE', recoveryModel: 'FULL' }
+    const multiServer: RestoreServerFacts = { ...server, destinations: [sales, beta, gamma, simple] }
+    const mediaSets: BackupSetRow[] = [
+      row('media-1', 'sales_full', 'full', '100', '200', '21:05:00', ['B:\\Backup\\multi.bak'], { database: 'Sales', position: 1 }),
+      row('media-2', 'beta_full', 'full', '300', '400', '21:06:00', ['B:\\Backup\\multi.bak'], { database: 'Beta', position: 2 }),
+      row('media-3', 'gamma_full', 'full', '500', '600', '21:07:00', ['B:\\Backup\\multi.bak'], { database: 'Gamma', position: 3 })
+    ]
+    const gammaFiles = [file('Gamma_Data', 'D:\\DATA\\Gamma.mdf', 'data', 'PRIMARY', 1)]
+    fixture.api.describeObject.mockImplementation(async params => {
+      const source = params.restore
+      if (source?.kind === 'mediaFiles' && source.file === 2) return { ok: false, code: 'BACKEND_ERROR', error: 'Cannot read media file 2' }
+      const model: RestoreModel = !source ? {}
+        : source.kind === 'history' ? { server: multiServer, historyDatabases: ['Sales', 'Beta', 'Gamma'], sets: [], setsTruncated: false }
+        : source.kind === 'devices' ? { sets: mediaSets, setsTruncated: false }
+        : source.kind === 'mediaFiles' ? { files: source.file === 3 ? gammaFiles : fullFiles, filesTruncated: false }
+        : { files: [], filesTruncated: false }
+      return { ok: true, value: { elapsedMs: 1, restore: model } as ActionDescribeResult }
+    })
+    const id = fixture.restore.open(conn, 'Sales', 41, 'files')
+    await settled()
+    fixture.restore.updateDraft(id, { source: 'device', devices: ['B:\\Backup\\multi.bak'] })
+    await settled()
+    expect(fixture.restore.get(id)!.files).toBe('ready')
+
+    // Switching to Beta fails and records the error.
+    fixture.restore.updateDraft(id, { deviceDatabase: 'Beta' })
+    await settled()
+    expect(fixture.restore.get(id)!.files).toBe('failed')
+    expect(fixture.restore.get(id)!.error?.message).toBe('Cannot read media file 2')
+
+    // Switching back to already-cached Sales must clear the stale error banner and settle ready.
+    fixture.restore.updateDraft(id, { deviceDatabase: 'Sales' })
+    await settled()
+    expect(fixture.restore.get(id)!.files).toBe('ready')
+    expect(fixture.restore.get(id)!.error).toBeUndefined()
+
+    // Failing again on Beta, then switching to uncached Gamma clears the stale error and loads Gamma.
+    fixture.restore.updateDraft(id, { deviceDatabase: 'Beta' })
+    await settled()
+    expect(fixture.restore.get(id)!.error?.message).toBe('Cannot read media file 2')
+    fixture.restore.updateDraft(id, { deviceDatabase: 'Gamma' })
+    await settled()
+    expect(fixture.restore.get(id)!.files).toBe('ready')
+    expect(fixture.restore.get(id)!.error).toBeUndefined()
+    expect(filesGridRows(fixture.restore.get(id)!.draft!, fixture.restore.get(id)!.facts).map(item => item.name)).toEqual(['Gamma_Data'])
+  })
 })

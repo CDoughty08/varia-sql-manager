@@ -1,7 +1,8 @@
-import { useEffect } from 'react'
+import { useEffect, useMemo } from 'react'
+import { targetServerName } from '../../../shared/connection-targets'
 import { isLiveConnection } from '../services/connection-availability'
 import { isQueryDocument, type QueryTab } from '../documents'
-import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useConnectionAccent, useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { statusBarAppearance } from '../status-bar-appearance'
 import EnvironmentTag from '../EnvironmentTag'
 import QueryStatusBar from '../QueryStatusBar'
@@ -23,21 +24,42 @@ export default function QueryPopoutWindow({ record, controller }: {
 }) {
   const workbench = useWorkbench()
   const { documents, queries, connections: connectionService, targets, editorGroups, backend, gestures } = workbench
-  const { documents: tabs } = useServiceSnapshot(documents)
-  const queryState = useServiceSnapshot(queries)
-  const connections = useServiceSnapshot(connectionService)
-  const rememberedTargets = useServiceSnapshot(targets)
-  const { state: backendState } = useServiceSnapshot(backend)
-  useServiceSnapshot(gestures)
   const activeTabId = useServiceSelector(editorGroups, snapshot => {
     const owned = snapshot.groups.filter(group => group.windowId === record.id)
     const activeGroup = owned.find(group => group.id === snapshot.activeGroup) ?? owned.find(group => group.activeInWindow) ?? owned[0]
     return activeGroup?.active ?? activeGroup?.documents[0] ?? ''
   })
-  const activeTab = tabs.find(tab => tab.id === activeTabId)
-  const displayTab = activeTab ?? emptyTab
+  const activeTab = useServiceSelector(documents, snapshot => activeTabId ? snapshot.documents.find(tab => tab.id === activeTabId) : undefined)
+  const activeRunning = useServiceSelector(queries, snapshot => !!activeTabId && !!snapshot[activeTabId]?.running)
+  const backendDown = useServiceSelector(backend, snapshot => snapshot.state.status !== 'ready' && snapshot.state.status !== 'starting')
+  const returnPhrase = useServiceSelector(gestures, () => gestures.phrase('popout.returnToMain'))
   const isQuery = !!activeTab && isQueryDocument(activeTab)
-  const connection = isQuery && activeTab.connectionId ? connections.find(item => item.id === activeTab.connectionId) : undefined
+  // Single-connection tabs subscribe directly to the active connection object (Object.is skips unrelated connections while
+  // propagating every field QueryStatusBar reads: generation, spid, login, serverVersion, database, project, bigQuerySession).
+  const singleConnection = useServiceSelector(connectionService, list =>
+    isQuery && !activeTab.multiMode && activeTab.connectionId ? list.find(entry => entry.id === activeTab.connectionId) : undefined
+  )
+  const multiConnectionKey = useServiceSelector(connectionService, list => {
+    if (!isQuery || !activeTab.multiMode) return ''
+    const ids = new Set((activeTab.multiTargets ?? []).map(target => target.connectionId).filter((id): id is string => !!id))
+    const targetIds = new Set((activeTab.multiTargets ?? []).map(target => target.targetId).filter((id): id is string => !!id))
+    return list
+      .filter(item => ids.has(item.id) || (!!item.targetId && targetIds.has(item.targetId)))
+      .map(item => `${item.id}:${isLiveConnection(item) ? 1 : 0}:${item.color ?? ''}:${item.options.environment ?? ''}:${item.displayName ?? ''}:${item.server}`)
+      .join('|')
+  })
+  const targetKey = useServiceSelector(targets, list => {
+    if (!isQuery || !activeTab.multiMode) return ''
+    const ids = new Set((activeTab.multiTargets ?? []).map(target => target.targetId).filter((id): id is string => !!id))
+    return list
+      .filter(item => ids.has(item.id))
+      .map(item => `${item.id}:${item.details.color ?? ''}:${item.details.environment ?? ''}:${item.details.displayName ?? ''}:${targetServerName(item.options)}`)
+      .join('|')
+  })
+  const connections = useMemo(() => connectionService.getSnapshot(), [connectionService, multiConnectionKey, singleConnection])
+  const rememberedTargets = useMemo(() => targets.getSnapshot(), [targets, targetKey])
+  const displayTab = activeTab ?? emptyTab
+  const connection = singleConnection ?? (isQuery && activeTab.connectionId ? connections.find(item => item.id === activeTab.connectionId) : undefined)
   const liveConnection = connection && isLiveConnection(connection) ? connection : undefined
   const activeConnected = isQuery && (
     activeTab.multiMode
@@ -47,8 +69,6 @@ export default function QueryPopoutWindow({ record, controller }: {
         : (activeTab.multiTargets ?? []).some(target => target.enabled && !!target.connectionId && connections.some(item => item.id === target.connectionId && isLiveConnection(item)))
       : !!liveConnection
   )
-  const activeRunning = !!activeTab && !!queryState[activeTab.id]?.running
-  const backendDown = backendState.status !== 'ready' && backendState.status !== 'starting'
   const appearance = statusBarAppearance(displayTab, connection, connections, rememberedTargets)
   const accent = useConnectionAccent(appearance.accentColor)
   const titleText = activeTab ? `${activeTab.dirty ? '* ' : ''}${activeTab.name} — Varia SQL Manager` : 'Query editor — Varia SQL Manager'
@@ -61,7 +81,7 @@ export default function QueryPopoutWindow({ record, controller }: {
   return <div className="popout-window query-popout-window" data-query-popout-window={record.id}>
     <div className="popout-header query-popout-header" onPointerDown={activateOnPrimaryPress} onFocus={activateWindow}>
       <span className="query-popout-title" draggable data-query-popout-drag-handle={record.id}
-        title={`Drag onto another window to dock; ${gestures.phrase('popout.returnToMain')} to move back into main window`}
+        title={`Drag onto another window to dock; ${returnPhrase} to move back into main window`}
         onDoubleClick={event => { if (gestures.matches('popout.returnToMain', event)) controller.moveWindowToMain(record.id) }}
         onDragStart={event => documentDrag.start(record.id, event.dataTransfer)}
         onDragEnd={() => { documentDrag.end(); controller.clearExternalDragGuides() }}>

@@ -99,8 +99,8 @@ export function cancellableRequests<T>(
   if (method === 'language.complete' || method === 'language.hover' || method === 'language.lookup') return languageRequestId ? channels.language : undefined
   // explorer.indexStatus carries no requestId: it is a quick read with nothing to stop. explorer.search.more and
   // explorer.search.close are driven by searchId (closed explicitly via explorer.search.close, never varia:explorer-cancel).
-  // The saved index's and index limit methods are main's own.
-  return method.startsWith('explorer.') && method !== 'explorer.indexStatus' && method !== 'explorer.search.more' && method !== 'explorer.search.close' && method !== 'explorer.index.setMemoryLimit' && !method.startsWith('explorer.indexStore.') ? channels.explorer : method === 'scripting.script' ? channels.scripting : method.startsWith('actions.') ? channels.actions
+  // The saved index's and index limit methods are main's own. bigquery.properties shares varia:explorer-cancel with Peek/Details.
+  return (method === 'bigquery.properties' || (method.startsWith('explorer.') && method !== 'explorer.indexStatus' && method !== 'explorer.search.more' && method !== 'explorer.search.close' && method !== 'explorer.index.setMemoryLimit' && !method.startsWith('explorer.indexStore.'))) ? channels.explorer : method === 'scripting.script' ? channels.scripting : method.startsWith('actions.') ? channels.actions
     : method.startsWith('ssis.') ? channels.ssis : method === 'activity.details' ? channels.activity : undefined
 }
 

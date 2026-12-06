@@ -224,11 +224,18 @@ function CategoryButton({ filter, disabled, onOpen }: { readonly filter: AgentJo
 }
 
 /** The filter box: sent when typing pauses, on Enter, or on leaving it; Escape puts back what was sent. */
-function FilterBox({ id, value, onCommit }: { readonly id: string; readonly value: string; readonly onCommit: (text: string) => void }) {
+function FilterBox({ id, value, clearSeq, onCommit, onDraft }: {
+  readonly id: string
+  readonly value: string
+  readonly clearSeq: number
+  readonly onCommit: (text: string) => void
+  readonly onDraft: (drafting: boolean) => void
+}) {
   const [draft, setDraft] = useState(value)
   const commit = useRef(onCommit)
   commit.current = onCommit
-  useEffect(() => setDraft(value), [value])
+  useEffect(() => setDraft(value), [value, clearSeq])
+  useEffect(() => onDraft(draft !== value), [draft, value, onDraft])
   // Typing settles before a filter goes out, so each keystroke is not a live.update of its own.
   useEffect(() => {
     if (draft === value) return
@@ -447,6 +454,8 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
   // Category ▾ opens the grid's own Category funnel (the same column filter as Alt+Down on the column), once the grid is there.
   const openFunnel = useRef<((columnId: string) => void) | undefined>(undefined)
   const [funnelReady, setFunnelReady] = useState(false)
+  const [drafting, setDrafting] = useState(false)
+  const [clearSeq, setClearSeq] = useState(0)
   // Start in the Agent-stopped banner (AG-10) follows the Agent node's service verb and its rules (a Linux server, Varia off Windows, a cluster).
   // A start, stop or restart beginning or ending, a status sample or a dialog opening changes it without changing the monitor's own
   // state: the monitor redraws when the button's enabled state or reason changes, not on every tree or status publish.
@@ -483,7 +492,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
     filters: state.columnFilters,
     facet: column => state.facets[column],
     apply: (column, next) => service.setColumnFilter(documentId, column as typeof agentJobFilterColumns[number], next),
-    clear: () => { for (const column of agentJobFilterColumns) service.setColumnFilter(documentId, column, undefined) },
+    clear: () => service.clearColumnFilters(documentId),
     maxValues: agentJobFilterLimits.values
   }
   const verbs = [{ command: 'agent.refreshJobs' as const, args: { tabId: documentId }, label: 'Refresh' }]
@@ -552,8 +561,10 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
           })}
         </div>
         <div className="agent-jobs-toolbar" role="toolbar" aria-label="Job actions">
-          <FilterBox id={documentId} value={state.text} onCommit={text => service.setText(documentId, text)} />
-          <button type="button" className="activity-tool icon-only" disabled={filtersOn === 0} onClick={() => service.clearFilters(documentId)}
+          <FilterBox id={documentId} value={state.text} clearSeq={clearSeq} onCommit={text => service.setText(documentId, text)} onDraft={setDrafting} />
+          <button type="button" className="activity-tool icon-only" disabled={filtersOn === 0 && !drafting}
+            onMouseDown={event => event.preventDefault()}
+            onClick={() => { setClearSeq(seq => seq + 1); service.clearFilters(documentId) }}
             aria-label="Clear filters" title="Clear filters: the view, the filter box and the column filters"><Icon name="clear-all" /></button>
           <CategoryButton filter={state.columnFilters.find(filter => filter.column === 'category')} disabled={!!unavailable || !funnelReady} onOpen={() => openFunnel.current?.('category')} />
           <span className="agent-jobs-toolbar-sep" aria-hidden="true" />

@@ -24,21 +24,34 @@ export function revealLeft(scrollLeft: number, viewWidth: number, start: number,
 
 /** The width of the fade at a strip edge that hides tabs: .rt-strip's mask in styles.css, --varia-space-4. */
 const stripFade = 16
-/** Marks the edges of the strip that hide tabs, for the fade. */
-function clipStrip(strip: HTMLElement | null) {
+/** Measures strip geometry in one read pass before writing scrollLeft and `data-clip-*` edge attributes. */
+function measureStripLayout(strip: HTMLElement | null, count: number, reveal: boolean): number {
   const row = strip?.parentElement
-  if (!strip || !row) return
-  row.toggleAttribute('data-clip-start', strip.scrollLeft > 0)
-  row.toggleAttribute('data-clip-end', strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1)
-}
-/** Scrolls the strip to show its selected tab whole and clear of the fade, then marks its edges. */
-function revealSelectedTab(strip: HTMLElement | null) {
-  const target = strip?.querySelector<HTMLElement>('.rt-tab[data-selected]')
-  if (strip && target) {
-    const start = Math.max(0, target.offsetLeft - stripFade), end = Math.min(strip.scrollWidth, target.offsetLeft + target.offsetWidth + stripFade)
-    strip.scrollLeft = Math.max(0, Math.min(revealLeft(strip.scrollLeft, strip.clientWidth, start, end - start), strip.scrollWidth - strip.clientWidth))
+  if (!strip || !row) return 0
+  // Read phase: all geometry reads before any DOM/scroll writes.
+  const viewWidth = strip.clientWidth, totalWidth = strip.scrollWidth, scrollLeft = strip.scrollLeft
+  const tabs = [...strip.querySelectorAll<HTMLElement>('.rt-tab')]
+  const boxes = tabs.map(tab => ({ el: tab, left: tab.offsetLeft, width: tab.offsetWidth }))
+  let targetScroll = scrollLeft
+  if (reveal) {
+    const target = boxes.find(item => item.el.hasAttribute('data-selected'))
+    if (target) {
+      const start = Math.max(0, target.left - stripFade), end = Math.min(totalWidth, target.left + target.width + stripFade)
+      targetScroll = Math.max(0, Math.min(revealLeft(scrollLeft, viewWidth, start, end - start), totalWidth - viewWidth))
+    }
   }
-  clipStrip(strip)
+  let whole = 0
+  for (const box of boxes) {
+    const left = box.left - targetScroll
+    if (left >= -1 && left + box.width <= viewWidth + 1) whole++
+  }
+  const clipStart = targetScroll > 0
+  const clipEnd = targetScroll + viewWidth < totalWidth - 1
+  // Write phase: mutate scrollLeft and data-clip-* attributes after all reads.
+  if (reveal && targetScroll !== scrollLeft) strip.scrollLeft = targetScroll
+  row.toggleAttribute('data-clip-start', clipStart)
+  row.toggleAttribute('data-clip-end', clipEnd)
+  return Math.max(0, count - whole)
 }
 
 /** How many of a row of `count` items have no tab shown whole in the strip: those outside the window drawn and those the
@@ -350,21 +363,38 @@ export default function ResultsTabs({ tabId, tab }: { tabId: string; tab: TabRes
   const [hidden, setHidden] = useState(0)
   const count = useRef(items.length)
   count.current = items.length
-  const measureStrip = (reveal: boolean) => {
-    const strip = stripRef.current
-    if (reveal) revealSelectedTab(strip)
-    else clipStrip(strip)
-    setHidden(hiddenTabs(strip, count.current))
-  }
+  const scrollFrame = useRef<{ readonly view: Window; readonly id: number } | undefined>(undefined)
+  const cancelScrollFrame = useCallback(() => {
+    const pending = scrollFrame.current
+    if (!pending) return
+    scrollFrame.current = undefined
+    pending.view.cancelAnimationFrame(pending.id)
+  }, [])
+  const measureStrip = useCallback((reveal: boolean) => {
+    cancelScrollFrame()
+    setHidden(measureStripLayout(stripRef.current, count.current, reveal))
+  }, [cancelScrollFrame])
+  const onStripScroll = useCallback(() => {
+    if (scrollFrame.current) return
+    const view = stripRef.current?.ownerDocument.defaultView ?? window
+    scrollFrame.current = {
+      view,
+      id: view.requestAnimationFrame(() => {
+        scrollFrame.current = undefined
+        setHidden(measureStripLayout(stripRef.current, count.current, false))
+      })
+    }
+  }, [])
+  useEffect(() => cancelScrollFrame, [cancelScrollFrame])
   const hasActiveView = !!selected || summaryActive
-  useLayoutEffect(() => { measureStrip(true) }, [group?.table.key ?? selected?.key ?? (summaryActive ? summaryEntryKey : undefined), first, !hasActiveView, showViewRow])
-  useLayoutEffect(() => { measureStrip(false) }, [items.length, last, !hasActiveView])
+  useLayoutEffect(() => { measureStrip(true) }, [measureStrip, group?.table.key ?? selected?.key ?? (summaryActive ? summaryEntryKey : undefined), first, !hasActiveView, showViewRow])
+  useLayoutEffect(() => { measureStrip(false) }, [measureStrip, items.length, last, !hasActiveView])
   useEffect(() => {
     const strip = stripRef.current
     if (!strip) return
     const observer = observeResize(strip, () => measureStrip(true))
     return () => observer.dispose()
-  }, [!hasActiveView])
+  }, [!hasActiveView, measureStrip])
 
   useLayoutEffect(() => {
     const root = rootRef.current
@@ -460,7 +490,7 @@ export default function ResultsTabs({ tabId, tab }: { tabId: string; tab: TabRes
 
   return <div ref={rootRef} className="rt-root" data-fold={effectiveFold} data-compact={!showViewRow || undefined} data-summary={summaryActive || undefined} onFocus={trackFocus} onBlur={trackBlur}>
     <div className="rt-results" data-tab-row="result" onKeyDown={resultKey}>
-      <div className="rt-strip" ref={stripRef} role="tablist" aria-label="Results and comparisons" onScroll={() => measureStrip(false)} onWheel={wheel}>
+      <div className="rt-strip" ref={stripRef} role="tablist" aria-label="Results and comparisons" onScroll={onStripScroll} onWheel={wheel}>
         {shown.map((item, place) => {
           const on = item === items[at]
           const itemGroups = item.combined

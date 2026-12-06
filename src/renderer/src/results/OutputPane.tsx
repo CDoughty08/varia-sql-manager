@@ -4,7 +4,7 @@ import PaneMenuButton from '../PaneMenuButton'
 import Icon from '../Icon'
 import { useTicker } from '../core/useTicker'
 import { observeResize, windowOf } from '../core/windows'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import { gridLimits as g } from '../grid/constants'
 import ResultsStack, { stackNeed } from '../grid/ResultsStack'
 import ResultsTabs, { selectedEntry, tabsNeed } from '../grid/ResultsTabs'
@@ -39,11 +39,12 @@ export function jobText(job: ResultJob): { readonly what: string; readonly done:
   return { what: job.kind === 'save' ? `Saving${job.fileName ? ' ' + job.fileName : ''}…` : `Copying ${job.label}…`, done }
 }
 
-/** The run summary, from the run's state; elapsed time ticks while it runs. SSMS's sentence is its tooltip. A run that ended
- *  without a summary took until it ended, not until now. */
-function RunSummaryView({ tab, now }: { tab: TabResults; now: number }) {
+/** The run summary, from the run's state; elapsed time ticks inside this leaf while it runs. SSMS's sentence is its tooltip.
+ *  A run that ended without a summary took until it ended, not until now. */
+function RunSummaryView({ tab }: { tab: TabResults }) {
   const { settings } = useWorkbench()
-  const prices = useServiceSnapshot(settings).values['queryExecution.bigQuery.showCost'] !== 'bytes'
+  const prices = useServiceSelector(settings, snapshot => snapshot.values['queryExecution.bigQuery.showCost'] !== 'bytes')
+  const now = useTicker(tab.status === 'running')
   const elapsedMs = tab.status === 'running' ? now - tab.startedAt : tab.summary?.elapsedMs ?? tab.multiSummary?.elapsedMs ?? tab.parseSummary?.elapsedMs ?? Math.max(0, (tab.endedAt ?? tab.startedAt) - tab.startedAt)
   if (hasMultiSummary(tab)) {
     const outcome = multiOutcomeInfo(tab)
@@ -85,7 +86,7 @@ function Announcer({ text, announced }: { text: string; announced: number }) {
  */
 export function OutputAnnouncer({ tabId }: { tabId: string }) {
   const { results } = useWorkbench()
-  const tab = useServiceSnapshot(results)[tabId]
+  const tab = useServiceSelector(results, snapshot => snapshot[tabId])
   return <Announcer key={tabId} text={tab?.announcement ?? ''} announced={tab?.announced ?? 0} />
 }
 
@@ -122,7 +123,7 @@ const discardLabels = { turnOff: 'Turn off Discard results', execute: 'Execute a
  *  which takes the focus only if nothing else took it meanwhile. */
 export function DiscardNotice({ tab }: { tab: TabResults }) {
   const { settings, commands } = useWorkbench()
-  const on = useServiceSnapshot(settings).values[discardSetting]
+  const on = useServiceSelector(settings, snapshot => snapshot.values[discardSetting])
   const notice = discardNotice(tab, on)!
   const button = useRef<HTMLButtonElement>(null), refocus = useRef(false)
   // Read while rendering, before the commit replaces the button that has the focus.
@@ -164,9 +165,10 @@ export function outputViewOf(tab: TabResults | undefined, estimated?: EstimatedP
  */
 export function OutputViewSync({ tabId }: { tabId: string }) {
   const { results, panes, queries, queryPlans } = useWorkbench()
-  const tab = useServiceSnapshot(results)[tabId]
-  const estimated = useServiceSnapshot(queries)[tabId]?.estimated
-  const view = outputViewOf(tab, estimated, !!useServiceSnapshot(queryPlans)[tabId])
+  const tab = useServiceSelector(results, snapshot => snapshot[tabId])
+  const estimated = useServiceSelector(queries, snapshot => snapshot[tabId]?.estimated)
+  const hasLivePlan = useServiceSelector(queryPlans, snapshot => !!snapshot[tabId])
+  const view = outputViewOf(tab, estimated, hasLivePlan)
   useEffect(() => { if (view) panes.select(view) }, [panes, tabId, view, estimated?.requestId])
   return null
 }
@@ -271,32 +273,30 @@ const viewNames: Record<OutputPaneId, string> = { results: 'Results', messages: 
  */
 function OutputPane({ pane, tabId, query, connected, hint }: Props) {
   const { results, panes, queries, queryPlans, retainedPlans, settings, pivot, compare } = useWorkbench()
-  const values = useServiceSnapshot(settings).values
-  const previewOpen = values['queryResults.grid.cellPreview']
-  const previewLeft = values['queryResults.grid.cellPreviewPosition'] === 'left'
-  const profileOpen = values['queryResults.grid.columnProfile']
-  const profileLeft = values['queryResults.grid.columnProfilePosition'] === 'left'
-  const pivotOpen = !!useServiceSnapshot(pivot).tabs[tabId]?.open
-  const compareOpen = !!useServiceSnapshot(compare).pickers[tabId]
+  const previewOpen = useServiceSelector(settings, snapshot => snapshot.values['queryResults.grid.cellPreview'])
+  const previewLeft = useServiceSelector(settings, snapshot => snapshot.values['queryResults.grid.cellPreviewPosition'] === 'left')
+  const profileOpen = useServiceSelector(settings, snapshot => snapshot.values['queryResults.grid.columnProfile'])
+  const profileLeft = useServiceSelector(settings, snapshot => snapshot.values['queryResults.grid.columnProfilePosition'] === 'left')
+  const layoutTabs = useServiceSelector(settings, snapshot => snapshot.values['queryResults.grid.layout'] === 'tabs')
+  const pivotOpen = useServiceSelector(pivot, snapshot => !!snapshot.tabs[tabId]?.open)
+  const compareOpen = useServiceSelector(compare, snapshot => !!snapshot.pickers[tabId])
   // The set the profile describes: the grid that last had focus in this tab.
   const [profiled, setProfiled] = useState<{ tabId: string; target: ProfileTarget } | undefined>(undefined)
-  const history = useServiceSnapshot(retainedPlans)
+  const historyCount = useServiceSelector(retainedPlans, snapshot => pane === 'plan' ? snapshot.entries.length : 0)
   const [historyOpen, setHistoryOpen] = useState(false)
-  const livePlan = useServiceSnapshot(queryPlans)[tabId]
-  const all = useServiceSnapshot(results)
-  const estimated = useServiceSnapshot(queries)[tabId]?.estimated
-  const statistics = useServiceSnapshot(queries.statistics)[tabId] ?? []
-  const visible = useServiceSnapshot(panes)
-  const peers = useServiceSnapshot(panes.peers)[pane]
-  const tab = tabId ? all[tabId] : undefined
-  const leader = outputPaneIds.find(id => visible[id]) === pane
-  const now = useTicker(leader && tab?.status === 'running')
+  const livePlan = useServiceSelector(queryPlans, snapshot => snapshot[tabId])
+  const tab = useServiceSelector(results, snapshot => tabId ? snapshot[tabId] : undefined)
+  const estimated = useServiceSelector(queries, snapshot => snapshot[tabId]?.estimated)
+  const statisticsCount = useServiceSelector(queries.statistics, snapshot => snapshot[tabId]?.length ?? 0)
+  const paneVisible = useServiceSelector(panes, snapshot => !!snapshot[pane])
+  const leader = useServiceSelector(panes, snapshot => outputPaneIds.find(id => snapshot[id]) === pane)
+  const peers = useServiceSelector(panes.peers, snapshot => snapshot[pane])
   const hasSets = hasResultsView(tab)
   const multiSummary = hasMultiSummary(tab)
   // Grids or multi-server Summary to show: not when the results were closed, all at once or down to the last.
   const shown = !!tab && tab.status !== 'closed' && (tab.sets.length > 0 || multiSummary)
   // One view at a time under tabs, or every view stacked (queryResults.grid.layout). Peek's bare runs are never drawn here.
-  const tabs = values['queryResults.grid.layout'] === 'tabs' && !tab?.bare
+  const tabs = layoutTabs && !tab?.bare
   const summaryActive = isSummaryActive(tab)
   const layoutFocus = useLayoutFocus(tabs, () => tabId ? results.focusedEntry(tabId)?.key : undefined)
   const plans = plansOf(tab)
@@ -308,9 +308,9 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
   const jobs = tab?.jobs.filter(job => job.visible) ?? []
   const id = useId(), panelId = id + 'panel', tabIds: Record<OutputPaneId, string> = { results: id + 'results', messages: id + 'messages', plan: id + 'plan', statistics: id + 'statistics' }
   const [viewRef, viewHeight] = useHeight()
-  const available: Record<OutputPaneId, boolean> = { results: hasSets, messages: !!tab, plan: plans.length > 0 || !!estimated || !!livePlan, statistics: statistics.length > 0 }
+  const available: Record<OutputPaneId, boolean> = { results: hasSets, messages: !!tab, plan: plans.length > 0 || !!estimated || !!livePlan, statistics: statisticsCount > 0 }
   // Only the panel its group shows lists the tabs: a hidden panel's tabs are gone, not merely out of sight.
-  const views = (!tab && !estimated) || !visible[pane] ? [] : (peers.length ? peers : [pane]).filter(view => view === pane || available[view])
+  const views = (!tab && !estimated) || !paneVisible ? [] : (peers.length ? peers : [pane]).filter(view => view === pane || available[view])
   // The strip line shows once there is something to read beyond row counts (or the user opened the strip); it opens itself
   // only when the stack keeps room for its sets at their floors.
   const stripSummary = tab ? messagesSummary(tab.messages) : undefined
@@ -319,7 +319,7 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
   const stripFits = viewHeight > 0 && viewHeight >= need + g.messagesStripOpen
   const stripMax = viewHeight > 0 ? Math.max(g.messagesStripOpen, Math.min(Math.floor(viewHeight * 0.4), viewHeight - need)) : undefined
   // The results tools share the views' row until the pane needs a second row to keep the controls available.
-  const showTools = pane === 'results' && visible[pane] && shown
+  const showTools = pane === 'results' && paneVisible && shown
   /** Shows another output panel of this group; with `focus` (a click or a key on these tabs), focus moves to its tab, since the one pressed leaves with its panel. */
   const select = (view: OutputPaneId, focus = false) => {
     if (view === pane) return
@@ -356,7 +356,7 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
     results: sets > 0 && <span className="badge">{sets}</span>,
     messages: errors ? <span className="badge error-count">!</span> : messages > 0 && <span className="badge">{messages}</span>,
     plan: planCount > 0 && <span className="badge">{planCount}</span>,
-    statistics: statistics.length > 0 && <span className="badge">{statistics.length}</span>
+    statistics: statisticsCount > 0 && <span className="badge">{statisticsCount}</span>
   }
   // Column Profile and Cell Preview each dock left or right (queryResults.grid.columnProfilePosition, cellPreviewPosition).
   // When both share a side, Column Profile stays closest to the grid; Pivot stays on the right.
@@ -365,7 +365,7 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
   const profilePanel = drawersAllowed && profileOpen ? <ColumnProfilePanel key={'profile:' + tab.queryId} tabId={tabId} tab={tab}
     shown={shownKey} pivotOpen={pivotOpen} /> : null
   const previewPanel = drawersAllowed && previewOpen ? <CellPreviewPanel key={'preview:' + tab.queryId} tabId={tabId} tab={tab}
-    shown={shownKey} profileOpen={profileOpen} pivotOpen={pivotOpen} paneVisible={visible[pane]} /> : null
+    shown={shownKey} profileOpen={profileOpen} pivotOpen={pivotOpen} paneVisible={paneVisible} /> : null
   const grids = !tab ? null : shown ? tabs ? <ResultsTabs key={'tabs:' + tab.queryId} tabId={tabId} tab={tab} /> : <ResultsStack key={'stack:' + tab.queryId} tabId={tabId} tab={tab} revealFocused={layoutFocus.switching} />
     : discardNotice(tab, true) ? <DiscardNotice tab={tab} />
     : <EmptyState className="output-empty" {...hasSets ? {} : { icon: 'table' as const }} detail={emptyResultsText(tab)} />
@@ -376,9 +376,9 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
         {views.map(view => <button key={view} {...tabProps(view)} aria-label={labels[view]}><span className="output-tab-label">{viewNames[view]}</span>{badges[view]}</button>)}
       </div>}
       {showTools && <ResultsToolbar tabId={tabId} />}
-      {pane === 'plan' && <button type="button" aria-pressed={historyOpen} onClick={() => setHistoryOpen(value => !value)}>Plan history ({history.entries.length})</button>}
+      {pane === 'plan' && <button type="button" aria-pressed={historyOpen} onClick={() => setHistoryOpen(value => !value)}>Plan history ({historyCount})</button>}
       {pane === 'plan' && estimated ? <span className="output-status">Estimated{estimated.loading ? ' · Compiling…' : estimated.error ? ' · Unavailable' : ''}</span>
-        : leader && tab && !tab.messagesOnly ? <RunSummaryView tab={tab} now={now} /> : <span className="output-spacer" />}
+        : leader && tab && !tab.messagesOnly ? <RunSummaryView tab={tab} /> : <span className="output-spacer" />}
       {/* Visual progress only: the output's live region announces how a copy or save ended. */}
       {leader && jobs.map(job => { const text = jobText(job); return <div key={job.jobId} className="job-strip"><span>{text.what}</span>{' '}<span className="job-done">{text.done}</span><button onClick={() => results.cancelJob(job.jobId)}>Cancel</button></div> })}
       {/* The live region announces it; this is the visible copy. */}
@@ -389,8 +389,8 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
       {leader && <OperationStrip tabId={tabId} />}
       <PaneMenuButton pane={pane} />
     </div>
-    {pane === 'plan' && historyOpen ? <div className="output-view" role="tabpanel" id={panelId} aria-labelledby={views.length ? tabIds[pane] : undefined} aria-label={views.length ? undefined : 'Plan history'}><RetainedPlans active={visible.plan} /></div>
-      : pane === 'plan' && estimated ? <div ref={viewRef} className="output-view" role="tabpanel" id={panelId} aria-labelledby={tabIds[pane]}>{visible.plan && <EstimatedPlans state={estimated} tabId={tabId} visible={visible.plan} />}</div>
+    {pane === 'plan' && historyOpen ? <div className="output-view" role="tabpanel" id={panelId} aria-labelledby={views.length ? tabIds[pane] : undefined} aria-label={views.length ? undefined : 'Plan history'}><RetainedPlans active={paneVisible} /></div>
+      : pane === 'plan' && estimated ? <div ref={viewRef} className="output-view" role="tabpanel" id={panelId} aria-labelledby={tabIds[pane]}>{paneVisible && <EstimatedPlans state={estimated} tabId={tabId} visible={paneVisible} />}</div>
       : pane === 'statistics' ? <div ref={viewRef} className="output-view" role="tabpanel" id={panelId} aria-labelledby={views.length ? tabIds[pane] : undefined} aria-label={views.length ? undefined : 'Client Statistics'}><ClientStatisticsPane tabId={tabId} /></div>
       : !tab ? <EmptyState className="output-empty" icon={emptyIcons[pane]} title={emptyTitles[pane]} detail={!query ? 'Query results appear here for query tabs.' : hint ?? (connected ? 'Execute a query to view results and messages.' : 'Connect this query to a server to execute it.')} />
       : <div ref={viewRef} className="output-view" role="tabpanel" id={panelId} aria-labelledby={tabIds[pane]}>
@@ -404,12 +404,12 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
             {/* One keyed list so flipping either drawer's side moves its DOM node in place; Column Profile stays closest to the grid. */}
             {[previewLeft ? previewPanel : null, profileLeft ? profilePanel : null, <Fragment key="grids">{grids}</Fragment>, !profileLeft ? profilePanel : null, !previewLeft ? previewPanel : null]}
             {pivotOpen && shown && tab.sets.length > 0 && (!tabs || !summaryActive) && <PivotPanel key={'pivot:' + tab.queryId} tabId={tabId} tab={tab} />}
-            {compareOpen && shown && tab.sets.length > 0 && visible[pane] && <ComparePopover key={'compare:' + tab.queryId} tabId={tabId} tab={tab} />}
+            {compareOpen && shown && tab.sets.length > 0 && paneVisible && <ComparePopover key={'compare:' + tab.queryId} tabId={tabId} tab={tab} />}
           </div>
-          {showStrip && <MessagesStrip tabId={tabId} tab={tab} fits={stripFits} maxHeight={stripMax} visible={visible[pane]} />}
-        </> : pane === 'plan' ? plans.length > 0 || livePlan ? visible.plan && <ResultPlans tabId={tabId} queryId={tab.queryId} plans={plans} visible={visible.plan} order={tab.summary?.planOrder} live={livePlan} />
+          {showStrip && <MessagesStrip tabId={tabId} tab={tab} fits={stripFits} maxHeight={stripMax} visible={paneVisible} />}
+        </> : pane === 'plan' ? plans.length > 0 || livePlan ? paneVisible && <ResultPlans tabId={tabId} queryId={tab.queryId} plans={plans} visible={paneVisible} order={tab.summary?.planOrder} live={livePlan} />
           : <EmptyState className="output-empty" icon="execution-plan" detail="A plan appears here when the query returns one, as SET SHOWPLAN_XML ON and SET STATISTICS XML ON do." />
-          : <MessagesView tabId={tabId} tab={tab} visible={visible[pane]} />}
+          : <MessagesView tabId={tabId} tab={tab} visible={paneVisible} />}
       </div>}
   </section>
 }

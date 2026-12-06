@@ -197,11 +197,18 @@ const kindLetters: Record<SearchKind, string> = {
 }
 /** A kind the renderer does not know (a newer backend's) still gets a badge, so one row can never take the list down. */
 export const unknownKindBadge = { letters: '?', tone: 'other' } as const satisfies { readonly letters: string; readonly tone: SearchKindTone }
+const kindBadges: ReadonlyMap<string, { readonly letters: string; readonly tone: SearchKindTone }> = (() => {
+  const map = new Map<string, { readonly letters: string; readonly tone: SearchKindTone }>()
+  for (const type of searchTypes) {
+    for (const kind of type.kinds) {
+      if (kind.includes(':') || !Object.hasOwn(kindLetters, kind) || map.has(kind)) continue
+      map.set(kind, { letters: kindLetters[kind as SearchKind], tone: kind === 'database' ? 'database' : typeTones[type.id] })
+    }
+  }
+  return map
+})()
 export function searchKindBadge(kind: SearchKind | string): { readonly letters: string; readonly tone: SearchKindTone } {
-  const type = searchTypes.find(item => (item.kinds as readonly string[]).includes(kind))
-  const letters = Object.hasOwn(kindLetters, kind) ? kindLetters[kind as SearchKind] : undefined
-  if (!type || !letters) return unknownKindBadge
-  return { letters, tone: kind === 'database' ? 'database' : typeTones[type.id] }
+  return kindBadges.get(kind) ?? unknownKindBadge
 }
 
 /** The kinds a search with these type filters names, in the index's order; undefined (every kind) when none is chosen. */

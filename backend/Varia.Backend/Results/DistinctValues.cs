@@ -24,6 +24,7 @@ internal sealed class DistinctSnapshot
     private readonly object gate = new();
     private readonly object searching = new();
     private readonly KeptPages source;
+    private readonly bool scoped;
     private readonly int[] reps, counts, byCount;
     private readonly bool[] ticks;
     private int ticked;
@@ -36,11 +37,12 @@ internal sealed class DistinctSnapshot
     // so a search reads each packed page once.
     private int[]? byRow;
 
-    internal DistinctSnapshot(ResultSetBuffer set, int column, KeptPages source, int[] reps, int[] counts, int[] byCount, bool[] ticks, long rows, long nulls, bool nullTicked, bool complete, bool approximate)
+    internal DistinctSnapshot(ResultSetBuffer set, int column, KeptPages source, int[] reps, int[] counts, int[] byCount, bool[] ticks, long rows, long nulls, bool nullTicked, bool complete, bool approximate, bool scoped = false)
     {
         Set = set;
         Column = column;
         this.source = source;
+        this.scoped = scoped;
         this.reps = reps;
         this.counts = counts;
         this.byCount = byCount;
@@ -171,9 +173,10 @@ internal sealed class DistinctSnapshot
     }
 
     /// <summary>The filter its ticks make, fixed from the first call on: <c>In</c> with the ticked values' rows when the
-    /// snapshot saw every row and they are no more than the cleared ones, else <c>NotIn</c> with the cleared ones (so values
-    /// in rows that arrive later stay shown); the rows are in value order, one a value, as a filter's own resolve to. NULL is
-    /// among them only when the snapshot saw a NULL.</summary>
+    /// snapshot saw every row of a finished set and they are no more than the cleared ones — or always <c>In</c> when built
+    /// over a filtered subset of a finished set (so values hidden by another filter stay excluded if that filter is cleared) —
+    /// else <c>NotIn</c> with the cleared ones (so values in rows that arrive later stay shown); the rows are in value order,
+    /// one a value, as a filter's own resolve to. NULL is among them only when the snapshot saw a NULL.</summary>
     public (FilterOp Op, int[] Rows, bool Nulls) Freeze()
     {
         lock (gate)
@@ -193,7 +196,7 @@ internal sealed class DistinctSnapshot
 
     private (FilterOp Op, int[] Rows, bool Nulls) Filter()
     {
-        var keep = Complete && ticked <= reps.Length - ticked;
+        var keep = Complete && (scoped || ticked <= reps.Length - ticked);
         var rows = new int[keep ? ticked : reps.Length - ticked];
         for (int group = 0, at = 0; group < reps.Length; group++)
             if (ticks[group] == keep) rows[at++] = reps[group];
@@ -378,6 +381,7 @@ internal static partial class ViewSorter
         if (stages is not null) stages.Key += Lap();
         progress?.Phase("group", 0.98);
         var looked = view?.Order.Length ?? rows;
+        var scoped = view is not null && looked < rows;
         var values = new int[looked];
         var count = 0;
         long nulls = 0;
@@ -419,7 +423,7 @@ internal static partial class ViewSorter
             if (stages is not null) stages.Grouping += Lap();
             var codedRanks = ByCount(grouped.Counts);
             if (stages is not null) stages.Ranking += Lap();
-            return new DistinctSnapshot(set, column, keptPages, grouped.Reps, grouped.Counts, codedRanks, grouped.Ticks, looked, nulls, nullTicked, complete, approximate);
+            return new DistinctSnapshot(set, column, keptPages, grouped.Reps, grouped.Counts, codedRanks, grouped.Ticks, looked, nulls, nullTicked, complete, approximate, scoped);
         }
         if (stages is not null) stages.Grouping += Lap();
         // Ties fall back to the base row, so each run of equal values starts with the lowest row holding it.
@@ -431,7 +435,7 @@ internal static partial class ViewSorter
         if (stages is not null) stages.Runs += Lap();
         var ranks = ByCount(counts);
         if (stages is not null) stages.Ranking += Lap();
-        return new DistinctSnapshot(set, column, keptPages, reps, counts, ranks, ticks, looked, nulls, nullTicked, complete, approximate);
+        return new DistinctSnapshot(set, column, keptPages, reps, counts, ranks, ticks, looked, nulls, nullTicked, complete, approximate, scoped);
     }
 
     /// <summary>The groups, most frequent first: a group's place in value order breaks count ties, so equal counts stay in it.

@@ -85,6 +85,16 @@ describe('appearance preferences file', () => {
     expect(() => store.save({ version: 1, mode: 'dark', darkTheme: '../x', lightTheme: 'varia-light' })).toThrow()
     expect((await store.load()).preference.lightTheme).toBe('harbor')
   })
+  it('serializes concurrent load() calls and saves on a corrupt file without ENOENT or quarantining the new save', async () => {
+    await writeFile(path(), '{broken')
+    const store = new AppearanceStore(path())
+    const next: ThemePreference = { version: 1, mode: 'light', darkTheme: 'varia-dark', lightTheme: 'harbor' }
+    const [first, second] = await Promise.all([store.load(), store.load(), store.save(next)])
+    expect(first.warning).toContain('not valid JSON')
+    expect(second.warning).toBeUndefined()
+    expect((await store.load()).preference).toEqual(next)
+    expect((await readdir(directory)).filter(name => name.includes('.invalid-'))).toHaveLength(1)
+  })
 })
 
 describe('theme folder scan', () => {
@@ -443,6 +453,32 @@ describe('appearance service', () => {
     expect(appearance.state.notice).toBeUndefined()
     expect(published.map(state => state.active.id)).toEqual(['varia-dark', 'varia-light'])
     expect(nativeTheme.assignments).toEqual(['dark', 'light'])
+  })
+  it('skips scanning the themes folder during initialize when only built-in themes are selected, then discovers them on scan', async () => {
+    // Even if themes/ is a broken non-directory file, built-in startup does not touch it until scan().
+    await writeFile(themes, 'not-a-directory')
+    await preference({ mode: 'dark', darkTheme: 'varia-dark', lightTheme: 'varia-light' })
+    const { appearance } = await service()
+    expect(appearance.state.active.id).toBe('varia-dark')
+    expect(appearance.state.problems).toEqual([])
+    expect(appearance.state.notice).toBeUndefined()
+    // Deferred scan() still reads themes/ and surfaces folder problems.
+    await appearance.scan()
+    expect(appearance.state.problems.some(problem => problem.code === 'E_READ')).toBe(true)
+
+    // With real user themes, built-in initialize() keeps them unloaded until scan(), while a custom selection loads at initialize().
+    await rm(themes)
+    await themeFiles({ 'ocean.json': theme({ name: 'Ocean' }), 'forest.json': theme({ name: 'Forest' }) })
+    await preference({ mode: 'dark', darkTheme: 'varia-dark', lightTheme: 'varia-light' })
+    const builtinRun = await service()
+    expect(userThemes(builtinRun.appearance.state)).toEqual([])
+    await builtinRun.appearance.scan()
+    expect(userThemes(builtinRun.appearance.state)).toEqual(['forest', 'ocean'])
+
+    await preference({ mode: 'dark', darkTheme: 'ocean', lightTheme: 'varia-light' })
+    const customRun = await service()
+    expect(customRun.appearance.state.active.id).toBe('ocean')
+    expect(userThemes(customRun.appearance.state)).toEqual(['ocean'])
   })
 })
 

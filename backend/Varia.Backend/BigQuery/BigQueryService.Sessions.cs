@@ -24,7 +24,8 @@ internal sealed class BigQueryTail(string jobId, string? location, bool cancelle
 {
     public string JobId { get; } = jobId;
     public string? Location { get; } = location;
-    public bool Cancelled { get; set; } = cancelled;
+    private volatile bool cancelled = cancelled;
+    public bool Cancelled { get => cancelled; set => cancelled = value; }
     public bool Created { get; } = created;
     private volatile bool finished;
     /// <summary>The background poll saw the job DONE (or found an unconfirmed insert never created it).</summary>
@@ -48,28 +49,38 @@ internal sealed record BigQueryChild(string Id, string? Location, long Created, 
 /// </summary>
 internal sealed class BigQueryTabSession(string tabId, BigQueryConnection connection)
 {
+    private string? id;
+    private string? location;
+    private int transaction;
+    private BigQueryTail? tail;
+    private string? cancelUnconfirmed;
+    private Action? stopActive;
+    private volatile bool activeCancelled;
+    private Action? detachActive;
+    private string? lastJobKey;
+
     public string TabId { get; } = tabId;
     public BigQueryConnection Connection { get; } = connection;
     public SemaphoreSlim Queue { get; } = new(1, 1);
     /// <summary>BigQuery's session id, once a job created it; null before the first execution and in emulator mode.</summary>
-    public string? Id { get; set; }
-    public string? Location { get; set; }
-    public BigQueryTransaction Transaction { get; set; }
-    public BigQueryTail? Tail { get; set; }
+    public string? Id { get => Volatile.Read(ref id); set => Volatile.Write(ref id, value); }
+    public string? Location { get => Volatile.Read(ref location); set => Volatile.Write(ref location, value); }
+    public BigQueryTransaction Transaction { get => (BigQueryTransaction)Volatile.Read(ref transaction); set => Volatile.Write(ref transaction, (int)value); }
+    public BigQueryTail? Tail { get => Volatile.Read(ref tail); set => Volatile.Write(ref tail, value); }
     /// <summary>A job a stopped re-attach could not cancel (its identity check or the cancel failed): the next close says the
     /// outcome is unknown, naming it.</summary>
-    public string? CancelUnconfirmed { get; set; }
+    public string? CancelUnconfirmed { get => Volatile.Read(ref cancelUnconfirmed); set => Volatile.Write(ref cancelUnconfirmed, value); }
     readonly Queue<string> inserted = new();
     /// <summary>Records a job this session's execution inserted (the newest 64 are kept).</summary>
     public void AddInserted(string jobId) { lock (inserted) { inserted.Enqueue(jobId); if (inserted.Count > 64) inserted.Dequeue(); } }
     /// <summary>Whether this session (on its one connection) inserted the job: a re-attach to it needs no jobs.list.</summary>
     public bool HasInserted(string jobId) { lock (inserted) return inserted.Contains(jobId); }
     /// <summary>The execution holding the queue, and whether Varia stopped it; Stop issues its jobs.cancel.</summary>
-    public Action? StopActive { get; set; }
-    public bool ActiveCancelled { get; set; }
+    public Action? StopActive { get => Volatile.Read(ref stopActive); set => Volatile.Write(ref stopActive, value); }
+    public bool ActiveCancelled { get => activeCancelled; set => activeCancelled = value; }
     /// <summary>Leave it running for the execution holding the queue: it ends with status detached, and its job stays the
     /// session's tail (docs/bigquery.md, Re-attaching to jobs).</summary>
-    public Action? DetachActive { get; set; }
+    public Action? DetachActive { get => Volatile.Read(ref detachActive); set => Volatile.Write(ref detachActive, value); }
     /// <summary>Whether the execution holding the queue has a job running in BigQuery: inserted or re-attached and not yet
     /// DONE. Before its insert, or while it reads a finished job's rows, there is nothing to leave running.</summary>
     public volatile bool ActiveJob;
@@ -78,54 +89,78 @@ internal sealed class BigQueryTabSession(string tabId, BigQueryConnection connec
     public volatile bool FollowsJob;
     public bool Active => StopActive is not null;
     /// <summary>The job key of the tab's last execution or attach, so bigquery.endIdleSessions can keep a kept tab's session.</summary>
-    public string? LastJobKey { get; set; }
+    public string? LastJobKey { get => Volatile.Read(ref lastJobKey); set => Volatile.Write(ref lastJobKey, value); }
     /// <summary>Whether the session holds a job: one running in it in BigQuery that Varia has not cancelled, or a detached one.
     /// An execution before its insert, or reading a finished job's rows, holds nothing.</summary>
     public bool HoldsJob => ActiveJob && !ActiveCancelled || Tail is { Holds: true };
 
-    (string Session, string? Project, string? Dataset, bool ProjectSet)? defaults;
+    private sealed record SessionDefaults(string Session, string? Project, string? Dataset, bool ProjectSet);
+    private sealed record StaleState(string Session, bool Project);
+    private SessionDefaults? defaults;
     /// <summary>The session's <c>@@dataset_project_id</c> and <c>@@dataset_id</c> as Varia last read them (docs/bigquery.md, Session
     /// defaults); null when unset or not read. Values read in an earlier BigQuery session (expired, ended or replaced) are not
     /// this one's, so they read as unset.</summary>
-    public string? DefaultProject => defaults is { } read && read.Session == Id ? read.Project : null;
-    public string? DefaultDataset => defaults is { } read && read.Session == Id ? read.Dataset : null;
+    public string? DefaultProject => Volatile.Read(ref defaults) is { } read && read.Session == Id ? read.Project : null;
+    public string? DefaultDataset => Volatile.Read(ref defaults) is { } read && read.Session == Id ? read.Dataset : null;
     /// <summary>Whether the session's <c>@@dataset_project_id</c> is set, even to a value too long or oddly shaped to show.</summary>
-    public bool DefaultProjectSet => defaults is { } read && read.Session == Id && read.ProjectSet;
-    public void SetDefaults(string? project, string? dataset, bool projectSet) => defaults = Id is { } id ? (id, project, dataset, projectSet) : null;
-    string? staleIn;
-    bool staleProject;
+    public bool DefaultProjectSet => Volatile.Read(ref defaults) is { } read && read.Session == Id && read.ProjectSet;
+    public void SetDefaults(string? project, string? dataset, bool projectSet) =>
+        Volatile.Write(ref defaults, Id is { } currentId ? new SessionDefaults(currentId, project, dataset, projectSet) : null);
+    private StaleState? stale;
     /// <summary>Whether a job that named the defaults ended without Varia reading them (Stop, a failed read): the next job in
     /// the session reads them first. The values last read stay as they are (the query bar shows them); until the read, a
     /// project the job may have set keeps the default dataset out (<see cref="DefaultsStaleProject"/>).</summary>
-    public bool DefaultsStale => staleIn is not null && staleIn == Id;
-    public bool DefaultsStaleProject => DefaultsStale && staleProject;
+    public bool DefaultsStale => Volatile.Read(ref stale) is { } current && current.Session == Id;
+    public bool DefaultsStaleProject => Volatile.Read(ref stale) is { } current && current.Session == Id && current.Project;
     public void MarkDefaultsStale(bool project)
     {
-        if (Id is not { } id) return;
-        staleProject = project || DefaultsStale && staleProject;
-        staleIn = id;
+        if (Id is not { } currentId) return;
+        var prior = Volatile.Read(ref stale);
+        Volatile.Write(ref stale, new StaleState(currentId, project || (prior is not null && prior.Session == currentId && prior.Project)));
     }
-    public void DefaultsRead() { staleIn = null; staleProject = false; }
-    public void ClearStaleProject() => staleProject = false;
+    public void DefaultsRead() => Volatile.Write(ref stale, null);
+    public void ClearStaleProject()
+    {
+        var prior = Volatile.Read(ref stale);
+        if (prior is { Project: true }) Volatile.Write(ref stale, prior with { Project = false });
+    }
 
     /// <summary>The most temp table names a session keeps; more are counted, not named.</summary>
     public const int MaxTempTables = 256;
+    private readonly Lock tempsGate = new();
     (string Session, SortedSet<string> Names, int Uncounted)? temps;
     /// <summary>The temp tables the session's statements created and did not drop, by name, as Varia saw them (docs/bigquery.md,
     /// Session defaults); empty for an earlier BigQuery session's.</summary>
-    public IReadOnlyCollection<string> TempTables => temps is { } t && t.Session == Id ? t.Names : [];
+    public IReadOnlyCollection<string> TempTables
+    {
+        get
+        {
+            var currentId = Id;
+            lock (tempsGate) return temps is { } t && t.Session == currentId ? [.. t.Names] : [];
+        }
+    }
     /// <summary>Temp tables past <see cref="MaxTempTables"/>, counted but not named.</summary>
-    public int UnnamedTempTables => temps is { } t && t.Session == Id ? t.Uncounted : 0;
+    public int UnnamedTempTables
+    {
+        get
+        {
+            var currentId = Id;
+            lock (tempsGate) return temps is { } t && t.Session == currentId ? t.Uncounted : 0;
+        }
+    }
     /// <summary>Applies a statement's DDL (CREATE, REPLACE or DROP) on a session temp table.</summary>
     public void TrackTempTable(string name, string? operation)
     {
-        if (Id is not { } id) return;
-        if (temps is not { } current || current.Session != id) temps = current = (id, new SortedSet<string>(StringComparer.OrdinalIgnoreCase), 0);
-        if (operation == "DROP") { if (!current.Names.Remove(name) && current.Uncounted > 0) temps = current with { Uncounted = current.Uncounted - 1 }; }
-        else if (operation is "CREATE" or "REPLACE" && !current.Names.Contains(name))
+        if (Id is not { } currentId) return;
+        lock (tempsGate)
         {
-            if (current.Names.Count < MaxTempTables) current.Names.Add(name);
-            else temps = current with { Uncounted = current.Uncounted + 1 };
+            if (temps is not { } current || current.Session != currentId) temps = current = (currentId, new SortedSet<string>(StringComparer.OrdinalIgnoreCase), 0);
+            if (operation == "DROP") { if (!current.Names.Remove(name) && current.Uncounted > 0) temps = current with { Uncounted = current.Uncounted - 1 }; }
+            else if (operation is "CREATE" or "REPLACE" && !current.Names.Contains(name))
+            {
+                if (current.Names.Count < MaxTempTables) current.Names.Add(name);
+                else temps = current with { Uncounted = current.Uncounted + 1 };
+            }
         }
     }
 }
