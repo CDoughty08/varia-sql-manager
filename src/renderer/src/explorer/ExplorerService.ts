@@ -1726,12 +1726,12 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     state.pendingMode = state.retryMode = state.deep = state.held = state.reconciling = undefined
     Object.assign(node, { total: effectiveTotal, cursor: truncated ? undefined : effectiveCursor, load: 'loaded', error: undefined, more: truncated ? 'capped' : 'none', updatedAt: this.now(), staleSince: undefined })
     node.rev++
-    if (!node.children!.length) {
+    if (!node.children!.length && !node.cursor) {
       node.hasChildren = false
       node.expanded = false
       this.forgetOpened(node)
       this.announce(`${node.label}: no items`)
-    } else if (effectiveCursor && effectiveTotal !== undefined) this.announce(`${node.label}: loaded ${count(node.children!.length)} of ${count(effectiveTotal)}`)
+    } else if (effectiveCursor && effectiveTotal !== undefined && node.children!.length) this.announce(`${node.label}: loaded ${count(node.children!.length)} of ${count(effectiveTotal)}`)
     if (!truncated) this.capOrContinue(node)
   }
   private appendPage(node: TreeNode, wires: readonly WireNode[], cursor: string | undefined): void {
@@ -1740,6 +1740,12 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     node.cursor = truncated ? undefined : cursor
     node.error = undefined
     node.rev++
+    if (!node.children?.length && !node.cursor) {
+      node.hasChildren = false
+      node.expanded = false
+      this.forgetOpened(node)
+      this.announce(`${node.label}: no items`)
+    }
     if (truncated) node.more = 'capped'
     else this.capOrContinue(node)
   }
@@ -1757,7 +1763,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     const truncated = this.reconcileRows(node, reconciling, effectiveWires, effectiveCursor)
     Object.assign(node, { total: effectiveTotal, cursor: truncated ? undefined : effectiveCursor, load: 'loaded', error: undefined, more: truncated ? 'capped' : 'none', updatedAt: this.now(), staleSince: undefined })
     node.rev++
-    if (!node.children!.length) {
+    if (!node.children!.length && !node.cursor) {
       node.hasChildren = false
       node.expanded = false
       this.forgetOpened(node)

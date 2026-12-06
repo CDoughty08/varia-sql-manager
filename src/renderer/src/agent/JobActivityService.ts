@@ -367,9 +367,21 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
   applyTile(id: string, applies: { readonly view: Exclude<AgentJobView, 'all'> } | { readonly status: string }): void {
     const state = this.get(id)
     if (!state) return
-    if ('view' in applies) { this.setView(id, state.view === applies.view ? 'all' : applies.view); return }
+    if ('view' in applies) {
+      const nextView = state.view === applies.view ? 'all' : applies.view
+      // Activating a view tile clears any conflicting Status column filter (e.g. Between retries) so tiles stay mutually exclusive.
+      if (nextView !== 'all' && state.columnFilters.some(filter => filter.column === 'status')) {
+        this.setView(id, nextView)
+        this.setColumnFilter(id, 'status', undefined)
+        return
+      }
+      this.setView(id, nextView)
+      return
+    }
     const current = state.columnFilters.find(filter => filter.column === 'status')
     const on = current?.values?.length === 1 && current.values[0] === applies.status && !current.exclude
+    // Activating the Between retries tile clears any conflicting view tile (Running / Failed / Disabled).
+    if (!on && state.view !== 'all') this.setView(id, 'all')
     this.setColumnFilter(id, 'status', on ? undefined : { values: [applies.status] })
   }
   tilePressed(id: string, applies: { readonly view: Exclude<AgentJobView, 'all'> } | { readonly status: string }): boolean {
@@ -379,10 +391,24 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     const current = state.columnFilters.find(filter => filter.column === 'status')
     return current?.values?.length === 1 && current.values[0] === applies.status && !current.exclude
   }
-  clearFilters(id: string): void {
-    this.setView(id, 'all')
-    this.setText(id, '')
+  clearColumnFilters(id: string): void {
     if (this.get(id)?.columnFilters.length) this.setState(id, { columnFilters: [] })
+  }
+  clearFilters(id: string): void {
+    const state = this.get(id)
+    if (!state) return
+    const hadView = state.view !== 'all'
+    const hadText = state.text !== ''
+    const hadColumns = state.columnFilters.length > 0
+    if (!hadView && !hadText && !hadColumns) return
+    if (hadView || hadText) {
+      this.patch(id, { view: 'all', text: '' })
+      this.handles.get(id)?.setProbe(agentJobsProbe, {
+        ...hadView ? { view: undefined } : {},
+        ...hadText ? { filter: undefined } : {}
+      })
+    }
+    if (hadColumns) this.setState(id, { columnFilters: [] })
   }
   /** The chevron: show (or, for the job shown, hide) a job's last run below the grid. */
   toggleExpanded(id: string, job: { readonly id: string; readonly name: string } | undefined): void {

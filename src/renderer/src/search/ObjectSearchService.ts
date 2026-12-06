@@ -993,14 +993,18 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
     if (next !== previous) this.publish(next === undefined ? rest : { ...rest, paneSize: next })
   }
 
+  private clearTyping(id: string): void {
+    const pending = this.typing.get(id)
+    if (pending !== undefined) this.timers.clearTimeout(pending)
+    this.typing.delete(id)
+  }
+
   /** Changes what a tab asks; text changes search after a short pause, option changes at once. */
   setQuery(id: string, patch: Partial<SearchQueryState>): void {
     const document = this.getSnapshot().documents[id]
     if (!document) return
     this.putDocument({ ...document, ...patch })
-    const pending = this.typing.get(id)
-    if (pending !== undefined) this.timers.clearTimeout(pending)
-    this.typing.delete(id)
+    this.clearTyping(id)
     if (patch.text !== undefined && patch.text.trim()) this.typing.set(id, this.timers.setTimeout(() => { this.typing.delete(id); void this.search(id) }, objectSearchLimits.typingMs))
     else void this.search(id)
   }
@@ -1009,6 +1013,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
   setConnection(id: string, connectionId: string): void {
     const document = this.getSnapshot().documents[id]
     if (!document || (document.connectionId === connectionId && !document.allServers) || !live(this.o.connections.get(connectionId))) return
+    this.clearTyping(id)
     this.cancelSearch(document)
     const { database: _database, project: _project, dataset: _dataset, ...query } = this.query(document)
     this.putDocument({ id, connectionId, ...query })
@@ -1024,6 +1029,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
   setAllServers(id: string): void {
     const document = this.getSnapshot().documents[id]
     if (!document || document.allServers || id === explorerSearchId) return
+    this.clearTyping(id)
     this.cancelSearch(document)
     const { database: _database, project: _project, dataset: _dataset, ...query } = this.query(document)
     this.putDocument({ id, connectionId: document.connectionId, ...query, allServers: true })
@@ -1096,6 +1102,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
 
   /** Runs a tab's search now; a search still on its way is cancelled. Settles once the hot phase has answered. */
   search(id: string): Promise<void> {
+    this.clearTyping(id)
     const document = this.getSnapshot().documents[id]
     if (!document || this.disposed) return Promise.resolve()
     this.cancelSearch(document)
@@ -1133,7 +1140,13 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
       }
       else if (result.code !== 'CANCELLED') this.putDocument({ ...rest, error: result.error })
       else this.putDocument(rest)
-    }, onUnexpectedError)
+    }, error => {
+      onUnexpectedError(error)
+      const current = this.getSnapshot().documents[id]
+      if (this.disposed || current?.requestId !== requestId || current.connectionId !== document.connectionId) return
+      const { requestId: _done, ...rest } = current
+      this.putDocument({ ...rest, error: error instanceof Error ? error.message : String(error) })
+    })
   }
 
   /**
@@ -1359,7 +1372,14 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
         : result.code === 'CANCELLED' ? null : { connectionId, label, error: result.error })
       this.land(id, fanout)
       if (cold) this.startColdSearch(id, connectionId, cold.searchId, requestId)
-    }, onUnexpectedError)
+    }, error => {
+      onUnexpectedError(error)
+      if (this.disposed || this.fanouts.get(id) !== fanout || fanout.requests.get(connectionId) !== requestId) return
+      fanout.requests.delete(connectionId)
+      const label = fanout.order.find(server => server.connectionId === connectionId)?.label ?? connectionId
+      fanout.answers.set(connectionId, { connectionId, label, error: error instanceof Error ? error.message : String(error) })
+      this.land(id, fanout)
+    })
   }
 
   /**

@@ -306,7 +306,7 @@ internal sealed class ColdSearchSession
         SearchId = searchId;
         this.query = query;
         this.matcher = matcher;
-        fuzzy = query.Fuzzy && query.Names && !query.Regex ? FuzzyName.Create(query.Text, query.WholeWord) : null;
+        fuzzy = IndexSearch.CreateFuzzy(query);
         dotted = query.Text.Contains('.');
         this.namesPreFilter = namesPreFilter;
         this.defsPreFilter = defsPreFilter;

@@ -111,8 +111,9 @@ internal sealed class QueryGroup(ulong hash)
 }
 
 /// <summary>What one query statistics sample built: the groups the pane shows (ranked, at most shownHashes), how many more
-/// there were, and the window in milliseconds the rates span (null on a first sample, which has no rates).</summary>
-internal sealed record QuerySample(List<QueryGroup> Shown, long More, long? WindowMs, bool Spills);
+/// there were, and the window in milliseconds the rates span (null on a first sample, which has no rates). All holds every
+/// eligible group from the sample so changing the rank metric can re-slice top <c>shownHashes</c> in memory without SQL.</summary>
+internal sealed record QuerySample(List<QueryGroup> Shown, long More, long? WindowMs, bool Spills, IReadOnlyList<QueryGroup>? All = null, bool StatsTruncated = false);
 
 /// <summary>A statement text the text statement reads into one of its slots.</summary>
 internal readonly record struct QueryTextRequest(int Slot, QueryStatement Statement);
@@ -261,7 +262,7 @@ internal sealed class ActivityQueryRows(ActivityCatalog catalog)
 
     /// <summary>Builds a sample from the stats statement's rows. <paramref name="at"/> is the sample's time on the probe's clock
     /// and <paramref name="now"/> the server's local time its clock read.</summary>
-    public QuerySample Apply(ActivityResult stats, long at, DateTime? now, bool spills)
+    public QuerySample Apply(ActivityResult stats, long at, DateTime? now, bool spills, LiveSortArgs[]? sort = null)
     {
         long? window = previous is { } before && at > before.At ? at - before.At : null;
         var cachedAfter = window is not null ? previous!.Value.Local : null;
@@ -287,14 +288,49 @@ internal sealed class ActivityQueryRows(ActivityCatalog catalog)
                 if (window is not null && delta is not null) group.Window[i] += delta[i];
             }
         }
-        IOrderedEnumerable<QueryGroup> candidates = window is null
-            ? groups.Values.OrderByDescending(group => group.Totals[QueryStatement.Worker])
-            : groups.Values.Where(group => group.Window[QueryStatement.Executions] > 0).OrderByDescending(group => group.Window[QueryStatement.Worker]);
+        var eligible = window is null
+            ? groups.Values.ToList()
+            : groups.Values.Where(group => group.Window[QueryStatement.Executions] > 0).ToList();
+        previous = (at, now ?? previous?.Local);
+        return Rank(eligible, window, spills, truncated, sort);
+    }
+
+    /// <summary>Re-ranks a previously built sample by a new sort/rank metric in memory before slicing to <c>shownHashes</c>.</summary>
+    public QuerySample Rerank(QuerySample sample, LiveSortArgs[]? sort) =>
+        Rank(sample.All ?? sample.Shown, sample.WindowMs, sample.Spills, sample.StatsTruncated, sort);
+
+    private QuerySample Rank(IReadOnlyList<QueryGroup> eligible, long? window, bool spills, bool statsTruncated, LiveSortArgs[]? sort)
+    {
+        var key = sort?.FirstOrDefault(item => item.Table is null or 0);
+        var column = key?.Column;
+        var usesChosenColumn = column is "cpuRate" or "avgCpuMs" or "averageDurationMs" or "logicalReadsRate" or "physicalReadsRate"
+            or "logicalWritesRate" or "executionsPerMinute" or "rowsPerExecution" or "avgGrantKb" or "spills" or "maxDurationMs" or "lastExecution";
+        var orderDescending = !usesChosenColumn || (key?.Descending ?? true);
+        double Metric(QueryGroup group)
+        {
+            var basis = window is null ? group.Totals : group.Window;
+            var executions = basis[QueryStatement.Executions];
+            return column switch
+            {
+                "avgCpuMs" => executions > 0 ? basis[QueryStatement.Worker] / executions : 0,
+                "averageDurationMs" => executions > 0 ? basis[QueryStatement.Elapsed] / executions : 0,
+                "logicalReadsRate" => basis[QueryStatement.LogicalReads],
+                "physicalReadsRate" => basis[QueryStatement.PhysicalReads],
+                "logicalWritesRate" => basis[QueryStatement.Writes],
+                "executionsPerMinute" => basis[QueryStatement.Executions],
+                "rowsPerExecution" => executions > 0 ? basis[QueryStatement.Rows] / executions : 0,
+                "avgGrantKb" => executions > 0 ? basis[QueryStatement.Grant] / executions : 0,
+                "spills" => spills ? basis[QueryStatement.Spills] : 0,
+                "maxDurationMs" => group.Statements.Max(statement => statement.MaxElapsedUs ?? -1L),
+                "lastExecution" => (group.Shown.LastRun ?? DateTime.MinValue).Ticks,
+                _ => basis[QueryStatement.Worker]
+            };
+        }
+        IOrderedEnumerable<QueryGroup> candidates = orderDescending ? eligible.OrderByDescending(Metric) : eligible.OrderBy(Metric);
         var ranked = candidates.ThenByDescending(group => group.Shown.LastRun ?? DateTime.MinValue).ThenBy(group => group.Hash).ToList();
         var shownCap = (int)catalog.Limit("shownHashes");
-        previous = (at, now ?? previous?.Local);
-        var more = Math.Max(ranked.Count - shownCap, truncated ? 1 : 0);
-        return new([.. ranked.Take(shownCap)], more, window, spills);
+        var more = Math.Max(ranked.Count - shownCap, statsTruncated ? 1 : 0);
+        return new([.. ranked.Take(shownCap)], more, window, spills, eligible, statsTruncated);
     }
 
     private static QueryStatement? Read(ActivityResult stats, object?[] row, bool spills)

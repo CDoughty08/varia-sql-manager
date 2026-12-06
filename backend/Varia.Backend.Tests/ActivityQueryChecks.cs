@@ -27,6 +27,7 @@ internal static class ActivityQueryChecks
         Batching(check);
         Reader(check);
         Timeout(check);
+        RankAndRecompute(check);
     }
 
     private static ActivityStatement Statement(string id, ActivityRender? render = null) =>
@@ -426,5 +427,80 @@ internal static class ActivityQueryChecks
         var after = Read(CancellationToken.None);
         check(thrown && after.Tables.Single().Rows is { Count: 1 } shown && shown.All(row => row.Cells[spec.Tables[0].Columns.FindIndex(column => column.Id == "cpuRate")].Text is null),
             "a sample that ends during its text statements (the budget ran out) leaves the next one without rates, never a window that hides the lost one's work");
+    }
+
+    /// <summary>M2 + H11: RecentQueries ranks by the selected sort metric before slicing to shownHashes (200),
+    /// and ActivityReader re-ranks cached query groups in memory with zero SQL (including while paused).</summary>
+    private static void RankAndRecompute(Action<bool, string> check)
+    {
+        var stats = Statement("stats");
+        var rows = new ActivityQueryRows(Catalog);
+        var cap = (int)Catalog.Limit("shownHashes");
+        // Build cap + 20 distinct queries: hashes 1..cap+19 have high CPU (100 ms/exec) and short duration (20 ms),
+        // while hash cap+20 has tiny CPU (1 ms/exec) but huge duration (500,000 us = 500 ms/exec) and huge logical reads.
+        var targetHash = cap + 20;
+        var baseline = new List<Dictionary<string, object?>>();
+        var laterRows = new List<Dictionary<string, object?>>();
+        var later = Noon.AddSeconds(30);
+        for (var i = 1; i <= cap + 19; i++)
+        {
+            baseline.Add(Row(i, i, 10, cpuEach: 100_000));
+            laterRows.Add(Row(i, i, 20, lastRun: later, cpuEach: 100_000));
+        }
+        var slowBaseline = Row(targetHash, targetHash, 10, cpuEach: 1_000);
+        slowBaseline["total_elapsed_time"] = 10L * 500_000L;
+        slowBaseline["total_logical_reads"] = 10L * 50_000L;
+        baseline.Add(slowBaseline);
+        var slowLater = Row(targetHash, targetHash, 20, lastRun: later, cpuEach: 1_000);
+        slowLater["total_elapsed_time"] = 20L * 500_000L;
+        slowLater["total_logical_reads"] = 20L * 50_000L;
+        laterRows.Add(slowLater);
+
+        rows.Apply(Result(stats, baseline), 0, Noon, spills: true);
+        var cpuSample = rows.Apply(Result(stats, laterRows), 30_000, later, spills: true);
+        var targetHex = "0x" + Convert.ToHexString(Bytes(targetHash));
+        var cpuHashes = rows.Rows(cpuSample).Select(row => Cell(rows, row, "queryHash")).ToList();
+        check(cpuHashes.Count == cap && !cpuHashes.Contains(targetHex),
+            $"M2: default CPU rank keeps top {cap} by CPU and excludes low-CPU query {targetHex}");
+
+        var durationSample = rows.Rerank(cpuSample, [new LiveSortArgs("averageDurationMs", Descending: true)]);
+        var durationHashes = rows.Rows(durationSample).Select(row => Cell(rows, row, "queryHash")).ToList();
+        var readsSample = rows.Rerank(cpuSample, [new LiveSortArgs("logicalReadsRate", Descending: true)]);
+        var readsHashes = rows.Rows(readsSample).Select(row => Cell(rows, row, "queryHash")).ToList();
+        check(durationHashes.Count == cap && durationHashes[0] == targetHex
+            && readsHashes.Count == cap && readsHashes[0] == targetHex,
+            $"M2: Rerank ranks all eligible groups by Duration or Logical Reads before slicing to {cap}: duration[0]={durationHashes[0]}, reads[0]={readsHashes[0]}");
+
+        // ActivityReader recomputes sort changes on activity.queries in memory with zero SQL even after Idle().
+        var ran = 0;
+        var reader = new ActivityReader(new ActivitySourceChecks.NoHost(), "c")
+        {
+            TestRun = (statement, _) =>
+            {
+                ran++;
+                IEnumerable<Dictionary<string, object?>> data = statement.Id switch
+                {
+                    "capabilities" => [new() { ["spid"] = 99, ["server_state"] = 1, ["alter_any_connection"] = 0, ["view_any_definition"] = 0, ["spills"] = 1 }],
+                    "clock" => [new() { ["ms_ticks"] = ran <= 4 ? 10_000L : 40_000L, ["sqlserver_start_time_ms_ticks"] = 1L, ["server_local_time"] = ran <= 4 ? Noon : later }],
+                    "stats" => ran <= 4 ? baseline : laterRows,
+                    _ => []
+                };
+                return Task.FromResult(Result(statement, data));
+            }
+        };
+        var spec = LiveCatalog.Current.Probes[ActivityReader.QueriesProbe];
+        reader.Unavailable(spec, new ServerProfile(17, "17.0.1000.0", 3, "app_user", false, true, false));
+        using var conn = new SqlConnection();
+        reader.SessionAsync(conn, "", "VIEW SERVER PERFORMANCE STATE", CancellationToken.None).GetAwaiter().GetResult();
+        LiveDue Due(LiveSortArgs[]? sort) => new(new LiveProbeState(spec, 30_000), null, null, null, sort, new Dictionary<int, LiveTrackArgs>(), TakenAt: 40_000);
+        reader.ReadAsync(conn, "", Due(null), null, CancellationToken.None).GetAwaiter().GetResult();
+        reader.ReadAsync(conn, "", Due(null), null, CancellationToken.None).GetAwaiter().GetResult();
+        var callsBeforeRecompute = ran;
+        ((ILiveSqlReader)reader).Idle();
+        var recomputed = reader.Recompute(Due([new LiveSortArgs("averageDurationMs", Descending: true)]));
+        var hashCol = spec.Tables[0].Columns.FindIndex(c => c.Id == "queryHash");
+        check(reader.CanRecomputeSort(ActivityReader.QueriesProbe) && ran == callsBeforeRecompute
+            && recomputed is { Tables: [{ Rows: var r }] } && r.Count == cap && r[0].Cells[hashCol].Text == targetHex,
+            $"M2+H11: ActivityReader re-ranks cached RecentQueries in memory while paused with zero SQL (first={recomputed?.Tables[0].Rows[0].Cells[hashCol].Text})");
     }
 }

@@ -7,7 +7,7 @@ namespace Varia.Backend.Activity;
 /// past a cap, which rows are benign (Hide benign waits), what Data File I/O's chips test about each file, and the probe's
 /// series values (aligned with the catalogue's: each wait.&lt;category&gt;, then wait.signal; null without a rate).</summary>
 internal sealed record ActivityResourcesSample(List<LiveRow>? Categories, List<LiveRow>? Types, long TypesMore, IReadOnlySet<LiveRow> Benign, List<LiveRow>? Files, long FilesMore,
-    IReadOnlyDictionary<LiveRow, FileFacts> FileFacts, double?[] Series);
+    IReadOnlyDictionary<LiveRow, FileFacts> FileFacts, double?[] Series, IReadOnlyDictionary<LiveRow, double>? FileWorstLatency = null);
 
 /// <summary>The resources probe's rows (Resource Waits and Data File I/O). Wait rates are per wait type between two samples
 /// that both read sys.dm_os_wait_stats, over the probe's sample clock (the server's ms_ticks between samples that read it):
@@ -69,10 +69,34 @@ internal sealed class ActivityResourceRows
         if (results.TryGetValue("waitStats", out var stats))
             (categoryRows, typeRows, typesMore) = Waits(stats, results.GetValueOrDefault("waiters"), at, series, values, benign);
         var facts = new Dictionary<LiveRow, FileFacts>(ReferenceEqualityComparer.Instance);
+        var latencies = new Dictionary<LiveRow, double>(ReferenceEqualityComparer.Instance);
         List<LiveRow>? fileRows = null;
         long filesMore = 0;
-        if (results.TryGetValue("files", out var io)) (fileRows, filesMore) = Files(io, at, latencyWarningMs, latencyErrorMs, facts);
-        return new(categoryRows, typeRows, typesMore, benign, fileRows, filesMore, facts, values);
+        if (results.TryGetValue("files", out var io)) (fileRows, filesMore) = Files(io, at, latencyWarningMs, latencyErrorMs, facts, latencies);
+        return new(categoryRows, typeRows, typesMore, benign, fileRows, filesMore, facts, values, latencies);
+    }
+
+    /// <summary>Re-evaluates file rows' latency tones and <see cref="FileFacts"/> against new warning/error thresholds in memory
+    /// without re-reading DMVs or disturbing per-file rate baselines.</summary>
+    public (List<LiveRow> Rows, Dictionary<LiveRow, FileFacts> Facts) RetoneFiles(IReadOnlyList<LiveRow> source, IReadOnlyDictionary<LiveRow, FileFacts> priorFacts,
+        IReadOnlyDictionary<LiveRow, double>? latencies, int warningMs, int errorMs)
+    {
+        var rows = new List<LiveRow>(source.Count);
+        var facts = new Dictionary<LiveRow, FileFacts>(source.Count, ReferenceEqualityComparer.Instance);
+        var errorThreshold = Math.Max(warningMs, errorMs);
+        foreach (var row in source)
+        {
+            var prior = priorFacts.GetValueOrDefault(row);
+            var worst = latencies is not null && latencies.TryGetValue(row, out var value) ? value : 0;
+            var tone = worst < warningMs ? null : worst >= errorThreshold ? "latencyError" : "latencyWarning";
+            var cells = (LiveCell[])row.Cells.Clone();
+            cells[^1] = LiveCell.Null;
+            if (tone is not null) files.Tone(cells, tone, catalog);
+            var copy = new LiveRow(cells);
+            facts[copy] = new(prior.Type, tone is not null);
+            rows.Add(copy);
+        }
+        return (rows, facts);
     }
 
     private sealed class TypeRow(string type, WaitClass wait)
@@ -205,7 +229,7 @@ internal sealed class ActivityResourceRows
     private static readonly string[] FileCounters =
         ["num_of_bytes_read", "num_of_bytes_written", "num_of_reads", "num_of_writes", "io_stall_read_ms", "io_stall_write_ms", "io_stall_queued_read_ms", "io_stall_queued_write_ms"];
 
-    private (List<LiveRow> Rows, long More) Files(ActivityResult io, long at, int warningMs, int errorMs, Dictionary<LiveRow, FileFacts> facts)
+    private (List<LiveRow> Rows, long More) Files(ActivityResult io, long at, int warningMs, int errorMs, Dictionary<LiveRow, FileFacts> facts, Dictionary<LiveRow, double> latencies)
     {
         const double Megabyte = 1024 * 1024;
         var cap = (int)catalog.Limit("files");
@@ -246,6 +270,7 @@ internal sealed class ActivityResourceRows
             if (tone is not null) files.Tone(cells, tone, catalog);
             var live = new LiveRow(cells);
             facts[live] = new(typeId, tone is not null);
+            latencies[live] = worst;
             rows.Add(live);
         }
         fileRates.EndSample();

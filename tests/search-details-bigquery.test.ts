@@ -209,4 +209,30 @@ describe('Search Objects details pane for BigQuery', () => {
     await flush()
     expect(service.getSnapshot().documents.tab).toMatchObject({ bigQuery: { status: 'error', message: 'Table varia-alpha.sales.orders no longer exists.' }, definition: { status: 'billed' } })
   })
+
+  it('cancels in-flight bigquery.properties requests via explorerCancel when superseded, hidden, disconnected, or disposed', async () => {
+    const reqId = (fn: { mock: { calls: unknown[][] } }, at: number) => (fn.mock.calls[at]![0] as { requestId: string }).requestId
+    const { show, api, lose } = setup()
+    show(table)
+    const firstId = reqId(api.bigQueryProperties, 0)
+    // Switching hits cancels the previous BigQuery properties request.
+    show(view)
+    expect(api.explorerCancel).toHaveBeenCalledWith([firstId])
+    const secondId = reqId(api.bigQueryProperties, 1)
+    // Losing the connection cancels the active request.
+    lose()
+    expect(api.explorerCancel).toHaveBeenCalledWith([secondId])
+
+    const second = setup()
+    second.show(table)
+    const hiddenId = reqId(second.api.bigQueryProperties, 0)
+    second.service.setHidden(true)
+    expect(second.api.explorerCancel).toHaveBeenCalledWith([hiddenId])
+
+    const third = setup()
+    third.show(table)
+    const disposedId = reqId(third.api.bigQueryProperties, 0)
+    third.service.dispose()
+    expect(third.api.explorerCancel).toHaveBeenCalledWith([disposedId])
+  })
 })

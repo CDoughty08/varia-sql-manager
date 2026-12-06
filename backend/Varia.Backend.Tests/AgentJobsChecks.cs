@@ -261,6 +261,16 @@ internal static class AgentJobsChecks
             && recomputedList.Tables[0].Rows.Count(row => recomputedList.Tables[0].View!(row)) == 1,
             "agent.jobs Recompute applies column filters to cached job rows with zero SQL");
 
+        // H15: CanRecomputeProbe is true for agent.jobs.list after first sample (false for service/before sample),
+        // so LiveService.Update routes view/filter-box clicks through Recompute with zero SQL and never touches agent.jobs.service.
+        var freshJobs = new AgentJobsReader(new()) { Reader = Fake(recRan) };
+        check(!freshJobs.CanRecomputeProbe(AgentJobsReader.ListProbe) && recJobs.CanRecomputeProbe(AgentJobsReader.ListProbe)
+            && !recJobs.CanRecomputeProbe(AgentJobsReader.ServiceProbe),
+            "H15: AgentJobsReader.CanRecomputeProbe enables immediate in-memory recompute for agent.jobs.list once sampled");
+        var viewRecompute = recJobs.Recompute(new LiveDue(new LiveProbeState(LiveCatalog.Current.Probes[AgentJobsReader.ListProbe], 5_000), null, null, null, null, new Dictionary<int, LiveTrackArgs>(), View: "failed"));
+        check(recRan.Count == 0 && viewRecompute is { Sampled: true, Tables: [{ Table: 0, Rows.Count: 4 }] },
+            "H15: AgentJobsReader recomputes view/filter-box changes from cached list snapshot with zero SQL");
+
         // In-flight expand switch: switching from Nightly to Backup while LastRunHistory runs yields Backup's last run (empty here, not Nightly's).
         AgentJobsReader? raceJobs = null;
         var raceCalls = new List<Guid>();

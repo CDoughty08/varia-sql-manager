@@ -2594,4 +2594,39 @@ describe('ExplorerService: saved server order and expansion', () => {
     expect(f.explorer.agentMenuNode(connectionId)).toMatchObject({ id: 0, kind: 'agent' })
     expect(valuesSpy).not.toHaveBeenCalled()
   })
+
+  it('keeps a folder expanded and loads page 2 when page 1 returns 0 rows with a non-null cursor, collapsing only when the final page is empty', async () => {
+    const f = fixture()
+    f.connect()
+    await settle()
+    const databasesId = f.find('Databases')
+
+    // Case 1: Page 1 returns 0 rows with cursor 'p2'; Page 2 returns rows -> folder stays expanded and displays Page 2 rows.
+    f.api.explorerChildren
+      .mockImplementationOnce(async () => ({ ok: true, value: { nodes: [], cursor: 'p2', elapsedMs: 1 } }))
+      .mockImplementationOnce(async () => ({
+        ok: true,
+        value: {
+          nodes: [{ ref: { type: 'object', object: { kind: 'database', name: 'DelayedDb' } }, label: 'DelayedDb', icon: 'database', hasChildren: true }],
+          elapsedMs: 1
+        }
+      }))
+    f.explorer.expand(databasesId)
+    await settle()
+    await settle()
+    expect(f.explorer.node(databasesId)?.expanded).toBe(true)
+    expect(f.explorer.node(databasesId)?.hasChildren).toBe(true)
+    expect(f.labels()).toContain('    DelayedDb')
+
+    // Case 2: Reconcile (refresh) returns 0 rows on page 1 with cursor 'r2', then 0 rows with no cursor on page 2 -> collapses after page 2.
+    f.api.explorerChildren
+      .mockImplementationOnce(async () => ({ ok: true, value: { nodes: [], cursor: 'r2', elapsedMs: 1 } }))
+      .mockImplementationOnce(async () => ({ ok: true, value: { nodes: [], elapsedMs: 1 } }))
+    f.explorer.refresh(databasesId)
+    await settle()
+    await settle()
+    expect(f.explorer.node(databasesId)?.expanded).toBe(false)
+    expect(f.explorer.node(databasesId)?.hasChildren).toBe(false)
+    expect(f.explorer.getSnapshot().announcement?.text).toBe('Databases: no items')
+  })
 })

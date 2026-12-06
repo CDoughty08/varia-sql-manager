@@ -788,9 +788,9 @@ export function routineArgumentsToLocalTable(args: readonly BigQueryRoutineArgum
   const query = filter.trim().toLowerCase()
   const filtered = query
     ? args.filter(arg =>
-        arg.name.toLowerCase().includes(query)
+        (arg.name || '(unnamed)').toLowerCase().includes(query)
         || (arg.type?.toLowerCase().includes(query) ?? false)
-        || (arg.mode?.toLowerCase().includes(query) ?? false)
+        || (arg.mode ?? 'IN').toLowerCase().includes(query)
         || (arg.kind?.toLowerCase().includes(query) ?? false)
       )
     : args

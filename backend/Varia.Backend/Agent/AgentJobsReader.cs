@@ -134,6 +134,12 @@ internal sealed class AgentJobsReader(AgentJobsLiveArgs? args = null, AgentCatal
             return lastList is not null && SameExpand(next.Expand, current.Expand) && !SameFilters(next.Filters, current.Filters) ? [ListProbe] : [];
     }
 
+    public bool CanRecomputeProbe(string probe)
+    {
+        if (probe != ListProbe) return false;
+        lock (gate) return lastList is not null;
+    }
+
     public IReadOnlyCollection<string>? Rereads(object value)
     {
         var next = (AgentJobsLiveArgs)value;

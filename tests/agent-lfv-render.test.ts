@@ -440,4 +440,43 @@ describe('LogFileViewer Option A', () => {
     expect(host.querySelector('[data-live-table="1"]')).not.toBeNull()
     expect(host.querySelector('[role="region"][aria-label="Message details"] .lfv-details-meta')?.textContent).toContain('Succeeded')
   })
+
+  it('disables Outcome and Step # in error-log-only mode, debounces and clamps Step # > 1000, and prevents Clear filters blur-commit', async () => {
+    const errorOnly = await mountViewer({ openWith: { errorLog: 0 } })
+    const outcomeSelect = errorOnly.host.querySelector<HTMLSelectElement>('select[aria-label="Outcome"]')!
+    const stepInput = errorOnly.host.querySelector<HTMLInputElement>('input[aria-label="Step"]')!
+    expect(outcomeSelect.disabled).toBe(true)
+    expect(stepInput.disabled).toBe(true)
+
+    const jobsView = await mountViewer()
+    const jobsOutcome = jobsView.host.querySelector<HTMLSelectElement>('select[aria-label="Outcome"]')!
+    const jobsStep = jobsView.host.querySelector<HTMLInputElement>('input[aria-label="Step"]')!
+    const clearBtn = jobsView.host.querySelector<HTMLButtonElement>('button[aria-label="Clear filters"]')!
+    expect(jobsOutcome.disabled).toBe(false)
+    expect(jobsStep.disabled).toBe(false)
+
+    // Typing > 1000 into Step # does not wipe the field or immediately commit; Enter clamps to 1000.
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(jobsStep, '1500')
+      jobsStep.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(jobsStep.value).toBe('1500')
+    expect(jobsView.fixture.logViewer.get(jobsView.id)?.step).toBeUndefined()
+    await act(async () => {
+      jobsStep.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    expect(jobsView.fixture.logViewer.get(jobsView.id)?.step).toBe(1000)
+    expect(jobsStep.value).toBe('1000')
+
+    // Clear filters prevents mousedown blur-commit and clears both committed and drafted filters.
+    const mousedown = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    await act(async () => {
+      clearBtn.dispatchEvent(mousedown)
+      clearBtn.click()
+    })
+    expect(mousedown.defaultPrevented).toBe(true)
+    expect(jobsView.fixture.logViewer.get(jobsView.id)?.step).toBeUndefined()
+    expect(jobsStep.value).toBe('')
+  })
 })

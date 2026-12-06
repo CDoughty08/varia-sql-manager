@@ -798,7 +798,8 @@ and BigQuery's background re-read is scheduled by the backend.
   `database.schema.parent.name`) with a dot at each end. `.Sales` and `Sales.` find schema `Sales` and its contents
   (`.Sales` also finds names starting `Sales`, such as `dbo.SalesOrders`); `AppData.dbo.Orders` finds that table in
   AppData only; `PartialSchema*.Orders` finds `Orders` in every schema starting `PartialSchema`. Only the
-  schema-qualified part is marked. A regex with a dot matches `schema.name` as it is.
+  schema-qualified part is marked. A regex matches the bare name first and then `schema.name` (or `schema.parent.name`),
+  whether or not the pattern contains a literal `.`.
 - **Match Whole Word.** No identifier character (letter, digit, `_`, `@`, `#`, `$`) on either side. A regex may stretch
   to the word's end to get there (`Order.*?Id` finds `OrderIdArchiveId`).
 - **Use Regular Expression.** .NET's `NonBacktracking` engine (linear time). Lookarounds and backreferences are refused
@@ -824,7 +825,8 @@ The toggle after Use Regular Expression (`match: 'fuzzy'`). Names also match app
 `custmer adress` finds `Sales.CustomerAddress`, `fone` finds `PhoneNumber`.
 
 - The search and each name split into words at punctuation, camelCase (`orderLines`), the end of a capital run
-  (`XMLParser`: `XML`, `Parser`) and digits, so prefixes such as `usp_` are words. `*` and `?` also separate words.
+  (`XMLParser`: `XML`, `Parser`) and digits, so prefixes such as `usp_` are words. Searches containing `*` or `?` match
+  strictly as wildcards (keeping wildcard ordering and anchoring) rather than approximately.
 - Every search word must find a name word, in any order (two search words may share one), that:
   - equals it or starts with it;
   - is within one edit (3 to 5 letters) or two (6 or more), a neighbour swap counting one; 1 to 2 letter words must be
@@ -834,11 +836,12 @@ The toggle after Use Regular Expression (`match: 'fuzzy'`). Names also match app
     `store` does not find `String`).
 - Numbers match only exactly or as a prefix (`Sales2019` does not find `Sales2018`).
 - A single word is also compared with the whole name run together (`custmeraddres`).
-- Case is ignored for approximate matches; Match Case still applies to exact hits and definitions. Definitions always
-  match exactly.
+- Match Case applies to approximate matches too (wrong-case words and phonetic fallbacks are skipped when Match Case is
+  on). Definitions always match exactly.
 - Under Match Whole Word a word must match a whole word, never a prefix (it may be a typo of one: `order` finds
   `Orders`).
-- With a dot, words before the last dot match the schema's (and a child's parent's) words, the rest the name's.
+- With a dot, words before the last dot match the schema's (and a child's parent's) words, the rest the name's; with two
+  or more dots (such as `database.schema.name` or `project.dataset.table`), the database or project is included too.
 - An approximate hit marks the span from its first to last matched word with a dotted underline.
 - Not with Use Regular Expression: the toggle is disabled while Regex is on (keeping its setting), and a request asking
   for both is refused.

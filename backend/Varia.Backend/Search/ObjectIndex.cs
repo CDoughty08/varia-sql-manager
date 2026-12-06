@@ -1956,6 +1956,10 @@ internal sealed class SearchMatcher
     private readonly string text;
     private readonly StringComparison comparison;
     private readonly Regex? regex;
+    /// <summary>Dotted whole-word wildcard matcher for qualified names: omits the outer separator on sides already anchored by a literal dot.</summary>
+    private readonly Regex? qualifiedRegex;
+    private readonly int qualifiedLeftTrim;
+    private readonly int qualifiedRightTrim;
     private readonly bool wholeWord;
     /// <summary>Whether the regex is a Whole word pattern wrapped in one separator on each side, run over padded input.</summary>
     private readonly bool bounded;
@@ -1984,7 +1988,7 @@ internal sealed class SearchMatcher
     internal bool CanMatchUtf8(bool isPureAscii) => utf8Needle is not null && (!utf8AsciiOnly || isPureAscii);
     private readonly bool plain;
 
-    private SearchMatcher(string text, bool caseSensitive, bool wholeWord, Regex? regex, bool plain, bool bounded = false)
+    private SearchMatcher(string text, bool caseSensitive, bool wholeWord, Regex? regex, bool plain, bool bounded = false, Regex? qualifiedRegex = null, int qualifiedLeftTrim = 0, int qualifiedRightTrim = 0)
     {
         this.text = text;
         this.plain = plain;
@@ -1993,6 +1997,9 @@ internal sealed class SearchMatcher
         this.wholeWord = wholeWord;
         this.regex = regex;
         this.bounded = bounded;
+        this.qualifiedRegex = qualifiedRegex;
+        this.qualifiedLeftTrim = qualifiedLeftTrim;
+        this.qualifiedRightTrim = qualifiedRightTrim;
         if (regex is null && text.Length > 0)
         {
             if (caseSensitive)
@@ -2043,13 +2050,24 @@ internal sealed class SearchMatcher
             }
             if (literal.IndexOfAny(['*', '?']) < 0) return (new SearchMatcher(literal, caseSensitive, wholeWord, null, true), null);
             var pattern = Wildcard(literal);
+            Regex? qualified = null;
+            var leftTrim = 0;
+            var rightTrim = 0;
             if (wholeWord)
             {
                 // Only stars can match nothing. Whole Word requires a nonempty match.
                 if (literal.All(c => c == '*')) pattern = @"[\p{L}\p{Nd}_@#$]+";
-                pattern = Separator + pattern + Separator;
+                var basePattern = pattern;
+                pattern = Separator + basePattern + Separator;
+                if (literal.StartsWith('.') || literal.EndsWith('.'))
+                {
+                    leftTrim = literal.StartsWith('.') ? 0 : 1;
+                    rightTrim = literal.EndsWith('.') ? 0 : 1;
+                    try { qualified = new Regex((leftTrim == 1 ? Separator : "") + basePattern + (rightTrim == 1 ? Separator : ""), options, timeout); }
+                    catch (NotSupportedException) { return (null, "The wildcard pattern is too complex. Try a shorter pattern."); }
+                }
             }
-            try { return (new SearchMatcher(literal, caseSensitive, wholeWord, new Regex(pattern, options, timeout), true, wholeWord), null); }
+            try { return (new SearchMatcher(literal, caseSensitive, wholeWord, new Regex(pattern, options, timeout), true, wholeWord, qualified, leftTrim, rightTrim), null); }
             catch (NotSupportedException) { return (null, "The wildcard pattern is too complex. Try a shorter pattern."); }
         }
         Regex own;
@@ -2150,6 +2168,58 @@ internal sealed class SearchMatcher
     /// <summary>The first match at or after <paramref name="start"/>, using <paramref name="scratch"/> for Whole Word padding when needed.</summary>
     internal bool Find(ReadOnlySpan<char> value, int start, Span<char> scratch, out int index, out int length) =>
         FindPrepared(Prepare(value, scratch), start, out index, out length);
+
+    /// <summary>Matches a plain dotted search against a dot-wrapped qualified name (".db.schema.name."). Under Whole Word, a leading
+    /// or trailing literal dot already anchors that edge to a part boundary, so adjacent part characters outside the dot do not
+    /// reject ".Sales" or "dbo.".</summary>
+    internal bool FindQualified(ReadOnlySpan<char> value, int start, out int index, out int length) =>
+        FindQualifiedCore(value, start, default, useScratch: false, out index, out length);
+
+    internal bool FindQualified(ReadOnlySpan<char> value, int start, Span<char> scratch, out int index, out int length) =>
+        FindQualifiedCore(value, start, scratch, useScratch: true, out index, out length);
+
+    private bool FindQualifiedCore(ReadOnlySpan<char> value, int start, Span<char> scratch, bool useScratch, out int index, out int length)
+    {
+        if (!plain || !wholeWord || (!text.StartsWith('.') && !text.EndsWith('.')))
+            return useScratch ? Find(value, start, scratch, out index, out length) : Find(value, start, out index, out length);
+        if (qualifiedRegex is not null)
+        {
+            var prepared = useScratch ? Prepare(value, scratch) : Prepare(value);
+            var trimTotal = qualifiedLeftTrim + qualifiedRightTrim;
+            var pos = start + (1 - qualifiedLeftTrim);
+            while (pos <= prepared.Length - 2 + (1 - qualifiedRightTrim))
+            {
+                var matches = qualifiedRegex.EnumerateMatches(prepared, pos);
+                if (!matches.MoveNext()) break;
+                var rawIndex = matches.Current.Index;
+                var rawLength = matches.Current.Length;
+                // Padded coordinates shift the original string by +1; left separator consumes 1 char before the match when present.
+                var mappedIndex = rawIndex + qualifiedLeftTrim - 1;
+                var mappedLength = rawLength - trimTotal;
+                if (mappedLength > 0 && mappedIndex >= start && mappedIndex + mappedLength <= value.Length)
+                {
+                    (index, length) = (mappedIndex, mappedLength);
+                    return true;
+                }
+                pos = rawIndex + 1;
+            }
+            (index, length) = (-1, 0);
+            return false;
+        }
+        var checkLeft = !text.StartsWith('.');
+        var checkRight = !text.EndsWith('.');
+        while (start <= value.Length)
+        {
+            var at = text.Length == 0 ? -1 : value[start..].IndexOf(text, comparison);
+            if (at < 0) break;
+            (index, length) = (start + at, text.Length);
+            if (length > 0 && (!checkLeft || index == 0 || !Word(value[index - 1])) && (!checkRight || index + length >= value.Length || !Word(value[index + length])))
+                return true;
+            start = index + 1;
+        }
+        (index, length) = (-1, 0);
+        return false;
+    }
 
     /// <summary>Whole-word patterns consume one separator on each side. Pad the true ends with line breaks, which keep ^ and $
     /// true there, so the same pattern works at any offset. The span is valid until the next Prepare on this query's matcher.</summary>
@@ -2551,6 +2621,13 @@ internal static class IndexSearch
     private static bool QueryAllowsColumns(SearchQuery query) =>
         query.Kinds is null || query.Kinds.Contains("column") || query.Kinds.Contains("bqColumn");
 
+    /// <summary>Builds the fuzzy matcher for <paramref name="query"/>, or null for regex, non-name, or wildcard (* / ?) queries
+    /// (wildcards keep their ordering and anchoring instead of falling through to bag-of-words fuzzy matching).</summary>
+    internal static FuzzyName? CreateFuzzy(SearchQuery query) =>
+        query.Fuzzy && query.Names && !query.Regex && query.Text.IndexOfAny(['*', '?']) < 0
+            ? FuzzyName.Create(query.Text, query.WholeWord, query.CaseSensitive)
+            : null;
+
     public static ObjectSearchResult Run(ConnectionIndex index, SearchQuery query, SearchMatcher matcher, ObjectIndexLimits limits, ObjectIndexStatus status, CancellationToken token,
         IndexLedger? ledger = null, Action<DatabaseIndex, IndexTierLease>? onLease = null, HotSearchReport? report = null, bool stampPatchKeys = false)
     {
@@ -2558,7 +2635,7 @@ internal static class IndexSearch
         // The candidates, worst first: past the cap a better hit takes the worst one's place, so approximate or definition hits
         // scanned early never push out an exact one scanned later. Every other hit past the cap is only counted.
         var found = new PriorityQueue<Candidate, (int Rank, int Score, bool System)>(Comparer<(int Rank, int Score, bool System)>.Create((a, b) => b.CompareTo(a)));
-        var fuzzy = query.Fuzzy && query.Names && !query.Regex ? FuzzyName.Create(query.Text, query.WholeWord) : null;
+        var fuzzy = CreateFuzzy(query);
         var total = 0;
         var scanned = 0;
         var partial = false;
@@ -2783,7 +2860,7 @@ internal static class IndexSearch
             (from, span) = (offset + index, length);
             rank = length == name.Length ? 0 : index == 0 ? 1 : 2;
         }
-        else if (dotted && query.Regex)
+        else if (query.Regex && offset > 0)
         {
             if (matcher.Find(label, 0, scratch, out index, out length)) (from, span, rank) = (index, length, 2);
         }
@@ -2791,7 +2868,7 @@ internal static class IndexSearch
         {
             var prefix = database is null ? 1 : database.Length + 2;
             var qualified = database is null ? "." + label + "." : "." + database + "." + label + ".";
-            if (matcher.Find(qualified, 0, scratch, out index, out length))
+            if (matcher.FindQualified(qualified, 0, scratch, out index, out length))
             {
                 var start = Math.Clamp(index - prefix, 0, label.Length);
                 var end = Math.Clamp(index + length - prefix, 0, label.Length);
@@ -2799,7 +2876,7 @@ internal static class IndexSearch
                 rank = end == start ? 2 : start == 0 && end == label.Length ? 0 : start == 0 ? 1 : 2;
             }
         }
-        if (from < 0 && fuzzy is not null && fuzzy.Match(name, schema ?? parentSchema, parentName, out var tier, out var cost, out var word, out var width))
+        if (from < 0 && fuzzy is not null && fuzzy.Match(name, database, schema, parentSchema, parentName, out var tier, out var cost, out var word, out var width))
         {
             (from, span) = (offset + word, width);
             (rank, score, approximate) = (3 + (int)tier, cost, true);
@@ -2827,7 +2904,7 @@ internal static class IndexSearch
                 (from, span) = (offset + index, length);
                 rank = length == name.Length ? 0 : index == 0 ? 1 : 2;
             }
-            else if (dotted && query.Regex)
+            else if (query.Regex && offset > 0)
             {
                 if (matcher.Find(table.Label(at), 0, out index, out length)) (from, span, rank) = (index, length, 2);
             }
@@ -2838,7 +2915,7 @@ internal static class IndexSearch
                 // that database. Only the label's part of the match is marked.
                 var label = table.Label(at);
                 var prefix = database is null ? 1 : database.Length + 2;
-                if (matcher.Find(database is null ? "." + label + "." : "." + database + "." + label + ".", 0, out index, out length))
+                if (matcher.FindQualified(database is null ? "." + label + "." : "." + database + "." + label + ".", 0, out index, out length))
                 {
                     var start = Math.Clamp(index - prefix, 0, label.Length);
                     var end = Math.Clamp(index + length - prefix, 0, label.Length);
@@ -2848,10 +2925,7 @@ internal static class IndexSearch
             }
             if (from < 0 && fuzzy is not null)
             {
-                var ownSchema = table.Schema(at);
-                var parentSchema = table.ParentSchema(at);
-                var qualifierSchema = parentSchema is not null && ownSchema is not null ? parentSchema + "." + ownSchema : ownSchema ?? parentSchema;
-                if (fuzzy.Match(name, qualifierSchema, table.ParentName(at), out var tier, out var cost, out var word, out var width))
+                if (fuzzy.Match(name, database, table.Schema(at), table.ParentSchema(at), table.ParentName(at), out var tier, out var cost, out var word, out var width))
                 {
                     (from, span) = (offset + word, width);
                     (rank, score, approximate) = (3 + (int)tier, cost, true);

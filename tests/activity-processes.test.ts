@@ -215,6 +215,10 @@ describe('Recent Expensive Queries pane', () => {
   it('says what the table holds, what cut it, and why there is nothing', () => {
     expect(recentQueriesStatus(facts({ rows: 1 }))).toBe('1 query by query hash')
     expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }))).toBe(`200 queries by query hash · the ${tableSpecs.recentQueries.rowCap} that used the most CPU`)
+    expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }), 'duration')).toBe(`200 queries by query hash · the ${tableSpecs.recentQueries.rowCap} with the longest average duration`)
+    expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }), 'logicalReads')).toBe(`200 queries by query hash · the ${tableSpecs.recentQueries.rowCap} with the most logical reads`)
+    expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }), 'executions')).toBe(`200 queries by query hash · the ${tableSpecs.recentQueries.rowCap} with the most executions`)
+    expect(recentQueriesStatus(facts({ rows: 200, truncated: 'rowLimit' }), null)).toBe(`200 queries by query hash · the top ${tableSpecs.recentQueries.rowCap} in the current order`)
     expect(recentQueriesStatus(facts({ rows: 9, truncated: 'globalBudget' }))).toBe('9 queries by query hash · cut to stay inside the memory budget')
     expect(recentQueriesStatus(facts({}))).toBe('No statement finished since the previous sample.')
     expect(recentQueriesStatus(facts({ live: false }))).toBe('No statements in the last sample.')
