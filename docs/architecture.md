@@ -773,7 +773,9 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   with a fresh `Server` per job and prefetch limited to one object's children; `HeaderGuard` on every script with
   headers; SMO's comments for unresolved references left out (they hold names with unescaped line breaks, and since SMO
   181.38.1 a name with a comment delimiter as "?", so the warning names it) and any other comment batch a name breaks
-  refused; output capped at 4,000,000 characters; never executes DDL; never logs scripts, names or options.
+  refused; credential `CREATE` and `DROP And CREATE` scripts emit `SmoScriptRunner.CredentialSecretWarning` because
+  SQL Server catalog views omit secrets (keeping SQL text unchanged for SSMS parity); output capped at 4,000,000
+  characters; never executes DDL; never logs scripts, names or options.
 - **Object actions** (Select Top 1000 Rows, Rename, Delete, Properties, Restore Database, login Disable/Enable, folder
   actions such as Databases › Attach), their dialogs, pages and database options live only in
   `src/shared/actions/catalog.ts`, `database.ts` and `logins.ts`.
@@ -801,9 +803,13 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     droppable `action.progress` EVENTs relayed only to the requesting window (`varia:actions-progress`); a closing
     backend stops it and waits for cleanup (`DrainCommitted`; main's `drainMs`, `actionDrainMs`).
   - Varia undoes only its own partial changes and drops only a RESTORING database its own restore created
-    (`ActionSql.DropRestoring`, identity checked in the batch). A database Delete carrying Delete Object's
-    `DatabaseIdentityDto` binds each statement on the database through `PlannedStatement.Bound`, which first checks
-    `database_id` and `create_date` (`ActionSql.CheckOf`); only those batches may read `@id` and `@created`.
+    (`ActionSql.DropRestoring`, identity checked in the batch). A database Delete or Rename carrying a
+    `DatabaseIdentityDto` binds each pre-drop/pre-rename statement on the database (`SetSingleUser`, `DropDatabase`,
+    `RenameDatabase`, and pre-rename/drop access restore) through `PlannedStatement.Bound`, which first checks
+    `database_id` and `create_date` (`ActionSql.CheckOf`); post-rename access restores (after `MODIFY NAME` updates
+    `create_date`) bind by `database_id` alone (`ActionSql.RestoreIdCheck`), and a cancelled `MODIFY NAME`'s
+    compensation resolves the database's current name by `database_id` (`ActionSql.DatabaseNameById`) so access is
+    restored under whichever name owns it. Only those bound batches may read `@id` (and `@created`).
   - Script never runs anything. Describe and script reads use `LOCK_TIMEOUT 10000` (the advisory loginFacts describe
     under READ UNCOMMITTED). Every lint refuses `LOGINPROPERTY` (it locks at any isolation level) and any password hash
     read (`CatalogSql.SecretUses`). The test-only dry run is an internal C# method, never a request field.

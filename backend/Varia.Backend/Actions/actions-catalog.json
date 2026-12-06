@@ -139,6 +139,7 @@
     {"code":"TIMEOUT","retryable":true},
     {"code":"CONNECTION_LOST","retryable":true},
     {"code":"SQL_ERROR","retryable":true},
+    {"code":"BACKEND_ERROR","retryable":true},
     {"code":"CANCELLED","retryable":true},
     {"code":"AUTH_KERBEROS","retryable":true},
     {"code":"AUTH_UNSUPPORTED","retryable":true},

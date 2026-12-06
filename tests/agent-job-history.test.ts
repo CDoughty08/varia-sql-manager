@@ -181,7 +181,7 @@ describe("the job document's History section", () => {
     await deliver({ 1: table(1, [stepRow(20, 0, { stepMessage: failedMessage, stepOutcome: 'Failed', stepTone: 'error' }), stepRow(18, 1), stepRow(19, 2, { stepOutcome: 'Failed', stepTone: 'error', stepMessage: cut.slice(0, agentLimits.gridMessageChars - 1) + '…' })]) })
     state = jobDocuments.history.get(id)!
     expect(state).toMatchObject({ stepsFor: `${job}:20`, step: 19, message: { instance: 19, state: 'ready', text: cut + ' The step failed.' } })
-    expect(api.agentHistoryMessage).toHaveBeenCalledWith({ connectionId: 'c1', requestId: expect.any(String), jobId: job, instanceId: 19 })
+    expect(api.agentHistoryMessage).toHaveBeenCalledWith({ connectionId: 'c1', requestId: expect.any(String), jobId: job, instanceId: 19, stepId: 2, runDate: 20261120 })
     expect(jobDocuments.history.messageText(id)).toBe(cut + ' The step failed.')
     await jobDocuments.history.copyMessage(id)
     expect(api.writeClipboardText).toHaveBeenLastCalledWith(cut + ' The step failed.')

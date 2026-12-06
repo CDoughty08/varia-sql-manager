@@ -11,7 +11,6 @@
 #### Workbench
 
 - **Choose how Varia reaches the internet:** Tools › Options › Environment › Network sets the proxy for BigQuery, BigQuery Storage Read, Microsoft Entra sign-in and update checks: Automatic (the system's settings, PAC scripts included, now also on Linux desktops), None, or a proxy server of your own (http, https, socks4 or socks5) with a bypass list, for all of them or each on its own. A proxy that asks who you are gets your Windows or Kerberos sign-in, or a user name and password you save under Proxy sign-in, kept protected by the operating system.
-- **Smoother results, execution plans, and query toolbar:** Open Value and row highlighting now follow the grid's currently drawn sort order during swaps, live and streaming execution plans update their layout in place without flashing or recreating the canvas, linked plan comparisons pan and zoom smoothly together, and the query bar's elapsed timer updates in isolation (100 ms under a minute, 1 s thereafter).
 
 ### Changes to everyday use
 
@@ -23,7 +22,21 @@
 
 - **Coordinated Transaction default timeout and BigQuery rollback notices:** When Execution time-out is 0, the Run Mode dialog and timeout messages now explain the default 5-minute (300 s) Coordinated Transaction safety timeout, and BigQuery rollbacks log a Messages notice when ephemeral session cleanup is not confirmed immediately.
 
+#### SQL Server Agent
+
+- **Cross-platform guidance in SQL Server Agent:** Replaced Windows-only SSMS instructions across SQL Server Agent job steps, mail checks, schedules, and Agent Properties with cross-platform T-SQL and query window guidance.
+
 ### Fixes
+
+#### Object Explorer
+
+- **Database and schema name quoting in permission checks:** Permission checks for databases and schemas now quote names containing dots or brackets properly so those databases are no longer skipped when scanning a login's mapped users or checking database actions.
+- **Safer Database Rename and object action error handling:** Database Rename now verifies the database's identity before closing connections or renaming, and if stopped right as SQL Server finishes the rename, restores multi-user or restricted access under the new name instead of leaving it in single-user mode. Unexpected failures during object action steps now report a clean error without exposing internal details while still recording completed steps and running cleanup steps.
+- **Credential scripting warning:** Scripting a credential with CREATE or DROP and CREATE now shows a warning that SQL Server does not store the secret in catalog views and that SECRET must be supplied before running.
+
+#### SQL Server Agent
+
+- **Faster, more reliable Log File Viewer history loading:** Log File Viewer no longer sends extra requests when a history row's message already fits in the grid, and reading full truncated messages without sysadmin now narrows the query to that step and date so older rows load reliably.
 
 #### Workbench
 
@@ -31,6 +44,10 @@
 - **Options window unsaved-changes guard:** Closing the Tools › Options OS window via Alt+F4 or the macOS close button now prompts to confirm discarding unsaved settings, theme, or shortcut edits (moving over the main window with focus on the confirmation bar) instead of discarding them silently.
 - **In-window modal focus trapping:** In-window modal dialogs now mark the background workbench inert while open, keep backdrop clicks from dropping focus to the page body, and retain Escape and Shift+Tab handling across all modal dialogs.
 - **Number-input scroll wheel guard:** Scrolling the mouse wheel over a focused numeric input no longer silently steps its value in the main window or dialog windows, while keeping modal keyboard handling intact.
+
+#### Results grids
+
+- **Open Value and row highlighting follow the drawn sort order:** Open Value and row highlighting now follow the grid's currently drawn sort order while a new sort or filter view is being swapped in.
 
 #### Connections
 
@@ -42,6 +59,7 @@
 
 - **Safer Coordinated Transaction commit barrier:** Coordinated Transaction now verifies every parked SQL Server session (confirming statistics output is off and an active, committable transaction is open) in a cancellable preparation step before issuing commits, and decouples the final commit step from Stop so a late cancel cannot split commits across servers.
 - **Accurate multi-server result alignment and target labels:** Multi-server Combined and Compare views now align result sets by statement order within each batch and iteration instead of arrival order, skipping auto-combine with an explicit warning when a batch errors or returns differing result-set counts across servers. Connections that share a display label are automatically disambiguated in Combined and Messages pills.
+- **Smoother execution plans and query toolbar:** Live and streaming execution plans now update their layout in place without flashing or recreating the canvas, linked plan comparisons pan and zoom smoothly together, and the query bar's elapsed timer updates in isolation (every 100 ms under a minute, every 1 s thereafter).
 
 #### Integration Services
 

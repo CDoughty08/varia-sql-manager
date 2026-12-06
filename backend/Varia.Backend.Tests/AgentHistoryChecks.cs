@@ -156,8 +156,10 @@ internal static class AgentHistoryChecks
         check(older.Contains("DATEADD(", StringComparison.Ordinal) && older.IndexOf("sp_purge_jobhistory", StringComparison.Ordinal) > older.IndexOf("BEGIN TRANSACTION;", StringComparison.Ordinal)
             && AgentSql.HistoryDeleteParameters(2, true).Select(parameter => parameter.Name).SequenceEqual(["@job1", "@job2", "@count", "@unit", "@before"])
             && AgentSql.HistoryDeleteParameters(1, false).Select(parameter => parameter.Name).SequenceEqual(["@job1"])
-            && AgentSql.Lint(AgentSql.HistoryAllSince, null).Count == 0 && AgentSql.Lint(AgentSql.HistoryMessage, null).Count == 0,
-            "older-than computes its cut-off from the server's clock before the transaction, binds @job1..@jobN then @count, @unit and @before, and the history reads pass the Agent read lint");
+            && AgentSql.Lint(AgentSql.HistoryAllSince, null).Count == 0 && AgentSql.Lint(AgentSql.HistoryMessage, null).Count == 0
+            && AgentSql.Known(AgentSql.HistoryMessageFallback) && AgentSql.Lint(AgentSql.HistoryMessageFallback, null).Count == 0
+            && AgentSql.Known(AgentSql.HistoryAllMessageFallback) && AgentSql.Lint(AgentSql.HistoryAllMessageFallback, null).Count == 0,
+            "older-than computes its cut-off from the server's clock before the transaction, binds @job1..@jobN then @count, @unit and @before, and the history reads (including narrowed message fallbacks) pass the Agent read lint");
     }
 
     private static void Validation(Action<bool, string> check)
@@ -175,6 +177,24 @@ internal static class AgentHistoryChecks
         var values = ActionService.HistoryDeleteValues(new([id, Backup.ToString()], OlderThan: new(2, 3, "2026-11-15T02:30:00")));
         check(values.Length == 5 && values[0] is Guid first && first == Nightly && values[1] is Guid second && second == Backup && values[2] is 2 && values[3] is 3 && values[4] is DateTime before && before == Day.AddHours(2).AddMinutes(30),
             "Delete History's values follow its parameters: the job ids, then the count, the unit and the confirmed cut-off");
+        var cid = Guid.NewGuid().ToString();
+        var rid = Guid.NewGuid().ToString();
+        bool MsgRefused(AgentHistoryMessageArgs args)
+        {
+            try { ActionService.Validate(args); return false; }
+            catch (RequestException error) when (error.Code == "INVALID_PARAMS") { return true; }
+        }
+        check(!MsgRefused(new(cid, rid, id, 1))
+            && !MsgRefused(new(cid, rid, id, 1, StepId: 0, RunDate: 19900101))
+            && !MsgRefused(new(cid, rid, id, 1, StepId: int.MaxValue, RunDate: 20240229))
+            && !MsgRefused(new(cid, rid, id, 1, RunDate: 99991231))
+            && MsgRefused(new(cid, rid, id, 1, StepId: -1))
+            && MsgRefused(new(cid, rid, id, 1, RunDate: 19891231))
+            && MsgRefused(new(cid, rid, id, 1, RunDate: 20260229))
+            && MsgRefused(new(cid, rid, id, 1, RunDate: 20261301))
+            && MsgRefused(new(cid, rid, id, 1, RunDate: 20260010))
+            && MsgRefused(new(cid, rid, id, 1, RunDate: 0)),
+            "agent.historyMessage validates optional stepId (>= 0) and calendar runDate (yyyymmdd in 19900101..99991231)");
     }
 
     private static object?[] JobRow(AgentStatement statement, Guid id, string name, int status) => [.. statement.Columns.Select(column => (object?)(column switch
@@ -475,6 +495,40 @@ internal static class AgentHistoryChecks
             var beyond = await service.ReadHistoryMessageAsync(Below(true), null, Nightly, 999, CancellationToken.None);
             check(found is { Error: null, Message: not null } && gone.Error is { Code: "NOT_FOUND", Message: ActionService.HistoryMessageGone } && beyond.Error is { Code: "NOT_FOUND", Message: ActionService.HistoryMessageBeyond },
                 "below sysadmin the message reads through the job's history; a row missing from a full read is gone, and one past a capped read says it is too old to read here");
+            // With optional stepId/runDate, the non-sysadmin fallback uses HistoryMessageFallback (and HistoryAllMessageFallback for multi-server jobs) binding @step_id and @run_date.
+            var called = new List<(string Id, object? Step, object? Date)>();
+            var narrowedReader = new AgentReader
+            {
+                TestRun = (statement, values, _) =>
+                {
+                    if (statement.Id == "historyMessage") throw ConnectionFailureChecks.Sql(229, 5, 14, "server", "The SELECT permission was denied on the object 'sysjobhistory'.");
+                    called.Add((statement.Id, values.GetValueOrDefault("@step_id"), values.GetValueOrDefault("@run_date")));
+                    if (statement.Id == "historyMessageFallback")
+                        return Task.FromResult(new AgentResult(statement.Columns, [.. History.Where(row => row.Job == Nightly && row.Step == 2).Select(row => HistoryRow(statement, row))], false));
+                    return Task.FromResult(new AgentResult(statement.Columns, [], false));
+                }
+            };
+            var narrowed = await service.ReadHistoryMessageAsync(narrowedReader, null, Nightly, 4, CancellationToken.None, stepId: 2, runDate: 20261115);
+            var distCalled = new List<(string Id, object? Step, object? Date)>();
+            var distributedReader = new AgentReader
+            {
+                TestRun = (statement, values, _) =>
+                {
+                    if (statement.Id == "historyMessage") throw ConnectionFailureChecks.Sql(229, 5, 14, "server", "The SELECT permission was denied on the object 'sysjobhistory'.");
+                    distCalled.Add((statement.Id, values.GetValueOrDefault("@step_id"), values.GetValueOrDefault("@run_date")));
+                    if (statement.Id == "historyMessageFallback")
+                        return Task.FromResult(new AgentResult(statement.Columns, [[.. statement.Columns.Select(col => (object?)(col == "job_id" ? Nightly : null))]], false));
+                    if (statement.Id == "historyAllMessageFallback")
+                        return Task.FromResult(new AgentResult(statement.Columns, [HistoryRow(statement, History.Single(row => row.Instance == 4))], false));
+                    return Task.FromResult(new AgentResult(statement.Columns, [], false));
+                }
+            };
+            var distNarrowed = await service.ReadHistoryMessageAsync(distributedReader, null, Nightly, 4, CancellationToken.None, stepId: 2, runDate: 20261115);
+            check(narrowed is { Error: null, Message: { Length: > 500 } }
+                && called.SequenceEqual([("historyMessageFallback", 2, 20261115)])
+                && distNarrowed is { Error: null, Message: { Length: > 500 } }
+                && distCalled.SequenceEqual([("historyMessageFallback", 2, 20261115), ("historyAllMessageFallback", 2, 20261115)]),
+                "below sysadmin with stepId/runDate, ReadHistoryMessageAsync uses narrowed sp_help_jobhistory fallback statements (including multi-server jobs)");
         }
         var partial = new AgentHistoryReader { Reader = Fake([], statement => statement.Id == "historyAll" ? throw ConnectionFailureChecks.Sql(15281, 1, 16, "server", "SQL Server blocked access to procedure 'dbo.sp_help_jobhistory' of component 'Agent XPs'.") : null), TestService = () => (1, 4) };
         var some = await partial.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);

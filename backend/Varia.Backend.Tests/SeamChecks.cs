@@ -396,6 +396,28 @@ internal static class SeamChecks
         var recheck = await service.RunStepsAsync(connection, [Step("Recheck", new StepRefusedException(changed)), Step("Last")], null, CancellationToken.None, cleanupBudget);
         check(recheck.Failure == changed && recheck.Steps.Select(step => step.Status + ":" + step.Message).SequenceEqual(["failed:" + changed.Message, "skipped:"]) && recheck.Done == 0,
             "a first step that refuses after checking the server again answers with that refusal alone, and the rest are skipped");
+        // An unexpected non-SqlException from a step delegate maps to neutral BACKEND_ERROR (never leaking raw exception text),
+        // preserves the completed-steps report, skips the rest, and still lets due compensation steps run without reopening connections.
+        ran.Clear();
+        var unexpectedPlan = new[]
+        {
+            Step("Close existing connections"),
+            Step("Rename", new InvalidOperationException("internal-secret-token-should-never-leak")),
+            Step("Delete backup and restore history"),
+            Step("Restore multi-user access", kind: StepKind.Compensation, undoes: 0)
+        };
+        var unexpected = await service.RunStepsAsync(connection, unexpectedPlan, null, CancellationToken.None, cleanupBudget);
+        check(unexpected.Failure is { Code: "BACKEND_ERROR", Retryable: true }
+            && !unexpected.Failure.Message.Contains("internal-secret-token", StringComparison.Ordinal)
+            && unexpected.Failure.Message.Contains("The step \"Rename\" failed unexpectedly.", StringComparison.Ordinal)
+            && unexpected.Failure.Message.Contains(" Completed before the failure: Close existing connections.", StringComparison.Ordinal)
+            && unexpected.Failure.Message.EndsWith(" Then \"Restore multi-user access\" could not run.", StringComparison.Ordinal)
+            && unexpected.Steps.Select(step => step.Status + ":" + step.Title + ":" + (step.Compensates == true)).SequenceEqual(
+                ["done:Close existing connections:False", "failed:Rename:False", "skipped:Delete backup and restore history:False", "failed:Restore multi-user access:True"])
+            && unexpected.Steps[1].Message == "The step \"Rename\" failed unexpectedly."
+            && unexpected.Done == 1 && ran.SequenceEqual(["Close existing connections", "Rename"]),
+            "an unexpected non-SqlException in a step maps to neutral BACKEND_ERROR without leaking exception text, preserves completed steps, and runs the compensation loop: "
+            + unexpected.Failure?.Code + " " + unexpected.Failure?.Message);
         static async Task<bool> Refuses(Func<Task> run)
         {
             try { await run(); return false; }
