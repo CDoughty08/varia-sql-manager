@@ -93,11 +93,13 @@ export default function QueryStatusBar({ tab, connection, versions, variant = 's
   let model
   if (isMulti) {
     const statusTargets: MultiQueryStatusTarget[] = multiResolved.map(item => {
-      const liveState = item.target.connectionId
-        ? query?.multiTargets?.find(state => state.connectionId === item.target.connectionId)
-        : item.target.targetId
-          ? query?.multiTargets?.find(state => state.targetKey === item.target.targetId)
-          : undefined
+      const liveState = (item.target.targetId
+        ? query?.multiTargets?.find(state => state.targetKey === item.target.targetId)
+        : undefined)
+        ?? (item.target.connectionId
+          ? query?.multiTargets?.find(state => state.connectionId === item.target.connectionId
+              && (!item.target.targetId || state.targetKey === item.target.connectionId))
+          : undefined)
       return {
         provider: item.target.provider,
         connected: item.live,

@@ -1179,8 +1179,11 @@ export class EditorAreaController implements EditorGroupHost {
     const doc = pane.root.ownerDocument
     const active = doc.activeElement
     const keep = editor.editor.contains(active) || ((!active || active === doc.body) && pane.focusInArea && doc.hasFocus())
-    if (editor.element.parentElement !== slot) slot.append(editor.element)
+    const moved = editor.element.parentElement !== slot
+    if (moved) slot.append(editor.element)
     editor.editor.setVisible(true)
+    // Layout synchronously whenever the editor moves into a new slot (e.g., Cross-Engine Split <-> File toggle).
+    if (moved) editor.editor.instance.layout?.()
     editor.shows = id
     this.workbench.documents.showIn(editor.editor.instance, id)
     if (keep && this.workbench.documents.getSnapshot().activeId === id && !editor.editor.contains(doc.activeElement)) this.workbench.documents.focusActive()

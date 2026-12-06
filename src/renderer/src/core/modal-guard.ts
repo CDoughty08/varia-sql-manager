@@ -1,5 +1,6 @@
 import { isElement } from './focus'
 import type { Disposable } from './types'
+import { observeModalMutations, type WatchModalsOptions } from './windows'
 
 const modalSelector = '[aria-modal="true"]'
 const focusable = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [href], [tabindex]:not([tabindex="-1"])'
@@ -76,7 +77,11 @@ export function afterModalUninerts(doc: Document | null | undefined, element: HT
  *    returns stray `focusin` to the topmost modal, and recovers focus on `focusout` when a focused control inside
  *    the modal becomes disabled or unmounts.
  */
-export function guardModals(doc: Document): Disposable {
+export interface ModalGuard extends Disposable {
+  setRoots(options?: WatchModalsOptions): void
+}
+
+export function guardModals(doc: Document, options?: WatchModalsOptions): ModalGuard {
   const view = doc.defaultView
   const inerted = new Set<HTMLElement>()
   const pendingReturns: PendingFocusReturn[] = []
@@ -193,24 +198,18 @@ export function guardModals(doc: Document): Disposable {
   guards.set(doc, handle)
   syncInert()
 
-  let observer: MutationObserver | undefined
-  if (view && typeof view.MutationObserver === 'function' && doc.body) {
-    const relevant = (record: MutationRecord) => record.type === 'attributes' || (
-      !(record.target as Partial<Element>).closest?.('.monaco-editor') &&
-      [...record.addedNodes, ...record.removedNodes].some(node => node.nodeType === 1))
-    observer = new view.MutationObserver(records => {
-      if (records.some(relevant)) syncInert()
-    })
-    observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-modal'] })
-  }
+  const modalObserver = observeModalMutations(doc, syncInert, options, () => inerted.size > 0)
 
   doc.addEventListener('pointerdown', onPointerDown, true)
   doc.addEventListener('focusin', onFocusIn, true)
   doc.addEventListener('focusout', onFocusOut, true)
   return {
+    setRoots: next => {
+      if (modalObserver.setRoots(next)) syncInert()
+    },
     dispose: () => {
       if (guards.get(doc) === handle) guards.delete(doc)
-      observer?.disconnect()
+      modalObserver.dispose()
       if (focusOutFrame && view) view.cancelAnimationFrame(focusOutFrame)
       for (const entry of [...pendingReturns]) cancelPending(entry)
       doc.removeEventListener('pointerdown', onPointerDown, true)

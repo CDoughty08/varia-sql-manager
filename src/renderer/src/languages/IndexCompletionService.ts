@@ -10,8 +10,7 @@ import { boundedLookup, childrenOf, sameName, ScopeResolver } from '../../../sha
 import type { BigQueryIndexScope, ObjectIndexStatus } from '../../../shared/explorer/search'
 import type { BigQueryScopeRefreshResult } from '../search/ObjectSearchService'
 import { googleSqlDialect, quoteGoogleSqlName } from '../../../shared/googlesql/dialect'
-import { scanGoogleSql } from '../../../shared/googlesql/lexer'
-import { readGoogleSqlCompletion, readGoogleSqlHover, readGoogleSqlStatementSources } from '../../../shared/googlesql/scope'
+import { readGoogleSqlCompletion, readGoogleSqlHover, readGoogleSqlStatementSources, scanGoogleSqlDocument, updateGoogleSqlDocumentScan, type GoogleSqlDocumentScan } from '../../../shared/googlesql/scope'
 import { languageLimits } from '../../../shared/language-service'
 import { jumpLookupLimits, languageHydrateLimits, languageLookupLimits, type LanguageHydrateOutcome, type LanguageLookupAnswer, type LanguageLookupItem, type LanguageLookupPath } from '../../../shared/language-lookup'
 import { SnapshotStore } from '../core/store'
@@ -126,6 +125,7 @@ function jumpMatches(name: string, query: string): boolean {
 export class IndexCompletionService extends SnapshotStore<Snapshot> implements Disposable {
   private readonly bindings: Disposable[] = []
   private readonly caches = new Map<string, LookupCache>()
+  private readonly modelScans = new Map<Monaco.editor.ITextModel, { version: number; scan: GoogleSqlDocumentScan; dirtyFrom: number; dispose: () => void }>()
   private readonly resolveMeta = new WeakMap<Monaco.languages.CompletionItem, BigQueryResolveMeta>()
   private readonly cacheEpoch = new Map<string, number>()
   private readonly jumpCaches = new Map<string, JumpCacheEntry[]>()
@@ -157,9 +157,10 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
       provideCompletionItems: async (model, position, _context, token) => {
         const target = this.target(model)
         if (!target || token.isCancellationRequested) return { suggestions: [] }
-        const text = model.getValue(), offset = model.getOffsetAt(position), version = model.getVersionId()
+        const offset = model.getOffsetAt(position), version = model.getVersionId()
+        const { text, scan } = this.scanModel(model, version)
         let read: ReturnType<typeof readGoogleSqlCompletion>
-        try { read = readGoogleSqlCompletion(text, offset) } catch { return { incomplete: true, suggestions: [] } }
+        try { read = readGoogleSqlCompletion(text, offset, scan) } catch { return { incomplete: true, suggestions: [] } }
         if (read.site.kind === 'none') return { suggestions: [] }
 
         const projectRanks = new Map<string, ProjectRankInfo>()
@@ -329,8 +330,9 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
         const target = this.target(model)
         if (!target || token.isCancellationRequested) return null
         const version = model.getVersionId()
+        const { text, scan } = this.scanModel(model, version)
         let read: ReturnType<typeof readGoogleSqlHover>
-        try { read = readGoogleSqlHover(model.getValue(), model.getOffsetAt(position)) } catch { return null }
+        try { read = readGoogleSqlHover(text, model.getOffsetAt(position), scan) } catch { return null }
         if (!read) return null
         const objectLookups = new Map<string, { readonly path: readonly string[]; readonly answer: LanguageLookupAnswer }>()
         const baseLookup = this.lookup(target, false, { wait: true, token })
@@ -464,8 +466,9 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
     const { connectionId } = target
     if (!connectionId) throw new Error(definitionErrors.connectBigQueryFirst)
     const version = model.getVersionId()
+    const { text, scan } = this.scanModel(model, version)
     let read: ReturnType<typeof readGoogleSqlHover>
-    try { read = readGoogleSqlHover(model.getValue(), model.getOffsetAt(position)) } catch { return null }
+    try { read = readGoogleSqlHover(text, model.getOffsetAt(position), scan) } catch { return null }
     if (!read) return null
     let found
     try { found = await definitionFromIndex(read, target.dialect, this.lookup(target, false, { wait: true })) }
@@ -537,7 +540,8 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
       this.failure(document.id, key, undefined)
       const rawDatabase = ctx ? ctx.database : document.database
       const dataset = /^\w{1,1024}$/.test(rawDatabase ?? '') ? rawDatabase : undefined
-      const scopes = extractBigQueryRefreshScopes(model.getValue(), connection.server, dataset)
+      const { text, scan } = this.scanModel(model, model.getVersionId())
+      const scopes = extractBigQueryRefreshScopes(text, connection.server, dataset, scan)
       if (!this.options.refreshScopesOutcome && !this.options.refreshScopes) return true
       let cancelled = false
       let settleCancel = () => {}
@@ -1132,9 +1136,59 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
     })
   }
 
+  private evictModelScan(model: Monaco.editor.ITextModel): void {
+    const existing = this.modelScans.get(model)
+    if (!existing) return
+    this.modelScans.delete(model)
+    existing.dispose()
+  }
+
+  /** Returns a version-cached (and incrementally updated on edits) GoogleSQL token scan for `model`. */
+  private scanModel(model: Monaco.editor.ITextModel, version: number): { readonly text: string; readonly scan: GoogleSqlDocumentScan } {
+    const existing = this.modelScans.get(model)
+    if (existing && existing.version === version) {
+      this.modelScans.delete(model)
+      this.modelScans.set(model, existing)
+      return { text: existing.scan.text, scan: existing.scan }
+    }
+    const text = model.getValue()
+    if (existing) {
+      const scan = updateGoogleSqlDocumentScan(existing.scan, text, existing.dirtyFrom)
+      existing.version = version
+      existing.scan = scan
+      existing.dirtyFrom = Number.POSITIVE_INFINITY
+      this.modelScans.delete(model)
+      this.modelScans.set(model, existing)
+      return { text, scan }
+    }
+    const scan = scanGoogleSqlDocument(text)
+    if (this.modelScans.size >= 8) {
+      const oldest = this.modelScans.keys().next().value
+      if (oldest !== undefined) this.evictModelScan(oldest)
+    }
+    const entry = { version, scan, dirtyFrom: Number.POSITIVE_INFINITY, dispose: () => {} }
+    const contentSub = typeof model.onDidChangeContent === 'function'
+      ? model.onDidChangeContent(event => {
+          const changes = (event as { readonly changes?: readonly { readonly rangeOffset: number }[] } | undefined)?.changes
+          if (!changes?.length) { entry.dirtyFrom = 0; return }
+          for (const change of changes) {
+            if (change.rangeOffset < entry.dirtyFrom) entry.dirtyFrom = change.rangeOffset
+          }
+        })
+      : undefined
+    const disposeSub = typeof model.onWillDispose === 'function'
+      ? model.onWillDispose(() => { this.evictModelScan(model) })
+      : undefined
+    entry.dispose = () => { contentSub?.dispose(); disposeSub?.dispose() }
+    this.modelScans.set(model, entry)
+    return { text, scan }
+  }
+
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    for (const entry of this.modelScans.values()) entry.dispose()
+    this.modelScans.clear()
     for (const op of this.refreshOps.values()) op.cancel()
     this.refreshOps.clear()
     this.indexSignatures.clear()
@@ -1154,7 +1208,7 @@ export class IndexCompletionService extends SnapshotStore<Snapshot> implements D
 const cacheKey = (connection: { readonly id: string; readonly generation: number }) => `${connection.id}:${connection.generation}`
 
 /** Extracts validated `{ project, dataset }` scopes from a query's statements and default dataset. */
-export function extractBigQueryRefreshScopes(text: string, billingProject: string, defaultDataset?: string): BigQueryIndexScope[] {
+export function extractBigQueryRefreshScopes(text: string, billingProject: string, defaultDataset?: string, preScanned?: GoogleSqlDocumentScan): BigQueryIndexScope[] {
   const scopes: BigQueryIndexScope[] = []
   const seen = new Set<string>()
   const addScope = (project: string, dataset?: string) => {
@@ -1171,26 +1225,26 @@ export function extractBigQueryRefreshScopes(text: string, billingProject: strin
   if (defaultDataset) addScope(billingProject, defaultDataset)
   const dialect = googleSqlDialect({ project: billingProject, dataset: defaultDataset })
   const offsets: number[] = []
+  let doc: GoogleSqlDocumentScan | undefined
   try {
-    for (const token of scanGoogleSql(text)) {
-      if (token.kind === 'punctuation' && text[token.start] === ';') {
-        offsets.push(token.start)
-        if (offsets.length >= indexCompletionLimits.refreshStatements) break
-      }
+    doc = preScanned && preScanned.text === text ? preScanned : scanGoogleSqlDocument(text)
+    for (const semiIdx of doc.semicolons) {
+      offsets.push(doc.tokens[semiIdx].start)
+      if (offsets.length >= indexCompletionLimits.refreshStatements) break
     }
   } catch { /* fall through to whole text / billing project */ }
   if (offsets.length < indexCompletionLimits.refreshStatements) offsets.push(text.length)
   for (const offset of offsets) {
     if (scopes.length >= indexCompletionLimits.refreshScopes) break
     let sources: ReturnType<typeof readGoogleSqlStatementSources>
-    try { sources = readGoogleSqlStatementSources(text, offset) } catch { continue }
+    try { sources = readGoogleSqlStatementSources(text, offset, doc) } catch { continue }
     for (const source of sources) {
       if (source.kind !== 'object') continue
       const path = dialect.objectPath(source.parts)
       if (path && path.length === 3) addScope(path[0], path[1])
     }
     try {
-      const read = readGoogleSqlCompletion(text, offset)
+      const read = readGoogleSqlCompletion(text, offset, doc)
       if (read.site.kind === 'object') {
         const { qualifier } = read.site
         if (qualifier.length === 2) addScope(qualifier[0], qualifier[1])
