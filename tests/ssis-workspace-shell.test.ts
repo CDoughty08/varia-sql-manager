@@ -305,10 +305,12 @@ describe('Dual Dockview root preservation & PixiJS ticker pause', () => {
     const ssisShellSource = readFileSync('src/renderer/src/ssis-studio/Shell.tsx', 'utf8')
     expect(ssisShellSource).toContain('if (!activeRef.current || api.width <= 0 || api.height <= 0) return')
 
-    for (const canvasPath of ['src/renderer/src/plans/PlanCanvas.ts', 'src/renderer/src/agent/FlowCanvas.ts']) {
+    const pixiBaseSrc = readFileSync('src/renderer/src/core/pixi-canvas.ts', 'utf8')
+    expect(pixiBaseSrc).toContain('this.workspaceSurface.sync()')
+    expect(pixiBaseSrc).toContain('if (!this._workspaceHidden) this.resize()')
+    for (const canvasPath of ['src/renderer/src/plans/PlanCanvas.ts', 'src/renderer/src/agent/FlowCanvas.ts', 'src/renderer/src/ssis-studio/canvas/SsisCanvasEngine.ts']) {
       const source = readFileSync(canvasPath, 'utf8')
-      expect(source).toContain('this.workspaceSurface.sync()')
-      expect(source).toContain('if (!this.workspaceHidden) this.resize()')
+      expect(source).toContain('PixiCanvasHost')
     }
   })
 

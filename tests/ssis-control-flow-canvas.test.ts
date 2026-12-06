@@ -425,10 +425,15 @@ describe('SSIS Control Flow graph engine (PR 3A)', () => {
 
   it('preserves strict CSP, <canvas> minimap (no <svg>), and workspaceHidden zero-resize guards', () => {
     const engineSrc = readFileSync('src/renderer/src/ssis-studio/canvas/SsisCanvasEngine.ts', 'utf8')
-    expect(engineSrc).toContain("import 'pixi.js/unsafe-eval'")
-    expect(engineSrc).toContain('registerPixiSurface')
-    expect(engineSrc).toContain('workspaceSurface.sync()')
-    expect(engineSrc).toContain('if (clientW <= 0 || clientH <= 0) return')
+    expect(engineSrc).toContain('PixiCanvasHost')
+    expect(engineSrc).toContain('ignoreZeroSize: true')
+    expect(engineSrc).toContain('this.host.syncSurface()')
+
+    const pixiBaseSrc = readFileSync('src/renderer/src/core/pixi-canvas.ts', 'utf8')
+    expect(pixiBaseSrc).toContain("import 'pixi.js/unsafe-eval'")
+    expect(pixiBaseSrc).toContain('registerPixiSurface')
+    expect(pixiBaseSrc).toContain('workspaceSurface.sync()')
+    expect(pixiBaseSrc).toContain('if (this.options.ignoreZeroSize && (clientW <= 0 || clientH <= 0)) return')
 
     const minimapSrc = readFileSync('src/renderer/src/ssis-studio/canvas/Minimap.tsx', 'utf8')
     expect(minimapSrc).toContain('<canvas')

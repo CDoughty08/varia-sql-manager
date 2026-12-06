@@ -556,7 +556,9 @@ describe('SSIS Data Flow canvas, lineage engine & metadata refresh (PR 3B)', () 
 
   it('enforces PixiJS CSP unsafe-eval, canvas-only Minimap, and never auto-triggers Metadata Refresh on load', () => {
     const engineSrc = readFileSync('src/renderer/src/ssis-studio/canvas/SsisCanvasEngine.ts', 'utf8')
-    expect(engineSrc).toContain("import 'pixi.js/unsafe-eval'")
+    expect(engineSrc).toContain('PixiCanvasHost')
+    const pixiBaseSrc = readFileSync('src/renderer/src/core/pixi-canvas.ts', 'utf8')
+    expect(pixiBaseSrc).toContain("import 'pixi.js/unsafe-eval'")
 
     const minimapSrc = readFileSync('src/renderer/src/ssis-studio/canvas/Minimap.tsx', 'utf8')
     expect(minimapSrc).toContain('<canvas')

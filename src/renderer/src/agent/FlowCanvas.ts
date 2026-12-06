@@ -1,21 +1,24 @@
 // The Steps › Flow view's canvas (docs/sql-server-agent.md › Steps › Flow; mocks rx-flow*): Pixi, as the execution plan viewer draws,
-// sharing its camera, Fit and zoom (plans/geometry.ts), label pool (plans/labels.ts) and icons (src/shared/icons.ts). It draws on demand
-// with no ticker, culls nothing (a job has at most a few dozen steps) and draws nothing while hidden. It only draws and reports pointer
-// gestures: the selection, the menu, the editor and every edit belong to JobDocumentService. The accessible tree of steps is the DOM's.
-// Pixi's interpreter replaces generated functions, retaining the application's strict CSP.
-import 'pixi.js/unsafe-eval'
-import { Application, CanvasTextMetrics, Container, Graphics, GraphicsPath, Text, TextStyle, TexturePool } from 'pixi.js'
+// sharing its Pixi host (core/pixi-canvas.ts), camera, Fit and zoom (plans/geometry.ts), label pool (plans/labels.ts) and icons
+// (src/shared/icons.ts). It draws on demand with no ticker, culls nothing (a job has at most a few dozen steps) and draws nothing while
+// hidden. It only draws and reports pointer gestures: the selection, the menu, the editor and every edit belong to JobDocumentService.
+// The accessible tree of steps is the DOM's.
+import { CanvasTextMetrics, Container, Graphics, GraphicsPath, TextStyle, TexturePool } from 'pixi.js'
 import { flowEdgeKey, type FlowLayout, type FlowPoint, type FlowWhich, type StepsFlow } from '../../../shared/agent/flow'
 import type { Platform } from '../../../shared/commands/keybindings'
 import { svgIcons, iconStroke, type SvgIconId } from '../../../shared/icons'
 import { radii, reducedMotionClass, typeScale } from '../../../shared/theme/metrics'
-import type { Disposable } from '../core/types'
-import { isSurfaceWorkspaceHidden, registerPixiSurface, type PixiSurfaceHandle } from '../core/pixi-lifecycle'
-import { observeIntersection, observeResize, windowOf, windows } from '../core/windows'
+import {
+  PixiCanvasHost,
+  computeTextResolution,
+  createCrispLabelPool,
+  placeCrispLabel,
+  prunePixiTextCache,
+  snapWorldPosition
+} from '../core/pixi-canvas'
 import { uiFontFamily } from '../fonts'
 import { pressButton } from '../grid/selection'
 import { fit, zoomAt, type Camera } from '../plans/geometry'
-import { LabelPool } from '../plans/labels'
 
 export interface FlowCanvasColors {
   readonly background: string; readonly card: string; readonly text: string; readonly muted: string; readonly border: string
@@ -89,7 +92,7 @@ const dash = 5, gap = 3
 const pulsePeriod = 1600
 /** The Flow view's Pixi canvas: one per Flow view, created after an asynchronous import as the plan viewer's is. */
 export class FlowCanvas {
-  private readonly app = new Application()
+  private readonly host: PixiCanvasHost
   private readonly world = new Container()
   /** In screen space, under the world: the dots move with the graph but stay one size at every zoom. */
   private readonly grid = new Graphics()
@@ -106,67 +109,21 @@ export class FlowCanvas {
     small: new TextStyle({ fontFamily: uiFontFamily, fontSize: typeScale.xs.size - 1 }),
     badge: new TextStyle({ fontFamily: uiFontFamily, fontSize: typeScale.xs.size - 1, fontWeight: '600' })
   }
-  private readonly pool = new LabelPool<Text>(() => {
-    const sprite = new Text({ text: '', style: this.styles.body, roundPixels: true })
-    this.labels.addChild(sprite)
-    return sprite
-  }, sprite => { sprite.visible = false }, sprite => sprite.destroy())
+  private readonly pool = createCrispLabelPool(this.labels, this.styles.body)
   private readonly fitted = new Map<string, string>()
   private camera: Camera = { x: 0, y: 0, scale: 1 }
   private placed = false
-  private ready = false
-  private disposed = false
-  private visible = true
-  private workspaceHidden = false
-  private frame = 0
   /** The pulse's animation frame and the current step's box it rings (none while no step runs or motion is reduced). */
   private pulseFrame = 0
   private pulseBox?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
-  private width = 1
-  private height = 1
   private hover = -1
   private drag?: { readonly id: number; x: number; y: number; moved: boolean }
   /** The node under the last press (-1 for none): a pointer menu is the menu of the step it opened on, never the selected one. */
   private pressed = -1
   /** A port's connect drag: where the press was on screen (a press that has not moved is a click, at any zoom), and the pointer in the graph. */
   private connecting?: { readonly from: number; readonly which: FlowWhich; readonly id: number; readonly startX: number; readonly startY: number; x: number; y: number; over: number }
-  private owner: Window
-  private ownerDocument: Document
-  private pixelRatioQuery?: MediaQueryList
-  private backingLimit = Infinity
-  private readonly size: Disposable
-  private readonly visibility: Disposable
-  private readonly workspaceSurface: PixiSurfaceHandle
-  private readonly adoption: Disposable
 
   constructor(private readonly options: FlowCanvasOptions) {
-    this.owner = windowOf(options.root)
-    this.ownerDocument = options.root.ownerDocument
-    this.ownerDocument.addEventListener('visibilitychange', this.visibilityChanged)
-    this.watchPixelRatio()
-    this.adoption = windows.onDidAdopt(() => {
-      const document = options.root.ownerDocument
-      if (this.ownerDocument === document) { this.workspaceSurface.sync(); return }
-      this.cancelFrame()
-      this.ownerDocument.removeEventListener('visibilitychange', this.visibilityChanged)
-      this.owner = windowOf(options.root)
-      this.ownerDocument = document
-      document.addEventListener('visibilitychange', this.visibilityChanged)
-      this.watchPixelRatio()
-      this.workspaceSurface.sync()
-      if (!this.workspaceHidden) this.resize()
-    })
-    this.size = observeResize(options.root, () => { if (!this.workspaceHidden) this.resize() })
-    this.visibility = observeIntersection(options.root, entries => {
-      this.visible = entries.some(entry => entry.isIntersecting)
-      if (this.visible && !this.workspaceHidden) this.resize()
-      else this.cancelFrame()
-    })
-    this.workspaceHidden = isSurfaceWorkspaceHidden(options.root)
-    this.workspaceSurface = registerPixiSurface(options.root, {
-      pause: () => { this.workspaceHidden = true; this.cancelFrame(); if (this.ready) this.app.ticker?.stop() },
-      resume: () => { this.workspaceHidden = false; if (this.visible) this.resize() }
-    })
     options.root.addEventListener('wheel', this.wheel, { passive: false })
     options.root.addEventListener('pointerdown', this.down)
     options.root.addEventListener('pointermove', this.move)
@@ -175,81 +132,44 @@ export class FlowCanvas {
     options.root.addEventListener('lostpointercapture', this.cancel)
     options.root.addEventListener('pointerleave', this.leave)
     options.root.addEventListener('dblclick', this.doubleClick)
-    void this.initialize()
+    this.host = new PixiCanvasHost({
+      root: options.root,
+      onReady: app => {
+        this.world.addChild(this.back, this.edges, this.pulse, this.cards, this.labels, this.front)
+        app.stage.addChild(this.grid, this.world)
+      },
+      onResize: width => {
+        // The first size places the graph at 100 %, centred, from the top (Fit when it is wider than the view).
+        // The selection made before the canvas existed (List's, or before Retry) is revealed once the view has its size.
+        if (!this.placed && width > 1) {
+          this.placed = true
+          this.moveCamera(this.options.camera ?? this.home())
+          if (this.options.selected >= 0 && (this.options.revealSelected ?? true)) this.reveal(this.options.selected)
+        }
+      },
+      onDraw: () => this.draw(),
+      onFailed: () => this.options.failed(),
+      onCancelFrame: () => this.stopPulse()
+    })
   }
-  private async initialize(): Promise<void> {
-    try {
-      await this.app.init({ preference: 'webgl', autoStart: false, sharedTicker: false, antialias: true, backgroundAlpha: 0, resolution: this.owner.devicePixelRatio || 1, autoDensity: true })
-      this.ready = true
-      if (this.disposed) { this.app.destroy(true, { children: true }); return }
-      this.app.canvas.setAttribute('aria-hidden', 'true')
-      this.app.canvas.addEventListener('webglcontextlost', this.contextLost)
-      this.options.root.append(this.app.canvas)
-      this.world.addChild(this.back, this.edges, this.pulse, this.cards, this.labels, this.front)
-      this.app.stage.addChild(this.grid, this.world)
-      const gl = this.gl
-      if (gl) {
-        const limits = [gl.getParameter(gl.MAX_RENDERBUFFER_SIZE), gl.getParameter(gl.MAX_TEXTURE_SIZE), ...Array.from(gl.getParameter(gl.MAX_VIEWPORT_DIMS) as ArrayLike<number> | null ?? [])]
-        this.backingLimit = Math.min(...limits.filter((value): value is number => typeof value === 'number' && value > 0))
-      }
-      this.resize()
-    } catch {
-      try { this.app.destroy(true, { children: true }) } catch { /* Initialization may have failed before a renderer exists. */ }
-      this.ready = false
-      if (!this.disposed) this.options.failed()
-    }
-  }
-  private contextLost = (event: Event) => { event.preventDefault(); this.cancelFrame(); this.options.failed() }
-  private visibilityChanged = () => { if (this.ownerDocument.hidden) this.cancelFrame(); else if (!this.workspaceHidden) this.resize() }
-  // As the plan canvas: a new display scale (another monitor, a changed OS scale) draws again at it, so text stays sharp.
-  private watchPixelRatio(): void {
-    this.pixelRatioQuery?.removeEventListener('change', this.pixelRatioChanged)
-    this.pixelRatioQuery = this.owner.matchMedia(`(resolution: ${this.owner.devicePixelRatio || 1}dppx)`)
-    this.pixelRatioQuery.addEventListener('change', this.pixelRatioChanged, { once: true })
-  }
-  private pixelRatioChanged = () => {
-    if (this.disposed) return
-    this.watchPixelRatio()
-    if (!this.workspaceHidden) this.resize()
-  }
-  private get gl(): WebGLRenderingContext | undefined { return (this.app.renderer as { gl?: WebGLRenderingContext }).gl }
-  // A collapsed root at a low zoom factor rounds to a 0-pixel canvas, which still has a 1-pixel drawing buffer.
-  private backed(gl: WebGLRenderingContext): boolean { return gl.drawingBufferWidth === Math.max(1, this.app.canvas.width) && gl.drawingBufferHeight === Math.max(1, this.app.canvas.height) }
-  private resize(): void {
-    if (this.disposed || !this.ready) return
-    this.width = Math.max(1, this.options.root.clientWidth)
-    this.height = Math.max(1, this.options.root.clientHeight)
-    // Full DPI when the backing store fits, else the most the device allocates; labels rasterize at the effective resolution.
-    this.app.renderer.resize(this.width, this.height, Math.min(this.owner.devicePixelRatio || 1, this.backingLimit / this.width, this.backingLimit / this.height))
-    const gl = this.gl
-    if (gl && !gl.isContextLost() && !this.backed(gl)) {
-      // Browsers may allocate less than the advertised limits and clamp silently. Follow what was allocated.
-      const resolution = Math.min(gl.drawingBufferWidth / this.width, gl.drawingBufferHeight / this.height)
-      if (resolution > 0) this.app.renderer.resize(this.width, this.height, resolution)
-      if (!(resolution > 0) || !this.backed(gl)) { this.cancelFrame(); this.options.failed(); return }
-    }
-    // The first size places the graph at 100 %, centred, from the top (Fit when it is wider than the view).
-    // The selection made before the canvas existed (List's, or before Retry) is revealed once the view has its size.
-    if (!this.placed && this.width > 1) {
-      this.placed = true
-      this.moveCamera(this.options.camera ?? this.home())
-      if (this.options.selected >= 0 && (this.options.revealSelected ?? true)) this.reveal(this.options.selected)
-    }
-    this.invalidate()
-  }
+  private get app() { return this.host.app }
+  private get width(): number { return this.host.width }
+  private set width(value: number) { this.host.width = value }
+  private get height(): number { return this.host.height }
+  private resize(): void { this.host.resize() }
+  private invalidate(): void { this.host.invalidate() }
   private home(): Camera {
     const { x, width } = this.bounds()
     // Narrowed to the width only (a long job scrolls), from the top as at 100 %, so the Start step stays where the eye starts.
     if (width > this.width) { const scale = Math.max(this.minScale(), (this.width - 16) / width); return { scale, x: Math.round((this.width - width * scale) / 2 - x * scale), y: 0 } }
     return { scale: 1, x: Math.round((this.width - width) / 2 - x), y: 0 }
   }
-  private cancelFrame(): void { if (this.frame) this.owner.cancelAnimationFrame(this.frame); this.frame = 0; this.stopPulse() }
   /** The pulse animates only while the canvas shows and the workbench does not reduce motion (Environment › General). */
   private get pulsing(): boolean {
-    return !!this.pulseBox && this.ready && !this.disposed && this.visible && !this.workspaceHidden && !this.ownerDocument.hidden && !this.ownerDocument.documentElement.classList.contains(reducedMotionClass)
+    return !!this.pulseBox && this.host.active && !this.host.ownerDocument.documentElement.classList.contains(reducedMotionClass)
   }
-  private stopPulse(): void { if (this.pulseFrame) this.owner.cancelAnimationFrame(this.pulseFrame); this.pulseFrame = 0 }
-  private startPulse(): void { if (!this.pulseFrame && this.pulsing) this.pulseFrame = this.owner.requestAnimationFrame(this.pulseTick) }
+  private stopPulse(): void { if (this.pulseFrame) this.host.owner.cancelAnimationFrame(this.pulseFrame); this.pulseFrame = 0 }
+  private startPulse(): void { if (!this.pulseFrame && this.pulsing) this.pulseFrame = this.host.owner.requestAnimationFrame(this.pulseTick) }
   /** A ring that grows out from the current step and fades, once every `pulsePeriod` ms; the static ring under it stays as the steady mark. */
   private pulseTick = (time: number) => {
     this.pulseFrame = 0
@@ -260,9 +180,6 @@ export class FlowCanvas {
     this.pulse.roundRect(box.x - grow, box.y - grow, box.width + grow * 2, box.height + grow * 2, radii.lg.px + grow).stroke({ color: this.options.colors.accent, width: 2, alpha: 0.55 * (1 - phase) })
     this.app.render()
     this.startPulse()
-  }
-  private invalidate(): void {
-    if (!this.frame && this.ready && !this.disposed && this.visible && !this.workspaceHidden && !this.ownerDocument.hidden) this.frame = this.owner.requestAnimationFrame(() => { this.frame = 0; this.draw() })
   }
   /** The least zoom: 25 %, or less where Fit needs it to show the whole graph (a 50-step job). */
   private minScale(): number { return Math.min(0.25, fit(this.bounds(), this.width, this.height).scale) }
@@ -298,7 +215,7 @@ export class FlowCanvas {
   colors(colors: FlowCanvasColors): void { this.options.colors = colors; this.invalidate() }
   fit(): void { this.moveCamera(fit(this.bounds(), this.width, this.height)) }
   /** Back to where the graph first showed (100 %, centred, or Fit when wider than the view), once the view has its new size: the docked editor opening or closing. */
-  recenter(): void { this.owner.requestAnimationFrame(() => { if (!this.disposed && this.ready) { this.resize(); this.rehome() } }) }
+  recenter(): void { this.host.owner.requestAnimationFrame(() => { if (!this.host.disposed && this.host.ready) { this.resize(); this.rehome() } }) }
   /** For a new width: x and the scale as placed first, the scroll kept, and the selected step (the one being edited) still in view. */
   private rehome(): void {
     // A hidden view (its tab in the background) has no width to place by: home() would zoom right out.
@@ -491,9 +408,8 @@ export class FlowCanvas {
   private draw(): void {
     const { colors, model, selected, focused } = this.options
     const { layout, flow, nodes } = model
-    const resolution = this.app.renderer.resolution * this.camera.scale
-    this.world.position.set(this.camera.x, this.camera.y)
-    this.world.scale.set(this.camera.scale)
+    const resolution = computeTextResolution(this.app.renderer.resolution, this.camera.scale)
+    snapWorldPosition(this.world, this.camera, this.app.renderer.resolution)
     this.back.clear(); this.edges.clear(); this.cards.clear(); this.front.clear(); this.pulse.clear()
     this.drawGrid(colors.dots)
     const current = nodes.findIndex(node => node.current)
@@ -501,12 +417,7 @@ export class FlowCanvas {
     this.pool.begin()
     // A sprite is reused frame to frame, so its alpha is set every time: a faded step's or pill's text fades with its box.
     const label = (key: string, text: string, x: number, y: number, style: TextStyle, _fill: string, anchorX = 0, alpha = 1) => {
-      const sprite = this.pool.get(key)
-      if (sprite.alpha !== alpha) sprite.alpha = alpha
-      if (sprite.text !== text) sprite.text = text
-      if (sprite.style !== style) sprite.style = style
-      if (sprite.resolution !== resolution) sprite.resolution = resolution
-      sprite.position.set(Math.round(x - (anchorX ? this.measure(text, style) * anchorX : 0)), Math.round(y)); sprite.visible = true
+      placeCrispLabel(this.pool.get(key), text, x, y, style, resolution, anchorX, (t, s) => this.measure(t, s), alpha)
     }
     const styled = (base: TextStyle, fill: string) => this.styled(base, fill)
     const pill = (key: string, text: string, cx: number, top: number, stroke: string, fill: string, color: string, alpha = 1, center = true) => {
@@ -644,7 +555,7 @@ export class FlowCanvas {
     if (this.pool.end()) TexturePool.clear(true)
     this.app.render()
     if (this.pulsing) this.startPulse(); else this.stopPulse()
-    this.pruneTextCache()
+    prunePixiTextCache(this.app)
     void flow
   }
   private readonly toned = new Map<string, TextStyle>()
@@ -686,23 +597,13 @@ export class FlowCanvas {
     this.polyline(graphics, [[x, y], [x + width, y], [x + width, y + height], [x, y + height], [x, y]], true)
     graphics.stroke({ color, width: 1 })
   }
-  /** Pixi 8 keeps a null entry for every released text/style/resolution key, so each zoom step would otherwise leave one behind
-   *  until disposal (the plan canvas does the same). Its lookups treat a missing key like a null one. */
-  private pruneTextCache(): void {
-    const cache = (this.app.renderer as unknown as { canvasText?: { _activeTextures?: Record<string, unknown> | null } }).canvasText?._activeTextures
-    if (cache) for (const key in cache) if (cache[key] === null) delete cache[key]
-  }
   dispose(): void {
-    this.disposed = true; this.cancelFrame(); this.workspaceSurface.dispose(); this.adoption.dispose(); this.size.dispose(); this.visibility.dispose()
     const root = this.options.root
     root.removeEventListener('wheel', this.wheel); root.removeEventListener('pointerdown', this.down); root.removeEventListener('pointermove', this.move)
     root.removeEventListener('pointerup', this.up); root.removeEventListener('pointercancel', this.cancel); root.removeEventListener('lostpointercapture', this.cancel)
     root.removeEventListener('pointerleave', this.leave); root.removeEventListener('dblclick', this.doubleClick)
-    this.ownerDocument.removeEventListener('visibilitychange', this.visibilityChanged)
-    this.pixelRatioQuery?.removeEventListener('change', this.pixelRatioChanged)
     this.pool.dispose(); this.fitted.clear()
-    if (this.ready) { this.app.canvas.removeEventListener('webglcontextlost', this.contextLost); this.app.destroy(true, { children: true, texture: true, textureSource: true }) }
-    TexturePool.clear(true)
+    this.host.dispose()
     for (const style of [...Object.values(this.styles), ...this.toned.values()]) style.destroy()
     this.toned.clear()
   }

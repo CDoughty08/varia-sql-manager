@@ -1,7 +1,6 @@
 // PixiJS WebGL engine for SSIS Studio Control Flow & Event Handlers (PR 3A).
-// Imports 'pixi.js/unsafe-eval' to preserve Varia's strict CSP (matching PlanCanvas.ts & FlowCanvas.ts).
-import 'pixi.js/unsafe-eval'
-import { Application, CanvasTextMetrics, Container, Graphics, GraphicsPath, Sprite, Text, TextStyle, Texture, TexturePool } from 'pixi.js'
+// Shares WebGL lifecycle, CSP unsafe-eval setup, and crisp text/camera helpers via core/pixi-canvas.ts.
+import { CanvasTextMetrics, Container, Graphics, GraphicsPath, Sprite, TextStyle, Texture, TexturePool } from 'pixi.js'
 import type { Platform } from '../../../../shared/commands/keybindings'
 import { iconStroke, svgIcons } from '../../../../shared/icons'
 import { toolboxItemForKind, type SsisExecutableDto } from '../../../../shared/ssis-studio/graph'
@@ -18,9 +17,14 @@ import {
 } from '../../../../shared/ssis-studio/perf'
 import { radii, typeScale } from '../../../../shared/theme/metrics'
 import { gesturesFor } from '../../core/gestures'
-import { isSurfaceWorkspaceHidden, registerPixiSurface, type PixiSurfaceHandle } from '../../core/pixi-lifecycle'
-import type { Disposable } from '../../core/types'
-import { observeIntersection, observeResize, windowOf, windows } from '../../core/windows'
+import {
+  PixiCanvasHost,
+  computeTextResolution,
+  createCrispLabelPool,
+  placeCrispLabel,
+  prunePixiTextCache,
+  snapWorldPosition
+} from '../../core/pixi-canvas'
 import { uiFontFamily } from '../../fonts'
 import { pressButton } from '../../grid/selection'
 import { fit, zoomAt, type Camera } from '../../plans/geometry'
@@ -124,7 +128,7 @@ const dashLen = 6
 const dashGap = 4
 
 export class SsisCanvasEngine {
-  private readonly app = new Application()
+  private readonly host: PixiCanvasHost
   private readonly world = new Container()
   private readonly grid = new Graphics()
   private readonly containersLayer = new Graphics()
@@ -144,11 +148,7 @@ export class SsisCanvasEngine {
   }
   private readonly toned = new Map<string, TextStyle>()
   private readonly fitted = new Map<string, string>()
-  private readonly pool = new LabelPool<Text>(() => {
-    const sprite = new Text({ text: '', style: this.styles.sub, roundPixels: true })
-    this.labelsLayer.addChild(sprite)
-    return sprite
-  }, sprite => { sprite.visible = false }, sprite => sprite.destroy(), 256)
+  private readonly pool = createCrispLabelPool(this.labelsLayer, this.styles.sub, 256)
   private readonly iconTextures = new ComponentIconTextureCache({
     onTextureReady: () => this.invalidate(),
     onTextureEvicted: evicted => {
@@ -176,14 +176,6 @@ export class SsisCanvasEngine {
   private camera: Camera
   private cameraRequested: boolean
   private placed = false
-  private ready = false
-  private disposed = false
-  private visible = true
-  private workspaceHidden = false
-  private frame = 0
-  private width = 1
-  private height = 1
-  private backingLimit = Infinity
 
   private hoveredNodeId: string | null = null
   private hoveredConstraintId: string | null = null
@@ -195,58 +187,9 @@ export class SsisCanvasEngine {
   private marqueeDrag?: { readonly id: number; startWorld: Point; curWorld: Point; additive: boolean }
   private connectDrag?: { readonly id: number; readonly fromNodeId: string; readonly isErrorOutput?: boolean; x: number; y: number; overNodeId: string | null }
 
-  private owner: Window
-  private ownerDocument: Document
-  private pixelRatioQuery?: MediaQueryList
-  private readonly sizeObserver: Disposable
-  private readonly intersectionObserver: Disposable
-  private readonly workspaceSurface: PixiSurfaceHandle
-  private readonly adoption: Disposable
-
   constructor(private readonly options: SsisCanvasOptions) {
     this.camera = options.camera ?? { x: 0, y: 0, scale: 1 }
     this.cameraRequested = !!options.camera
-    this.owner = windowOf(options.root)
-    this.ownerDocument = options.root.ownerDocument
-    this.ownerDocument.addEventListener('visibilitychange', this.visibilityChanged)
-    this.watchPixelRatio()
-
-    this.adoption = windows.onDidAdopt(() => {
-      const doc = options.root.ownerDocument
-      if (this.ownerDocument === doc) {
-        this.workspaceSurface.sync()
-        return
-      }
-      this.cancelFrame()
-      this.ownerDocument.removeEventListener('visibilitychange', this.visibilityChanged)
-      this.owner = windowOf(options.root)
-      this.ownerDocument = doc
-      this.ownerDocument.addEventListener('visibilitychange', this.visibilityChanged)
-      this.watchPixelRatio()
-      this.workspaceSurface.sync()
-      if (!this.workspaceHidden) this.resize()
-    })
-
-    this.sizeObserver = observeResize(options.root, () => {
-      if (!this.workspaceHidden) this.resize()
-    })
-    this.intersectionObserver = observeIntersection(options.root, entries => {
-      this.visible = entries.some(entry => entry.isIntersecting)
-      if (this.visible && !this.workspaceHidden) this.resize()
-      else this.cancelFrame()
-    })
-    this.workspaceHidden = isSurfaceWorkspaceHidden(options.root)
-    this.workspaceSurface = registerPixiSurface(options.root, {
-      pause: () => {
-        this.workspaceHidden = true
-        this.cancelFrame()
-        if (this.ready) this.app.ticker?.stop()
-      },
-      resume: () => {
-        this.workspaceHidden = false
-        if (this.visible) this.resize()
-      }
-    })
 
     options.root.addEventListener('wheel', this.onWheel, { passive: false })
     options.root.addEventListener('pointerdown', this.onPointerDown)
@@ -257,133 +200,36 @@ export class SsisCanvasEngine {
     options.root.addEventListener('pointerleave', this.onPointerLeave)
     options.root.addEventListener('dblclick', this.onDoubleClick)
 
-    void this.initialize()
+    this.host = new PixiCanvasHost({
+      root: options.root,
+      ignoreZeroSize: true,
+      onReady: app => {
+        this.world.addChild(this.containersLayer, this.edgesLayer, this.cardsLayer, this.iconsLayer, this.labelsLayer, this.overlayLayer)
+        app.stage.addChild(this.grid, this.world)
+      },
+      onResize: (width, height) => {
+        if (!this.placed && width > 1 && height > 1) {
+          this.placed = true
+          if (this.cameraRequested) this.moveCamera(this.camera, true, false)
+          else this.zoomToFit(false)
+          return false
+        }
+        this.options.onCameraChanged({ ...this.camera }, width, height, false)
+      },
+      onDraw: () => this.draw(),
+      onFailed: () => this.options.onFailed()
+    })
   }
 
-  private async initialize(): Promise<void> {
-    try {
-      await this.app.init({
-        preference: 'webgl',
-        autoStart: false,
-        sharedTicker: false,
-        antialias: true,
-        backgroundAlpha: 0,
-        resolution: this.owner.devicePixelRatio || 1,
-        autoDensity: true
-      })
-      this.ready = true
-      if (this.disposed) {
-        this.app.destroy(true, { children: true })
-        return
-      }
-      this.app.canvas.setAttribute('aria-hidden', 'true')
-      this.app.canvas.addEventListener('webglcontextlost', this.contextLost)
-      this.options.root.append(this.app.canvas)
-      this.world.addChild(this.containersLayer, this.edgesLayer, this.cardsLayer, this.iconsLayer, this.labelsLayer, this.overlayLayer)
-      this.app.stage.addChild(this.grid, this.world)
-
-      const gl = this.gl
-      if (gl) {
-        const limits = [
-          gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),
-          gl.getParameter(gl.MAX_TEXTURE_SIZE),
-          ...Array.from(gl.getParameter(gl.MAX_VIEWPORT_DIMS) as ArrayLike<number> | null ?? [])
-        ]
-        this.backingLimit = Math.min(...limits.filter((value): value is number => typeof value === 'number' && value > 0))
-      }
-
-      if (!this.workspaceHidden) this.resize()
-    } catch {
-      try { this.app.destroy(true, { children: true }) } catch { /* Failed before renderer existed. */ }
-      this.ready = false
-      if (!this.disposed) this.options.onFailed()
-    }
-  }
-
-  private get gl(): WebGLRenderingContext | undefined {
-    return (this.app.renderer as { gl?: WebGLRenderingContext }).gl
-  }
-
-  private backed(gl: WebGLRenderingContext): boolean {
-    return gl.drawingBufferWidth === Math.max(1, this.app.canvas.width)
-      && gl.drawingBufferHeight === Math.max(1, this.app.canvas.height)
-  }
-
-  private contextLost = (event: Event) => {
-    event.preventDefault()
-    this.cancelFrame()
-    this.options.onFailed()
-  }
-
-  private visibilityChanged = () => {
-    if (this.ownerDocument.hidden) this.cancelFrame()
-    else if (!this.workspaceHidden) this.resize()
-  }
-
-  private watchPixelRatio(): void {
-    this.pixelRatioQuery?.removeEventListener('change', this.pixelRatioChanged)
-    this.pixelRatioQuery = this.owner.matchMedia(`(resolution: ${this.owner.devicePixelRatio || 1}dppx)`)
-    this.pixelRatioQuery.addEventListener('change', this.pixelRatioChanged, { once: true })
-  }
-
-  private pixelRatioChanged = () => {
-    if (this.disposed) return
-    this.watchPixelRatio()
-    if (!this.workspaceHidden) this.resize()
-  }
-
-  /** Resizes WebGL backing store; refuses `0×0` resize while hidden or collapsed. */
-  private resize(): void {
-    if (this.disposed || !this.ready || this.workspaceHidden) return
-    const clientW = this.options.root.clientWidth
-    const clientH = this.options.root.clientHeight
-    if (clientW <= 0 || clientH <= 0) return
-
-    this.width = clientW
-    this.height = clientH
-    const dpr = Math.min(this.owner.devicePixelRatio || 1, this.backingLimit / this.width, this.backingLimit / this.height)
-    this.app.renderer.resize(this.width, this.height, Math.max(0.5, dpr))
-
-    const gl = this.gl
-    if (gl && !gl.isContextLost() && !this.backed(gl)) {
-      const resolution = Math.min(gl.drawingBufferWidth / this.width, gl.drawingBufferHeight / this.height)
-      if (resolution > 0) this.app.renderer.resize(this.width, this.height, resolution)
-      if (!(resolution > 0) || !this.backed(gl)) {
-        this.cancelFrame()
-        this.options.onFailed()
-        return
-      }
-    }
-
-    if (!this.placed && this.width > 1 && this.height > 1) {
-      this.placed = true
-      if (this.cameraRequested) this.moveCamera(this.camera, true, false)
-      else this.zoomToFit(false)
-    } else {
-      this.options.onCameraChanged({ ...this.camera }, this.width, this.height, false)
-      this.invalidate()
-    }
-  }
-
-  private cancelFrame(): void {
-    if (this.frame) this.owner.cancelAnimationFrame(this.frame)
-    this.frame = 0
-  }
-
-  private invalidate(): void {
-    if (!this.frame && this.ready && !this.disposed && this.visible && !this.workspaceHidden && !this.ownerDocument.hidden) {
-      this.frame = this.owner.requestAnimationFrame(() => {
-        this.frame = 0
-        this.draw()
-      })
-    }
-  }
+  private get app() { return this.host.app }
+  private get width(): number { return this.host.width }
+  private get height(): number { return this.host.height }
+  private invalidate(): void { this.host.invalidate() }
 
   // --- Public API ------------------------------------------------------------------------------------------------------
 
   syncSurface(): void {
-    this.workspaceSurface.sync()
-    if (!this.workspaceHidden && this.visible) this.resize()
+    this.host.syncSurface()
   }
 
   update(
@@ -976,7 +822,7 @@ export class SsisCanvasEngine {
     const oy = ((this.camera.y % step) + step) % step
     for (let x = ox; x < this.width; x += step) {
       for (let y = oy; y < this.height; y += step) {
-        this.grid.circle(x, y, gridDotRadius)
+        this.grid.circle(Math.round(x), Math.round(y), gridDotRadius)
       }
     }
     this.grid.fill({ color: c.dots, alpha: c.isDark ? 0.55 : 0.65 })
@@ -1029,11 +875,10 @@ export class SsisCanvasEngine {
   private draw(): void {
     const c = this.options.colors
     const { scene, selectedNodes, selectedConstraints } = this.options
-    const textResolution = Math.max(1, Math.min(4, this.app.renderer.resolution * this.camera.scale))
+    const textResolution = computeTextResolution(this.app.renderer.resolution, this.camera.scale)
 
     this.drawDotGrid()
-    this.world.position.set(this.camera.x, this.camera.y)
-    this.world.scale.set(this.camera.scale)
+    snapWorldPosition(this.world, this.camera, this.app.renderer.resolution)
 
     this.containersLayer.clear()
     this.edgesLayer.clear()
@@ -1043,22 +888,16 @@ export class SsisCanvasEngine {
     this.iconPool.begin()
 
     const putLabel = (key: string, text: string, x: number, y: number, style: TextStyle, anchorX = 0, alpha = 1) => {
-      const sprite = this.pool.get(key)
-      if (sprite.text !== text) sprite.text = text
-      if (sprite.style !== style) sprite.style = style
-      if (sprite.resolution !== textResolution) sprite.resolution = textResolution
-      sprite.anchor.set(anchorX, 0)
-      sprite.alpha = alpha
-      sprite.position.set(x, y)
-      sprite.visible = true
+      placeCrispLabel(this.pool.get(key), text, x, y, style, textResolution, anchorX, (t, s) => this.measure(t, s), alpha)
     }
 
     const putIconSprite = (key: string, texture: Texture, x: number, y: number, size: number, alpha = 1) => {
       const sprite = this.iconPool.get(key)
       if (sprite.texture !== texture) sprite.texture = texture
-      sprite.position.set(x, y)
-      sprite.width = size
-      sprite.height = size
+      sprite.roundPixels = true
+      sprite.position.set(Math.round(x), Math.round(y))
+      sprite.width = Math.round(size)
+      sprite.height = Math.round(size)
       sprite.alpha = alpha
       sprite.visible = true
     }
@@ -1125,7 +964,7 @@ export class SsisCanvasEngine {
     this.iconPool.end()
     if (poolEvicted) TexturePool.clear(true)
     this.app.render()
-    this.pruneTextCache()
+    prunePixiTextCache(this.app)
   }
 
   private drawDataFlow(
@@ -2106,19 +1945,7 @@ export class SsisCanvasEngine {
     }
   }
 
-  private pruneTextCache(): void {
-    const cache = (this.app.renderer as unknown as { canvasText?: { _activeTextures?: Record<string, unknown> | null } }).canvasText?._activeTextures
-    if (cache) for (const key in cache) if (cache[key] === null) delete cache[key]
-  }
-
   dispose(): void {
-    this.disposed = true
-    this.cancelFrame()
-    this.workspaceSurface.dispose()
-    this.adoption.dispose()
-    this.sizeObserver.dispose()
-    this.intersectionObserver.dispose()
-
     const root = this.options.root
     root.removeEventListener('wheel', this.onWheel)
     root.removeEventListener('pointerdown', this.onPointerDown)
@@ -2129,18 +1956,11 @@ export class SsisCanvasEngine {
     root.removeEventListener('pointerleave', this.onPointerLeave)
     root.removeEventListener('dblclick', this.onDoubleClick)
 
-    this.ownerDocument.removeEventListener('visibilitychange', this.visibilityChanged)
-    this.pixelRatioQuery?.removeEventListener('change', this.pixelRatioChanged)
-
     this.pool.dispose()
     this.iconPool.dispose()
     this.iconTextures.dispose()
     this.fitted.clear()
-    if (this.ready) {
-      this.app.canvas.removeEventListener('webglcontextlost', this.contextLost)
-      this.app.destroy(true, { children: true, texture: true, textureSource: true })
-    }
-    TexturePool.clear(true)
+    this.host.dispose()
     for (const style of [...Object.values(this.styles), ...this.toned.values()]) style.destroy()
     this.toned.clear()
   }
