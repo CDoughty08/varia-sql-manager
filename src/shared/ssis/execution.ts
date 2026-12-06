@@ -110,12 +110,12 @@ export const messageColumns: readonly { readonly title: string; readonly value: 
   { title: 'Package', value: message => message.package ?? '' }
 ]
 
-export type ExecutionCommandId = 'ssis.openExecution' | 'ssis.goBack' | 'ssis.goForward' | 'ssis.executePackage' | 'ssis.runExecutePackage' | 'ssis.refreshExecutePackage' | 'ssis.packageExecutions' | 'ssis.lastRun' | 'ssis.currentExecution'
+export type ExecutionCommandId = 'ssis.openExecution' | 'ssis.goBack' | 'ssis.goForward' | 'ssis.executePackage' | 'ssis.runExecutePackage' | 'ssis.stopExecutePackage' | 'ssis.refreshExecutePackage' | 'ssis.packageExecutions' | 'ssis.lastRun' | 'ssis.currentExecution'
 /** A command catalogue entry, in the shape of `CommandDescriptor`. */
 export interface ExecutionCommandEntry {
   readonly title: string
   readonly category: 'Integration Services'
-  readonly icon: 'output' | 'arrow-left' | 'arrow-right' | 'history' | 'go-to-file' | 'play' | 'pulse' | 'refresh'
+  readonly icon: 'output' | 'arrow-left' | 'arrow-right' | 'history' | 'go-to-file' | 'play' | 'pulse' | 'refresh' | 'debug-stop'
   readonly keywords: readonly string[]
   readonly precondition: string
   readonly unavailableHint: string
@@ -157,6 +157,11 @@ export function executionCommandEntries(): { readonly [K in ExecutionCommandId]:
     'ssis.runExecutePackage': {
       title: 'Execute Package', category: 'Integration Services', icon: 'play', keywords: ['ssis', 'execute', 'run', 'start', 'package'],
       precondition: 'backendReady && activeDocumentIsSsisExecute', unavailableHint: 'Open an Execute Package document first.'
+    },
+    // No backendReady: Stop must work while the backend is busy with the Execute Package request it stops.
+    'ssis.stopExecutePackage': {
+      title: 'Stop Executing Package', category: 'Integration Services', icon: 'debug-stop', keywords: ['ssis', 'stop', 'cancel', 'execute', 'package'],
+      precondition: 'activeDocumentIsSsisExecute', unavailableHint: 'The package is not currently starting.'
     },
     'ssis.refreshExecutePackage': {
       title: 'Refresh Execute Package', category: 'Integration Services', icon: 'refresh', keywords: ['ssis', 'refresh', 'reload', 'package', 'parameters'],

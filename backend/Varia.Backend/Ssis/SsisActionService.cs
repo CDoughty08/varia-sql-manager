@@ -518,9 +518,23 @@ internal sealed class SsisActionService : IDisposable
             await cmd.ExecuteNonQueryAsync(token);
         }));
 
-        var result = await RunStepsAsync(connection, plan, _ => Task.FromResult<SsisError?>(null), "execute the package",
-            " If Create the execution already ran, its Created execution remains in the catalog.", token);
-        return executionId > 0 ? result with { ExecutionId = executionId } : result;
+        var result = await RunStepsAsync(connection, plan, _ => Task.FromResult<SsisError?>(null), "execute the package", "", token);
+        return FinalizeExecutePackageResult(result, executionId);
+    }
+
+    internal const string StoppedCreateNote = " If Create the execution already ran, its Created execution remains in the catalog.";
+
+    internal SsisExecuteResult FinalizeExecutePackageResult(SsisExecuteResult result, long executionId)
+    {
+        if (result.Error is null) return executionId > 0 ? result with { ExecutionId = executionId } : result;
+        if (executionId > 0)
+        {
+            var note = " Execution " + executionId.ToString(CultureInfo.InvariantCulture) + " was created in the catalog but was not started.";
+            return result with { ExecutionId = executionId, Error = Error(result.Error.Code, result.Error.Message + note) };
+        }
+        if (result.Error.Code == "CANCELLED")
+            return result with { Error = Error(result.Error.Code, result.Error.Message + StoppedCreateNote) };
+        return result;
     }
 
     private static RequestException Busy() => new("BUSY", "Other Integration Services actions are running on this server. Retry after they finish.");
@@ -615,7 +629,7 @@ internal sealed class SsisActionService : IDisposable
     /// <summary>Runs the steps in order, one statement each: the first failure stops the rest, which are 'skipped'; Stop cancels
     /// the running statement, and earlier steps stay 'done'. <paramref name="explain"/> may turn a catalog error into a clearer
     /// value (null keeps the one mapped when the step failed). <paramref name="stopped"/> says what a cancelled step may leave.</summary>
-    private async Task<SsisExecuteResult> RunStepsAsync(SqlConnection connection, List<(string Title, Func<Task> Run)> plan, Func<SqlException, Task<SsisError?>> explain,
+    internal async Task<SsisExecuteResult> RunStepsAsync(SqlConnection? connection, List<(string Title, Func<Task> Run)> plan, Func<SqlException, Task<SsisError?>> explain,
         string doing, string stopped, CancellationToken token)
     {
         var steps = new List<ActionStepDto>();
@@ -646,6 +660,13 @@ internal sealed class SsisActionService : IDisposable
                 // Mapped before explain reads again, while the connection's state is still the step's own.
                 var mapped = SsisErrors.FromSql(catalog, sql, connection, Options.CatalogDatabase, "the SSIS Catalog", doing);
                 var value = await explain(sql) ?? mapped;
+                steps.Add(new("failed", title, value.Message));
+                var done = Completed(steps, "the failure");
+                failure = done.Length == 0 ? value : Error(value.Code, value.Message + done);
+            }
+            catch (Exception exception) when (!token.IsCancellationRequested || exception is not OperationCanceledException)
+            {
+                var value = Error("BACKEND_ERROR", "An unexpected error occurred while trying to " + doing + ".");
                 steps.Add(new("failed", title, value.Message));
                 var done = Completed(steps, "the failure");
                 failure = done.Length == 0 ? value : Error(value.Code, value.Message + done);
@@ -845,23 +866,10 @@ internal sealed class SsisActionService : IDisposable
             : SsisErrors.FromSql(catalog, sql, connection, database, subject, doing);
         if (decided.EnableClr)
         {
-            try
-            {
-                token.ThrowIfCancellationRequested();
-                await RunAsync(connection, SsisCreateSql.EnableClr, [], token);
-                steps.Add(new("done", titles[0]));
-            }
-            catch (Exception exception) when (token.IsCancellationRequested && exception is SqlException or OperationCanceledException)
-            {
-                steps.Add(new("cancelled", titles[0]));
-                return new(steps, 0, Error("CANCELLED", "Create Catalog was stopped at \"" + titles[0] + "\"; SQL Server cancelled that statement, so CLR integration may or may not be enabled. Nothing else changed."));
-            }
-            catch (SqlException sql)
-            {
-                var value = Mapped(sql, "master", "the server", "enable CLR integration");
-                steps.Add(new("failed", titles[0], value.Message));
-                return new([.. steps, .. decided.Steps.Skip(1).Select(title => new ActionStepDto("skipped", title))], 0, value);
-            }
+            var clrOutcome = await RunEnableClrAsync(titles[0], decided.Steps.Skip(1), steps,
+                () => RunAsync(connection, SsisCreateSql.EnableClr, [], token),
+                sql => Mapped(sql, "master", "the server", "enable CLR integration"), token);
+            if (clrOutcome is not null) return clrOutcome;
         }
         // From here the job answers Stop itself, and the reply waits for it (AfterStopAsync, within CreateDrain): the restore gets
         // RestoreStop to end whole, because a half-restored catalog is worse than waiting, every later statement takes Stop at once,
@@ -933,6 +941,41 @@ internal sealed class SsisActionService : IDisposable
             }
         };
         var plan = decided.Steps.Where(title => title != titles[0]).Select(title => (Title: title, Run: runners[title])).ToList();
+        return await RunCreateStepsAsync(connection, name, facts.Version, decided.EnableClr, steps, plan, created, Mapped, token);
+    }
+
+    internal async Task<SsisExecuteResult?> RunEnableClrAsync(string title, IEnumerable<string> remainingTitles, List<ActionStepDto> steps, Func<Task> run, Func<SqlException, SsisError> mapped, CancellationToken token)
+    {
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            await run();
+            steps.Add(new("done", title));
+            return null;
+        }
+        catch (Exception exception) when (token.IsCancellationRequested && exception is SqlException or OperationCanceledException)
+        {
+            steps.Add(new("cancelled", title));
+            return new(steps, 0, Error("CANCELLED", "Create Catalog was stopped at \"" + title + "\"; SQL Server cancelled that statement, so CLR integration may or may not be enabled. Nothing else changed."));
+        }
+        catch (SqlException sql)
+        {
+            var value = mapped(sql);
+            steps.Add(new("failed", title, value.Message));
+            return new([.. steps, .. remainingTitles.Select(next => new ActionStepDto("skipped", next))], 0, value);
+        }
+        catch (Exception exception) when (!token.IsCancellationRequested || exception is not OperationCanceledException)
+        {
+            var value = Error("BACKEND_ERROR", "An unexpected error occurred while trying to enable CLR integration.");
+            steps.Add(new("failed", title, value.Message));
+            return new([.. steps, .. remainingTitles.Select(next => new ActionStepDto("skipped", next))], 0, value);
+        }
+    }
+
+    internal async Task<SsisExecuteResult> RunCreateStepsAsync(SqlConnection connection, string name, string version, bool clrEnabled, List<ActionStepDto> steps,
+        List<(string Title, Func<Task> Run)> plan, CreatedObjects created, Func<SqlException, string, string, string, SsisError> mapped, CancellationToken token)
+    {
+        var clr = clrEnabled ? " CLR integration stays enabled." : "";
         for (var index = 0; index < plan.Count; index++)
         {
             var (title, run) = plan[index];
@@ -952,24 +995,35 @@ internal sealed class SsisActionService : IDisposable
                 // A restore cancelled part way leaves its database restoring; one that ended as the cancel arrived, online, which the
                 // removal then names rather than drop a database it cannot tell is its own.
                 var restoring = !created.Recovered;
-                var (failure, left) = await RemoveAsync(connection, name, created, restoring, facts.Version);
+                var (failure, left) = await RemoveAsync(connection, name, created, restoring, version);
                 steps.Add(SsisCreate.CleanupStep(catalog, failure));
                 var cancelled = restoring ? "; SQL Server cancelled the restore, which had not ended " + (int)Options.RestoreStop.TotalSeconds + " seconds after Stop."
                     : exception is SqlException ? "; SQL Server cancelled that statement." : ".";
-                return new(steps, 0, Error("CANCELLED", "Create Catalog was stopped at \"" + title + "\"" + cancelled + SsisCreate.Outcome(catalog, name, left, failure, decided.EnableClr)));
+                return new(steps, 0, Error("CANCELLED", "Create Catalog was stopped at \"" + title + "\"" + cancelled + SsisCreate.Outcome(catalog, name, left, failure, clrEnabled)));
             }
             catch (SqlException sql)
             {
                 var exists = sql.Number == 27135;
                 var value = exists ? Error("CATALOG_EXISTS", "There already exists a catalog (" + name + "), and only one catalog is supported on a server.")
-                    : Mapped(sql, name, "the SSIS Catalog", "create the SSIS Catalog");
+                    : mapped(sql, name, "the SSIS Catalog", "create the SSIS Catalog");
                 steps.Add(new("failed", title, value.Message));
                 steps.AddRange(plan.Skip(index + 1).Select(item => new ActionStepDto("skipped", item.Title)));
                 // A refused restore made nothing; a failed one may have left the database restoring, which only this restore made.
                 if (exists) return new(steps, 0, value);
-                var (failure, left) = await RemoveAsync(connection, name, created, restoring: !created.Recovered, facts.Version);
+                var (failure, left) = await RemoveAsync(connection, name, created, restoring: !created.Recovered, version);
                 steps.Add(SsisCreate.CleanupStep(catalog, failure));
-                return new(steps, 0, Error(value.Code, value.Message + SsisCreate.Outcome(catalog, name, left, failure, decided.EnableClr)));
+                return new(steps, 0, Error(value.Code, value.Message + SsisCreate.Outcome(catalog, name, left, failure, clrEnabled)));
+            }
+            catch (Exception exception) when (!token.IsCancellationRequested || exception is not OperationCanceledException)
+            {
+                var value = Error("BACKEND_ERROR", "An unexpected error occurred while trying to create the SSIS Catalog.");
+                steps.Add(new("failed", title, value.Message));
+                steps.AddRange(plan.Skip(index + 1).Select(item => new ActionStepDto("skipped", item.Title)));
+                if (!created.Restored)
+                    return new(steps, 0, Error(value.Code, value.Message + (steps.Any(step => step.Status == "done") ? clr : "")));
+                var (failure, left) = await RemoveAsync(connection, name, created, restoring: !created.Recovered, version);
+                steps.Add(SsisCreate.CleanupStep(catalog, failure));
+                return new(steps, 0, Error(value.Code, value.Message + SsisCreate.Outcome(catalog, name, left, failure, clrEnabled)));
             }
         }
         return new(steps, 0);
@@ -990,10 +1044,12 @@ internal sealed class SsisActionService : IDisposable
         {
             try { await RunAsync(connection, command, parameters, CancellationToken.None); return true; }
             catch (SqlException error) { failures.Add(error.Message); return false; }
+            catch (Exception) { failures.Add("an unexpected error occurred"); return false; }
         }
         await Try(SsisCreateSql.CleanupPrologue, []);
         try { if (connection.Database != "master") await connection.ChangeDatabaseAsync("master", CancellationToken.None); }
         catch (SqlException error) { return (error.Message, [.. plan.Select(item => item.Command)]); }
+        catch (Exception) { return ("an unexpected error occurred", [.. plan.Select(item => item.Command)]); }
         foreach (var (command, parameters) in plan) if (!await Try(command, parameters)) left.Add(command);
         if (restoring && created.Restored && !left.Contains(SsisCreateSql.DropDatabase))
         {
@@ -1007,6 +1063,7 @@ internal sealed class SsisActionService : IDisposable
                 }
             }
             catch (SqlException error) { failures.Add(error.Message); left.Add(SsisCreateSql.DropDatabase); }
+            catch (Exception) { failures.Add("an unexpected error occurred"); left.Add(SsisCreateSql.DropDatabase); }
         }
         return left.Count == 0 ? (null, left) : (string.Join(" ", failures.Distinct()), left);
     }
