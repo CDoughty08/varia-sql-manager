@@ -9,6 +9,11 @@
 - **Choose how Varia reaches the internet:** Tools › Options › Environment › Network sets the proxy for BigQuery, BigQuery Storage Read, Microsoft Entra sign-in and update checks: Automatic (the system's settings, PAC scripts included, now also on Linux desktops), None, or a proxy server of your own (http, https, socks4 or socks5) with a bypass list, for all of them or each on its own. A proxy that asks who you are gets your Windows or Kerberos sign-in, or a user name and password you save under Proxy sign-in, kept protected by the operating system.
 - **Application icons and .sql / .sqlplan file associations:** Packaged builds now ship Varia's operating-system application icon on Windows, macOS, and Linux (including Linux main and popout windows) and register `.sql` and `.sqlplan` file associations.
 - **Linux `.deb` package with AppArmor sandbox profile:** Linux releases now include a Debian/Ubuntu `.deb` package alongside the AppImage, installing Varia's desktop entry, icon, `.sql`/`.sqlplan` MIME associations, and `/etc/apparmor.d/varia-sql-manager` (`userns`) so Chromium's sandbox works out of the box on stock Ubuntu 23.10+/24.04+ without a setuid-root helper.
+- **Single-crash Copy details and Help › Copy Diagnostics:** The unexpected backend restart banner now offers **Copy details** after a single backend crash (not only after a crash loop), and **Help › Copy Diagnostics** copies a bounded in-memory report of backend diagnostics, main-process events, and sanitized renderer error stacks without writing to disk or capturing SQL text, object names, values, credentials, or connection strings.
+
+#### Query editor
+
+- **Query size warnings:** Query tabs and the editor status bar now display a non-intrusive warning when a script or current selection exceeds the 1,000,000-character execute limit (suggesting selecting a smaller range) or approaches/exceeds the 5,000,000-character (5 MB) save limit.
 
 #### Queries
 
@@ -17,6 +22,7 @@
 #### Connections
 
 - **Change expired SQL Server passwords in Connect:** When SQL Server requires a password change at login (errors 18487 and 18488), Connect now opens an inline Change Password panel to enter and confirm a new password, updates any remembered password automatically, and signs in right away.
+- **Manual Reconnect All:** Added an explicit **Reconnect All** command (available in the command palette, File menu, Object Explorer toolbar and context menu, and the post-restart banner when eligible servers exist) that reconnects lost or disconnected Explorer servers with resume intent two at a time noninteractively without auto-rerunning after unexpected backend restarts.
 
 #### SSIS Studio
 
@@ -46,12 +52,22 @@
 
 - **Configurable per-cell character and binary retrieval limits:** Tools › Options › Query Results › SQL Server › Results to Grid now exposes bounded limits for non-XML text characters (default 65,535, up to 2,097,152), XML/JSON characters (default 2,097,152, up to 4,194,304), and binary bytes (default 32,766, up to 4,194,304), charged to the result memory budget and strictly bounded below the 8 MiB per-row limit.
 
+#### Execution plans
+
+- **Operator estimated cost percentages and ranking:** Execution plan operator cards now show compact optimizer-estimated cost shares (`Est. cost: n%`) with a subtle proportional accent bar, statement headings and the statement selector show each statement's share of the batch's estimated cost (`Est. n% of batch`), and the outline's ranking selector adds **Estimated cost · optimizer** alongside Hover and Properties cost share details (all explicitly labelled as optimizer estimates).
+- **Retained canvas geometry and low-zoom LOD:** Panning, zooming, hovering, and selecting in execution plans now reuse retained static card and edge geometry with a lightweight highlight overlay and switch to a simplified batched LOD layer below 15% zoom for smoother interaction on large plans.
+
+#### Table Designer
+
+- **Hot exit and AutoRecover for unsaved Table Designer drafts:** Closing or reloading Varia (or recovering after a crash via AutoRecover) now keeps unsaved Table Designer drafts alongside their server target, reopens them disconnected and editable locally, and refreshes database metadata in place when their server reconnects.
+
 ### Changes to everyday use
 
 #### Workbench
 
 - **Linux keyring and AppArmor guidance:** Keyring notices and docs now explain starting Varia with `--password-store=gnome-libsecret` or `--password-store=kwallet6` on Linux window managers that Chromium does not auto-detect, and the Linux sandbox refusal now points to AppArmor user-namespace install notes instead of a nonexistent setuid package.
 - **In-place Linux AppImage self-updates:** Updating a Linux AppImage now replaces the running AppImage file in place at `$APPIMAGE` (matching Windows Portable) instead of renaming it to the new version, keeping `.desktop` entries, dock favorites, symlinks, and AppImage launchers working across updates.
+- **Stricter drag-and-drop file guard:** Dragging files onto the window now allows only `.sql`, `.sqlplan`, `.xml`, `.txt`, `.ddl`, and `.tsql` files outside Varia's user-data folder, standard credential directories (`.ssh`, `.aws`, `.azure`, `.config/gcloud`, `.gnupg`), and dotfiles, resolving symlinks before opening (File › Open and command-line launch remain unrestricted).
 
 #### Connections
 
@@ -95,6 +111,7 @@
 - **Number-input scroll wheel guard:** Scrolling the mouse wheel over a focused numeric input no longer silently steps its value in the main window or dialog windows, while keeping modal keyboard handling intact.
 - **Native dialogs in popouts and cleaner file-save errors:** Native prompts and file choosers now attach to the active query or panel popout window (restoring a minimized parent instead of hiding behind it), and file-save permission, lock, read-only, or disk-full failures show plain sentences instead of raw system errors naming temporary files.
 - **Hot exit for oversized unsaved tabs:** Oversized unsaved tabs past the per-document character limit now fall back to the close prompt instead of failing to save the session and blocking window close, and close-time session capture avoids duplicate reads and large temporary memory allocations.
+- **In-place save fallback for hard-linked files and restricted folders:** Saving continues to use atomic temp-file replacement for normal files, and now falls back to a targeted in-place write when saving an existing writable hard-linked file (`nlink > 1`) or when temp-file creation is denied (`EACCES`/`EPERM`) on an existing writable file.
 
 #### Connections
 

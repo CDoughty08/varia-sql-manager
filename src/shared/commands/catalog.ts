@@ -455,12 +455,23 @@ export const commandCatalog = {
       { menu: 'explorer.tools', group: '0_connect', order: 2, mnemonic: 'n', when: 'explorerToolsLost' }
     ]
   },
+  // Manual bulk reconnect: runs the bounded 2-at-a-time noninteractive pass for offline Explorer targets with resume intent.
+  'connection.reconnectAll': {
+    title: 'Reconnect All', category: 'Connection', icon: 'debug-restart', keywords: ['disconnected', 'lost', 'restart', 'bulk', 'servers', 'all'],
+    precondition: 'hasReconnectableConnection && backendReady',
+    unavailableHint: 'No disconnected servers are ready to reconnect automatically.', providers: both,
+    menus: [
+      { menu: 'file', group: '0_connect', order: 4, mnemonic: 't' },
+      { menu: 'explorer.context', group: '0_connect', order: 4, mnemonic: 'e', when: "((explorerNode == 'server' && explorerServerLost) || explorerNode == 'background') && hasReconnectableConnection && !explorerMultiSelected" },
+      { menu: 'explorer.tools', group: '0_connect', order: 3, when: 'hasReconnectableConnection' }
+    ]
+  },
   'connection.removeFromExplorer': {
     title: 'Remove from Explorer', category: 'Connection', icon: 'close', keywords: ['disconnected', 'remove', 'explorer'], precondition: 'hasLostConnection && !documentBusy',
     unavailableHint: 'No server is disconnected.',
     menus: [
-      { menu: 'explorer.context', group: '0_connect', order: 4, mnemonic: 'o', when: 'explorerServerLost && !explorerMultiSelected' },
-      { menu: 'explorer.tools', group: '0_connect', order: 3, mnemonic: 'v', when: 'explorerToolsLost' }
+      { menu: 'explorer.context', group: '0_connect', order: 5, mnemonic: 'o', when: 'explorerServerLost && !explorerMultiSelected' },
+      { menu: 'explorer.tools', group: '0_connect', order: 4, mnemonic: 'v', when: 'explorerToolsLost' }
     ]
   },
   // Keep user shortcuts from earlier versions working while the visible action names Explorer membership precisely.
@@ -1302,6 +1313,12 @@ export const commandCatalog = {
     menus: [{ menu: 'help', group: '2_updates', order: 3, mnemonic: 'n' }]
   },
   'help.openDownloads': { title: 'Open Release Downloads', category: 'Help', icon: 'link-external', keywords: ['update', 'download', 'installer', 'manual'], providers: both },
+  'help.copyDiagnostics': {
+    title: 'Copy Diagnostics', category: 'Help', icon: 'copy',
+    keywords: ['diagnostics', 'debug', 'crash', 'support', 'bug', 'report', 'stderr'],
+    providers: both,
+    menus: [{ menu: 'help', group: '3_diagnostics', order: 1, mnemonic: 'd' }]
+  },
   // The Query Output menu and the results grid's keys: the grid copies its selected cells, and Messages their selected
   // text (Ctrl+C there is Chromium's copy). Select All selects the grid's cells, or only the text of Messages.
   // A live view's grid (an Activity Monitor pane) is the results grid with a live source, so its menu is this one: Copy,

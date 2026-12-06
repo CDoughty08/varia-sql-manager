@@ -3,17 +3,26 @@ import type { EditorGroupsLayout } from '../editor-groups'
 import type { ConnectionWorkspace } from '../connection-targets'
 import type { ProviderId } from '../providers'
 import type { RestoredJob } from '../bigquery/jobs'
-import type { KeptAgentKind } from '../agent/kept'
+import { keptAgentKinds, keptAgentLimits } from '../agent/kept'
+import { keptDesignerLimits } from '../designer/kept'
 import { planLimits } from '../plans'
 
-/** What a kept tab is: a text document's kind, or a SQL Server Agent document whose `text` is its kept state (shared/agent/kept.ts). */
-export type KeptDocumentKind = DocumentKind | KeptAgentKind
+/** Custom document kinds kept by hot exit and AutoRecover (SQL Server Agent documents and Table Designer drafts). */
+export const keptCustomKinds = [...keptAgentKinds, 'tableDesigner'] as const
+export type KeptCustomKind = typeof keptCustomKinds[number]
+export const isKeptCustomKind = (kind: string | undefined): kind is KeptCustomKind => !!kind && (keptCustomKinds as readonly string[]).includes(kind)
+export const keptCustomMaxChars = (kind: KeptCustomKind): number => kind === 'tableDesigner' ? keptDesignerLimits.stateChars : keptAgentLimits.stateChars
+
+/** What a kept tab is: a text document's kind, or a kept custom document whose `text` is its bounded JSON state. */
+export type KeptDocumentKind = DocumentKind | KeptCustomKind
 
 /**
  * Hot exit (Tools › Options › Environment › Documents › Restore open queries on startup), as VS Code has it: a normal
  * close keeps the open text tabs in `<userData>/WorkbenchSession/session.json`, readable only by the user, instead of asking to
  * save them, and the next start reopens them. Only text and nonsecret connection targets: never results or live handles.
  */
+/** Maximum character length of a script accepted by `query.execute` / `query.executeMulti`. */
+export const maxScriptCharacters = 1_000_000
 /** Maximum character length each text document kind can keep in files, AutoRecover and hot exit. */
 export const documentMaxChars: Readonly<Record<DocumentKind, number>> = {
   sql: 5_000_000,

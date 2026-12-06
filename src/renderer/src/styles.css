@@ -1121,6 +1121,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
    unified Plan ▾ menu, Client Statistics and the connection pill. A narrow editor drops button words and key hints,
    then the lists give up width, then a long environment label is cut short, and the pill never wraps. */
 .query-bar { position: relative; isolation: isolate; display: flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-bar); padding: 0 var(--varia-space-2); flex-shrink: 0; min-width: 0; overflow: hidden; container-type: inline-size; font-size: var(--varia-size-sm); background: var(--varia-editor-background); border-bottom: 1px solid var(--varia-editorGroup-border); }
+.query-size-warning { display: flex; align-items: center; gap: var(--varia-space-2); padding: 4px var(--varia-space-3); flex-shrink: 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); border-bottom: 1px solid var(--varia-editorGroup-border); }
+.query-size-warning[data-tone="error"] { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); }
+.query-size-warning-text { min-width: 0; overflow-wrap: anywhere; }
 .query-bar > * { position: relative; z-index: 1; }
 /* Connection-color hairline + soft leading wash for any preset or custom accent; neutral when unset. */
 .query-bar[data-connection-accent]::before { content: ''; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(90deg, var(--query-bar-accent) 0%, transparent 48%); opacity: 0.08; }
@@ -2168,14 +2171,17 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 @container (max-width: 239px) { .plan-minimap-control { display: none; } }
 @container (max-height: 159px) { .plan-minimap-control { display: none; } }
 .plan-operator-item .icon { display: inline-block; margin-right: 4px; vertical-align: middle; }
-.plan-outline { display: flex; flex: 0 1 220px; flex-direction: column; min-width: 120px; min-height: 0; padding: 8px 0 0; }
-.plan-outline > input { min-width: 0; width: calc(100% - 16px); margin: 0 8px 8px; box-sizing: border-box; font-size: var(--varia-size-xs); }
+.plan-outline { display: flex; flex: 0 1 220px; flex-direction: column; min-width: 120px; min-height: 0; padding: 6px 0 0; }
+.plan-outline > input { min-width: 0; width: calc(100% - 16px); margin: 0 8px 4px; box-sizing: border-box; font-size: var(--varia-size-xs); }
 .plan-warning-filter { display: flex; align-items: center; gap: 4px; padding: 0 8px; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .plan-outline-summary { padding: 8px; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .plan-operator-tree { position: relative; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .plan-operator-item { position: absolute; left: 0; right: 0; display: flex; flex-direction: column; justify-content: center; padding: 0 8px; cursor: pointer; box-sizing: border-box; }
-.plan-operator-item span, .plan-operator-item small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.plan-operator-item small { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.plan-operator-item > span.plan-operator-row { display: flex; align-items: center; gap: 6px; overflow: hidden; }
+.plan-operator-name { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.plan-operator-metric { flex: 0 0 auto; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.plan-operator-item[aria-selected="true"] .plan-operator-metric { color: inherit; }
+.plan-operator-item small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .plan-operator-item[aria-selected="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
 .plan-canvas-shell { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .plan-canvas { position: absolute; inset: 0; overflow: hidden; touch-action: none; cursor: grab; }
@@ -2408,6 +2414,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .editor-status-file { gap: 0; }
 .editor-status-file > * + *::before { content: '·'; margin: 0 6px; opacity: 0.55; }
 .editor-status-readonly { display: flex; align-items: center; gap: 4px; }
+.editor-status-size-warning { display: flex; align-items: center; gap: 4px; color: var(--varia-warningForeground); font-weight: 500; }
+.editor-status-size-warning[data-tone="error"] { color: var(--varia-errorForeground); }
 .editor-status-sql { anchor-name: --status-intellisense; }
 .editor-status-sql[aria-expanded="true"] { background: var(--varia-menu-selectionBackground); color: var(--varia-menu-selectionForeground); }
 .editor-status-sql[data-tone="muted"] { opacity: 0.85; }

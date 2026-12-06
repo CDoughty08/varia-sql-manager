@@ -38,12 +38,19 @@ describe('BackendStateService', () => {
     service.receive(restarting(2, 'manual', 2))
     expect(service.getSnapshot().notice).toEqual({ unexpected: false, connections: 2, queries: 0 })
     service.receive({ status: 'failed', reason: 'crashLoop', message: 'm', details: 'd', lost: { generation: 3, reason: 'crash', connections: 1, queries: 1 } })
-    expect(service.getSnapshot().notice).toEqual({ unexpected: true, connections: 3, queries: 1 })
+    expect(service.getSnapshot().notice).toEqual({ unexpected: true, connections: 3, queries: 1, details: 'd' })
     service.dismiss()
     expect(service.getSnapshot().notice).toBeUndefined()
     // A reload replaced the page that owned the connections; this page has nothing to reconnect.
     service.receive(restarting(4, 'reload', 2))
     expect(service.getSnapshot().notice).toBeUndefined()
+    // A single unexpected crash keeps its details across recovery, and late stderr updates them without double-counting.
+    service.receive({ status: 'restarting', generation: 5, retryInMs: 0, lost: { generation: 5, reason: 'crash', connections: 1, queries: 1 }, details: 'initial details' })
+    expect(service.getSnapshot().notice).toEqual({ unexpected: true, connections: 1, queries: 1, details: 'initial details' })
+    service.receive({ status: 'ready', generation: 6, pid: 2, runtime: '.NET 11', platform: 'win32' })
+    expect(service.getSnapshot().notice).toEqual({ unexpected: true, connections: 1, queries: 1, details: 'initial details' })
+    service.receive({ status: 'ready', generation: 6, pid: 2, runtime: '.NET 11', platform: 'win32', lastLoss: { generation: 5, details: 'updated stderr details' } })
+    expect(service.getSnapshot().notice).toEqual({ unexpected: true, connections: 1, queries: 1, details: 'updated stderr details' })
   })
   it('marks the connections of every ended generation lost', () => {
     expect([readyBackend(2), { status: 'starting', generation: 2 }, { status: 'unresponsive', generation: 2, silentMs: 1 }, restarting(1, 'exit', 0)].map(state => liveGeneration(state as BackendState))).toEqual([2, 2, 2, 2])
@@ -113,6 +120,51 @@ describe('backend context keys and commands', () => {
     quickInput.hide('cancel')
     await commands.execute('backend.restart', undefined, 'palette')
     expect(commands.getSnapshot().error).toContain('Untrusted IPC sender.')
+  })
+  it('enables Reconnect All only when lost Explorer servers keep resume intent on a ready backend', async () => {
+    const { commands, context, api, connections, startupReconnect } = fixture()
+    api.push(readyBackend(1))
+    const targetId = '00000000-0000-4000-8000-000000000001'
+    const disconnectedId = '00000000-0000-4000-8000-000000000002'
+    connections.connectionTargets.restore({
+      version: 1,
+      targets: [
+        {
+          id: targetId,
+          options: { server: 'sql-a', database: 'master', authentication: 'windows', trustServerCertificate: false },
+          details: { autoReconnect: 'off' }, inExplorer: true, resumeWanted: true,
+          expectedPrincipal: { provider: 'sqlserver', authentication: 'windows', id: 'DOMAIN\\a' }
+        },
+        {
+          id: disconnectedId,
+          options: { server: 'sql-b', database: 'master', authentication: 'windows', trustServerCertificate: false },
+          details: { autoReconnect: 'on' }, inExplorer: true, resumeWanted: false,
+          expectedPrincipal: { provider: 'sqlserver', authentication: 'windows', id: 'DOMAIN\\b' }
+        }
+      ]
+    })
+    expect(context.getState().hasReconnectableConnection).toBe(true)
+    expect(commands.isEnabled('connection.reconnectAll')).toBe(true)
+    const contextEvents: boolean[] = []
+    const stopContext = context.subscribe(() => contextEvents.push(context.getState().hasReconnectableConnection))
+    // Closing pause immediately notifies ContextKeyService and disables Reconnect All without any connection snapshot change.
+    const closing = startupReconnect.beginManual(true)
+    expect(context.getState().hasReconnectableConnection).toBe(false)
+    expect(commands.isEnabled('connection.reconnectAll')).toBe(false)
+    expect(contextEvents).toEqual([false])
+    closing.dispose()
+    expect(context.getState().hasReconnectableConnection).toBe(true)
+    expect(commands.isEnabled('connection.reconnectAll')).toBe(true)
+    expect(contextEvents).toEqual([false, true])
+    stopContext()
+    const spy = vi.spyOn(startupReconnect, 'reconnectAll').mockReturnValue(1)
+    await commands.execute('connection.reconnectAll', undefined, 'palette')
+    expect(spy).toHaveBeenCalledWith(1)
+    spy.mockRestore()
+    // Explicit Disconnect/removal clears resume intent so Reconnect All disables.
+    connections.connectionTargets.removeFromExplorer(targetId)
+    expect(context.getState().hasReconnectableConnection).toBe(false)
+    expect(commands.isEnabled('connection.reconnectAll')).toBe(false)
   })
   it('leave lost connections out of the server pickers', async () => {
     const { commands, api, connect, documents, quickInput } = fixture()

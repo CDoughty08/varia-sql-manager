@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createElement } from 'react'
 import { planDocumentSchema, planNodeSchema, operatorDiagnosticsSchema } from '../src/shared/plans'
-import { discrepancyLabel, estimatedTotalRows, formatPlanMetric, rankOperators, rowComparison } from '../src/renderer/src/plans/diagnostics'
+import { allOperatorCosts, batchStatementCostShares, discrepancyLabel, estimatedTotalRows, formatCostPercent, formatPlanMetric, rankOperators, rowComparison, statementOperatorCosts } from '../src/renderer/src/plans/diagnostics'
+import { PlanHoverCardContent } from '../src/renderer/src/plans/PlanHoverCard'
 import { PlanProperties } from '../src/renderer/src/plans/PlanProperties'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
@@ -60,5 +61,69 @@ describe('plan diagnostics', () => {
     expect(markup).not.toContain('<img')
     expect(markup).toContain('Runtime value</dt><dd>Unavailable')
     expect(markup).toContain('Degree of parallelism</dt><dd>0')
+  })
+  it('derives operator estimated cost %, clamps negative differences to 0, computes batch share, and ranks by cost', () => {
+    const stmt1 = planDocumentSchema.parse({
+      version: '1.0', build: '', notices: [],
+      statements: [{
+        id: 's1', text: 'SELECT 1', type: 'SELECT', estimatedCost: 1.0, warnings: [],
+        nodes: [
+          { ...node('root'), parentId: null, physicalOp: 'Hash Match', estimatedCost: 1.0 },
+          { ...node('left'), parentId: 'root', physicalOp: 'Clustered Index Scan', estimatedCost: 0.7 },
+          { ...node('right'), parentId: 'root', physicalOp: 'Index Seek', estimatedCost: 0.2 },
+          // Child subtree larger than parent (row goal/rewind case): parent own cost clamps to 0.
+          { ...node('leaf'), parentId: 'right', physicalOp: 'Compute Scalar', estimatedCost: 0.25 }
+        ]
+      }]
+    }).statements[0]
+    const stmt2 = planDocumentSchema.parse({
+      version: '1.0', build: '', notices: [],
+      statements: [{
+        id: 's2', text: 'SELECT 2', type: 'SELECT', estimatedCost: 3.0, warnings: [],
+        nodes: [{ ...node('only'), parentId: null, physicalOp: 'Table Scan', estimatedCost: 3.0 }]
+      }]
+    }).statements[0]
+    const costs = statementOperatorCosts(stmt1)
+    expect(costs.get('root')!.ownCost).toBeCloseTo(0.1)
+    expect(costs.get('root')!.statementPct).toBeCloseTo(10)
+    expect(costs.get('left')!.ownCost).toBeCloseTo(0.7)
+    expect(costs.get('left')!.statementPct).toBeCloseTo(70)
+    expect(costs.get('right')!.ownCost).toBe(0)
+    expect(costs.get('right')!.statementPct).toBe(0)
+    expect(costs.get('leaf')!.ownCost).toBeCloseTo(0.25)
+    expect(costs.get('leaf')!.statementPct).toBeCloseTo(25)
+
+    const ranked = rankOperators(stmt1.nodes.map(n => ({ node: n })), 'cost', costs)
+    expect(ranked.map(m => m.node.id)).toEqual(['left', 'leaf', 'root', 'right'])
+
+    const shares = batchStatementCostShares([stmt1, stmt2])
+    expect(shares.get('s1')).toBeCloseTo(25)
+    expect(shares.get('s2')).toBeCloseTo(75)
+
+    // Missing statement cost on a statement with operators leaves batch share unavailable.
+    const missingCostStmt = { ...stmt2, id: 's3', estimatedCost: null }
+    expect(batchStatementCostShares([stmt1, missingCostStmt]).size).toBe(0)
+
+    // Missing child cost makes parent own cost unavailable rather than fabricating a number.
+    const incompleteStmt = { ...stmt1, nodes: stmt1.nodes.map(n => n.id === 'left' ? { ...n, estimatedCost: null } : n) }
+    const incompleteCosts = statementOperatorCosts(incompleteStmt)
+    expect(incompleteCosts.has('root')).toBe(false)
+    expect(incompleteCosts.has('left')).toBe(false)
+    expect(incompleteCosts.get('leaf')!.statementPct).toBeCloseTo(25)
+
+    expect(formatCostPercent(42.34, true)).toBe('42%')
+    expect(formatCostPercent(42.34, false)).toBe('42.3%')
+    expect(formatCostPercent(0, false)).toBe('0%')
+    expect(formatCostPercent(undefined)).toBe('Unavailable')
+
+    const all = allOperatorCosts([stmt1, stmt2])
+    const markup = renderToStaticMarkup(properties({ statement: { ...stmt1, sourceKey: 's1' }, node: stmt1.nodes[1], cost: all.get('left'), batchCostShare: shares.get('s1') }))
+    expect(markup).toContain('Statement batch cost share · optimizer estimate</dt><dd>25%')
+    expect(markup).toContain('Estimated operator cost · optimizer estimate</dt><dd>70% (0.7)')
+
+    // Hover card surfaces optimizer-labelled operator cost estimate.
+    const hoverMarkup = renderToStaticMarkup(createElement(PlanHoverCardContent, { node: stmt1.nodes[1], cost: all.get('left') }))
+    expect(hoverMarkup).toContain('Estimated operator cost · optimizer</dt><dd>70% (0.7)')
+    expect(hoverMarkup).toContain('Estimated subtree cost · optimizer</dt><dd>0.7')
   })
 })

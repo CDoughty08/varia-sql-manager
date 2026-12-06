@@ -1,4 +1,5 @@
 import type { NetworkConfigureParams, ProxySignInState } from './network'
+import type { MainDiagnosticsSnapshot } from './diagnostics'
 import type { LayoutLoad, LayoutState, WorkspaceLayout } from './layouts'
 import type { InspectorVitalsLoad, InspectorVitalsPrefs } from './inspector-vitals'
 import type { EstimatedPlanRequest, EstimatedPlanResult } from './estimated-plans'
@@ -1304,10 +1305,10 @@ export interface LostSummary { generation: number; reason: LossReason; connectio
  * A backend that is alive but silent is `unresponsive` and is never restarted automatically.
  */
 export type BackendState =
-  | { status: 'starting'; generation: number }
-  | { status: 'ready'; generation: number; pid: number; runtime: string; platform: string }
+  | { status: 'starting'; generation: number; lastLoss?: { readonly generation: number; readonly details: string } }
+  | { status: 'ready'; generation: number; pid: number; runtime: string; platform: string; lastLoss?: { readonly generation: number; readonly details: string } }
   | { status: 'unresponsive'; generation: number; silentMs: number }
-  | { status: 'restarting'; generation: number; lost?: LostSummary; retryInMs: number }
+  | { status: 'restarting'; generation: number; lost?: LostSummary; retryInMs: number; details?: string }
   | { status: 'failed'; reason: 'crashLoop' | 'spawn' | 'incompatible'; message: string; lost?: LostSummary; details: string }
   | { status: 'stopped' }
 export type BackendStatus = BackendState['status']
@@ -1693,6 +1694,8 @@ export interface VariaApi {
   openReleasesPage(): Promise<ApiResult<void>>
   /** Opens a fixed project/support destination; main validates the name and supplies the URL. */
   openProductLink(target: ProductLink): Promise<ApiResult<void>>
+  /** Help › Copy Diagnostics: returns main's bounded in-memory fixed-format diagnostics snapshot (zero disk writes). */
+  getDiagnostics(): Promise<ApiResult<MainDiagnosticsSnapshot>>
   onUpdateState(callback: (state: UpdateState) => void): () => void
   /** Whether the main window is minimized or hidden, as main sees it: popouts turn its background throttling off, so the
    *  page's own visibility stays visible then. Sent on each change. */

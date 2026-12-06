@@ -9,6 +9,7 @@ import type { EditorStatusService } from './services/editor-status'
 import { useCommandEnabled, useKeybindingLabel } from './core/useCommand'
 import IntelliSensePopover from './languages/IntelliSensePopover'
 import { withKey } from './query-context'
+import { useQuerySizeWarning } from './QuerySizeWarning'
 
 export interface SqlStatusItem { readonly label: string; readonly detail: string }
 export interface SqlStatusChip {
@@ -77,6 +78,7 @@ export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab;
   const popoverId = useId()
   const active = tab ?? list.find(document => document.id === activeId)
   const canGoToLine = tab ? isTextDocument(tab) : canGoToLineGlobal
+  const sizeWarning = useQuerySizeWarning(active && isQueryDocument(active) ? active.id : undefined, status, caret?.documentLength)
 
   const closePopover = useCallback((restoreFocus = false) => {
     setPopoverOpen(false)
@@ -112,6 +114,7 @@ export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab;
       <span className="editor-status-eol" title="Line endings">{lineEndingLabel(caret.eol)}</span>
       <span className="editor-status-encoding" title="Encoding">{encoding}</span>
       {file?.readOnly && <span className="editor-status-readonly" title="The file is read-only: Save asks before overwriting it."><Icon name="lock" />Read-only</span>}
+      {sizeWarning && <span className="editor-status-size-warning" data-tone={sizeWarning.tone} title={sizeWarning.message}><Icon name={sizeWarning.tone === 'error' ? 'error' : 'warning'} />{sizeWarning.label}</span>}
     </span>
     {sqlChip && isQueryDocument(active) && <span className="editor-status-group editor-status-sql-group">
       <button ref={sqlTriggerRef} type="button" className="editor-status-sql editor-status-action" data-tone={sqlChip.tone}

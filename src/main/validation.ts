@@ -13,6 +13,7 @@ import { environmentSchema } from '../shared/environments'
 import { networkLimits, normalizeProxyServer, proxySignInLimits } from '../shared/network'
 import { providerIds } from '../shared/providers'
 import { connectionPrincipalIdSchema } from './connection-principal'
+import { maxScriptCharacters } from '../shared/files/session'
 import { limits } from '../shared/ipc/wire/protocol'
 import { localTableLimits } from '../shared/results/local-table'
 import { dependenciesParamsSchema, explorerChildrenParamsSchema, peekDefinitionParamsSchema, peekDependenciesParamsSchema, peekParamsSchema } from '../shared/explorer/schema.ts'
@@ -31,7 +32,7 @@ import { languageCloseSchema, languageRequestSchema, languageCompleteRequestSche
 
 // Identifiers are used verbatim by the backend, so they are never trimmed here (a database may be named ' x').
 const name = z.string().min(1).max(128).refine(value => value.trim().length > 0)
-export const maxScriptCharacters = 1_000_000
+export { maxScriptCharacters }
 const tooLargeScript = 'The script is too large to execute (limit: 1,000,000 characters). Execute a smaller selection.'
 const connectionId = z.uuid()
 const database = name

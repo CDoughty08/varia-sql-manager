@@ -385,3 +385,153 @@ it('swaps layouts in place via setLayout without tearing down Pixi or losing cam
     expect(hovered).toHaveBeenCalledWith(undefined)
   } finally { canvas.dispose(); frames.mockRestore() }
 })
+
+it('retains static base geometry across pan, zoom, hover and select, and switches to batched LOD below 0.15', async () => {
+  const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+  const root = document.createElement('div')
+  Object.defineProperty(root, 'clientWidth', { value: 1200 }); Object.defineProperty(root, 'clientHeight', { value: 800 })
+  const input = largePlan(12)
+  const layout = layoutPlans([input])
+  const statement: PlanStatement = {
+    id: input.id, text: '', type: 'SELECT', estimatedCost: null, warnings: [],
+    nodes: input.nodes.map((node, index) => ({
+      ...node, nodeId: String(index), physicalOp: 'Index Seek', logicalOp: 'Index Seek', object: 'dbo.Orders',
+      warnings: [], properties: [], estimatedRows: 100, actualRows: 100, estimatedCost: null, elapsedMs: null, cpuMs: null, executions: 1
+    }))
+  }
+  const canvas = new PlanCanvas({
+    root, statements: [statement], layout, camera: { x: 0, y: 0, scale: 1 }, colors, rowFlow: true,
+    select() {}, cameraChanged() {}, hover() {}, failed: () => { throw new Error('Canvas initialization failed') }
+  })
+  interface SpyGraphics { visible: boolean; clear(): unknown; fill(): unknown; stroke(): unknown; rect(): unknown; roundRect(): unknown; moveTo(): unknown }
+  const rendering = canvas as unknown as {
+    draw(): void; hoverNode(node: unknown): void; dismissHover(): void
+    edges: SpyGraphics; cards: SpyGraphics; cardIcons: SpyGraphics; lodEdges: SpyGraphics; lodCards: SpyGraphics; overlay: SpyGraphics
+  }
+  try {
+    await Promise.resolve()
+    const edgesClear = vi.spyOn(rendering.edges, 'clear')
+    const cardsClear = vi.spyOn(rendering.cards, 'clear')
+    const iconsClear = vi.spyOn(rendering.cardIcons, 'clear')
+    const overlayClear = vi.spyOn(rendering.overlay, 'clear')
+    const lodCardsFill = vi.spyOn(rendering.lodCards, 'fill')
+    const lodEdgesStroke = vi.spyOn(rendering.lodEdges, 'stroke')
+
+    // Initial draw builds detailed static geometry once.
+    rendering.draw()
+    expect(edgesClear).toHaveBeenCalledTimes(1)
+    expect(cardsClear).toHaveBeenCalledTimes(1)
+    expect(iconsClear).toHaveBeenCalledTimes(1)
+    expect(overlayClear).toHaveBeenCalledTimes(1)
+    expect(rendering.edges.visible).toBe(true)
+    expect(rendering.cards.visible).toBe(true)
+    expect(rendering.cardIcons.visible).toBe(true)
+    expect(rendering.lodEdges.visible).toBe(false)
+    expect(rendering.lodCards.visible).toBe(false)
+
+    // Panning, zooming within normal range, hovering and selecting never rebuild base geometry.
+    canvas.pan(40, -20)
+    rendering.draw()
+    canvas.setCamera({ x: 10, y: 10, scale: 0.5 })
+    rendering.draw()
+    canvas.setCamera({ x: 10, y: 10, scale: 0.25 })
+    rendering.draw()
+    expect(rendering.cardIcons.visible).toBe(false)
+    expect(edgesClear).toHaveBeenCalledTimes(1)
+    expect(cardsClear).toHaveBeenCalledTimes(1)
+    expect(iconsClear).toHaveBeenCalledTimes(1)
+    expect(overlayClear).toHaveBeenCalledTimes(1)
+
+    canvas.select(layout.nodes[0].id)
+    rendering.draw()
+    rendering.hoverNode(layout.nodes[1])
+    rendering.draw()
+    rendering.dismissHover()
+    rendering.draw()
+    expect(edgesClear).toHaveBeenCalledTimes(1)
+    expect(cardsClear).toHaveBeenCalledTimes(1)
+    expect(iconsClear).toHaveBeenCalledTimes(1)
+    expect(overlayClear).toHaveBeenCalledTimes(4)
+
+    // Counter update with unchanged quantized edge width does not rebuild edges or cards.
+    canvas.update([{ ...statement, nodes: statement.nodes.map(node => ({ ...node, actualRows: 101 })) }])
+    rendering.draw()
+    expect(edgesClear).toHaveBeenCalledTimes(1)
+    expect(cardsClear).toHaveBeenCalledTimes(1)
+
+    // Counter update with large row jump changes quantized edge width -> rebuilds edges only, not cards.
+    canvas.update([{ ...statement, nodes: statement.nodes.map(node => ({ ...node, actualRows: 1_000_000 })) }])
+    rendering.draw()
+    expect(edgesClear).toHaveBeenCalledTimes(2)
+    expect(cardsClear).toHaveBeenCalledTimes(1)
+
+    // Toggling rowFlow rebuilds edges only, not cards.
+    canvas.preferences(false, false, new Set())
+    rendering.draw()
+    expect(edgesClear).toHaveBeenCalledTimes(3)
+    expect(cardsClear).toHaveBeenCalledTimes(1)
+
+    // Live activity change updates overlay only, not base geometry.
+    canvas.update([{ ...statement, nodes: statement.nodes.map((node, index) => ({ ...node, liveActivity: index === 2 })) }])
+    rendering.draw()
+    expect(edgesClear).toHaveBeenCalledTimes(3)
+    expect(cardsClear).toHaveBeenCalledTimes(1)
+    expect(overlayClear).toHaveBeenCalledTimes(5)
+
+    // Theme color change rebuilds base geometry.
+    canvas.colors({ ...colors, card: '#111111' })
+    rendering.draw()
+    expect(edgesClear).toHaveBeenCalledTimes(4)
+    expect(cardsClear).toHaveBeenCalledTimes(2)
+
+    // Below 0.15 scale, switches to simplified batched LOD (single fill for all cards, single stroke for all edges).
+    canvas.setCamera({ x: 0, y: 0, scale: 0.1 })
+    rendering.draw()
+    expect(rendering.edges.visible).toBe(false)
+    expect(rendering.cards.visible).toBe(false)
+    expect(rendering.cardIcons.visible).toBe(false)
+    expect(rendering.lodEdges.visible).toBe(true)
+    expect(rendering.lodCards.visible).toBe(true)
+    expect(lodCardsFill).toHaveBeenCalledTimes(1)
+    expect(lodEdgesStroke).toHaveBeenCalledTimes(1)
+
+    // Panning in LOD does not rebuild LOD layers.
+    canvas.pan(25, 15)
+    rendering.draw()
+    expect(lodCardsFill).toHaveBeenCalledTimes(1)
+    expect(lodEdgesStroke).toHaveBeenCalledTimes(1)
+  } finally { canvas.dispose(); frames.mockRestore() }
+})
+
+it('renders compact Est. cost: n% labels on operator cards and batch share on statement headings when costs are available', async () => {
+  const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+  const root = document.createElement('div')
+  Object.defineProperty(root, 'clientWidth', { value: 1200 }); Object.defineProperty(root, 'clientHeight', { value: 800 })
+  const stmt1: PlanStatement = {
+    id: 's1', text: 'SELECT 1', type: 'SELECT', estimatedCost: 1.0, warnings: [],
+    nodes: [
+      { id: 's1:0', parentId: null, nodeId: '0', physicalOp: 'Hash Match', logicalOp: 'Inner Join', object: '', warnings: [], properties: [], estimatedRows: 100, actualRows: null, estimatedCost: 1.0, elapsedMs: null, cpuMs: null, executions: null },
+      { id: 's1:1', parentId: 's1:0', nodeId: '1', physicalOp: 'Index Scan', logicalOp: 'Index Scan', object: 'dbo.Orders', warnings: [], properties: [], estimatedRows: 100, actualRows: null, estimatedCost: 0.75, elapsedMs: null, cpuMs: null, executions: null }
+    ]
+  }
+  const stmt2: PlanStatement = {
+    id: 's2', text: 'SELECT 2', type: 'SELECT', estimatedCost: 3.0, warnings: [],
+    nodes: [
+      { id: 's2:0', parentId: null, nodeId: '0', physicalOp: 'Table Scan', logicalOp: 'Table Scan', object: 'dbo.Items', warnings: [], properties: [], estimatedRows: 10, actualRows: null, estimatedCost: 3.0, elapsedMs: null, cpuMs: null, executions: null }
+    ]
+  }
+  const layout = layoutPlans([stmt1, stmt2])
+  const canvas = new PlanCanvas({
+    root, statements: [stmt1, stmt2], layout, camera: { x: 0, y: 0, scale: 1 }, colors,
+    select() {}, cameraChanged() {}, hover() {}, failed: () => { throw new Error('Canvas initialization failed') }
+  })
+  const rendering = canvas as unknown as { draw(): void; pool: { active: Map<string, { text: string }> } }
+  try {
+    await Promise.resolve()
+    rendering.draw()
+    expect(rendering.pool.active.get('s1:0:cost')?.text).toBe('Est. cost: 25%')
+    expect(rendering.pool.active.get('s1:1:cost')?.text).toBe('Est. cost: 75%')
+    expect(rendering.pool.active.get('section:s1')?.text).toContain('Est. 25% of batch')
+    expect(rendering.pool.active.get('section:s2')?.text).toContain('Est. 75%')
+  } finally { canvas.dispose(); frames.mockRestore() }
+})
