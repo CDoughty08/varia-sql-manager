@@ -393,19 +393,21 @@ internal static class ExecutionLiveChecks
             if (Environment.GetEnvironmentVariable("VARIA_TEST_SQL_SCRATCH") == "1")
             {
                 var hostileDb = "VariaScratch_" + Guid.NewGuid().ToString("N")[..12] + "_]';--";
-                await Run("DECLARE @n sysname = N'" + hostileDb.Replace("'", "''") + "'; EXEC(N'CREATE DATABASE ' + QUOTENAME(@n) + N';');");
+                var created = await Run("DECLARE @n sysname = N'" + hostileDb.Replace("'", "''") + "'; DECLARE @sql nvarchar(max) = N'CREATE DATABASE ' + QUOTENAME(@n) + N';'; EXEC(@sql);");
+                check(created.Status == "completed",
+                    "created scratch database with hostile bracket/quote/semicolon characters: " + (created.Error?.Message ?? created.Status));
                 try
                 {
                     var switched = await Run("SELECT DB_NAME();", database: hostileDb);
                     check(switched.Status == "completed" && LiveResultChecks.RowsOf(store, switched.ResultSets[0])[0][0] == hostileDb,
-                        "DatabaseSwitch.UseAsync switches cleanly into a database with hostile bracket/quote/semicolon characters");
+                        "DatabaseSwitch.UseAsync switches cleanly into a database with hostile bracket/quote/semicolon characters: " + (switched.Error?.Message ?? switched.Status));
                     var back = await Run("SELECT DB_NAME();", database: "master");
                     check(back.Status == "completed" && LiveResultChecks.RowsOf(store, back.ResultSets[0])[0][0] == "master",
-                        "DatabaseSwitch.UseAsync switches cleanly back to master");
+                        "DatabaseSwitch.UseAsync switches cleanly back to master: " + (back.Error?.Message ?? back.Status));
                 }
                 finally
                 {
-                    await Run("DECLARE @n sysname = N'" + hostileDb.Replace("'", "''") + "'; IF DB_ID(@n) IS NOT NULL BEGIN EXEC(N'ALTER DATABASE ' + QUOTENAME(@n) + N' SET SINGLE_USER WITH ROLLBACK IMMEDIATE;'); EXEC(N'DROP DATABASE ' + QUOTENAME(@n) + N';'); END");
+                    await Run("DECLARE @n sysname = N'" + hostileDb.Replace("'", "''") + "'; IF DB_ID(@n) IS NOT NULL BEGIN DECLARE @sql nvarchar(max) = N'ALTER DATABASE ' + QUOTENAME(@n) + N' SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ' + QUOTENAME(@n) + N';'; EXEC(@sql); END");
                 }
             }
 
