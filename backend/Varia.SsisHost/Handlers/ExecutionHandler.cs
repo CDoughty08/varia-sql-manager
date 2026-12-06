@@ -364,10 +364,11 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 bridge.RegisterTapPathAliases(injectedTaps);
             }
 
+            var errorCapture = new ErrorCapturingEventsBridge(bridge);
             var eventsInterface = managedDts.GetType("Microsoft.SqlServer.Dts.Runtime.IDTSEvents", throwOnError: false, ignoreCase: false)
                 ?? managedDts.GetType("MockDts.IDTSEvents", throwOnError: false, ignoreCase: false);
             var eventsProxy = eventsInterface is not null && eventsInterface.IsInterface
-                ? adapterEmitter.CreateProxy(eventsInterface, bridge)
+                ? adapterEmitter.CreateProxy(eventsInterface, errorCapture)
                 : null;
 
             var execResult = await Task.Run(() => ExecuteInMemory(
@@ -382,6 +383,8 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 targetExecutableId,
                 selectedExecutableIds,
                 eventsProxy,
+                errorCapture,
+                secrets,
                 session,
                 batcher,
                 ref skippedIds)).ConfigureAwait(false);
@@ -416,6 +419,50 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         }
     }
 
+    private sealed class ErrorCapturingEventsBridge : IDynamicMethodBridge
+    {
+        private const int MaxCapturedErrors = 16;
+        private readonly IDynamicMethodBridge inner;
+        private readonly object gate = new();
+        private readonly List<string> errors = new();
+
+        public ErrorCapturingEventsBridge(IDynamicMethodBridge inner)
+        {
+            this.inner = inner;
+        }
+
+        public IReadOnlyList<string> Snapshot()
+        {
+            lock (gate)
+            {
+                return errors.Count == 0 ? Array.Empty<string>() : errors.ToArray();
+            }
+        }
+
+        public object? Invoke(string methodName, object?[] args)
+        {
+            if (string.Equals(methodName, "OnError", StringComparison.Ordinal))
+            {
+                var description = args.Length >= 4
+                    ? args[3]?.ToString()
+                    : args.Length == 3
+                        ? args[2]?.ToString()
+                        : args.Length >= 2
+                            ? args[1]?.ToString()
+                            : null;
+                if (!string.IsNullOrWhiteSpace(description))
+                {
+                    lock (gate)
+                    {
+                        if (errors.Count < MaxCapturedErrors)
+                            errors.Add(description!);
+                    }
+                }
+            }
+            return inner.Invoke(methodName, args);
+        }
+    }
+
     private (string Status, string Message, string? Code) ExecuteInMemory(
         Assembly managedDts,
         string kind,
@@ -428,6 +475,8 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         string? targetExecutableId,
         IReadOnlyList<string> selectedExecutableIds,
         object? eventsProxy,
+        ErrorCapturingEventsBridge errorCapture,
+        IReadOnlyList<string> secrets,
         ExecutionSession session,
         ExecutionEventBatcher batcher,
         ref IReadOnlyList<string> skippedIds)
@@ -442,7 +491,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 loadedProject = OpenProjectInMemory(managedDts, rawBytes, rawLength, packagePassword, eventsProxy);
                 if (loadedProject is null)
                     return ("failed", "Project.OpenProject(MemoryStream) returned null.", "SSIS_RUNTIME_ERROR");
-                loadedPackage = ResolvePackageFromProject(loadedProject, packageEntryName!);
+                loadedPackage = ResolvePackageFromProject(loadedProject, packageEntryName!, eventsProxy);
                 if (loadedPackage is null)
                     return ("failed", $"Package '{packageEntryName}' was not found inside the staged project stream.", "NOT_FOUND");
                 if (scope == "subset")
@@ -493,7 +542,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
             var inner = tie.InnerException ?? tie;
             if (inner is OperationCanceledException || session.IsCancelled)
                 return ("cancelled", "Local SSIS execution was cancelled.", null);
-            return ("failed", inner.Message, "EXECUTION_FAILED");
+            return ("failed", DtsLoadErrorFormatter.FormatLoadFailureSummary(inner, errorCapture.Snapshot(), secrets), "EXECUTION_FAILED");
         }
         catch (OperationCanceledException)
         {
@@ -501,7 +550,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         }
         catch (Exception ex)
         {
-            return ("failed", ex.Message, "EXECUTION_FAILED");
+            return ("failed", DtsLoadErrorFormatter.FormatLoadFailureSummary(ex, errorCapture.Snapshot(), secrets), "EXECUTION_FAILED");
         }
         finally
         {
@@ -590,19 +639,34 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         }
     }
 
-    private static object? ResolvePackageFromProject(object project, string packageEntryName)
+    private static object? ResolvePackageFromProject(object project, string packageEntryName, object? eventsProxy)
     {
         var items = project.GetType().GetProperty("PackageItems")?.GetValue(project) as IEnumerable;
         if (items is null) return null;
         foreach (var item in items)
         {
             if (item is null) continue;
-            var streamName = item.GetType().GetProperty("StreamName")?.GetValue(item)?.ToString();
-            var name = item.GetType().GetProperty("Name")?.GetValue(item)?.ToString();
+            var itemType = item.GetType();
+            var streamName = itemType.GetProperty("StreamName")?.GetValue(item)?.ToString();
+            var name = itemType.GetProperty("Name")?.GetValue(item)?.ToString();
             if (string.Equals(streamName, packageEntryName, StringComparison.OrdinalIgnoreCase)
                 || string.Equals(name, packageEntryName, StringComparison.OrdinalIgnoreCase))
             {
-                return item.GetType().GetProperty("Package")?.GetValue(item);
+                if (eventsProxy is not null)
+                {
+                    foreach (var method in itemType.GetMethods(BindingFlags.Public | BindingFlags.Instance))
+                    {
+                        if (!string.Equals(method.Name, "LoadPackage", StringComparison.Ordinal)) continue;
+                        var ps = method.GetParameters();
+                        if (ps.Length == 1 && ps[0].ParameterType.IsInstanceOfType(eventsProxy))
+                        {
+                            var loaded = method.Invoke(item, new[] { eventsProxy });
+                            if (loaded is not null) return loaded;
+                        }
+                    }
+                }
+
+                return itemType.GetProperty("Package")?.GetValue(item);
             }
         }
         return null;

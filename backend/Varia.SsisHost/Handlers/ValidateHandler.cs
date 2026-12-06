@@ -7,6 +7,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml;
@@ -14,6 +15,223 @@ using Varia.SsisHost.Protocol;
 using Varia.SsisHost.Runtime;
 
 namespace Varia.SsisHost.Handlers;
+
+/// <summary>
+/// Eliminates raw un-interpolated Win32/COM message-table placeholders (<c>%1</c>, <c>%2</c>, ...)
+/// surfaced on <c>Microsoft.SqlServer.Dts.Runtime.DtsRuntimeException.Message</c> when
+/// <c>Package.LoadFromXML</c> / <c>Project.OpenProject</c> fails. Prefers the actual interpolated
+/// <c>IDTSEvents.OnError</c> diagnostics captured before the exception unwinds, and falls back to a
+/// clean HRESULT-preserving summary when zero interpolated events were emitted.
+/// </summary>
+internal static class DtsLoadErrorFormatter
+{
+    private const int CorEException = unchecked((int)0x80131500);
+    private const int CorETargetInvocation = unchecked((int)0x80131604);
+
+    // Matches Win32 FormatMessage insert tokens (%1..%19, optional !spec!) while avoiding
+    // escaped %%1, URL escapes (%20, %2F), and SQL LIKE wildcards ('%1%').
+    private static readonly Regex UninterpolatedPlaceholderRegex = new(
+        @"(?<![%\w])%(?:[1-9]|1[0-9])(?![0-9A-Fa-f%])",
+        RegexOptions.Compiled);
+
+    private static readonly Regex HResultHexRegex = new(
+        @"0x[0-9A-Fa-f]{8}",
+        RegexOptions.Compiled);
+
+    private static readonly Dictionary<string, (string Reason, string Guidance)> KnownLoadHResults = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["0xC001001C"] = ("missing referenced object ID", "Check the package XML or Validate diagnostics for broken object references."),
+        ["0xC001000E"] = ("connection manager not found", "Check the package XML or Validate diagnostics for missing connection manager references."),
+        ["0xC0010014"] = ("package XML load error", "Check the package XML or Validate diagnostics for malformed or unsupported elements."),
+        ["0xC001000A"] = ("unsupported package format or version", "Check the TargetServerVersion and package format version."),
+        ["0xC0011007"] = ("failed to load package XML", "Check the package XML or Validate diagnostics for load errors."),
+        ["0xC0016016"] = ("failed to decrypt protected package XML", "Verify the package protection level and unlock password."),
+        ["0xC0010026"] = ("unable to create SSIS task or component", "Verify the required SSIS component or extension is installed for this target band."),
+        ["0xC0014005"] = ("unable to create connection manager", "Verify the required SSIS connection manager provider is installed for this target band.")
+    };
+
+    public static bool ContainsUninterpolatedComPlaceholders(string? message) =>
+        !string.IsNullOrEmpty(message) && UninterpolatedPlaceholderRegex.IsMatch(message!);
+
+    public static string? TryExtractHResultHex(Exception? ex, string? fallbackMessage = null, long? explicitErrorCode = null)
+    {
+        if (explicitErrorCode.HasValue && explicitErrorCode.Value != 0)
+            return FormatHResult(explicitErrorCode.Value);
+
+        var current = ex;
+        for (var depth = 0; current is not null && depth < 5; depth++, current = current.InnerException)
+        {
+            var errCode = TryReadDtsErrorCode(current);
+            if (errCode.HasValue && errCode.Value != 0)
+                return FormatHResult(errCode.Value);
+
+            if (!string.IsNullOrEmpty(current.Message))
+            {
+                var match = HResultHexRegex.Match(current.Message);
+                if (match.Success)
+                    return NormalizeHResultHex(match.Value);
+            }
+
+            if (current.HResult != 0 && current.HResult != CorEException && current.HResult != CorETargetInvocation)
+                return FormatHResult(current.HResult);
+        }
+
+        if (!string.IsNullOrEmpty(fallbackMessage))
+        {
+            var match = HResultHexRegex.Match(fallbackMessage!);
+            if (match.Success)
+                return NormalizeHResultHex(match.Value);
+        }
+
+        return null;
+    }
+
+    public static string SanitizeUninterpolatedComMessage(
+        string? rawMessage,
+        long? errorCode = null,
+        Exception? ex = null,
+        IReadOnlyList<string>? secretsToScrub = null)
+    {
+        var hresult = TryExtractHResultHex(ex, rawMessage, errorCode);
+        string formatted;
+        if (hresult is not null && KnownLoadHResults.TryGetValue(hresult, out var known))
+        {
+            formatted = $"SSIS failed to load the package (HRESULT {hresult}: {known.Reason}). {known.Guidance}";
+        }
+        else if (hresult is not null)
+        {
+            formatted = $"SSIS failed to load the package (HRESULT {hresult}). Check the package XML or Validate diagnostics for details.";
+        }
+        else
+        {
+            formatted = "SSIS failed to load the package due to a COM runtime error. Check the package XML or Validate diagnostics for details.";
+        }
+
+        return ConnectionTestHandler.ScrubDiagnostics(formatted, secretsToScrub ?? Array.Empty<string>());
+    }
+
+    public static string FormatLoadFailureSummary(
+        Exception ex,
+        IReadOnlyList<ValidationEventsCollector.CollectedDiagnostic> collectedErrors,
+        IReadOnlyList<string>? secretsToScrub = null)
+    {
+        if (ex is null) throw new ArgumentNullException(nameof(ex));
+
+        var errorMessages = new List<string>();
+        if (collectedErrors is not null)
+        {
+            for (var i = 0; i < collectedErrors.Count; i++)
+            {
+                var item = collectedErrors[i];
+                if (string.Equals(item.Severity, "error", StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrWhiteSpace(item.Message))
+                {
+                    errorMessages.Add(item.Message);
+                }
+            }
+        }
+
+        return FormatLoadFailureSummary(ex, errorMessages, secretsToScrub);
+    }
+
+    public static string FormatLoadFailureSummary(
+        Exception ex,
+        IReadOnlyList<string> collectedErrorMessages,
+        IReadOnlyList<string>? secretsToScrub = null)
+    {
+        if (ex is null) throw new ArgumentNullException(nameof(ex));
+
+        var effectiveEx = ex is TargetInvocationException tie && tie.InnerException is not null
+            ? tie.InnerException
+            : ex;
+        var secrets = secretsToScrub ?? Array.Empty<string>();
+
+        var interpolated = new List<string>();
+        if (collectedErrorMessages is not null)
+        {
+            for (var i = 0; i < collectedErrorMessages.Count; i++)
+            {
+                var msg = collectedErrorMessages[i];
+                if (string.IsNullOrWhiteSpace(msg)) continue;
+                var normalized = NormalizeSingleLine(msg);
+                if (normalized.Length == 0 || ContainsUninterpolatedComPlaceholders(normalized)) continue;
+                interpolated.Add(normalized);
+            }
+        }
+
+        if (interpolated.Count > 0)
+        {
+            var summary = interpolated.Count == 1
+                ? interpolated[0]
+                : $"{interpolated[0]} (+{interpolated.Count - 1} more {(interpolated.Count - 1 == 1 ? "error" : "errors")})";
+            return ConnectionTestHandler.ScrubDiagnostics(summary, secrets);
+        }
+
+        var rawMessage = effectiveEx.Message ?? string.Empty;
+        if (ContainsUninterpolatedComPlaceholders(rawMessage))
+        {
+            return SanitizeUninterpolatedComMessage(rawMessage, ex: effectiveEx, secretsToScrub: secrets);
+        }
+
+        var passthrough = string.IsNullOrWhiteSpace(rawMessage)
+            ? "SSIS package operation failed."
+            : NormalizeSingleLine(rawMessage);
+        return ConnectionTestHandler.ScrubDiagnostics(passthrough, secrets);
+    }
+
+    private static long? TryReadDtsErrorCode(Exception ex)
+    {
+        try
+        {
+            var prop = ex.GetType().GetProperty("ErrorCode", BindingFlags.Public | BindingFlags.Instance);
+            if (prop is null || !prop.CanRead) return null;
+            var val = prop.GetValue(ex);
+            if (val is long l) return l;
+            if (val is int i) return i;
+            if (val is uint u) return u;
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string FormatHResult(long code) =>
+        code < 0
+            ? "0x" + unchecked((uint)(int)code).ToString("X8", CultureInfo.InvariantCulture)
+            : "0x" + unchecked((uint)code).ToString("X8", CultureInfo.InvariantCulture);
+
+    private static string NormalizeHResultHex(string raw) =>
+        "0x" + raw.Substring(2).ToUpperInvariant();
+
+    private static string NormalizeSingleLine(string value)
+    {
+        var trimmed = value.Trim();
+        if (trimmed.IndexOf('\r') < 0 && trimmed.IndexOf('\n') < 0)
+            return trimmed;
+        var sb = new StringBuilder(trimmed.Length);
+        var prevSpace = false;
+        for (var i = 0; i < trimmed.Length; i++)
+        {
+            var ch = trimmed[i];
+            if (ch == '\r' || ch == '\n')
+            {
+                if (!prevSpace && sb.Length > 0)
+                {
+                    sb.Append(' ');
+                    prevSpace = true;
+                }
+            }
+            else
+            {
+                sb.Append(ch);
+                prevSpace = ch == ' ';
+            }
+        }
+        return sb.ToString().Trim();
+    }
+}
 
 /// <summary>
 /// Dedicated non-droppable bounded collector for live <c>Executable.Validate(...)</c> diagnostics.
@@ -38,7 +256,8 @@ internal sealed class ValidationEventsCollector : IDynamicMethodBridge
             string? refId,
             string? objectName,
             string? subComponent,
-            long? errorCode)
+            long? errorCode,
+            bool isUninterpolatedTemplate = false)
         {
             Code = code;
             Severity = severity;
@@ -48,6 +267,7 @@ internal sealed class ValidationEventsCollector : IDynamicMethodBridge
             ObjectName = objectName;
             SubComponent = subComponent;
             ErrorCode = errorCode;
+            IsUninterpolatedTemplate = isUninterpolatedTemplate;
         }
 
         public string Code { get; }
@@ -58,6 +278,7 @@ internal sealed class ValidationEventsCollector : IDynamicMethodBridge
         public string? ObjectName { get; }
         public string? SubComponent { get; }
         public long? ErrorCode { get; }
+        public bool IsUninterpolatedTemplate { get; }
     }
 
     internal sealed class NodeIdentity
@@ -104,12 +325,62 @@ internal sealed class ValidationEventsCollector : IDynamicMethodBridge
         }
     }
 
+    public IReadOnlyList<CollectedDiagnostic> GetErrorDiagnostics()
+    {
+        lock (gate)
+        {
+            var errors = new List<CollectedDiagnostic>();
+            for (var i = 0; i < primaryItems.Count; i++)
+            {
+                if (string.Equals(primaryItems[i].Severity, "error", StringComparison.OrdinalIgnoreCase))
+                    errors.Add(primaryItems[i]);
+            }
+            return errors;
+        }
+    }
+
     public (IReadOnlyList<CollectedDiagnostic> Items, bool Truncated, int ErrorCount, int WarningCount, int InfoCount) Snapshot()
     {
         lock (gate)
         {
+            var hasInterpolatedError = false;
+            for (var i = 0; i < primaryItems.Count; i++)
+            {
+                if (primaryItems[i].Severity == "error" && !primaryItems[i].IsUninterpolatedTemplate)
+                {
+                    hasInterpolatedError = true;
+                    break;
+                }
+            }
+
             var result = new List<CollectedDiagnostic>(Math.Min(MaxDiagnostics, primaryItems.Count + infoItems.Count));
-            result.AddRange(primaryItems);
+            var droppedRawTemplateErrors = 0;
+            for (var i = 0; i < primaryItems.Count; i++)
+            {
+                var item = primaryItems[i];
+                if (item.IsUninterpolatedTemplate)
+                {
+                    if (hasInterpolatedError)
+                    {
+                        droppedRawTemplateErrors++;
+                        continue;
+                    }
+
+                    result.Add(new CollectedDiagnostic(
+                        code: item.Code,
+                        severity: item.Severity,
+                        message: DtsLoadErrorFormatter.SanitizeUninterpolatedComMessage(item.Message, item.ErrorCode, secretsToScrub: secrets),
+                        nodeId: item.NodeId,
+                        refId: item.RefId,
+                        objectName: item.ObjectName,
+                        subComponent: item.SubComponent,
+                        errorCode: item.ErrorCode,
+                        isUninterpolatedTemplate: false));
+                    continue;
+                }
+                result.Add(item);
+            }
+
             var remaining = MaxDiagnostics - result.Count;
             if (remaining > 0 && infoItems.Count > 0)
             {
@@ -124,7 +395,8 @@ internal sealed class ValidationEventsCollector : IDynamicMethodBridge
                 truncated = true;
             }
 
-            return (result, truncated, errorCount, warningCount, infoCount);
+            var effectiveErrorCount = Math.Max(0, errorCount - droppedRawTemplateErrors);
+            return (result, truncated, effectiveErrorCount, warningCount, infoCount);
         }
     }
 
@@ -200,6 +472,10 @@ internal sealed class ValidationEventsCollector : IDynamicMethodBridge
         var cleanName = string.IsNullOrWhiteSpace(name)
             ? null
             : Truncate(ConnectionTestHandler.ScrubDiagnostics(name!, secrets), MaxNameChars);
+        // ManagedDTS assigns an ephemeral GUID as Package.Name before LoadFromXML completes;
+        // omit bare-GUID names so ProblemsPanel falls back to the real package name instead of a random GUID.
+        if (cleanName is not null && Guid.TryParse(cleanName.Trim('{', '}'), out _))
+            cleanName = null;
 
         lock (gate)
         {
@@ -212,6 +488,9 @@ internal sealed class ValidationEventsCollector : IDynamicMethodBridge
                         ? "DTS_VALIDATE_WARNING"
                         : "DTS_VALIDATE_INFO";
 
+            var isUninterpolatedTemplate = severity == "error"
+                && DtsLoadErrorFormatter.ContainsUninterpolatedComPlaceholders(scrubbed);
+
             var item = new CollectedDiagnostic(
                 code: codeStr,
                 severity: severity,
@@ -220,7 +499,8 @@ internal sealed class ValidationEventsCollector : IDynamicMethodBridge
                 refId: resolved.RefId,
                 objectName: resolved.Name ?? cleanName ?? cleanSub,
                 subComponent: cleanSub,
-                errorCode: errorCode);
+                errorCode: errorCode,
+                isUninterpolatedTemplate: isUninterpolatedTemplate);
 
             if (severity == "error")
             {
@@ -285,7 +565,7 @@ internal sealed class ValidationEventsCollector : IDynamicMethodBridge
         if (args.Length >= 4)
         {
             var (id, refId, name) = ExtractExecutableIdentity(args[0]);
-            var sourceName = name ?? args[0]?.ToString();
+            var sourceName = name ?? FormatSourceFallback(args[0]);
             var code = TryToInt64(args[1]);
             var subComp = args[2]?.ToString();
             var desc = args[3]?.ToString();
@@ -295,7 +575,7 @@ internal sealed class ValidationEventsCollector : IDynamicMethodBridge
         if (args.Length == 3)
         {
             var (id, refId, name) = ExtractExecutableIdentity(args[0]);
-            var sourceName = name ?? args[0]?.ToString();
+            var sourceName = name ?? FormatSourceFallback(args[0]);
             var code = TryToInt64(args[1]);
             var desc = args[2]?.ToString();
             return (id, refId, sourceName, null, code, string.IsNullOrWhiteSpace(desc) ? defaultMessage : desc!);
@@ -304,7 +584,7 @@ internal sealed class ValidationEventsCollector : IDynamicMethodBridge
         if (args.Length == 2)
         {
             var (id, refId, name) = ExtractExecutableIdentity(args[0]);
-            var sourceName = name ?? args[0]?.ToString();
+            var sourceName = name ?? FormatSourceFallback(args[0]);
             var desc = args[1]?.ToString();
             return (id, refId, sourceName, null, null, string.IsNullOrWhiteSpace(desc) ? defaultMessage : desc!);
         }
@@ -312,21 +592,52 @@ internal sealed class ValidationEventsCollector : IDynamicMethodBridge
         return (null, null, null, null, null, defaultMessage);
     }
 
+    private static string? FormatSourceFallback(object? source)
+    {
+        if (source is null) return null;
+        if (source is string s) return string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+        try
+        {
+            var text = source.ToString();
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            var t = source.GetType();
+            if (string.Equals(text, t.FullName, StringComparison.Ordinal))
+                return t.Name;
+            return text!.Trim();
+        }
+        catch
+        {
+            return source.GetType().Name;
+        }
+    }
+
     private static (string? Id, string? RefId, string? Name) ExtractExecutableIdentity(object? source)
     {
         if (source is null) return (null, null, null);
         if (source is string s) return (null, null, string.IsNullOrWhiteSpace(s) ? null : s.Trim());
         var t = source.GetType();
-        var id = t.GetProperty("ID")?.GetValue(source)?.ToString()
-            ?? t.GetProperty("DTSID")?.GetValue(source)?.ToString();
-        var refId = t.GetProperty("RefId")?.GetValue(source)?.ToString()
-            ?? t.GetProperty("PackagePath")?.GetValue(source)?.ToString();
-        var name = t.GetProperty("Name")?.GetValue(source)?.ToString()
-            ?? t.GetProperty("ObjectName")?.GetValue(source)?.ToString();
+        var id = TryGetStringProperty(source, t, "ID")
+            ?? TryGetStringProperty(source, t, "DTSID");
+        var refId = TryGetStringProperty(source, t, "RefId")
+            ?? TryGetStringProperty(source, t, "PackagePath");
+        var name = TryGetStringProperty(source, t, "Name")
+            ?? TryGetStringProperty(source, t, "ObjectName");
         return (
             string.IsNullOrWhiteSpace(id) ? null : id!.Trim(),
             string.IsNullOrWhiteSpace(refId) ? null : refId!.Trim(),
             string.IsNullOrWhiteSpace(name) ? null : name!.Trim());
+    }
+
+    private static string? TryGetStringProperty(object source, Type type, string propertyName)
+    {
+        try
+        {
+            return type.GetProperty(propertyName)?.GetValue(source)?.ToString();
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static string NormalizeKey(string raw) => raw.Trim().Trim('{', '}');
@@ -535,6 +846,7 @@ internal sealed class ValidateHandler : ISsisHostHandler
                 packagePassword,
                 eventsProxy,
                 collector,
+                secrets,
                 context.Token)).ConfigureAwait(false);
 
             var snapshot = collector.Snapshot();
@@ -781,6 +1093,7 @@ internal sealed class ValidateHandler : ISsisHostHandler
         string? packagePassword,
         object? eventsProxy,
         ValidationEventsCollector collector,
+        IReadOnlyList<string> secrets,
         CancellationToken token)
     {
         object? loadedProject = null;
@@ -795,7 +1108,7 @@ internal sealed class ValidateHandler : ISsisHostHandler
                 loadedProject = OpenProjectInMemory(managedDts, rawBytes, rawLength, packagePassword, eventsProxy);
                 if (loadedProject is null)
                     return ("failed", "Project.OpenProject(MemoryStream, AccessMode.Read) returned null.", "SSIS_RUNTIME_ERROR");
-                loadedPackage = ResolvePackageFromProject(loadedProject, packageEntryName!);
+                loadedPackage = ResolvePackageFromProject(loadedProject, packageEntryName!, eventsProxy);
                 if (loadedPackage is null)
                     return ("failed", $"Package '{packageEntryName}' was not found inside the staged project stream.", "NOT_FOUND");
             }
@@ -832,7 +1145,7 @@ internal sealed class ValidateHandler : ISsisHostHandler
             var inner = tie.InnerException ?? tie;
             if (inner is OperationCanceledException || token.IsCancellationRequested)
                 return ("cancelled", "SSIS package validation was cancelled.", null);
-            return ("failed", inner.Message, "VALIDATION_FAILED");
+            return ("failed", DtsLoadErrorFormatter.FormatLoadFailureSummary(inner, collector.GetErrorDiagnostics(), secrets), "VALIDATION_FAILED");
         }
         catch (OperationCanceledException)
         {
@@ -840,7 +1153,7 @@ internal sealed class ValidateHandler : ISsisHostHandler
         }
         catch (Exception ex)
         {
-            return ("failed", ex.Message, "VALIDATION_FAILED");
+            return ("failed", DtsLoadErrorFormatter.FormatLoadFailureSummary(ex, collector.GetErrorDiagnostics(), secrets), "VALIDATION_FAILED");
         }
         finally
         {
@@ -925,19 +1238,36 @@ internal sealed class ValidateHandler : ISsisHostHandler
         }
     }
 
-    private static object? ResolvePackageFromProject(object project, string packageEntryName)
+    private static object? ResolvePackageFromProject(object project, string packageEntryName, object? eventsProxy)
     {
         var items = project.GetType().GetProperty("PackageItems")?.GetValue(project) as IEnumerable;
         if (items is null) return null;
         foreach (var item in items)
         {
             if (item is null) continue;
-            var streamName = item.GetType().GetProperty("StreamName")?.GetValue(item)?.ToString();
-            var name = item.GetType().GetProperty("Name")?.GetValue(item)?.ToString();
+            var itemType = item.GetType();
+            var streamName = itemType.GetProperty("StreamName")?.GetValue(item)?.ToString();
+            var name = itemType.GetProperty("Name")?.GetValue(item)?.ToString();
             if (string.Equals(streamName, packageEntryName, StringComparison.OrdinalIgnoreCase)
                 || string.Equals(name, packageEntryName, StringComparison.OrdinalIgnoreCase))
             {
-                return item.GetType().GetProperty("Package")?.GetValue(item);
+                // Prefer PackageItem.LoadPackage(IDTSEvents) so load-time OnError/OnWarning
+                // diagnostics are captured with interpolated object names before any exception unwinds.
+                if (eventsProxy is not null)
+                {
+                    foreach (var method in itemType.GetMethods(BindingFlags.Public | BindingFlags.Instance))
+                    {
+                        if (!string.Equals(method.Name, "LoadPackage", StringComparison.Ordinal)) continue;
+                        var ps = method.GetParameters();
+                        if (ps.Length == 1 && ps[0].ParameterType.IsInstanceOfType(eventsProxy))
+                        {
+                            var loaded = method.Invoke(item, new[] { eventsProxy });
+                            if (loaded is not null) return loaded;
+                        }
+                    }
+                }
+
+                return itemType.GetProperty("Package")?.GetValue(item);
             }
         }
         return null;
