@@ -359,12 +359,20 @@ export interface ContextKeyOptions {
   readonly activeElement?: () => Element | null
 }
 
+function contextKeysEqual(a: ContextKeys, b: ContextKeys): boolean {
+  if (a === b) return true
+  for (const key in a) if (a[key as keyof ContextKeys] !== b[key as keyof ContextKeys]) return false
+  return true
+}
+
 /**
  * Context keys computed on read from service snapshots (and, for `get`, from the focused element), so nothing mirrored
  * can go stale. Listeners hear state changes, never focus changes.
  */
 export class ContextKeyService implements Disposable {
   private listeners = new Set<() => void>()
+  private keyListeners = new Set<() => void>()
+  private lastKeys?: ContextKeys
   private cache?: { readonly inputs: readonly unknown[]; readonly keys: ContextKeys }
   private readonly unsubscribe: (() => void)[]
   constructor(private readonly options: ContextKeyOptions) {
@@ -384,11 +392,12 @@ export class ContextKeyService implements Disposable {
   /** Static and state keys, for enablement: focus keys are false or ''. Cached until a snapshot changes. */
   getState(): ContextKeys {
     const { options } = this
-    const inputs = [options.documents.getSnapshot(), options.queries.getSnapshot(), options.connections.getSnapshot(), options.backend.getSnapshot(), options.editorOptions.getSnapshot(), options.quickInput?.getSnapshot(), options.workspace?.getSnapshot(), options.ssisStudio?.getSnapshot(), options.panes?.getSnapshot(), options.explorer?.getSnapshot(), options.results?.getSnapshot(), options.resultSets?.getSnapshot(), options.resultsSteppable?.getSnapshot(), options.resultsTurned?.getSnapshot(), options.resultsComparing?.getSnapshot(), options.scripting?.getSnapshot(), options.bookmarks?.getSnapshot(), options.inputMode?.getSnapshot(), options.recentFiles?.getSnapshot(), options.recovery?.getSnapshot(), options.designer?.getSnapshot(), options.shell?.getSnapshot(), options.properties?.getSnapshot(), options.tableProperties?.getSnapshot(), options.newDatabase?.getSnapshot(), options.restore?.getSnapshot(), options.notifications?.getSnapshot(), options.updates?.getSnapshot(), options.activity?.getSnapshot(), options.ssis?.getSnapshot(), options.ssisExplorer?.getSnapshot(), options.jobHistory?.getSnapshot(), options.tabCostPrompts?.getSnapshot(), options.editorGroups?.getSnapshot(), options.settings?.getSnapshot(), options.comparisonToggles?.getSnapshot(), options.startupReconnect?.getSnapshot()]
+    const inputs = [options.documents.getSnapshot(), options.queries.getSnapshot(), options.connections.getSnapshot(), options.backend.getSnapshot(), options.editorOptions.getSnapshot(), options.quickInput?.getSnapshot(), options.workspace?.getSnapshot(), options.ssisStudio?.getSnapshot(), options.panes?.getSnapshot(), options.explorer?.getSnapshot(), options.results?.getSnapshot(), options.resultSets?.getSnapshot(), options.resultsSteppable?.getSnapshot(), options.resultsTurned?.getSnapshot(), options.resultsComparing?.getSnapshot(), options.scripting?.getSnapshot(), options.bookmarks?.getSnapshot(), options.inputMode?.getSnapshot(), options.recentFiles?.getSnapshot(), options.recovery?.getSnapshot(), options.designer?.getSnapshot(), options.shell?.getSnapshot(), options.properties?.getSnapshot(), options.tableProperties?.getSnapshot(), options.newDatabase?.getSnapshot(), options.restore?.getSnapshot(), options.notifications?.getSnapshot(), options.updates?.getSnapshot(), options.activity?.getSnapshot(), options.ssis?.getSnapshot(), options.ssisExplorer?.getSnapshot(), options.ssisPackageRunning?.() ?? false, options.jobHistory?.getSnapshot(), options.tabCostPrompts?.getSnapshot(), options.editorGroups?.getSnapshot(), options.settings?.getSnapshot(), options.comparisonToggles?.getSnapshot(), options.startupReconnect?.getSnapshot()]
     if (this.cache?.inputs.every((value, index) => value === inputs[index])) return this.cache.keys
     const keys = computeContextKeys(this.inputs())
-    this.cache = { inputs, keys }
-    return keys
+    const stable = this.cache && contextKeysEqual(this.cache.keys, keys) ? this.cache.keys : keys
+    this.cache = { inputs, keys: stable }
+    return stable
   }
   /** Every key, focus included, for keybinding `when` clauses. */
   get(): ContextKeys {
@@ -400,10 +409,24 @@ export class ContextKeyService implements Disposable {
     for (const listener of [...this.listeners]) {
       try { listener() } catch (error) { onUnexpectedError(error) }
     }
+    if (!this.keyListeners.size) return
+    const next = this.getState()
+    if (this.lastKeys && contextKeysEqual(this.lastKeys, next)) return
+    this.lastKeys = next
+    for (const listener of [...this.keyListeners]) {
+      try { listener() } catch (error) { onUnexpectedError(error) }
+    }
   }
+  /** Fires on any backing store emission (used by MenuStatePublisher for non-key command availability such as Reopen Closed Query). */
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener)
     return () => { this.listeners.delete(listener) }
   }
-  dispose(): void { this.unsubscribe.forEach(unsubscribe => unsubscribe()); this.listeners.clear() }
+  /** Fires only when the computed `ContextKeys` actually change, avoiding fanout across command hooks on unrelated store updates. */
+  subscribeKeys(listener: () => void): () => void {
+    if (!this.lastKeys) this.lastKeys = this.getState()
+    this.keyListeners.add(listener)
+    return () => { this.keyListeners.delete(listener) }
+  }
+  dispose(): void { this.unsubscribe.forEach(unsubscribe => unsubscribe()); this.listeners.clear(); this.keyListeners.clear() }
 }

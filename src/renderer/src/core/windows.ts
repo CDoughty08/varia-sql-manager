@@ -149,22 +149,55 @@ export function requestFrame(callback: () => void, registry: WindowRegistry = wi
   return cancel
 }
 
+export interface WatchModalsOptions {
+  /** Containers whose direct children are watched (`subtree: false`) for modal backdrops/dialogs. */
+  readonly directRoots?: readonly Element[]
+  /** Optional containers with deeply nested modals watched with `subtree: true`. */
+  readonly subtreeRoots?: readonly Element[]
+}
+
+const nonModalSubtrees = '.monaco-editor, .rg-frame, .results-grid, .explorer-tree, .search-results, .toast-layer, .menu-layer'
+
+function nodeHasModal(node: Node, selector: string): boolean {
+  if (node.nodeType !== 1) return false
+  const element = node as Partial<Element>
+  if (typeof element.matches !== 'function') return true
+  if (element.matches(selector)) return true
+  return (element.childElementCount ?? 1) > 0 && typeof element.querySelector === 'function' && !!element.querySelector(selector)
+}
+
 /** Calls `opened` when a modal dialog appears in `doc` (one `[aria-modal="true"]` where there was none). */
-export function watchModals(doc: Document, opened: () => void): Disposable {
+export function watchModals(doc: Document, opened: () => void, options?: WatchModalsOptions): Disposable {
   const view = doc.defaultView
   if (!view || typeof view.MutationObserver !== 'function') return { dispose: () => {} }
   const selector = '[aria-modal="true"]'
   let open = !!doc.querySelector(selector)
-  // Only elements coming or going, or an aria-modal flipping, can change the answer; the editor's lines churn constantly.
+  // Only elements coming or going (that can hold a modal), or an aria-modal flipping, can change the answer.
   const relevant = (record: MutationRecord) => record.type === 'attributes' || (
-    !(record.target as Partial<Element>).closest?.('.monaco-editor') &&
-    [...record.addedNodes, ...record.removedNodes].some(node => node.nodeType === 1))
+    !(record.target as Partial<Element>).closest?.(nonModalSubtrees) &&
+    [...record.addedNodes, ...record.removedNodes].some(node => nodeHasModal(node, selector)))
   const observer = new view.MutationObserver(records => {
     if (!records.some(relevant)) return
     const now = !!doc.querySelector(selector)
     if (now && !open) opened()
     open = now
   })
-  observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-modal'] })
+  const direct = options?.directRoots
+  const subtree = options?.subtreeRoots
+  if (direct || subtree) {
+    const seen = new Set<Element>()
+    for (const root of direct ?? []) {
+      if (!root || seen.has(root)) continue
+      seen.add(root)
+      observer.observe(root, { childList: true, attributes: true, attributeFilter: ['aria-modal'] })
+    }
+    for (const root of subtree ?? []) {
+      if (!root || seen.has(root)) continue
+      seen.add(root)
+      observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-modal'] })
+    }
+  } else {
+    observer.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-modal'] })
+  }
   return { dispose: () => observer.disconnect() }
 }

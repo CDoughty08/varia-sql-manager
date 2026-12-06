@@ -411,7 +411,10 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
     const target = toolbarReturn(all, lost)
     if (target && target !== active) target.focus()
   }
-  useLayoutEffect(settle)
+  useLayoutEffect(settle, [
+    tabId, tab?.id, tab?.kind, tab?.provider, tab?.connectionId, isMulti, isCross, tab?.crossView,
+    running, canExecute, canCancel, model.live, model.connection?.id, model.connection?.lost, model.database
+  ])
   const activate = (focusEditor = false) => {
     if (!tabId) return
     if (documents.getSnapshot().activeId === tabId) return

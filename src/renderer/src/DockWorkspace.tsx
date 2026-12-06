@@ -1,4 +1,4 @@
-import { createContext, forwardRef, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { createContext, forwardRef, memo, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { DockviewDefaultTab, DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewGroupPanel, type DockviewReadyEvent, type IDockviewPanelHeaderProps, type IDockviewPanelProps, type Position } from 'dockview-react'
 import { canPopOut, dockReference, emptyLayoutState, hidesHeader, isOutputPane, outputIndex, outputPaneIds, paneIds, paneTitles, parseWorkspaceLayout, withoutHeaderState, type LayoutLoad, type LayoutState, type OutputPaneId, type PaneId, type PopoutLayout, type PopoutPaneId, type WorkspaceLayout } from '../../shared/layouts'
@@ -6,7 +6,7 @@ import { popoutLimits } from '../../shared/popouts'
 import type { ThemeType } from '../../shared/theme/types'
 import { DockingGuides } from './docking-guides'
 import Icon from './Icon'
-import { useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
+import { useServiceSelector, useWorkbench } from './core/WorkbenchContext'
 import { paneTabTitle } from './core/gestures'
 import { useMenuTarget } from './menus/useMenuTarget'
 import EmptyState from './kit/EmptyState'
@@ -128,8 +128,8 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
   // The window's last layout write is done and it is closing: popouts closing now change nothing (`flush(true)`).
   const closing = useRef(false)
   const closedWhileClosing = useRef<PopoutPaneId[]>([])
-  const themeType = useServiceSnapshot(theme).active.type
-  const { panelTabs } = useServiceSnapshot(shellOptions)
+  const themeType = useServiceSelector(theme, snapshot => snapshot.active.type)
+  const panelTabs = useServiceSelector(shellOptions, snapshot => snapshot.panelTabs)
   const panelTabsRef = useRef(panelTabs)
   panelTabsRef.current = panelTabs
   const [state, setState] = useState<LayoutState>(emptyLayoutState)
@@ -495,7 +495,8 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
     const api = apiRef.current
     if (!api || api.width <= 0 || api.height <= 0) return
     const next = { ...stateRef.current, current: snapshot() }
-    update(next)
+    // Layout Manager JSX reads only `state.saved`, never `state.current`; skip `setState` on resize/drag flushes.
+    stateRef.current = next
     await persist(next)
   }
   function changed() {
@@ -723,4 +724,4 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
     </div>}
   </>
 })
-export default DockWorkspace
+export default memo(DockWorkspace)

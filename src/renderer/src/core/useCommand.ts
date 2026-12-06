@@ -34,7 +34,8 @@ export function useCommandsToggled(ids: readonly CommandId[], args?: CommandArgs
 function useEnablementChanges(): (listener: () => void) => () => void {
   const { commands, context } = useWorkbench()
   return useCallback((listener: () => void) => {
-    const unsubscribe = context.subscribe(listener), handlers = commands.onDidChangeHandlers(listener)
+    const unsubscribe = typeof context.subscribeKeys === 'function' ? context.subscribeKeys(listener) : context.subscribe(listener)
+    const handlers = commands.onDidChangeHandlers(listener)
     return () => { unsubscribe(); handlers.dispose() }
   }, [commands, context])
 }
