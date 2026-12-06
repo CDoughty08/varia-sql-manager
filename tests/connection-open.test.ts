@@ -1157,4 +1157,16 @@ describe('main connection ownership', () => {
     expect(await service.accept(context.requestId)).toEqual({ accepted: false, retained: false })
     expect(close).toHaveBeenCalledTimes(1)
   })
+
+  it.each([18456, 18486, 18487, 18488])('maps SQL login error %s to credentials-required rather than network', async number => {
+    const { service, request, open } = await fixture()
+    open.mockRejectedValueOnce(new BackendError('SQL_ERROR', `Login failed (${number}).`, { number, state: 1 }))
+    expect(await service.connect(options, request())).toMatchObject({ ok: false, connectionFailure: 'credentials-required' })
+  })
+
+  it('keeps non-login SQL connection errors classified as network', async () => {
+    const { service, request, open } = await fixture()
+    open.mockRejectedValueOnce(new BackendError('SQL_ERROR', 'A network-related error occurred.', { number: 53, state: 0 }))
+    expect(await service.connect(options, request())).toMatchObject({ ok: false, connectionFailure: 'network' })
+  })
 })

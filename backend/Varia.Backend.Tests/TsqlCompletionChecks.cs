@@ -467,6 +467,48 @@ internal static class TsqlCompletionChecks
             // (m) WaitForLookupAsync waits during initial build until Resource + activeDb land (without waiting for remaining DBs),
             // returns immediately when already held / not building / unlisted, wakes on cancel & Forget, and respects LookupWaitBudget!
             await VerifyWaitForLookupAsync(check);
+
+            // (n) fe-editor-language-2: Statement boundaries before unterminated END / ELSE / END TRY / END CATCH without breaking CASE ... ELSE ... END.
+            var cteBeforeEnd = Complete("BEGIN\nWITH c AS (SELECT id, total AS Gross FROM dbo.Orders)\nSELECT c.| FROM c\nEND");
+            check(Has(cteBeforeEnd, "[id]") && Has(cteBeforeEnd, "[Gross]") && !Has(cteBeforeEnd, "[customer_id]"),
+                "CTE projected columns complete via AST on last statement before unterminated END");
+
+            var cteHoverBeforeEnd = HoverAt("BEGIN\nWITH c AS (SELECT id, total AS Gross FROM dbo.Orders)\nSELECT c.Gro|ss FROM c\nEND");
+            check(cteHoverBeforeEnd is not null && cteHoverBeforeEnd.Contents.Contains("Gross", StringComparison.Ordinal),
+                "hover resolves CTE projected column on last statement before unterminated END");
+
+            var derivedBeforeEnd = Complete("BEGIN\nSELECT d.| FROM (SELECT o.id, o.total AS Gross FROM dbo.Orders o) AS d\nEND");
+            check(Has(derivedBeforeEnd, "[id]") && Has(derivedBeforeEnd, "[Gross]") && !Has(derivedBeforeEnd, "[customer_id]"),
+                "derived table projected columns complete on last statement before unterminated END");
+
+            var subqueryBeforeElse = Complete("IF 1 = 1\nSELECT s.| FROM (SELECT o.id, o.total AS Net FROM dbo.Orders o) AS s\nELSE\nSELECT 1");
+            check(Has(subqueryBeforeElse, "[id]") && Has(subqueryBeforeElse, "[Net]") && !Has(subqueryBeforeElse, "[customer_id]"),
+                "subquery-local derived alias completes on last statement before unterminated ELSE");
+
+            var cteBeforeEndTry = Complete("BEGIN TRY\nWITH c AS (SELECT id, total AS Gross FROM dbo.Orders)\nSELECT c.| FROM c\nEND TRY\nBEGIN CATCH\nSELECT 1\nEND CATCH");
+            check(Has(cteBeforeEndTry, "[id]") && Has(cteBeforeEndTry, "[Gross]") && !Has(cteBeforeEndTry, "[customer_id]"),
+                "CTE projected columns complete inside BEGIN TRY ... END TRY without semicolon");
+
+            var derivedBeforeEndCatch = Complete("BEGIN TRY\nSELECT 1\nEND TRY\nBEGIN CATCH\nSELECT d.| FROM (SELECT id, customer_name FROM dbo.Customers) AS d\nEND CATCH");
+            check(Has(derivedBeforeEndCatch, "[id]") && Has(derivedBeforeEndCatch, "[customer_name]"),
+                "derived table completes inside BEGIN CATCH ... END CATCH without semicolon");
+
+            var caseElseEnd = Complete("SELECT CASE WHEN c.id = 1 THEN c.id ELSE c.| END FROM (SELECT o.id, o.total AS Gross FROM dbo.Orders o) AS c");
+            check(Has(caseElseEnd, "[id]") && Has(caseElseEnd, "[Gross]") && !Has(caseElseEnd, "[customer_id]"),
+                "CASE ... WHEN ... ELSE ... END is not split at ELSE or END");
+
+            var nestedCaseInsideBeginEnd = Complete("BEGIN\nSELECT CASE WHEN c.id = 1 THEN CASE WHEN c.Gross > 0 THEN 1 ELSE 2 END ELSE c.| END FROM (SELECT o.id, o.total AS Gross FROM dbo.Orders o) AS c\nEND");
+            check(Has(nestedCaseInsideBeginEnd, "[id]") && Has(nestedCaseInsideBeginEnd, "[Gross]") && !Has(nestedCaseInsideBeginEnd, "[customer_id]"),
+                "nested CASE ... ELSE ... END inside BEGIN ... END keeps CASE intact while splitting at block END");
+
+            // (o) fe-editor-language-1: Large active DB (> 500 objects) bounded top-K matches FinalizeResult order and marks IsIncomplete.
+            VerifyLargeObjectSiteTopK(check);
+
+            // (p) fe-editor-language-4: Cross-database jump capped at 50 hits marks IsIncomplete = true (and false at exact 50).
+            VerifyCrossDatabaseJumpIncompleteCap(check);
+
+            // (q) fe-editor-language-3: Index-free completion and hover sites skip waitForLookup during initial build, while UseDatabase & TableTypeRef LocalVariable still wait.
+            await VerifyIndexFreeSitesSkipLookupWaitAsync(check);
         }
         finally
         {
@@ -558,6 +600,220 @@ internal static class TsqlCompletionChecks
         check(budgetResult is not null && budgetResult.Database("Sales").State == LookupState.Absent,
             "WaitForLookupAsync falls back gracefully to current Lookup when LookupWaitBudget expires");
         search.EndSimulatedBuild(connBudget);
+    }
+
+    private static void VerifyLargeObjectSiteTopK(Action<bool, string> check)
+    {
+        var budget = new IndexBudget(1 << 24);
+        var pool = new StringPool(budget);
+        var conn = new ConnectionIndex(budget, null, pool);
+        try
+        {
+            // 650 top-level tables across dbo (350) and Sales (300), inserted in non-alphabetical order,
+            // plus late-index exact/prefix/contains/subsequence/bracket targets to verify bounded top-K ranking.
+            var rows = new List<IndexedObject>(660);
+            for (var i = 349; i >= 0; i--)
+                rows.Add(new IndexedObject("table", "tables", "dbo", $"Tbl_{i:D4}"));
+            for (var i = 299; i >= 0; i--)
+                rows.Add(new IndexedObject("table", "tables", "Sales", $"Alpha_{i:D4}"));
+            rows.Add(new IndexedObject("table", "tables", "dbo", "ZetaTarget"));
+            rows.Add(new IndexedObject("table", "tables", "Sales", "ZetaTargetPrefix"));
+            rows.Add(new IndexedObject("table", "tables", "dbo", "MyZetaTargetBox"));
+            rows.Add(new IndexedObject("table", "tables", "Sales", "Weird]Name"));
+
+            conn.Put(new DatabaseIndex("BigDb", ObjectTable.Of([.. rows]), 0, 0, 0));
+            var ledger = new LookupLedger();
+            ledger.Start();
+            ledger.List(["BigDb"]);
+            ledger.Done("BigDb", null);
+            var lookup = new IndexLookup(conn, budget, false, ledger.Snapshot());
+
+            LanguageCompletionResult CompleteBig(string marked)
+            {
+                var cursor = marked.IndexOf('|');
+                var text = marked.Remove(cursor, 1);
+                var req = new LanguageRequest(Guid.NewGuid().ToString(), 1, text, new("sqlserver", Guid.NewGuid().ToString(), "BigDb"),
+                    TsqlLanguageService.EndPosition(text[..cursor]));
+                return TsqlCompletionService.Complete(req, lookup, "BigDb");
+            }
+
+            // 1. Empty prefix: capped at MaxCompletionItems (500), IsIncomplete = true, dbo tables (priority 20) ranked before Sales tables (priority 25) alphabetically.
+            var empty = CompleteBig("SELECT * FROM |");
+            check(empty.IsIncomplete && empty.Items.Count == TsqlLanguageService.MaxCompletionItems
+                && empty.Items[0].Label == "[dbo].[MyZetaTargetBox]"
+                && empty.Items[1].Label == "[dbo].[Tbl_0000]"
+                && empty.Items[350].Label == "[dbo].[Tbl_0349]"
+                && empty.Items[351].Label == "[dbo].[ZetaTarget]"
+                && empty.Items[352].Label == "[Sales].[Alpha_0000]",
+                "large active DB empty-prefix object completion returns exact top-500 dbo-then-schema alphabetical order with IsIncomplete = true");
+
+            // 2. Non-empty prefix matching tail rows past index 500: exact -> prefix -> contains ranked ahead of non-matches, still IsIncomplete = true.
+            var prefixed = CompleteBig("SELECT * FROM ZetaTarget|");
+            check(prefixed.IsIncomplete && prefixed.Items.Count == TsqlLanguageService.MaxCompletionItems
+                && prefixed.Items[0].Label == "[dbo].[ZetaTarget]"
+                && prefixed.Items[1].Label == "[Sales].[ZetaTargetPrefix]"
+                && prefixed.Items[2].Label == "[dbo].[MyZetaTargetBox]",
+                "large active DB non-empty prefix ranks exact, prefix, and contains matches from beyond index 500 first with IsIncomplete = true");
+
+            // 3. Schema-name prefix matches via unquoted label (`Sales].[...`) without full materialization.
+            var schemaPrefixed = CompleteBig("SELECT * FROM Sales|");
+            check(schemaPrefixed.IsIncomplete
+                && schemaPrefixed.Items[0].Label == "[Sales]"
+                && schemaPrefixed.Items[1].Label == "[Sales].[Alpha_0000]",
+                "large active DB schema prefix ranks schema exact match then schema-qualified tables via ObjectMatchRank");
+
+            // 4. Bracketed identifier containing `]` still scores identically via fallback.
+            var bracketed = CompleteBig("SELECT * FROM Weird|");
+            check(bracketed.IsIncomplete && bracketed.Items[0].Label == "[Sales].[Weird]]Name]",
+                "large active DB object with embedded right bracket ranks first when matched");
+
+            // 5. Schema-contains branch (`ale` inside `Sales`) ranks matching-schema objects ahead of non-matching dbo objects.
+            var schemaContains = CompleteBig("SELECT * FROM ale|");
+            check(schemaContains.IsIncomplete
+                && schemaContains.Items[0].Label == "[Sales].[Alpha_0000]"
+                && schemaContains.Items.Take(303).Any(i => i.Label == "[Sales].[ZetaTargetPrefix]"),
+                "large active DB schema-contains prefix ranks matching-schema objects ahead of non-matching dbo objects via ObjectMatchRank");
+
+            // 6. Cross-schema+name subsequence branch (`SalZet` spanning `Sales` + `ZetaTargetPrefix`) ranks ahead of non-matches.
+            var crossSubseq = CompleteBig("SELECT * FROM SalZet|");
+            check(crossSubseq.IsIncomplete && crossSubseq.Items[0].Label == "[Sales].[ZetaTargetPrefix]",
+                "large active DB cross-schema+name subsequence ranks first via IsSubsequencePair");
+        }
+        finally
+        {
+            conn.Dispose();
+        }
+    }
+
+    private static void VerifyCrossDatabaseJumpIncompleteCap(Action<bool, string> check)
+    {
+        LanguageCompletionResult RunJump(int otherCount)
+        {
+            var budget = new IndexBudget(1 << 24);
+            var pool = new StringPool(budget);
+            var conn = new ConnectionIndex(budget, null, pool);
+            try
+            {
+                conn.Put(new DatabaseIndex("SmallActive", ObjectTable.Of([
+                    new IndexedObject("table", "tables", "dbo", "LocalOne"),
+                    new IndexedObject("table", "tables", "dbo", "LocalTwo")
+                ]), 0, 0, 0));
+                var otherRows = Enumerable.Range(1, otherCount)
+                    .Select(i => new IndexedObject("table", "tables", "dbo", $"JumpItem_{i:D3}"))
+                    .ToArray();
+                conn.Put(new DatabaseIndex("OtherDb", ObjectTable.Of(otherRows), 0, 0, 0));
+
+                var ledger = new LookupLedger();
+                ledger.Start();
+                ledger.List(["SmallActive", "OtherDb"]);
+                ledger.Done("SmallActive", null);
+                ledger.Done("OtherDb", null);
+                var lookup = new IndexLookup(conn, budget, false, ledger.Snapshot());
+
+                const string sql = "SELECT * FROM JumpItem";
+                var req = new LanguageRequest(Guid.NewGuid().ToString(), 1, sql, new("sqlserver", Guid.NewGuid().ToString(), "SmallActive"),
+                    TsqlLanguageService.EndPosition(sql));
+                return TsqlCompletionService.Complete(req, lookup, "SmallActive");
+            }
+            finally
+            {
+                conn.Dispose();
+            }
+        }
+
+        // > 50 cross-DB matches with < 500 active-DB items: capped at 50 jump hits and MUST set IsIncomplete = true.
+        var capped = RunJump(60);
+        var cappedJumpCount = capped.Items.Count(i => i.Label.StartsWith("[OtherDb].[dbo].[JumpItem_", StringComparison.Ordinal));
+        check(cappedJumpCount == 50 && capped.IsIncomplete,
+            $"cross-database jump with 60 matches caps at 50 hits and sets IsIncomplete = true (hits={cappedJumpCount}, incomplete={capped.IsIncomplete})");
+
+        // Exactly 50 cross-DB matches with < 500 total items: no overflow, IsIncomplete = false.
+        var exact = RunJump(50);
+        var exactJumpCount = exact.Items.Count(i => i.Label.StartsWith("[OtherDb].[dbo].[JumpItem_", StringComparison.Ordinal));
+        check(exactJumpCount == 50 && !exact.IsIncomplete,
+            $"cross-database jump with exact 50 matches keeps IsIncomplete = false (hits={exactJumpCount}, incomplete={exact.IsIncomplete})");
+    }
+
+    private static async Task VerifyIndexFreeSitesSkipLookupWaitAsync(Action<bool, string> check)
+    {
+        using var search = new ObjectSearchService(new MinimalSearchHost());
+        var connId = Guid.NewGuid().ToString("D");
+        search.BeginSimulatedBuild(connId);
+
+        var waitCalls = 0;
+        var waitEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var service = new TsqlLanguageService(
+            indexLookup: search.Lookup,
+            activeDatabase: ctx => ctx.Database,
+            waitForLookup: (id, db, ct) =>
+            {
+                Interlocked.Increment(ref waitCalls);
+                waitEntered.TrySetResult();
+                return search.WaitForLookupAsync(id, db, ct);
+            });
+
+        LanguageRequest MakeReq(string marked, string docId, int version)
+        {
+            var cursor = marked.IndexOf('|');
+            var text = marked.Remove(cursor, 1);
+            return new LanguageRequest(docId, version, text, new("sqlserver", connId, "Sales"),
+                TsqlLanguageService.EndPosition(text[..cursor]));
+        }
+
+        // 1. Index-free completion sites return immediately without invoking waitForLookup during an active initial build.
+        var docFree = Guid.NewGuid().ToString("D");
+        var v = 1;
+        var stmtStart = await service.CompleteAsync(MakeReq("|", docFree, v++), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2));
+        var datePart = await service.CompleteAsync(MakeReq("SELECT DATEADD(|, 1, GETDATE())", docFree, v++), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2));
+        var sysGlobal = await service.CompleteAsync(MakeReq("SELECT @@|", docFree, v++), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2));
+        var afterFrom = await service.CompleteAsync(MakeReq("SELECT * FROM dbo.Orders |", docFree, v++), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2));
+        var localVarNoUdt = await service.CompleteAsync(MakeReq("DECLARE @x INT; SELECT @|", docFree, v++), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2));
+        var noneComment = await service.CompleteAsync(MakeReq("-- comment |", docFree, v++), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2));
+
+        // 2. Index-free hover sites also skip waitForLookup during an active initial build.
+        var globalHover = await service.HoverAsync(MakeReq("SELECT @@ROW|COUNT", docFree, v++), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2));
+        var typeHover = await service.HoverAsync(MakeReq("SELECT CAST(1 AS I|NT)", docFree, v++), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2));
+        var fnHover = await service.HoverAsync(MakeReq("SELECT COU|NT(1)", docFree, v++), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2));
+        var blankHover = await service.HoverAsync(MakeReq("   |", docFree, v++), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2));
+
+        check(waitCalls == 0
+            && stmtStart.Items.Any(i => i.Label == "SELECT")
+            && datePart.Items.Any(i => i.Label == "day")
+            && sysGlobal.Items.Any(i => i.Label == "@@ROWCOUNT")
+            && afterFrom.Items.Any(i => i.Label == "WHERE")
+            && localVarNoUdt.Items.Any(i => i.Label == "@x")
+            && noneComment.Items.Count == 0
+            && globalHover is not null && globalHover.Contents.Contains("@@ROWCOUNT", StringComparison.Ordinal)
+            && typeHover is not null && typeHover.Contents.Contains("INT", StringComparison.Ordinal)
+            && fnHover is not null && fnHover.Contents.Contains("COUNT", StringComparison.Ordinal)
+            && blankHover is null,
+            $"index-free completion & hover sites return immediately without waiting on initial build (waitCalls={waitCalls})");
+
+        // 3. UseDatabase MUST still wait for lookup (never skipped) and wakes when cancelled or when index lands.
+        waitEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var useCts = new CancellationTokenSource();
+        var useTask = service.CompleteAsync(MakeReq("USE |", Guid.NewGuid().ToString("D"), 1), useCts.Token);
+        await waitEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        check(!useTask.IsCompleted, "UseDatabase completion still waits on initial build instead of skipping waitForLookup");
+        useCts.Cancel();
+        var useCancelled = false;
+        try { _ = await useTask.WaitAsync(TimeSpan.FromSeconds(2)); }
+        catch (OperationCanceledException) { useCancelled = true; }
+        check(useCancelled, "cancelled UseDatabase completion wakes immediately from waitForLookup");
+
+        // 4. LocalVariable WITH a user-defined TableTypeRef MUST still wait for lookup so IsConfirmedTableVariable can resolve it.
+        waitEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var udtCts = new CancellationTokenSource();
+        var udtTask = service.CompleteAsync(MakeReq("DECLARE @t dbo.OrderIds; SELECT @|", Guid.NewGuid().ToString("D"), 1), udtCts.Token);
+        await waitEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        check(!udtTask.IsCompleted, "LocalVariable completion with TableTypeRef still waits on initial build");
+        udtCts.Cancel();
+        var udtCancelled = false;
+        try { _ = await udtTask.WaitAsync(TimeSpan.FromSeconds(2)); }
+        catch (OperationCanceledException) { udtCancelled = true; }
+        check(udtCancelled, "cancelled TableTypeRef LocalVariable completion wakes immediately from waitForLookup");
+
+        search.EndSimulatedBuild(connId);
     }
 
     private static async Task<(ConnectionIndex Conn, IndexBudget Budget, IndexLookup Lookup, LookupLedger Ledger)> BuildRichFixtureAsync()

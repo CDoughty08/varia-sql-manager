@@ -407,4 +407,15 @@ describe('secret storage lint', () => {
     expect(text).not.toContain(marker)
     expect(text).not.toContain('password')
   })
+  it('explains that no system keyring was detected and documents --password-store for Linux window managers', () => {
+    const dialog = readFileSync(join('src', 'renderer', 'src', 'ConnectDialog.tsx'), 'utf8')
+    expect(dialog).toContain('none was detected')
+    expect(dialog).toContain('--password-store=gnome-libsecret')
+    expect(dialog).toContain('--password-store=kwallet6')
+    for (const doc of ['README.md', join('docs', 'object-search.md')]) {
+      const content = readFileSync(doc, 'utf8')
+      expect(content, doc).toContain('--password-store=gnome-libsecret')
+      expect(content, doc).toContain('--password-store=kwallet6')
+    }
+  })
 })

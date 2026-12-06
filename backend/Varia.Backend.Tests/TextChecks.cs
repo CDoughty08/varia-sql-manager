@@ -21,6 +21,7 @@ internal static class TextChecks
         PageViews(check);
         await Estimates(check);
         await CopyStream(check);
+        await ViewCopy(check);
         await CopyFormats(check);
         await Export(check);
         ForXml(check);
@@ -37,17 +38,28 @@ internal static class TextChecks
         builder.BeginRow();
         builder.AppendBinary(bytes);
         builder.CommitRow();
+        builder.BeginRow();
+        builder.AppendBinary(bytes.AsSpan(0, 17));
+        builder.CommitRow();
         var page = PageView.Parse(builder.Seal(), 1);
+        var expected = "0x" + Convert.ToHexString(bytes) + "\n0x" + Convert.ToHexString(bytes.AsSpan(0, 17));
         foreach (var size in new[] { 3, 127, 4096, 65_536 })
         {
             var buffer = new ChunkedBuffer(size);
             var writer = new ResultTextWriter(buffer, TextOptions.Copy(false, false), [new("value", "varbinary(max)", "binary")]);
             writer.Row(page, 0, [0]);
+            writer.Row(page, 1, [0]);
+            var sparesBeforeSeal = buffer.Spare.Count;
+            var chunks = new List<byte[]>();
+            while (buffer.TryTake(out var full)) chunks.Add(full);
+            var allFullBeforeSeal = chunks.All(chunk => chunk.Length == size);
             buffer.Seal();
+            while (buffer.TryTake(out var tail)) chunks.Add(tail);
             var output = new List<byte>();
-            while (buffer.TryTake(out var chunk)) output.AddRange(chunk);
-            check(Encoding.ASCII.GetString([.. output]) == "0x" + Convert.ToHexString(bytes) && writer.Bytes == output.Count,
-                $"binary cells write every uppercase hex pair across {size}-byte chunks");
+            foreach (var chunk in chunks) output.AddRange(chunk);
+            check(Encoding.ASCII.GetString([.. output]) == expected && writer.Bytes == output.Count
+                && sparesBeforeSeal == 0 && allFullBeforeSeal && chunks.Count == (output.Count + size - 1) / size,
+                $"binary cells fill every {size}-byte chunk without premature short copies ({chunks.Count} chunks)");
         }
     }
 
@@ -337,6 +349,106 @@ internal static class TextChecks
         waiting!.Cancel(CancelReason.User);
         try { await cancelled; check(false, "a cancelled copy finished"); }
         catch (OperationCanceledException) { check(large.Leases == 0, "a cancelled copy stops and ends its lease"); }
+    }
+
+    /// <summary>Copy through a sorted packed view never pre-materialises the whole selection: CopyFloor refuses huge
+    /// selections in O(1), over-limit copies stop at MaxBytes, under-limit copies build view pages once, and cancel
+    /// stops promptly. Plain copies also stop Estimate early and respect cancellation.</summary>
+    private static async Task ViewCopy(Action<bool, string> check)
+    {
+        // Enough rows for > ViewPages.UnpackTogether (64) packed base pages so early-exit skips later unpack groups too.
+        const int rows = 90_000;
+        var store = new ResultStore(1L << 30, 1L << 29) { Packing = PagePacking.OnRequest };
+        var set = Synthetic(store, "W1", rows);
+        set.Pack();
+        var basePages = set.SealedSnapshot().Length;
+        // Reverse order walks every base page in reverse (two unpack groups: 64 pages then the rest).
+        var order = new int[rows];
+        for (var i = 0; i < rows; i++) order[i] = rows - 1 - i;
+        var view = store.AddView(set, order, [new ViewKey(0, true, SortMode.Value)], false, true, 0, null)
+            ?? throw new InvalidOperationException("The view was not added.");
+        var usedBefore = store.UsedBytes;
+        var jobs = new ResultJobs(store);
+        var all = new ResultsCopyArgs(set.ResultId, [Part(0, End, 0, 7)], false, "lf", ResultJobs.MaxCopyBytes, ViewId: view.ViewId);
+
+        // 1. Floor refusal: CopyFloor = 90,000 * 8 - 1 = 719,999 > 512 KiB -> O(1) refusal, 0 pages unpacked, 0 DATA.
+        var unpackedBefore = store.PackingSnapshot().PagesUnpacked;
+        var floorChunks = new List<byte[]>();
+        string? floorError = null;
+        try { await Copy(jobs, all with { MaxBytes = 512 * 1024 }, chunks: floorChunks); }
+        catch (RequestException error) { floorError = error.Code + ": " + error.Message; }
+        var floorUnpacked = store.PackingSnapshot().PagesUnpacked - unpackedBefore;
+        check(floorError is not null && floorError.StartsWith("TOO_LARGE:") && floorError.Contains("more than") && floorChunks.Count == 0 && floorUnpacked == 0 && set.Leases == 0,
+            $"sorted-view Copy over the separator floor fails TOO_LARGE in O(1) with 0 unpacks and 0 DATA ({floorUnpacked} unpacked, {floorChunks.Count} chunks): {floorError}");
+
+        // 2. Under-limit sorted-view Copy builds view pages once (not twice for Estimate + WriteRows).
+        // Compare against a single direct ViewPages.Stored() pass on the same packed view.
+        unpackedBefore = store.PackingSnapshot().PagesUnpacked;
+        var singlePassPages = 0;
+        foreach (var _ in ViewPages.Stored(view, 0, rows)) singlePassPages++;
+        var singlePassUnpacked = store.PackingSnapshot().PagesUnpacked - unpackedBefore;
+
+        var copyPages = 0;
+        var countingJobs = new ResultJobs(store) { AfterPage = () => copyPages++ };
+        unpackedBefore = store.PackingSnapshot().PagesUnpacked;
+        var fullRun = await Copy(countingJobs, all);
+        var copyUnpacked = store.PackingSnapshot().PagesUnpacked - unpackedBefore;
+        var firstLine = Encoding.UTF8.GetString(fullRun.Text, 0, Math.Min(fullRun.Text.Length, 128)).Split('\n')[0];
+        check(fullRun.Result is { Rows: rows, Partial: false } && copyPages == singlePassPages && copyUnpacked == singlePassUnpacked
+            && firstLine.StartsWith(order[0] + "\t", StringComparison.Ordinal) && set.Leases == 0 && store.UsedBytes == usedBefore,
+            $"under-limit sorted-view Copy builds view pages once ({copyUnpacked} unpacked vs {singlePassUnpacked} single-pass, {copyPages} pages)");
+
+        // 3. Over-limit sorted-view Copy past CopyFloor stops as soon as writer.Bytes > MaxBytes without building the rest.
+        var midPages = 0;
+        var midJobs = new ResultJobs(store) { AfterPage = () => midPages++ };
+        unpackedBefore = store.PackingSnapshot().PagesUnpacked;
+        string? midError = null;
+        try { await Copy(midJobs, all with { MaxBytes = 1024 * 1024 }); }
+        catch (RequestException error) { midError = error.Code + ": " + error.Message; }
+        var midUnpacked = store.PackingSnapshot().PagesUnpacked - unpackedBefore;
+        check(midError is not null && midError.StartsWith("TOO_LARGE:") && midPages < singlePassPages && midUnpacked < singlePassUnpacked && set.Leases == 0 && store.UsedBytes == usedBefore,
+            $"sorted-view Copy stops early past MaxBytes without materialising remaining pages ({midPages}/{singlePassPages} pages, {midUnpacked}/{singlePassUnpacked} unpacked)");
+
+        // 4. Cancelling a sorted-view Copy stops promptly and releases leases/working memory.
+        unpackedBefore = store.PackingSnapshot().PagesUnpacked;
+        using (var preCancelled = new RequestContext(1, "results.copy", RequestLane.Results, 0, 16 * 1024 * 1024, sendData: (_, _, _) => { }))
+        {
+            preCancelled.Cancel(CancelReason.User);
+            try { await jobs.CopyAsync(all, preCancelled); check(false, "a pre-cancelled sorted-view copy finished"); }
+            catch (OperationCanceledException) { }
+        }
+        var preCancelUnpacked = store.PackingSnapshot().PagesUnpacked - unpackedBefore;
+        var cancelledPages = 0;
+        using (var midCancel = new RequestContext(1, "results.copy", RequestLane.Results, 0, 16 * 1024 * 1024, sendData: (owner, _, body) => owner.Grant((uint)body.Length)))
+        {
+            var cancelJobs = new ResultJobs(store) { AfterPage = () => { if (++cancelledPages == 1) midCancel.Cancel(CancelReason.User); } };
+            try { await cancelJobs.CopyAsync(all, midCancel); check(false, "a mid-stream cancelled sorted-view copy finished"); }
+            catch (OperationCanceledException) { }
+        }
+        check(preCancelUnpacked == 0 && cancelledPages == 1 && set.Leases == 0 && store.UsedBytes == usedBefore,
+            $"sorted-view Copy honours cancel before unpacking ({preCancelUnpacked} unpacked) and mid-stream ({cancelledPages}/{singlePassPages} pages)");
+
+        // 5. Plain (non-view) Copy: Estimate stops early once total > MaxBytes and honours cancellation.
+        // Single column (col 1, ~27 bytes/row -> ~2.4 MB total for 90,000 rows; CopyFloor = 89,999 bytes < 100 KiB).
+        var plainCol = new ResultsCopyArgs(set.ResultId, [Part(0, End, 1, 1)], false, "lf", 100 * 1024);
+        unpackedBefore = store.PackingSnapshot().PagesUnpacked;
+        var plainChunks = new List<byte[]>();
+        string? plainError = null;
+        try { await Copy(jobs, plainCol, chunks: plainChunks); }
+        catch (RequestException error) { plainError = error.Code + ": " + error.Message; }
+        var plainUnpacked = store.PackingSnapshot().PagesUnpacked - unpackedBefore;
+        check(plainError is not null && plainError.StartsWith("TOO_LARGE:") && plainChunks.Count == 0 && plainUnpacked > 0 && plainUnpacked < basePages && set.Leases == 0,
+            $"plain Copy Estimate stops early past MaxBytes ({plainUnpacked}/{basePages} pages unpacked, 0 DATA): {plainError}");
+
+        unpackedBefore = store.PackingSnapshot().PagesUnpacked;
+        using (var cancelledPlain = new RequestContext(1, "results.copy", RequestLane.Results, 0, 16 * 1024 * 1024, sendData: (_, _, _) => { }))
+        {
+            cancelledPlain.Cancel(CancelReason.User);
+            try { await jobs.CopyAsync(plainCol with { MaxBytes = ResultJobs.MaxCopyBytes }, cancelledPlain); check(false, "a pre-cancelled plain copy finished"); }
+            catch (OperationCanceledException) { }
+        }
+        check(store.PackingSnapshot().PagesUnpacked - unpackedBefore == 0 && set.Leases == 0,
+            "plain Copy Estimate honours cancellation before unpacking any page");
     }
 
     private static async Task Export(Action<bool, string> check)

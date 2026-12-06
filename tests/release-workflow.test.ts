@@ -4,6 +4,9 @@ import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { backendSpawnSpec } from '../src/main/backend/spawn-spec'
+import { windowIconPath } from '../src/main/window-icon'
+import { appIconProblems, packagedIconProblems } from '../scripts/packaged-contents.mjs'
+import { hasPassingCiResult, isAncestorCompareStatus, isPrerelease, parseCheckRuns, parseCompareStatus, verifyReleaseGate } from '../scripts/release-gate.mjs'
 
 // Pull request runs compete for GitHub's 20 concurrent jobs (5 macOS) across every open pull request, so the queue, not the
 // jobs, set most of a run's wall time (docs/ci.md). These checks keep the cost a pull request push adds outside ci.yml small:
@@ -35,7 +38,7 @@ describe('Release builds', () => {
     expect(triggers(release)).toMatch(/\n {2}push:\n {4}branches: \[main\]\n {4}tags: \['v\*'\]\n {2}workflow_dispatch:/)
     // Everything electron-builder, the fuses and the packaged smoke tests read, and nothing every pull request touches:
     // the smoke selectors (scripts/fixtures/ui.mjs) and main's index changed in a third of recent pull requests.
-    for (const path of ['.github/workflows/release.yml', '.github/workflows/package.yml', 'electron-builder.yml', 'build/**', 'package-lock.json', 'scripts/packaged-smoke.mjs', 'scripts/packaged-contents.mjs', 'scripts/package-prepare.mjs', 'scripts/portable-smoke.mjs', 'scripts/windows-installer-smoke.ps1', 'scripts/update-manifest.mjs', 'src/main/app-protocol.ts', 'src/main/backend/spawn-spec.ts', 'src/main/update-install.ts', 'src/main/update-staging.ts', 'backend/Varia.Updater/**', 'scripts/appimage-check.mjs']) expect(releasePaths).toContain(path)
+    for (const path of ['.github/workflows/release.yml', '.github/workflows/package.yml', 'electron-builder.yml', 'build/**', 'package-lock.json', 'scripts/packaged-smoke.mjs', 'scripts/packaged-contents.mjs', 'scripts/package-prepare.mjs', 'scripts/portable-smoke.mjs', 'scripts/windows-installer-smoke.ps1', 'scripts/update-manifest.mjs', 'scripts/release-gate.mjs', 'src/main/app-protocol.ts', 'src/main/backend/spawn-spec.ts', 'src/main/update-install.ts', 'src/main/update-staging.ts', 'backend/Varia.Updater/**', 'scripts/appimage-check.mjs']) expect(releasePaths).toContain(path)
     expect(releasePaths).toContain('scripts/prepare-electron.mjs')
     expect(releasePaths).not.toContain('src/main/backend/sqltools-runtime.ts')
     expect(releasePaths).not.toContain('scripts/prepare-sqltools-service.mjs')
@@ -47,10 +50,90 @@ describe('Release builds', () => {
     expect(release).not.toContain('needs.scope')
     expect(release).toContain("group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.ref || github.run_id }}")
   })
-  it('publishes tags only when every packaging job succeeded', () => {
+  it('publishes tags only when every packaging job succeeded and the tagged commit passed CI', () => {
     const publish = release.slice(release.indexOf('  release:\n'))
     expect(publish).toContain("if: ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && needs.build.result == 'success' }}")
     expect(publish).toContain('needs: [build]')
+    expect(publish).toMatch(/permissions:\n {6}contents: write\n {6}checks: read\n/)
+    expect(publish).toContain('persist-credentials: false')
+    expect(publish).not.toContain('fetch-depth: 0')
+    expect(publish).toContain('run: node scripts/release-gate.mjs')
+    expect(publish.indexOf('- name: Verify tagged commit passed CI')).toBeGreaterThan(-1)
+    expect(publish.indexOf('- name: Verify tagged commit passed CI')).toBeLessThan(publish.indexOf('- name: Create release with curated notes'))
+
+    const sha = 'a'.repeat(40), repo = 'owner/repo'
+    const ciRun = (overrides: Record<string, unknown> = {}) => ({ name: 'CI result', status: 'completed', conclusion: 'success', app: { slug: 'github-actions' }, ...overrides })
+    expect(isPrerelease('v0.10.0')).toBe(false)
+    expect(isPrerelease('v0.10.0-beta.1')).toBe(true)
+    expect(isAncestorCompareStatus('ahead')).toBe(true)
+    expect(isAncestorCompareStatus('identical')).toBe(true)
+    expect(isAncestorCompareStatus('behind')).toBe(false)
+    expect(isAncestorCompareStatus('diverged')).toBe(false)
+    expect(parseCompareStatus(JSON.stringify({ status: 'ahead' }))).toBe('ahead')
+    expect(() => parseCompareStatus('')).toThrow(/invalid JSON/)
+    expect(() => parseCompareStatus(JSON.stringify({ message: 'Not Found' }))).toThrow(/Not Found/)
+    expect(parseCheckRuns(JSON.stringify([{ check_runs: [ciRun()] }, { check_runs: [ciRun({ name: 'Other' })] }]))).toHaveLength(2)
+    expect(() => parseCheckRuns('')).toThrow(/invalid JSON/)
+    expect(() => parseCheckRuns('[]')).toThrow(/empty response/)
+    expect(() => parseCheckRuns(JSON.stringify([{ message: 'Not Found' }]))).toThrow(/Not Found/)
+    expect(hasPassingCiResult([ciRun()])).toBe(true)
+    expect(hasPassingCiResult([ciRun({ name: 'Manual CI result' })])).toBe(false)
+    expect(hasPassingCiResult([ciRun({ status: 'in_progress', conclusion: null })])).toBe(false)
+    expect(hasPassingCiResult([ciRun({ conclusion: 'failure' })])).toBe(false)
+    expect(hasPassingCiResult([ciRun({ conclusion: 'cancelled' })])).toBe(false)
+    expect(hasPassingCiResult([ciRun({ app: { slug: 'third-party' } })])).toBe(false)
+
+    // Stable tags verify main ancestry via GitHub's Compare API ('ahead' and 'identical') and then check CI result.
+    for (const status of ['ahead', 'identical'] as const) {
+      const ghCalls: string[][] = []
+      verifyReleaseGate({
+        tag: 'v0.10.1', sha, repo,
+        execGh: (args: string[]) => {
+          ghCalls.push(args)
+          if (args[1].includes('/compare/')) return JSON.stringify({ status })
+          return JSON.stringify([{ check_runs: [ciRun({ name: 'Manual CI result' })] }, { check_runs: [ciRun()] }])
+        }
+      })
+      expect(ghCalls).toEqual([
+        ['api', `repos/${repo}/compare/${sha}...main`],
+        ['api', `repos/${repo}/commits/${sha}/check-runs?per_page=100`, '--paginate', '--slurp']
+      ])
+    }
+
+    // Stable tags fail closed on 'behind', 'diverged', malformed compare payloads, or compare API errors.
+    for (const status of ['behind', 'diverged'] as const) {
+      expect(() => verifyReleaseGate({
+        tag: 'v0.10.1', sha, repo,
+        execGh: (args: string[]) => {
+          if (args[1].includes('/compare/')) return JSON.stringify({ status })
+          throw new Error('should not query check runs after ancestry failure')
+        }
+      })).toThrow(new RegExp(`not an ancestor of main \\(compare status: ${status}\\)`))
+    }
+    expect(() => verifyReleaseGate({
+      tag: 'v0.10.1', sha, repo,
+      execGh: () => { throw new Error('HTTP 500') }
+    })).toThrow(/Could not compare/)
+
+    // Prerelease tags skip main ancestry, but still require a completed successful CI result.
+    const preGh: string[][] = []
+    verifyReleaseGate({
+      tag: 'v0.10.1-rc.1', sha, repo,
+      execGh: (args: string[]) => { preGh.push(args); return JSON.stringify([{ check_runs: [ciRun()] }]) }
+    })
+    expect(preGh).toEqual([['api', `repos/${repo}/commits/${sha}/check-runs?per_page=100`, '--paginate', '--slurp']])
+    expect(() => verifyReleaseGate({
+      tag: 'v0.10.1-rc.1', sha, repo,
+      execGh: () => JSON.stringify([{ check_runs: [ciRun({ name: 'Manual CI result' })] }])
+    })).toThrow(/only Manual CI result/)
+    expect(() => verifyReleaseGate({
+      tag: 'v0.10.1-rc.1', sha, repo,
+      execGh: () => JSON.stringify([{ check_runs: [ciRun({ conclusion: 'failure' })] }])
+    })).toThrow(/completed\/failure/)
+    expect(() => verifyReleaseGate({
+      tag: 'v0.10.1-rc.1', sha, repo,
+      execGh: () => { throw new Error('HTTP 403') }
+    })).toThrow(/Could not query GitHub check runs/)
   })
   it('adds at most three jobs and one macOS job to a pull request push, and packages no Intel macOS', () => {
     const matrix = release.slice(release.indexOf('  build:\n'), release.indexOf('  release:\n'))
@@ -105,7 +188,7 @@ describe('Release builds', () => {
     expect(updaterProblem('linux', join('artifacts', 'no-such-project'))).toBeNull()
     expect(updaterProblem('darwin', join('artifacts', 'no-such-project'))).toBeNull()
     // The same for the backend: without its self-contained publish for the target, the app fails at launch (spawn ENOENT).
-    const { backendFramework, backendProblem, sqliteNative, machOSigned, glibcNeeded, glibcFloor } = createRequire(import.meta.url)('../build/backend-check.cjs')
+    const { backendFramework, backendProblem, sqliteNative, sniNative, machOSigned, glibcNeeded, glibcFloor } = createRequire(import.meta.url)('../build/backend-check.cjs')
     expect(backendFramework('.')).toBe(JSON.parse(readFileSync('global.json', 'utf8')).sdk.version.split('.').slice(0, 2).join('.'))
     expect(readFileSync('build/before-pack.cjs', 'utf8')).toMatch(/const backend = backendProblem\(rid, context\.packager\.projectDir\)\n {2}if \(backend\) throw new Error\(backend\)/)
     const project = mkdtempSync(join(tmpdir(), 'varia-backend-check-')), published = join(project, 'artifacts', 'release-backend')
@@ -120,11 +203,13 @@ describe('Release builds', () => {
       bytes.writeUInt32LE(16, 36)
       return bytes
     }
-    const publish = (rid: string, selfContained: boolean, version = '11.0', native: 'signed' | 'unsigned' | 'none' = 'signed') => {
+    const publish = (rid: string, selfContained: boolean, version = '11.0', native: 'signed' | 'unsigned' | 'none' = 'signed', sni = true) => {
       rmSync(published, { recursive: true, force: true })
       mkdirSync(published, { recursive: true })
       writeFileSync(join(published, rid.startsWith('win-') ? 'Varia.Backend.exe' : 'Varia.Backend'), '')
       if (native !== 'none') writeFileSync(join(published, sqliteNative(rid)), machO(native === 'signed'))
+      const sniFile = sniNative(rid)
+      if (sni && sniFile) writeFileSync(join(published, sniFile), '')
       writeFileSync(join(published, 'Varia.Backend.deps.json'), JSON.stringify({ runtimeTarget: { name: `.NETCoreApp,Version=v${version}/${rid}` } }))
       writeFileSync(join(published, 'Varia.Backend.runtimeconfig.json'), JSON.stringify({ runtimeOptions: selfContained ? { includedFrameworks: [{ name: 'Microsoft.NETCore.App' }] } : { framework: { name: 'Microsoft.NETCore.App' } } }))
     }
@@ -147,12 +232,18 @@ describe('Release builds', () => {
       writeFileSync(join(project, 'backend', 'Varia.Backend', 'Varia.Backend.csproj'), '<TargetFramework>net11.0</TargetFramework>')
       // SQLite's native library sits at the RID publish's root, by the RID's own name; on Apple silicon it must be signed.
       expect(['win-x64', 'linux-x64', 'osx-arm64'].map(rid => sqliteNative(rid))).toEqual(['e_sqlite3.dll', 'libe_sqlite3.so', 'libe_sqlite3.dylib'])
+      // SqlClient's native SNI library is required for Windows RIDs only; Linux and macOS use managed SNI.
+      expect(['win-x64', 'linux-x64', 'osx-arm64'].map(rid => sniNative(rid))).toEqual(['Microsoft.Data.SqlClient.SNI.dll', undefined, undefined])
       for (const rid of ['win-x64', 'linux-x64', 'osx-arm64']) {
         publish(rid, true, '11.0', 'none')
         expect(backendProblem(rid, project), rid).toContain(`has no ${sqliteNative(rid)} (SQLite's native library for ${rid})`)
         publish(rid, true)
         expect(backendProblem(rid, project), rid).toBeNull()
       }
+      publish('win-x64', true, '11.0', 'signed', false)
+      expect(backendProblem('win-x64', project)).toContain("has no Microsoft.Data.SqlClient.SNI.dll (SqlClient's native SNI library for win-x64)")
+      publish('win-x64', true, '11.0', 'signed', true)
+      expect(backendProblem('win-x64', project)).toBeNull()
       publish('osx-arm64', true, '11.0', 'unsigned')
       expect(backendProblem('osx-arm64', project)).toMatch(/carries no code signature, which Apple silicon refuses to load/)
       expect(machOSigned(join(project, 'no-such-file'))).toBe(false)
@@ -169,6 +260,12 @@ describe('Release builds', () => {
     const updaterProject = readFileSync('backend/Varia.Updater/Varia.Updater.csproj', 'utf8')
     expect(updaterProject).toContain('<PublishAot Condition="\'$(RuntimeIdentifier)\' != \'\'">true</PublishAot>')
     expect(updaterProject).toContain('<TreatWarningsAsErrors>true</TreatWarningsAsErrors>')
+    const packagedSmoke = readFileSync('scripts/packaged-smoke.mjs', 'utf8')
+    expect(packagedSmoke).toContain('window.varia.connect(')
+    expect(packagedSmoke).toContain('tcp:127.0.0.1,${connectPort}')
+    expect(packagedSmoke).toContain('connectTimeout: 2')
+    expect(packagedSmoke).toContain("'BACKEND_ERROR'")
+    expect(packagedSmoke).toContain('DllNotFoundException|TypeInitializationException')
   })
   // What the docs say about packaging must match the workflow: Apple silicon only, and the paths filter's 3,000-file limit.
   it('documents macOS packaging for Apple silicon only and the paths filter\'s 3,000-file limit', () => {
@@ -188,5 +285,36 @@ describe('Release builds', () => {
     for (const [platform, exe] of [['win32', 'Varia.Backend.exe'], ['linux', 'Varia.Backend'], ['darwin', 'Varia.Backend']] as const) {
       expect(backendSpawnSpec({ packaged: true, root: 'app', resourcesPath, platform, smokeTest: false }).command, platform).toBe(join(resourcesPath, to!, exe))
     }
+  })
+
+  it('ships valid Windows ICO, macOS ICNS, and Linux PNG application icons and bundles the Linux window icon', () => {
+    expect(appIconProblems('.')).toEqual([])
+    const builder = readFileSync('electron-builder.yml', 'utf8')
+    expect(builder).toMatch(/^linux:\n[\s\S]*? {2}extraResources:\n {4}- from: build\/icons\n {6}to: icons\n {6}filter: \['256x256\.png'\]/m)
+    expect(readFileSync('scripts/appimage-check.mjs', 'utf8')).toContain("'resources/icons/256x256.png'")
+    expect(readFileSync('scripts/packaged-smoke.mjs', 'utf8')).toContain('packagedIconProblems(resources, process.platform)')
+    // Packaged and dev Linux window icon resolution; Windows/macOS use executable/bundle icons directly.
+    expect(windowIconPath({ platform: 'linux', packaged: true, resourcesPath: join('opt', 'varia', 'resources'), mainDir: join('app', 'out', 'main'), exists: () => true })).toBe(join('opt', 'varia', 'resources', 'icons', '256x256.png'))
+    expect(windowIconPath({ platform: 'linux', packaged: false, resourcesPath: join('opt', 'varia', 'resources'), mainDir: join('repo', 'out', 'main'), exists: () => true })).toBe(join('repo', 'build', 'icons', '256x256.png'))
+    expect(windowIconPath({ platform: 'linux', packaged: true, resourcesPath: join('opt', 'varia', 'resources'), mainDir: join('app', 'out', 'main'), exists: () => false })).toBeUndefined()
+    expect(windowIconPath({ platform: 'win32', packaged: true, resourcesPath: join('opt', 'varia', 'resources'), mainDir: join('app', 'out', 'main'), exists: () => true })).toBeUndefined()
+    expect(windowIconPath({ platform: 'darwin', packaged: true, resourcesPath: join('opt', 'varia', 'resources'), mainDir: join('app', 'out', 'main'), exists: () => true })).toBeUndefined()
+    // packagedIconProblems validates Linux and macOS packaged resources and catches missing/corrupt files.
+    const stage = mkdtempSync(join(tmpdir(), 'varia-icon-pkg-'))
+    try {
+      expect(packagedIconProblems(stage, 'linux')).toEqual(['missing resources/icons/256x256.png'])
+      expect(packagedIconProblems(stage, 'darwin')).toEqual(['missing Resources/icon.icns'])
+      expect(packagedIconProblems(stage, 'win32')).toEqual([])
+      mkdirSync(join(stage, 'icons'), { recursive: true })
+      writeFileSync(join(stage, 'icons', '256x256.png'), readFileSync(join('build', 'icons', '256x256.png')))
+      writeFileSync(join(stage, 'icon.icns'), readFileSync(join('build', 'icon.icns')))
+      expect(packagedIconProblems(stage, 'linux')).toEqual([])
+      expect(packagedIconProblems(stage, 'darwin')).toEqual([])
+    } finally { rmSync(stage, { recursive: true, force: true }) }
+  })
+
+  it('registers .sql and .sqlplan file associations in electron-builder.yml', () => {
+    const builder = readFileSync('electron-builder.yml', 'utf8')
+    expect(builder).toMatch(/^fileAssociations:\n {2}- ext: sql\n {4}name: SQL Query\n {4}mimeType: application\/sql\n {4}role: Editor\n {2}- ext: sqlplan\n {4}name: SQL Server Execution Plan\n {4}mimeType: application\/xml\n {4}role: Viewer$/m)
   })
 })

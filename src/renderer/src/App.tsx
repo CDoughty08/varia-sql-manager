@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { BackendHealth, BackendState, ProviderConnectionOptions } from '../../shared/contracts'
 import type { ProviderId } from '../../shared/providers'
 import type { ConnectionDetailField, ConnectionDetails } from '../../shared/connection-targets'
-import { isCommandId } from '../../shared/commands/catalog'
 import { shellContribution, type ShellHost } from './contributions/shell'
 import { isLiveConnection } from './services/connection-availability'
 import { documentKind, documentProvider, isCustomKind, isQueryDocument, type QueryTab } from './documents'
@@ -46,6 +45,7 @@ import { executePendingQuery, finishConnectionDetails, needsDetailsConfirmation,
 import { acceptInteractiveConnection, interactiveConnectChangedMessage } from './services/connection-receipts'
 import type { ReconnectFailure } from './services/startup-reconnect'
 import { focusWhenDrawn } from './core/modal'
+import { guardModals } from './core/modal-guard'
 import { nextFrame } from './core/frame'
 import { watchModals, windows } from './core/windows'
 import { statusBarAppearance } from './status-bar-appearance'
@@ -235,8 +235,6 @@ export default function App() {
     toggleOutput: () => workspaceRef.current?.toggleOutput(activeOutputView()) ?? 'shown',
     manageLayouts: mode => workspaceRef.current?.manage(mode),
     resetLayout: () => workspaceRef.current?.reset(),
-    flushLayout: async () => { workbench.editorGroups.prepareClose(); await workspaceRef.current?.flush(true) },
-    layoutCloseCancelled: () => { workspaceRef.current?.closeCancelled(); workbench.editorGroups.closeCancelled() },
     showConnect: () => triggerConnect({ kind: 'open' }),
     reconnect: async id => {
       const lost = workbench.connections.get(id)
@@ -295,14 +293,14 @@ export default function App() {
     return () => { disposed = true }
   }, [readyGeneration])
   useEffect(() => {
-    // Registering the shell commands and subscribing to main in one effect keeps main's exit flow (which waits for the
-    // subscription) from ever sending window.close before its handler exists.
+    // Register the React-only shell commands and attach the dock workspace's layout-close hooks while App is mounted.
+    // window.close, onCommand and onFilesOpened live on the workbench itself so a render fault never tears down exit.
     const contribution = shellContribution(workbench, shellHost)
-    // Main hands over files from the command line and drops once the page subscribes to commands, so this comes first.
-    const opened = window.varia.onFilesOpened(files => { void workbench.files.adopt(files) })
-    const unsubscribe = window.varia.onCommand(id => { if (isCommandId(id)) void workbench.commands.execute(id, undefined, 'menu') })
-    const publishing = workbench.menuState.start()
-    return () => { publishing.dispose(); unsubscribe(); opened(); contribution.dispose() }
+    const layout = workbench.attachLayoutHost({
+      flushLayout: async () => { await workspaceRef.current?.flush(true) },
+      layoutCloseCancelled: () => { workspaceRef.current?.closeCancelled() }
+    })
+    return () => { layout.dispose(); contribution.dispose() }
   }, [workbench, shellHost])
   useEffect(() => {
     const subscription = workbench.events.subscribe(event => {
@@ -331,9 +329,11 @@ export default function App() {
   }, [windowTitle])
   // Dialogs over the main window (MultiExecuteDialog, BigQueryCostPrompt, Disconnect, Recovery, etc.): one opened while
   // working in any popout (panel or OS query window) brings the main window to the front so the popout never looks frozen.
+  // While any main-document modal is open, background workbench surfaces stay inert and backdrop presses keep focus inside it.
   useEffect(() => {
     const raise = watchModals(document, () => { if (windows.active() !== window) window.focus() })
-    return () => raise.dispose()
+    const guard = guardModals(document)
+    return () => { guard.dispose(); raise.dispose() }
   }, [])
   async function connected(info: TargetConnectionInfo, chosen: ProviderConnectionOptions, preference: ConnectionDetails['autoReconnect'], attempt: ConnectionAttempt, requestId: string, signal: AbortSignal, changedDetails: readonly ConnectionDetailField[] = []) {
     const opened = await acceptInteractiveConnection({ api: window.varia, connections: workbench.connections, documents, info, options: chosen, details: detailsOf(chosen, preference), attempt, requestId, signal })

@@ -1255,7 +1255,7 @@ async function rememberPassword() {
   const backend = await app.evaluate(({ safeStorage }) => process.platform === 'linux' ? safeStorage.getSelectedStorageBackend() : 'os')
   dialog = await open()
   await dialog.getByLabel('Authentication', { exact: true }).selectOption('sql')
-  const note = dialog.getByText('Remember password needs a system keyring (GNOME Keyring or KWallet), and none was found. Passwords are used for this connection only.', { exact: true })
+  const note = dialog.getByText('Remember password needs a system keyring (GNOME Keyring or KWallet), and none was detected. On Linux window managers that Chromium does not auto-detect, start Varia with --password-store=gnome-libsecret or --password-store=kwallet6. Passwords are used for this connection only.', { exact: true })
   if (backend === 'basic_text') {
     await expect(form(dialog).remember).toBeDisabled()
     await expect(note).toBeVisible()

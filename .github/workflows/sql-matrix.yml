@@ -1,13 +1,15 @@
 name: SQL Server matrix
 
-# The .NET checks (offline, live, and the Object Explorer and Script As scratch databases) against every SQL Server
-# version that has a Linux image. Manual runs only, so it costs no scheduled minutes; ci.yml already covers SQL Server
-# 2022 on every pull request. SQL Server 2016 has no Linux image: the offline checks render and lint its band, the
+# The .NET checks (offline, live, SQL Server Agent, and the Object Explorer and Script As scratch databases) against every
+# SQL Server version that has a Linux image. Runs weekly on main and by hand (never on pull requests); ci.yml already covers
+# SQL Server 2022 on every pull request. SQL Server 2016 has no Linux image: the offline checks render and lint its band, the
 # target-130 goldens script for it, and before a release the owner runs the live suites on a 2016 instance by hand
 # (docs/testing.md, Version matrix). Script As compares each case with
 # tests/fixtures/scripting/golden/16, or with the overlay golden/14 (2017), 15 (2019) or 17 (2025) where that version
 # scripts differently; "Rewrite script goldens" regenerates the varia goldens and uploads them for review.
 on:
+  schedule:
+    - cron: '29 8 * * 0'
   workflow_dispatch:
     inputs:
       update-goldens:
@@ -38,6 +40,7 @@ jobs:
           ACCEPT_EULA: 'Y'
           # A fixed development password is fine here: the container is created for this job, holds no data, and is discarded with the runner.
           MSSQL_SA_PASSWORD: 'Varia_Dev_Pw1!'
+          MSSQL_AGENT_ENABLED: 'true'
         ports:
           - 1433:1433
         # The 2019 and later images ship mssql-tools18 (which needs -C for the self-signed certificate); 2017 ships only mssql-tools.
@@ -53,6 +56,8 @@ jobs:
       VARIA_TEST_SQL_PASSWORD: 'Varia_Dev_Pw1!'
       # The container is disposable, so the Object Explorer checks may create and drop their marked scratch databases.
       VARIA_TEST_SQL_SCRATCH: '1'
+      # The Agent live suites require SQL Server Agent and fail if it never comes up.
+      VARIA_TEST_SQL_AGENT: '1'
       VARIA_UPDATE_SCRIPT_GOLDENS: ${{ inputs.update-goldens && '1' || '' }}
     steps:
       - uses: actions/checkout@v7

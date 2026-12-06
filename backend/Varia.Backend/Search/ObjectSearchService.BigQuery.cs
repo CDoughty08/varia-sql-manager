@@ -777,7 +777,7 @@ internal sealed partial class ObjectSearchService
                 var detailEstimate = Math.Max(64 * 1024L, (long)readList.Length * 8 * 1024L);
                 var fairShare = EvictionEnabled ? Math.Min(detailEstimate, Math.Max(0, shares.NetBuildAllowance / Math.Max(1, BigQueryIndexLimits.Datasets + 1))) : 0;
                 var readAloneReserve = EvictionEnabled ? Math.Min(detailEstimate, Math.Max(0, shares.NetBuildAllowance)) : 0;
-                var reserveWait = EvictionEnabled && EvictableLedgerBytes(creditUnitRef) > 0 ? TimeSpan.FromMilliseconds(300) : TimeSpan.Zero;
+                var reserveWait = EvictionEnabled && HasEvictableLedgerBytes(creditUnitRef) ? TimeSpan.FromMilliseconds(300) : TimeSpan.Zero;
                 using var lease = readAlone
                     ? await coordinator.EnterReadAloneAsync(creditBytes, loop, reserveBytes: readAloneReserve, reserveTimeout: reserveWait, extraKeepFree: detailKeepFree, creditUnit: creditUnitRef)
                     : await coordinator.EnterNormalAsync(creditBytes, loop, reserveBytes: fairShare, reserveTimeout: reserveWait, extraKeepFree: detailKeepFree);

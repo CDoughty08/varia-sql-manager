@@ -75,16 +75,18 @@ describe('object action cancellation in main', () => {
     const scripting = new ScriptingRequests({ cancel: () => {} })
     expect(() => scripting.begin('r0').end()).not.toThrow()
   })
-  it('routes language.hover and language.lookup to LanguageRequests ONLY when requestId is present', () => {
+  it('routes language.complete, language.hover and language.lookup to LanguageRequests ONLY when requestId is present', () => {
     const channels = { explorer: 'explorer', scripting: 'scripting', actions: 'actions', ssis: 'ssis', activity: 'activity', connections: 'connections', language: 'language' }
-    // Without languageRequestId: neither language.hover nor language.lookup registers for cancellation.
+    // Without languageRequestId: none of language.complete, language.hover, or language.lookup registers for cancellation.
+    expect(cancellableRequests('language.complete', channels)).toBeUndefined()
     expect(cancellableRequests('language.hover', channels)).toBeUndefined()
     expect(cancellableRequests('language.lookup', channels)).toBeUndefined()
-    // With languageRequestId: only language.hover and language.lookup route to language.
+    // With languageRequestId: only language.complete, language.hover and language.lookup route to language.
     const id = crypto.randomUUID()
+    expect(cancellableRequests('language.complete', channels, undefined, id)).toBe('language')
     expect(cancellableRequests('language.hover', channels, undefined, id)).toBe('language')
     expect(cancellableRequests('language.lookup', channels, undefined, id)).toBe('language')
-    expect(cancellableRequests('language.complete', channels, undefined, id)).toBeUndefined()
+    expect(cancellableRequests('language.definition', channels, undefined, id)).toBeUndefined()
     expect(cancellableRequests('language.diagnostics', channels, undefined, id)).toBeUndefined()
 
     const cancels: [number, number, CancelReason][] = []

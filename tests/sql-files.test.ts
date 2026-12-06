@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { chmod, chown, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve, sep } from 'node:path'
-import { fileCheckLimits, fileKinds, isReadOnly, protectedLinkRefused, saveDocument, saveFileSchema, SqlFileStore, type SavePrompts } from '../src/main/sql-files'
+import { fileCheckLimits, fileKinds, isReadOnly, protectedLinkRefused, saveDocument, saveFileError, saveFileSchema, SqlFileStore, type SavePrompts } from '../src/main/sql-files'
 import { replaceFile } from '../src/main/json-file'
 
 let directory: string
@@ -1125,5 +1125,26 @@ describe('changes made outside', () => {
     await utimes(path, time, time)
     expect(await stat(path)).toMatchObject({ size: original.size, mtimeMs: original.mtimeMs })
     expect(await store.changedOnDisk(restored.id)).toBe(true)
+  })
+  it('maps filesystem save errors to clean sentences without leaking .varia-*.tmp paths while keeping domain errors', async () => {
+    const tmp = join(directory, `.varia-${crypto.randomUUID()}.tmp`)
+    const errno = (code: string) => Object.assign(new Error(`${code}: operation failed, open '${tmp}'`), { code })
+    expect(saveFileError(errno('EACCES'))).toBe('Could not save the file: access was denied.')
+    expect(saveFileError(errno('EPERM'))).toBe('Could not save the file: access was denied.')
+    expect(saveFileError(errno('EBUSY'))).toBe('Could not save the file: the file is open in another program.')
+    expect(saveFileError(errno('ENOSPC'))).toBe('Could not save the file: the disk is full.')
+    expect(saveFileError(errno('EROFS'))).toBe('Could not save the file: the drive or folder is read-only.')
+    expect(saveFileError(errno('ENOENT'))).toBe('Could not save the file: the folder no longer exists.')
+    expect(saveFileError(errno('EISDIR'))).toBe('Could not save the file: the target is a folder.')
+    // Unexpected errno codes and errors mentioning internal .varia-*.tmp paths fall back without leaking the temp path.
+    expect(saveFileError(errno('EIO'))).toBe('The file could not be saved.')
+    expect(saveFileError(new Error(`failed writing ${tmp}`))).toBe('The file could not be saved.')
+    // Domain validation errors from SqlFileStore.save pass through unchanged.
+    expect(saveFileError(new Error('orders.sql is read-only.'))).toBe('orders.sql is read-only.')
+    expect(saveFileError(new Error('SQL files must be smaller than 5 MB.'))).toBe('SQL files must be smaller than 5 MB.')
+    // Main wraps varia:files-save with saveFileError.
+    const main = await readFile('src/main/index.ts', 'utf8')
+    const saveHandler = main.slice(main.indexOf("handle('varia:files-save'"), main.indexOf("handle('varia:files-check'"))
+    expect(saveHandler).toContain('throw new Error(saveFileError(error))')
   })
 })

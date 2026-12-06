@@ -10,6 +10,15 @@ extraResources:
   - from: artifacts/release-backend
     to: backend
 artifactName: Varia-SQL-Manager-${version}-${os}-${arch}.${ext}
+fileAssociations:
+  - ext: sql
+    name: SQL Query
+    mimeType: application/sql
+    role: Editor
+  - ext: sqlplan
+    name: SQL Server Execution Plan
+    mimeType: application/xml
+    role: Viewer
 win:
   # zip: the application as an archive, which an installed copy unpacks beside itself to update (docs/updates.md).
   target: [nsis, portable, zip]
@@ -34,3 +43,7 @@ linux:
   category: Development
   # electron-builder's default desktop entry runs AppRun --no-sandbox; main refuses to run without the sandbox.
   executableArgs: []
+  extraResources:
+    - from: build/icons
+      to: icons
+      filter: ['256x256.png']

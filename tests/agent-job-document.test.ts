@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  agentJobChangeCount, agentJobCommandEntries, agentJobCompare, agentJobProblems, agentJobSavable, agentJobSave, agentJobSaveProblems, agentJobSaveSchema, agentJobTabName, type AgentJobSave,
+  agentJobChangeCount, agentJobCommandEntries, agentJobCompare, agentJobProblems, agentJobSavable, agentJobSave, agentJobSaveProblems, agentJobSaveSchema, agentJobTabName, agentJobText, type AgentJobSave,
   initialAgentJobDraft, pagerDuty, rebaseAgentJobDraft, uncategorizedCategory, type AgentJobDocumentModel, type AgentJobOperator, type AgentJobRecord
 } from '../src/shared/actions/agent-job'
 import { actionMenuState, dialogSpecs } from '../src/shared/actions/catalog'
@@ -83,6 +83,8 @@ describe("the job document's shared rules", () => {
     expect(agentJobProblems(opened, { ...draft, owner: ' ' })).toContainEqual({ field: 'owner', severity: 'error', message: 'The job needs an owner.' })
     expect(pagerDuty(operator('x'))).toBeUndefined()
     expect(agentJobProblems(model({ mail: { checked: true, xps: false, sysadmin: true } }), draft).map(problem => problem.message)).toContain('Database Mail is off on this server (Database Mail XPs), so e-mail notifications are not sent.')
+    expect(agentJobText.mailAgentProfile).not.toContain('in SSMS')
+    expect(agentJobText.mailAgentProfile).toContain('msdb.dbo.sp_set_sqlagent_properties')
     expect(agentJobProblems(model({ mail: { checked: false, sysadmin: false } }), draft)).toEqual([])
   })
   it('compares what each side changed, conflicts first, and rebases the draft onto the job as read now', () => {

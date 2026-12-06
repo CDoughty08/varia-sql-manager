@@ -91,12 +91,24 @@ internal sealed partial class ActionService
 
     // --- agent.historyMessage ------------------------------------------------------------------------------------------------
 
-    /// <summary>Re-validates agentHistoryMessageSchema: the ids, the job id and an instance_id of 1 or more.</summary>
+    /// <summary>Whether an msdb run_date integer (yyyymmdd) is a valid calendar date in msdb's range (1990-01-01 to 9999-12-31).</summary>
+    internal static bool RunDateValid(int value)
+    {
+        if (value is < 19900101 or > 99991231) return false;
+        var year = value / 10000;
+        var month = value / 100 % 100;
+        var day = value % 100;
+        return month is >= 1 and <= 12 && day >= 1 && day <= DateTime.DaysInMonth(year, month);
+    }
+
+    /// <summary>Re-validates agentHistoryMessageSchema: the ids, the job id, an instance_id of 1 or more, and optional bounded stepId and runDate.</summary>
     internal static void Validate(AgentHistoryMessageArgs args)
     {
         Ids(args.ConnectionId, args.RequestId);
         if (args.JobId is not { Length: 36 } || !Guid.TryParseExact(args.JobId, "D", out _)) throw Invalid("jobId.");
         if (args.InstanceId < 1) throw Invalid("instanceId.");
+        if (args.StepId is < 0) throw Invalid("stepId.");
+        if (args.RunDate is { } runDate && !RunDateValid(runDate)) throw Invalid("runDate.");
     }
 
     public Task<AgentHistoryMessageResult> HistoryMessageAsync(AgentHistoryMessageArgs args, CancellationToken token)
@@ -107,25 +119,36 @@ internal sealed partial class ActionService
         if (engine is not ("box" or "managedInstance")) return Task.FromResult(new AgentHistoryMessageResult(null, 0, Error("NOT_SUPPORTED", EngineMessage(engine))));
         var jobId = Guid.ParseExact(args.JobId, "D");
         return RunAsync(args.ConnectionId, args.RequestId, null, read: true, Options.DescribeBudget, token,
-            async (connection, profile, band, job) => await ReadHistoryMessageAsync(new AgentReader(), connection, jobId, args.InstanceId, job) with { ElapsedMs = watch.ElapsedMilliseconds },
+            async (connection, profile, band, job) => await ReadHistoryMessageAsync(new AgentReader(), connection, jobId, args.InstanceId, job, args.StepId, args.RunDate) with { ElapsedMs = watch.ElapsedMilliseconds },
             error => new AgentHistoryMessageResult(null, watch.ElapsedMilliseconds, error), "Reading the message");
     }
 
     /// <summary>The row's message: sysjobhistory directly, and where the login may not read it (every role below sysadmin), the job's history through
-    /// msdb, which shows that login only what it may see.</summary>
-    internal async Task<AgentHistoryMessageResult> ReadHistoryMessageAsync(AgentReader reader, Microsoft.Data.SqlClient.SqlConnection? connection, Guid jobId, int instance, CancellationToken token)
+    /// msdb, narrowed by step_id and/or run_date when provided, which shows that login only what it may see.</summary>
+    internal async Task<AgentHistoryMessageResult> ReadHistoryMessageAsync(AgentReader reader, Microsoft.Data.SqlClient.SqlConnection? connection, Guid jobId, int instance, CancellationToken token,
+        int? stepId = null, int? runDate = null)
     {
         var (results, errors) = await reader.ReadAsync(connection, null, [AgentSql.HistoryMessage], (_, parameter) => parameter.Name == "@job_id" ? jobId : instance, token);
         if (results.TryGetValue(AgentSql.HistoryMessage.Id, out var direct))
             return direct.Rows.Count > 0 ? new(direct.Value(direct.Rows[0], "message") as string, 0) : new(null, 0, Error("NOT_FOUND", HistoryMessageGone));
         if (errors.FirstOrDefault() is { Code: not "PERMISSION_DENIED" } failed) return new(null, 0, HistoryReadError(failed));
-        (results, errors) = await reader.ReadAsync(connection, null, [AgentSql.History], (_, _) => jobId, token);
-        if (!results.TryGetValue(AgentSql.History.Id, out var history)) return new(null, 0, HistoryReadError(errors[0]));
+        var narrowed = stepId is not null || runDate is not null;
+        var primary = narrowed ? AgentSql.HistoryMessageFallback : AgentSql.History;
+        object? FallbackParameter(AgentStatement _, AgentParameter parameter) => parameter.Name switch
+        {
+            "@job_id" => jobId,
+            "@step_id" => stepId,
+            "@run_date" => runDate,
+            _ => null
+        };
+        (results, errors) = await reader.ReadAsync(connection, null, [primary], FallbackParameter, token);
+        if (!results.TryGetValue(primary.Id, out var history)) return new(null, 0, HistoryReadError(errors[0]));
         // By @job_id msdb answers a multi-server job with its target servers; its history rows come from the every-job read.
         if (AgentHistoryReader.Distributed(history))
         {
-            (results, errors) = await reader.ReadAsync(connection, null, [AgentSql.HistoryAll], (_, _) => null, token);
-            if (!results.TryGetValue(AgentSql.HistoryAll.Id, out history)) return new(null, 0, HistoryReadError(errors[0]));
+            var distributed = narrowed ? AgentSql.HistoryAllMessageFallback : AgentSql.HistoryAll;
+            (results, errors) = await reader.ReadAsync(connection, null, [distributed], FallbackParameter, token);
+            if (!results.TryGetValue(distributed.Id, out history)) return new(null, 0, HistoryReadError(errors[0]));
         }
         foreach (var row in AgentHistoryReader.Rows(history))
             if (row.Job == jobId && row.Instance == instance) return new(row.Message, 0);

@@ -28,10 +28,13 @@ T-SQL **Script** drawer):
   dumps** (`DUMP_ON_ERROR`, `DUMP_ON_EVENT` + `DUMP_EVENT_CODE`), **Scale Out** (`@runinscaleout`, retry count; runs on any
   available enabled worker), and arbitrary **Property overrides** (`catalog.set_execution_property_override_value`).
 - **T-SQL Script drawer**: generates an SSMS-style T-SQL script (`catalog.create_execution`, parameter/property overrides,
-  `catalog.start_execution`) with sensitive values redacted and SSMS's commented `SYNCHRONIZED` option for copy, save, or
-  open-in-new-query. Varia's own **Execute** button always starts the package asynchronously (`SYNCHRONIZED` omitted), tracks it
-  in the status bar watcher (`ssis.watched`, up to 3 runs per connection, `whileHidden: 'statusOnly'`), and opens the live run
-  page inside **Operations - `<server>`**.
+  `catalog.start_execution`) with unquoted `<sensitive value>` placeholders (and a header comment so an unedited script fails
+  to parse rather than passing placeholder text as a secret) and SSMS's commented `SYNCHRONIZED` option for copy, save, or
+  open-in-new-query. Varia's own **Execute** button always starts the package asynchronously (`SYNCHRONIZED` omitted), offers
+  **Stop** (`ssis.stopExecutePackage`) while waiting on SSISDB locks, tracks started runs in the status bar watcher
+  (`ssis.watched`, up to 3 runs per connection, `whileHidden: 'statusOnly'`), and opens the live run page inside
+  **Operations - `<server>`**. If a step fails or is stopped after `create_execution`, the error reports the created execution
+  ID that was not started.
 - On SQL Server on-premises (`box`), SSISDB requires Windows authentication for `create_execution` / `start_execution` (error
   27123); Varia reports `WINDOWS_AUTH_REQUIRED` before connecting for SQL logins.
 
@@ -71,7 +74,9 @@ place in the history ("3 of 4"). Back and Forward show a step as it was left, wi
 F5 or Refresh reads the shown step again. A new step after Back drops the steps that were ahead, as a browser does.
 
 - **Operations** (SSISDB's Active Operations, All Executions, All Validations and All Operations): the live list described
-  under Operations below. Open (Enter, a double-click, or Open on a row's menu) goes to that execution's run.
+  under Operations below. Open (Enter, a double-click, or Open on a row's menu) goes to that execution's run. While a
+  **Stop Operation** request is in flight (for example, waiting on SSISDB locks), an inline **Cancel** button lets you
+  cancel it from the UI.
 - **A package's runs** (the package node's Executions, the package crumb): the run history (below) over every run in a core
   grid filling the page, newest first (ID, Status, Started, Duration, Errors, Warnings, Caller); Last execution, a bar, or opening
   a row goes to that run, and the grid's selected run is outlined in the chart. `ssis.packageRuns` reads it.
@@ -496,6 +501,7 @@ change to a role's members; a sysadmin's are not evaluated.
 | `CLR_REQUIRED` | No |
 | `CONFIGURATION_PENDING` | No |
 | `ALREADY_REFERENCED` | No |
+| `BACKEND_ERROR` | No |
 | `SQL_ERROR` | Yes |
 
 ### Verbs and documents

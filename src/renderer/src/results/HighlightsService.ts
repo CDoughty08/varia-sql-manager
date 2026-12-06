@@ -121,13 +121,13 @@ const complete = (entry: ResultSetEntry | undefined): entry is ResultSetEntry =>
  */
 export class HighlightsService extends SnapshotStore<HighlightsSnapshot> implements Disposable {
   private readonly tabs = new Map<string, Map<Owner, Marks>>()
-  private readonly results: Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'sortOf' | 'selection' | 'notify'>
+  private readonly results: Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'sortOf' | 'drawnViewOf' | 'holdView' | 'selection' | 'notify'>
   private readonly timers: Timers
   private readonly unsubscribe: () => void
   private scheduled = false
   private disposed = false
 
-  constructor(results: Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'sortOf' | 'selection' | 'notify'>, o: { timers?: Timers } = {}) {
+  constructor(results: Pick<ResultsService, 'getSnapshot' | 'subscribe' | 'sortOf' | 'drawnViewOf' | 'holdView' | 'selection' | 'notify'>, o: { timers?: Timers } = {}) {
     super({})
     this.results = results
     this.timers = o.timers ?? browserTimers
@@ -178,7 +178,9 @@ export class HighlightsService extends SnapshotStore<HighlightsSnapshot> impleme
     const entry = this.owned(tabId, index)
     if (!complete(entry)) return
     const selection = this.results.selection(tabId, entry.key)
-    const shown = this.shownHandle(tabId, entry)
+    const drawn = this.results.drawnViewOf(tabId, entry.key)
+    const view = drawn && drawn.base === entry.handle ? drawn : undefined
+    const shown: ResultHandle = view ?? entry.handle
     const blocks = selection ? resolveBlocks(selection, shown.getSnapshot().rowsAvailable, entry.descriptor.columns.length) : []
     const ranges = mergeRows(blocks.map(block => [block.top, block.bottom] as const))
     const total = ranges.reduce((sum, [first, last]) => sum + last - first + 1, 0)
@@ -186,6 +188,7 @@ export class HighlightsService extends SnapshotStore<HighlightsSnapshot> impleme
     if (total > highlightLimits.rowsPerCommand) return this.results.notify(tabId, `Highlight up to ${formatCount(highlightLimits.rowsPerCommand)} rows at a time.`)
     const marks = this.marksOf(tabId, index, true)
     const binding = this.bind(tabId, index, marks, entry)
+    const release = view ? this.results.holdView(tabId, entry.key, view) : undefined
     try {
       if (!await binding.ready || marks.bound !== binding) {
         if (binding.lacks !== undefined && marks.bound === binding) this.results.notify(tabId, lacksText(marks.colors.size, binding.lacks, binding.ambiguous))
@@ -198,6 +201,7 @@ export class HighlightsService extends SnapshotStore<HighlightsSnapshot> impleme
           for (const id of answer.ids) if (id >= 0) ids.push(id)
         }
       }
+      release?.()
       if (marks.bound !== binding || ids.length === 0) return
       const off = color === 0 || ids.every(id => marks.colors.get(id) === color)
       const added = off ? 0 : new Set(ids.filter(id => !marks.colors.has(id))).size
@@ -211,6 +215,8 @@ export class HighlightsService extends SnapshotStore<HighlightsSnapshot> impleme
     } catch (error) {
       if ((error as Error).name === 'AbortError') return
       this.results.notify(tabId, 'Could not highlight the rows: ' + (error instanceof Error ? error.message : 'The rows could not be told apart.'))
+    } finally {
+      release?.()
     }
   }
 

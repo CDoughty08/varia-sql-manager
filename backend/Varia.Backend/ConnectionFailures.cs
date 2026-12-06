@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Data.SqlClient;
@@ -92,6 +93,94 @@ internal static class ConnectionFailures
         return new RequestException(state == KerberosState.LibraryMissing ? "AUTH_UNSUPPORTED" : "AUTH_KERBEROS", message, sql is null ? new(null, null, null, Bounded(server)) : Details(sql, server));
     }
 
+    /// <summary>Maximum concurrent unpooled synchronous opens. Independent of Environment.ProcessorCount so slow or
+    /// unreachable targets cannot saturate SqlClient's process-wide non-pooled async open throttle.</summary>
+    internal const int MaxConcurrentUnpooledOpens = 64;
+    private static readonly SemaphoreSlim UnpooledOpenGate = new(MaxConcurrentUnpooledOpens, MaxConcurrentUnpooledOpens);
+    private static readonly ConditionalWeakTable<SqlConnection, Task> AbandonedOpens = new();
+
+    /// <summary>True while an abandoned synchronous unpooled open (or its abandon-continuation disposal) is still in flight.
+    /// Callers must skip synchronous Dispose()/Close() on the non-thread-safe SqlConnection and let the abandon
+    /// continuation be the sole disposer once Open() returns.</summary>
+    internal static bool HasPendingAbandonedOpen(SqlConnection connection) =>
+        AbandonedOpens.TryGetValue(connection, out _);
+
+    /// <summary>True when the connection explicitly disables pooling and would otherwise enter SqlClient's
+    /// ProcessorCount-sized s_pendingOpenNonPooled queue under OpenAsync.</summary>
+    internal static bool IsUnpooled(SqlConnection connection)
+    {
+        var text = connection.ConnectionString;
+        if (string.IsNullOrEmpty(text)) return false;
+        return !new SqlConnectionStringBuilder(text).Pooling;
+    }
+
+    /// <summary>Acquires the bounded unpooled-open semaphore (respecting <paramref name="token"/>) and starts synchronous
+    /// <see cref="SqlConnection.Open"/> on a dedicated LongRunning thread, preserving ExecutionContext (EntraConnectScope).
+    /// Returns the in-flight LongRunning task so callers can wrap it in abandon-and-dispose semantics.</summary>
+    internal static async Task<Task> AcquireAndStartUnpooledOpenAsync(SqlConnection connection, CancellationToken token, Action<SqlConnection>? syncOpen = null, SemaphoreSlim? gate = null)
+    {
+        var semaphore = gate ?? UnpooledOpenGate;
+        await semaphore.WaitAsync(token).ConfigureAwait(false);
+        if (token.IsCancellationRequested)
+        {
+            semaphore.Release();
+            throw new OperationCanceledException(token);
+        }
+        try
+        {
+            return Task.Factory.StartNew(() =>
+            {
+                try
+                {
+                    if (syncOpen is null) connection.Open();
+                    else syncOpen(connection);
+                }
+                finally
+                {
+                    semaphore.Release();
+                }
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        }
+        catch
+        {
+            semaphore.Release();
+            throw;
+        }
+    }
+
+    /// <summary>Opens an unpooled connection off SqlClient's non-pooled async throttle and abandons it on cancellation,
+    /// disposing the connection once the underlying synchronous open finishes so no socket leaks.</summary>
+    internal static async Task OpenUnpooledAsync(SqlConnection connection, CancellationToken token, Action<SqlConnection>? syncOpen = null, SemaphoreSlim? gate = null)
+    {
+        var opening = await AcquireAndStartUnpooledOpenAsync(connection, token, syncOpen, gate).ConfigureAwait(false);
+        try
+        {
+            await opening.WaitAsync(token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            if (opening.IsCompleted)
+            {
+                _ = opening.Exception;
+                try { connection.Dispose(); }
+                catch (Exception error) when (error is not OutOfMemoryException) { }
+            }
+            else
+            {
+                AbandonedOpens.AddOrUpdate(connection, opening);
+                _ = opening.ContinueWith(static (task, state) =>
+                {
+                    _ = task.Exception;
+                    var conn = (SqlConnection)state!;
+                    try { conn.Dispose(); }
+                    catch (Exception error) when (error is not OutOfMemoryException) { }
+                    finally { AbandonedOpens.Remove(conn); }
+                }, connection, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+            }
+            throw;
+        }
+    }
+
     /// <summary>Opens a connection made from a connected profile. A ticket can expire while the workbench stays connected
     /// (MIT's default lifetime is ten hours), and every new session or pooled connection then fails to build the token, so
     /// those opens say what to fix as connect does; without the details, which only the Connect dialog shows. Any other
@@ -101,7 +190,12 @@ internal static class ConnectionFailures
     /// <param name="open">Replaces SqlConnection.OpenAsync (the checks fail it the way SqlClient does).</param>
     internal static async Task OpenAsync(SqlConnection connection, CancellationToken token, bool kerberos, Func<KerberosState> probe, Func<SqlConnection, CancellationToken, Task>? open = null)
     {
-        try { await (open is null ? connection.OpenAsync(token) : open(connection, token)); }
+        try
+        {
+            if (open is not null) await open(connection, token);
+            else if (IsUnpooled(connection)) await OpenUnpooledAsync(connection, token);
+            else await connection.OpenAsync(token);
+        }
         catch (Exception error) when (kerberos && !token.IsCancellationRequested && Kerberos(error, connection.DataSource, probe) is { } failure)
         {
             throw new RequestException(failure.Code, failure.Message);

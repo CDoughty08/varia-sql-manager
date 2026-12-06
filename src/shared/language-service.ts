@@ -23,8 +23,10 @@ export const languageRequestSchema = z.object({
   text: z.string().max(languageLimits.documentCharacters), context: languageContextSchema, position: languagePositionSchema
 }).strict()
 export type LanguageRequest = z.infer<typeof languageRequestSchema>
-export const languageHoverRequestSchema = languageRequestSchema.extend({ requestId: z.uuid().optional() }).strict()
-export type LanguageHoverRequest = z.infer<typeof languageHoverRequestSchema>
+export const languageCompleteRequestSchema = languageRequestSchema.extend({ requestId: z.uuid().optional() }).strict()
+export type LanguageCompleteRequest = z.infer<typeof languageCompleteRequestSchema>
+export const languageHoverRequestSchema = languageCompleteRequestSchema
+export type LanguageHoverRequest = LanguageCompleteRequest
 export const languageRefreshRequestSchema = languageRequestSchema.omit({ position: true })
 export type LanguageRefreshRequest = z.infer<typeof languageRefreshRequestSchema>
 export const languageDiagnosticsRequestSchema = languageRefreshRequestSchema.extend({ active: z.boolean().optional() }).strict()

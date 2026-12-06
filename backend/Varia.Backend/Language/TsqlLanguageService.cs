@@ -152,7 +152,7 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
                 touchedTiers = TsqlHoverService.TouchedTiers(hoverContext);
             }
 
-            if (request.Context.ConnectionId is { } connectionId)
+            if (request.Context.ConnectionId is { } connectionId && NeedsLookup(kind, completionContext, hoverContext, touchedTiers))
             {
                 _ = await waitForLookup(connectionId, db, linked.Token);
                 if (prepareLookup is not null)
@@ -185,6 +185,36 @@ internal sealed class TsqlLanguageService : ILanguageServiceProvider
         {
             lock (gate) document.Pending.Remove(pending);
         }
+    }
+
+    private static bool NeedsLookup(
+        LanguagePrepassKind kind,
+        TsqlCompletionContext? completionContext,
+        TsqlHoverContext? hoverContext,
+        Dictionary<string, IndexLedgerTier> touchedTiers)
+    {
+        if (kind == LanguagePrepassKind.Completion)
+        {
+            if (completionContext is null) return false;
+            return completionContext.Site switch
+            {
+                TsqlSiteKind.None or TsqlSiteKind.StatementStart or TsqlSiteKind.DatePart
+                    or TsqlSiteKind.SystemGlobal or TsqlSiteKind.AfterFromTable => false,
+                TsqlSiteKind.LocalVariable => touchedTiers.Count > 0,
+                _ => true
+            };
+        }
+
+        if (hoverContext is null || hoverContext.Parts.Count == 0) return false;
+        var hovered = hoverContext.Parts[hoverContext.HoveredSegmentIndex];
+        if (string.IsNullOrEmpty(hovered)) return false;
+        if (hoverContext.Parts.Count == 1 && hovered.StartsWith("@@", StringComparison.Ordinal)) return false;
+        if (!hoverContext.IsObjectPosition && hoverContext.Parts.Count == 1)
+        {
+            if (hoverContext.IsTypePosition && TsqlCatalog.DataTypeMap.ContainsKey(hovered)) return false;
+            if (hoverContext.IsCall && TsqlCatalog.FunctionMap.ContainsKey(hovered)) return false;
+        }
+        return true;
     }
 
     public async Task<LanguageRefreshResult> RefreshAsync(LanguageRefreshRequest request, CancellationToken token)

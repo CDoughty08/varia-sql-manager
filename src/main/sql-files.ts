@@ -602,3 +602,24 @@ export async function saveDocument(files: SqlFileStore, request: SaveSqlFile, sp
   }
   return files.save(request.content, request.fileId, selectedPath, request.kind, { ...encoding ? { encoding } : {}, ...overwriteReadOnly ? { overwriteReadOnly } : {} })
 }
+
+const saveErrnoMessages: Partial<Record<string, string>> = {
+  EACCES: 'Could not save the file: access was denied.',
+  EPERM: 'Could not save the file: access was denied.',
+  EBUSY: 'Could not save the file: the file is open in another program.',
+  ENOSPC: 'Could not save the file: the disk is full.',
+  EROFS: 'Could not save the file: the drive or folder is read-only.',
+  ENOENT: 'Could not save the file: the folder no longer exists.',
+  EISDIR: 'Could not save the file: the target is a folder.'
+}
+
+/**
+ * Why a file did not save, in a clean user-facing sentence without leaking raw Node errno text or internal
+ * `.varia-*.tmp` paths, while keeping Varia's own validation sentences intact.
+ */
+export function saveFileError(error: unknown, fallback = 'The file could not be saved.'): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code
+  if (typeof code === 'string') return saveErrnoMessages[code] ?? fallback
+  if (error instanceof Error && error.message && !/\.varia-[0-9a-f-]{36}\.tmp/i.test(error.message)) return error.message
+  return fallback
+}

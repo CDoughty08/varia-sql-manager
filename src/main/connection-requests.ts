@@ -329,6 +329,9 @@ async function settleRequest(prepared: PreparedRequest, outcome: Settled, deps: 
     const ambiguousLogin = params.authentication === 'sql' && outcome.error instanceof BackendError && outcome.error.code === 'SQL_ERROR'
       && outcome.error.details?.number === 18456 && (outcome.error.details.state === undefined || outcome.error.details.state === 1)
     if (!prepared.injected || !profileId || !erase && !ambiguousLogin) return outcome
+    // Redacted 18456 state 1 during database discovery (e.g. a contained database user before Database Name is entered)
+    // must not quarantine a valid remembered password for subsequent Connect attempts.
+    if (!erase && prepared.method === 'connections.databases') return outcome
     if (prepared.injectedCredential) {
       rejectCredentialReference(deps.savedPasswords, prepared.injectedCredential, params)
     }

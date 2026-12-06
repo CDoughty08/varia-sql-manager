@@ -11,7 +11,7 @@ import { exited, removeProfile } from './fixtures/owned-app.mjs'
 import { closeMs, within } from './fixtures/smoke.mjs'
 import { backendReady } from './fixtures/ui.mjs'
 import { xvfbArgs } from './fixtures/xvfb.mjs'
-import { asarProblems, isReadyToRun, readAsar, readyToRunAssemblies } from './packaged-contents.mjs'
+import { asarProblems, isReadyToRun, packagedIconProblems, readAsar, readyToRunAssemblies } from './packaged-contents.mjs'
 
 const { fuseMismatches, fuseTarget } = createRequire(import.meta.url)('../build/fuses.cjs')
 const executablePath = process.env.VARIA_PACKAGED_EXECUTABLE
@@ -36,6 +36,8 @@ if (!appImage) {
   if (!contents.has('out/main/index.js')) throw new Error(`${asar} does not hold out/main/index.js.`)
   const problems = asarProblems(contents)
   if (problems.length) throw new Error(`Packaged app.asar: ${problems.join('; ')}`)
+  const iconProblems = packagedIconProblems(resources, process.platform)
+  if (iconProblems.length) throw new Error(`Packaged icon resources: ${iconProblems.join('; ')}`)
   // The backend is published ReadyToRun, and SQL language services run 100% in-process with zero bundled STS files.
   const interpreted = readyToRunAssemblies.filter(name => !isReadyToRun(resolve(resources, 'backend', name)))
   if (interpreted.length) throw new Error(`Packaged backend assemblies are not ReadyToRun: ${interpreted.join(', ')}`)
@@ -93,6 +95,29 @@ async function smoke() {
     return result
   })
   expect(languageDocument.ok, JSON.stringify(languageDocument)).toBe(true)
+  // Exercise the published ReadyToRun connect path on every OS and native SNI loading on Windows against a closed loopback
+  // port: the failure must be a connection/network/timeout error, never BACKEND_ERROR, DllNotFoundException or TypeInitializationException.
+  phase('checking SQL Server connect path')
+  const closedServer = createServer()
+  await new Promise((resolveListen, reject) => closedServer.once('error', reject).listen(0, '127.0.0.1', resolveListen))
+  const closedPort = closedServer.address().port
+  await new Promise(resolveClose => closedServer.close(resolveClose))
+  const connectResult = await page.evaluate(connectPort => window.varia.connect({
+    provider: 'sqlserver',
+    server: `tcp:127.0.0.1,${connectPort}`,
+    database: '',
+    authentication: 'sql',
+    username: 'sa',
+    password: 'not-a-real-password',
+    trustServerCertificate: true,
+    encrypt: 'mandatory',
+    advanced: { connectTimeout: 2, connectRetryCount: 0 }
+  }), closedPort)
+  expect(connectResult.ok, JSON.stringify(connectResult)).toBe(false)
+  expect(connectResult.code, JSON.stringify(connectResult)).not.toBe('BACKEND_ERROR')
+  expect(['SQL_ERROR', 'TIMEOUT'], JSON.stringify(connectResult)).toContain(connectResult.code)
+  expect(`${connectResult.error ?? ''} ${connectResult.details?.exception ?? ''}`, JSON.stringify(connectResult)).not.toMatch(/DllNotFoundException|TypeInitializationException|Unable to load DLL|Microsoft\.Data\.SqlClient\.SNI/i)
+  expect(connectResult.error ?? '', JSON.stringify(connectResult)).toMatch(/network|connect|timeout|time limit|refused|accessible|provider/i)
   // The packaged page cannot read local files either.
   phase('checking file access boundary')
   expect(await page.evaluate(async () => { try { await fetch('file:///'); return 'read' } catch (error) { return error.name } })).toBe('TypeError')

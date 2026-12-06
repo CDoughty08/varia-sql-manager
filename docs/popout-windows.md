@@ -61,6 +61,9 @@ Each window is a full citizen (`core/windows.ts`, `workbench.attachWindow`):
 - `windowRects()` (`varia:window-rects`, trusted IPC) returns read-only visible window geometry (`contentBounds`, `bounds`, `zoomFactor`) in top-to-bottom MRU z-order (plus cursor position and mixed-DPI/Wayland flags) for cross-window editor tab drag-and-drop.
 - A dialog over the main window opened from a popout brings the main window to the front (`watchModals` in `App.tsx`, active for both panel and query popouts); closing it
   gives focus back to the popout element that had it, bringing the popout forward (`focusToReturn`, `returnFocusTo`).
+  Native OS prompts and file choosers (`pageDialog` in `src/main/index.ts`) attach to the active editor or panel popout
+  (never a transient frameless dialog window, falling back to the main window and restoring the chosen parent if minimized)
+  and hold that popout from closing while the dialog is open.
   Dialog windows (below) open in a window of their own instead.
 
 ## OS query popout windows
@@ -97,8 +100,8 @@ can move off the main window, onto another display.
   as the palette's history is. A stored size that would exceed the current screen falls back to the kind's default size,
   and an off-screen position falls back to centering on the main window. About has a fixed size and opens centred on
   the main window.
-- **Closing.** The window's close button, Alt+F4 or ⌘W is the dialog's Cancel (while OK is saving, Options moves over
-  the main window until the save finishes); closing the dialog closes its window
+- **Closing.** The window's close button, Alt+F4 or ⌘W is the dialog's Cancel (while OK is saving, or while Options asks
+  to confirm discarding unsaved edits, Options moves over the main window until the save or confirmation finishes); closing the dialog closes its window
   and gives focus back to where it was, in the main window or the popout it opened from (or to a dialog opened over the
   main window meanwhile). On Windows and Linux, before an active dialog window goes, main activates the Varia window the
   user was in last (the main window, a popout or another dialog), since the OS may otherwise activate another

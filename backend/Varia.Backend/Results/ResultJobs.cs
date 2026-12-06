@@ -220,17 +220,30 @@ internal sealed class ResultJobs(ResultStore store)
             var eolBytes = args.Eol == "crlf" ? 2 : 1;
             var copyOptions = TextOptions.Copy(args.Headers, args.Eol == "crlf", args.Format);
             var named = args.Headers || copyOptions.Format == TextFormat.Json;
-            var exactEstimate = copyOptions.Format == TextFormat.Tsv && copyOptions.TsvMode != TsvMode.Quoted;
+            // Sorted/filtered views measure as written rather than pre-estimating, avoiding building view pages twice
+            // and letting Drain stop immediately at MaxBytes; transposed copies already pin their <= 4,095 rows in Turner.
+            var exactEstimate = copyOptions.Format == TextFormat.Tsv && copyOptions.TsvMode != TsvMode.Quoted && remote is null && (source.View is null || args.Transposed);
             var floorEolBytes = copyOptions.Crlf ? 2 : 1;
             // Nothing is read or streamed of a selection whose separators alone already pass the copy limit.
-            if ((remote is not null || !exactEstimate) && CopyFloor(plans, args.Transposed, floorEolBytes) is var floor && floor > args.MaxBytes) throw CopyTooLarge(floor, args.MaxBytes, exact: false);
+            if (CopyFloor(plans, args.Transposed, floorEolBytes) is var floor && floor > args.MaxBytes) throw CopyTooLarge(floor, args.MaxBytes, exact: false);
             using var fetched = remote is not null && args.Transposed ? await TurnedRowsAsync(remote, set, plans, save: false, context.Token) : null;
             using var turner = args.Transposed ? new Turner(source, args.HeaderColumn, named, context.Token, fetched?.Pages) : null;
             var turned = turner is null ? [] : plans.Select(turner.Plan).ToList();
-            // A windowed selection's text (and quoted/CSV/JSON copies whose size depends on quoting and escaping) is measured
-            // as it is written: past the limit, Drain stops before sending the chunk that passes it.
-            var estimate = !exactEstimate ? 0 : turner is not null ? turned.Sum(plan => turner.Estimate(plan, args.Headers, eolBytes)) : remote is null ? Estimate(source, plans, args.Headers, eolBytes) : 0;
-            if (estimate > args.MaxBytes) throw CopyTooLarge(estimate, args.MaxBytes, exact: true);
+            // A windowed or view selection's text (and quoted/CSV/JSON copies whose size depends on quoting and escaping)
+            // is measured as it is written: past the limit, Drain stops before sending the chunk that passes it.
+            if (exactEstimate)
+            {
+                if (turner is not null)
+                {
+                    var estimate = turned.Sum(plan => turner.Estimate(plan, args.Headers, eolBytes));
+                    if (estimate > args.MaxBytes) throw CopyTooLarge(estimate, args.MaxBytes, exact: true);
+                }
+                else
+                {
+                    var (estimate, exact) = Estimate(source, plans, args.Headers, eolBytes, args.MaxBytes, context.Token);
+                    if (estimate > args.MaxBytes) throw CopyTooLarge(estimate, args.MaxBytes, exact);
+                }
+            }
             var output = new ChunkedBuffer();
             var writer = new ResultTextWriter(output, copyOptions, set.Columns);
             // Transposed, progress counts lines (source columns): no source row is finished before the last line.
@@ -272,8 +285,8 @@ internal sealed class ResultJobs(ResultStore store)
 
     private static RequestException ViewGone() => new("VIEW_NOT_FOUND", "This sorted view was closed. Sort the results again.");
 
-    /// <summary>The least text a windowed selection writes: each row's field separators and line end (transposed, each line's),
-    /// so a selection over the limit is refused before any of its rows are read.</summary>
+    /// <summary>The least text a selection writes: each row's field separators and line end (transposed, each line's),
+    /// so a selection over the limit is refused in O(1) before any of its rows are read.</summary>
     private static long CopyFloor(List<Plan> plans, bool transposed, int eolBytes)
     {
         long floor = 0;
@@ -284,7 +297,10 @@ internal sealed class ResultJobs(ResultStore store)
                 : plan.Rows.Sum(range => range.Last - range.First + 1);
             if (rows == 0) continue;
             // A line of n fields has n - 1 separators (a transposed line's name field may be off), and the last line no end.
-            floor += transposed ? plan.Columns.Length * (rows - 1 + eolBytes) : rows * (plan.Columns.Length - 1 + eolBytes);
+            long count = transposed ? plan.Columns.Length : rows;
+            long perLine = transposed ? rows - 1 + eolBytes : plan.Columns.Length - 1 + eolBytes;
+            if (perLine > 0 && count > (long.MaxValue - floor) / perLine) return long.MaxValue;
+            floor += count * perLine;
         }
         return Math.Max(0, floor - eolBytes);
     }
@@ -683,12 +699,12 @@ internal sealed class ResultJobs(ResultStore store)
         var source = new Source(set, view);
         var available = source.Available;
         var plans = parts.Select(part => Resolve(part, set.Columns, available)).ToList();
-        if (!transposed) return Estimate(source, plans, headers, crlf ? 2 : 1);
+        if (!transposed) return Estimate(source, plans, headers, crlf ? 2 : 1).Total;
         using var turner = new Turner(source, headerColumn, headers);
         return plans.Sum(plan => turner.Estimate(turner.Plan(plan), headers, crlf ? 2 : 1));
     }
 
-    private static long Estimate(Source source, List<Plan> plans, bool headers, int eolBytes)
+    private static (long Total, bool Exact) Estimate(Source source, List<Plan> plans, bool headers, int eolBytes, long? maxBytes = null, CancellationToken token = default)
     {
         long total = 0;
         var set = source.Set;
@@ -696,34 +712,43 @@ internal sealed class ResultJobs(ResultStore store)
         using var room = new ReadRoom(set);
         foreach (var plan in plans)
         {
-            if (headers) total += ResultTextWriter.EstimateHeader(set.Columns, plan.Columns, eolBytes);
+            token.ThrowIfCancellationRequested();
+            if (headers)
+            {
+                total += ResultTextWriter.EstimateHeader(set.Columns, plan.Columns, eolBytes);
+                if (maxBytes is { } limit && total > limit) return (total, false);
+            }
             foreach (var (first, last) in plan.Rows)
-                foreach (var page in Pages(source, first, last))
+                foreach (var page in Pages(source, first, last, token))
                 {
+                    token.ThrowIfCancellationRequested();
                     var (from, to) = Within(page, first, last);
                     total += ResultTextWriter.EstimateCopyRows(PageView.Parse(room.Body(page), set.Columns.Count, scratch), from, to, plan.Columns, eolBytes);
+                    if (maxBytes is { } limit && total > limit) return (total, false);
                 }
         }
-        return total;
+        return (total, true);
     }
 
     /// <summary>The pages holding rows [first, last], fetched a bounded batch at a time; a view's are built in its order.</summary>
-    private static IEnumerable<StoredPage> Pages(Source source, long first, long last)
+    private static IEnumerable<StoredPage> Pages(Source source, long first, long last, CancellationToken token = default)
     {
         if (source.View is { } view)
         {
-            foreach (var page in ViewPages.Stored(view, first, (int)Math.Min(last - first + 1, int.MaxValue))) yield return page;
+            foreach (var page in ViewPages.Stored(view, first, (int)Math.Min(last - first + 1, int.MaxValue), token: token)) yield return page;
             yield break;
         }
         var set = source.Set;
         using var pin = set.Pin();
         for (var row = first; row <= last;)
         {
+            token.ThrowIfCancellationRequested();
             var pages = set.PagesFor(row, (int)Math.Min(last - row + 1, 1 << 24));
             // A set switched to windowed under the copy has no pages left: refused, never a short copy that looks whole.
             if (pages.Count == 0) { if (set.IsRemote) throw SqlService.RemoteRefused(); yield break; }
             foreach (var page in pages)
             {
+                token.ThrowIfCancellationRequested();
                 yield return page;
                 row = page.FirstRow + page.Rows;
             }
@@ -744,7 +769,7 @@ internal sealed class ResultJobs(ResultStore store)
         // the tone and, for a cut row, the change index. Copy never selects previous-value columns.
         var index = set.Kind == "diff" && columns.Any(column => set.Columns[column].Role == "old") ? set.DiffIndex : null;
         var changed = index is null ? null : new bool[set.Columns.Count(column => column.Role == "old")];
-        foreach (var page in Pages(source, first, last))
+        foreach (var page in Pages(source, first, last, token))
         {
             token.ThrowIfCancellationRequested();
             var (from, to) = Within(page, first, last);

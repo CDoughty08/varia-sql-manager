@@ -86,7 +86,7 @@ function failureReason(error: unknown, provider: ProviderConnectionOptions['prov
   if (error.code === 'AUTH_KERBEROS') return 'credentials-required'
   if (error.details?.reason === 'certificate') return 'certificate'
   if ([4060, 916, 911].includes(error.details?.number ?? 0)) return 'database-unavailable'
-  if (error.details?.number === 18456) return 'credentials-required'
+  if ([18456, 18486, 18487, 18488].includes(error.details?.number ?? 0)) return 'credentials-required'
   return 'network'
 }
 

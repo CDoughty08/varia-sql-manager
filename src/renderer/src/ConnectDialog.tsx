@@ -115,11 +115,12 @@ export function FailureDetails({ details }: { details: ErrorDetails }) {
   return <details className="connect-error-details"><summary>Error details</summary><dl>{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></details>
 }
 const storageNotes: Record<NonNullable<SecretStorageState['reason']>, string> = {
-  'no-keyring': 'Remember password needs a system keyring (GNOME Keyring or KWallet), and none was found. Passwords are used for this connection only.',
+  'no-keyring': 'Remember password needs a system keyring (GNOME Keyring or KWallet), and none was detected. On Linux window managers that Chromium does not auto-detect, start Varia with --password-store=gnome-libsecret or --password-store=kwallet6. Passwords are used for this connection only.',
   'unknown-backend': 'Remember password is unavailable because the operating system could not encrypt passwords. Passwords are used for this connection only.',
   unavailable: 'Remember password is unavailable because the operating system could not encrypt passwords. Passwords are used for this connection only.'
 }
 const forgottenNotice = 'The saved password was rejected, so it has been removed. Enter the password.'
+const rejectedNotice = 'The saved password was rejected for this session. Enter the password to try again.'
 // SSMS's hints for the Entra types whose user name is optional or is not a person's.
 const userPlaceholders: Partial<Record<AuthenticationMode, string>> = {
   entraMfa: 'user@contoso.com (optional)', entraServicePrincipal: 'Application (client) ID', entraManagedIdentity: 'Client ID (blank: system-assigned)', entraDefault: 'Optional'
@@ -291,7 +292,11 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   // A passed test's report, shown at Connect until the form changes.
   const [tested, setTested] = useState<{ text: string; warning?: string }>()
   const failureBox = useRef<HTMLDivElement>(null)
-  const [notice, setNotice] = useState(initialFailure?.passwordForgotten ? forgottenNotice : '')
+  const [notice, setNotice] = useState(initialFailure?.passwordForgotten ? forgottenNotice : initialFailure?.credentialRejected ? rejectedNotice : '')
+  const [rejectedBindings, setRejectedBindings] = useState<ReadonlySet<string>>(() =>
+    initialFailure?.credentialRejected && !initialFailure.passwordForgotten && initial.provider !== 'bigquery'
+      ? new Set([credentialBinding(initial)])
+      : new Set())
   const [busyNotice, setBusyNotice] = useState('')
   const [lastRemoved, setLastRemoved] = useState<{ kind: 'sql'; profile: ConnectionProfile; hadPassword: boolean } | { kind: 'bigquery'; profile: BigQueryConnectionProfile }>()
   const [databases, setDatabases] = useState<DatabaseInfo[]>([])
@@ -410,7 +415,15 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     rejections.current++
     const binding = credentialBinding(currentOptions.current)
     setSavedIds(current => new Set([...current].filter(id => { const profile = library.profiles.find(item => item.id === id); return !!profile && credentialBinding(profile.options) !== binding })))
+    setRejectedBindings(current => { if (!current.has(binding)) return current; const next = new Set(current); next.delete(binding); return next })
     setRemember(false); setNotice(forgottenNotice)
+  }
+  /** Main quarantined this remembered credential for the session without erasing ciphertext (redacted SQL 18456). */
+  function credentialQuarantined(target: ConnectionOptions = currentOptions.current) {
+    rejections.current++
+    const binding = credentialBinding(target)
+    setRejectedBindings(current => new Set([...current, binding]))
+    setNotice(rejectedNotice)
   }
   // SSMS shows the identity integrated authentication uses: DOMAIN\user on Windows, the ticket's principal elsewhere
   // (the OS user name without one). Microsoft Entra Integrated signs in as the Windows user.
@@ -448,7 +461,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       if (!alive.current) return
       const value = unwrap(result)
       showLibrary(value); setStorage(value.passwordStorage); setIdentity(value.windowsIdentity)
-      setNotice(current => [current === forgottenNotice ? current : '', value.warning, value.passwordWarning].filter(Boolean).join(' ')); setLoaded(true)
+      setNotice(current => [current === forgottenNotice || current === rejectedNotice ? current : '', value.warning, value.passwordWarning].filter(Boolean).join(' ')); setLoaded(true)
       if (fresh.current && !touched.current) setServerType({ type: lastServerType(value.library.profiles, value.bigQuery.profiles) })
     }).catch(reason => { if (alive.current) { setError(message(reason)); setLoaded(true) } })
     return () => {
@@ -656,7 +669,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     try {
       const result = await window.varia.discoverDatabases(options, { ...match ? { profileId: match.id } : {}, requestId })
       if (!alive.current || request !== dbRequest.current) return
-      if (!result.ok) { failed(result.error, result.details); if (result.passwordForgotten) passwordRejected(); return }
+      if (!result.ok) { failed(result.error, result.details); if (result.passwordForgotten) passwordRejected(); else if (result.credentialRejected) credentialQuarantined(); return }
       const values = result.value
       setDatabases(values); dbLoadedKey.current = key
       setDbNote(values.length ? `${values.length} databases available.` : 'No databases are visible to this login. You can still enter a database name.')
@@ -742,6 +755,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
       if (result.code === 'CANCELLED') { setNotice(kind === 'save' ? saveCancelledNotice : testCancelledNotice); return undefined }
       setError(result.error); setFailure({ error: result.error, code: result.code, details: result.details, server: labelled.server, options: labelled, checking: kind })
       if (result.passwordForgotten) passwordRejected()
+      else if (result.credentialRejected) credentialQuarantined(labelled)
     } catch (reason) { if (alive.current) { setError(message(reason)); setFailure(undefined) } }
     finally {
       // Only the check still running owns the lock: a stale one finishing must not unlock the form under it.
@@ -787,6 +801,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
     const value = await saveProfile(undefined, undefined, undefined, { labelled, rememberPassword, forgetPassword })
     if (!value || !alive.current) return value ? 'saved' : false
     if (value.passwordSaved) {
+      const binding = credentialBinding(labelled)
+      setRejectedBindings(current => { if (!current.has(binding)) return current; const next = new Set(current); next.delete(binding); return next })
       setOptions(current => ({ ...current, password: '' })); rememberEdited.current = false; setShowPassword(false)
       setNotice(!value.passwordReplaced ? 'Saved to History. The password is remembered.' : inUse ? 'Saved to History. The new password is remembered; Object Explorer connections that used the old one will need it entered when they next connect.' : 'Saved to History. The new password is remembered.')
       return inUse && value.passwordReplaced ? 'warned' : 'saved'
@@ -1178,6 +1194,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         connections.failAttempt(attempt, result.connectionFailure ?? 'unknown')
         setError(result.error); setFailure({ error: result.error, code: result.code, details: result.details, server: chosen.server, options: chosen })
         if (result.passwordForgotten) passwordRejected()
+        else if (result.credentialRejected) credentialQuarantined(labelled)
       }
     } catch (reason) { if (alive.current) { setError(message(reason)); setFailure(undefined) } }
     finally {
@@ -1249,7 +1266,8 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const advBadgeCount = isBigQuery ? bqAdvCount : sqlAdvCount
   const advSummaryText = isBigQuery ? bigQueryAdvancedSummary(shownCost) : advancedSummary(options.advanced)
   const passwordShown = usesPassword(options.authentication)
-  const hasSavedPassword = !options.password && !!match
+  const savedPasswordRejected = !!match && rejectedBindings.has(credentialBinding(options))
+  const hasSavedPassword = !options.password && !!match && !savedPasswordRejected
   const activeAdvancedError = isBigQuery ? bigQueryAdvancedError : sqlAdvancedError
   /** Name, Color and Environment edit the type shown. */
   const labelEdit = (patch: Partial<Pick<ConnectionOptions, 'displayName' | 'color' | 'environment'>>) => { if (isBigQuery) bigQueryUpdate(patch); else editDetails(patch) }
@@ -1478,12 +1496,13 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
                       <div className="property-row">
                         <label htmlFor="connect-password">Password</label>
                         <div className="property-input-action">
-                          <input className="ui-field" id="connect-password" type={showPassword && !!options.password ? 'text' : 'password'} autoComplete="off" disabled={locked} maxLength={1024} value={options.password ?? ''} {...match && !options.password ? { placeholder: '••••••••', 'aria-describedby': 'connect-password-saved' } : {}} onChange={event => { if (!event.target.value) setShowPassword(false); update({ password: event.target.value }) }} />
+                          <input className="ui-field" id="connect-password" type={showPassword && !!options.password ? 'text' : 'password'} autoComplete="off" disabled={locked} maxLength={1024} value={options.password ?? ''} {...hasSavedPassword ? { placeholder: '••••••••', 'aria-describedby': 'connect-password-saved' } : !options.password && savedPasswordRejected ? { 'aria-describedby': 'connect-password-rejected' } : {}} onChange={event => { if (!event.target.value) setShowPassword(false); update({ password: event.target.value }) }} />
                           {!!options.password && <button type="button" className="ui-button icon-button" data-control-variant="secondary" aria-label={showPassword ? 'Hide password' : 'Show password'} title={showPassword ? 'Hide password' : 'Show password'} disabled={locked} onClick={() => setShowPassword(current => !current)}><Icon name="eye" /></button>}
                         </div>
-                        {match && !options.password && <span id="connect-password-saved" className="visually-hidden">A saved password will be used. Type to replace it.</span>}
+                        {hasSavedPassword && <span id="connect-password-saved" className="visually-hidden">A saved password will be used. Type to replace it.</span>}
                       </div>
                       {hasSavedPassword && <div className="property-row"><span /><span className="connect-pw-saved"><Icon name="lock" />Password saved (leave empty to keep using)</span></div>}
+                      {!options.password && savedPasswordRejected && <div className="property-row"><span /><p className="field-note" data-tone="warning" id="connect-password-rejected">{rejectedNotice}</p></div>}
                       {options.password && rememberable && <div className="property-row"><span /><p className="field-note" id="connect-password-save-note">{!remember ? match && rememberEdited.current ? forgetsTyped : dropsPassword : passwordInUse(options) ? inUseNote : keepsPassword}</p></div>}
                       {!options.password && match && rememberable && !remember && rememberEdited.current && <div className="property-row"><span /><p className="field-note" id="connect-password-forget-note">Save or Connect forgets the saved password.</p></div>}
                       <div className="property-row"><span /><label className="checkbox-label"><input type="checkbox" checked={remember && rememberable} disabled={locked || !rememberable} {...storageNote ? { 'aria-describedby': 'connect-remember-note' } : {}} onChange={event => { rememberEdited.current = true; setRemember(event.target.checked) }} />Remember password</label></div>
