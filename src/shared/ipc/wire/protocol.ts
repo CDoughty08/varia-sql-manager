@@ -54,8 +54,10 @@ export const limits = {
   cell: { text: 65_535, document: 2_097_152, vector: 65_535, binary: 32_766 },
   maxResultSets: { min: 1, max: 1000, default: 10 },
   maxRows: 2_147_483_647,
-  /** `lateErrors`: error entries kept after the count or character cap, so the error that stopped a script is never lost. */
-  messages: { count: 1000, characters: 1_000_000, errorCharacters: 16_384, lateErrors: 20 },
+  /** `count`: max stored entries per run; `eventCount`: max entries per streaming messages EVENT frame (under eventBody);
+   *  `entryCharacters`: max UTF-16 code units in one entry; `characters`/`bytes`: total text and estimated wire-byte budgets
+   *  across stored entries; `lateErrors`: error entries kept after any cap so the error that stopped a script is never lost. */
+  messages: { count: 20_000, eventCount: 1_000, entryCharacters: 1_000_000, characters: 4_000_000, bytes: 4 * MiB, errorCharacters: 16_384, lateErrors: 20 },
   /** An error's `details`: the server that answered, and BACKEND_ERROR's exception types (ErrorDetailsLimits in C#). */
   errorDetails: { server: 256, exception: 512 },
   pending: { requests: 256, control: 32, stdinBytes: 32 * MiB },

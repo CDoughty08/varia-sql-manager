@@ -409,7 +409,7 @@ function OutputPane({ pane, tabId, query, connected, hint }: Props) {
           {showStrip && <MessagesStrip tabId={tabId} tab={tab} fits={stripFits} maxHeight={stripMax} />}
         </> : pane === 'plan' ? plans.length > 0 || livePlan ? visible.plan && <ResultPlans tabId={tabId} queryId={tab.queryId} plans={plans} visible={visible.plan} order={tab.summary?.planOrder} live={livePlan} />
           : <EmptyState className="output-empty" icon="execution-plan" detail="A plan appears here when the query returns one, as SET SHOWPLAN_XML ON and SET STATISTICS XML ON do." />
-          : <MessagesView tabId={tabId} tab={tab} />}
+          : <MessagesView tabId={tabId} tab={tab} visible={visible[pane]} />}
       </div>}
   </section>
 }

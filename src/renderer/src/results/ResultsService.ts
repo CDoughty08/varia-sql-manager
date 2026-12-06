@@ -1053,7 +1053,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
 
   addMessage(tabId: string, text: string, kind: 'info' | 'error' = 'info'): void {
     if (this.disposed) return
-    const entry: MessageEntry = { text: text.slice(0, wire.messages.characters), kind }
+    const entry: MessageEntry = { text: text.slice(0, wire.messages.entryCharacters), kind }
     let run = this.runs.get(tabId)
     if (!run) {
       this.begin(tabId, crypto.randomUUID())
@@ -1378,7 +1378,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       if (descriptor.residence !== 'remote') this.markCombinedStaleFor(run, [entry])
       this.settle(run, descriptor)
     }
-    const lines = summary.messages.map(entry => ({ ...entry, text: entry.text.slice(0, wire.messages.characters) }))
+    const lines = summary.messages.map(entry => ({ ...entry, text: entry.text.slice(0, wire.messages.entryCharacters) }))
     run.notes = [...run.notes, ...lines].slice(-resultLimits.messages)
     this.openStripFor(run, lines.filter(entry => entry.kind === 'error'))
     const said = lines.at(-1)?.text

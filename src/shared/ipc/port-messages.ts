@@ -228,7 +228,7 @@ export const distinctCloseResultSchema = z.object({ closed: z.number().int().min
 export type PortEndResult = ResultsPivotResult | ResultsCombineResult | ResultsDistinctResult | ResultsDistinctReadResult | ResultsDistinctTickResult | ResultsDistinctCloseResult | ResultsDiffResult | ResultsReadResult | ResultsCloseResult | ResultsRowBytesResult | ResultsViewResult | ResultsViewCloseResult | ResultsIdentifyResult | ResultsRowIdsResult | ResultsFindRowsResult | ResultsSearchResult | ResultsProfileResult | LiveEnd | LiveUpdateResult | ResultsDiffSeekResult
 
 const message = z.object({
-  text: z.string().max(limits.messages.characters), kind: z.enum(['info', 'server', 'print', 'error']),
+  text: z.string().max(limits.messages.entryCharacters), kind: z.enum(['info', 'server', 'print', 'error']),
   line: z.number().int().min(1).max(2_147_483_647).optional(),
   targetKey: z.string().min(1).max(64).optional(),
   dialect: z.enum(providerIds).optional()
@@ -261,7 +261,7 @@ export const queryEventSchema = z.discriminatedUnion('type', [
     type: z.literal('progress'), completedBatches: count, totalBatches: count, batchNumber: count, iteration: count,
     results: z.array(z.object({ resultId: u32, rowsRead: count, rowsStored: count, rowsAvailable: count, bytesStored: count, truncated: truncationSchema.optional() }).strict()).max(64)
   }).strict(),
-  z.object({ type: z.literal('messages'), messages: z.array(message).min(1).max(limits.messages.count) }).strict(),
+  z.object({ type: z.literal('messages'), messages: z.array(message).min(1).max(limits.messages.eventCount) }).strict(),
   // A BigQuery request's top-level job (QueryJobEvent): the job reference's bounds are the connection model's.
   z.object({
     type: z.literal('query.job'), jobId: z.string().min(1).max(1024), project: z.string().min(1).max(128), location: z.string().min(1).max(64).optional(),

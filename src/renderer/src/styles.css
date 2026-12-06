@@ -2001,6 +2001,28 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 }
 .messages { flex: 1; min-height: 0; overflow: auto; padding: 10px 20px; color: var(--varia-resultsMessages-foreground); }
 .messages:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
+.messages.messages-monaco { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
+.messages-editor-host { position: relative; flex: 1 1 0; min-height: 76px; min-width: 0; }
+.messages-strip .messages.messages-monaco { padding: 0; }
+.messages-strip .messages-editor-host { min-height: 44px; }
+.messages-monaco .monaco-editor,
+.messages-monaco .monaco-editor-background,
+.messages-monaco .monaco-editor .margin { background-color: var(--varia-panel-background); }
+.messages-monaco .monaco-editor .view-lines,
+.messages-monaco .monaco-editor .view-lines .mtk1 { color: var(--varia-resultsMessages-foreground); }
+.messages-monaco .monaco-editor .view-lines .messages-error-text { color: var(--varia-errorForeground); }
+.messages-monaco .messages-error-gutter { border-left: 2px solid var(--varia-errorForeground); margin-left: 6px; }
+.messages-monaco .monaco-editor .view-lines .messages-target-tag-inline { color: var(--varia-descriptionForeground); font-weight: 600; }
+.messages-monaco .monaco-editor .view-lines .messages-notice-text { color: var(--varia-warningForeground); font-style: italic; }
+.messages-monaco .monaco-editor .scroll-decoration { pointer-events: none; }
+.monaco-message-link-widget { pointer-events: auto; user-select: none; white-space: nowrap; margin-left: 10px; z-index: 10; display: inline-flex; align-items: center; }
+.monaco-message-source-link { height: 18px; padding: 0 6px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-pill); background: transparent; color: var(--varia-resultsGrid-linkForeground); font-family: var(--varia-font-ui); font-size: var(--varia-size-xs); line-height: 16px; cursor: pointer; }
+.monaco-message-source-link:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); border-color: var(--varia-resultsGrid-linkForeground); }
+.monaco-message-source-link:disabled { opacity: 0.45; cursor: not-allowed; }
+.monaco-message-source-link:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
+.messages-job-dock { flex: 0 1 auto; max-height: 62%; overflow: auto; padding: var(--varia-space-2) var(--varia-space-3); border-top: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); }
+.messages-job-dock > .bq-job-card:first-child { margin-top: 0; }
+.messages-job-dock[data-compact] { max-height: 55%; padding: var(--varia-space-1) var(--varia-space-3); }
 .messages .msg { margin: 0; font: var(--varia-size-sm)/1.7 var(--varia-font-mono); white-space: pre-wrap; overflow-wrap: anywhere; content-visibility: auto; contain-intrinsic-size: auto 20px; }
 .messages .msg.error, .output-toolbar .badge.error-count { color: var(--varia-errorForeground); }
 .message-entry { display: flex; align-items: flex-start; flex-wrap: wrap; gap: var(--varia-space-1) var(--varia-space-2); }
@@ -2071,7 +2093,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .bq-job-label-chip { display: inline-block; padding: 1px var(--varia-space-1); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); background: var(--varia-quickInputTitle-background); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
 
 @media (forced-colors: active) {
-  .bq-job-card, .bq-job-btn-outline, .bq-job-children-list, .bq-job-label-chip, .bq-job-pill { border-color: CanvasText; }
+  .bq-job-card, .bq-job-btn-outline, .bq-job-children-list, .bq-job-label-chip, .bq-job-pill, .monaco-message-source-link { border-color: CanvasText; }
   .bq-job-btn-primary:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
 }
 /* A batch has one canvas and one camera. Only the independent outline and properties can scroll. */

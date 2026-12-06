@@ -100,7 +100,7 @@ export const part = {
   /** An InlineError's sentence (the live region) and the note read with it. */
   inlineErrorMessage: '.inline-error-message',
   inlineErrorNote: '.inline-error-note',
-  errorMessage: '.msg.error',
+  errorMessage: '.messages-error-text, .msg.error',
   errorCount: '.error-count',
   resultItem: '.rs-item',
   /** A set's caption above its grid: Collapse and its name, its rows and columns, its batch, and Save Results As. */
@@ -603,10 +603,10 @@ export const readOnlyMark = scope => scope.getByRole('img', { name: 'Read-only',
 export const executingMark = scope => scope.getByRole('img', { name: 'Executing', exact: true })
 /** A tab's kind icon, drawn before its name and named by the kind: Transact-SQL, XML document, JSON document, Execution plan or Table Designer. */
 export const kindIcon = (tab, kind) => tab.getByRole('img', { name: kind, exact: true })
-export const editorTextbox = page => page.locator('.monaco-editor [role="textbox"]')
-export const editorText = page => page.locator('.monaco-editor .view-lines').innerText()
-/** A real Monaco editor view, excluding the detached hosts that carry its overflow widgets. */
-export const editorSurface = scope => scope.locator('.monaco-editor[role="code"]')
+export const editorTextbox = page => page.locator('.monaco-editor [role="textbox"]:not([data-messages-editor] *)')
+export const editorText = page => page.locator('.monaco-editor .view-lines:not([data-messages-editor] *)').innerText()
+/** A real Monaco editor view, excluding detached overflow widget hosts and the read-only Messages Monaco viewer. */
+export const editorSurface = scope => scope.locator('.monaco-editor[role="code"]:not([data-messages-editor] *)')
 export const editorOverflowHosts = scope => scope.locator('.editor-overflow-widgets')
 export const editorHover = (scope, contents) => scope.locator('.monaco-hover').filter({ hasText: contents })
 /** Rendered Monaco marker spans, including the SVG underline paint applied by Monaco's theme. */
@@ -779,9 +779,21 @@ export const primaryAction = view => view.locator(part.primaryAction)
 export const explorerFault = page => page.locator(part.explorerFault)
 export const copyOutcome = view => view.locator(part.inlineErrorStatus)
 export const messages = page => page.getByRole('log', { name: 'Messages', exact: true })
-/** Each message and tail line; an error's differs only in its colour. */
-export const messageLines = page => messages(page).locator('pre')
+/** Each visible message and tail line in Monaco (or DOM fallback); an error's differs in its colour. */
+export const messageLines = page => messages(page).locator('.view-line, pre')
 export const errorMessages = page => messages(page).locator(part.errorMessage)
+/** Visible red error text joined in visual order (Monaco splits long/wrapped lines across spans). */
+export const errorMessagesText = page => errorMessages(page).evaluateAll(items => {
+  const byLine = new Map()
+  for (const item of items) {
+    const line = item.closest('.view-line') ?? item
+    const top = Number.parseFloat(line.style?.top) || 0
+    const entry = byLine.get(line) ?? { top, text: '' }
+    entry.text += (item.textContent ?? '').replaceAll('\u00a0', ' ')
+    byLine.set(line, entry)
+  }
+  return [...byLine.values()].sort((a, b) => a.top - b.top).map(entry => entry.text).join('')
+})
 /**
  * CSS for the results grid of the result numbered so ("Result 2"): the grid whose accessible name starts with it
  * ("Result 2 of 3, 5 rows, …"). For code that runs in the page and cannot hold a locator. A result Varia made (a pivot, a

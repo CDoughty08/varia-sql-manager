@@ -1372,10 +1372,10 @@ statistics and the row-size bar use these; nothing re-reads SQL Server.
 ## Messages
 
 The summary's `messages` and the `messages` events carry `MessageEntry { text, kind: 'info' | 'print' | 'server' |
-'error', line?, targetKey?, dialect? }` (`line`: the absolute script line of an error in a submitted batch; `targetKey` and `dialect`: optional attribution on multi-server runs) in order, under the caps (1,000 entries, 1,000,000 characters); the summary is authoritative. Past the caps,
+'error', line?, targetKey?, dialect? }` (`line`: the absolute script line of an error in a submitted batch; `targetKey` and `dialect`: optional attribution on multi-server runs) in order, under the caps (20,000 entries, 4,000,000 characters, 1,000,000 characters per entry, and 4 MiB estimated wire bytes); the summary is authoritative. Past the caps,
 "Messages were truncated by the display limit; …" marks the cut, and up to 20 more error entries (each ≤ 16,384
 characters) are kept, so the error, cancel or timeout that stopped a script still shows. An event carries at most 1,000
-entries; a summary at most 1,028 (stored entries, late errors, up to 8 notes). A summary with an `error` but no error
+entries (under `eventBody`, 256 KiB); a summary at most 20,028 (stored entries, late errors, up to 8 notes). A summary with an `error` but no error
 entry gets one added by the renderer.
 
 - **Print:** PRINT (message number 0) and RAISERROR severity 0 – 10 (number 50000 or a user message above it). Shown like

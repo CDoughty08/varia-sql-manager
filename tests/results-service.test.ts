@@ -297,7 +297,11 @@ describe('results service', () => {
     const { client, service, flush, tab } = fixture()
     service.begin('t1', 'q1')
     for (let id = 1; id <= resultLimits.sets + 5; id++) client.emit('q1', { type: 'resultSet.opened', descriptor: descriptor(id, { index: id - 1 }) })
-    client.emit('q1', { type: 'messages', messages: Array.from({ length: 1500 }, (_, index) => ({ text: String(index), kind: 'info' as const })) })
+    const total = resultLimits.messages + 5
+    for (let at = 0; at < total; at += limits.messages.eventCount) {
+      const size = Math.min(limits.messages.eventCount, total - at)
+      client.emit('q1', { type: 'messages', messages: Array.from({ length: size }, (_, index) => ({ text: String(at + index), kind: 'info' as const })) })
+    }
     flush()
     expect(tab().sets).toHaveLength(resultLimits.sets)
     expect(tab()).toMatchObject({ messagesTruncated: true })

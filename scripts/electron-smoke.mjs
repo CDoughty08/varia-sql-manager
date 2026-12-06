@@ -7,9 +7,8 @@ import { parseCalls } from './fixtures/call-log.mjs'
 import { explorerLines, explorerRow, explorerTree } from './fixtures/explorer-tree.mjs'
 import {
   activeDocument, anyResultGrid, resultIdOf, backendReady, closeDocumentButton, connectDialogWindow, documentTab, documentTabs, editorStatus, editorText as editorTextOf, emptyState, emptyStateIcon, emptyStateTitle, errorMessages,
-  editorGroups, environmentPill, executingMark, explorerFooter, explorerToolbar, kindIcon, messages, openMenus, outputStatus, outputView, paneMenuButton, part, primaryAction, queryBar, queryBarButton, queryConnection, queryDatabase, queryPlanButton, queryPlanMenu, queryPlanOption, queryServer,
-  queryStatus, readOnlyMark, resultGrid, selectOpenDocument, statusChips, submitConnect, tabNameBox, toolbar, toolbarButton, unsavedMark, workspaceEmpty, expectEditorShown
-} from './fixtures/ui.mjs'
+  editorGroups, environmentPill, executingMark, explorerFooter, explorerToolbar, kindIcon, messageLines, messages, openMenus, outputStatus, outputView, paneMenuButton, part, primaryAction, queryBar, queryBarButton, queryConnection, queryDatabase, queryPlanButton, queryPlanMenu, queryPlanOption, queryServer,
+  queryStatus, readOnlyMark, resultGrid, selectOpenDocument, statusChips, submitConnect, tabNameBox, toolbar, toolbarButton, unsavedMark, workspaceEmpty, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
 import { pinStackedResults } from './fixtures/results-pane.mjs'
 
 await mkdir('artifacts', { recursive: true })
@@ -309,7 +308,7 @@ try {
   expect(await page.evaluate(() => ({ showMenu: typeof window.varia.showMenu, onMenuFocus: typeof window.varia.onMenuFocus }))).toEqual({ showMenu: 'undefined', onMenuFocus: 'undefined' })
   const editorText = () => editorTextOf(page)
   async function typeSql(sql) {
-    await page.locator('.monaco-editor [role="textbox"]').focus()
+    await editorTextbox(page).focus()
     await page.keyboard.press('Control+A')
     await page.keyboard.insertText(sql)
     await expect.poll(editorText).toContain(sql.replaceAll(' ', '\u00a0'))
@@ -340,7 +339,7 @@ try {
   const historyTab = await activeDocument(page).getAttribute('aria-label')
   await selectOpenDocument(page, 'SQLQuery1.sql')
   await selectOpenDocument(page, historyTab)
-  await page.locator('.monaco-editor [role="textbox"]').focus()
+  await editorTextbox(page).focus()
   await page.keyboard.press('Control+Z')
   await expect.poll(editorText).not.toBe(typed)
   await undoToClean()
@@ -373,11 +372,11 @@ try {
   await page.keyboard.press('ArrowRight')
   await expect(page.getByRole('menuitem', { name: 'Edit', exact: true })).toBeFocused()
   await page.keyboard.press('Escape')
-  await expect(page.locator('.monaco-editor [role="textbox"]')).toBeFocused()
+  await expect(editorTextbox(page)).toBeFocused()
   await nativeKey('F10')
   await expect(page.getByRole('menuitem', { name: 'File', exact: true })).toBeFocused()
   await page.keyboard.press('Escape')
-  await expect(page.locator('.monaco-editor [role="textbox"]')).toBeFocused()
+  await expect(editorTextbox(page)).toBeFocused()
   await page.keyboard.press('Alt+v')
   await expect(page.getByRole('menu', { name: 'View', exact: true })).toBeVisible()
   await page.keyboard.press('Alt+w')
@@ -387,13 +386,13 @@ try {
   await page.keyboard.press('Escape')
   await expect(page.getByRole('menuitem', { name: 'Window', exact: true })).toBeFocused()
   await page.keyboard.press('Escape')
-  await expect(page.locator('.monaco-editor [role="textbox"]')).toBeFocused()
+  await expect(editorTextbox(page)).toBeFocused()
   // A bare Alt tap focuses the menubar, as in Windows applications; Electron's own menu bar stays hidden.
   await page.keyboard.press('Alt')
   await expect(page.getByRole('menuitem', { name: 'File', exact: true })).toBeFocused()
   expect(await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMenuBarVisible())).toBe(false)
   await page.keyboard.press('Escape')
-  await expect(page.locator('.monaco-editor [role="textbox"]')).toBeFocused()
+  await expect(editorTextbox(page)).toBeFocused()
   await activeDocument(page).focus()
   await page.keyboard.press('Space')
   // The keyboard focus ring is a 1px inset outline: the strip would clip the default ring, and forced colors drop box shadows.
@@ -434,7 +433,7 @@ try {
   const copyPath = artifact('saved-as.sql')
   await dialogs({ savePath: copyPath })
   // Save As has no key on Windows and Linux, as in SSMS: Ctrl+Shift+S is Save All there, and nothing is unsaved.
-  await page.locator('.monaco-editor [role="textbox"]').focus()
+  await editorTextbox(page).focus()
   await page.keyboard.press('Control+Shift+S')
   await expect(documentTabs(page).getByRole('tab', { name: 'saved-as.sql', exact: true })).toHaveCount(0)
   await chooseMenu(page, 'File', 'Save As…')
@@ -692,7 +691,7 @@ try {
   await page.keyboard.press('Shift+End')
   await selectOpenDocument(page, tabB)
   await selectOpenDocument(page, tabA)
-  await page.locator('.monaco-editor [role="textbox"]').focus()
+  await editorTextbox(page).focus()
   await page.keyboard.press('F5')
   await expect.poll(async () => (await executions()).at(-1)?.params.sql).toBe('SELECT 20;')
   expect((await executions()).at(-1).params.startLine).toBe(3)
@@ -706,7 +705,7 @@ try {
   await writeFile(join(control, 'hold', 'query.session.close'), '')
   await queryServer(page).selectOption(idB)
   await expect.poll(sessionCloses).toBe(closesBefore + 1)
-  await page.locator('.monaco-editor [role="textbox"]').focus()
+  await editorTextbox(page).focus()
   await page.keyboard.press('F5')
   expect((await executions()).length).toBe(beforeRetarget)
   await rm(join(control, 'hold', 'query.session.close'))
@@ -720,13 +719,29 @@ try {
   await expect(messages(page)).toContainText('logical reads 2')
   await expect(messages(page)).toContainText('CPU time = 1 ms')
   // A run with errors stays on Results, with the Messages strip open under them: its error inline in red in SSMS's
-  // two-line form, then the line saying the next batch still ran, as in SSMS.
-  await expect(errorMessages(page)).toContainText('Msg 137, Level 15, State 2, Line 8')
-  await expect(errorMessages(page).locator('xpath=../following-sibling::*[1]')).toHaveText('Batch 2 raised an error; execution continued with the next batch.')
+  // two-line form; opening the full Messages tab shows every line (Monaco virtualizes off-screen lines in the short strip),
+  // including the line saying the next batch still ran, as in SSMS.
+  await expect(errorMessages(page).filter({ hasText: 'Msg 137, Level 15, State 2, Line 8' })).toHaveCount(1)
+  await expect(errorMessages(page).filter({ hasText: 'Must declare the scalar variable.' })).toHaveCount(1)
+  await outputView(page, /^Messages/).click()
+  await expect.poll(async () => messageLines(page).evaluateAll(items => items
+    .map(item => ({ top: Number.parseFloat(item.style.top) || 0, text: (item.textContent ?? '').replaceAll('\u00a0', ' ') }))
+    .sort((a, b) => a.top - b.top)
+    .map(item => item.text))).toEqual(expect.arrayContaining([
+      'Msg 137, Level 15, State 2, Line 8',
+      'Must declare the scalar variable.',
+      'Batch 2 raised an error; execution continued with the next batch.'
+    ]))
+  const orderedLines = await messageLines(page).evaluateAll(items => items
+    .map(item => ({ top: Number.parseFloat(item.style.top) || 0, text: (item.textContent ?? '').replaceAll('\u00a0', ' ') }))
+    .sort((a, b) => a.top - b.top)
+    .map(item => item.text))
+  expect(orderedLines[orderedLines.indexOf('Must declare the scalar variable.') + 1]).toBe('Batch 2 raised an error; execution continued with the next batch.')
   await expect(messages(page)).toContainText('third batch')
   await expect(outputStatus(page)).toContainText(/^Completed with errors · /)
   await expect(outputStatus(page)).toContainText('3/3 batches')
   await outputView(page, /^Results/).click()
+  await expect(outputView(page, /^Results/)).toBeFocused()
   await expect(anyResultGrid(page)).toContainText('42')
   // Choosing a server from the keyboard keeps focus on the list while the query's session ends, though every control of
   // the bar is locked until then.

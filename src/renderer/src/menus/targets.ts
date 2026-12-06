@@ -11,6 +11,7 @@ import { explorerNodeProvider } from '../../../shared/providers'
 import { onUnexpectedError } from '../core/errors'
 import type { CommandArgs } from '../core/types'
 import { gridAnchor, gridTarget } from '../grid/anchor'
+import { messagesEditorOf } from '../results/messages-editor-registry'
 import { turnableKinds } from '../results/ResultsService'
 
 /**
@@ -380,7 +381,8 @@ export function outputTarget(element: Element): OutputTarget | undefined {
   const bare = kind === 'grid' && view.hasAttribute('data-result-bare')
   const transposed = kind === 'grid' && view.getAttribute('data-orientation') === 'transposed'
   const inputsOpen = kind === 'grid' && view.getAttribute('data-comparison-inputs') === 'open'
-  return { kind: 'output', tabId, view: kind as OutputView, ...(kind === 'grid' ? { entry } : {}), selectedText: kind === 'grid' ? '' : selectedTextIn(view), element: view,
+  const messagesSelected = kind === 'messages' ? messagesEditorOf(view)?.selectedText() : undefined
+  return { kind: 'output', tabId, view: kind as OutputView, ...(kind === 'grid' ? { entry } : {}), selectedText: kind === 'grid' ? '' : (messagesSelected ?? selectedTextIn(view)), element: view,
     ...(column !== undefined ? { column } : {}), ...(row !== undefined ? { row } : {}), ...(result ? { result } : {}), ...(resultKind ? { resultKind } : {}), ...(transposed ? { transposed } : {}), ...(inputsOpen ? { inputsOpen } : {}), ...(partner ? { rowHasPartner: true } : {}), ...(bare ? { bare: true as const } : {}) }
 }
 
@@ -444,9 +446,11 @@ export class MenuTargetService {
     } catch (error) { onUnexpectedError(error); return undefined }
   }
 
-  private outputHit(element: Element): TargetHit | undefined {
+  private outputHit(element: Element): TargetHit | null | undefined {
     const output = outputTarget(element)
     if (!output) return undefined
+    if (output.view === 'messages' && element.closest(editorChrome)) return null
+    const messagesEditor = output.view === 'messages' ? messagesEditorOf(output.element) : undefined
     // Keyboard menus open below the grid's active cell, else its first cell.
     const anchor = output.view !== 'messages' ? gridAnchor(output.element) ?? output.element.querySelector('.rg-c.is-act') ?? output.element.querySelector('.rg-c') ?? undefined : undefined
     // Without a clicked column the menu is for the anchor's cell: its column, and its row with whether that row has a
@@ -455,7 +459,7 @@ export class MenuTargetService {
     const column = cell?.column, row = output.row === undefined ? cell?.row : undefined
     const target = column === undefined && row === undefined ? output
       : { ...output, ...(column !== undefined ? { column } : {}), ...(row !== undefined ? { row, ...(cell?.partner ? { rowHasPartner: true } : {}) } : {}) }
-    return { target, element: output.element, focus: output.element, ...(anchor ? { anchor } : {}) }
+    return { target, element: output.element, ...(messagesEditor ? { onFocus: () => messagesEditor.focus() } : { focus: output.element }), ...(anchor ? { anchor } : {}) }
   }
 
   private hit({ provider, focus: registeredFocus }: TargetRegistration, registered: Element, from: Element): TargetHit | null {

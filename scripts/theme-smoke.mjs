@@ -1,7 +1,7 @@
 import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { activeMenuItem, backendReady, dockShell, documentTabs, editorText as editorTextOf, openMenus, paneTab, part, searchBox, statusBar, themeNotice, toolbar, queryBarButton, queryDatabase, queryServer, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
+import { activeMenuItem, backendReady, dockShell, documentTabs, editorText as editorTextOf, openMenus, paneTab, part, searchBox, statusBar, themeNotice, toolbar, queryBarButton, queryDatabase, queryServer, toolbarButton, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
 import { glyphConditions, glyphSizes, glyphUse } from '../src/shared/theme/metrics.ts'
 
 await mkdir('artifacts', { recursive: true })
@@ -230,7 +230,7 @@ try {
   await page.keyboard.press('Escape')
   await expect(openMenus(page)).toHaveCount(0)
   // The find and hover widgets take their shadow from --vscode-shadow-lg, which standalone Monaco leaves undefined too.
-  await page.locator('.monaco-editor [role="textbox"]').focus()
+  await editorTextbox(page).focus()
   await page.keyboard.press('Control+F')
   const findWidget = page.locator('.monaco-editor .find-widget')
   await expect(findWidget).toHaveClass(/\bvisible\b/)
@@ -240,7 +240,7 @@ try {
   await expect(findWidget).not.toHaveClass(/\bvisible\b/)
   console.log('Theme checks: dock tab focus rings, the editor context menu border, and the find widget shadow use the theme colors.')
 
-  await page.locator('.monaco-editor [role="textbox"]').focus()
+  await editorTextbox(page).focus()
   await page.keyboard.press('Control+A')
   await page.keyboard.insertText(sql)
   // Monaco renders spaces as no-break spaces.

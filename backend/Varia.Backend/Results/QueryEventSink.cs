@@ -10,7 +10,9 @@ namespace Varia.Backend.Results;
 internal sealed class QueryEventSink : IDisposable
 {
     public const int MaxProgressResults = 64;
-    private const int FlushCharacters = 64 * 1024;
+    private const int FlushBytes = 64 * 1024;
+    /// <summary>Hard ceiling per droppable messages EVENT frame, safely under ProtocolLimits.EventBody (256 KiB).</summary>
+    internal const int MaxEventBytes = 192 * 1024;
     private const int IntervalMs = 100;
     // Ticks run more often than events may go out, so a report held back by the 100 ms spacing is not late by a whole period.
     private const int TickMs = 25;
@@ -20,7 +22,7 @@ internal sealed class QueryEventSink : IDisposable
     private readonly List<MessageEntry> messages = [];
     private readonly HashSet<uint> firstSeals = [];
     private readonly Timer? timer;
-    private int characters;
+    private int pendingBytes;
     private long lastProgress, lastFlush;
     private volatile bool dirty;
     private int ticking;
@@ -156,17 +158,21 @@ internal sealed class QueryEventSink : IDisposable
         }
     }
 
-    /// <summary>A message stored in the summary (QueryMessages enforces the caps).</summary>
+    /// <summary>A message stored in the summary (QueryMessages enforces the caps). Keeps every droppable EVENT frame
+    /// strictly inside MaxEventBytes (&lt; ProtocolLimits.EventBody) and MaxEventMessages.</summary>
     public void Message(MessageEntry entry)
     {
         if (emit is null) return;
+        var entryBytes = QueryMessages.EstimateWireBytes(entry);
+        // An entry larger than a droppable EVENT frame is delivered authoritatively in the final RESPONSE summary.
+        if (entryBytes > MaxEventBytes) return;
         lock (gate)
         {
             if (stopped) return;
+            if (messages.Count > 0 && (pendingBytes + entryBytes > FlushBytes || messages.Count >= QueryMessages.MaxEventMessages)) FlushMessages();
             messages.Add(entry);
-            characters += entry.Text.Length;
-            // Main accepts at most MaxMessages entries per event; the late errors past that cap go out in the next one.
-            if (characters >= FlushCharacters || messages.Count >= QueryMessages.MaxMessages) FlushMessages();
+            pendingBytes += entryBytes;
+            if (pendingBytes >= FlushBytes || messages.Count >= QueryMessages.MaxEventMessages) FlushMessages();
         }
     }
 
@@ -220,7 +226,7 @@ internal sealed class QueryEventSink : IDisposable
         lastFlush = Environment.TickCount64;
         Emit(new { Type = "messages", Messages = messages.ToArray() }, true);
         messages.Clear();
-        characters = 0;
+        pendingBytes = 0;
     }
 
     private void EmitProgress()

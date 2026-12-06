@@ -82,6 +82,7 @@ import { createHash } from 'node:crypto'
 import { access, appendFile, open, rename, rm, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 import { FrameKind, FrameParser, encodeFrame } from '../../src/shared/ipc/wire/frames.ts'
+import { limits } from '../../src/shared/ipc/wire/protocol.ts'
 import { decodeControl, encodeControl } from '../../src/shared/ipc/wire/msgpack.ts'
 import { decodePage, encodePage } from '../../src/shared/ipc/wire/pages.ts'
 import { copyText, exportText, isHidden, validTurn } from '../../src/shared/results/text-writer.ts'
@@ -1392,13 +1393,15 @@ async function runDirective(id, params, directive) {
     const messages = [
       ...Array.from({ length: directive.messages }, (_, i) => print(`Message ${i + 1}`)),
       ...Array.from({ length: directive.errors }, (_, i) => ({ text: `Msg 50000, Level 16, State 1, Line ${i + 1}\nFake error ${i + 1}.`, kind: 'error' }))
-    ].slice(0, 1000)
+    ].slice(0, limits.messages.count)
     if (params.discardResults && discarded.length) {
       const rows = discarded.reduce((sum, set) => sum + set.rows, 0)
       messages.push(info(`Discard results after execution is on: ${discarded.length} result ${discarded.length === 1 ? 'set' : 'sets'} (${rows} ${rows === 1 ? 'row' : 'rows'}) ${discarded.length === 1 ? 'was' : 'were'} read and not kept.`))
     }
     if (status === 'cancelled') messages.push({ text: 'The script was cancelled. Remaining batches were not executed.', kind: 'error' })
-    if (messages.length) write(FrameKind.EVENT, id, 0, { type: 'messages', messages })
+    for (let at = 0; at < messages.length; at += limits.messages.eventCount) {
+      write(FrameKind.EVENT, id, 0, { type: 'messages', messages: messages.slice(at, at + limits.messages.eventCount) })
+    }
     while (directive.hold && !cancelledQueries.has(queryId) && await controlled(join('hold', 'query.execute'))) await sleep(25)
     if (status === 'completed' && cancelledQueries.has(queryId)) status = 'cancelled'
     // Its one batch ran to its end, so errors leave the run completed with errors, as SqlService reports one.

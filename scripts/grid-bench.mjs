@@ -8,7 +8,7 @@ import { connectLive, liveColumns, liveRow, liveRowsSql } from './fixtures/live-
 import { stopIfLowMemory } from './fixtures/memory-load.mjs'
 import { enlargeOutput, pinStackedResults } from './fixtures/results-pane.mjs'
 import { within } from './fixtures/smoke.mjs'
-import { backendReady, cellPreview, connectDialogWindow, documentTabs, gridCell, gridCellSelector, gridPart, jobNotice, matching, outputPane, outputStatus, part, resultGrid, resultGridSelector, statusBar, submitConnect, toolbarButton, transposedCell, transposedGridSelector, transposedName } from './fixtures/ui.mjs'
+import { backendReady, cellPreview, connectDialogWindow, documentTabs, gridCell, gridCellSelector, gridPart, jobNotice, matching, outputPane, outputStatus, part, resultGrid, resultGridSelector, statusBar, submitConnect, toolbarButton, transposedCell, transposedGridSelector, transposedName, editorTextbox } from './fixtures/ui.mjs'
 import { xvfbArgs } from './fixtures/xvfb.mjs'
 
 // End-to-end results grid benchmarks (npm run bench:grid): the built app in test mode at 1600 × 1000 (or the screen, if
@@ -50,7 +50,7 @@ const random = (seed => () => {
   return ((t ^ t >>> 14) >>> 0) / 4294967296
 })(20261010)
 
-const textbox = () => page.locator('.monaco-editor [role="textbox"]')
+const textbox = () => editorTextbox(page)
 const status = () => outputStatus(page)
 const grid = (name = 'Result 1') => resultGrid(page, name)
 const cell = (row, column) => gridCell(grid(), row, column)
