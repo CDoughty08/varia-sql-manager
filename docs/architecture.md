@@ -57,8 +57,12 @@ only when a summary line stops being true.
     use and keeps only as `safeStorage` ciphertext in `search-index-key.json` (atomic, 0600; a file that does not parse,
     or a ciphertext the key store no longer opens, is quarantined and a new key made: `src/main/search-index-key.ts`).
     Only main holds the key. Each backend gets it in memory, in the sensitive main-only `explorer.indexStore.configure`
-    (`IndexStoreConfig`, `src/main/backend/index-store.ts`), with the store's folder (`SearchIndex` directly under the
-    user-data directory; the backend refuses a folder of any other name) and its disk limit. No renderer sees the key,
+    (`IndexStoreConfig`, `src/main/backend/index-store.ts`), with the store's folder (`SearchIndex` under the
+    per-machine OS cache root when using the default user-data directory — `%LOCALAPPDATA%\Varia\SearchIndex` on
+    Windows, `~/Library/Caches/Varia/SearchIndex` on macOS, `$XDG_CACHE_HOME/varia/SearchIndex` or
+    `~/.cache/varia/SearchIndex` on Linux — or directly under the user-data directory whenever `userData` is overridden;
+    the backend refuses a folder of any other name, while `search-index-key.json` stays in `userData` and any unlocked
+    legacy `userData/SearchIndex` is cleaned up on first run) and its disk limit. No renderer sees the key,
     its ciphertext or the folder: the page learns only the store's mode and figures (`explorer.index.memory`'s `store`),
     whether a key store exists, and a clear's three counts, each through a strict schema. No usable key store (judged as
     for Remember password) means no key and nothing saved, unless `objectExplorer.search.saveUnencrypted` opts in to

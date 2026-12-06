@@ -35,6 +35,10 @@
 
 - **Cross-platform guidance in SQL Server Agent:** Replaced Windows-only SSMS instructions across SQL Server Agent job steps, mail checks, schedules, and Agent Properties with cross-platform T-SQL and query window guidance.
 
+#### Search Objects
+
+- **Saved search index moved to OS cache and safer multi-database indexing:** Production Search Objects disk caches now live in the per-machine OS cache folder (`%LOCALAPPDATA%\Varia\SearchIndex`, `~/Library/Caches/Varia/SearchIndex`, or `$XDG_CACHE_HOME/varia/SearchIndex` / `~/.cache/varia/SearchIndex`) rather than roaming profile directories (keeping `search-index-key.json` in `userData`, preserving custom `--user-data-dir` isolation, and safely cleaning up any unlocked legacy folder). Bulk SQL Server indexing now skips `AUTO_CLOSE` and `SINGLE_USER` databases cleanly (keeping `RESTRICTED_USER` accessible to DBAs, with manual per-database Refresh still indexing skipped databases), and whole-server freshness checks prioritize hit and active-tab databases and cap due-by-age checks at 20 databases per cycle while advancing fairly across passes. Literal definition searches also scan compressed UTF-8 definitions directly without UTF-16 transcoding.
+
 ### Fixes
 
 #### Workbench

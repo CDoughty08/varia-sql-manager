@@ -1,4 +1,6 @@
-import { join } from 'node:path'
+import { execFile } from 'node:child_process'
+import { lstat, open, readdir, rmdir, unlink } from 'node:fs/promises'
+import { join, posix, win32 } from 'node:path'
 import type { BackendMethods, BackendState } from '../../shared/contracts'
 import { objectSearchLimits } from '../../shared/explorer/search.ts'
 import type { SearchIndexKey } from '../search-index-key'
@@ -6,8 +8,193 @@ import { indexStoreConfigureSchema } from '../validation'
 
 type ConfigureParams = BackendMethods['explorer.indexStore.configure']['params']
 
-/** The saved index's folder: always this name directly under the user-data directory, which the backend checks again. */
-export const indexStoreFolder = (userData: string): string => join(userData, objectSearchLimits.store.folder)
+export interface IndexStoreFolderOptions {
+  /** Electron's default user-data path (join(app.getPath('appData'), app.getName())). */
+  readonly defaultUserData: string
+  readonly platform: NodeJS.Platform
+  readonly env: NodeJS.ProcessEnv
+  readonly homeDir: string
+  /** True when the user explicitly passed --user-data-dir on the command line. */
+  readonly customUserDataDir?: boolean
+}
+
+const samePath = (a: string, b: string, platform: NodeJS.Platform): boolean => {
+  const pathApi = platform === 'win32' ? win32 : posix
+  const left = pathApi.resolve(a), right = pathApi.resolve(b)
+  return platform === 'linux' ? left === right : left.toLowerCase() === right.toLowerCase()
+}
+
+/**
+ * The saved index's folder: always named `SearchIndex` (which the backend checks again).
+ * In production on the default user-data profile, it lives under the per-machine OS cache root
+ * (`%LOCALAPPDATA%\Varia\SearchIndex`, `~/Library/Caches/Varia/SearchIndex`, or
+ * `$XDG_CACHE_HOME/varia/SearchIndex` / `~/.cache/varia/SearchIndex`) so multi-GiB rebuildable
+ * SQLite caches stay out of roaming profiles and backups. Whenever `userData` is overridden
+ * (tests, smoke profiles, custom `--user-data-dir`), or when no options are provided, it stays
+ * directly under `userData`.
+ */
+export function indexStoreFolder(userData: string, options?: IndexStoreFolderOptions): string {
+  const folderName = objectSearchLimits.store.folder
+  if (!options) return join(userData, folderName)
+  const pathApi = options.platform === 'win32' ? win32 : posix
+  if (options.customUserDataDir || !samePath(userData, options.defaultUserData, options.platform)) return pathApi.join(userData, folderName)
+  const home = options.homeDir.trim()
+  if (options.platform === 'win32') {
+    const localAppData = options.env.LOCALAPPDATA?.trim()
+    if (localAppData && pathApi.isAbsolute(localAppData)) return pathApi.join(pathApi.resolve(localAppData), 'Varia', folderName)
+    if (home && pathApi.isAbsolute(home)) return pathApi.join(pathApi.resolve(home), 'AppData', 'Local', 'Varia', folderName)
+    return pathApi.join(userData, folderName)
+  }
+  if (options.platform === 'darwin') {
+    if (home && pathApi.isAbsolute(home)) return pathApi.join(pathApi.resolve(home), 'Library', 'Caches', 'Varia', folderName)
+    return pathApi.join(userData, folderName)
+  }
+  const xdgCache = options.env.XDG_CACHE_HOME?.trim()
+  if (xdgCache && pathApi.isAbsolute(xdgCache)) return pathApi.join(pathApi.resolve(xdgCache), 'varia', folderName)
+  if (home && pathApi.isAbsolute(home)) return pathApi.join(pathApi.resolve(home), '.cache', 'varia', folderName)
+  return pathApi.join(userData, folderName)
+}
+
+export type LegacyIndexStoreCleanup = 'same-folder' | 'absent' | 'locked' | 'skipped' | 'removed' | 'partial'
+
+export interface LegacyCleanupOptions {
+  readonly platform?: NodeJS.Platform
+  /** Test seam replacing the OS lock probe on `store.lock`. Returns true when the lock is held. */
+  readonly probeLock?: (lockPath: string) => Promise<boolean>
+}
+
+const lockFileName = 'store.lock'
+const dbFilePattern = /^(?:index-(?:0|[1-9][0-9]{0,8})|damaged-index)\.db$/
+const sidecarFilePattern = /^(?:index-(?:0|[1-9][0-9]{0,8})|damaged-index)\.db(?:-wal|-shm|-journal)$/
+const legacyDevPattern = /^(?:[0-9a-f]{32}-[0-9a-f]{32}\.vidx(?:\.[0-9a-f]{16}\.tmp)?|RF[0-9A-Fa-f]{0,16}\.TMP)$/i
+
+const isBusyError = (error: unknown): boolean => {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code
+  return code === 'EBUSY' || code === 'EPERM' || code === 'EACCES'
+}
+
+const probeOpenReadWrite = async (lockPath: string): Promise<boolean> => {
+  try {
+    const handle = await open(lockPath, 'r+')
+    await handle.close()
+    return false
+  } catch (error) {
+    return (error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT'
+  }
+}
+
+const probeLinuxFlock = (lockPath: string): Promise<boolean> => new Promise(resolve => {
+  execFile('flock', ['-n', '--', lockPath, 'true'], { timeout: 2000 }, error => {
+    if (!error) return resolve(false)
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return void probeOpenReadWrite(lockPath).then(resolve, () => resolve(true))
+    resolve(true)
+  })
+})
+
+const defaultProbeLock = (platform: NodeJS.Platform) => (lockPath: string): Promise<boolean> =>
+  platform === 'linux' ? probeLinuxFlock(lockPath) : probeOpenReadWrite(lockPath)
+
+/**
+ * Safely removes the legacy `userData/SearchIndex` directory on first run after moving the default store to the
+ * per-machine OS cache root. Never touches the active folder, never follows or deletes symlinks/reparse points,
+ * never deletes unknown user files, and aborts without deleting anything when `store.lock` or a database file
+ * is locked/in-use. Never throws.
+ */
+export async function cleanupLegacyIndexStore(userData: string, activeFolder: string, options?: LegacyCleanupOptions): Promise<LegacyIndexStoreCleanup> {
+  const platform = options?.platform ?? process.platform
+  const legacyFolder = join(userData, objectSearchLimits.store.folder)
+  if (samePath(legacyFolder, activeFolder, platform)) return 'same-folder'
+  try {
+    let dirStat
+    try { dirStat = await lstat(legacyFolder) } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code
+      return code === 'ENOENT' || code === 'ENOTDIR' ? 'absent' : 'skipped'
+    }
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return 'skipped'
+
+    const lockPath = join(legacyFolder, lockFileName)
+    let hasLock = false
+    try {
+      const lockStat = await lstat(lockPath)
+      if (lockStat.isSymbolicLink() || !lockStat.isFile()) return 'skipped'
+      hasLock = true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') return 'skipped'
+    }
+    if (hasLock) {
+      const probe = options?.probeLock ?? defaultProbeLock(platform)
+      if (await probe(lockPath)) return 'locked'
+    }
+
+    const entries = await readdir(legacyFolder)
+    const databases: string[] = []
+    const sidecars: string[] = []
+    const legacyDev: string[] = []
+    let hasForeign = false
+    for (const name of entries) {
+      if (name === lockFileName) continue
+      const entryPath = join(legacyFolder, name)
+      let entryStat
+      try { entryStat = await lstat(entryPath) } catch (error) {
+        if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') continue
+        hasForeign = true
+        continue
+      }
+      if (entryStat.isSymbolicLink() || !entryStat.isFile()) { hasForeign = true; continue }
+      if (dbFilePattern.test(name)) databases.push(name)
+      else if (sidecarFilePattern.test(name)) sidecars.push(name)
+      else if (legacyDevPattern.test(name)) legacyDev.push(name)
+      else hasForeign = true
+    }
+
+    // Delete database files before their sidecars so a locked database keeps its -wal/-shm intact.
+    const blockedDbs = new Set<string>()
+    let anyBusy = false
+    let anyFailed = false
+    for (const name of databases) {
+      try { await unlink(join(legacyFolder, name)) } catch (error) {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code
+        if (code === 'ENOENT') continue
+        blockedDbs.add(name)
+        if (isBusyError(error)) anyBusy = true
+        else anyFailed = true
+      }
+    }
+    for (const name of sidecars) {
+      const ownerDb = name.replace(/(?:-wal|-shm|-journal)$/, '')
+      if (blockedDbs.has(ownerDb)) continue
+      try { await unlink(join(legacyFolder, name)) } catch (error) {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code
+        if (code === 'ENOENT') continue
+        if (isBusyError(error)) anyBusy = true
+        else anyFailed = true
+      }
+    }
+    for (const name of legacyDev) {
+      try { await unlink(join(legacyFolder, name)) } catch (error) {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code
+        if (code === 'ENOENT') continue
+        if (isBusyError(error)) anyBusy = true
+        else anyFailed = true
+      }
+    }
+    if (anyBusy) return 'locked'
+    if (anyFailed || hasForeign) return 'partial'
+    if (hasLock) {
+      try { await unlink(lockPath) } catch (error) {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code
+        if (code !== 'ENOENT') return isBusyError(error) ? 'locked' : 'partial'
+      }
+    }
+    try { await rmdir(legacyFolder) } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code
+      if (code !== 'ENOENT') return isBusyError(error) ? 'locked' : 'partial'
+    }
+    return 'removed'
+  } catch {
+    return 'skipped'
+  }
+}
 
 export const indexStoreSettingKeys = ['objectExplorer.search.saveIndex', 'objectExplorer.search.diskLimitMiB', 'objectExplorer.search.saveUnencrypted'] as const
 

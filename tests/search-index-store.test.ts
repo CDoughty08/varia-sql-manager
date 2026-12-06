@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, posix, resolve, win32 } from 'node:path'
 import type { BackendMethods, BackendState } from '../src/shared/contracts'
-import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings, type IndexStoreSettings } from '../src/main/backend/index-store'
+import { cleanupLegacyIndexStore, IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings, type IndexStoreSettings } from '../src/main/backend/index-store'
 import { SearchIndexKeyStore, searchIndexKeyBytes, searchIndexKeyFile, type SearchIndexKey } from '../src/main/search-index-key'
 import { lockedCipher, safeStorageCipher, testCipher, type SafeStorageApi, type SecretCipher } from '../src/main/secret-cipher'
 import { indexStoreClearedSchema, indexStoreConfigureSchema, requestSchemas, secretStorageStateSchema, validateRequest } from '../src/main/validation'
@@ -544,5 +544,131 @@ describe('the saved index\'s inputs and what the renderer may see', () => {
     for (const bad of [{ mode: 'plain' }, { files: -1 }, { bytes: 1.5 }, { limitBytes: '1' }]) expect(indexStoreStatusSchema.safeParse({ ...store, ...bad }).success).toBe(false)
     // Results' event has no store.
     expect(memoryEventSchema.safeParse({ type: 'results.memory', usedBytes: 1, globalBytes: 2, seq: 1, store }).success).toBe(false)
+  })
+})
+
+describe('per-machine OS cache folder and legacy SearchIndex cleanup', () => {
+  it('places default production SearchIndex in the per-machine OS cache root on Windows, macOS, and Linux', () => {
+    // Windows default userData -> %LOCALAPPDATA%\Varia\SearchIndex
+    expect(indexStoreFolder('C:\\Users\\Alice\\AppData\\Roaming\\Varia SQL Manager', {
+      defaultUserData: 'c:\\users\\alice\\appdata\\roaming\\varia sql manager\\',
+      platform: 'win32',
+      env: { LOCALAPPDATA: 'C:\\Users\\Alice\\AppData\\Local' },
+      homeDir: 'C:\\Users\\Alice'
+    })).toBe(win32.join('C:\\Users\\Alice\\AppData\\Local', 'Varia', 'SearchIndex'))
+    // Windows fallback when LOCALAPPDATA is unset or relative
+    expect(indexStoreFolder('C:\\Users\\Alice\\AppData\\Roaming\\Varia SQL Manager', {
+      defaultUserData: 'C:\\Users\\Alice\\AppData\\Roaming\\Varia SQL Manager',
+      platform: 'win32',
+      env: { LOCALAPPDATA: 'relative\\path' },
+      homeDir: 'C:\\Users\\Alice'
+    })).toBe(win32.join('C:\\Users\\Alice', 'AppData', 'Local', 'Varia', 'SearchIndex'))
+
+    // macOS default userData -> ~/Library/Caches/Varia/SearchIndex
+    expect(indexStoreFolder('/Users/alice/Library/Application Support/Varia SQL Manager', {
+      defaultUserData: '/Users/Alice/Library/Application Support/Varia SQL Manager',
+      platform: 'darwin',
+      env: {},
+      homeDir: '/Users/alice'
+    })).toBe(posix.join('/Users/alice', 'Library', 'Caches', 'Varia', 'SearchIndex'))
+
+    // Linux default userData -> $XDG_CACHE_HOME/varia/SearchIndex when absolute, else ~/.cache/varia/SearchIndex
+    expect(indexStoreFolder('/home/alice/.config/Varia SQL Manager', {
+      defaultUserData: '/home/alice/.config/Varia SQL Manager',
+      platform: 'linux',
+      env: { XDG_CACHE_HOME: '/var/cache/alice' },
+      homeDir: '/home/alice'
+    })).toBe(posix.join('/var/cache/alice', 'varia', 'SearchIndex'))
+    expect(indexStoreFolder('/home/alice/.config/Varia SQL Manager', {
+      defaultUserData: '/home/alice/.config/Varia SQL Manager',
+      platform: 'linux',
+      env: { XDG_CACHE_HOME: 'relative/cache' },
+      homeDir: '/home/alice'
+    })).toBe(posix.join('/home/alice', '.cache', 'varia', 'SearchIndex'))
+    expect(indexStoreFolder('/home/alice/.config/Varia SQL Manager', {
+      defaultUserData: '/home/alice/.config/Varia SQL Manager',
+      platform: 'linux',
+      env: {},
+      homeDir: '/home/alice'
+    })).toBe(posix.join('/home/alice', '.cache', 'varia', 'SearchIndex'))
+  })
+
+  it('preserves join(userData, SearchIndex) whenever userData is overridden (tests, smoke, custom --user-data-dir)', () => {
+    expect(indexStoreFolder('C:\\Temp\\varia-smoke-1', {
+      defaultUserData: 'C:\\Users\\Alice\\AppData\\Roaming\\Varia SQL Manager',
+      platform: 'win32',
+      env: { LOCALAPPDATA: 'C:\\Users\\Alice\\AppData\\Local' },
+      homeDir: 'C:\\Users\\Alice'
+    })).toBe(win32.join('C:\\Temp\\varia-smoke-1', 'SearchIndex'))
+    expect(indexStoreFolder('C:\\Users\\Alice\\AppData\\Roaming\\Varia SQL Manager', {
+      defaultUserData: 'C:\\Users\\Alice\\AppData\\Roaming\\Varia SQL Manager',
+      platform: 'win32',
+      env: { LOCALAPPDATA: 'C:\\Users\\Alice\\AppData\\Local' },
+      homeDir: 'C:\\Users\\Alice',
+      customUserDataDir: true
+    })).toBe(win32.join('C:\\Users\\Alice\\AppData\\Roaming\\Varia SQL Manager', 'SearchIndex'))
+    expect(indexStoreFolder('/tmp/varia-smoke-2', {
+      defaultUserData: '/Users/alice/Library/Application Support/Varia SQL Manager',
+      platform: 'darwin',
+      env: {},
+      homeDir: '/Users/alice'
+    })).toBe(posix.join('/tmp/varia-smoke-2', 'SearchIndex'))
+    // Linux path comparison is case-sensitive.
+    expect(indexStoreFolder('/home/Alice/.config/Varia SQL Manager', {
+      defaultUserData: '/home/alice/.config/Varia SQL Manager',
+      platform: 'linux',
+      env: {},
+      homeDir: '/home/alice'
+    })).toBe(posix.join('/home/Alice/.config/Varia SQL Manager', 'SearchIndex'))
+  })
+
+  it('keeps search-index-key.json in userData and cleans up legacy userData/SearchIndex only when safe and unlocked', async () => {
+    const main = readFileSync(join('src', 'main', 'index.ts'), 'utf8')
+    expect(main).toContain("const searchIndexKeys = new SearchIndexKeyStore(join(app.getPath('userData'), searchIndexKeyFile), secretCipher)")
+    expect(main).toContain("void cleanupLegacyIndexStore(app.getPath('userData'), storeFolder)")
+
+    const userData = await folder()
+    const cacheRoot = await folder()
+    const activeFolder = join(cacheRoot, 'SearchIndex')
+    const legacyFolder = join(userData, 'SearchIndex')
+
+    // Overridden userData (same folder) is never touched.
+    await mkdir(legacyFolder, { recursive: true })
+    await writeFile(join(legacyFolder, 'index-0.db'), 'data')
+    expect(await cleanupLegacyIndexStore(userData, legacyFolder)).toBe('same-folder')
+    expect(await readdir(legacyFolder)).toEqual(['index-0.db'])
+
+    // Locked legacy store is left completely untouched.
+    await writeFile(join(legacyFolder, 'store.lock'), '')
+    await writeFile(join(legacyFolder, 'index-0.db-wal'), 'wal')
+    expect(await cleanupLegacyIndexStore(userData, activeFolder, { probeLock: async () => true })).toBe('locked')
+    expect((await readdir(legacyFolder)).sort()).toEqual(['index-0.db', 'index-0.db-wal', 'store.lock'])
+
+    // Unknown user files inside legacy SearchIndex are preserved while known store files are cleaned.
+    await writeFile(join(legacyFolder, 'user-notes.txt'), 'keep me')
+    await writeFile(join(legacyFolder, 'damaged-index.db'), 'dmg')
+    await writeFile(join(legacyFolder, 'RF1234AB.TMP'), 'tmp')
+    expect(await cleanupLegacyIndexStore(userData, activeFolder, { probeLock: async () => false })).toBe('partial')
+    expect((await readdir(legacyFolder)).sort()).toEqual(['store.lock', 'user-notes.txt'])
+
+    // When only known store files remain, cleanup removes them and the empty legacy folder.
+    await rm(join(legacyFolder, 'user-notes.txt'))
+    await writeFile(join(legacyFolder, 'index-1.db'), 'db')
+    await writeFile(join(legacyFolder, 'index-1.db-shm'), 'shm')
+    await writeFile(join(legacyFolder, 'index-1.db-journal'), 'jrn')
+    expect(await cleanupLegacyIndexStore(userData, activeFolder, { probeLock: async () => false })).toBe('removed')
+    expect(await cleanupLegacyIndexStore(userData, activeFolder, { probeLock: async () => false })).toBe('absent')
+
+    // Symlinked legacy folder is never followed or removed.
+    const realTarget = await folder()
+    await writeFile(join(realTarget, 'index-0.db'), 'outside')
+    try {
+      await symlink(realTarget, legacyFolder, process.platform === 'win32' ? 'junction' : 'dir')
+      expect(await cleanupLegacyIndexStore(userData, activeFolder, { probeLock: async () => false })).toBe('skipped')
+      expect(await readdir(realTarget)).toEqual(['index-0.db'])
+    } catch (error) {
+      // Unprivileged Windows environments without Developer Mode may refuse symlink/junction creation.
+      if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error
+    }
   })
 })

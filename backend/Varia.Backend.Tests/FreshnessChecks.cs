@@ -39,13 +39,17 @@ internal static class FreshnessChecks
         await DetailsRead(check);
         await Sweep(check);
         await CutUnitRetryRoomChecksAsync(check);
+        await ExcludedDatabasesAsync(check);
+        await SqlDuePrioritizationAndCapAsync(check);
     }
 
     internal sealed class ProfileHost : IObjectSearchHost
     {
+        public IReadOnlyList<string> Priority { get; set; } = [];
         public ServerProfile Profile(string connectionId) => new(17, null, 3, null, false, true, true, 16);
         public Microsoft.Data.SqlClient.SqlConnection Connection(string connectionId, string? database) => throw new NotSupportedException();
         public Task OpenAsync(Microsoft.Data.SqlClient.SqlConnection connection, CancellationToken token) => throw new NotSupportedException();
+        public IReadOnlyList<string> PriorityDatabases(string connectionId) => Priority;
     }
 
     private sealed class Clock(DateTime now)
@@ -1168,5 +1172,177 @@ internal static class FreshnessChecks
             check(search.Budget.Used == 0, $"cut-unit retry-room check drains budget to 0 (Used={search.Budget.Used})");
         }
         finally { try { Directory.Delete(dir, recursive: true); } catch { } }
+    }
+
+    // ---- be-search-index-1: AUTO_CLOSE / SINGLE_USER bulk exclusion with clean skips and manual refresh ----
+
+    private static async Task ExcludedDatabasesAsync(Action<bool, string> check)
+    {
+        var clock = new Clock(Start);
+        var host = new ProfileHost();
+        using var search = new ObjectSearchService(host) { UtcNow = () => clock.Now };
+        var id = Guid.NewGuid().ToString("D");
+
+        var bulkNames = new List<string> { "RestrictedDb", "Sales" };
+        var excluded = new List<ObjectSearchService.ExcludedDatabase>
+        {
+            new("AutoCloseDb", AutoClose: true, SingleUser: false),
+            new("BothDb", AutoClose: true, SingleUser: true),
+            new("SingleUserDb", AutoClose: false, SingleUser: true)
+        };
+        var readCalls = new System.Collections.Concurrent.ConcurrentQueue<string>();
+
+        search.SqlListDatabasesForChecks = (_, _) => Task.FromResult(new List<string>(bulkNames));
+        search.SqlListExcludedForChecks = (_, _) => Task.FromResult(new List<ObjectSearchService.ExcludedDatabase>(excluded));
+        search.SqlDatabaseReaderForChecks = (_, db, _, _, _, _) =>
+        {
+            readCalls.Enqueue(db);
+            return Task.FromResult<DatabaseIndex?>(Read(db, clock.Now));
+        };
+
+        // 1. Full build indexes bulk-listed databases (including RESTRICTED_USER) and reports AUTO_CLOSE / SINGLE_USER as skipped without opening them.
+        var built = await search.IndexAsync(new(id, Guid.NewGuid().ToString("D")), CancellationToken.None);
+        var readSet = readCalls.ToHashSet(StringComparer.Ordinal);
+        check(built.Status.State == "ready" && built.Status.Indexed == 2 && readSet.SetEquals(["RestrictedDb", "Sales"])
+            && !readSet.Contains("AutoCloseDb") && !readSet.Contains("SingleUserDb") && !readSet.Contains("BothDb"),
+            $"bulk build indexes normal and RESTRICTED_USER databases without opening AUTO_CLOSE or SINGLE_USER databases (reads={string.Join(",", readSet)})");
+        check(built.Status.Skipped.Select(s => (s.Database, s.Code)).SequenceEqual([
+                ("AutoCloseDb", ObjectSearchService.AutoCloseSkipCode),
+                ("BothDb", ObjectSearchService.SingleUserSkipCode),
+                ("SingleUserDb", ObjectSearchService.SingleUserSkipCode)
+            ]) && built.Status.Skipped.Single(s => s.Database == "BothDb").Message.Contains("AUTO_CLOSE", StringComparison.Ordinal),
+            "bulk build reports excluded AUTO_CLOSE and SINGLE_USER databases cleanly in listing order");
+        var lookup = search.Lookup(id);
+        check(lookup?.Database("AutoCloseDb") is { State: LookupState.Skipped, Skip.Code: ObjectSearchService.AutoCloseSkipCode }
+            && lookup.Database("SingleUserDb") is { State: LookupState.Skipped, Skip.Code: ObjectSearchService.SingleUserSkipCode }
+            && lookup.Database("RestrictedDb") is { State: LookupState.Ready or LookupState.Partial, Held: not null, Skip: null },
+            "editor lookup sees excluded databases as Skipped with their reason and RESTRICTED_USER as held without skip");
+
+        // 2. Manual single-database Refresh (exact and case-insensitive) indexes an excluded database and clears its skip.
+        readCalls.Clear();
+        var refreshedAuto = await search.IndexAsync(new(id, Guid.NewGuid().ToString("D"), Stale: true, Database: "AutoCloseDb"), CancellationToken.None);
+        var refreshedSingle = await search.IndexAsync(new(id, Guid.NewGuid().ToString("D"), Stale: true, Database: "SINGLEUSERDB"), CancellationToken.None);
+        check(readCalls.ToHashSet(StringComparer.Ordinal).SetEquals(["AutoCloseDb", "SingleUserDb"])
+            && refreshedSingle.Status.Skipped.Select(s => s.Database).SequenceEqual(["BothDb"])
+            && Find(search, id, "AutoCloseDb_orders").Total == 1
+            && Find(search, id, "SingleUserDb_orders").Total == 1,
+            "manual single-database Refresh indexes AUTO_CLOSE and SINGLE_USER databases, clears their skips, and makes them searchable");
+
+        // 3. Whole-server searches after SqlCheckAfter never mark excluded databases due by age, and checks on other DBs keep manually-refreshed excluded DBs held.
+        _ = Find(search, id, "orders"); // Seed clocks.
+        clock.Now += ObjectSearchService.SqlCheckAfter;
+        _ = Find(search, id, "orders");
+        var dueAfterAge = search.DueOf(id);
+        check(!dueAfterAge.Contains("AutoCloseDb") && !dueAfterAge.Contains("SingleUserDb") && dueAfterAge.Contains("Sales"),
+            $"age-based whole-server search never marks excluded databases due ({string.Join(",", dueAfterAge)})");
+        readCalls.Clear();
+        var ageCheck = await search.IndexAsync(new(id, Guid.NewGuid().ToString("D"), Stale: true), CancellationToken.None);
+        check(!readCalls.Contains("AutoCloseDb") && !readCalls.Contains("SingleUserDb")
+            && search.IndexOf(id)?.Get("AutoCloseDb") is not null && search.IndexOf(id)?.Get("SingleUserDb") is not null
+            && ageCheck.Status.Skipped.Select(s => s.Database).SequenceEqual(["BothDb"]),
+            "stale check of other databases keeps manually-refreshed excluded databases held without re-opening or re-skipping them");
+
+        // 4. Transition: BothDb becomes normal (MULTI_USER + AUTO_CLOSE OFF) -> next check picks it up automatically and clears its skip; a dropped excluded DB loses its skip.
+        bulkNames.Add("BothDb");
+        excluded.RemoveAll(e => e.Name == "BothDb");
+        excluded.Add(new("TempExcluded", AutoClose: true, SingleUser: false));
+        search.MarkSqlStale(id, "Sales");
+        readCalls.Clear();
+        var afterRestore = await search.IndexAsync(new(id, Guid.NewGuid().ToString("D"), Stale: true), CancellationToken.None);
+        check(readCalls.Contains("BothDb") && search.IndexOf(id)?.Get("BothDb") is not null
+            && afterRestore.Status.Skipped.Select(s => s.Database).SequenceEqual(["TempExcluded"]),
+            "a database that leaves AUTO_CLOSE/SINGLE_USER is automatically indexed on the next check and loses its skip");
+
+        excluded.RemoveAll(e => e.Name == "TempExcluded");
+        search.MarkSqlStale(id, "Sales");
+        var afterDrop = await search.IndexAsync(new(id, Guid.NewGuid().ToString("D"), Stale: true), CancellationToken.None);
+        check(afterDrop.Status.Skipped.Count == 0 && search.Lookup(id)?.Database("TempExcluded") is { State: LookupState.Absent },
+            "a dropped excluded database has its skip and lookup ledger entry removed on the next check");
+    }
+
+    // ---- be-search-index-3: prioritized and capped due-by-age SQL freshness checks with fair advancement ----
+
+    private static async Task SqlDuePrioritizationAndCapAsync(Action<bool, string> check)
+    {
+        var clock = new Clock(Start);
+        var host = new ProfileHost();
+        using var search = new ObjectSearchService(host) { UtcNow = () => clock.Now, SqlDueCheckCap = 4 };
+        var id = Guid.NewGuid().ToString("D");
+
+        var allNames = Enumerable.Range(0, 12).Select(i => $"Db{i:D2}").ToList();
+        var checkedOrder = new List<string>();
+        var checkedGate = new object();
+        search.SqlListDatabasesForChecks = (_, _) => Task.FromResult(new List<string>(allNames));
+        search.SqlDatabaseReaderForChecks = (_, db, _, _, _, _) =>
+        {
+            lock (checkedGate) checkedOrder.Add(db);
+            return Task.FromResult<DatabaseIndex?>(Read(db, clock.Now));
+        };
+
+        var built = await search.IndexAsync(new(id, Guid.NewGuid().ToString("D")), CancellationToken.None);
+        check(built.Status.Indexed == 12 && search.DueOf(id).Count == 0, "prioritized-cap setup builds all 12 databases");
+
+        // Advance past 15-minute threshold: Db07 matches the search query (hit), Db09 is the active query tab (priority).
+        clock.Now += ObjectSearchService.SqlCheckAfter;
+        host.Priority = ["Db09"];
+        var hitSearch = Find(search, id, "Db07_orders");
+        var pass1Due = search.DueOf(id);
+        check(hitSearch.Total == 1 && pass1Due.Count == 4 && hitSearch.Index.Stale == 4
+            && pass1Due.Contains("Db07") && pass1Due.Contains("Db09") && pass1Due.Contains("Db00") && pass1Due.Contains("Db01"),
+            $"whole-server search prioritizes hit (Db07) and active tab (Db09) first and caps due-by-age at 4 ({string.Join(",", pass1Due)})");
+
+        // Repeated searches (keystroke burst) while pass 1 is still pending must not expand Due past the cap.
+        for (var i = 0; i < 5; i++)
+            _ = Find(search, id, "orders");
+        check(search.DueOf(id).Count == 4, $"repeated searches while due batch is pending keep Due capped at 4 (count={search.DueOf(id).Count})");
+
+        // Run CheckSqlAsync for pass 1: checks the 4 due DBs (hit & active first) and clears them from Due.
+        checkedOrder.Clear();
+        _ = await search.IndexAsync(new(id, Guid.NewGuid().ToString("D"), Stale: true), CancellationToken.None);
+        check(checkedOrder.Count == 4 && checkedOrder.ToHashSet(StringComparer.Ordinal).SetEquals(["Db07", "Db09", "Db00", "Db01"]) && search.DueOf(id).Count == 0,
+            $"pass 1 check verifies the 4 prioritized databases ({string.Join(",", checkedOrder)})");
+
+        // Pass 2 (1 second later): deferred databases kept their old Tried clock, so the next 4 advance fairly!
+        clock.Now += TimeSpan.FromSeconds(1);
+        host.Priority = [];
+        _ = Find(search, id, "orders");
+        var pass2Due = search.DueOf(id);
+        check(pass2Due.Count == 4 && pass2Due.ToHashSet(StringComparer.Ordinal).SetEquals(["Db02", "Db03", "Db04", "Db05"]),
+            $"pass 2 advances fairly to the next 4 stalest databases ({string.Join(",", pass2Due)})");
+        checkedOrder.Clear();
+        _ = await search.IndexAsync(new(id, Guid.NewGuid().ToString("D"), Stale: true), CancellationToken.None);
+        check(checkedOrder.ToHashSet(StringComparer.Ordinal).SetEquals(["Db02", "Db03", "Db04", "Db05"]),
+            $"pass 2 check verifies Db02..Db05 ({string.Join(",", checkedOrder)})");
+
+        // Pass 3 (1 second later): picks the final 4 databases so all 12 are covered across 3 passes.
+        clock.Now += TimeSpan.FromSeconds(1);
+        _ = Find(search, id, "orders");
+        var pass3Due = search.DueOf(id);
+        check(pass3Due.Count == 4 && pass3Due.ToHashSet(StringComparer.Ordinal).SetEquals(["Db06", "Db08", "Db10", "Db11"]),
+            $"pass 3 advances fairly to the remaining 4 databases ({string.Join(",", pass3Due)})");
+        checkedOrder.Clear();
+        _ = await search.IndexAsync(new(id, Guid.NewGuid().ToString("D"), Stale: true), CancellationToken.None);
+        check(checkedOrder.ToHashSet(StringComparer.Ordinal).SetEquals(["Db06", "Db08", "Db10", "Db11"]) && search.DueOf(id).Count == 0,
+            $"pass 3 check verifies remaining 4 databases ({string.Join(",", checkedOrder)})");
+
+        // DDL marks and single-database searches are never capped; CheckSqlAsync also caps accumulated single-DB Due marks.
+        clock.Now += ObjectSearchService.SqlCheckAfter;
+        for (var i = 0; i < 6; i++)
+            _ = Find(search, id, "orders", database: $"Db{i:D2}");
+        check(search.DueOf(id).Count == 6, $"single-database searches mark each queried database without hitting the whole-server cap (due={search.DueOf(id).Count})");
+        // Add 2 DDL marks on top of the 6 due databases: DDL marks must all run + at most 4 due-only DBs in one check pass.
+        search.MarkSqlStale(id, "Db10");
+        search.MarkSqlStale(id, "Db11");
+        host.Priority = ["Db05"];
+        checkedOrder.Clear();
+        _ = await search.IndexAsync(new(id, Guid.NewGuid().ToString("D"), Stale: true), CancellationToken.None);
+        check(checkedOrder.Contains("Db10") && checkedOrder.Contains("Db11") && checkedOrder.Contains("Db05")
+            && checkedOrder.Count == 6 && search.DueOf(id).Count == 2,
+            $"CheckSqlAsync runs all DDL marks uncapped plus up to cap (4) prioritized due-by-age DBs and leaves overflow in Due ({string.Join(",", checkedOrder)}; remaining={string.Join(",", search.DueOf(id))})");
+
+        // Explicit CheckAll refresh is never capped.
+        checkedOrder.Clear();
+        _ = await search.IndexAsync(new(id, Guid.NewGuid().ToString("D"), Stale: true, CheckAll: true), CancellationToken.None);
+        check(checkedOrder.Count == 12, $"explicit CheckAll refresh checks all 12 databases uncapped (checked={checkedOrder.Count})");
     }
 }

@@ -23,6 +23,7 @@ internal static class SearchPackedChecks
         Searches(check);
         Stops(check);
         Matching(check);
+        Utf8FastPath(check);
         Previews(check);
     }
 
@@ -516,5 +517,113 @@ internal static class SearchPackedChecks
             }
         }
         check(differ.Count == 0, "the span matcher finds the same first match from every start as the string calls it replaced: " + string.Join(", ", differ.Take(10)));
+    }
+
+    /// <summary>Direct UTF-8 byte-level matching fast-path on packed definitions: skips UTF-8 to UTF-16 transcoding for ASCII/ordinal
+    /// literal queries while keeping exact match offsets, whole-word boundaries (including non-ASCII BMP letters, BMP punctuation, and
+    /// supplementary surrogate pairs), budget/Unpacked accounting, sourceReached, and candidate-heap parity with UTF-16.</summary>
+    private static void Utf8FastPath(Action<bool, string> check)
+    {
+        // Fast-path eligibility classification.
+        check(SearchMatcher.Create("needle", false, false, false, TimeSpan.FromSeconds(2)).Matcher!.CanMatchUtf8(true)
+            && SearchMatcher.Create("needle", true, false, false, TimeSpan.FromSeconds(2)).Matcher!.CanMatchUtf8(false)
+            && SearchMatcher.Create("Café 😀", true, false, false, TimeSpan.FromSeconds(2)).Matcher!.CanMatchUtf8(false)
+            && !SearchMatcher.Create("Café", false, false, false, TimeSpan.FromSeconds(2)).Matcher!.CanMatchUtf8(true)
+            && !SearchMatcher.Create("Café", false, false, false, TimeSpan.FromSeconds(2)).Matcher!.CanMatchUtf8(false)
+            && !SearchMatcher.Create("ne?dle", false, false, false, TimeSpan.FromSeconds(2)).Matcher!.CanMatchUtf8(true)
+            && !SearchMatcher.Create("needle", false, false, true, TimeSpan.FromSeconds(2)).Matcher!.CanMatchUtf8(true),
+            "UTF-8 fast-path activates for ASCII/ordinal literal matchers and leaves case-insensitive non-ASCII, wildcards, and regex on UTF-16");
+
+        // Zero-transcode proof: scanning non-matching packed definitions never touches scratch.Chars, yet still accounts scratch.Unpacked.
+        var pureAscii = new string('x', 600) + " SELECT dbo.Orders FROM Sales " + new string('y', 600);
+        var packedAscii = PackedText.TryPack(pureAscii)!;
+        var mixedUtf8 = Module("usp_Utf8Fast", 40);
+        var packedMixed = PackedText.TryPack(mixedUtf8)!;
+        foreach (var (text, cs, ww) in new[] { ("missing_token", false, false), ("MISSING_TOKEN", true, false), ("z", false, false), ("ab", false, true), ("Café_Missing", true, false) })
+        {
+            var matcher = SearchMatcher.Create(text, cs, ww, false, TimeSpan.FromSeconds(2)).Matcher!;
+            var scratch = new PackedText.Scratch();
+            var matched1 = IndexSearch.FindDefinition(packedAscii, matcher, scratch, out var idx1, out var len1);
+            var matched2 = IndexSearch.FindDefinition(packedMixed, matcher, scratch, out var idx2, out var len2);
+            check(!matched1 && !matched2 && idx1 == -1 && idx2 == -1 && len1 == 0 && len2 == 0
+                && scratch.CharsCapacity == 0 && scratch.Unpacked == packedAscii.Length + packedMixed.Length,
+                $"UTF-8 fast-path skips UTF-16 transcoding on misses while preserving Unpacked accounting ({text}, cs={cs}, ww={ww}, charsCap={scratch.CharsCapacity})");
+        }
+
+        // Exhaustive equivalence across ASCII, non-ASCII BMP, supplementary surrogate pairs, SIMD 16/32-byte chunk boundaries, and Whole Word edge cases.
+        var boundaryBuilder = new StringBuilder();
+        boundaryBuilder.Append("0123456789abcdef"); // 16 bytes
+        boundaryBuilder.Append("FRIEND END END "); // overlapping whole-word retry
+        boundaryBuilder.Append("éToken Tokené —Token— 😀Token😀 \uD835\uDC00Token\uD835\uDC00 "); // BMP letter, BMP punctuation, emoji, supplementary letter
+        boundaryBuilder.Append("Café 😀 Ünïcode K ſ alpha_beta @id #id $id id ");
+        // Pad past MinChars with matches at offsets spanning 16/32/64 byte SIMD vector boundaries.
+        for (var i = 0; i < 40; i++)
+        {
+            boundaryBuilder.Append(new string(' ', i % 33));
+            boundaryBuilder.Append("pad").Append(i).Append(" marker_").Append(i).Append(" X");
+            if (i == 17) boundaryBuilder.Append(" ZZZ_BOUNDARY_HIT ");
+            if (i == 31) boundaryBuilder.Append(" Café 😀 Exact ");
+        }
+        var boundaryText = boundaryBuilder.ToString();
+        var packedBoundary = PackedText.TryPack(boundaryText)!;
+        check(packedBoundary.ByteLength > packedBoundary.Length && packedBoundary.Length >= PackedText.MinChars,
+            "boundary equivalence fixture is packed with multi-byte UTF-8 and surrogate pairs");
+
+        (string Text, bool Case, bool WholeWord)[] cases =
+        [
+            ("a", false, false), ("a", true, false), ("_", false, false), ("$", false, true),
+            ("id", false, false), ("id", false, true), ("ID", true, true), ("ab", false, false),
+            ("END END", false, true), ("end end", false, true), ("END END", true, true),
+            ("token", false, true), ("Token", true, true), ("TOKEN", false, false),
+            ("zzz_boundary_hit", false, false), ("ZZZ_BOUNDARY_HIT", true, true),
+            ("Café 😀 Exact", true, false), ("Café 😀 Exact", true, true),
+            ("k", false, false), ("s", false, false), ("marker_39", false, true), ("marker_39", true, true),
+            ("not_present_at_all", false, false), ("not_present_at_all", true, true)
+        ];
+        var eqDiffs = new List<string>();
+        var scratchEq = new PackedText.Scratch();
+        foreach (var (needle, cs, ww) in cases)
+        {
+            var matcher = SearchMatcher.Create(needle, cs, ww, false, TimeSpan.FromSeconds(2)).Matcher!;
+            var fastHit = IndexSearch.FindDefinition(packedBoundary, matcher, scratchEq, out var fastAt, out var fastLen);
+            var refHit = matcher.Find(boundaryText.AsSpan(), 0, out var refAt, out var refLen);
+            if (fastHit != refHit || fastAt != refAt || fastLen != refLen)
+                eqDiffs.Add($"{needle}(cs={cs},ww={ww}): fast=({fastHit},{fastAt},{fastLen}) ref=({refHit},{refAt},{refLen})");
+        }
+        // Also test every single byte offset 0..64 for SIMD alignment edge cases.
+        for (var offset = 0; offset <= 64; offset++)
+        {
+            var doc = new string(' ', offset) + "HIT_ME" + new string(' ', 600 - offset);
+            var packedDoc = PackedText.TryPack(doc)!;
+            var matcher = SearchMatcher.Create("hit_me", false, true, false, TimeSpan.FromSeconds(2)).Matcher!;
+            var fastHit = IndexSearch.FindDefinition(packedDoc, matcher, scratchEq, out var fastAt, out var fastLen);
+            var refHit = matcher.Find(doc.AsSpan(), 0, out var refAt, out var refLen);
+            if (fastHit != refHit || fastAt != refAt || fastLen != refLen || fastAt != offset)
+                eqDiffs.Add($"align@{offset}: fast=({fastHit},{fastAt},{fastLen}) ref=({refHit},{refAt},{refLen})");
+        }
+        check(eqDiffs.Count == 0, "UTF-8 fast-path matches UTF-16 Find exactly across Unicode boundaries, Whole Word, and SIMD offsets: " + string.Join("; ", eqDiffs.Take(8)));
+
+        // End-to-end IndexSearch.Run parity on candidate-heap truncation, budget expiry, and HotSearchReport.sourceReached.
+        var (packedIdx, stringIdx) = Indexes();
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var tinyHeapLimits = new ObjectIndexLimits { SearchBudget = TimeSpan.FromMinutes(1), Candidates = 2 };
+        var mHeap = SearchMatcher.Create("needle", false, false, false, TimeSpan.FromSeconds(2)).Matcher!;
+        var qHeap = new SearchQuery("needle", false, false, false, false, true, null, null, 200);
+        var rPacked = new HotSearchReport();
+        var rString = new HotSearchReport();
+        var resPacked = IndexSearch.Run(packedIdx, qHeap, mHeap, tinyHeapLimits, Ready, CancellationToken.None, report: rPacked);
+        var resString = IndexSearch.Run(stringIdx, qHeap, mHeap, tinyHeapLimits, Ready, CancellationToken.None, report: rString);
+        check(JsonSerializer.Serialize(resPacked.Hits, options) == JsonSerializer.Serialize(resString.Hits, options)
+            && resPacked.Total == resString.Total && resPacked.Partial == resString.Partial
+            && rPacked.Units.Select(u => u.HotScannedEntries).SequenceEqual(rString.Units.Select(u => u.HotScannedEntries)),
+            "UTF-8 fast-path preserves exact candidate-heap truncation and HotSearchReport sourceReached parity");
+
+        var expiredLimits = new ObjectIndexLimits { SearchBudget = TimeSpan.Zero };
+        var rExpPacked = new HotSearchReport();
+        var rExpString = new HotSearchReport();
+        var expPacked = IndexSearch.Run(packedIdx, qHeap, mHeap, expiredLimits, Ready, CancellationToken.None, report: rExpPacked);
+        var expString = IndexSearch.Run(stringIdx, qHeap, mHeap, expiredLimits, Ready, CancellationToken.None, report: rExpString);
+        check(expPacked.Partial == expString.Partial && rExpPacked.BudgetExpired == rExpString.BudgetExpired,
+            "UTF-8 fast-path preserves budget-expiry parity with UTF-16");
     }
 }

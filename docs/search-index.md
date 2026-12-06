@@ -526,8 +526,12 @@ meanwhile. Every other credit move goes through the admission rule. The Memory p
 ## Storage: one SQLite database
 
 The saved index is one SQLite database per store, written by one backend at a time. It keeps to the `SearchIndex`
-folder, the key in main, the no-key-store rule and the unencrypted setting. The 30-day rule goes by the later of last
-use and last save, and skips held units (Use and the sweep).
+folder (in production under the per-machine OS cache root — `%LOCALAPPDATA%\Varia\SearchIndex` on Windows,
+`~/Library/Caches/Varia/SearchIndex` on macOS, `$XDG_CACHE_HOME/varia/SearchIndex` or `~/.cache/varia/SearchIndex` on
+Linux — and directly under `userData` whenever `userData` is overridden for tests, smoke runs, or custom
+`--user-data-dir`, while `search-index-key.json` stays in `userData` and any unlocked legacy `userData/SearchIndex`
+store is cleaned up on first run), the key in main, the no-key-store rule and the unencrypted setting. The 30-day rule
+goes by the later of last use and last save, and skips held units (Use and the sweep).
 
 - **The dependency.** `Microsoft.Data.Sqlite.Core` with `SQLitePCLRaw.bundle_e_sqlite3`, which ships a native
   `e_sqlite3`. SQLite is public domain and the Microsoft packages are MIT and Apache-2.0; the project's own no-license

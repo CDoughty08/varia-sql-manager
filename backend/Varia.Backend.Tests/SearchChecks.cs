@@ -60,8 +60,14 @@ internal static class SearchChecks
             && !ObjectSearchSql.Server(false, true).Contains("server_principals", StringComparison.Ordinal) && ObjectSearchSql.Server(false, true).Contains("FROM sys.databases", StringComparison.Ordinal),
             "the server batch lists the databases everywhere, and server objects only where Object Explorer serves their folders");
         check(ObjectSearchSql.ModuleCall.Contains("QUOTENAME(@db)", StringComparison.Ordinal), "the object index reaches a database only through QUOTENAME");
-        check(ObjectSearchSql.Databases.Contains("HAS_DBACCESS", StringComparison.Ordinal) && ObjectSearchSql.Databases.Contains("d.state = 0", StringComparison.Ordinal),
-            "the object index lists only online databases the login may open");
+        check(ObjectSearchSql.Databases.Contains("HAS_DBACCESS", StringComparison.Ordinal) && ObjectSearchSql.Databases.Contains("d.state = 0", StringComparison.Ordinal)
+            && ObjectSearchSql.Databases.Contains("d.is_auto_close_on = 0", StringComparison.Ordinal) && ObjectSearchSql.Databases.Contains("d.user_access <> 1", StringComparison.Ordinal)
+            && !ObjectSearchSql.Databases.Contains("d.user_access = 0", StringComparison.Ordinal)
+            && ObjectSearchSql.Databases.Contains("CASE WHEN d.is_auto_close_on = 0 AND d.user_access <> 1 THEN HAS_DBACCESS(d.name) ELSE 0 END = 1", StringComparison.Ordinal),
+            "the object index lists only online non-AUTO_CLOSE, non-SINGLE_USER databases (keeping RESTRICTED_USER) and guards HAS_DBACCESS with CASE");
+        check(ObjectSearchSql.ExcludedDatabases.Contains("d.is_auto_close_on = 1 OR d.user_access = 1", StringComparison.Ordinal)
+            && !ObjectSearchSql.ExcludedDatabases.Contains("HAS_DBACCESS", StringComparison.Ordinal),
+            "the excluded database listing reports online AUTO_CLOSE and SINGLE_USER databases without calling HAS_DBACCESS");
         check(!Batch(true).Contains("is_ms_shipped = 0", StringComparison.Ordinal) && !Batch(true).Contains("ep.major_id IS NULL", StringComparison.Ordinal)
             && Batch(true).Contains("FROM sys.objects AS o", StringComparison.Ordinal),
             "a database's batch lists every object of its own catalog, Microsoft-shipped and diagram support ones too");

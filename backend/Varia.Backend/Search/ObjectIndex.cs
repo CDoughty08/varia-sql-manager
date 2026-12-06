@@ -1,5 +1,12 @@
+using System.Buffers;
 using System.Diagnostics;
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Text;
 using System.Text.RegularExpressions;
+using System.Text.Unicode;
 
 namespace Varia.Backend.Search;
 
@@ -1944,6 +1951,8 @@ internal sealed class ConnectionIndex(IndexBudget budget, ResourceCatalog? resou
 /// either side.</summary>
 internal sealed class SearchMatcher
 {
+    private static readonly bool[] AsciiWord = BuildAsciiWord();
+
     private readonly string text;
     private readonly StringComparison comparison;
     private readonly Regex? regex;
@@ -1955,6 +1964,15 @@ internal sealed class SearchMatcher
     /// <summary>For a plain search, the longest run of its text without a dot or wildcard: a name the search can match with a
     /// dot must contain it, which spares building the qualified name of every object that cannot.</summary>
     private readonly string hint;
+    /// <summary>Direct UTF-8 byte needle for literal searches (exact UTF-8 bytes when Ordinal, ASCII-lowercased when OrdinalIgnoreCase).</summary>
+    private readonly byte[]? utf8Needle;
+    /// <summary>When true, <see cref="utf8Needle"/> is exact only on pure-ASCII UTF-8 inputs (an ASCII letter in the needle has a non-ASCII case partner).</summary>
+    private readonly bool utf8AsciiOnly;
+    private readonly int utf8Anchor1;
+    private readonly int utf8Anchor2;
+    private readonly byte utf8FirstLow;
+    private readonly byte utf8FirstUp;
+    private readonly bool utf8FirstAlpha;
 
     /// <summary>Whether the matcher requires a padded boundary buffer (<see cref="Prepare(ReadOnlySpan{char}, Span{char})"/>).</summary>
     internal bool NeedsBounded => bounded;
@@ -1962,6 +1980,8 @@ internal sealed class SearchMatcher
     internal bool CaseSensitive => comparison == StringComparison.Ordinal;
     internal bool WholeWord => wholeWord;
     internal bool IsRegex => regex is not null && !plain;
+    /// <summary>Whether this matcher can scan UTF-8 bytes directly without UTF-16 transcoding (for pure-ASCII or any UTF-8 input).</summary>
+    internal bool CanMatchUtf8(bool isPureAscii) => utf8Needle is not null && (!utf8AsciiOnly || isPureAscii);
     private readonly bool plain;
 
     private SearchMatcher(string text, bool caseSensitive, bool wholeWord, Regex? regex, bool plain, bool bounded = false)
@@ -1973,6 +1993,40 @@ internal sealed class SearchMatcher
         this.wholeWord = wholeWord;
         this.regex = regex;
         this.bounded = bounded;
+        if (regex is null && text.Length > 0)
+        {
+            if (caseSensitive)
+            {
+                var buf = new byte[Encoding.UTF8.GetMaxByteCount(text.Length)];
+                if (Utf8.FromUtf16(text, buf, out _, out var written, replaceInvalidSequences: false) == OperationStatus.Done)
+                    utf8Needle = buf.AsSpan(0, written).ToArray();
+            }
+            else
+            {
+                var allAscii = true;
+                var hasNonAsciiPartner = false;
+                for (var i = 0; i < text.Length; i++)
+                {
+                    var c = text[i];
+                    if (c >= 0x80) { allAscii = false; break; }
+                    if (ColdSearchPreFilter.HasNonAsciiCasePartner(c, regex: false)) hasNonAsciiPartner = true;
+                }
+                if (allAscii)
+                {
+                    var lower = new byte[text.Length];
+                    for (var i = 0; i < text.Length; i++)
+                    {
+                        var b = (byte)text[i];
+                        lower[i] = b is >= (byte)'A' and <= (byte)'Z' ? (byte)(b | 0x20) : b;
+                    }
+                    utf8Needle = lower;
+                    utf8AsciiOnly = hasNonAsciiPartner;
+                    (utf8FirstLow, utf8FirstUp) = CasePair(lower[0]);
+                    utf8FirstAlpha = (uint)(lower[0] - 'a') <= ('z' - 'a');
+                    if (lower.Length >= 2) (utf8Anchor1, utf8Anchor2) = PickAnchors(lower);
+                }
+            }
+        }
     }
 
     /// <summary>The matcher, or the reason the pattern cannot be one (a syntax error, or a construct NonBacktracking lacks).</summary>
@@ -2166,6 +2220,236 @@ internal sealed class SearchMatcher
         length > 0 && (index == 0 || !Word(value[index - 1])) && (index + length >= value.Length || !Word(value[index + length]));
 
     internal static bool Word(char value) => char.IsLetterOrDigit(value) || value is '_' or '@' or '#' or '$';
+
+    private static bool[] BuildAsciiWord()
+    {
+        var table = new bool[128];
+        for (var b = 0; b < 128; b++) table[b] = Word((char)b);
+        return table;
+    }
+
+    /// <summary>Direct UTF-8 byte-level literal match at or after <paramref name="byteStart"/> on well-formed UTF-8 bytes
+    /// (zero UTF-16 transcoding). Returns the exact byte offset of the first match and the matched UTF-16 char length.</summary>
+    internal bool FindUtf8(ReadOnlySpan<byte> utf8, int byteStart, out int byteIndex, out int charLength)
+    {
+        if (utf8Needle is not { Length: > 0 } needle || (uint)byteStart > (uint)utf8.Length)
+        {
+            (byteIndex, charLength) = (-1, 0);
+            return false;
+        }
+        if (comparison == StringComparison.Ordinal)
+        {
+            var pos = byteStart;
+            while (pos <= utf8.Length - needle.Length)
+            {
+                var at = utf8[pos..].IndexOf(needle);
+                if (at < 0) break;
+                var candidate = pos + at;
+                if (!wholeWord || BoundedUtf8(utf8, candidate, needle.Length))
+                {
+                    byteIndex = candidate;
+                    charLength = text.Length;
+                    return true;
+                }
+                pos = candidate + 1;
+            }
+            (byteIndex, charLength) = (-1, 0);
+            return false;
+        }
+        if (needle.Length == 1)
+        {
+            var pos = byteStart;
+            while (pos < utf8.Length)
+            {
+                var remaining = utf8[pos..];
+                var at = utf8FirstAlpha ? remaining.IndexOfAny(utf8FirstLow, utf8FirstUp) : remaining.IndexOf(utf8FirstLow);
+                if (at < 0) break;
+                var candidate = pos + at;
+                if (!wholeWord || BoundedUtf8(utf8, candidate, 1))
+                {
+                    byteIndex = candidate;
+                    charLength = 1;
+                    return true;
+                }
+                pos = candidate + 1;
+            }
+            (byteIndex, charLength) = (-1, 0);
+            return false;
+        }
+        var found = FindAsciiIgnoreCaseUtf8(utf8, byteStart, needle, utf8Anchor1, utf8Anchor2, wholeWord);
+        if (found >= 0)
+        {
+            byteIndex = found;
+            charLength = text.Length;
+            return true;
+        }
+        (byteIndex, charLength) = (-1, 0);
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static int FindAsciiIgnoreCaseUtf8(ReadOnlySpan<byte> haystack, int start, byte[] needleLower, int anchor1, int anchor2, bool wholeWord)
+    {
+        var needleLen = needleLower.Length;
+        var limit = haystack.Length - needleLen;
+        var pos = start;
+        if (pos > limit) return -1;
+
+        var b1 = needleLower[anchor1];
+        var b2 = needleLower[anchor2];
+        var isAlpha1 = (uint)(b1 - 'a') <= ('z' - 'a');
+        var isAlpha2 = (uint)(b2 - 'a') <= ('z' - 'a');
+        ref var hayRef = ref MemoryMarshal.GetReference(haystack);
+
+        if (Vector256.IsHardwareAccelerated && limit - pos + 1 >= Vector256<byte>.Count)
+        {
+            var vMask = Vector256.Create((byte)0x20);
+            var vB1 = Vector256.Create(b1);
+            var vB2 = Vector256.Create(b2);
+            var vecLimit = limit - Vector256<byte>.Count + 1;
+            while (pos <= vecLimit)
+            {
+                var chunk1 = Vector256.LoadUnsafe(ref Unsafe.Add(ref hayRef, pos + anchor1));
+                var eq1 = isAlpha1 ? Vector256.Equals(chunk1 | vMask, vB1) : Vector256.Equals(chunk1, vB1);
+                var chunk2 = Vector256.LoadUnsafe(ref Unsafe.Add(ref hayRef, pos + anchor2));
+                var eq2 = isAlpha2 ? Vector256.Equals(chunk2 | vMask, vB2) : Vector256.Equals(chunk2, vB2);
+                var mask = (eq1 & eq2).ExtractMostSignificantBits();
+                while (mask != 0)
+                {
+                    var bit = BitOperations.TrailingZeroCount(mask);
+                    var candidate = pos + bit;
+                    if (MatchesAsciiIgnoreCaseAt(ref hayRef, candidate, needleLower) && (!wholeWord || BoundedUtf8(haystack, candidate, needleLen)))
+                        return candidate;
+                    mask &= mask - 1;
+                }
+                pos += Vector256<byte>.Count;
+            }
+        }
+        if (Vector128.IsHardwareAccelerated && limit - pos + 1 >= Vector128<byte>.Count)
+        {
+            var vMask = Vector128.Create((byte)0x20);
+            var vB1 = Vector128.Create(b1);
+            var vB2 = Vector128.Create(b2);
+            var vecLimit = limit - Vector128<byte>.Count + 1;
+            while (pos <= vecLimit)
+            {
+                var chunk1 = Vector128.LoadUnsafe(ref Unsafe.Add(ref hayRef, pos + anchor1));
+                var eq1 = isAlpha1 ? Vector128.Equals(chunk1 | vMask, vB1) : Vector128.Equals(chunk1, vB1);
+                var chunk2 = Vector128.LoadUnsafe(ref Unsafe.Add(ref hayRef, pos + anchor2));
+                var eq2 = isAlpha2 ? Vector128.Equals(chunk2 | vMask, vB2) : Vector128.Equals(chunk2, vB2);
+                var mask = (eq1 & eq2).ExtractMostSignificantBits();
+                while (mask != 0)
+                {
+                    var bit = BitOperations.TrailingZeroCount(mask);
+                    var candidate = pos + bit;
+                    if (MatchesAsciiIgnoreCaseAt(ref hayRef, candidate, needleLower) && (!wholeWord || BoundedUtf8(haystack, candidate, needleLen)))
+                        return candidate;
+                    mask &= mask - 1;
+                }
+                pos += Vector128<byte>.Count;
+            }
+        }
+
+        var (a1Low, a1Up) = CasePair(b1);
+        while (pos <= limit)
+        {
+            var remaining = haystack.Slice(pos + anchor1, limit - pos + 1);
+            var hit = isAlpha1 ? remaining.IndexOfAny(a1Low, a1Up) : remaining.IndexOf(a1Low);
+            if (hit < 0) return -1;
+            var candidate = pos + hit;
+            if (MatchesAsciiIgnoreCaseAt(ref hayRef, candidate, needleLower) && (!wholeWord || BoundedUtf8(haystack, candidate, needleLen)))
+                return candidate;
+            pos = candidate + 1;
+        }
+        return -1;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool MatchesAsciiIgnoreCaseAt(ref byte hayRef, int pos, byte[] needleLower)
+    {
+        for (var i = 0; i < needleLower.Length; i++)
+        {
+            var nb = needleLower[i];
+            var hb = Unsafe.Add(ref hayRef, pos + i);
+            if ((uint)(nb - 'a') <= ('z' - 'a'))
+            {
+                if ((hb | 0x20) != nb) return false;
+            }
+            else if (hb != nb)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>Word-boundary check on well-formed UTF-8 bytes matching <see cref="Bounded(ReadOnlySpan{char}, int, int)"/>:
+    /// supplementary code points (UTF-16 surrogate pairs) are never word chars because <see cref="char.IsLetterOrDigit(char)"/>
+    /// returns false for surrogates.</summary>
+    private static bool BoundedUtf8(ReadOnlySpan<byte> utf8, int byteIndex, int byteLength)
+    {
+        if (byteLength <= 0) return false;
+        if (byteIndex > 0)
+        {
+            var prev = utf8[byteIndex - 1];
+            if (prev < 0x80)
+            {
+                if (AsciiWord[prev]) return false;
+            }
+            else if (Rune.DecodeLastFromUtf8(utf8[..byteIndex], out var prevRune, out _) == OperationStatus.Done && prevRune.Value <= 0xFFFF && Word((char)prevRune.Value))
+            {
+                return false;
+            }
+        }
+        var end = byteIndex + byteLength;
+        if (end < utf8.Length)
+        {
+            var next = utf8[end];
+            if (next < 0x80)
+            {
+                if (AsciiWord[next]) return false;
+            }
+            else if (Rune.DecodeFromUtf8(utf8[end..], out var nextRune, out _) == OperationStatus.Done && nextRune.Value <= 0xFFFF && Word((char)nextRune.Value))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static (byte Lower, byte Upper) CasePair(byte b)
+    {
+        if (b is >= (byte)'A' and <= (byte)'Z') return ((byte)(b | 0x20), b);
+        if (b is >= (byte)'a' and <= (byte)'z') return (b, (byte)(b & ~0x20));
+        return (b, b);
+    }
+
+    private static (int First, int Second) PickAnchors(byte[] needleLower)
+    {
+        static int FrequencyRank(byte b) => b switch
+        {
+            (byte)'e' or (byte)'t' or (byte)'a' or (byte)'o' or (byte)'i' or (byte)'n' or (byte)'s' or (byte)'r' or (byte)' ' or (byte)'_' => 3,
+            (byte)'l' or (byte)'d' or (byte)'c' or (byte)'u' or (byte)'m' or (byte)'p' or (byte)'f' or (byte)'g' or (byte)'h' => 2,
+            (byte)'b' or (byte)'y' or (byte)'w' or (byte)'v' or (byte)'k' => 1,
+            _ => 0
+        };
+        var best1 = 0;
+        var rank1 = FrequencyRank(needleLower[0]);
+        for (var i = 1; i < needleLower.Length; i++)
+        {
+            var r = FrequencyRank(needleLower[i]);
+            if (r < rank1) { rank1 = r; best1 = i; }
+        }
+        var best2 = best1 == needleLower.Length - 1 ? 0 : needleLower.Length - 1;
+        var rank2 = FrequencyRank(needleLower[best2]);
+        for (var i = 0; i < needleLower.Length; i++)
+        {
+            if (i == best1) continue;
+            var r = FrequencyRank(needleLower[i]);
+            if (r < rank2) { rank2 = r; best2 = i; }
+        }
+        return (best1, best2);
+    }
 }
 
 /// <summary>A process-wide sequence that orders reads and build outcomes for the lookup; the wall clock can step back.</summary>
@@ -2576,13 +2860,31 @@ internal static class IndexSearch
         }
         var definitionAt = -1;
         var definitionLength = 0;
-        if (from < 0 && !(query.Definitions && table.StoredDefinition(at) is { } stored && matcher.Find(DefinitionText.Read(stored, scratch), 0, out definitionAt, out definitionLength)))
+        if (from < 0 && !(query.Definitions && table.StoredDefinition(at) is { } stored && FindDefinition(stored, matcher, scratch, out definitionAt, out definitionLength)))
         {
             candidate = default;
             return false;
         }
         candidate = new(rank, score, database, table, at, from, span, approximate, definitionAt, definitionLength);
         return true;
+    }
+
+    /// <summary>Finds the first match in a stored definition, using the direct UTF-8 byte fast-path on packed definitions
+    /// for ASCII/ordinal literal queries to skip UTF-8 to UTF-16 transcoding.</summary>
+    internal static bool FindDefinition(object stored, SearchMatcher matcher, PackedText.Scratch scratch, out int index, out int length)
+    {
+        if (stored is PackedText packed && matcher.CanMatchUtf8(packed.Length == packed.ByteLength))
+        {
+            var utf8 = packed.UnpackUtf8(scratch);
+            if (!matcher.FindUtf8(utf8, 0, out var byteIndex, out length))
+            {
+                index = -1;
+                return false;
+            }
+            index = packed.Length == packed.ByteLength ? byteIndex : Encoding.UTF8.GetCharCount(utf8[..byteIndex]);
+            return true;
+        }
+        return matcher.Find(DefinitionText.Read(stored, scratch), 0, out index, out length);
     }
 
     /// <summary>The result of a hit the search answers: its definition's match count and preview, its ref and its date. Once the
