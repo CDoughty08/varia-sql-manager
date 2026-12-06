@@ -338,6 +338,16 @@ export interface ConnectionInfo {
   /** Backend ordering of confirmed runtime credential/initial-database mutations. */
   bindingRevision?: number
 }
+/** connections.changePassword: SQL Server Authentication only (error 18487 expired / 18488 must change at first login). */
+export interface ChangePasswordParams {
+  options: ConnectionOptions
+  newPassword: string
+}
+export interface ChangePasswordResult {
+  changed: boolean
+  /** Set by main when the saved password could not be updated or removed after SQL Server changed it. */
+  historyWarning?: string
+}
 export interface DiscoveredServer { server: string; version: string; source: 'local' | 'network' }
 /** A database, or for BigQuery a dataset with its location (absent when BigQuery names none). */
 export interface DatabaseInfo { name: string; isSystem: boolean; isSnapshot: boolean; location?: string }
@@ -1054,6 +1064,7 @@ export interface RpcMethods {
   'system.health': { params: Record<string, never>; result: BackendHealth }
   'connections.connect': { params: ProviderConnectionOptions; result: ConnectionInfo }
   'connections.databases': { params: ProviderConnectionOptions; result: DatabaseInfo[] }
+  'connections.changePassword': { params: ChangePasswordParams; result: ChangePasswordResult }
   'connections.discover': { params: { scope: 'local' | 'network' }; result: { servers: DiscoveredServer[]; warning?: string } }
   'connections.preview': { params: ConnectionOptions; result: { connectionString: string } }
   /** `failedAborts`: a BigQuery handle's idle sessions whose ABORT_SESSION failed (docs/bigquery.md, Re-attaching to jobs). */
@@ -1349,6 +1360,8 @@ export interface VariaApi {
   connect(options: ProviderConnectionOptions, context?: ConnectContext): Promise<ApiResult<ConnectionInfo>>
   /** Load databases, or for BigQuery the project's datasets (with their locations). */
   discoverDatabases(options: ProviderConnectionOptions, context?: ConnectContext): Promise<ApiResult<DatabaseInfo[]>>
+  /** Changes an expired (18487) or MUST_CHANGE (18488) SQL Server Authentication password via SqlConnection.ChangePassword. */
+  changePassword(params: ChangePasswordParams, context?: ConnectContext): Promise<ApiResult<ChangePasswordResult>>
   /** The Connect dialog's Stop: cancels connects and Load databases by their `requestId`s (1–16), including a Microsoft
    *  Entra sign-in waiting for the web browser; `cancelled` counts those still running. They answer `CANCELLED`. */
   cancelConnectionRequests(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>

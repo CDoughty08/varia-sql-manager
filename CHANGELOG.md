@@ -14,6 +14,10 @@
 
 - **Virtualized Monaco Messages pane with lifted output limits:** The Messages tab and Messages strip now render through a read-only Monaco editor with `Ctrl+F` find, red error accents and scrollbar markers, virtualized `Go to line` navigation, and a docked BigQuery Job Summary Card area, while raising the message cap to 20,000 entries / 4,000,000 characters (bounded to 4 MiB on the wire with late error retention).
 
+#### Connections
+
+- **Change expired SQL Server passwords in Connect:** When SQL Server requires a password change at login (errors 18487 and 18488), Connect now opens an inline Change Password panel to enter and confirm a new password, updates any remembered password automatically, and signs in right away.
+
 #### SSIS Studio
 
 - **Dedicated SSIS Studio workspace with lossless switching:** Switch between SQL Workbench and SSIS Studio from the title bar \(or Ctrl\+Shift\+W / ⌘⇧W\) while keeping all live SQL connections, query tabs, in\-memory result grids, popped\-out windows, and SSISDB monitors intact\.
@@ -85,6 +89,7 @@
 
 #### Connections
 
+- **Rejected saved SQL passwords stay suppressed across restarts:** When a saved SQL Server password is rejected on sign-in, Varia now persists a nonsecret rejected flag on that revision (keeping its encrypted ciphertext intact) so startup auto-reconnect does not replay it after a restart and Connect shows a clear notice until fresh sign-in proof or a password update clears it.
 - **Contained databases and Failover Partner in Connect:** Load databases, Test Connection, and Save with Remember password now clear Failover Partner during blank-database discovery (avoiding an Initial Catalog validation error) and fall back to Database Name when the default-database sign-in fails for a contained database user or an unavailable default database (keeping Failover Partner on the retry). Passive database discovery no longer quarantines a valid remembered password on a redacted login failure, and Connect now replaces the saved-password indicator with a clear notice whenever a rejected credential is quarantined for the session.
 - **Unpooled SQL Server connection opens:** Opening unpooled SQL Server connections (query sessions, Connect, object and SSIS actions, and multi-server targets) now avoids throttling behind slow or unreachable servers while preserving immediate Stop and deadline cancellation.
 - **Request timeout reporting:** Requests whose deadline expires while cancelling now reliably report a timeout error instead of a cancellation.

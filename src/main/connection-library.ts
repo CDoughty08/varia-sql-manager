@@ -8,7 +8,7 @@ import { bigQueryCostPromptInputSchema, bigQueryProfileInputSchema, type BigQuer
 
 export interface ConnectionLibraryDeps {
   connections: Pick<ConnectionStore, 'load' | 'save' | 'saveEntry' | 'remove' | 'setEnvironment'>
-  savedPasswords: Pick<SavedPasswordStore, 'reconcile' | 'forget' | 'forgetCredentials' | 'state' | 'set' | 'storageAvailable'>
+  savedPasswords: Pick<SavedPasswordStore, 'reconcile' | 'forget' | 'forgetCredentials' | 'state' | 'set' | 'storageAvailable'> & Partial<Pick<SavedPasswordStore, 'reference' | 'getReferenced' | 'clearRejected'>>
   /** BigQuery's saved connections (`bigquery-connections.json`); absent in checks that cover SQL Server's alone. */
   bigQuery?: Pick<BigQueryConnectionStore, 'load' | 'upsert' | 'remove' | 'setEnvironment' | 'setCostPrompt'>
 }
@@ -21,11 +21,11 @@ const isBigQueryInput = (value: unknown) => !!value && typeof value === 'object'
 export function connectionLibrary(deps: ConnectionLibraryDeps) {
   // A library read since connections.json was quarantined is not the user's, so it prunes no remembered password.
   const current = async () => { const read = await deps.connections.load(); return read.trusted === false ? null : read.library }
-  // The renderer learns only which entries have a remembered password. A file that cannot be read hides them; it is not
-  // a reason to fail the library.
+  // The renderer learns only which entries have a remembered password (and which saved revisions were rejected). A file
+  // that cannot be read hides them; it is not a reason to fail the library.
   const view = async (library: ConnectionLibrary): Promise<ConnectionLibraryView & { passwordWarning?: string }> => {
-    const saved = await deps.savedPasswords.reconcile(current).catch(() => ({ ids: [] as string[], warning: 'Saved passwords could not be read.' }))
-    return { library, savedPasswords: saved.ids, ...(saved.warning ? { passwordWarning: saved.warning } : {}) }
+    const saved = await deps.savedPasswords.reconcile(current).catch(() => ({ ids: [] as string[], rejectedIds: undefined as string[] | undefined, warning: 'Saved passwords could not be read.' }))
+    return { library, savedPasswords: saved.ids, ...(saved.rejectedIds?.length ? { rejectedPasswords: saved.rejectedIds } : {}), ...(saved.warning ? { passwordWarning: saved.warning } : {}) }
   }
   // BigQuery's library beside it: its key files by name only.
   const bigQueryView = async (): Promise<{ bigQuery: BigQueryLibraryView; bigQueryWarning?: string; bigQueryUnreadable?: true }> => {
@@ -39,8 +39,8 @@ export function connectionLibrary(deps: ConnectionLibraryDeps) {
   /** A BigQuery change answers with SQL Server's library as it is, so the renderer replaces both views at once. */
   const withSqlServer = async (bigQuery: BigQueryLibraryView) => {
     const { library } = await deps.connections.load()
-    const { savedPasswords } = await view(library)
-    return { library, savedPasswords, bigQuery }
+    const { savedPasswords, rejectedPasswords } = await view(library)
+    return { library, savedPasswords, ...(rejectedPasswords?.length ? { rejectedPasswords } : {}), bigQuery }
   }
   return {
     async load(): Promise<ConnectionLibraryView & { warning?: string; passwordStorage: SecretStorageState; passwordWarning?: string; bigQuery: BigQueryLibraryView; bigQueryUnreadable?: true }> {
@@ -66,28 +66,28 @@ export function connectionLibrary(deps: ConnectionLibraryDeps) {
         // Unavailable storage forgets nothing, so it is reported rather than claimed, as Connect's Forget does.
         let passwordForgotten = false
         try { passwordForgotten = await forgetSavedPassword(deps.savedPasswords, saved.id, input.options) } catch { passwordForgotten = false }
-        const { library, savedPasswords } = await view(saved.library)
-        return { library, savedPasswords, passwordForgotten }
+        const { library, savedPasswords, rejectedPasswords } = await view(saved.library)
+        return { library, savedPasswords, ...(rejectedPasswords?.length ? { rejectedPasswords } : {}), passwordForgotten }
       }
       if (!input.rememberPassword) {
-        const { library, savedPasswords } = await view(await deps.connections.save(input))
-        return { library, savedPasswords }
+        const { library, savedPasswords, rejectedPasswords } = await view(await deps.connections.save(input))
+        return { library, savedPasswords, ...(rejectedPasswords?.length ? { rejectedPasswords } : {}) }
       }
       if (!takeVerifiedPassword(deps.savedPasswords, input.options)) throw new Error('The password was not checked with the server. Save again to check it.')
       const { rememberPassword: _remember, ...entry } = input
       const saved = await deps.connections.saveEntry(entry)
       let passwordSaved = true, passwordReplaced = false
       try { passwordReplaced = await rememberCheckedPassword(deps.savedPasswords, saved.id, input.options) } catch { passwordSaved = false }
-      const { library, savedPasswords } = await view(saved.library)
-      return { library, savedPasswords, passwordSaved, passwordReplaced }
+      const { library, savedPasswords, rejectedPasswords } = await view(saved.library)
+      return { library, savedPasswords, ...(rejectedPasswords?.length ? { rejectedPasswords } : {}), passwordSaved, passwordReplaced }
     },
     async setEnvironment(value: unknown): Promise<ConnectionLibraryView & { bigQuery?: BigQueryLibraryView }> {
       if (isBigQueryInput(value)) {
         if (!deps.bigQuery) throw new Error('BigQuery connections cannot be saved here.')
         return withSqlServer(BigQueryConnectionStore.view(await deps.bigQuery.setEnvironment(value)))
       }
-      const { library, savedPasswords } = await view(await deps.connections.setEnvironment(connectionEnvironmentInputSchema.parse(value)))
-      return { library, savedPasswords }
+      const { library, savedPasswords, rejectedPasswords } = await view(await deps.connections.setEnvironment(connectionEnvironmentInputSchema.parse(value)))
+      return { library, savedPasswords, ...(rejectedPasswords?.length ? { rejectedPasswords } : {}) }
     },
     /** "Don't ask again for this connection": resolves whether the entry now holds the choice. */
     async setBigQueryCostPrompt(value: unknown): Promise<boolean> {
@@ -107,8 +107,8 @@ export function connectionLibrary(deps: ConnectionLibraryDeps) {
       }
 
       await deps.savedPasswords.forget(id)
-      const { library, savedPasswords } = await view(await deps.connections.remove(id))
-      return { library, savedPasswords }
+      const { library, savedPasswords, rejectedPasswords } = await view(await deps.connections.remove(id))
+      return { library, savedPasswords, ...(rejectedPasswords?.length ? { rejectedPasswords } : {}) }
     }
   }
 }

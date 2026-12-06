@@ -34,8 +34,8 @@ only when a summary line stops being true.
   - A remembered password is only Electron `safeStorage` ciphertext (async API only, `src/main/secret-cipher.ts`) in
     `mssql-saved-passwords.json` (atomic, 0600, quarantined if unreadable), keyed by its history entry's id and bound to its
     server, login and TLS settings by a hash beside it and a check inside the ciphertext. Only main reads or decrypts it;
-    the renderer learns only which entries have one, and main injects it into `connections.connect`/`.databases` only
-    for a matching binding. Save remembers a typed password only when a `connections.databases` check with `remember`
+    the renderer learns only which entries have one (and which saved entries are marked rejected), and main injects it
+    into `connections.connect`/`.databases`/`.changePassword` only for a matching binding. Save remembers a typed password only when a `connections.databases` check with `remember`
     just signed in with it: main keeps a keyed hash of that password per binding for a minute (never the password), and
     Save without a match saves nothing. Remember password is disabled where safeStorage is unavailable, Linux's backend is
     `basic_text`/`unknown`, or its keyring is unreachable: only tags `v11`/`v12` count (`v10` is Electron's fallback key; the tags are not yet confirmed on a Linux desktop).
@@ -161,8 +161,9 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
 - **Background connect** is noninteractive: it needs a pinned prior principal and, for passwords, the exact opaque
   credential revision, independent of Remember Password. Each attempt is bounded even with an unlimited stored timeout,
   and interaction-required never opens a browser. A login refusal quarantines that saved revision without deleting
-  ciphertext until fresh typed authentication or exact stored-secret verification; keyring, network, certificate and
-  database failures keep it. The startup/reload pass starts only after session restoration, loaded settings and backend
+  ciphertext (persisting a nonsecret `rejected` flag on SQL saved passwords across restarts) until fresh typed
+  authentication, a password update, or exact stored-secret verification; keyring, network, certificate and database
+  failures keep it. The startup/reload pass starts only after session restoration, loaded settings and backend
   readiness, runs at most two attempts at once, never retries on timers, and does not rerun after an unexpected backend
   restart in the same window. Disconnect, Stop and removal clear resume intent. Only exact query targets with attachment
   intent attach, never custom-document sampling. Document tasks pause admission and defer adoption/attachment without

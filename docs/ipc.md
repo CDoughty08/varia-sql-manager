@@ -77,7 +77,7 @@ Renderer (sandboxed)                          Main                              
 
 - **Unary methods** use `ipcRenderer.invoke('varia:request')`: `trusted()`, strict zod (`requestSchemas`), and `ApiResult`
   results with an error `code`.
-- **Connect context.** `connections.connect` and `.databases` take an optional fourth argument, a strict `ConnectContext`:
+- **Connect context.** `connections.connect`, `.databases` and `.changePassword` take an optional fourth argument, a strict `ConnectContext`:
   history `profileId`, `remember`, `requestId` (for Stop), optional durable `targetId`, `setsEnvironment`, the target's
   `expectedPrincipal` and exact opaque `credential` revision, `credentialIntent` (`preserve` or `update-credentials`) and
   `credentialPolicy` (`preserve`, `remember` or `forget`). Any other method with a context fails `Invalid request.`.
@@ -87,9 +87,11 @@ Renderer (sandboxed)                          Main                              
   - Main returns `ConnectionInfo.authentication` only from the actual server login, validates the expected account
     before saving anything, and disposes a mismatched handle.
   - An injected saved-binding login refusal carries `credentialRejected: true`; successful forgetting adds
-    `passwordForgotten: true`. SQL 18456 states 2, 5 and 8 are credential rejection; ambiguous state 1 suppresses queued
-    replays but keeps ciphertext. Grant failures and unavailable databases neither suppress other targets nor erase
-    secrets. Entra rejection is AADSTS50126 or 7000215 only.
+    `passwordForgotten: true`. SQL 18456 persists a nonsecret `rejected` flag on that saved-password revision in
+    `mssql-saved-passwords.json` (keeping its ciphertext intact) and suppresses startup auto-reconnect replays across
+    restarts until fresh typed sign-in proof or a password update clears it; Connect shows a notice when opening a
+    profile whose saved credential is rejected. Grant failures and unavailable databases neither suppress other targets
+    nor mark or erase secrets. Entra rejection is AADSTS50126 or 7000215 only and erases the saved secret.
   - Main's bounded `ConnectionAuthenticationGuard` keeps nonsecret authentication pins independently of checkpoint
     acknowledgement. Disk restore seeds them; hot-exit/reload snapshots project options, principal and credential
     references from the pins, so a forged snapshot cannot redirect an established target. The reuse owner calls
@@ -169,7 +171,7 @@ an array is an error. The C# writer produces identical bytes (`tests/fixtures/ip
 
 The backend transcodes REQUEST params to a `JsonElement` and results from System.Text.Json output (`JsonBridge`), so STJ
 records with `UnmappedMemberHandling.Disallow` still reject unknown members; JSON integers beyond ±(2⁵³ − 1) become
-float64. **Sensitive requests** (`connections.connect`, `.databases`, `.preview`, `ssis.execute` with Create Catalog's
+float64. **Sensitive requests** (`connections.connect`, `.databases`, `.changePassword`, `.preview`, `ssis.execute` with Create Catalog's
 encryption password, `actions.execute` whose `secrets` carries New Login's password; `actions.script` refuses `secrets`
 in main and the backend) are encoded into buffers zeroed after use on both sides (the source strings cannot be zeroed).
 Main zeroes methods whose `methodPolicies` entry is `sensitive`, the backend those in `SqlService.SensitiveMethods`
@@ -239,6 +241,7 @@ noted where it matters.
 | `system.health` | invoke | unary | control | 10 s |
 | `connections.connect` | invoke; Stop via `cancelConnectionRequests` | unary | metadata | SQL Server: (connect timeout, default 15) + 30 s, + 180 s for Entra MFA's browser sign-in; 0 means none. BigQuery: 45 s (15 s non-interactive). Sensitive. Takes either engine's options. A failed open carries error `details`. |
 | `connections.databases` | invoke; `cancelConnectionRequests` | unary | metadata | 45 s, + 180 s for Entra MFA. Sensitive. Failed open carries `details`. BigQuery: the project's datasets with `location?` ([BigQuery](bigquery.md#datasets)); main adds `credential`. |
+| `connections.changePassword` | invoke; Stop via `cancelConnectionRequests` | unary | metadata | SQL Server only: (connect timeout, default 15) + 30 s. Sensitive. Runs `SqlConnection.ChangePassword` for SQL authentication (`options`, `newPassword` 1 – 128 chars), updating the remembered password when `remember` is requested, and answers `{ changed: true }`. Failed calls carry error `details`. |
 | `connections.discover` | invoke | unary | metadata | 45 s |
 | `connections.preview` | invoke | unary | metadata | 10 s. Sensitive. |
 | `connections.disconnect` | invoke | unary | control | 30 s; answered locally `{ disconnected: false }` for a lost connection or failed backend. A BigQuery handle ends its idle sessions and answers `failedAborts?` ([Re-attaching to jobs](bigquery.md#re-attaching-to-jobs)) |

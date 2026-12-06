@@ -1,19 +1,20 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { canRememberPassword, connectionKey, connectContextSchema, credentialBinding, type ConnectContext, type ConnectionLibrary } from '../shared/connections'
 import { connectionAuthenticationSchema, samePrincipal, type ConnectionCredentialReference, type ConnectionFailureReason } from '../shared/connection-targets'
-import type { BigQueryConnectionOptions, ConnectionInfo, ConnectionOptions, ProviderConnectionOptions } from '../shared/contracts'
+import type { BigQueryConnectionOptions, ChangePasswordParams, ChangePasswordResult, ConnectionInfo, ConnectionOptions, ProviderConnectionOptions } from '../shared/contracts'
 import { BackendError } from './backend/errors'
 import type { ConnectionHistory } from './connection-history'
 import type { SavedPasswordStore } from './saved-passwords'
 import type { ConnectionAuthenticationGuard } from './connection-authentication'
 import { verifiedBigQueryAuthentication, verifiedConnectionAuthentication } from './connection-principal'
 
-/** The requests that may use a remembered password: they open a connection with the dialog's options. */
-const connectMethods = new Set(['connections.connect', 'connections.databases'])
+/** The requests that may use a remembered password: they open a connection or change its SQL password with the dialog's options. */
+const connectMethods = new Set(['connections.connect', 'connections.databases', 'connections.changePassword'])
 const maxPassword = 1024
 export interface ConnectionRequestDeps {
   authentication: ConnectionAuthenticationGuard
   savedPasswords: Pick<SavedPasswordStore, 'get' | 'set' | 'forget' | 'forgetCredentials' | 'reconcile' | 'reference' | 'getReferenced' | 'forgetRejected' | 'storageAvailable'>
+    & Partial<Pick<SavedPasswordStore, 'markRejected' | 'clearRejected' | 'isRejected' | 'isBindingRejected'>>
   connections: ConnectionHistory
   disconnect?: (connectionId: string) => Promise<unknown>
 }
@@ -24,7 +25,7 @@ export interface ConnectionRequestDeps {
 export interface PreparedRequest { method: string; validated: unknown; params: unknown; context?: ConnectContext; injected: boolean; injectedCredential?: ConnectionCredentialReference; requireFreshAuthentication?: boolean; release?: () => void }
 export type Settled = { ok: true; value: unknown } | { ok: false; error: unknown; passwordForgotten?: true; credentialRejected?: true; connectionFailure?: ConnectionFailureReason }
 export class ConnectionPreparationError extends Error {
-  constructor(readonly reason: ConnectionFailureReason, message: string) { super(message) }
+  constructor(readonly reason: ConnectionFailureReason, message: string, readonly credentialRejected?: true) { super(message) }
 }
 
 interface CredentialGate { readonly waiters: Set<() => void> }
@@ -61,9 +62,23 @@ function admitVerifiedPassword(store: object, options: ConnectionOptions): void 
  * Save's remembered password, under the same per-binding gate as a connect's credential write. The caller has proved it
  * with takeVerifiedPassword. Resolves whether it replaced the password (see SavedPasswordStore.set).
  */
-export async function rememberCheckedPassword(store: Pick<SavedPasswordStore, 'set'>, profileId: string, options: ConnectionOptions): Promise<boolean> {
+export async function rememberCheckedPassword(
+  store: Pick<SavedPasswordStore, 'set'> & Partial<Pick<SavedPasswordStore, 'reference' | 'getReferenced' | 'clearRejected'>>,
+  profileId: string,
+  options: ConnectionOptions
+): Promise<boolean> {
   const release = await acquire(store, `binding:${credentialBinding(options)}`)
-  try { return await store.set(profileId, options) } finally { release() }
+  try {
+    const replaced = await store.set(profileId, options)
+    if (!replaced && options.password && store.reference && store.getReferenced) {
+      const reference = await store.reference(profileId, options).catch(() => undefined)
+      if (reference && await store.getReferenced(reference, options).catch(() => undefined) === options.password) {
+        admitVerifiedCredentialReference(store, reference)
+        await store.clearRejected?.(reference, options).catch(() => {})
+      }
+    }
+    return replaced
+  } finally { release() }
 }
 /**
  * Save's Forget: the entry's remembered password and every one for its credentials, under the per-binding gate. Resolves
@@ -87,13 +102,25 @@ export function takeVerifiedPassword(store: object, options: ConnectionOptions):
 }
 /** Only trusted authentication/storage proof can readmit a revision whose exact saved secret is current again. */
 export function admitVerifiedCredentialReference(store: object, reference: ConnectionCredentialReference): void { rejected.get(store)?.delete(reference.revision) }
+function clearRejectedBinding(store: object, binding: string): void {
+  const revisions = rejected.get(store)
+  if (!revisions) return
+  for (const [revision, entry] of revisions) if (entry.binding === binding) revisions.delete(revision)
+}
 async function readmitAuthenticatedCredential(prepared: PreparedRequest, reference: ConnectionCredentialReference | undefined, deps: ConnectionRequestDeps): Promise<boolean> {
   const params = prepared.params as ConnectionOptions
-  if (!reference || !rejected.get(deps.savedPasswords)?.has(reference.revision)) return true
+  if (!reference) return true
+  const inMemory = rejected.get(deps.savedPasswords)?.has(reference.revision) ?? false
+  const persisted = await deps.savedPasswords.isRejected?.(reference, params).catch(() => false) ?? false
+  if (!inMemory && !persisted) return true
   if (!params.password) return false
   // Exact authenticated secret and current sealed storage revision must agree; a successful set() alone is not proof.
   try {
-    if (await deps.savedPasswords.getReferenced(reference, params) === params.password) { admitVerifiedCredentialReference(deps.savedPasswords, reference); return true }
+    if (await deps.savedPasswords.getReferenced(reference, params) === params.password) {
+      admitVerifiedCredentialReference(deps.savedPasswords, reference)
+      await deps.savedPasswords.clearRejected?.(reference, params)
+      return true
+    }
   } catch { /* Keep the rejection when storage proof is unavailable. */ }
   return false
 }
@@ -146,14 +173,14 @@ export function connectContext(method: string, value: unknown): ConnectContext |
 }
 
 /**
- * Whether the password itself was refused: Login failed (18456) for SQL Server Authentication, or Microsoft Entra's
- * invalid user name or password (AADSTS50126) for Entra Password and invalid client secret (AADSTS7000215) for Service
- * Principal. Other failures (network, timeouts, a database that cannot be opened, TLS) say nothing about the password,
- * and 18456 under Entra means a missing grant or a stale token, not a wrong password.
+ * Whether Microsoft Entra explicitly refused the saved password (AADSTS50126 for Entra Password) or client secret
+ * (AADSTS7000215 for Service Principal). SQL Server always redacts client-visible 18456 errors to state 1, so SQL
+ * login failures keep ciphertext intact and persist a nonsecret rejection flag instead of erasing the saved secret.
+ * Other failures (network, timeouts, a database that cannot be opened, TLS) say nothing about the password, and 18456
+ * under Entra means a missing grant or a stale token, not a wrong password.
  */
 export function secretRejected(options: ConnectionOptions, error: unknown): boolean {
   if (!(error instanceof BackendError)) return false
-  if (options.authentication === 'sql') return error.code === 'SQL_ERROR' && error.details?.number === 18456 && [2, 5, 8].includes(error.details.state ?? 0)
   return (options.authentication === 'entraPassword' || options.authentication === 'entraServicePrincipal') && error.code === 'AUTH_ENTRA'
     && (error.details?.number === 50126 || error.details?.number === 7000215)
 }
@@ -165,6 +192,7 @@ export function secretRejected(options: ConnectionOptions, error: unknown): bool
 export async function prepare(method: string, validated: unknown, value: unknown, deps: Pick<ConnectionRequestDeps, 'savedPasswords' | 'authentication'>, signal?: AbortSignal): Promise<PreparedRequest> {
   requireNotCancelled(signal)
   let context = connectContext(method, value)
+  if (method === 'connections.changePassword') return prepareChangePassword(validated as ChangePasswordParams, context, deps, signal)
   if (connectMethods.has(method)) {
     try { context = deps.authentication.prepare(validated as ProviderConnectionOptions, context) }
     catch (error) { throw new ConnectionPreparationError('identity-changed', error instanceof Error ? error.message : 'The connection identity changed.') }
@@ -203,15 +231,25 @@ export async function prepare(method: string, validated: unknown, value: unknown
       if (options.password) {
         const binding = credentialBinding(options), secret = rejectedSecret(options.password)
         if ([...(rejected.get(deps.savedPasswords)?.values() ?? [])].some(value => value.binding === binding && value.secret === secret)) prepared.requireFreshAuthentication = true
+        else if (reference && await deps.savedPasswords.isRejected?.(reference, options).catch(() => false)) prepared.requireFreshAuthentication = true
+        else if (await deps.savedPasswords.isBindingRejected?.(options).catch(() => false)) prepared.requireFreshAuthentication = true
+        requireNotCancelled(signal)
       }
       return prepared
     }
-    if (reference && rejected.get(deps.savedPasswords)?.has(reference.revision)) throw new ConnectionPreparationError('credentials-required', 'The saved credential was rejected. Update credentials to reconnect.')
+    if (reference && rejected.get(deps.savedPasswords)?.has(reference.revision)) throw new ConnectionPreparationError('credentials-required', 'The saved credential was rejected. Update credentials to reconnect.', true)
     if (canRememberPassword(options.authentication)) {
       const available = await deps.savedPasswords.storageAvailable()
       requireNotCancelled(signal)
       if (!available) throw new ConnectionPreparationError('secret-storage-unavailable', 'Secret storage is unavailable. Enter credentials to reconnect.')
     }
+    // Check persisted rejection before decrypting so a rejected revision never prompts the OS keyring or replays to SQL Server.
+    const candidateReference = reference ?? await deps.savedPasswords.reference(profileId, options)
+    requireNotCancelled(signal)
+    if (candidateReference && (rejected.get(deps.savedPasswords)?.has(candidateReference.revision) || await deps.savedPasswords.isRejected?.(candidateReference, options))) {
+      throw new ConnectionPreparationError('credentials-required', 'The saved credential was rejected. Update credentials to reconnect.', true)
+    }
+    requireNotCancelled(signal)
     let password: string | undefined
     try { password = reference ? await deps.savedPasswords.getReferenced(reference, options) : background ? undefined : await deps.savedPasswords.get(profileId, options) }
     catch { throw new ConnectionPreparationError('secret-storage-unavailable', 'The saved password could not be read. Enter the password.') }
@@ -221,10 +259,72 @@ export async function prepare(method: string, validated: unknown, value: unknown
       return prepared
     }
     if (!password.length || password.length > maxPassword) throw new ConnectionPreparationError('secret-storage-unavailable', 'The saved password could not be read. Enter the password.')
-    const injectedCredential = reference ?? await deps.savedPasswords.reference(profileId, options)
+    const injectedCredential = candidateReference ?? await deps.savedPasswords.reference(profileId, options)
     requireNotCancelled(signal)
-    if (injectedCredential && rejected.get(deps.savedPasswords)?.has(injectedCredential.revision)) throw new ConnectionPreparationError('credentials-required', 'The saved credential was rejected. Update credentials to reconnect.')
+    if (injectedCredential && (rejected.get(deps.savedPasswords)?.has(injectedCredential.revision) || await deps.savedPasswords.isRejected?.(injectedCredential, options))) {
+      throw new ConnectionPreparationError('credentials-required', 'The saved credential was rejected. Update credentials to reconnect.', true)
+    }
     return { ...prepared, params: { ...prepared.params as ConnectionOptions, password }, injected: true, injectedCredential }
+  } catch (error) { prepared.release?.(); throw error }
+}
+
+/**
+ * Prepares a SQL Server password-change request (error 18487 expired / 18488 must change): injects the remembered current
+ * password when the dialog left Password empty and the binding matches, while keeping `validated` free of the saved secret.
+ */
+async function prepareChangePassword(
+  validated: ChangePasswordParams,
+  context: ConnectContext | undefined,
+  deps: Pick<ConnectionRequestDeps, 'savedPasswords' | 'authentication'>,
+  signal?: AbortSignal
+): Promise<PreparedRequest> {
+  if (context?.mode === 'background') throw new ConnectionPreparationError('credentials-required', 'Changing a password requires an interactive request.')
+  const { options, newPassword } = validated
+  if (options.authentication !== 'sql') throw new BackendError('INVALID_PARAMS', 'Password changes apply only to SQL Server authentication.')
+  const count = attempts.get(deps.savedPasswords) ?? 0
+  if (count >= 8) throw new BackendError('TOO_MANY_REQUESTS', 'Too many pending connection attempts.')
+  attempts.set(deps.savedPasswords, count + 1)
+  const leases: (() => void)[] = []
+  let released = false
+  const prepared: PreparedRequest = {
+    method: 'connections.changePassword',
+    validated,
+    params: validated,
+    ...(context ? { context } : {}),
+    injected: false,
+    release: () => {
+      if (released) return
+      released = true
+      for (const release of leases.splice(0).reverse()) release()
+      attempts.set(deps.savedPasswords, (attempts.get(deps.savedPasswords) ?? 1) - 1)
+    }
+  }
+  try {
+    if (context?.targetId) leases.push(await acquire(deps.savedPasswords, `target:${context.targetId}`, signal))
+    leases.push(await acquire(deps.savedPasswords, `binding:${credentialBinding(options)}`, signal))
+    requireNotCancelled(signal)
+    if (options.password) return prepared
+    const reference = context?.credential
+    const profileId = reference?.profileId ?? context?.profileId
+    if (!profileId) throw new ConnectionPreparationError('credentials-required', 'Enter the current password to change it.')
+    const available = await deps.savedPasswords.storageAvailable()
+    requireNotCancelled(signal)
+    if (!available) throw new ConnectionPreparationError('secret-storage-unavailable', 'Secret storage is unavailable. Enter the current password to change it.')
+    const candidateReference = reference ?? await deps.savedPasswords.reference(profileId, options)
+    requireNotCancelled(signal)
+    if (candidateReference && (rejected.get(deps.savedPasswords)?.has(candidateReference.revision) || await deps.savedPasswords.isRejected?.(candidateReference, options))) {
+      throw new ConnectionPreparationError('credentials-required', 'The saved credential was rejected. Enter the current password to change it.', true)
+    }
+    requireNotCancelled(signal)
+    let password: string | undefined
+    try { password = reference ? await deps.savedPasswords.getReferenced(reference, options) : await deps.savedPasswords.get(profileId, options) }
+    catch { throw new ConnectionPreparationError('secret-storage-unavailable', 'The saved password could not be read. Enter the current password to change it.') }
+    requireNotCancelled(signal)
+    if (password === undefined) throw new ConnectionPreparationError('credentials-required', 'Enter the current password to change it.')
+    if (!password.length || password.length > maxPassword) throw new ConnectionPreparationError('secret-storage-unavailable', 'The saved password could not be read. Enter the current password to change it.')
+    const injectedCredential = candidateReference ?? await deps.savedPasswords.reference(profileId, options)
+    requireNotCancelled(signal)
+    return { ...prepared, params: { options: { ...options, password }, newPassword }, injected: true, injectedCredential }
   } catch (error) { prepared.release?.(); throw error }
 }
 
@@ -318,25 +418,102 @@ export async function settle(prepared: PreparedRequest, outcome: Settled, deps: 
   }
   finally { prepared.release?.() }
 }
+async function settleChangePassword(prepared: PreparedRequest, outcome: Settled, deps: ConnectionRequestDeps): Promise<Settled> {
+  const { options, newPassword } = prepared.params as ChangePasswordParams
+  const context = prepared.context
+  if (!outcome.ok) {
+    const sqlLoginRejected = outcome.error instanceof BackendError && outcome.error.code === 'SQL_ERROR' && outcome.error.details?.number === 18456
+    if (!prepared.injected || !prepared.injectedCredential || !sqlLoginRejected) return outcome
+    rejectCredentialReference(deps.savedPasswords, prepared.injectedCredential, options)
+    await deps.savedPasswords.markRejected?.(prepared.injectedCredential, options).catch(() => {})
+    return { ...outcome, credentialRejected: true }
+  }
+  const result = { ...(outcome.value as ChangePasswordResult) }
+  if (!result.changed) return { ok: true, value: result }
+  const binding = credentialBinding(options)
+  const policy = context?.credentialPolicy ?? (context?.remember ? 'remember' : 'forget')
+  // Verify any renderer-supplied profileId against the trusted library and credential binding before writing or deleting.
+  const resolveVerifiedProfile = async (): Promise<{ trusted: boolean; profileId?: string }> => {
+    if (prepared.injectedCredential?.profileId) return { trusted: true, profileId: prepared.injectedCredential.profileId }
+    const library = await libraryOf(deps).catch(() => null)
+    if (!library) return { trusted: false }
+    for (const candidate of [context?.profileId, context?.selectedProfileId]) {
+      if (!candidate) continue
+      const matched = library.profiles.find(profile => profile.id === candidate && credentialBinding(profile.options) === binding)
+      if (matched) return { trusted: true, profileId: matched.id }
+    }
+    return { trusted: true, profileId: library.profiles.find(profile => credentialBinding(profile.options) === binding)?.id }
+  }
+  const keepStaleRejected = async () => {
+    if (!prepared.injectedCredential) return
+    rejectCredentialReference(deps.savedPasswords, prepared.injectedCredential, options)
+    await deps.savedPasswords.markRejected?.(prepared.injectedCredential, options).catch(() => {})
+  }
+  if (policy === 'remember') {
+    const { trusted, profileId } = await resolveVerifiedProfile()
+    if (!trusted) {
+      await keepStaleRejected()
+      result.historyWarning = 'Password changed, but the saved password could not be updated.'
+    } else if (profileId) {
+      const nextOptions: ConnectionOptions = { ...options, password: newPassword }
+      try {
+        const replaced = await deps.savedPasswords.set(profileId, nextOptions)
+        if (!replaced) {
+          const reference = await deps.savedPasswords.reference(profileId, nextOptions).catch(() => undefined)
+          if (reference && await deps.savedPasswords.getReferenced(reference, nextOptions).catch(() => undefined) === newPassword) {
+            admitVerifiedCredentialReference(deps.savedPasswords, reference)
+            await deps.savedPasswords.clearRejected?.(reference, nextOptions).catch(() => {})
+            clearRejectedBinding(deps.savedPasswords, binding)
+          }
+        } else {
+          clearRejectedBinding(deps.savedPasswords, binding)
+        }
+      } catch {
+        await keepStaleRejected()
+        result.historyWarning = 'Password changed, but the saved password could not be updated.'
+      }
+    }
+  } else if (policy === 'forget') {
+    try {
+      if (!await deps.savedPasswords.storageAvailable()) throw new Error('Secret storage is unavailable.')
+      const { profileId } = await resolveVerifiedProfile()
+      if (profileId) await deps.savedPasswords.forget(profileId)
+      await deps.savedPasswords.forgetCredentials(options)
+      clearRejectedBinding(deps.savedPasswords, binding)
+    } catch {
+      await keepStaleRejected()
+      result.historyWarning = 'Password changed, but the saved password could not be removed.'
+    }
+  } else {
+    // policy === 'preserve': the pre-change password on disk is now stale on SQL Server.
+    await keepStaleRejected()
+  }
+  return { ok: true, value: result }
+}
 async function settleRequest(prepared: PreparedRequest, outcome: Settled, deps: ConnectionRequestDeps): Promise<Settled> {
   if (!connectMethods.has(prepared.method)) return outcome
+  if (prepared.method === 'connections.changePassword') return settleChangePassword(prepared, outcome, deps)
   if ((prepared.validated as ProviderConnectionOptions).provider === 'bigquery') return settleBigQuery(prepared, outcome, deps)
   const params = prepared.params as ConnectionOptions
   let context = prepared.context
   if (!outcome.ok) {
     const profileId = prepared.injectedCredential?.profileId ?? context?.profileId
     const erase = secretRejected(params, outcome.error)
-    const ambiguousLogin = params.authentication === 'sql' && outcome.error instanceof BackendError && outcome.error.code === 'SQL_ERROR'
-      && outcome.error.details?.number === 18456 && (outcome.error.details.state === undefined || outcome.error.details.state === 1)
-    if (!prepared.injected || !profileId || !erase && !ambiguousLogin) return outcome
-    // Redacted 18456 state 1 during database discovery (e.g. a contained database user before Database Name is entered)
+    const sqlLoginRejected = params.authentication === 'sql' && outcome.error instanceof BackendError && outcome.error.code === 'SQL_ERROR'
+      && outcome.error.details?.number === 18456
+    if (!prepared.injected || !profileId || !erase && !sqlLoginRejected) return outcome
+    // Redacted 18456 during database discovery (e.g. a contained database user before Database Name is entered)
     // must not quarantine a valid remembered password for subsequent Connect attempts.
     if (!erase && prepared.method === 'connections.databases') return outcome
     if (prepared.injectedCredential) {
       rejectCredentialReference(deps.savedPasswords, prepared.injectedCredential, params)
     }
-    // A redacted SQL login failure does not prove a bad password; keep its ciphertext while stopping queued replays.
-    if (!erase) return { ...outcome, credentialRejected: true }
+    // SQL Server redacts 18456 states on the wire: keep ciphertext intact and persist a nonsecret rejection flag to stop
+    // startup auto-reconnect replays across restarts until fresh typed authentication or password rotation proves it.
+    if (!erase) {
+      if (prepared.injectedCredential) await deps.savedPasswords.markRejected?.(prepared.injectedCredential, params).catch(() => {})
+      return { ...outcome, credentialRejected: true }
+    }
     try {
       if (prepared.injectedCredential) await deps.savedPasswords.forgetRejected(prepared.injectedCredential, params)
       else { await deps.savedPasswords.forget(profileId); await deps.savedPasswords.forgetCredentials(params) }

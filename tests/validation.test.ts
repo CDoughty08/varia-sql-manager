@@ -439,12 +439,36 @@ describe('IPC validation', () => {
     expect(() => validateRequest('connections.databases', { ...bigQuery, credential: { source: 'adc', json: '{}' } })).toThrow()
     expect(() => validateRequest('connections.preview', bigQuery)).toThrow()
   })
-  it('takes the Connect dialog\'s context, with the request id Stop uses, only for connect and Load databases', () => {
+  it('takes the Connect dialog\'s context, with the request id Stop uses, only for connect, Load databases, and changePassword', () => {
     const requestId = crypto.randomUUID()
-    for (const method of ['connections.connect', 'connections.databases']) expect(connectContext(method, { requestId, remember: false })).toEqual({ requestId, remember: false })
+    for (const method of ['connections.connect', 'connections.databases', 'connections.changePassword']) expect(connectContext(method, { requestId, remember: false })).toEqual({ requestId, remember: false })
     for (const method of ['connections.preview', 'explorer.children', 'query.execute']) expect(() => connectContext(method, { requestId }), method).toThrow('Invalid request.')
     expect(() => connectContext('connections.connect', { requestId: 'not-a-uuid' })).toThrow('Invalid request.')
     expect(() => connectContext('connections.connect', requestId)).toThrow('Invalid request.')
+  })
+  it('validates connections.changePassword strictly with SQL-only auth, max lengths, sensitive policy and bounded deadline', () => {
+    const base = { server: 'localhost', database: 'master', authentication: 'sql' as const, username: 'reader', password: 'old', trustServerCertificate: false, encrypt: 'mandatory' as const }
+    const valid = { options: base, newPassword: 'New#Password1' }
+    expect(validateRequest('connections.changePassword', valid)).toEqual(valid)
+    expect(validateRequest('connections.changePassword', { options: { ...base, password: '' }, newPassword: 'x'.repeat(128) })).toMatchObject({ newPassword: 'x'.repeat(128) })
+    for (const bad of [
+      { options: { ...base, authentication: 'windows' }, newPassword: 'New#1' },
+      { options: { ...base, authentication: 'entraPassword' }, newPassword: 'New#1' },
+      { options: { provider: 'bigquery', project: 'my-project-1', authentication: 'gcloud' }, newPassword: 'New#1' },
+      { options: base, newPassword: '' },
+      { options: base, newPassword: 'x'.repeat(129) },
+      { options: { ...base, server: 's'.repeat(257) }, newPassword: 'New#1' },
+      { options: { ...base, username: 'u'.repeat(129) }, newPassword: 'New#1' },
+      { options: { ...base, password: 'p'.repeat(1025) }, newPassword: 'New#1' },
+      { ...valid, extra: true }
+    ]) expect(() => validateRequest('connections.changePassword', bad), JSON.stringify(bad).slice(0, 80)).toThrow('Invalid request')
+    expect(validateResult('connections.changePassword', { changed: true })).toEqual({ changed: true })
+    for (const bad of [{}, { changed: 'yes' }, { changed: true, extra: 1 }]) expect(() => validateResult('connections.changePassword', bad)).toThrow('invalid answer')
+    expect(methodPolicies['connections.changePassword']).toMatchObject({ kind: 'unary', lane: 'metadata', sensitive: true })
+    expect(methodProviders('connections.changePassword')).toEqual(['sqlserver'])
+    expect(deadlineFor('connections.changePassword', valid).deadlineMs).toBe(45_000)
+    expect(deadlineFor('connections.changePassword', { ...valid, options: { ...base, advanced: { connectTimeout: 0 } } }).deadlineMs).toBe(45_000)
+    expect(deadlineFor('connections.changePassword', { ...valid, options: { ...base, advanced: { connectTimeout: 30 } } }).deadlineMs).toBe(60_000)
   })
   it('cancels connects by 1 to 16 request ids', () => {
     const ids = (count: number) => Array.from({ length: count }, () => crypto.randomUUID())

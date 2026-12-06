@@ -93,6 +93,8 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'connections.connect': { kind: 'unary', lane: 'metadata', deadlineMs: params => params.nonInteractive ? 15_000 : params.provider === 'bigquery' ? 45_000 : params.advanced?.connectTimeout === 0 ? 0 : ((params.advanced?.connectTimeout ?? 15) + 30) * 1000 + signIn(params), sensitive: true, ...both },
   // BigQuery: the project's datasets (the dialog's Default dataset), signed in with main's credential like connect.
   'connections.databases': { kind: 'unary', lane: 'metadata', deadlineMs: params => params.nonInteractive ? 15_000 : 45_000 + signIn(params), sensitive: true, ...both },
+  // SQL Server Authentication only (error 18487 expired / 18488 must change): bounded even when ConnectTimeout is 0.
+  'connections.changePassword': { kind: 'unary', lane: 'metadata', deadlineMs: params => ((params.options.advanced?.connectTimeout || 15) + 30) * 1000, sensitive: true },
   'connections.discover': metadata,
   'connections.preview': { ...control, lane: 'metadata', sensitive: true },
   'connections.disconnect': { ...control, ...both, deadlineMs: 30_000 },

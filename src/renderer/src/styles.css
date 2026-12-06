@@ -2593,6 +2593,16 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .connect-dialog .property-row { grid-template-columns: 164px minmax(0, 1fr); }
 .connect-dialog .property-row > label { font-size: var(--varia-size-sm); }
 .connect-pw-saved { display: inline-flex; align-items: center; gap: 5px; width: fit-content; max-width: 100%; padding: 2px 8px; border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); font-size: var(--varia-size-xs); font-weight: 500; }
+.connect-change-password { margin-top: var(--varia-space-2); padding: var(--varia-space-3); border: 1px solid var(--varia-widget-border); border-inline-start: 3px solid var(--varia-focusBorder); border-radius: var(--varia-radius-lg); background: var(--varia-editorWidget-background); display: flex; flex-direction: column; gap: var(--varia-space-2); scroll-margin-block: var(--varia-space-3); }
+.connect-change-password-header { display: flex; align-items: flex-start; gap: var(--varia-space-2); }
+.connect-change-password-header > [data-icon] { flex: none; margin-top: 2px; color: var(--varia-focusBorder); }
+.connect-change-password-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.connect-change-password-title h3 { margin: 0; font-size: var(--varia-size-sm); font-weight: 600; color: var(--varia-foreground); }
+.connect-change-password-label { font-size: var(--varia-size-sm); color: var(--varia-descriptionForeground); }
+.connect-change-password-login { font-size: var(--varia-size-sm); font-weight: 500; color: var(--varia-foreground); font-family: var(--varia-font-mono); overflow-wrap: anywhere; }
+.connect-change-password-error { display: flex; flex-direction: column; gap: var(--varia-space-1); }
+.connect-change-password-error > .inline-error { padding: var(--varia-space-1) 0; }
+.connect-change-password-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--varia-space-2); margin-top: var(--varia-space-1); }
 .connect-security-group { margin-top: var(--varia-space-3); }
 .connect-swatches { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .connect-swatch-btn { position: relative; width: 20px; height: 20px; padding: 0; border: 1px solid var(--varia-button-border); border-radius: 50%; flex: none; cursor: pointer; }

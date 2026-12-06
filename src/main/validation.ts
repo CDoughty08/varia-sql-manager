@@ -8,7 +8,7 @@ import { bigQueryPreviewTargetSchema, bigQueryPropertiesRequestSchema, bigQueryP
 import { jobKeySchema, queryAttachParamsSchema } from '../shared/bigquery/jobs'
 import { bigQuerySessionInfoSchema } from '../shared/bigquery/session'
 import { jobHistoryCancelResultSchema, jobHistoryDetailsSchema, jobHistoryGetParamsSchema, jobHistoryJobParamsSchema } from '../shared/bigquery/history'
-import { bigQueryAccountSchema, bigQueryConnectionProjectsParamsSchema, bigQueryDatasetSchema, bigQueryCredentialParamsSchema, bigQueryProjectListSchema, bigQueryProjectsParamsSchema, connectionOptionsSchema, providerConnectionOptionsSchema } from '../shared/connections'
+import { bigQueryAccountSchema, bigQueryConnectionProjectsParamsSchema, bigQueryDatasetSchema, bigQueryCredentialParamsSchema, bigQueryProjectListSchema, bigQueryProjectsParamsSchema, changePasswordParamsSchema, connectionOptionsSchema, providerConnectionOptionsSchema } from '../shared/connections'
 import { environmentSchema } from '../shared/environments'
 import { networkLimits, normalizeProxyServer, proxySignInLimits } from '../shared/network'
 import { providerIds } from '../shared/providers'
@@ -107,6 +107,7 @@ export const requestSchemas = {
   // Either engine's options; main adds BigQuery's credential material before sending (never from the renderer).
   'connections.connect': providerConnectionOptionsSchema,
   'connections.databases': providerConnectionOptionsSchema,
+  'connections.changePassword': changePasswordParamsSchema,
   'connections.preview': connectionOptionsSchema,
   'connections.discover': z.object({ scope: z.enum(['local', 'network']) }).strict(),
   'connections.disconnect': z.object({ connectionId }).strict(),
@@ -199,6 +200,7 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
   'bigquery.resetSessionDefaults': bigQuerySessionInfoSchema,
   'bigquery.indexEstimate': bigQueryIndexEstimateResultSchema,
   'connections.databases': databaseListSchema,
+  'connections.changePassword': z.object({ changed: z.boolean() }).strict(),
   'databases.list': databaseListSchema,
   'language.status': languageStatusSchema,
   'language.complete': languageCompletionsSchema,

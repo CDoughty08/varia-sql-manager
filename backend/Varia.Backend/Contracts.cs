@@ -28,6 +28,10 @@ internal sealed record ConnectionInfo(string Id, string Server, string Database,
 internal sealed record IntegratedIdentity(string? Principal);
 /// <summary>connections.identity takes no parameters; reading them into this record refuses unknown members.</summary>
 internal sealed record IdentityArgs;
+/// <summary>connections.changePassword: changes an expired (18487) or MUST_CHANGE (18488) SQL Server Authentication
+/// login password through SqlConnection.ChangePassword. Sensitive: its frame is zeroed once read.</summary>
+internal sealed record ChangePasswordArgs(ConnectOptions Options, string NewPassword);
+internal sealed record ChangePasswordResult(bool Changed);
 /// <summary>explorer.indexStore.configure (main only): how the saved Search Objects index stands for this backend. Mode is
 /// encrypted, clearText, disabled or noKeyStore. Folder is the store's own folder under the user-data directory (a full path
 /// of at most 2,048 characters whose last part is SearchIndex). Key is 32 bytes in base64 (44 characters), given exactly when

@@ -978,12 +978,13 @@ describe('main connection ownership', () => {
 
   it('settles rejected saved credentials for generic database loads under their owned cancellation lease', async () => {
     const { service, request, connections, savedPasswords } = await fixture()
-    const profile = await connections.rememberEntry(options, false)
-    await savedPasswords.set(profile.id, options)
+    const entraOptions: ConnectionOptions = { ...options, authentication: 'entraPassword', username: 'reader@contoso.com' }
+    const profile = await connections.rememberEntry(entraOptions, false)
+    await savedPasswords.set(profile.id, entraOptions)
     const ending = deferred<void>(), entered = deferred<void>(), forget = savedPasswords.forgetRejected.bind(savedPasswords)
     vi.spyOn(savedPasswords, 'forgetRejected').mockImplementationOnce(async (...args) => { entered.resolve(); await ending.promise; return forget(...args) })
     const context = request({ profileId: profile.id })
-    const loading = service.databases({ ...options, password: undefined }, context, async () => { throw new BackendError('SQL_ERROR', 'Login failed.', { number: 18456, state: 8 }) })
+    const loading = service.databases({ ...entraOptions, password: undefined }, context, async () => { throw new BackendError('AUTH_ENTRA', 'Invalid credentials (AADSTS50126).', { number: 50126, state: 0 }) })
     await entered.promise
     let acknowledged = false
     const draining = service.cancelAndDrain([context.requestId]).then(count => { acknowledged = true; return count })
@@ -993,7 +994,42 @@ describe('main connection ownership', () => {
     ending.resolve()
     expect(await draining).toBe(1)
     expect(hasPendingCredentialRequests(savedPasswords)).toBe(false)
-    expect(await savedPasswords.get(profile.id, options)).toBeUndefined()
+    expect(await savedPasswords.get(profile.id, entraOptions)).toBeUndefined()
+  })
+
+  it('persists SQL credential rejection under the owned cancellation lease and supports changePassword cancellation', async () => {
+    const { service, request, open, connections, savedPasswords } = await fixture()
+    const profile = await connections.rememberEntry(options, false)
+    await savedPasswords.set(profile.id, options)
+    const ending = deferred<void>(), entered = deferred<void>(), mark = savedPasswords.markRejected.bind(savedPasswords)
+    vi.spyOn(savedPasswords, 'markRejected').mockImplementationOnce(async (...args) => { entered.resolve(); await ending.promise; return mark(...args) })
+    open.mockRejectedValueOnce(new BackendError('SQL_ERROR', 'Login failed.', { number: 18456, state: 1 }))
+    const context = request({ profileId: profile.id })
+    const connecting = service.connect({ ...options, password: undefined }, context)
+    await entered.promise
+    const draining = service.cancelAndDrain([context.requestId])
+    expect(await connecting).toMatchObject({ ok: false, connectionFailure: 'cancelled' })
+    ending.resolve()
+    expect(await draining).toBe(1)
+    expect(hasPendingCredentialRequests(savedPasswords)).toBe(false)
+    // Ciphertext stays intact with persisted rejected flag; subsequent background replay fails immediately without opening.
+    expect(await savedPasswords.get(profile.id, options)).toBe(options.password)
+    expect((await savedPasswords.load()).rejectedIds).toEqual([profile.id])
+    // ChangePassword respects cancellation and releases its leases cleanly.
+    const changeCtx = request(), changeEntered = deferred<void>(), changeWait = deferred<{ changed: boolean }>()
+    let aborted = false
+    const changing = service.changePassword({ options, newPassword: 'New#Password1' }, changeCtx, async (_params, signal) => {
+      signal.addEventListener('abort', () => { aborted = true }, { once: true })
+      changeEntered.resolve()
+      return changeWait.promise
+    })
+    await changeEntered.promise
+    const cancelled = service.cancelAndDrain([changeCtx.requestId])
+    expect(await changing).toMatchObject({ ok: false, error: { code: 'CANCELLED' } })
+    expect(aborted).toBe(true)
+    changeWait.resolve({ changed: false })
+    expect(await cancelled).toBe(1)
+    expect(hasPendingCredentialRequests(savedPasswords)).toBe(false)
   })
 
   it('rechecks the page generation synchronously after the drain await before projecting or writing', async () => {

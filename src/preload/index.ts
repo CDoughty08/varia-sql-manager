@@ -18,7 +18,7 @@ import { installFileDrop } from './drop'
 
 const request = <M extends RpcMethod>(method: M, params: RpcMethods[M]['params']): Promise<ApiResult<RpcMethods[M]['result']>> => ipcRenderer.invoke('varia:request', method, params)
 // The connect methods only: main refuses a context with any other method.
-const connectRequest = <M extends 'connections.connect' | 'connections.databases'>(method: M, params: RpcMethods[M]['params'], context?: ConnectContext): Promise<ApiResult<RpcMethods[M]['result']>> => ipcRenderer.invoke('varia:request', method, params, context)
+const connectRequest = <M extends 'connections.connect' | 'connections.databases' | 'connections.changePassword'>(method: M, params: RpcMethods[M]['params'], context?: ConnectContext): Promise<ApiResult<RpcMethods[M]['result']>> => ipcRenderer.invoke('varia:request', method, params, context)
 
 // Counted here, where every write from the page passes, so a copy still formatting can tell another text was written.
 let clipboardWrites = 0
@@ -58,6 +58,7 @@ const api: VariaApi = {
   // Background callers use an exact credential reference and preserve policy; main validates both.
   connect: (options, context) => connectRequest('connections.connect', options, context),
   discoverDatabases: (options, context) => connectRequest('connections.databases', options, context),
+  changePassword: (params, context) => connectRequest('connections.changePassword', params, context),
   cancelConnectionRequests: requestIds => ipcRenderer.invoke('varia:connections-cancel', { requestIds }),
   acceptConnectionRequest: requestId => ipcRenderer.invoke('varia:connections-accept', { requestId }),
   pruneConnectionTargets: targetIds => ipcRenderer.invoke('varia:connections-prune', { targetIds }),
