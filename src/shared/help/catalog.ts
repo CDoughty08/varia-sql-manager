@@ -92,7 +92,7 @@ export const guideCatalog = {
   },
   'ssis-studio': {
     title: 'Build and deploy with SSIS Studio',
-    summary: 'Follow the visual end-to-end SSIS Studio workflow: create Clean-Git projects, design with the Toolbox and Schema Propagation, reuse shared scripts and blueprints, inspect live runs, lint and diff changes, and check Visual Studio SSDT compatibility.',
+    summary: 'Follow the visual end-to-end SSIS Studio workflow: create Clean-Git projects, open any package losslessly on Windows/macOS/Linux, design with the Toolbox and Schema Propagation, run via Local Windows, Local .NET Cross-Platform, Remote Windows Host or Hybrid Split, inspect Portability and Plugins, lint and diff changes, and check Visual Studio SSDT compatibility.',
     keywords: [
       'SSIS', 'SSIS Studio', 'SSDT', 'Visual Studio', 'round-trip', 'compatibility', 'DTExec', 'DPAPI', '27123',
       'Toolbox', 'dtsx', 'dtproj', 'sln', 'slnx', 'ispac', 'SSISDB', 'Control Flow', 'Data Flow',
@@ -100,17 +100,21 @@ export const guideCatalog = {
       'Solution Library', 'Blueprint', 'Roslyn', 'Workspace Trust', 'Clean Git', 'Vault',
       'Pause at Start', 'Data Viewer', 'Solution Search', 'Find All References',
       'Environment Matrix', 'Semantic Diff', 'Git Diff', 'PR Diff', 'Heat Map', 'Gantt',
-      'Timeline', 'Linter', 'Validate Package'
+      'Timeline', 'Linter', 'Validate Package',
+      'cross-platform', 'macOS', 'Linux', 'portability', 'Portability Drawer', 'PORT000',
+      'Varia.Ssis.Engine', 'Varia.Ssis.Runner', 'varia-ssis-run', 'VariaRemoteHostService',
+      'Remote Execution Host', 'mTLS', 'SSH tunnel', 'Hybrid Split', 'Tier 1', 'Tier 2',
+      'Remote Extension', 'RemoteApp', 'WinForms', 'ManagedDTS', 'Plugin', 'plugins.lock.json', 'Tier A', 'Tier B'
     ],
     sections: [
       { id: 'overview', title: 'End-to-end workflow and workspace switch' },
       { id: 'projects', title: '1. Create, load and trust projects' },
       { id: 'design', title: '2. Design with Toolbox, Data Flow and Schema Propagation' },
       { id: 'reuse', title: '3. Shared scripts and cross-project blueprints' },
-      { id: 'run', title: '4. Local runs, Live Data Viewers, Heat Map and Gantt' },
+      { id: 'run', title: '4. Cross-platform runs, Portability, Remote Hosts and Gantt' },
       { id: 'analyze', title: '5. Search, Linter, Env Matrix and Semantic Git Diff' },
       { id: 'deploy', title: '6. Build .ispac and deploy to SSISDB' },
-      { id: 'ssdt-compat', title: 'Visual Studio SSDT round-trip compatibility' }
+      { id: 'ssdt-compat', title: 'Visual Studio SSDT and cross-platform compatibility' }
     ],
     related: ['connect', 'run-query', 'sql-server-agent'],
     commands: [
@@ -119,6 +123,7 @@ export const guideCatalog = {
       { id: 'ssisStudio.newProject', context: 'workbench' },
       { id: 'ssisStudio.openStandalone', context: 'workbench' },
       { id: 'ssisStudio.manageVault', context: 'workbench' },
+      { id: 'ssisStudio.manageRemoteHosts', context: 'workbench' },
       { id: 'ssisStudio.closeSolution', context: 'workbench' },
       { id: 'ssisCanvas.saveAsBlueprint', context: 'ssisStudio' },
       { id: 'ssisCanvas.insertBlueprint', context: 'ssisStudio' },
@@ -136,14 +141,20 @@ export const guideCatalog = {
       'src/shared/ssis-studio/',
       'src/shared/settings/ssis-studio.ts',
       'src/main/ssis-studio/',
+      'src/main/ssis-runner/',
       'src/main/ssis-workspace-trust.ts',
       'src/main/ssis-project-vault.ts',
       'src/renderer/src/ssis-studio/',
       'src/renderer/src/help/SsisGuideVisuals.tsx',
       'backend/Varia.Ssis.Core/',
+      'backend/Varia.Ssis.Engine/',
+      'backend/Varia.Ssis.Engine.DtsFacade/',
+      'backend/Varia.Ssis.Runner/',
+      'backend/Varia.SsisRemoteHost/',
       'backend/Varia.Ssis.ScriptLangHost/',
       'backend/Varia.SsisHost/',
-      'docs/ssis-studio.md'
+      'docs/ssis-studio.md',
+      'docs/remote-ssis-host.md'
     ]
   }
 } as const satisfies Record<string, GuideMetadata>

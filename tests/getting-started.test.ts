@@ -16,6 +16,7 @@ import { BigQueryResultsSample, MultiServerSample, SsisStudioWorkflowSample, big
 import {
   SsisAnalyzeTrioVisual,
   SsisCleanGitTreeVisual,
+  SsisCrossPlatformExecutionVisual,
   SsisDeployPipelineVisual,
   SsisReuseWalkthroughVisual,
   SsisRunAndGanttVisual,
@@ -24,8 +25,10 @@ import {
   SsisTrustModeVisual,
   SsisWorkflowRoadmap,
   filterSsdtCompatItems,
+  getSsisExecutionMode,
   getSsisReuseMode,
   ssdtCompatFilters,
+  ssisExecutionModes,
   ssisReuseModes,
   ssisSsdtCompatItems,
   ssisWorkflowStages
@@ -73,6 +76,8 @@ describe('Getting Started registration and dependencies', () => {
     expect(matchingGuides('gantt linter')).toEqual(['ssis-studio'])
     expect(matchingGuides('ssdt compatibility')).toEqual(['ssis-studio'])
     expect(matchingGuides('visual studio round-trip toolbox')).toEqual(['ssis-studio'])
+    expect(matchingGuides('hybrid split mtls')).toEqual(['ssis-studio'])
+    expect(matchingGuides('varia-ssis-run plugins.lock.json')).toEqual(['ssis-studio'])
     expect(matchingGuides('not-a-feature')).toEqual([])
     expect(matchingGuides('')).toEqual(guideIds)
     for (const value of ['constructor', '__proto__', '../connect', 'connect'.repeat(1000), null]) expect(isGuideId(value)).toBe(false)
@@ -157,15 +162,19 @@ describe('SSIS Studio visual user guide and SSDT compatibility matrix', () => {
   })
   it('filters the Visual Studio SSDT round-trip compatibility matrix across every category accurately', () => {
     expect(ssdtCompatFilters.map(item => item.id)).toEqual(['all', 'full', 'enhanced', 'limits'])
-    expect(filterSsdtCompatItems('all')).toHaveLength(7)
-    expect(filterSsdtCompatItems('full').map(item => item.id)).toEqual(['standard-files', 'blueprints', 'tier-a-scripts'])
-    expect(filterSsdtCompatItems('enhanced').map(item => item.id)).toEqual(['varia-sidecars', 'tier-b-scripts'])
+    expect(filterSsdtCompatItems('all')).toHaveLength(9)
+    expect(filterSsdtCompatItems('full').map(item => item.id)).toEqual(['standard-files', 'blueprints', 'tier-a-scripts', 'cross-platform-open'])
+    expect(filterSsdtCompatItems('enhanced').map(item => item.id)).toEqual(['varia-sidecars', 'tier-b-scripts', 'cross-platform-plugins'])
     expect(filterSsdtCompatItems('limits').map(item => item.id)).toEqual(['dpapi-userkey', 'winforms-local-auth'])
     for (const item of ssisSsdtCompatItems) {
       expect(item.ssdtBehavior.length).toBeGreaterThan(20)
       expect(item.runtimeBehavior.length).toBeGreaterThan(20)
       expect(item.guidance.length).toBeGreaterThan(20)
     }
+    expect(ssisExecutionModes.map(item => item.id)).toEqual(['local-cp', 'local-win', 'remote-win', 'hybrid'])
+    expect(getSsisExecutionMode('local-cp').engine).toContain('Varia.Ssis.Runner')
+    expect(getSsisExecutionMode('remote-win').badgeLabel).toContain('mTLS')
+    expect(getSsisExecutionMode('hybrid').telemetryTag).toContain('[Remote:')
     expect(ssisReuseModes.map(item => item.id)).toEqual(['linked-script', 'blueprint'])
     expect(getSsisReuseMode('linked-script').folder).toContain('shared-scripts/')
     expect(getSsisReuseMode('blueprint').folder).toContain('blueprints/')
@@ -205,6 +214,17 @@ describe('SSIS Studio visual user guide and SSDT compatibility matrix', () => {
       expect(reuseHtml).toContain('Cross-Project Blueprint')
       expect(reuseHtml).toContain('[SsisInput]')
 
+      const cpExecHtml = render(enabled, createElement(SsisCrossPlatformExecutionVisual))
+      expect(cpExecHtml).toContain('Unified RunBar Target | Portability Split-Pill')
+      expect(cpExecHtml).toContain('Local (.NET Cross-Platform)')
+      expect(cpExecHtml).toContain('Remote Windows Host')
+      expect(cpExecHtml).toContain('Hybrid Split Execution')
+      expect(cpExecHtml).toContain('Tier 1 · Default')
+      expect(cpExecHtml).toContain('Tier 2A · Stream')
+      expect(cpExecHtml).toContain('Tier 2B · RDS')
+      expect(cpExecHtml).toContain('.varia/plugins.lock.json')
+      expect(cpExecHtml).toContain('dts-facade/')
+
       const runHtml = render(enabled, createElement(SsisRunAndGanttVisual))
       expect(runHtml).toContain('Pause at Start')
       expect(runHtml).toContain('Live Data Viewer')
@@ -223,7 +243,8 @@ describe('SSIS Studio visual user guide and SSDT compatibility matrix', () => {
       expect(deployHtml).toContain('27123')
 
       const compatHtml = render(enabled, createElement(SsisSsdtCompatMatrix))
-      expect(compatHtml).toContain('Showing 7 of 7')
+      expect(compatHtml).toContain('Showing 9 of 9')
+      expect(compatHtml).toContain('Lossless Open on Every OS')
       expect(compatHtml).toContain('Full SSDT Round-Trip')
       expect(compatHtml).toContain('Varia-Enhanced')
       expect(compatHtml).toContain('Windows / Auth Limits')

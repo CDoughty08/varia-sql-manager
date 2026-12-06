@@ -2,10 +2,10 @@
 
 SSIS Studio is a dedicated workspace inside Varia SQL Manager for authoring, scripting, packaging, deploying, and locally running SQL Server Integration Services (SSIS) solutions without Visual Studio or VSTA.
 
-- **Cross-platform authoring and packaging (Windows, Linux, macOS):** Open or create `.sln`, `.slnx`, `.dtproj`, and standalone `.dtsx` files, design Control Flow and Data Flow graphs on a GPU canvas, trace interactive Column Lineage and propagate downstream schema changes in one click, reuse Linked Shared Scripts and Cross-Project Blueprints from the Solution Library Toolbox, search across entire solutions, run offline Best-Practices Linting (`SSIS001`–`SSIS012`), compare packages with Semantic SSIS Git & Pull Request Diff, compare live `SSISDB` Environment Matrices across servers, edit `Project.params`, scoped variables, expressions, Connection Managers, and externalized C# scripts, build deterministic `.ispac` archives, and deploy to or import from `SSISDB`.
-- **Windows native execution and COM tooling:** On Windows with a local SQL Server Integration Services runtime (`15.0` / `16.0` / `17.0` for SQL Server 2019–2025), Varia's isolated `.NET Framework 4.8` x64 sidecar (`Varia.SsisHost`) provides full `ManagedDTS` metadata validation (`ReinitializeMetaData`), on-demand COM **Validate Package**, dynamic **Installed Extensions** Toolbox discovery with runtime-extracted component icons, classic WinForms `IDtsTaskUI` / `IDtsComponentUI` hosting, DPAPI protection, local package execution with Pause-at-Start debugging, Interactive Live Data Viewers on Varia's `GridView`, and sub-50 ms Execution Performance Heat Maps & Parallel Container Gantt Timelines.
+- **Cross-platform authoring, packaging & `.NET` execution (Windows, Linux, macOS):** Open or create `.sln`, `.slnx`, `.dtproj`, and standalone `.dtsx` files (even packages containing Windows-only custom components open and save losslessly — never failing to load like SSDT), design Control Flow and Data Flow graphs on a GPU canvas, trace interactive Column Lineage and propagate downstream schema changes in one click, inspect target readiness in the **Portability Drawer** (`PORT000`–`PORT017`), run packages natively on Windows, macOS, Linux, or Docker via **`Varia.Ssis.Engine` / `Varia.Ssis.Runner` (`varia-ssis-run`)** with native Live Data Viewers and pure-IL `.varia-ssis-pkg.zip` plugin bundles, reuse Linked Shared Scripts and Cross-Project Blueprints from the Solution Library Toolbox, search across entire solutions, run offline Best-Practices Linting (`SSIS001`–`SSIS012`), compare packages with Semantic SSIS Git & Pull Request Diff, compare live `SSISDB` Environment Matrices across servers, edit `Project.params`, scoped variables, expressions, Connection Managers, and externalized C# scripts, build deterministic `.ispac` archives, and deploy to or import from `SSISDB`.
+- **Windows native execution, Opt-In Remote Windows Host & Hybrid Split:** On Windows with a local SQL Server Integration Services runtime (`15.0` / `16.0` / `17.0` for SQL Server 2019–2025), Varia's isolated `.NET Framework 4.8` x64 sidecar (`Varia.SsisHost`) provides full `ManagedDTS` metadata validation (`ReinitializeMetaData`), on-demand COM **Validate Package**, dynamic **Installed Extensions** Toolbox discovery with runtime-extracted component icons, classic WinForms `IDtsTaskUI` / `IDtsComponentUI` hosting, local package execution with Pause-at-Start debugging, Live Data Viewers on `GridView`, and sub-50 ms Execution Performance Heat Maps & Parallel Container Gantt Timelines. On macOS, Linux, or SSIS-less Windows workstations, pair an opt-in Windows **`VariaRemoteHostService`** ([remote-ssis-host.md](remote-ssis-host.md)) over TLS 1.3 mTLS or an OS-`ssh` loopback tunnel to unlock 100% native Windows execution, Tier 1/2 remote custom extension editing, and **Task-Level Hybrid Split Execution**.
 
-Enable or hide the workspace switcher in **Tools › Options › Integration Services › Enable SSIS Studio workspace** (`ssisStudio.enabled`, on by default).
+Enable or hide the workspace switcher in **Tools › Options › SQL Server Integration Services › General** (**SSIS Studio** › **Enable SSIS Studio workspace**, `ssisStudio.enabled`, on by default).
 
 ---
 
@@ -49,14 +49,16 @@ Every newly opened solution, project, or standalone package starts in **Restrict
 | View Control Flow, Data Flow, Column Lineage & Event Handlers | Allowed | Allowed |
 | View & edit XML properties, `Project.params`, variables & expressions | Allowed | Allowed |
 | Solution-Wide Search, Find All References & Offline Linter (`SSIS001`–`SSIS012`) | Allowed | Allowed |
+| Dynamic Portability Analysis (`PORT000`–`PORT017`), `PEReader` IL Scan & Tier A → B Diff Preview | Allowed | Allowed |
 | Semantic SSIS Diff (Offline Local File mode) | Allowed | Allowed |
 | Semantic SSIS Git Diff (Working Tree, Branch vs. Branch, GitHub/GHE PR Link) | Blocked | Allowed |
 | C# IntelliSense & compiler diagnostics (`AdhocWorkspace`, allowlisted refs) | Allowed | Allowed |
-| Build C# scripts (`dotnet restore` / `dotnet build`) | Blocked | Allowed |
+| Build C# scripts (`dotnet restore` / `dotnet build`) & Apply Tier A → B Migration | Blocked | Allowed |
 | Test Connection (prevents outbound NTLM/SSRF/COM probes) | Blocked | Allowed |
 | Metadata Refresh (`ReinitializeMetaData` / `sp_describe_first_result_set`) | Blocked | Allowed |
 | Build `.ispac`, Package Deployment export, `SSISDB` Deploy & Direct Env Matrix Sync | Blocked | Allowed |
-| Local Execution, Live Data Viewers, COM Validate Package & WinForms `IDtsTaskUI` | Blocked | Allowed |
+| Local (`.NET` / Windows), Remote Windows & Hybrid Execution, Data Viewers, Validate & WinForms | Blocked | Allowed |
+| Install/Pin `.varia-ssis-pkg.zip` Plugins, Load Plugin DLLs & Probe `externalTools` | Blocked (static view only) | Allowed |
 
 Trust is stored per **exact canonical folder path** and is never inherited by parent folders or newly referenced external sibling projects. Click **Trust Folder** on the workspace banner (or **Revoke Folder Trust** from Solution Explorer's context menu) to change trust at any time.
 
@@ -226,16 +228,67 @@ Both **Build & Deploy** and **Import from SSISDB / .ispac** open in resizable, m
 
 ---
 
-## Local Execution, Live Data Viewers, Heat Map & Gantt Timeline
+## Cross-Platform Runtime, Dynamic Portability, Remote Hosts & Hybrid Split
 
-In Trusted Mode on Windows with a local SSIS runtime installed, the package designer's **Run Bar** drives isolated execution through `Varia.SsisHost`:
+### Lossless Open on macOS & Linux (Windows-Only Components)
+
+Unlike Visual Studio SSDT — which fails to load packages whenever a 3rd-party or Windows-only SSIS component assembly is missing — SSIS Studio opens, renders, diffs, lints, and saves **any** `.dtsx` package losslessly on Windows, macOS, and Linux, preserving unknown `<DTS:ObjectData>` payloads untouched. Every Windows-only task, driver, or extension is surfaced non-destructively in the **Portability Drawer** with concrete remediation options (switch to a paired remote Windows host, enable Hybrid Split, migrate a Tier A script to Tier B, or install a verified pure-IL plugin bundle).
+
+### Dynamic Portability Analyzer (`PORT000`–`PORT017`) & Tier A → Tier B Roslyn Migration
+
+The Run Bar's unified **Target | Portability** split-pill pairs an execution target selector (`Auto`, `Local (.NET Cross-Platform)`, `Local Windows`, `Remote: <host>`, `Hybrid Split`) with a live Portability badge that opens the **Portability Drawer**:
+
+- **Zero-execution `PEReader` IL classification:** `SsisPortabilityAnalyzer` and `IlPortabilityScanner` inspect `.dtsx`, `.dtproj`, `.conmgr`, `Project.params`, and compiled `net472` DLLs offline (< 50 ms, safe even in Restricted Mode) using `System.Reflection.Metadata.PEReader` without loading or executing any assembly. It acts strictly as a static portability classifier (not a security sandbox), flagging P/Invoke (`[DllImport]`), Windows-only APIs (`System.Windows.Forms`, `System.Drawing`, `Microsoft.Win32.Registry`, `System.Data.OleDb`, COM, WMI), and dynamic reflection escape hatches (`Type.GetType`, `Assembly.Load*`, `Reflection.Emit`, `Activator.CreateInstance`).
+- **4-tier classification & rules (`PORT000`–`PORT017`):**
+  - **Blockers / Missing Dependencies:** `PORT000` (nesting/truncation/hybrid ineligibility), `PORT001` (DPAPI `UserKey` `ProtectionLevel=1/4` fail-closed across all modes), `PORT009` (missing/unverified custom extension or plugin), `PORT010` (hardcoded Windows drive/UNC path on POSIX), `PORT013` (ODBC without `unixODBC`/`libodbc` on Linux/macOS), `PORT014` (missing `externalTools` CLI binary or version mismatch).
+  - **Windows-Required & Hybrid Guardrails:** `PORT002` (MSDTC distributed or parent-container transaction), `PORT004` (`Microsoft.ACE.OLEDB` / non-SQL or unmapped OLE DB provider), `PORT005` (Windows-only / custom Connection Manager), `PORT006` (Windows-only Control Flow task or ForEach enumerator), `PORT007` (Tier A script using Windows-only APIs), `PORT011` (Windows-only COM/C++ Data Flow component), `PORT012` (shared `RetainSameConnection`), `PORT015` (non-serializable `Object`/`DataTable` variable crossing hybrid boundary), `PORT016` (unmapped local file path across hybrid boundary), `PORT017` (parent container cannot be proxied in Hybrid Split).
+  - **Translated Cross-Platform & Native:** `PORT003` (transparent SQL Server OLE DB `MSOLEDBSQL`/`SQLNCLI11`/`SQLOLEDB` → `Microsoft.Data.SqlClient` translation), `PORT008` (Tier A script eligible for Tier B migration or clean-room facade), `PORT009` (pure-IL verified plugin).
+- **1-click Tier A → Tier B Roslyn Migration:** Clicking **Migrate to Tier B (.NET)…** inside the Portability Drawer invokes `scriptLang.migrateTierB` on the isolated `Varia.Ssis.ScriptLangHost` sidecar (keeping `Varia.Ssis.Core` and `Varia.Backend` Roslyn-free), flags any Windows-only API blockers upfront, rewrites `Dts.Variables[...]` / `ScriptResults` / `Input0Buffer` boilerplate to `Varia.Ssis.ScriptSdk`, displays a side-by-side Monaco diff preview, and updates `.cs` files plus `varia.script.json` only after explicit user confirmation in a Trusted Workspace.
+
+### Cross-Platform `.NET` SSIS Engine (`Varia.Ssis.Engine`) & Headless CLI (`varia-ssis-run`)
+
+Selecting **Local (.NET Cross-Platform)** executes packages directly on Windows, macOS, and Linux via the co-located `Varia.Ssis.Runner` sidecar (`--rpc` over Protocol v2) backed by `Varia.Ssis.Engine`:
+
+- **Control Flow & Expression Runtime:** Executes `Sequence`, `ForLoop`, and `ForEachLoop` (File, Item, ADO `DataTable`/`DataSet`, Variable, NodeList) containers, full precedence constraint graphs (`Success`/`Failure`/`Completion`, expressions, `AND`/`OR` joins, `MaxConcurrentExecutables`), Event Handlers with `System::Propagate` bubbling, upgraded `SsisExpressionEvaluator` (`AllowSensitiveValues`, `=` assignment, `#{LineageId}`, 29–38 digit `SqlDecimal`, `CodePagesEncodingProvider` Windows-1252 `DT_STR`), `Execute SQL` (auto-translating SQL Server OLE DB to `Microsoft.Data.SqlClient` and rewriting `?` parameters to `@__varia_p0..N` via `TSql160Parser`), `Expression Task`, `File System`, `Execute Process` (with process-tree cancellation), `Execute Package`, `FTP`, `Send Mail`, and in-process Tier B `.NET` scripts in a collectible `AssemblyLoadContext`.
+- **Columnar Data Flow, Encrypted Spill & Native Data Viewers:** Streams typed columnar `PipelineBatch` arrays over bounded channels across `OLE DB` (`SqlClient`/`SqlBulkCopy` with `SqlBulkCopyOptions` and named `ColumnMappings`), `ADO.NET`, `ODBC`, `Flat File`, and Tier B Script sources/destinations plus `Derived Column`, `Conditional Split`, `Data Conversion`, `Copy Column`, `Character Map`, `Audit`, `Row Count`, `Multicast`, `Union All`, `Sort`, `Aggregate`, `Merge`, `Merge Join`, `Lookup` (`FullCache`/`PartialCache`/`NoCache`), and `OLE DB Command` — with full `RD_FailComponent`/`RD_IgnoreFailure`/`RD_RedirectRow` error outputs, ephemeral per-run **AES-256-GCM encrypted** `DeleteOnClose`/`0600` disk-quota-bounded `SpillBuffer` files for `Sort`/`Aggregate`, and zero-splice in-process Live Data Viewers (`DataViewerChannelTap`).
+- **Standalone Headless CLI (`varia-ssis-run`):** Run packages directly in Linux/Docker/Kubernetes CI without Electron:
+  ```bash
+  varia-ssis-run run ./SalesEtl.ispac --package LoadSales.dtsx --param BatchName=CI_RUN --json-events
+  ```
+  Supports `.dtsx` and `.ispac`, `--param`, `--var`, `--env-var <Name=ENV>` (secret-safe CI environment variable overrides), `--password-stdin` (redacted from all output), `--allowed-root`, `--timeout`, `--validate-only`, and `--json` / `--json-events`, returning exit codes `0` (success), `1` (runtime/CLI failure), `2` (portability/validation blocker), and `130` (cancelled).
+- **Differential Parity Harness (`VARIA_TEST_SSIS_PARITY=1`):** Verified live on Windows against real `DTExec` (`15.0`/`16.0`/`17.0`) and SQL Server 2022/2025 via `node scripts/ssis-engine-parity-live.mjs` ([testing.md](testing.md)).
+
+### Opt-In Remote Windows Host (`VariaRemoteHostService`) & Two-Tier Extension Editing
+
+Pair a Windows workstation or server running the standalone `Varia.SsisRemoteHost` service from **SSIS Studio › Remote Execution Hosts…** (`Tools › SSIS Remote Execution Hosts…`) over TLS 1.3 + mandatory mTLS HTTP/2 or an optional hardened OS-`ssh` loopback tunnel. Paired hosts unlock 100% native Windows `ManagedDTS` execution (zero OLE DB translation), Live Data Viewers, COM Validate Package, Refresh Metadata, Test Connection, Extension/Icon discovery, **Tier 1 Reflected Extension Editing** (Session 0 safe + Monaco + real `Validate()`/`ReinitializeMetaData()`), and opt-in **Tier 2 Remote WinForms Escape Hatch** (2A interactive User-Session PNG-tile stream `<= 192 KiB` or 2B verified Windows Server RDS RemoteApp user-SID Named Pipe handoff). See [remote-ssis-host.md](remote-ssis-host.md) for installation, `remote-host.policy.json`, PKI lifecycle, and admin security guidance.
+
+### Clean-Room `ManagedDTS` Facade & Cross-Platform Plugin Bundles (`.varia-ssis-pkg.zip`)
+
+Run unmodified pure-IL `.NET Framework 4.7.2` custom Control Flow tasks and pure-IL Tier A C# scripts on Windows, macOS, and Linux without GAC installs or WiX `.msi` installers:
+
+- **6 isolated `TypeForwardedTo` shims (`dts-facade/`):** `Varia.Ssis.Engine.DtsFacade` ships clean-room `ManagedDTS` / `PipelineHost` / `ScriptTask` / `TxScript` types behind 6 exact-name shim DLLs (`Microsoft.SqlServer.ManagedDTS.dll`, `Microsoft.SqlServer.PipelineHost.dll`, `Microsoft.SqlServer.DTSPipelineWrap.dll`, `Microsoft.SqlServer.DTSRuntimeWrap.dll`, `Microsoft.SqlServer.ScriptTask.dll`, `Microsoft.SqlServer.TxScript.dll`) kept strictly in a private `dts-facade/` subfolder and loaded inside a collectible `PluginAlc` that delegates `Varia.Ssis.Engine.DtsFacade` to `AssemblyLoadContext.Default`.
+- **Hardened `.varia-ssis-pkg.zip` plugin store & lockfile:** Manage bundles in **SSIS Studio › Plugins…**. Bundles install into `~/.varia/ssis-plugins/<id>/<version>/` with strict slug validation, zip-slip/symlink refusal, and decompression-bomb ceilings (`512` entries, `128 MiB`, `50x` ratio), pinned per workspace via SHA-256 digests in `.varia/plugins.lock.json` (plus optional Ed25519 signature verification). Declares `creationNames`, `entryAssembly`, `sha256`, `supportedOs`, `externalTools` probes, and optional `uiHints`. Strictly gated by **Workspace Trust**.
+
+### Task-Level Hybrid Split Execution
+
+For predominantly cross-platform packages containing one or more Windows-only **leaf** executables (such as a legacy Excel/Access extract or Windows COM task) when a `VariaRemoteHostService` host is paired:
+
+- Select **Hybrid Split** in the Run Bar target picker. `HybridExecutionCoordinator` and `HybridTaskProxyExecutor` execute cross-platform tasks locally in `Varia.Ssis.Runner` and dispatch individual Windows-only leaf tasks via `scope: 'container'` to the paired Windows host, synchronizing non-sensitive `ReadWrite` `User::*` variables and `$Project`/`$Package` parameters back and forth (while unconditionally excluding sensitive variables from `ssisHost.exec.run` responses and never re-running parent `ForEach`/`ForLoop` containers remotely).
+- Live logs, Data Viewer controls, Stop cancellations, and Gantt spans route dynamically across both providers, tagging remote entries with `[Remote: <host>]` in **Build & Execution Output** and the **Timeline** dock.
+- **Guardrails:** The Portability Analyzer blocks Hybrid Split (recommending full remote execution instead) when a Windows-only leaf participates in a shared `RetainSameConnection` (`PORT012`) or distributed/container transaction (`PORT002`), mutates non-serializable `Object`/`DataTable` variables consumed downstream (`PORT015`), writes unmapped local file paths (`PORT016`), or sits as a non-leaf parent container (`PORT017`).
+
+---
+
+## Local, Remote & Hybrid Execution Telemetry: Live Data Viewers, Heat Map & Gantt Timeline
+
+In Trusted Mode, the package designer's **Run Bar** drives unified execution across **Local Windows** (`Varia.SsisHost`), **Local (.NET Cross-Platform)** (`Varia.Ssis.Runner`), **Remote Windows Host** (`VariaRemoteHostService`), and **Hybrid Split** behind one shared telemetry contract:
 
 - **Run scopes:** Run the full **Package**, a single selected **Container**, or a `Ctrl+Click` **Selected Subset** (disabled non-selected tasks in memory while preserving package variables and connection managers).
 - **Zero plaintext temp files:** Packages and unlocked credentials transfer in memory (`LoadFromXml` / `OpenProject(MemoryStream)`, using bounded zeroed chunked staging above 2 MiB).
-- **Live progress & row counts:** Streams `IDTSEvents` messages, task status badges, and batched Data Flow row counts onto the Control Flow and Data Flow canvases and the **Build & Execution Output** dock.
-- **Pause at Start:** Toggle **Pause at Start** before running to halt right before execution begins. Varia displays a banner with both the **`Varia.SsisHost` PID** and (when applicable) the **`.NET` Script Proxy PID**, along with **Copy PID**, **Resume**, and **Stop** so you can attach JetBrains Rider, VS Code, or Visual Studio cleanly.
-- **Interactive Live Data Viewers (Windows):** Right-click any Data Flow path and choose **Attach Data Viewer** (or use the path Selection Bar). During Local Run, `Varia.SsisHost` splices a zero-GAC in-memory XML tap into the package (or in-memory `.ispac` zip) before `LoadFromXml`/`OpenProject` — preserving `IsSorted` and all downstream mappings without mutating source `.dtsx` files. Live buffered rows stream over wire-zeroed `sensitive: true` frames (bounded to 512 columns, 50,000 rows, 32 MiB) into Varia's virtualized `GridView` with **Pause**, **Resume**, **Next Buffer (Step)**, and **Detach** backpressure controls (never deadlocking Stop or close), sorting, filtering, in-grid **Find** (**Ctrl+F** / **⌘F**), **Transpose**, and Main-process **CSV / TSV / JSON Export** with an explicit sensitive-data notice. Buffered rows are scrubbed automatically on panel close, new run start, or solution close.
-- **Execution Performance Heat Map & Parallel Container Gantt Timeline:** Local runs capture coalesce-safe sub-50 ms start/end spans and loop-iteration aggregates; on all platforms, click **Import SSISDB** in the Run Bar or **Timeline** dock to import historical `SSISDB` execution statistics and 30-run baseline medians onto the open package. Toggle **Heat Map** to color Control Flow and Data Flow nodes by execution intensity, and inspect nested container concurrency, **Critical Path**, **Peak Parallelism**, throughput (`rows/s`), and baseline regression deltas (`+42% vs avg`) in the **Timeline** dock — clicking any bar pans directly to that node on the canvas.
+- **Live progress & row counts:** Streams task status badges, Grouped Output trees (with `[Remote: <host>]` origin badges during Remote/Hybrid runs), and batched Data Flow row counts onto the Control Flow and Data Flow canvases and the **Build & Execution Output** dock.
+- **Pause at Start:** Toggle **Pause at Start** before running to halt right before execution begins. Varia displays a banner with the host PID (and, when applicable, the `.NET` Script Proxy PID), along with **Copy PID**, **Resume**, and **Stop** so you can attach JetBrains Rider, VS Code, or Visual Studio cleanly.
+- **Interactive Live Data Viewers (All Execution Modes):** Right-click any Data Flow path and choose **Attach Data Viewer** (or use the path Selection Bar). Local `.NET` runs tap channels natively in-process (`DataViewerChannelTap`); Local Windows and Remote Windows runs splice a zero-GAC in-memory XML tap into the package (or in-memory `.ispac` zip) before `LoadFromXml`/`OpenProject` without mutating source `.dtsx` files. Live buffered rows stream over wire-zeroed `sensitive: true` frames (bounded to 512 columns, 50,000 rows, 32 MiB) into Varia's virtualized `GridView` with **Pause**, **Resume**, **Next Buffer (Step)**, and **Detach** backpressure controls, sorting, filtering, in-grid **Find** (**Ctrl+F** / **⌘F**), **Transpose**, and Main-process **CSV / TSV / JSON Export**. Buffered rows are scrubbed automatically on panel close, new run start, or solution close.
+- **Execution Performance Heat Map & Parallel Container Gantt Timeline:** Local, Remote, and Hybrid runs capture coalesce-safe sub-50 ms start/end spans and loop-iteration aggregates; on all platforms, click **Import SSISDB** in the Run Bar (or **Import SSISDB Run** in the **Timeline** dock) to import historical `SSISDB` execution statistics and 30-run baseline medians onto the open package. Toggle **Heat Map** to color Control Flow and Data Flow nodes by execution intensity, and inspect nested container concurrency, **Critical Path**, **Peak Parallelism**, throughput (`rows/s`), host origin badges, and baseline regression deltas (`+42% vs avg`) in the **Timeline** dock — clicking any bar pans directly to that node on the canvas.
 
 ---
 
@@ -246,12 +299,13 @@ Teams can adopt SSIS Studio alongside Visual Studio SSDT, `DTExec`, and `SSISDB`
 | Artifact or feature | Compatibility | Visual Studio SSDT & runtime behavior |
 | --- | --- | --- |
 | `.sln`, `.slnx`, `.dtproj`, `.dtsx`, `Project.params`, `.conmgr` | **Full SSDT Round-Trip** | Standard SSIS XML with zero proprietary XML extensions; opens and runs natively in Visual Studio SSDT, `DTExec`, and `SSISDB`. |
-| `.varia/*.varia.json`, `.varia/linter.json`, `.varia/component-hints.json` | **Varia-Enhanced (Ignored by SSDT)** | Holds canvas layout, script binding contracts, linter overrides, and diff hints separately so SSDT ignores them without `.dtsx` merge noise. |
+| `.varia/*.varia.json`, `.varia/linter.json`, `.varia/component-hints.json`, `.varia/plugins.lock.json` | **Varia-Enhanced (Ignored by SSDT)** | Holds canvas layout, script binding contracts, linter overrides, diff hints, and SHA-256 plugin pins separately so SSDT ignores them without `.dtsx` merge noise. |
+| Packages with Windows-Only or Missing 3rd-Party Components | **Lossless Open on Every OS** | Unlike SSDT (which refuses to load packages with missing DLLs), Varia opens and saves any `.dtsx` losslessly on Windows, macOS, and Linux, surfacing `PORT000`–`PORT017` guidance in the Portability Drawer. |
 | Cross-Project Blueprints (`blueprints/`) | **Full SSDT Round-Trip** | Template definitions stay in `blueprints/`; instantiated tasks expand into pure standard `.dtsx` XML with fresh `DTSID`, `RefId`, `lineageId`, and `VSTAProjectName` values. |
-| Tier A Shared & Externalized Scripts (`net472`) | **Full SSDT Round-Trip** | Compiles standard embedded VSTA `BinaryCode` with zero-GAC `AssemblyResolve` into `.ispac` / built `.dtsx` outputs for SSDT, `DTExec`, and `SSISDB`. |
-| Tier B Modern `.NET 11` Scripts | **Varia-Enhanced (Proxy Shim)** | Executes on `DTExec` and `SSISDB` (zero GAC) via an embedded `net472` proxy shim + `.NET 11` worker; edit C# source in Varia because VS VSTA only edits `net472`. |
-| `EncryptSensitiveWithUserKey` / `EncryptAllWithUserKey` (DPAPI) | **Windows Same-User Limit** | Bound to the creating Windows user profile; fails closed off Windows. Prefer `DontSaveSensitive` + `SSISDB` Environments or `EncryptSensitiveWithPassword` for teams. |
-| 3rd-Party WinForms Custom UIs, Local Run & `SSISDB` Deploy Auth | **Windows Runtime / Auth Limits** | Authoring, linting, Semantic Diff, Env Matrix, and `.ispac` builds run on Windows, Linux, and macOS; local execution, Live Data Viewers, COM Validate Package, and WinForms `IDtsTaskUI` require Windows with an SSIS runtime, and `SSISDB` deploy/import on box SQL Server requires Windows Auth or Kerberos (Error `27123`). |
+| Tier A Shared & Externalized Scripts (`net472`) | **Full SSDT Round-Trip** | Compiles standard embedded VSTA `BinaryCode` with zero-GAC `AssemblyResolve` into `.ispac` / built `.dtsx` outputs for SSDT, `DTExec`, and `SSISDB`; pure-IL Tier A scripts also run cross-platform via `Varia.Ssis.Engine.DtsFacade` or migrate 1-click to Tier B. |
+| Tier B Modern `.NET 11` Scripts | **Varia-Enhanced (In-Process / Proxy)** | Executes in-process on `Varia.Ssis.Engine` across all OSes, and on `DTExec`/`SSISDB` (zero GAC) via an embedded `net472` proxy shim + `.NET 11` worker; edit C# source in Varia because VS VSTA only edits `net472`. |
+| `EncryptSensitiveWithUserKey` / `EncryptAllWithUserKey` (DPAPI) | **Fail-Closed Across All Modes** | Bound to the creating Windows user profile; flagged as `PORT001` and rejected fail-closed across Local, Cross-Platform, and Remote modes. Prefer `DontSaveSensitive` + `SSISDB` Environments or `EncryptSensitiveWithPassword` for teams. |
+| Windows COM/ACE Drivers, WinForms Custom UIs & `SSISDB` Deploy Auth | **Windows Host / Auth Limits** | Authoring, Local `.NET` execution, Linter, Semantic Diff, Env Matrix, and `.ispac` builds run on Windows, Linux, and macOS; native COM/ACE drivers, MSDTC, COM Validate, and Tier 2 WinForms require Local Windows or a paired `VariaRemoteHostService` ([remote-ssis-host.md](remote-ssis-host.md)), and `SSISDB` deploy/import on box SQL Server requires Windows Auth or Kerberos (Error `27123`). |
 
 ---
 
@@ -274,14 +328,18 @@ Teams can adopt SSIS Studio alongside Visual Studio SSDT, `DTExec`, and `SSISDB`
 | `Project.params`, Scoped Variables & Live SSIS Expression Editor | Full | Full | Full |
 | Connection Managers Studio & SQL Workbench Bridges | Full | Full | Full |
 | Test Connection (SQL Server via `SqlClient`) | Full | Full | Full |
-| Test Connection (Windows OLE DB / ACE / Custom COM providers) | Full (`Varia.SsisHost`) | — | — |
+| Test Connection (Windows OLE DB / ACE / Custom COM providers) | Full (`Varia.SsisHost` / Remote) | Via Remote Windows Host | Via Remote Windows Host |
 | Metadata Refresh (`sp_describe_first_result_set` / Flat File) | Full | Full | Full |
-| Metadata Refresh (`ManagedDTS` COM `ReinitializeMetaData`) | Full (`Varia.SsisHost`) | — | — |
+| Metadata Refresh (`ManagedDTS` COM `ReinitializeMetaData`) | Full (`Varia.SsisHost` / Remote) | Via Remote Windows Host | Via Remote Windows Host |
+| Dynamic Portability Analyzer (`PORT000`–`PORT017`), `PEReader` IL Scan & Tier A → B Migration | Full | Full | Full |
+| Cross-Platform `.NET` Execution (`Varia.Ssis.Engine`, `Varia.Ssis.Runner`, `varia-ssis-run` CLI) | Full | Full | Full |
+| Clean-Room `ManagedDTS` Facade & `.varia-ssis-pkg.zip` Cross-Platform Plugins | Full | Full | Full |
+| Remote Windows Host Execution (`VariaRemoteHostService` mTLS / OS-`ssh`) & Hybrid Split | Full (Client + Opt-in Host) | Full (Client) | Full (Client) |
+| Tier 1 Reflected Custom Extension Editor (Monaco) & Tier 2A/2B Remote WinForms | Full (Local WinForms + Remote) | Full (via Remote Host) | Full (via Remote Host) |
 | Inline Monaco C# Editor (`Varia.Ssis.ScriptLangHost` Roslyn) | Full | Full | Full |
 | Tier A (`net472`) & Tier B (`.NET 11`) Script Build (`ScriptBuildRunner`) | Full | Full (SSIS refs folder for Tier A) | Full (SSIS refs folder for Tier A) |
 | Pure-.NET `.ispac` Build & Package Deployment Export | Full | Full | Full |
 | Pre-Deploy Diff, `SSISDB` Deploy & `SSISDB` Import | Full (Windows Auth / Kerberos) | Full (Kerberos for box SQL Server) | Full (Kerberos for box SQL Server) |
-| On-Demand COM Validate Package (`Executable.Validate`) | Full (`Varia.SsisHost`) | — | — |
-| Local Execution, Partial Subset Run, Pause at Start, Live Data Viewers & Local Gantt | Full (`Varia.SsisHost`) | — | — |
-| Classic WinForms `IDtsTaskUI` / `IDtsComponentUI` Hosting | Full (`Varia.SsisHost`) | — | — |
-| Dynamic 3rd-Party Installed Extensions Discovery & Runtime Component Icons | Full (`Varia.SsisHost`) | — | — |
+| On-Demand COM Validate Package (`Executable.Validate`) | Full (`Varia.SsisHost` / Remote) | Via Remote Windows Host | Via Remote Windows Host |
+| Local / Remote / Hybrid Execution, Subset Run, Live Data Viewers & Parallel Gantt | Full (Local Win, `.NET`, Remote, Hybrid) | Full (`.NET`, Remote, Hybrid) | Full (`.NET`, Remote, Hybrid) |
+| Dynamic 3rd-Party Installed Extensions Discovery & Runtime Component Icons | Full (`Varia.SsisHost` / Remote) | Via Remote Windows Host | Via Remote Windows Host |

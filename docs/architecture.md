@@ -17,7 +17,8 @@ only when a summary line stops being true.
   The only windows the page may open are popouts and dialog windows (`src/main/popout-windows.ts`, docs/popout-windows.md):
   same-origin `about:blank` children named `varia-popout-<uuid>` (workspace panels), `varia-editor-<uuid>` (OS query
   popout windows) or `varia-dialog-<kind>-<uuid>` (Connect, Options, About, and SSIS Studio editors, Expression Editor,
-  Connection Manager, New Project, Vault, Unlock, Build & Deploy, and Import — resizable/maximizable per `dialogWindowKinds`
+  Connection Manager, New Project, Vault, Unlock, Build & Deploy, Import, Remote Execution Hosts, Remote Extension Editor,
+  Remote WinForms, and Plugins — resizable/maximizable per `dialogWindowKinds`
   in `src/shared/popouts.ts`, with `toggleDialogMaximize` preserving normal bounds), exact bounds on a display, no preload,
   sandboxed, isolated, no popups or navigation of its own, closed with the page. Their content is the page's DOM through
   React portals, so they send no IPC, and `trusted()` still accepts only the main window's main frame.
@@ -917,17 +918,73 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     honoring `VARIA_TEST_SAFE_STORAGE` and `smokeProfile` lock) with an authenticated SHA-256 `sealCheck` (`timingSafeEqual`)
     inside the ciphertext; decrypted `Project.params` / connection secrets never reach the renderer (write-only
     `ssisStudio.setSecret` and `SensitiveMethods` / `sensitiveResponse` wire-frame zeroing).
-  - **Three-process isolation & Main-only builds.** `Varia.Backend` holds SQL/Entra/BigQuery secrets and runs only pure
-    `Varia.Ssis.Core` XML/expression/packaging/deploy logic (dedicated `SsisDeployService` with Error `27123` preflight and
-    constant-SQL lint, never overloading renderer `ssis.execute`) — never Roslyn, MSBuild, COM, or build child processes.
-    `ScriptBuildRunner` (`src/main/ssis-studio/script-build-runner.ts`) spawns `dotnet restore`/`build` solely from Electron
-    Main with scrubbed environment, bounded output, MSBuild hardening, and unconditional `will-quit` process-tree cleanup.
-  - **Staged dual-apphost Roslyn (`Varia.Ssis.ScriptLangHost`).** Lazy-spawned `.NET 11` sidecar with its own method-policy
-    table (`src/shared/ssis-lang-host/methods.ts`), zero SQL/Entra/BigQuery credentials, zero `<ProjectReference>`s shared
-    with `Varia.Backend`, and bounded Roslyn `AdhocWorkspace` (allowlisted metadata refs only, analyzers disabled, `#r`/`#load`
-    forbidden). `scripts/package-prepare.mjs` publishes `Varia.Backend` (ReadyToRun) and `Varia.Ssis.ScriptLangHost` (IL-only)
-    into separate staging folders and merges deterministically into `artifacts/release-backend`, hard-failing on any overlapping
-    assembly version mismatch (`build/backend-check.cjs`).
+  - **Three co-located apphosts (`Varia.Backend`, `Varia.Ssis.ScriptLangHost`, `Varia.Ssis.Runner`).** `Varia.Backend`
+    (ReadyToRun) holds SQL/Entra/BigQuery secrets and runs pure `Varia.Ssis.Core` XML/expression/portability/plugin-store/packaging/deploy
+    logic (dedicated `SsisDeployService` with Error `27123` preflight and constant-SQL lint, never overloading renderer
+    `ssis.execute`) — never Roslyn, MSBuild, COM, or build child processes. `Varia.Ssis.ScriptLangHost` (IL-only, lazy-spawned,
+    own method-policy table in `src/shared/ssis-lang-host/methods.ts`, zero SQL/Entra/BigQuery credentials, zero `<ProjectReference>`s
+    shared with `Varia.Backend`) hosts bounded Roslyn `AdhocWorkspace` diagnostics/completion/Go-To-Definition plus
+    `ScriptTierMigrator` (`scriptLang.migrateTierB`, keeping `Varia.Ssis.Core` and `Varia.Backend` Roslyn-free).
+    `Varia.Ssis.Runner` (`varia-ssis-run`, IL-only `PublishReadyToRun=false`, `src/main/ssis-runner/spawn-spec.ts`) runs both as a
+    Protocol v2 `--rpc` sidecar for `LocalCrossPlatformExecutionProvider` and as a standalone zero-Electron CLI (`run <path>`).
+    Both `scripts/check.mjs` and `scripts/package-prepare.mjs` build/publish `Varia.Ssis.Runner` sequentially after `Varia.Backend`
+    (avoiding shared `Varia.Ssis.Core` `MSB3021`/`CS2012` races), merging all 3 apphosts via `mergeCoLocatedApphosts` into
+    `artifacts/release-backend` with pairwise `.deps.json` version conflict checks and `osx-arm64` signature verification
+    (`build/backend-check.cjs`). `ScriptBuildRunner` (`src/main/ssis-studio/script-build-runner.ts`) spawns `dotnet restore`/`build`
+    solely from Electron Main with scrubbed environment, bounded output, MSBuild hardening, and unconditional `will-quit` cleanup.
+  - **Private `dts-facade/` 6-shim isolation & hardened plugin store.** `Varia.Ssis.Engine.DtsFacade` implements clean-room
+    `ManagedDTS` / `PipelineHost` / `ScriptTask` / `TxScript` types behind 6 `[assembly: TypeForwardedTo(...)]` shim projects
+    (`Microsoft.SqlServer.ManagedDTS`, `PipelineHost`, `DTSPipelineWrap`, `DTSRuntimeWrap`, `ScriptTask`, `TxScript`) built with
+    `ReferenceOutputAssembly="false"` / `Private="false"` strictly into a private `dts-facade/` subfolder (never root
+    `artifacts/release-backend/` or `Varia.Ssis.Runner.deps.json`). `ManagedDtsFacadeHost`'s collectible `PluginAlc` loads those
+    6 shims privately while delegating `Varia.Ssis.Engine.DtsFacade` to `AssemblyLoadContext.Default` to preserve host-side type
+    identity. `PluginBundleStore`, `PluginSignatureVerifier` (optional Ed25519), and `ExternalToolProber` live in `Varia.Ssis.Core`
+    (zero circular dependency on `Varia.Ssis.Engine`), enforcing slug validation, zip-slip/symlink refusal, decompression-bomb
+    ceilings (`512` entries / `128 MiB` / `50x` ratio), `.varia/plugins.lock.json` SHA-256 pinning, and Workspace Trust gating.
+  - **Standalone opt-in `Varia.SsisRemoteHost` architecture** (docs/remote-ssis-host.md). Uses
+    `<TargetFramework>$(VariaNetTargetFramework)</TargetFramework>` (never `-windows`) with `[SupportedOSPlatform("windows")]`
+    runtime guards so `Varia.SqlManager.slnx` restores and builds cross-OS under `dotnet restore --locked-mode`. Packaged strictly
+    as a standalone Windows GitHub Release zip (`dist/varia-remote-host-<version>-win-x64.zip` bundling `ssis-host/Varia.SsisHost.exe`,
+    verified by `build/remote-host-check.cjs`, never embedded in desktop installers or auto-updates). `MtlsHostServer` enforces
+    TLS 1.3 + mandatory mTLS over HTTP/2 (`GET /v2/health`, `GET /v2/capabilities`, `POST /v2/renew`, `POST /v2/pair` with
+    `/pair` & `/renew` compatibility aliases, and bidirectional binary streams `POST /v2/session`) via per-connection
+    `ServerOptionsSelectionCallback` (rejecting `cert == null` when disarmed) plus fail-closed auth middleware on every
+    non-`/v2/pair` route (`/v2/pair` `404` when disarmed), single-use 192-bit `varia-pair://` URIs (`15`-minute default TTL),
+    CSR extension stripping (`CA=false`, `EKU=clientAuth`, `<= 180 d`), `/v2/renew`, and hot-reloaded revocation; hard-refuses
+    `NT AUTHORITY\SYSTEM` at startup.
+    `RemoteSessionBridge` performs frame-aware quota/payload enforcement (`<= 64 MiB`, `CryptographicOperations.ZeroMemory`) and
+    binds 1 child `Varia.SsisHost.exe` to 1 `WindowsJobObject` per session, passing policy via trusted startup environment variables
+    so `ConnectionTestHandler` enforces TOCTOU-free single-DNS IPv4-mapped SSRF blocking (`169.254.0.0/16`, `fe80::/10`,
+    `fd00:ec2::254`, direct validated-IP `TcpClient`/`SslStream` HTTP `HEAD` probe) and canonical `allowedRoots` containment.
+    Tier 1 (`ExtensionInspectHandler`: `ssisHost.extensions.inspect` / `applyAndValidate`, `IsSensitiveRequest` + `IsSensitiveResponse`)
+    reflects runtime models headlessly; Tier 2A (`RemoteWinFormsStreamSession`, `sensitiveEvents: true`) streams `<= 192 KiB` GDI+
+    PNG tiles after `OpenInputDesktop`/`WTSQuerySessionInformation` lock checks; Tier 2B (`RemoteAppSessionService`, verified Windows
+    Server RDS / `TSAppAllowList` only) uses dedicated mTLS HTTP/2 `/v2/winforms/remoteapp/*` endpoints, an atomically single-use
+    opaque `sessionId`, an ACL'd local Named Pipe verifying the exact paired-cert Windows user SID (`mappedUserSid` /
+    `clientUserSidMap`), and sanitized `0700`/`0600` `.rdp` files with device redirection disabled.
+  - **`ISsisExecutionProvider`, `SsisExecutionRouter` & `HybridExecutionCoordinator`.** `SsisHostConnection` operates over a
+    transport-agnostic `ProtocolStreamTransport` (stdio for `Varia.SsisHost` and `Varia.Ssis.Runner --rpc`; HTTP/2
+    `ClientHttp2Stream` for `RemoteWindowsExecutionProvider` with fail-closed `safeStorageCipher` client key storage and optional
+    hardened OS-`ssh` loopback tunnel via `src/main/ssis-studio/ssh-tunnel.ts` — zero custom SSH server) with provider-scoped
+    `requiredMethods`/`optionalMethods`. `SsisExecutionRouter` (`src/main/ssis-studio/execution-router.ts`) dispatches across
+    `LocalWindowsExecutionProvider`, `LocalCrossPlatformExecutionProvider`, `RemoteWindowsExecutionProvider`, and
+    `HybridExecutionCoordinator` (`src/main/ssis-studio/hybrid-coordinator.ts`) while `SsisPortabilityAnalyzer` +
+    `IlPortabilityScanner` (`System.Reflection.Metadata.PEReader`, zero assembly loading) evaluate target capabilities
+    (`PORT000`–`PORT017`, `ssisStudio.portability.analyze` in `ReadOnlySearchSafeMethods`). In Hybrid Split mode,
+    `HybridTaskProxyExecutor` dispatches individual `windowsRequired` leaf tasks via `scope: 'container'` with `variableOverrides`/
+    `parameterOverrides` and post-run non-sensitive `ReadWrite` variable sync (unconditionally excluding sensitive variables so
+    `ssisHost.exec.run` preserves `IsSensitiveResponse => false`), while `HybridExecutionCoordinator` dynamically routes logs,
+    `viewerControl`, `stopExecution`, and `[Remote: <host>]`-tagged Gantt spans.
+  - **`Varia.Ssis.Engine` columnar pipeline & AES-256-GCM `SpillBuffer`.** `SsisEngineExecutor` runs Control Flow DAGs,
+    containers, Event Handlers (`Propagate`), upgraded `SsisExpressionEvaluator` (`AllowSensitiveValues`, opt-in 2-token-lookahead
+    `allowAssignment`, `#{LineageId}` lexer/parser, 29–38 digit `SqlDecimal`, `CodePagesEncodingProvider` `DT_STR` bytes),
+    `TsqlParameterRewriter` (`TSql160Parser`), transparent SQL Server OLE DB → `Microsoft.Data.SqlClient`/`SqlBulkCopy` translation
+    (explicit `PORT003`, zero translation on Windows/Remote), and in-process Tier B scripts in collectible ALCs delegating
+    `Varia.Ssis.ScriptSdk` to `AssemblyLoadContext.Default`. `PipelineExecutor` flows typed columnar `PipelineBatch` arrays over
+    bounded `Channel<PipelineBatch>` channels with native in-process `DataViewerChannelTap` and `ErrorDispositionEngine`, while
+    `SortOperator` and `AggregateOperator` spill overflow strictly through `SpillBuffer` (ephemeral per-run AES-256-GCM encrypted
+    files with `FileOptions.DeleteOnClose`, `0600`/user-only ACLs, and per-run disk quotas — zero plaintext PII on disk), verified
+    against live Windows `DTExec` 15–17 by `SsisEngineParityLiveChecks` (`VARIA_TEST_SSIS_PARITY=1`).
   - **Zero-SSIS-ref Windows host (`Varia.SsisHost`).** Isolated Windows-only `.NET Framework 4.8` x64 sidecar
     (`Varia.SsisHost.slnx`, CPM opt-out, zero compile-time `Microsoft.SqlServer.*` references, own method-policy table in
     `src/shared/ssis-host/methods.ts`). Loads installed `15.0`/`16.0`/`17.0` GAC/DTS assemblies dynamically via
@@ -993,8 +1050,9 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   - **Scoped `LongRun` & unconditional shutdown.** `LongRun` carries `scope: 'server' | 'local'` and `serverTotal`:
     `ssis.deploy` and `ssis.envSync` (`scope: 'server'`) guard Restart SQL Backend, Disconnect, and window close, while
     `ssis.localRun` (`scope: 'local'`) guards window close/reload without blocking Restart SQL Backend. `will-quit`
-    (`runWillQuitShutdown`) stops `Varia.Backend`, `Varia.SsisHost`, `Varia.Ssis.ScriptLangHost`, active `ScriptBuildRunner`
-    child trees, and `GitDiffRunner` child processes unconditionally before `Varia.Updater` swaps files.
+    (`runWillQuitShutdown`) stops `Varia.Backend`, `Varia.SsisHost`, `Varia.Ssis.ScriptLangHost`, `Varia.Ssis.Runner`, active
+    OS-`ssh` tunnels, active `ScriptBuildRunner` child trees, and `GitDiffRunner` child processes unconditionally before
+    `Varia.Updater` swaps files.
 - **BigQuery** (`BigQueryService`, docs/bigquery.md) runs GoogleSQL through its REST client, never legacy SQL
   (`useLegacySql` false; `#legacySQL` is refused before a job exists). The connect probe dry-runs the constant
   `BigQueryService.ProbeSql`; every job carries `BigQueryService.Labels`. Its own session statements are the constants in
