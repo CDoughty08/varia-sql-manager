@@ -113,6 +113,16 @@ import type {
   SsisPerfLoadRunView
 } from './ssis-studio/perf.ts'
 import type {
+  SsisExecutionSelectTargetInput,
+  SsisExecutionTargetsSnapshot,
+  SsisPortabilityAnalyzeInput,
+  SsisPortabilityReport,
+  SsisTierBMigrationApplyInput,
+  SsisTierBMigrationApplyResult,
+  SsisTierBMigrationPreview,
+  SsisTierBMigrationPreviewInput
+} from './ssis-studio/portability.ts'
+import type {
   SsisOpenWinFormsInput,
   SsisWinFormsActiveSession,
   SsisWinFormsBringToFrontResult,
@@ -1734,11 +1744,17 @@ export interface SsisStudioApi {
   computeSemanticDiff?(input: SsisDiffCompareInput): Promise<ApiResult<SsisSemanticDiffResultDto>>
   listPerfRuns?(input: SsisPerfListRunsInput): Promise<ApiResult<SsisPerfListRunsView>>
   loadPerfRun?(input: SsisPerfLoadRunInput): Promise<ApiResult<SsisPerfLoadRunView>>
+  listExecutionTargets?(options?: { readonly forceRefresh?: boolean }): Promise<ApiResult<SsisExecutionTargetsSnapshot>>
+  selectExecutionTarget?(input: SsisExecutionSelectTargetInput): Promise<ApiResult<SsisExecutionTargetsSnapshot>>
+  analyzePortability?(input: SsisPortabilityAnalyzeInput): Promise<ApiResult<SsisPortabilityReport>>
+  previewTierBMigration?(input: SsisTierBMigrationPreviewInput): Promise<ApiResult<SsisTierBMigrationPreview>>
+  applyTierBMigration?(input: SsisTierBMigrationApplyInput): Promise<ApiResult<SsisTierBMigrationApplyResult>>
   cancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
   onWorkspaceChanged(callback: (snapshot: SsisWorkspaceSnapshot) => void): () => void
   onRecentChanged(callback: (items: readonly SsisRecentView[]) => void): () => void
   onWinFormsChanged?(callback: (session: SsisWinFormsActiveSession | null) => void): () => void
   onExecutionEvent?(callback: (event: SsisExecutionEvent) => void): () => void
+  onExecutionTargetsChanged?(callback: (snapshot: SsisExecutionTargetsSnapshot) => void): () => void
   scriptLangState?(): Promise<ApiResult<ScriptLangState>>
   openScript?(input: SsisScriptOpenInput): Promise<ApiResult<SsisScriptEditorSession>>
   updateScriptDocument?(input: SsisScriptUpdateInput): Promise<ApiResult<{ sessionId: string; version: number; fileCount: number }>>

@@ -8,6 +8,7 @@ import { dataFlowToolboxItemForKind, type SsisColumnTraceDto, type SsisDataFlowC
 import { ComponentIconTextureCache } from './component-icon-textures'
 import type { SsisNodeExecutionStatus, SsisPathRowCountUpdate } from '../../../../shared/ssis-studio/execution'
 import type { SsisDiffOverlayKind } from '../../../../shared/ssis-studio/diff'
+import type { SsisPortabilityTier } from '../../../../shared/ssis-studio/portability'
 import {
   formatDeltaPercent,
   formatPerfDuration,
@@ -87,6 +88,7 @@ export interface SsisDataFlowEngineOptions {
   attachedViewerPathIds?: ReadonlySet<string>
   diffOverlays?: Readonly<Record<string, SsisDiffOverlayKind>>
   heatMapMetrics?: Readonly<Record<string, SsisNodeHeatMetric>>
+  portabilityTiers?: Readonly<Record<string, SsisPortabilityTier>>
   resolveComponentIcon?: (component: SsisDataFlowComponentDto) => string | undefined
   onSelectComponents(ids: ReadonlySet<string>): void
   onSelectPath(id: string | null): void
@@ -105,6 +107,7 @@ export interface SsisCanvasOptions {
   nodeExecutionStatuses?: Readonly<Record<string, SsisNodeExecutionStatus>>
   diffOverlays?: Readonly<Record<string, SsisDiffOverlayKind>>
   heatMapMetrics?: Readonly<Record<string, SsisNodeHeatMetric>>
+  portabilityTiers?: Readonly<Record<string, SsisPortabilityTier>>
   resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined
   camera?: Camera
   interactionMode: 'select' | 'pan'
@@ -240,7 +243,8 @@ export class SsisCanvasEngine {
     nodeExecutionStatuses?: Readonly<Record<string, SsisNodeExecutionStatus>>,
     resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined,
     diffOverlays?: Readonly<Record<string, SsisDiffOverlayKind>>,
-    heatMapMetrics?: Readonly<Record<string, SsisNodeHeatMetric>>
+    heatMapMetrics?: Readonly<Record<string, SsisNodeHeatMetric>>,
+    portabilityTiers?: Readonly<Record<string, SsisPortabilityTier>>
   ): void {
     this.options.scene = scene
     this.options.selectedNodes = selectedNodes
@@ -250,6 +254,7 @@ export class SsisCanvasEngine {
     this.options.resolveTaskIcon = resolveTaskIcon
     this.options.diffOverlays = diffOverlays
     this.options.heatMapMetrics = heatMapMetrics
+    this.options.portabilityTiers = portabilityTiers
     this.invalidate()
   }
 
@@ -264,7 +269,8 @@ export class SsisCanvasEngine {
     resolveComponentIcon?: (component: SsisDataFlowComponentDto) => string | undefined,
     attachedViewerPathIds?: ReadonlySet<string>,
     diffOverlays?: Readonly<Record<string, SsisDiffOverlayKind>>,
-    heatMapMetrics?: Readonly<Record<string, SsisNodeHeatMetric>>
+    heatMapMetrics?: Readonly<Record<string, SsisNodeHeatMetric>>,
+    portabilityTiers?: Readonly<Record<string, SsisPortabilityTier>>
   ): void {
     if (!this.options.dataFlow) return
     this.options.dataFlow.scene = scene
@@ -277,6 +283,7 @@ export class SsisCanvasEngine {
     this.options.dataFlow.attachedViewerPathIds = attachedViewerPathIds
     this.options.dataFlow.diffOverlays = diffOverlays
     this.options.dataFlow.heatMapMetrics = heatMapMetrics
+    this.options.dataFlow.portabilityTiers = portabilityTiers
     this.options.interactionMode = interactionMode
     this.invalidate()
   }
@@ -1267,6 +1274,56 @@ export class SsisCanvasEngine {
     return bx - 6
   }
 
+  private resolvePortabilityTier(...keys: readonly (string | undefined)[]): SsisPortabilityTier | undefined {
+    const map = this.options.dataFlow?.portabilityTiers ?? this.options.portabilityTiers
+    if (!map) return undefined
+    for (const key of keys) {
+      if (!key) continue
+      const direct = map[key] ?? map[key.toLowerCase()]
+      if (direct) return direct
+      const stripped = key.trim().replace(/^\{|\}$/g, '')
+      if (stripped && stripped !== key) {
+        const hit = map[stripped] ?? map[stripped.toLowerCase()]
+        if (hit) return hit
+      }
+    }
+    return undefined
+  }
+
+  private drawPortabilityBadge(
+    g: Graphics,
+    key: string,
+    tier: SsisPortabilityTier,
+    rightX: number,
+    centerY: number,
+    alpha: number,
+    putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void
+  ): number {
+    if (tier === 'nativeCrossPlatform') return rightX
+    const c = this.options.colors
+    const tone = tier === 'missingDependency'
+      ? c.error
+      : tier === 'windowsRequired'
+        ? c.warning
+        : c.blue
+    const label = tier === 'missingDependency'
+      ? 'Blk'
+      : tier === 'windowsRequired'
+        ? 'Win'
+        : '.NET*'
+    const style = this.styled(this.styles.badge, tone)
+    const bw = Math.ceil(this.measure(label, style)) + 10
+    const bh = 16
+    const bx = rightX - bw
+    const by = Math.round(centerY - bh / 2)
+
+    g.roundRect(bx, by, bw, bh, 4)
+      .fill({ color: tone, alpha: (c.isDark ? 0.2 : 0.14) * Math.max(0.75, alpha) })
+      .stroke({ color: tone, width: 1, alpha: 0.78 * alpha })
+    putLabel(key, label, bx + bw / 2, by + 1.5, style, 0.5, alpha)
+    return bx - 5
+  }
+
   private resolveHeatMetric(...keys: readonly (string | undefined)[]): SsisNodeHeatMetric | undefined {
     const map = this.options.dataFlow?.heatMapMetrics ?? this.options.heatMapMetrics
     if (!map) return undefined
@@ -1441,10 +1498,14 @@ export class SsisCanvasEngine {
       }
     }
 
-    // Right badges: diff overlay badge, diagnostic error count, or role tag
+    // Right badges: diff overlay badge, portability corner badge, diagnostic error count, or role tag
     let rightLimit = node.x + node.width - 10
+    const portTier = this.resolvePortabilityTier(node.id, comp.id, comp.refId, comp.name)
     if (diffOverlay) {
       rightLimit = this.drawDiffOverlayBadge(g, `dfdiff:${node.id}`, diffOverlay, rightLimit, node.y + 22, alpha, putLabel)
+    }
+    if (portTier && portTier !== 'nativeCrossPlatform' && !dimmed && this.camera.scale >= 0.35) {
+      rightLimit = this.drawPortabilityBadge(g, `dfport:${node.id}`, portTier, rightLimit, node.y + 22, alpha, putLabel)
     }
     if (node.errorCount > 0) {
       const errText = `! ${node.errorCount}`
@@ -1668,13 +1729,17 @@ export class SsisCanvasEngine {
       }
     }
 
-    // Badges on right of header (diff overlay + live execution status + collapsed child count + fx indicator)
+    // Badges on right of header (diff overlay + live execution status + portability + collapsed child count + fx indicator)
     let rightCursor = (node.collapseButtonRect?.x ?? (node.x + node.width - 10)) - 6
+    const portTier = this.resolvePortabilityTier(node.id, node.executable.dtsId, node.executable.refId, node.executable.objectName)
     if (diffOverlay) {
       rightCursor = this.drawDiffOverlayBadge(g, `cfdiff:${node.id}`, diffOverlay, rightCursor, node.y + Math.round(hdrH / 2), alpha, putLabel)
     }
     if (execStatus) {
       rightCursor = this.drawExecStatusBadge(g, `ex:${node.id}`, execStatus, rightCursor, node.y + Math.round(hdrH / 2), alpha, putLabel)
+    }
+    if (portTier && portTier !== 'nativeCrossPlatform' && this.camera.scale >= 0.35) {
+      rightCursor = this.drawPortabilityBadge(g, `cfport:${node.id}`, portTier, rightCursor, node.y + Math.round(hdrH / 2), alpha, putLabel)
     }
     if (heatMetric && this.camera.scale >= 0.35) {
       rightCursor = this.drawHeatBadge(g, `cfheat:${node.id}`, heatMetric, rightCursor, node.y + Math.round(hdrH / 2), alpha, false, putLabel)
@@ -1821,13 +1886,17 @@ export class SsisCanvasEngine {
       }
     }
 
-    // Optional diff overlay badge + live execution status badge + fx badge on right
+    // Optional diff overlay badge + live execution status badge + portability corner badge + fx badge on right
     let rightLimit = node.x + node.width - 10
+    const portTier = this.resolvePortabilityTier(node.id, node.executable.dtsId, node.executable.refId, node.executable.objectName)
     if (diffOverlay) {
       rightLimit = this.drawDiffOverlayBadge(g, `cfdiff:${node.id}`, diffOverlay, rightLimit, node.y + 22, alpha, putLabel)
     }
     if (execStatus) {
       rightLimit = this.drawExecStatusBadge(g, `ex:${node.id}`, execStatus, rightLimit, node.y + 22, alpha, putLabel)
+    }
+    if (portTier && portTier !== 'nativeCrossPlatform' && this.camera.scale >= 0.35) {
+      rightLimit = this.drawPortabilityBadge(g, `cfport:${node.id}`, portTier, rightLimit, node.y + 22, alpha, putLabel)
     }
     if (node.executable.propertyExpressions.length > 0) {
       const fxW = 24

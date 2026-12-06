@@ -13,6 +13,7 @@ import type { UpdateState } from '../shared/updates'
 import type { SsisRecentView, SsisWorkspaceSnapshot } from '../shared/ssis-studio/contracts.ts'
 import type { SsisWinFormsActiveSession } from '../shared/ssis-studio/winforms.ts'
 import type { SsisExecutionEvent } from '../shared/ssis-studio/execution.ts'
+import type { SsisExecutionTargetsSnapshot } from '../shared/ssis-studio/portability.ts'
 // Bundled into this one file: a sandboxed preload can require only electron and a few Node built-ins.
 import { installFileDrop } from './drop'
 
@@ -377,6 +378,11 @@ const api: VariaApi = {
     computeSemanticDiff: input => ipcRenderer.invoke('varia:ssis-studio-diff-compare', input),
     listPerfRuns: input => ipcRenderer.invoke('varia:ssis-studio-perf-list-runs', input),
     loadPerfRun: input => ipcRenderer.invoke('varia:ssis-studio-perf-load-run', input),
+    listExecutionTargets: options => ipcRenderer.invoke('varia:ssis-studio-list-execution-targets', options ?? {}),
+    selectExecutionTarget: input => ipcRenderer.invoke('varia:ssis-studio-select-execution-target', input),
+    analyzePortability: input => ipcRenderer.invoke('varia:ssis-studio-portability-analyze', input),
+    previewTierBMigration: input => ipcRenderer.invoke('varia:ssis-studio-portability-preview-tier-b', input),
+    applyTierBMigration: input => ipcRenderer.invoke('varia:ssis-studio-portability-apply-tier-b', input),
     cancel: requestIds => ipcRenderer.invoke('varia:ssis-studio-cancel', { requestIds }),
     onWorkspaceChanged: callback => {
       const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisWorkspaceSnapshot) => callback(snapshot)
@@ -397,6 +403,11 @@ const api: VariaApi = {
       const listener = (_event: Electron.IpcRendererEvent, event: SsisExecutionEvent) => callback(event)
       ipcRenderer.on('varia:ssis-studio-exec-event', listener)
       return () => { ipcRenderer.removeListener('varia:ssis-studio-exec-event', listener) }
+    },
+    onExecutionTargetsChanged: callback => {
+      const listener = (_event: Electron.IpcRendererEvent, snapshot: SsisExecutionTargetsSnapshot) => callback(snapshot)
+      ipcRenderer.on('varia:ssis-studio-execution-targets-changed', listener)
+      return () => { ipcRenderer.removeListener('varia:ssis-studio-execution-targets-changed', listener) }
     },
     scriptLangState: () => ipcRenderer.invoke('varia:ssis-studio-script-lang-state'),
     openScript: input => ipcRenderer.invoke('varia:ssis-studio-script-open', input),

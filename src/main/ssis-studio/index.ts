@@ -121,3 +121,21 @@ export {
   registerSsisStudioPerfIpc,
   type SsisStudioPerfIpcDeps
 } from './perf'
+export {
+  LocalCrossPlatformPreviewProvider,
+  SsisExecutionRouter,
+  type ISsisExecutionProvider,
+  type SsisExecutionRouterOptions
+} from './execution-router'
+export {
+  LocalWindowsExecutionProvider,
+  type LocalWindowsExecutionProviderOptions,
+  type LocalWindowsHostLike
+} from './local-windows-provider'
+export {
+  SsisPortabilityService,
+  SsisPortabilityUntrustedError,
+  registerSsisStudioPortabilityIpc,
+  type SsisPortabilityServiceDeps,
+  type SsisStudioPortabilityIpcDeps
+} from './portability'

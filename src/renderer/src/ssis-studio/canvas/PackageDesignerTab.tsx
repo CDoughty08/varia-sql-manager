@@ -69,9 +69,11 @@ import SsisComponentIcon from '../SsisComponentIcon'
 import AttachDebuggerBanner from '../AttachDebuggerBanner'
 import DataViewerPanel from '../DataViewerPanel'
 import RunBar, { ExecutionOutputDock, type ExecutionDockTab } from '../RunBar'
+import PortabilityDrawer from '../PortabilityDrawer'
 import type { ExecutionOutputKnownNode } from '../ExecutionOutputLog'
 import SsisPerfImportModal from '../SsisPerfImportModal'
 import type { SsisDiagnosticItem } from '../../../../shared/ssis-studio/diagnostics'
+import type { SsisPortabilityFinding, SsisTierBMigrationPreview } from '../../../../shared/ssis-studio/portability'
 import {
   activateSsisCanvasController,
   getSsisDataFlowView,
@@ -208,6 +210,7 @@ export default function PackageDesignerTab({
   const [dataViewerOpen, setDataViewerOpen] = useState(false)
   const [activeDockTab, setActiveDockTab] = useState<ExecutionDockTab>('output')
   const [perfImportOpen, setPerfImportOpen] = useState(false)
+  const [portabilityOpen, setPortabilityOpen] = useState(false)
   const [dfFocusTarget, setDfFocusTarget] = useState<{ readonly componentId: string; readonly seq: number } | null>(null)
   const [execNotice, setExecNotice] = useState('')
   const [execActionBusy, setExecActionBusy] = useState(false)
@@ -261,13 +264,35 @@ export default function PackageDesignerTab({
 
   const canvasHandleRef = useRef<ControlFlowCanvasHandle | null>(null)
   const layoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const portabilityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingLayoutRef = useRef<SsisLayoutSidecarDto | null>(null)
   const mountedRef = useRef(true)
+
+  const schedulePortabilityAnalyze = useCallback((targetIdOverride?: string, delayMs = 150) => {
+    if (portabilityTimerRef.current) {
+      clearTimeout(portabilityTimerRef.current)
+      portabilityTimerRef.current = null
+    }
+    if (delayMs <= 0) {
+      void ssisStudio.analyzePortability(packageId, targetIdOverride)
+      return
+    }
+    portabilityTimerRef.current = setTimeout(() => {
+      portabilityTimerRef.current = null
+      if (mountedRef.current) {
+        void ssisStudio.analyzePortability(packageId, targetIdOverride)
+      }
+    }, delayMs)
+  }, [packageId, ssisStudio])
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      if (portabilityTimerRef.current) {
+        clearTimeout(portabilityTimerRef.current)
+        portabilityTimerRef.current = null
+      }
       if (layoutTimerRef.current) {
         clearTimeout(layoutTimerRef.current)
         layoutTimerRef.current = null
@@ -318,7 +343,10 @@ export default function PackageDesignerTab({
     }
     pendingLayoutRef.current = null
     void reloadPackageGraph().then(() => {
-      if (mountedRef.current) void ssisStudio.lintPackage(packageId)
+      if (mountedRef.current) {
+        void ssisStudio.lintPackage(packageId)
+        schedulePortabilityAnalyze(undefined, 150)
+      }
     }).catch(error => {
       if (mountedRef.current) {
         setLoadError(error instanceof Error ? error.message : 'Could not reload updated SSIS package.')
@@ -353,8 +381,9 @@ export default function PackageDesignerTab({
       setActiveDataFlowId(dfTasks[0]?.id ?? null)
       setRevisionTick(t => t + 1)
       setLoading(false)
-      // Run 100% offline zero-COM static linter on open (safe in Restricted Mode; NEVER auto-runs live COM Validate).
+      // Run 100% offline zero-COM static linter & portability analyzer on open (safe in Restricted Mode; NEVER auto-runs live COM Validate).
       void ssisStudio.lintPackage(packageId)
+      schedulePortabilityAnalyze(undefined, 120)
     }).catch(error => {
       if (cancelled) return
       setLoadError(error instanceof Error ? error.message : 'Could not load SSIS package.')
@@ -421,6 +450,7 @@ export default function PackageDesignerTab({
       setSaving(false)
       setRevisionTick(t => t + 1)
       void ssisStudio.lintPackage(packageId)
+      schedulePortabilityAnalyze(undefined, 150)
       return true
     } catch (error) {
       if (mountedRef.current) {
@@ -1064,12 +1094,21 @@ export default function PackageDesignerTab({
     return { errors, warnings, infos }
   }, [linterDiagnostics, validationDiagnostics])
 
+  const resolvedExecTarget = useMemo(() => {
+    const targets = studioState.executionTargets
+    if (!targets) return undefined
+    return targets.targets.find(t => t.targetId === targets.resolvedTargetId)
+  }, [studioState.executionTargets])
+  const selectedTargetUnavailableReason = resolvedExecTarget && !resolvedExecTarget.available
+    ? (resolvedExecTarget.unavailableReason ?? `Selected target '${resolvedExecTarget.label}' is unavailable.`)
+    : undefined
+
   const runDisabledReason = !projectTrusted
     ? 'This workspace is in Restricted Mode. Trust the workspace folder before running packages locally.'
-    : undefined
+    : selectedTargetUnavailableReason
   const validateDisabledReason = !projectTrusted
     ? 'This workspace is in Restricted Mode. Trust the workspace folder before running live COM Validate Package.'
-    : undefined
+    : selectedTargetUnavailableReason
 
   const handleRefreshLint = useCallback(() => {
     void ssisStudio.lintPackage(packageId)
@@ -1150,6 +1189,119 @@ export default function PackageDesignerTab({
       setSubTab('eventHandlers')
     }
   }, [model, projectId, ssisStudio])
+
+  const selectedTargetId = studioState.executionTargets?.selectedTargetId
+  const lastPortabilityTargetRef = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (!model || !selectedTargetId) return
+    if (lastPortabilityTargetRef.current === undefined) {
+      lastPortabilityTargetRef.current = selectedTargetId
+      return
+    }
+    if (lastPortabilityTargetRef.current !== selectedTargetId) {
+      lastPortabilityTargetRef.current = selectedTargetId
+      schedulePortabilityAnalyze(selectedTargetId, 80)
+    }
+  }, [model, selectedTargetId, schedulePortabilityAnalyze])
+
+  const handleSelectExecutionTarget = useCallback((targetId: string) => {
+    void ssisStudio.selectExecutionTarget(targetId).then(() => {
+      if (mountedRef.current) {
+        lastPortabilityTargetRef.current = targetId
+        schedulePortabilityAnalyze(targetId, 0)
+      }
+    }).catch(err => {
+      if (mountedRef.current) {
+        setSaveError(err instanceof Error ? err.message : 'Could not switch SSIS execution target.')
+      }
+    })
+  }, [ssisStudio, schedulePortabilityAnalyze])
+
+  const handleRefreshExecutionTargets = useCallback(() => {
+    void ssisStudio.refreshExecutionTargets(true).then(() => {
+      if (mountedRef.current) schedulePortabilityAnalyze(undefined, 0)
+    })
+  }, [ssisStudio, schedulePortabilityAnalyze])
+
+  const handleJumpToPortabilityFinding = useCallback((finding: SsisPortabilityFinding) => {
+    if (!model) return
+    if (finding.surface === 'connection' || finding.surface === 'connections') {
+      if (projectId) ssisStudio.selectNode(`project:${projectId}:connections`)
+      ssisStudio.openConnectionsTab()
+      return
+    }
+
+    const norm = (v: string) => v.trim().replace(/^\{|\}$/g, '').toLowerCase()
+    const matchesExec = (exec: SsisExecutableDto, target: string): boolean => {
+      const t = norm(target)
+      if (!t) return false
+      return norm(exec.id) === t || norm(exec.dtsId) === t || norm(exec.refId) === t || norm(exec.objectName) === t
+    }
+    const findMatchingExec = (list: readonly SsisExecutableDto[], candidates: readonly string[]): SsisExecutableDto | undefined => {
+      for (const exec of list) {
+        if (candidates.some(c => matchesExec(exec, c))) return exec
+        const nested = findMatchingExec(exec.executables, candidates)
+        if (nested) return nested
+      }
+      return undefined
+    }
+
+    if (finding.surface === 'dataFlow' || finding.dataFlowTaskId) {
+      const taskCandidates = [finding.dataFlowTaskId, finding.nodeId, finding.nodeName].filter((s): s is string => !!s)
+      const matchedTask = findMatchingExec(model.executables, taskCandidates)
+      if (matchedTask && (matchedTask.hasDataFlow || matchedTask.kind === 'DataFlow')) {
+        setActiveDataFlowId(matchedTask.id)
+        setSubTab('dataFlow')
+        const nodeIdPointsToParentTask = !!finding.nodeId && (
+          (!!finding.dataFlowTaskId && norm(finding.nodeId) === norm(finding.dataFlowTaskId))
+          || matchesExec(matchedTask, finding.nodeId)
+        )
+        const compKey = (!nodeIdPointsToParentTask && finding.nodeId) ? finding.nodeId : finding.nodeName
+        if (compKey) {
+          setDfFocusTarget(prev => ({ componentId: compKey, seq: (prev?.seq ?? 0) + 1 }))
+        }
+        return
+      }
+    }
+
+    const candidates = [finding.nodeId, finding.nodeName].filter((s): s is string => !!s)
+    const matched = candidates.length > 0 ? findMatchingExec(model.executables, candidates) : undefined
+    if (matched) {
+      setSubTab('controlFlow')
+      setSelectedNodes(new Set([matched.id]))
+      setSelectedConstraints(new Set())
+      requestAnimationFrame(() => {
+        canvasHandleRef.current?.panToNode(matched.id)
+      })
+    }
+  }, [model, projectId, ssisStudio])
+
+  const effectivePortabilityProjectId = projectId ?? packageId
+
+  const handlePreviewTierBMigration = useCallback(async (sourcePath: string, finding?: SsisPortabilityFinding): Promise<SsisTierBMigrationPreview> => {
+    return ssisStudio.previewTierBMigration({
+      projectId: effectivePortabilityProjectId,
+      packageId,
+      sourcePath,
+      ...(finding ? { kind: finding.surface === 'dataFlow' ? 'scriptComponent' : 'scriptTask' } : {})
+    })
+  }, [effectivePortabilityProjectId, packageId, ssisStudio])
+
+  const handleApplyTierBMigration = useCallback(async (preview: SsisTierBMigrationPreview) => {
+    const updatedSourceFiles: Record<string, string> = {}
+    for (const file of preview.files) {
+      if (file.changed) {
+        updatedSourceFiles[file.relativePath] = file.migratedContent
+      }
+    }
+    const result = await ssisStudio.applyTierBMigration({
+      projectId: preview.projectId,
+      sourcePath: preview.sourcePath,
+      previewToken: preview.previewToken,
+      updatedSourceFiles
+    })
+    return result
+  }, [ssisStudio])
 
   const handleToggleOutputDock = useCallback(() => {
     if (outputOpen && activeDockTab === 'output') {
@@ -1877,6 +2029,13 @@ export default function PackageDesignerTab({
       onStop={() => { void handleStopExecution() }}
       onToggleOutput={handleToggleOutputDock}
       onToggleProblems={handleToggleProblemsDock}
+      executionTargets={studioState.executionTargets}
+      portabilityReport={studioState.portabilityByPackage[packageId]?.report ?? null}
+      portabilityLoading={studioState.portabilityByPackage[packageId]?.loading ?? false}
+      portabilityOpen={portabilityOpen}
+      onSelectTarget={handleSelectExecutionTarget}
+      onRefreshTargets={handleRefreshExecutionTargets}
+      onTogglePortability={() => setPortabilityOpen(v => !v)}
     />
 
     {execState?.status === 'paused' && execState.ssisHostPid !== undefined && <AttachDebuggerBanner
@@ -2108,6 +2267,7 @@ export default function PackageDesignerTab({
           selectedConstraints={selectedConstraints}
           nodeExecutionStatuses={execState?.nodeStatuses}
           heatMapMetrics={activeHeatMapMetrics}
+          portabilityTiers={studioState.portabilityByPackage[packageId]?.report?.nodeTiers}
           interactionMode={interactionMode}
           showMinimap={showMinimap}
           onInteractionModeChange={setInteractionMode}
@@ -2174,6 +2334,7 @@ export default function PackageDesignerTab({
           activeTaskId: activeDataFlowId,
           onSelectTask: setActiveDataFlowId,
           heatMapMetrics: activeHeatMapMetrics,
+          portabilityTiers: studioState.portabilityByPackage[packageId]?.report?.nodeTiers,
           focusComponentId: dfFocusTarget?.componentId ?? null,
           focusComponentSeq: dfFocusTarget?.seq ?? 0
         }) : <div className="ssis-eh-empty">
@@ -2204,6 +2365,23 @@ export default function PackageDesignerTab({
           </div>
         </div>)}
       </div>
+
+      <PortabilityDrawer
+        open={portabilityOpen}
+        report={studioState.portabilityByPackage[packageId]?.report ?? null}
+        loading={studioState.portabilityByPackage[packageId]?.loading ?? false}
+        error={studioState.portabilityByPackage[packageId]?.error}
+        projectId={effectivePortabilityProjectId}
+        packageId={packageId}
+        workspaceTrusted={projectTrusted}
+        targets={studioState.executionTargets}
+        onReanalyze={() => schedulePortabilityAnalyze(undefined, 0)}
+        onSelectTarget={handleSelectExecutionTarget}
+        onJumpToNode={handleJumpToPortabilityFinding}
+        onPreviewTierBMigration={handlePreviewTierBMigration}
+        onApplyTierBMigration={handleApplyTierBMigration}
+        onClose={() => setPortabilityOpen(false)}
+      />
     </div>
 
     <DataViewerPanel

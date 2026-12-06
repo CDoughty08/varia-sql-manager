@@ -45,6 +45,7 @@ import { registerSsisStudioEnvMatrixIpc } from './env-matrix'
 import { registerSsisStudioBlueprintsIpc } from './blueprints'
 import { registerSsisStudioDiffIpc, type SsisDiffService } from './diff'
 import { registerSsisStudioPerfIpc } from './perf'
+import { registerSsisStudioPortabilityIpc, type SsisPortabilityService } from './portability'
 
 export interface SsisStudioIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
@@ -57,6 +58,7 @@ export interface SsisStudioIpcDeps {
   readonly extensions?: SsisExtensionsService
   readonly diagnostics?: SsisDiagnosticsService
   readonly diff?: SsisDiffService
+  readonly portability?: SsisPortabilityService
   readonly trust?: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
   readonly buildRunner?: Pick<ScriptBuildRunner, 'runTierABuild'> & Partial<Pick<ScriptBuildRunner, 'runTierBBuild'>>
   readonly bundledSdkDir?: string
@@ -388,5 +390,8 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
   }
   if (deps.diff) {
     registerSsisStudioDiffIpc({ ipcMain, trusted, diff: deps.diff })
+  }
+  if (deps.portability) {
+    registerSsisStudioPortabilityIpc({ ipcMain, trusted, portability: deps.portability })
   }
 }
