@@ -897,7 +897,55 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     `Assembly.Load` and emits `IDTSEvents`/`IServiceProvider` proxies via `Reflection.Emit.TypeBuilder`. Protocol v2 I/O and
     heartbeats run on non-STA threads separate from the `[STAThread]` WinForms pump; snapshots over 2 MiB transfer in memory
     via zeroed chunked staging (`ssisHost.stage.*`, 256 MiB cap), and WinForms hosting uses an interactive in-page overlay
-    (never `BrowserWindow.setEnabled(false)`).
+    (never `BrowserWindow.setEnabled(false)`). `ComponentIconExtractor` reads registered component icons strictly at runtime
+    in memory from installed assemblies and native DLL resources (never bundled into Varia), normalizing them to bounded PNG
+    data URIs with instant fallback to Calm Pro icons.
+  - **Linked Shared Scripts, Blueprints & Schema Propagation.** `VariaLayoutSidecar` keeps `schemaVersion = 1` with
+    additive optional fields (`IsLinked`, binding maps, `BlueprintInstances`). `SharedScriptIndex` scans bounded
+    `shared-scripts/` and `scripts/_shared/` folders and `.varia/*.varia.json` sidecars under `SsisPathGuard` containment;
+    `ScriptContractScanner` (Roslyn-free in `Varia.Ssis.Core`) and `WrapperGenerator` synthesize ephemeral per-package
+    `ContractAdapter.g.cs` glue (Tier A `ContractRow` marshaling and Tier B `[VariaGeneratedEntryPoint]` precedence) without
+    writing `*.g.cs` into shared folders, while `ExternalizedScriptStore.DetachToLocalCopy` forks standalone copies and
+    `SsisDeployCoordinator` compiles referenced scripts inside workspace-contained `.varia/build-staging` with memoized
+    keys. `BlueprintStore`, `BlueprintExporter` (stripping credentials and `<EncryptedData>`), and `BlueprintInstantiator`
+    expand `blueprints/<Name>/` templates into standard `.dtsx` XML with fresh `{GUID}` `DTSID`s, `RefId`s, dual
+    connection bindings, integer and Format-8 `lineageId`s, and fresh `VSTAProjectName`s. `DataFlowSchemaPropagator` computes
+    and applies downstream `lineageId` schema plans purely in memory so `DataFlowView` commits a single undoable
+    `DataFlowHistory` snapshot without prematurely touching disk.
+  - **Interactive Live Data Viewers (`DataViewerTapInjector` / `DataViewerTapRuntime` / `DataViewerSession`).** Splices
+    zero-GAC in-memory XML taps into standalone `.dtsx` documents or in-memory `.ispac` zip streams before
+    `LoadFromXml`/`OpenProject` (preserving `IsSorted` and downstream column mappings with zero `OnInputPathDetached`, failing
+    closed on un-decrypted `<EncryptedData>`), emitting a dynamic `[DtsPipelineComponent]` subclass via `TypeBuilder` that
+    resolves columns through `BufferManager.FindColumnByLineageID`. Pause/Resume/Step/Detach waits on
+    `WaitHandle.WaitAny([resumeOrStep, detach, cancelToken])` so Stop or close never deadlocks. `execution.viewerBatch`
+    events chunk under `192 KiB` serialized bytes with dual-side `sensitive: true` wire zeroing (`RequestContext`/
+    `ProtocolHost.SendEvent` and Main's `SsisHostConnection.sensitiveEventIds`), capped at 512 columns / 50,000 rows /
+    32 MiB, exported through dedicated Main IPC (`varia:ssis-studio-viewer-export` using `src/shared/results/text-writer.ts`),
+    and scrubbed on close, run start, solution close, and `resetRendererState`.
+  - **Solution Search, Multi-Server Env Matrix & Offline Linter / On-Demand Validate.** `SsisSolutionSearchEngine` maintains
+    a bounded cached per-session snapshot invalidated on mutations, enforces `RegexOptions.NonBacktracking` + `250 ms`
+    timeouts, excludes all sensitive parameters, variables, encrypted properties, and secret connection-string keys, and
+    integrates into `workbench.search` (`Ctrl+Q` on Windows) alongside `ssisOnlyWorkspace` `mod+shift+f`/`shift+f12`
+    (preserving Linux `ctrl+q` quit). `SsisEnvMatrixService` (`SsisEnvMatrixSql.Lint`, `CASE WHEN sensitive = 1 THEN NULL`),
+    `SsisEnvMatrixComparer`, and `SsisEnvSyncScriptGenerator` compare local parameters against multi-server `SSISDB`
+    environments across all 13 legal `SSISDB` types, emit `DECLARE @v_N sql_variant = CAST(...)` T-SQL with sensitive
+    `-- TODO` placeholders, and gate direct sync behind Workspace Trust, Error `27123` preflight, `SensitiveMethods`, and
+    server-scoped `'ssis.envSync'` `LongRun`. `SsisPackageLinter` + `LinterConfig` (pre-read `<= 32 KiB`, `MaxDepth = 16`)
+    run 12 deterministic offline rules (`SSIS001`–`SSIS012`) safely in Restricted Mode; explicit on-demand
+    `ValidateHandler` (`ssisHost.exec.validate`, `kind: 'package' | 'project'`) consumes in-memory `IspacBuilder` streams
+    from `buildValidationProjectStream` (`SensitiveResponseMethods`) into a non-droppable `ValidationEventsCollector`.
+  - **Semantic SSIS Git Diff & Execution Performance Telemetry.** `GitDiffRunner` (`src/main/ssis-studio/git-diff-runner.ts`)
+    runs `git`/`gh` exclusively in Electron Main (Workspace-Trust-gated, absolute executable resolved strictly outside
+    `canonicalRoot`, `.git` `lstat`/`gitdir:` UNC refusal, scrubbed `GIT_CONFIG_NOSYSTEM`/`GIT_CONFIG_GLOBAL`/
+    `GIT_CEILING_DIRECTORIES`, low-level `cat-file blob` plumbing only, remote-verified GitHub/GHE PR fetches with zero
+    SSRF, and `killAll()` in both `resetRendererState` and `will-quit`), while offline Local File mode needs no Git or Trust.
+    Large blobs (`> 1.5 MiB` combined) stream without plaintext temp files into `DiffBlobStageStore` (`<= 2 MiB` chunks,
+    `32 MiB` cap, `SensitiveMethods`, `CryptographicOperations.ZeroMemory` on consume/abort/`CloseSession`/`Dispose`).
+    `SsisSemanticDiffEngine` + `ComponentHintsConfig` (`<= 64 KiB` pre-read, `MaxDepth = 16`, exact/prefix matching only,
+    additive-only `extraSensitiveProperties`) drive PixiJS diff overlays and Monaco Diff with unconditional secret redaction.
+    `ExecutionHandler.BuildOutcome` returns coalesce-safe sub-50 ms spans and loop aggregates alongside terminal
+    `startedAtMs`/`endedAtMs`, while `SsisPerfHistoryService` delegates directly to `SsisService.PackageRunsAsync`/
+    `ExecutionAsync` for historical `SSISDB` Heat Maps and parallel container Gantt timelines.
   - **Bundled Tier B SDK, secured Named Pipe & single-source TFM.** `backend/Directory.Build.props` is the single source of
     truth for `<VariaNetTargetFramework>` and `<VariaScriptSdkTargetFramework>` (`net11.0`, pinned by `tests/backend-tfm.test.ts`
     and `build/backend-tfm.cjs`). Offline Tier B assets (`Varia.Ssis.ScriptSdk.nupkg` and zero-SSIS-ref `net472`
@@ -906,10 +954,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     (never `Deny Everyone`), a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), and 10,000-row `PipelineBuffer`
     batching.
   - **Scoped `LongRun` & unconditional shutdown.** `LongRun` carries `scope: 'server' | 'local'` and `serverTotal`:
-    `ssis.deploy` (`scope: 'server'`) guards Restart SQL Backend, Disconnect, and window close, while `ssis.localRun`
-    (`scope: 'local'`) guards window close/reload without blocking Restart SQL Backend. `will-quit` (`runWillQuitShutdown`)
-    stops `Varia.Backend`, `Varia.SsisHost`, `Varia.Ssis.ScriptLangHost`, and active `ScriptBuildRunner` child trees
-    unconditionally before `Varia.Updater` swaps files.
+    `ssis.deploy` and `ssis.envSync` (`scope: 'server'`) guard Restart SQL Backend, Disconnect, and window close, while
+    `ssis.localRun` (`scope: 'local'`) guards window close/reload without blocking Restart SQL Backend. `will-quit`
+    (`runWillQuitShutdown`) stops `Varia.Backend`, `Varia.SsisHost`, `Varia.Ssis.ScriptLangHost`, active `ScriptBuildRunner`
+    child trees, and `GitDiffRunner` child processes unconditionally before `Varia.Updater` swaps files.
 - **BigQuery** (`BigQueryService`, docs/bigquery.md) runs GoogleSQL through its REST client, never legacy SQL
   (`useLegacySql` false; `#legacySQL` is refused before a job exists). The connect probe dry-runs the constant
   `BigQueryService.ProbeSql`; every job carries `BigQueryService.Labels`. Its own session statements are the constants in

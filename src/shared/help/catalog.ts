@@ -2,7 +2,7 @@ import type { CommandId } from '../commands/catalog'
 import type { GestureId } from '../commands/gestures'
 import type { SettingKey } from '../settings/catalog'
 
-export type LessonContext = 'workbench' | 'explorerServer' | 'queryEditor' | 'resultsGrid' | 'comparisonGrid'
+export type LessonContext = 'workbench' | 'explorerServer' | 'queryEditor' | 'resultsGrid' | 'comparisonGrid' | 'ssisStudio' | 'ssisDataViewer'
 export interface GuideMetadata {
   readonly title: string
   readonly summary: string
@@ -92,26 +92,43 @@ export const guideCatalog = {
   },
   'ssis-studio': {
     title: 'Build and deploy with SSIS Studio',
-    summary: 'Open SSIS solutions without Visual Studio, edit packages and C# scripts, build .ispac archives and deploy to SSISDB.',
-    keywords: ['SSIS', 'SSIS Studio', 'dtsx', 'dtproj', 'sln', 'ispac', 'SSISDB', 'Control Flow', 'Data Flow', 'Column Lineage', 'Expression Editor', 'Script Task', 'Roslyn', 'Workspace Trust', 'Clean Git', 'Vault', 'Pause at Start'],
+    summary: 'Open SSIS solutions without Visual Studio, reuse shared scripts and blueprints, analyze diffs, lint packages, compare SSISDB environments and run locally.',
+    keywords: [
+      'SSIS', 'SSIS Studio', 'dtsx', 'dtproj', 'sln', 'ispac', 'SSISDB', 'Control Flow', 'Data Flow',
+      'Column Lineage', 'Schema Propagation', 'Expression Editor', 'Script Task', 'Linked Scripts',
+      'Solution Library', 'Blueprint', 'Roslyn', 'Workspace Trust', 'Clean Git', 'Vault',
+      'Pause at Start', 'Data Viewer', 'Solution Search', 'Find All References',
+      'Environment Matrix', 'Semantic Diff', 'Git Diff', 'PR Diff', 'Heat Map', 'Gantt',
+      'Timeline', 'Linter', 'Validate Package'
+    ],
     sections: [
       { id: 'switch', title: 'Switch to SSIS Studio' },
       { id: 'trust', title: 'Open solutions, trust and passwords' },
-      { id: 'design', title: 'Design packages, expressions and scripts' },
-      { id: 'deploy', title: 'Build .ispac, deploy and run locally' },
+      { id: 'design', title: 'Design, lineage and propagation' },
+      { id: 'reuse', title: 'Shared scripts and blueprints' },
+      { id: 'analyze', title: 'Search, lint and Semantic Git Diff' },
+      { id: 'deploy', title: 'Env Matrix, deploy and live runs' },
       { id: 'trouble', title: 'Common limits and remedies' }
     ],
     related: ['connect', 'run-query', 'sql-server-agent'],
     commands: [
-      { id: 'workspace.toggle', context: 'workbench' },
+      { id: 'workspace.toggle', context: 'ssisStudio' },
       { id: 'ssisStudio.openSolution', context: 'workbench' },
       { id: 'ssisStudio.newProject', context: 'workbench' },
       { id: 'ssisStudio.openStandalone', context: 'workbench' },
       { id: 'ssisStudio.manageVault', context: 'workbench' },
-      { id: 'ssisStudio.closeSolution', context: 'workbench' }
+      { id: 'ssisStudio.closeSolution', context: 'workbench' },
+      { id: 'ssisCanvas.saveAsBlueprint', context: 'ssisStudio' },
+      { id: 'ssisCanvas.insertBlueprint', context: 'ssisStudio' },
+      { id: 'ssis.findInSolution', context: 'ssisStudio' },
+      { id: 'ssis.findAllReferences', context: 'ssisStudio' },
+      { id: 'workbench.search', context: 'ssisStudio' },
+      { id: 'ssisStudio.compareGitDiff', context: 'ssisStudio' },
+      { id: 'ssisCanvas.attachDataViewer', context: 'ssisStudio' },
+      { id: 'ssisDataViewer.find', context: 'ssisDataViewer' }
     ],
     settings: ['ssisStudio.enabled'],
-    gestures: [],
+    gestures: ['ssisLibrary.insertCopy'],
     sourceAreas: [
       'src/shared/ssis-studio/',
       'src/shared/settings/ssis-studio.ts',
@@ -121,6 +138,7 @@ export const guideCatalog = {
       'src/renderer/src/ssis-studio/',
       'backend/Varia.Ssis.Core/',
       'backend/Varia.Ssis.ScriptLangHost/',
+      'backend/Varia.SsisHost/',
       'docs/ssis-studio.md'
     ]
   }

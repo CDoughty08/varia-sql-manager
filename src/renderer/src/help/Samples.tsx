@@ -183,7 +183,7 @@ export function ssisStudioSampleSummary(mode: SsisStudioSampleMode): {
       canInspectAndLint: true,
       canBuildAndDeploy: false,
       scriptRuntime: 'Read-only Roslyn AdhocWorkspace (allowlisted refs only)',
-      guidance: 'Safe for untrusted Git repositories: XML browsing, PixiJS Control/Data Flow, Column Lineage, Expression evaluation and Roslyn diagnostics work while script builds, Test Connection, Metadata Refresh, .ispac deploy and local execution stay blocked.'
+      guidance: 'Safe for untrusted Git repositories: XML browsing, PixiJS Control/Data Flow, Column Lineage, Solution Search, Offline Linter (SSIS001–SSIS012), Local File Semantic Diff, Expression evaluation and Roslyn diagnostics work while script builds, Git/PR Diff, Test Connection, Metadata Refresh, .ispac deploy, Validate Package and local execution stay blocked.'
     }
   }
   if (mode === 'trustedTierB') {
@@ -191,14 +191,14 @@ export function ssisStudioSampleSummary(mode: SsisStudioSampleMode): {
       canInspectAndLint: true,
       canBuildAndDeploy: true,
       scriptRuntime: `Out-of-process ${defaultTierBDisplayName} worker over CurrentUser-DACL Named Pipe (10,000-row batches)`,
-      guidance: `Trusted folder with Tier B opt-in: compile modern ${defaultTierBDisplayName} scripts with native or NuGet dependencies via $Project::ProxyPath or SHA-256 Verified Cache, pack deterministic .ispac into bin/ without dirtying .dtsx, and deploy to SSISDB.`
+      guidance: `Trusted folder with Tier B opt-in: compile linked or local ${defaultTierBDisplayName} scripts with native or NuGet dependencies via $Project::ProxyPath or SHA-256 Verified Cache, run Semantic Git/PR Diff and Schema Propagation, pack deterministic .ispac into bin/ without dirtying .dtsx, and run locally with Live Data Viewers and Gantt Timelines.`
     }
   }
   return {
     canInspectAndLint: true,
     canBuildAndDeploy: true,
     scriptRuntime: 'Native .NET Framework 4.7.2 assembly with zero-GAC embedded AssemblyResolve',
-    guidance: 'Trusted folder with Tier A default: pure-managed NuGet packages and solution-local shared C# libraries bundle into bin/ outputs without SQL Server GAC installs or modifying source .dtsx files.'
+    guidance: 'Trusted folder with Tier A default: pure-managed NuGet packages, linked shared scripts and solution-local C# libraries bundle into bin/ outputs without SQL Server GAC installs or modifying source .dtsx files, with full Git/PR Diff, Environment Matrix sync, COM Validate Package and Live Data Viewers.'
   }
 }
 

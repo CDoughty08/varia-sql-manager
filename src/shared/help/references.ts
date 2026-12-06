@@ -1,4 +1,4 @@
-import { commandDescriptor, type CommandId } from '../commands/catalog'
+import { commandAllowsWorkspace, commandDescriptor, type CommandId } from '../commands/catalog'
 import { contextRecord, type ContextKeys } from '../commands/context-keys'
 import { keybindingLabel, nativeChordPrefixes, workbenchRules, type Platform, type ResolvedRule } from '../commands/keybindings'
 import { applicationMenus, submenus, menuTitle, type MenuId, type SubmenuId } from '../commands/menus'
@@ -14,13 +14,17 @@ export const lessonContexts: Record<LessonContext, { readonly title: string; rea
   // A grid in the Results pane of a query with several results, where the results take the browser tab keys.
   resultsGrid: { title: 'In the results grid', values: { ...connectedQuery, activePanel: 'output', outputGridFocus: true, resultsFocus: true, outputView: 'grid', hasResults: true, hasResultSets: true, multipleResults: true } },
   // A comparison's grid in that pane, where the keys that move between its differences work.
-  comparisonGrid: { title: "In a comparison's grid", values: { ...connectedQuery, activePanel: 'output', outputGridFocus: true, resultsFocus: true, outputView: 'grid', hasResults: true, hasResultSets: true, multipleResults: true, resultsGridComparison: true } }
+  comparisonGrid: { title: "In a comparison's grid", values: { ...connectedQuery, activePanel: 'output', outputGridFocus: true, resultsFocus: true, outputView: 'grid', hasResults: true, hasResultSets: true, multipleResults: true, resultsGridComparison: true } },
+  // An open SSIS Studio workspace with a package canvas active.
+  ssisStudio: { title: 'In SSIS Studio', values: { activeWorkspace: 'ssis', ssisStudioEnabled: true, ssisSolutionOpen: true, ssisCanvasFocus: true } },
+  // A live Data Viewer grid inside SSIS Studio.
+  ssisDataViewer: { title: 'In a live Data Viewer grid', values: { activeWorkspace: 'ssis', ssisStudioEnabled: true, ssisSolutionOpen: true, outputGridFocus: true } }
 }
 
 /** Lesson focus is deliberate: reading Help must not hide the editor/grid shortcut it is teaching. */
 export function lessonShortcut(id: CommandId, scope: LessonContext, platform: Platform, rules: readonly ResolvedRule[]): string | undefined {
   const context = contextRecord(platform, lessonContexts[scope].values), table = workbenchRules(rules), prefixes = nativeChordPrefixes(platform, rules)
-  const matches = (rule: ResolvedRule) => !rule.when || evaluateWhen(rule.when, context)
+  const matches = (rule: ResolvedRule) => commandAllowsWorkspace(rule.command, context.activeWorkspace) && (!rule.when || evaluateWhen(rule.when, context))
   const usable = rules.filter(rule => {
     if (rule.command !== id || !matches(rule)) return false
     const winner = table.get(rule.chords[0])?.find(matches)
@@ -40,6 +44,8 @@ function menuPath(menu: MenuId, platform: Platform, visited: ReadonlySet<string>
   if (menu === 'output.context') return ['Results context menu']
   if (menu === 'editor.context') return ['Editor context menu']
   if (menu === 'explorer.context') return ['Object Explorer context menu']
+  if (menu === 'ssisExplorer.context') return ['SSIS Solution Explorer context menu']
+  if (menu === 'ssisCanvas.context') return ['SSIS Canvas context menu']
   if (visited.has(menu)) return undefined
   const submenu = submenus[menu as SubmenuId]
   const parent = submenu?.placements.find(item => !item.platforms || item.platforms.includes(platform))
