@@ -30,6 +30,20 @@ export function pressedRank(sort: readonly LiveSort[] | undefined): RankChip | u
 /** The probe's sort for a chip: its column, most first, as this table's only key. */
 export const rankSort = (rank: RankChip): LiveSort[] => [{ column: rankChips[rank].column, descending: true, table }]
 
+const rankedColumns: ReadonlySet<string> = new Set([
+  'cpuRate', 'avgCpuMs', 'averageDurationMs', 'logicalReadsRate', 'physicalReadsRate',
+  'logicalWritesRate', 'executionsPerMinute', 'rowsPerExecution', 'avgGrantKb', 'spills', 'maxDurationMs', 'lastExecution'
+])
+
+/** Which ranking the backend applies before slicing to the row cap: a rank chip, another ranked metric, or CPU for non-ranked columns. */
+export function recentQueriesRanking(sort: readonly LiveSort[] | undefined): RankChip | 'ranked' {
+  const chip = pressedRank(sort)
+  if (chip) return chip
+  const own = (sort ?? []).filter(key => key.table === undefined || key.table === table)
+  const primary = (own.length > 0 ? own : spec.defaultSort)[0]
+  return primary && rankedColumns.has(primary.column) ? 'ranked' : 'cpu'
+}
+
 const rankLimitLabel: Readonly<Record<RankChip, string>> = {
   cpu: 'that used the most CPU',
   duration: 'with the longest average duration',
@@ -40,12 +54,12 @@ const rankLimitLabel: Readonly<Record<RankChip, string>> = {
 }
 
 /** The status line: the query groups listed, that only the costliest are kept, or why there is nothing to count. */
-export function recentQueriesStatus({ rows, truncated, live, waiting, refused }: TableFacts, rank: RankChip | null = 'cpu'): string {
+export function recentQueriesStatus({ rows, truncated, live, waiting, refused }: TableFacts, rank: RankChip | 'ranked' | null = 'cpu'): string {
   if (rows === undefined) return refused ? 'Query statistics cannot be read on this server.' : paneWaitingText[waiting]
   if (rows === 0) return live ? 'No statement finished since the previous sample.' : 'No statements in the last sample.'
   const parts = [`${formatCount(rows)} ${rows === 1 ? 'query' : 'queries'} by query hash`]
   if (truncated) parts.push(truncated === 'rowLimit'
-    ? rank === null ? `the top ${formatCount(spec.rowCap)} in the current order` : `the ${formatCount(spec.rowCap)} ${rankLimitLabel[rank]}`
+    ? rank === null || rank === 'ranked' ? `the top ${formatCount(spec.rowCap)} in the current order` : `the ${formatCount(spec.rowCap)} ${rankLimitLabel[rank]}`
     : 'cut to stay inside the memory budget')
   return parts.join(' · ')
 }
@@ -82,6 +96,6 @@ export default function RecentQueriesPane({ state, handle, snapshot }: {
     <PaneState problem={problem} hasRows={!!current} waiting={facts.waiting} empty={recentQueriesEmpty(facts, problem)}>
       <LiveGridPane live={handle} probe={probe} table={table} label="Recent Expensive Queries" state={activity.gridState(state.id, 'recentQueries')} />
     </PaneState>
-    <p className="activity-pane-status">{recentQueriesStatus(facts, pressed ?? null)}</p>
+    <p className="activity-pane-status">{recentQueriesStatus(facts, recentQueriesRanking(handle.probeOptions(probe)?.sort))}</p>
   </div>
 }

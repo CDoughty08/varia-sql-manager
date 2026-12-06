@@ -2059,7 +2059,7 @@ internal sealed class SearchMatcher
                 if (literal.All(c => c == '*')) pattern = @"[\p{L}\p{Nd}_@#$]+";
                 var basePattern = pattern;
                 pattern = Separator + basePattern + Separator;
-                if (literal.StartsWith('.') || literal.EndsWith('.'))
+                if (HasNonDot(literal) && (literal.StartsWith('.') || literal.EndsWith('.')))
                 {
                     leftTrim = literal.StartsWith('.') ? 0 : 1;
                     rightTrim = literal.EndsWith('.') ? 0 : 1;
@@ -2178,9 +2178,15 @@ internal sealed class SearchMatcher
     internal bool FindQualified(ReadOnlySpan<char> value, int start, Span<char> scratch, out int index, out int length) =>
         FindQualifiedCore(value, start, scratch, useScratch: true, out index, out length);
 
+    private static bool HasNonDot(string value)
+    {
+        for (var i = 0; i < value.Length; i++) if (value[i] != '.') return true;
+        return false;
+    }
+
     private bool FindQualifiedCore(ReadOnlySpan<char> value, int start, Span<char> scratch, bool useScratch, out int index, out int length)
     {
-        if (!plain || !wholeWord || (!text.StartsWith('.') && !text.EndsWith('.')))
+        if (!plain || !wholeWord || !HasNonDot(text) || (!text.StartsWith('.') && !text.EndsWith('.')))
             return useScratch ? Find(value, start, scratch, out index, out length) : Find(value, start, out index, out length);
         if (qualifiedRegex is not null)
         {

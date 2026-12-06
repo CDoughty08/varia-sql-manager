@@ -1260,8 +1260,8 @@ internal sealed class ColdSearchSession
         var mayMatch = localMayMatch || u.DbNameMatchesPreFilter;
 
         var ownerOffset = 8 + n * 3;
-        // Dotted searches: check parent entries' names and schemas so e.g. Customers.Id is never dropped!
-        if (!mayMatch && dotted)
+        // Dotted or regex searches: check parent entries' names and schemas so e.g. Customers.Id or ^Sales is never dropped!
+        if (!mayMatch && (dotted || query.Regex))
         {
             if (namesLease is not null)
             {

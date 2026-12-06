@@ -306,6 +306,7 @@ internal sealed class ActivityQueryRows(ActivityCatalog catalog)
         var usesChosenColumn = column is "cpuRate" or "avgCpuMs" or "averageDurationMs" or "logicalReadsRate" or "physicalReadsRate"
             or "logicalWritesRate" or "executionsPerMinute" or "rowsPerExecution" or "avgGrantKb" or "spills" or "maxDurationMs" or "lastExecution";
         var orderDescending = !usesChosenColumn || (key?.Descending ?? true);
+        var facts = column == "maxDurationMs" ? deltas.Facts(eligible.Select(group => group.Hash).ToHashSet()) : null;
         double Metric(QueryGroup group)
         {
             var basis = window is null ? group.Totals : group.Window;
@@ -320,8 +321,8 @@ internal sealed class ActivityQueryRows(ActivityCatalog catalog)
                 "executionsPerMinute" => basis[QueryStatement.Executions],
                 "rowsPerExecution" => executions > 0 ? basis[QueryStatement.Rows] / executions : 0,
                 "avgGrantKb" => executions > 0 ? basis[QueryStatement.Grant] / executions : 0,
-                "spills" => spills ? basis[QueryStatement.Spills] : 0,
-                "maxDurationMs" => group.Statements.Max(statement => statement.MaxElapsedUs ?? -1L),
+                "spills" => spills && window is not null ? group.Window[QueryStatement.Spills] : 0,
+                "maxDurationMs" => facts is not null && facts.TryGetValue(group.Hash, out var known) && known.MaxElapsedUs is { } max ? max : -1L,
                 "lastExecution" => (group.Shown.LastRun ?? DateTime.MinValue).Ticks,
                 _ => basis[QueryStatement.Worker]
             };

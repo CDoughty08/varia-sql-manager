@@ -184,7 +184,7 @@ internal sealed class AgentJobsReader(AgentJobsLiveArgs? args = null, AgentCatal
         var filters = (now.Filters ?? []).Where(filter => filter is not null).ToArray();
         Func<LiveRow, bool> viewed = row => InView(view, row);
         Func<LiveRow, bool> kept = row => viewed(row) && Passes(filters, row);
-        return new(null, [new(0, cached.Rows, cached.Truncated ? 1 : 0, view is null && filters.Length == 0 ? null : kept, view is null ? null : viewed)], []);
+        return new(null, [new(0, cached.Rows, cached.Truncated ? 1 : 0, view is null && filters.Length == 0 ? null : kept, view is null ? null : viewed, Refiltered: true)], []);
     }
 
     /// <summary>The args in force (the checks read them).</summary>

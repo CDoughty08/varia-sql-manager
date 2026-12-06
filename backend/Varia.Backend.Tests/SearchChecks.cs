@@ -331,15 +331,18 @@ internal static class SearchChecks
         check(rxSchema.Hits.Any(hit => hit.Label == "Sales.Customer") && rxNonDot.Hits is [{ Label: "Sales.Customer" }],
             "H14: Regex without a literal dot still matches against schema.name: " + Labels(rxSchema) + " | " + Labels(rxNonDot));
 
-        // M4: Whole Word with leading or trailing dots matches part boundaries cleanly.
+        // M4: Whole Word with leading or trailing dots matches part boundaries cleanly, and all-dot queries do not match everything.
         var dotBefore = Search(index, ".Customer", wholeWord: true, definitions: false);
         var dotAfter = Search(index, "dbo.", wholeWord: true, definitions: false);
         var dotWild = Search(index, ".Ord*", wholeWord: true, definitions: false);
+        var singleDot = Search(index, ".", wholeWord: true, definitions: false);
+        var doubleDot = Search(index, "..", wholeWord: true, definitions: false);
         check(Labels(dotBefore) == "dbo.Customer, Sales.Customer"
             && dotAfter.Hits.Count > 0 && dotAfter.Hits.All(hit => hit.Object.Schema == "dbo")
-            && Labels(dotWild) == "dbo.Order, dbo.Orders",
-            "M4: Whole Word handles leading/trailing dots and wildcards across qualified boundaries: "
-            + Labels(dotBefore) + " | " + Labels(dotAfter) + " | " + Labels(dotWild));
+            && Labels(dotWild) == "dbo.Order, dbo.Orders"
+            && singleDot.Hits.Count == 0 && doubleDot.Hits.Count == 0,
+            "M4: Whole Word handles leading/trailing dots and wildcards across qualified boundaries without matching all-dot text: "
+            + Labels(dotBefore) + " | " + Labels(dotAfter) + " | " + Labels(dotWild) + " | dots=" + singleDot.Hits.Count + "," + doubleDot.Hits.Count);
 
         // M5: 3-part dotted fuzzy matches database/project + schema/dataset + object name while 2-part still excludes DB-only match.
         var threePart = new ConnectionIndex(new IndexBudget(1 << 20));

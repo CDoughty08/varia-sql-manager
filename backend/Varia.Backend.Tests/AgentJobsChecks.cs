@@ -268,8 +268,19 @@ internal static class AgentJobsChecks
             && !recJobs.CanRecomputeProbe(AgentJobsReader.ServiceProbe),
             "H15: AgentJobsReader.CanRecomputeProbe enables immediate in-memory recompute for agent.jobs.list once sampled");
         var viewRecompute = recJobs.Recompute(new LiveDue(new LiveProbeState(LiveCatalog.Current.Probes[AgentJobsReader.ListProbe], 5_000), null, null, null, null, new Dictionary<int, LiveTrackArgs>(), View: "failed"));
-        check(recRan.Count == 0 && viewRecompute is { Sampled: true, Tables: [{ Table: 0, Rows.Count: 4 }] },
-            "H15: AgentJobsReader recomputes view/filter-box changes from cached list snapshot with zero SQL");
+        check(recRan.Count == 0 && viewRecompute is { Sampled: true, Tables: [{ Table: 0, Rows.Count: 4, Refiltered: true }] }
+            && recomputedList is { Tables: [{ Table: 0, Refiltered: true }] },
+            "H15: AgentJobsReader recomputes view/filter-box changes from cached list snapshot with zero SQL and Refiltered: true");
+        // Verify Refiltered: true prevents a tracked job from lingering as departed on Recompute.
+        var listSpec = LiveCatalog.Current.Probes[AgentJobsReader.ListProbe].Tables[0];
+        var store = new Varia.Backend.Results.ResultStore(1L << 24, 1L << 23);
+        var tableSet = new LiveTableSet(store, "sub-h15", LiveCatalog.Current.Limits);
+        var table = new LiveSnapshotTable(tableSet, listSpec, 0);
+        var trackBackup = new LiveTrackArgs(AgentJobsReader.ListProbe, 0, 1, [Backup.ToString()], Linger: 1);
+        table.Write(recomputedList!.Tables[0].Rows, new LiveSnapshotSettings(Track: trackBackup));
+        var departedCheck = table.Write(viewRecompute!.Tables[0].Rows, new LiveSnapshotSettings(View: viewRecompute.Tables[0].View, Track: trackBackup, FacetScope: viewRecompute.Tables[0].FacetScope, Refiltered: viewRecompute.Tables[0].Refiltered));
+        check(departedCheck.Sample is { Descriptor.RowsAvailable: 1, Departed: null, Tracked.Rows: [-1] },
+            $"H15: AgentJobsReader.Recompute with Refiltered: true drops filtered-out tracked rows without departed ghosts (rows={departedCheck.Sample?.Descriptor.RowsAvailable}, departed={departedCheck.Sample?.Departed?.Length ?? 0}, tracked={string.Join(",", departedCheck.Sample?.Tracked?.Rows ?? [])})");
 
         // In-flight expand switch: switching from Nightly to Backup while LastRunHistory runs yields Backup's last run (empty here, not Nightly's).
         AgentJobsReader? raceJobs = null;

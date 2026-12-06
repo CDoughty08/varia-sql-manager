@@ -502,5 +502,39 @@ internal static class ActivityQueryChecks
         check(reader.CanRecomputeSort(ActivityReader.QueriesProbe) && ran == callsBeforeRecompute
             && recomputed is { Tables: [{ Rows: var r }] } && r.Count == cap && r[0].Cells[hashCol].Text == targetHex,
             $"M2+H11: ActivityReader re-ranks cached RecentQueries in memory while paused with zero SQL (first={recomputed?.Tables[0].Rows[0].Cells[hashCol].Text})");
+
+        // M2 alignment: maxDurationMs ranks by cumulative deltas.Facts (same source as Rows), and first-sample spills does not rank by Totals (Rows shows NULL).
+        var alignRows = new ActivityQueryRows(ActivityCatalog.Current);
+        var t1 = Noon;
+        var t2 = Noon.AddSeconds(30);
+        // Query 1 has an older plan (plan 10) with high max_elapsed_time seen at t1, and a newer plan (plan 11) with lower max_elapsed_time that runs at t2.
+        // Query 2 has a single plan with medium max_elapsed_time that runs at t2.
+        var q1Old = Row(10, 1, 5, plan: 10, lastRun: t1, cpuEach: 100);
+        q1Old["max_elapsed_time"] = 9_000_000L;
+        q1Old["total_spills"] = 500L;
+        var q1NewBase = Row(11, 1, 5, plan: 11, lastRun: t1, cpuEach: 100);
+        q1NewBase["max_elapsed_time"] = 1_000_000L;
+        var q2Base = Row(20, 2, 5, plan: 20, lastRun: t1.AddSeconds(5), cpuEach: 100);
+        q2Base["max_elapsed_time"] = 4_000_000L;
+        q2Base["total_spills"] = 10L;
+        // First sample (window is null): spills cells are NULL, so ranking by spills must NOT elevate Query 1 by group.Totals.
+        // Query 2 has a later lastRun so tie-breaking puts Query 2 first when both spills metrics are 0.
+        var firstSpillsSample = alignRows.Apply(Result(stats, [q1Old, q1NewBase, q2Base]), 0, t1, spills: true, [new LiveSortArgs("spills", Descending: true)]);
+        var firstSpillsHashes = alignRows.Rows(firstSpillsSample).Select(row => Cell(alignRows, row, "queryHash")).ToList();
+        var q1Hex = "0x" + Convert.ToHexString(Bytes(1));
+        var q2Hex = "0x" + Convert.ToHexString(Bytes(2));
+        check(firstSpillsHashes.Count == 2 && firstSpillsHashes[0] == q2Hex,
+            $"M2: first-sample spills ranking does not rank by Totals when Rows renders NULL (first={firstSpillsHashes.FirstOrDefault()})");
+
+        var q1NewLater = Row(11, 1, 10, plan: 11, lastRun: t2, cpuEach: 100);
+        q1NewLater["max_elapsed_time"] = 1_000_000L;
+        var q2Later = Row(20, 2, 10, plan: 20, lastRun: t2, cpuEach: 100);
+        q2Later["max_elapsed_time"] = 4_000_000L;
+        // At t2 only q1NewLater and q2Later ran; q1's cumulative MaxElapsedUs across kept plans is 9_000_000L (> q2's 4_000_000L).
+        var maxDurSample = alignRows.Apply(Result(stats, [q1NewLater, q2Later]), 30_000, t2, spills: true, [new LiveSortArgs("maxDurationMs", Descending: true)]);
+        var maxDurRows = alignRows.Rows(maxDurSample);
+        var maxDurHashes = maxDurRows.Select(row => Cell(alignRows, row, "queryHash")).ToList();
+        check(maxDurHashes.Count == 2 && maxDurHashes[0] == q1Hex,
+            $"M2: maxDurationMs ranks by cumulative deltas.Facts matching rendered Max Duration cell (first={maxDurHashes.FirstOrDefault()}, rendered={Cell(alignRows, maxDurRows[0], "maxDurationMs")})");
     }
 }
