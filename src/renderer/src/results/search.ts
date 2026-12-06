@@ -568,13 +568,13 @@ export class ResultsSearchService extends SnapshotStore<Readonly<Record<string, 
         }
         const found = await grid.handle.search(tab.text, fromRow, { maxMatches: this.maxMatches, backward, signal: abort.signal })
         if (abort.signal.aborted) return
+        if (found.matchRows.length === 0) break
         const mergedColumns = found.matchedColumns ?? found.matchColumns
         const matchedColumns = mergedColumns.length > 0
           ? [...new Set([...grid.matchedColumns, ...mergedColumns])].sort((a, b) => a - b)
           : grid.matchedColumns
         Object.assign(grid, { first: found.first, rows: found.matchRows, columns: found.matchColumns, matchedColumns })
         changed = true
-        if (found.matchRows.length === 0) break
         if (local >= grid.first && local < grid.first + grid.rows.length) break
         if (distanceTo(grid.first, grid.rows.length) >= prevDistance) break
       }

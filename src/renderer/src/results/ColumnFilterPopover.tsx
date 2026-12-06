@@ -645,7 +645,9 @@ export function ColumnFilterPopover({ source, columnName, target, filtered, grid
   const clickToggle = useCallback((value: DistinctValue, event: GestureEvent) => { if (plainClick(event)) toggle(value) }, [plainClick, toggle])
 
   // The action list: by context (checklistActions), one highlighted action that Enter or Space runs.
-  const matches = needle ? (total ?? 0) + nullRows : undefined
+  // Drive the Matches group from live `search` so users can act before the 200 ms debounce fires, without stale counts.
+  const liveQuery = search.slice(0, wire.search.maxText)
+  const matches: number | 'pending' | undefined = !liveQuery ? undefined : liveQuery === needle && total !== undefined ? total + nullRows : 'pending'
   const everyValue = summary ? summary.distinct + (summary.nulls > 0 ? 1 : 0) : 0
   const actionGroups = checklistActions({ selected: selectedCount(selection), matches, total: everyValue })
   const actionList = actionGroups.flatMap(group => group.actions)

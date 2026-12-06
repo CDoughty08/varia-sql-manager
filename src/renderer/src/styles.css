@@ -1985,7 +1985,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* A live log scrolled up: rows that arrived since, and a way back to the tail (LiveGridPane). */
 .live-grid-new-rows { position: absolute; bottom: var(--varia-space-3); left: 50%; z-index: 5; transform: translateX(-50%); padding: var(--varia-space-0) var(--varia-space-3); border-radius: var(--varia-radius-pill); font: var(--varia-size-xs)/var(--varia-line-xs) var(--varia-font-ui); background: var(--varia-button-background); color: var(--varia-button-foreground); }
 .live-grid-new-rows:hover { background: var(--varia-button-hoverBackground); }
-.rg-overlay { position: absolute; inset: 22px 0 0; z-index: 4; display: grid; place-items: center; padding: 16px; text-align: center; font: var(--varia-size-sm) var(--varia-font-ui); color: var(--varia-emptyState-foreground); background: var(--varia-resultsGrid-background); pointer-events: none; }
+.rg-overlay { position: absolute; inset: 22px 0 0; z-index: 4; display: grid; place-items: center; padding: 16px; text-align: center; font: var(--varia-size-sm) var(--varia-font-ui); color: var(--varia-emptyState-foreground); background: var(--varia-resultsGrid-background); }
+.rg-overlay[data-empty] { pointer-events: none; }
 @media (forced-colors: active) {
   /* Forced colors drop the selection's backgrounds; the system's selection colors show which cells Copy takes. */
   .rg-c.is-sel, .rg:focus-within .rg-c.is-sel, .rg:not(:focus-within) .rg-c.is-sel, .rg:not(:focus-within) .rg-c.is-sel.is-null { background: Highlight; color: HighlightText; forced-color-adjust: none; }

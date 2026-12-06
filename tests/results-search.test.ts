@@ -956,14 +956,17 @@ describe('both mode (column names and cell values)', () => {
     service.step('t1', 1) // 8
     await answerAll()
     expect(search().marks.get('e1')?.current).toEqual({ row: 24, column: 0 })
-    // Guard against stalled backend runs (empty matchRows): terminates cleanly without looping.
+    // Guard against stalled backend runs (empty matchRows): terminates cleanly without looping or wiping existing marks.
     const g = set(0, ['a'], matches, 40)
     show([g], 'q2')
     await answerAll()
+    const beforeEmpty = search().marks.get('e1')?.cells
+    expect(beforeEmpty?.size).toBe(2)
     ;(g.handle.search as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ rows: 40, total: 10, first: 0, matchRows: [], matchColumns: [], complete: true, approximate: false, matchedColumns: [] })
     service.step('t1', 1)
     service.step('t1', 1)
     await settle()
     expect(searches.length).toBe(0)
+    expect([...search().marks.get('e1')!.cells!]).toEqual([...beforeEmpty!])
   })
 })

@@ -224,7 +224,7 @@ export default function GridShell({ rootProps, frameProps, rootRef: outerRef, mo
       <div ref={scrollRef} className="rg-scroll" tabIndex={-1} />
     </div>
     {children}
-    {(gone ?? empty) && <div className="rg-overlay" role="status">{gone ?? empty}</div>}
+    {(gone ?? empty) && <div className="rg-overlay" role="status" data-empty={gone ? undefined : ''}>{gone ?? empty}</div>}
     {!gone && status.renderError ? <div className="rg-strip error" role="status">{failed} <button onClick={retry}>Retry</button></div>
       : !gone && (status.tileError && status.expired || expired?.shown) && expired ? <div className="rg-strip error has-action" role="status"><span className="rg-strip-text">{expired.text ?? expiredText}</span>
         <button type="button" className="rg-strip-action" title={expired.title} aria-keyshortcuts={expired.keys} onClick={expired.run}>{expired.icon && <Icon name={expired.icon} />}{expired.label}</button></div>

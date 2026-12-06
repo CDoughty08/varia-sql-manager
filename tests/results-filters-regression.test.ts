@@ -10,6 +10,7 @@ import { localTableLimits, type LocalTableData } from '../src/shared/results/loc
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { GridView } from '../src/renderer/src/grid/GridView'
+import GridShell from '../src/renderer/src/grid/GridShell'
 import { LocalGrid, localGridText } from '../src/renderer/src/grid/LocalGrid'
 import { keptRows, localFacet, withFilter, noFilters } from '../src/renderer/src/grid/local-filter'
 import { outputTarget } from '../src/renderer/src/menus/targets'
@@ -78,11 +79,35 @@ describe('ComparisonToolbar held-off chips (H20)', () => {
 })
 
 describe('LocalGrid empty-filter overlay, truncation count & scroll reset (H58)', () => {
-  it('keeps .rg-overlay click-through for context menus in styles.css', () => {
+  it('makes only the live empty overlay click-through while keeping gone overlays shielding dead grids', async () => {
     const css = readFileSync('src/renderer/src/styles.css', 'utf8')
-    const rule = css.split('\n').find(line => line.startsWith('.rg-overlay '))
-    expect(rule).toBeDefined()
-    expect(rule).toContain('pointer-events: none')
+    const baseRule = css.split('\n').find(line => line.startsWith('.rg-overlay '))
+    const emptyRule = css.split('\n').find(line => line.startsWith('.rg-overlay[data-empty]'))
+    expect(baseRule).toBeDefined()
+    expect(baseRule).not.toContain('pointer-events: none')
+    expect(emptyRule).toBeDefined()
+    expect(emptyRule).toContain('pointer-events: none')
+
+    const f = workbenchFixture()
+    mounted.add(f.dispose)
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+    mounted.add(() => act(() => root.unmount()))
+    const mount = () => () => {}
+    await act(async () => root.render(createElement(WorkbenchProvider, {
+      workbench: f as unknown as Workbench,
+      children: createElement(GridShell, { mountKey: 'gone-case', mount, rootProps: {}, gone: 'These results were released.', empty: 'No rows.' })
+    })))
+    const goneOverlay = container.querySelector('.rg-overlay') as HTMLElement
+    expect(goneOverlay?.textContent).toBe('These results were released.')
+    expect(goneOverlay?.hasAttribute('data-empty')).toBe(false)
+    await act(async () => root.render(createElement(WorkbenchProvider, {
+      workbench: f as unknown as Workbench,
+      children: createElement(GridShell, { mountKey: 'empty-case', mount, rootProps: {}, empty: 'No rows.' })
+    })))
+    const emptyOverlay = container.querySelector('.rg-overlay') as HTMLElement
+    expect(emptyOverlay?.textContent).toBe('No rows.')
+    expect(emptyOverlay?.hasAttribute('data-empty')).toBe(true)
   })
 
   it('keeps header funnels interactive on 0-row filter, preserves unfiltered truncation count, and resets scroll on filter', async () => {
