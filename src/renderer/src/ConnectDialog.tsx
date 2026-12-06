@@ -22,7 +22,7 @@ import DialogFooter from './kit/DialogFooter'
 import InlineError, { type ErrorAction } from './kit/InlineError'
 import { SplitSash } from './kit/ResizableSplit'
 import { connectFix } from './connect-fix'
-import { advancedCount, advancedSummary, busyRequestNotice, clampConnectRailWidth, connectRailLimits, listStep, parseConnectionString, rowTitle, validateSqlAdvancedNumber, type ConnectIncomingRequest } from './connect-form'
+import { advancedCount, advancedSummary, applyParsedConnectionString, busyRequestNotice, clampConnectRailWidth, connectRailLimits, listStep, parseConnectionString, rowTitle, validateSqlAdvancedNumber, type ConnectIncomingRequest } from './connect-form'
 export type { ConnectIncomingRequest }
 import { EnvironmentField } from './EnvironmentDialog'
 import EnvironmentTag from './EnvironmentTag'
@@ -1050,7 +1050,12 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         ...prior?.expectedPrincipal ? { expectedPrincipal: prior.expectedPrincipal } : {}, ...named ? { selectedProfileId: named.id } : {}
       })
       if (!alive.current) return
-      if (result.ok) { bigQuerySettled(); await onConnected(result.value, labelled, bigQueryReconnect, attempt, requestId, controller.signal, []); targetAttempt.current = undefined }
+      if (result.ok) {
+        await onConnected(result.value, labelled, bigQueryReconnect, attempt, requestId, controller.signal, [])
+        targetAttempt.current = undefined
+        if (alive.current && controller.signal.aborted) setNotice(cancelledNotice)
+        else bigQuerySettled()
+      }
       else if (result.code === 'CANCELLED') setNotice(cancelledNotice)
       else {
         connections.failAttempt(attempt, result.connectionFailure ?? 'unknown')
@@ -1182,6 +1187,7 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
         const { environment: kept, ...connected } = result.value, info = recorded ? connected : { ...connected, historyWarning: connected.historyWarning ?? historyNotSaved }
         await onConnected(info, record ? { ...record, password: '' } : { ...labelled, password: '', environment: labelled.environment ?? kept }, record ? recordReconnect : autoReconnect, attempt, requestId, controller.signal, changedDetails)
         targetAttempt.current = undefined
+        if (alive.current && controller.signal.aborted) setNotice(cancelledNotice)
       // Stop: the form is the user's again, with nothing to report.
       } else if (result.code === 'CANCELLED') setNotice(cancelledNotice)
       else {
@@ -1365,28 +1371,29 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   }
   function applyParsedString() {
     const parsed = parseConnectionString(pasteInput)
-    if (parsed.matchedCount === 0) {
+    const outcome = applyParsedConnectionString(options, parsed, connectionDefaults(platform))
+    if (!outcome.applied) {
       setError('')
-      setNotice('No recognized connection string settings were found.')
+      setNotice(outcome.notice)
       return
     }
-    const { server, ...rest } = parsed.patch
-    const mergedAdvanced = Object.keys(parsed.advancedPatch).length ? { ...options.advanced, ...parsed.advancedPatch } : undefined
-    const patch: Partial<ConnectionOptions> = { ...rest, password: '', ...(mergedAdvanced ? { advanced: mergedAdvanced } : {}) }
-    if (server !== undefined && server !== options.server || rest.authentication !== undefined && rest.authentication !== options.authentication) {
+    if (outcome.resetFull || outcome.patch.authentication !== undefined && outcome.patch.authentication !== options.authentication) {
       rememberEdited.current = false
     }
     setShowPassword(false)
-    if (Object.keys(parsed.advancedPatch).length) {
+    if (outcome.resetFull) {
+      setSqlAdvancedDraft({})
+      sqlAdvancedEdited.current.clear()
+    } else if (Object.keys(parsed.advancedPatch).length) {
       setSqlAdvancedDraft(current => {
         const next = { ...current }
         for (const key of Object.keys(parsed.advancedPatch) as (keyof AdvancedConnectionOptions)[]) delete next[key]
         return next
       })
     }
-    if (server !== undefined && server !== options.server) changeServer(server, patch)
-    else update(patch)
-    setNotice(`Applied ${parsed.matchedCount} setting${parsed.matchedCount === 1 ? '' : 's'} from connection string.${parsed.passwordOmitted ? ' Password was omitted for security.' : ''}`)
+    if (outcome.server !== undefined && outcome.server !== options.server) changeServer(outcome.server, outcome.patch)
+    else update(outcome.patch)
+    setNotice(outcome.notice)
   }
   const copyPreview = () => {
     if (!preview || sqlAdvancedError) return

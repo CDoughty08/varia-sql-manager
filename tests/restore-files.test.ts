@@ -353,7 +353,7 @@ describe('Restore Files and Filegroups\' run', () => {
     expect(filesRestoringText('Sales', { state: 0, userAccess: 0, filesRestoring: ['a', 'b'] })).toBe('The files a, b of Sales are restoring and cannot be used until a restore finishes.')
     expect(filesRestoringText('Sales', { state: 0, userAccess: 0 })).toBeUndefined()
     expect(filesRunNote('Sales')).toContain('Sales stays on the server')
-    expect(reconcile).toHaveBeenCalledWith(41, { select: { type: 'object', object: { kind: 'database', name: 'Sales' } } })
+    expect(reconcile).toHaveBeenCalledWith(2, { select: { type: 'object', object: { kind: 'database', name: 'Sales' } } })
     expect(longRuns.getSnapshot().runs).toEqual([])
   })
   it('runs at once with the log backup, whose two steps follow the logs', async () => {

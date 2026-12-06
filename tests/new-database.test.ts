@@ -218,7 +218,7 @@ describe('New Database as a document', () => {
     answer.resolve(created)
     expect(await running).toBe(true)
     expect(documents.getSnapshot().documents.some(document => document.id === id)).toBe(false)
-    expect(reconcile.mock.calls).toEqual([[3, { select: { type: 'object', object: { kind: 'database', name: 'Sales' } } }]])
+    expect(reconcile.mock.calls).toEqual([[2, { select: { type: 'object', object: { kind: 'database', name: 'Sales' } } }]])
     expect(newDatabase.get(id)).toBeUndefined()
   })
   it('keeps the tab with the steps and the error when a later step fails, and reloads Databases for what was created', async () => {
@@ -324,7 +324,7 @@ describe('New Database as a document', () => {
     api.executeObjectAction.mockResolvedValueOnce(created)
     expect(await newDatabase.create(id)).toBe(true)
     expect(executes()).toHaveLength(1)
-    expect(reconcile.mock.calls).toEqual([[3, { select: { type: 'object', object: { kind: 'database', name: 'Sales' } } }]])
+    expect(reconcile.mock.calls).toEqual([[2, { select: { type: 'object', object: { kind: 'database', name: 'Sales' } } }]])
   })
   it('offers a memory-optimized filegroup\'s container where FILESTREAM is off, Linux included, and keeps the last log (finding 14)', async () => {
     const { newDatabase, id, state } = opened(newDatabaseModel({ linux: true, dataPath: '/var/opt/mssql/data', logPath: '/var/opt/mssql/log' }))
@@ -358,5 +358,15 @@ describe('New Database as a document', () => {
     newDatabase.retry(id)
     await settled()
     expect(state().phase).toBe('ready')
+  })
+  it('resolves the live Databases folder on the current connection when the stored folder id is stale after reconnect', async () => {
+    const { newDatabase, explorer, id, api, reconcile } = opened()
+    await settled()
+    newDatabase.setName(id, 'Sales')
+    const folderNode = vi.spyOn(explorer, 'folderNode').mockReturnValue(77)
+    api.executeObjectAction.mockResolvedValueOnce(created)
+    expect(await newDatabase.create(id)).toBe(true)
+    expect(folderNode).toHaveBeenCalledWith('c1', { kind: 'server' }, 'databases')
+    expect(reconcile.mock.calls).toEqual([[77, { select: { type: 'object', object: { kind: 'database', name: 'Sales' } } }]])
   })
 })

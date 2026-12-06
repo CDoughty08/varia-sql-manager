@@ -6,7 +6,7 @@ import type { Disposable } from '../core/types'
 import type { QueryDocument } from '../documents'
 import { DocumentService } from './documents'
 import type { QueryService } from './queries'
-import { requireKeptPins, type KeptSession } from './session'
+import { requireKeptPins, type KeptSession, type KeptSessionCache } from './session'
 import { quitStoppingNotes, sessionCloseNoteText, type SessionCloseNote } from '../../../shared/sessions'
 
 type FileApi = Pick<VariaApi, 'openSqlFiles' | 'saveSqlFile' | 'releaseSqlFile' | 'confirmClose' | 'closeWindow' | 'closeWindowCancelled'> & Partial<Pick<VariaApi, 'keepJobsAtQuit'>>
@@ -16,7 +16,7 @@ export interface FileServiceOptions {
   readonly autoReload?: () => boolean
   /** Hot exit (Restore open queries on startup): the tabs a close keeps instead of asking, or undefined while it is off. */
   /** What hot exit keeps. `final` is false for the close's first look, before its prompts can still cancel it. */
-  readonly hotExit?: (final?: boolean) => KeptSession | undefined
+  readonly hotExit?: (final?: boolean, cache?: KeptSessionCache) => KeptSession | undefined
 }
 /** The file banner: an error, or a warning that changes nothing (a file whose line endings were mixed). */
 export interface FileSnapshot { readonly error: string; readonly kind: 'error' | 'warning' }
@@ -372,7 +372,8 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
       const refuse = () => { const reason = refusal(); if (reason) throw new Error(reason) }
       refuse()
       // Hot exit keeps the tabs it can instead of asking about them; the rest (a designer, a tab past its caps) still ask.
-      const keepSession = this.api.keepSession, kept = keepSession ? this.options.hotExit?.(false)?.kept : undefined
+      const keepSession = this.api.keepSession, cache: KeptSessionCache | undefined = keepSession ? new Map() : undefined
+      const kept = keepSession ? this.options.hotExit?.(false, cache)?.kept : undefined
       if (kept) requireKeptPins(this.documents.getSnapshot().documents, kept)
       // Each document's revision as approved: a text document's model version, a designer's own revision.
       const approved = new Map<string, number>()
@@ -428,7 +429,7 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
       unchanged()
       if (kept && keepSession) {
         // Written last, with each tab's text as it is now; a tab whose prompt was skipped must still be kept.
-        const now = this.options.hotExit?.()
+        const now = this.options.hotExit?.(true, cache)
         if (now) requireKeptPins(this.documents.getSnapshot().documents, now.kept)
         if (!now || [...kept].some(id => this.documents.get(id) && !now.kept.has(id))) throw new Error('A query changed while closing the window. Review the latest changes before closing it.')
         const result = await keepSession(now.session)

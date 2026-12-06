@@ -45,7 +45,7 @@ function setup() {
   const dialogs = new ObjectDialogService({ api, connections, explorer, documents, files, notify, databaseState, newId: () => `id-${++ids}` })
   cleanups.push(() => dialogs.dispose())
   const settle = () => new Promise(resolve => setImmediate(resolve))
-  return { dialogs, api, connections, explorer, documents, execute, settle, notify, databaseState, hold: (promise: Promise<ApiResult<ActionDescribeResult>>) => { held = promise } }
+  return { dialogs, api, connections, explorer, documents, files, execute, settle, notify, databaseState, hold: (promise: Promise<ApiResult<ActionDescribeResult>>) => { held = promise } }
 }
 
 describe('ObjectDialogService', () => {
@@ -386,5 +386,35 @@ describe('ObjectDialogService: Take Offline and Bring Online', () => {
     await dialogs.ok()
     expect(dialogs.current).toMatchObject({ phase: 'succeeded' })
     expect(dialogs.current?.notice).toBeUndefined()
+  })
+  it('stays disconnected if the connection drops while deliverScript is pending (both resolve and reject)', async () => {
+    const first = setup()
+    first.dialogs.open('deleteObject', node(ordersRef))
+    await first.settle()
+    const save1 = deferred<{ id: string; name: string; path: string; encoding: 'utf8'; readOnly: boolean }>()
+    first.files.saveCopy.mockImplementationOnce(() => save1.promise)
+    const scripting1 = first.dialogs.script('file')
+    await first.settle()
+    expect(first.dialogs.current?.phase).toBe('scripting')
+    first.connections.remove('server-a')
+    expect(first.dialogs.current?.phase).toBe('disconnected')
+    save1.resolve({ id: 'f1', name: 'Orders.sql', path: '/x/Orders.sql', encoding: 'utf8', readOnly: false })
+    await scripting1
+    expect(first.dialogs.current?.phase).toBe('disconnected')
+    expect(first.dialogs.current?.error?.code).toBe('CONNECTION_LOST')
+
+    const second = setup()
+    second.dialogs.open('deleteObject', node(ordersRef))
+    await second.settle()
+    let rejectSave!: (reason: Error) => void
+    second.files.saveCopy.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectSave = reject }))
+    const scripting2 = second.dialogs.script('file')
+    await second.settle()
+    second.connections.remove('server-a')
+    expect(second.dialogs.current?.phase).toBe('disconnected')
+    rejectSave(new Error('Save dialog failed.'))
+    await scripting2
+    expect(second.dialogs.current?.phase).toBe('disconnected')
+    expect(second.dialogs.current?.error?.code).toBe('CONNECTION_LOST')
   })
 })

@@ -6,7 +6,8 @@ import { defaultNewType, defaultTableName, designerCaption, designerStrings, typ
 import { designProblems, tableNameProblem, type DesignProblem, type TableDesign, type TableDesignerModel } from '../../../shared/designer/schema.ts'
 import { formatTypeText, identityAllowed, parseTypeText, type DesignType } from '../../../shared/designer/type-text.ts'
 import type { Platform } from '../../../shared/commands/keybindings.ts'
-import type { ExplorerNodeRef } from '../../../shared/explorer/refs.ts'
+import type { FolderId } from '../../../shared/explorer/catalog.ts'
+import type { ExplorerNodeRef, ObjectRef } from '../../../shared/explorer/refs.ts'
 import { ident } from '../../../shared/explorer/schema.ts'
 import type { DesignerContextState, DesignerKeys } from '../core/contextkeys'
 import { onUnexpectedError } from '../core/errors'
@@ -75,7 +76,10 @@ export interface TableDesignerServiceOptions extends CustomDocumentTargetOptions
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'update' | 'setDirty' | 'activate' | 'getSnapshot' | 'subscribe'>
   readonly files: { saveCopy(name: string, content: string): Promise<unknown> }
   readonly connections: ExternalStore<readonly LiveConnection[]>
-  readonly explorer: { reconcile(nodeId: number, options?: { readonly select?: ExplorerNodeRef }): void }
+  readonly explorer: {
+    reconcile(nodeId: number, options?: { readonly select?: ExplorerNodeRef }): void
+    folderNode?(connectionId: string, owner: ObjectRef, folder: FolderId): number | undefined
+  }
   /** Focuses a designer's grid (the app's DOM); tests leave it out. */
   readonly focus?: (id: string) => void
   /** False when the React shell is unavailable (e.g. after a render fault), so Choose Name never hangs a close. */
@@ -371,8 +375,9 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
       const label = `${design.schema}.${design.name}`
       this.patch(id, { phase: 'saved', dirty: false, error: undefined, notice: designerStrings.saved(label), selected: [] })
       this.options.documents.setDirty(id, false)
-      if (state.folderNodeId !== undefined) {
-        try { this.options.explorer.reconcile(state.folderNodeId, { select: { type: 'object', object: { kind: 'table', database: state.database, schema: design.schema, name: design.name } } }) }
+      const folderNodeId = this.resolveFolderNodeId(connectionId, state, design.schema)
+      if (folderNodeId !== undefined) {
+        try { this.options.explorer.reconcile(folderNodeId, { select: { type: 'object', object: { kind: 'table', database: state.database, schema: design.schema, name: design.name } } }) }
         catch (failure) { onUnexpectedError(failure) }
       }
       return true
@@ -572,6 +577,18 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
       }
     }
     this.contextStore.set({ byDocument, saving: this.anySaving })
+  }
+  private resolveFolderNodeId(connectionId: string, state: DesignerState, schema: string): number | undefined {
+    const explorer = this.options.explorer
+    if (!explorer.folderNode) return state.folderNodeId
+    if (state.folderSchema) {
+      const bySchema = explorer.folderNode(connectionId, { kind: 'schema', database: state.database, name: schema }, 'tables')
+        ?? (schema !== state.folderSchema ? explorer.folderNode(connectionId, { kind: 'schema', database: state.database, name: state.folderSchema }, 'tables') : undefined)
+      if (bySchema !== undefined) return bySchema
+    }
+    return explorer.folderNode(connectionId, { kind: 'database', name: state.database }, 'tables')
+      ?? (state.folderSchema ? undefined : explorer.folderNode(connectionId, { kind: 'schema', database: state.database, name: schema }, 'tables'))
+      ?? state.folderNodeId
   }
   private connectionOf(id: string): string | undefined { return this.options.documents.get(id)?.connectionId }
   private live(id: string): boolean {

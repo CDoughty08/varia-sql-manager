@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RestoredSession, SessionWrite, SqlFile, VariaApi } from '../src/shared/contracts'
-import { sessionLimits } from '../src/shared/files/session'
+import { documentMaxChars, sessionLimits } from '../src/shared/files/session'
 import { FileService } from '../src/renderer/src/services/files'
 import type { QueryService } from '../src/renderer/src/services/queries'
-import { keptSession, reloadSession, restoreSession } from '../src/renderer/src/services/session'
+import { jsonStringUtf8Bytes, keptSession, reloadSession, requireKeptPins, restoreSession, utf8ByteLength, type KeptSessionCache } from '../src/renderer/src/services/session'
 import { TabRenameService } from '../src/renderer/src/services/tab-rename'
 import { TargetService } from '../src/renderer/src/services/targets'
 import { ConnectionTargetService } from '../src/renderer/src/services/connection-targets'
@@ -30,8 +30,8 @@ function fixture(options: { hotExit?: boolean; budget?: number; connectionTarget
   const queries = { isRunning: () => false, mayHaveTransaction: async () => false, confirmSessions: vi.fn<QueryService['confirmSessions']>(async () => new Map()) }
   const servers: Record<string, string> = { 'server-a': 'sql01' }
   const state = { hotExit: options.hotExit ?? true }
-  const files = new FileService(doc.documents, queries, api, { hotExit: () => state.hotExit || doc.documents.getSnapshot().documents.some(tab => tab.pinned)
-    ? keptSession(doc.documents, id => servers[id], { budget: options.budget, pinnedOnly: !state.hotExit, connectionTargets: options.connectionTargets }) : undefined })
+  const files = new FileService(doc.documents, queries, api, { hotExit: (_final = true, cache?: KeptSessionCache) => state.hotExit || doc.documents.getSnapshot().documents.some(tab => tab.pinned)
+    ? keptSession(doc.documents, id => servers[id], { budget: options.budget, pinnedOnly: !state.hotExit, connectionTargets: options.connectionTargets, cache }) : undefined })
   cleanups.push(() => { files.dispose(); doc.documents.dispose() })
   return { ...doc, api, files, kept, state, queries }
 }
@@ -461,5 +461,67 @@ describe('Close All with BigQuery jobs', () => {
     expect(f.documents.get(bq.id)).toBeDefined()
     expect(f.documents.get(other.id)).toBeUndefined()
     expect(f.files.getSnapshot().error).toBe('1 query is still running and stayed open.')
+  })
+})
+
+describe('hot exit byte counting, per-close cache and maxChars guard', () => {
+  it('measures UTF-8 and JSON-encoded string byte lengths identically to TextEncoder without large allocations', () => {
+    const encoder = new TextEncoder()
+    const samples = [
+      '',
+      'SELECT 1',
+      'quotes " and \\ backslashes\n\r\t\b\f and controls \x00\x01\x1f',
+      '2-byte café ñ ü and 3-byte 日本語 — €',
+      '4-byte surrogate pairs 🚀𝄞😀 mixed with ASCII',
+      'lone high \ud800 and lone low \udc00 and trailing high \udbff'
+    ]
+    for (const sample of samples) {
+      expect(utf8ByteLength(sample)).toBe(encoder.encode(sample).length)
+      expect(jsonStringUtf8Bytes(sample)).toBe(encoder.encode(JSON.stringify(sample)).length)
+    }
+  })
+  it('reuses cached per-tab entries between hotExit(false) and hotExit(true) during closeWindow while invalidating on edits', async () => {
+    const f = fixture()
+    const tab = f.documents.create('Query1.sql', 'SELECT 1', 'master')
+    const getText = vi.spyOn(f.documents, 'getText')
+    await f.files.closeWindow(async () => {})
+    expect(getText).toHaveBeenCalledTimes(1)
+    expect(f.kept).toHaveLength(1)
+    expect(f.kept[0]?.documents[0]?.text).toBe('SELECT 1')
+
+    // Cache invalidates automatically when editRevision changes between two keptSession calls.
+    const cache: KeptSessionCache = new Map()
+    const first = keptSession(f.documents, () => undefined, { cache })
+    expect(first.session.documents[0]?.text).toBe('SELECT 1')
+    f.model(tab.id).edit('SELECT 2')
+    const second = keptSession(f.documents, () => undefined, { cache })
+    expect(second.session.documents[0]?.text).toBe('SELECT 2')
+  })
+  it('skips dirty tabs exceeding per-kind maxChars so closeWindow falls back to confirmClose instead of failing sessionWriteSchema', async () => {
+    const f = fixture()
+    const small = f.documents.create('Small.sql', 'SELECT 1', 'master')
+    const huge = f.documents.create('Huge.sql', 'SELECT 2', 'master')
+    const hugeXml = f.documents.restore('Huge.xml', '<a/>', 'xml', 'lf')
+    f.model(huge.id).edit('SELECT 2 edited')
+    f.model(hugeXml.id).edit('<a edited="1"/>')
+    const realGetText = f.documents.getText.bind(f.documents)
+    const oversizedSql = 'a'.repeat(documentMaxChars.sql + 1)
+    const oversizedXml = 'b'.repeat(documentMaxChars.xml + 1)
+    vi.spyOn(f.documents, 'getText').mockImplementation(id => id === huge.id ? oversizedSql : id === hugeXml.id ? oversizedXml : realGetText(id))
+
+    const captured = keptSession(f.documents, () => undefined)
+    expect([...captured.kept]).toEqual([small.id])
+    expect(captured.session.documents.map(doc => doc.name)).toEqual(['Small.sql'])
+
+    // Unpinned oversized dirty tabs prompt via confirmClose, while normal tabs are kept and closeWindow succeeds.
+    await f.files.closeWindow(async () => {})
+    expect(f.api.confirmClose).toHaveBeenCalledTimes(2)
+    expect(f.api.keepSession).toHaveBeenCalledTimes(1)
+    expect(f.kept[0]?.documents.map(doc => doc.name)).toEqual(['Small.sql'])
+    expect(f.api.closeWindow).toHaveBeenCalledTimes(1)
+
+    // A pinned oversized tab fails requireKeptPins clearly instead of silently skipping or failing schema validation.
+    f.documents.setPinned(huge.id, true)
+    expect(() => requireKeptPins(f.documents.getSnapshot().documents, captured.kept)).toThrow(/Huge\.sql/)
   })
 })

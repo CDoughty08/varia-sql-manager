@@ -3,6 +3,7 @@ import { actionLimits, dialogSpecs, dialogTitle } from '../../../shared/actions/
 import { noScriptNotice } from '../../../shared/actions/database.ts'
 import type { ActionError, ActionExecuteResult, ActionRequest, ActionStep, DatabaseIdentity, DatabasePropertiesModel } from '../../../shared/actions/schema.ts'
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
+import type { FolderId } from '../../../shared/explorer/catalog.ts'
 import type { ObjectRef } from '../../../shared/explorer/refs.ts'
 import type { ScriptDestination } from '../../../shared/scripting/catalog.ts'
 import { databaseChanged, draftErrors, settledDraft, type DatabaseDraft } from '../dialogs/database-properties'
@@ -36,6 +37,8 @@ export interface PropertiesState {
   readonly login?: string
   /** The Databases folder it was opened from, which Apply reloads (its sublabels show Read-Only and Single User). */
   readonly listingFolder?: number
+  /** Which server database folder it was listed under, so Apply resolves the live folder after a reconnect. */
+  readonly listingFolderKind?: FolderId
   readonly phase: PropertiesPhase
   readonly model?: DatabasePropertiesModel
   readonly draft?: DatabaseDraft
@@ -76,7 +79,12 @@ export interface DatabasePropertiesServiceOptions extends CustomDocumentTargetOp
   readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'update' | 'setDirty' | 'activate' | 'getSnapshot' | 'subscribe'> & DeliverScriptDeps['documents']
   readonly files: DeliverScriptDeps['files']
   readonly connections: ExternalStore<readonly LiveConnection[]>
-  readonly explorer: { listingFolderOf(nodeId: number): number | undefined; reconcile(nodeId: number): void }
+  readonly explorer: {
+    listingFolderOf(nodeId: number): number | undefined
+    reconcile(nodeId: number): void
+    folderNode?(connectionId: string, owner: ObjectRef, folder: FolderId): number | undefined
+    node?(nodeId: number): { readonly folder?: FolderId } | undefined
+  }
   readonly focusEditor?: () => void
   /** Focuses a document's view (the app's DOM); tests leave it out. */
   readonly focus?: (id: string) => void
@@ -174,8 +182,10 @@ export class DatabasePropertiesService extends SnapshotStore<PropertiesSnapshot>
     const document = this.options.documents.openCustom('databaseProperties', dialogTitle('databaseProperties', label), connection.id, target.name ?? 'master')
     this.targetBindings.bind(document.id, connection.id)
     const listingFolder = this.options.explorer.listingFolderOf(node.id)
+    const listingFolderKind = listingFolder !== undefined ? this.options.explorer.node?.(listingFolder)?.folder : undefined
     this.put({
       id: document.id, target, label, server: connection.server, ...connection.login ? { login: connection.login } : {}, ...listingFolder === undefined ? {} : { listingFolder },
+      ...listingFolderKind === undefined ? {} : { listingFolderKind },
       phase: 'loading', revision: 0, edits: 0, changed: false, stale: false, frame: initialFrameState(sections), script: { state: 'idle', message: noScriptNotice }
     })
     void this.describe(document.id)
@@ -535,8 +545,14 @@ export class DatabasePropertiesService extends SnapshotStore<PropertiesSnapshot>
     return state?.model && state.draft ? draftErrors(state.model, state.draft, state.target) : new Map()
   }
   private refreshListing(state: PropertiesState): void {
-    if (state.listingFolder === undefined) return
-    try { this.options.explorer.reconcile(state.listingFolder) } catch (failure) { onUnexpectedError(failure) }
+    const connectionId = this.connectionOf(state.id)
+    const folder = state.listingFolderKind ?? 'databases'
+    const folderNodeId = (connectionId && this.options.explorer.folderNode
+      ? this.options.explorer.folderNode(connectionId, { kind: 'server' }, folder)
+        ?? (folder !== 'databases' ? this.options.explorer.folderNode(connectionId, { kind: 'server' }, 'databases') : undefined)
+      : undefined) ?? state.listingFolder
+    if (folderNodeId === undefined) return
+    try { this.options.explorer.reconcile(folderNodeId) } catch (failure) { onUnexpectedError(failure) }
   }
   /** Only the active document renders: a close prompt's Save applies in the background, and one that needs the person comes forward. */
   private show(id: string): void { if (this.options.documents.getSnapshot().activeId !== id) this.options.documents.activate(id) }
