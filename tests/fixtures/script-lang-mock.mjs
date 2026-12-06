@@ -160,6 +160,27 @@ function handleRequest(id, envelope) {
       respondOk(id, { sessionId: params.sessionId, closed })
       return
     }
+    case 'scriptLang.migrateTierB': {
+      const files = Array.isArray(params.files) ? params.files : []
+      const migrated = files.map(file => {
+        const orig = file.content ?? ''
+        const next = orig.replace('VSTARTScriptObjectModelBase', 'VariaScriptTask')
+        return {
+          relativePath: file.relativePath,
+          originalContent: orig,
+          migratedContent: next,
+          changed: next !== orig
+        }
+      })
+      respondOk(id, {
+        canMigrate: true,
+        blockers: [],
+        warnings: [],
+        changes: migrated.some(f => f.changed) ? ['ScriptMain.cs: changed base class'] : [],
+        files: migrated
+      })
+      return
+    }
     default:
       respondErr(id, 'METHOD_NOT_FOUND', `Unknown method ${method}`)
   }

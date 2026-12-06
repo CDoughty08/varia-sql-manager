@@ -3362,3 +3362,85 @@ internal sealed record SsisStudioPerfLoadRunResult(
     List<SsisStudioPerfSpanDto> Spans,
     List<SsisStudioPerfNodeMetricDto> NodeMetrics,
     List<SsisStudioPerfDataFlowPathDto> DataFlowPaths);
+internal sealed record SsisStudioTargetCapabilitiesDto(
+    string TargetId,
+    string Kind,
+    string Os,
+    string Arch,
+    string? SsisBand = null,
+    bool Supports32BitRuntime = false,
+    List<string>? InstalledProviders = null,
+    List<string>? InstalledExtensions = null,
+    List<string>? InstalledTools = null,
+    bool SupportsWindowsAuth = false,
+    bool SupportsMsdtc = false,
+    bool SupportsUnixOdbc = false,
+    List<string>? RemoteWinFormsModes = null,
+    int? LatencyMs = null);
+internal sealed record SsisStudioPortabilityAnalyzeArgs(
+    string RootPath,
+    string PackagePath,
+    string? ProjectPath = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null,
+    SsisStudioTargetCapabilitiesDto? TargetCapabilities = null);
+internal sealed record SsisStudioPortabilityRemediationDto(
+    string Kind,
+    string Label,
+    string? TargetId = null,
+    string? NodeId = null,
+    string? ScriptSourcePath = null,
+    string? ParameterName = null);
+internal sealed record SsisStudioPortabilityFindingDto(
+    string Id,
+    string RuleCode,
+    string Tier,
+    string Category,
+    string Surface,
+    string NodeName,
+    string Title,
+    string Message,
+    string? NodeId = null,
+    string? DataFlowTaskId = null,
+    string? ProviderOrComponent = null,
+    SsisStudioPortabilityRemediationDto? Remediation = null);
+internal sealed record SsisStudioPortabilitySummaryDto(
+    string OverallTier,
+    int NativeCount,
+    int TranslatedCount,
+    int WindowsRequiredCount,
+    int MissingDependencyCount,
+    bool HybridEligible,
+    List<string> HybridBlockedReasons);
+internal sealed record SsisStudioTargetVerdictDto(
+    string TargetId,
+    string TargetKind,
+    bool CanExecute,
+    string EffectiveTier,
+    string Summary,
+    List<SsisStudioPortabilityFindingDto> Blockers,
+    List<SsisStudioPortabilityFindingDto> Warnings,
+    List<SsisStudioPortabilityFindingDto> InfoNotes,
+    List<SsisStudioPortabilityRemediationDto> RecommendedActions);
+internal sealed record SsisStudioPortabilityAnalyzeResult(
+    string PackageName,
+    string ProtectionLevel,
+    string OverallTier,
+    SsisStudioPortabilitySummaryDto Summary,
+    List<SsisStudioPortabilityFindingDto> Findings,
+    Dictionary<string, string> NodeTiers,
+    bool Truncated,
+    long ElapsedMs,
+    SsisStudioTargetVerdictDto? TargetVerdict = null);
+internal sealed record SsisStudioApplyTierBMigrationArgs(
+    string RootPath,
+    string SourcePath,
+    Dictionary<string, string>? UpdatedSourceFiles = null,
+    string? TargetFramework = null,
+    string? SolutionSessionId = null);
+internal sealed record SsisStudioApplyTierBMigrationResult(
+    string SourcePath,
+    string PreviousTier,
+    string NewTier,
+    string TargetFramework,
+    List<string> UpdatedFiles);

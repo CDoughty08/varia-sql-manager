@@ -393,6 +393,106 @@ export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, 
     }
     result: SsisSavePackageLayoutResult
   }
+  'ssisStudio.portability.analyze': {
+    params: {
+      readonly rootPath: string
+      readonly packagePath: string
+      readonly projectPath?: string
+      readonly solutionSessionId?: string
+      readonly projectKey?: string
+      readonly targetCapabilities?: {
+        readonly targetId: string
+        readonly kind: 'localCrossPlatform' | 'localWindows' | 'remoteWindows'
+        readonly os: 'win32' | 'linux' | 'darwin'
+        readonly arch: string
+        readonly ssisBand?: string
+        readonly supports32BitRuntime?: boolean
+        readonly installedProviders?: readonly string[]
+        readonly installedExtensions?: readonly string[]
+        readonly installedTools?: readonly string[]
+        readonly supportsWindowsAuth?: boolean
+        readonly supportsMsdtc?: boolean
+        readonly supportsUnixOdbc?: boolean
+        readonly remoteWinFormsModes?: readonly ('embedded-stream' | 'rdp-remoteapp')[]
+        readonly latencyMs?: number
+      }
+    }
+    result: {
+      readonly packageName: string
+      readonly protectionLevel: string
+      readonly overallTier: SsisPortabilityTier
+      readonly summary: {
+        readonly overallTier: SsisPortabilityTier
+        readonly nativeCount: number
+        readonly translatedCount: number
+        readonly windowsRequiredCount: number
+        readonly missingDependencyCount: number
+        readonly hybridEligible: boolean
+        readonly hybridBlockedReasons: readonly string[]
+      }
+      readonly findings: readonly SsisPortabilityFindingDto[]
+      readonly nodeTiers: Readonly<Record<string, SsisPortabilityTier>>
+      readonly truncated: boolean
+      readonly elapsedMs: number
+      readonly targetVerdict?: {
+        readonly targetId: string
+        readonly targetKind: string
+        readonly canExecute: boolean
+        readonly effectiveTier: SsisPortabilityTier
+        readonly summary: string
+        readonly blockers: readonly SsisPortabilityFindingDto[]
+        readonly warnings: readonly SsisPortabilityFindingDto[]
+        readonly infoNotes: readonly SsisPortabilityFindingDto[]
+        readonly recommendedActions: readonly SsisPortabilityRemediationDto[]
+      }
+    }
+  }
+  'ssisStudio.portability.applyTierBMigration': {
+    params: {
+      readonly rootPath: string
+      readonly sourcePath: string
+      readonly updatedSourceFiles?: Readonly<Record<string, string>>
+      readonly targetFramework?: string
+      readonly solutionSessionId?: string
+    }
+    result: {
+      readonly sourcePath: string
+      readonly previousTier: string
+      readonly newTier: string
+      readonly targetFramework: string
+      readonly updatedFiles: readonly string[]
+    }
+  }
+}
+
+export type SsisPortabilityTier =
+  | 'nativeCrossPlatform'
+  | 'translatedCrossPlatform'
+  | 'windowsRequired'
+  | 'missingDependency'
+
+export interface SsisPortabilityRemediationDto {
+  readonly kind: string
+  readonly label: string
+  readonly targetId?: string
+  readonly nodeId?: string
+  readonly scriptSourcePath?: string
+  readonly parameterName?: string
+}
+
+export interface SsisPortabilityFindingDto {
+  readonly id: string
+  readonly ruleCode: string
+  readonly tier: SsisPortabilityTier
+  readonly category: string
+  readonly surface: string
+  readonly nodeName: string
+  readonly title: string
+  readonly message: string
+  readonly nodeId?: string
+  readonly dataFlowTaskId?: string
+  readonly providerOrComponent?: string
+  readonly remediation?: SsisPortabilityRemediationDto
 }
 
 export type SsisStudioBackendMethod = keyof SsisStudioMainMethods

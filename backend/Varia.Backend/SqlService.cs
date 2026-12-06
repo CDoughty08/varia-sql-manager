@@ -68,6 +68,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "ssisStudio.blueprints.checkUpdates", "ssisStudio.blueprints.previewReapply", "ssisStudio.blueprints.reapply",
         "ssisStudio.diff.stageBegin", "ssisStudio.diff.stageChunk", "ssisStudio.diff.stageAbort", "ssisStudio.diff.semantic",
         "ssisStudio.perf.listRuns", "ssisStudio.perf.loadRun",
+        "ssisStudio.portability.analyze", "ssisStudio.portability.applyTierBMigration",
         "network.configure"
     ];
     /// <summary>The proxy routes network.configure sets (Tools › Options › Environment › Network); the checks give their own.</summary>
@@ -621,7 +622,8 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             or "ssisStudio.blueprints.list" or "ssisStudio.blueprints.get" or "ssisStudio.blueprints.save"
             or "ssisStudio.blueprints.instantiate" or "ssisStudio.blueprints.delete" or "ssisStudio.blueprints.insertSharedScript"
             or "ssisStudio.blueprints.checkUpdates" or "ssisStudio.blueprints.previewReapply" or "ssisStudio.blueprints.reapply"
-            or "ssisStudio.perf.listRuns" or "ssisStudio.perf.loadRun" => RequestLane.SsisStudio,
+            or "ssisStudio.perf.listRuns" or "ssisStudio.perf.loadRun"
+            or "ssisStudio.portability.analyze" or "ssisStudio.portability.applyTierBMigration" => RequestLane.SsisStudio,
         "live.subscribe" or "activity.details" => RequestLane.Live,
         // Kill Process takes no metadata slot: it runs at once under its own gates, as object actions do under theirs.
         "activity.kill" => RequestLane.Actions,

@@ -32,9 +32,12 @@ public static class ScriptComponentCodec
             return true;
         }
 
-        // Also detect Script Components that declare VSTAProjectName + SourceCode directly.
+        // Also detect Script Components that declare VSTAProjectName with SourceCode, BinaryCode, or direct ScriptComponentHost class ID.
         return FindProperty(component, VstaProjectNamePropertyName) is not null
-            && FindProperty(component, SourceCodePropertyName) is not null;
+            && (FindProperty(component, SourceCodePropertyName) is not null
+                || FindProperty(component, BinaryCodePropertyName) is not null
+                || component.ComponentClassId.Equals("Microsoft.ScriptComponentHost", StringComparison.OrdinalIgnoreCase)
+                || component.ComponentClassId.StartsWith("Microsoft.SqlServer.Dts.Pipeline.ScriptComponentHost", StringComparison.OrdinalIgnoreCase));
     }
 
     public static ScriptComponentProject Read(DtsxPipelineComponent component)

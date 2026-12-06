@@ -178,6 +178,37 @@ export interface ScriptLangMethods {
     params: { readonly sessionId: string }
     result: { readonly sessionId: string; readonly closed: boolean }
   }
+  'scriptLang.migrateTierB': {
+    params: {
+      readonly kind: 'scriptTask' | 'scriptComponent'
+      readonly componentRole?: 'transform' | 'source' | 'destination'
+      readonly files: readonly ScriptLangFileInput[]
+      readonly readOnlyVariables?: readonly string[]
+      readonly readWriteVariables?: readonly string[]
+    }
+    result: {
+      readonly canMigrate: boolean
+      readonly blockers: readonly {
+        readonly relativePath: string
+        readonly line: number
+        readonly symbol: string
+        readonly message: string
+      }[]
+      readonly warnings: readonly {
+        readonly relativePath: string
+        readonly line: number
+        readonly symbol: string
+        readonly message: string
+      }[]
+      readonly changes: readonly string[]
+      readonly files: readonly {
+        readonly relativePath: string
+        readonly originalContent: string
+        readonly migratedContent: string
+        readonly changed: boolean
+      }[]
+    }
+  }
 }
 
 export type ScriptLangMethod = keyof ScriptLangMethods
@@ -197,7 +228,8 @@ export const scriptLangMethodPolicies: { readonly [M in ScriptLangMethod]: Scrip
   'scriptLang.complete': { kind: 'unary', deadlineMs: 10_000 },
   'scriptLang.hover': { kind: 'unary', deadlineMs: 10_000 },
   'scriptLang.definition': { kind: 'unary', deadlineMs: 10_000 },
-  'scriptLang.closeSession': { kind: 'unary', deadlineMs: 10_000 }
+  'scriptLang.closeSession': { kind: 'unary', deadlineMs: 10_000 },
+  'scriptLang.migrateTierB': { kind: 'unary', deadlineMs: 15_000 }
 }
 
 /** Every method Varia.Ssis.ScriptLangHost must announce in its HELLO frame. */
