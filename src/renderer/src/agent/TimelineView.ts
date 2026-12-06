@@ -132,12 +132,18 @@ export class TimelineView implements Disposable {
   /** Draws now; tests call it to skip the frame. */
   draw(): void {
     const model = this.model
-    this.drawAxis(model)
-    this.lanes.forEach((pool, row) => this.drawLane(pool, model?.rows[row]?.runs ?? [], row))
+    // Phase 1 (reads): measure axis and all lane widths before mutating any DOM styles or text.
+    const axisWidth = this.options.axis.clientWidth
+    const laneWidths = this.lanes.map(pool => pool.lane.clientWidth)
+    // Phase 2 & 3 (axis): write ticks, batch-read tick widths in one pass, then clip overflowing ticks and write marks.
+    this.drawAxis(model, axisWidth)
+    // Phase 4 (writes): draw every lane using pre-measured widths so no lane loop forces layout.
+    for (let row = 0; row < this.lanes.length; row++) {
+      this.drawLane(this.lanes[row], model?.rows[row]?.runs ?? [], row, laneWidths[row])
+    }
   }
 
-  private drawAxis(model: TimelineModel | undefined): void {
-    const width = this.options.axis.clientWidth
+  private drawAxis(model: TimelineModel | undefined, width: number): void {
     const { start, seconds } = this.viewport
     let tick = 0, mark = 0
     if (model && width > 0) {
@@ -149,6 +155,7 @@ export class TimelineView implements Disposable {
       const offsetPx = (first - start) / seconds * width
       this.options.root.style.setProperty('--agent-timeline-grid-step', `${stepPx}px`)
       this.options.root.style.setProperty('--agent-timeline-grid-offset', `${offsetPx}px`)
+      const placed: { element: HTMLSpanElement; text: Text; x: number; clearance: number }[] = []
       for (let at = first; at <= start + seconds; at += step) {
         const element = this.pooled(this.ticks, tick++, 'agent-timeline-tick', this.options.axis)
         const x = (at - start) / seconds * width
@@ -156,9 +163,14 @@ export class TimelineView implements Disposable {
         const label = timelineClock(model, at)
         const text = element.firstChild as Text
         text.nodeValue = label
-        const clearance = Math.max(44, label.length * 7 + 9)
-        const measured = element.offsetWidth
-        if (measured > 0 ? x + measured > width : x > width - clearance) text.nodeValue = ''
+        placed.push({ element, text, x, clearance: Math.max(44, label.length * 7 + 9) })
+      }
+      for (let index = tick; index < this.ticks.length; index++) this.ticks[index].hidden = true
+      // Single batched read pass across all visible ticks (at most one layout recalc instead of O(ticks)).
+      const measured = placed.map(item => item.element.offsetWidth)
+      for (let index = 0; index < placed.length; index++) {
+        const item = placed[index], tickWidth = measured[index]
+        if (tickWidth > 0 ? item.x + tickWidth > width : item.x > width - item.clearance) item.text.nodeValue = ''
       }
       // Midnights (the start of each day) as faint lines across the axis.
       for (let at = Math.ceil((origin + start) / 86_400) * 86_400 - origin; at <= start + seconds; at += 86_400) {
@@ -169,8 +181,8 @@ export class TimelineView implements Disposable {
     } else {
       this.options.root.style.removeProperty('--agent-timeline-grid-step')
       this.options.root.style.removeProperty('--agent-timeline-grid-offset')
+      for (let index = tick; index < this.ticks.length; index++) this.ticks[index].hidden = true
     }
-    for (let index = tick; index < this.ticks.length; index++) this.ticks[index].hidden = true
     for (let index = mark; index < this.marks.length; index++) this.marks[index].hidden = true
   }
 
@@ -188,8 +200,7 @@ export class TimelineView implements Disposable {
     return element
   }
 
-  private drawLane(pool: LanePool, runs: readonly TimelineRun[], row: number): void {
-    const width = pool.lane.clientWidth
+  private drawLane(pool: LanePool, runs: readonly TimelineRun[], row: number, width: number): void {
     const { start, seconds } = this.viewport
     const end = start + seconds
     pool.used = 0

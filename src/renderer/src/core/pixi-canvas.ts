@@ -28,6 +28,25 @@ export function computeTextResolution(rendererResolution: number, cameraScale: n
   return Math.max(0.25, Math.min(4, raw))
 }
 
+const zoomResolutionBuckets = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4] as const
+
+/**
+ * Quantizes the text rasterization resolution to a small set of coarse buckets during active
+ * interactive zooming so wheel/pinch gestures reuse cached label textures instead of re-rasterizing
+ * every visible label on every frame. Callers revert to exact `computeTextResolution` once zoom settles.
+ */
+export function quantizeTextResolution(rendererResolution: number, cameraScale: number): number {
+  const exact = computeTextResolution(rendererResolution, cameraScale)
+  let best: number = zoomResolutionBuckets[0]
+  let bestDelta = Math.abs(exact - best)
+  for (let i = 1; i < zoomResolutionBuckets.length; i++) {
+    const candidate = zoomResolutionBuckets[i]
+    const delta = Math.abs(exact - candidate)
+    if (delta < bestDelta) { best = candidate; bestDelta = delta }
+  }
+  return best
+}
+
 /**
  * Applies the camera transform to a Pixi world container while snapping its translation to exact
  * physical device pixels (`Math.round(offset * res) / res`) so thin lines, icons, and labels stay razor-sharp.

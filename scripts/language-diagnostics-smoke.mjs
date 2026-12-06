@@ -161,9 +161,9 @@ async function fakeChecks() {
 
   await writeFile(join(control, 'hold', 'language.diagnostics'), '')
   await setText(page, 'SELECT CorrectColumn;')
-  await expect(editorDiagnosticMarks(page)).toHaveCount(0)
-  await expect(editorDiagnosticMarks(page, 'warning')).toHaveCount(0)
-  await expect(sqlQueryIssues(page)).toHaveText('Checking SQL')
+  // H27: edits preserve existing markers and ready status counts while re-checking so squiggles never flicker blank.
+  await expect(editorDiagnosticMarks(page)).toHaveCount(1)
+  await expect(sqlQueryIssues(page)).toHaveText('SQL: 1 error, 1 warning')
   await rm(join(control, 'hold', 'language.diagnostics'))
   await clean()
 
@@ -175,7 +175,7 @@ async function fakeChecks() {
   await expect(editorDiagnosticMarks(page)).toHaveCount(0)
   await rm(join(control, 'hold', 'language.diagnostics'))
   await clean()
-  console.log('SQL diagnostics UI: edits clear markers immediately and a delayed obsolete response cannot restore them.')
+  console.log('SQL diagnostics UI: edits preserve markers while re-checking, replace them when analysis settles, and ignore delayed obsolete responses.')
 
   const first = await connect('diagnostic-server-a', 'AppData')
   await setText(page, bad)

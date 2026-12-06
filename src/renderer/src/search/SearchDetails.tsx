@@ -14,6 +14,7 @@ import { PeekListGrid } from '../explorer/PeekListGrid'
 import { LocalGrid } from '../grid/LocalGrid'
 import { peekMessages } from '../explorer/PeekService'
 import Icon from '../Icon'
+import { googleSqlLanguageId } from '../languages/googlesql'
 import FactGrid, { type FactItem } from '../kit/FactGrid'
 import Segmented from '../kit/Segmented'
 import { argsFor } from '../menus/targets'
@@ -66,10 +67,10 @@ export const sqlScopeOf = (type: string): string => type.replace(/\.sql$/, '')
 export function useRuns(text: string | undefined, language = 'sql'): readonly Run[] {
   const { monaco, theme } = useWorkbench()
   const { active } = useServiceSnapshot(theme)
-  const [sqlLoaded, setSqlLoaded] = useState(false)
+  const [loadedLanguage, setLoadedLanguage] = useState<string | undefined>()
   useEffect(() => {
     let live = true
-    monaco.editor.colorize('', language, {}).then(() => { if (live) setSqlLoaded(true) }, onUnexpectedError)
+    monaco.editor.colorize('', language, {}).then(() => { if (live) setLoadedLanguage(language) }, onUnexpectedError)
     return () => { live = false }
   }, [monaco, language])
   return useMemo(() => {
@@ -99,7 +100,7 @@ export function useRuns(text: string | undefined, language = 'sql'): readonly Ru
       onUnexpectedError(error)
       return [{ text }]
     }
-  }, [text, monaco, active, sqlLoaded, language])
+  }, [text, monaco, active, loadedLanguage, language])
 }
 
 const views = [{ value: 'definition', label: 'Definition' }, { value: 'columns', label: 'Columns' }] as const
@@ -194,7 +195,8 @@ function Definition({ details, part }: { readonly details: Details; readonly par
   const length = part.status === 'ready' ? part.value.length ?? whole?.length : undefined
   const text = useMemo(() => whole === undefined ? undefined : shownText(whole), [whole])
   const isSql = details.hit.object.kind !== 'agentJobStep' || !details.hit.subtype || details.hit.subtype.toUpperCase() === 'TSQL'
-  const runs = useRuns(isSql ? text : undefined)
+  const isBigQuery = details.hit.object.project !== undefined || details.hit.object.kind.startsWith('bq')
+  const runs = useRuns(isSql ? text : undefined, isBigQuery ? googleSqlLanguageId : 'sql')
   const pre = useRef<HTMLPreElement>(null)
   // Found once per text and hit, not on every render (a sash drag renders the pane on each move).
   const module = (!!details.kind && peekSpecs[details.kind].definition === 'module') || details.hit.object.kind === 'agentJobStep'
