@@ -96,7 +96,7 @@ export function sliceVirtualWindow(
   }
   if (items[0]!.top >= relBottom) {
     if (pinnedLocalIndex !== undefined && pinnedLocalIndex >= 0 && pinnedLocalIndex < n) {
-      return { first: 0, last: 0, topPad: Math.max(0, totalHeight - items[pinnedLocalIndex]!.height), bottomPad: 0, pinnedAfter: pinnedLocalIndex }
+      return { first: 0, last: 0, topPad: 0, bottomPad: Math.max(0, totalHeight - items[pinnedLocalIndex]!.height), pinnedAfter: pinnedLocalIndex }
     }
     return { first: 0, last: 0, topPad: 0, bottomPad: totalHeight }
   }
@@ -147,6 +147,12 @@ interface GroupLayout {
   readonly moreCount: number
 }
 
+interface AnchorEntry {
+  readonly key: string
+  readonly top: number
+  readonly height: number
+}
+
 interface SearchListLayout {
   readonly totalItems: number
   readonly totalHeight: number
@@ -158,6 +164,21 @@ interface SearchListLayout {
   readonly stopByHead: ReadonlyMap<string, number>
   readonly firstHitStop: number | undefined
   readonly headIds: readonly string[]
+  readonly anchors: readonly AnchorEntry[]
+  readonly anchorTopByKey: ReadonlyMap<string, number>
+}
+
+/** Binary-searches the first non-sticky logical anchor whose bottom edge lies below `scrollTop` (0 DOM queries on scroll). */
+export function captureLogicalAnchor(anchors: readonly AnchorEntry[], scrollTop: number): ScrollAnchor | null {
+  if (scrollTop <= 0 || anchors.length === 0) return null
+  let lo = 0, hi = anchors.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (anchors[mid]!.top + anchors[mid]!.height <= scrollTop + 0.5) lo = mid + 1
+    else hi = mid
+  }
+  const found = anchors[lo]
+  return found ? { key: found.key, offset: found.top - scrollTop } : null
 }
 /**
  * The stop a walking key reaches from stop `at` of an All servers list's `count` (its group headers and shown hits, in order),
@@ -704,6 +725,8 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const setListRef = useCallback((element: HTMLElement | null) => {
     list.current = element
     setListNode(prev => prev === element ? prev : element)
+    const nextTop = element ? Math.round(element.scrollTop) : 0
+    setScrollTop(prev => prev === nextTop ? prev : nextTop)
   }, [])
   const [scrollTop, setScrollTop] = useState(0)
   const [viewportHeight, setViewportHeight] = useState(defaultViewportHeight)
@@ -765,7 +788,10 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     if (element) headElements.current.set(id, element)
     else if (!previous || headElements.current.get(id) === previous) headElements.current.delete(id)
   }, [])
-  const focusInput = () => root.current?.querySelector<HTMLElement>('[data-object-search-focus]')?.focus()
+  const focusInput = () => {
+    pendingFocus.current = null
+    root.current?.querySelector<HTMLElement>('[data-object-search-focus]')?.focus()
+  }
   // The selected hit's identity: the list scrolls to the selection only when another hit is selected, so a search run again that
   // keeps the selection (at whatever index) leaves the list where the user scrolled it, focused or not.
   const selectedHit = current === undefined ? undefined : state?.result?.hits[current]
@@ -782,7 +808,8 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const layoutModel = useMemo<SearchListLayout>(() => {
     const empty: SearchListLayout = {
       totalItems: 0, totalHeight: 0, singleItems: [], singleLocalByHit: new Map(), groups: [],
-      stops: [], stopByHit: new Map(), stopByHead: new Map(), firstHitStop: undefined, headIds: []
+      stops: [], stopByHit: new Map(), stopByHead: new Map(), firstHitStop: undefined, headIds: [],
+      anchors: [], anchorTopByKey: new Map()
     }
     if (!state) return empty
     const measured = measuredHeights.current
@@ -797,6 +824,12 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     const stops: LogicalStop[] = []
     const stopByHit = new Map<number, number>()
     const stopByHead = new Map<string, number>()
+    const anchors: AnchorEntry[] = []
+    const anchorTopByKey = new Map<string, number>()
+    const addAnchor = (key: string, top: number, height: number) => {
+      anchors.push({ key, top, height })
+      anchorTopByKey.set(key, top)
+    }
     let firstHitStop: number | undefined
     if (spanning) {
       const groups = serverGroups(state)
@@ -811,6 +844,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
         headIds.push(group.connectionId)
         stopByHead.set(group.connectionId, stops.length)
         stops.push({ kind: 'head', connectionId: group.connectionId, expanded, top: y, height: headH })
+        if (!expanded) addAnchor(`group:${group.connectionId}`, y, headH)
         y += headH
         const ulTop = y
         const items: ListRowItem[] = []
@@ -826,6 +860,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
             const h = rowHeight(rowKey, hit)
             localByHit.set(index, items.length)
             items.push({ kind: 'hit', hit, index, server: group.connectionId, rowKey, top: localY, height: h })
+            addAnchor(rowKey, ulTop + localY, h)
             if (firstHitStop === undefined) firstHitStop = stops.length
             stopByHit.set(index, stops.length)
             stops.push({ kind: 'hit', index, connectionId: group.connectionId, top: ulTop + localY, height: h })
@@ -835,6 +870,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
             const key = `cold-head:${group.connectionId}`
             const h = measured.get(key) ?? coldHeadHeight
             items.push({ kind: 'coldHead', rowKey: key, coldCount: gColdCount, scanning: !!group.coldScanning, done: group.coldUnitsDone ?? 0, total: group.coldUnitsTotal ?? 0, subhead: true, top: localY, height: h })
+            addAnchor(key, ulTop + localY, h)
             localY += h
           }
           for (let offset = gColdStart; offset < group.hits.length; offset++) {
@@ -843,6 +879,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
             const h = rowHeight(rowKey, hit)
             localByHit.set(index, items.length)
             items.push({ kind: 'hit', hit, index, server: group.connectionId, rowKey, top: localY, height: h })
+            addAnchor(rowKey, ulTop + localY, h)
             if (firstHitStop === undefined) firstHitStop = stops.length
             stopByHit.set(index, stops.length)
             stops.push({ kind: 'hit', index, connectionId: group.connectionId, top: ulTop + localY, height: h })
@@ -857,7 +894,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
           groupLayouts.push({ group, expanded, controls, ulTop, ulHeight: 0, items, localByHit, moreCount: 0 })
         }
       }
-      return { totalItems, totalHeight: y, singleItems: [], singleLocalByHit: new Map(), groups: groupLayouts, stops, stopByHit, stopByHead, firstHitStop, headIds }
+      return { totalItems, totalHeight: y, singleItems: [], singleLocalByHit: new Map(), groups: groupLayouts, stops, stopByHit, stopByHead, firstHitStop, headIds, anchors, anchorTopByKey }
     }
     const hits = state.result?.hits ?? []
     const singleColdStart = !pane ? (state.coldStart ?? hits.length) : hits.length
@@ -870,6 +907,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
       const hit = hits[index]!, rowKey = nextRowKey(state.connectionId, hit), h = rowHeight(rowKey, hit)
       singleLocalByHit.set(index, singleItems.length)
       singleItems.push({ kind: 'hit', hit, index, server: state.connectionId, rowKey, top: y, height: h })
+      addAnchor(rowKey, y, h)
       if (firstHitStop === undefined) firstHitStop = stops.length
       stopByHit.set(index, stops.length)
       stops.push({ kind: 'hit', index, connectionId: state.connectionId, top: y, height: h })
@@ -878,18 +916,20 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     if (showSingleCold) {
       const h = measured.get('cold-head') ?? coldHeadHeight
       singleItems.push({ kind: 'coldHead', rowKey: 'cold-head', coldCount: singleColdCount, scanning: !!state.coldScanning, done: state.coldUnitsDone ?? 0, total: state.coldUnitsTotal ?? 0, subhead: false, top: y, height: h })
+      addAnchor('cold-head', y, h)
       y += h
     }
     for (let index = singleColdStart; index < hits.length; index++) {
       const hit = hits[index]!, rowKey = nextRowKey(state.connectionId, hit), h = rowHeight(rowKey, hit)
       singleLocalByHit.set(index, singleItems.length)
       singleItems.push({ kind: 'hit', hit, index, server: state.connectionId, rowKey, top: y, height: h })
+      addAnchor(rowKey, y, h)
       if (firstHitStop === undefined) firstHitStop = stops.length
       stopByHit.set(index, stops.length)
       stops.push({ kind: 'hit', index, connectionId: state.connectionId, top: y, height: h })
       y += h
     }
-    return { totalItems: singleItems.length, totalHeight: y, singleItems, singleLocalByHit, groups: [], stops, stopByHit, stopByHead, firstHitStop, headIds: [] }
+    return { totalItems: singleItems.length, totalHeight: y, singleItems, singleLocalByHit, groups: [], stops, stopByHit, stopByHead, firstHitStop, headIds: [], anchors, anchorTopByKey }
   }, [spanning, pane, searchId, state?.connectionId, state?.result, state?.coldStart, state?.coldScanning, state?.coldUnitsDone, state?.coldUnitsTotal, state?.servers, state?.collapsed, heightsVersion])
   const virtualized = layoutModel.totalItems > searchVirtualThreshold
   const scrollStopIntoView = (stop: LogicalStop) => {
@@ -897,7 +937,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     if (!el) return
     const vh = el.clientHeight > 0 ? el.clientHeight : defaultViewportHeight
     const cur = el.scrollTop
-    const topInset = spanning && stop.kind === 'hit' ? groupHeadHeight : 0
+    const topInset = spanning && stop.kind === 'hit' ? (measuredHeights.current.get(`head:${stop.connectionId}`) ?? groupHeadHeight) : 0
     let next = cur
     if (stop.top < cur + topInset) next = Math.max(0, stop.top - topInset)
     else if (stop.top + stop.height > cur + vh) next = Math.max(0, stop.top + stop.height - vh)
@@ -913,17 +953,24 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     const queryChanged = askedKey !== askedKeyRef.current
     askedKeyRef.current = askedKey
     if (queryChanged) {
+      pendingFocus.current = null
       scrollAnchor.current = null
       measuredHeights.current.clear()
-      if (hits && hits.scrollTop !== 0) { hits.scrollTop = 0; setScrollTop(0) }
+      if (hits && hits.scrollTop !== 0) hits.scrollTop = 0
+      setScrollTop(0)
     }
-    // Complete any deferred focus onto a newly mounted virtualized stop before checking selection/focus recovery.
+    // Complete any deferred focus onto a newly mounted virtualized stop, or clear if the target vanished from layoutModel.
     if (pendingFocus.current) {
       const target = pendingFocus.current
-      const dom = target.kind === 'hit' ? hitElements.current.get(target.index) : headElements.current.get(target.connectionId)
-      if (dom) {
+      const exists = target.kind === 'hit' ? layoutModel.stopByHit.has(target.index) : layoutModel.stopByHead.has(target.connectionId)
+      if (!exists) {
         pendingFocus.current = null
-        dom.focus({ preventScroll: true })
+      } else {
+        const dom = target.kind === 'hit' ? hitElements.current.get(target.index) : headElements.current.get(target.connectionId)
+        if (dom) {
+          pendingFocus.current = null
+          dom.focus({ preventScroll: true })
+        }
       }
     }
     const focused = !!hits && hits.contains(hits.ownerDocument.activeElement)
@@ -935,12 +982,29 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
       if (virtualized && targetStop) scrollStopIntoView(targetStop)
       else hitElements.current.get(current)?.scrollIntoView({ block: 'nearest' })
     } else if (!queryChanged && dataChanged) {
-      applyScrollAnchor(hits, scrollAnchor.current)
+      if (virtualized) {
+        if (hits && scrollAnchor.current && hits.scrollTop > 0) {
+          const newTop = layoutModel.anchorTopByKey.get(scrollAnchor.current.key)
+          if (newTop !== undefined) {
+            const nextTop = Math.max(0, Math.round(newTop - scrollAnchor.current.offset))
+            if (Math.abs(nextTop - hits.scrollTop) >= 1) {
+              hits.scrollTop = nextTop
+              setScrollTop(prev => prev === nextTop ? prev : nextTop)
+            }
+          }
+        }
+      } else {
+        applyScrollAnchor(hits, scrollAnchor.current)
+      }
     }
-    if (dataChanged || queryChanged) scrollAnchor.current = captureScrollAnchor(hits)
+    if (dataChanged || queryChanged) {
+      scrollAnchor.current = virtualized
+        ? captureLogicalAnchor(layoutModel.anchors, hits ? Math.round(hits.scrollTop) : 0)
+        : captureScrollAnchor(hits)
+    }
     shownKey.current = selectedKey
     shownJumpSeq.current = state?.jumpSeq
-    // Measure mounted rows once their layout exists so variable-height definition hits stay pixel-accurate.
+    // Measure mounted rows & group headers once layout exists so variable-height hits and Compact/Comfortable densities stay pixel-accurate.
     if (virtualized && hits && hits.clientHeight > 0) {
       let changed = false
       for (const [, el] of hitElements.current) {
@@ -948,6 +1012,17 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
         const key = li?.dataset.anchorKey
         const h = li?.offsetHeight ?? 0
         if (key && h > 0) {
+          const prev = measuredHeights.current.get(key)
+          if (prev === undefined || Math.abs(prev - h) >= 1) {
+            measuredHeights.current.set(key, h)
+            changed = true
+          }
+        }
+      }
+      for (const [id, el] of headElements.current) {
+        const h = el.parentElement?.offsetHeight || el.offsetHeight
+        if (h > 0) {
+          const key = `head:${id}`
           const prev = measuredHeights.current.get(key)
           if (prev === undefined || Math.abs(prev - h) >= 1) {
             measuredHeights.current.set(key, h)
@@ -1207,12 +1282,12 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     const viewTop = scrollTop
     const viewBottom = viewTop + viewportHeight
     const win = sliceVirtualWindow(items, totalHeight, containerOffset, viewTop, viewBottom, virtualOverscan, pinnedLocalIndex)
-    const nodes: ReactNode[] = []
+    // Keep both spacers mounted around all rendered rows so a focused row crossing win.first/win.last never triggers insertBefore (which blurs in Chromium).
+    const nodes: ReactNode[] = [<li key="__pad-top" aria-hidden="true" role="presentation" style={{ height: win.topPad }} />]
     if (win.pinnedBefore !== undefined) nodes.push(renderItem(items[win.pinnedBefore]!))
-    if (win.topPad > 0) nodes.push(<li key="__pad-top" aria-hidden="true" role="presentation" style={{ height: win.topPad }} />)
     for (let i = win.first; i < win.last; i++) nodes.push(renderItem(items[i]!))
-    if (win.bottomPad > 0) nodes.push(<li key="__pad-bot" aria-hidden="true" role="presentation" style={{ height: win.bottomPad }} />)
     if (win.pinnedAfter !== undefined) nodes.push(renderItem(items[win.pinnedAfter]!))
+    nodes.push(<li key="__pad-bot" aria-hidden="true" role="presentation" style={{ height: win.bottomPad }} />)
     return nodes
   }
   const listEvents = {
@@ -1222,8 +1297,12 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
       if (!element) return
       const nextTop = Math.round(element.scrollTop)
       if (nextTop > 0) objectSearch.markInteracted(searchId)
-      if (virtualized) setScrollTop(prev => prev === nextTop ? prev : nextTop)
-      scrollAnchor.current = captureScrollAnchor(element)
+      if (virtualized) {
+        setScrollTop(prev => prev === nextTop ? prev : nextTop)
+        scrollAnchor.current = captureLogicalAnchor(layoutModel.anchors, nextTop)
+      } else {
+        scrollAnchor.current = captureScrollAnchor(element)
+      }
     },
     onCopy: (event: { target: EventTarget; preventDefault(): void }) => { if ((event.target as HTMLElement | null)?.closest?.('[data-hit]')) copyName(event) },
     onFocus: (event: { target: EventTarget }) => {

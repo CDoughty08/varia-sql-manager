@@ -8,7 +8,7 @@ import { SnapshotStore } from '../src/renderer/src/core/store'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { hitKey, serverHitKey, type ObjectSearchSnapshot } from '../src/renderer/src/search/ObjectSearchService'
-import SearchPanel, { pageFromLogical, searchVirtualThreshold, sliceVirtualWindow } from '../src/renderer/src/search/SearchPanel'
+import SearchPanel, { captureLogicalAnchor, pageFromLogical, searchVirtualThreshold, sliceVirtualWindow } from '../src/renderer/src/search/SearchPanel'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const cleanups: (() => void)[] = []
@@ -307,5 +307,148 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
       (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
     })
     expect(objectSearch.toggleGroup).toHaveBeenCalledWith('s1', 'c2')
+  })
+
+  it('H37 Round-1 regressions: resets scrollTop across 0-hit EmptyState, avoids insertBefore on focused pinned rows, clears stale pendingFocus, and uses 0-DOM logical scroll anchoring across large insertions', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const indexStatus = { state: 'ready' as const, objects: 2000, modules: 0, databases: 2, indexed: 2, definitions: true, cut: 0, skipped: [] }
+    const makeHits = (prefix: string, count: number): ObjectSearchHit[] => Array.from({ length: count }, (_, i) => ({
+      object: { kind: 'table', database: 'AppData', schema: 'dbo', name: `${prefix}_${i}` },
+      folder: 'tables',
+      label: `dbo.${prefix}_${i}`,
+      match: [4, prefix.length] as const
+    }))
+    const hitsA = makeHits('First', 1000)
+    const hitsB = makeHits('Second', 1000)
+    const objectSearch = new FakeSearchStore({
+      documents: {
+        s1: {
+          id: 's1', connectionId: 'c1', text: 'First', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false,
+          asked: { text: 'First', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false },
+          result: { hits: hitsA, total: hitsA.length, partial: false, elapsedMs: 3, index: indexStatus },
+          current: 0
+        }
+      },
+      indexes: { c1: { connectionId: 'c1', done: 2, total: 2, objects: 2000, status: indexStatus } },
+      paneFocus: 0
+    })
+    objectSearch.pick.mockImplementation((id: string, index: number) => {
+      const snap = objectSearch.getSnapshot()
+      objectSearch.update({ ...snap, documents: { ...snap.documents, [id]: { ...snap.documents[id]!, current: index } } })
+    })
+    const connections = new SnapshotStore([
+      { id: 'c1', server: 'srv-1', displayName: 'srv-1', database: 'master', options: { server: 'srv-1', database: 'master', authentication: 'sql', trustServerCertificate: false }, lost: false }
+    ])
+    const searchDetails = Object.assign(new SnapshotStore({ hidden: true, size: 0.35 }), { show: vi.fn(), setHidden: vi.fn(), setSize: vi.fn() })
+    const workbench = {
+      objectSearch,
+      theme: Object.assign(new SnapshotStore({ type: 'dark' }), { accent: (c: string | undefined) => c }),
+      connections: Object.assign(connections, { get: (id: string) => connections.getSnapshot().find(item => item.id === id), live: () => connections.getSnapshot(), isLive: () => true }),
+      explorer: {},
+      commands: { execute: vi.fn(), reportError: vi.fn() },
+      platform: 'win32',
+      searchDetails,
+      menuTargets: { register: vi.fn() }
+    } as unknown as Workbench
+
+    const root = createRoot(host)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench, children: createElement(SearchPanel, { searchId: 's1', layout: 'tab' }) }))
+    })
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+
+    // Finding 2 + 4: Focus hit 0, spy on ul.insertBefore & querySelectorAll, then scroll past win.first (scrollTop = 5000).
+    // Focused <li> must NOT be moved via insertBefore, activeElement stays on hit 0, and scroll triggers 0 querySelectorAll calls.
+    const listEl = host.querySelector<HTMLElement>('[data-search-hits]')!
+    const hit0 = host.querySelector<HTMLElement>('[data-hit][data-index="0"]')!
+    const hit0Li = hit0.parentElement!
+    await act(async () => { hit0.focus() })
+    const qsaSpy = vi.spyOn(listEl, 'querySelectorAll')
+    const movedNodes: Node[] = []
+    const origInsertBefore = listEl.insertBefore.bind(listEl)
+    const insertSpy = vi.spyOn(listEl, 'insertBefore').mockImplementation((node, child) => {
+      movedNodes.push(node)
+      return origInsertBefore(node, child)
+    })
+    await act(async () => {
+      listEl.scrollTop = 5000
+      listEl.dispatchEvent(new Event('scroll'))
+    })
+    expect(movedNodes).not.toContain(hit0Li)
+    expect(document.activeElement).toBe(hit0)
+    expect(qsaSpy).not.toHaveBeenCalled()
+    insertSpy.mockRestore()
+    qsaSpy.mockRestore()
+
+    // Finding 4: Streaming 50 rows inserted above the scrolled viewport preserves logical scroll anchor (shifts scrollTop by +50*28).
+    const prepended = [...makeHits('Inserted', 50), ...hitsA]
+    await act(async () => {
+      const snap = objectSearch.getSnapshot()
+      objectSearch.update({
+        ...snap,
+        documents: {
+          ...snap.documents,
+          s1: {
+            ...snap.documents.s1!,
+            result: { hits: prepended, total: prepended.length, partial: false, elapsedMs: 4, index: indexStatus },
+            current: 50
+          }
+        }
+      })
+    })
+    expect(listEl.scrollTop).toBe(5000 + 50 * 28)
+
+    // Finding 1 + 3: Transition 1,000 scrolled hits -> 0-hit EmptyState -> new 1,000-hit query resets scrollTop to 0 and renders hit 0 (no blank spacer).
+    const input = host.querySelector<HTMLInputElement>('[data-object-search-focus]')!
+    await act(async () => {
+      const snap = objectSearch.getSnapshot()
+      objectSearch.update({
+        ...snap,
+        documents: {
+          ...snap.documents,
+          s1: {
+            ...snap.documents.s1!,
+            text: 'None',
+            asked: { text: 'None', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false },
+            result: { hits: [], total: 0, partial: false, elapsedMs: 1, index: indexStatus },
+            current: undefined
+          }
+        }
+      })
+    })
+    expect(host.querySelector('[data-search-hits]')).toBeNull()
+
+    await act(async () => { input.focus() })
+    await act(async () => {
+      const snap = objectSearch.getSnapshot()
+      objectSearch.update({
+        ...snap,
+        documents: {
+          ...snap.documents,
+          s1: {
+            ...snap.documents.s1!,
+            text: 'Second',
+            asked: { text: 'Second', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false },
+            result: { hits: hitsB, total: hitsB.length, partial: false, elapsedMs: 2, index: indexStatus },
+            current: 0
+          }
+        }
+      })
+    })
+    const freshHit0 = host.querySelector<HTMLElement>('[data-hit][data-index="0"]')
+    expect(freshHit0).not.toBeNull()
+    const padTop = host.querySelector<HTMLElement>('[data-search-hits] > li[aria-hidden="true"]')
+    expect(padTop?.style.height).toBe('0px')
+    // Focus stays on the search input (no stale pendingFocus hijack).
+    expect(document.activeElement).toBe(input)
+
+    // Unit checks for sliceVirtualWindow off-screen below + captureLogicalAnchor.
+    const items = Array.from({ length: 100 }, (_, i) => ({ top: i * 28, height: 28 }))
+    const belowWin = sliceVirtualWindow(items, 2800, 5000, 0, 600, 10, 4)
+    expect(belowWin).toEqual({ first: 0, last: 0, topPad: 0, bottomPad: 2800 - 28, pinnedAfter: 4 })
+    const anchors = items.map((item, i) => ({ key: `k${i}`, top: item.top, height: item.height }))
+    expect(captureLogicalAnchor(anchors, 0)).toBeNull()
+    expect(captureLogicalAnchor(anchors, 300)).toEqual({ key: 'k10', offset: -20 })
   })
 })
