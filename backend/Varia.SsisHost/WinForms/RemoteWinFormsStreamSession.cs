@@ -274,17 +274,20 @@ internal static class RemoteWinFormsCoordinateMapper
         int hostDpi,
         double clientDpiScale = 1.0)
     {
+        // H2: Captured frames are already in host physical Win32 pixel space (GetWindowRect width x height),
+        // and RemoteWinFormsModal normalizes pointer events directly into [0..session.width, 0..session.height].
+        // Map 1:1 into host window physical coordinates without re-multiplying by hostScale / clientDpiScale!
+        _ = clientDpiScale;
         var hostScale = ScaleForDpi(hostDpi);
-        var safeClientScale = double.IsNaN(clientDpiScale) || double.IsInfinity(clientDpiScale) || clientDpiScale <= 0.1
-            ? 1.0
-            : Math.Max(0.25, Math.Min(4.0, clientDpiScale));
-        var ratio = hostScale / safeClientScale;
 
         var maxW = Math.Max(1, windowWidth);
         var maxH = Math.Max(1, windowHeight);
 
-        var localX = (int)Math.Round(canvasX * ratio, MidpointRounding.AwayFromZero);
-        var localY = (int)Math.Round(canvasY * ratio, MidpointRounding.AwayFromZero);
+        var safeX = double.IsNaN(canvasX) || double.IsInfinity(canvasX) ? 0.0 : canvasX;
+        var safeY = double.IsNaN(canvasY) || double.IsInfinity(canvasY) ? 0.0 : canvasY;
+
+        var localX = (int)Math.Round(safeX, MidpointRounding.AwayFromZero);
+        var localY = (int)Math.Round(safeY, MidpointRounding.AwayFromZero);
         localX = Math.Max(0, Math.Min(maxW - 1, localX));
         localY = Math.Max(0, Math.Min(maxH - 1, localY));
 
@@ -292,7 +295,7 @@ internal static class RemoteWinFormsCoordinateMapper
         var screenX = unchecked(windowOriginX + localX);
         var screenY = unchecked(windowOriginY + localY);
 
-        return new MappedWindowPoint(screenX, screenY, localX, localY, ratio);
+        return new MappedWindowPoint(screenX, screenY, localX, localY, hostScale);
     }
 
     public static IntPtr PackLParam(int x, int y)
@@ -614,17 +617,36 @@ internal sealed class RemoteWinFormsTileEncoder
     private static byte[] EncodePng(Bitmap bmp)
     {
         using var ms = new MemoryStream();
-        bmp.Save(ms, ImageFormat.Png);
-        return ms.ToArray();
+        try
+        {
+            bmp.Save(ms, ImageFormat.Png);
+            return ms.ToArray();
+        }
+        finally
+        {
+            // M1: Zero internal MemoryStream backing buffer so sensitive UI frame bytes do not linger on heap.
+            if (ms.TryGetBuffer(out var seg) && seg.Array is not null)
+                SecureBuffer.Zero(seg.Array);
+        }
     }
 
     private static byte[] EncodeJpeg(Bitmap bmp, long quality)
     {
         using var ms = new MemoryStream();
-        using var encParams = new EncoderParameters(1);
-        encParams.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
-        bmp.Save(ms, JpegCodec!, encParams);
-        return ms.ToArray();
+        try
+        {
+            using var encParams = new EncoderParameters(1);
+            using var qualityParam = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
+            encParams.Param[0] = qualityParam;
+            bmp.Save(ms, JpegCodec!, encParams);
+            return ms.ToArray();
+        }
+        finally
+        {
+            // M1: Zero internal MemoryStream backing buffer in finally.
+            if (ms.TryGetBuffer(out var seg) && seg.Array is not null)
+                SecureBuffer.Zero(seg.Array);
+        }
     }
 
     private static ImageCodecInfo? FindCodec(ImageFormat format)
@@ -906,6 +928,12 @@ internal sealed class Win32RemoteWinFormsInputInjector : IRemoteWinFormsInputInj
     private const uint WmKeyDown = 0x0100;
     private const uint WmKeyUp = 0x0101;
     private const uint WmChar = 0x0102;
+    private const uint WmSysKeyDown = 0x0104;
+    private const uint WmSysKeyUp = 0x0105;
+    private const uint WmCut = 0x0300;
+    private const uint WmCopy = 0x0301;
+    private const uint WmPaste = 0x0302;
+    private const uint EmSetSel = 0x00B1;
     private const uint SwpNoMove = 0x0002;
     private const uint SwpNoZOrder = 0x0004;
     private const uint SwpNoActivate = 0x0010;
@@ -943,16 +971,36 @@ internal sealed class Win32RemoteWinFormsInputInjector : IRemoteWinFormsInputInj
                 return PostMessage(target, WmMouseWheel, new IntPtr(wParam), lParam);
             }
             case "keyDown":
-                return PostMessage(hwnd, WmKeyDown, new IntPtr(command.KeyCode & 0xFFFF), IntPtr.Zero);
+            {
+                // M3: Target the focused child control via GetGUIThreadInfo(threadId).hwndFocus
+                // and translate standard Ctrl+V/C/X/A shortcuts directly to Win32 edit messages!
+                var focusTarget = ResolveFocusedKeyboardTarget(hwnd);
+                if (command.Ctrl && !command.Alt)
+                {
+                    var shortcut = TryResolveCtrlEditShortcut(command.KeyCode);
+                    if (shortcut.HasValue)
+                    {
+                        var (msg, wParam, lParam) = shortcut.Value;
+                        return PostMessage(focusTarget, msg, wParam, lParam);
+                    }
+                }
+                var downMsg = command.Alt && !command.Ctrl ? WmSysKeyDown : WmKeyDown;
+                return PostMessage(focusTarget, downMsg, new IntPtr(command.KeyCode & 0xFFFF), IntPtr.Zero);
+            }
             case "keyUp":
-                return PostMessage(hwnd, WmKeyUp, new IntPtr(command.KeyCode & 0xFFFF), new IntPtr(unchecked((int)0xC0000001)));
+            {
+                var focusTarget = ResolveFocusedKeyboardTarget(hwnd);
+                var upMsg = command.Alt && !command.Ctrl ? WmSysKeyUp : WmKeyUp;
+                return PostMessage(focusTarget, upMsg, new IntPtr(command.KeyCode & 0xFFFF), new IntPtr(unchecked((int)0xC0000001)));
+            }
             case "textInput":
             {
                 if (string.IsNullOrEmpty(command.Text)) return true;
+                var focusTarget = ResolveFocusedKeyboardTarget(hwnd);
                 var ok = true;
                 for (var i = 0; i < command.Text!.Length; i++)
                 {
-                    if (!PostMessage(hwnd, WmChar, new IntPtr(command.Text[i]), IntPtr.Zero))
+                    if (!PostMessage(focusTarget, WmChar, new IntPtr(command.Text[i]), IntPtr.Zero))
                         ok = false;
                 }
                 return ok;
@@ -960,6 +1008,30 @@ internal sealed class Win32RemoteWinFormsInputInjector : IRemoteWinFormsInputInj
             default:
                 return false;
         }
+    }
+
+    internal static (uint Message, IntPtr WParam, IntPtr LParam)? TryResolveCtrlEditShortcut(int keyCode)
+    {
+        return (keyCode & 0xFFFF) switch
+        {
+            0x56 => (WmPaste, IntPtr.Zero, IntPtr.Zero),         // Ctrl+V
+            0x43 => (WmCopy, IntPtr.Zero, IntPtr.Zero),          // Ctrl+C
+            0x58 => (WmCut, IntPtr.Zero, IntPtr.Zero),           // Ctrl+X
+            0x41 => (EmSetSel, IntPtr.Zero, new IntPtr(-1)),     // Ctrl+A
+            _ => null
+        };
+    }
+
+    private static IntPtr ResolveFocusedKeyboardTarget(IntPtr rootHwnd)
+    {
+        var threadId = GetWindowThreadProcessId(rootHwnd, out _);
+        if (threadId != 0)
+        {
+            var info = new GUITHREADINFO { cbSize = Marshal.SizeOf<GUITHREADINFO>() };
+            if (GetGUIThreadInfo(threadId, ref info) && info.hwndFocus != IntPtr.Zero && IsWindow(info.hwndFocus))
+                return info.hwndFocus;
+        }
+        return rootHwnd;
     }
 
     public bool ResizeWindow(IntPtr hwnd, int width, int height)
@@ -1057,15 +1129,40 @@ internal sealed class Win32RemoteWinFormsInputInjector : IRemoteWinFormsInputInj
         return target;
     }
 
-    private static bool IsChildOrSelf(IntPtr root, IntPtr candidate)
+    internal static bool IsChildOrSameThreadPopup(
+        IntPtr root,
+        IntPtr candidate,
+        Func<IntPtr, IntPtr> getParent,
+        Func<IntPtr, (uint ThreadId, uint ProcessId)> getThreadProcess)
     {
+        if (candidate == IntPtr.Zero) return false;
         var cur = candidate;
         for (var depth = 0; depth < 32 && cur != IntPtr.Zero; depth++)
         {
             if (cur == root) return true;
-            cur = GetParent(cur);
+            cur = getParent(cur);
         }
-        return false;
+        // M3: Also allow top-level owned popups/ComboBox dropdowns (ComboLBox / ToolStripDropDown)
+        // created on the exact same STA UI thread and process!
+        var rootIds = getThreadProcess(root);
+        var candIds = getThreadProcess(candidate);
+        return rootIds.ThreadId != 0
+            && rootIds.ProcessId != 0
+            && rootIds.ThreadId == candIds.ThreadId
+            && rootIds.ProcessId == candIds.ProcessId;
+    }
+
+    private static bool IsChildOrSelf(IntPtr root, IntPtr candidate)
+    {
+        return IsChildOrSameThreadPopup(
+            root,
+            candidate,
+            GetParent,
+            h =>
+            {
+                var tid = GetWindowThreadProcessId(h, out var pid);
+                return (tid, pid);
+            });
     }
 
     private static int BuildMouseFlags(RemoteWinFormsInputCommand command)
@@ -1081,6 +1178,29 @@ internal sealed class Win32RemoteWinFormsInputInjector : IRemoteWinFormsInputInj
 
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT { public int X; public int Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct GUITHREADINFO
+    {
+        public int cbSize;
+        public int flags;
+        public IntPtr hwndActive;
+        public IntPtr hwndFocus;
+        public IntPtr hwndCapture;
+        public IntPtr hwndMenuOwner;
+        public IntPtr hwndMoveSize;
+        public IntPtr hwndCaret;
+        public RECT rcCaret;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -1233,7 +1353,7 @@ internal sealed class RemoteWinFormsStreamSession : IDisposable
             dpi,
             clientDpiScale);
 
-        var hwnd = modalTracker.CurrentHandle;
+        var hwnd = modalTracker.GetHandleForSession(sessionId);
         if (hwnd == IntPtr.Zero) return false;
         return inputInjector.InjectInput(hwnd, command, mapped);
     }
@@ -1242,7 +1362,7 @@ internal sealed class RemoteWinFormsStreamSession : IDisposable
     {
         appliedWidth = Math.Max(320, Math.Min(3840, width));
         appliedHeight = Math.Max(240, Math.Min(2160, height));
-        var hwnd = modalTracker.CurrentHandle;
+        var hwnd = modalTracker.GetHandleForSession(sessionId);
         if (hwnd == IntPtr.Zero) return false;
         var ok = inputInjector.ResizeWindow(hwnd, appliedWidth, appliedHeight);
         if (ok)
@@ -1261,99 +1381,118 @@ internal sealed class RemoteWinFormsStreamSession : IDisposable
 
     public bool WriteClipboard(StaDispatcher? sta, string text) => inputInjector.WriteClipboardText(sta, text);
 
+    private readonly object tileEncoderGate = new();
+
     private async Task CaptureLoopAsync()
     {
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(stopCts.Token, requestContext.Token);
-        var ct = linked.Token;
-        var desktopCheckTicks = 0;
-
-        while (!ct.IsCancellationRequested)
+        try
         {
-            try
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(stopCts.Token, requestContext.Token);
+            var ct = linked.Token;
+            var desktopCheckTicks = 0;
+
+            while (!ct.IsCancellationRequested)
             {
-                // Periodically re-verify interactive unlocked desktop so locking mid-session stops streaming cleanly (zero black frames).
-                if ((desktopCheckTicks++ % 20) == 0)
+                try
                 {
-                    var desktop = desktopProbe.Probe();
-                    if (!desktop.Available)
+                    // L1: Probe interactive unlocked desktop every 2 ticks (~100 ms) BEFORE PrintWindow so
+                    // mid-session locks terminate immediately without streaming sustained black frames.
+                    if ((desktopCheckTicks++ % 2) == 0)
                     {
-                        requestContext.SendEvent(
-                            new Dictionary<string, object?>(StringComparer.Ordinal)
-                            {
-                                ["type"] = "winforms.desktopLocked",
-                                ["sessionId"] = sessionId,
-                                ["reason"] = desktop.Reason ?? "Interactive Windows desktop became unavailable."
-                            },
-                            droppable: false,
-                            sensitive: true);
-                        break;
-                    }
-                }
-
-                var hwnd = modalTracker.CurrentHandle;
-                if (hwnd != IntPtr.Zero)
-                {
-                    using var frame = windowCapture.CaptureWindowAndPopups(hwnd);
-                    if (frame is not null)
-                    {
-                        bool sendFull;
-                        lock (geometryGate)
+                        var desktop = desktopProbe.Probe();
+                        if (!desktop.Available)
                         {
-                            currentOriginX = frame.VirtualOriginX;
-                            currentOriginY = frame.VirtualOriginY;
-                            currentWidth = frame.Bitmap.Width;
-                            currentHeight = frame.Bitmap.Height;
-                            currentDpi = frame.Dpi;
-                            sendFull = forceFullFrame;
-                            forceFullFrame = false;
-                        }
-
-                        if (!announcedReady)
-                        {
-                            announcedReady = true;
                             requestContext.SendEvent(
                                 new Dictionary<string, object?>(StringComparer.Ordinal)
                                 {
-                                    ["type"] = "winforms.sessionReady",
+                                    ["type"] = "winforms.desktopLocked",
                                     ["sessionId"] = sessionId,
-                                    ["width"] = (long)frame.Bitmap.Width,
-                                    ["height"] = (long)frame.Bitmap.Height,
-                                    ["dpi"] = (long)frame.Dpi,
-                                    ["dpiScale"] = RemoteWinFormsCoordinateMapper.ScaleForDpi(frame.Dpi),
-                                    ["virtualOriginX"] = (long)frame.VirtualOriginX,
-                                    ["virtualOriginY"] = (long)frame.VirtualOriginY,
-                                    ["hostDesktopVisibleWarning"] = HostDesktopVisibilityWarning
+                                    ["reason"] = desktop.Reason ?? "Interactive Windows desktop became unavailable."
                                 },
                                 droppable: false,
                                 sensitive: true);
-                        }
-
-                        var events = tileEncoder.EncodeFrameEvents(
-                            frame.Bitmap,
-                            sessionId,
-                            ref frameSeq,
-                            frame.Dpi,
-                            frame.VirtualOriginX,
-                            frame.VirtualOriginY,
-                            forceFullFrame: sendFull);
-
-                        for (var i = 0; i < events.Count && !ct.IsCancellationRequested; i++)
-                        {
-                            requestContext.SendEvent(events[i], droppable: true, sensitive: true);
+                            break;
                         }
                     }
-                }
 
-                await Task.Delay(captureIntervalMs, ct).ConfigureAwait(false);
+                    var hwnd = modalTracker.GetHandleForSession(sessionId);
+                    if (hwnd != IntPtr.Zero)
+                    {
+                        using var frame = windowCapture.CaptureWindowAndPopups(hwnd);
+                        if (frame is not null)
+                        {
+                            bool sendFull;
+                            lock (geometryGate)
+                            {
+                                currentOriginX = frame.VirtualOriginX;
+                                currentOriginY = frame.VirtualOriginY;
+                                currentWidth = frame.Bitmap.Width;
+                                currentHeight = frame.Bitmap.Height;
+                                currentDpi = frame.Dpi;
+                                sendFull = forceFullFrame;
+                                forceFullFrame = false;
+                            }
+
+                            if (!announcedReady)
+                            {
+                                announcedReady = true;
+                                requestContext.SendEvent(
+                                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                                    {
+                                        ["type"] = "winforms.sessionReady",
+                                        ["sessionId"] = sessionId,
+                                        ["width"] = (long)frame.Bitmap.Width,
+                                        ["height"] = (long)frame.Bitmap.Height,
+                                        ["dpi"] = (long)frame.Dpi,
+                                        ["dpiScale"] = RemoteWinFormsCoordinateMapper.ScaleForDpi(frame.Dpi),
+                                        ["virtualOriginX"] = (long)frame.VirtualOriginX,
+                                        ["virtualOriginY"] = (long)frame.VirtualOriginY,
+                                        ["hostDesktopVisibleWarning"] = HostDesktopVisibilityWarning
+                                    },
+                                    droppable: false,
+                                    sensitive: true);
+                            }
+
+                            IReadOnlyList<Dictionary<string, object?>> events;
+                            lock (tileEncoderGate)
+                            {
+                                if (ct.IsCancellationRequested) break;
+                                events = tileEncoder.EncodeFrameEvents(
+                                    frame.Bitmap,
+                                    sessionId,
+                                    ref frameSeq,
+                                    frame.Dpi,
+                                    frame.VirtualOriginX,
+                                    frame.VirtualOriginY,
+                                    forceFullFrame: sendFull);
+                            }
+
+                            for (var i = 0; i < events.Count && !ct.IsCancellationRequested; i++)
+                            {
+                                requestContext.SendEvent(events[i], droppable: true, sensitive: true);
+                            }
+                        }
+                    }
+
+                    await Task.Delay(captureIntervalMs, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch
+                {
+                    // Transient GDI capture failure while dialog animates/closes; keep streaming loop resilient.
+                    try { await Task.Delay(captureIntervalMs, ct).ConfigureAwait(false); } catch { break; }
+                }
             }
-            catch (OperationCanceledException)
+        }
+        finally
+        {
+            // M2: Reset tileEncoder strictly inside CaptureLoopAsync's finally under lock so Dispose() never races with HasTileChanged.
+            lock (tileEncoderGate)
             {
-                break;
-            }
-            catch
-            {
-                // Transient GDI capture failure while dialog animates/closes; keep streaming loop resilient.
-                try { await Task.Delay(captureIntervalMs, ct).ConfigureAwait(false); } catch { break; }
+                tileEncoder.Reset();
             }
         }
     }
@@ -1362,9 +1501,25 @@ internal sealed class RemoteWinFormsStreamSession : IDisposable
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
         try { stopCts.Cancel(); } catch { }
-        try { loopTask?.Wait(TimeSpan.FromMilliseconds(500)); } catch { }
-        tileEncoder.Reset();
-        stopCts.Dispose();
+        var task = loopTask;
+        if (task is null)
+        {
+            lock (tileEncoderGate) tileEncoder.Reset();
+            stopCts.Dispose();
+            return;
+        }
+        // M2: Only dispose stopCts after CaptureLoopAsync finishes (avoids ObjectDisposedException if PrintWindow > 500 ms).
+        if (task.Wait(TimeSpan.FromMilliseconds(500)))
+        {
+            stopCts.Dispose();
+        }
+        else
+        {
+            _ = task.ContinueWith(_ =>
+            {
+                try { stopCts.Dispose(); } catch { }
+            }, TaskScheduler.Default);
+        }
     }
 }
 
@@ -1376,6 +1531,17 @@ internal sealed class RemoteWinFormsSessionRegistry
 {
     private readonly object gate = new();
     private RemoteWinFormsStreamSession? active;
+
+    public bool TryRegister(RemoteWinFormsStreamSession session)
+    {
+        if (session is null) throw new ArgumentNullException(nameof(session));
+        lock (gate)
+        {
+            if (active is not null) return false;
+            active = session;
+            return true;
+        }
+    }
 
     public void Register(RemoteWinFormsStreamSession session)
     {

@@ -131,9 +131,11 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
         if (parameters.TryGetValue("viewportHeight", out var vhRaw) && vhRaw is not null)
             _ = ParamValidation.RequireInt64(parameters, "viewportHeight", 240, 2160);
 
-        if (enableStream)
+        // H1: Fail closed BEFORE loading package XML or instantiating WinForms whenever streaming,
+        // running under Varia.SsisRemoteHost policy (even with stream:false), or running in Session 0!
+        var underRemotePolicy = string.Equals(Environment.GetEnvironmentVariable("VARIA_SSIS_REMOTE_HOST_POLICY"), "1", StringComparison.Ordinal);
+        if (enableStream || underRemotePolicy || (desktopProbe ?? WindowsInteractiveDesktopProbe.Instance).Probe().IsSession0)
         {
-            // Fail closed BEFORE loading package XML or instantiating WinForms if Session 0 / locked desktop!
             RemoteWinFormsStreamSession.EnsureInteractiveDesktopOrThrow(desktopProbe);
         }
 
@@ -177,7 +179,12 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
         RemoteWinFormsStreamSession? streamSession = null;
         if (enableStream)
         {
-            streamSession = new RemoteWinFormsStreamSession(
+            // H4: Check modalTracker and atomically claim streamRegistry BEFORE starting capture so a concurrent
+            // winforms.open can never hijack or clear an active Session A!
+            if (modalTracker.IsActive)
+                throw new RequestException("BUSY", "Another native Windows SSIS editor dialog is already open.");
+
+            var candidate = new RemoteWinFormsStreamSession(
                 sessionId,
                 modalTracker,
                 context,
@@ -185,7 +192,12 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
                 desktopProbe,
                 windowCapture,
                 inputInjector);
-            streamRegistry?.Register(streamSession);
+            if (streamRegistry is not null && !streamRegistry.TryRegister(candidate))
+            {
+                candidate.Dispose();
+                throw new RequestException("BUSY", "Another remote WinForms streaming session is already active.");
+            }
+            streamSession = candidate;
             streamSession.Start();
         }
 

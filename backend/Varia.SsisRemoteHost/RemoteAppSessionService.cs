@@ -1,11 +1,13 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace Varia.SsisRemoteHost;
 
@@ -84,6 +86,8 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
     private readonly ConcurrentDictionary<string, RemoteAppSessionEntry> sessions = new(StringComparer.Ordinal);
     private CancellationTokenSource? pipeLoopCts;
     private Task? pipeLoopTask;
+    private int pipeListenerActive;
+    private int pipeSquatDetected;
     private int disposed;
 
     public RemoteAppSessionService(
@@ -104,19 +108,50 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
 
     public string PipeName => pipeName;
     public int ActiveSessionCount => sessions.Count;
+    public bool IsPipeListenerActive => Volatile.Read(ref pipeListenerActive) != 0;
+    public bool IsPipeSquatDetected => Volatile.Read(ref pipeSquatDetected) != 0;
 
     public void StartPipeListenerIfSupported()
     {
         if (!OperatingSystem.IsWindows()) return;
-        if (pipeLoopTask is not null) return;
+        if (pipeLoopTask is not null || Volatile.Read(ref pipeSquatDetected) != 0) return;
         if (!policy.AllowRemoteWinForms) return;
         var env = envProbe.ProbeSessionEnvironment();
         if (!env.IsWindowsServer || !env.IsRdsRemoteAppSupported) return;
-        if (policy.GetAllMappedUserSids().Count == 0) return;
+        var allowedSids = policy.GetAllMappedUserSids();
+        if (allowedSids.Count == 0) return;
 
+        // H5: Bind the FIRST pipe instance synchronously with PipeOptions.FirstPipeInstance so any pre-existing
+        // squatter fails closed immediately instead of sharing an untrusted pipe namespace.
+        NamedPipeServerStream firstServer;
+        try
+        {
+            var pipeSecurity = BuildRestrictedPipeSecurity(allowedSids);
+            firstServer = NamedPipeServerStreamAcl.Create(
+                pipeName,
+                PipeDirection.InOut,
+                NamedPipeServerStream.MaxAllowedServerInstances,
+                PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance,
+                inBufferSize: 64 * 1024,
+                outBufferSize: 64 * 1024,
+                pipeSecurity);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            Volatile.Write(ref pipeSquatDetected, 1);
+            Volatile.Write(ref pipeListenerActive, 0);
+            audit.Record(
+                "remoteapp.pipe.squat_detected",
+                "denied",
+                reason: $"Could not bind FirstPipeInstance for '{pipeName}' ({ex.GetType().Name}); refusing Tier 2B RemoteApp sessions.");
+            return;
+        }
+
+        Volatile.Write(ref pipeListenerActive, 1);
         pipeLoopCts = new CancellationTokenSource();
         var ct = pipeLoopCts.Token;
-        pipeLoopTask = Task.Run(() => OperatingSystem.IsWindows() ? RunWindowsPipeServerLoopAsync(ct) : Task.CompletedTask, ct);
+        pipeLoopTask = Task.Run(() => OperatingSystem.IsWindows() ? RunWindowsPipeServerLoopAsync(firstServer, allowedSids, ct) : Task.CompletedTask, ct);
     }
 
     public RemoteAppSessionCreateOutcome CreateSession(
@@ -133,6 +168,12 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
         {
             audit.Record("remoteapp.create", "denied", clientThumbprint: clientThumbprint, remoteIp: remoteIp, reason: "allowRemoteWinForms=false");
             return new RemoteAppSessionCreateOutcome(false, 403, "POLICY_WINFORMS_DISABLED", "Remote WinForms hosting is disabled by policy (allowRemoteWinForms=false).");
+        }
+
+        if (Volatile.Read(ref pipeSquatDetected) != 0)
+        {
+            audit.Record("remoteapp.create", "denied", clientThumbprint: clientThumbprint, remoteIp: remoteIp, reason: "Named Pipe listener failed FirstPipeInstance binding (possible pipe squat).");
+            return new RemoteAppSessionCreateOutcome(false, 503, "PIPE_UNAVAILABLE", "RemoteApp Named Pipe could not be exclusively bound; refusing Tier 2B session.");
         }
 
         // Strict Windows Server RDS / TSAppAllowList gate (Home unsupported, Pro disconnects local interactive user).
@@ -225,6 +266,19 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             entry.Dispose();
             return new RemoteAppSessionCreateOutcome(false, 500, "INTERNAL_ERROR", "Could not allocate session.");
         }
+
+        // H6: Arm deterministic per-session TTL timer so unclaimed sessions fail closed with 410 SESSION_EXPIRED
+        // and immediately zero packageXmlUtf8 even while AwaitSessionAsync is waiting or if never awaited.
+        var expiryTimer = timeProvider.CreateTimer(
+            static state =>
+            {
+                var tuple = ((RemoteAppSessionService Service, string Id, RemoteAppSessionEntry Entry))state!;
+                tuple.Service.OnSessionExpiryTimerElapsed(tuple.Id, tuple.Entry);
+            },
+            (this, sessionId, entry),
+            sessionTtl,
+            Timeout.InfiniteTimeSpan);
+        entry.AttachExpiryTimer(expiryTimer);
 
         var rdpHost = !string.IsNullOrWhiteSpace(policy.RdpHost)
             ? policy.RdpHost!
@@ -374,6 +428,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
                 return new RemoteAppPipeClaimResult(false, "SESSION_ALREADY_CLAIMED", "Session already claimed.");
             }
 
+            entry.CancelExpiryTimer();
             claimedEntry = entry;
             var packageXml = entry.TakeAndZeroPackageXml();
             if (packageXml is null)
@@ -396,7 +451,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             if (entry.ComponentId is not null) jobPayload["componentId"] = entry.ComponentId;
             if (entry.ComponentName is not null) jobPayload["componentName"] = entry.ComponentName;
 
-            jobBytes = RemoteProtocolV2.EncodeMap(jobPayload);
+            jobBytes = RemoteProtocolV2.EncodeMap(jobPayload, zeroBuffer: true);
             await WriteLengthPrefixedAsync(pipeStream, jobBytes, ct).ConfigureAwait(false);
             CryptographicOperations.ZeroMemory(jobBytes);
             jobBytes = null;
@@ -497,61 +552,172 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
     }
 
     [SupportedOSPlatform("windows")]
-    private async Task RunWindowsPipeServerLoopAsync(CancellationToken ct)
+    internal static string? TryGetPipeClientUserSid(SafePipeHandle pipeHandle)
     {
-        var allowedSids = policy.GetAllMappedUserSids();
-        while (!ct.IsCancellationRequested)
-        {
-            NamedPipeServerStream? server = null;
-            try
-            {
-                var pipeSecurity = BuildRestrictedPipeSecurity(allowedSids);
-                server = NamedPipeServerStreamAcl.Create(
-                    pipeName,
-                    PipeDirection.InOut,
-                    NamedPipeServerStream.MaxAllowedServerInstances,
-                    PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous,
-                    inBufferSize: 64 * 1024,
-                    outBufferSize: 64 * 1024,
-                    pipeSecurity);
+        if (pipeHandle is null || pipeHandle.IsInvalid || pipeHandle.IsClosed) return null;
+        if (!GetNamedPipeClientProcessId(pipeHandle, out var clientPid) || clientPid == 0)
+            return null;
 
-                await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
-                var connected = server;
-                server = null;
-                _ = Task.Run(async () =>
+        var processHandle = OpenProcess(ProcessQueryLimitedInformation, false, clientPid);
+        if (processHandle == IntPtr.Zero) return null;
+
+        var tokenHandle = IntPtr.Zero;
+        var tokenInfoPtr = IntPtr.Zero;
+        try
+        {
+            if (!OpenProcessToken(processHandle, TokenQuery, out tokenHandle) || tokenHandle == IntPtr.Zero)
+                return null;
+
+            _ = GetTokenInformation(tokenHandle, TokenUserInfoClass, IntPtr.Zero, 0, out var requiredLen);
+            if (requiredLen == 0) return null;
+
+            tokenInfoPtr = Marshal.AllocHGlobal((int)requiredLen);
+            if (!GetTokenInformation(tokenHandle, TokenUserInfoClass, tokenInfoPtr, requiredLen, out _))
+                return null;
+
+            // TOKEN_USER begins with SID_AND_ATTRIBUTES whose first field is PSID Sid.
+            var sidPtr = Marshal.ReadIntPtr(tokenInfoPtr);
+            if (sidPtr == IntPtr.Zero) return null;
+
+            var sid = new SecurityIdentifier(sidPtr);
+            return sid.Value;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (tokenInfoPtr != IntPtr.Zero) Marshal.FreeHGlobal(tokenInfoPtr);
+            if (tokenHandle != IntPtr.Zero) CloseHandle(tokenHandle);
+            CloseHandle(processHandle);
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private async Task RunWindowsPipeServerLoopAsync(
+        NamedPipeServerStream firstServer,
+        IReadOnlyList<string> allowedSids,
+        CancellationToken ct)
+    {
+        NamedPipeServerStream? pendingServer = firstServer;
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                NamedPipeServerStream? server = pendingServer;
+                pendingServer = null;
+                try
                 {
-                    await using (connected)
+                    if (server is null)
                     {
-                        string? peerSid = null;
+                        var pipeSecurity = BuildRestrictedPipeSecurity(allowedSids);
+                        server = NamedPipeServerStreamAcl.Create(
+                            pipeName,
+                            PipeDirection.InOut,
+                            NamedPipeServerStream.MaxAllowedServerInstances,
+                            PipeTransmissionMode.Byte,
+                            PipeOptions.Asynchronous,
+                            inBufferSize: 64 * 1024,
+                            outBufferSize: 64 * 1024,
+                            pipeSecurity);
+                    }
+
+                    await server.WaitForConnectionAsync(ct).ConfigureAwait(false);
+                    var connected = server;
+                    server = null;
+
+                    // Create the next listening instance immediately so at least one server instance remains open
+                    // under our restricted DACL (preventing squatting between handoffs).
+                    if (!ct.IsCancellationRequested)
+                    {
                         try
                         {
-                            connected.RunAsClient(() =>
-                            {
-                                using var peer = WindowsIdentity.GetCurrent();
-                                peerSid = peer.User?.Value;
-                            });
+                            var nextSecurity = BuildRestrictedPipeSecurity(allowedSids);
+                            pendingServer = NamedPipeServerStreamAcl.Create(
+                                pipeName,
+                                PipeDirection.InOut,
+                                NamedPipeServerStream.MaxAllowedServerInstances,
+                                PipeTransmissionMode.Byte,
+                                PipeOptions.Asynchronous,
+                                inBufferSize: 64 * 1024,
+                                outBufferSize: 64 * 1024,
+                                nextSecurity);
                         }
                         catch
                         {
-                            peerSid = null;
+                            pendingServer = null;
                         }
-                        await HandlePipeClientStreamAsync(connected, peerSid, ct).ConfigureAwait(false);
                     }
-                }, ct);
-            }
-            catch (OperationCanceledException)
-            {
-                server?.Dispose();
-                break;
-            }
-            catch
-            {
-                server?.Dispose();
-                try { await Task.Delay(250, ct).ConfigureAwait(false); } catch { break; }
+
+                    _ = Task.Run(async () =>
+                    {
+                        await using (connected)
+                        {
+                            // C1: Extract exact peer Windows user SID via kernel GetNamedPipeClientProcessId +
+                            // OpenProcessToken(TOKEN_QUERY) BEFORE reading any bytes and without impersonation.
+                            var peerSid = TryGetPipeClientUserSid(connected.SafePipeHandle);
+                            await HandlePipeClientStreamAsync(connected, peerSid, ct).ConfigureAwait(false);
+                        }
+                    }, ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    server?.Dispose();
+                    break;
+                }
+                catch
+                {
+                    server?.Dispose();
+                    try { await Task.Delay(250, ct).ConfigureAwait(false); } catch { break; }
+                }
             }
         }
+        finally
+        {
+            pendingServer?.Dispose();
+            Volatile.Write(ref pipeListenerActive, 0);
+        }
     }
+
+    private void OnSessionExpiryTimerElapsed(string sessionId, RemoteAppSessionEntry entry)
+    {
+        if (Interlocked.CompareExchange(ref entry.State, StateExpiredOrCancelled, StatePending) == StatePending)
+        {
+            audit.Record("remoteapp.session.expired", "ok", clientThumbprint: entry.ClientThumbprint, reason: "RemoteApp session expired before Varia.SsisHost connected.");
+            entry.Completion.TrySetResult(new RemoteAppSessionAwaitOutcome(false, 410, "SESSION_EXPIRED", "RemoteApp session expired before Varia.SsisHost connected."));
+            RemoveAndDispose(sessionId, entry);
+        }
+    }
+
+    private const uint ProcessQueryLimitedInformation = 0x1000;
+    private const uint TokenQuery = 0x0008;
+    private const int TokenUserInfoClass = 1;
+
+    [SupportedOSPlatform("windows")]
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint clientProcessId);
+
+    [SupportedOSPlatform("windows")]
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint desiredAccess, bool inheritHandle, uint processId);
+
+    [SupportedOSPlatform("windows")]
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
+
+    [SupportedOSPlatform("windows")]
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetTokenInformation(
+        IntPtr tokenHandle,
+        int tokenInformationClass,
+        IntPtr tokenInformation,
+        uint tokenInformationLength,
+        out uint returnLength);
+
+    [SupportedOSPlatform("windows")]
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr handle);
 
     private void PurgeExpiredSessions()
     {
@@ -680,6 +846,8 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
     {
         private readonly object payloadGate = new();
         private byte[]? packageXmlUtf8;
+        private ITimer? expiryTimer;
+        private bool entryDisposed;
 
         public RemoteAppSessionEntry(
             string sessionId,
@@ -742,16 +910,46 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             }
         }
 
-        public void Dispose()
+        public void AttachExpiryTimer(ITimer timer)
         {
             lock (payloadGate)
             {
+                if (entryDisposed || Volatile.Read(ref State) != StatePending)
+                {
+                    timer.Dispose();
+                    return;
+                }
+                expiryTimer?.Dispose();
+                expiryTimer = timer;
+            }
+        }
+
+        public void CancelExpiryTimer()
+        {
+            ITimer? toDispose;
+            lock (payloadGate)
+            {
+                toDispose = expiryTimer;
+                expiryTimer = null;
+            }
+            toDispose?.Dispose();
+        }
+
+        public void Dispose()
+        {
+            ITimer? toDispose;
+            lock (payloadGate)
+            {
+                entryDisposed = true;
+                toDispose = expiryTimer;
+                expiryTimer = null;
                 if (packageXmlUtf8 is not null)
                 {
                     CryptographicOperations.ZeroMemory(packageXmlUtf8);
                     packageXmlUtf8 = null;
                 }
             }
+            toDispose?.Dispose();
         }
     }
 }

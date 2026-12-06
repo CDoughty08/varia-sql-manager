@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
 using System.IO.Pipelines;
+using System.IO.Pipes;
 using System.Net;
 using System.Net.Http.Json;
 using System.Net.Security;
+using System.Runtime.Versioning;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -22,9 +24,11 @@ internal static class RemoteAppSessionChecks
     {
         await CheckRdsGatingAndUserSidValidationAsync(check, checkThrowsPolicy).ConfigureAwait(false);
         await CheckLiveMtlsEndpointsSidPipeAtomicSingleUseAndExpiryAsync(check).ConfigureAwait(false);
+        await CheckActiveAwaitExpiryTimerAndSession0BridgeRejectionAsync(check).ConfigureAwait(false);
         if (OperatingSystem.IsWindows())
         {
             CheckWindowsPipeAclExcludesBroadPrincipals(check);
+            await CheckRealWindowsLoopbackNamedPipeSidAndSquatDefenseAsync(check).ConfigureAwait(false);
         }
     }
 
@@ -181,14 +185,26 @@ internal static class RemoteAppSessionChecks
                 && awaitJson.GetProperty("updatedXml").GetString() == "<DTS:Executable><!-- remoteapp-saved --></DTS:Executable>",
                 "Mutated .dtsx XML streamed back over mTLS HTTP/2 /v2/winforms/remoteapp/await");
 
-            // 7. Deterministic 60 s expiry check via TestTimeProvider!
+            // 7. Deterministic 60 s expiry check via TestTimeProvider (H6 timer immediately evicts & zeroes expired entry)!
             var expCreated = remoteApp.CreateSession(PairingService.GetSha256Thumbprint(clientCertA), "127.0.0.1", MakeValidCreateReq());
             check(expCreated.Succeeded && expCreated.SessionId is not null, "Allocated expiring session");
             fakeTime.Advance(TimeSpan.FromSeconds(61));
+            check(remoteApp.ActiveSessionCount == 0, "H6: Expiry timer immediately evicted and zeroed unclaimed session after 60 s");
             var expiredClaim = await SimulatePipeClaimAsync(remoteApp, expCreated.SessionId!, ValidUserSidA, writeOutcome: false);
-            check(!expiredClaim.Accepted && expiredClaim.ErrorCode == "SESSION_EXPIRED", $"Session expired after 60 s (got {expiredClaim.ErrorCode})");
+            check(!expiredClaim.Accepted && (expiredClaim.ErrorCode == "SESSION_EXPIRED" || expiredClaim.ErrorCode == "SESSION_NOT_FOUND"),
+                $"Expired session rejected after 60 s (got {expiredClaim.ErrorCode})");
 
-            // 8. Audit log never leaks package XML!
+            // 8. L2: Oversized POST body to /v2/winforms/remoteapp/await returns 413 PAYLOAD_TOO_LARGE (not 400 INVALID_BODY)!
+            using var hugeReq = new HttpRequestMessage(HttpMethod.Post, new Uri(baseUri, "/v2/winforms/remoteapp/await"))
+            {
+                Version = HttpVersion.Version20,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                Content = new StringContent("{\"sessionId\":\"" + new string('x', 300 * 1024) + "\"}", Encoding.UTF8, "application/json")
+            };
+            using var tooLargeResp = await httpA.SendAsync(hugeReq);
+            check((int)tooLargeResp.StatusCode == 413, $"L2: Oversized await body returned HTTP 413 (got {(int)tooLargeResp.StatusCode})");
+
+            // 9. Audit log never leaks package XML!
             var allAudit = string.Join('\n', auditLines);
             check(!allAudit.Contains("remoteapp-saved", StringComparison.Ordinal), "Audit log does not leak mutated package XML");
             check(allAudit.Contains("remoteapp.pipe.sid_mismatch", StringComparison.Ordinal), "Audit log recorded SID mismatch denial");
@@ -310,6 +326,172 @@ internal static class RemoteAppSessionChecks
         return new HttpClient(handler, disposeHandler: true);
     }
 
+    private static async Task CheckActiveAwaitExpiryTimerAndSession0BridgeRejectionAsync(Action<bool, string> check)
+    {
+        var temp = Path.Combine(Path.GetTempPath(), $"varia-remoteapp-r2-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(temp);
+        try
+        {
+            var thumb = new string('b', 64);
+            var policy = new RemotePolicyConfig
+            {
+                Mode = RemotePolicyConfig.ModeWindowsService,
+                DataDirectory = temp,
+                AllowRemoteWinForms = true,
+                MappedUserSid = ValidUserSidA
+            }.Validate();
+            var rdsProbe = new StaticSessionEnvProbe(new SessionEnvironmentInfo(0, true, false, IsWindowsServer: true, IsRdsRemoteAppSupported: true));
+            using var audit = new RemoteAuditLogger(Path.Combine(temp, "audit.jsonl"));
+            var clock = new TestTimeProvider(new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero));
+            await using var service = new RemoteAppSessionService(policy, audit, rdsProbe, clock, sessionTtl: TimeSpan.FromSeconds(60));
+
+            // H6: Active AwaitSessionAsync MUST wake up and return 410 SESSION_EXPIRED when 60 s TTL timer fires!
+            var created = service.CreateSession(thumb, "127.0.0.1", MakeValidCreateReq());
+            check(created.Succeeded && created.SessionId is not null, "H6: Created session with 60 s expiry timer");
+
+            var awaitTask = service.AwaitSessionAsync(thumb, "127.0.0.1", created.SessionId!, timeoutSeconds: 1800, CancellationToken.None);
+            clock.Advance(TimeSpan.FromSeconds(61));
+            var expiredOutcome = await awaitTask.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            check(!expiredOutcome.Succeeded && expiredOutcome.HttpStatusCode == 410 && expiredOutcome.ErrorCode == "SESSION_EXPIRED",
+                $"H6: Active AwaitSessionAsync returned 410 SESSION_EXPIRED on TTL fire (got {expiredOutcome.HttpStatusCode} {expiredOutcome.ErrorCode})");
+            check(service.ActiveSessionCount == 0, "H6: Expired session removed & zeroed immediately");
+
+            // H1: RemoteSessionBridge in ModeWindowsService MUST reject ssisHost.winforms.open (even stream:false) with SESSION0_UNSUPPORTED!
+            var bridge = new RemoteSessionBridge(policy, audit, new NoOpBackendFactory());
+            var reqPipe = new Pipe();
+            var resPipe = new Pipe();
+            var bridgeTask = bridge.BridgeAsync(reqPipe.Reader.AsStream(), resPipe.Writer.AsStream(), thumb, "CN=test", "127.0.0.1", "16.0", CancellationToken.None);
+
+            var openReq = RemoteProtocolV2.EncodeMap(new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["method"] = "ssisHost.winforms.open",
+                ["params"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["sessionId"] = "sess-s0-bypass",
+                    ["targetKind"] = "task",
+                    ["targetBand"] = "16.0",
+                    ["stream"] = false
+                }
+            });
+            var frameBytes = RemoteProtocolV2.EncodeFrame(RemoteFrameKind.Request, 1, 5000, openReq);
+            await reqPipe.Writer.WriteAsync(frameBytes).ConfigureAwait(false);
+            await reqPipe.Writer.CompleteAsync().ConfigureAwait(false);
+
+            var respFrame = await RemoteProtocolV2.ReadFrameAsync(resPipe.Reader.AsStream(), RemoteFrameDirection.ToClient, RemoteProtocolV2.MaxResponseBodyBytes, CancellationToken.None).ConfigureAwait(false);
+            var respMap = respFrame is not null ? RemoteProtocolV2.TryDecodeControlMap(respFrame.Value.Body) : null;
+            var errObj = respMap is not null && respMap.TryGetValue("error", out var eo) ? eo as Dictionary<string, object?> : null;
+            var errCode = errObj is not null && errObj.TryGetValue("code", out var ec) ? ec as string : null;
+            check(errCode == "SESSION0_UNSUPPORTED", $"H1: Windows Service bridge rejected winforms.open(stream:false) with SESSION0_UNSUPPORTED (got '{errCode}')");
+            await bridgeTask.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+        }
+        finally
+        {
+            try { Directory.Delete(temp, recursive: true); } catch { }
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static async Task CheckRealWindowsLoopbackNamedPipeSidAndSquatDefenseAsync(Action<bool, string> check)
+    {
+        var temp = Path.Combine(Path.GetTempPath(), $"varia-remoteapp-winpipe-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(temp);
+        try
+        {
+            using var currentIdentity = WindowsIdentity.GetCurrent();
+            var realUserSid = currentIdentity.User?.Value;
+            if (string.IsNullOrWhiteSpace(realUserSid) || !RemotePolicyConfig.IsValidMappedWindowsUserSid(realUserSid))
+            {
+                // Skip only if running under a synthetic non-domain/non-user account (e.g., SYSTEM in exotic CI).
+                check(true, "C1: Skipped real Windows user loopback check under non-user account");
+                return;
+            }
+
+            var thumb = new string('c', 64);
+            var pipeName = $"Varia.Test.RemoteWinForms.{Guid.NewGuid():N}";
+            var policy = new RemotePolicyConfig
+            {
+                DataDirectory = temp,
+                AllowRemoteWinForms = true,
+                MappedUserSid = realUserSid
+            }.Validate();
+            var rdsProbe = new StaticSessionEnvProbe(new SessionEnvironmentInfo(0, true, false, IsWindowsServer: true, IsRdsRemoteAppSupported: true));
+            using var audit = new RemoteAuditLogger(Path.Combine(temp, "audit.jsonl"));
+
+            await using var service = new RemoteAppSessionService(policy, audit, rdsProbe, pipeName: pipeName);
+            service.StartPipeListenerIfSupported();
+            check(service.IsPipeListenerActive && !service.IsPipeSquatDetected, "C1+H5: Real Windows Named Pipe bound cleanly with FirstPipeInstance");
+
+            // C1: Connect a real NamedPipeClientStream (default TokenImpersonationLevel.None) and verify kernel peer SID extraction succeeds BEFORE reading!
+            var created = service.CreateSession(thumb, "127.0.0.1", MakeValidCreateReq());
+            check(created.Succeeded && created.SessionId is not null, "C1: Allocated RemoteApp session for real Windows pipe");
+            var awaitTask = service.AwaitSessionAsync(thumb, "127.0.0.1", created.SessionId!, timeoutSeconds: 15, CancellationToken.None);
+
+            await using (var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous))
+            {
+                await client.ConnectAsync(5000).ConfigureAwait(false);
+                var claim = RemoteProtocolV2.EncodeMap(new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["sessionId"] = created.SessionId!
+                });
+                await RemoteAppSessionService.WriteLengthPrefixedAsync(client, claim, CancellationToken.None).ConfigureAwait(false);
+
+                var jobBytes = await RemoteAppSessionService.ReadLengthPrefixedAsync(client, 16 * 1024 * 1024 + 256 * 1024, CancellationToken.None).ConfigureAwait(false);
+                var jobMap = jobBytes is not null ? RemoteProtocolV2.TryDecodeControlMap(jobBytes) : null;
+                check(jobMap is not null && jobMap.TryGetValue("ok", out var okFlag) && okFlag is true,
+                    $"C1: Real Windows Named Pipe authenticated peer SID without RunAsClient impersonation error (code={(jobMap is not null && jobMap.TryGetValue("code", out var jc) ? jc : "ok")})");
+
+                var pkg = jobMap?["packageXml"] as string ?? string.Empty;
+                var reply = RemoteProtocolV2.EncodeMap(new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["ok"] = true,
+                    ["changed"] = true,
+                    ["cancelled"] = false,
+                    ["dialogResult"] = "OK",
+                    ["updatedXml"] = pkg.Replace("</DTS:Executable>", "<!-- win-loopback-ok --></DTS:Executable>")
+                }, zeroBuffer: true);
+                await RemoteAppSessionService.WriteLengthPrefixedAsync(client, reply, CancellationToken.None).ConfigureAwait(false);
+            }
+
+            var outcome = await awaitTask.WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+            check(outcome.Succeeded && outcome.Changed && outcome.UpdatedXml is not null && outcome.UpdatedXml.Contains("win-loopback-ok"),
+                "C1: Real Windows Named Pipe round-trip returned mutated XML to AwaitSessionAsync");
+
+            // H5: Pipe squatting detection — a second service attempting to bind an already-open pipe MUST fail closed!
+            var squattedPipe = $"Varia.Test.Squat.{Guid.NewGuid():N}";
+            using var squatter = new NamedPipeServerStream(squattedPipe, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte, System.IO.Pipes.PipeOptions.Asynchronous);
+            await using var victimService = new RemoteAppSessionService(policy, audit, rdsProbe, pipeName: squattedPipe);
+            victimService.StartPipeListenerIfSupported();
+            check(victimService.IsPipeSquatDetected && !victimService.IsPipeListenerActive, "H5: Pre-existing squatter triggers FirstPipeInstance fail-closed detection");
+            var denied = victimService.CreateSession(thumb, "127.0.0.1", MakeValidCreateReq());
+            check(!denied.Succeeded && denied.HttpStatusCode == 503 && denied.ErrorCode == "PIPE_UNAVAILABLE",
+                $"H5: Squatted pipe service refuses CreateSession with 503 PIPE_UNAVAILABLE (got {denied.HttpStatusCode} {denied.ErrorCode})");
+        }
+        finally
+        {
+            try { Directory.Delete(temp, recursive: true); } catch { }
+        }
+    }
+
+    private sealed class NoOpBackendFactory : ISessionBackendFactory
+    {
+        public ISessionBackend CreateSessionBackend(ValidatedRemotePolicy policy, string? targetBand) => new NoOpBackendSession();
+
+        private sealed class NoOpBackendSession : ISessionBackend
+        {
+            private readonly Pipe toBackend = new();
+            private readonly Pipe fromBackend = new();
+            public Stream Input => toBackend.Writer.AsStream();
+            public Stream Output => fromBackend.Reader.AsStream();
+            public int? ProcessId => null;
+            public ValueTask DisposeAsync()
+            {
+                try { toBackend.Writer.Complete(); } catch { }
+                try { fromBackend.Writer.Complete(); } catch { }
+                return ValueTask.CompletedTask;
+            }
+        }
+    }
+
     private sealed class StaticSessionEnvProbe(SessionEnvironmentInfo sessionEnv) : IHostEnvironmentProbe
     {
         public IReadOnlyList<SsisBandCapability> ProbeSsisBands() => [new SsisBandCapability("16.0", "SQL Server 2022", true, null)];
@@ -322,9 +504,77 @@ internal static class RemoteAppSessionChecks
 
     private sealed class TestTimeProvider(DateTimeOffset initial) : TimeProvider
     {
+        private readonly object gate = new();
+        private readonly List<ManualTimer> timers = [];
         private DateTimeOffset now = initial;
-        public override DateTimeOffset GetUtcNow() => now;
-        public void Advance(TimeSpan delta) => now = now.Add(delta);
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            lock (gate) return now;
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            lock (gate)
+            {
+                var due = dueTime == Timeout.InfiniteTimeSpan ? DateTimeOffset.MaxValue : now.Add(dueTime);
+                var timer = new ManualTimer(this, callback, state, due);
+                timers.Add(timer);
+                return timer;
+            }
+        }
+
+        public void Advance(TimeSpan delta)
+        {
+            List<ManualTimer> toFire = [];
+            lock (gate)
+            {
+                now = now.Add(delta);
+                for (var i = timers.Count - 1; i >= 0; i--)
+                {
+                    var t = timers[i];
+                    if (t.Disposed) { timers.RemoveAt(i); continue; }
+                    if (t.DueAt <= now)
+                    {
+                        timers.RemoveAt(i);
+                        toFire.Add(t);
+                    }
+                }
+            }
+            foreach (var t in toFire)
+            {
+                if (!t.Disposed) t.Callback(t.State);
+            }
+        }
+
+        private sealed class ManualTimer(TestTimeProvider owner, TimerCallback callback, object? state, DateTimeOffset dueAt) : ITimer
+        {
+            public TimerCallback Callback { get; } = callback;
+            public object? State { get; } = state;
+            public DateTimeOffset DueAt { get; private set; } = dueAt;
+            public bool Disposed { get; private set; }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                lock (owner.gate)
+                {
+                    if (Disposed) return false;
+                    DueAt = dueTime == Timeout.InfiniteTimeSpan ? DateTimeOffset.MaxValue : owner.now.Add(dueTime);
+                    return true;
+                }
+            }
+
+            public void Dispose()
+            {
+                lock (owner.gate) Disposed = true;
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
     }
 
     private sealed class DuplexPipeStream(Stream readStream, Stream writeStream) : Stream

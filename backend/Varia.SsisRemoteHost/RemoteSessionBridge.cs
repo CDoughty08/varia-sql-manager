@@ -184,14 +184,23 @@ public static class RemoteProtocolV2
         return EncodeFrame(RemoteFrameKind.GoAway, 0, 0, payload);
     }
 
-    public static byte[] EncodeControlValue(object? value)
+    public static byte[] EncodeControlValue(object? value, bool zeroBuffer = false)
     {
         using var ms = new MemoryStream();
-        WriteValue(ms, value);
-        return ms.ToArray();
+        try
+        {
+            WriteValue(ms, value);
+            return ms.ToArray();
+        }
+        finally
+        {
+            if (zeroBuffer && ms.TryGetBuffer(out var seg) && seg.Array is not null)
+                CryptographicOperations.ZeroMemory(seg.Array.AsSpan(seg.Offset, seg.Array.Length - seg.Offset));
+        }
     }
 
-    public static byte[] EncodeMap(IReadOnlyDictionary<string, object?> map) => EncodeControlValue(map);
+    public static byte[] EncodeMap(IReadOnlyDictionary<string, object?> map, bool zeroBuffer = false)
+        => EncodeControlValue(map, zeroBuffer);
 
     public static Dictionary<string, object?>? TryDecodeControlMap(byte[] body)
     {
@@ -1359,9 +1368,14 @@ public sealed class RemoteSessionBridge
         packageName = null;
         payloadSha256 = null;
 
-        // C2: Enforce allowRemoteWinForms across ALL winforms.* methods BEFORE checking parameters!
-        if (WinFormsMethods.Contains(method) && !policy.AllowRemoteWinForms)
-            return ("POLICY_WINFORMS_DISABLED", "Remote WinForms editors are disabled by host policy (allowRemoteWinForms=false).");
+        // C2 + H1: Enforce allowRemoteWinForms across ALL winforms.* methods AND block Tier 2A WinForms on Session 0 Windows Services!
+        if (WinFormsMethods.Contains(method))
+        {
+            if (!policy.AllowRemoteWinForms)
+                return ("POLICY_WINFORMS_DISABLED", "Remote WinForms editors are disabled by host policy (allowRemoteWinForms=false).");
+            if (string.Equals(policy.Mode, RemotePolicyConfig.ModeWindowsService, StringComparison.Ordinal))
+                return ("SESSION0_UNSUPPORTED", "Tier 2A WinForms streaming requires interactive user-session mode; Windows Services run in Session 0.");
+        }
 
         if (parameters.TryGetValue("packageEntryName", out var entryObj) && entryObj is string entryStr && !string.IsNullOrWhiteSpace(entryStr))
             packageName = Path.GetFileName(entryStr.Trim());

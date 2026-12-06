@@ -799,11 +799,23 @@ public static class Program
             Check(!userCaps.IsSession0 && userCaps.IsInteractiveUserSession, "Interactive user session reported accurately");
             Check(userCaps.RemoteWinFormsModes.SequenceEqual(["embedded-stream"]), "Interactive user session advertises embedded-stream");
 
-            // 3. Windows Server with verified RDS RemoteApp -> advertises rdp-remoteapp even from Session 0!
+            // 3. Windows Server with verified RDS RemoteApp -> advertises rdp-remoteapp ONLY when mappedUserSid is configured & pipe is active (M4)!
             var rdsProbe = new FakeEnvironmentProbe(
                 new SessionEnvironmentInfo(SessionId: 0, IsSession0: true, IsInteractiveUserSession: false, IsWindowsServer: true, IsRdsRemoteAppSupported: true));
-            var rdsCaps = CapabilityProber.Probe(policyWinFormsEnabled, rdsProbe);
-            Check(rdsCaps.RdsRemoteAppSupported && rdsCaps.RemoteWinFormsModes.SequenceEqual(["rdp-remoteapp"]), "Verified RDS RemoteApp server advertises rdp-remoteapp");
+            var unmappedRdsCaps = CapabilityProber.Probe(policyWinFormsEnabled, rdsProbe);
+            Check(unmappedRdsCaps.RdsRemoteAppSupported && unmappedRdsCaps.RemoteWinFormsModes.Count == 0, "Verified RDS server WITHOUT mappedUserSid suppresses rdp-remoteapp");
+
+            var policyWinFormsMapped = new RemotePolicyConfig
+            {
+                DataDirectory = temp,
+                Allow32BitRuntime = true,
+                AllowRemoteWinForms = true,
+                MappedUserSid = "S-1-5-21-3623811015-3361044348-30300820-1001"
+            }.Validate();
+            var rdsCaps = CapabilityProber.Probe(policyWinFormsMapped, rdsProbe, remoteAppPipeActive: true);
+            Check(rdsCaps.RdsRemoteAppSupported && rdsCaps.RemoteWinFormsModes.SequenceEqual(["rdp-remoteapp"]), "Verified RDS RemoteApp server with mappedUserSid + active pipe advertises rdp-remoteapp");
+            var rdsPipeDownCaps = CapabilityProber.Probe(policyWinFormsMapped, rdsProbe, remoteAppPipeActive: false);
+            Check(rdsPipeDownCaps.RemoteWinFormsModes.Count == 0, "Verified RDS server with inactive pipe listener suppresses rdp-remoteapp");
 
             // 4. Policy allowRemoteWinForms=false suppresses all remoteWinFormsModes even in interactive user session!
             var policyWinFormsDisabled = new RemotePolicyConfig { DataDirectory = temp, AllowRemoteWinForms = false }.Validate();

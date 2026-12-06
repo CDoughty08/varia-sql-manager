@@ -29,6 +29,7 @@ import RemoteExtensionEditorModal from '../src/renderer/src/ssis-studio/RemoteEx
 import RemoteWinFormsModal, {
   applyRemoteWinFormsEvent,
   decodeBase64TileBytes,
+  drainTileBatchesToCanvas,
   drawTileToCanvas,
   type RemoteWinFormsSessionView
 } from '../src/renderer/src/ssis-studio/RemoteWinFormsModal'
@@ -323,6 +324,67 @@ describe('PR 8B-3 — Tier 2A Protocol, Sensitive Frame Zeroing & Canvas Player'
     })
     expect(locked.status).toBe('locked')
     expect(locked.errorMessage).toBe('Host desktop locked.')
+
+    // H3: Multi-batch <= 192 KiB frames MUST accumulate in FIFO tileQueue and drain every batch in exact order!
+    const batch0 = applyRemoteWinFormsEvent(ready, {
+      type: 'winforms.frame',
+      sessionId: 's1',
+      seq: 10,
+      fullFrame: true,
+      width: 1024,
+      height: 768,
+      dpi: 96,
+      dpiScale: 1,
+      virtualOriginX: 0,
+      virtualOriginY: 0,
+      tiles: [{ x: 0, y: 0, width: 256, height: 256, format: 'png', dataBase64: tinyPngBase64 }]
+    })
+    const batch1 = applyRemoteWinFormsEvent(batch0, {
+      type: 'winforms.frame',
+      sessionId: 's1',
+      seq: 11,
+      fullFrame: false,
+      width: 1024,
+      height: 768,
+      dpi: 96,
+      dpiScale: 1,
+      virtualOriginX: 0,
+      virtualOriginY: 0,
+      tiles: [{ x: 256, y: 0, width: 256, height: 256, format: 'png', dataBase64: tinyPngBase64 }]
+    })
+    const batch2 = applyRemoteWinFormsEvent(batch1, {
+      type: 'winforms.frame',
+      sessionId: 's1',
+      seq: 12,
+      fullFrame: false,
+      width: 1024,
+      height: 768,
+      dpi: 96,
+      dpiScale: 1,
+      virtualOriginX: 0,
+      virtualOriginY: 0,
+      tiles: [{ x: 512, y: 0, width: 256, height: 256, format: 'png', dataBase64: tinyPngBase64 }]
+    })
+    expect(batch2.tileQueue?.length).toBe(3)
+    const paintedXs: number[] = []
+    const fakeCanvas = {
+      width: 800,
+      height: 600,
+      getContext: () => ({ drawImage: vi.fn() })
+    } as unknown as HTMLCanvasElement
+    const drawn = await drainTileBatchesToCanvas(
+      fakeCanvas,
+      batch2.tileQueue!,
+      () => false,
+      async (_ctx, tile) => {
+        paintedXs.push(tile.x)
+        return true
+      }
+    )
+    expect(drawn).toBe(3)
+    expect(paintedXs).toEqual([0, 256, 512])
+    expect(fakeCanvas.width).toBe(1024)
+    expect(fakeCanvas.height).toBe(768)
   })
 })
 
@@ -353,15 +415,29 @@ describe('PR 8B-3 — Tier 2B Sanitized .rdp Generator, Permissions & Lifecycle 
       { rdpHost: 'rds-01', rdpPort: 3389, remoteAppAlias: 'Varia|Evil', sessionId: 'AbCdEf0123456789_-XyZ' },
       { rdpHost: 'rds-01', rdpPort: 3389, remoteAppAlias: 'VariaSsisHost', sessionId: 'AbCdEf0123456789\r\nredirectdrives:i:1' },
       { rdpHost: 'rds-01', rdpPort: 3389, remoteAppAlias: 'VariaSsisHost', sessionId: 'too-short' },
-      { rdpHost: 'rds-01', rdpPort: 0, remoteAppAlias: 'VariaSsisHost', sessionId: 'AbCdEf0123456789_-XyZ' }
+      { rdpHost: 'rds-01', rdpPort: 0, remoteAppAlias: 'VariaSsisHost', sessionId: 'AbCdEf0123456789_-XyZ' },
+      // M5: Reject unbracketed IPv6 and embedded host:port!
+      { rdpHost: '::1', rdpPort: 3389, remoteAppAlias: 'VariaSsisHost', sessionId: 'AbCdEf0123456789_-XyZ' },
+      { rdpHost: 'rds-01:3390', rdpPort: 3389, remoteAppAlias: 'VariaSsisHost', sessionId: 'AbCdEf0123456789_-XyZ' }
     ]
     for (const bad of badConfigs) {
       expect(() => buildSanitizedRdpFile(bad)).toThrow()
     }
 
+    // M5: Bracketed IPv6 is accepted cleanly and macOS launch spec includes `--` before file path.
+    const ipv6 = buildSanitizedRdpFile({
+      rdpHost: '[2001:db8::1]',
+      rdpPort: 3389,
+      remoteAppAlias: 'VariaSsisHost',
+      sessionId: 'AbCdEf0123456789_-XyZ'
+    })
+    expect(ipv6).toContain('full address:s:[2001:db8::1]:3389\r\n')
+    const darwinSpec = resolveRdpClientLaunchSpec('/tmp/test.rdp', 'darwin')
+    expect(darwinSpec.args).toEqual(['-a', 'Windows App', '--', '/tmp/test.rdp'])
+
     expect(resolveRdpClientLaunchSpec('/tmp/a.rdp', 'darwin')).toEqual({
       command: '/usr/bin/open',
-      args: ['-a', 'Windows App', '/tmp/a.rdp'],
+      args: ['-a', 'Windows App', '--', '/tmp/a.rdp'],
       isDetachedLauncher: true
     })
     expect(resolveRdpClientLaunchSpec('/tmp/a.rdp', 'linux')).toEqual({
@@ -745,5 +821,86 @@ describe('PR 8B-3 — Approved UX Surfaces (RemoteExtensionEditorModal & RemoteW
     expect(tier2BHtml).toContain('rds-sql-01.corp.local:3389')
     expect(tier2BHtml).toContain('VariaSsisHost')
     expect(tier2BHtml).toContain('Drives, Printers, Clipboard, COM ports')
+  })
+
+  it('H7: aborts Tier 2B mTLS await, unlinks .rdp, and rejects with actionable error naming RDP command on spawn ENOENT', async () => {
+    let writtenRdpPath = ''
+    let aborted = false
+    const proc = new EventEmitter() as RdpProcessLike & EventEmitter
+    proc.kill = () => true
+
+    const fakeProvider: ISsisExecutionProvider = {
+      targetId: 'remote:rds-spawn-err',
+      kind: 'remoteWindows',
+      label: 'Remote: RDS-SQL-01',
+      shortLabel: 'RDS-SQL-01',
+      supported: true,
+      getCapabilities: async () => ({
+        targetId: 'remote:rds-spawn-err',
+        kind: 'remoteWindows',
+        os: 'win32',
+        arch: 'x64',
+        supports32BitRuntime: false,
+        supportsWindowsAuth: true,
+        supportsMsdtc: false,
+        supportsUnixOdbc: false,
+        remoteWinFormsModes: ['rdp-remoteapp']
+      }),
+      runExecution: vi.fn() as never,
+      resumeExecution: vi.fn() as never,
+      stopExecution: vi.fn() as never,
+      validatePackage: vi.fn() as never
+    }
+    const router = new SsisExecutionRouter()
+    router.register(fakeProvider)
+
+    const tempRoot = await mkdtemp(join(tmpdir(), 'varia-rwf-enoent-'))
+    tempDirs.push(tempRoot)
+    const deps: RemoteWinFormsClientDeps = {
+      session: makeFakeSessionDeps([]),
+      trust: { isTrusted: async () => true },
+      router,
+      registry: {
+        getProfileView: () => undefined,
+        createRemoteAppSession: async () => ({
+          sessionId: 'OpaqueSpawnErrSession_01234567',
+          expiresAtUtc: new Date(Date.now() + 60_000).toISOString(),
+          rdpHost: 'rds-sql-01.corp.local',
+          rdpPort: 3389,
+          remoteAppAlias: 'VariaSsisHost',
+          pipeName: 'Varia.SsisRemoteHost.RemoteWinForms'
+        }),
+        awaitRemoteAppSession: (_hostId: string, _sid: string, opts?: { signal?: AbortSignal }) => new Promise((_res, rej) => {
+          opts?.signal?.addEventListener('abort', () => {
+            aborted = true
+            rej(new Error('Remote host request cancelled.'))
+          })
+        })
+      },
+      tempRootDir: tempRoot,
+      spawnRdpClient: (_cmd, args) => {
+        writtenRdpPath = args[args.length - 1]!
+        setTimeout(() => {
+          const enoent = Object.assign(new Error('spawn xfreerdp3 ENOENT'), { code: 'ENOENT' })
+          proc.emit('error', enoent)
+        }, 10)
+        return proc
+      },
+      platform: 'linux',
+      rdpGraceUnlinkMs: 5000
+    }
+
+    const client = new RemoteWinFormsClient(deps)
+    await expect(client.open({
+      packageId: 'pkg-1',
+      targetKind: 'task',
+      taskName: 'CustomTask',
+      targetId: 'remote:rds-spawn-err',
+      mode: 'rdp-remoteapp'
+    })).rejects.toThrow(/xfreerdp3/)
+    expect(aborted).toBe(true)
+    await new Promise(r => setTimeout(r, 40))
+    expect(existsSync(writtenRdpPath)).toBe(false)
+    await client.cleanupAll()
   })
 })

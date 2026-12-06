@@ -28,9 +28,17 @@ const GZIP_APPLY_THRESHOLD_BYTES = 1_500_000
 const DEFAULT_RDP_GRACE_UNLINK_MS = 30_000
 
 const FORBIDDEN_RDP_CHARS = /[\r\n\0\x01-\x1f\x7f]/
-const SAFE_RDP_HOST = /^[A-Za-z0-9._:\-[\]]{1,255}$/
+const SAFE_RDP_HOSTNAME_OR_IPV4 = /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,253}[A-Za-z0-9])?$/
+const SAFE_RDP_BRACKETED_IPV6 = /^\[[0-9A-Fa-f:]{2,45}\]$/
 const SAFE_REMOTEAPP_ALIAS = /^[A-Za-z0-9._\-\\ ]{1,128}$/
 const SAFE_OPAQUE_SESSION_ID = /^[A-Za-z0-9_-]{16,128}$/
+
+function isValidRdpHost(host: string): boolean {
+  if (!host || host.length > 255 || FORBIDDEN_RDP_CHARS.test(host)) return false
+  if (SAFE_RDP_BRACKETED_IPV6.test(host)) return host.includes(':')
+  if (host.includes(':') || host.includes('[') || host.includes(']')) return false
+  return SAFE_RDP_HOSTNAME_OR_IPV4.test(host)
+}
 
 export class SsisRemoteWinFormsUntrustedError extends Error {
   readonly code = 'SSIS_UNTRUSTED_WORKSPACE'
@@ -60,8 +68,8 @@ export function buildSanitizedRdpFile(config: SanitizedRdpConfig): string {
   const sessionId = config.sessionId
   const port = config.rdpPort
 
-  if (!host || FORBIDDEN_RDP_CHARS.test(host) || !SAFE_RDP_HOST.test(host)) {
-    throw new Error('Invalid RDP host: control characters, CRLF/NUL, or unsafe host syntax are forbidden.')
+  if (!isValidRdpHost(host)) {
+    throw new Error('Invalid RDP host: control characters, CRLF/NUL, unbracketed IPv6, embedded port, or unsafe host syntax are forbidden.')
   }
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('Invalid RDP port: must be an integer between 1 and 65535.')
@@ -106,7 +114,7 @@ export function resolveRdpClientLaunchSpec(rdpFilePath: string, platform: NodeJS
   if (platform === 'darwin') {
     return {
       command: '/usr/bin/open',
-      args: ['-a', 'Windows App', rdpFilePath],
+      args: ['-a', 'Windows App', '--', rdpFilePath],
       isDetachedLauncher: true
     }
   }
@@ -510,7 +518,8 @@ export class RemoteWinFormsClient {
       const spawner = this.deps.spawnRdpClient ?? ((cmd, args) => spawn(cmd, [...args], {
         stdio: 'ignore',
         detached: false,
-        windowsHide: false
+        windowsHide: false,
+        shell: false
       }) as ChildProcess)
 
       // Start awaiting BEFORE spawning the RDP client so fast connections never race!
@@ -541,7 +550,24 @@ export class RemoteWinFormsClient {
       if (!spec.isDetachedLauncher) {
         rdpProc.once('exit', () => { void cleanupRdp() })
       }
-      rdpProc.once('error', () => { void cleanupRdp() })
+
+      // H7: On RDP client spawn failure (e.g., ENOENT for missing xfreerdp3 / Windows App), immediately abort the
+      // mTLS await, clean up `.rdp`, and reject with an actionable error naming spec.command instead of hanging!
+      let rejectSpawnError: ((err: Error) => void) | undefined
+      const spawnErrorPromise = new Promise<never>((_resolve, reject) => {
+        rejectSpawnError = reject
+      })
+      // Prevent unhandled rejection if awaitPromise settles before any spawn error occurs.
+      spawnErrorPromise.catch(() => {})
+      let capturedSpawnError: Error | undefined
+      rdpProc.once('error', (rawErr: unknown) => {
+        const err = rawErr as NodeJS.ErrnoException | undefined
+        const detail = err?.code ? `${err.code}: ${err.message}` : (err?.message ?? 'spawn error')
+        capturedSpawnError = new Error(`Failed to launch RDP client '${spec.command}' (${detail}). Install or configure the platform RDP client and retry.`)
+        abortController.abort()
+        void cleanupRdp()
+        rejectSpawnError?.(capturedSpawnError)
+      })
 
       this.emit({
         type: 'winforms.remoteAppLaunched',
@@ -553,7 +579,22 @@ export class RemoteWinFormsClient {
         clientCommand: spec.command
       })
 
-      const outcome = await awaitPromise
+      let outcome
+      try {
+        outcome = await Promise.race([awaitPromise, spawnErrorPromise])
+      } catch (err) {
+        awaitPromise.catch(() => {})
+        const finalErr = capturedSpawnError ?? (err instanceof Error ? err : new Error(String(err)))
+        this.emit({
+          type: 'winforms.sessionClosed',
+          sessionId: input.sessionId ?? allocated.sessionId,
+          changed: false,
+          cancelled: false,
+          dialogResult: 'Error',
+          error: finalErr.message
+        })
+        throw finalErr
+      }
       let executableCount: number | undefined
       if (outcome.changed && outcome.updatedXml) {
         executableCount = await applyUpdatedXml(outcome.updatedXml)

@@ -79,7 +79,11 @@ public static class CapabilityProber
         "MSDASQL"
     ];
 
-    public static RemoteHostCapabilities Probe(ValidatedRemotePolicy policy, IHostEnvironmentProbe? probe = null)
+    public static RemoteHostCapabilities Probe(
+        ValidatedRemotePolicy policy,
+        IHostEnvironmentProbe? probe = null,
+        string? clientThumbprint = null,
+        bool? remoteAppPipeActive = null)
     {
         var env = probe ?? DefaultHostEnvironmentProbe.Instance;
         var bands = env.ProbeSsisBands();
@@ -96,7 +100,10 @@ public static class CapabilityProber
         {
             if (!session.IsSession0 && session.IsInteractiveUserSession)
                 winFormsModes.Add("embedded-stream");
-            if (session.IsRdsRemoteAppSupported)
+            var hasMappedSid = !string.IsNullOrWhiteSpace(clientThumbprint)
+                ? policy.ResolveMappedUserSid(clientThumbprint) is not null
+                : policy.GetAllMappedUserSids().Count > 0;
+            if (session.IsRdsRemoteAppSupported && hasMappedSid && (remoteAppPipeActive ?? true))
                 winFormsModes.Add("rdp-remoteapp");
         }
 

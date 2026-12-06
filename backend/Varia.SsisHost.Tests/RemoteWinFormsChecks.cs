@@ -83,6 +83,60 @@ internal static class RemoteWinFormsChecks
         catch (RequestException ex) { openErr = ex; }
         check(openErr is not null && openErr.Code == "WINFORMS_DESKTOP_UNAVAILABLE", "WinFormsOpenHandler(stream:true) rejects Session 0 fail-closed");
         check(emittedEvents.Count == 0, "Session 0 refusal emits ZERO frames (zero black frames)");
+
+        // H1: WinFormsOpenHandler with stream=false MUST ALSO refuse Session 0 unconditionally!
+        RequestException? s0NonStreamErr = null;
+        try
+        {
+            handler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["sessionId"] = "sess-s0-nostream",
+                ["targetKind"] = "task",
+                ["targetBand"] = "16.0",
+                ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes("<DTS:Executable />")),
+                ["taskName"] = "CustomTask",
+                ["stream"] = false
+            }, ctx).GetAwaiter().GetResult();
+        }
+        catch (RequestException ex) { s0NonStreamErr = ex; }
+        check(s0NonStreamErr is not null && s0NonStreamErr.Code == "WINFORMS_DESKTOP_UNAVAILABLE", "H1: WinFormsOpenHandler(stream:false) rejects Session 0 unconditionally");
+
+        // L1: Mid-session desktop lock stops capture loop within <= 2 ticks and emits winforms.desktopLocked!
+        var probeCalls = 0;
+        var togglingProbe = new FuncDesktopProbe(() =>
+        {
+            probeCalls++;
+            return probeCalls <= 1
+                ? new InteractiveDesktopStatus(true, 2, false, false, "Default", null)
+                : new InteractiveDesktopStatus(false, 2, false, true, "Winlogon", "Workstation locked mid-session.");
+        });
+        var lockTracker = new WinFormsModalTracker();
+        lockTracker.TryBeginSession("sess-lock-mid");
+        lockTracker.UpdateHandle("sess-lock-mid", new IntPtr(0x5678));
+        var lockEvents = new List<Dictionary<string, object?>>();
+        using var lockCtx = new RequestContext(11, WinFormsOpenHandler.MethodName, 0, null, (_, val, _, _) =>
+        {
+            if (val is Dictionary<string, object?> d) lockEvents.Add(d);
+        });
+        using (var lockSession = new RemoteWinFormsStreamSession(
+            "sess-lock-mid",
+            lockTracker,
+            lockCtx,
+            clientDpiScale: 1.0,
+            desktopProbe: togglingProbe,
+            windowCapture: new FakeWindowCapture(),
+            inputInjector: new FakeInputInjector(),
+            captureIntervalMs: 10))
+        {
+            lockSession.Start();
+            var deadline = DateTime.UtcNow.AddSeconds(2);
+            while (!lockEvents.Any(e => (string?)e["type"] == "winforms.desktopLocked") && DateTime.UtcNow < deadline)
+                Thread.Sleep(10);
+        }
+        lockTracker.EndSession("sess-lock-mid");
+        var framesBeforeLock = lockEvents.Count(e => (string?)e["type"] == "winforms.frame");
+        check(lockEvents.Any(e => (string?)e["type"] == "winforms.desktopLocked"), "L1: Mid-session lock emits winforms.desktopLocked");
+        check(framesBeforeLock <= 2, $"L1: Mid-session lock terminates within <= 2 ticks (framesBeforeLock={framesBeforeLock})");
     }
 
     private static void CheckTileEncoderBudgetAndJpegFallback(Action<bool, string> check)
@@ -163,10 +217,11 @@ internal static class RemoteWinFormsChecks
 
     private static void CheckNegativeMultiMonitorAndDpiCoordinateMapping(Action<bool, string> check)
     {
-        // Left monitor at virtual origin (-1920, -120) with 150% DPI (144) and client scale 1.0:
+        // H2: Captured frames are in host physical pixels and RemoteWinFormsModal maps pointer clicks directly
+        // into [0..session.width, 0..session.height]; MapToWindow MUST NOT double-scale by hostScale / clientDpiScale!
         var mapped = RemoteWinFormsCoordinateMapper.MapToWindow(
-            canvasX: 100.0,
-            canvasY: 50.0,
+            canvasX: 150.0,
+            canvasY: 75.0,
             windowOriginX: -1920,
             windowOriginY: -120,
             windowWidth: 900,
@@ -174,10 +229,11 @@ internal static class RemoteWinFormsChecks
             hostDpi: 144,
             clientDpiScale: 1.0);
 
-        check(mapped.ClientX == 150 && mapped.ClientY == 75, $"150% DPI scales (100,50) -> ({mapped.ClientX},{mapped.ClientY})");
+        check(mapped.ClientX == 150 && mapped.ClientY == 75, $"H2: 150% DPI host + 1.0x Linux client maps 1:1 without overshoot ({mapped.ClientX},{mapped.ClientY})");
         check(mapped.ScreenX == -1770 && mapped.ScreenY == -45, $"Negative multi-monitor coords preserved ({mapped.ScreenX},{mapped.ScreenY})");
+        check(Math.Abs(mapped.EffectiveScale - 1.5) < 0.001, $"Host DPI scale metadata reported accurately ({mapped.EffectiveScale})");
 
-        // Client Retina 2.0x talking to 96 DPI (1.0x) host -> ratio 0.5:
+        // Retina 2.0x macOS client talking to 96 DPI (1.0x) Windows host MUST still hit exact (200,100) without halving!
         var retina = RemoteWinFormsCoordinateMapper.MapToWindow(
             canvasX: 200.0,
             canvasY: 100.0,
@@ -187,14 +243,30 @@ internal static class RemoteWinFormsChecks
             windowHeight: 600,
             hostDpi: 96,
             clientDpiScale: 2.0);
-        check(retina.ClientX == 100 && retina.ClientY == 50, $"Retina 2x -> 1x maps (200,100) -> ({retina.ClientX},{retina.ClientY})");
-        check(retina.ScreenX == -900 && retina.ScreenY == -150, $"Retina negative virtual origin maps to ({retina.ScreenX},{retina.ScreenY})");
+        check(retina.ClientX == 200 && retina.ClientY == 100, $"H2: Retina 2.0x client -> 96 DPI host maps exact 1:1 ({retina.ClientX},{retina.ClientY})");
+        check(retina.ScreenX == -800 && retina.ScreenY == -100, $"Retina negative virtual origin maps to ({retina.ScreenX},{retina.ScreenY})");
 
         // Win32 MAKELPARAM preserves signed 16-bit negative screen coordinates.
         var packed = RemoteWinFormsCoordinateMapper.PackLParam(-1770, -45).ToInt64();
         var unpackedX = (short)(packed & 0xFFFF);
         var unpackedY = (short)((packed >> 16) & 0xFFFF);
         check(unpackedX == -1770 && unpackedY == -45, $"PackLParam preserves signed negative coords ({unpackedX},{unpackedY})");
+
+        // M3: Ctrl+V/C/X/A translate to Win32 edit messages; same-thread owned popups accepted by IsChildOrSameThreadPopup.
+        var paste = Win32RemoteWinFormsInputInjector.TryResolveCtrlEditShortcut(0x56);
+        var copy = Win32RemoteWinFormsInputInjector.TryResolveCtrlEditShortcut(0x43);
+        var cut = Win32RemoteWinFormsInputInjector.TryResolveCtrlEditShortcut(0x58);
+        var selectAll = Win32RemoteWinFormsInputInjector.TryResolveCtrlEditShortcut(0x41);
+        check(paste.HasValue && paste.Value.Message == 0x0302, "M3: Ctrl+V maps to WM_PASTE");
+        check(copy.HasValue && copy.Value.Message == 0x0301, "M3: Ctrl+C maps to WM_COPY");
+        check(cut.HasValue && cut.Value.Message == 0x0300, "M3: Ctrl+X maps to WM_CUT");
+        check(selectAll.HasValue && selectAll.Value.Message == 0x00B1 && selectAll.Value.LParam == new IntPtr(-1), "M3: Ctrl+A maps to EM_SETSEL(0,-1)");
+
+        var root = new IntPtr(0x1000);
+        var popup = new IntPtr(0x2000);
+        var otherThread = new IntPtr(0x3000);
+        check(Win32RemoteWinFormsInputInjector.IsChildOrSameThreadPopup(root, popup, _ => IntPtr.Zero, _ => (42u, 900u)), "M3: Same-thread owned popup accepted");
+        check(!Win32RemoteWinFormsInputInjector.IsChildOrSameThreadPopup(root, otherThread, _ => IntPtr.Zero, h => h == root ? (42u, 900u) : (99u, 900u)), "M3: Foreign-thread window rejected");
     }
 
     private static void CheckSensitiveFlagsAndOffStaHandlers(Action<bool, string> check)
@@ -228,7 +300,19 @@ internal static class RemoteWinFormsChecks
             windowCapture: new FakeWindowCapture(),
             inputInjector: fakeInjector,
             captureIntervalMs: 20);
-        dispatcher.StreamSessions.Register(session);
+        check(dispatcher.StreamSessions.TryRegister(session), "H4: First stream session claims registry atomically");
+        using var competingSession = new RemoteWinFormsStreamSession(
+            "sess-competing",
+            tracker,
+            openCtx,
+            clientDpiScale: 1.0,
+            desktopProbe: new FakeDesktopProbe(new InteractiveDesktopStatus(true, 2, false, false, "Default", null)),
+            windowCapture: new FakeWindowCapture(),
+            inputInjector: fakeInjector,
+            captureIntervalMs: 20);
+        check(!dispatcher.StreamSessions.TryRegister(competingSession), "H4: Concurrent TryRegister fails closed without overwriting active session");
+        check(ReferenceEquals(dispatcher.StreamSessions.TryGet("sess-live"), session), "H4: Active Session A remains intact after concurrent BUSY attempt");
+        check(tracker.GetHandleForSession("sess-competing") == IntPtr.Zero, "H4: Foreign session cannot read Session A HWND");
         session.Start();
 
         // Wait briefly for at least sessionReady + 1 frame event (both MUST be marked sensitive: true!).
@@ -279,11 +363,16 @@ internal static class RemoteWinFormsChecks
 
     private static void CheckRemoteAppCliParsingAndPipeRoundTrip(Action<bool, string> check)
     {
-        // CLI arg parsing: valid opaque token vs invalid injection/short tokens.
+        // CLI arg parsing: valid opaque token vs invalid injection/short tokens & H5 --pipe production guard.
         check(!HostProgram.TryParseRemoteWinFormsArgs(Array.Empty<string>(), out _, out _, out _), "No args runs normal stdio ProtocolHost");
         check(HostProgram.TryParseRemoteWinFormsArgs(new[] { "--remote-winforms-session", "abcdefghijklmnop123456" }, out var sid, out _, out var err) && err is null && sid == "abcdefghijklmnop123456", "Valid opaque sessionId parsed");
         check(HostProgram.TryParseRemoteWinFormsArgs(new[] { "--remote-winforms-session", "bad;token\r\n" }, out _, out _, out var badErr) && badErr is not null, "Malformed sessionId rejected");
-        check(HostProgram.TryParseRemoteWinFormsArgs(new[] { "--remote-winforms-session", "abcdefghijklmnop123456", "--pipe", "../bad" }, out _, out _, out var badPipeErr) && badPipeErr is not null, "Traversal pipe name rejected");
+        check(HostProgram.TryParseRemoteWinFormsArgs(new[] { "--remote-winforms-session", "abcdefghijklmnop123456", "--pipe", "../bad" }, out _, out _, out var badPipeErr, allowCustomPipeOverride: true) && badPipeErr is not null, "Traversal pipe name rejected");
+        check(HostProgram.TryParseRemoteWinFormsArgs(new[] { "--remote-winforms-session", "abcdefghijklmnop123456", "--pipe", "custom-evil-pipe" }, out _, out _, out var prodPipeErr, allowCustomPipeOverride: false) && prodPipeErr is not null, "H5: Arbitrary --pipe override rejected when test opt-in is disabled");
+        check(HostProgram.MaxPipePayloadBytes == 16 * 1024 * 1024 + 256 * 1024, "M6: Named Pipe payload cap matches 16 MiB XML + 256 KiB MsgPack headroom");
+        check(HostProgram.IsTrustedPipeServerSid("S-1-5-19", "S-1-5-21-1-2-3-1001", null), "H5: LocalService pipe server SID trusted");
+        check(HostProgram.IsTrustedPipeServerSid("S-1-5-80-12345", "S-1-5-21-1-2-3-1001", null), "H5: NT SERVICE virtual SID trusted");
+        check(!HostProgram.IsTrustedPipeServerSid("S-1-5-21-1-2-3-9999", "S-1-5-21-1-2-3-1001", null), "H5: Arbitrary other RDS user pipe server SID rejected");
 
         // End-to-end duplex pipe handoff (OK round-trip with mutated XML + Cancel round-trip).
         var okPipeName = "varia-test-rwf-ok-" + Guid.NewGuid().ToString("N");
@@ -355,6 +444,13 @@ internal static class RemoteWinFormsChecks
         private readonly InteractiveDesktopStatus status;
         public FakeDesktopProbe(InteractiveDesktopStatus status) => this.status = status;
         public InteractiveDesktopStatus Probe() => status;
+    }
+
+    private sealed class FuncDesktopProbe : IInteractiveDesktopProbe
+    {
+        private readonly Func<InteractiveDesktopStatus> fn;
+        public FuncDesktopProbe(Func<InteractiveDesktopStatus> fn) => this.fn = fn;
+        public InteractiveDesktopStatus Probe() => fn();
     }
 
     private sealed class FakeWindowCapture : IRemoteWinFormsWindowCapture

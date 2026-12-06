@@ -3413,6 +3413,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     readonly targetName: string
     readonly availableModes: readonly SsisRemoteWinFormsMode[]
   } | null = null
+  private activeRemoteWinFormsPromise: Promise<void> | null = null
 
   async openRemoteWinFormsFromExtension(mode: SsisRemoteWinFormsMode): Promise<void> {
     const active = this.getSnapshot().remoteExtensionEditor
@@ -3431,11 +3432,35 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const origin = this.remoteWinFormsOrigin
     const current = this.getSnapshot().remoteWinFormsSession
     if (!origin || !current || current.mode === mode) return
+    // M7: Await prior cancel AND prior openRemoteWinForms settlement before starting the next mode
+    // so the new session never races WinFormsModalTracker (BUSY).
+    const prior = this.activeRemoteWinFormsPromise
     await this.cancelRemoteWinFormsSession().catch(() => {})
+    if (prior) {
+      await prior.catch(() => {})
+    }
     await this.launchRemoteWinFormsSession(origin, mode)
   }
 
-  private async launchRemoteWinFormsSession(
+  private launchRemoteWinFormsSession(
+    origin: {
+      readonly input: SsisRemoteExtInspectInput
+      readonly targetLabel: string
+      readonly targetName: string
+      readonly availableModes: readonly SsisRemoteWinFormsMode[]
+    },
+    mode: SsisRemoteWinFormsMode
+  ): Promise<void> {
+    const run = this.executeRemoteWinFormsSession(origin, mode)
+    this.activeRemoteWinFormsPromise = run
+    return run.finally(() => {
+      if (this.activeRemoteWinFormsPromise === run) {
+        this.activeRemoteWinFormsPromise = null
+      }
+    })
+  }
+
+  private async executeRemoteWinFormsSession(
     origin: {
       readonly input: SsisRemoteExtInspectInput
       readonly targetLabel: string
@@ -3465,7 +3490,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         frameCount: 0,
         hostDesktopVisibleWarning: 'The native WinForms dialog is currently visible on the interactive Windows host desktop.',
         pendingTiles: [],
-        tilesRevision: 0
+        tilesRevision: 0,
+        tileQueue: []
       }
     })
 

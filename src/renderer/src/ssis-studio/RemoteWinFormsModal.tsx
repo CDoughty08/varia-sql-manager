@@ -17,6 +17,14 @@ import DialogFooter from '../kit/DialogFooter'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
 import { trapFocus } from '../trap-focus'
 
+export interface RemoteWinFormsTileBatch {
+  readonly revision: number
+  readonly fullFrame: boolean
+  readonly width: number
+  readonly height: number
+  readonly tiles: readonly SsisRemoteWinFormsTile[]
+}
+
 export interface RemoteWinFormsSessionView {
   readonly sessionId: string
   readonly mode: SsisRemoteWinFormsMode
@@ -41,6 +49,8 @@ export interface RemoteWinFormsSessionView {
   readonly errorMessage?: string
   readonly pendingTiles: readonly SsisRemoteWinFormsTile[]
   readonly tilesRevision: number
+  /** FIFO queue of incoming tile batches so multi-batch <= 192 KiB frames are never dropped under React batching. */
+  readonly tileQueue?: readonly RemoteWinFormsTileBatch[]
 }
 
 export interface RemoteWinFormsModalProps {
@@ -85,6 +95,39 @@ export async function drawTileToCanvas(
   }
 }
 
+const MAX_QUEUED_TILE_BATCHES = 128
+
+/**
+ * Drains a sequence of FIFO tile batches onto a `<canvas>` in exact order without cancelling mid-frame,
+ * resizing the canvas cleanly on full-frame dimension changes before painting that batch's tiles.
+ */
+export async function drainTileBatchesToCanvas(
+  canvas: HTMLCanvasElement,
+  batches: readonly RemoteWinFormsTileBatch[],
+  isCancelled: () => boolean = () => false,
+  drawTile: (ctx: CanvasRenderingContext2D, tile: SsisRemoteWinFormsTile) => Promise<boolean> = drawTileToCanvas
+): Promise<number> {
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return 0
+  let drawnCount = 0
+  for (const batch of batches) {
+    if (isCancelled()) return drawnCount
+    if (batch.fullFrame && (canvas.width !== batch.width || canvas.height !== batch.height)) {
+      canvas.width = batch.width
+      canvas.height = batch.height
+    }
+    for (const tile of batch.tiles) {
+      if (isCancelled()) return drawnCount
+      try {
+        if (await drawTile(ctx, tile)) drawnCount++
+      } catch {
+        // Ignore transient decode failure on partial/cancelled frames.
+      }
+    }
+  }
+  return drawnCount
+}
+
 /** Reduces an incoming `SsisRemoteWinFormsEvent` into the active `RemoteWinFormsSessionView`. */
 export function applyRemoteWinFormsEvent(
   current: RemoteWinFormsSessionView,
@@ -105,7 +148,21 @@ export function applyRemoteWinFormsEvent(
         hostDesktopVisibleWarning: event.hostDesktopVisibleWarning,
         statusMessage: `Streaming native WinForms UI (${event.width}×${event.height} @ ${Math.round(event.dpiScale * 100)}% DPI)`
       }
-    case 'winforms.frame':
+    case 'winforms.frame': {
+      const nextRevision = current.tilesRevision + 1
+      const nextBatch: RemoteWinFormsTileBatch = {
+        revision: nextRevision,
+        fullFrame: event.fullFrame,
+        width: event.width,
+        height: event.height,
+        tiles: event.tiles
+      }
+      // H3: Preserve every multi-batch <= 192 KiB chunk in FIFO order (a new fullFrame resets stale earlier diffs).
+      const prevQueue = event.fullFrame ? [] : (current.tileQueue ?? [])
+      const combined = [...prevQueue, nextBatch]
+      const boundedQueue = combined.length > MAX_QUEUED_TILE_BATCHES
+        ? combined.slice(combined.length - MAX_QUEUED_TILE_BATCHES)
+        : combined
       return {
         ...current,
         status: 'streaming',
@@ -117,8 +174,10 @@ export function applyRemoteWinFormsEvent(
         virtualOriginY: event.virtualOriginY,
         frameCount: current.frameCount + 1,
         pendingTiles: event.tiles,
-        tilesRevision: current.tilesRevision + 1
+        tilesRevision: nextRevision,
+        tileQueue: boundedQueue
       }
+    }
     case 'winforms.desktopLocked':
       return {
         ...current,
@@ -176,32 +235,87 @@ export default function RemoteWinFormsModal({
   const [returnFocus] = useState(focusToReturn)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const viewportRef = useRef<HTMLDivElement | null>(null)
+  const cancelBtnRef = useRef<HTMLButtonElement | null>(null)
+  const doneBtnRef = useRef<HTMLButtonElement | null>(null)
   const lastMoveSentRef = useRef(0)
+  const lastEnqueuedRevisionRef = useRef(0)
+  const paintChainRef = useRef<Promise<void>>(Promise.resolve())
+  const activePaintEpochRef = useRef(0)
 
   const [clipboardDraft, setClipboardDraft] = useState('')
   const [clipboardStatus, setClipboardStatus] = useState('')
   const [clipboardBusy, setClipboardBusy] = useState(false)
   const [cancelling, setCancelling] = useState(false)
 
-  // Paint incoming PNG/JPEG tiles via `createImageBitmap(new Blob(...))` whenever tilesRevision advances.
+  const isActive = session.status === 'connecting' || session.status === 'streaming' || session.status === 'remoteapp-waiting'
+  const unmountCancelRef = useRef({ isActive, onCancel })
+  unmountCancelRef.current = { isActive, onCancel }
+
+  // M7: Cancel any active remote session if the modal unmounts unexpectedly.
+  useEffect(() => {
+    return () => {
+      activePaintEpochRef.current += 1
+      if (unmountCancelRef.current.isActive) {
+        void unmountCancelRef.current.onCancel().catch(() => {})
+      }
+    }
+  }, [])
+
+  // Reset paint epoch and clear potentially sensitive clipboard draft whenever sessionId changes or session ends.
+  useEffect(() => {
+    activePaintEpochRef.current += 1
+    lastEnqueuedRevisionRef.current = 0
+    paintChainRef.current = Promise.resolve()
+    setClipboardDraft('')
+    setClipboardStatus('')
+  }, [session.sessionId])
+
+  useEffect(() => {
+    if (!isActive) {
+      setClipboardDraft('')
+    }
+  }, [isActive])
+
+  // L3: Auto-focus canvas (when streaming) or primary action button on mount so Escape/shortcuts work immediately.
+  useEffect(() => {
+    if (session.mode === 'embedded-stream' && session.status === 'streaming') {
+      canvasRef.current?.focus()
+    } else if (isActive) {
+      cancelBtnRef.current?.focus()
+    } else {
+      doneBtnRef.current?.focus()
+    }
+  }, [session.sessionId, session.mode, session.status, isActive])
+
+  // H3: Paint incoming PNG/JPEG tile batches via a serialized FIFO promise chain that only cancels on unmount
+  // or sessionId change — NEVER dropping multi-batch <= 192 KiB frames under React 18 batching!
   useEffect(() => {
     const canvas = canvasRef.current
-    if (!canvas || session.mode !== 'embedded-stream' || session.pendingTiles.length === 0) return
-    const ctx = canvas.getContext('2d')
-    if (!ctx) return
-    let cancelled = false
-    void (async () => {
-      for (const tile of session.pendingTiles) {
-        if (cancelled) return
-        try {
-          await drawTileToCanvas(ctx, tile)
-        } catch {
-          // Ignore transient decode failure on partial/cancelled frames.
-        }
-      }
-    })()
-    return () => { cancelled = true }
-  }, [session.mode, session.tilesRevision, session.pendingTiles])
+    if (!canvas || session.mode !== 'embedded-stream') return
+
+    const queue = session.tileQueue && session.tileQueue.length > 0
+      ? session.tileQueue.filter(batch => batch.revision > lastEnqueuedRevisionRef.current)
+      : (session.pendingTiles.length > 0 && session.tilesRevision > lastEnqueuedRevisionRef.current
+        ? [{
+          revision: session.tilesRevision,
+          fullFrame: false,
+          width: session.width,
+          height: session.height,
+          tiles: session.pendingTiles
+        }]
+        : [])
+
+    if (queue.length === 0) return
+    lastEnqueuedRevisionRef.current = queue[queue.length - 1]!.revision
+    const epoch = activePaintEpochRef.current
+
+    paintChainRef.current = paintChainRef.current.then(async () => {
+      if (activePaintEpochRef.current !== epoch) return
+      const liveCanvas = canvasRef.current
+      if (!liveCanvas) return
+      await drainTileBatchesToCanvas(liveCanvas, queue, () => activePaintEpochRef.current !== epoch)
+    })
+  }, [session.mode, session.sessionId, session.tilesRevision, session.tileQueue, session.pendingTiles, session.width, session.height])
 
   // Debounced ResizeObserver sync for Tier 2A viewport resizing.
   useEffect(() => {
@@ -228,6 +342,8 @@ export default function RemoteWinFormsModal({
   }, [session.mode, session.status, session.sessionId, session.width, session.height, onResize])
 
   const close = useCallback(() => {
+    setClipboardDraft('')
+    setClipboardStatus('')
     onClose()
     returnFocusTo(returnFocus)
   }, [onClose, returnFocus])
@@ -362,6 +478,8 @@ export default function RemoteWinFormsModal({
     if (event.key === 'Tab') return
     event.preventDefault()
     event.stopPropagation()
+    // M3: Printable keys were dispatched via `textInput` (WM_CHAR) on keyDown; suppress unmatched keyUp.
+    if (event.key.length === 1 && !event.ctrlKey && !event.altKey && !event.metaKey) return
     void onSendInput({
       sessionId: session.sessionId,
       kind: 'keyUp',
@@ -405,7 +523,6 @@ export default function RemoteWinFormsModal({
     }
   }
 
-  const isActive = session.status === 'connecting' || session.status === 'streaming' || session.status === 'remoteapp-waiting'
   const statusPillClass = session.status === 'streaming' || session.status === 'completed'
     ? 'is-ok'
     : session.status === 'locked' || session.status === 'error'
@@ -602,6 +719,7 @@ export default function RemoteWinFormsModal({
         </span>}
         trailing={<>
           {isActive && <button
+            ref={cancelBtnRef}
             type="button"
             className="ui-button"
             data-control-variant="secondary"
@@ -612,6 +730,7 @@ export default function RemoteWinFormsModal({
             <span>{cancelling ? 'Cancelling…' : 'Cancel Session'}</span>
           </button>}
           {!isActive && <button
+            ref={doneBtnRef}
             type="button"
             className="ui-button primary"
             data-testid="ssis-rwf-close-btn"

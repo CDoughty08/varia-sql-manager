@@ -300,6 +300,7 @@ async function http2JsonRequest<T>(
     req.on('data', (chunk: Buffer) => {
       totalBytes += chunk.byteLength
       if (totalBytes > maxRespBytes) {
+        if (sensitive) chunk.fill(0)
         finish(new Error('Remote host JSON response exceeded maximum allowed size.'))
         return
       }
