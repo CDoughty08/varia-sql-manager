@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest'
 const root = join(__dirname, '..', 'backend', 'Varia.Backend')
 const helperFile = 'DatabaseSwitch.cs'
 const changeDatabaseCall = /\bChangeDatabase(Async)?\b/g
-const clientUseSql = /"USE\s*\["\s*\+|\$@?"USE\s*\[\{/g
+const clientUseSql = /(?:\$@|@\$|\$)"USE\s*\[\{|"USE\s*\[\{\d+\}|"USE\s*\["\s*\+|\b(?:Concat|Append|AppendLine)\s*\(\s*"USE\s*\["/g
 
 function sources(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
@@ -62,10 +62,14 @@ describe('database switch helper invariant', () => {
       '    async Task Bad(SqlConnection c) {',
       '        await c.ChangeDatabaseAsync("db", token);',
       '        var sql = "USE [" + db + "]";',
+      '        var verbatim = @$"USE [{db}]";',
+      '        var concat = string.Concat("USE [", db, "]");',
+      '        var formatted = string.Format("USE [{0}]", db);',
+      '        if (batch.StartsWith("USE [", StringComparison.Ordinal)) return;',
       '    }',
       '}'
     ].join('\n')
     expect(matches('Demo.cs', sample, changeDatabaseCall)).toEqual(['Demo.cs:4'])
-    expect(matches('Demo.cs', sample, clientUseSql)).toEqual(['Demo.cs:5'])
+    expect(matches('Demo.cs', sample, clientUseSql)).toEqual(['Demo.cs:5', 'Demo.cs:6', 'Demo.cs:7', 'Demo.cs:8'])
   })
 })

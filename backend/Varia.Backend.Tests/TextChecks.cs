@@ -541,7 +541,8 @@ internal static class TextChecks
             check(cancelPages == 1 && probeSet.HasPacked && probeSet.Leases == 0 && probeStore.UsedBytes == tightUsedBefore,
                 "mid-gather cancellation on a scattered packed view stops cleanly and releases lease and working memory");
 
-            // 5. Mixed types (NULL, read-error NULL, binary, truncated text, float ExactValue) through BlockGather match raw pages byte-for-byte.
+            // 5. Mixed types (NULL, read-error NULL, binary, truncated text, float ExactValue, and >1 MiB outlier rows
+            // exercising BlockGather.EmitRow's slotSlab < 0 fallback) through BlockGather match raw pages byte-for-byte.
             const int mixedRows = 20_000;
             ResultColumn[] mixedCols = [new("id", "int", "text", Nullable: false), new("f", "float", "text"), new("txt", "nvarchar(200)", "text"), new("bin", "varbinary(128)", "binary")];
             WireKind[] mixedWires = [WireKind.Text, WireKind.Text, WireKind.Text, WireKind.Binary];
@@ -551,6 +552,8 @@ internal static class TextChecks
             var binPayload = new byte[96];
             for (var b = 0; b < binPayload.Length; b++) binPayload[b] = (byte)(b * 7 + 3);
             var pad = new string('p', 900);
+            // Larger than GatherSlabBytes (1 MiB) so WriteToArena leaves slotSlab[slot] == -1 and EmitRow reads the base page directly.
+            var outlierPad = new string('q', (1 << 20) + 1024);
             for (var r = 0; r < mixedRows; r++)
             {
                 mixedSet.CountRow();
@@ -559,7 +562,7 @@ internal static class TextChecks
                 if (r % 11 == 0) b.AppendNull();
                 else if (r % 13 == 0) b.AppendNull(error: true);
                 else b.AppendFloat(r % 2 == 0 ? 1.0 : BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(1.0) + 1));
-                b.AppendText(pad + r, truncated: r % 7 == 0);
+                b.AppendText((r % 5_000 == 0 ? outlierPad : pad) + r, truncated: r % 7 == 0);
                 if (r % 5 == 0) b.AppendNull(); else b.AppendBinary(binPayload, truncated: r % 9 == 0);
                 mixedSet.TryCommitRow();
             }
@@ -579,7 +582,27 @@ internal static class TextChecks
                     && rawMixedPages[p].Lengths.Exacts.SequenceEqual(packedMixedPages[p].Lengths.Exacts);
             }
             check(exactMatch && mixedSet.HasPacked && mixedSet.SealedSnapshot().Length > ViewPages.UnpackTogether,
-                $"BlockGather preserves exact page bodies and float ExactValue sidecars across {mixedSet.SealedSnapshot().Length} packed pages");
+                $"BlockGather preserves exact page bodies, float ExactValue sidecars and >1 MiB outlier rows across {mixedSet.SealedSnapshot().Length} packed pages");
+
+            // 6. Step-down to MinGatherBlockBytes: when maxOutputBytes is between 2 MiB and 8 MiB (e.g. 3 MiB) and
+            // free working memory is too small for the initial target (~2.4 MiB) but fits the 2 MiB floor (~1.22 MiB),
+            // BlockGather steps down cleanly instead of giving up, and large maxOutputBytes never overflows UnpackNeed * 2.
+            var stepUsedBefore = mixedStore.UsedBytes - mixedStore.PackingSnapshot().CacheBytes;
+            mixedStore.Resize(mixedStore.UsedBytes + 1_800_000, mixedStore.UsedBytes + 1_800_000);
+            unpackedBefore = mixedStore.PackingSnapshot().PagesUnpacked;
+            var steppedPages = ViewPages.Stored(mixedView, 0, mixedRows, endOnRelease: false, allowUnpackAll: false, maxOutputBytes: 3_000_000).ToList();
+            var steppedUnpacked = mixedStore.PackingSnapshot().PagesUnpacked - unpackedBefore;
+            var steppedMatch = steppedPages.Count == rawMixedPages.Count
+                && steppedPages.Zip(rawMixedPages, (a, b) => a.FirstRow == b.FirstRow && a.Rows == b.Rows && a.Body().AsSpan().SequenceEqual(b.Body())).All(ok => ok);
+            var stepUsedAfter = mixedStore.UsedBytes - mixedStore.PackingSnapshot().CacheBytes;
+            check(steppedMatch && mixedSet.HasPacked && steppedUnpacked <= 40L * mixedSet.SealedSnapshot().Length && stepUsedAfter == stepUsedBefore,
+                $"BlockGather steps down to MinGatherBlockBytes when memory is tight ({steppedUnpacked} unpacks across {mixedSet.SealedSnapshot().Length} pages, match={steppedMatch}, used={stepUsedAfter}/{stepUsedBefore})");
+            // Large maxOutputBytes (long.MaxValue) must not overflow the 2x budget check when TryUnpackAll is allowed.
+            mixedStore.Resize(1L << 30, 1L << 29);
+            var maxPages = ViewPages.Stored(mixedView, 0, mixedRows, endOnRelease: false, allowUnpackAll: true, maxOutputBytes: long.MaxValue).ToList();
+            mixedStore.Release(mixedSet.ResultId);
+            check(!mixedSet.HasPacked && maxPages.Count == rawMixedPages.Count && mixedStore.UsedBytes == 0,
+                "scattered ViewPages.Stored() with long.MaxValue maxOutputBytes does not overflow and unpacks whole cleanly");
         }
         finally { try { folder.Delete(true); } catch (IOException) { } }
     }

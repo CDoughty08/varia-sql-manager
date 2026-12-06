@@ -1,6 +1,7 @@
 // The output pane's sentences: the status line, the live region at completion, and byte and row counts.
-import type { MessageEntry, QueryStatus } from '../../../shared/contracts'
+import type { MessageEntry, QueryStatus, ResultColumn } from '../../../shared/contracts'
 import { processedFact } from '../../../shared/bigquery/cost'
+import { limits as wire } from '../../../shared/ipc/wire/protocol'
 
 /** Counts in en-US grouping, as SSMS shows them. */
 export const formatCount = (value: number): string => Math.max(0, Math.floor(value)).toLocaleString('en-US')
@@ -125,3 +126,24 @@ export function messagesSummary(messages: readonly MessageEntry[]): { readonly c
 /** A result's rows as panels count them: a windowed BigQuery result stores none here, so it counts the rows its grid can read. */
 export const resultRows = (snapshot: { residence?: string; rowsStored: number; rowsAvailable: number }): number =>
   snapshot.residence === 'remote' ? snapshot.rowsAvailable : snapshot.rowsStored
+
+/** Per-cell storage caps active for a query execution (defaults match `wire.cell`). */
+export interface CellCapLimits {
+  readonly text: number
+  readonly document: number
+  readonly binary: number
+}
+
+/** Formats the truncation cap label shown in cell tooltips, Cell Preview banners and Open Value notices. */
+export function truncationLimitFor(column: Pick<ResultColumn, 'wire' | 'role'> | undefined, caps?: CellCapLimits): string {
+  const text = caps?.text ?? wire.cell.text
+  const document = caps?.document ?? wire.cell.document
+  const binary = caps?.binary ?? wire.cell.binary
+  if (column?.wire === 'binary') return `${formatCount(binary)} ${plural(binary, 'byte')}`
+  if (column?.role === 'plan') {
+    const cap = Math.max(wire.cell.document, document)
+    return `${formatCount(cap)} ${plural(cap, 'character')}`
+  }
+  if (column?.role === 'xml' || column?.role === 'json') return `${formatCount(document)} ${plural(document, 'character')}`
+  return `${formatCount(text)} ${plural(text, 'character')}`
+}

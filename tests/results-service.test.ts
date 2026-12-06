@@ -4,6 +4,7 @@ import type { ResultHandle, ResultView } from '../src/renderer/src/results/Resul
 import type { DocumentService } from '../src/renderer/src/services/documents'
 import { EventBus } from '../src/renderer/src/core/events'
 import { entryName, expiredRefusal, filterLabel, filteredColumns, fitsFreeMemory, kindLabel, ResultsService, resultLimits, transposedView } from '../src/renderer/src/results/ResultsService'
+import { truncationLimitFor } from '../src/renderer/src/results/status'
 import { limits } from '../src/shared/ipc/wire/protocol'
 import { overlappingSelectionMessage, select, selectAll } from '../src/renderer/src/grid/selection'
 import { openEnd } from '../src/renderer/src/grid/constants'
@@ -2815,6 +2816,57 @@ describe('drawn-view openValue pinning and O(1) setKeys lookup', () => {
     expect(service.removeEntry('t1', pivotKey!)).toBe(true)
     // After dropping resultId 3, re-adding a pivot with resultId 3 succeeds cleanly.
     expect(service.addSet('t1', pivot2, 'Pivot 3', ['1:1'])).toBeDefined()
+    service.dispose()
+  })
+
+  it('formats per-run cell truncation caps and reports them from openValue', async () => {
+    expect(truncationLimitFor({ wire: 'text' })).toBe('65,535 characters')
+    expect(truncationLimitFor({ wire: 'text', role: 'xml' })).toBe('2,097,152 characters')
+    expect(truncationLimitFor({ wire: 'text', role: 'json' })).toBe('2,097,152 characters')
+    expect(truncationLimitFor({ wire: 'text', role: 'plan' })).toBe('2,097,152 characters')
+    expect(truncationLimitFor({ wire: 'binary' })).toBe('32,766 bytes')
+
+    const lowered = { text: 1, document: 500_000, binary: 1 }
+    expect(truncationLimitFor({ wire: 'text' }, lowered)).toBe('1 character')
+    expect(truncationLimitFor({ wire: 'text', role: 'xml' }, lowered)).toBe('500,000 characters')
+    expect(truncationLimitFor({ wire: 'text', role: 'plan' }, lowered)).toBe('2,097,152 characters')
+    expect(truncationLimitFor({ wire: 'binary' }, lowered)).toBe('1 byte')
+
+    const raised = { text: 200_000, document: 3_000_000, binary: 512_000 }
+    expect(truncationLimitFor({ wire: 'text', role: 'plan' }, raised)).toBe('3,000,000 characters')
+    expect(truncationLimitFor({ wire: 'binary' }, raised)).toBe('512,000 bytes')
+
+    const { service, client, flush, documents, tab } = fixture()
+    service.begin('t1', 'q1', undefined, { cellCaps: { text: 120_000, document: 500_000, binary: 64_000 } })
+    expect(tab().cellCaps).toEqual({ text: 120_000, document: 500_000, binary: 64_000 })
+    const desc = descriptor(1, {
+      index: 0,
+      columns: [
+        { name: 'doc', dataType: 'xml', wire: 'text', role: 'xml', nullable: true },
+        { name: 'plan', dataType: 'nvarchar(max)', wire: 'text', role: 'plan', nullable: true },
+        { name: 'txt', dataType: 'nvarchar(max)', wire: 'text', nullable: true }
+      ]
+    })
+    client.emit('q1', { type: 'resultSet.closed', descriptor: desc })
+    flush()
+    const key = keyAt(service, 't1', 0)
+    const handle = client.handle(1)!
+    handle.getCell.mockResolvedValueOnce({ text: '<a/>', isNull: false, truncated: true, error: false, formatted: false })
+    expect(await service.openValue('t1', key, 0, 0)).toEqual({
+      opened: true,
+      message: 'This XML value was truncated at 500,000 characters, so it opened unformatted.'
+    })
+    handle.getCell.mockResolvedValueOnce({ text: '<ShowPlanXML/>', isNull: false, truncated: true, error: false, formatted: false })
+    expect(await service.openValue('t1', key, 0, 1)).toEqual({
+      opened: true,
+      message: 'This execution plan value was truncated at 2,097,152 characters, so it opened unformatted.'
+    })
+    handle.getCell.mockResolvedValueOnce({ text: '{"a":1}', isNull: false, truncated: true, error: false, formatted: false })
+    expect(await service.openValue('t1', key, 0, 2, false, 'json')).toEqual({
+      opened: true,
+      message: 'This JSON value was truncated at 120,000 characters, so it opened unformatted.'
+    })
+    expect(documents.openText).toHaveBeenCalledTimes(3)
     service.dispose()
   })
 })

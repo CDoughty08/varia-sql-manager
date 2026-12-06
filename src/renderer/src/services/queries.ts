@@ -2,7 +2,7 @@ import { multiQueryTargetStatuses, type BigQuerySessionInfo, type ConnectionInfo
 import type { JobsWithoutTabReview, RestoredJob } from '../../../shared/bigquery/jobs'
 import type { BigQueryPreviewTarget } from '../../../shared/bigquery/objects'
 import { estimatedPlanCacheCharacters, type EstimatedPlanMode, type EstimatedPlanResult } from '../../../shared/estimated-plans'
-import type { ErrorCode } from '../../../shared/ipc/wire/protocol'
+import { limits as wire, type ErrorCode } from '../../../shared/ipc/wire/protocol'
 import type { ProviderId } from '../../../shared/providers'
 import { cancelNotesText, sessionCloseNoteText, sessionPromptLimits, type SessionAction, type SessionCloseNote, type SessionJob, type SessionLocationSwitch, type SessionPlanEntry } from '../../../shared/sessions'
 import { defaultSettings, type SettingsValues } from '../../../shared/settings/catalog'
@@ -11,6 +11,7 @@ import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import { applyMultiOutcomes, applyTargetStateEvent, initialMultiTargetStates, type MultiResultsSink, type MultiTargetIdentity, type MultiTargetLiveState } from '../results/multi-results-contract'
 import type { OutputViewName } from '../results/ResultsService'
+import type { CellCapLimits } from '../results/status'
 import { isQueryDocument, runsFresh, type SessionNotice } from '../documents'
 import { DocumentService } from './documents'
 import { ClientStatisticsService } from '../statistics/ClientStatisticsService'
@@ -905,10 +906,16 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       ...hasBigQuery ? { residence: settings['queryResults.bigQuery.residence'], windowCacheMiB: settings['queryResults.bigQuery.windowCacheMiB'] } : {}
     }
 
+    const cellCaps = customCellCaps(
+      settings['queryResults.grid.maxTextChars'],
+      settings['queryResults.grid.maxDocumentChars'],
+      settings['queryResults.grid.maxBinaryBytes']
+    )
     let multiSummary: QueryMultiResult | undefined, error: string | undefined, code: ErrorCode | undefined
     try {
       this.results.begin(tabId, queryId, undefined, {
         discard: discardResults,
+        ...cellCaps ? { cellCaps } : {},
         multi: { mode: request.mode, targets: identities },
         onTargetState: event => {
           const current = this.getSnapshot()[tabId]
@@ -1064,14 +1071,15 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
     if (sqlServerOnly.includeClientStatistics) this.statistics.begin(tabId, queryId, connection.id, document.database, !!(document.includeActualPlan || document.includeLivePlan), connection.server, !!document.includeLivePlan)
     let summary: QueryResult | undefined, error: string | undefined, code: ErrorCode | undefined
     try {
-      // The options are read once, so the Results view's discard notice describes what this run was asked.
+      // The options are read once, so the Results view's discard notice and cell-cap labels describe what this run was asked.
       const options = this.executionOptions(connection)
+      const cellCaps = customCellCaps(options.maxTextChars, options.maxDocumentChars, options.maxBinaryBytes)
       // The run's events are followed before the script is sent, so no early result set is missed.
       this.results.begin(tabId, queryId, ({ spid, login }) => {
         const state = this.getSnapshot()[tabId]
         if (state?.running?.queryId === queryId && this.documents.get(tabId)?.connectionId === connection.id && this.connected(tabId))
           this.update(tabId, { ...state, session: { connectionId: connection.id, spid, login } })
-      }, { discard: options.discardResults === true, ...bigQuery ? { onJob: (job: Extract<QueryEvent, { type: 'query.job' }>) => {
+      }, { discard: options.discardResults === true, ...cellCaps ? { cellCaps } : {}, ...bigQuery ? { onJob: (job: Extract<QueryEvent, { type: 'query.job' }>) => {
         const state = this.getSnapshot()[tabId]
         if (state?.running?.queryId === queryId && !state.running.jobId) this.update(tabId, { ...state, running: { ...state.running, jobId: job.jobId } })
         reported.set(job.jobId, { jobId: job.jobId, project: job.project, ...job.location ? { location: job.location } : {}, state: job.state, transaction: job.transaction, createdAt: reported.get(job.jobId)?.createdAt ?? this.now() }) } } : {} })
@@ -1392,4 +1400,10 @@ export class QueryService extends SnapshotStore<QuerySnapshot> implements Dispos
       throw new Error('A cancelled query has not reported completion. Its outcome may be unknown; no tabs were closed. Review its state before trying again.')
   }
   dispose(): void { this.disposed = true; for (const gated of this.gated.values()) gated.stop.abort(); this.gated.clear(); this.subscription.dispose(); this.statistics.dispose(); this.sources.clear(); this.executionVersions.clear(); this.clearListeners(); this.publish({}) }
+}
+
+/** Captures non-default per-cell storage caps for a run so truncation labels reflect the run's actual limits. */
+function customCellCaps(text: number, document: number, binary: number): CellCapLimits | undefined {
+  if (text === wire.cell.text && document === wire.cell.document && binary === wire.cell.binary) return undefined
+  return { text, document, binary }
 }

@@ -2356,7 +2356,7 @@ internal static class ViewPages
             var cap = maxOutputBytes is { } limit ? Math.Clamp(limit, MinGatherBlockBytes, GatherBlockBytes) : GatherBlockBytes;
             // Reserve both slab arena and index arrays (28 bytes per slot) from the query's working-memory budget,
             // stepping down when memory is tight so Copy/Save stays bounded and falls back cleanly if refused.
-            for (var target = cap; target >= MinGatherBlockBytes; target /= 4)
+            for (var target = cap; target >= MinGatherBlockBytes; target = target == MinGatherBlockBytes ? 0 : Math.Max(MinGatherBlockBytes, target / 4))
             {
                 var slots = (int)Math.Min(MaxGatherRows, Math.Max(256, target / 256));
                 var meta = 28L * slots;
@@ -2545,7 +2545,7 @@ internal static class ViewPages
             {
                 var rowCount = end - firstRow;
                 if (allowUnpackAll && rowCount >= Math.Max(UnpackTogether * 2, packedPages)
-                    && (maxOutputBytes is null || set.UnpackNeed() <= maxOutputBytes.Value * 2)
+                    && (maxOutputBytes is null || maxOutputBytes.Value >= long.MaxValue / 2 || set.UnpackNeed() <= maxOutputBytes.Value * 2)
                     && set.TryUnpackAll(token))
                 {
                     pages = set.SealedSnapshot();

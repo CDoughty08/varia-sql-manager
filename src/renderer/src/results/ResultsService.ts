@@ -14,7 +14,7 @@ import type { DocumentService, TextDocument } from '../services/documents'
 import type { DistinctList, ResultClient, ResultHandle, ResultView } from './ResultClient'
 import type { ResultKey } from './worker-protocol'
 import { sortKindOf } from '../../../shared/results/sort-kind'
-import { completionSentence, formatCount, plural } from './status'
+import { completionSentence, formatCount, plural, truncationLimitFor, type CellCapLimits } from './status'
 import { columnFilterKind, conditionFilter, conditionKind, sameFilterFamily, type ColumnCondition } from './column-filter'
 import { retainedPlanLimits, type RetainedPlansService, type SnapshotSource } from '../plans/RetainedPlansService'
 import { orderPlanEntries } from '../plans/sources'
@@ -362,6 +362,8 @@ export interface TabResults {
   /** The run was made with Discard results after execution on: its sets were read and none kept (plans are), so the
    *  Results view says so in place of grids, whatever the setting is now. */
   readonly discard?: true
+  /** Non-default per-cell storage caps active for this run (undefined when every cap matched the wire defaults). */
+  readonly cellCaps?: CellCapLimits
   /** A view made only to show Messages lines written outside any execution (`addMessage`): no run summary is drawn. */
   readonly messagesOnly?: true
   /** Windowed BigQuery results loading into memory, by entry key, and whether Stop was asked. */
@@ -499,6 +501,7 @@ interface Run {
   /** Its last entry was closed by `removeEntry`. */
   emptied: boolean
   readonly discard: boolean
+  readonly cellCaps?: CellCapLimits
   /** Lines written outside the execution (`addMessage`), after its own; the summary does not replace them. */
   notes: MessageEntry[]
   messagesOnly?: true
@@ -755,7 +758,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       tabId, bare: o.bare === true, slots: new Map(), selected: new Set(), ...refocus === undefined || multi ? {} : { refocus },
       queryId, startedAt: this.now(), status: 'running', sets: [], planSets: [], setKeys: new Map(), entries: new Map(), numbered: 0, compared: 0, setsPublished: false, rowsRead: new Map(), messages: [], notices: [], messagesTruncated: false,
       completedBatches: 0, totalBatches: 0, view: multi ? 'results' : 'messages', manualView: false, strip: this.stripChoices.get(tabId) === true, stripManual: false,
-      settled: new Map(), settledPublished: false, jobs: this.savesOf(tabId), announcement: '', announced: 0, jobNotice: '', sorts: new Map(), sorting: new Map(), held: new Map(), emptied: false, discard: o.discard === true, notes: [], loads: new Map(),
+      settled: new Map(), settledPublished: false, jobs: this.savesOf(tabId), announcement: '', announced: 0, jobNotice: '', sorts: new Map(), sorting: new Map(), held: new Map(), emptied: false, discard: o.discard === true, ...o.cellCaps ? { cellCaps: o.cellCaps } : {}, notes: [], loads: new Map(),
       ...multi ? { multi } : {}, activeSummary: !!multi, rolledBackIds: new Map(), staleCombined: new Set(), baseCombineWarnings: [], combineWarnings: new Map(), combinedCounts: new Map(), combining: new Map()
     }
     run.subscription = this.client.onQueryEvent(queryId, event => {
@@ -2078,7 +2081,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       const base = spec.base ?? valueBase(info, spec.kind), number = (this.valueNumbers.get(base + spec.extension) ?? 0) + 1
       this.valueNumbers.set(base + spec.extension, number)
       this.documents.openText({ name: `${base}${number}${spec.extension}`, text: value.text, kind: spec.kind })
-      const limit = info.wire === 'binary' ? '32,766 bytes' : info.role === 'xml' || info.role === 'json' || info.role === 'plan' ? '2,097,152 characters' : '65,535 characters'
+      const limit = truncationLimitFor(info, run?.cellCaps)
       return { opened: true, ...value.truncated ? { message: `This ${kindInfo[spec.kind].value} value was truncated at ${limit}, so it opened unformatted.` } : {} }
     } catch (error) {
       // Its result was closed while the value was read: that is not a failure to report.
@@ -3309,7 +3312,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       messagesTruncated: run.messagesTruncated, rowsRead: this.totalRows(run), completedBatches: run.completedBatches, totalBatches: run.totalBatches,
       ...run.summary ? { summary: run.summary } : {}, ...run.error ? { error: run.error } : {}, view: run.view, manualView: run.manualView, strip: run.strip, stripChosen: run.stripManual, settled: run.settled,
       ...run.endedAt !== undefined ? { endedAt: run.endedAt } : {}, ...run.closedFrom ? { closedFrom: run.closedFrom } : {}, jobs: run.jobs, announcement: run.announcement, announced: run.announced,
-      jobNotice: run.jobNotice, sorts: run.sorts, numbered: run.numbered, ...run.emptied ? { emptied: true as const } : {}, ...run.discard ? { discard: true as const } : {},
+      jobNotice: run.jobNotice, sorts: run.sorts, numbered: run.numbered, ...run.emptied ? { emptied: true as const } : {}, ...run.discard ? { discard: true as const } : {}, ...run.cellCaps ? { cellCaps: run.cellCaps } : {},
       ...run.messagesOnly ? { messagesOnly: true as const } : {}, ...run.loads.size ? { loads: run.loads } : {},
       ...run.multi ? { multi: run.multi } : {}, ...run.multiSummary ? { multiSummary: run.multiSummary } : {},
       ...run.activeSummary && hasMultiSummary(run) ? { activeSummary: true as const } : {},
