@@ -711,20 +711,31 @@ export default function MultiTargetPopover({ tabId, variant = 'bar', onActivate,
   }
 
   const renderSection = (provider: ProviderId, heading: string, sectionRows: readonly PopoverRow[], allSectionRows: readonly PopoverRow[]) => {
-    const filtered = filter.trim().length > 0
-    const shownActive = sectionRows.filter(row => row.enabled || row.detached).length
-    const totalActive = allSectionRows.filter(row => row.enabled || row.detached).length
+    const filtered = normalizedFilter.length > 0
+    const shownEnabled = sectionRows.filter(row => row.enabled).length
+    const totalEnabled = allSectionRows.filter(row => row.enabled).length
+    const shownDetached = sectionRows.filter(row => row.detached).length
     const totalDetached = allSectionRows.filter(row => row.detached).length
-    const hiddenActive = totalActive - shownActive
+    const shownActive = shownEnabled + shownDetached
+    const totalActive = totalEnabled + totalDetached
+    const hiddenEnabled = totalEnabled - shownEnabled
+    const hiddenDetached = totalDetached - shownDetached
     const isBigQuery = provider === 'bigquery'
     const baseSummary = `${totalActive} of ${allSectionRows.length} selected`
     const details: string[] = []
     if (filtered) details.push(`${shownActive} shown`)
     if (totalDetached > 0) details.push(`${totalDetached} detached`)
     const summaryText = details.length > 0 ? `${baseSummary} (${details.join(', ')})` : baseSummary
-    const summaryTitle = hiddenActive > 0
-      ? `${hiddenActive} selected ${hiddenActive === 1 ? 'target is' : 'targets are'} hidden by the current filter and will still execute.`
-      : undefined
+    const titleParts: string[] = []
+    if (hiddenEnabled > 0) {
+      const noun = hiddenEnabled === 1 ? 'selected target is' : 'selected targets are'
+      titleParts.push(`${hiddenEnabled} ${noun} hidden by the current filter and will still execute.`)
+    }
+    if (hiddenDetached > 0) {
+      const noun = hiddenDetached === 1 ? 'detached target is' : 'detached targets are'
+      titleParts.push(`${hiddenDetached} ${noun} hidden by the current filter.`)
+    }
+    const summaryTitle = titleParts.length > 0 ? titleParts.join(' ') : undefined
     return <div className="multi-target-section" key={provider} data-provider={provider}>
       <div className="multi-target-section-head">
         <Icon name={isBigQuery ? 'bigquery' : 'server'} />

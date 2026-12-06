@@ -2405,7 +2405,7 @@ describe('Round 6 Editor Surfaces regressions', () => {
     expect(documents.get(tab.id)!.multiTargets!.map(t => t.database)).toEqual(['SalesDB', 'SalesDB'])
   })
 
-  it('M10: reports total selected targets vs shown targets in MultiTargetPopover when filter hides selected rows', async () => {
+  it('M10: reports total selected targets vs shown targets in MultiTargetPopover and distinguishes hidden enabled vs detached targets', async () => {
     const { connections, documents, databaseList, mount } = uiFixture()
     const dbMap = new Map<string, readonly DatabaseInfo[]>()
     const names = ['Prod-East', 'Prod-West', 'Staging-1', 'Dev-1', 'Dev-2', 'QA-1', 'QA-2', 'Archive-1', 'Archive-2']
@@ -2417,12 +2417,14 @@ describe('Round 6 Editor Surfaces regressions', () => {
     vi.spyOn(databaseList, 'getSnapshot').mockReturnValue(dbMap)
     vi.spyOn(databaseList, 'reload').mockResolvedValue()
 
+    const detachedTargetId = connections.get('sql-3')!.targetId!
     const tab = documents.openMultiQuery({
       mode: 'same',
       targets: [
         { connectionId: 'sql-1', provider: 'sqlserver', database: 'master', enabled: true },
         { connectionId: 'sql-2', provider: 'sqlserver', database: 'master', enabled: true },
-        { connectionId: 'sql-3', provider: 'sqlserver', database: 'master', enabled: true }
+        // Detached: matches sql-3 by targetId, without an attached live connectionId.
+        { targetId: detachedTargetId, provider: 'sqlserver', database: 'master', enabled: true, attachWanted: false }
       ]
     })
 
@@ -2432,27 +2434,32 @@ describe('Round 6 Editor Surfaces regressions', () => {
     const dialog = document.body.querySelector<HTMLElement>('.multi-target-popover')!
     const countEl = () => dialog.querySelector<HTMLElement>('.multi-target-section-count')!
     const filterInput = dialog.querySelector<HTMLInputElement>('.multi-target-filter-input')!
+    const setFilterText = async (value: string) => {
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+        setter.call(filterInput, value)
+        filterInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
 
     // Unfiltered: exact total count without "(X shown)".
-    expect(countEl().textContent).toBe('3 of 9 selected')
+    expect(countEl().textContent).toBe('3 of 9 selected (1 detached)')
     expect(countEl().title).toBe('')
 
-    // Filter to "Dev": 0 shown selected, but all 3 off-filter selected targets are still reported with warning tooltip.
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-      setter.call(filterInput, 'Dev')
-      filterInput.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-    expect(countEl().textContent).toBe('3 of 9 selected (0 shown)')
-    expect(countEl().title).toContain('3 selected targets are hidden by the current filter')
+    // Filter to "Prod": both enabled targets shown, only the detached target is hidden (must not claim it "will still execute").
+    await setFilterText('Prod')
+    expect(countEl().textContent).toBe('3 of 9 selected (2 shown, 1 detached)')
+    expect(countEl().title).toBe('1 detached target is hidden by the current filter.')
+    expect(countEl().title).not.toContain('will still execute')
 
-    // Filter to "Prod-East": 1 shown selected out of 3 total selected (2 hidden).
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-      setter.call(filterInput, 'Prod-East')
-      filterInput.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-    expect(countEl().textContent).toBe('3 of 9 selected (1 shown)')
-    expect(countEl().title).toContain('2 selected targets are hidden by the current filter')
+    // Filter to "Dev": 0 shown, 2 enabled + 1 detached hidden -> both described accurately.
+    await setFilterText('Dev')
+    expect(countEl().textContent).toBe('3 of 9 selected (0 shown, 1 detached)')
+    expect(countEl().title).toBe('2 selected targets are hidden by the current filter and will still execute. 1 detached target is hidden by the current filter.')
+
+    // Filter to "Staging-1": detached target shown, 2 enabled targets hidden -> only enabled targets mention execution.
+    await setFilterText('Staging-1')
+    expect(countEl().textContent).toBe('3 of 9 selected (1 shown, 1 detached)')
+    expect(countEl().title).toBe('2 selected targets are hidden by the current filter and will still execute.')
   })
 })
