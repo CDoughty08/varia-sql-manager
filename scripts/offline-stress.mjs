@@ -16,6 +16,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
 import { resolve } from 'node:path'
+import { parseDirectoryBuildProps } from '../build/backend-tfm.cjs'
 
 const args = process.argv.slice(2)
 const option = (name, fallback) => { const index = args.indexOf(name); return index >= 0 ? Number(args[index + 1]) : fallback }
@@ -23,7 +24,8 @@ const cpus = Math.min(option('--cpus', 3), availableParallelism()), copies = opt
 const deadline = option('--deadline', 1500) * 1000
 const block = /offlineSuites =([\s\S]*?)\];/.exec(readFileSync('backend/Varia.Backend.Tests/Program.cs', 'utf8'))?.[1] ?? ''
 const suites = [...block.matchAll(/\("([\w.]+)", /g)].map(match => match[1])
-const dll = resolve('backend/Varia.Backend.Tests/bin/Release/net11.0/Varia.Backend.Tests.dll')
+const netTfm = parseDirectoryBuildProps()?.netTfm ?? 'net11.0'
+const dll = resolve(`backend/Varia.Backend.Tests/bin/Release/${netTfm}/Varia.Backend.Tests.dll`)
 if (!existsSync(dll)) { console.error('Build the Release checks first: npm run backend:test'); process.exit(2) }
 
 const taskset = process.platform === 'linux' && spawnSync('taskset', ['--version']).status === 0

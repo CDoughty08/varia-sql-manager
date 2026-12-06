@@ -39,12 +39,20 @@ export const anyPopoutWindowName = (name: string): boolean => popoutWindowName.t
  * window (`src/main/popout-windows.ts`).
  */
 export const dialogWindowKinds = {
-  options: { title: 'Options', width: 960, height: 700, minWidth: 640, minHeight: 440, resizable: true },
-  about: { title: 'About Varia SQL Manager', width: 520, height: 460, minWidth: 420, minHeight: 320, resizable: false },
-  connect: { title: 'Connect', width: 900, height: 730, minWidth: 640, minHeight: 480, resizable: true }
-} as const satisfies Record<string, { readonly title: string; readonly width: number; readonly height: number; readonly minWidth: number; readonly minHeight: number; readonly resizable: boolean }>
+  options: { title: 'Options', width: 960, height: 700, minWidth: 640, minHeight: 440, resizable: true, maximizable: false },
+  about: { title: 'About Varia SQL Manager', width: 520, height: 460, minWidth: 420, minHeight: 320, resizable: false, maximizable: false },
+  connect: { title: 'Connect', width: 900, height: 730, minWidth: 640, minHeight: 480, resizable: true, maximizable: false },
+  ssisEditor: { title: 'SSIS Editor', width: 1060, height: 760, minWidth: 720, minHeight: 520, resizable: true, maximizable: true },
+  ssisExpression: { title: 'SSIS Expression Editor', width: 960, height: 700, minWidth: 680, minHeight: 500, resizable: true, maximizable: true },
+  ssisConnection: { title: 'Connection Manager', width: 760, height: 680, minWidth: 580, minHeight: 480, resizable: true, maximizable: true },
+  ssisNewProject: { title: 'New SSIS Project', width: 640, height: 540, minWidth: 520, minHeight: 440, resizable: true, maximizable: false },
+  ssisVault: { title: 'Saved SSIS Project Passwords', width: 640, height: 480, minWidth: 480, minHeight: 380, resizable: true, maximizable: false },
+  ssisUnlock: { title: 'Unlock Encrypted SSIS Project', width: 520, height: 340, minWidth: 440, minHeight: 300, resizable: false, maximizable: false },
+  ssisDeploy: { title: 'Deploy SSIS Project', width: 820, height: 640, minWidth: 620, minHeight: 460, resizable: true, maximizable: true },
+  ssisImport: { title: 'Import SSIS Project', width: 820, height: 640, minWidth: 620, minHeight: 460, resizable: true, maximizable: true }
+} as const satisfies Record<string, { readonly title: string; readonly width: number; readonly height: number; readonly minWidth: number; readonly minHeight: number; readonly resizable: boolean; readonly maximizable: boolean }>
 export type DialogWindowKind = keyof typeof dialogWindowKinds
-export const dialogWindowName = /^varia-dialog-(options|about|connect)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+export const dialogWindowName = /^varia-dialog-(options|about|connect|ssisEditor|ssisExpression|ssisConnection|ssisNewProject|ssisVault|ssisUnlock|ssisDeploy|ssisImport)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 /** The kind a dialog window's name says, or undefined when it is not one. */
 export const dialogWindowKind = (name: string): DialogWindowKind | undefined => dialogWindowName.test(name) ? name.split('-')[2] as DialogWindowKind : undefined
 export const dialogLimits = {

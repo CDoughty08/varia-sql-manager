@@ -1,7 +1,7 @@
 import { chromium, expect } from '@playwright/test'
 import { spawn, spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { existsSync, mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -14,6 +14,7 @@ import { xvfbArgs } from './fixtures/xvfb.mjs'
 import { asarProblems, isReadyToRun, packagedIconProblems, readAsar, readyToRunAssemblies } from './packaged-contents.mjs'
 
 const { fuseMismatches, fuseTarget } = createRequire(import.meta.url)('../build/fuses.cjs')
+const { parseDirectoryBuildProps } = createRequire(import.meta.url)('../build/backend-tfm.cjs')
 const executablePath = process.env.VARIA_PACKAGED_EXECUTABLE
 if (!executablePath) throw new Error('VARIA_PACKAGED_EXECUTABLE must name the packaged application executable.')
 const executable = resolve(executablePath)
@@ -38,10 +39,32 @@ if (!appImage) {
   if (problems.length) throw new Error(`Packaged app.asar: ${problems.join('; ')}`)
   const iconProblems = packagedIconProblems(resources, process.platform)
   if (iconProblems.length) throw new Error(`Packaged icon resources: ${iconProblems.join('; ')}`)
-  // The backend is published ReadyToRun, and SQL language services run 100% in-process with zero bundled STS files.
+  // The backend is published ReadyToRun, while the lazy C# script language host stays IL-only beside it.
   const interpreted = readyToRunAssemblies.filter(name => !isReadyToRun(resolve(resources, 'backend', name)))
   if (interpreted.length) throw new Error(`Packaged backend assemblies are not ReadyToRun: ${interpreted.join(', ')}`)
+  const langHostExe = process.platform === 'win32' ? 'Varia.Ssis.ScriptLangHost.exe' : 'Varia.Ssis.ScriptLangHost'
+  if (!existsSync(resolve(resources, 'backend', langHostExe))) {
+    throw new Error(`Packaged application is missing resources/backend/${langHostExe}.`)
+  }
+  const langHostDll = resolve(resources, 'backend', 'Varia.Ssis.ScriptLangHost.dll')
+  if (!existsSync(langHostDll)) throw new Error('Packaged application is missing resources/backend/Varia.Ssis.ScriptLangHost.dll.')
+  if (isReadyToRun(langHostDll)) throw new Error('Packaged Varia.Ssis.ScriptLangHost.dll must remain IL-only (PublishReadyToRun=false).')
+  const sdkNupkgPath = resolve(resources, 'ssis-sdk', 'Varia.Ssis.ScriptSdk.nupkg')
+  if (!existsSync(sdkNupkgPath)) {
+    throw new Error('Packaged application is missing resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg.')
+  }
+  const sdkTfms = parseDirectoryBuildProps()
+  if (!sdkTfms) throw new Error('Could not parse <VariaScriptSdkTargetFramework> from backend/Directory.Build.props.')
+  if (!readFileSync(sdkNupkgPath).toString('latin1').includes(sdkTfms.scriptSdkLibEntry)) {
+    throw new Error(`Packaged resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg does not contain ${sdkTfms.scriptSdkLibEntry}.`)
+  }
+  if (!existsSync(resolve(resources, 'ssis-sdk', 'Varia.Ssis.ScriptProxyShim.dll'))) {
+    throw new Error('Packaged application is missing resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll.')
+  }
   if (existsSync(resolve(resources, 'sqltools-service'))) throw new Error('Packaged application must not bundle retired resources/sqltools-service files.')
+  if (process.platform === 'win32' && !existsSync(resolve(resources, 'ssis-host', 'Varia.SsisHost.exe'))) {
+    throw new Error('Packaged Windows application is missing resources/ssis-host/Varia.SsisHost.exe.')
+  }
 }
 
 // With --inspect fused off, Playwright's Electron launcher cannot attach to main; connect to Chromium's debugging port. A

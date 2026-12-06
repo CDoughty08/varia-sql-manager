@@ -107,6 +107,7 @@ interface Pending {
   readonly onEvent?: (event: unknown, bytes: number) => boolean | void
   /** Live subscriptions: EVENTs count against credit, one unacknowledged at a time (`initialCredit` all back). */
   readonly creditedEvents: boolean
+  readonly sensitiveResponse: boolean
   readonly initialCredit: number
   timer?: unknown
   granted: number
@@ -155,6 +156,7 @@ export class BackendConnection {
   private readonly parser: FrameParser
   private readonly pending = new Map<number, Pending>()
   private readonly abandoned = new Set<number>()
+  private readonly sensitiveResponseIds = new Set<number>()
   private readonly lossListeners: ((loss: Loss) => void)[] = []
   /** Frames written before HELLO completes wait here: nothing but HELLO is written until then. `id` marks a REQUEST. */
   private readonly queue: { frame: Uint8Array; sensitive: boolean; id?: number }[] = []
@@ -247,6 +249,7 @@ export class BackendConnection {
       return refuse('BACKEND_LOST', sentences.lost)
     }
     const sensitive = o.sensitive ?? policy.sensitive === true
+    const sensitiveResponse = policy.sensitiveResponse === true
     const creditedEvents = policy.creditedEvents === true
     const credit = o.credit === undefined ? (creditedEvents ? wire.live.initialCredit : undefined) : Math.min(wire.credit.max, Math.max(wire.credit.min, Math.floor(o.credit)))
     const envelope = credit === undefined ? { method, params } : { method, params, credit }
@@ -270,8 +273,9 @@ export class BackendConnection {
     let reject!: (error: BackendError) => void
     const done = new Promise<unknown>((onResolve, onReject) => { resolve = onResolve; reject = onReject })
     const drainMs = (policy.drainMs as ((value: unknown) => number) | undefined)?.(params) ?? 0
-    const pending: Pending = { id, method, drainMs, resolve, reject, stream: creditedEvents ? undefined : o.stream, onEvent: o.onEvent, creditedEvents, initialCredit: credit ?? 0, granted: credit ?? 0, received: 0, seq: 0 }
+    const pending: Pending = { id, method, drainMs, resolve, reject, stream: creditedEvents ? undefined : o.stream, onEvent: o.onEvent, creditedEvents, sensitiveResponse, initialCredit: credit ?? 0, granted: credit ?? 0, received: 0, seq: 0 }
     this.pending.set(id, pending)
+    if (sensitiveResponse) this.sensitiveResponseIds.add(id)
     const backstopMs = o.backstopMs ?? 0
     if (backstopMs > 0) pending.timer = this.clock.setTimeout(() => this.backstop(pending, backstopMs), backstopMs)
     this.write(frame, sensitive, id)
@@ -340,41 +344,48 @@ export class BackendConnection {
       if (event) this.onGlobalEvent?.(event.value, this.generation)
       return
     }
-    if (id === 0 || id >= this.nextId) return this.fatal(`${frameNames[frame.kind]} for unissued id ${id}`)
-    if (this.abandoned.has(id)) { this.lateFrames++; return }
     const pending = this.pending.get(id)
-    if (!pending || frame.oversize) return this.contained(pending)
-    if (frame.kind === FrameKind.DATA) {
-      if (!pending.stream || frame.arg !== pending.seq + 1 || pending.granted - pending.received <= 0) return this.contained(pending)
-      pending.seq = frame.arg
-      pending.received += frame.body.length
-      pending.stream.data(frame.arg, frame.body.buffer as ArrayBuffer)
-      return
-    }
-    // A live EVENT is accepted only while nothing is unacknowledged, and only up to the event limit; it then takes its
-    // length from the credit until the renderer has applied it.
-    if (frame.kind === FrameKind.EVENT && pending.creditedEvents) {
-      if (frame.body.length > wire.eventBody || pending.granted - pending.received < pending.initialCredit) return this.contained(pending)
-      pending.received += frame.body.length
-    }
-    const body = decoded(frame.body)
-    if (!body) return this.contained(pending)
-    if (frame.kind === FrameKind.EVENT) {
-      if (pending.onEvent?.(body.value, frame.body.length) === false) this.contained(pending)
-      return
-    }
-    const value = body.value
-    const keys = value !== null && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value) : []
-    if (keys.length !== 1) return this.contained(pending)
-    if (keys[0] === 'result') {
+    const zeroSensitive = !frame.oversize && (pending?.sensitiveResponse === true || this.sensitiveResponseIds.has(id))
+    try {
+      if (id === 0 || id >= this.nextId) return this.fatal(`${frameNames[frame.kind]} for unissued id ${id}`)
+      if (this.abandoned.has(id)) { this.lateFrames++; return }
+      if (!pending || frame.oversize) return this.contained(pending)
+      if (frame.kind === FrameKind.DATA) {
+        if (!pending.stream || frame.arg !== pending.seq + 1 || pending.granted - pending.received <= 0) return this.contained(pending)
+        pending.seq = frame.arg
+        pending.received += frame.body.length
+        pending.stream.data(frame.arg, frame.body.buffer as ArrayBuffer)
+        return
+      }
+      // A live EVENT is accepted only while nothing is unacknowledged, and only up to the event limit; it then takes its
+      // length from the credit until the renderer has applied it.
+      if (frame.kind === FrameKind.EVENT && pending.creditedEvents) {
+        if (frame.body.length > wire.eventBody || pending.granted - pending.received < pending.initialCredit) return this.contained(pending)
+        pending.received += frame.body.length
+      }
+      const body = decoded(frame.body)
+      if (!body) return this.contained(pending)
+      if (frame.kind === FrameKind.EVENT) {
+        if (pending.onEvent?.(body.value, frame.body.length) === false) this.contained(pending)
+        return
+      }
+      const value = body.value
+      const keys = value !== null && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value) : []
+      if (keys.length !== 1) return this.contained(pending)
+      if (keys[0] === 'result') {
+        this.settle(pending)
+        this.sensitiveResponseIds.delete(id)
+        pending.resolve((value as { result: unknown }).result)
+        return
+      }
+      const error = keys[0] === 'error' ? errorSchema.safeParse((value as { error: unknown }).error) : undefined
+      if (!error?.success) return this.contained(pending)
       this.settle(pending)
-      pending.resolve((value as { result: unknown }).result)
-      return
+      this.sensitiveResponseIds.delete(id)
+      pending.reject(new BackendError(knownCodes.has(error.data.code) ? error.data.code as ErrorCode : 'BACKEND_ERROR', error.data.message, error.data.details))
+    } finally {
+      if (zeroSensitive) frame.body.fill(0)
     }
-    const error = keys[0] === 'error' ? errorSchema.safeParse((value as { error: unknown }).error) : undefined
-    if (!error?.success) return this.contained(pending)
-    this.settle(pending)
-    pending.reject(new BackendError(knownCodes.has(error.data.code) ? error.data.code as ErrorCode : 'BACKEND_ERROR', error.data.message, error.data.details))
   }
 
   private accept(body: Uint8Array): void {
@@ -441,7 +452,11 @@ export class BackendConnection {
   private abandon(id: number): void {
     this.abandoned.add(id)
     // Insertion order makes the set a ring: the oldest id leaves first.
-    if (this.abandoned.size > this.limits.abandoned) this.abandoned.delete(this.abandoned.values().next().value!)
+    if (this.abandoned.size > this.limits.abandoned) {
+      const oldest = this.abandoned.values().next().value!
+      this.abandoned.delete(oldest)
+      this.sensitiveResponseIds.delete(oldest)
+    }
   }
 
   private schedulePing(): void {
@@ -497,6 +512,7 @@ export class BackendConnection {
     this.clock.clearTimeout(this.pingTimer)
     const pending = [...this.pending.values()]
     this.pending.clear()
+    this.sensitiveResponseIds.clear()
     // A backend that cannot start or is from another build never ran anything, so say why rather than "stopped".
     const unavailable = failureMessage(loss, this.packaged)
     for (const request of pending) {

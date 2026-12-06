@@ -1,0 +1,700 @@
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Xml.Linq;
+using Varia.Backend;
+using Varia.Backend.SsisStudio;
+using Varia.Ssis.Core;
+using Varia.Ssis.Core.Crypto;
+using Varia.Ssis.Core.Diagnostics;
+using Varia.Ssis.Core.Packaging;
+using Varia.Ssis.Core.Scripts;
+
+namespace Varia.Backend.Tests;
+
+internal static class SsisLinterChecks
+{
+    public const string Argument = "--ssis-linter";
+
+    public static async Task RunAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        CheckRule001SelectStar(check);
+        CheckRule002DelayValidation(check);
+        CheckRule003RetainSameConnectionConcurrency(check);
+        CheckRule004UnusedVariablesAndConnections(check);
+        CheckRule005HardcodedConnectionLiterals(check);
+        CheckRule006MissingOnErrorHandler(check);
+        CheckRule007ProtectionLevelDrift(check);
+        CheckRule008LineageUnconnectedErrorAndNarrowing(check);
+        CheckRule009OleDbDestinationFastLoad(check);
+        CheckRule010TierANativeDependencies(check);
+        CheckRule011LookupBestPractices(check);
+        CheckRule012DisabledExecutables(check);
+        CheckLinterConfigOverridesAndCaps(check);
+        CheckZeroSecretLeakage(check);
+        await CheckBackendDiagnosticsHandlersAsync(check, json);
+    }
+
+    private static void CheckRule001SelectStar(Action<bool, string> check)
+    {
+        var pkg = DtsxSerializer.Parse(@"<?xml version=""1.0""?>
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ObjectName=""SelectStarPkg"" DTS:ProtectionLevel=""0"">
+  <DTS:Executables>
+    <DTS:Executable DTS:ExecutableType=""Microsoft.Pipeline"" DTS:ObjectName=""Load Sales"" DTS:DTSID=""{11111111-1111-1111-1111-111111111101}"" DTS:refId=""Package\Load Sales"">
+      <DTS:ObjectData>
+        <pipeline version=""1"">
+          <components>
+            <component id=""1"" refId=""Package\Load Sales\OLE DB Source"" componentClassID=""Microsoft.OLEDBSource"" name=""OLE DB Source"">
+              <properties>
+                <property name=""SqlCommand"">SELECT TOP 100 * FROM dbo.Orders</property>
+              </properties>
+            </component>
+            <component id=""2"" refId=""Package\Load Sales\Clean Source"" componentClassID=""Microsoft.ADONETSource"" name=""Clean Source"">
+              <properties>
+                <property name=""SqlCommand"">-- SELECT * in comment
+SELECT OrderId, 'SELECT * FROM fake' AS Note FROM dbo.Orders</property>
+              </properties>
+            </component>
+          </components>
+        </pipeline>
+      </DTS:ObjectData>
+    </DTS:Executable>
+  </DTS:Executables>
+</DTS:Executable>");
+
+        var res = SsisPackageLinter.Lint(pkg);
+        var hits = res.Diagnostics.Where(d => d.Code == "SSIS001").ToList();
+        check(hits.Count == 1, $"SSIS001 flags SELECT * source once without false-positiving comments/literals (got {hits.Count})");
+        check(hits[0].ObjectName == "OLE DB Source" && hits[0].Surface == "dataFlow" && hits[0].ParentTaskId == "{11111111-1111-1111-1111-111111111101}",
+            "SSIS001 maps component name, dataFlow surface, and parentTaskId");
+    }
+
+    private static void CheckRule002DelayValidation(Action<bool, string> check)
+    {
+        var pkg = DtsxSerializer.Parse(@"<?xml version=""1.0""?>
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ObjectName=""DelayValPkg"" DTS:ProtectionLevel=""0"">
+  <DTS:ConnectionManagers>
+    <DTS:ConnectionManager DTS:ObjectName=""DynamicSql"" DTS:DTSID=""{22222222-2222-2222-2222-222222222201}"" DTS:CreationName=""OLEDB"">
+      <DTS:PropertyExpression DTS:Name=""ConnectionString"">@[$Project::TargetConn]</DTS:PropertyExpression>
+      <DTS:ObjectData>
+        <DTS:ConnectionManager DTS:ConnectionString=""Data Source=.;Initial Catalog=Temp;"" />
+      </DTS:ObjectData>
+    </DTS:ConnectionManager>
+  </DTS:ConnectionManagers>
+  <DTS:Executables>
+    <DTS:Executable DTS:ExecutableType=""Microsoft.ExecuteSQLTask"" DTS:ObjectName=""Run Query"" DTS:DTSID=""{22222222-2222-2222-2222-222222222202}"">
+      <DTS:ObjectData>
+        <SQLTask:SqlTaskData xmlns:SQLTask=""www.microsoft.com/sqlserver/dts/tasks/sqltask"" SQLTask:Connection=""{22222222-2222-2222-2222-222222222201}"" SQLTask:SqlStatementSource=""SELECT 1"" />
+      </DTS:ObjectData>
+    </DTS:Executable>
+  </DTS:Executables>
+</DTS:Executable>");
+
+        var res = SsisPackageLinter.Lint(pkg);
+        var hits = res.Diagnostics.Where(d => d.Code == "SSIS002").ToList();
+        check(hits.Count == 2, $"SSIS002 flags both expression-driven Connection Manager and referencing task (got {hits.Count})");
+        check(hits.Any(h => h.Surface == "connections" && h.ObjectName == "DynamicSql"), "SSIS002 flags Connection Manager");
+        check(hits.Any(h => h.Surface == "controlFlow" && h.ObjectName == "Run Query"), "SSIS002 flags referencing task");
+
+        // Enabling DelayValidation clears both warnings.
+        pkg.ConnectionManagers[0].DelayValidation = true;
+        pkg.Executables[0].DelayValidation = true;
+        var clean = SsisPackageLinter.Lint(pkg);
+        check(!clean.Diagnostics.Any(d => d.Code == "SSIS002"), "SSIS002 clears when DelayValidation = True");
+    }
+
+    private static void CheckRule003RetainSameConnectionConcurrency(Action<bool, string> check)
+    {
+        var pkg = DtsxSerializer.Parse(@"<?xml version=""1.0""?>
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ObjectName=""RetainPkg"" DTS:ProtectionLevel=""0"">
+  <DTS:ConnectionManagers>
+    <DTS:ConnectionManager DTS:ObjectName=""SharedConn"" DTS:DTSID=""{33333333-3333-3333-3333-333333333301}"" DTS:CreationName=""OLEDB"">
+      <DTS:ObjectData>
+        <DTS:ConnectionManager DTS:RetainSameConnection=""True"" DTS:ConnectionString=""Provider=MSOLEDBSQL;"" />
+      </DTS:ObjectData>
+    </DTS:ConnectionManager>
+  </DTS:ConnectionManagers>
+  <DTS:Executables>
+    <DTS:Executable DTS:ExecutableType=""Microsoft.ExecuteSQLTask"" DTS:ObjectName=""Task A"" DTS:refId=""Package\Task A"" DTS:DTSID=""{33333333-3333-3333-3333-333333333302}"">
+      <DTS:ObjectData>
+        <SQLTask:SqlTaskData xmlns:SQLTask=""www.microsoft.com/sqlserver/dts/tasks/sqltask"" SQLTask:Connection=""{33333333-3333-3333-3333-333333333301}"" SQLTask:SqlStatementSource=""SELECT 1"" />
+      </DTS:ObjectData>
+    </DTS:Executable>
+    <DTS:Executable DTS:ExecutableType=""Microsoft.ExecuteSQLTask"" DTS:ObjectName=""Task B"" DTS:refId=""Package\Task B"" DTS:DTSID=""{33333333-3333-3333-3333-333333333303}"">
+      <DTS:ObjectData>
+        <SQLTask:SqlTaskData xmlns:SQLTask=""www.microsoft.com/sqlserver/dts/tasks/sqltask"" SQLTask:Connection=""{33333333-3333-3333-3333-333333333301}"" SQLTask:SqlStatementSource=""SELECT 2"" />
+      </DTS:ObjectData>
+    </DTS:Executable>
+  </DTS:Executables>
+</DTS:Executable>");
+
+        var parallelRes = SsisPackageLinter.Lint(pkg);
+        check(parallelRes.Diagnostics.Count(d => d.Code == "SSIS003") == 1, "SSIS003 flags concurrent tasks sharing RetainSameConnection=True");
+
+        // Serializing Task A -> Task B clears SSIS003.
+        pkg.PrecedenceConstraints.Add(new DtsxPrecedenceConstraint { From = @"Package\Task A", To = @"Package\Task B" });
+        var serialRes = SsisPackageLinter.Lint(pkg);
+        check(!serialRes.Diagnostics.Any(d => d.Code == "SSIS003"), "SSIS003 clears when tasks are serialized by a Precedence Constraint");
+    }
+
+    private static void CheckRule004UnusedVariablesAndConnections(Action<bool, string> check)
+    {
+        var pkg = DtsxSerializer.Parse(@"<?xml version=""1.0""?>
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ObjectName=""UnusedPkg"" DTS:ProtectionLevel=""0"">
+  <DTS:Variables>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""UsedVar"" DTS:DTSID=""{44444444-0000-0000-0000-000000000001}"">
+      <DTS:VariableValue DTS:DataType=""8"">ok</DTS:VariableValue>
+    </DTS:Variable>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""OrphanVar"" DTS:DTSID=""{44444444-0000-0000-0000-000000000002}"">
+      <DTS:VariableValue DTS:DataType=""8"">unused</DTS:VariableValue>
+    </DTS:Variable>
+  </DTS:Variables>
+  <DTS:ConnectionManagers>
+    <DTS:ConnectionManager DTS:ObjectName=""UsedConn"" DTS:DTSID=""{44444444-0000-0000-0000-000000000003}"" DTS:CreationName=""OLEDB"" />
+    <DTS:ConnectionManager DTS:ObjectName=""OrphanConn"" DTS:DTSID=""{44444444-0000-0000-0000-000000000004}"" DTS:CreationName=""OLEDB"" />
+  </DTS:ConnectionManagers>
+  <DTS:Executables>
+    <DTS:Executable DTS:ExecutableType=""Microsoft.ExecuteSQLTask"" DTS:ObjectName=""SQL"" DTS:DTSID=""{44444444-0000-0000-0000-000000000005}"">
+      <DTS:PropertyExpression DTS:Name=""Description"">@[User::UsedVar]</DTS:PropertyExpression>
+      <DTS:ObjectData>
+        <SQLTask:SqlTaskData xmlns:SQLTask=""www.microsoft.com/sqlserver/dts/tasks/sqltask"" SQLTask:Connection=""{44444444-0000-0000-0000-000000000003}"" SQLTask:SqlStatementSource=""SELECT 1"" />
+      </DTS:ObjectData>
+    </DTS:Executable>
+  </DTS:Executables>
+</DTS:Executable>");
+
+        var res = SsisPackageLinter.Lint(pkg);
+        var hits = res.Diagnostics.Where(d => d.Code == "SSIS004").ToList();
+        check(hits.Count == 2, $"SSIS004 flags exactly 1 unused variable and 1 unused connection (got {hits.Count})");
+        check(hits.Any(h => h.ObjectName == "User::OrphanVar" && h.Surface == "variables"), "SSIS004 identifies unused variable");
+        check(hits.Any(h => h.ObjectName == "OrphanConn" && h.Surface == "connections"), "SSIS004 identifies unused connection");
+    }
+
+    private static void CheckRule005HardcodedConnectionLiterals(Action<bool, string> check)
+    {
+        var pkg = DtsxSerializer.Parse(@"<?xml version=""1.0""?>
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ObjectName=""HardcodedPkg"" DTS:ProtectionLevel=""0"">
+  <DTS:ConnectionManagers>
+    <DTS:ConnectionManager DTS:ObjectName=""HardcodedDb"" DTS:DTSID=""{55555555-0000-0000-0000-000000000001}"" DTS:CreationName=""OLEDB"">
+      <DTS:ObjectData>
+        <DTS:ConnectionManager DTS:ConnectionString=""Data Source=PROD-SQL-01;Initial Catalog=SalesDW;Integrated Security=SSPI;"" />
+      </DTS:ObjectData>
+    </DTS:ConnectionManager>
+    <DTS:ConnectionManager DTS:ObjectName=""ParamDb"" DTS:DTSID=""{55555555-0000-0000-0000-000000000002}"" DTS:CreationName=""OLEDB"" DTS:DelayValidation=""True"">
+      <DTS:PropertyExpression DTS:Name=""ConnectionString"">@[$Project::SalesDwConn]</DTS:PropertyExpression>
+      <DTS:ObjectData>
+        <DTS:ConnectionManager DTS:ConnectionString=""Data Source=DEV-SQL;Initial Catalog=SalesDW;"" />
+      </DTS:ObjectData>
+    </DTS:ConnectionManager>
+  </DTS:ConnectionManagers>
+</DTS:Executable>");
+
+        var res = SsisPackageLinter.Lint(pkg);
+        var hits = res.Diagnostics.Where(d => d.Code == "SSIS005").ToList();
+        check(hits.Count == 1 && hits[0].ObjectName == "HardcodedDb", "SSIS005 flags hardcoded server/catalog and skips expression-parameterized connection");
+    }
+
+    private static void CheckRule006MissingOnErrorHandler(Action<bool, string> check)
+    {
+        var pkg = DtsxSerializer.Parse(@"<?xml version=""1.0""?>
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ObjectName=""MultiTaskPkg"" DTS:ProtectionLevel=""0"">
+  <DTS:Executables>
+    <DTS:Executable DTS:ExecutableType=""Microsoft.ExecuteSQLTask"" DTS:ObjectName=""Step 1"" DTS:DTSID=""{66666666-0000-0000-0000-000000000001}"" />
+    <DTS:Executable DTS:ExecutableType=""Microsoft.ExecuteSQLTask"" DTS:ObjectName=""Step 2"" DTS:DTSID=""{66666666-0000-0000-0000-000000000002}"" />
+  </DTS:Executables>
+</DTS:Executable>");
+
+        var res = SsisPackageLinter.Lint(pkg);
+        var hits = res.Diagnostics.Where(d => d.Code == "SSIS006").ToList();
+        check(hits.Count == 1 && hits[0].Severity == "info", "SSIS006 emits Info diagnostic on multi-task package without OnError handler");
+
+        pkg.EventHandlers.Add(new DtsxEventHandler { EventName = "OnError", RefId = "Package.EventHandlers[OnError]" });
+        var clean = SsisPackageLinter.Lint(pkg);
+        check(!clean.Diagnostics.Any(d => d.Code == "SSIS006"), "SSIS006 clears when package defines enabled OnError handler");
+    }
+
+    private static void CheckRule007ProtectionLevelDrift(Action<bool, string> check)
+    {
+        var pkg = DtsxSerializer.Parse(@"<?xml version=""1.0""?>
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ObjectName=""DriftPkg"" DTS:ProtectionLevel=""0"" />");
+
+        var driftRes = SsisPackageLinter.Lint(pkg, new SsisLintContext(ProjectProtectionLevel: SsisProtectionLevel.EncryptSensitiveWithPassword));
+        check(driftRes.Diagnostics.Count(d => d.Code == "SSIS007") == 1, "SSIS007 flags protection-level drift against .dtproj");
+
+        var matchRes = SsisPackageLinter.Lint(pkg, new SsisLintContext(ProjectProtectionLevel: SsisProtectionLevel.DontSaveSensitive));
+        check(!matchRes.Diagnostics.Any(d => d.Code == "SSIS007"), "SSIS007 clears when package and project protection levels match");
+    }
+
+    private static void CheckRule008LineageUnconnectedErrorAndNarrowing(Action<bool, string> check)
+    {
+        var pkg = DtsxSerializer.Parse(@"<?xml version=""1.0""?>
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ObjectName=""LineagePkg"" DTS:ProtectionLevel=""0"">
+  <DTS:Executables>
+    <DTS:Executable DTS:ExecutableType=""Microsoft.Pipeline"" DTS:ObjectName=""DFT"" DTS:DTSID=""{88888888-0000-0000-0000-000000000001}"" DTS:refId=""Package\DFT"">
+      <DTS:ObjectData>
+        <pipeline version=""1"">
+          <components>
+            <component id=""1"" refId=""Package\DFT\Src"" componentClassID=""Microsoft.OLEDBSource"" name=""Src"">
+              <outputs>
+                <output id=""10"" refId=""Package\DFT\Src.Outputs[Out]"" name=""Out"">
+                  <outputColumns>
+                    <outputColumn id=""11"" name=""Name"" lineageId=""100"" dataType=""wstr"" length=""200"" />
+                  </outputColumns>
+                </output>
+                <output id=""12"" refId=""Package\DFT\Src.Outputs[Err]"" name=""Err"" isErrorOut=""true"" />
+              </outputs>
+            </component>
+            <component id=""2"" refId=""Package\DFT\Dst"" componentClassID=""Microsoft.OLEDBDestination"" name=""Dst"">
+              <properties>
+                <property name=""AccessMode"">3</property>
+              </properties>
+              <inputs>
+                <input id=""20"" refId=""Package\DFT\Dst.Inputs[In]"" name=""In"" errorRowDisposition=""RD_RedirectRow"">
+                  <inputColumns>
+                    <inputColumn id=""21"" name=""Name"" lineageId=""100"" dataType=""wstr"" length=""50"" />
+                    <inputColumn id=""22"" name=""Ghost"" lineageId=""999"" dataType=""i4"" />
+                  </inputColumns>
+                </input>
+              </inputs>
+              <outputs>
+                <output id=""23"" refId=""Package\DFT\Dst.Outputs[Err]"" name=""Err"" isErrorOut=""true"" />
+              </outputs>
+            </component>
+          </components>
+          <paths>
+            <path id=""30"" name=""P1"" startId=""Package\DFT\Src.Outputs[Out]"" endId=""Package\DFT\Dst.Inputs[In]"" />
+          </paths>
+        </pipeline>
+      </DTS:ObjectData>
+    </DTS:Executable>
+  </DTS:Executables>
+</DTS:Executable>");
+
+        var res = SsisPackageLinter.Lint(pkg);
+        var hits = res.Diagnostics.Where(d => d.Code == "SSIS008").ToList();
+        check(hits.Any(h => h.Message.Contains("BROKEN_LINEAGE_ID") && h.Severity == "error"), "SSIS008 reports broken lineageId as error");
+        check(hits.Any(h => h.Message.Contains("TYPE_NARROWING") && h.Severity == "warning"), "SSIS008 reports type narrowing as warning");
+        check(hits.Any(h => h.Message.Contains("RD_RedirectRow")), "SSIS008 reports unconnected redirected error output");
+    }
+
+    private static void CheckRule009OleDbDestinationFastLoad(Action<bool, string> check)
+    {
+        var pkg = DtsxSerializer.Parse(@"<?xml version=""1.0""?>
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ObjectName=""FastLoadPkg"" DTS:ProtectionLevel=""0"">
+  <DTS:Executables>
+    <DTS:Executable DTS:ExecutableType=""Microsoft.Pipeline"" DTS:ObjectName=""DFT"" DTS:DTSID=""{99999999-0000-0000-0000-000000000001}"">
+      <DTS:ObjectData>
+        <pipeline version=""1"">
+          <components>
+            <component id=""1"" refId=""Package\DFT\SlowDest"" componentClassID=""Microsoft.OLEDBDestination"" name=""SlowDest"">
+              <properties><property name=""AccessMode"">0</property></properties>
+            </component>
+            <component id=""2"" refId=""Package\DFT\FastDest"" componentClassID=""Microsoft.OLEDBDestination"" name=""FastDest"">
+              <properties><property name=""AccessMode"">3</property></properties>
+            </component>
+          </components>
+        </pipeline>
+      </DTS:ObjectData>
+    </DTS:Executable>
+  </DTS:Executables>
+</DTS:Executable>");
+
+        var res = SsisPackageLinter.Lint(pkg);
+        var hits = res.Diagnostics.Where(d => d.Code == "SSIS009").ToList();
+        check(hits.Count == 1 && hits[0].ObjectName == "SlowDest", "SSIS009 flags non-Fast-Load AccessMode=0 and allows FastLoad AccessMode=3");
+    }
+
+    private static void CheckRule010TierANativeDependencies(Action<bool, string> check)
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "varia-linter-s10-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var pkgPath = Path.Combine(tempRoot, "ScriptPkg.dtsx");
+            var pkgXml = @"<?xml version=""1.0""?>
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ObjectName=""ScriptPkg"" DTS:ProtectionLevel=""0"">
+  <DTS:Executables>
+    <DTS:Executable DTS:ExecutableType=""Microsoft.ScriptTask"" DTS:ObjectName=""Parse Data"" DTS:DTSID=""{10101010-0000-0000-0000-000000000001}"" DTS:refId=""Package\Parse Data"">
+      <DTS:ObjectData>
+        <ScriptProject Name=""ST_1234567890abcdef"" VSTAMajorVersion=""17"" VSTAMinorVersion=""0"" Language=""CSharp"" />
+      </DTS:ObjectData>
+    </DTS:Executable>
+  </DTS:Executables>
+</DTS:Executable>";
+            File.WriteAllText(pkgPath, pkgXml, Encoding.UTF8);
+
+            // Externalize layout binding + varia.script.json declaring native NuGet & a local native DLL stub.
+            var scriptRel = "scripts/ScriptPkg/Parse_Data";
+            var scriptDir = Path.Combine(tempRoot, "scripts", "ScriptPkg", "Parse_Data");
+            Directory.CreateDirectory(scriptDir);
+            File.WriteAllText(Path.Combine(scriptDir, "ScriptMain.cs"), "public class ScriptMain {}", Encoding.UTF8);
+            File.WriteAllBytes(Path.Combine(scriptDir, "e_sqlite3.dll"), [0x4D, 0x5A, 0x00, 0x00]); // Native/non-managed bytes
+            var manifest = new SsisScriptManifest
+            {
+                Kind = "scriptTask",
+                VstaProjectName = "ST_1234567890abcdef",
+                Tier = "tierA",
+                Packages = [new ScriptNuGetPackageRef("Microsoft.Data.SqlClient.SNI", "5.2.0")],
+            };
+            File.WriteAllText(Path.Combine(scriptDir, SsisScriptManifest.FileName), SsisScriptManifestSerializer.Write(manifest), Encoding.UTF8);
+
+            var sidecarDir = Path.Combine(tempRoot, ".varia");
+            Directory.CreateDirectory(sidecarDir);
+            var sidecarPath = Path.Combine(sidecarDir, "ScriptPkg.dtsx.varia.json");
+            var sidecar = new VariaLayoutSidecar
+            {
+                PackageName = "ScriptPkg",
+                Scripts = new SortedDictionary<string, VariaScriptBinding>(StringComparer.Ordinal)
+                {
+                    ["{10101010-0000-0000-0000-000000000001}"] = new VariaScriptBinding(
+                        Kind: "scriptTask",
+                        TargetId: "{10101010-0000-0000-0000-000000000001}",
+                        ProjectName: "ST_1234567890abcdef",
+                        SourcePath: scriptRel,
+                        Tier: "tierA"),
+                },
+            };
+            VariaLayoutSerializer.SaveFile(tempRoot, pkgPath, sidecar);
+
+            var pkg = DtsxSerializer.Parse(pkgXml);
+            var res = SsisPackageLinter.Lint(pkg, new SsisLintContext(SolutionRoot: tempRoot, PackageFullPath: pkgPath));
+            var hits = res.Diagnostics.Where(d => d.Code == "SSIS010").ToList();
+            check(hits.Count == 2, $"SSIS010 flags both native NuGet package and local native .dll asset (got {hits.Count})");
+            check(hits.Any(h => h.Message.Contains("Microsoft.Data.SqlClient.SNI")), "SSIS010 identifies native NuGet package");
+            check(hits.Any(h => h.Message.Contains("e_sqlite3.dll")), "SSIS010 identifies local native DLL asset");
+
+            // Switching to tierB clears SSIS010.
+            manifest.Tier = "tierB";
+            manifest.TargetFramework = "net11.0";
+            File.WriteAllText(Path.Combine(scriptDir, SsisScriptManifest.FileName), SsisScriptManifestSerializer.Write(manifest), Encoding.UTF8);
+            var tierBRes = SsisPackageLinter.Lint(pkg, new SsisLintContext(SolutionRoot: tempRoot, PackageFullPath: pkgPath));
+            check(!tierBRes.Diagnostics.Any(d => d.Code == "SSIS010"), "SSIS010 does not fire for Tier B scripts");
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    private static void CheckRule011LookupBestPractices(Action<bool, string> check)
+    {
+        var pkg = DtsxSerializer.Parse(@"<?xml version=""1.0""?>
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ObjectName=""LookupPkg"" DTS:ProtectionLevel=""0"">
+  <DTS:Executables>
+    <DTS:Executable DTS:ExecutableType=""Microsoft.Pipeline"" DTS:ObjectName=""DFT"" DTS:DTSID=""{11111111-1111-1111-1111-111111111111}"">
+      <DTS:ObjectData>
+        <pipeline version=""1"">
+          <components>
+            <component id=""1"" refId=""Package\DFT\Lkp"" componentClassID=""Microsoft.Lookup"" name=""Lkp"">
+              <properties>
+                <property name=""CacheType"">0</property>
+                <property name=""NoMatchBehavior"">1</property>
+                <property name=""SqlCommand"">SELECT * FROM dbo.DimCustomer</property>
+              </properties>
+              <outputs>
+                <output id=""10"" refId=""Package\DFT\Lkp.Outputs[Lookup Match Output]"" name=""Lookup Match Output"" />
+                <output id=""11"" refId=""Package\DFT\Lkp.Outputs[Lookup No Match Output]"" name=""Lookup No Match Output"" />
+              </outputs>
+            </component>
+          </components>
+        </pipeline>
+      </DTS:ObjectData>
+    </DTS:Executable>
+  </DTS:Executables>
+</DTS:Executable>");
+
+        var res = SsisPackageLinter.Lint(pkg);
+        var hits = res.Diagnostics.Where(d => d.Code == "SSIS011").ToList();
+        check(hits.Count == 2, $"SSIS011 flags both FullCache SELECT * and unconnected No Match Output (got {hits.Count})");
+    }
+
+    private static void CheckRule012DisabledExecutables(Action<bool, string> check)
+    {
+        var pkg = DtsxSerializer.Parse(@"<?xml version=""1.0""?>
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ObjectName=""DisabledPkg"" DTS:ProtectionLevel=""0"">
+  <DTS:Executables>
+    <DTS:Executable DTS:ExecutableType=""Microsoft.ExecuteSQLTask"" DTS:ObjectName=""Legacy Step"" DTS:Disabled=""True"" DTS:DTSID=""{12121212-0000-0000-0000-000000000001}"" />
+  </DTS:Executables>
+</DTS:Executable>");
+
+        var res = SsisPackageLinter.Lint(pkg);
+        var hits = res.Diagnostics.Where(d => d.Code == "SSIS012").ToList();
+        check(hits.Count == 1 && hits[0].Severity == "info" && hits[0].ObjectName == "Legacy Step", "SSIS012 flags disabled task with Info severity");
+    }
+
+    private static void CheckLinterConfigOverridesAndCaps(Action<bool, string> check)
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "varia-linter-cfg-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(tempRoot, ".varia"));
+        try
+        {
+            var cfgPath = Path.Combine(tempRoot, ".varia", "linter.json");
+            File.WriteAllText(cfgPath, @"{ ""rules"": { ""SSIS012"": ""error"", ""SSIS006"": ""off"" } }", Encoding.UTF8);
+
+            var loaded = LinterConfig.LoadFromFile(tempRoot);
+            check(loaded.ConfigLoaded, "LinterConfig loads .varia/linter.json");
+            check(loaded.ResolveSeverity("SSIS012", LinterSeverity.Info) == LinterSeverity.Error, "LinterConfig overrides SSIS012 to error");
+            check(loaded.ResolveSeverity("SSIS006", LinterSeverity.Info) == LinterSeverity.Off, "LinterConfig disables SSIS006");
+
+            var pkg = DtsxSerializer.Parse(@"<?xml version=""1.0""?>
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ObjectName=""CfgPkg"" DTS:ProtectionLevel=""0"">
+  <DTS:Executables>
+    <DTS:Executable DTS:ExecutableType=""Microsoft.ExecuteSQLTask"" DTS:ObjectName=""T1"" DTS:DTSID=""{00000001-0000-0000-0000-000000000001}"" />
+    <DTS:Executable DTS:ExecutableType=""Microsoft.ExecuteSQLTask"" DTS:ObjectName=""T2"" DTS:DTSID=""{00000001-0000-0000-0000-000000000002}"" />
+    <DTS:Executable DTS:ExecutableType=""Microsoft.ExecuteSQLTask"" DTS:ObjectName=""T3"" DTS:Disabled=""True"" DTS:DTSID=""{00000001-0000-0000-0000-000000000003}"" />
+  </DTS:Executables>
+</DTS:Executable>");
+            var res = SsisPackageLinter.Lint(pkg, new SsisLintContext(SolutionRoot: tempRoot));
+            check(res.ConfigLoaded, "SsisPackageLinter reports ConfigLoaded=true");
+            check(!res.Diagnostics.Any(d => d.Code == "SSIS006"), "Overridden 'off' suppresses SSIS006");
+            check(res.Diagnostics.Any(d => d.Code == "SSIS012" && d.Severity == "error"), "Overridden 'error' promotes SSIS012");
+
+            // Pre-read > 32 KiB file cap.
+            File.WriteAllText(cfgPath, new string(' ', 33 * 1024), Encoding.UTF8);
+            var oversizedRejected = false;
+            try { _ = LinterConfig.LoadFromFile(tempRoot); }
+            catch (SsisCoreException ex) when (ex.Code == "TOO_LARGE") { oversizedRejected = true; }
+            check(oversizedRejected, "LinterConfig rejects .varia/linter.json > 32 KiB before reading");
+
+            // MaxDepth = 16 cap.
+            var deepJson = new string('{', 20).Replace("{", "{\"a\":") + "1" + new string('}', 20);
+            var deepRejected = false;
+            try { _ = LinterConfig.Parse(deepJson); }
+            catch (SsisCoreException ex) when (ex.Code == SsisErrorCodes.InvalidFormat) { deepRejected = true; }
+            check(deepRejected, "LinterConfig rejects JSON exceeding MaxDepth = 16");
+
+            // Path traversal refusal via SsisPathGuard.
+            var traversalRejected = false;
+            try { _ = LinterConfig.LoadFromFile(tempRoot, "../escape.json"); }
+            catch (SsisCoreException ex) when (ex.Code == SsisErrorCodes.PathViolation) { traversalRejected = true; }
+            check(traversalRejected, "LinterConfig refuses out-of-root path traversal via SsisPathGuard");
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    private static void CheckZeroSecretLeakage(Action<bool, string> check)
+    {
+        const string secretPwd = "S3cr3tP@ssw0rd_LinterTest";
+        const string secretKey = "TopSecretAccountKey_987654";
+        const string secretVar = "SuperSecretVariableVal_XYZ";
+
+        var pkg = DtsxSerializer.Parse($@"<?xml version=""1.0""?>
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ObjectName=""SecretPkg"" DTS:ProtectionLevel=""0"">
+  <DTS:Variables>
+    <DTS:Variable DTS:Namespace=""User"" DTS:ObjectName=""ApiSecret"" DTS:DTSID=""{{77777777-0000-0000-0000-000000000001}}"">
+      <DTS:VariableValue DTS:DataType=""8"" DTS:Sensitive=""1"">{secretVar}</DTS:VariableValue>
+    </DTS:Variable>
+  </DTS:Variables>
+  <DTS:ConnectionManagers>
+    <DTS:ConnectionManager DTS:ObjectName=""SqlConn"" DTS:DTSID=""{{77777777-0000-0000-0000-000000000002}}"" DTS:CreationName=""OLEDB"">
+      <DTS:ObjectData>
+        <DTS:ConnectionManager DTS:ConnectionString=""Data Source=prod.local;Initial Catalog=Finance;User ID=sa;Password={secretPwd};AccountKey={secretKey};"" />
+      </DTS:ObjectData>
+    </DTS:ConnectionManager>
+  </DTS:ConnectionManagers>
+</DTS:Executable>");
+
+        var res = SsisPackageLinter.Lint(pkg);
+        check(res.Diagnostics.Count >= 2, "Secret-bearing test package still emits linter diagnostics");
+        foreach (var d in res.Diagnostics)
+        {
+            check(!d.Message.Contains(secretPwd, StringComparison.Ordinal)
+                && !d.Message.Contains(secretKey, StringComparison.Ordinal)
+                && !d.Message.Contains(secretVar, StringComparison.Ordinal),
+                $"Linter diagnostic {d.Code} leaks zero secrets");
+        }
+    }
+
+    private static async Task CheckBackendDiagnosticsHandlersAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "varia-diag-rpc-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            using var dispatcher = new SsisStudioDispatcher();
+            var sessionId = dispatcher.State.CreateOrGetSession("diag-session-1");
+
+            // 1. Create a standard project (DontSaveSensitive) and verify lintPackage + buildValidationProjectStream.
+            var projDir = Path.Combine(tempRoot, "DemoProj");
+            Directory.CreateDirectory(projDir);
+            var dtprojPath = Path.Combine(projDir, "DemoProj.dtproj");
+            var pkgPath = Path.Combine(projDir, "Main.dtsx");
+
+            File.WriteAllText(dtprojPath, @"<?xml version=""1.0"" encoding=""utf-8""?>
+<Project xmlns=""http://schemas.microsoft.com/developer/msbuild/2003"">
+  <DeploymentModel>Project</DeploymentModel>
+  <DeploymentModelSpecificContent>
+    <Manifest>
+      <SSIS:Project xmlns:SSIS=""www.microsoft.com/SqlServer/SSIS"" SSIS:ProtectionLevel=""EncryptSensitiveWithUserKey"">
+        <SSIS:Properties>
+          <SSIS:Property SSIS:Name=""ID"">{ABCD0001-0000-0000-0000-000000000001}</SSIS:Property>
+          <SSIS:Property SSIS:Name=""Name"">DemoProj</SSIS:Property>
+          <SSIS:Property SSIS:Name=""TargetServerVersion"">160</SSIS:Property>
+        </SSIS:Properties>
+        <SSIS:Packages>
+          <SSIS:Package SSIS:Name=""Main.dtsx"" SSIS:EntryPoint=""1"" />
+        </SSIS:Packages>
+        <SSIS:ConnectionManagers />
+      </SSIS:Project>
+    </Manifest>
+  </DeploymentModelSpecificContent>
+</Project>", Encoding.UTF8);
+
+            File.WriteAllText(pkgPath, @"<?xml version=""1.0""?>
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ObjectName=""Main"" DTS:DTSID=""{ABCD0001-0000-0000-0000-000000000002}"" DTS:ProtectionLevel=""0"">
+  <DTS:Executables>
+    <DTS:Executable DTS:ExecutableType=""Microsoft.ExecuteSQLTask"" DTS:ObjectName=""T1"" DTS:Disabled=""True"" DTS:DTSID=""{ABCD0001-0000-0000-0000-000000000003}"" />
+  </DTS:Executables>
+</DTS:Executable>", Encoding.UTF8);
+
+            // Lint package via RPC (works in Restricted Mode without trust!).
+            var lintParams = JsonSerializer.SerializeToElement(new
+            {
+                rootPath = tempRoot,
+                projectPath = dtprojPath,
+                packagePath = pkgPath,
+                solutionSessionId = sessionId,
+                projectKey = "demo-key"
+            }, json);
+            var lintObj = (SsisStudioLintPackageResult)await dispatcher.DispatchAsync("ssisStudio.diagnostics.lintPackage", lintParams, json, CancellationToken.None);
+            check(lintObj.PackageName == "Main", "ssisStudio.diagnostics.lintPackage returns packageName");
+            check(lintObj.Diagnostics.Any(d => d.Code == "SSIS007"), "RPC lintPackage detects SSIS007 protection-level drift");
+            check(lintObj.Diagnostics.Any(d => d.Code == "SSIS012"), "RPC lintPackage detects SSIS012 disabled task");
+
+            // Build in-memory validation project stream: handles default SSDT EncryptSensitiveWithUserKey project without secrets and writes ZERO files to bin/!
+            var buildParams = JsonSerializer.SerializeToElement(new
+            {
+                rootPath = tempRoot,
+                projectPath = dtprojPath,
+                packagePath = pkgPath,
+                solutionSessionId = sessionId,
+                projectKey = "demo-key"
+            }, json);
+            var streamRes = (SsisStudioBuildValidationProjectStreamResult)await dispatcher.DispatchAsync(
+                "ssisStudio.diagnostics.buildValidationProjectStream", buildParams, json, CancellationToken.None);
+            check(!streamRes.Chunked && !string.IsNullOrEmpty(streamRes.IspacBase64), "Inline validation project stream returned base64 .ispac");
+            check(!Directory.Exists(Path.Combine(projDir, "bin")), "buildValidationProjectStream writes ZERO bin/ artifacts to disk");
+            var ispacBytes = Convert.FromBase64String(streamRes.IspacBase64!);
+            check(Convert.ToHexStringLower(SHA256.HashData(ispacBytes)) == streamRes.Sha256, "Inline stream SHA-256 matches");
+            using (var ms = new MemoryStream(ispacBytes))
+            using (var zip = new ZipArchive(ms, ZipArchiveMode.Read))
+            {
+                var manifestEntry = zip.GetEntry("@Project.manifest");
+                check(manifestEntry is not null, "Validation .ispac contains @Project.manifest");
+                using var sr = new StreamReader(manifestEntry!.Open(), Encoding.UTF8);
+                var manifestXml = sr.ReadToEnd();
+                check(manifestXml.Contains("ServerStorage", StringComparison.Ordinal), "Validation .ispac uses ProtectionLevelOverride=ServerStorage");
+                check(zip.GetEntry("Main.dtsx") is not null, "Validation .ispac contains Main.dtsx");
+            }
+
+            // 2. Test bounded chunked-read sibling by padding a package past the minimum 64 KiB inline threshold.
+            var paddedPkg = Path.Combine(projDir, "Main.dtsx");
+            var largeDesc = new string('A', 90_000);
+            File.WriteAllText(paddedPkg, $@"<?xml version=""1.0""?>
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ObjectName=""Main"" DTS:Description=""{largeDesc}"" DTS:DTSID=""{{ABCD0001-0000-0000-0000-000000000002}}"" DTS:ProtectionLevel=""0"" />", Encoding.UTF8);
+
+            // Note: deflate compresses repeated 'A' tightly, so use pseudo-random deterministic base64 text to exceed 64 KiB compressed!
+            var rngBytes = new byte[80_000];
+            new Random(42).NextBytes(rngBytes);
+            var incompressibleDesc = Convert.ToBase64String(rngBytes);
+            File.WriteAllText(paddedPkg, $@"<?xml version=""1.0""?>
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ObjectName=""Main"" DTS:Description=""{incompressibleDesc}"" DTS:DTSID=""{{ABCD0001-0000-0000-0000-000000000002}}"" DTS:ProtectionLevel=""0"" />", Encoding.UTF8);
+
+            var chunkedBuildParams = JsonSerializer.SerializeToElement(new
+            {
+                rootPath = tempRoot,
+                projectPath = dtprojPath,
+                packagePath = paddedPkg,
+                solutionSessionId = sessionId,
+                projectKey = "demo-key",
+                inlineMaxBytes = 64 * 1024
+            }, json);
+            var chunkedRes = (SsisStudioBuildValidationProjectStreamResult)await dispatcher.DispatchAsync(
+                "ssisStudio.diagnostics.buildValidationProjectStream", chunkedBuildParams, json, CancellationToken.None);
+            check(chunkedRes.Chunked && !string.IsNullOrEmpty(chunkedRes.StreamId) && chunkedRes.ChunkCount >= 1,
+                "buildValidationProjectStream returns chunked handle when stream exceeds inlineMaxBytes");
+
+            using var assembled = new MemoryStream();
+            for (var i = 0; i < chunkedRes.ChunkCount!.Value; i++)
+            {
+                var chunkParams = JsonSerializer.SerializeToElement(new { streamId = chunkedRes.StreamId, chunkIndex = i }, json);
+                var chunk = (SsisStudioReadValidationStreamChunkResult)await dispatcher.DispatchAsync(
+                    "ssisStudio.diagnostics.readValidationProjectStreamChunk", chunkParams, json, CancellationToken.None);
+                var bytes = Convert.FromBase64String(chunk.DataBase64);
+                assembled.Write(bytes, 0, bytes.Length);
+            }
+            var assembledBytes = assembled.ToArray();
+            check(assembledBytes.Length == chunkedRes.TotalBytes
+                && Convert.ToHexStringLower(SHA256.HashData(assembledBytes)) == chunkedRes.Sha256,
+                "Chunked validation stream reassembles with exact byte length and SHA-256");
+
+            // After reading all chunks, stream is auto-evicted & zeroed (subsequent read returns NOT_FOUND).
+            var evicted = false;
+            try
+            {
+                var replayParams = JsonSerializer.SerializeToElement(new { streamId = chunkedRes.StreamId, chunkIndex = 0 }, json);
+                await dispatcher.DispatchAsync("ssisStudio.diagnostics.readValidationProjectStreamChunk", replayParams, json, CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == "NOT_FOUND") { evicted = true; }
+            check(evicted, "Chunked validation stream is auto-zeroed and evicted after final chunk");
+
+            // 3. Fail closed on actual DPAPI UserKey <EncryptedData> payload via EnsureNoDpapiPayload.
+            File.WriteAllText(paddedPkg, @"<?xml version=""1.0""?>
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ObjectName=""Main"" DTS:ProtectionLevel=""1"">
+  <DTS:ConnectionManagers>
+    <DTS:ConnectionManager DTS:ObjectName=""DpapiConn"" DTS:CreationName=""OLEDB"">
+      <DTS:ObjectData>
+        <DTS:ConnectionManager DTS:ConnectionString=""Data Source=srv;"">
+          <DTS:Password DTS:Sensitive=""1""><EncryptedData><CipherData><CipherValue>AAAA</CipherValue></CipherData></EncryptedData></DTS:Password>
+        </DTS:ConnectionManager>
+      </DTS:ObjectData>
+    </DTS:ConnectionManager>
+  </DTS:ConnectionManagers>
+</DTS:Executable>", Encoding.UTF8);
+
+            var dpapiBlocked = false;
+            try
+            {
+                await dispatcher.DispatchAsync("ssisStudio.diagnostics.buildValidationProjectStream", buildParams, json, CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == SsisCryptoErrorCodes.UnsupportedProtectionLevel) { dpapiBlocked = true; }
+            check(dpapiBlocked, "buildValidationProjectStream fails closed on actual DPAPI <EncryptedData> payload");
+
+            // 4. Fail closed on locked password-protected project, and succeed once unlocked in SsisStudioWorkspaceState!
+            const string projPwd = "UnlockValidation#2026!";
+            var encryptedPkg = SsisPasswordCryptoProvider.Instance.EncryptPackageXml(
+                @"<?xml version=""1.0""?><DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ObjectName=""Main"" DTS:ProtectionLevel=""3"" />",
+                projPwd.AsSpan(),
+                SsisProtectionLevel.EncryptAllWithPassword);
+            File.WriteAllText(paddedPkg, encryptedPkg, Encoding.UTF8);
+
+            var lockedBlocked = false;
+            try
+            {
+                await dispatcher.DispatchAsync("ssisStudio.diagnostics.buildValidationProjectStream", buildParams, json, CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == IspacLimits.LockedProjectErrorCode) { lockedBlocked = true; }
+            check(lockedBlocked, "buildValidationProjectStream fails closed on locked password-protected project");
+
+            dispatcher.State.SetProjectPassword(sessionId, "demo-key", projPwd);
+            var unlockedRes = (SsisStudioBuildValidationProjectStreamResult)await dispatcher.DispatchAsync(
+                "ssisStudio.diagnostics.buildValidationProjectStream", buildParams, json, CancellationToken.None);
+            check(!string.IsNullOrEmpty(unlockedRes.IspacBase64), "buildValidationProjectStream decrypts unlocked password project via SsisStudioWorkspaceState");
+
+            // 5. Offline lintPackage handles a DPAPI EncryptAllWithUserKey <EncryptedData> .dtproj gracefully without throwing.
+            File.WriteAllText(dtprojPath, @"<?xml version=""1.0""?><EncryptedData Type=""http://www.w3.org/2001/04/xmlenc#Element"" xmlns=""http://www.w3.org/2001/04/xmlenc#""><CipherData><CipherValue>DPAPI_USERKEY_BYTES</CipherValue></CipherData></EncryptedData>", Encoding.UTF8);
+            File.WriteAllText(paddedPkg, @"<?xml version=""1.0""?><DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ObjectName=""Main"" DTS:ProtectionLevel=""0"" />", Encoding.UTF8);
+            var dpapiLintRes = (SsisStudioLintPackageResult)await dispatcher.DispatchAsync(
+                "ssisStudio.diagnostics.lintPackage", lintParams, json, CancellationToken.None);
+            check(dpapiLintRes.PackageName == "Main", "lintPackage succeeds gracefully when owning .dtproj is DPAPI EncryptAllWithUserKey <EncryptedData>");
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+}

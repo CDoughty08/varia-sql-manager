@@ -70,7 +70,7 @@ jobs:
         with:
           global-json-file: global.json
           cache: true
-          cache-dependency-path: backend/Varia.Backend/packages.lock.json
+          cache-dependency-path: backend/**/packages.lock.json
       - name: .NET checks (offline, live, and scratch database)
         run: npm run backend:test
       - name: Upload Script As performance

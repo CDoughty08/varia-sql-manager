@@ -1,5 +1,6 @@
 import type { ContextKeys } from '../../../shared/commands/context-keys'
 import type { QueryResult } from '../../../shared/contracts'
+import type { SsisSqlWorkbenchBridgePlan } from '../../../shared/ssis-studio/connections'
 import type { OutputViewName } from '../results/ResultsService'
 import type { ThemePreferencePatch } from '../../../shared/theme/types'
 import type { MenuTarget } from '../menus/targets'
@@ -62,4 +63,6 @@ export type WorkbenchEvent =
   | { type: 'results.saved'; tabId: string; text: string }
   /** Object Explorer reloaded a server, a databases folder, or another node of the connection, because the user asked. */
   | { type: 'explorer.refreshed'; connectionId: string; scope: 'server' | 'databases' | 'other'; nodeId: number }
+  /** SSIS Studio "Open in SQL Workbench" bridge carrying sanitized connection target metadata (never raw passwords). */
+  | { type: 'ssis.openInSqlWorkbench'; plan: SsisSqlWorkbenchBridgePlan }
 export interface ExternalStore<T> { getSnapshot(): T; subscribe(listener: () => void): () => void }

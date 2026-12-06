@@ -218,6 +218,102 @@ if (args is ["--seal-packing-checks"])
     Console.WriteLine("Passed " + passed + " seal packing checks.");
     return;
 }
+if (args is [SsisCoreChecks.Argument])
+{
+    SsisCoreChecks.Run(Check);
+    Console.WriteLine("Passed " + passed + " SSIS core checks.");
+    return;
+}
+if (args is [SsisCryptoChecks.Argument])
+{
+    SsisCryptoChecks.Run(Check);
+    Console.WriteLine("Passed " + passed + " SSIS crypto checks.");
+    return;
+}
+if (args is [SsisStudioChecks.Argument])
+{
+    await SsisStudioChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS Studio checks.");
+    return;
+}
+if (args is [SsisScriptCodecChecks.Argument])
+{
+    await SsisScriptCodecChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS script codec checks.");
+    return;
+}
+if (args is [SsisExpressionChecks.Argument])
+{
+    await SsisExpressionChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS expression checks.");
+    return;
+}
+if (args is [SsisScriptLangChecks.Argument])
+{
+    await SsisScriptLangChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS script language host checks.");
+    return;
+}
+if (args is [SsisLineageChecks.Argument])
+{
+    await SsisLineageChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS lineage & Data Flow checks.");
+    return;
+}
+if (args is [SsisSchemaPropagationChecks.Argument])
+{
+    await SsisSchemaPropagationChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS schema propagation checks.");
+    return;
+}
+if (args is [SsisScriptProxyProtocolChecks.Argument])
+{
+    await SsisScriptProxyProtocolChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " SSIS script proxy protocol checks.");
+    return;
+}
+if (args is [SsisDeployChecks.Argument])
+{
+    await SsisDeployChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS deploy & import checks.");
+    return;
+}
+if (args is [SsisLinterChecks.Argument])
+{
+    await SsisLinterChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS linter & validation stream checks.");
+    return;
+}
+if (args is [SsisLinkedScriptChecks.Argument])
+{
+    await SsisLinkedScriptChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS linked script checks.");
+    return;
+}
+if (args is [SsisSolutionSearchChecks.Argument])
+{
+    await SsisSolutionSearchChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS solution search checks.");
+    return;
+}
+if (args is [SsisEnvMatrixChecks.Argument])
+{
+    await SsisEnvMatrixChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS environment matrix checks.");
+    return;
+}
+if (args is [SsisPerfHistoryChecks.Argument])
+{
+    await SsisPerfHistoryChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS perf history checks.");
+    return;
+}
+if (args is [SsisBlueprintChecks.Argument])
+{
+    await SsisBlueprintChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS blueprint checks.");
+    return;
+}
 if (args is [IndexBuildLimitChecks.Argument])
 {
     await IndexBuildLimitChecks.RunAsync(Check);
@@ -809,6 +905,23 @@ if (liveGroup is null)
         ("ActivityQuery", Sync(() => ActivityQueryChecks.Run(Check))),
         ("ActivityAction", () => ActivityActionChecks.RunAsync(Check, json)),
         ("SsisOperations", Sync(() => SsisOperationsChecks.Run(Check))),
+        ("SsisCore", Sync(() => SsisCoreChecks.Run(Check))),
+        ("SsisCrypto", Sync(() => SsisCryptoChecks.Run(Check))),
+        ("SsisStudio", () => SsisStudioChecks.RunAsync(Check, json)),
+        ("SsisScriptCodec", () => SsisScriptCodecChecks.RunAsync(Check, json)),
+        ("SsisExpression", () => SsisExpressionChecks.RunAsync(Check, json)),
+        ("SsisScriptLang", () => SsisScriptLangChecks.RunAsync(Check, json)),
+        ("SsisLineage", () => SsisLineageChecks.RunAsync(Check, json)),
+        ("SsisSchemaPropagation", () => SsisSchemaPropagationChecks.RunAsync(Check, json)),
+        ("SsisScriptProxy", () => SsisScriptProxyProtocolChecks.RunAsync(Check)),
+        ("SsisDeploy", () => SsisDeployChecks.RunAsync(Check, json)),
+        ("SsisLinter", () => SsisLinterChecks.RunAsync(Check, json)),
+        ("SsisLinkedScript", () => SsisLinkedScriptChecks.RunAsync(Check, json)),
+        ("SsisSolutionSearch", () => SsisSolutionSearchChecks.RunAsync(Check, json)),
+        ("SsisEnvMatrix", () => SsisEnvMatrixChecks.RunAsync(Check, json)),
+        ("SsisBlueprints", () => SsisBlueprintChecks.RunAsync(Check, json)),
+        ("SsisSemanticDiff", () => SsisSemanticDiffChecks.RunAsync(Check, json)),
+        ("SsisPerfHistory", () => SsisPerfHistoryChecks.RunAsync(Check, json)),
         ("Updater", Sync(() => UpdaterChecks.Run(Check))),
         ("Agent", () => AgentChecks.RunAsync(Check)),
         ("AgentActions", () => AgentActionChecks.RunAsync(Check)),
@@ -996,8 +1109,11 @@ if (liveGroup is null)
         && ((Func<bool>)(() => { try { LiveGroups.Parse(["--live-suite", "NoSuchSuite"]); return false; } catch (ArgumentException) { return true; } }))()
         && ((Func<bool>)(() => { try { LiveGroups.Parse(["--live-suite", "Agent,NoSuchSuite"]); return false; } catch (ArgumentException) { return true; } }))()
         && LiveGroups.Parse(["--live-suite", "Agent,AgentService"]) is { } pair && LiveGroups.Runs(pair, "Agent") && LiveGroups.Runs(pair, "AgentService") && !LiveGroups.Runs(pair, "Query")
-        && !LiveGroups.Runs(null, "AgentService") && !LiveGroups.Runs(new LiveGroups.Group(1, 1), "AgentService") && LiveGroups.Covers([.. LiveGroups.Suites.Select(suite => suite.Name), "AgentService"]),
-        "--live-group k/n names one group of n, --live-suite one or more known suites, and a run without either runs every suite but the excluded ones (AgentService), which only --live-suite runs");
+        && LiveGroups.Parse(["--live-suite", "SsisScriptMatrix"]) is { Suite: "SsisScriptMatrix" } matrixOnly && LiveGroups.Runs(matrixOnly, "SsisScriptMatrix") && !LiveGroups.Runs(matrixOnly, "Query")
+        && !LiveGroups.Runs(null, "AgentService") && !LiveGroups.Runs(new LiveGroups.Group(1, 1), "AgentService")
+        && !LiveGroups.Runs(null, "SsisScriptMatrix") && !LiveGroups.Runs(new LiveGroups.Group(1, 1), "SsisScriptMatrix")
+        && LiveGroups.Covers([.. LiveGroups.Suites.Select(suite => suite.Name), "AgentService", "SsisScriptMatrix"]),
+        "--live-group k/n names one group of n, --live-suite one or more known suites, and a run without either runs every suite but the excluded ones (AgentService, SsisScriptMatrix), which only --live-suite runs");
     Console.WriteLine("Passed " + passed + " offline .NET checks.");
 }
 
@@ -1379,7 +1495,10 @@ try
     await Suite("SsisCreate", () => SsisCreateLiveChecks.RunAsync(Check, service, info, Live, json));
     await Suite("Entra", () => EntraChecks.LiveAsync(Check, Live("master"), json));
     await Suite("Agent", () => AgentLiveChecks.RunAsync(Check, service, info, json));
+    await Suite("SsisDeploy", () => SsisDeployLiveChecks.RunAsync(Check, service, info, Live, json));
+    await Suite("SsisEnvMatrix", () => SsisEnvMatrixLiveChecks.RunAsync(Check, service, info, Live, json));
     await Suite("AgentService", () => AgentActionLiveChecks.ServiceAsync(Check, service, info, json));
+    await Suite("SsisScriptMatrix", () => SsisScriptMatrixLiveChecks.RunAsync(Check, service, info, Live, json));
     Check(LiveGroups.Covers(reached), "the live suites are LiveGroups.Suites, in order: " + string.Join(", ", reached));
     Console.WriteLine(liveGroup is null
         ? "Passed " + passed + " total .NET checks including live SQL batches, statistics variants, isolation, failure, cancellation, timeout, and cleanup."

@@ -257,11 +257,11 @@ describe('Create Catalog command', () => {
     await fixture.commands.execute('window.close', undefined, 'menu')
     expect(fixture.api.closeWindow).not.toHaveBeenCalled()
     expect(fixture.api.closeWindowCancelled).toHaveBeenCalledTimes(1)
-    const run = { kind: 'createCatalog', server: 'server-a.example' } as const
+    const run = { kind: 'createCatalog', scope: 'server', server: 'server-a.example' } as const
     expect(fixture.files.getSnapshot().error).toBe(longRunMessages.close(run))
     // The modal dialog covers the command banner, so it shows the refusal too.
     expect(fixture.ssisCatalog.current?.refusal).toBe(longRunMessages.close(run))
-    expect(fixture.api.setLongRuns).toHaveBeenLastCalledWith({ runs: [run], total: 1 })
+    expect(fixture.api.setLongRuns).toHaveBeenLastCalledWith({ runs: [run], total: 1, serverTotal: 1 })
     // Disconnect's server picker greys the server, naming the run; asking it is no refusal for the dialog to show.
     const picker = async () => {
       await fixture.commands.execute('connection.disconnect', undefined, 'palette')
@@ -278,7 +278,7 @@ describe('Create Catalog command', () => {
     expect(fixture.api.cancelSsis).not.toHaveBeenCalled()
     answer.resolve(created)
     await running
-    expect(fixture.api.setLongRuns).toHaveBeenLastCalledWith({ runs: [], total: 0 })
+    expect(fixture.api.setLongRuns).toHaveBeenLastCalledWith({ runs: [], total: 0, serverTotal: 0 })
     expect((await picker())?.disabled).toBeUndefined()
     await fixture.commands.execute('window.close', undefined, 'menu')
     expect(fixture.api.closeWindow).toHaveBeenCalledOnce()

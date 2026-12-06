@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { getCurrentFuseWire } from '@electron/fuses'
+import { parseDirectoryBuildProps } from '../build/backend-tfm.cjs'
 
 /** The search paths AppRun exports, each with its application directory first. */
 export const searchPaths = ['PATH', 'LD_LIBRARY_PATH', 'XDG_DATA_DIRS', 'GSETTINGS_SCHEMA_DIR']
@@ -95,8 +96,14 @@ async function inspect(appImage) {
     const extract = spawnSync(appImage, ['--appimage-extract'], { cwd: work, stdio: ['ignore', 'ignore', 'inherit'] })
     if (extract.status !== 0) throw new Error(`The AppImage did not extract (exit ${extract.status}).`)
     const root = join(work, 'squashfs-root'), appRun = readFileSync(join(root, 'AppRun'), 'utf8'), executable = appRunExecutable(appRun)
-    for (const file of [executable, 'resources/app.asar', 'resources/backend/Varia.Backend', 'resources/icons/256x256.png', 'chrome-sandbox']) {
+    for (const file of [executable, 'resources/app.asar', 'resources/backend/Varia.Backend', 'resources/backend/Varia.Ssis.ScriptLangHost', 'resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg', 'resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll', 'resources/icons/256x256.png', 'chrome-sandbox']) {
       if (!existsSync(join(root, file))) throw new Error(`The AppImage lacks ${file}.`)
+    }
+    const tfms = parseDirectoryBuildProps()
+    if (!tfms) throw new Error('Could not parse <VariaScriptSdkTargetFramework> from backend/Directory.Build.props.')
+    const sdkNupkg = readFileSync(join(root, 'resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg'))
+    if (!sdkNupkg.toString('latin1').includes(tfms.scriptSdkLibEntry)) {
+      throw new Error(`The AppImage's resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg does not contain ${tfms.scriptSdkLibEntry}.`)
     }
     if (existsSync(join(root, 'resources', 'sqltools-service'))) throw new Error('The AppImage must not bundle retired resources/sqltools-service files.')
     // The bundled executable carries the same fuses as linux-unpacked's (packaged-smoke.mjs reads those).
