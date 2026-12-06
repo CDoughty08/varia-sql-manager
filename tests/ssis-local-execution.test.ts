@@ -1,0 +1,1260 @@
+// @vitest-environment happy-dom
+// Cross-platform contract & UI tests for PR 5B: Local Execution, Partial Subset Run, Live Row Counts & Pause at Start.
+// Uses Node mock sidecars ONLY (never spawns Release .NET binaries), keeping the .NET-free docs CI lane green!
+import { resolve } from 'node:path'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { SsisHostExecutionClient } from '../src/main/ssis-host/execution-client'
+import { SsisHostSupervisor } from '../src/main/ssis-host/supervisor'
+import type { SsisHostSpawnSpec } from '../src/main/ssis-host/spawn-spec'
+import { SsisExecutionService, SsisExecutionUntrustedError } from '../src/main/ssis-studio/execution'
+import { ssisStartExecutionSchema, type SsisExecutionEvent, type SsisExecutionLogEntry, type SsisNodeExecutionStatus } from '../src/shared/ssis-studio/execution'
+import type { SsisPerfSnapshot } from '../src/shared/ssis-studio/perf'
+import type { SsisWorkspaceSnapshot } from '../src/shared/ssis-studio/contracts'
+import { LongRunService } from '../src/renderer/src/services/long-runs'
+import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
+import AttachDebuggerBanner from '../src/renderer/src/ssis-studio/AttachDebuggerBanner'
+import RunBar, { ExecutionOutputDock } from '../src/renderer/src/ssis-studio/RunBar'
+import ExecutionOutputLog, {
+  buildExecutionOutputGroups,
+  formatLogEntryForCopy,
+  formatVisibleOutputForCopy,
+  type ExecutionOutputLogEntry
+} from '../src/renderer/src/ssis-studio/ExecutionOutputLog'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const mockHostScript = resolve('tests/fixtures/ssis-host-mock.mjs')
+
+function mockHostSpec(mode = 'ok'): SsisHostSpawnSpec {
+  return {
+    command: process.execPath,
+    args: ['--disable-warning=ExperimentalWarning', mockHostScript, mode],
+    cwd: process.cwd(),
+    packaged: false
+  }
+}
+
+const sampleDtsx = `<?xml version="1.0"?>
+<DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="DailyWarehouseLoad">
+  <DTS:Executables>
+    <DTS:Executable DTS:ExecutableType="Microsoft.ExecuteSQLTask" DTS:ObjectName="Prepare Staging" />
+    <DTS:Executable DTS:ExecutableType="Microsoft.Pipeline" DTS:ObjectName="Load FactSales" />
+  </DTS:Executables>
+</DTS:Executable>`
+
+class EventCollector {
+  readonly events: SsisExecutionEvent[] = []
+  private readonly waiters: { predicate: (e: SsisExecutionEvent) => boolean; resolve: (e: SsisExecutionEvent) => void }[] = []
+
+  push = (event: SsisExecutionEvent): void => {
+    this.events.push(event)
+    for (let i = this.waiters.length - 1; i >= 0; i--) {
+      if (this.waiters[i]!.predicate(event)) {
+        const [waiter] = this.waiters.splice(i, 1)
+        waiter!.resolve(event)
+      }
+    }
+  }
+
+  waitFor(predicate: (e: SsisExecutionEvent) => boolean): Promise<SsisExecutionEvent> {
+    const existing = this.events.find(predicate)
+    if (existing) return Promise.resolve(existing)
+    return new Promise(resolveEvent => {
+      this.waiters.push({ predicate, resolve: resolveEvent })
+    })
+  }
+}
+
+const cleanups: (() => void)[] = []
+
+function mountUi(element: React.ReactElement): HTMLDivElement {
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  act(() => { root.render(element) })
+  cleanups.push(() => {
+    act(() => { root.unmount() })
+    host.remove()
+  })
+  return host
+}
+
+afterEach(() => {
+  cleanups.splice(0).reverse().forEach(fn => fn())
+  vi.restoreAllMocks()
+})
+
+describe('PR 5B — Main-process SsisExecutionService & SsisHostExecutionClient (Node mock sidecar)', () => {
+  it('validates strict zod execution request schemas', () => {
+    expect(ssisStartExecutionSchema.safeParse({ packageId: 'pkg-1', scope: 'package' }).success).toBe(true)
+    expect(ssisStartExecutionSchema.safeParse({ packageId: 'pkg-1', scope: 'container', targetExecutableId: '{id-1}' }).success).toBe(true)
+    expect(ssisStartExecutionSchema.safeParse({ packageId: 'pkg-1', scope: 'subset', selectedExecutableIds: ['a', 'b'], pauseAtStart: true }).success).toBe(true)
+    expect(ssisStartExecutionSchema.safeParse({ packageId: 'pkg-1', scope: 'container' }).success).toBe(false)
+    expect(ssisStartExecutionSchema.safeParse({ packageId: 'pkg-1', scope: 'subset', selectedExecutableIds: [] }).success).toBe(false)
+    expect(ssisStartExecutionSchema.safeParse({ packageId: 'pkg-1', scope: 'package', rawPath: 'C:/evil.dtsx' }).success).toBe(false)
+  })
+
+  it('refuses untrusted workspaces with SSIS_UNTRUSTED_WORKSPACE before touching Varia.SsisHost or reading XML', async () => {
+    const invokeBackend = vi.fn()
+    const clientStart = vi.fn()
+    const service = new SsisExecutionService({
+      session: {
+        resolvePackageTarget: () => ({
+          packageId: 'pkg-1',
+          canonicalRoot: '/repo',
+          canonicalPath: '/repo/Daily.dtsx',
+          relativePath: 'Daily.dtsx',
+          targetServerVersion: 'SQLServer2022'
+        }),
+        invokeBackend: invokeBackend as never
+      },
+      trust: { isTrusted: async () => false },
+      client: {
+        supported: true,
+        getActiveRuns: () => [],
+        start: clientStart,
+        resume: vi.fn(),
+        stop: vi.fn(),
+        reset: vi.fn()
+      }
+    })
+
+    await expect(service.start({ packageId: 'pkg-1', scope: 'package' })).rejects.toThrow(SsisExecutionUntrustedError)
+    expect(invokeBackend).not.toHaveBeenCalled()
+    expect(clientStart).not.toHaveBeenCalled()
+  })
+
+  it('returns clean { supported: false, reason: "windows-only" } on non-Windows without reading package XML', async () => {
+    const invokeBackend = vi.fn()
+    const supervisor = new SsisHostSupervisor(undefined, { platform: 'linux' })
+    const client = new SsisHostExecutionClient({ host: supervisor })
+    const service = new SsisExecutionService({
+      session: {
+        resolvePackageTarget: () => ({
+          packageId: 'pkg-1',
+          canonicalRoot: '/repo',
+          canonicalPath: '/repo/Daily.dtsx',
+          relativePath: 'Daily.dtsx',
+          targetServerVersion: 'SQLServer2022'
+        }),
+        invokeBackend: invokeBackend as never
+      },
+      trust: { isTrusted: async () => true },
+      client,
+      hostSupported: () => supervisor.supported
+    })
+
+    const res = await service.start({ packageId: 'pkg-1', scope: 'package' })
+    expect(res).toEqual({
+      supported: false,
+      reason: 'windows-only',
+      message: expect.stringContaining('Windows')
+    })
+    expect(invokeBackend).not.toHaveBeenCalled()
+    await supervisor.stop()
+  })
+
+  it('returns clean { supported: false, reason: "runtime-missing" } when no ManagedDTS band is installed', async () => {
+    const supervisor = new SsisHostSupervisor(mockHostSpec('no-bands'), { platform: 'win32' })
+    const client = new SsisHostExecutionClient({ host: supervisor })
+    try {
+      const res = await client.start({
+        trusted: true,
+        packageId: 'pkg-1',
+        packageName: 'DailyWarehouseLoad',
+        scope: 'package',
+        targetBand: '16.0',
+        packageXml: sampleDtsx
+      })
+      expect(res).toEqual({
+        supported: false,
+        reason: 'runtime-missing',
+        message: expect.stringContaining('15.0 / 16.0 / 17.0')
+      })
+    } finally {
+      await supervisor.stop()
+    }
+  })
+
+  it('streams started, nodeStatus, rowCounts, log, and completed over real Protocol v2 Node mock sidecar (including chunked staging)', async () => {
+    const collector = new EventCollector()
+    const supervisor = new SsisHostSupervisor(mockHostSpec('ok'), { platform: 'win32' })
+    const client = new SsisHostExecutionClient({
+      host: supervisor,
+      onEvent: collector.push,
+      inlineThresholdBytes: 64
+    })
+
+    try {
+      const started = await client.start({
+        trusted: true,
+        packageId: 'pkg-1',
+        packageName: 'DailyWarehouseLoad',
+        scope: 'package',
+        targetBand: '16.0',
+        packageXml: sampleDtsx
+      })
+      expect(started.supported).toBe(true)
+      const done = await collector.waitFor(e => e.type === 'completed')
+      expect(done.type === 'completed' && done.status).toBe('succeeded')
+      expect(collector.events.some(e => e.type === 'started')).toBe(true)
+      expect(collector.events.some(e => e.type === 'nodeStatus')).toBe(true)
+      expect(collector.events.some(e => e.type === 'rowCounts')).toBe(true)
+      expect(collector.events.some(e => e.type === 'log')).toBe(true)
+      expect(client.getActiveRuns()).toEqual([])
+    } finally {
+      await supervisor.stop()
+    }
+  })
+
+  it('supports Pause-at-Start PID surfacing, Resume release, and Stop/CANCEL', async () => {
+    const collector = new EventCollector()
+    const supervisor = new SsisHostSupervisor(mockHostSpec('ok'), { platform: 'win32' })
+    const client = new SsisHostExecutionClient({
+      host: supervisor,
+      onEvent: collector.push
+    })
+
+    try {
+      const pausedRun = await client.start({
+        trusted: true,
+        packageId: 'pkg-pause',
+        packageName: 'DailyWarehouseLoad',
+        scope: 'subset',
+        selectedExecutableIds: ['Load FactSales'],
+        targetBand: '16.0',
+        packageXml: sampleDtsx,
+        pauseAtStart: true
+      })
+      expect(pausedRun.supported).toBe(true)
+      if (!pausedRun.supported) throw new Error('Expected supported')
+
+      const pausedEv = await collector.waitFor(e => e.type === 'paused' && e.runId === pausedRun.runId)
+      expect(pausedEv.type === 'paused' && pausedEv.ssisHostPid).toBeGreaterThan(0)
+      expect(pausedEv.type === 'paused' && pausedEv.scriptProxyPid).toBeGreaterThan(0)
+      expect(client.getActiveForPackage('pkg-pause')?.status).toBe('paused')
+
+      const resumedRes = await client.resume(pausedRun.runId)
+      expect(resumedRes.resumed).toBe(true)
+
+      const completedEv = await collector.waitFor(e => e.type === 'completed' && e.runId === pausedRun.runId)
+      expect(completedEv.type === 'completed' && completedEv.status).toBe('succeeded')
+
+      const stoppedRun = await client.start({
+        trusted: true,
+        packageId: 'pkg-stop',
+        packageName: 'DailyWarehouseLoad',
+        scope: 'package',
+        targetBand: '16.0',
+        packageXml: sampleDtsx,
+        pauseAtStart: true
+      })
+      expect(stoppedRun.supported).toBe(true)
+      if (!stoppedRun.supported) throw new Error('Expected supported')
+
+      await collector.waitFor(e => e.type === 'paused' && e.runId === stoppedRun.runId)
+      const stopRes = await client.stop(stoppedRun.runId)
+      expect(stopRes.stopped).toBe(true)
+
+      const cancelledEv = await collector.waitFor(e => e.type === 'completed' && e.runId === stoppedRun.runId)
+      expect(cancelledEv.type === 'completed' && cancelledEv.status).toBe('cancelled')
+    } finally {
+      await supervisor.stop()
+    }
+  })
+})
+
+describe('PR 5B — ssis.localRun LongRun scope isolation (close/reload guarded; Restart SQL Backend unblocked)', () => {
+  it('registers ssis.localRun with scope=local during active local execution and never blocks restartRefusal', async () => {
+    const setLongRuns = vi.fn().mockResolvedValue({ ok: true, value: undefined })
+    const longRuns = new LongRunService({ api: { setLongRuns } })
+
+    let execListener: ((ev: SsisExecutionEvent) => void) | undefined
+    const service = new SsisStudioService({
+      platform: 'win32',
+      confirmClose: async () => ({ ok: true, value: 'discard' as const }),
+      ssisStudio: {
+        getWorkspace: async () => ({
+          ok: true,
+          value: {
+            kind: 'standalone',
+            solutionId: 'sol-1',
+            name: 'DailyWarehouseLoad.dtsx',
+            displayLocation: 'C:\\DailyWarehouseLoad.dtsx',
+            trusted: true,
+            projects: [],
+            standalonePackage: {
+              id: 'pkg-1',
+              name: 'DailyWarehouseLoad.dtsx',
+              relativePath: 'DailyWarehouseLoad.dtsx',
+              entryPoint: true,
+              protectionLevel: 'DontSaveSensitive',
+              executableCount: 1,
+              hasLayoutSidecar: false
+            },
+            vaultAvailable: false,
+            hostState: { supported: true, status: 'standby' }
+          }
+        }),
+        listRecent: async () => ({ ok: true, value: [] }),
+        listVault: async () => ({ ok: true, value: { available: false, entries: [] } }),
+        openSolutionDialog: async () => ({ ok: true, value: null }),
+        openStandaloneDialog: async () => ({ ok: true, value: null }),
+        pickProjectFolder: async () => ({ ok: true, value: null }),
+        createProject: async () => ({ ok: false, error: 'unused' }),
+        closeSolution: async () => ({ ok: false, error: 'unused' }),
+        loadProject: async () => ({ ok: false, error: 'unused' }),
+        unloadProject: async () => ({ ok: false, error: 'unused' }),
+        unlockProject: async () => ({ ok: false, error: 'unused' }),
+        setStartupProject: async () => ({ ok: false, error: 'unused' }),
+        trustWorkspace: async () => ({ ok: false, error: 'unused' }),
+        revokeTrust: async () => ({ ok: false, error: 'unused' }),
+        forgetProjectPassword: async () => ({ ok: false, error: 'unused' }),
+        clearVault: async () => ({ ok: false, error: 'unused' }),
+        openRecent: async () => ({ ok: true, value: null }),
+        pinRecent: async () => ({ ok: true, value: [] }),
+        removeRecent: async () => ({ ok: true, value: [] }),
+        probeHost: async () => ({ ok: true, value: { supported: false, status: 'unsupported' } }),
+        setSecret: async () => ({ ok: true, value: { stored: true } }),
+        getProjectParams: async () => ({ ok: false, error: 'unused' }),
+        saveProjectParams: async () => ({ ok: false, error: 'unused' }),
+        getPackageVariables: async () => ({ ok: false, error: 'unused' }),
+        savePackageVariables: async () => ({ ok: false, error: 'unused' }),
+        evaluateExpression: async () => ({ ok: false, error: 'unused' }),
+        loadPackageGraph: async () => ({ ok: false, error: 'unused' }),
+        savePackageGraph: async () => ({ ok: false, error: 'unused' }),
+        savePackageLayout: async () => ({ ok: false, error: 'unused' }),
+        cancel: async () => ({ ok: true, value: { cancelled: 0 } }),
+        startExecution: async () => ({
+          ok: true,
+          value: {
+            supported: true,
+            runId: 'run-local-1',
+            packageId: 'pkg-1',
+            packageName: 'DailyWarehouseLoad',
+            scope: 'package',
+            targetBand: '16.0',
+            pauseAtStart: false
+          }
+        }),
+        onWorkspaceChanged: () => () => {},
+        onRecentChanged: () => () => {},
+        onExecutionEvent: cb => {
+          execListener = cb
+          return () => { execListener = undefined }
+        }
+      }
+    })
+    const binding = service.useLongRuns(longRuns)
+
+    const startRes = await service.startLocalExecution({ packageId: 'pkg-1', scope: 'package' }, 'DailyWarehouseLoad')
+    expect(startRes.supported).toBe(true)
+
+    expect(longRuns.closeRefusal()).toContain('A local SSIS execution is running on DailyWarehouseLoad')
+    expect(longRuns.restartRefusal()).toBeUndefined()
+    expect(setLongRuns).toHaveBeenLastCalledWith({
+      runs: [{ kind: 'ssis.localRun', server: 'DailyWarehouseLoad', scope: 'local' }],
+      total: 1,
+      serverTotal: 0
+    })
+
+    execListener?.({
+      type: 'completed',
+      runId: 'run-local-1',
+      packageId: 'pkg-1',
+      status: 'succeeded',
+      elapsedMs: 120,
+      errorCount: 0,
+      warningCount: 0,
+      droppedEvents: 0,
+      message: 'Done.'
+    })
+
+    expect(longRuns.closeRefusal()).toBeUndefined()
+    expect(longRuns.getSnapshot().runs).toEqual([])
+
+    binding.dispose()
+    service.dispose()
+    longRuns.dispose()
+  })
+})
+
+describe('PR 5B — RunBar, ExecutionOutputDock & AttachDebuggerBanner UI', () => {
+  it('renders RunBar controls, Run Selected (N), Pause at Start toggle, status chip, and filterable Output dock', () => {
+    const onStop = vi.fn()
+    const runBarHost = mountUi(createElement(RunBar, {
+      status: 'running',
+      startedAtMs: Date.now() - 4200,
+      selectedCount: 2,
+      pauseAtStart: true,
+      outputOpen: true,
+      errorCount: 1,
+      warningCount: 2,
+      onRunPackage: vi.fn(),
+      onRunSelected: vi.fn(),
+      onTogglePauseAtStart: vi.fn(),
+      onStop,
+      onToggleOutput: vi.fn()
+    }))
+
+    expect(runBarHost.textContent).toContain('Run Package')
+    expect(runBarHost.textContent).toContain('Run Selected (2)')
+    expect(runBarHost.textContent).toContain('Pause at Start')
+    expect(runBarHost.textContent).toContain('Running')
+    expect(runBarHost.querySelector('[data-testid="ssis-run-elapsed"]')).toBeTruthy()
+
+    const stopBtn = Array.from(runBarHost.querySelectorAll('button')).find(btn => btn.textContent?.includes('Stop'))!
+    expect(stopBtn.disabled).toBe(false)
+    act(() => { stopBtn.click() })
+    expect(onStop).toHaveBeenCalledTimes(1)
+
+    const entries: SsisExecutionLogEntry[] = [
+      { seq: 1, timestamp: '2026-12-05T03:00:00.000Z', level: 'info', source: 'Prepare Staging', message: 'Started task.' },
+      { seq: 2, timestamp: '2026-12-05T03:00:01.000Z', level: 'warning', source: 'Load FactSales', message: '36 unmatched rows.' },
+      { seq: 3, timestamp: '2026-12-05T03:00:02.000Z', level: 'rows', source: 'OLE DB Source', message: 'Wrote batch.', rows: 142800 },
+      { seq: 4, timestamp: '2026-12-05T03:00:03.000Z', level: 'error', source: 'Archive Batch', message: 'Access denied.' }
+    ]
+
+    const dockHost = mountUi(createElement(ExecutionOutputDock, {
+      open: true,
+      status: 'failed',
+      packageName: 'DailyWarehouseLoad',
+      ssisHostPid: 18492,
+      scriptProxyPid: 21044,
+      entries,
+      errorCount: 1,
+      warningCount: 1,
+      droppedCount: 0,
+      onClear: vi.fn(),
+      onClose: vi.fn()
+    }))
+
+    expect(dockHost.textContent).toContain('142,800 rows')
+    const errorTab = Array.from(dockHost.querySelectorAll('button[role="tab"]')).find(b => b.textContent?.includes('Errors (1)')) as HTMLButtonElement
+    act(() => { errorTab.click() })
+    expect(dockHost.textContent).toContain('Access denied.')
+    expect(dockHost.textContent).not.toContain('Started task.')
+
+    const rowsTab = Array.from(dockHost.querySelectorAll('button[role="tab"]')).find(b => b.textContent?.includes('Row Counts (1)')) as HTMLButtonElement
+    act(() => { rowsTab.click() })
+    expect(dockHost.textContent).toContain('142,800 rows')
+    expect(dockHost.textContent).not.toContain('Access denied.')
+  })
+
+  it('renders AttachDebuggerBanner with both Varia.SsisHost PID and .NET Script Proxy PID plus Copy/Resume/Stop', async () => {
+    const onResume = vi.fn()
+    const onStop = vi.fn()
+    const onCopyPid = vi.fn()
+
+    const host = mountUi(createElement(AttachDebuggerBanner, {
+      runId: 'run-42',
+      ssisHostPid: 18492,
+      scriptProxyPid: 21044,
+      targetBand: '16.0',
+      onResume,
+      onStop,
+      onCopyPid
+    }))
+
+    expect(host.querySelector('[data-testid="ssis-host-pid"]')?.textContent).toBe('18492')
+    expect(host.querySelector('[data-testid="ssis-script-proxy-pid"]')?.textContent).toBe('21044')
+
+    const buttons = Array.from(host.querySelectorAll('button'))
+    const copyHostBtn = buttons.find(b => b.textContent?.includes('Copy Host PID'))!
+    const copyProxyBtn = buttons.find(b => b.textContent?.includes('Copy Proxy PID'))!
+    const resumeBtn = buttons.find(b => b.textContent?.includes('Resume'))!
+    const stopBtn = buttons.find(b => b.textContent?.includes('Stop'))!
+
+    await act(async () => { copyHostBtn.click() })
+    expect(onCopyPid).toHaveBeenCalledWith(18492, 'host')
+    expect(host.textContent).toContain('Copied Host PID')
+
+    await act(async () => { copyProxyBtn.click() })
+    expect(onCopyPid).toHaveBeenCalledWith(21044, 'proxy')
+    expect(host.textContent).toContain('Copied Proxy PID')
+
+    await act(async () => { resumeBtn.click() })
+    expect(onResume).toHaveBeenCalledWith('run-42')
+
+    await act(async () => { stopBtn.click() })
+    expect(onStop).toHaveBeenCalledWith('run-42')
+  })
+
+  it('prevents concurrent TOCTOU duplicate runs for the same package and aborts cleanly if stopped during staging', async () => {
+    // 1. Concurrent start() calls while probe() is pending must reject the second call synchronously.
+    let resolveProbe!: () => void
+    const probeGate = new Promise<void>(r => { resolveProbe = r })
+    let runCalls = 0
+    const abortStageCalls: string[] = []
+    let resolveStage!: () => void
+    const stageGate = new Promise<void>(r => { resolveStage = r })
+
+    const fakeTransport = {
+      supported: true,
+      probe: async () => {
+        await probeGate
+        return {
+          supported: true as const,
+          arch: 'x64' as const,
+          runtime: 'net48' as const,
+          dpapiAvailable: true,
+          staReady: true,
+          bands: [{ band: '16.0' as const, sqlVersion: '2022' as const, assemblyVersion: '16.0.0.0', installed: true }]
+        }
+      },
+      stageSnapshot: async () => {
+        await stageGate
+        return { stageId: 'stage-race-1', generation: 7, bytes: 2048, sha256: 'abc' }
+      },
+      abortStage: async (stageId: string) => {
+        abortStageCalls.push(stageId)
+      },
+      runExecution: async () => {
+        runCalls++
+        return {
+          ok: true,
+          status: 'succeeded' as const,
+          elapsedMs: 10,
+          ssisHostPid: 1001,
+          errorCount: 0,
+          warningCount: 0,
+          droppedEvents: 0,
+          skippedExecutableIds: [],
+          message: 'ok'
+        }
+      },
+      resumeExecution: async () => ({ runId: '', resumed: false, found: false }),
+      stopExecution: async () => ({ runId: '', stopped: true, found: true }),
+      cancel: () => {},
+      stop: async () => {}
+    }
+
+    const collector = new EventCollector()
+    const client = new SsisHostExecutionClient({
+      host: fakeTransport,
+      inlineThresholdBytes: 16, // Force chunked staging path
+      onEvent: collector.push
+    })
+
+    const firstPromise = client.start({
+      trusted: true,
+      packageId: 'pkg-race',
+      packageName: 'RacePkg.dtsx',
+      packageXml: '<DTS:Executable>payload-larger-than-16-bytes</DTS:Executable>',
+      scope: 'package',
+      targetBand: '16.0'
+    })
+
+    // Second concurrent start() while first is still awaiting probe() MUST throw!
+    await expect(client.start({
+      trusted: true,
+      packageId: 'pkg-race',
+      packageName: 'RacePkg.dtsx',
+      packageXml: '<DTS:Executable>payload-larger-than-16-bytes</DTS:Executable>',
+      scope: 'package',
+      targetBand: '16.0'
+    })).rejects.toThrow(/already running locally/i)
+
+    resolveProbe()
+    const started = await firstPromise
+    expect(started.supported).toBe(true)
+    if (!started.supported) return
+
+    // 2. Call stop(runId) while driveRun is awaiting stageSnapshot(); must abort stage and NEVER call runExecution!
+    const stopPromise = client.stop(started.runId)
+    resolveStage()
+    const stopped = await stopPromise
+    expect(stopped.stopped).toBe(true)
+    const completed = await collector.waitFor(e => e.type === 'completed')
+    expect(abortStageCalls).toEqual(['stage-race-1'])
+    expect(runCalls).toBe(0)
+    expect(completed.type === 'completed' && completed.status).toBe('cancelled')
+  })
+
+  it('does not leak a LongRun on fast completion, prunes on workspace close, settles rowCounts/nodes, and isolates multi-output path counts', async () => {
+    const setLongRuns = vi.fn().mockResolvedValue({ ok: true, value: undefined })
+    const longRuns = new LongRunService({ api: { setLongRuns } })
+    let emitExecEvent: ((event: SsisExecutionEvent) => void) | undefined
+    let emitWorkspace: ((ws: SsisWorkspaceSnapshot) => void) | undefined
+
+    const api = {
+      platform: 'win32' as const,
+      confirmClose: async () => ({ ok: true as const, value: 'discard' as const }),
+      ssisStudio: {
+        getWorkspace: async () => ({
+          ok: true as const,
+          value: {
+            kind: 'standalone' as const,
+            solutionId: 'sol-1',
+            name: 'FastPkg.dtsx',
+            displayLocation: 'C:\\FastPkg.dtsx',
+            trusted: true,
+            projects: [],
+            standalonePackage: {
+              id: 'pkg-fast',
+              name: 'FastPkg.dtsx',
+              relativePath: 'FastPkg.dtsx',
+              entryPoint: true,
+              protectionLevel: 'DontSaveSensitive',
+              executableCount: 1,
+              hasLayoutSidecar: false
+            },
+            vaultAvailable: true,
+            hostState: { supported: true, status: 'ready' as const }
+          }
+        }),
+        listRecent: async () => ({ ok: true as const, value: [] }),
+        listVault: async () => ({ ok: true as const, value: { available: true, entries: [] } }),
+        getExecutionState: async () => ({ ok: true as const, value: { supported: true, activeRuns: [] } }),
+        startExecution: async () => {
+          // Simulate fast completion arriving over onExecutionEvent BEFORE startExecution IPC resolves!
+          emitExecEvent?.({
+            type: 'started',
+            runId: 'run-fast',
+            packageId: 'pkg-fast',
+            packageName: 'FastPkg.dtsx',
+            scope: 'package',
+            targetBand: '16.0',
+            ssisHostPid: 4000,
+            skippedExecutableIds: []
+          })
+          emitExecEvent?.({
+            type: 'nodeStatus',
+            runId: 'run-fast',
+            packageId: 'pkg-fast',
+            updates: [{ executableId: 'task-1', name: 'Task 1', status: 'running' }]
+          })
+          emitExecEvent?.({
+            type: 'rowCounts',
+            runId: 'run-fast',
+            packageId: 'pkg-fast',
+            updates: [
+              { pathId: 'path-match', pathName: 'Lookup Match Output', sourceName: 'Lookup', destName: 'MatchDest', rows: 500, active: true }
+            ]
+          })
+          emitExecEvent?.({
+            type: 'scriptProxy',
+            runId: 'run-fast',
+            packageId: 'pkg-fast',
+            ssisHostPid: 4000,
+            scriptProxyPid: 4111
+          })
+          emitExecEvent?.({
+            type: 'completed',
+            runId: 'run-fast',
+            packageId: 'pkg-fast',
+            status: 'succeeded',
+            elapsedMs: 12,
+            ssisHostPid: 4000,
+            errorCount: 0,
+            warningCount: 0,
+            droppedEvents: 0,
+            message: 'Succeeded quickly.'
+          })
+          return {
+            ok: true as const,
+            value: {
+              supported: true as const,
+              runId: 'run-fast',
+              packageId: 'pkg-fast',
+              packageName: 'FastPkg.dtsx',
+              scope: 'package' as const,
+              targetBand: '16.0' as const,
+              pauseAtStart: false
+            }
+          }
+        },
+        resumeExecution: async () => ({ ok: true as const, value: { runId: 'run-fast', resumed: false, found: false } }),
+        stopExecution: async () => ({ ok: true as const, value: { runId: 'run-fast', stopped: true, found: true } }),
+        onWorkspaceChanged: (cb: (ws: SsisWorkspaceSnapshot) => void) => { emitWorkspace = cb; return () => {} },
+        onRecentChanged: () => () => {},
+        onExecutionEvent: (cb: (event: SsisExecutionEvent) => void) => { emitExecEvent = cb; return () => {} }
+      }
+    }
+
+    const service = new SsisStudioService(api as unknown as ConstructorParameters<typeof SsisStudioService>[0])
+    const binding = service.useLongRuns(longRuns)
+
+    await service.startLocalExecution({ packageId: 'pkg-fast', scope: 'package' }, 'FastPkg.dtsx')
+
+    // Fast completion must NOT leak a LongRun handle!
+    expect(longRuns.getSnapshot().runs).toEqual([])
+    expect(longRuns.closeRefusal()).toBeUndefined()
+    const state = service.getSnapshot().executionsByPackage['pkg-fast']
+    expect(state?.status).toBe('succeeded')
+    expect(state?.scriptProxyPid).toBe(4111)
+    // Still-running nodes settle to terminal status & rowCount pills flip active -> false!
+    expect(state?.nodeStatuses['task-1']).toBe('succeeded')
+    expect(state?.pathRowCounts['path-match']?.active).toBe(false)
+    // Bare `Lookup` key MUST NOT be indexed when destName/pathId are present (prevents bleeding onto No Match path)!
+    expect(state?.pathRowCounts['Lookup']).toBeUndefined()
+    expect(state?.pathRowCounts['lookup']).toBeUndefined()
+    expect(state?.pathRowCounts['Lookup->MatchDest']?.rows).toBe(500)
+
+    // Closing the workspace must prune executionsByPackage and release any active LongRun!
+    emitExecEvent?.({
+      type: 'started',
+      runId: 'run-active-2',
+      packageId: 'pkg-fast',
+      packageName: 'FastPkg.dtsx',
+      scope: 'package',
+      targetBand: '16.0',
+      ssisHostPid: 4000,
+      skippedExecutableIds: []
+    })
+    expect(longRuns.getSnapshot().runs.length).toBe(1)
+
+    emitWorkspace?.({
+      kind: 'none',
+      name: '',
+      displayLocation: '',
+      trusted: false,
+      projects: [],
+      vaultAvailable: true,
+      hostState: { supported: true, status: 'standby' }
+    })
+    expect(service.getSnapshot().executionsByPackage).toEqual({})
+    expect(longRuns.getSnapshot().runs).toEqual([])
+
+    binding.dispose()
+    service.dispose()
+    longRuns.dispose()
+  })
+})
+
+describe('PR 8F — ExecutionOutputLog Grouped/Flat tree, Smart Auto-Expand, Jump-to-Node, Copy & Follow lock', () => {
+  function samplePerfSnapshot(): SsisPerfSnapshot {
+    return {
+      source: 'local',
+      isLive: true,
+      packageId: 'pkg-8f',
+      runId: 'run-8f',
+      packageName: 'DailyWarehouseLoad',
+      status: 'running',
+      statusLabel: 'Running',
+      capturedAt: '2026-12-06T03:00:05.000Z',
+      totalDurationMs: 4820,
+      criticalPathMs: 4120,
+      peakParallelism: 2,
+      totalRowsProcessed: 92400,
+      spansTruncated: false,
+      totalSpanCount: 4,
+      matchedNodeCount: 4,
+      unmatchedNodeCount: 0,
+      warnings: [],
+      spans: [],
+      nodeMetrics: [
+        {
+          nodeId: 'node-prep',
+          matchedNodeId: 'node-prep',
+          parentNodeId: null,
+          surface: 'controlFlow',
+          dataFlowTaskId: null,
+          executableName: 'Prepare Staging',
+          executablePath: 'Package\\Prepare Staging',
+          kind: 'ExecuteSql',
+          status: 'succeeded',
+          minStartMs: 0,
+          maxEndMs: 420,
+          totalDurationMs: 420,
+          executionCount: 1,
+          heatIntensity: 0.12,
+          heatTier: 'cool',
+          durationShare: 0.09,
+          isCriticalPath: false,
+          baselineDurationMs: null,
+          deltaMs: null,
+          deltaPercent: null,
+          regressionSeverity: 'none',
+          rowsProcessed: null,
+          rowsPerSec: null
+        },
+        {
+          nodeId: 'node-df',
+          matchedNodeId: 'node-df',
+          parentNodeId: null,
+          surface: 'controlFlow',
+          dataFlowTaskId: null,
+          executableName: 'Load FactSales',
+          executablePath: 'Package\\Load FactSales',
+          kind: 'DataFlow',
+          status: 'running',
+          minStartMs: 420,
+          maxEndMs: 2880,
+          totalDurationMs: 2460,
+          executionCount: 3,
+          heatIntensity: 0.72,
+          heatTier: 'hot',
+          durationShare: 0.51,
+          isCriticalPath: true,
+          baselineDurationMs: null,
+          deltaMs: null,
+          deltaPercent: null,
+          regressionSeverity: 'none',
+          rowsProcessed: 92400,
+          rowsPerSec: 37560
+        },
+        {
+          nodeId: 'node-archive',
+          matchedNodeId: 'node-archive',
+          parentNodeId: null,
+          surface: 'controlFlow',
+          dataFlowTaskId: null,
+          executableName: 'Archive Batch',
+          executablePath: 'Package\\Archive Batch',
+          kind: 'ScriptTask',
+          status: 'failed',
+          minStartMs: 2880,
+          maxEndMs: 4120,
+          totalDurationMs: 1240,
+          executionCount: 1,
+          heatIntensity: 0.9,
+          heatTier: 'critical',
+          durationShare: 0.26,
+          isCriticalPath: true,
+          baselineDurationMs: null,
+          deltaMs: null,
+          deltaPercent: null,
+          regressionSeverity: 'none',
+          rowsProcessed: null,
+          rowsPerSec: null
+        },
+        {
+          nodeId: 'OLE DB Source',
+          matchedNodeId: 'OLE DB Source',
+          parentNodeId: 'node-df',
+          surface: 'dataFlow',
+          dataFlowTaskId: 'node-df',
+          executableName: 'OLE DB Source',
+          executablePath: null,
+          kind: 'DataFlowComponent',
+          status: 'running',
+          minStartMs: 450,
+          maxEndMs: 2850,
+          totalDurationMs: 2400,
+          executionCount: 1,
+          heatIntensity: 0.65,
+          heatTier: 'hot',
+          durationShare: 0.5,
+          isCriticalPath: false,
+          baselineDurationMs: null,
+          deltaMs: null,
+          deltaPercent: null,
+          regressionSeverity: 'none',
+          rowsProcessed: 92400,
+          rowsPerSec: 38500
+        }
+      ],
+      dataFlowPaths: [],
+      heatMapByNodeId: {}
+    }
+  }
+
+  function sampleEntries(): ExecutionOutputLogEntry[] {
+    return [
+      { seq: 1, timestamp: '2026-12-06T03:00:00.000Z', level: 'info', source: 'Prepare Staging', nodeId: 'node-prep', message: 'Truncated dbo.StgFactSales cleanly.' },
+      { seq: 2, timestamp: '2026-12-06T03:00:00.400Z', level: 'info', source: 'Prepare Staging', nodeId: 'node-prep', message: 'Rebuilt staging heap indexes.' },
+      { seq: 3, timestamp: '2026-12-06T03:00:01.000Z', level: 'warning', source: 'Load FactSales', nodeId: 'node-df', message: '36 rows redirected to No Match output.' },
+      { seq: 4, timestamp: '2026-12-06T03:00:02.000Z', level: 'rows', source: 'Load FactSales', nodeId: 'node-df', message: 'Pipeline buffer flushed.', rows: 92400 },
+      { seq: 5, timestamp: '2026-12-06T03:00:03.000Z', level: 'error', source: 'Archive Batch', nodeId: 'node-archive', message: 'System.UnauthorizedAccessException: Access to path denied.\n   at ScriptMain.Main() in ScriptMain.cs:line 42' }
+    ]
+  }
+
+  it('groups events by task/executable with live status, duration, row count, loop iteration, and error/warning badges', () => {
+    const nodeStatuses: Record<string, SsisNodeExecutionStatus> = {
+      'node-prep': 'succeeded',
+      'node-df': 'running',
+      'node-archive': 'failed'
+    }
+    const { groups } = buildExecutionOutputGroups({
+      entries: sampleEntries(),
+      filter: 'all',
+      search: '',
+      status: 'running',
+      packageName: 'DailyWarehouseLoad',
+      nodeStatuses,
+      perfSnapshot: samplePerfSnapshot()
+    })
+
+    expect(groups.map(g => g.label)).toEqual(['Prepare Staging', 'Load FactSales', 'Archive Batch'])
+    expect(groups[0]).toMatchObject({ status: 'succeeded', durationMs: 420, totalEntryCount: 2, errorCount: 0, warningCount: 0 })
+    expect(groups[1]).toMatchObject({ status: 'running', durationMs: 2460, rowsProcessed: 92400, executionCount: 3, warningCount: 1, totalEntryCount: 2 })
+    expect(groups[2]).toMatchObject({ status: 'failed', durationMs: 1240, errorCount: 1, totalEntryCount: 1 })
+
+    const host = mountUi(createElement(ExecutionOutputLog, {
+      status: 'running',
+      packageName: 'DailyWarehouseLoad',
+      entries: sampleEntries(),
+      errorCount: 1,
+      warningCount: 1,
+      droppedCount: 0,
+      nodeStatuses,
+      perfSnapshot: samplePerfSnapshot(),
+      onJumpToNode: vi.fn(),
+      onClear: vi.fn()
+    }))
+
+    expect(host.querySelector('[data-testid="ssis-exec-grouped-list"]')).toBeTruthy()
+    expect(host.textContent).toContain('420ms')
+    expect(host.textContent).toContain('2.46s')
+    expect(host.textContent).toContain('92,400 rows')
+    expect(host.textContent).toContain('3 runs')
+    expect(host.textContent).toContain('1 err')
+    expect(host.textContent).toContain('1 warn')
+    expect(host.textContent).toContain('2 events')
+  })
+
+  it('auto-expands running/error/warning groups, collapses succeeded info groups, and preserves manual toggles across live streaming batches', () => {
+    const nodeStatuses: Record<string, SsisNodeExecutionStatus> = {
+      'node-prep': 'succeeded',
+      'node-df': 'running',
+      'node-archive': 'failed'
+    }
+    const initialEntries = sampleEntries()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => {
+      act(() => { root.unmount() })
+      host.remove()
+    })
+
+    const renderWith = (entries: readonly ExecutionOutputLogEntry[]) => {
+      act(() => {
+        root.render(createElement(ExecutionOutputLog, {
+          status: 'running',
+          packageName: 'DailyWarehouseLoad',
+          entries,
+          errorCount: entries.filter(e => e.level === 'error').length,
+          warningCount: entries.filter(e => e.level === 'warning').length,
+          droppedCount: 0,
+          nodeStatuses,
+          perfSnapshot: samplePerfSnapshot(),
+          onClear: vi.fn()
+        }))
+      })
+    }
+
+    renderWith(initialEntries)
+
+    const toggleFor = (label: string) =>
+      Array.from(host.querySelectorAll('button.ssis-exec-group-toggle')).find(b => b.textContent?.includes(label)) as HTMLButtonElement
+
+    // Succeeded info-only group collapsed by default; running & failed groups auto-expanded.
+    expect(toggleFor('Prepare Staging').getAttribute('aria-expanded')).toBe('false')
+    expect(toggleFor('Load FactSales').getAttribute('aria-expanded')).toBe('true')
+    expect(toggleFor('Archive Batch').getAttribute('aria-expanded')).toBe('true')
+
+    // User manually expands Prepare Staging and collapses Load FactSales.
+    act(() => { toggleFor('Prepare Staging').click() })
+    act(() => { toggleFor('Load FactSales').click() })
+    expect(toggleFor('Prepare Staging').getAttribute('aria-expanded')).toBe('true')
+    expect(toggleFor('Load FactSales').getAttribute('aria-expanded')).toBe('false')
+
+    // Live streaming batch arrives: manual overrides MUST be preserved!
+    renderWith([
+      ...initialEntries,
+      { seq: 6, timestamp: '2026-12-06T03:00:04.000Z', level: 'rows', source: 'Load FactSales', nodeId: 'node-df', message: 'Next batch.', rows: 120000 }
+    ])
+    expect(toggleFor('Prepare Staging').getAttribute('aria-expanded')).toBe('true')
+    expect(toggleFor('Load FactSales').getAttribute('aria-expanded')).toBe('false')
+    expect(toggleFor('Archive Batch').getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('supports Expand All / Collapse All, switching Grouped <-> Flat, and filtering + searching across both modes', () => {
+    const nodeStatuses: Record<string, SsisNodeExecutionStatus> = {
+      'node-prep': 'succeeded',
+      'node-df': 'running',
+      'node-archive': 'failed'
+    }
+    const host = mountUi(createElement(ExecutionOutputLog, {
+      status: 'running',
+      packageName: 'DailyWarehouseLoad',
+      entries: sampleEntries(),
+      errorCount: 1,
+      warningCount: 1,
+      droppedCount: 0,
+      nodeStatuses,
+      perfSnapshot: samplePerfSnapshot(),
+      onClear: vi.fn()
+    }))
+
+    const expandAllBtn = host.querySelector('button[aria-label="Expand all groups"]') as HTMLButtonElement
+    const collapseAllBtn = host.querySelector('button[aria-label="Collapse all groups"]') as HTMLButtonElement
+    const toggles = () => Array.from(host.querySelectorAll('button.ssis-exec-group-toggle')) as HTMLButtonElement[]
+
+    act(() => { expandAllBtn.click() })
+    expect(toggles().every(b => b.getAttribute('aria-expanded') === 'true')).toBe(true)
+
+    act(() => { collapseAllBtn.click() })
+    expect(toggles().every(b => b.getAttribute('aria-expanded') === 'false')).toBe(true)
+
+    // Typing a search query auto-expands matching groups and hides non-matching groups.
+    const searchInput = host.querySelector('input[aria-label="Filter execution output"]') as HTMLInputElement
+    const setNativeValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    act(() => {
+      setNativeValue.call(searchInput, 'StgFactSales')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(toggles().length).toBe(1)
+    expect(toggles()[0]!.textContent).toContain('Prepare Staging')
+    expect(toggles()[0]!.getAttribute('aria-expanded')).toBe('true')
+    expect(host.textContent).toContain('1/2 events')
+
+    // Switch to Flat mode: search stays active and renders flat chronological list.
+    const flatTab = Array.from(host.querySelectorAll('button[role="tab"]')).find(b => b.textContent?.trim() === 'Flat') as HTMLButtonElement
+    act(() => { flatTab.click() })
+    expect(host.querySelector('[data-testid="ssis-exec-flat-list"]')).toBeTruthy()
+    expect(host.querySelectorAll('.ssis-exec-log-row.is-flat-entry').length).toBe(1)
+    expect(host.textContent).toContain('Truncated dbo.StgFactSales cleanly.')
+
+    // Clear search and filter by Errors in Flat mode.
+    act(() => {
+      setNativeValue.call(searchInput, '')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const errorsTab = Array.from(host.querySelectorAll('button[role="tab"]')).find(b => b.textContent?.includes('Errors (1)')) as HTMLButtonElement
+    act(() => { errorsTab.click() })
+    expect(host.querySelectorAll('.ssis-exec-log-row.is-flat-entry').length).toBe(1)
+    expect(host.textContent).toContain('UnauthorizedAccessException')
+  })
+
+  it('invokes onJumpToNode from Grouped task header Jump button and Flat source link (Control Flow & Data Flow)', () => {
+    const onJumpToNode = vi.fn()
+    const entries: ExecutionOutputLogEntry[] = [
+      ...sampleEntries(),
+      { seq: 6, timestamp: '2026-12-06T03:00:04.000Z', level: 'rows', source: 'OLE DB Source', message: 'Read 92,400 rows.', rows: 92400 }
+    ]
+    const host = mountUi(createElement(ExecutionOutputLog, {
+      status: 'running',
+      packageName: 'DailyWarehouseLoad',
+      entries,
+      errorCount: 1,
+      warningCount: 1,
+      droppedCount: 0,
+      perfSnapshot: samplePerfSnapshot(),
+      onJumpToNode,
+      onClear: vi.fn()
+    }))
+
+    const jumpArchive = host.querySelector('button[aria-label="Jump to Archive Batch on canvas"]') as HTMLButtonElement
+    act(() => { jumpArchive.click() })
+    expect(onJumpToNode).toHaveBeenCalledWith('node-archive', 'controlFlow', undefined)
+
+    const jumpSource = host.querySelector('button[aria-label="Jump to OLE DB Source on canvas"]') as HTMLButtonElement
+    act(() => { jumpSource.click() })
+    expect(onJumpToNode).toHaveBeenCalledWith('OLE DB Source', 'dataFlow', 'node-df')
+
+    // Switch to Flat mode and click clickable source button.
+    const flatTab = Array.from(host.querySelectorAll('button[role="tab"]')).find(b => b.textContent?.trim() === 'Flat') as HTMLButtonElement
+    act(() => { flatTab.click() })
+    const flatSrcBtn = Array.from(host.querySelectorAll('button.ssis-exec-log-src.is-jumpable')).find(b => b.textContent === 'Prepare Staging') as HTMLButtonElement
+    act(() => { flatSrcBtn.click() })
+    expect(onJumpToNode).toHaveBeenCalledWith('node-prep', 'controlFlow', undefined)
+  })
+
+  it('copies tab-formatted visible output and single rows with visual confirmation', async () => {
+    const copied: string[] = []
+    const onCopyText = vi.fn((text: string) => { copied.push(text) })
+    const entries = sampleEntries()
+
+    expect(formatLogEntryForCopy(entries[3]!)).toContain('\tROWS\tLoad FactSales\tPipeline buffer flushed. (92,400 rows)')
+    expect(formatVisibleOutputForCopy(entries).split('\n').length).toBeGreaterThanOrEqual(entries.length)
+
+    const host = mountUi(createElement(ExecutionOutputLog, {
+      status: 'failed',
+      packageName: 'DailyWarehouseLoad',
+      entries,
+      errorCount: 1,
+      warningCount: 1,
+      droppedCount: 0,
+      perfSnapshot: samplePerfSnapshot(),
+      onCopyText,
+      onClear: vi.fn()
+    }))
+
+    const copyAllBtn = host.querySelector('button[aria-label="Copy visible execution output"]') as HTMLButtonElement
+    await act(async () => { copyAllBtn.click() })
+    expect(onCopyText).toHaveBeenCalledTimes(1)
+    expect(copied[0]).toContain('Archive Batch')
+    expect(host.textContent).toContain('Copied')
+
+    const rowCopyBtn = host.querySelector('button[aria-label="Copy log entry from Archive Batch"]') as HTMLButtonElement
+    await act(async () => { rowCopyBtn.click() })
+    expect(onCopyText).toHaveBeenCalledTimes(2)
+    expect(copied[1]).toContain('ERROR\tArchive Batch\tSystem.UnauthorizedAccessException')
+  })
+
+  it('manages Auto-Scroll Follow lock: auto-pauses when scrolled upward and resumes on Jump to latest', () => {
+    const host = mountUi(createElement(ExecutionOutputLog, {
+      status: 'running',
+      packageName: 'DailyWarehouseLoad',
+      entries: sampleEntries(),
+      errorCount: 1,
+      warningCount: 1,
+      droppedCount: 0,
+      perfSnapshot: samplePerfSnapshot(),
+      onClear: vi.fn()
+    }))
+
+    const body = host.querySelector('.ssis-exec-output-body') as HTMLDivElement
+    const followBtn = () => host.querySelector('button.ssis-exec-follow-btn') as HTMLButtonElement
+
+    expect(followBtn().getAttribute('aria-pressed')).toBe('true')
+    expect(followBtn().textContent).toContain('Follow')
+
+    Object.defineProperty(body, 'scrollHeight', { value: 900, configurable: true })
+    Object.defineProperty(body, 'clientHeight', { value: 200, configurable: true })
+    body.scrollTop = 120
+
+    act(() => { body.dispatchEvent(new Event('scroll')) })
+    expect(followBtn().getAttribute('aria-pressed')).toBe('false')
+    expect(followBtn().textContent).toContain('Jump to latest')
+
+    act(() => { followBtn().click() })
+    expect(followBtn().getAttribute('aria-pressed')).toBe('true')
+    expect(followBtn().textContent).toContain('Follow')
+    expect(body.scrollTop).toBe(900)
+  })
+
+  it('preserves manual collapse when perfSnapshot arrives mid-run and prevents Control Flow name collisions from shadowing Data Flow jump targets', () => {
+    const nodeStatuses: Record<string, SsisNodeExecutionStatus> = {
+      'node-df': 'running',
+      'OLE DB Source': 'running'
+    }
+    const knownNodes = [
+      { id: 'node-prep', objectName: 'Prepare Staging' },
+      { id: 'node-df', objectName: 'Load FactSales' },
+      // Deliberate name collision with Data Flow component 'OLE DB Source'
+      { id: 'cf-shadow-id', objectName: 'OLE DB Source' }
+    ]
+    const initialEntries: ExecutionOutputLogEntry[] = [
+      { seq: 1, timestamp: '2026-12-06T03:00:01.000Z', level: 'warning', source: 'Load FactSales', message: '36 unmatched rows.' },
+      { seq: 2, timestamp: '2026-12-06T03:00:02.000Z', level: 'rows', source: 'OLE DB Source', message: 'Read rows.', rows: 92400 }
+    ]
+
+    const onJumpToNode = vi.fn()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => {
+      act(() => { root.unmount() })
+      host.remove()
+    })
+
+    const renderWith = (perfSnapshot: SsisPerfSnapshot | null) => {
+      act(() => {
+        root.render(createElement(ExecutionOutputLog, {
+          status: 'running',
+          packageName: 'DailyWarehouseLoad',
+          entries: initialEntries,
+          errorCount: 0,
+          warningCount: 1,
+          droppedCount: 0,
+          nodeStatuses,
+          knownNodes,
+          perfSnapshot,
+          onJumpToNode,
+          onClear: vi.fn()
+        }))
+      })
+    }
+
+    // 1. Mount BEFORE perfSnapshot arrives; manually collapse Load FactSales.
+    renderWith(null)
+    const toggleFor = (label: string) =>
+      Array.from(host.querySelectorAll('button.ssis-exec-group-toggle')).find(b => b.textContent?.includes(label)) as HTMLButtonElement
+    expect(toggleFor('Load FactSales').getAttribute('aria-expanded')).toBe('true')
+    act(() => { toggleFor('Load FactSales').click() })
+    expect(toggleFor('Load FactSales').getAttribute('aria-expanded')).toBe('false')
+
+    // 2. Live perfSnapshot arrives mid-run: manual collapse MUST persist AND duration/rows badges appear!
+    renderWith(samplePerfSnapshot())
+    expect(toggleFor('Load FactSales').getAttribute('aria-expanded')).toBe('false')
+    expect(toggleFor('Load FactSales').textContent).toContain('2.46s')
+    expect(toggleFor('Load FactSales').textContent).toContain('92,400 rows')
+
+    // 3. Clicking Jump on Data Flow component 'OLE DB Source' MUST target Data Flow component, NOT colliding Control Flow 'cf-shadow-id'!
+    const jumpDf = host.querySelector('button[aria-label="Jump to OLE DB Source on canvas"]') as HTMLButtonElement
+    act(() => { jumpDf.click() })
+    expect(onJumpToNode).toHaveBeenCalledWith('OLE DB Source', 'dataFlow', 'node-df')
+  })
+
+  it('keeps auto-scrolling at constant ring-buffer length, ignores stale async programmatic scroll events, and guards unmount during async copy', async () => {
+    // 1. Sliding-window constant-length batch & async programmatic scroll guard.
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => {
+      act(() => { root.unmount() })
+      host.remove()
+    })
+
+    let resolveCopy!: () => void
+    const pendingCopy = new Promise<void>(r => { resolveCopy = r })
+    const onCopyText = vi.fn(() => pendingCopy)
+
+    const makeWindow = (startSeq: number): ExecutionOutputLogEntry[] => [
+      { seq: startSeq, timestamp: '2026-12-06T03:00:00.000Z', level: 'info', source: 'Prepare Staging', message: `Event ${startSeq}` },
+      { seq: startSeq + 1, timestamp: '2026-12-06T03:00:01.000Z', level: 'info', source: 'Load FactSales', message: `Event ${startSeq + 1}` }
+    ]
+
+    const renderWindow = (entries: readonly ExecutionOutputLogEntry[], status: 'running' | 'succeeded' = 'running') => {
+      act(() => {
+        root.render(createElement(ExecutionOutputLog, {
+          status,
+          packageName: 'DailyWarehouseLoad',
+          entries,
+          errorCount: 0,
+          warningCount: 0,
+          droppedCount: 0,
+          onCopyText,
+          onClear: vi.fn()
+        }))
+      })
+    }
+
+    renderWindow(makeWindow(1))
+    const body = host.querySelector('.ssis-exec-output-body') as HTMLDivElement
+    const followBtn = () => host.querySelector('button.ssis-exec-follow-btn') as HTMLButtonElement
+
+    let mockScrollHeight = 600
+    Object.defineProperty(body, 'scrollHeight', { get: () => mockScrollHeight, configurable: true })
+    Object.defineProperty(body, 'clientHeight', { value: 200, configurable: true })
+
+    // Re-render with sliding window (same length=2, new seq 2..3) and larger scrollHeight.
+    mockScrollHeight = 760
+    renderWindow(makeWindow(2))
+    expect(body.scrollTop).toBe(760)
+
+    // Simulate async browser scroll event firing after content grew further while scrollTop is still at programmatic value:
+    // Follow MUST NOT falsely pause!
+    mockScrollHeight = 900
+    act(() => { body.dispatchEvent(new Event('scroll')) })
+    expect(followBtn().getAttribute('aria-pressed')).toBe('true')
+
+    // Another constant-length sliding window batch (seq 3..4) must advance scrollTop to new scrollHeight (900).
+    renderWindow(makeWindow(3), 'succeeded')
+    expect(body.scrollTop).toBe(900)
+
+    // Switching viewMode while Follow is active re-pins to latest scrollHeight.
+    mockScrollHeight = 1040
+    const flatTab = Array.from(host.querySelectorAll('button[role="tab"]')).find(b => b.textContent?.trim() === 'Flat') as HTMLButtonElement
+    act(() => { flatTab.click() })
+    expect(body.scrollTop).toBe(1040)
+
+    // 2. Start async copy, then unmount BEFORE copy resolves: must not throw or leave dangling timer.
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout')
+    const copyBtn = host.querySelector('button[aria-label="Copy visible execution output"]') as HTMLButtonElement
+    const callsBefore = setTimeoutSpy.mock.calls.length
+    act(() => { copyBtn.click() })
+    act(() => { root.unmount() })
+    await act(async () => {
+      resolveCopy()
+      await pendingCopy
+    })
+    expect(setTimeoutSpy.mock.calls.length).toBe(callsBefore)
+  })
+})

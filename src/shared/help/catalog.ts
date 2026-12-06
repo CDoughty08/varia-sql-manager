@@ -2,7 +2,7 @@ import type { CommandId } from '../commands/catalog'
 import type { GestureId } from '../commands/gestures'
 import type { SettingKey } from '../settings/catalog'
 
-export type LessonContext = 'workbench' | 'explorerServer' | 'queryEditor' | 'resultsGrid' | 'comparisonGrid'
+export type LessonContext = 'workbench' | 'explorerServer' | 'queryEditor' | 'resultsGrid' | 'comparisonGrid' | 'ssisStudio' | 'ssisDataViewer'
 export interface GuideMetadata {
   readonly title: string
   readonly summary: string
@@ -88,6 +88,62 @@ export const guideCatalog = {
       'src/renderer/src/editor-groups/server-drop.ts',
       'backend/Varia.Backend/MultiQuery/',
       'docs/multi-server-query.md'
+    ]
+  },
+  'ssis-studio': {
+    title: 'Build and deploy with SSIS Studio',
+    summary: 'Follow the visual end-to-end SSIS Studio workflow: create Clean-Git projects, design with the Toolbox and Schema Propagation, reuse shared scripts and blueprints, inspect live runs, lint and diff changes, and check Visual Studio SSDT compatibility.',
+    keywords: [
+      'SSIS', 'SSIS Studio', 'SSDT', 'Visual Studio', 'round-trip', 'compatibility', 'DTExec', 'DPAPI', '27123',
+      'Toolbox', 'dtsx', 'dtproj', 'sln', 'slnx', 'ispac', 'SSISDB', 'Control Flow', 'Data Flow',
+      'Column Lineage', 'Schema Propagation', 'Expression Editor', 'Script Task', 'Linked Scripts', 'shared-scripts',
+      'Solution Library', 'Blueprint', 'Roslyn', 'Workspace Trust', 'Clean Git', 'Vault',
+      'Pause at Start', 'Data Viewer', 'Solution Search', 'Find All References',
+      'Environment Matrix', 'Semantic Diff', 'Git Diff', 'PR Diff', 'Heat Map', 'Gantt',
+      'Timeline', 'Linter', 'Validate Package'
+    ],
+    sections: [
+      { id: 'overview', title: 'End-to-end workflow and workspace switch' },
+      { id: 'projects', title: '1. Create, load and trust projects' },
+      { id: 'design', title: '2. Design with Toolbox, Data Flow and Schema Propagation' },
+      { id: 'reuse', title: '3. Shared scripts and cross-project blueprints' },
+      { id: 'run', title: '4. Local runs, Live Data Viewers, Heat Map and Gantt' },
+      { id: 'analyze', title: '5. Search, Linter, Env Matrix and Semantic Git Diff' },
+      { id: 'deploy', title: '6. Build .ispac and deploy to SSISDB' },
+      { id: 'ssdt-compat', title: 'Visual Studio SSDT round-trip compatibility' }
+    ],
+    related: ['connect', 'run-query', 'sql-server-agent'],
+    commands: [
+      { id: 'workspace.toggle', context: 'ssisStudio' },
+      { id: 'ssisStudio.openSolution', context: 'workbench' },
+      { id: 'ssisStudio.newProject', context: 'workbench' },
+      { id: 'ssisStudio.openStandalone', context: 'workbench' },
+      { id: 'ssisStudio.manageVault', context: 'workbench' },
+      { id: 'ssisStudio.closeSolution', context: 'workbench' },
+      { id: 'ssisCanvas.saveAsBlueprint', context: 'ssisStudio' },
+      { id: 'ssisCanvas.insertBlueprint', context: 'ssisStudio' },
+      { id: 'ssisCanvas.detachScriptToLocalCopy', context: 'ssisStudio' },
+      { id: 'ssis.findInSolution', context: 'ssisStudio' },
+      { id: 'ssis.findAllReferences', context: 'ssisStudio' },
+      { id: 'workbench.search', context: 'ssisStudio' },
+      { id: 'ssisStudio.compareGitDiff', context: 'ssisStudio' },
+      { id: 'ssisCanvas.attachDataViewer', context: 'ssisStudio' },
+      { id: 'ssisDataViewer.find', context: 'ssisDataViewer' }
+    ],
+    settings: ['ssisStudio.enabled'],
+    gestures: ['ssisLibrary.insertCopy'],
+    sourceAreas: [
+      'src/shared/ssis-studio/',
+      'src/shared/settings/ssis-studio.ts',
+      'src/main/ssis-studio/',
+      'src/main/ssis-workspace-trust.ts',
+      'src/main/ssis-project-vault.ts',
+      'src/renderer/src/ssis-studio/',
+      'src/renderer/src/help/SsisGuideVisuals.tsx',
+      'backend/Varia.Ssis.Core/',
+      'backend/Varia.Ssis.ScriptLangHost/',
+      'backend/Varia.SsisHost/',
+      'docs/ssis-studio.md'
     ]
   }
 } as const satisfies Record<string, GuideMetadata>

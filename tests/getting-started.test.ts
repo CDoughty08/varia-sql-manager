@@ -8,10 +8,28 @@ import { gestureIds } from '../src/shared/commands/gestures'
 import { guideIds, guideMetadata, isGuideId, matchingGuides } from '../src/shared/help/catalog'
 import { lessonCommand, lessonShortcut, settingValueLabel } from '../src/shared/help/references'
 import { defaultSettings, settingKeys } from '../src/shared/settings/catalog'
+import { defaultTierBDisplayName } from '../src/shared/ssis-studio/scripts'
 import { HelpService } from '../src/renderer/src/help/HelpService'
 import HelpDocument, { guideLoaders } from '../src/renderer/src/help/HelpDocument'
 import { GuideAction } from '../src/renderer/src/help/References'
-import { BigQueryResultsSample, MultiServerSample, bigQuerySampleResidence, bigQuerySampleResults, multiServerSampleOutcome } from '../src/renderer/src/help/Samples'
+import { BigQueryResultsSample, MultiServerSample, SsisStudioWorkflowSample, bigQuerySampleResidence, bigQuerySampleResults, multiServerSampleOutcome, ssisStudioSampleSummary } from '../src/renderer/src/help/Samples'
+import {
+  SsisAnalyzeTrioVisual,
+  SsisCleanGitTreeVisual,
+  SsisDeployPipelineVisual,
+  SsisReuseWalkthroughVisual,
+  SsisRunAndGanttVisual,
+  SsisSsdtCompatMatrix,
+  SsisToolboxAndSchemaVisual,
+  SsisTrustModeVisual,
+  SsisWorkflowRoadmap,
+  filterSsdtCompatItems,
+  getSsisReuseMode,
+  ssdtCompatFilters,
+  ssisReuseModes,
+  ssisSsdtCompatItems,
+  ssisWorkflowStages
+} from '../src/renderer/src/help/SsisGuideVisuals'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { documentFixture } from './fixtures/documents'
@@ -49,6 +67,12 @@ describe('Getting Started registration and dependencies', () => {
     expect(matchingGuides('  ENTRA ')).toEqual(['connect'])
     expect(matchingGuides('gcloud key file')).toEqual(['bigquery'])
     expect(matchingGuides('cross-engine')).toEqual(['multi-server-query'])
+    expect(matchingGuides('ispac column lineage')).toEqual(['ssis-studio'])
+    expect(matchingGuides('blueprint data viewer')).toEqual(['ssis-studio'])
+    expect(matchingGuides('environment matrix semantic diff')).toEqual(['ssis-studio'])
+    expect(matchingGuides('gantt linter')).toEqual(['ssis-studio'])
+    expect(matchingGuides('ssdt compatibility')).toEqual(['ssis-studio'])
+    expect(matchingGuides('visual studio round-trip toolbox')).toEqual(['ssis-studio'])
     expect(matchingGuides('not-a-feature')).toEqual([])
     expect(matchingGuides('')).toEqual(guideIds)
     for (const value of ['constructor', '__proto__', '../connect', 'connect'.repeat(1000), null]) expect(isGuideId(value)).toBe(false)
@@ -100,6 +124,118 @@ describe('Multi-server query sample', () => {
   })
 })
 
+describe('SSIS Studio workflow sample', () => {
+  it('describes Restricted Mode and Trusted Tier A / Tier B outcomes accurately', () => {
+    expect(ssisStudioSampleSummary('restricted')).toMatchObject({ canInspectAndLint: true, canBuildAndDeploy: false })
+    expect(ssisStudioSampleSummary('trustedTierA')).toMatchObject({ canInspectAndLint: true, canBuildAndDeploy: true })
+    expect(ssisStudioSampleSummary('trustedTierA').scriptRuntime).toContain('4.7.2')
+    expect(ssisStudioSampleSummary('trustedTierB')).toMatchObject({ canInspectAndLint: true, canBuildAndDeploy: true })
+    expect(ssisStudioSampleSummary('trustedTierB').scriptRuntime).toContain(defaultTierBDisplayName)
+  })
+  it('follows ssisStudio.enabled setting and never calls the backend', () => {
+    const enabled = workbenchFixture(), disabled = workbenchFixture({ settings: { 'ssisStudio.enabled': false } })
+    try {
+      const enabledHtml = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: enabled as unknown as Workbench, children: createElement(SsisStudioWorkflowSample) }))
+      const disabledHtml = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: disabled as unknown as Workbench, children: createElement(SsisStudioWorkflowSample) }))
+      expect(enabledHtml).toContain('Restricted Mode')
+      expect(enabledHtml).toContain('Blocked until folder is trusted')
+      expect(enabledHtml).toContain('Enable SSIS Studio workspace setting (On)')
+      expect(disabledHtml).toContain('Enable SSIS Studio workspace setting (Off)')
+      expect(enabled.api.execute).not.toHaveBeenCalled()
+      expect(disabled.api.execute).not.toHaveBeenCalled()
+    } finally { enabled.dispose(); disabled.dispose() }
+  })
+})
+
+describe('SSIS Studio visual user guide and SSDT compatibility matrix', () => {
+  it('maps every 6-stage workflow card to a real registered ssis-studio guide section', () => {
+    const sections = new Set(guideMetadata('ssis-studio').sections.map(section => section.id))
+    expect(ssisWorkflowStages).toHaveLength(6)
+    expect(ssisWorkflowStages.map(stage => stage.sectionId)).toEqual(['projects', 'design', 'reuse', 'run', 'analyze', 'deploy'])
+    for (const stage of ssisWorkflowStages) expect(sections.has(stage.sectionId), stage.sectionId).toBe(true)
+    expect(sections.has('ssdt-compat')).toBe(true)
+  })
+  it('filters the Visual Studio SSDT round-trip compatibility matrix across every category accurately', () => {
+    expect(ssdtCompatFilters.map(item => item.id)).toEqual(['all', 'full', 'enhanced', 'limits'])
+    expect(filterSsdtCompatItems('all')).toHaveLength(7)
+    expect(filterSsdtCompatItems('full').map(item => item.id)).toEqual(['standard-files', 'blueprints', 'tier-a-scripts'])
+    expect(filterSsdtCompatItems('enhanced').map(item => item.id)).toEqual(['varia-sidecars', 'tier-b-scripts'])
+    expect(filterSsdtCompatItems('limits').map(item => item.id)).toEqual(['dpapi-userkey', 'winforms-local-auth'])
+    for (const item of ssisSsdtCompatItems) {
+      expect(item.ssdtBehavior.length).toBeGreaterThan(20)
+      expect(item.runtimeBehavior.length).toBeGreaterThan(20)
+      expect(item.guidance.length).toBeGreaterThan(20)
+    }
+    expect(ssisReuseModes.map(item => item.id)).toEqual(['linked-script', 'blueprint'])
+    expect(getSsisReuseMode('linked-script').folder).toContain('shared-scripts/')
+    expect(getSsisReuseMode('blueprint').folder).toContain('blueprints/')
+  })
+  it('renders every visual walkthrough card with fictional names, live setting bindings and zero backend calls', () => {
+    const enabled = workbenchFixture(), disabled = workbenchFixture({ settings: { 'ssisStudio.enabled': false } })
+    const render = (fixture: ReturnType<typeof workbenchFixture>, element: ReturnType<typeof createElement>) =>
+      renderToStaticMarkup(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: element }))
+    try {
+      const heroHtml = render(enabled, createElement(SsisWorkflowRoadmap))
+      expect(heroHtml).toContain('End-to-End SSIS Studio Workflow')
+      expect(heroHtml).toContain('SSDT Round-Trip Compatibility')
+      expect(heroHtml).toContain('data-workflow-target="projects"')
+      expect(heroHtml).toContain('data-workflow-target="deploy"')
+
+      const treeHtml = render(enabled, createElement(SsisCleanGitTreeVisual))
+      expect(treeHtml).toContain('SalesEtl.sln')
+      expect(treeHtml).toContain('SalesDW/OrdersLoad.dtsx')
+      expect(treeHtml).toContain('shared-scripts/AuditLogger/')
+      expect(treeHtml).toContain('blueprints/StagingLoad/')
+      expect(treeHtml).toContain('.varia/OrdersLoad.dtsx.varia.json')
+
+      const trustOnHtml = render(enabled, createElement(SsisTrustModeVisual))
+      const trustOffHtml = render(disabled, createElement(SsisTrustModeVisual))
+      expect(trustOnHtml).toContain('Restricted Mode: ContosoEtl')
+      expect(trustOnHtml).toContain('Blocked until trusted')
+      expect(trustOnHtml).toContain('Enable SSIS Studio workspace setting (On)')
+      expect(trustOffHtml).toContain('Enable SSIS Studio workspace setting (Off)')
+
+      const designHtml = render(enabled, createElement(SsisToolboxAndSchemaVisual))
+      expect(designHtml).toContain('Control Flow + SSIS Toolbox')
+      expect(designHtml).toContain('CustomerName wstr(200)')
+      expect(designHtml).toContain('1-Click Undo Ready')
+
+      const reuseHtml = render(enabled, createElement(SsisReuseWalkthroughVisual))
+      expect(reuseHtml).toContain('Linked Shared Script')
+      expect(reuseHtml).toContain('Cross-Project Blueprint')
+      expect(reuseHtml).toContain('[SsisInput]')
+
+      const runHtml = render(enabled, createElement(SsisRunAndGanttVisual))
+      expect(runHtml).toContain('Pause at Start')
+      expect(runHtml).toContain('Live Data Viewer')
+      expect(runHtml).toContain('+42% vs avg')
+
+      const analyzeHtml = render(enabled, createElement(SsisAnalyzeTrioVisual))
+      expect(analyzeHtml).toContain('SSIS001')
+      expect(analyzeHtml).toContain('SQL-DEV')
+      expect(analyzeHtml).toContain('SQL-PROD')
+      expect(analyzeHtml).toContain('4-Layer Semantic Git')
+      expect(analyzeHtml).toContain('[Encrypted value unchanged]')
+
+      const deployHtml = render(enabled, createElement(SsisDeployPipelineVisual))
+      expect(deployHtml).toContain('bin/Development/SalesDW.ispac')
+      expect(deployHtml).toContain('Pre-Deploy Diff')
+      expect(deployHtml).toContain('27123')
+
+      const compatHtml = render(enabled, createElement(SsisSsdtCompatMatrix))
+      expect(compatHtml).toContain('Showing 7 of 7')
+      expect(compatHtml).toContain('Full SSDT Round-Trip')
+      expect(compatHtml).toContain('Varia-Enhanced')
+      expect(compatHtml).toContain('Windows / Auth Limits')
+      expect(compatHtml).toContain('EncryptSensitiveWithUserKey')
+      expect(compatHtml).toContain(defaultTierBDisplayName)
+
+      expect(enabled.api.execute).not.toHaveBeenCalled()
+      expect(disabled.api.execute).not.toHaveBeenCalled()
+    } finally { enabled.dispose(); disabled.dispose() }
+  })
+})
+
 describe('contextual references', () => {
   it.each<Platform>(['win32', 'linux', 'darwin'])('uses effective rules in lesson focus on %s', platform => {
     const rules = defaultRules(platform)
@@ -125,6 +261,14 @@ describe('contextual references', () => {
     expect(lessonShortcut('query.execute', 'queryEditor', platform, rules.filter(rule => rule.command !== 'query.execute'))).toBeUndefined()
     const remapped = [...rules.filter(rule => rule.command !== 'query.execute'), resolveKeybinding('query.execute', { key: 'mod+shift+enter', when: 'editorFocus || queryBarFocus' }, platform)!]
     expect(lessonShortcut('query.execute', 'queryEditor', platform, remapped)).toBe(platform === 'darwin' ? '⇧⌘↩' : 'Ctrl+Shift+Enter')
+    // SSIS Studio lesson contexts isolate SSIS-only shortcuts from SQL Workbench counterparts (Ctrl+Shift+F / Ctrl+F).
+    expect(lessonShortcut('workspace.toggle', 'ssisStudio', platform, rules)).toBe(platform === 'darwin' ? '⇧⌘W' : 'Ctrl+Shift+W')
+    expect(lessonShortcut('ssis.findInSolution', 'ssisStudio', platform, rules)).toBe(platform === 'darwin' ? '⇧⌘F' : 'Ctrl+Shift+F')
+    expect(lessonShortcut('ssis.findAllReferences', 'ssisStudio', platform, rules)).toBe(platform === 'darwin' ? '⇧F12' : 'Shift+F12')
+    expect(lessonShortcut('ssis.findInSolution', 'workbench', platform, rules)).toBeUndefined()
+    expect(lessonShortcut('ssisDataViewer.find', 'ssisDataViewer', platform, rules)).toBe(platform === 'darwin' ? '⌘F' : 'Ctrl+F')
+    expect(lessonShortcut('ssisDataViewer.find', 'resultsGrid', platform, rules)).toBeUndefined()
+    expect(lessonShortcut('workbench.search', 'ssisStudio', platform, rules)).toBe(platform === 'win32' ? 'Ctrl+Q' : undefined)
   })
   it('suppresses global shortcuts shadowed by a narrower scope and respects native editor prefixes', () => {
     const queryRule = resolveKeybinding('query.execute', { key: 'f9', when: 'hasActiveDocument && activeDocumentIsText && activeDocumentIsQuery && hasConnection && backendReady' }, 'win32')!
@@ -146,6 +290,8 @@ describe('contextual references', () => {
     expect(lessonCommand('query.execute', 'win32', defaultSettings)).toEqual({ title: 'Execute', path: 'Query › Execute' })
     expect(lessonCommand('output.copy', 'win32', defaultSettings).path).toBe('Results context menu › Copy')
     expect(lessonCommand('explorer.newMultiServerQuery', 'win32', defaultSettings).path).toBe('Object Explorer context menu › New Multi-Server Query')
+    expect(lessonCommand('ssisStudio.compareGitDiff', 'win32', defaultSettings).path).toBe('SSIS Solution Explorer context menu › Compare with Git HEAD / Branch / PR…')
+    expect(lessonCommand('ssisCanvas.attachDataViewer', 'win32', defaultSettings).path).toBe('SSIS Canvas context menu › Attach Data Viewer')
     expect(settingValueLabel('queryResults.grid.copyColumnHeaders', { ...defaultSettings, 'queryResults.grid.copyColumnHeaders': true })).toBe('On')
   })
 })

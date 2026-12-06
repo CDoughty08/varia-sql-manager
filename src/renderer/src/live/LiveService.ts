@@ -180,14 +180,16 @@ export interface LiveServiceSnapshot { readonly handles: readonly LiveHandleSumm
 /** An open view's state as `peek` reports it: `stale` unless every probe is fresh and running. */
 export interface LivePeek { readonly id: string; readonly connectionId: string; readonly snapshot: LiveSnapshot; readonly stale: boolean }
 
-/** A tab's visibility: it is the active document and the editor area shows. */
+/** A tab's visibility: it is the active document and the editor area shows, or it is shown in a popped-out query window. */
 export function documentOwner(tabId: string, documents: Pick<DocumentService, 'getSnapshot' | 'get' | 'subscribe'>, panes: Pick<PaneService, 'getSnapshot' | 'subscribe'>,
   groups?: Pick<EditorGroupService, 'getSnapshot' | 'subscribe'>): LiveOwner {
   // Shown in its editor group, whether or not that group is the active one; without groups, while it is the active document.
+  const poppedOut = () => !!groups?.getSnapshot().groups.some(group => !!group.windowId && group.active === tabId)
   const shown = () => { const list = groups?.getSnapshot().groups ?? []; return list.length ? list.some(group => group.active === tabId) : documents.getSnapshot().activeId === tabId }
   return {
     key: 'tab:' + tabId,
-    visible: () => shown() && panes.getSnapshot().editor,
+    visible: () => poppedOut() || (shown() && panes.getSnapshot().editor),
+    popout: poppedOut,
     connectionId: () => documents.get(tabId)?.connectionId,
     closed: () => !documents.get(tabId),
     subscribe: listener => {
@@ -289,6 +291,7 @@ export class LiveService extends SnapshotStore<LiveServiceSnapshot> implements D
   private readonly schedule: (callback: () => void) => void
   private readonly stopSettings: () => void
   private readonly stopPage: () => void
+  private readonly stopWorkspace?: () => void
   private pageOverride: boolean | undefined
   private readonly pageListeners = new Set<() => void>()
   /** The window's visibility as live views see it, test mode's override included: charts stop drawing while it is hidden. */
@@ -304,6 +307,9 @@ export class LiveService extends SnapshotStore<LiveServiceSnapshot> implements D
     client: Pick<ResultClient, 'live' | 'open' | 'release'>
     settings: LiveSettingsSource
     page: PageVisibility
+    /** Whether the main window's SQL workspace is hidden behind another workspace (SSIS Studio): docked SQL views
+     *  throttle immediately to `limits.live.hiddenIntervalMs` (30 s) while popped-out live windows stay active. */
+    workspaceHidden?: PageVisibility
     timers?: Timers
     now?: () => number
     /** Coalesces snapshot notifications: an animation frame in the app. */
@@ -333,6 +339,7 @@ export class LiveService extends SnapshotStore<LiveServiceSnapshot> implements D
       if (history) this.rebalance()
     })
     this.stopPage = o.page.subscribe(() => this.pageChanged())
+    this.stopWorkspace = o.workspaceHidden?.subscribe(() => this.workspaceChanged())
   }
 
   get client() { return this.o.client }
@@ -340,6 +347,8 @@ export class LiveService extends SnapshotStore<LiveServiceSnapshot> implements D
   /** Whether hidden views pause: the setting, and nothing else. */
   get pauseWhenHidden(): boolean { return this.settings['liveData.pauseWhenHidden'] }
   pageHidden(): boolean { return this.pageOverride ?? this.o.page.hidden() }
+  /** Whether the main window's SQL workspace is hidden behind SSIS Studio. */
+  workspaceHidden(): boolean { return !!this.o.workspaceHidden?.hidden() }
 
   /** Test mode: the window counts as hidden (or visible) whatever it is; undefined goes back to the real state. Smoke runs
    *  keep their window visible to the page (background throttling is off), so only this can hide it. */
@@ -495,12 +504,17 @@ export class LiveService extends SnapshotStore<LiveServiceSnapshot> implements D
     }
   }
 
+  private workspaceChanged(): void {
+    for (const handle of [...this.handles.values()]) handle.visibilityChanged()
+  }
+
   dispose(): void {
     if (this.disposed) return
     for (const handle of [...this.handles.values()]) handle.dispose()
     this.disposed = true
     this.stopSettings()
     this.stopPage()
+    this.stopWorkspace?.()
     this.clearListeners()
     this.pageListeners.clear()
   }
@@ -546,6 +560,7 @@ class Handle implements LiveHandle {
   private spid: number | undefined
   private userPaused = false
   private hidden = false
+  private workspaceThrottled = false
   /** The tick's `shared`: the views reading its server while its samples wait their turn there. */
   private shared: number | undefined
   private hiddenPaused = false
@@ -595,6 +610,7 @@ class Handle implements LiveHandle {
     this.ownerConnection = owner.connectionId?.()
     this.stopOwner = owner.subscribe(() => this.ownerChanged())
     this.hidden = this.computeHidden()
+    this.workspaceThrottled = this.computeWorkspaceThrottled()
     this.snapshot = this.build()
   }
 
@@ -912,12 +928,26 @@ class Handle implements LiveHandle {
     return this.service.pauseWhenHidden && ((this.service.pageHidden() && !this.owner.popout?.()) || !this.owner.visible())
   }
 
+  private computeWorkspaceThrottled(): boolean {
+    return this.service.workspaceHidden() && !this.owner.popout?.()
+  }
+
   visibilityChanged(): void {
     if (this.disposed) return
+    const throttled = this.computeWorkspaceThrottled()
+    const throttledChanged = throttled !== this.workspaceThrottled
+    this.workspaceThrottled = throttled
     const hidden = this.computeHidden()
-    if (hidden === this.hidden) return
+    if (hidden === this.hidden) {
+      if (throttledChanged) this.resumeRunning()
+      return
+    }
     this.hidden = hidden
-    if (hidden) { this.startHiddenTimers(); return }
+    if (hidden) {
+      this.startHiddenTimers()
+      if (throttledChanged) this.resumeRunning()
+      return
+    }
     this.clearTimer('pauseTimer')
     this.clearTimer('dormantTimer')
     this.hiddenPaused = false
@@ -1031,12 +1061,19 @@ class Handle implements LiveHandle {
 
   private desired(): Wanted {
     const statusOnly = this.statusOnly && !this.userPaused
+    const workspaceThrottled = this.workspaceThrottled && !this.userPaused
     const probes = new Map<LiveProbeId, ProbeSettings>()
     for (const [probe, settings] of this.settings) {
-      if (!statusOnly) { probes.set(probe, settings); continue }
-      const tables = (this.service.catalog.probes[probe]?.tables?.length ?? 0) > 0
-      const interval = this.service.catalog.probes[probe]?.intervalMs.max ?? limits.live.intervalMs.max
-      probes.set(probe, tables ? { ...settings, paused: true } : { ...settings, intervalMs: Math.min(interval, Math.max(liveServiceLimits.statusOnlyIntervalMs, settings.intervalMs)) })
+      if (statusOnly) {
+        const tables = (this.service.catalog.probes[probe]?.tables?.length ?? 0) > 0
+        const interval = this.service.catalog.probes[probe]?.intervalMs.max ?? limits.live.intervalMs.max
+        probes.set(probe, tables ? { ...settings, paused: true } : { ...settings, intervalMs: Math.min(interval, Math.max(liveServiceLimits.statusOnlyIntervalMs, settings.intervalMs)) })
+      } else if (workspaceThrottled) {
+        const interval = this.service.catalog.probes[probe]?.intervalMs.max ?? limits.live.intervalMs.max
+        probes.set(probe, { ...settings, intervalMs: Math.min(interval, Math.max(limits.live.hiddenIntervalMs, settings.intervalMs)) })
+      } else {
+        probes.set(probe, settings)
+      }
     }
     return { paused: !statusOnly && this.pausedNow(), probes }
   }

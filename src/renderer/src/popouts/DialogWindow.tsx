@@ -1,8 +1,9 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { dialogLimits, dialogWindowKinds, type DialogWindowKind } from '../../../shared/popouts'
 import type { Platform } from '../../../shared/commands/keybindings'
-import { useWorkbench } from '../core/WorkbenchContext'
+import type { IconId } from '../../../shared/icons'
+import { useOptionalWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { preparePopoutDocument } from './popout-document'
 import { windows } from '../core/windows'
@@ -14,16 +15,26 @@ import { windows } from '../core/windows'
  * so it keeps the page's services and has no IPC of its own. Where the window cannot open (main refused it, or the page
  * runs without windows, as in unit tests) the dialog shows over the main window as before.
  */
-export interface DialogWindowState { readonly inWindow: boolean; readonly platform: Platform; readonly ownerDocument: Document }
+export interface DialogWindowState {
+  readonly inWindow: boolean
+  readonly platform: Platform
+  readonly ownerDocument: Document
+  readonly maximizable: boolean
+  readonly maximized: boolean
+  readonly toggleMaximize: () => void
+}
 /**
  * ⌘W in a dialog window on macOS, which closes a window there: Electron's menu has no Close role for it, so the dialog's
  * own key handler takes it as its Cancel (the workbench's keys stay in its dispatcher, tests/keyboard-lint.test.ts), unless
  * something took it first: a shortcut being recorded.
  */
-export const closesDialogWindow = (event: { readonly defaultPrevented: boolean; readonly key: string; readonly metaKey: boolean; readonly ctrlKey: boolean; readonly altKey: boolean; readonly shiftKey: boolean; readonly currentTarget: { readonly ownerDocument: Document } }, platform: Platform): boolean =>
-  platform === 'darwin' && !event.defaultPrevented && event.currentTarget.ownerDocument !== document && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'w'
+export const closesDialogWindow = (event: { readonly defaultPrevented: boolean; readonly key: string; readonly metaKey: boolean; readonly ctrlKey: boolean; readonly altKey: boolean; readonly shiftKey: boolean; readonly currentTarget: { readonly ownerDocument: Document } }, platform: Platform): boolean => {
+  if (event.key.toLowerCase() !== 'w') return false
+  return platform === 'darwin' && !event.defaultPrevented && event.currentTarget.ownerDocument !== document && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
+}
 const defaultDocument = (): Document => typeof document !== 'undefined' ? document : ({} as Document)
-const DialogWindowContext = createContext<DialogWindowState>({ inWindow: false, platform: 'win32', ownerDocument: defaultDocument() })
+const noop = () => {}
+const DialogWindowContext = createContext<DialogWindowState>({ inWindow: false, platform: 'win32', ownerDocument: defaultDocument(), maximizable: false, maximized: false, toggleMaximize: noop })
 export const useDialogWindow = (): DialogWindowState => useContext(DialogWindowContext)
 
 export interface Size { readonly width: number; readonly height: number }
@@ -101,39 +112,44 @@ export function rememberDialogWindowSize(kind: DialogWindowKind, size: Size): vo
   rememberDialogWindowBounds(kind, size)
 }
 
-interface Host { readonly child: Window; readonly root: HTMLElement; dispose(): void }
-function openWindowWithBounds(kind: DialogWindowKind, bounds: Size & { x: number; y: number }): Window | null {
+interface Host { readonly child: Window; readonly name: string; readonly root: HTMLElement; dispose(): void }
+function openWindowWithBounds(kind: DialogWindowKind, bounds: Size & { x: number; y: number }): { readonly child: Window; readonly name: string } | null {
+  const name = `varia-dialog-${kind}-${crypto.randomUUID()}`
   try {
-    return window.open('about:blank', `varia-dialog-${kind}-${crypto.randomUUID()}`, `left=${bounds.x},top=${bounds.y},width=${bounds.width},height=${bounds.height}`)
+    const child = window.open('about:blank', name, `left=${bounds.x},top=${bounds.y},width=${bounds.width},height=${bounds.height}`)
+    return child ? { child, name } : null
   } catch {
     return null
   }
 }
 
-function openHost(kind: DialogWindowKind, attach: (target: Window) => { dispose(): void }): Host | undefined {
+function openHost(kind: DialogWindowKind, attach: (target: Window) => { dispose(): void }, title?: string): Host | undefined {
   const screen = { width: window.screen.availWidth, height: window.screen.availHeight }
   const first = dialogWindowBounds(kind, window, screen)
-  let child = openWindowWithBounds(kind, first)
-  if (!child && first.positioned) child = openWindowWithBounds(kind, centredBounds(window, { width: first.width, height: first.height }))
-  if (!child) {
+  let opened = openWindowWithBounds(kind, first)
+  if (!opened && first.positioned) opened = openWindowWithBounds(kind, centredBounds(window, { width: first.width, height: first.height }))
+  if (!opened) {
     const fallbackSize = dialogWindowSize(kind, screen, null)
     if (fallbackSize.width !== first.width || fallbackSize.height !== first.height) {
-      child = openWindowWithBounds(kind, centredBounds(window, fallbackSize))
+      opened = openWindowWithBounds(kind, centredBounds(window, fallbackSize))
     }
   }
-  if (!child) return undefined
+  if (!opened) return undefined
+  const { child, name } = opened
   let prepared: ReturnType<typeof preparePopoutDocument> | undefined, attached: { dispose(): void } | undefined
   try {
-    prepared = preparePopoutDocument(child, document, dialogWindowKinds[kind].title)
+    prepared = preparePopoutDocument(child, document, title ?? dialogWindowKinds[kind].title)
     prepared.root.className = 'dialog-window-root'
     child.document.body.className = 'popout-body dialog-window-body'
+    // `workbench.attachWindow(child)` registers the child window with Monaco's multi-window registry (`registerMonacoWindow`),
+    // keybindings, menus, focus tracking, and reduced-motion observers, and disposes them all on close.
     attached = attach(child)
   } catch {
     prepared?.dispose(); attached?.dispose(); if (!child.closed) child.close()
     return undefined
   }
   const frame = prepared, listeners = attached
-  return { child, root: frame.root, dispose: () => { listeners.dispose(); frame.dispose() } }
+  return { child, name, root: frame.root, dispose: () => { listeners.dispose(); frame.dispose() } }
 }
 
 function readChildBounds(child: Window): { x?: number; y?: number; width: number; height: number } {
@@ -142,64 +158,127 @@ function readChildBounds(child: Window): { x?: number; y?: number; width: number
   return { ...x !== undefined && y !== undefined ? { x, y } : {}, width: child.innerWidth, height: child.innerHeight }
 }
 
+function childLooksMaximized(child: Window): boolean | undefined {
+  const availW = child.screen?.availWidth, availH = child.screen?.availHeight
+  const outerW = child.outerWidth, outerH = child.outerHeight
+  if (!availW || !availH || !outerW || !outerH) return undefined
+  return outerW >= availW - 4 && outerH >= availH - 4
+}
+
 /**
  * Shows `children` (a dialog's `role="dialog"` element) in a dialog window of `kind`, or over the main window where it
  * cannot open. `onClose` runs when the user closes the window itself (its close button, Alt+F4, ⌘W); `raise` brings an open
  * window forward whenever it changes (Tools › Options… again while it is open).
  */
-export default function DialogWindow({ kind, onClose, raise, children }: { readonly kind: DialogWindowKind; readonly onClose: () => void; readonly raise?: unknown; readonly children: ReactNode }) {
-  const workbench = useWorkbench()
+export default function DialogWindow({
+  kind,
+  title,
+  backdropClassName,
+  onBackdropMouseDown,
+  onClose,
+  raise,
+  children
+}: {
+  readonly kind: DialogWindowKind
+  readonly title?: string
+  readonly backdropClassName?: string
+  readonly onBackdropMouseDown?: () => void
+  readonly onClose: () => void
+  readonly raise?: unknown
+  readonly children: ReactNode
+}) {
+  const workbench = useOptionalWorkbench()
+  const platform: Platform = workbench?.platform ?? 'win32'
+  const maximizable = dialogWindowKinds[kind].maximizable
   // undefined until the window is tried; null when the dialog shows over the main window.
-  const [host, setHost] = useState<Host | null>()
+  // When dialogWindows is disabled (e.g. unit tests without WorkbenchProvider), start in fallback mode immediately.
+  const [host, setHost] = useState<Host | null | undefined>(() => workbench?.dialogWindows ? undefined : null)
+  const hostRef = useRef<Host | null | undefined>(host)
+  hostRef.current = host
+  const [maximized, setMaximized] = useState(false)
+  const maximizedRef = useRef(false)
+  const togglingMaximizeRef = useRef(false)
+  const maximizeSeqRef = useRef(0)
+  const cancelSaveTimerRef = useRef<(() => void) | undefined>(undefined)
+  const saveNowRef = useRef<(() => void) | undefined>(undefined)
   const closeRef = useRef(onClose)
   const fellBack = useRef(false)
   closeRef.current = onClose
+  const titleRef = useRef(title)
+  titleRef.current = title
+
   useLayoutEffect(() => {
+    if (!workbench?.dialogWindows) {
+      hostRef.current = null
+      setHost(null)
+      return
+    }
     // A microtask later, so React's development double run (StrictMode) cancels the first before it opens a window.
     let cancelled = false, cleanup: (() => void) | undefined
     queueMicrotask(() => { if (!cancelled) cleanup = open() })
     return () => { cancelled = true; cleanup?.() }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kind, workbench])
+
   function open(): (() => void) | undefined {
-    // The window the user opened the dialog from: a popout gets its own focus back (the dialog's focus return raises it).
+    // The window the user opened the dialog from: a popout or parent dialog gets its own focus back.
     const opener = windows.active()
-    const opened = workbench.dialogWindows ? openHost(kind, target => workbench.attachWindow(target)) : undefined
+    const opened = workbench?.dialogWindows ? openHost(kind, target => workbench.attachWindow(target), titleRef.current) : undefined
+    maximizeSeqRef.current++
+    togglingMaximizeRef.current = false
+    maximizedRef.current = false
+    setMaximized(false)
+    hostRef.current = opened ?? null
     setHost(opened ?? null)
     if (!opened) return undefined
     const { child } = opened
     let closing = false, hostDisposed = false, timer: ReturnType<typeof setTimeout> | undefined
     let poll: ReturnType<typeof setInterval> | undefined
     let lastSnapshot = ''
+    const cancelPendingSave = () => {
+      clearTimeout(timer)
+      timer = undefined
+    }
     const disposeOpened = () => {
       if (hostDisposed) return
       hostDisposed = true
       opened.dispose()
     }
     const saveNow = () => {
-      if (child.closed) return
+      if (child.closed || maximizedRef.current || togglingMaximizeRef.current || childLooksMaximized(child) === true) return
       const current = readChildBounds(child)
       const encoded = JSON.stringify(current)
       if (encoded === lastSnapshot) return
       lastSnapshot = encoded
       rememberDialogWindowBounds(kind, current)
     }
+    cancelSaveTimerRef.current = cancelPendingSave
+    saveNowRef.current = saveNow
     // Once, whichever notices first (pagehide or the poll): a dialog still open after it (saving or confirming unsaved
     // edits) moves over the main window.
     const closed = () => {
       if (closing) return
       closing = true
       clearInterval(poll)
-      clearTimeout(timer)
+      cancelPendingSave()
       saveNow()
       disposeOpened()
       fellBack.current = true
       closeRef.current()
       // A dialog that stays open (Options while OK saves or asking to discard unsaved edits) shows over the main window
       // from here; one that closed is gone in the same render.
-      setHost(current => current === opened ? null : current)
+      setHost(current => {
+        if (current !== opened) return current
+        hostRef.current = null
+        return null
+      })
     }
     const resized = () => {
-      clearTimeout(timer)
+      if (maximizedRef.current || togglingMaximizeRef.current) {
+        cancelPendingSave()
+        return
+      }
+      cancelPendingSave()
       timer = setTimeout(saveNow, 300)
     }
     child.addEventListener('pagehide', closed)
@@ -212,38 +291,187 @@ export default function DialogWindow({ kind, onClose, raise, children }: { reado
     }, 1000)
     return () => {
       closing = true
+      maximizeSeqRef.current++
       clearInterval(poll)
-      clearTimeout(timer)
+      cancelPendingSave()
       saveNow()
+      togglingMaximizeRef.current = false
+      if (cancelSaveTimerRef.current === cancelPendingSave) cancelSaveTimerRef.current = undefined
+      if (saveNowRef.current === saveNow) saveNowRef.current = undefined
       child.removeEventListener('pagehide', closed)
       child.removeEventListener('resize', resized)
       child.removeEventListener('blur', saveNow)
       disposeOpened()
       if (!child.closed) child.close()
-      // The main window takes the keyboard back for the focus the dialog returns, when the dialog opened from it.
+      // The main window takes the keyboard back for the focus the dialog returns, when the dialog opened from it;
+      // a parent dialog window (e.g. SsisEditorModal -> ExpressionEditorModal) regains focus directly.
       if (!opener || opener === window) window.focus()
+      else if (!opener.closed && typeof opener.focus === 'function') opener.focus()
     }
   }
+  useEffect(() => {
+    if (host && !host.child.closed) host.child.document.title = title ?? dialogWindowKinds[kind].title
+  }, [host, kind, title])
+
   useEffect(() => {
     if (host !== null || !fellBack.current) return
     fellBack.current = false
     window.focus()
   }, [host])
   useEffect(() => { if (raise !== undefined && host && !host.child.closed) host.child.focus() }, [raise, host])
+
+  const toggleMaximize = useCallback(() => {
+    if (!maximizable) return
+    if (host && !host.child.closed) {
+      cancelSaveTimerRef.current?.()
+      const ipc = typeof window !== 'undefined' ? window.varia?.toggleDialogMaximize : undefined
+      if (ipc) {
+        if (!maximizedRef.current) saveNowRef.current?.()
+        const targetHost = host
+        const seq = ++maximizeSeqRef.current
+        togglingMaximizeRef.current = true
+        void ipc(targetHost.name).then(res => {
+          if (hostRef.current !== targetHost || targetHost.child.closed || maximizeSeqRef.current !== seq) return
+          togglingMaximizeRef.current = false
+          if (res.ok) {
+            maximizedRef.current = res.value.maximized
+            setMaximized(res.value.maximized)
+          }
+        }, () => {
+          if (hostRef.current !== targetHost || maximizeSeqRef.current !== seq) return
+          togglingMaximizeRef.current = false
+        })
+      } else {
+        setMaximized(current => { maximizedRef.current = !current; return !current })
+      }
+      return
+    }
+    setMaximized(current => { maximizedRef.current = !current; return !current })
+  }, [host, maximizable])
+
   if (host === undefined) return null
-  const state: DialogWindowState = { inWindow: !!host, platform: workbench.platform, ownerDocument: host ? host.child.document : defaultDocument() }
+  const state: DialogWindowState = {
+    inWindow: !!host,
+    platform,
+    ownerDocument: host ? host.child.document : defaultDocument(),
+    maximizable,
+    maximized,
+    toggleMaximize
+  }
+  const backdropClasses = backdropClassName ? `modal-backdrop ${backdropClassName}` : 'modal-backdrop'
   return <DialogWindowContext.Provider value={state}>
-    {host ? createPortal(children, host.root) : <div className="modal-backdrop">{children}</div>}
+    {host ? createPortal(children, host.root) : <div
+      className={backdropClasses}
+      data-maximized={maximizable && maximized ? 'true' : undefined}
+      role={onBackdropMouseDown ? 'presentation' : undefined}
+      onMouseDown={onBackdropMouseDown ? event => { if (event.target === event.currentTarget) onBackdropMouseDown() } : undefined}
+    >
+      {children}
+    </div>}
   </DialogWindowContext.Provider>
 }
 
 /**
- * A dialog's heading: in a dialog window, its title bar (dragged to move the window), with its close button or, on macOS,
- * beside the traffic lights; over the main window, the heading with its close button.
+ * A dialog's heading: in a dialog window, its title bar (dragged to move the window), with maximize/restore (when
+ * maximizable) and close buttons or, on macOS, beside the traffic lights; over the main window, the heading with its
+ * expand/restore (when maximizable) and close buttons.
  */
-export function DialogHeading({ id, title, closeLabel, disabled, onClose }: { readonly id: string; readonly title: string; readonly closeLabel: string; readonly disabled?: boolean; readonly onClose: () => void }) {
-  const { inWindow, platform } = useDialogWindow()
-  // macOS's traffic lights sit in the title bar; elsewhere the window is frameless and the page draws its close button.
-  if (inWindow) return <div className="dialog-titlebar" data-platform={platform}><h2 id={id}>{title}</h2>{platform !== 'darwin' && <button type="button" className="dialog-window-close" aria-label={closeLabel} disabled={disabled} onClick={onClose}><Icon name="close" /></button>}</div>
-  return <div className="connection-heading"><h2 id={id}>{title}</h2><button type="button" className="icon-button" aria-label={closeLabel} disabled={disabled} onClick={onClose}><Icon name="close" /></button></div>
+export function DialogHeading({
+  id,
+  title,
+  closeLabel,
+  disabled,
+  onClose,
+  icon,
+  badges,
+  actions,
+  className
+}: {
+  readonly id: string
+  readonly title: string
+  readonly closeLabel: string
+  readonly disabled?: boolean
+  readonly onClose: () => void
+  readonly icon?: IconId
+  readonly badges?: ReactNode
+  readonly actions?: ReactNode
+  readonly className?: string
+}) {
+  const { inWindow, platform, maximizable, maximized, toggleMaximize } = useDialogWindow()
+  const onDoubleClick = maximizable ? (event: MouseEvent<HTMLDivElement>) => {
+    if (disabled) return
+    const target = event.target as { closest?: (selector: string) => unknown } | null
+    if (target?.closest?.('button, input, select, textarea, a, [role="button"]')) return
+    toggleMaximize()
+  } : undefined
+
+  const left = (icon || badges)
+    ? <div className="dialog-titlebar-group">
+      {icon && <span className="ssis-modal-heading-icon" aria-hidden="true"><Icon name={icon} /></span>}
+      <h2 id={id}>{title}</h2>
+      {badges}
+    </div>
+    : <h2 id={id}>{title}</h2>
+
+  // macOS's traffic lights sit in the title bar; elsewhere the window is frameless and the page draws its window buttons.
+  if (inWindow) {
+    const titlebarClass = className ? `dialog-titlebar ${className}` : 'dialog-titlebar'
+    const hasTrailingGroup = Boolean(actions) || (platform !== 'darwin' && maximizable)
+    return <div className={titlebarClass} data-platform={platform} onDoubleClick={onDoubleClick}>
+      {left}
+      {hasTrailingGroup ? <div className="dialog-window-controls">
+        {actions && <div className="dialog-window-actions">{actions}</div>}
+        {platform !== 'darwin' && maximizable && <button
+          type="button"
+          className="dialog-window-control"
+          aria-label={maximized ? 'Restore window' : 'Maximize window'}
+          title={maximized ? 'Restore' : 'Maximize'}
+          disabled={disabled}
+          onClick={toggleMaximize}
+        >
+          <Icon name={maximized ? 'chrome-restore' : 'chrome-maximize'} />
+        </button>}
+        {platform !== 'darwin' && <button
+          type="button"
+          className="dialog-window-close"
+          aria-label={closeLabel}
+          disabled={disabled}
+          onClick={onClose}
+        >
+          <Icon name="close" />
+        </button>}
+      </div> : (platform !== 'darwin' && <button
+        type="button"
+        className="dialog-window-close"
+        aria-label={closeLabel}
+        disabled={disabled}
+        onClick={onClose}
+      >
+        <Icon name="close" />
+      </button>)}
+    </div>
+  }
+
+  const headingClass = className ? `connection-heading ${className}` : 'connection-heading'
+  return <div className={headingClass} onDoubleClick={onDoubleClick}>
+    {left}
+    {(actions || maximizable) ? <div className="dialog-heading-actions">
+      {actions}
+      {maximizable && <button
+        type="button"
+        className="icon-button"
+        aria-label={maximized ? 'Restore dialog' : 'Maximize dialog'}
+        title={maximized ? 'Restore' : 'Maximize'}
+        disabled={disabled}
+        onClick={toggleMaximize}
+      >
+        <Icon name={maximized ? 'chrome-restore' : 'chrome-maximize'} />
+      </button>}
+      <button type="button" className="icon-button" aria-label={closeLabel} disabled={disabled} onClick={onClose}>
+        <Icon name="close" />
+      </button>
+    </div> : <button type="button" className="icon-button" aria-label={closeLabel} disabled={disabled} onClick={onClose}>
+      <Icon name="close" />
+    </button>}
+  </div>
 }

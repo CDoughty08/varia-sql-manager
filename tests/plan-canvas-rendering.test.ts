@@ -143,7 +143,7 @@ it.each([1, 1.25, 2, 3])('rasterizes visible labels at their displayed pixel siz
       const labels = [...rendering.pool.active.values()]
       expect(labels.length).toBeGreaterThan(0)
       for (const label of labels) {
-        expect(label.resolution).toBeCloseTo(ratio * scale)
+        expect(label.resolution).toBeCloseTo(Math.max(0.25, Math.min(4, ratio * scale)))
         expect(label.roundPixels).toBe(true)
       }
       // Panning and counter frames must reuse the existing rasters.

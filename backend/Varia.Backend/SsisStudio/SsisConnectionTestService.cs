@@ -1,0 +1,1378 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
+using Microsoft.Data.SqlClient;
+using Varia.Ssis.Core;
+using Varia.Ssis.Core.Crypto;
+
+namespace Varia.Backend.SsisStudio;
+
+internal sealed record SqlConnectionProbeResult(string ServerVersion, string DataSource, string Database);
+
+internal static partial class SsisConnectionSecretHelper
+{
+    public const int MaxConnectionStringChars = 8192;
+    public const int MaxCreationNameChars = 512;
+    public const int MaxDescriptionChars = 2048;
+    public const int MaxExpressionNameChars = 256;
+    public const int MaxExpressionChars = 8192;
+    public const int MaxExpressionsPerConnection = 64;
+    public const int MaxDiagnosticChars = 2048;
+    public const int MinTimeoutSeconds = 1;
+    public const int MaxTimeoutSeconds = 60;
+    public const int DefaultTimeoutSeconds = 15;
+
+    private static readonly HashSet<string> SensitiveKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Password",
+        "Pwd",
+        "User Password",
+        "ProxyPassword",
+        "Proxy Password",
+        "Access Token",
+        "AccessToken",
+        "SharedAccessKey",
+        "AccountKey",
+        "ClientSecret",
+        "Client Secret",
+        "User Secret",
+    };
+
+    private static readonly string[] NonSqlOleDbProviders =
+    [
+        "microsoft.ace.oledb",
+        "microsoft.jet.oledb",
+        "oraoledb",
+        "msdaora",
+        "ibmda400",
+        "ibmdadb2",
+        "pgoledb",
+        "mysqlprov",
+        "msdasql",
+        "sybase",
+    ];
+
+    [GeneratedRegex(@"(?i)\b(password|pwd|user\s*password|proxy\s*password|access\s*token|sharedaccesskey|accountkey|client\s*secret|user\s*secret)\s*=\s*(?:""(?:[^""]|"""")*""|'(?:[^']|'')*'|[^;\r\n]*)")]
+    private static partial Regex InlineSecretRegex();
+
+    public static string SecretSlotOwnerId(string scope, string key, string? packageRelativePath = null)
+    {
+        var normalizedKey = key.Trim().ToLowerInvariant();
+        if (string.Equals(scope, "package", StringComparison.OrdinalIgnoreCase))
+        {
+            var pkg = (packageRelativePath ?? string.Empty).Trim().Replace('\\', '/').ToLowerInvariant();
+            return $"pkg:{pkg}:{normalizedKey}";
+        }
+        return $"proj:{normalizedKey}";
+    }
+
+    public static string? ExtractPassword(string? connectionString, XElement? rawObjectData = null)
+    {
+        if (!string.IsNullOrEmpty(connectionString))
+        {
+            foreach (var seg in SplitSegments(connectionString))
+            {
+                var trimmed = seg.Trim();
+                var eq = trimmed.IndexOf('=');
+                if (eq <= 0) continue;
+                var key = trimmed[..eq].Trim();
+                if (key.Equals("Password", StringComparison.OrdinalIgnoreCase) || key.Equals("Pwd", StringComparison.OrdinalIgnoreCase))
+                {
+                    var val = Unquote(trimmed[(eq + 1)..]);
+                    if (!string.IsNullOrEmpty(val)) return val;
+                }
+            }
+        }
+
+        if (rawObjectData is not null)
+        {
+            foreach (var el in rawObjectData.Descendants())
+            {
+                if (el.Name.LocalName.Equals("Password", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(el.Value))
+                    return el.Value;
+            }
+        }
+
+        return null;
+    }
+
+    public static List<string> ExtractAllSecrets(string? connectionString, string? explicitPassword = null)
+    {
+        var secrets = new List<string>();
+        if (!string.IsNullOrWhiteSpace(explicitPassword)) secrets.Add(explicitPassword);
+        if (!string.IsNullOrEmpty(connectionString))
+        {
+            foreach (var seg in SplitSegments(connectionString))
+            {
+                var trimmed = seg.Trim();
+                var eq = trimmed.IndexOf('=');
+                if (eq <= 0) continue;
+                var key = trimmed[..eq].Trim();
+                if (!SensitiveKeys.Contains(key)) continue;
+                var val = Unquote(trimmed[(eq + 1)..]);
+                if (!string.IsNullOrEmpty(val)) secrets.Add(val);
+            }
+        }
+        return secrets;
+    }
+
+    public static string MergePassword(string sanitizedConnectionString, string? password)
+    {
+        var clean = ConnectionStringSanitizer.StripSensitiveKeys(sanitizedConnectionString ?? string.Empty);
+        if (string.IsNullOrEmpty(password)) return clean;
+        var quoted = QuoteIfNeeded(password);
+        if (string.IsNullOrWhiteSpace(clean)) return $"Password={quoted};";
+        var prefix = clean.TrimEnd();
+        return prefix.EndsWith(';') ? $"{prefix}Password={quoted};" : $"{prefix};Password={quoted};";
+    }
+
+    public static string ScrubDiagnostics(string? message, string? rawConnectionString = null, string? explicitPassword = null)
+    {
+        if (string.IsNullOrEmpty(message)) return string.Empty;
+        var scrubbed = InlineSecretRegex().Replace(message, "$1=[REDACTED]");
+        foreach (var secret in ExtractAllSecrets(rawConnectionString, explicitPassword))
+        {
+            if (secret.Length >= 3)
+            {
+                scrubbed = scrubbed.Replace(secret, "[REDACTED]", StringComparison.OrdinalIgnoreCase);
+            }
+            else if (secret.Length > 0)
+            {
+                // Short 1-2 char secrets: redact when delimited (quotes, =, whitespace/punctuation boundaries) without mangling normal words.
+                var escaped = Regex.Escape(secret);
+                scrubbed = Regex.Replace(
+                    scrubbed,
+                    $@"(?i)(?<=^|[\s='""(:;,]){escaped}(?=$|[\s'""\);,:])",
+                    "[REDACTED]");
+            }
+        }
+        if (scrubbed.Length > MaxDiagnosticChars)
+            scrubbed = scrubbed[..(MaxDiagnosticChars - 3)] + "...";
+        return scrubbed;
+    }
+
+    public static void StripSensitiveRawObjectData(ConnectionManagerDocument doc)
+    {
+        if (doc.RawObjectData is null) return;
+        foreach (var el in doc.RawObjectData.Descendants().ToList())
+        {
+            if (el.Name.LocalName.Equals("Password", StringComparison.OrdinalIgnoreCase)
+                || el.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase)
+                || IsSensitiveMarked(el))
+            {
+                el.Remove();
+            }
+        }
+    }
+
+    public static bool HasSensitiveCredentials(ConnectionManagerDocument doc, bool hasSecretSlot)
+    {
+        if (hasSecretSlot) return true;
+        if (!string.IsNullOrEmpty(doc.ConnectionString))
+        {
+            var stripped = ConnectionStringSanitizer.StripSensitiveKeys(doc.ConnectionString);
+            if (!string.Equals(doc.ConnectionString, stripped, StringComparison.Ordinal)) return true;
+        }
+        if (doc.RawObjectData is not null)
+        {
+            foreach (var el in doc.RawObjectData.DescendantsAndSelf())
+            {
+                if (el.Name.LocalName.Equals("Password", StringComparison.OrdinalIgnoreCase)
+                    || el.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase)
+                    || IsSensitiveMarked(el))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool IsSensitiveMarked(XElement element) =>
+        element.Attributes().Any(attr =>
+            (attr.Name.LocalName.Equals("Sensitive", StringComparison.OrdinalIgnoreCase)
+             && (attr.Value == "1" || attr.Value.Equals("true", StringComparison.OrdinalIgnoreCase)))
+            || (attr.Name.LocalName.Equals("state", StringComparison.OrdinalIgnoreCase)
+                && attr.Value.Equals("encrypted", StringComparison.OrdinalIgnoreCase)));
+
+    public static bool IsSqlServerConnection(string creationName, string? connectionString)
+    {
+        var upper = (creationName ?? string.Empty).Trim().ToUpperInvariant();
+        if (upper == "OLEDB" || upper.StartsWith("OLEDB:", StringComparison.Ordinal))
+        {
+            var provider = ExtractKey(connectionString, "Provider")?.ToLowerInvariant();
+            if (!string.IsNullOrEmpty(provider))
+            {
+                foreach (var nonSql in NonSqlOleDbProviders)
+                {
+                    if (provider.Contains(nonSql, StringComparison.Ordinal)) return false;
+                }
+            }
+            return true;
+        }
+
+        if (upper == "ADO.NET" || upper.StartsWith("ADO.NET:", StringComparison.Ordinal))
+        {
+            return upper == "ADO.NET"
+                || upper.Contains("SQLCLIENT", StringComparison.Ordinal)
+                || upper.Contains("SQLCONNECTION", StringComparison.Ordinal);
+        }
+
+        return false;
+    }
+
+    /// <summary>Translates an SSIS OLE DB or ADO.NET SQL Server connection string into a clean Microsoft.Data.SqlClient connection string.</summary>
+    public static string BuildSqlClientConnectionString(string rawConnectionString, string? password, int timeoutSeconds)
+    {
+        var builder = new SqlConnectionStringBuilder
+        {
+            Pooling = false,
+            ConnectTimeout = Math.Clamp(timeoutSeconds, MinTimeoutSeconds, MaxTimeoutSeconds)
+        };
+
+        var hasServer = false;
+        foreach (var seg in SplitSegments(rawConnectionString ?? string.Empty))
+        {
+            var trimmed = seg.Trim();
+            if (trimmed.Length == 0) continue;
+            var eq = trimmed.IndexOf('=');
+            if (eq <= 0) continue;
+            var key = trimmed[..eq].Trim();
+            var val = Unquote(trimmed[(eq + 1)..]);
+
+            switch (key.ToLowerInvariant())
+            {
+                case "data source":
+                case "server":
+                case "addr":
+                case "address":
+                case "network address":
+                    builder.DataSource = val;
+                    hasServer = !string.IsNullOrWhiteSpace(val);
+                    break;
+                case "initial catalog":
+                case "database":
+                    if (!string.IsNullOrWhiteSpace(val)) builder.InitialCatalog = val;
+                    break;
+                case "integrated security":
+                case "trusted_connection":
+                    builder.IntegratedSecurity = ParseBool(val, fallback: false);
+                    break;
+                case "user id":
+                case "uid":
+                case "user":
+                    if (!string.IsNullOrWhiteSpace(val)) builder.UserID = val;
+                    break;
+                case "password":
+                case "pwd":
+                    if (!string.IsNullOrEmpty(val)) builder.Password = val;
+                    break;
+                case "encrypt":
+                    builder.Encrypt = ParseEncrypt(val);
+                    break;
+                case "trustservercertificate":
+                case "trust server certificate":
+                    builder.TrustServerCertificate = ParseBool(val, fallback: false);
+                    break;
+                case "application name":
+                case "app":
+                    if (!string.IsNullOrWhiteSpace(val)) builder.ApplicationName = val;
+                    break;
+                case "multisubnetfailover":
+                    builder.MultiSubnetFailover = ParseBool(val, fallback: false);
+                    break;
+                case "applicationintent":
+                    if (Enum.TryParse<ApplicationIntent>(val, ignoreCase: true, out var intent))
+                        builder.ApplicationIntent = intent;
+                    break;
+                case "connect timeout":
+                case "connection timeout":
+                case "timeout":
+                    if (int.TryParse(val, out var parsedTimeout) && parsedTimeout >= MinTimeoutSeconds)
+                        builder.ConnectTimeout = Math.Min(parsedTimeout, Math.Clamp(timeoutSeconds, MinTimeoutSeconds, MaxTimeoutSeconds));
+                    break;
+                // Ignore OLE DB-only keywords (Provider, Auto Translate, Persist Security Info, Use Procedure for Prepare, etc.).
+            }
+        }
+
+        if (!hasServer)
+            throw new RequestException("INVALID_PARAMS", "Connection string must specify a SQL Server Data Source / Server.");
+
+        if (!builder.IntegratedSecurity && !string.IsNullOrEmpty(password))
+            builder.Password = password;
+
+        return builder.ConnectionString;
+    }
+
+    private static bool ParseBool(string val, bool fallback)
+    {
+        var low = val.Trim().ToLowerInvariant();
+        if (low is "true" or "yes" or "1" or "sspi") return true;
+        if (low is "false" or "no" or "0") return false;
+        return fallback;
+    }
+
+    private static SqlConnectionEncryptOption ParseEncrypt(string val)
+    {
+        var low = val.Trim().ToLowerInvariant();
+        return low switch
+        {
+            "strict" => SqlConnectionEncryptOption.Strict,
+            "false" or "no" or "0" or "optional" => SqlConnectionEncryptOption.Optional,
+            _ => SqlConnectionEncryptOption.Mandatory,
+        };
+    }
+
+    private static string? ExtractKey(string? connectionString, string targetKey)
+    {
+        if (string.IsNullOrEmpty(connectionString)) return null;
+        foreach (var seg in SplitSegments(connectionString))
+        {
+            var trimmed = seg.Trim();
+            var eq = trimmed.IndexOf('=');
+            if (eq <= 0) continue;
+            if (trimmed[..eq].Trim().Equals(targetKey, StringComparison.OrdinalIgnoreCase))
+                return Unquote(trimmed[(eq + 1)..]);
+        }
+        return null;
+    }
+
+    private static List<string> SplitSegments(string input)
+    {
+        var segments = new List<string>();
+        var current = new StringBuilder(input.Length);
+        char? quote = null;
+        for (var i = 0; i < input.Length; i++)
+        {
+            var ch = input[i];
+            if (quote is not null)
+            {
+                current.Append(ch);
+                if (ch == quote.Value)
+                {
+                    if (i + 1 < input.Length && input[i + 1] == quote.Value) current.Append(input[++i]);
+                    else quote = null;
+                }
+            }
+            else if (ch is '"' or '\'')
+            {
+                quote = ch;
+                current.Append(ch);
+            }
+            else if (ch == ';')
+            {
+                segments.Add(current.ToString());
+                current.Clear();
+            }
+            else
+            {
+                current.Append(ch);
+            }
+        }
+        if (current.Length > 0) segments.Add(current.ToString());
+        return segments;
+    }
+
+    private static string Unquote(string value)
+    {
+        var trimmed = value.Trim();
+        if (trimmed.Length >= 2 && ((trimmed[0] == '"' && trimmed[^1] == '"') || (trimmed[0] == '\'' && trimmed[^1] == '\'')))
+        {
+            var q = trimmed[0];
+            return trimmed[1..^1].Replace($"{q}{q}", q.ToString(), StringComparison.Ordinal);
+        }
+        return trimmed;
+    }
+
+    private static string QuoteIfNeeded(string value) =>
+        value.IndexOfAny([';', '=', '"', '\'']) >= 0 || value.StartsWith(' ') || value.EndsWith(' ')
+            ? $"\"{value.Replace("\"", "\"\"", StringComparison.Ordinal)}\""
+            : value;
+}
+
+internal static class SsisConnectionProjectIo
+{
+    private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
+    public static (SsisProject Project, string CanonicalProjectDir, string ResolvedDtproj, string? ProjectPassword) LoadProject(
+        SsisStudioWorkspaceState state,
+        string sessionId,
+        string rootPath,
+        string projectPath,
+        string projectKey)
+    {
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(rootPath);
+        var resolvedDtproj = SsisPathGuard.ResolveContainedPath(canonicalRoot, projectPath);
+        if (!resolvedDtproj.EndsWith(".dtproj", StringComparison.OrdinalIgnoreCase))
+            throw new RequestException("INVALID_PARAMS", "Project path must end with .dtproj.");
+
+        var dtprojDoc = SsisXml.LoadFile(canonicalRoot, resolvedDtproj);
+        var dtprojXml = SsisXml.WriteCanonical(dtprojDoc);
+        var fallbackName = Path.GetFileNameWithoutExtension(resolvedDtproj);
+        state.TryGetProjectPassword(sessionId, projectKey, out var cachedPassword);
+        var password = string.IsNullOrEmpty(cachedPassword) ? null : cachedPassword;
+
+        SsisProject project;
+        if (SsisProjectInspector.HasEncryptedXml(dtprojDoc) && password is not null && state.PasswordCrypto is SsisPasswordCryptoProvider provider)
+        {
+            var decrypted = provider.DecryptDtprojXml(dtprojXml, password.AsSpan());
+            project = SsisProjectSerializer.Parse(decrypted, fallbackName);
+        }
+        else
+        {
+            project = SsisProjectSerializer.Parse(dtprojXml, fallbackName);
+        }
+
+        if (SsisProjectInspector.RequiresPassword(project.ProtectionLevel) && password is null)
+            throw new RequestException("PERMISSION_DENIED", "Unlock this encrypted SSIS project before viewing or editing connection managers.");
+
+        var projectDir = Path.GetDirectoryName(resolvedDtproj)
+            ?? throw new SsisCoreException(SsisErrorCodes.PathViolation, "Project directory could not be resolved.");
+        return (project, SsisPathGuard.CanonicalizeRoot(projectDir), resolvedDtproj, password);
+    }
+
+    public static bool CanEncryptOnDisk(SsisStudioWorkspaceState state, SsisProtectionLevel protectionLevel, string? projectPassword)
+    {
+        if (protectionLevel is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
+        {
+            throw new RequestException(
+                "SSIS_UNSUPPORTED_PROTECTION_LEVEL",
+                $"Saving connection managers into a {protectionLevel} file is not supported yet without DPAPI re-encryption. Change ProtectionLevel to DontSaveSensitive or EncryptSensitiveWithPassword first.");
+        }
+        if (!SsisProjectInspector.RequiresPassword(protectionLevel)) return false;
+        if (string.IsNullOrEmpty(projectPassword) || state.PasswordCrypto is not SsisPasswordCryptoProvider)
+            throw new RequestException("PERMISSION_DENIED", "Unlock this encrypted SSIS project before saving connection managers.");
+        return true;
+    }
+
+    public static void SaveProject(SsisStudioWorkspaceState state, SsisProject project, string resolvedDtproj, string? projectPassword)
+    {
+        var encryptOnDisk = CanEncryptOnDisk(state, project.ProtectionLevel, projectPassword);
+        var xml = SsisProjectSerializer.Write(project);
+        if (encryptOnDisk && state.PasswordCrypto is SsisPasswordCryptoProvider provider)
+        {
+            xml = provider.EncryptDtprojXml(xml, projectPassword!.AsSpan(), project.ProtectionLevel);
+        }
+        WriteFileAtomic(resolvedDtproj, xml);
+    }
+
+    public static ConnectionManagerDocument LoadConmgr(
+        SsisStudioWorkspaceState state,
+        string canonicalProjectDir,
+        string relativePath,
+        string? projectPassword)
+    {
+        var safeRel = SsisPathGuard.NormalizeRelativeSsisPath(relativePath);
+        var resolved = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, safeRel);
+        var xmlDoc = SsisXml.LoadFile(canonicalProjectDir, resolved);
+        var xml = SsisXml.WriteCanonical(xmlDoc);
+        if (SsisProjectInspector.HasEncryptedXml(xmlDoc))
+        {
+            if (string.IsNullOrEmpty(projectPassword) || state.PasswordCrypto is not SsisPasswordCryptoProvider provider)
+                throw new RequestException("PERMISSION_DENIED", "Unlock this encrypted SSIS project before viewing or editing connection managers.");
+            xml = provider.DecryptConnectionManagerXml(xml, projectPassword.AsSpan());
+        }
+        return ConnectionManagerSerializer.Parse(xml);
+    }
+
+    public static void SaveConmgr(
+        SsisStudioWorkspaceState state,
+        string canonicalProjectDir,
+        string relativePath,
+        ConnectionManagerDocument doc,
+        SsisProtectionLevel protectionLevel,
+        string? projectPassword)
+    {
+        var safeRel = SsisPathGuard.NormalizeRelativeSsisPath(relativePath);
+        var resolved = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, safeRel);
+        var encryptOnDisk = CanEncryptOnDisk(state, protectionLevel, projectPassword);
+        var xml = ConnectionManagerSerializer.Write(doc, stripSensitive: !encryptOnDisk);
+        if (encryptOnDisk && state.PasswordCrypto is SsisPasswordCryptoProvider provider)
+        {
+            xml = provider.EncryptConnectionManagerXml(xml, projectPassword!.AsSpan(), protectionLevel);
+        }
+        WriteFileAtomic(resolved, xml);
+    }
+
+    public static (DtsxPackage Package, string ResolvedPath) LoadPackage(
+        SsisStudioWorkspaceState state,
+        string canonicalDir,
+        string relativeOrAbsolutePath,
+        string? projectPassword)
+    {
+        var resolved = SsisPathGuard.ResolveContainedPath(canonicalDir, relativeOrAbsolutePath);
+        var xmlDoc = SsisXml.LoadFile(canonicalDir, resolved);
+        var xml = SsisXml.WriteCanonical(xmlDoc);
+        if (SsisProjectInspector.HasEncryptedXml(xmlDoc))
+        {
+            if (string.IsNullOrEmpty(projectPassword))
+                throw new RequestException("PERMISSION_DENIED", "Unlock this encrypted SSIS package before viewing or editing connection managers.");
+            xml = state.PasswordCrypto.DecryptPackageXml(xml, projectPassword.AsSpan());
+        }
+        return (DtsxSerializer.Parse(xml), resolved);
+    }
+
+    public static void SavePackage(
+        SsisStudioWorkspaceState state,
+        string resolvedPackagePath,
+        DtsxPackage package,
+        SsisProtectionLevel protectionLevel,
+        string? projectPassword)
+    {
+        var encryptOnDisk = CanEncryptOnDisk(state, protectionLevel, projectPassword);
+        var saveMode = package.RawDesignTimeProperties is not null ? DtsxSaveMode.MixedTeam : DtsxSaveMode.CleanGit;
+        var xml = DtsxSerializer.Write(package, saveMode);
+        if (encryptOnDisk)
+        {
+            xml = state.PasswordCrypto.EncryptPackageXml(xml, projectPassword!.AsSpan(), protectionLevel);
+        }
+        WriteFileAtomic(resolvedPackagePath, xml);
+    }
+
+    public static SsisStudioConnectionDetailDto ToRedactedDto(
+        SsisStudioWorkspaceState state,
+        string sessionId,
+        string projectKey,
+        string scope,
+        ConnectionManagerDocument doc,
+        string? relativePath = null,
+        string? packageRelativePath = null)
+    {
+        var key = !string.IsNullOrWhiteSpace(doc.DtsId) ? doc.DtsId : (relativePath ?? doc.ObjectName);
+        var ownerId = SsisConnectionSecretHelper.SecretSlotOwnerId(scope, key, packageRelativePath);
+        var hasSecretSlot = state.HasSecret(sessionId, projectKey, "connectionPassword", ownerId, "Password");
+        var sanitized = ConnectionStringSanitizer.StripSensitiveKeys(doc.ConnectionString ?? string.Empty);
+        var hasPassword = SsisConnectionSecretHelper.HasSensitiveCredentials(doc, hasSecretSlot);
+        var expressions = doc.PropertyExpressions
+            .Take(SsisConnectionSecretHelper.MaxExpressionsPerConnection)
+            .Select(e => new SsisStudioPropertyExpressionDto(e.Name, e.Expression))
+            .ToList();
+
+        return new SsisStudioConnectionDetailDto(
+            Scope: scope,
+            PackageRelativePath: packageRelativePath,
+            DtsId: doc.DtsId,
+            Name: doc.ObjectName,
+            CreationName: string.IsNullOrWhiteSpace(doc.CreationName) ? "OLEDB" : doc.CreationName,
+            Description: doc.Description,
+            DelayValidation: doc.DelayValidation,
+            RetainSameConnection: doc.RetainSameConnection,
+            SanitizedConnectionString: sanitized,
+            HasPassword: hasPassword,
+            SecretSlotOwnerId: ownerId,
+            PropertyExpressions: expressions,
+            RelativePath: relativePath);
+    }
+
+    public static void ValidateExpressions(IReadOnlyList<SsisStudioPropertyExpressionDto>? expressions)
+    {
+        if (expressions is null) return;
+        if (expressions.Count > SsisConnectionSecretHelper.MaxExpressionsPerConnection)
+            throw new RequestException("INVALID_PARAMS", $"At most {SsisConnectionSecretHelper.MaxExpressionsPerConnection} property expressions are allowed.");
+        foreach (var expr in expressions)
+        {
+            SsisStudioLimits.RequireBounded(expr.Name, "propertyExpression.name", SsisConnectionSecretHelper.MaxExpressionNameChars);
+            SsisStudioLimits.RequireBounded(expr.Expression, "propertyExpression.expression", SsisConnectionSecretHelper.MaxExpressionChars, allowEmpty: true);
+        }
+    }
+
+    public static void WriteFileAtomic(string path, string content)
+    {
+        var dir = Path.GetDirectoryName(path)
+            ?? throw new SsisCoreException(SsisErrorCodes.PathViolation, "Target file directory could not be resolved.");
+        var temp = Path.Combine(dir, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.WriteAllText(temp, content, Utf8NoBom);
+            File.Move(temp, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temp))
+            {
+                try { File.Delete(temp); } catch { }
+            }
+        }
+    }
+}
+
+/// <summary>
+/// Workspace-Trust-gated SSIS Studio Connection Test service:
+/// tests SQL Server connections cross-platform via <see cref="SqlConnection"/> (with strict credential scrubbing
+/// and <see cref="Providers"/> SQL-Server-only parity for <c>connectionId</c>) and signals non-SQL providers
+/// for delegation to Windows <c>Varia.SsisHost</c> without returning plaintext secrets over stdout.
+/// </summary>
+internal sealed class SsisConnectionTestService
+{
+    private readonly SsisStudioWorkspaceState state;
+    private readonly Func<string, int, CancellationToken, Task<SqlConnectionProbeResult>> sqlProbe;
+    private readonly Func<string, CancellationToken, Task<SqlConnectionProbeResult>>? existingConnectionProbe;
+
+    public SsisConnectionTestService(
+        SsisStudioWorkspaceState state,
+        Func<string, int, CancellationToken, Task<SqlConnectionProbeResult>>? sqlProbe = null,
+        Func<string, CancellationToken, Task<SqlConnectionProbeResult>>? existingConnectionProbe = null)
+    {
+        this.state = state;
+        this.sqlProbe = sqlProbe ?? DefaultSqlProbeAsync;
+        this.existingConnectionProbe = existingConnectionProbe;
+    }
+
+    public async Task<SsisStudioTestConnectionResult> TestConnectionAsync(SsisStudioTestConnectionArgs args, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+
+        // Defense-in-depth Workspace Trust enforcement in backend (mirrors Main process Trust gate).
+        if (!args.Trusted)
+        {
+            throw new RequestException("SSIS_UNTRUSTED_WORKSPACE", "Test Connection is blocked in Restricted (Untrusted) Mode. Trust this workspace folder first.");
+        }
+
+        SsisStudioLimits.RequireBounded(args.SolutionSessionId, nameof(args.SolutionSessionId), SsisStudioLimits.MaxNameChars);
+        SsisStudioLimits.RequireBounded(args.RootPath, nameof(args.RootPath), SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.ProjectPath, nameof(args.ProjectPath), SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.ProjectKey, nameof(args.ProjectKey), SsisStudioLimits.MaxNameChars);
+
+        var timeoutSeconds = args.TimeoutSeconds is int t
+            ? (t >= SsisConnectionSecretHelper.MinTimeoutSeconds && t <= SsisConnectionSecretHelper.MaxTimeoutSeconds
+                ? t
+                : throw new RequestException("INVALID_PARAMS", $"timeoutSeconds must be between {SsisConnectionSecretHelper.MinTimeoutSeconds} and {SsisConnectionSecretHelper.MaxTimeoutSeconds}."))
+            : SsisConnectionSecretHelper.DefaultTimeoutSeconds;
+
+        var sw = Stopwatch.StartNew();
+
+        // Optional live Varia SQL Server connection handle (SqlService.CheckProvider already enforced Providers.SqlServer parity).
+        if (!string.IsNullOrWhiteSpace(args.ConnectionId))
+        {
+            SsisStudioLimits.RequireBounded(args.ConnectionId, nameof(args.ConnectionId), SsisStudioLimits.MaxNameChars);
+            if (existingConnectionProbe is null)
+                throw new RequestException("NOT_CONNECTED", "SQL Server connection probe is unavailable.");
+            try
+            {
+                var probed = await existingConnectionProbe(args.ConnectionId, token).ConfigureAwait(false);
+                return new SsisStudioTestConnectionResult(
+                    Ok: true,
+                    Status: "succeeded",
+                    Engine: "sqlclient",
+                    ElapsedMs: sw.ElapsedMilliseconds,
+                    Message: $"SQL Server connection succeeded ({probed.DataSource}).",
+                    Details: $"SQL Server {probed.ServerVersion} · Database: {probed.Database}");
+            }
+            catch (RequestException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                return new SsisStudioTestConnectionResult(
+                    Ok: false,
+                    Status: "failed",
+                    Engine: "sqlclient",
+                    ElapsedMs: sw.ElapsedMilliseconds,
+                    Message: "SQL Server connection test failed.",
+                    Details: SsisConnectionSecretHelper.ScrubDiagnostics(ex.Message),
+                    Code: ex is SqlException ? "SQL_ERROR" : "CONNECTION_FAILED");
+            }
+        }
+
+        string creationName;
+        string rawConnStr;
+        string? resolvedPassword = null;
+        string? secretOwnerId = null;
+        var passwordFromDiskOnly = false;
+
+        if (args.Draft is not null)
+        {
+            SsisStudioLimits.RequireBounded(args.Draft.CreationName, "draft.creationName", SsisConnectionSecretHelper.MaxCreationNameChars);
+            SsisStudioLimits.RequireBounded(args.Draft.ConnectionString, "draft.connectionString", SsisConnectionSecretHelper.MaxConnectionStringChars, allowEmpty: true);
+            creationName = args.Draft.CreationName.Trim();
+            rawConnStr = ConnectionStringSanitizer.StripSensitiveKeys(args.Draft.ConnectionString);
+            secretOwnerId = args.Draft.SecretSlotOwnerId;
+
+            if (args.Draft.ClearPassword != true)
+            {
+                if (!string.IsNullOrWhiteSpace(secretOwnerId)
+                    && state.TryGetSecret(args.SolutionSessionId, args.ProjectKey, "connectionPassword", secretOwnerId, "Password", out var staged)
+                    && !string.IsNullOrEmpty(staged))
+                {
+                    resolvedPassword = staged;
+                }
+                else if (!string.IsNullOrWhiteSpace(args.DtsId) || !string.IsNullOrWhiteSpace(args.RelativePath))
+                {
+                    // Preserve existing session or disk password for an unmodified password field while testing edited fields.
+                    var existing = TryLoadStoredConnection(args);
+                    if (existing is not null)
+                    {
+                        var existingKey = !string.IsNullOrWhiteSpace(existing.DtsId) ? existing.DtsId : (args.RelativePath ?? existing.ObjectName);
+                        var canonicalOwner = SsisConnectionSecretHelper.SecretSlotOwnerId(args.Scope, existingKey, args.PackageRelativePath);
+                        if (state.TryGetSecret(args.SolutionSessionId, args.ProjectKey, "connectionPassword", canonicalOwner, "Password", out var liveStaged)
+                            && !string.IsNullOrEmpty(liveStaged))
+                        {
+                            resolvedPassword = liveStaged;
+                            secretOwnerId = canonicalOwner;
+                        }
+                        else
+                        {
+                            resolvedPassword = SsisConnectionSecretHelper.ExtractPassword(existing.ConnectionString, existing.RawObjectData);
+                            passwordFromDiskOnly = !string.IsNullOrEmpty(resolvedPassword);
+                            secretOwnerId = canonicalOwner;
+                        }
+                    }
+                }
+            }
+        }
+        else
+        {
+            var stored = TryLoadStoredConnection(args)
+                ?? throw new RequestException("NOT_FOUND", "Connection manager could not be found.");
+            creationName = string.IsNullOrWhiteSpace(stored.CreationName) ? "OLEDB" : stored.CreationName;
+            rawConnStr = stored.ConnectionString ?? string.Empty;
+            var key = !string.IsNullOrWhiteSpace(stored.DtsId) ? stored.DtsId : (args.RelativePath ?? stored.ObjectName);
+            secretOwnerId = SsisConnectionSecretHelper.SecretSlotOwnerId(args.Scope, key, args.PackageRelativePath);
+            if (state.TryGetSecret(args.SolutionSessionId, args.ProjectKey, "connectionPassword", secretOwnerId, "Password", out var staged)
+                && !string.IsNullOrEmpty(staged))
+            {
+                resolvedPassword = staged;
+            }
+            else
+            {
+                resolvedPassword = SsisConnectionSecretHelper.ExtractPassword(stored.ConnectionString, stored.RawObjectData);
+                passwordFromDiskOnly = !string.IsNullOrEmpty(resolvedPassword);
+            }
+        }
+
+        if (!SsisConnectionSecretHelper.IsSqlServerConnection(creationName, rawConnStr))
+        {
+            // Non-SQL providers (non-SQL OLE DB, Flat File, Excel, HTTP, SMTP, File, custom) delegate to Windows Varia.SsisHost.
+            // Never return raw passwords over backend stdout; Main injects any session-staged password into the sensitive SsisHost frame.
+            var sanitized = ConnectionStringSanitizer.StripSensitiveKeys(rawConnStr);
+            return new SsisStudioTestConnectionResult(
+                Ok: false,
+                Status: "requires_host",
+                Engine: "ssishost",
+                ElapsedMs: sw.ElapsedMilliseconds,
+                Message: "Non-SQL connection manager requires Varia.SsisHost on Windows.",
+                HostCreationName: creationName,
+                HostSanitizedConnectionString: sanitized,
+                HostSecretSlotOwnerId: secretOwnerId,
+                HostRequiresSessionPassword: passwordFromDiskOnly ? true : null);
+        }
+
+        string sqlClientConnStr;
+        try
+        {
+            sqlClientConnStr = SsisConnectionSecretHelper.BuildSqlClientConnectionString(rawConnStr, resolvedPassword, timeoutSeconds);
+        }
+        catch (RequestException ex)
+        {
+            return new SsisStudioTestConnectionResult(
+                Ok: false,
+                Status: "failed",
+                Engine: "sqlclient",
+                ElapsedMs: sw.ElapsedMilliseconds,
+                Message: SsisConnectionSecretHelper.ScrubDiagnostics(ex.Message, rawConnStr, resolvedPassword),
+                Code: ex.Code);
+        }
+        catch (ArgumentException ex)
+        {
+            return new SsisStudioTestConnectionResult(
+                Ok: false,
+                Status: "failed",
+                Engine: "sqlclient",
+                ElapsedMs: sw.ElapsedMilliseconds,
+                Message: "Invalid SQL Server connection string.",
+                Details: SsisConnectionSecretHelper.ScrubDiagnostics(ex.Message, rawConnStr, resolvedPassword),
+                Code: "INVALID_CONNECTION");
+        }
+
+        try
+        {
+            var probed = await sqlProbe(sqlClientConnStr, timeoutSeconds, token).ConfigureAwait(false);
+            var dbText = string.IsNullOrWhiteSpace(probed.Database) ? "default" : probed.Database;
+            return new SsisStudioTestConnectionResult(
+                Ok: true,
+                Status: "succeeded",
+                Engine: "sqlclient",
+                ElapsedMs: sw.ElapsedMilliseconds,
+                Message: $"Connected to SQL Server ({probed.DataSource}).",
+                Details: $"SQL Server {probed.ServerVersion} · Database: {dbText}");
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return new SsisStudioTestConnectionResult(
+                Ok: false,
+                Status: "failed",
+                Engine: "sqlclient",
+                ElapsedMs: sw.ElapsedMilliseconds,
+                Message: "SQL Server connection test failed.",
+                Details: SsisConnectionSecretHelper.ScrubDiagnostics(ex.Message, sqlClientConnStr, resolvedPassword),
+                Code: ex is SqlException ? "SQL_ERROR" : "CONNECTION_FAILED");
+        }
+    }
+
+    private ConnectionManagerDocument? TryLoadStoredConnection(SsisStudioTestConnectionArgs args)
+    {
+        if (args.IsStandalone == true)
+        {
+            var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+            state.TryGetProjectPassword(args.SolutionSessionId, args.ProjectKey, out var pw);
+            var (pkg, _) = SsisConnectionProjectIo.LoadPackage(state, canonicalRoot, args.ProjectPath, string.IsNullOrEmpty(pw) ? null : pw);
+            return FindInPackage(pkg, args.DtsId);
+        }
+
+        var (project, canonicalProjectDir, _, password) = SsisConnectionProjectIo.LoadProject(
+            state, args.SolutionSessionId, args.RootPath, args.ProjectPath, args.ProjectKey);
+
+        if (string.Equals(args.Scope, "package", StringComparison.OrdinalIgnoreCase))
+        {
+            if (string.IsNullOrWhiteSpace(args.PackageRelativePath)) return null;
+            var (pkg, _) = SsisConnectionProjectIo.LoadPackage(state, canonicalProjectDir, args.PackageRelativePath, password);
+            return FindInPackage(pkg, args.DtsId);
+        }
+
+        var entry = project.ConnectionManagers.FirstOrDefault(c =>
+            (!string.IsNullOrWhiteSpace(args.RelativePath) && SsisPathGuard.NormalizeRelativeSsisPath(c.RelativePath).Equals(SsisPathGuard.NormalizeRelativeSsisPath(args.RelativePath), StringComparison.OrdinalIgnoreCase))
+            || (!string.IsNullOrWhiteSpace(args.DtsId) && string.Equals(c.DtsId, args.DtsId, StringComparison.OrdinalIgnoreCase)));
+        if (entry is null) return null;
+        return SsisConnectionProjectIo.LoadConmgr(state, canonicalProjectDir, entry.RelativePath, password);
+    }
+
+    private static ConnectionManagerDocument? FindInPackage(DtsxPackage pkg, string? dtsIdOrName)
+    {
+        if (string.IsNullOrWhiteSpace(dtsIdOrName)) return null;
+        return pkg.ConnectionManagers.FirstOrDefault(c =>
+            string.Equals(c.DtsId, dtsIdOrName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(c.ObjectName, dtsIdOrName, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static async Task<SqlConnectionProbeResult> DefaultSqlProbeAsync(string sqlClientConnStr, int timeoutSeconds, CancellationToken token)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        cts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, SsisConnectionSecretHelper.MinTimeoutSeconds, SsisConnectionSecretHelper.MaxTimeoutSeconds)));
+        await using var conn = new SqlConnection(sqlClientConnStr);
+        await conn.OpenAsync(cts.Token).ConfigureAwait(false);
+        return new SqlConnectionProbeResult(conn.ServerVersion, conn.DataSource, conn.Database);
+    }
+}
+
+internal sealed class ListConnectionsHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.listConnections";
+
+    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioListConnectionsArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.SolutionSessionId, nameof(args.SolutionSessionId), SsisStudioLimits.MaxNameChars);
+        SsisStudioLimits.RequireBounded(args.RootPath, nameof(args.RootPath), SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.ProjectPath, nameof(args.ProjectPath), SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.ProjectKey, nameof(args.ProjectKey), SsisStudioLimits.MaxNameChars);
+
+        var items = new List<SsisStudioConnectionDetailDto>();
+
+        if (args.IsStandalone == true)
+        {
+            var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+            state.TryGetProjectPassword(args.SolutionSessionId, args.ProjectKey, out var pw);
+            var (pkg, resolvedPkg) = SsisConnectionProjectIo.LoadPackage(state, canonicalRoot, args.ProjectPath, string.IsNullOrEmpty(pw) ? null : pw);
+            var pkgRel = Path.GetRelativePath(canonicalRoot, resolvedPkg).Replace('\\', '/');
+            foreach (var cm in pkg.ConnectionManagers.Take(SsisStudioLimits.MaxConnectionsPerProject))
+            {
+                items.Add(SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "package", cm, packageRelativePath: pkgRel));
+            }
+            return Task.FromResult<object>(new SsisStudioListConnectionsResult(items));
+        }
+
+        var (project, canonicalProjectDir, _, password) = SsisConnectionProjectIo.LoadProject(
+            state, args.SolutionSessionId, args.RootPath, args.ProjectPath, args.ProjectKey);
+
+        foreach (var entry in project.ConnectionManagers.Take(SsisStudioLimits.MaxConnectionsPerProject))
+        {
+            var rel = SsisPathGuard.NormalizeRelativeSsisPath(entry.RelativePath);
+            var resolved = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, rel);
+            if (!File.Exists(resolved)) continue;
+            var doc = SsisConnectionProjectIo.LoadConmgr(state, canonicalProjectDir, rel, password);
+            items.Add(SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "project", doc, relativePath: rel));
+        }
+
+        foreach (var pkgEntry in project.Packages.Take(SsisStudioLimits.MaxPackagesPerProject))
+        {
+            var pkgRel = SsisPathGuard.NormalizeRelativeSsisPath(pkgEntry.RelativePath);
+            var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, pkgRel);
+            if (!File.Exists(resolvedPkg)) continue;
+            var (pkg, _) = SsisConnectionProjectIo.LoadPackage(state, canonicalProjectDir, pkgRel, password);
+            foreach (var cm in pkg.ConnectionManagers.Take(SsisStudioLimits.MaxConnectionsPerProject))
+            {
+                items.Add(SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "package", cm, packageRelativePath: pkgRel));
+            }
+        }
+
+        return Task.FromResult<object>(new SsisStudioListConnectionsResult(items));
+    }
+}
+
+internal sealed class SaveConnectionHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.saveConnection";
+
+    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioSaveConnectionArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.SolutionSessionId, nameof(args.SolutionSessionId), SsisStudioLimits.MaxNameChars);
+        SsisStudioLimits.RequireBounded(args.RootPath, nameof(args.RootPath), SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.ProjectPath, nameof(args.ProjectPath), SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.ProjectKey, nameof(args.ProjectKey), SsisStudioLimits.MaxNameChars);
+        SsisStudioLimits.RequireBounded(args.Name, nameof(args.Name), 128);
+        SsisStudioLimits.RequireBounded(args.CreationName, nameof(args.CreationName), SsisConnectionSecretHelper.MaxCreationNameChars);
+        SsisStudioLimits.RequireBounded(args.ConnectionString, nameof(args.ConnectionString), SsisConnectionSecretHelper.MaxConnectionStringChars, allowEmpty: true);
+        if (args.Description is not null)
+            SsisStudioLimits.RequireBounded(args.Description, nameof(args.Description), SsisConnectionSecretHelper.MaxDescriptionChars, allowEmpty: true);
+        SsisConnectionProjectIo.ValidateExpressions(args.PropertyExpressions);
+
+        var scope = args.Scope.Trim().ToLowerInvariant();
+        if (scope is not ("project" or "package"))
+            throw new RequestException("INVALID_PARAMS", "scope must be 'project' or 'package'.");
+
+        var safeName = SsisPathGuard.NormalizeRelativeSsisPath(args.Name.Trim());
+        if (safeName.Contains('/'))
+            throw new RequestException("INVALID_PARAMS", "Connection manager name must be a single name without path separators.");
+
+        // Always strip sensitive keys from the incoming connection string; passwords enter strictly via write-only setSecret.
+        var sanitizedIncoming = ConnectionStringSanitizer.StripSensitiveKeys(args.ConnectionString);
+
+        if (args.IsStandalone == true)
+        {
+            if (scope != "package")
+                throw new RequestException("INVALID_PARAMS", "Standalone packages only support package-scoped connection managers.");
+            var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+            state.TryGetProjectPassword(args.SolutionSessionId, args.ProjectKey, out var pw);
+            var password = string.IsNullOrEmpty(pw) ? null : pw;
+            var (pkg, resolvedPkg) = SsisConnectionProjectIo.LoadPackage(state, canonicalRoot, args.ProjectPath, password);
+            var pkgRel = Path.GetRelativePath(canonicalRoot, resolvedPkg).Replace('\\', '/');
+            var encryptPkgOnDisk = SsisConnectionProjectIo.CanEncryptOnDisk(state, pkg.ProtectionLevel, password);
+            var saved = UpsertPackageConnection(pkg, args, safeName, sanitizedIncoming, pkgRel, encryptPkgOnDisk);
+            SsisConnectionProjectIo.SavePackage(state, resolvedPkg, pkg, pkg.ProtectionLevel, password);
+            var dto = SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "package", saved, packageRelativePath: pkgRel);
+            return Task.FromResult<object>(new SsisStudioSaveConnectionResult(dto));
+        }
+
+        var (project, canonicalProjectDir, resolvedDtproj, projectPassword) = SsisConnectionProjectIo.LoadProject(
+            state, args.SolutionSessionId, args.RootPath, args.ProjectPath, args.ProjectKey);
+
+        if (scope == "package")
+        {
+            if (string.IsNullOrWhiteSpace(args.PackageRelativePath))
+                throw new RequestException("INVALID_PARAMS", "packageRelativePath is required for package-scoped connection managers.");
+            var pkgRel = SsisPathGuard.NormalizeRelativeSsisPath(args.PackageRelativePath);
+            var (pkg, resolvedPkg) = SsisConnectionProjectIo.LoadPackage(state, canonicalProjectDir, pkgRel, projectPassword);
+            var encryptPkgOnDisk = SsisConnectionProjectIo.CanEncryptOnDisk(state, pkg.ProtectionLevel, projectPassword);
+            var saved = UpsertPackageConnection(pkg, args, safeName, sanitizedIncoming, pkgRel, encryptPkgOnDisk);
+            SsisConnectionProjectIo.SavePackage(state, resolvedPkg, pkg, pkg.ProtectionLevel, projectPassword);
+            var dto = SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "package", saved, packageRelativePath: pkgRel);
+            return Task.FromResult<object>(new SsisStudioSaveConnectionResult(dto));
+        }
+
+        // Project-scoped (.conmgr + .dtproj entry)
+        var targetRel = safeName.EndsWith(".conmgr", StringComparison.OrdinalIgnoreCase) ? safeName : $"{safeName}.conmgr";
+        var objectName = safeName.EndsWith(".conmgr", StringComparison.OrdinalIgnoreCase) ? safeName[..^7] : safeName;
+        var existingEntry = project.ConnectionManagers.FirstOrDefault(c =>
+            (!string.IsNullOrWhiteSpace(args.OriginalRelativePath)
+                && SsisPathGuard.NormalizeRelativeSsisPath(c.RelativePath).Equals(SsisPathGuard.NormalizeRelativeSsisPath(args.OriginalRelativePath), StringComparison.OrdinalIgnoreCase))
+            || (!string.IsNullOrWhiteSpace(args.OriginalDtsId) && string.Equals(c.DtsId, args.OriginalDtsId, StringComparison.OrdinalIgnoreCase)));
+
+        ConnectionManagerDocument? existingDoc = null;
+        string? oldRel = null;
+        if (existingEntry is not null)
+        {
+            oldRel = SsisPathGuard.NormalizeRelativeSsisPath(existingEntry.RelativePath);
+            var oldPath = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, oldRel);
+            if (File.Exists(oldPath))
+                existingDoc = SsisConnectionProjectIo.LoadConmgr(state, canonicalProjectDir, oldRel, projectPassword);
+        }
+
+        // Prevent clobbering another connection manager with the same filename.
+        var colliding = project.ConnectionManagers.Any(c =>
+            c != existingEntry && SsisPathGuard.NormalizeRelativeSsisPath(c.RelativePath).Equals(targetRel, StringComparison.OrdinalIgnoreCase));
+        if (colliding)
+            throw new RequestException("ALREADY_EXISTS", $"A project connection manager named '{targetRel}' already exists.");
+
+        var dtsId = existingDoc?.DtsId is { Length: > 0 } existingId
+            ? existingId
+            : "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}";
+        var encryptConmgrOnDisk = SsisConnectionProjectIo.CanEncryptOnDisk(state, project.ProtectionLevel, projectPassword);
+        var effectivePassword = ResolveEffectivePassword(args, "project", dtsId, existingDoc, packageRelativePath: null);
+
+        var updatedDoc = existingDoc ?? new ConnectionManagerDocument
+        {
+            DtsId = dtsId,
+            RefId = $"Project.ConnectionManagers[{objectName}]",
+            ObjectName = objectName,
+            CreationName = args.CreationName.Trim()
+        };
+        updatedDoc.DtsId = dtsId;
+        updatedDoc.RefId = $"Project.ConnectionManagers[{objectName}]";
+        updatedDoc.ObjectName = objectName;
+        updatedDoc.CreationName = args.CreationName.Trim();
+        updatedDoc.Description = string.IsNullOrWhiteSpace(args.Description) ? null : args.Description;
+        updatedDoc.DelayValidation = args.DelayValidation;
+        updatedDoc.RetainSameConnection = args.RetainSameConnection;
+        updatedDoc.ConnectionString = encryptConmgrOnDisk
+            ? SsisConnectionSecretHelper.MergePassword(sanitizedIncoming, effectivePassword)
+            : sanitizedIncoming;
+        if (!encryptConmgrOnDisk) SsisConnectionSecretHelper.StripSensitiveRawObjectData(updatedDoc);
+        updatedDoc.PropertyExpressions.Clear();
+        foreach (var expr in args.PropertyExpressions)
+            updatedDoc.PropertyExpressions.Add(new SsisPropertyExpression(expr.Name.Trim(), expr.Expression));
+
+        SsisConnectionProjectIo.SaveConmgr(state, canonicalProjectDir, targetRel, updatedDoc, project.ProtectionLevel, projectPassword);
+
+        if (existingEntry is not null)
+        {
+            existingEntry.Name = targetRel;
+            existingEntry.RelativePath = targetRel;
+            existingEntry.DtsId = dtsId;
+        }
+        else
+        {
+            project.ConnectionManagers.Add(new SsisProjectConnectionEntry
+            {
+                Name = targetRel,
+                RelativePath = targetRel,
+                DtsId = dtsId
+            });
+        }
+
+        // Write .dtproj BEFORE removing the old renamed .conmgr so a failed project save never causes data loss.
+        SsisConnectionProjectIo.SaveProject(state, project, resolvedDtproj, projectPassword);
+        if (existingEntry is not null && oldRel is not null && !oldRel.Equals(targetRel, StringComparison.OrdinalIgnoreCase))
+        {
+            var oldPath = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, oldRel);
+            if (File.Exists(oldPath)) File.Delete(oldPath);
+        }
+        var resultDto = SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "project", updatedDoc, relativePath: targetRel);
+        return Task.FromResult<object>(new SsisStudioSaveConnectionResult(resultDto));
+    }
+
+    private ConnectionManagerDocument UpsertPackageConnection(
+        DtsxPackage pkg,
+        SsisStudioSaveConnectionArgs args,
+        string safeName,
+        string sanitizedIncoming,
+        string pkgRel,
+        bool encryptOnDisk)
+    {
+        var objectName = safeName.EndsWith(".conmgr", StringComparison.OrdinalIgnoreCase) ? safeName[..^7] : safeName;
+        var existing = pkg.ConnectionManagers.FirstOrDefault(c =>
+            (!string.IsNullOrWhiteSpace(args.OriginalDtsId) && string.Equals(c.DtsId, args.OriginalDtsId, StringComparison.OrdinalIgnoreCase)));
+
+        if (pkg.ConnectionManagers.Any(c => c != existing && string.Equals(c.ObjectName, objectName, StringComparison.OrdinalIgnoreCase)))
+            throw new RequestException("ALREADY_EXISTS", $"A package connection manager named '{objectName}' already exists in '{pkg.ObjectName}'.");
+
+        var dtsId = existing?.DtsId is { Length: > 0 } existingId
+            ? existingId
+            : "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}";
+        var effectivePassword = ResolveEffectivePassword(args, "package", dtsId, existing, pkgRel);
+
+        var doc = existing ?? new ConnectionManagerDocument
+        {
+            DtsId = dtsId,
+            RefId = $"Package.ConnectionManagers[{objectName}]",
+            ObjectName = objectName,
+            CreationName = args.CreationName.Trim()
+        };
+        doc.DtsId = dtsId;
+        doc.RefId = $"Package.ConnectionManagers[{objectName}]";
+        doc.ObjectName = objectName;
+        doc.CreationName = args.CreationName.Trim();
+        doc.Description = string.IsNullOrWhiteSpace(args.Description) ? null : args.Description;
+        doc.DelayValidation = args.DelayValidation;
+        doc.RetainSameConnection = args.RetainSameConnection;
+        doc.ConnectionString = encryptOnDisk
+            ? SsisConnectionSecretHelper.MergePassword(sanitizedIncoming, effectivePassword)
+            : sanitizedIncoming;
+        if (!encryptOnDisk) SsisConnectionSecretHelper.StripSensitiveRawObjectData(doc);
+        doc.PropertyExpressions.Clear();
+        foreach (var expr in args.PropertyExpressions)
+            doc.PropertyExpressions.Add(new SsisPropertyExpression(expr.Name.Trim(), expr.Expression));
+
+        if (existing is null)
+            pkg.ConnectionManagers.Add(doc);
+        return doc;
+    }
+
+    private string? ResolveEffectivePassword(
+        SsisStudioSaveConnectionArgs args,
+        string scope,
+        string dtsId,
+        ConnectionManagerDocument? existingDoc,
+        string? packageRelativePath)
+    {
+        var canonicalOwnerId = SsisConnectionSecretHelper.SecretSlotOwnerId(scope, dtsId, packageRelativePath);
+        if (args.ClearPassword == true)
+        {
+            state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "connectionPassword", canonicalOwnerId, "Password");
+            if (!string.IsNullOrWhiteSpace(args.SecretSlotOwnerId) && args.SecretSlotOwnerId != canonicalOwnerId)
+                state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "connectionPassword", args.SecretSlotOwnerId, "Password");
+            return null;
+        }
+
+        if (!string.IsNullOrWhiteSpace(args.SecretSlotOwnerId)
+            && state.TryGetSecret(args.SolutionSessionId, args.ProjectKey, "connectionPassword", args.SecretSlotOwnerId, "Password", out var staged)
+            && !string.IsNullOrEmpty(staged))
+        {
+            if (args.SecretSlotOwnerId != canonicalOwnerId)
+            {
+                state.SetSecret(args.SolutionSessionId, args.ProjectKey, "connectionPassword", canonicalOwnerId, "Password", staged);
+                state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "connectionPassword", args.SecretSlotOwnerId, "Password");
+            }
+            return staged;
+        }
+
+        if (state.TryGetSecret(args.SolutionSessionId, args.ProjectKey, "connectionPassword", canonicalOwnerId, "Password", out var existingSlot)
+            && !string.IsNullOrEmpty(existingSlot))
+        {
+            return existingSlot;
+        }
+
+        return existingDoc is not null
+            ? SsisConnectionSecretHelper.ExtractPassword(existingDoc.ConnectionString, existingDoc.RawObjectData)
+            : null;
+    }
+}
+
+internal sealed class DeleteConnectionHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.deleteConnection";
+
+    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioDeleteConnectionArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.SolutionSessionId, nameof(args.SolutionSessionId), SsisStudioLimits.MaxNameChars);
+        SsisStudioLimits.RequireBounded(args.RootPath, nameof(args.RootPath), SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.ProjectPath, nameof(args.ProjectPath), SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.ProjectKey, nameof(args.ProjectKey), SsisStudioLimits.MaxNameChars);
+
+        var scope = args.Scope.Trim().ToLowerInvariant();
+        if (scope is not ("project" or "package"))
+            throw new RequestException("INVALID_PARAMS", "scope must be 'project' or 'package'.");
+
+        if (args.IsStandalone == true)
+        {
+            var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+            state.TryGetProjectPassword(args.SolutionSessionId, args.ProjectKey, out var pw);
+            var password = string.IsNullOrEmpty(pw) ? null : pw;
+            var (pkg, resolvedPkg) = SsisConnectionProjectIo.LoadPackage(state, canonicalRoot, args.ProjectPath, password);
+            var pkgRel = Path.GetRelativePath(canonicalRoot, resolvedPkg).Replace('\\', '/');
+            var removed = RemoveFromPackage(pkg, args.DtsId, args.SolutionSessionId, args.ProjectKey, pkgRel);
+            if (removed) SsisConnectionProjectIo.SavePackage(state, resolvedPkg, pkg, pkg.ProtectionLevel, password);
+            return Task.FromResult<object>(new SsisStudioDeleteConnectionResult(removed));
+        }
+
+        var (project, canonicalProjectDir, resolvedDtproj, projectPassword) = SsisConnectionProjectIo.LoadProject(
+            state, args.SolutionSessionId, args.RootPath, args.ProjectPath, args.ProjectKey);
+
+        if (scope == "package")
+        {
+            if (string.IsNullOrWhiteSpace(args.PackageRelativePath))
+                throw new RequestException("INVALID_PARAMS", "packageRelativePath is required for package-scoped connection managers.");
+            var pkgRel = SsisPathGuard.NormalizeRelativeSsisPath(args.PackageRelativePath);
+            var (pkg, resolvedPkg) = SsisConnectionProjectIo.LoadPackage(state, canonicalProjectDir, pkgRel, projectPassword);
+            var removed = RemoveFromPackage(pkg, args.DtsId, args.SolutionSessionId, args.ProjectKey, pkgRel);
+            if (removed) SsisConnectionProjectIo.SavePackage(state, resolvedPkg, pkg, pkg.ProtectionLevel, projectPassword);
+            return Task.FromResult<object>(new SsisStudioDeleteConnectionResult(removed));
+        }
+
+        var entry = project.ConnectionManagers.FirstOrDefault(c =>
+            (!string.IsNullOrWhiteSpace(args.RelativePath)
+                && SsisPathGuard.NormalizeRelativeSsisPath(c.RelativePath).Equals(SsisPathGuard.NormalizeRelativeSsisPath(args.RelativePath), StringComparison.OrdinalIgnoreCase))
+            || (!string.IsNullOrWhiteSpace(args.DtsId) && string.Equals(c.DtsId, args.DtsId, StringComparison.OrdinalIgnoreCase)));
+        if (entry is null) return Task.FromResult<object>(new SsisStudioDeleteConnectionResult(false));
+
+        var rel = SsisPathGuard.NormalizeRelativeSsisPath(entry.RelativePath);
+        var filePath = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, rel);
+        string? docDtsId = null;
+        if (File.Exists(filePath))
+        {
+            try
+            {
+                var parsed = SsisConnectionProjectIo.LoadConmgr(state, canonicalProjectDir, rel, projectPassword);
+                if (!string.IsNullOrWhiteSpace(parsed.DtsId)) docDtsId = parsed.DtsId;
+            }
+            catch
+            {
+                // Still allow deleting a corrupt .conmgr entry while scrubbing fallback keys below.
+            }
+        }
+
+        // Validate project writability and persist .dtproj BEFORE removing the .conmgr file from disk.
+        project.ConnectionManagers.Remove(entry);
+        SsisConnectionProjectIo.SaveProject(state, project, resolvedDtproj, projectPassword);
+        if (File.Exists(filePath)) File.Delete(filePath);
+
+        foreach (var candidateKey in new[] { entry.DtsId, docDtsId, args.DtsId, rel })
+        {
+            if (string.IsNullOrWhiteSpace(candidateKey)) continue;
+            var ownerId = SsisConnectionSecretHelper.SecretSlotOwnerId("project", candidateKey);
+            state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "connectionPassword", ownerId, "Password");
+        }
+        return Task.FromResult<object>(new SsisStudioDeleteConnectionResult(true));
+    }
+
+    private bool RemoveFromPackage(DtsxPackage pkg, string? dtsId, string sessionId, string projectKey, string pkgRel)
+    {
+        var match = pkg.ConnectionManagers.FirstOrDefault(c =>
+            !string.IsNullOrWhiteSpace(dtsId)
+            && (string.Equals(c.DtsId, dtsId, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(c.ObjectName, dtsId, StringComparison.OrdinalIgnoreCase)));
+        if (match is null) return false;
+        pkg.ConnectionManagers.Remove(match);
+        var key = !string.IsNullOrWhiteSpace(match.DtsId) ? match.DtsId : match.ObjectName;
+        var ownerId = SsisConnectionSecretHelper.SecretSlotOwnerId("package", key, pkgRel);
+        state.RemoveSecret(sessionId, projectKey, "connectionPassword", ownerId, "Password");
+        return true;
+    }
+}
+
+internal sealed class MoveConnectionScopeHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.moveConnectionScope";
+
+    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var args = SsisStudioLimits.Deserialize<SsisStudioMoveConnectionScopeArgs>(parameters, json);
+        SsisStudioLimits.RequireBounded(args.SolutionSessionId, nameof(args.SolutionSessionId), SsisStudioLimits.MaxNameChars);
+        SsisStudioLimits.RequireBounded(args.RootPath, nameof(args.RootPath), SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.ProjectPath, nameof(args.ProjectPath), SsisStudioLimits.MaxPathChars);
+        SsisStudioLimits.RequireBounded(args.ProjectKey, nameof(args.ProjectKey), SsisStudioLimits.MaxNameChars);
+
+        var sourceScope = args.SourceScope.Trim().ToLowerInvariant();
+        var targetScope = args.TargetScope.Trim().ToLowerInvariant();
+        if (sourceScope == targetScope || sourceScope is not ("project" or "package") || targetScope is not ("project" or "package"))
+            throw new RequestException("INVALID_PARAMS", "Move requires opposite valid scopes ('project' <-> 'package').");
+
+        var (project, canonicalProjectDir, resolvedDtproj, projectPassword) = SsisConnectionProjectIo.LoadProject(
+            state, args.SolutionSessionId, args.RootPath, args.ProjectPath, args.ProjectKey);
+
+        if (sourceScope == "package" && targetScope == "project")
+        {
+            if (string.IsNullOrWhiteSpace(args.SourcePackageRelativePath))
+                throw new RequestException("INVALID_PARAMS", "sourcePackageRelativePath is required to promote a package connection.");
+            var srcPkgRel = SsisPathGuard.NormalizeRelativeSsisPath(args.SourcePackageRelativePath);
+            var (pkg, resolvedPkg) = SsisConnectionProjectIo.LoadPackage(state, canonicalProjectDir, srcPkgRel, projectPassword);
+            var match = pkg.ConnectionManagers.FirstOrDefault(c =>
+                !string.IsNullOrWhiteSpace(args.DtsId)
+                && (string.Equals(c.DtsId, args.DtsId, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(c.ObjectName, args.DtsId, StringComparison.OrdinalIgnoreCase)))
+                ?? throw new RequestException("NOT_FOUND", "Package connection manager could not be found.");
+
+            var safeName = SsisPathGuard.NormalizeRelativeSsisPath(match.ObjectName);
+            var targetRel = safeName.EndsWith(".conmgr", StringComparison.OrdinalIgnoreCase) ? safeName : $"{safeName}.conmgr";
+            if (project.ConnectionManagers.Any(c => SsisPathGuard.NormalizeRelativeSsisPath(c.RelativePath).Equals(targetRel, StringComparison.OrdinalIgnoreCase)))
+                throw new RequestException("ALREADY_EXISTS", $"A project connection manager named '{targetRel}' already exists.");
+
+            var oldKey = !string.IsNullOrWhiteSpace(match.DtsId) ? match.DtsId : match.ObjectName;
+            var oldOwner = SsisConnectionSecretHelper.SecretSlotOwnerId("package", oldKey, srcPkgRel);
+            var newDtsId = !string.IsNullOrWhiteSpace(match.DtsId) ? match.DtsId : "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}";
+            var newOwner = SsisConnectionSecretHelper.SecretSlotOwnerId("project", newDtsId);
+            var encryptProjectOnDisk = SsisConnectionProjectIo.CanEncryptOnDisk(state, project.ProtectionLevel, projectPassword);
+            _ = SsisConnectionProjectIo.CanEncryptOnDisk(state, pkg.ProtectionLevel, projectPassword);
+            var sanitizedPromote = ConnectionStringSanitizer.StripSensitiveKeys(match.ConnectionString ?? string.Empty);
+            if (state.TryGetSecret(args.SolutionSessionId, args.ProjectKey, "connectionPassword", oldOwner, "Password", out var staged)
+                && !string.IsNullOrEmpty(staged))
+            {
+                state.SetSecret(args.SolutionSessionId, args.ProjectKey, "connectionPassword", newOwner, "Password", staged);
+                state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "connectionPassword", oldOwner, "Password");
+                match.ConnectionString = encryptProjectOnDisk
+                    ? SsisConnectionSecretHelper.MergePassword(sanitizedPromote, staged)
+                    : sanitizedPromote;
+            }
+            else if (!encryptProjectOnDisk)
+            {
+                match.ConnectionString = sanitizedPromote;
+            }
+            if (!encryptProjectOnDisk) SsisConnectionSecretHelper.StripSensitiveRawObjectData(match);
+
+            match.DtsId = newDtsId;
+            match.RefId = $"Project.ConnectionManagers[{match.ObjectName}]";
+            SsisConnectionProjectIo.SaveConmgr(state, canonicalProjectDir, targetRel, match, project.ProtectionLevel, projectPassword);
+            project.ConnectionManagers.Add(new SsisProjectConnectionEntry { Name = targetRel, RelativePath = targetRel, DtsId = newDtsId });
+            SsisConnectionProjectIo.SaveProject(state, project, resolvedDtproj, projectPassword);
+
+            pkg.ConnectionManagers.Remove(match);
+            SsisConnectionProjectIo.SavePackage(state, resolvedPkg, pkg, pkg.ProtectionLevel, projectPassword);
+
+            var dto = SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "project", match, relativePath: targetRel);
+            return Task.FromResult<object>(new SsisStudioSaveConnectionResult(dto));
+        }
+
+        // Demote: Project -> Package
+        if (string.IsNullOrWhiteSpace(args.TargetPackageRelativePath))
+            throw new RequestException("INVALID_PARAMS", "targetPackageRelativePath is required to demote a project connection.");
+        var dstPkgRel = SsisPathGuard.NormalizeRelativeSsisPath(args.TargetPackageRelativePath);
+        var projEntry = project.ConnectionManagers.FirstOrDefault(c =>
+            (!string.IsNullOrWhiteSpace(args.RelativePath)
+                && SsisPathGuard.NormalizeRelativeSsisPath(c.RelativePath).Equals(SsisPathGuard.NormalizeRelativeSsisPath(args.RelativePath), StringComparison.OrdinalIgnoreCase))
+            || (!string.IsNullOrWhiteSpace(args.DtsId) && string.Equals(c.DtsId, args.DtsId, StringComparison.OrdinalIgnoreCase)))
+            ?? throw new RequestException("NOT_FOUND", "Project connection manager could not be found.");
+
+        var srcRel = SsisPathGuard.NormalizeRelativeSsisPath(projEntry.RelativePath);
+        var doc = SsisConnectionProjectIo.LoadConmgr(state, canonicalProjectDir, srcRel, projectPassword);
+        var (dstPkg, resolvedDstPkg) = SsisConnectionProjectIo.LoadPackage(state, canonicalProjectDir, dstPkgRel, projectPassword);
+        if (dstPkg.ConnectionManagers.Any(c => string.Equals(c.ObjectName, doc.ObjectName, StringComparison.OrdinalIgnoreCase)))
+            throw new RequestException("ALREADY_EXISTS", $"Package '{dstPkg.ObjectName}' already has a connection manager named '{doc.ObjectName}'.");
+
+        var prevKey = !string.IsNullOrWhiteSpace(doc.DtsId) ? doc.DtsId : srcRel;
+        var prevOwner = SsisConnectionSecretHelper.SecretSlotOwnerId("project", prevKey);
+        var nextDtsId = !string.IsNullOrWhiteSpace(doc.DtsId) ? doc.DtsId : "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}";
+        var nextOwner = SsisConnectionSecretHelper.SecretSlotOwnerId("package", nextDtsId, dstPkgRel);
+        var encryptDstPkgOnDisk = SsisConnectionProjectIo.CanEncryptOnDisk(state, dstPkg.ProtectionLevel, projectPassword);
+        _ = SsisConnectionProjectIo.CanEncryptOnDisk(state, project.ProtectionLevel, projectPassword);
+        var sanitizedDemote = ConnectionStringSanitizer.StripSensitiveKeys(doc.ConnectionString ?? string.Empty);
+        if (state.TryGetSecret(args.SolutionSessionId, args.ProjectKey, "connectionPassword", prevOwner, "Password", out var prevSecret)
+            && !string.IsNullOrEmpty(prevSecret))
+        {
+            state.SetSecret(args.SolutionSessionId, args.ProjectKey, "connectionPassword", nextOwner, "Password", prevSecret);
+            state.RemoveSecret(args.SolutionSessionId, args.ProjectKey, "connectionPassword", prevOwner, "Password");
+            doc.ConnectionString = encryptDstPkgOnDisk
+                ? SsisConnectionSecretHelper.MergePassword(sanitizedDemote, prevSecret)
+                : sanitizedDemote;
+        }
+        else if (!encryptDstPkgOnDisk)
+        {
+            doc.ConnectionString = sanitizedDemote;
+        }
+        if (!encryptDstPkgOnDisk) SsisConnectionSecretHelper.StripSensitiveRawObjectData(doc);
+
+        doc.DtsId = nextDtsId;
+        doc.RefId = $"Package.ConnectionManagers[{doc.ObjectName}]";
+        dstPkg.ConnectionManagers.Add(doc);
+        SsisConnectionProjectIo.SavePackage(state, resolvedDstPkg, dstPkg, dstPkg.ProtectionLevel, projectPassword);
+
+        // Persist updated .dtproj BEFORE deleting the old .conmgr file from disk.
+        project.ConnectionManagers.Remove(projEntry);
+        SsisConnectionProjectIo.SaveProject(state, project, resolvedDtproj, projectPassword);
+        var srcFile = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, srcRel);
+        if (File.Exists(srcFile)) File.Delete(srcFile);
+
+        var demotedDto = SsisConnectionProjectIo.ToRedactedDto(state, args.SolutionSessionId, args.ProjectKey, "package", doc, packageRelativePath: dstPkgRel);
+        return Task.FromResult<object>(new SsisStudioSaveConnectionResult(demotedDto));
+    }
+}
+
+internal sealed class TestConnectionHandler(SsisConnectionTestService testService) : ISsisStudioHandler
+{
+    public string MethodName => "ssisStudio.testConnection";
+
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    {
+        var args = SsisStudioLimits.Deserialize<SsisStudioTestConnectionArgs>(parameters, json);
+        return await testService.TestConnectionAsync(args, token).ConfigureAwait(false);
+    }
+}

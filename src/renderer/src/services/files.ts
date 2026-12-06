@@ -11,12 +11,29 @@ import { quitStoppingNotes, sessionCloseNoteText, type SessionCloseNote } from '
 
 type FileApi = Pick<VariaApi, 'openSqlFiles' | 'saveSqlFile' | 'releaseSqlFile' | 'confirmClose' | 'closeWindow' | 'closeWindowCancelled'> & Partial<Pick<VariaApi, 'keepJobsAtQuit'>>
   & Partial<Pick<VariaApi, 'openRecentFile' | 'checkSqlFiles' | 'reloadSqlFile' | 'keepSqlFile' | 'confirmReload' | 'keepSession'>>
+/** A dirty SSIS Studio document tracked outside Monaco's query tabs (for window close / solution close guards). */
+export interface SsisDirtyDocument {
+  readonly id: string
+  readonly name: string
+  readonly revision: number
+  readonly projectId?: string
+}
+export interface SsisDirtyCloseGuard {
+  /** Dirty SSIS Studio documents to confirm before the window closes. */
+  dirtyDocuments(): readonly SsisDirtyDocument[]
+  /** Saves a dirty SSIS document; returns false if the user cancelled or the save failed. */
+  saveDocument(id: string): Promise<boolean>
+  /** Current edit revision of a dirty SSIS document, or undefined if it is no longer dirty/open. */
+  documentRevision(id: string): number | undefined
+}
 export interface FileServiceOptions {
   /** Tools › Options › Environment › Documents › Reload modified files unless there are unsaved changes. */
   readonly autoReload?: () => boolean
   /** Hot exit (Restore open queries on startup): the tabs a close keeps instead of asking, or undefined while it is off. */
   /** What hot exit keeps. `final` is false for the close's first look, before its prompts can still cancel it. */
   readonly hotExit?: (final?: boolean, cache?: KeptSessionCache) => KeptSession | undefined
+  /** Dirty SSIS Studio documents that must be confirmed or saved before the window closes. */
+  readonly ssisDirty?: SsisDirtyCloseGuard
 }
 /** The file banner: an error, or a warning that changes nothing (a file whose line endings were mixed). */
 export interface FileSnapshot { readonly error: string; readonly kind: 'error' | 'warning' }
@@ -355,11 +372,11 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
    * otherwise hands a close it asked for to the next page if this one reloads or crashes first. `refusal` names work that closing would
    * cut short (a running Create Catalog): the close is then refused with that message, before anything is asked and again before it closes.
    */
-  closeWindow(beforeClose: () => Promise<void>, refusal: () => string | undefined = () => undefined): Promise<void> {
+  closeWindow(beforeClose: () => Promise<void>, refusal: () => string | undefined = () => undefined, ssisDirty?: SsisDirtyCloseGuard): Promise<void> {
     this.closing ??= (async () => {
       try {
         while (!this.disposed && this.documents.getSnapshot().busy) await this.idle()
-        await this.closeDocuments(beforeClose, refusal)
+        await this.closeDocuments(beforeClose, refusal, ssisDirty ?? this.options.ssisDirty)
       } finally {
         this.closing = undefined
         if (!this.exiting && !this.disposed) this.api.closeWindowCancelled()
@@ -367,7 +384,7 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
     })()
     return this.closing
   }
-  private async closeDocuments(beforeClose: () => Promise<void>, refusal: () => string | undefined): Promise<void> {
+  private async closeDocuments(beforeClose: () => Promise<void>, refusal: () => string | undefined, ssisDirty?: SsisDirtyCloseGuard): Promise<void> {
     await this.perform(async () => {
       const refuse = () => { const reason = refusal(); if (reason) throw new Error(reason) }
       refuse()
@@ -381,6 +398,24 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
         if (!kept?.has(document.id) && !await this.confirmClose(document.id)) return
         if (this.disposed) return
         if (this.documents.get(document.id)) approved.set(document.id, this.documents.editRevision(document.id))
+      }
+      // Confirm any unsaved SSIS Studio documents before ending SQL sessions or closing the window.
+      const approvedSsis = new Map<string, number>()
+      if (ssisDirty) {
+        for (const doc of ssisDirty.dirtyDocuments()) {
+          const decision = unwrap(await this.api.confirmClose(doc.name))
+          if (this.disposed || decision === 'cancel') return
+          if (decision === 'save') {
+            if (!await ssisDirty.saveDocument(doc.id)) return
+            if (ssisDirty.documentRevision(doc.id) !== undefined)
+              throw new Error(`${doc.name} changed while saving. Review the latest changes before closing it.`)
+            continue
+          }
+          const currentRevision = ssisDirty.documentRevision(doc.id)
+          if (currentRevision !== undefined && currentRevision !== doc.revision)
+            throw new Error(`${doc.name} changed while confirming close. Review the latest changes before closing it.`)
+          if (currentRevision !== undefined) approvedSsis.set(doc.id, currentRevision)
+        }
       }
       // A kept single-server BigQuery tab's job keeps running and re-attaches at the next start (docs/bigquery.md, Quitting Varia leaves
       // jobs running): it is not asked about, and its session is not ended. Multi-target tabs are excluded so Quit always prompts to cancel them.
@@ -398,6 +433,11 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
         const current = this.documents.getSnapshot().documents
         if (current.length !== approved.size || current.some(document => approved.get(document.id) !== this.documents.editRevision(document.id)))
           throw new Error('A query changed while closing the window. Review the latest changes before closing it.')
+        if (ssisDirty) {
+          const currentSsis = ssisDirty.dirtyDocuments()
+          if (currentSsis.length !== approvedSsis.size || currentSsis.some(doc => approvedSsis.get(doc.id) !== doc.revision))
+            throw new Error('An SSIS Studio document changed while closing the window. Review the latest changes before closing it.')
+        }
       }
       unchanged()
       // Each transaction ends in its own session as the user chose; a commit that fails is reported and the window stays.

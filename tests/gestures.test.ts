@@ -125,7 +125,8 @@ describe('GestureService', () => {
       'explorer.dropServersAdd': event => !!event.shiftKey,
       'documentTabs.rows': event => !!event.ctrlKey,
       'documentTabs.scroll': () => true,
-      'documentTabs.rename': () => true
+      'documentTabs.rename': () => true,
+      'ssisLibrary.insertCopy': event => !!event.shiftKey
     }
     for (const platform of platforms) {
       const service = new GestureService(platform)

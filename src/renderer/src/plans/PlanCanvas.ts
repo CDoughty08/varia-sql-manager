@@ -1,14 +1,18 @@
-// Pixi's interpreter replaces generated functions, retaining the application's strict CSP.
-import 'pixi.js/unsafe-eval'
-import { Application, CanvasTextMetrics, Container, Graphics, GraphicsPath, Text, TextStyle, TexturePool } from 'pixi.js'
+// Shares Pixi WebGL lifecycle, CSP unsafe-eval setup, and crisp text/camera helpers via core/pixi-canvas.ts.
+import { CanvasTextMetrics, Container, Graphics, GraphicsPath, TextStyle, TexturePool } from 'pixi.js'
 import type { PlanStatement } from '../../../shared/plans'
 import { svgIcons, iconStroke } from '../../../shared/icons'
 import { radii, typeScale } from '../../../shared/theme/metrics'
-import type { Disposable } from '../core/types'
-import { observeIntersection, observeResize, windowOf, windows } from '../core/windows'
+import {
+  PixiCanvasHost,
+  computeTextResolution,
+  createCrispLabelPool,
+  placeCrispLabel,
+  prunePixiTextCache,
+  snapWorldPosition
+} from '../core/pixi-canvas'
 import { uiFontFamily } from '../fonts'
 import { SpatialIndex, fit, intersects, viewport, zoomAt, type Camera, type PlanLayout, type PlacedNode, type PlacedEdge, type Rect } from './geometry'
-import { LabelPool } from './labels'
 import { operatorIcon, rowFlow, rowFlowMetrics } from './presentation'
 
 export interface CanvasColors { background: string; card: string; text: string; muted: string; border: string; accent: string; warning: string }
@@ -24,7 +28,7 @@ const hoverExitMs = 160
 const iconPaths = new Map(Object.entries(svgIcons).map(([key, icon]) => [key, new GraphicsPath(icon.path)]))
 export const minimapSize = { width: 160, height: 96, margin: 12 } as const
 export class PlanCanvas {
-  private readonly app = new Application()
+  private readonly host: PixiCanvasHost
   private readonly world = new Container()
   private readonly edges = new Graphics()
   private readonly cards = new Graphics()
@@ -33,13 +37,9 @@ export class PlanCanvas {
   private readonly overviewCamera = new Graphics()
   private overviewCells: { x: number; y: number }[]
   private overviewDirty = true
-  private readonly pool = new LabelPool<Text>(() => {
-    const sprite = new Text({ text: '', style: this.textStyle, roundPixels: true })
-    this.labels.addChild(sprite)
-    return sprite
-  }, sprite => { sprite.visible = false }, sprite => sprite.destroy())
   private readonly textStyle = new TextStyle({ fontFamily: uiFontFamily, fontSize: typeScale.sm.size, fontWeight: '600' })
   private readonly mutedStyle = new TextStyle({ fontFamily: uiFontFamily, fontSize: typeScale.sm.size })
+  private readonly pool = createCrispLabelPool(this.labels, this.textStyle)
   private readonly fittedLabels = new Map<string, string>()
   private index: SpatialIndex<PlacedNode>
   private edgeIndex: SpatialIndex<PlacedEdge>
@@ -47,25 +47,12 @@ export class PlanCanvas {
   private camera: Camera
   // An explicit camera, even one equal to the default, replaces the initial Fit.
   private cameraRequested: boolean
-  private backingLimit = Infinity
   private selected = ''
-  private frame = 0
-  private ready = false
-  private disposed = false
-  private visible = true
-  private width = 1
-  private height = 1
   private readonly pointers = new Map<number, { x: number; y: number; type: string }>()
   private dragMoved = false
   private hovered?: PlacedNode
   private hoverDelay?: ReturnType<typeof setTimeout>
   private hoverExit?: ReturnType<typeof setTimeout>
-  private readonly size: Disposable
-  private readonly visibility: Disposable
-  private readonly adoption: Disposable
-  private owner: Window
-  private ownerDocument: Document
-  private pixelRatioQuery?: MediaQueryList
   constructor(private readonly options: CanvasOptions) {
     this.index = new SpatialIndex(options.layout.nodes)
     this.placed = new Map(options.layout.nodes.map(node => [node.id, node]))
@@ -73,28 +60,6 @@ export class PlanCanvas {
     this.overviewCells = this.buildOverview(options.layout)
     this.camera = options.camera ?? { x: 0, y: 0, scale: 1 }
     this.cameraRequested = !!options.camera
-    this.owner = windowOf(options.root)
-    this.ownerDocument = options.root.ownerDocument
-    this.watchPixelRatio()
-    this.ownerDocument.addEventListener('visibilitychange', this.visibilityChanged)
-    this.adoption = windows.onDidAdopt(() => {
-      const document = options.root.ownerDocument
-      if (this.ownerDocument === document) return
-      this.cancelFrame()
-      this.dismissHover()
-      this.ownerDocument.removeEventListener('visibilitychange', this.visibilityChanged)
-      this.owner = windowOf(options.root)
-      this.ownerDocument = document
-      document.addEventListener('visibilitychange', this.visibilityChanged)
-      this.watchPixelRatio()
-      this.resize()
-    })
-    this.size = observeResize(options.root, () => this.resize())
-    this.visibility = observeIntersection(options.root, entries => {
-      this.visible = entries.some(entry => entry.isIntersecting)
-      if (this.visible) this.resize()
-      else { this.dismissHover(); this.cancelFrame() }
-    })
     options.root.addEventListener('wheel', this.wheel, { passive: false })
     options.root.addEventListener('pointerdown', this.down)
     options.root.addEventListener('pointermove', this.move)
@@ -102,72 +67,25 @@ export class PlanCanvas {
     options.root.addEventListener('pointerup', this.up)
     options.root.addEventListener('pointercancel', this.cancelDrag)
     options.root.addEventListener('lostpointercapture', this.cancelDrag)
-    void this.initialize()
+    this.host = new PixiCanvasHost({
+      root: options.root,
+      onReady: app => {
+        this.world.addChild(this.edges, this.cards, this.labels)
+        app.stage.addChild(this.world)
+        app.stage.addChild(this.overview, this.overviewCamera)
+      },
+      onBeforeResize: () => this.dismissHover(),
+      onInitialized: () => { if (!this.cameraRequested) this.fit() },
+      onSuspend: () => this.dismissHover(),
+      onDraw: () => this.draw(),
+      onFailed: () => this.options.failed()
+    })
   }
-  private async initialize(): Promise<void> {
-    try {
-      await this.app.init({ preference: 'webgl', autoStart: false, sharedTicker: false, antialias: true, backgroundAlpha: 0,
-        resolution: this.owner.devicePixelRatio || 1, autoDensity: true })
-      this.ready = true
-      if (this.disposed) { this.app.destroy(true, { children: true }); return }
-      this.app.canvas.setAttribute('aria-hidden', 'true')
-      this.app.canvas.addEventListener('webglcontextlost', this.contextLost)
-      this.options.root.append(this.app.canvas)
-      this.world.addChild(this.edges, this.cards, this.labels)
-      this.app.stage.addChild(this.world)
-      this.app.stage.addChild(this.overview, this.overviewCamera)
-      const gl = this.gl
-      if (gl) {
-        const limits = [gl.getParameter(gl.MAX_RENDERBUFFER_SIZE), gl.getParameter(gl.MAX_TEXTURE_SIZE), ...Array.from(gl.getParameter(gl.MAX_VIEWPORT_DIMS) as ArrayLike<number> | null ?? [])]
-        this.backingLimit = Math.min(...limits.filter((value): value is number => typeof value === 'number' && value > 0))
-      }
-      this.resize()
-      if (!this.cameraRequested) this.fit()
-    } catch {
-      try { this.app.destroy(true, { children: true }) } catch { /* Initialization may have failed before a renderer exists. */ }
-      this.ready = false
-      if (!this.disposed) this.options.failed()
-    }
-  }
-  private contextLost = (event: Event) => { event.preventDefault(); this.dismissHover(); this.cancelFrame(); this.options.failed() }
-  private visibilityChanged = () => {
-    if (this.ownerDocument.hidden) { this.dismissHover(); this.cancelFrame() }
-    else this.resize()
-  }
-  private watchPixelRatio(): void {
-    this.pixelRatioQuery?.removeEventListener('change', this.pixelRatioChanged)
-    this.pixelRatioQuery = this.owner.matchMedia(`(resolution: ${this.owner.devicePixelRatio || 1}dppx)`)
-    this.pixelRatioQuery.addEventListener('change', this.pixelRatioChanged, { once: true })
-  }
-  private pixelRatioChanged = () => {
-    if (this.disposed) return
-    this.watchPixelRatio()
-    this.resize()
-  }
-  private resize(): void {
-    if (this.disposed || !this.ready) return
-    this.dismissHover()
-    this.width = Math.max(1, this.options.root.clientWidth)
-    this.height = Math.max(1, this.options.root.clientHeight)
-    // Full DPI when the backing store fits; otherwise the highest resolution the device can allocate.
-    // Labels follow renderer.resolution, so they rasterize at the effective value too.
-    this.app.renderer.resize(this.width, this.height, Math.min(this.owner.devicePixelRatio || 1, this.backingLimit / this.width, this.backingLimit / this.height))
-    const gl = this.gl
-    if (gl && !gl.isContextLost() && !this.backed(gl)) {
-      // Browsers may allocate less than the advertised limits and clamp silently. Follow what was allocated.
-      const resolution = Math.min(gl.drawingBufferWidth / this.width, gl.drawingBufferHeight / this.height)
-      if (resolution > 0) this.app.renderer.resize(this.width, this.height, resolution)
-      if (!(resolution > 0) || !this.backed(gl)) { this.cancelFrame(); this.options.failed(); return }
-    }
-    this.invalidate()
-  }
-  private get gl(): WebGLRenderingContext | undefined { return (this.app.renderer as { gl?: WebGLRenderingContext }).gl }
-  // A collapsed root at a low zoom factor rounds to a 0-pixel canvas, which still has a 1-pixel drawing buffer.
-  private backed(gl: WebGLRenderingContext): boolean { return gl.drawingBufferWidth === Math.max(1, this.app.canvas.width) && gl.drawingBufferHeight === Math.max(1, this.app.canvas.height) }
-  private cancelFrame(): void { if (this.frame) this.owner.cancelAnimationFrame(this.frame); this.frame = 0 }
-  private invalidate(): void {
-    if (!this.frame && this.ready && !this.disposed && this.visible && !this.ownerDocument.hidden) this.frame = this.owner.requestAnimationFrame(() => { this.frame = 0; this.draw() })
-  }
+  private get app() { return this.host.app }
+  private get width(): number { return this.host.width }
+  private get height(): number { return this.host.height }
+  resize(): void { this.host.resize() }
+  private invalidate(): void { this.host.invalidate() }
   /** Public camera hook for linked viewers. Values are copied and invalid cameras are ignored. */
   setCamera(camera: Camera, notify = true): void { if (this.moveCamera(camera, notify)) this.cameraRequested = true }
   /** Fit, zoom and reveal derive the camera from the measured viewport, so before initialization they do not count as requests. */
@@ -253,7 +171,7 @@ export class PlanCanvas {
   private move = (event: PointerEvent) => {
     const pointer = this.pointers.get(event.pointerId)
     if (!pointer) {
-      if (!this.pointers.size && this.ready && this.visible && !event.buttons && event.pointerType !== 'touch') this.hoverNode(this.hit(event))
+      if (!this.pointers.size && this.host.ready && this.host.visible && !event.buttons && event.pointerType !== 'touch') this.hoverNode(this.hit(event))
       return
     }
     const x = event.clientX, y = event.clientY
@@ -353,20 +271,14 @@ export class PlanCanvas {
     const colors = this.options.colors, area = viewport(this.camera, this.width, this.height)
     // Pixi's automatic text resolution follows the renderer, not the parent transform.
     // Rasterize at the displayed size so zoom never stretches a lower-resolution label.
-    const textResolution = this.app.renderer.resolution * this.camera.scale
+    const textResolution = computeTextResolution(this.app.renderer.resolution, this.camera.scale)
     if (this.textStyle.fill !== colors.text) this.textStyle.fill = colors.text
     if (this.mutedStyle.fill !== colors.muted) this.mutedStyle.fill = colors.muted
-    this.world.position.set(this.camera.x, this.camera.y)
-    this.world.scale.set(this.camera.scale)
+    snapWorldPosition(this.world, this.camera, this.app.renderer.resolution)
     this.edges.clear(); this.cards.clear()
     this.pool.begin()
     const label = (key: string, text: string, x: number, y: number, muted = false) => {
-      const sprite = this.pool.get(key)
-      const style = muted ? this.mutedStyle : this.textStyle
-      if (sprite.text !== text) sprite.text = text
-      if (sprite.style !== style) sprite.style = style
-      if (sprite.resolution !== textResolution) sprite.resolution = textResolution
-      sprite.position.set(x, y); sprite.visible = true
+      placeCrispLabel(this.pool.get(key), text, x, y, muted ? this.mutedStyle : this.textStyle, textResolution)
     }
     for (const section of this.options.layout.statements) {
       if (!intersects(section, area)) continue
@@ -434,25 +346,16 @@ export class PlanCanvas {
       this.overviewCamera.clear().rect(left, top, Math.max(1, right - left), Math.max(1, bottom - top)).stroke({ color: colors.accent, width: 2 })
     }
     this.app.render()
-    this.pruneTextCache()
-  }
-  /** Pixi 8 keeps a null entry for every released text/style/resolution key, so each zoom step or live counter
-   * value would otherwise leave one behind until disposal. Its lookups treat a missing key like a null one. */
-  private pruneTextCache(): void {
-    const cache = (this.app.renderer as unknown as { canvasText?: { _activeTextures?: Record<string, unknown> | null } }).canvasText?._activeTextures
-    if (cache) for (const key in cache) if (cache[key] === null) delete cache[key]
+    prunePixiTextCache(this.app)
   }
   dispose(): void {
-    this.disposed = true; this.dismissHover(); this.cancelFrame(); this.adoption.dispose(); this.size.dispose(); this.visibility.dispose()
+    this.dismissHover()
     const root = this.options.root
     root.removeEventListener('wheel', this.wheel); root.removeEventListener('pointerdown', this.down); root.removeEventListener('pointermove', this.move)
     root.removeEventListener('pointerup', this.up); root.removeEventListener('pointercancel', this.cancelDrag); root.removeEventListener('lostpointercapture', this.cancelDrag)
     root.removeEventListener('pointerleave', this.leaveHover)
-    this.ownerDocument.removeEventListener('visibilitychange', this.visibilityChanged)
-    this.pixelRatioQuery?.removeEventListener('change', this.pixelRatioChanged)
     this.pool.dispose(); this.fittedLabels.clear()
-    if (this.ready) { this.app.canvas.removeEventListener('webglcontextlost', this.contextLost); this.app.destroy(true, { children: true, texture: true, textureSource: true }) }
-    TexturePool.clear(true)
+    this.host.dispose()
     this.textStyle.destroy(); this.mutedStyle.destroy()
   }
 }

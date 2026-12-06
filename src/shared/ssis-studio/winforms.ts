@@ -1,0 +1,121 @@
+// Shared contracts & strict zod schemas for Windows WinForms IDtsTaskUI / IDtsComponentUI hosting (PR 3C-2).
+import { z } from 'zod'
+import type { SsisHostTargetBandView } from './contracts.ts'
+
+export const ssisWinFormsTargetKinds = ['task', 'component'] as const
+export type SsisWinFormsTargetKind = typeof ssisWinFormsTargetKinds[number]
+
+export const ssisWinFormsLimits = {
+  maxIdChars: 260,
+  maxRefIdChars: 1024,
+  maxNameChars: 260,
+  maxTypeLabelChars: 260,
+  maxDiagnostics: 128,
+  maxDiagnosticChars: 2048
+} as const
+
+export interface SsisWinFormsActiveSession {
+  readonly sessionId: string
+  readonly packageId: string
+  readonly packageName: string
+  readonly targetKind: SsisWinFormsTargetKind
+  readonly targetName: string
+  readonly targetTypeLabel: string
+  readonly targetBand: SsisHostTargetBandView
+  readonly startedAt: string
+  readonly state: 'opening' | 'open' | 'saving' | 'closing'
+}
+
+export interface SsisOpenWinFormsInput {
+  readonly packageId: string
+  readonly targetKind: SsisWinFormsTargetKind
+  readonly taskId?: string
+  readonly taskRefId?: string
+  readonly taskName: string
+  readonly targetTypeLabel: string
+  readonly componentId?: string
+  readonly componentName?: string
+  readonly cleanGitMode?: boolean
+}
+
+export type SsisWinFormsOpenResult =
+  | {
+      readonly supported: false
+      readonly reason: 'windows-only' | 'runtime-missing' | 'host-unavailable'
+      readonly message: string
+    }
+  | {
+      readonly supported: true
+      readonly changed: boolean
+      readonly cancelled: boolean
+      readonly forced?: boolean
+      readonly dialogResult: string
+      readonly executableCount?: number
+      readonly warnings?: readonly string[]
+      readonly errors?: readonly string[]
+    }
+
+export interface SsisWinFormsBringToFrontResult {
+  readonly focused: boolean
+  readonly active: boolean
+  readonly hasWindow: boolean
+}
+
+export interface SsisWinFormsForceCloseResult {
+  readonly closed: boolean
+  readonly hadActiveSession: boolean
+}
+
+export const ssisOpenWinFormsSchema = z.object({
+  packageId: z.string().min(1).max(ssisWinFormsLimits.maxIdChars),
+  targetKind: z.enum(ssisWinFormsTargetKinds),
+  taskId: z.string().min(1).max(ssisWinFormsLimits.maxIdChars).optional(),
+  taskRefId: z.string().min(1).max(ssisWinFormsLimits.maxRefIdChars).optional(),
+  taskName: z.string().min(1).max(ssisWinFormsLimits.maxNameChars),
+  targetTypeLabel: z.string().min(1).max(ssisWinFormsLimits.maxTypeLabelChars),
+  componentId: z.string().min(1).max(ssisWinFormsLimits.maxIdChars).optional(),
+  componentName: z.string().min(1).max(ssisWinFormsLimits.maxNameChars).optional(),
+  cleanGitMode: z.boolean().optional()
+}).strict().superRefine((value, ctx) => {
+  if (value.targetKind === 'component' && !value.componentId && !value.componentName) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Component targets require componentId or componentName.',
+      path: ['componentId']
+    })
+  }
+})
+
+/** Main-only Varia.Backend RPC shapes for canonical package XML transfer around WinForms editing. */
+export interface SsisStudioWinFormsMainMethods {
+  'ssisStudio.readPackageXml': {
+    params: {
+      readonly solutionSessionId?: string
+      readonly projectKey?: string
+      readonly rootPath: string
+      readonly packagePath: string
+    }
+    result: {
+      readonly packageName: string
+      readonly protectionLevel: string
+      readonly cleanGitMode: boolean
+      readonly packageXml: string
+    }
+  }
+  'ssisStudio.applyPackageXml': {
+    params: {
+      readonly solutionSessionId?: string
+      readonly projectKey?: string
+      readonly rootPath: string
+      readonly packagePath: string
+      readonly packageXml?: string
+      readonly packageXmlGzipBase64?: string
+      readonly cleanGitMode?: boolean
+    }
+    result: {
+      readonly saved: boolean
+      readonly executableCount: number
+      readonly protectionLevel: string
+    }
+  }
+}

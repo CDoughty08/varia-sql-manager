@@ -1,0 +1,877 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Pipes;
+using System.Linq;
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Varia.SsisHost;
+using Varia.SsisHost.Handlers;
+using Varia.SsisHost.Protocol;
+using Varia.SsisHost.Runtime;
+using Varia.SsisHost.WinForms;
+
+namespace Varia.SsisHost.Tests;
+
+public static class WinFormsHostChecks
+{
+    public static void Run(Action<bool, string> check)
+    {
+        using var sta = new StaDispatcher();
+        CheckServiceProviderTypeBuilderProxies(check);
+        CheckTaskUiOkAndCancelInMemoryViaStageStore(check, sta);
+        CheckComponentUiEditOkAndCancel(check, sta);
+        CheckNonStaPingAndBringToFrontDuringBlockingDialog(check, sta);
+        CheckBringToFrontSafeWithoutHwndAndValidation(check, sta);
+        CheckStrictMatchingUiValidationDisposalAndCaps(check, sta);
+    }
+
+    private static void CheckServiceProviderTypeBuilderProxies(Action<bool, string> check)
+    {
+        // Dynamically emit mock SSIS design-time interfaces (zero compile-time Microsoft.SqlServer.* references).
+        var asm = BuildMockDesignInterfacesAssembly();
+        var connSvcType = asm.GetType("Microsoft.SqlServer.Dts.Runtime.Design.IDtsConnectionService", throwOnError: true)!;
+        var varSvcType = asm.GetType("Microsoft.SqlServer.Dts.Runtime.Design.IDtsVariableService", throwOnError: true)!;
+        var errSvcType = asm.GetType("Microsoft.SqlServer.Dts.Design.IErrorCollectionService", throwOnError: true)!;
+        var clipSvcType = asm.GetType("Microsoft.SqlServer.Dts.Runtime.Design.IDtsClipboardService", throwOnError: true)!;
+        var helpSvcType = asm.GetType("Microsoft.SqlServer.Dts.Design.IDtsHelpService", throwOnError: true)!;
+        var unknownVsType = asm.GetType("EnvDTE.DTE", throwOnError: true)!;
+
+        var pkg = new MockPackage("<DTS:Executable />");
+        pkg.Connections.Add("OLEDB");
+        var emitter = new DynamicAdapterEmitter("Varia.SsisHost.Tests.WinFormsServices");
+        var provider = new DtsDesignServiceProvider(emitter, pkg);
+
+        // IDtsConnectionService
+        var connSvc = provider.GetService(connSvcType);
+        check(connSvc is not null && connSvcType.IsInstanceOfType(connSvc), "IDtsConnectionService proxy emitted via TypeBuilder");
+        var getConnections = connSvcType.GetMethod("GetConnections")!;
+        var conns = getConnections.Invoke(connSvc, null);
+        check(ReferenceEquals(conns, pkg.Connections), "IDtsConnectionService.GetConnections returns package Connections");
+        var createConnection = connSvcType.GetMethod("CreateConnection")!;
+        var createdList = createConnection.Invoke(connSvc, new object?[] { "FLATFILE" }) as ArrayList;
+        check(createdList is not null && createdList.Count == 1 && pkg.Connections.Items.Count == 2, "IDtsConnectionService.CreateConnection adds connection to package");
+
+        // IDtsVariableService
+        var varSvc = provider.GetService(varSvcType);
+        check(varSvc is not null && varSvcType.IsInstanceOfType(varSvc), "IDtsVariableService proxy emitted via TypeBuilder");
+        var vars = varSvcType.GetMethod("GetVariables")!.Invoke(varSvc, null);
+        check(ReferenceEquals(vars, pkg.Variables), "IDtsVariableService.GetVariables returns package Variables");
+        var prompted = varSvcType.GetMethod("PromptAndCreateVariable")!.Invoke(varSvc, new object?[] { null, pkg });
+        check(prompted is null, "IDtsVariableService.PromptAndCreateVariable returns null cleanly when non-interactive");
+
+        // IErrorCollectionService
+        var errSvc = provider.GetService(errSvcType);
+        check(errSvc is not null && errSvcType.IsInstanceOfType(errSvc), "IErrorCollectionService proxy emitted via TypeBuilder");
+        errSvcType.GetMethod("AddError")!.Invoke(errSvc, new object?[] { "Missing SQL statement" });
+        errSvcType.GetMethod("AddWarning")!.Invoke(errSvc, new object?[] { "Connection offline" });
+        check(provider.Errors.Count == 1 && provider.Errors[0] == "Missing SQL statement", "IErrorCollectionService records errors");
+        check(provider.Warnings.Count == 1 && provider.Warnings[0] == "Connection offline", "IErrorCollectionService records warnings");
+        var msg = (string?)errSvcType.GetMethod("GetErrorMessage")!.Invoke(errSvc, null);
+        check(msg == "Missing SQL statement", "IErrorCollectionService.GetErrorMessage returns recorded error");
+        errSvcType.GetMethod("ClearErrors")!.Invoke(errSvc, null);
+        check(provider.Errors.Count == 0, "IErrorCollectionService.ClearErrors clears diagnostics");
+
+        // IDtsClipboardService
+        var clipSvc = provider.GetService(clipSvcType);
+        check(clipSvc is not null && clipSvcType.IsInstanceOfType(clipSvc), "IDtsClipboardService proxy emitted via TypeBuilder");
+        var isPaste = (bool)clipSvcType.GetProperty("IsPasteActive")!.GetValue(clipSvc)!;
+        check(!isPaste, "IDtsClipboardService.IsPasteActive returns false");
+
+        // Safe SSDT probe stub (IDtsHelpService) + unknown VS service (EnvDTE.DTE)
+        var helpSvc = provider.GetService(helpSvcType);
+        check(helpSvc is not null && helpSvcType.IsInstanceOfType(helpSvc), "Safe SSDT probe interface receives no-op TypeBuilder proxy");
+        helpSvcType.GetMethod("ShowHelp")!.Invoke(helpSvc, new object?[] { "ssis.task" });
+        check(provider.GetService(unknownVsType) is null, "Unknown Visual Studio EnvDTE service returns null cleanly");
+        check(ReferenceEquals(provider.GetService(typeof(IServiceProvider)), provider), "IServiceProvider returns self");
+    }
+
+    private static void CheckTaskUiOkAndCancelInMemoryViaStageStore(Action<bool, string> check, StaDispatcher sta)
+    {
+        var mockAsm = BuildMockManagedDtsRuntimeAssembly();
+        var locator = new SingleAssemblyLocator(mockAsm);
+        var spyFocus = new SpyWin32WindowFocus();
+        using var dispatcher = new SsisHostDispatcher(locator, sta, spyFocus);
+
+        var originalXml = "<DTS:Executable DTS:ObjectName=\"PkgWinForms\"><Task id=\"{11111111-1111-1111-1111-111111111111}\" sql=\"SELECT 1\" /></DTS:Executable>";
+
+        // 1) DialogResult.OK loaded via StageStore -> returns updated XML AND zeroes StageStore buffer!
+        MockUiControlBoard.NextMode = MockUiMode.AutoOk;
+        MockUiControlBoard.NextUpdatedSql = "SELECT 42 AS UpdatedFromWinForms";
+        MockUiControlBoard.LastApartmentState = ApartmentState.Unknown;
+
+        var xmlBytes = Encoding.UTF8.GetBytes(originalXml);
+        var stageId = dispatcher.StageStore.Begin("package", xmlBytes.Length, 1, "16.0");
+        dispatcher.StageStore.AddChunk(stageId, 0, xmlBytes);
+        dispatcher.StageStore.Commit(stageId, null);
+        var stagedBufRef = dispatcher.StageStore.PeekAssembledForTest(stageId)!;
+        check(stagedBufRef.Any(b => b != 0), "Staged package XML buffer is non-zero before WinForms open");
+
+        using var okCtx = new RequestContext(1, WinFormsOpenHandler.MethodName, 0);
+        var okResult = dispatcher.DispatchAsync(
+            WinFormsOpenHandler.MethodName,
+            new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["sessionId"] = "sess-ok-1",
+                ["targetKind"] = "task",
+                ["targetBand"] = "16.0",
+                ["stageId"] = stageId,
+                ["taskId"] = "{11111111-1111-1111-1111-111111111111}",
+                ["taskName"] = "Execute SQL Task"
+            },
+            okCtx).GetAwaiter().GetResult() as Dictionary<string, object?>;
+
+        check(okResult is not null, "WinForms open OK returned result map");
+        check((bool?)okResult!["changed"] == true, "DialogResult.OK sets changed=true");
+        check((bool?)okResult["cancelled"] == false, "DialogResult.OK sets cancelled=false");
+        check((string?)okResult["dialogResult"] == "OK", "DialogResult.OK reports dialogResult='OK'");
+        var updatedXml = (string?)okResult["updatedXml"];
+        check(updatedXml is not null && updatedXml.Contains("SELECT 42 AS UpdatedFromWinForms"), "DialogResult.OK returns updated package XML in memory");
+        check(MockUiControlBoard.LastApartmentState == ApartmentState.STA, "IDtsTaskUI executed strictly on [STAThread] StaDispatcher");
+        check(MockUiControlBoard.LastServiceProviderChecked, "IDtsTaskUI received functional IServiceProvider with TypeBuilder proxies");
+        check(stagedBufRef.All(b => b == 0), "StageStore buffer was zeroed immediately after loading package XML into memory");
+        check(dispatcher.StageStore.Count == 0, "StageStore entry was released after consumption");
+
+        // 2) DialogResult.Cancel -> leaves package XML untouched (changed=false, no updatedXml)
+        MockUiControlBoard.NextMode = MockUiMode.AutoCancel;
+        MockUiControlBoard.NextUpdatedSql = "SHOULD_NEVER_BE_SAVED";
+
+        using var cancelCtx = new RequestContext(2, WinFormsOpenHandler.MethodName, 0);
+        var cancelResult = dispatcher.DispatchAsync(
+            WinFormsOpenHandler.MethodName,
+            new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["sessionId"] = "sess-cancel-1",
+                ["targetKind"] = "task",
+                ["targetBand"] = "16.0",
+                ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(originalXml)),
+                ["taskId"] = "{11111111-1111-1111-1111-111111111111}"
+            },
+            cancelCtx).GetAwaiter().GetResult() as Dictionary<string, object?>;
+
+        check(cancelResult is not null, "WinForms open Cancel returned result map");
+        check((bool?)cancelResult!["changed"] == false, "DialogResult.Cancel sets changed=false");
+        check((bool?)cancelResult["cancelled"] == true, "DialogResult.Cancel sets cancelled=true");
+        check((string?)cancelResult["dialogResult"] == "Cancel", "DialogResult.Cancel reports dialogResult='Cancel'");
+        check(!cancelResult.ContainsKey("updatedXml"), "DialogResult.Cancel omits updatedXml so package stays untouched");
+    }
+
+    private static void CheckComponentUiEditOkAndCancel(Action<bool, string> check, StaDispatcher sta)
+    {
+        var mockAsm = BuildMockManagedDtsRuntimeAssembly();
+        var locator = new SingleAssemblyLocator(mockAsm);
+        var spyFocus = new SpyWin32WindowFocus();
+        using var dispatcher = new SsisHostDispatcher(locator, sta, spyFocus);
+
+        var originalXml = "<DTS:Executable DTS:ObjectName=\"PkgDataFlow\"><DataFlow id=\"{22222222-2222-2222-2222-222222222222}\" comp=\"OLE DB Source\" /></DTS:Executable>";
+
+        // Component Edit == true -> changed=true + updatedXml
+        MockUiControlBoard.NextComponentEditResult = true;
+        MockUiControlBoard.LastApartmentState = ApartmentState.Unknown;
+        using var okCtx = new RequestContext(10, WinFormsOpenHandler.MethodName, 0);
+        var okResult = dispatcher.DispatchAsync(
+            WinFormsOpenHandler.MethodName,
+            new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["sessionId"] = "sess-comp-ok",
+                ["targetKind"] = "component",
+                ["targetBand"] = "16.0",
+                ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(originalXml)),
+                ["taskId"] = "{22222222-2222-2222-2222-222222222222}",
+                ["componentId"] = "101",
+                ["componentName"] = "OLE DB Source"
+            },
+            okCtx).GetAwaiter().GetResult() as Dictionary<string, object?>;
+
+        check((bool?)okResult!["changed"] == true && (bool?)okResult["cancelled"] == false, "IDtsComponentUI Edit==true sets changed=true");
+        check(((string?)okResult["updatedXml"])?.Contains("ComponentEdited=\"true\"") == true, "IDtsComponentUI Edit==true returns modified XML");
+        check(MockUiControlBoard.LastApartmentState == ApartmentState.STA, "IDtsComponentUI ran strictly on STA thread");
+
+        // Component Edit == false -> changed=false + no updatedXml
+        MockUiControlBoard.NextComponentEditResult = false;
+        using var cancelCtx = new RequestContext(11, WinFormsOpenHandler.MethodName, 0);
+        var cancelResult = dispatcher.DispatchAsync(
+            WinFormsOpenHandler.MethodName,
+            new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["sessionId"] = "sess-comp-cancel",
+                ["targetKind"] = "component",
+                ["targetBand"] = "16.0",
+                ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(originalXml)),
+                ["taskId"] = "{22222222-2222-2222-2222-222222222222}",
+                ["componentId"] = "101"
+            },
+            cancelCtx).GetAwaiter().GetResult() as Dictionary<string, object?>;
+
+        check((bool?)cancelResult!["changed"] == false && (bool?)cancelResult["cancelled"] == true, "IDtsComponentUI Edit==false sets changed=false");
+        check(!cancelResult.ContainsKey("updatedXml"), "IDtsComponentUI Edit==false omits updatedXml");
+    }
+
+    private static void CheckNonStaPingAndBringToFrontDuringBlockingDialog(Action<bool, string> check, StaDispatcher sta)
+    {
+        var mockAsm = BuildMockManagedDtsRuntimeAssembly();
+        var locator = new SingleAssemblyLocator(mockAsm);
+        var spyFocus = new SpyWin32WindowFocus();
+
+        using var toHostServer = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var toHostClient = new AnonymousPipeClientStream(PipeDirection.In, toHostServer.GetClientHandleAsString());
+        using var toMainServer = new AnonymousPipeServerStream(PipeDirection.In);
+        using var toMainClient = new AnonymousPipeClientStream(PipeDirection.Out, toMainServer.GetClientHandleAsString());
+
+        var recordedExit = -1;
+        var host = new ProtocolHost(
+            toHostClient,
+            toMainClient,
+            () => new SsisHostDispatcher(locator, sta, spyFocus),
+            new HostOptions { Exit = code => recordedExit = code, Diagnostic = _ => { } });
+
+        var hostTask = Task.Run(() => host.Run());
+        var mainReader = new FrameReader(toMainServer, FrameDirection.ToMain, ProtocolLimits.ResponseBody);
+
+        // Handshake
+        var helloBody = MsgPackWriter.EncodeControl(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["versions"] = new List<object?> { 2L, 2L },
+            ["generation"] = 1L,
+            ["maxFrameBytes"] = (long)ProtocolLimits.ResponseBody,
+            ["app"] = "winforms-test"
+        });
+        WriteFrame(toHostServer, FrameKind.Hello, 0, 0, helloBody);
+        var helloReply = mainReader.Read();
+        check(helloReply.HasValue && helloReply.Value.Header.Kind == FrameKind.Hello, "HELLO succeeded for WinForms blocking-dialog test");
+        var helloMap = MsgPackReader.DecodeControl(helloReply!.Value.Body) as Dictionary<string, object?>;
+        var methods = (helloMap?["methods"] as List<object?>)?.OfType<string>().ToHashSet(StringComparer.Ordinal) ?? new HashSet<string>();
+        check(methods.Contains(WinFormsOpenHandler.MethodName) && methods.Contains(WinFormsBringToFrontHandler.MethodName), "HELLO announces ssisHost.winforms.open and ssisHost.winforms.bringToFront");
+
+        // Launch a blocking modal Form.ShowDialog() on STA!
+        MockUiControlBoard.NextMode = MockUiMode.BlockUntilSignaled;
+        MockUiControlBoard.DialogShown.Reset();
+        MockUiControlBoard.ReleaseDialog.Reset();
+        MockUiControlBoard.CapturedDialogHandle = IntPtr.Zero;
+
+        var openReq = MsgPackWriter.EncodeControl(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["method"] = WinFormsOpenHandler.MethodName,
+            ["params"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["sessionId"] = "sess-blocking-1",
+                ["targetKind"] = "task",
+                ["targetBand"] = "16.0",
+                ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes("<DTS:Executable />")),
+                ["taskId"] = "{11111111-1111-1111-1111-111111111111}"
+            }
+        });
+        WriteFrame(toHostServer, FrameKind.Request, 1, 0, openReq);
+
+        check(MockUiControlBoard.DialogShown.Wait(TimeSpan.FromSeconds(5)), "Blocking WinForms Form.ShowDialog() entered modal pump on STA");
+        check(MockUiControlBoard.CapturedDialogHandle != IntPtr.Zero, "Blocking WinForms dialog created a real native HWND");
+
+        // 1) PING/PONG stays 100% responsive while STA is blocked in Form.ShowDialog()!
+        var sw = Stopwatch.StartNew();
+        WriteFrame(toHostServer, FrameKind.Ping, 0, 777, Array.Empty<byte>());
+        var pong = mainReader.Read();
+        sw.Stop();
+        check(pong.HasValue && pong.Value.Header.Kind == FrameKind.Pong && pong.Value.Header.Arg == 777, "PONG answered while WinForms modal dialog blocks STA");
+        check(sw.ElapsedMilliseconds < 2000, $"PONG remained fast ({sw.ElapsedMilliseconds} ms) during blocking WinForms modal");
+
+        // 2) ssisHost.winforms.bringToFront stays 100% responsive on MTA and targets the exact modal HWND!
+        var btfReq = MsgPackWriter.EncodeControl(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["method"] = WinFormsBringToFrontHandler.MethodName,
+            ["params"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["sessionId"] = "sess-blocking-1"
+            }
+        });
+        WriteFrame(toHostServer, FrameKind.Request, 2, 5000, btfReq);
+        var btfReply = mainReader.Read();
+        check(btfReply.HasValue && btfReply.Value.Header.Kind == FrameKind.Response && btfReply.Value.Header.Id == 2, "bringToFront responded immediately while STA is blocked");
+        var btfMap = (MsgPackReader.DecodeControl(btfReply!.Value.Body) as Dictionary<string, object?>)?["result"] as Dictionary<string, object?>;
+        check((bool?)btfMap?["focused"] == true && (bool?)btfMap?["active"] == true && (bool?)btfMap?["hasWindow"] == true, "bringToFront reported focused=true, active=true, hasWindow=true");
+        check(spyFocus.LastBroughtToFront == MockUiControlBoard.CapturedDialogHandle, "bringToFront invoked SetForegroundWindow on the exact modal Form HWND");
+
+        // 3) Concurrent ssisHost.winforms.open returns BUSY cleanly instead of deadlocking.
+        WriteFrame(toHostServer, FrameKind.Request, 3, 5000, openReq);
+        var busyReply = mainReader.Read();
+        check(busyReply.HasValue && busyReply.Value.Header.Kind == FrameKind.Response && busyReply.Value.Header.Id == 3, "Concurrent WinForms open answered immediately");
+        var busyErr = (MsgPackReader.DecodeControl(busyReply!.Value.Body) as Dictionary<string, object?>)?["error"] as Dictionary<string, object?>;
+        check((string?)busyErr?["code"] == "BUSY", "Concurrent WinForms open rejected cleanly with BUSY");
+
+        // Release the modal dialog and verify clean completion.
+        MockUiControlBoard.ReleaseDialog.Set();
+        var openReply = mainReader.Read();
+        check(openReply.HasValue && openReply.Value.Header.Kind == FrameKind.Response && openReply.Value.Header.Id == 1, "Blocking WinForms open completed cleanly after dialog closed");
+
+        toHostServer.Dispose();
+        check(hostTask.Wait(TimeSpan.FromSeconds(5)) && recordedExit == 0, "ProtocolHost shut down cleanly with exit code 0");
+    }
+
+    private static void CheckBringToFrontSafeWithoutHwndAndValidation(Action<bool, string> check, StaDispatcher sta)
+    {
+        var tracker = new WinFormsModalTracker();
+        var focus = new Win32WindowFocus();
+        var btf = new WinFormsBringToFrontHandler(tracker, focus);
+        using var ctx = new RequestContext(1, WinFormsBringToFrontHandler.MethodName, 5000);
+
+        // No active session -> safe no-op
+        var noSession = btf.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal), ctx).GetAwaiter().GetResult() as Dictionary<string, object?>;
+        check((bool?)noSession!["focused"] == false && (bool?)noSession["active"] == false && (bool?)noSession["hasWindow"] == false, "bringToFront is safe no-op when no modal session is active");
+
+        // Active session with IntPtr.Zero -> safe no-op
+        check(tracker.TryBeginSession("sess-no-hwnd"), "Started tracked session without HWND");
+        var noHwnd = btf.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal) { ["sessionId"] = "sess-no-hwnd" }, ctx).GetAwaiter().GetResult() as Dictionary<string, object?>;
+        check((bool?)noHwnd!["focused"] == false && (bool?)noHwnd["active"] == true && (bool?)noHwnd["hasWindow"] == false, "bringToFront is safe no-op when HWND is IntPtr.Zero");
+        tracker.EndSession("sess-no-hwnd");
+
+        // Sensitive framing invariants
+        using var dispatcher = new SsisHostDispatcher(new SingleAssemblyLocator(typeof(WinFormsHostChecks).Assembly), sta);
+        check(SsisHostDispatcher.SensitiveMethods.Contains(WinFormsOpenHandler.MethodName), "ssisHost.winforms.open is in SsisHostDispatcher.SensitiveMethods");
+        check(dispatcher.IsSensitiveRequest(WinFormsOpenHandler.MethodName), "ssisHost.winforms.open marks request sensitive");
+        check(dispatcher.IsSensitiveResponse(WinFormsOpenHandler.MethodName), "ssisHost.winforms.open marks response sensitive");
+        check(!dispatcher.IsSensitiveRequest(WinFormsBringToFrontHandler.MethodName), "ssisHost.winforms.bringToFront is non-sensitive");
+
+        // Validation checks
+        void ExpectInvalid(Dictionary<string, object?> p, string label)
+        {
+            using var reqCtx = new RequestContext(99, WinFormsOpenHandler.MethodName, 5000);
+            try
+            {
+                dispatcher.DispatchAsync(WinFormsOpenHandler.MethodName, p, reqCtx).GetAwaiter().GetResult();
+                check(false, "Expected INVALID_PARAMS for " + label);
+            }
+            catch (RequestException ex)
+            {
+                check(ex.Code == "INVALID_PARAMS", $"Rejected {label} with {ex.Code}");
+            }
+        }
+
+        ExpectInvalid(new Dictionary<string, object?> { ["targetKind"] = "task", ["targetBand"] = "16.0", ["taskId"] = "x" }, "missing stageId and packageXmlBase64");
+        ExpectInvalid(new Dictionary<string, object?> { ["targetKind"] = "task", ["targetBand"] = "16.0", ["taskId"] = "x", ["stageId"] = "s1", ["packageXmlBase64"] = "QQ==" }, "providing both stageId and packageXmlBase64");
+        ExpectInvalid(new Dictionary<string, object?> { ["targetKind"] = "bad", ["targetBand"] = "16.0", ["taskId"] = "x", ["packageXmlBase64"] = "QQ==" }, "invalid targetKind");
+        ExpectInvalid(new Dictionary<string, object?> { ["targetKind"] = "task", ["targetBand"] = "14.0", ["taskId"] = "x", ["packageXmlBase64"] = "QQ==" }, "unsupported targetBand");
+        ExpectInvalid(new Dictionary<string, object?> { ["targetKind"] = "component", ["targetBand"] = "16.0", ["taskId"] = "x", ["packageXmlBase64"] = "QQ==" }, "component target missing componentId/componentName");
+    }
+
+    private static void CheckStrictMatchingUiValidationDisposalAndCaps(Action<bool, string> check, StaDispatcher sta)
+    {
+        var mockAsm = BuildMockManagedDtsRuntimeAssembly();
+        var locator = new SingleAssemblyLocator(mockAsm);
+        var spyFocus = new SpyWin32WindowFocus();
+        using var dispatcher = new SsisHostDispatcher(locator, sta, spyFocus);
+        var xmlB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("<DTS:Executable DTS:ObjectName=\"StrictTest\" />"));
+
+        // 1. Strict priority matching: duplicate task names with distinct IDs must open the requested ID, not first name match.
+        MockUiControlBoard.NextMode = MockUiMode.AutoOk;
+        MockUiControlBoard.LastEditedTaskId = null;
+        using (var ctx = new RequestContext(201, WinFormsOpenHandler.MethodName, 0))
+        {
+            var res = dispatcher.DispatchAsync(
+                WinFormsOpenHandler.MethodName,
+                new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["sessionId"] = "sess-strict-task-id",
+                    ["targetKind"] = "task",
+                    ["targetBand"] = "16.0",
+                    ["packageXmlBase64"] = xmlB64,
+                    ["taskId"] = "{33333333-3333-3333-3333-333333333333}",
+                    ["taskName"] = "Execute SQL Task"
+                },
+                ctx).GetAwaiter().GetResult() as Dictionary<string, object?>;
+            check((bool?)res?["changed"] == true, "Duplicate-name task opened cleanly by exact ID");
+            check(MockUiControlBoard.LastEditedTaskId == "{33333333-3333-3333-3333-333333333333}", "Exact taskId takes strict priority over earlier colliding taskName");
+            check(MockRuntimeFacade.LastLoadedPackage?.Disposed == true, "Package implementing IDisposable is disposed after OK");
+        }
+
+        // Unknown taskId with colliding taskName must fail NOT_FOUND (never silently fall back to Name).
+        using (var ctx = new RequestContext(202, WinFormsOpenHandler.MethodName, 0))
+        {
+            string? errCode = null;
+            try
+            {
+                dispatcher.DispatchAsync(
+                    WinFormsOpenHandler.MethodName,
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["sessionId"] = "sess-missing-task-id",
+                        ["targetKind"] = "task",
+                        ["targetBand"] = "16.0",
+                        ["packageXmlBase64"] = xmlB64,
+                        ["taskId"] = "{99999999-9999-9999-9999-999999999999}",
+                        ["taskName"] = "Execute SQL Task"
+                    },
+                    ctx).GetAwaiter().GetResult();
+            }
+            catch (RequestException ex) { errCode = ex.Code; }
+            check(errCode == "NOT_FOUND", $"Unknown taskId with colliding taskName fails NOT_FOUND (got '{errCode}')");
+            check(MockRuntimeFacade.LastLoadedPackage?.Disposed == true, "Package implementing IDisposable is disposed on NOT_FOUND");
+        }
+
+        // Duplicate component names: exact componentId takes strict priority, unknown componentId fails NOT_FOUND.
+        MockUiControlBoard.NextComponentEditResult = true;
+        MockUiControlBoard.LastEditedComponentId = 0;
+        using (var ctx = new RequestContext(203, WinFormsOpenHandler.MethodName, 0))
+        {
+            dispatcher.DispatchAsync(
+                WinFormsOpenHandler.MethodName,
+                new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["sessionId"] = "sess-strict-comp-id",
+                    ["targetKind"] = "component",
+                    ["targetBand"] = "16.0",
+                    ["packageXmlBase64"] = xmlB64,
+                    ["taskId"] = "{22222222-2222-2222-2222-222222222222}",
+                    ["componentId"] = "202",
+                    ["componentName"] = "OLE DB Source"
+                },
+                ctx).GetAwaiter().GetResult();
+            check(MockUiControlBoard.LastEditedComponentId == 202, "Exact componentId takes strict priority over earlier colliding componentName");
+        }
+
+        using (var ctx = new RequestContext(204, WinFormsOpenHandler.MethodName, 0))
+        {
+            string? errCode = null;
+            try
+            {
+                dispatcher.DispatchAsync(
+                    WinFormsOpenHandler.MethodName,
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["sessionId"] = "sess-missing-comp-id",
+                        ["targetKind"] = "component",
+                        ["targetBand"] = "16.0",
+                        ["packageXmlBase64"] = xmlB64,
+                        ["taskId"] = "{22222222-2222-2222-2222-222222222222}",
+                        ["componentId"] = "999",
+                        ["componentName"] = "OLE DB Source"
+                    },
+                    ctx).GetAwaiter().GetResult();
+            }
+            catch (RequestException ex) { errCode = ex.Code; }
+            check(errCode == "NOT_FOUND", $"Unknown componentId with colliding componentName fails NOT_FOUND (got '{errCode}')");
+        }
+
+        // 2. Crafted non-UI UITypeName must be rejected BEFORE Activator.CreateInstance invokes its constructor!
+        TrapNonUiType.ConstructorInvoked = false;
+        using (var ctx = new RequestContext(205, WinFormsOpenHandler.MethodName, 0))
+        {
+            string? errCode = null;
+            try
+            {
+                dispatcher.DispatchAsync(
+                    WinFormsOpenHandler.MethodName,
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["sessionId"] = "sess-trap-ui",
+                        ["targetKind"] = "task",
+                        ["targetBand"] = "16.0",
+                        ["packageXmlBase64"] = xmlB64,
+                        ["taskId"] = "{44444444-4444-4444-4444-444444444444}"
+                    },
+                    ctx).GetAwaiter().GetResult();
+            }
+            catch (RequestException ex) { errCode = ex.Code; }
+            check(errCode == "INVALID_PARAMS", $"Non-UI UITypeName rejected with INVALID_PARAMS (got '{errCode}')");
+            check(!TrapNonUiType.ConstructorInvoked, "Non-UI UITypeName rejected BEFORE Activator.CreateInstance runs constructor");
+            check(MockRuntimeFacade.LastLoadedPackage?.Disposed == true, "Package disposed after INVALID_PARAMS rejection");
+        }
+
+        // 3. Pre-cancelled RequestContext cancels cleanly before modal ShowDialog hangs.
+        MockUiControlBoard.NextMode = MockUiMode.BlockUntilSignaled;
+        using (var ctx = new RequestContext(206, WinFormsOpenHandler.MethodName, 0))
+        {
+            ctx.Cancel(CancelReason.User, offThread: false);
+            var cancelledCleanly = false;
+            try
+            {
+                dispatcher.DispatchAsync(
+                    WinFormsOpenHandler.MethodName,
+                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["sessionId"] = "sess-precancel",
+                        ["targetKind"] = "task",
+                        ["targetBand"] = "16.0",
+                        ["packageXmlBase64"] = xmlB64,
+                        ["taskId"] = "{11111111-1111-1111-1111-111111111111}"
+                    },
+                    ctx).GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException) { cancelledCleanly = true; }
+            check(cancelledCleanly, "Pre-cancelled WinForms request cancels cleanly without entering blocking ShowDialog");
+            check(MockRuntimeFacade.LastLoadedPackage?.Disposed == true, "Package disposed after pre-cancellation");
+        }
+
+        // 4. DtsDesignServiceProvider.ProbedServiceNames is bounded at 256 entries.
+        var emitter = new DynamicAdapterEmitter("Varia.SsisHost.Tests.CapCheck");
+        var provider = new DtsDesignServiceProvider(emitter, new MockPackage("<DTS:Executable />"));
+        var probeAsm = BuildManyProbeInterfacesAssembly(300);
+        foreach (var type in probeAsm.GetTypes())
+            provider.GetService(type);
+        check(provider.ProbedServiceNames.Count == 256, $"ProbedServiceNames capped at 256 (got {provider.ProbedServiceNames.Count})");
+    }
+
+    private static Assembly BuildManyProbeInterfacesAssembly(int count)
+    {
+        var name = new AssemblyName("MockProbeCap_" + Guid.NewGuid().ToString("N"));
+        var ab = AssemblyBuilder.DefineDynamicAssembly(name, AssemblyBuilderAccess.Run);
+        var mb = ab.DefineDynamicModule(name.Name + ".dll");
+        for (var i = 0; i < count; i++)
+        {
+            var t = mb.DefineType($"EnvDTE.ProbeService{i}", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract);
+            t.CreateType();
+        }
+        return ab;
+    }
+
+    private static void WriteFrame(Stream stream, FrameKind kind, uint id, uint arg, byte[] body)
+    {
+        var frame = Frames.Encode(kind, id, arg, body);
+        stream.Write(frame, 0, frame.Length);
+        stream.Flush();
+    }
+
+    private sealed class SpyWin32WindowFocus : IWin32WindowFocus
+    {
+        public IntPtr LastBroughtToFront { get; private set; }
+        public IntPtr LastCloseRequested { get; private set; }
+
+        public bool IsValidWindow(IntPtr hwnd) => hwnd != IntPtr.Zero;
+
+        public bool BringToFront(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return false;
+            LastBroughtToFront = hwnd;
+            return true;
+        }
+
+        public void RequestClose(IntPtr hwnd)
+        {
+            LastCloseRequested = hwnd;
+        }
+    }
+
+    private sealed class SingleAssemblyLocator : IManagedDtsLocator
+    {
+        private readonly Assembly assembly;
+        public SingleAssemblyLocator(Assembly assembly) => this.assembly = assembly;
+
+        public IReadOnlyList<ManagedDtsBandInfo> ProbeBands() => new[]
+        {
+            new ManagedDtsBandInfo("15.0", "2019", "15.0.0.0", false),
+            new ManagedDtsBandInfo("16.0", "2022", "16.0.0.0", true, "16.0.0.0", "memory://mock"),
+            new ManagedDtsBandInfo("17.0", "2025", "17.0.0.0", false)
+        };
+
+        public Assembly LoadBand(string band) => band == "16.0" ? assembly : throw new FileNotFoundException($"Band {band} not installed.");
+    }
+
+    private static Assembly BuildMockDesignInterfacesAssembly()
+    {
+        var name = new AssemblyName("MockSsisDesignInterfaces_" + Guid.NewGuid().ToString("N"));
+        var ab = AssemblyBuilder.DefineDynamicAssembly(name, AssemblyBuilderAccess.Run);
+        var mb = ab.DefineDynamicModule(name.Name + ".dll");
+
+        var connSvc = mb.DefineType("Microsoft.SqlServer.Dts.Runtime.Design.IDtsConnectionService", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract);
+        connSvc.DefineMethod("GetConnections", MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual, typeof(object), Type.EmptyTypes);
+        connSvc.DefineMethod("CreateConnection", MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual, typeof(ArrayList), new[] { typeof(string) });
+        connSvc.CreateType();
+
+        var varSvc = mb.DefineType("Microsoft.SqlServer.Dts.Runtime.Design.IDtsVariableService", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract);
+        varSvc.DefineMethod("GetVariables", MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual, typeof(object), Type.EmptyTypes);
+        varSvc.DefineMethod("PromptAndCreateVariable", MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual, typeof(object), new[] { typeof(IWin32Window), typeof(object) });
+        varSvc.CreateType();
+
+        var errSvc = mb.DefineType("Microsoft.SqlServer.Dts.Design.IErrorCollectionService", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract);
+        errSvc.DefineMethod("AddError", MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual, typeof(void), new[] { typeof(string) });
+        errSvc.DefineMethod("AddWarning", MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual, typeof(void), new[] { typeof(string) });
+        errSvc.DefineMethod("ClearErrors", MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual, typeof(void), Type.EmptyTypes);
+        errSvc.DefineMethod("GetErrorMessage", MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual, typeof(string), Type.EmptyTypes);
+        errSvc.CreateType();
+
+        var clipSvc = mb.DefineType("Microsoft.SqlServer.Dts.Runtime.Design.IDtsClipboardService", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract);
+        var getPaste = clipSvc.DefineMethod("get_IsPasteActive", MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual | MethodAttributes.SpecialName, typeof(bool), Type.EmptyTypes);
+        var pasteProp = clipSvc.DefineProperty("IsPasteActive", PropertyAttributes.None, typeof(bool), Type.EmptyTypes);
+        pasteProp.SetGetMethod(getPaste);
+        clipSvc.CreateType();
+
+        var helpSvc = mb.DefineType("Microsoft.SqlServer.Dts.Design.IDtsHelpService", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract);
+        helpSvc.DefineMethod("ShowHelp", MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual, typeof(void), new[] { typeof(string) });
+        helpSvc.CreateType();
+
+        var dte = mb.DefineType("EnvDTE.DTE", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract);
+        dte.CreateType();
+
+        return ab;
+    }
+
+    private static Assembly BuildMockManagedDtsRuntimeAssembly()
+    {
+        var name = new AssemblyName("MockManagedDtsRuntime_" + Guid.NewGuid().ToString("N"));
+        var ab = AssemblyBuilder.DefineDynamicAssembly(name, AssemblyBuilderAccess.Run);
+        var mb = ab.DefineDynamicModule(name.Name + ".dll");
+
+        // Emit Microsoft.SqlServer.Dts.Runtime.IDTSEvents
+        var eventsIf = mb.DefineType("Microsoft.SqlServer.Dts.Runtime.IDTSEvents", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract);
+        eventsIf.DefineMethod("OnWarning", MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual, typeof(void), new[] { typeof(string), typeof(int), typeof(string), typeof(string) });
+        eventsIf.DefineMethod("OnError", MethodAttributes.Public | MethodAttributes.Abstract | MethodAttributes.Virtual, typeof(bool), new[] { typeof(string), typeof(int), typeof(string), typeof(string) });
+        var eventsType = eventsIf.CreateType()!;
+
+        // Emit Microsoft.SqlServer.Dts.Runtime.Application forwarding to MockRuntimeFacade
+        var appBuilder = mb.DefineType("Microsoft.SqlServer.Dts.Runtime.Application", TypeAttributes.Public | TypeAttributes.Class, typeof(object));
+        appBuilder.DefineDefaultConstructor(MethodAttributes.Public);
+
+        var loadMethod = appBuilder.DefineMethod("LoadFromXml", MethodAttributes.Public, typeof(MockPackage), new[] { typeof(string), eventsType });
+        var loadIl = loadMethod.GetILGenerator();
+        loadIl.Emit(OpCodes.Ldarg_1);
+        loadIl.Emit(OpCodes.Ldarg_2);
+        loadIl.Emit(OpCodes.Call, typeof(MockRuntimeFacade).GetMethod(nameof(MockRuntimeFacade.LoadFromXml))!);
+        loadIl.Emit(OpCodes.Ret);
+
+        var saveMethod = appBuilder.DefineMethod("SaveToXml", MethodAttributes.Public, typeof(void), new[] { typeof(string).MakeByRefType(), typeof(MockPackage), eventsType });
+        var saveIl = saveMethod.GetILGenerator();
+        saveIl.Emit(OpCodes.Ldarg_1);
+        saveIl.Emit(OpCodes.Ldarg_2);
+        saveIl.Emit(OpCodes.Call, typeof(MockRuntimeFacade).GetMethod(nameof(MockRuntimeFacade.SaveToXml))!);
+        saveIl.Emit(OpCodes.Ret);
+
+        appBuilder.CreateType();
+        return ab;
+    }
+
+    public enum MockUiMode { AutoOk, AutoCancel, BlockUntilSignaled }
+
+    public static class MockUiControlBoard
+    {
+        public static MockUiMode NextMode = MockUiMode.AutoOk;
+        public static string NextUpdatedSql = "SELECT 2";
+        public static bool NextComponentEditResult = true;
+        public static ApartmentState LastApartmentState = ApartmentState.Unknown;
+        public static bool LastServiceProviderChecked;
+        public static string? LastEditedTaskId;
+        public static int LastEditedComponentId;
+        public static IntPtr CapturedDialogHandle = IntPtr.Zero;
+        public static readonly ManualResetEventSlim DialogShown = new(false);
+        public static readonly ManualResetEventSlim ReleaseDialog = new(false);
+    }
+
+    public static class MockRuntimeFacade
+    {
+        public static MockPackage? LastLoadedPackage { get; private set; }
+
+        public static MockPackage LoadFromXml(string xml, object? events)
+        {
+            var pkg = new MockPackage(xml);
+            LastLoadedPackage = pkg;
+            return pkg;
+        }
+
+        public static void SaveToXml(ref string xml, MockPackage package)
+        {
+            xml = package.Serialize();
+        }
+    }
+
+    public sealed class TrapNonUiType
+    {
+        public static bool ConstructorInvoked;
+        public TrapNonUiType()
+        {
+            ConstructorInvoked = true;
+        }
+    }
+
+    public sealed class MockConnections
+    {
+        public List<string> Items { get; } = new();
+        public object Add(string creationName)
+        {
+            Items.Add(creationName);
+            return creationName;
+        }
+    }
+
+    public sealed class MockVariables
+    {
+        public List<string> Names { get; } = new();
+    }
+
+    public sealed class MockPackage : IDisposable
+    {
+        public MockPackage(string rawXml)
+        {
+            RawXml = rawXml;
+            SqlTask = new MockTaskHost(this, "{11111111-1111-1111-1111-111111111111}", "Package\\Execute SQL Task", "Execute SQL Task", typeof(MockTaskUi).AssemblyQualifiedName!);
+            DataFlowTask = new MockTaskHost(this, "{22222222-2222-2222-2222-222222222222}", "Package\\Data Flow Task", "Data Flow Task", string.Empty)
+            {
+                InnerObject = new MockMainPipe(this)
+            };
+            DuplicateNamedSqlTask = new MockTaskHost(this, "{33333333-3333-3333-3333-333333333333}", "Package\\Sequence\\Execute SQL Task", "Execute SQL Task", typeof(MockTaskUi).AssemblyQualifiedName!);
+            TrapUiTask = new MockTaskHost(this, "{44444444-4444-4444-4444-444444444444}", "Package\\Trap Task", "Trap Task", typeof(TrapNonUiType).AssemblyQualifiedName!);
+            Executables = new List<object> { SqlTask, DataFlowTask, DuplicateNamedSqlTask, TrapUiTask };
+            EventHandlers = new List<object>();
+        }
+
+        public string RawXml { get; set; }
+        public bool Disposed { get; private set; }
+        public MockConnections Connections { get; } = new();
+        public MockVariables Variables { get; } = new();
+        public List<object> Executables { get; }
+        public List<object> EventHandlers { get; }
+        public MockTaskHost SqlTask { get; }
+        public MockTaskHost DataFlowTask { get; }
+        public MockTaskHost DuplicateNamedSqlTask { get; }
+        public MockTaskHost TrapUiTask { get; }
+
+        public string Serialize() => RawXml;
+        public void Dispose() => Disposed = true;
+    }
+
+    public sealed class MockTaskHost
+    {
+        public MockTaskHost(MockPackage owner, string id, string refId, string name, string uiTypeName)
+        {
+            Owner = owner;
+            ID = id;
+            RefId = refId;
+            Name = name;
+            UITypeName = uiTypeName;
+        }
+
+        public MockPackage Owner { get; }
+        public string ID { get; }
+        public string RefId { get; }
+        public string Name { get; }
+        public string UITypeName { get; }
+        public object? InnerObject { get; set; }
+        public List<object> Executables { get; } = new();
+    }
+
+    public sealed class MockMainPipe
+    {
+        public MockMainPipe(MockPackage owner)
+        {
+            ComponentMetaDataCollection = new List<object>
+            {
+                new MockComponentMetaData(owner, 101, "OLE DB Source", typeof(MockComponentUi).AssemblyQualifiedName!),
+                new MockComponentMetaData(owner, 202, "OLE DB Source", typeof(MockComponentUi).AssemblyQualifiedName!)
+            };
+        }
+
+        public List<object> ComponentMetaDataCollection { get; }
+    }
+
+    public sealed class MockComponentMetaData
+    {
+        public MockComponentMetaData(MockPackage owner, int id, string name, string uiTypeName)
+        {
+            Owner = owner;
+            ID = id;
+            Name = name;
+            UITypeName = uiTypeName;
+        }
+
+        public MockPackage Owner { get; }
+        public int ID { get; }
+        public string Name { get; }
+        public string UITypeName { get; }
+    }
+
+    public sealed class MockTaskUi
+    {
+        private MockTaskHost? taskHost;
+        private IServiceProvider? serviceProvider;
+
+        public void Initialize(object taskHostObj, IServiceProvider sp)
+        {
+            MockUiControlBoard.LastApartmentState = Thread.CurrentThread.GetApartmentState();
+            taskHost = (MockTaskHost)taskHostObj;
+            MockUiControlBoard.LastEditedTaskId = taskHost.ID;
+            serviceProvider = sp;
+            MockUiControlBoard.LastServiceProviderChecked = ReferenceEquals(sp.GetService(typeof(IServiceProvider)), sp);
+        }
+
+        public ContainerControl GetView()
+        {
+            var form = new Form
+            {
+                Text = "Mock SSIS Task Editor",
+                ShowInTaskbar = false,
+                StartPosition = FormStartPosition.Manual,
+                Left = -32000,
+                Top = -32000,
+                Width = 220,
+                Height = 120
+            };
+
+            form.Shown += (_, _) =>
+            {
+                MockUiControlBoard.LastApartmentState = Thread.CurrentThread.GetApartmentState();
+                MockUiControlBoard.CapturedDialogHandle = form.Handle;
+                if (MockUiControlBoard.NextMode == MockUiMode.AutoOk)
+                {
+                    if (taskHost is not null)
+                        taskHost.Owner.RawXml = $"<DTS:Executable><Task sql=\"{MockUiControlBoard.NextUpdatedSql}\" /></DTS:Executable>";
+                    form.DialogResult = DialogResult.OK;
+                    form.Close();
+                }
+                else if (MockUiControlBoard.NextMode == MockUiMode.AutoCancel)
+                {
+                    if (taskHost is not null)
+                        taskHost.Owner.RawXml = "<DTS:Executable><Task sql=\"MUTATED_ON_CANCEL\" /></DTS:Executable>";
+                    form.DialogResult = DialogResult.Cancel;
+                    form.Close();
+                }
+                else
+                {
+                    MockUiControlBoard.DialogShown.Set();
+                    var closePoll = new System.Windows.Forms.Timer { Interval = 15 };
+                    closePoll.Tick += (_, _) =>
+                    {
+                        if (MockUiControlBoard.ReleaseDialog.IsSet)
+                        {
+                            closePoll.Stop();
+                            closePoll.Dispose();
+                            form.DialogResult = DialogResult.Cancel;
+                            form.Close();
+                        }
+                    };
+                    form.FormClosed += (_, _) =>
+                    {
+                        closePoll.Stop();
+                        closePoll.Dispose();
+                    };
+                    closePoll.Start();
+                }
+            };
+            return form;
+        }
+    }
+
+    public sealed class MockComponentUi
+    {
+        private MockComponentMetaData? component;
+
+        public void Initialize(object componentObj, IServiceProvider sp)
+        {
+            MockUiControlBoard.LastApartmentState = Thread.CurrentThread.GetApartmentState();
+            component = (MockComponentMetaData)componentObj;
+            MockUiControlBoard.LastEditedComponentId = component.ID;
+        }
+
+        public bool Edit(IWin32Window parentWindow, object? variables, object? connections)
+        {
+            MockUiControlBoard.LastApartmentState = Thread.CurrentThread.GetApartmentState();
+            if (MockUiControlBoard.NextComponentEditResult && component is not null)
+            {
+                component.Owner.RawXml = "<DTS:Executable><DataFlow ComponentEdited=\"true\" /></DTS:Executable>";
+                return true;
+            }
+            return false;
+        }
+    }
+}

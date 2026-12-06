@@ -1,0 +1,63 @@
+import GuidePage from '../GuidePage'
+import type { GuideProps } from '../HelpDocument'
+import { CommandRef, GestureRef, SettingRef } from '../References'
+import {
+  SsisAnalyzeTrioVisual,
+  SsisCleanGitTreeVisual,
+  SsisDeployPipelineVisual,
+  SsisReuseWalkthroughVisual,
+  SsisRunAndGanttVisual,
+  SsisSsdtCompatMatrix,
+  SsisToolboxAndSchemaVisual,
+  SsisTrustModeVisual,
+  SsisWorkflowRoadmap
+} from '../SsisGuideVisuals'
+
+export default function SsisStudioGuide({ documentId }: GuideProps) {
+  return <GuidePage id="ssis-studio" documentId={documentId} content={{
+    overview: <>
+      <SsisWorkflowRoadmap />
+      <p>Use the title bar’s Workspace Switcher or <CommandRef id="workspace.toggle" context="ssisStudio" /> to move between SQL Workbench and SSIS Studio at any time. Switching is lossless: live SQL Server and BigQuery connections, open query tabs, in-memory results, popped-out windows and SSISDB Operations stay active while hidden PixiJS canvases pause automatically.</p>
+      <p>Show or hide the Workspace Switcher with <SettingRef id="ssisStudio.enabled" />.</p>
+    </>,
+    projects: <>
+      <ul className="help-ssis-action-list">
+        <li><strong>Open an existing repo:</strong> Run <CommandRef id="ssisStudio.openSolution" context="workbench" /> for <code>.sln</code>, <code>.slnx</code> or <code>.dtproj</code> files, or <CommandRef id="ssisStudio.openStandalone" context="workbench" /> to inspect a single <code>.dtsx</code> package.</li>
+        <li><strong>Start fresh with Clean-Git defaults:</strong> Run <CommandRef id="ssisStudio.newProject" context="workbench" /> to create a solution or project, and <CommandRef id="ssisStudio.closeSolution" context="workbench" /> to return to the Start Page.</li>
+        <li><strong>Password-protected projects:</strong> 3DES-CBC and AES-256-CBC projects auto-unlock silently from the OS credential store or stay inline in a non-blocking Locked state. Manage saved passwords with <CommandRef id="ssisStudio.manageVault" context="workbench" />.</li>
+      </ul>
+      <SsisCleanGitTreeVisual />
+      <SsisTrustModeVisual />
+    </>,
+    design: <>
+      <p>Open any <code>.dtsx</code> package to author on hardware-accelerated PixiJS <strong>Control Flow</strong>, <strong>Data Flow</strong> and <strong>Event Handlers</strong> canvases. Double-click tasks, constraints or Data Flow transforms to open resizable, maximizable Calm Pro editors—including Execute SQL with Monaco T-SQL, live SQL Indexer IntelliSense and the live <strong>Expression Editor</strong> with Test Overrides.</p>
+      <SsisToolboxAndSchemaVisual />
+    </>,
+    reuse: <>
+      <ul className="help-ssis-action-list">
+        <li><strong>Linked Shared Scripts:</strong> Drag a shared script from the Toolbox’s <strong>Solution Library</strong> to insert linked by default, use <GestureRef id="ssisLibrary.insertCopy" /> to insert an independent copy, or run <CommandRef id="ssisCanvas.detachScriptToLocalCopy" context="ssisStudio" /> to fork a local copy later.</li>
+        <li><strong>Cross-Project Blueprints:</strong> Select tasks, containers or Data Flow transforms and run <CommandRef id="ssisCanvas.saveAsBlueprint" context="ssisStudio" /> to export a secret-stripped template. Drag from the Solution Library or run <CommandRef id="ssisCanvas.insertBlueprint" context="ssisStudio" /> to bind slots and expand into pure standard <code>.dtsx</code> XML.</li>
+      </ul>
+      <SsisReuseWalkthroughVisual />
+    </>,
+    run: <>
+      <p>On Windows with a local SSIS runtime, run a full package, container or Ctrl+Click subset in memory via <code>Varia.SsisHost</code> with <strong>Pause at Start</strong> PID attachment. Right-click a Data Flow path and choose <CommandRef id="ssisCanvas.attachDataViewer" context="ssisStudio" /> to inspect live bounded rows in <code>GridView</code> with <CommandRef id="ssisDataViewer.find" context="ssisDataViewer" />, Pause/Next Buffer stepping, Transpose and CSV/TSV/JSON export.</p>
+      <SsisRunAndGanttVisual />
+    </>,
+    analyze: <>
+      <ul className="help-ssis-action-list">
+        <li><strong>Solution-Wide Search &amp; Impact:</strong> Run <CommandRef id="ssis.findInSolution" context="ssisStudio" /> to search SQL, expressions, variables, parameters, connections and C# across the solution, <CommandRef id="ssis.findAllReferences" context="ssisStudio" /> to trace symbol usages, or <CommandRef id="workbench.search" context="ssisStudio" /> for Quick Search hits with sensitive values redacted.</li>
+        <li><strong>Semantic Git &amp; PR Diff:</strong> Run <CommandRef id="ssisStudio.compareGitDiff" context="ssisStudio" /> to compare Working Tree, Branch vs. Branch, remote-verified GitHub/GHE PR links or offline Local Files without raw XML noise.</li>
+      </ul>
+      <SsisAnalyzeTrioVisual />
+    </>,
+    deploy: <>
+      <p>Open <strong>Build &amp; Deploy</strong> to build a deterministic <code>.ispac</code> or Package Deployment export cleanly into <code>bin/</code>, review a redacted <strong>Pre-Deploy Diff</strong> against live <code>SSISDB</code>, stream straight to <code>SSISDB.catalog.deploy_project</code>, or unpack an existing server project with <strong>Import from SSISDB / .ispac</strong>.</p>
+      <SsisDeployPipelineVisual />
+    </>,
+    'ssdt-compat': <>
+      <p>Mixed teams can adopt SSIS Studio incrementally alongside Visual Studio SSDT and existing CI/CD pipelines. Filter the matrix below to check exact round-trip behavior for every file type, script tier and platform boundary.</p>
+      <SsisSsdtCompatMatrix />
+    </>
+  }} />
+}

@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<DTS:ConnectionManager xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+  DTS:ObjectName="WarehouseDb"
+  DTS:DTSID="{3DA705A8-B73B-468D-9254-8EFD96D8FEB3}"
+  DTS:CreationName="OLEDB">
+  <DTS:ObjectData>
+    <DTS:ConnectionManager
+      DTS:ConnectRetryCount="1"
+      DTS:ConnectRetryInterval="5"
+      DTS:ConnectionString="Data Source=dw-sql.example.invalid;User ID=dw_etl;Initial Catalog=Warehouse;Provider=MSOLEDBSQL.1;Persist Security Info=True;">
+      <DTS:Password
+        DTS:Name="Password"
+        Sensitive="1"
+        p4:Salt="S6Q3VfvB4w=="
+        p4:IV="GC2XIJg/aO8=" xmlns:p4="www.microsoft.com/SqlServer/SSIS">f7mwap3izOzDDmTI9fG+UhoF5hgdSoYVaJGV27c2knpjABwhUpylSKapKvpGqae3b8/5NN1EKQBV5dpC/RhmhZC2AAUf/kmrHtk0o8KkZE4aCagIfM5KWfslW9iZBze0wmFL+FFPVOrD3RRHPK53TJIEtwLN7r3CmOLU8DMotZeRECPJTIKR+w==</DTS:Password>
+    </DTS:ConnectionManager>
+  </DTS:ObjectData>
+</DTS:ConnectionManager>
