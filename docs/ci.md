@@ -25,10 +25,10 @@ the Measurements below with the new baseline.
     missing SQL configuration fails loudly instead of silently skipping live slices; the pinned BigQuery emulator is
     started only in the shard that owns `connections-smoke.mjs`) and three on Windows (`scripts/smoke-shards.mjs`, which
     splits `test:smoke` by each platform's times in its `suiteSeconds`). The other BigQuery suites (results, Explorer,
-    Job History) need no emulator: they run against loopback REST fakes on both platforms. macOS skips the smoke tests
-    until they cover its window chrome.
+    Job History) need no emulator: they run against loopback REST fakes on both platforms. macOS skips the PR smoke
+    shards to keep the 1-macOS-job-per-PR budget; a compact macOS UI smoke check runs inside macOS packaging (`package.yml`).
   - Nothing in CI contacts a real BigQuery project: the real-project checks are local and opt-in (docs/testing.md).
-  - The Linux benchmarks (floors enforced).
+  - The Linux benchmarks (`bench`, `bench:e2e -- --live`, `bench:grid -- --live`, and `bench:startup` under xvfb, with floors enforced).
 - **Report-only work stays off PRs.** Linux's 1024x768 repeats of the scripting and results suites (Windows runners'
   own display is 1024x768) run on main pushes; the Windows and macOS benchmarks run daily and by hand
   (`bench-desktop.yml`).
@@ -37,11 +37,18 @@ the Measurements below with the new baseline.
   tags. GitHub reads only a pull request's first 3,000 changed files for `paths`, so a larger pull request may skip
   Release builds: run them by hand then. The Windows package also publishes the update helper (NativeAOT), builds the
   archive installed copies stage from, and its installer smoke stages and swaps that archive into the installation it
-  made. Every workflow a pull request triggers cancels its superseded runs.
+  made. Linux packaging builds both `AppImage` and `.deb`, inspects the `.deb` (`scripts/deb-check.mjs`), installs and
+  smoke-tests it sandboxed under Ubuntu 24.04's `userns` restriction with `/etc/apparmor.d/varia-sql-manager`, and
+  verifies clean removal. macOS packaging also runs a compact UI smoke check (`scripts/macos-ui-smoke.mjs`) verifying
+  `Menu.getApplicationMenu()`, `Meta` shortcuts (New Query, Command Palette), and a fake-backend query/grid render
+  without adding another macOS job to PRs. Every workflow a pull request triggers cancels its superseded runs.
 - `sql-matrix.yml` (weekly on main and by hand) repeats the .NET checks (with SQL Server Agent enabled) against SQL Server 2017, 2019, 2022 and 2025.
 - `agent-service.yml` (held by `tests/agent-service-workflow.test.ts`) installs SQL Server 2022 Developer as the named
-  instance `VARIA` on a Windows runner and runs the `Agent` and `AgentService` live suites, which stop, start and restart
-  its real SQL Server Agent through the Service Control Manager (docs/sql-server-agent.md). It runs on pull requests that
+  instance `VARIA` on a Windows runner, runs the `Agent` and `AgentService` live suites (which stop, start and restart
+  its real SQL Server Agent through the Service Control Manager; docs/sql-server-agent.md), and piggybacks `npm run
+  build:smoke` plus a targeted Windows live-SQL Electron smoke slice (`backend-smoke.mjs`, `connections-smoke.mjs`,
+  `results-smoke.mjs` with Windows Integrated authentication and `VARIA_REQUIRE_LIVE_SQL=1`) without adding PR shard
+  bloat to `ci.yml`. It runs on pull requests that
   change its `paths` (the Agent backend, the job verbs, the actions dispatch, the backend's packages, its live checks and their grouping, the workflow), daily on main, and by hand, kept
   out of `ci.yml` so every other pull request's validation is unchanged. It is not a required check: a pull request on
   which it ran merges only when it is green. The install retries Chocolatey up to four times with backoff, since the

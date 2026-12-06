@@ -12,7 +12,8 @@ const maxEntries = 200
 /** Decoded ciphertext; a 1,024-character password encrypts to far less on every platform. */
 export const maxCipherBytes = 8192
 const entrySchema = z.object({
-  profileId: z.uuid(), revision: z.uuid().optional(), binding: z.string().regex(/^[0-9a-f]{64}$/), cipher: z.base64().max(Math.ceil(maxCipherBytes / 3) * 4), savedAt: z.iso.datetime()
+  profileId: z.uuid(), revision: z.uuid().optional(), binding: z.string().regex(/^[0-9a-f]{64}$/), cipher: z.base64().max(Math.ceil(maxCipherBytes / 3) * 4), savedAt: z.iso.datetime(),
+  rejected: z.literal(true).optional()
 }).strict()
 const fileSchema = z.object({ version: z.literal(1), entries: z.array(entrySchema).max(maxEntries) }).strict()
   .refine(value => new Set(value.entries.map(entry => entry.profileId)).size === value.entries.length, 'Duplicate saved password IDs.')
@@ -69,7 +70,7 @@ export class SavedPasswordStore {
     return { file: { version: 1, entries: [] }, exists: false, warning: savedPasswordMessages.invalid }
   }
   /** Runs `update` on the file in order with every other change, and writes it only when `update` changed something. */
-  private change<T>(update: (entries: Entry[]) => Promise<{ entries: Entry[]; value: T }> | { entries: Entry[]; value: T }): Promise<{ ids: string[]; value: T; warning?: string }> {
+  private change<T>(update: (entries: Entry[]) => Promise<{ entries: Entry[]; value: T }> | { entries: Entry[]; value: T }): Promise<{ ids: string[]; rejectedIds: string[]; value: T; warning?: string }> {
     const next = this.writes.then(async () => {
       const { file, exists, warning } = await this.read()
       const before = JSON.stringify(file.entries)
@@ -78,7 +79,7 @@ export class SavedPasswordStore {
       if (JSON.stringify(after.entries) !== before && (exists || after.entries.length)) {
         await writeJsonAtomic(this.path, after, fileLimit, 'Too many saved passwords.', { mode: 0o600 })
       }
-      return { ids: after.entries.map(entry => entry.profileId), value, ...(warning ? { warning } : {}) }
+      return { ids: after.entries.map(entry => entry.profileId), rejectedIds: after.entries.filter(entry => entry.rejected).map(entry => entry.profileId), value, ...(warning ? { warning } : {}) }
     })
     this.writes = next.catch(() => {})
     return next
@@ -86,11 +87,11 @@ export class SavedPasswordStore {
   private async available(): Promise<boolean> { return (await this.cipher.state()).available }
   /** An explicit Forget must report unavailable storage rather than claim ciphertext was removed. Main only. */
   async storageAvailable(): Promise<boolean> { return this.available() }
-  /** The ids of the entries with a remembered password. Never decrypts. */
-  async load(): Promise<{ ids: string[]; warning?: string }> {
+  /** The ids of the entries with a remembered password (and any whose saved revision was rejected). Never decrypts. */
+  async load(): Promise<{ ids: string[]; rejectedIds?: string[]; warning?: string }> {
     if (!await this.available()) return { ids: [] }
-    const { ids, warning } = await this.change(entries => ({ entries, value: undefined }))
-    return { ids, ...(warning ? { warning } : {}) }
+    const { ids, rejectedIds, warning } = await this.change(entries => ({ entries, value: undefined }))
+    return { ids, ...(rejectedIds.length ? { rejectedIds } : {}), ...(warning ? { warning } : {}) }
   }
   /**
    * Remembers `options.password` for the entry `profileId`, replacing what it had, and in every other entry with the
@@ -124,9 +125,21 @@ export class SavedPasswordStore {
     }
     try { cipher = unchanged ? Buffer.from(previous!.cipher, 'base64') : await this.cipher.encrypt(seal(options, password, revision)) } catch { throw new Error(savedPasswordMessages.notSaved) }
     if (cipher.length > maxCipherBytes) throw new Error(savedPasswordMessages.notSaved)
-    const entry: Entry = { profileId: z.uuid().parse(profileId), revision, binding, cipher: cipher.toString('base64'), savedAt: new Date().toISOString() }
+    const encodedCipher = cipher.toString('base64')
+    const parsedProfileId = z.uuid().parse(profileId)
     await this.change(entries => {
-      const others = entries.filter(item => item.profileId !== profileId).map(item => item.binding === entry.binding ? { ...item, revision: entry.revision, cipher: entry.cipher, savedAt: entry.savedAt } : item)
+      // Compute preserved rejection atomically from live entries so a concurrent mark/clear during decrypt stays consistent.
+      const keepRejected = unchanged && entries.some(item => item.binding === binding && item.revision === revision && item.rejected === true)
+      const savedAt = new Date().toISOString()
+      const entry: Entry = {
+        profileId: parsedProfileId, revision, binding, cipher: encodedCipher, savedAt,
+        ...(keepRejected ? { rejected: true as const } : {})
+      }
+      const others = entries.filter(item => item.profileId !== profileId).map(item => {
+        if (item.binding !== entry.binding) return item
+        const { rejected: _rejected, ...rest } = item
+        return { ...rest, revision: entry.revision, cipher: entry.cipher, savedAt: entry.savedAt, ...(keepRejected ? { rejected: true as const } : {}) }
+      })
       if (others.length >= maxEntries) throw new Error(savedPasswordMessages.notSaved)
       return { entries: [...others, entry], value: undefined }
     })
@@ -186,21 +199,73 @@ export class SavedPasswordStore {
     const binding = bindingHash(options)
     await this.change(entries => ({ entries: entries.filter(item => item.binding !== binding || item.revision !== reference.revision), value: undefined }))
   }
+  /** Persists a nonsecret rejection flag on the exact saved revision while keeping its ciphertext intact. */
+  async markRejected(reference: ConnectionCredentialReference, options: Omit<ConnectionOptions, 'password'>): Promise<boolean> {
+    if (!canRememberPassword(options.authentication) || !await this.available()) return false
+    const binding = bindingHash(options)
+    const { value } = await this.change(entries => {
+      let matched = false
+      const next = entries.map(item => {
+        if (item.binding !== binding || item.revision !== reference.revision) return item
+        matched = true
+        return item.rejected ? item : { ...item, rejected: true as const }
+      })
+      return { entries: next, value: matched }
+    })
+    return value
+  }
+  /** Clears a persisted rejection flag on the exact saved revision after fresh authentication proof. */
+  async clearRejected(reference: ConnectionCredentialReference, options: Omit<ConnectionOptions, 'password'>): Promise<boolean> {
+    if (!canRememberPassword(options.authentication) || !await this.available()) return false
+    const binding = bindingHash(options)
+    const { value } = await this.change(entries => {
+      let matched = false
+      const next = entries.map(item => {
+        if (item.binding !== binding || item.revision !== reference.revision) return item
+        matched = true
+        if (!item.rejected) return item
+        const { rejected: _rejected, ...rest } = item
+        return rest
+      })
+      return { entries: next, value: matched }
+    })
+    return value
+  }
+  /** Whether the exact saved revision carries a persisted rejection flag. Never decrypts. */
+  async isRejected(reference: ConnectionCredentialReference, options: Omit<ConnectionOptions, 'password'>): Promise<boolean> {
+    if (!canRememberPassword(options.authentication) || !await this.available()) return false
+    const binding = bindingHash(options)
+    const { value } = await this.change(entries => ({
+      entries,
+      value: entries.some(item => item.profileId === reference.profileId && item.binding === binding && item.revision === reference.revision && item.rejected === true)
+    }))
+    return value
+  }
+  /** Whether any saved entry for these credentials carries a persisted rejection flag. Never decrypts. */
+  async isBindingRejected(options: Omit<ConnectionOptions, 'password'>): Promise<boolean> {
+    if (!canRememberPassword(options.authentication) || !await this.available()) return false
+    const binding = bindingHash(options)
+    const { value } = await this.change(entries => ({
+      entries,
+      value: entries.some(item => item.binding === binding && item.rejected === true)
+    }))
+    return value
+  }
   /**
    * Drops the passwords whose entry is gone (removed, or pruned from history), whose entry now points elsewhere (Save
    * changes moved its server or login), or whose authentication cannot remember one; it sweeps orphans a crash left
    * between the two files' writes too. Never decrypts. Pass a loader so the library is read in turn with this store's
    * writes: a library read earlier could miss an entry whose password was saved since, and drop it.
    */
-  async reconcile(source: LibrarySource): Promise<{ ids: string[]; warning?: string }> {
+  async reconcile(source: LibrarySource): Promise<{ ids: string[]; rejectedIds?: string[]; warning?: string }> {
     if (!await this.available()) return { ids: [] }
-    const { ids, warning } = await this.change(async entries => {
+    const { ids, rejectedIds, warning } = await this.change(async entries => {
       const library = typeof source === 'function' ? await source() : source
       // An unreadable library is not an empty one: its entries' passwords stay for when the user restores the file.
       if (!library) return { entries, value: undefined }
       const bindings = new Map(library.profiles.filter(profile => canRememberPassword(profile.options.authentication)).map(profile => [profile.id, bindingHash(profile.options)]))
       return { entries: entries.filter(item => bindings.get(item.profileId) === item.binding), value: undefined }
     })
-    return { ids, ...(warning ? { warning } : {}) }
+    return { ids, ...(rejectedIds.length ? { rejectedIds } : {}), ...(warning ? { warning } : {}) }
   }
 }

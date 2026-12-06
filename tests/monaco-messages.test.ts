@@ -1,0 +1,985 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import type { BigQueryJobSummary, MessageEntry } from '../src/shared/contracts'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import { focusFacts } from '../src/renderer/src/core/contextkeys'
+import { MenuTargetService, outputTarget } from '../src/renderer/src/menus/targets'
+import MessagesView from '../src/renderer/src/results/MessagesView'
+import OutputPane from '../src/renderer/src/results/OutputPane'
+import { buildMessagesDocument, findErrorSpanAtLine, visibleErrorSpansWithLine } from '../src/renderer/src/results/messages-document'
+import { messagesEditorOf } from '../src/renderer/src/results/messages-editor-registry'
+import { summaryOf } from './fixtures/results'
+import { workbenchFixture } from './fixtures/workbench'
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const cleanups = new Set<() => void>()
+afterEach(() => {
+  for (const cleanup of [...cleanups].reverse()) cleanup()
+  cleanups.clear()
+  document.body.replaceChildren()
+})
+
+interface FakeModel {
+  id: number
+  value: string
+  disposed: boolean
+  setValueCalls: number
+  applyEditsCalls: number
+  getValue(): string
+  getValueLength(): number
+  getLineCount(): number
+  getLineMaxColumn(lineNumber: number): number
+  getFullModelRange(): { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number }
+  getValueInRange(range: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number }): string
+  setValue(next: string): void
+  applyEdits(edits: { range: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number }; text: string }[]): void
+  isDisposed(): boolean
+  dispose(): void
+}
+
+interface FakeDecoration {
+  readonly range: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number }
+  readonly options: { inlineClassName?: string; linesDecorationsClassName?: string; overviewRuler?: { color: string; position: number } }
+}
+
+interface FakeContentWidget {
+  getId(): string
+  getDomNode(): HTMLElement
+  getPosition(): { position: { lineNumber: number; column: number }; preference: number[] } | null
+}
+
+function createFakeMonaco() {
+  let nextModelId = 1
+  let nextEditorId = 1
+  const models: FakeModel[] = []
+  const editors: FakeEditor[] = []
+
+  class FakeEditor {
+    readonly id = `fake-editor-${nextEditorId++}`
+    readonly domNode: HTMLDivElement
+    readonly widgetsContainer: HTMLDivElement
+    model: FakeModel | null = null
+    selection: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number; isEmpty(): boolean } | null = null
+    decorations: FakeDecoration[] = []
+    widgets = new Map<string, FakeContentWidget>()
+    visibleRanges = [{ startLineNumber: 1, endLineNumber: 40 }]
+    scrollTop = 0
+    scrollHeight = 800
+    revealedLines: number[] = []
+    focused = false
+    disposed = false
+    lastOptions: Record<string, unknown> = {}
+    private readonly scrollListeners = new Set<(event: { scrollTop: number; scrollHeight: number }) => void>()
+    private readonly layoutListeners = new Set<() => void>()
+    private readonly modelListeners = new Set<() => void>()
+    private readonly mouseDownListeners = new Set<(event: unknown) => void>()
+
+    constructor(container: HTMLElement, options: Record<string, unknown>) {
+      this.lastOptions = { ...options }
+      this.domNode = container.ownerDocument.createElement('div')
+      this.domNode.className = 'monaco-editor'
+      this.widgetsContainer = container.ownerDocument.createElement('div')
+      this.widgetsContainer.className = 'contentWidgets'
+      this.domNode.appendChild(this.widgetsContainer)
+      container.appendChild(this.domNode)
+    }
+
+    getId() { return this.id }
+    getDomNode() { return this.domNode }
+    getModel() { return this.model }
+    setModel(model: FakeModel | null) {
+      this.model = model
+      for (const listener of this.modelListeners) listener()
+    }
+    updateOptions(options: Record<string, unknown>) { Object.assign(this.lastOptions, options) }
+    layoutCalls = 0
+    layoutWidgetCalls = 0
+    viewportColumn = 96
+    scrolledPos: { top: number; left: number; height: number } | null = { top: 0, left: 200, height: 19 }
+    lineTops: Record<number, number> = {}
+    layout() { this.layoutCalls++ }
+    focus() { this.focused = true }
+    getLayoutInfo() { return { height: 240, width: 800, contentLeft: 14, contentWidth: 786, verticalScrollbarWidth: 10, viewportColumn: this.viewportColumn } }
+    getScrolledVisiblePosition() { return this.scrolledPos }
+    getScrollTop() { return this.scrollTop }
+    getTopForLineNumber(line: number) { return this.lineTops[line] ?? (line - 1) * 19 }
+    getScrollHeight() { return this.scrollHeight }
+    setScrollTop(value: number) { this.scrollTop = value }
+    revealLineNearTop(line: number) { this.revealedLines.push(line) }
+    getVisibleRanges() { return this.visibleRanges }
+    getSelection() { return this.selection }
+    setSelection(range: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number }) {
+      this.selection = {
+        ...range,
+        isEmpty: () => range.startLineNumber === range.endLineNumber && range.startColumn === range.endColumn
+      }
+    }
+    createContextKey() { return { set() {}, reset() {}, get() { return true } } }
+    getContribution() { return { dispose() {} } }
+    createDecorationsCollection(initial: FakeDecoration[] = []) {
+      this.decorations = [...initial]
+      return {
+        set: (next: FakeDecoration[]) => { this.decorations = [...next] },
+        clear: () => { this.decorations = [] }
+      }
+    }
+    addContentWidget(widget: FakeContentWidget) {
+      this.widgets.set(widget.getId(), widget)
+      this.widgetsContainer.appendChild(widget.getDomNode())
+    }
+    layoutContentWidget(widget: FakeContentWidget) {
+      this.layoutWidgetCalls++
+      widget.getPosition()
+    }
+    removeContentWidget(widget: FakeContentWidget) {
+      this.widgets.delete(widget.getId())
+      widget.getDomNode().remove()
+    }
+    onDidChangeModel(listener: () => void) {
+      this.modelListeners.add(listener)
+      return { dispose: () => { this.modelListeners.delete(listener) } }
+    }
+    onDidScrollChange(listener: (event: { scrollTop: number; scrollHeight: number }) => void) {
+      this.scrollListeners.add(listener)
+      return { dispose: () => { this.scrollListeners.delete(listener) } }
+    }
+    onDidLayoutChange(listener: () => void) {
+      this.layoutListeners.add(listener)
+      return { dispose: () => { this.layoutListeners.delete(listener) } }
+    }
+    onMouseDown(listener: (event: unknown) => void) {
+      this.mouseDownListeners.add(listener)
+      return { dispose: () => { this.mouseDownListeners.delete(listener) } }
+    }
+    emitLayout() {
+      for (const listener of this.layoutListeners) listener()
+    }
+    emitScroll(startLine: number, endLine: number, scrollTop = 200) {
+      this.visibleRanges = [{ startLineNumber: startLine, endLineNumber: endLine }]
+      this.scrollTop = scrollTop
+      for (const listener of this.scrollListeners) listener({ scrollTop, scrollHeight: this.scrollHeight })
+    }
+    emitDoubleClick(lineNumber: number, target?: EventTarget) {
+      const browserEvent = new MouseEvent('mousedown', { button: 0, detail: 2, bubbles: true })
+      if (target) Object.defineProperty(browserEvent, 'target', { value: target })
+      for (const listener of this.mouseDownListeners) {
+        listener({
+          event: { leftButton: true, detail: 2, browserEvent },
+          target: { position: { lineNumber, column: 1 } }
+        })
+      }
+    }
+    dispose() {
+      this.disposed = true
+      this.domNode.remove()
+    }
+  }
+
+  function makeModel(initial: string): FakeModel {
+    const model: FakeModel = {
+      id: nextModelId++,
+      value: initial,
+      disposed: false,
+      setValueCalls: 0,
+      applyEditsCalls: 0,
+      getValue() { return this.value },
+      getValueLength() { return this.value.length },
+      getLineCount() { return this.value === '' ? 1 : this.value.split('\n').length },
+      getLineMaxColumn(lineNumber: number) {
+        const lines = this.value.split('\n')
+        return (lines[lineNumber - 1]?.length ?? 0) + 1
+      },
+      getFullModelRange() {
+        const lines = this.value.split('\n')
+        return { startLineNumber: 1, startColumn: 1, endLineNumber: lines.length, endColumn: (lines.at(-1)?.length ?? 0) + 1 }
+      },
+      getValueInRange(range) {
+        const lines = this.value.split('\n')
+        if (range.startLineNumber === range.endLineNumber) {
+          return (lines[range.startLineNumber - 1] ?? '').slice(range.startColumn - 1, range.endColumn - 1)
+        }
+        const slice = lines.slice(range.startLineNumber - 1, range.endLineNumber)
+        slice[0] = slice[0].slice(range.startColumn - 1)
+        slice[slice.length - 1] = slice[slice.length - 1].slice(0, range.endColumn - 1)
+        return slice.join('\n')
+      },
+      setValue(next: string) {
+        this.value = next
+        this.setValueCalls++
+      },
+      applyEdits(edits) {
+        for (const edit of edits) this.value += edit.text
+        this.applyEditsCalls++
+      },
+      isDisposed() { return this.disposed },
+      dispose() { this.disposed = true }
+    }
+    models.push(model)
+    return model
+  }
+
+  const monaco = {
+    editor: {
+      create(container: HTMLElement, options: Record<string, unknown>) {
+        const instance = new FakeEditor(container, options)
+        editors.push(instance)
+        return instance
+      },
+      createModel(value: string) {
+        return makeModel(value)
+      },
+      registerCommand: vi.fn(() => ({ dispose: vi.fn() })),
+      addKeybindingRules: vi.fn(() => ({ dispose: vi.fn() }))
+    }
+  }
+
+  return { monaco, models, editors }
+}
+
+describe('messages-document builder and indexing', () => {
+  it('builds line spans for 20,000 messages, normalizes CRLF, tracks error spans, and finds lines in O(log E)', () => {
+    const entries: { entry: MessageEntry; originalIndex: number }[] = Array.from({ length: 20_000 }, (_, i) => ({
+      originalIndex: i,
+      entry: i === 5_000
+        ? { text: 'Msg 8134, Level 16, State 1, Line 12\r\nDivide by zero error encountered.', kind: 'error', line: 12 }
+        : i === 19_999
+          ? { text: 'Messages were truncated by the display limit; later statistics or PRINT output may be omitted.', kind: 'info' }
+          : { text: `Message ${i + 1}`, kind: 'print' }
+    }))
+    const doc = buildMessagesDocument(entries, ['', 'Completion time: 2026-12-06T00:00:00.0000000+00:00'])
+    expect(doc.spans).toHaveLength(20_000)
+    expect(doc.errorSpans).toHaveLength(1)
+    expect(doc.firstErrorLine).toBe(5_001)
+    expect(doc.lineCount).toBe(20_003) // 19,999 single-line + 1 two-line error + 2 tail lines
+    expect(doc.text).not.toContain('\r')
+    expect(findErrorSpanAtLine(doc.errorSpans, 5_001)?.line).toBe(12)
+    expect(findErrorSpanAtLine(doc.errorSpans, 5_002)?.originalIndex).toBe(5_000)
+    expect(findErrorSpanAtLine(doc.errorSpans, 5_003)).toBeUndefined()
+    expect(doc.spans[19_999].isTruncationNotice).toBe(true)
+
+    const visible = visibleErrorSpansWithLine(doc.errorSpans, [{ startLineNumber: 5_000, endLineNumber: 5_030 }])
+    expect(visible.map(span => span.originalIndex)).toEqual([5_000])
+    expect(visibleErrorSpansWithLine(doc.errorSpans, [{ startLineNumber: 1, endLineNumber: 40 }])).toEqual([])
+  })
+
+  it('tracks multi-server target prefix lengths for target label decoration', () => {
+    const labels = new Map([['east', 'prod-east']])
+    const doc = buildMessagesDocument(
+      [{ originalIndex: 3, entry: { text: '(2 rows affected)', kind: 'info', targetKey: 'east' } }],
+      [],
+      labels
+    )
+    expect(doc.text).toBe('[prod-east] (2 rows affected)')
+    expect(doc.spans[0].targetPrefixLength).toBe('[prod-east] '.length)
+    expect(doc.spans[0].originalIndex).toBe(3)
+  })
+})
+
+describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and BigQueryJobCard', () => {
+  function setupMonacoWorkbench() {
+    const f = workbenchFixture()
+    cleanups.add(f.dispose)
+    const fake = createFakeMonaco()
+    const workbench = { ...f, monaco: fake.monaco } as unknown as Workbench
+    return { f, fake, workbench }
+  }
+
+  it('renders large message logs in Monaco, applies red error decorations, supports incremental streaming appends, and virtualizes Go to line', () => {
+    const { f, fake, workbench } = setupMonacoWorkbench()
+    document.documentElement.style.setProperty('--varia-errorForeground', 'rgb(220, 60, 60)')
+    cleanups.add(() => document.documentElement.style.removeProperty('--varia-errorForeground'))
+    const doc = f.documents.create('flood.sql', 'SELECT 1;\nSELECT 1/0;\nSELECT 2;', 'master')
+    const execute = vi.spyOn(f.commands, 'execute').mockResolvedValue(true)
+    const sourceLine = vi.spyOn(f.queries, 'sourceLine').mockImplementation((_tabId, _qid, line) => (line === 2 ? 2 : undefined))
+
+    f.results.begin(doc.id, 'q-stream')
+    // Stream batch 1 (3 messages including a located error on line 2).
+    const initial: MessageEntry[] = [
+      { text: 'Batch 1 started', kind: 'print' },
+      { text: 'Msg 8134, Level 16, State 1, Line 2\nDivide by zero error encountered.', kind: 'error', line: 2 },
+      { text: 'Off-screen filler', kind: 'info' }
+    ]
+    const tab1 = { ...f.results.getSnapshot()[doc.id], messages: initial }
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const root: Root = createRoot(host)
+    cleanups.add(() => { act(() => root.unmount()); host.remove() })
+
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: doc.id, tab: tab1 })
+      }))
+    })
+
+    expect(fake.editors).toHaveLength(1)
+    expect(fake.models).toHaveLength(1)
+    const editor = fake.editors[0]
+    const model = fake.models[0]
+    expect(editor.lastOptions).toMatchObject({ readOnly: true, lineNumbers: 'off', wordWrap: 'on', contextmenu: false })
+    expect(model.getValue()).toBe('Batch 1 started\nMsg 8134, Level 16, State 1, Line 2\nDivide by zero error encountered.\nOff-screen filler')
+
+    // Red error decoration covers both lines of the error with gutter accent & overview ruler marker,
+    // plus an after injected-text spacer so word-wrap reserves space for the Go to line widget without polluting copy.
+    const errorDeco = editor.decorations.find(d => d.options.inlineClassName === 'messages-error-text')
+    expect(errorDeco).toBeDefined()
+    expect(errorDeco!.range).toMatchObject({ startLineNumber: 2, endLineNumber: 3 })
+    expect(errorDeco!.options.linesDecorationsClassName).toBe('messages-error-gutter')
+    expect(errorDeco!.options.overviewRuler?.position).toBe(4)
+    // Short error lines (35 chars in a 96-col viewport) emit no after spacer so rendered DOM text stays exact.
+    expect(editor.decorations.find(d => (d.options as { after?: { inlineClassName?: string } }).after?.inlineClassName === 'messages-link-spacer')).toBeUndefined()
+    // Narrowing the viewport so the error line approaches the right edge injects the non-breaking-space wrap spacer dynamically.
+    editor.viewportColumn = 44
+    act(() => { editor.emitLayout() })
+    const spacerDeco = editor.decorations.find(d => (d.options as { after?: { inlineClassName?: string } }).after?.inlineClassName === 'messages-link-spacer')
+    expect(spacerDeco).toBeDefined()
+    expect(spacerDeco!.range).toMatchObject({ startLineNumber: 2, endLineNumber: 2 })
+    expect((spacerDeco!.options as { after?: { content?: string } }).after?.content).toMatch(/^ \u00A0+$/)
+    editor.viewportColumn = 96
+    act(() => { editor.emitLayout() })
+    expect(editor.decorations.find(d => (d.options as { after?: { inlineClassName?: string } }).after?.inlineClassName === 'messages-link-spacer')).toBeUndefined()
+    expect(editor.layoutWidgetCalls).toBeGreaterThan(0)
+    const activeWidget = [...editor.widgets.values()][0]
+    expect(activeWidget.getPosition()?.preference).toEqual([0])
+    // When an error line ends near the right edge WITHOUT a wrapped blank visual line below it, getPosition stays inline (EXACT = 0) so it never floats over line N+1.
+    editor.scrollTop = 0
+    editor.scrolledPos = { top: 19, left: 760, height: 19 }
+    editor.lineTops = { 2: 19, 3: 38 }
+    expect(activeWidget.getPosition()?.preference).toEqual([0])
+    expect(activeWidget.getDomNode().dataset.wrapped).toBeUndefined()
+    // When Monaco actually wrapped the spacer onto a blank visual line inside line 2 (line 3 starts at 57, not 38), getPosition moves to BELOW = 2 cleanly.
+    editor.lineTops = { 2: 19, 3: 57 }
+    expect(activeWidget.getPosition()?.preference).toEqual([2])
+    expect(activeWidget.getDomNode().dataset.wrapped).toBe('true')
+    editor.scrolledPos = { top: 19, left: 200, height: 19 }
+    expect(activeWidget.getPosition()?.preference).toEqual([0])
+    expect(activeWidget.getDomNode().dataset.wrapped).toBeUndefined()
+
+    // Go to line 2 button renders as an accessible portal widget and dispatches output.revealError cleanly.
+    const linkBtn = host.querySelector<HTMLButtonElement>('button.monaco-message-source-link')!
+    expect(linkBtn).not.toBeNull()
+    expect(linkBtn.textContent).toContain('Go to line 2')
+    expect(linkBtn.disabled).toBe(false)
+    act(() => { linkBtn.click() })
+    expect(execute).toHaveBeenCalledWith('output.revealError', { tabId: doc.id, message: { queryId: 'q-stream', index: 1, line: 2 } }, 'toolbar')
+
+    // Double-click on error body line (line 3) also triggers messages.revealError -> output.revealError.
+    execute.mockClear()
+    act(() => { editor.emitDoubleClick(3) })
+    expect(execute).toHaveBeenCalledWith('output.revealError', { tabId: doc.id, message: { queryId: 'q-stream', index: 1, line: 2 } }, 'toolbar')
+
+    // Streaming batch 2 (2,000 more lines) uses incremental applyEdits instead of rewriting the whole model via setValue.
+    const batch2: MessageEntry[] = [
+      ...initial,
+      ...Array.from({ length: 2_000 }, (_, i) => ({ text: `Streamed ${i + 1}`, kind: 'print' as const }))
+    ]
+    const tab2 = { ...tab1, messages: batch2 }
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: doc.id, tab: tab2 })
+      }))
+    })
+    expect(fake.models).toHaveLength(1)
+    expect(model.applyEditsCalls).toBe(1)
+    expect(model.setValueCalls).toBe(0)
+    expect(model.getLineCount()).toBe(2_004)
+
+    // Scrolling past line 100 virtualizes away the line-2 Go to line content widget.
+    act(() => { editor.emitScroll(100, 140) })
+    expect(editor.widgets.size).toBe(0)
+    expect(host.querySelector('button.monaco-message-source-link')).toBeNull()
+
+    // Scrolling back to line 1 brings the widget back; editing the query disables it live.
+    act(() => { editor.emitScroll(1, 40) })
+    expect(editor.widgets.size).toBe(1)
+    sourceLine.mockReturnValue(undefined)
+    act(() => {
+      f.documents.getModel(doc.id)!.applyEdits([{ range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 }, text: '-- edit\n' }])
+    })
+    expect(host.querySelector<HTMLButtonElement>('button.monaco-message-source-link')!.disabled).toBe(true)
+
+    // Last-line error: Monaco's scrollHeight includes padding.bottom (10px full), so non-wrapped last line stays EXACT while wrapped last line moves BELOW.
+    const lastLineTab = {
+      ...f.results.getSnapshot()[doc.id],
+      messages: [{ text: 'Final line error on line 2', kind: 'error' as const, line: 2 }]
+    }
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: doc.id, tab: lastLineTab })
+      }))
+    })
+    const lastWidget = [...editor.widgets.values()][0]
+    editor.scrollTop = 0
+    editor.scrolledPos = { top: 10, left: 760, height: 19 }
+    editor.scrollHeight = 10 + 19 + 10 // top padding + 1 line + 10px bottom padding (no wrapped line)
+    expect(lastWidget.getPosition()?.preference).toEqual([0])
+    editor.scrollHeight = 10 + 19 + 19 + 10 // top padding + 2 visual lines + 10px bottom padding (wrapped spacer line)
+    expect(lastWidget.getPosition()?.preference).toEqual([2])
+  })
+
+  it('wires Ctrl+A (output.selectAll), context-menu selectedText, and messagesFocus excluding Find widget', () => {
+    const { f, fake, workbench } = setupMonacoWorkbench()
+    const doc = f.documents.create('select.sql', 'SELECT 1', 'master')
+    f.results.begin(doc.id, 'q-sel')
+    void f.results.finish(doc.id, 'q-sel', {
+      summary: summaryOf([], { status: 'completed', messages: [{ text: 'Line one', kind: 'print' }, { text: 'Line two', kind: 'print' }] })
+    })
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const root: Root = createRoot(host)
+    cleanups.add(() => { act(() => root.unmount()); host.remove() })
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: doc.id, tab: f.results.getSnapshot()[doc.id] })
+      }))
+    })
+
+    const logEl = host.querySelector<HTMLElement>('[data-output-view="messages"]')!
+    const controller = messagesEditorOf(logEl)!
+    expect(controller).toBeDefined()
+    expect(controller.hasText()).toBe(true)
+    expect(controller.selectedText()).toBe('')
+
+    // Select All selects the full Monaco model range and focuses Monaco.
+    controller.selectAll()
+    expect(fake.editors[0].focused).toBe(true)
+    expect(controller.selectedText()).toContain('Line one\nLine two')
+    expect(controller.selectedText()).toContain('Completion time:')
+    expect(outputTarget(fake.editors[0].domNode)?.selectedText).toBe(controller.selectedText())
+
+    // messagesFocus is true inside Messages and false inside Monaco's Find widget so Ctrl+A selects the Find input.
+    const findWidget = document.createElement('div')
+    findWidget.className = 'find-widget'
+    const findInput = document.createElement('textarea')
+    findWidget.appendChild(findInput)
+    logEl.appendChild(findWidget)
+    expect(focusFacts(fake.editors[0].domNode, undefined).messagesFocus).toBe(true)
+    expect(focusFacts(findInput, undefined).messagesFocus).toBe(false)
+  })
+
+  it('disposes Monaco models cleanly on hide (Close Results / pane switch), re-execute, tab switch, and unmount', () => {
+    const { f, fake, workbench } = setupMonacoWorkbench()
+    const doc1 = f.documents.create('first.sql', 'SELECT 1', 'master')
+    const doc2 = f.documents.create('second.sql', 'SELECT 2', 'master')
+    f.results.begin(doc1.id, 'q1')
+    void f.results.finish(doc1.id, 'q1', { summary: summaryOf([], { messages: [{ text: 'Run 1', kind: 'print' }] }) })
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const root: Root = createRoot(host)
+    const render = (tabId: string, visible = true) => act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId, tab: f.results.getSnapshot()[tabId], visible })
+      }))
+    })
+
+    render(doc1.id, true)
+    expect(fake.models).toHaveLength(1)
+    expect(fake.models[0].disposed).toBe(false)
+
+    // Re-execute disposes the previous run's model and creates a fresh one.
+    f.results.begin(doc1.id, 'q2')
+    void f.results.finish(doc1.id, 'q2', { summary: summaryOf([], { messages: [{ text: 'Run 2', kind: 'print' }] }) })
+    render(doc1.id, true)
+    expect(fake.models).toHaveLength(2)
+    expect(fake.models[0].disposed).toBe(true)
+    expect(fake.models[1].disposed).toBe(false)
+    expect(fake.models[1].getValue()).toContain('Run 2')
+
+    // Hide (e.g., Close Results switching back to Results pane) disposes both the model and the editor immediately.
+    render(doc1.id, false)
+    expect(fake.models[1].disposed).toBe(true)
+    expect(fake.editors[0].disposed).toBe(true)
+
+    // Showing Messages again lazily recreates a fresh editor and model.
+    render(doc1.id, true)
+    expect(fake.editors).toHaveLength(2)
+    expect(fake.models).toHaveLength(3)
+    expect(fake.models[2].disposed).toBe(false)
+
+    // Switching tabs disposes the previous tab's model.
+    f.results.begin(doc2.id, 'q3')
+    void f.results.finish(doc2.id, 'q3', { summary: summaryOf([], { messages: [{ text: 'Tab 2', kind: 'print' }] }) })
+    render(doc2.id, true)
+    expect(fake.models[2].disposed).toBe(true)
+    expect(fake.models[3].disposed).toBe(false)
+
+    // Unmount (tab close) disposes both the active model and the Monaco editor instance.
+    act(() => { root.unmount() })
+    host.remove()
+    expect(fake.models[3].disposed).toBe(true)
+    expect(fake.editors[1].disposed).toBe(true)
+  })
+
+  it('docks BigQueryJobCard cleanly alongside the Monaco editor in full Messages and compact MessagesStrip', () => {
+    const { f, fake, workbench } = setupMonacoWorkbench()
+    const bqJob: BigQueryJobSummary = {
+      project: 'analytics-prod',
+      jobId: 'bquxjob_monaco_001',
+      location: 'US',
+      bytesProcessed: 12_582_912,
+      slotMs: 4_200,
+      destination: { project: 'analytics-prod', dataset: '_anon_temp', table: 'anon_result_99', temporary: true }
+    }
+    const doc = f.documents.create('bq.sql', 'SELECT 1', 'analytics')
+    f.results.begin(doc.id, 'q-bq')
+    void f.results.finish(doc.id, 'q-bq', {
+      summary: {
+        ...summaryOf([], { status: 'completed', messages: [{ text: '(42 rows affected)', kind: 'info' }] }),
+        job: bqJob
+      }
+    })
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const root: Root = createRoot(host)
+    cleanups.add(() => { act(() => root.unmount()); host.remove() })
+
+    // Full Messages tab: Monaco editor host + bottom-docked BigQueryJobCard.
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: doc.id, tab: f.results.getSnapshot()[doc.id] })
+      }))
+    })
+    const log = host.querySelector<HTMLElement>('[data-output-view="messages"]')!
+    expect(log.getAttribute('data-has-jobs')).toBe('true')
+    expect(log.querySelector('[data-messages-editor]')).not.toBeNull()
+    const dock = log.querySelector<HTMLElement>('.messages-job-dock')!
+    expect(dock).not.toBeNull()
+    expect(dock.hasAttribute('data-compact')).toBe(false)
+    expect(dock.querySelector('[data-bq-job-card]')).not.toBeNull()
+    expect(fake.models[0].getValue()).toContain('(42 rows affected)')
+    expect(fake.models[0].getValue()).not.toContain('bquxjob_monaco_001')
+
+    // Compact MessagesStrip (`firstError: true`): compact dock with inline job summary lines.
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: doc.id, tab: f.results.getSnapshot()[doc.id], firstError: true })
+      }))
+    })
+    const compactDock = log.querySelector<HTMLElement>('.messages-job-dock')!
+    expect(compactDock.hasAttribute('data-compact')).toBe(true)
+    expect(compactDock.textContent).toContain('Job ID: analytics-prod:US.bquxjob_monaco_001')
+
+    // Focus inside .messages-job-dock stays within messagesFocus (so Ctrl+A runs output.selectAll instead of selecting the entire Electron window),
+    // while right-click outputTarget inside the dock reads DOM selection AND MenuTargetService.targetFor does not steal focus to Monaco.
+    const dockTextEl = compactDock.querySelector('pre.msg')!
+    expect(focusFacts(dockTextEl, undefined).messagesFocus).toBe(true)
+    const targetService = new MenuTargetService()
+    const dockTextHit = targetService.targetFor(dockTextEl)
+    expect(dockTextHit?.target.kind).toBe('output')
+    expect(dockTextHit?.onFocus).toBeUndefined()
+    expect(dockTextHit?.focus).toBeUndefined()
+    const dockBtn = compactDock.querySelector<HTMLButtonElement>('button')!
+    const dockBtnHit = targetService.targetFor(dockBtn)
+    expect(dockBtnHit?.focus).toBe(dockBtn)
+    const editorHit = targetService.targetFor(fake.editors[0].domNode)
+    expect(editorHit?.onFocus).toBeTypeOf('function')
+    const controller = messagesEditorOf(log)!
+    controller.selectAll()
+    expect(controller.selectedText()).toContain('(42 rows affected)')
+    const range = document.createRange()
+    range.selectNodeContents(dockTextEl)
+    const domSel = document.getSelection()!
+    domSel.removeAllRanges()
+    domSel.addRange(range)
+    expect(outputTarget(dockTextEl)?.selectedText).toContain('Job ID: analytics-prod:US.bquxjob_monaco_001')
+    expect(outputTarget(fake.editors[0].domNode)?.selectedText).toContain('(42 rows affected)')
+    domSel.removeAllRanges()
+  })
+
+  it('falls back to setValue (not applyEdits) when multi-server targetLabels disambiguate mid-run with identical entry references', () => {
+    const { f, fake, workbench } = setupMonacoWorkbench()
+    const doc = f.documents.create('multi-label.sql', 'SELECT 1', 'master')
+    const entry1: MessageEntry = { text: 'Row batch 1', kind: 'print', targetKey: 'srv-a' }
+    const entry2: MessageEntry = { text: 'Row batch 2', kind: 'print', targetKey: 'srv-a' }
+    f.results.begin(doc.id, 'q-multi', undefined, {
+      multi: { mode: 'fireAndForget', targets: [{ targetKey: 'srv-a', connectionId: 'c1', provider: 'sqlserver', label: 'Server' }] }
+    })
+    const baseTab = f.results.getSnapshot()[doc.id]
+    const tabStep1 = {
+      ...baseTab,
+      messages: [entry1],
+      multi: { ...baseTab.multi!, targets: [{ ...baseTab.multi!.targets[0], label: 'Server' }] }
+    }
+    const tabStep2 = {
+      ...baseTab,
+      messages: [entry1, entry2],
+      // Same entry1 object reference, but label disambiguated mid-run: prefix changed!
+      multi: { ...baseTab.multi!, targets: [{ ...baseTab.multi!.targets[0], label: 'Server (prod)' }] }
+    }
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const root: Root = createRoot(host)
+    cleanups.add(() => { act(() => root.unmount()); host.remove() })
+
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: doc.id, tab: tabStep1 })
+      }))
+    })
+    expect(fake.models[0].getValue()).toBe('[Server] Row batch 1')
+
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: doc.id, tab: tabStep2 })
+      }))
+    })
+    expect(fake.models[0].applyEditsCalls).toBe(0)
+    expect(fake.models[0].setValueCalls).toBe(1)
+    expect(fake.models[0].getValue()).toBe('[Server (prod)] Row batch 1\n[Server (prod)] Row batch 2')
+  })
+
+  it('forwards pane visibility to MessagesStrip in OutputPane so hiding Results disposes its Monaco editor and model', () => {
+    const { f, fake, workbench } = setupMonacoWorkbench()
+    const doc = f.documents.create('strip-vis.sql', 'SELECT 1', 'master')
+    f.results.begin(doc.id, 'q-strip')
+    void f.results.finish(doc.id, 'q-strip', {
+      summary: summaryOf([], { status: 'completedWithErrors', messages: [{ text: 'Msg 50000, Level 16, State 1, Line 1\nStrip error.', kind: 'error', line: 1 }] })
+    })
+    // Ensure Results view has a closed/discarded or multi summary surface and strip is explicitly open.
+    f.results.setStrip(doc.id, true)
+    const tabWithResults = { ...f.results.getSnapshot()[doc.id], emptied: true as const, strip: true, stripChosen: true }
+    vi.spyOn(f.results, 'getSnapshot').mockReturnValue({ [doc.id]: tabWithResults })
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const root: Root = createRoot(host)
+    cleanups.add(() => { act(() => root.unmount()); host.remove() })
+
+    const emptyRetained = { entries: [] }
+    const emptyQueryPlans = {}
+    const paneWorkbench = {
+      ...workbench,
+      retainedPlans: { subscribe: () => () => {}, getSnapshot: () => emptyRetained },
+      queryPlans: { subscribe: () => () => {}, getSnapshot: () => emptyQueryPlans }
+    } as unknown as Workbench
+    f.panes.set({ ...f.panes.getSnapshot(), results: true })
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: paneWorkbench,
+        children: createElement(OutputPane, { pane: 'results', tabId: doc.id, query: true, connected: true })
+      }))
+    })
+    expect(fake.editors).toHaveLength(1)
+    expect(fake.models).toHaveLength(1)
+    expect(fake.editors[0].disposed).toBe(false)
+    expect(fake.models[0].disposed).toBe(false)
+
+    // Switching away from Results hides pane='results' -> MessagesStrip disposes its Monaco editor and model immediately.
+    act(() => { f.panes.set({ ...f.panes.getSnapshot(), results: false }) })
+    expect(fake.editors[0].disposed).toBe(true)
+    expect(fake.models[0].disposed).toBe(true)
+  })
+
+  it('handles legacy string/missing-text message entries safely and opens completed runs at top while tail-following running queries', () => {
+    const doc = buildMessagesDocument(
+      [
+        { originalIndex: 0, entry: 'Legacy string entry' as unknown as MessageEntry },
+        { originalIndex: 1, entry: { text: undefined as unknown as string, kind: 'info' } }
+      ],
+      []
+    )
+    expect(doc.text).toBe('Legacy string entry\n')
+    expect(doc.lineCount).toBe(2)
+
+    const { f, fake, workbench } = setupMonacoWorkbench()
+    const tabDoc = f.documents.create('scroll.sql', 'SELECT 1', 'master')
+    f.results.begin(tabDoc.id, 'q-done')
+    void f.results.finish(tabDoc.id, 'q-done', {
+      summary: summaryOf([], { status: 'completed', messages: Array.from({ length: 40 }, (_, i) => ({ text: `Done line ${i + 1}`, kind: 'info' })) })
+    })
+    const host = document.body.appendChild(document.createElement('div'))
+    const root: Root = createRoot(host)
+    cleanups.add(() => { act(() => root.unmount()); host.remove() })
+
+    // Opening an already-completed run keeps scrollTop at 0 so line 1 stays visible in short viewports.
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: tabDoc.id, tab: f.results.getSnapshot()[tabDoc.id] })
+      }))
+    })
+    expect(fake.editors[0].scrollTop).toBe(0)
+
+    // Starting a running/streaming query tail-follows new messages to the bottom.
+    f.results.begin(tabDoc.id, 'q-live')
+    const liveTab = {
+      ...f.results.getSnapshot()[tabDoc.id],
+      messages: Array.from({ length: 40 }, (_, i) => ({ text: `Stream line ${i + 1}`, kind: 'print' as const }))
+    }
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: tabDoc.id, tab: liveTab })
+      }))
+    })
+    expect(fake.editors[0].scrollTop).toBeGreaterThan(0)
+  })
+
+  it('supports heavy BigQuery scripts with 14 child jobs: dock collapse, child-table toggle, Job details, and Monaco re-layout', () => {
+    const { f, fake, workbench } = setupMonacoWorkbench()
+    const childTables = Array.from({ length: 14 }, (_, i) => ({
+      resultIndex: i + 1,
+      name: `Statement ${i + 1} Rollup`,
+      jobId: `child_job_${i + 1}`,
+      location: 'US',
+      rows: 1000 + i * 500,
+      bytesProcessed: 100 * 1024 * 1024,
+      destination: { project: 'bq-analytics-us', dataset: '_anon_script', table: `anon_child_${i + 1}`, temporary: true }
+    }))
+    const heavyJob: BigQueryJobSummary = {
+      project: 'bq-analytics-us',
+      jobId: 'bquxjob_heavy_script_01',
+      location: 'US',
+      statementType: 'SCRIPT',
+      bytesProcessed: 14 * 1024 ** 3,
+      slotMs: 184_000,
+      childTables
+    }
+    const doc = f.documents.create('heavy-script.sql', 'SELECT 1', 'revenue_prod')
+    f.results.begin(doc.id, 'q-heavy')
+    void f.results.finish(doc.id, 'q-heavy', {
+      summary: {
+        ...summaryOf([], {
+          status: 'completed',
+          messages: Array.from({ length: 30 }, (_, i) => ({ text: `Script step ${i + 1} completed`, kind: 'info' as const }))
+        }),
+        job: heavyJob
+      }
+    })
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const root: Root = createRoot(host)
+    cleanups.add(() => { act(() => root.unmount()); host.remove() })
+
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: doc.id, tab: f.results.getSnapshot()[doc.id] })
+      }))
+    })
+
+    const dock = host.querySelector<HTMLElement>('.messages-job-dock')!
+    expect(dock.getAttribute('data-job-count')).toBe('1')
+    expect(dock.querySelector('.messages-job-dock-bar')?.textContent).toContain('BigQuery job')
+    expect(dock.querySelector('.messages-job-dock-bar')?.textContent).toContain('14 script tables')
+    expect(dock.querySelectorAll('.bq-job-child-row')).toHaveLength(14)
+    expect(dock.querySelector('[data-bq-job-card]')?.hasAttribute('data-has-body')).toBe(true)
+
+    // Collapsing the script destination tables list inside BigQueryJobCard hides rows while keeping the card & Job details usable.
+    const childrenToggle = dock.querySelector<HTMLButtonElement>('.bq-job-children-toggle')!
+    expect(childrenToggle.getAttribute('aria-expanded')).toBe('true')
+    act(() => { childrenToggle.click() })
+    expect(childrenToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(dock.querySelectorAll('.bq-job-child-row')).toHaveLength(0)
+
+    // Expanding Job details opens directly below the card header (before script destination tables) so the header stays visible.
+    const detailsBtn = [...dock.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.includes('Job details'))!
+    act(() => { detailsBtn.click() })
+    const detailsEl = dock.querySelector('.bq-job-details')!
+    const childrenSection = dock.querySelector('.bq-job-children')!
+    expect(detailsEl).not.toBeNull()
+    expect(detailsEl.compareDocumentPosition(childrenSection) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(detailsBtn.getAttribute('aria-expanded')).toBe('true')
+
+    // Neutral dock facts ("14 script tables", "14.00 GiB processed") carry no error tone.
+    const factEls = [...dock.querySelectorAll<HTMLElement>('.messages-job-dock-fact')]
+    expect(factEls.every(el => !el.hasAttribute('data-tone'))).toBe(true)
+
+    // Collapsing the entire dock gives the Monaco log full height and triggers Monaco layout().
+    const layoutsBeforeCollapse = fake.editors[0].layoutCalls
+    const dockToggle = dock.querySelector<HTMLButtonElement>('.messages-job-dock-toggle')!
+    expect(dockToggle.getAttribute('aria-expanded')).toBe('true')
+    act(() => { dockToggle.click() })
+    expect(dockToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(dock.hasAttribute('data-collapsed')).toBe(true)
+    expect(dock.querySelector('.messages-job-dock-body')).toBeNull()
+    expect(fake.editors[0].layoutCalls).toBeGreaterThan(layoutsBeforeCollapse)
+
+    // Compact MessagesStrip starts collapsed for heavy (>5) script tables so short strips keep error lines readable.
+    f.results.begin(doc.id, 'q-heavy-compact')
+    void f.results.finish(doc.id, 'q-heavy-compact', {
+      summary: {
+        ...summaryOf([], { status: 'completedWithErrors', messages: [{ text: 'Script warning', kind: 'error', line: 1 }] }),
+        job: heavyJob
+      }
+    })
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: doc.id, tab: f.results.getSnapshot()[doc.id], firstError: true })
+      }))
+    })
+    const compactDock = host.querySelector<HTMLElement>('.messages-job-dock')!
+    expect(compactDock.hasAttribute('data-compact')).toBe(true)
+    expect(compactDock.hasAttribute('data-collapsed')).toBe(true)
+    expect(compactDock.querySelector('.messages-job-dock-bar')?.textContent).toContain('14 script tables')
+    // Only the warning status segment carries warning tone; script tables and bytes remain neutral.
+    const warningFacts = [...compactDock.querySelectorAll<HTMLElement>('.messages-job-dock-fact')]
+    expect(warningFacts.find(el => el.textContent === 'completed with errors')?.getAttribute('data-tone')).toBe('warning')
+    expect(warningFacts.find(el => el.textContent?.includes('14 script tables'))?.hasAttribute('data-tone')).toBe(false)
+  })
+
+  it('supports multi-server BigQuery runs with 7 targets: dock summary, filter updates, keyboard splitter resize, and compact strip toggle', () => {
+    const { f, fake, workbench } = setupMonacoWorkbench()
+    const doc = f.documents.create('multi-bq.sql', 'SELECT 1', 'revenue_prod')
+    const targetSpecs = Array.from({ length: 7 }, (_, i) => ({
+      targetKey: `bq-${i + 1}`,
+      connectionId: `conn-bq-${i + 1}`,
+      provider: 'bigquery' as const,
+      label: `bq-project-${i + 1}`
+    }))
+    f.results.begin(doc.id, 'q-multi-bq', undefined, { multi: { mode: 'fireAndForget', targets: targetSpecs } })
+    const baseTab = f.results.getSnapshot()[doc.id]
+    const multiTab = {
+      ...baseTab,
+      status: 'completedWithErrors' as const,
+      messages: [
+        { text: 'Coordinator dispatched 7 BigQuery projects.', kind: 'info' as const },
+        ...targetSpecs.map((spec, i) => ({
+          text: i === 3 ? 'Access Denied on restricted_gl' : `Completed ${spec.label}`,
+          kind: i === 3 ? 'error' as const : 'info' as const,
+          targetKey: spec.targetKey,
+          ...(i === 3 ? { line: 9, dialect: 'bigquery' as const } : {})
+        }))
+      ],
+      multi: {
+        ...baseTab.multi!,
+        targets: baseTab.multi!.targets.map((target, i) => ({
+          ...target,
+          phase: i === 3 ? 'failed' as const : 'succeeded' as const,
+          elapsedMs: 1000 + i * 250,
+          job: {
+            project: target.label,
+            jobId: `bquxjob_m_${i + 1}`,
+            location: 'US',
+            bytesProcessed: (i + 1) * 512 * 1024 * 1024,
+            destination: { project: target.label, dataset: '_anon_m', table: `anon_${i + 1}`, temporary: true }
+          }
+        }))
+      },
+      multiSummary: {
+        status: 'partialFailure' as const,
+        mode: 'fireAndForget' as const,
+        targets: [],
+        resultSets: [],
+        discardedResultSets: 0,
+        messages: [],
+        messagesTruncated: false,
+        elapsedMs: 3200,
+        budget: { usedBytes: 1024, globalBytes: 1024 ** 3, queryBytes: 1024 ** 3, generation: 1, seq: 1 },
+        completedAt: '2026-12-06T15:04:09.0000000-06:00'
+      }
+    }
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const root: Root = createRoot(host)
+    cleanups.add(() => { act(() => root.unmount()); host.remove() })
+
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: doc.id, tab: multiTab })
+      }))
+    })
+
+    // 7 targets switches the filter bar to <select>, shows 7 BigQueryJobCards, and colors ONLY the failure segment red.
+    const select = host.querySelector<HTMLSelectElement>('select.messages-filter-select')!
+    expect(select).not.toBeNull()
+    const dock = host.querySelector<HTMLElement>('.messages-job-dock')!
+    expect(dock.getAttribute('data-job-count')).toBe('7')
+    expect(dock.querySelectorAll('[data-bq-job-card]')).toHaveLength(7)
+    expect(dock.querySelector('.messages-job-dock-bar')?.textContent).toContain('BigQuery jobs (7)')
+    expect(dock.querySelector('.messages-job-dock-bar')?.textContent).toContain('6/7 succeeded')
+    expect(dock.querySelector('.messages-job-dock-bar')?.textContent).toContain('1 failed')
+    const multiFacts = [...dock.querySelectorAll<HTMLElement>('.messages-job-dock-fact')]
+    expect(multiFacts.find(el => el.textContent === '1 failed')?.getAttribute('data-tone')).toBe('error')
+    expect(multiFacts.find(el => el.textContent === '6/7 succeeded')?.hasAttribute('data-tone')).toBe(false)
+    expect(multiFacts.find(el => el.textContent?.includes('processed'))?.hasAttribute('data-tone')).toBe(false)
+
+    // Keyboard resize on the dock splitter exposes valid ARIA bounds (valuemin <= valuenow <= valuemax), adjusts dock height, and resets on Home.
+    const splitter = dock.querySelector<HTMLElement>('.messages-job-dock-splitter')!
+    expect(splitter.getAttribute('role')).toBe('separator')
+    expect(splitter.getAttribute('aria-controls')).toBe(dock.querySelector('.messages-job-dock-body')?.id)
+    const ariaMin = Number(splitter.getAttribute('aria-valuemin'))
+    const ariaNow = Number(splitter.getAttribute('aria-valuenow'))
+    const ariaMax = Number(splitter.getAttribute('aria-valuemax'))
+    expect(ariaMin).toBeLessThanOrEqual(ariaNow)
+    expect(ariaNow).toBeLessThanOrEqual(ariaMax)
+    const layoutsBeforeResize = fake.editors[0].layoutCalls
+    act(() => { splitter.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })) })
+    expect(dock.style.height).not.toBe('')
+    expect(fake.editors[0].layoutCalls).toBeGreaterThan(layoutsBeforeResize)
+    act(() => { splitter.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true })) })
+    expect(dock.style.height).toBe('')
+
+    // Filtering to one BigQuery target updates both the Monaco model and the job dock to just that target's card.
+    act(() => {
+      select.value = 'bq-4'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(dock.getAttribute('data-job-count')).toBe('1')
+    expect(dock.querySelectorAll('[data-bq-job-card]')).toHaveLength(1)
+    expect(dock.querySelector('.messages-job-dock-bar')?.textContent).toContain('BigQuery job')
+    expect(fake.models[0].getValue()).toContain('Access Denied on restricted_gl')
+    expect(fake.models[0].getValue()).not.toContain('Completed bq-project-1')
+
+    // Reset filter to 'all' and verify compact MessagesStrip with 7 targets defaults collapsed to the slim dock bar (1 click expands).
+    act(() => {
+      select.value = 'all'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: doc.id, tab: multiTab, firstError: true })
+      }))
+    })
+    const compactDock = host.querySelector<HTMLElement>('.messages-job-dock')!
+    expect(compactDock.hasAttribute('data-compact')).toBe(true)
+    expect(compactDock.hasAttribute('data-collapsed')).toBe(true)
+    expect(compactDock.querySelector('.messages-job-dock-splitter')).toBeNull()
+    expect(compactDock.querySelector('.messages-job-dock-bar')?.textContent).toContain('BigQuery jobs (7)')
+    act(() => { compactDock.querySelector<HTMLButtonElement>('.messages-job-dock-toggle')!.click() })
+    expect(compactDock.hasAttribute('data-collapsed')).toBe(false)
+    expect(compactDock.querySelector('.messages-job-dock-body')).not.toBeNull()
+
+    // Non-failed incomplete targets (e.g. cancelled) report ok/total succeeded + stopped warning, and childTables on a job with a destination are not double-counted.
+    const cancelledTab = {
+      ...multiTab,
+      queryId: 'q-multi-cancelled',
+      multi: {
+        ...multiTab.multi,
+        targets: multiTab.multi.targets.map((target, i) => ({
+          ...target,
+          phase: i === 2 ? 'cancelled' as const : 'succeeded' as const,
+          job: {
+            ...target.job,
+            childTables: i === 0 ? [{ resultIndex: 1, jobId: 'ignored', destination: target.job.destination }] : undefined
+          }
+        }))
+      }
+    }
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: doc.id, tab: cancelledTab })
+      }))
+    })
+    const cancelledBar = host.querySelector('.messages-job-dock-bar')!
+    expect(cancelledBar.textContent).toContain('6/7 succeeded')
+    expect(cancelledBar.textContent).toContain('1 stopped')
+    expect(cancelledBar.textContent).not.toContain('script table')
+    expect([...cancelledBar.querySelectorAll<HTMLElement>('.messages-job-dock-fact')].find(el => el.textContent === '1 stopped')?.getAttribute('data-tone')).toBe('warning')
+  })
+})

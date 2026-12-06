@@ -284,3 +284,79 @@ it('preserves the WebGL canvas and avoids placeholder flash when live plans add 
     localHost.remove()
   }
 })
+
+it('exposes estimated cost ranking, outline cost percentages, statement batch shares, and properties cost facts', async () => {
+  const localCache = new PlanPreparationCache()
+  const localHost = document.createElement('div')
+  document.body.append(localHost)
+  const localRoot = createRoot(localHost)
+  const localWorkbench = { ...workbench, planPreparation: localCache } as unknown as Workbench
+  vi.stubGlobal('Worker', class {
+    onmessage?: (event: { data: unknown }) => void
+    postMessage(statements: LayoutStatement[]) { queueMicrotask(() => this.onmessage?.({ data: { ok: true, layout: layoutPlans(statements) } })) }
+    terminate() {}
+  })
+  const prepared = {
+    notices: [],
+    statements: [
+      {
+        id: 's1', sourceKey: 'doc', text: 'SELECT * FROM dbo.Orders', type: 'SELECT', estimatedCost: 1.0, warnings: [],
+        nodes: [
+          { id: 's1:0', parentId: null, nodeId: '0', physicalOp: 'Nested Loops', logicalOp: 'Inner Join', object: '', estimatedRows: 100, estimatedCost: 1.0, actualRows: null, elapsedMs: null, cpuMs: null, executions: null, warnings: [], properties: [] },
+          { id: 's1:1', parentId: 's1:0', nodeId: '1', physicalOp: 'Index Scan', logicalOp: 'Index Scan', object: 'dbo.Orders', estimatedRows: 100, estimatedCost: 0.8, actualRows: null, elapsedMs: null, cpuMs: null, executions: null, warnings: [], properties: [] }
+        ]
+      },
+      {
+        id: 's2', sourceKey: 'doc', text: 'SELECT * FROM dbo.Items', type: 'SELECT', estimatedCost: 3.0, warnings: [],
+        nodes: [
+          { id: 's2:0', parentId: null, nodeId: '0', physicalOp: 'Table Scan', logicalOp: 'Table Scan', object: 'dbo.Items', estimatedRows: 50, estimatedCost: 3.0, actualRows: null, elapsedMs: null, cpuMs: null, executions: null, warnings: [], properties: [] }
+        ]
+      }
+    ]
+  }
+  try {
+    await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: localWorkbench, children: createElement(PlanViewer, { sources: [], identity: 'cost-doc', scope: 'cost-doc', visible: true, prepared }) })))
+    await act(async () => mocks.observe?.(true))
+
+    const statementOptions = Array.from(localHost.querySelectorAll<HTMLOptionElement>('[aria-label="Plan statement"] option')).map(option => option.textContent)
+    expect(statementOptions[0]).toContain('Est. 25% of batch')
+    expect(statementOptions[1]).toContain('Est. 75% of batch')
+
+    const rankingSelect = localHost.querySelector<HTMLSelectElement>('[aria-label="Operator ranking"]')!
+    expect(Array.from(rankingSelect.options).map(option => [option.value, option.textContent])).toContainEqual(['cost', 'Estimated cost · optimizer'])
+
+    // Default plan order shows Nested Loops first, then Index Scan; both show Est. cost in outline.
+    const planOrderRows = Array.from(localHost.querySelectorAll<HTMLElement>('[role="treeitem"]')).map(el => el.textContent)
+    expect(planOrderRows[0]).toContain('Nested Loops')
+    expect(planOrderRows[0]).toContain('Est. cost: 20%')
+    expect(planOrderRows[1]).toContain('Index Scan')
+    expect(planOrderRows[1]).toContain('Est. cost: 80%')
+
+    // Switching to Estimated cost · optimizer ranks Index Scan (80%) above Nested Loops (20%).
+    await act(async () => {
+      rankingSelect.value = 'cost'
+      rankingSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    const costRows = Array.from(localHost.querySelectorAll<HTMLElement>('[role="treeitem"]')).map(el => el.textContent)
+    expect(costRows[0]).toContain('Index Scan')
+    expect(costRows[0]).toContain('Est. cost: 80%')
+    expect(costRows[1]).toContain('Nested Loops')
+    expect(costRows[1]).toContain('Est. cost: 20%')
+
+    // Selecting Index Scan shows operator cost % and statement batch cost share in Properties.
+    await act(async () => localHost.querySelector<HTMLElement>('[role="treeitem"]')!.click())
+    const inspectorText = localHost.querySelector('[aria-label="Plan properties"]')?.textContent ?? ''
+    expect(inspectorText).toContain('Statement batch cost share · optimizer estimate25%')
+    expect(inspectorText).toContain('Estimated operator cost · optimizer estimate80% (0.8)')
+
+    // Hovering Index Scan mounts the real PlanHoverCard portal with optimizer-labelled operator cost.
+    await act(async () => mocks.canvas.mock.lastCall?.[0].hover({ id: 's1:1', anchor: { x: 10, y: 10, width: 180, height: 66 } }))
+    const hoverText = document.body.querySelector('.plan-hover-card')?.textContent ?? ''
+    expect(hoverText).toContain('Estimated operator cost · optimizer80% (0.8)')
+    await act(async () => mocks.canvas.mock.lastCall?.[0].hover(undefined))
+  } finally {
+    await act(async () => localRoot.unmount())
+    localCache.dispose()
+    localHost.remove()
+  }
+})

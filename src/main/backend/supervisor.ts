@@ -79,7 +79,7 @@ const maxSessions = 4096
 
 const stamp = (descriptor: BackendResultDescriptor, generation: number): ResultDescriptor => ({ ...descriptor, generation })
 
-interface Retired { readonly generation: number; readonly reason: string; readonly loss?: Loss; readonly uptimeMs: number; readonly hello?: BackendHello; readonly connection?: BackendConnection }
+interface Retired { readonly generation: number; readonly reason: string; readonly loss?: Loss; readonly uptimeMs: number; readonly hello?: BackendHello; readonly connection?: BackendConnection; lastDetails?: string }
 interface Waiter { resolve(connection: BackendConnection): void; reject(error: BackendError): void }
 
 /**
@@ -546,7 +546,9 @@ export class BackendSupervisor {
     this.attempts++
     if (this.losses.length >= this.policy.breakerLosses) return this.fail('crashLoop', sentences.crashLoop, lost)
     const retryInMs = this.policy.delaysMs[Math.min(this.attempts, this.policy.delaysMs.length) - 1] ?? 0
-    this.setState({ status: 'restarting', generation: connection.generation, lost, retryInMs })
+    const details = this.details(`restarting (${reason})`)
+    if (this.retired) this.retired.lastDetails = details
+    this.setState({ status: 'restarting', generation: connection.generation, lost, retryInMs, details })
     this.restartTimer = this.clock.setTimeout(() => {
       if (!this.closing && !this.connection && this.snapshot.status === 'restarting') this.launch()
     }, retryInMs)
@@ -570,12 +572,24 @@ export class BackendSupervisor {
     const retired: Retired = { generation: connection.generation, reason, loss, uptimeMs: this.clock.now() - connection.startedAt, hello: connection.info, connection }
     this.retired = retired
     // stderr is a separate pipe: a crash's diagnostic line can arrive after the GOAWAY that ended the generation, so
-    // failed details are rebuilt once the process has closed and its stderr is complete.
+    // details are rebuilt once the process has closed and its stderr is complete (for both failed and single-crash notices).
     void connection.closed.then(() => {
       const state = this.snapshot
-      if (this.retired !== retired || state.status !== 'failed') return
-      const details = this.details(`failed (${state.reason})`)
-      if (details !== state.details) this.setState({ ...state, details })
+      if (this.retired !== retired) return
+      if (state.status === 'failed') {
+        const details = this.details(`failed (${state.reason})`)
+        if (details !== state.details) this.setState({ ...state, details })
+      } else if (state.status === 'restarting' && state.lost && state.lost.reason !== 'manual' && state.lost.reason !== 'reload') {
+        const details = this.details(`restarting (${state.lost.reason})`)
+        retired.lastDetails = details
+        if (details !== state.details) this.setState({ ...state, details })
+      } else if ((state.status === 'starting' || state.status === 'ready') && retired.reason !== 'manual' && retired.reason !== 'reload') {
+        const details = this.details(`restarting (${retired.reason})`)
+        if (details !== retired.lastDetails) {
+          retired.lastDetails = details
+          this.setState({ ...state, lastLoss: { generation: retired.generation, details } })
+        }
+      }
     })
   }
 
@@ -595,22 +609,32 @@ export class BackendSupervisor {
     return { status: 'ready', generation: connection.generation, pid: hello.pid, runtime: hello.runtime, platform: hello.platform }
   }
 
+  /** Fixed-format backend facts for Help › Copy Diagnostics (no SQL, server names, or connection strings). */
+  diagnostics(): string {
+    const state = this.snapshot
+    const status = state.status === 'failed' ? `failed (${state.reason})` : state.status
+    return this.details(status, true)
+  }
+
   /** Fixed-format facts for a bug report: no SQL, server names, or connection strings (stderr carries none either). */
-  private details(status: string): string {
-    const retired = this.retired, now = this.clock.now()
+  private details(status: string, preferLive = false): string {
+    const retired = this.retired, live = preferLive ? this.connection : undefined, now = this.clock.now()
     const loss = retired?.loss
+    const uptimeMs = live ? Math.max(0, now - live.startedAt) : retired?.uptimeMs
+    const hello = live?.info ?? retired?.hello
+    const stderrLines = (live?.stderr.length ? live.stderr : undefined) ?? (retired?.connection?.stderr.length ? retired.connection.stderr : undefined)
     return [
       `Status: ${status}`,
       `Generation: ${this.generation}`,
       retired ? `Last loss: generation ${retired.generation}, ${retired.reason}${loss ? ` (${loss.detail})` : ''}` : 'Last loss: none',
       `Exit code: ${loss?.exitCode ?? 'none'}; signal: ${loss?.signal ?? 'none'}`,
-      `Uptime: ${retired ? (retired.uptimeMs / 1000).toFixed(1) + ' s' : 'unknown'}`,
+      `Uptime: ${uptimeMs !== undefined ? (uptimeMs / 1000).toFixed(1) + ' s' : 'unknown'}`,
       `Losses in the last ${Math.round(this.policy.breakerWindowMs / 1000)} s: ${this.losses.filter(at => now - at < this.policy.breakerWindowMs).length}`,
       `Protocol: ${PROTOCOL_VERSION}`,
-      `Runtime: ${retired?.hello?.runtime ?? 'unknown'}`,
-      `OS: ${retired?.hello?.platform ?? `${process.platform} ${process.arch}`}`,
+      `Runtime: ${hello?.runtime ?? 'unknown'}`,
+      `OS: ${hello?.platform ?? `${process.platform} ${process.arch}`}`,
       'Backend diagnostics (stderr):',
-      ...(retired?.connection?.stderr.length ? retired.connection.stderr.map(line => '  ' + line) : ['  none'])
+      ...(stderrLines?.length ? stderrLines.map(line => '  ' + line) : ['  none'])
     ].join('\n')
   }
 

@@ -1,5 +1,5 @@
 import type { BigQueryConnectionOptions, ConnectionInfo, ConnectionOptions, ProviderConnectionOptions } from '../../../shared/contracts'
-import { connectionAuthenticationSchema, connectionDetailsSchema, identityOptionsOf, isBigQueryTarget, targetOptionsOf, targetServerName, type BackendConnectionHandle, type ConnectionAuthentication, type ConnectionDetails, type ConnectionLifecycle, type ConnectionFailureReason, type ConnectionTargetOptions } from '../../../shared/connection-targets'
+import { canBulkReconnect, connectionAuthenticationSchema, connectionDetailsSchema, identityOptionsOf, isBigQueryTarget, targetOptionsOf, targetServerName, type BackendConnectionHandle, type ConnectionAuthentication, type ConnectionDetails, type ConnectionLifecycle, type ConnectionFailureReason, type ConnectionTargetOptions } from '../../../shared/connection-targets'
 import { SnapshotStore } from '../core/store'
 import { ConnectionTargetService, type ConnectionCompletion, type ConnectionCredentialIntent, type ConnectionOperation } from './connection-targets'
 import type { ConnectionBindingsChanged } from '../../../shared/connection-bindings'
@@ -14,6 +14,7 @@ export interface LiveConnection extends ConnectionInfo {
   readonly targetId?: string
   readonly inExplorer?: boolean
   readonly lost?: true
+  readonly reconnectable?: true
   readonly lifecycle?: ConnectionLifecycle
 }
 /** Main supplies both fields after authenticated adoption/reuse. No renderer equality key crosses this seam. */
@@ -314,7 +315,7 @@ export class ConnectionService extends SnapshotStore<readonly LiveConnection[]> 
         ...isBigQueryTarget(target.options) ? { providerId: 'bigquery' as const } : {},
         displayName: target.details.displayName, color: target.details.color, environment: target.details.environment,
         login: info?.login ?? (isBigQueryTarget(target.options) ? undefined : target.options.username), options: optionsWith(target.options, presentation), targetId: target.id, inExplorer: target.inExplorer, lifecycle,
-        ...live ? {} : { lost: true as const }
+        ...live ? {} : { lost: true as const, ...canBulkReconnect(target) ? { reconnectable: true as const } : {} }
       }
     })
     this.publish([...this.legacy.filter(connection => !connection.targetId || !ids.has(connection.targetId)), ...adopted])

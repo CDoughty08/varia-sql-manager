@@ -929,14 +929,16 @@ internal sealed partial class BigQueryService
         (await CommitCoreDetailedAsync(session, token)).Result;
 
     /// <summary>
-    /// Commits an ephemeral multi-query session and ensures the session never leaks for 24h: calls <see cref="AbortAsync"/>
-    /// (with a fresh bounded token, remembering failed aborts) on Committed, Refused, or CancelledBeforeSend; on InDoubt
-    /// returns InDoubt without calling <see cref="AbortAsync"/> or double-calling <see cref="PendingAbort"/>.
+    /// Commits an ephemeral multi-query session and ensures the session never leaks for 24h: retries retryable unsent
+    /// refusals (HTTP 429 / rateLimitExceeded / transient pre-send transport errors) across the full <see cref="CommitLimit"/>
+    /// while peer targets commit, calls <see cref="AbortAsync"/> (with a fresh bounded token, remembering failed aborts) on
+    /// Committed, Refused, or CancelledBeforeSend, and on InDoubt returns InDoubt without calling <see cref="AbortAsync"/>
+    /// or double-calling <see cref="PendingAbort"/>.
     /// </summary>
     internal async Task<MultiCommitResult> CommitEphemeralSessionAsync(BigQueryTabSession session, CancellationToken token)
     {
         if (session.Id is not { } sessionId) return new MultiCommitResult(MultiCommitOutcome.Committed);
-        var detail = await CommitCoreDetailedAsync(session, token);
+        var detail = await CommitCoreDetailedAsync(session, token, retryAcrossCommitLimit: true);
         if (detail.Result.Outcome == MultiCommitOutcome.InDoubt) return detail.Result;
         await AbortEphemeralSessionAsync(session.Connection, sessionId, session.Location);
         return detail.Result;
@@ -969,7 +971,10 @@ internal sealed partial class BigQueryService
     /// <summary>Deterministic test seam invoked in <see cref="CommitCoreDetailedAsync"/> immediately before backoff delay after a 429 response.</summary>
     internal Action<CancellationTokenSource>? CommitBackingOff { get; set; }
 
-    async Task<CommitCoreDetail> CommitCoreDetailedAsync(BigQueryTabSession session, CancellationToken token)
+    // Cap exponential backoff during multi-target commit retries so a 25 s CommitLimit gets repeated attempts instead of one long sleep.
+    TimeSpan CommitBackoff(int attempt) => RetryDelay * (1 << Math.Min(attempt - 1, 2));
+
+    async Task<CommitCoreDetail> CommitCoreDetailedAsync(BigQueryTabSession session, CancellationToken token, bool retryAcrossCommitLimit = false)
     {
         var connection = session.Connection;
         var project = connection.Options.Project;
@@ -994,16 +999,16 @@ internal sealed partial class BigQueryService
                     location = inserted.JobReference?.Location ?? location;
                     done = inserted.Status?.State == "DONE" ? inserted : null;
                 }
-                catch (GoogleApiException error) when (error.HttpStatusCode == HttpStatusCode.TooManyRequests)
+                catch (GoogleApiException error) when (error.HttpStatusCode == HttpStatusCode.TooManyRequests || (retryAcrossCommitLimit && error.HttpStatusCode == HttpStatusCode.Forbidden && Retryable(error)))
                 {
                     // Rate limited before job creation: always reset maySent even if caller cancelled concurrently.
                     maySent = false;
                     lastRateLimit = error;
                     if (token.IsCancellationRequested) throw;
-                    if (attempt >= InsertAttempts || limit.IsCancellationRequested)
+                    if ((!retryAcrossCommitLimit && attempt >= InsertAttempts) || limit.IsCancellationRequested)
                         return new(new(MultiCommitOutcome.Refused, MapCommitRefusal(session, error, project)), jobId, RawError: error, Retryable: true);
                     CommitBackingOff?.Invoke(limit);
-                    await Task.Delay(Backoff(attempt), limit.Token);
+                    await Task.Delay(retryAcrossCommitLimit ? CommitBackoff(attempt) : Backoff(attempt), limit.Token);
                 }
                 catch (GoogleApiException error) when ((int)error.HttpStatusCode is >= 400 and < 500 && error.HttpStatusCode is not HttpStatusCode.Conflict and not HttpStatusCode.RequestTimeout and not HttpStatusCode.TooManyRequests)
                 {
@@ -1015,9 +1020,9 @@ internal sealed partial class BigQueryService
                     maySent = false;
                     lastRateLimit = null;
                     if (token.IsCancellationRequested) throw;
-                    if (attempt >= InsertAttempts || limit.IsCancellationRequested)
+                    if ((!retryAcrossCommitLimit && attempt >= InsertAttempts) || limit.IsCancellationRequested)
                         return new(new(MultiCommitOutcome.Refused, new MultiTargetError("CONNECTION_LOST", "The transaction was not committed: " + BigQueryErrors.Unreachable)), jobId, ConnectionLost: true);
-                    await Task.Delay(Backoff(attempt), limit.Token);
+                    await Task.Delay(retryAcrossCommitLimit ? CommitBackoff(attempt) : Backoff(attempt), limit.Token);
                 }
                 catch (Exception error) when (PreSendClientFailure(error))
                 {

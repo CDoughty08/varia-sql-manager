@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { BackendState, BigQueryConnectionOptions, ConnectionInfo, ConnectionOptions, ProviderConnectionOptions } from '../shared/contracts'
+import type { BackendState, BigQueryConnectionOptions, ChangePasswordParams, ChangePasswordResult, ConnectionInfo, ConnectionOptions, ProviderConnectionOptions } from '../shared/contracts'
 import { connectContextSchema, type ConnectContext } from '../shared/connections'
 import { backendConnectionHandleSchema, connectionAuthenticationSchema, connectionTargetLimits, type BackendConnectionHandle, type ConnectionCredentialReference, type ConnectionFailureReason } from '../shared/connection-targets'
 import { connectionBindingsChangedSchema, type ConnectionBindingsChanged } from '../shared/connection-bindings'
@@ -190,7 +190,10 @@ export class ConnectionOpenService {
       }, work => this.track(active, work))
       if (result.status !== 'connected' && result.status !== 'reused') {
         if (result.status === 'failed') {
-          const failure = await settle(request, { ok: false, error: result.error }, this.deps)
+          const settlement = settle(request, { ok: false, error: result.error }, this.deps)
+          ownsSettlement = true
+          this.track(active, settlement)
+          const failure = await abortable(settlement, active.controller.signal)
           active.state = 'cancelled'
           return failure.ok ? failure : { ...failure, connectionFailure: failureReason(failure.error, provider) }
         }
@@ -244,7 +247,9 @@ export class ConnectionOpenService {
       return { ok: true, value: info }
     } catch (error) {
       if (receipt) { receipt.state = 'cancelled'; this.release(receipt) }
-      return error instanceof OpenFailure ? { ...error.result, connectionFailure: failureReason(error.result.error, provider) } : { ok: false, error, connectionFailure: failureReason(error, provider) }
+      return error instanceof OpenFailure
+        ? { ...error.result, connectionFailure: failureReason(error.result.error, provider) }
+        : { ok: false, error, ...(error instanceof ConnectionPreparationError && error.credentialRejected ? { credentialRejected: true as const } : {}), connectionFailure: failureReason(error, provider) }
     } finally {
       if (!ownsSettlement) prepared?.release?.()
       this.flushPrunes()
@@ -277,7 +282,39 @@ export class ConnectionOpenService {
       return result
     } catch (error) {
       if (receipt) receipt.state = 'cancelled'
-      return { ok: false, error }
+      return { ok: false, error, ...(error instanceof ConnectionPreparationError && error.credentialRejected ? { credentialRejected: true as const } : {}) }
+    } finally {
+      if (!ownsSettlement) prepared?.release?.()
+      this.flushPrunes()
+      if (receipt) { receipt.finished = true; receipt.complete(); this.retireDrain(receipt) }
+    }
+  }
+
+  /** Change Password at login (18487/18488) shares Connect's pre-keyring cancellation owner and binding gate. */
+  async changePassword(params: ChangePasswordParams, contextValue: unknown, execute: (params: ChangePasswordParams, signal: AbortSignal) => Promise<ChangePasswordResult>): Promise<Settled> {
+    let receipt: Receipt | undefined, prepared: PreparedRequest | undefined, ownsSettlement = false
+    try {
+      const context = connectContextSchema.parse(contextValue ?? {})
+      receipt = this.begin(context)
+      const active = receipt
+      const preparing = prepare('connections.changePassword', params, { ...context, requestId: active.id }, this.deps, active.controller.signal)
+      this.track(active, preparing.then(value => { if (active.controller.signal.aborted) value.release?.() }, () => {}))
+      prepared = await abortable(preparing, active.controller.signal)
+      active.targetId = prepared.context?.targetId
+      const changing: Promise<Settled> = Promise.resolve().then(() => { if (active.controller.signal.aborted) throw cancelled(); return execute(prepared!.params as ChangePasswordParams, active.controller.signal) })
+        .then(value => ({ ok: true, value }), error => ({ ok: false, error }))
+      this.track(active, changing)
+      const outcome = await abortable(changing, active.controller.signal)
+      if (active.epoch !== this.epoch) throw cancelled()
+      const settlement = settle(prepared, outcome, this.deps)
+      ownsSettlement = true
+      this.track(active, settlement)
+      const result = await abortable(settlement, active.controller.signal)
+      active.state = 'cancelled'
+      return result
+    } catch (error) {
+      if (receipt) receipt.state = 'cancelled'
+      return { ok: false, error, ...(error instanceof ConnectionPreparationError && error.credentialRejected ? { credentialRejected: true as const } : {}) }
     } finally {
       if (!ownsSettlement) prepared?.release?.()
       this.flushPrunes()
@@ -566,6 +603,7 @@ export class ConnectionOpenService {
     const reference = await this.deps.savedPasswords.reference(previous.profileId, options)
     if (!reference || await this.deps.savedPasswords.getReferenced(reference, options) !== password) throw new Error('The replacement credential is unavailable.')
     admitVerifiedCredentialReference(this.deps.savedPasswords, reference)
+    await this.deps.savedPasswords.clearRejected?.(reference, options).catch(() => {})
     return reference
   }
 

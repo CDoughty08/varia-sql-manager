@@ -198,14 +198,14 @@ internal sealed class BigQueryColumnPlan
     private readonly ArrayBufferWriter<byte> json = new(1024);
     private byte[] scratch = new byte[1024];
 
-    private BigQueryColumnPlan(BigQueryField[] fields, bool truncatedColumns)
+    private BigQueryColumnPlan(BigQueryField[] fields, bool truncatedColumns, CellCaps caps)
     {
         this.fields = fields;
         TruncatedColumns = truncatedColumns;
         Columns = [.. fields.Select(Describe)];
         Wires = [.. fields.Select(WireOf)];
         Lengths = [.. fields.Select(LengthOf)];
-        caps = [.. fields.Select(CapOf)];
+        this.caps = [.. fields.Select(field => CapOf(field, caps))];
         warned = new bool[fields.Length];
         DescriptorBytes = ColumnPlan.DescriptorBytesOf(Columns);
     }
@@ -236,13 +236,13 @@ internal sealed class BigQueryColumnPlan
     public int SchemaColumns { get; private init; }
 
     /// <summary>The plan for a schema's <c>fields</c>; null when it has none (DML, DDL, a script whose last statement returned no rows).</summary>
-    public static BigQueryColumnPlan? From(JsonElement? schema)
+    public static BigQueryColumnPlan? From(JsonElement? schema, CellCaps? caps = null)
     {
         if (schema is not { ValueKind: JsonValueKind.Object } value || !value.TryGetProperty("fields", out var list)) return null;
         var fields = BigQueryField.Parse(list);
         if (fields.Length == 0) return null;
         var truncated = fields.Length > PageBuilder.MaxColumns;
-        return new BigQueryColumnPlan(truncated ? fields[..PageBuilder.MaxColumns] : fields, truncated) { SchemaColumns = fields.Length };
+        return new BigQueryColumnPlan(truncated ? fields[..PageBuilder.MaxColumns] : fields, truncated, caps ?? CellCaps.Default) { SchemaColumns = fields.Length };
     }
 
     static ResultColumn Describe(BigQueryField field)
@@ -274,9 +274,9 @@ internal sealed class BigQueryColumnPlan
         _ => ColumnLength.Utf8
     };
 
-    /// <summary>The cell caps SQL Server's reader keeps: text 65,535 characters, documents (JSON, STRUCT, ARRAY, GEOGRAPHY) 2 MiB, bytes 32,766.</summary>
-    static int CapOf(BigQueryField field) => IsDocument(field) || field.Kind == BigQueryKind.Geography ? ColumnPlan.DocumentCap
-        : field.Kind == BigQueryKind.Bytes ? ColumnPlan.BinaryCap : ColumnPlan.TextCap;
+    /// <summary>The cell caps SQL Server's reader keeps: text, documents (JSON, STRUCT, ARRAY, GEOGRAPHY) and bytes.</summary>
+    static int CapOf(BigQueryField field, CellCaps caps) => IsDocument(field) || field.Kind == BigQueryKind.Geography ? caps.Document
+        : field.Kind == BigQueryKind.Bytes ? caps.Binary : caps.Text;
 
     /// <summary>Appends one row's cells (a <c>TableRow</c>). Returns the number of cells stored as truncated prefixes.</summary>
     public int ReadRow(JsonElement row, PageBuilder builder, Action<string> warn)

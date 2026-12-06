@@ -1000,16 +1000,17 @@ internal static class LiveSchedulerChecks
         check(failing.Recorder.Ticks[0] is { Spid: 77, Errors: [{ Code: "BLOCKED", RetryInMs: 10 }] } && failing.Recorder.Ticks[1].Errors is [{ RetryInMs: >= 18 and <= 22 }],
             "a tick names the probe's retry delay (the period, then doubled with jitter) and the session the source reopened");
 
-        // Paused: the source is told to give back its connection while nothing is due.
-        // Each waits for the Idle call rather than a fixed 200 ms, which a starved CI runner's scheduler thread can miss.
+        // Paused (waitMs < 0): the source is told to give back its connection and release idle caches (Idle).
+        // Active slow-interval wait (>= 30 s): the source returns its pooled connection (ReleaseConnection) without clearing active caches.
         var idle = await Start(until: r => r.Ticks.Count >= 1, during: (service, id, sampler) =>
         {
             service.Update(new LiveUpdateArgs(id, "fx", Paused: true), HostChecks.Json);
             SpinWait.SpinUntil(() => Volatile.Read(ref sampler.Idles) >= 1, 15_000);
         });
-        check(idle.Sampler.Idles >= 1, "while every probe is paused the source gives back its connection (Idle)");
-        var slowPeriod = await Start(periodMs: 30_000, until: r => r.Ticks.Count >= 1, during: (_, _, sampler) => SpinWait.SpinUntil(() => Volatile.Read(ref sampler.Idles) >= 1, 15_000));
-        check(slowPeriod.Sampler.Idles >= 1 && slowPeriod.Sampler.Calls == 1, "between the samples of a 30 s probe the source gives back its connection (Idle) without a pause");
+        check(idle.Sampler.Idles >= 1 && idle.Sampler.ConnectionReleases == 0, "while every probe is paused the source gives back its connection and clears idle caches (Idle)");
+        var slowPeriod = await Start(periodMs: 30_000, until: r => r.Ticks.Count >= 1, during: (_, _, sampler) => SpinWait.SpinUntil(() => Volatile.Read(ref sampler.ConnectionReleases) >= 1, 15_000));
+        check(slowPeriod.Sampler.ConnectionReleases >= 1 && slowPeriod.Sampler.Idles == 0 && slowPeriod.Sampler.Calls == 1,
+            "between the samples of an active 30 s probe the source returns its pooled connection (ReleaseConnection) without calling Idle");
 
         // A refused sign-in on reconnect stops the probe: no attempt follows on its own, and the view ends failed.
         var signIn = await Start(sampler => sampler.Next = due => new([], [.. due.Select(item => LiveErrors.Create(item.Probe.Spec.Id, LiveErrors.Classify(18456, 14), LiveErrors.LoginFailedMessage))]));
@@ -1194,7 +1195,13 @@ internal static class LiveSchedulerChecks
             var budgeted = sampler.Recompute([(sorted, false)]);
             var sampleBudgeted = await sampler.SampleAsync([new LiveDue(probe, null, null, null, null, new Dictionary<int, LiveTrackArgs>(), probe.BudgetMs, 15_000)], CancellationToken.None);
             host.Store.ShareWithLive(0.25);
-            reader.Reset();
+            // ReleaseConnection() returns any held pooled connection without calling Idle() on the reader (keeping active caches intact).
+            sampler.ReleaseConnection();
+            var idlesAfterRelease = reader.Idles;
+            var stillCached = sampler.Recompute([(sorted, false)]);
+            // Idle() notifies the reader to release cached memory so a subsequent Recompute reports Unrecomputed for fallback reread.
+            sampler.Idle();
+            var idlesAfterIdle = reader.Idles;
             var missed = sampler.Recompute([(sorted, false)]);
             check(initial.Samples is [{ Tables: [{ Table: 0 }, { Table: 1 }] }]
                 && combined.Errors.Count == 0 && combined.Samples is [{ Resorted: true, Tables: var combinedTables }]
@@ -1202,14 +1209,16 @@ internal static class LiveSchedulerChecks
                 && budgeted.Samples.Count == 0 && budgeted.Errors is [{ Code: "BUDGET", Tables: [1] }]
                 && sampleBudgeted.Errors is [{ Code: "BUDGET", Tables: [0, 1] }]
                 && reader.BudgetTables.SequenceEqual([1, 0, 1])
+                && idlesAfterRelease == 0 && stillCached.Unrecomputed is null && idlesAfterIdle == 1
                 && missed.Unrecomputed is [var missedId] && missedId == historySpec.Id,
-                "SqlSampler.Recompute folds in alsoResort without duplicating recomputed tables, supports beginTick: false, notifies OnTableBudget on BUDGET for both Recompute and SampleAsync, and reports Unrecomputed when cache was reset");
+                "SqlSampler.Recompute folds in alsoResort without duplicating recomputed tables, supports beginTick: false, notifies OnTableBudget on BUDGET for both Recompute and SampleAsync, preserves cache on ReleaseConnection, and notifies Idle() to release cache on pause/idle");
         }
     }
 
     private sealed class StubRecomputeReader(LiveProbeJson spec) : ILiveSqlReader
     {
         private bool hasCache = true;
+        public int Idles { get; private set; }
         public List<int> BudgetTables { get; } = [];
         public Task<(int Spid, bool ServerState)> SessionAsync(SqlConnection connection, string prologue, string permission, CancellationToken token) => Task.FromResult((42, true));
         public (string Reason, string Note)? Unavailable(LiveProbeJson probe, ServerProfile profile) => null;
@@ -1220,6 +1229,7 @@ internal static class LiveSchedulerChecks
         public void OnTableBudget(string probe, IReadOnlyCollection<int> tables) => BudgetTables.AddRange(tables);
         public void Apply(object args) { }
         public void Reset() => hasCache = false;
+        public void Idle() { Idles++; hasCache = false; }
     }
 
     /// <summary>The activity source through SqlService, with no SQL Server: refused as values before any connection.</summary>

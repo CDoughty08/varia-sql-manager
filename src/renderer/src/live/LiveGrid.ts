@@ -17,7 +17,7 @@ import { SnapshotStore } from '../core/store'
 import { browserTimers, type Timers } from '../core/timers'
 import type { Disposable } from '../core/types'
 import type { GridViewport, HeaderSortKey } from '../grid/GridView'
-import { copyPlan, isSingleCellSelection, type GridSelection } from '../grid/selection'
+import { copyPlan, hasOverlappingCopyBlocks, isSingleCellSelection, overlappingSelectionMessage, type GridSelection } from '../grid/selection'
 import type { RowMap } from '../grid/swap'
 import type { ResultHandle, RowWindow } from '../results/ResultClient'
 import type { GridViewState } from '../results/ResultsService'
@@ -314,11 +314,13 @@ export class LiveGrid extends SnapshotStore<LiveGridSnapshot> implements Disposa
     const table = this.table, selection = this.view?.currentSelection()
     if (!table || !selection || !this.o.api) return undefined
     const shownColumns = this.shownColumns(table)
+    const available = table.handle.getSnapshot().rowsAvailable
+    if (hasOverlappingCopyBlocks(selection, shownColumns, available)) return { ok: false, error: overlappingSelectionMessage, code: 'INVALID_PARAMS' }
     const parts = copyPlan(selection, shownColumns)
     if (parts.length === 0) return undefined
     const resolvedFormat = format ?? resolveCopyFormat({
       headers,
-      singleCell: isSingleCellSelection(selection, table.handle.getSnapshot().rowsAvailable, shownColumns),
+      singleCell: isSingleCellSelection(selection, available, shownColumns),
       multiline
     })
     return this.gone(table, () => this.o.api!.copyResults({ jobId: this.newId(), generation: table.descriptor.generation, resultId: table.descriptor.resultId, headers, parts, ...resolvedFormat !== 'tsv' ? { format: resolvedFormat } : {} }))

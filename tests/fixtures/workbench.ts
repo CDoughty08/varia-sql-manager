@@ -287,7 +287,11 @@ export function updatesApi(initial: UpdateState = { status: 'idle', currentVersi
     downloadUpdate: vi.fn<VariaApi['downloadUpdate']>(async () => ({ ok: true, value: current })),
     restartToUpdate: vi.fn<VariaApi['restartToUpdate']>(async () => ({ ok: true, value: current.status === 'ready' })),
     openReleasesPage: vi.fn<VariaApi['openReleasesPage']>(async () => ({ ok: true, value: undefined })),
-    openProductLink: vi.fn<VariaApi['openProductLink']>(async () => ({ ok: true, value: undefined }))
+    openProductLink: vi.fn<VariaApi['openProductLink']>(async () => ({ ok: true, value: undefined })),
+    getDiagnostics: vi.fn<VariaApi['getDiagnostics']>(async () => ({
+      ok: true,
+      value: { appVersion: '0.10.1', electronVersion: '45.0.0', nodeVersion: '24.0.0', platform: process.platform, arch: process.arch, backend: 'Status: ready', events: [], dropped: 0 }
+    }))
   }
 }
 
@@ -308,6 +312,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     onConnectionBindingsChanged: vi.fn<VariaApi['onConnectionBindingsChanged']>(listener => { bindingListeners.add(listener); return () => { bindingListeners.delete(listener) } }),
     pushConnectionBindings: (update: Parameters<Parameters<VariaApi['onConnectionBindingsChanged']>[0]>[0]) => { for (const listener of bindingListeners) listener(update) },
     connect: vi.fn<VariaApi['connect']>(async () => ({ ok: false, error: 'No connection response configured in this fixture.' })),
+    changePassword: vi.fn<VariaApi['changePassword']>(async () => ({ ok: false, error: 'No password change response configured in this fixture.' })),
     disconnect: vi.fn<VariaApi['disconnect']>(async () => ({ ok: true, value: { disconnected: true } })),
     cancelConnectionRequests: vi.fn<VariaApi['cancelConnectionRequests']>(async ids => ({ ok: true, value: { cancelled: ids.length } })),
     acceptConnectionRequest: vi.fn<VariaApi['acceptConnectionRequest']>(async () => ({ ok: true, value: { accepted: true, retained: true } })),
@@ -564,6 +569,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
       return !!(node && obj?.ssisFolder && obj.ssisProject && obj.name && ssisExplorer.runningExecutionId(node.connectionId, obj.ssisFolder, obj.ssisProject, obj.name) !== undefined)
     },
     jobHistory: jobHistory.context,
+    startupReconnect,
     activeElement
   })
   const commands = new CommandService({ state: () => context.getState(), modalOpen: options.modal })

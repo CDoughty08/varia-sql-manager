@@ -181,6 +181,44 @@ internal static class ConnectionFailures
         }
     }
 
+    /// <summary>Runs synchronous <see cref="SqlConnection.ChangePassword(string, string)"/> off the thread pool under the
+    /// bounded unpooled-open semaphore, abandoning it cleanly on cancellation while observing any late fault.</summary>
+    internal static async Task ChangePasswordAsync(string connectionString, string newPassword, CancellationToken token, Action<string, string>? changePassword = null, SemaphoreSlim? gate = null)
+    {
+        var semaphore = gate ?? UnpooledOpenGate;
+        await semaphore.WaitAsync(token).ConfigureAwait(false);
+        if (token.IsCancellationRequested)
+        {
+            semaphore.Release();
+            throw new OperationCanceledException(token);
+        }
+        Task running;
+        try
+        {
+            var action = changePassword ?? SqlConnection.ChangePassword;
+            running = Task.Factory.StartNew(() =>
+            {
+                try { action(connectionString, newPassword); }
+                finally { semaphore.Release(); }
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        }
+        catch
+        {
+            semaphore.Release();
+            throw;
+        }
+        try
+        {
+            await running.WaitAsync(token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            if (running.IsCompleted) _ = running.Exception;
+            else _ = running.ContinueWith(static task => { _ = task.Exception; }, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            throw;
+        }
+    }
+
     /// <summary>Opens a connection made from a connected profile. A ticket can expire while the workbench stays connected
     /// (MIT's default lifetime is ten hours), and every new session or pooled connection then fails to build the token, so
     /// those opens say what to fix as connect does; without the details, which only the Connect dialog shows. Any other

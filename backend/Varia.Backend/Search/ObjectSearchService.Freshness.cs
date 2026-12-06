@@ -15,6 +15,12 @@ internal sealed partial class ObjectSearchService
     /// <summary>How long a SQL Server database's read is trusted before a search that uses it checks it again (its fingerprint,
     /// about a tenth of a second a database).</summary>
     internal static readonly TimeSpan SqlCheckAfter = TimeSpan.FromMinutes(15);
+    /// <summary>Default maximum number of SQL Server databases marked or verified due-by-age in a single check cycle,
+    /// so whole-server searches on servers with hundreds or thousands of databases bound background fingerprint load and
+    /// advance fairly across subsequent cycles.</summary>
+    internal const int DefaultSqlDueCheckCap = 20;
+    /// <summary>Maximum number of due-by-age SQL Server databases per check cycle (configurable for offline checks).</summary>
+    internal int SqlDueCheckCap { get; set; } = DefaultSqlDueCheckCap;
     /// <summary>How long a BigQuery dataset's read is trusted before a search that uses it lists it again (three free list calls,
     /// and a get for each object created or changed since).</summary>
     internal static readonly TimeSpan BigQueryCheckAfter = TimeSpan.FromHours(1);
@@ -46,6 +52,11 @@ internal sealed partial class ObjectSearchService
         public bool Checking;
         /// <summary>The databases the last full build listed (under Gate): a check reads a database that is new since in whole.</summary>
         public HashSet<string> Listed = new(StringComparer.Ordinal);
+        /// <summary>Online databases excluded from bulk indexing because AUTO_CLOSE is on or access is SINGLE_USER (under Gate).</summary>
+        public Dictionary<string, ExcludedDatabase> Excluded = new(StringComparer.Ordinal);
+        /// <summary>Distinct SQL Server databases that produced hits on the most recent whole-server search, in rank order (under Gate),
+        /// used to prioritize freshness checks ahead of inactive databases.</summary>
+        public List<string> LastHitDatabases = [];
     }
 
     private long checkKept, checkReread, checkWhole, checkFailed;
@@ -82,17 +93,20 @@ internal sealed partial class ObjectSearchService
             if (everywhere)
             {
                 MarkLocked(state, ServerScope);
-                foreach (var name in KnownNamesLocked(state)) MarkLocked(state, name);
+                foreach (var name in KnownNamesLocked(state))
+                    if (!state.Excluded.ContainsKey(name)) MarkLocked(state, name);
             }
             ILookup<string, string>? known = null;
             foreach (var database in databases)
             {
                 var key = database ?? ServerScope;
+                if (key.Length > 0 && state.Excluded.ContainsKey(key)) continue;
                 if (key.Length == 0 || state.Index.Get(key) is not null || state.Listed.Contains(key)) MarkLocked(state, key);
                 else
                 {
                     known ??= KnownNamesLocked(state).ToLookup(name => name, StringComparer.OrdinalIgnoreCase);
-                    foreach (var name in known[key]) MarkLocked(state, name);
+                    foreach (var name in known[key])
+                        if (!state.Excluded.ContainsKey(name)) MarkLocked(state, name);
                 }
             }
         }
@@ -208,8 +222,16 @@ internal sealed partial class ObjectSearchService
     /// last check (or try) is older than the provider's threshold as due, with a new mark, so the status the search answers names the
     /// mark and the renderer asks one check for it. Nothing is marked while a full build runs, which reads them all anyway. A unit
     /// held before anything checked it (a check's own Held read) starts its clock now.
+    /// <para>
+    /// On SQL Server whole-server searches, due-by-age databases are prioritized (search hit databases first, then active/tab
+    /// databases, then oldest-checked databases for fair round-robin advancement) and capped at <see cref="SqlDueCheckCap"/> pending
+    /// due databases per cycle; deferred databases keep their older try timestamp so the next pass picks them up fairly. DDL marks,
+    /// single-database searches, and the server's own objects are never capped. Excluded AUTO_CLOSE / SINGLE_USER databases are never
+    /// marked due by age.
+    /// </para>
     /// </summary>
-    private void DueOnUseLocked(State state, string? database, string? project, string? dataset)
+    private void DueOnUseLocked(State state, string? database, string? project, string? dataset,
+        IReadOnlyList<string>? hitDatabases = null, IReadOnlyList<string>? priorityDatabases = null)
     {
         if (state.Building && !state.Checking) return;
         var now = UtcNow().Ticks;
@@ -246,6 +268,8 @@ internal sealed partial class ObjectSearchService
                 && !state.StaleProjects.ContainsKey(key.Project) && !state.Stale.ContainsKey(key)).ToList())
                 if (Retry(relistProject + "\u0001" + relistDataset)) state.Relist[(relistProject, relistDataset)] = ++state.StaleMarks;
         }
+        var capSqlDue = !state.BigQuery && database is null;
+        List<(string Key, DatabaseIndex? Read, long RecordedNeed, long Floor, bool AlreadyDue)>? sqlDueCandidates = null;
         // The server's own objects (and Agent's, read with them) are a unit too, used by a search of every database.
         IEnumerable<DatabaseIndex> reads = state.Index.Databases;
         if (!state.BigQuery && database is null && state.Index.Server is { } server) reads = reads.Append(server);
@@ -255,6 +279,8 @@ internal sealed partial class ObjectSearchService
             if (isServer) goto Unit;
             if (state.BigQuery ? read.Dataset is null || project is not null && read.Database != project || dataset is not null && read.Dataset != dataset
                 : read.Dataset is not null || database is not null && read.Database != database) continue;
+            // AUTO_CLOSE and SINGLE_USER databases are excluded from bulk age checks (only explicit Refresh checks them).
+            if (!state.BigQuery && state.Excluded.ContainsKey(read.Database)) continue;
             Unit:
             var key = isServer ? ServerScope : read.Key;
             // A loaded read no listing has checked yet is the running (or a failed) full build's: the status already says so.
@@ -271,10 +297,10 @@ internal sealed partial class ObjectSearchService
             if (!IsDueToRetry(key)) continue;
             // A unit that came out cut records the room it needed and gets a due mark only once free room above its cutoff floor has grown past that (D4).
             var recordedNeed = read.NeededBytes > 0 ? read.NeededBytes : state.RecordedNeed.GetValueOrDefault(key);
+            long floor = 0;
             if (recordedNeed > 0)
             {
                 if (recordedNeed >= halfLimit) continue;
-                long floor = 0;
                 if (state.BigQuery)
                 {
                     var discovered = state.DiscoveredProjects.Contains(read.Database, StringComparer.Ordinal);
@@ -285,9 +311,13 @@ internal sealed partial class ObjectSearchService
                 {
                     floor = Limits.NamesReserveBytes;
                 }
-                var freeRoom = GetFreeRetryRoom(floor, read);
-                if (freeRoom <= recordedNeed) continue;
             }
+            if (capSqlDue && !isServer && !state.SqlStale.ContainsKey(key))
+            {
+                (sqlDueCandidates ??= []).Add((key, read, recordedNeed, floor, state.Due.ContainsKey(key)));
+                continue;
+            }
+            if (recordedNeed > 0 && GetFreeRetryRoom(floor, read) <= recordedNeed) continue;
             state.Tried[key] = now;
             // Marked, or due, and its check has not passed within the threshold (it failed, or nothing asked it): a new number, so
             // the renderer asks one check again; otherwise due now.
@@ -303,7 +333,7 @@ internal sealed partial class ObjectSearchService
                 if (!state.BigQuery)
                 {
                     if (needKey == ServerScope || (database is not null && needKey != database)) continue;
-                    if (!state.Listed.Contains(needKey)) continue;
+                    if (!state.Listed.Contains(needKey) || state.Excluded.ContainsKey(needKey)) continue;
                 }
                 else
                 {
@@ -317,6 +347,11 @@ internal sealed partial class ObjectSearchService
                 if (!IsDueToRetry(needKey)) continue;
                 if (needed >= halfLimit) continue;
                 var unheldFloor = state.BigQuery ? BigQueryNamesFloor : 0;
+                if (capSqlDue && !state.SqlStale.ContainsKey(needKey))
+                {
+                    (sqlDueCandidates ??= []).Add((needKey, null, needed, unheldFloor, state.Due.ContainsKey(needKey)));
+                    continue;
+                }
                 var freeUnheld = GetFreeRetryRoom(unheldFloor);
                 if (freeUnheld <= needed) continue;
                 state.Tried[needKey] = now;
@@ -324,6 +359,54 @@ internal sealed partial class ObjectSearchService
                 else state.Due[needKey] = ++state.StaleMarks;
             }
         }
+        if (sqlDueCandidates is { Count: > 0 })
+        {
+            var cap = Math.Max(1, SqlDueCheckCap);
+            var pendingDue = state.Due.Keys.Count(k => k.Length > 0);
+            var hitOrder = BuildRankMap(hitDatabases, StringComparer.Ordinal);
+            var priorityOrder = BuildRankMap(priorityDatabases, StringComparer.OrdinalIgnoreCase);
+            sqlDueCandidates.Sort((a, b) => CompareSqlDuePriority(a.Key, b.Key, hitOrder, priorityOrder, state.Checked, state.Tried));
+            foreach (var candidate in sqlDueCandidates)
+            {
+                if (!candidate.AlreadyDue && pendingDue >= cap) continue;
+                if (candidate.RecordedNeed > 0 && GetFreeRetryRoom(candidate.Floor, candidate.Read) <= candidate.RecordedNeed) continue;
+                state.Tried[candidate.Key] = now;
+                state.Due[candidate.Key] = ++state.StaleMarks;
+                if (!candidate.AlreadyDue) pendingDue++;
+            }
+        }
+    }
+
+    private static Dictionary<string, int>? BuildRankMap(IReadOnlyList<string>? names, StringComparer comparer)
+    {
+        if (names is null || names.Count == 0) return null;
+        var map = new Dictionary<string, int>(names.Count, comparer);
+        for (var i = 0; i < names.Count; i++) map.TryAdd(names[i], i);
+        return map;
+    }
+
+    /// <summary>Orders SQL Server due-by-age databases: search hit databases first, then active/tab priority databases,
+    /// then oldest-checked (for fair round-robin advancement), then oldest-tried, then ordinal name.</summary>
+    private static int CompareSqlDuePriority(string a, string b, Dictionary<string, int>? hitOrder, Dictionary<string, int>? priorityOrder,
+        IReadOnlyDictionary<string, long> checkedMap, IReadOnlyDictionary<string, long> triedMap)
+    {
+        var ha = hitOrder is not null && hitOrder.TryGetValue(a, out var hrA) ? hrA : int.MaxValue;
+        var hb = hitOrder is not null && hitOrder.TryGetValue(b, out var hrB) ? hrB : int.MaxValue;
+        var cmp = ha.CompareTo(hb);
+        if (cmp != 0) return cmp;
+        var pa = priorityOrder is not null && priorityOrder.TryGetValue(a, out var prA) ? prA : int.MaxValue;
+        var pb = priorityOrder is not null && priorityOrder.TryGetValue(b, out var prB) ? prB : int.MaxValue;
+        cmp = pa.CompareTo(pb);
+        if (cmp != 0) return cmp;
+        var ca = checkedMap.TryGetValue(a, out var ckA) ? ckA : long.MinValue;
+        var cb = checkedMap.TryGetValue(b, out var ckB) ? ckB : long.MinValue;
+        cmp = ca.CompareTo(cb);
+        if (cmp != 0) return cmp;
+        var ta = triedMap.TryGetValue(a, out var trA) ? trA : long.MinValue;
+        var tb = triedMap.TryGetValue(b, out var trB) ? trB : long.MinValue;
+        cmp = ta.CompareTo(tb);
+        if (cmp != 0) return cmp;
+        return StringComparer.Ordinal.Compare(a, b);
     }
 
     /// <summary>Under Gate: what the status says of how fresh the index is (docs/object-search.md, Freshness): when the oldest held
@@ -389,9 +472,12 @@ internal sealed partial class ObjectSearchService
         using var source = CancellationTokenSource.CreateLinkedTokenSource(token);
         HashSet<string> targets;
         HashSet<string> forcedTargets;
+        HashSet<string> ddlTargets;
+        List<string> lastHits;
         var forceAll = args.CheckAll == true;
         long seen;
         bool definitions;
+        var priorityDbs = host.PriorityDatabases(args.ConnectionId);
         // Registered before the state is touched: a request the registry refuses (BUSY, a duplicate id) leaves the running build
         // or check, and the state, as they were.
         var entry = running.Register(args.RequestId, args.ConnectionId, source);
@@ -410,7 +496,10 @@ internal sealed partial class ObjectSearchService
         {
             if (state.Building && !state.Checking || !state.Built && state.Index.Databases.Count == 0) return Early();
             targets = [.. state.SqlStale.Keys, .. state.Due.Keys];
+            ddlTargets = new HashSet<string>(state.SqlStale.Keys, StringComparer.Ordinal);
             forcedTargets = new HashSet<string>(state.SqlStale.Keys, StringComparer.OrdinalIgnoreCase);
+            lastHits = [.. state.LastHitDatabases];
+            state.LastHitDatabases = [];
             if (args.Database is { } asked)
             {
                 targets.Add(asked);
@@ -454,24 +543,90 @@ internal sealed partial class ObjectSearchService
         }
         try
         {
-            var names = await ListAsync(args.ConnectionId, source.Token);
+            var listing = await ListDatabasesAsync(args.ConnectionId, source.Token);
+            var names = listing.Names;
+            var excluded = listing.Excluded;
             var listed = names.ToHashSet(StringComparer.Ordinal);
+            var excludedMap = new Dictionary<string, ExcludedDatabase>(excluded.Count, StringComparer.Ordinal);
+            foreach (var ex in excluded) excludedMap[ex.Name] = ex;
+            var skipOrder = BuildSkipOrder(names, excluded);
             List<string> databases;
+            HashSet<string> keepSet;
             lock (state.Gate)
             {
                 if (!Current()) throw new OperationCanceledException(source.Token);
+                var previousExcluded = state.Excluded;
                 // New since the last full build: read whole, as a full build would. Gone: dropped, with their marks.
-                databases = CheckList(names, targets, name => !state.Listed.Contains(name) && state.Index.Get(name) is null);
-                foreach (var gone in targets.Where(name => name.Length > 0 && !listed.Contains(name)))
+                var newDatabases = new HashSet<string>(names.Where(name => !state.Listed.Contains(name) && state.Index.Get(name) is null), StringComparer.Ordinal);
+                databases = CheckList(names, targets, newDatabases.Contains);
+                var explicitResolved = new HashSet<string>(StringComparer.Ordinal);
+                if (args.Database is { } explicitDb)
+                {
+                    foreach (var match in CheckList(names, [explicitDb], _ => false)) explicitResolved.Add(match);
+                    if (excluded.Count > 0)
+                    {
+                        var excludedNames = excluded.Select(ex => ex.Name).ToList();
+                        foreach (var match in CheckList(excludedNames, [explicitDb], _ => false))
+                        {
+                            explicitResolved.Add(match);
+                            if (!databases.Contains(match, StringComparer.Ordinal)) databases.Add(match);
+                        }
+                    }
+                }
+                // Prioritize hit/active databases first and cap pure due-by-age checks per cycle (explicit refresh, DDL, new DBs and CheckAll are uncapped).
+                if (!forceAll && databases.Count > 1)
+                {
+                    var hitOrder = BuildRankMap(lastHits, StringComparer.Ordinal);
+                    var priorityOrder = BuildRankMap(priorityDbs, StringComparer.OrdinalIgnoreCase);
+                    var mandatory = new List<string>();
+                    var dueOnly = new List<string>();
+                    foreach (var db in databases)
+                    {
+                        if (explicitResolved.Contains(db) || ddlTargets.Contains(db) || newDatabases.Contains(db)) mandatory.Add(db);
+                        else dueOnly.Add(db);
+                    }
+                    dueOnly.Sort((a, b) => CompareSqlDuePriority(a, b, hitOrder, priorityOrder, state.Checked, state.Tried));
+                    var cap = Math.Max(1, SqlDueCheckCap);
+                    if (dueOnly.Count > cap) dueOnly.RemoveRange(cap, dueOnly.Count - cap);
+                    mandatory.Sort((a, b) =>
+                    {
+                        var ea = explicitResolved.Contains(a) ? 0 : 1;
+                        var eb = explicitResolved.Contains(b) ? 0 : 1;
+                        var cmp = ea.CompareTo(eb);
+                        if (cmp != 0) return cmp;
+                        return CompareSqlDuePriority(a, b, hitOrder, priorityOrder, state.Checked, state.Tried);
+                    });
+                    databases = [.. mandatory, .. dueOnly];
+                }
+                foreach (var gone in targets.Where(name => name.Length > 0 && !listed.Contains(name) && !explicitResolved.Contains(name)))
                 {
                     state.SqlStale.Remove(gone);
                     state.Due.Remove(gone);
                 }
+                foreach (var oldEx in previousExcluded.Keys)
+                    if (!listed.Contains(oldEx) && !excludedMap.ContainsKey(oldEx))
+                    {
+                        state.Skipped.Remove(oldEx);
+                        state.Ledger.Done(oldEx, null);
+                    }
+                var checkingSet = databases.ToHashSet(StringComparer.Ordinal);
+                foreach (var ex in excluded)
+                {
+                    if (checkingSet.Contains(ex.Name) || state.Index.Get(ex.Name) is not null) continue;
+                    state.Skipped.Remove(ex.Name);
+                    var exSkip = ExcludedSkip(ex);
+                    state.Skipped.Add(skipOrder[ex.Name], exSkip);
+                    state.Ledger.Done(ex.Name, exSkip);
+                }
                 state.Listed = listed;
+                state.Excluded = excludedMap;
+                keepSet = new HashSet<string>(listed, StringComparer.Ordinal);
+                foreach (var ex in excluded)
+                    if (state.Index.Get(ex.Name) is not null) keepSet.Add(ex.Name);
                 // The database list answered: a failure an earlier list reported is over.
                 state.Skipped.RemoveFixed(SkipList.Server, skip => skip.Code == "CATALOG_ERROR");
             }
-            state.Index.Keep(listed);
+            state.Index.Keep(keepSet);
             var ssisDb = SsisDatabase(explorer, names);
             if (ssisDb is null && Current())
             {
@@ -481,33 +636,40 @@ internal sealed partial class ObjectSearchService
             var refreshAgent = targets.Contains(ServerScope) || databases.Any(name => string.Equals(name, "msdb", StringComparison.OrdinalIgnoreCase));
             var refreshSsis = ssisDb is not null && (targets.Contains(ServerScope) || databases.Any(name => string.Equals(name, "SSISDB", StringComparison.OrdinalIgnoreCase)));
             var forceServer = forceAll || forcedTargets.Contains(ServerScope);
-            if (targets.Contains(ServerScope))
+            if (SqlListDatabasesForChecks is null)
             {
-                var serverSkip = await ReadServerAsync(args.ConnectionId, state, !explorer.Cloud, definitions, source.Token, forceServer);
-                // This read's outcome replaces the earlier reads' (never added to them, so the list stays bounded).
-                lock (state.Gate)
+                if (targets.Contains(ServerScope))
                 {
-                    if (Current())
+                    var serverSkip = await ReadServerAsync(args.ConnectionId, state, !explorer.Cloud, definitions, source.Token, forceServer);
+                    // This read's outcome replaces the earlier reads' (never added to them, so the list stays bounded).
+                    lock (state.Gate)
                     {
-                        state.Skipped.RemoveFixed(SkipList.Server, skip => skip.Code != "CATALOG_ERROR");
-                        if (serverSkip is not null) state.Skipped.Add(SkipList.Server, serverSkip);
+                        if (Current())
+                        {
+                            state.Skipped.RemoveFixed(SkipList.Server, skip => skip.Code != "CATALOG_ERROR");
+                            if (serverSkip is not null) state.Skipped.Add(SkipList.Server, serverSkip);
+                        }
                     }
+                    Spend(ServerScope, checkedNow: serverSkip is null);
                 }
-                Spend(ServerScope, checkedNow: serverSkip is null);
+                if (refreshAgent && explorer.Agent is { } platform)
+                {
+                    var forceAgent = forceServer || forceAll || forcedTargets.Contains("msdb");
+                    lock (state.Gate) if (Current()) state.Skipped.RemoveFixed(SkipList.Agent);
+                    if (await ReadAgentAsync(args.ConnectionId, state, Varia.Backend.Agent.AgentCatalog.Current.Offers("alerts", platform), Varia.Backend.Agent.AgentCatalog.Current.Offers("proxies", platform), definitions, source.Token, forceAgent) is { } agentSkip)
+                        lock (state.Gate) if (Current()) state.Skipped.Add(SkipList.Agent, agentSkip);
+                }
+                if (refreshSsis)
+                {
+                    var forceSsis = forceServer || forceAll || forcedTargets.Contains(ssisDb!);
+                    lock (state.Gate) if (Current()) state.Skipped.RemoveFixed(SkipList.Ssis);
+                    if (await ReadSsisAsync(args.ConnectionId, state, ssisDb!, definitions, perDatabase, source.Token, forceSsis) is { } ssisSkip)
+                        lock (state.Gate) if (Current()) state.Skipped.Add(SkipList.Ssis, ssisSkip);
+                }
             }
-            if (refreshAgent && explorer.Agent is { } platform)
+            else if (targets.Contains(ServerScope))
             {
-                var forceAgent = forceServer || forceAll || forcedTargets.Contains("msdb");
-                lock (state.Gate) if (Current()) state.Skipped.RemoveFixed(SkipList.Agent);
-                if (await ReadAgentAsync(args.ConnectionId, state, Varia.Backend.Agent.AgentCatalog.Current.Offers("alerts", platform), Varia.Backend.Agent.AgentCatalog.Current.Offers("proxies", platform), definitions, source.Token, forceAgent) is { } agentSkip)
-                    lock (state.Gate) if (Current()) state.Skipped.Add(SkipList.Agent, agentSkip);
-            }
-            if (refreshSsis)
-            {
-                var forceSsis = forceServer || forceAll || forcedTargets.Contains(ssisDb!);
-                lock (state.Gate) if (Current()) state.Skipped.RemoveFixed(SkipList.Ssis);
-                if (await ReadSsisAsync(args.ConnectionId, state, ssisDb!, definitions, perDatabase, source.Token, forceSsis) is { } ssisSkip)
-                    lock (state.Gate) if (Current()) state.Skipped.Add(SkipList.Ssis, ssisSkip);
+                Spend(ServerScope, checkedNow: true);
             }
             await ReadDatabasesAsync(databases, Limits.Total, (name, loop) => CheckDatabaseAsync(args.ConnectionId, state, name, render, definitions, perDatabase, loop, readAlone: false, forced: forceAll || forcedTargets.Contains(name)), (at, outcome) =>
             {
@@ -517,7 +679,7 @@ internal sealed partial class ObjectSearchService
                     var name = databases[at];
                     // The check's outcome replaces the database's earlier skip (a read that failed before and passes now).
                     state.Skipped.Remove(name);
-                    if (outcome is { Skip: { } skip }) state.Skipped.Add(Math.Max(0, names.IndexOf(name)), skip);
+                    if (outcome is { Skip: { } skip }) state.Skipped.Add(skipOrder.GetValueOrDefault(name, Math.Max(0, names.IndexOf(name))), skip);
                     state.Ledger.Done(name, outcome?.Skip);
                     PulseLocked(state);
                 }

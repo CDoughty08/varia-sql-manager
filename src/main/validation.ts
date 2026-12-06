@@ -9,11 +9,12 @@ import { bigQueryPreviewTargetSchema, bigQueryPropertiesRequestSchema, bigQueryP
 import { jobKeySchema, queryAttachParamsSchema } from '../shared/bigquery/jobs'
 import { bigQuerySessionInfoSchema } from '../shared/bigquery/session'
 import { jobHistoryCancelResultSchema, jobHistoryDetailsSchema, jobHistoryGetParamsSchema, jobHistoryJobParamsSchema } from '../shared/bigquery/history'
-import { bigQueryAccountSchema, bigQueryConnectionProjectsParamsSchema, bigQueryDatasetSchema, bigQueryCredentialParamsSchema, bigQueryProjectListSchema, bigQueryProjectsParamsSchema, connectionOptionsSchema, providerConnectionOptionsSchema } from '../shared/connections'
+import { bigQueryAccountSchema, bigQueryConnectionProjectsParamsSchema, bigQueryDatasetSchema, bigQueryCredentialParamsSchema, bigQueryProjectListSchema, bigQueryProjectsParamsSchema, changePasswordParamsSchema, connectionOptionsSchema, providerConnectionOptionsSchema } from '../shared/connections'
 import { environmentSchema } from '../shared/environments'
 import { networkLimits, normalizeProxyServer, proxySignInLimits } from '../shared/network'
 import { providerIds } from '../shared/providers'
 import { connectionPrincipalIdSchema } from './connection-principal'
+import { maxScriptCharacters } from '../shared/files/session'
 import { limits } from '../shared/ipc/wire/protocol'
 import { localTableLimits } from '../shared/results/local-table'
 import { dependenciesParamsSchema, explorerChildrenParamsSchema, peekDefinitionParamsSchema, peekDependenciesParamsSchema, peekParamsSchema } from '../shared/explorer/schema.ts'
@@ -32,7 +33,7 @@ import { languageCloseSchema, languageRequestSchema, languageCompleteRequestSche
 
 // Identifiers are used verbatim by the backend, so they are never trimmed here (a database may be named ' x').
 const name = z.string().min(1).max(128).refine(value => value.trim().length > 0)
-export const maxScriptCharacters = 1_000_000
+export { maxScriptCharacters }
 const tooLargeScript = 'The script is too large to execute (limit: 1,000,000 characters). Execute a smaller selection.'
 const connectionId = z.uuid()
 const database = name
@@ -83,6 +84,9 @@ const queryExecuteMultiSchema = z.object({
   timeoutSeconds: z.number().int().min(0).max(86400),
   maxRows: z.number().int().min(0).max(limits.maxRows),
   maxResultSets: z.number().int().min(limits.maxResultSets.min).max(limits.maxResultSets.max).optional(),
+  maxTextChars: z.number().int().min(limits.cell.min).max(limits.cell.maxText).optional(),
+  maxDocumentChars: z.number().int().min(limits.cell.min).max(limits.cell.maxDocument).optional(),
+  maxBinaryBytes: z.number().int().min(limits.cell.min).max(limits.cell.maxBinary).optional(),
   discardResults: z.boolean().optional(),
   prices: z.boolean().optional(),
   residence: z.enum(['automatic', 'memory', 'windowed']).optional(),
@@ -108,6 +112,7 @@ export const requestSchemas = {
   // Either engine's options; main adds BigQuery's credential material before sending (never from the renderer).
   'connections.connect': providerConnectionOptionsSchema,
   'connections.databases': providerConnectionOptionsSchema,
+  'connections.changePassword': changePasswordParamsSchema,
   'connections.preview': connectionOptionsSchema,
   'connections.discover': z.object({ scope: z.enum(['local', 'network']) }).strict(),
   'connections.disconnect': z.object({ connectionId }).strict(),
@@ -127,6 +132,7 @@ export const requestSchemas = {
     connectionId, sessionId: z.uuid(), database: database.optional(), dataset: dataset.optional(), noDefaultDataset: z.literal(true).optional(), sql: z.string().min(1).max(maxScriptCharacters, tooLargeScript), queryId: z.uuid(),
     startLine: z.number().int().min(1).max(1_000_000).optional(), startColumn: z.number().int().min(1).max(1_000_000).optional(),
     maxRows: z.number().int().min(0).max(limits.maxRows), maxResultSets: z.number().int().min(limits.maxResultSets.min).max(limits.maxResultSets.max).optional(),
+    maxTextChars: z.number().int().min(limits.cell.min).max(limits.cell.maxText).optional(), maxDocumentChars: z.number().int().min(limits.cell.min).max(limits.cell.maxDocument).optional(), maxBinaryBytes: z.number().int().min(limits.cell.min).max(limits.cell.maxBinary).optional(),
     timeoutSeconds: z.number().int().min(0).max(86400), stopOnError: z.boolean().optional(), includeActualPlan: z.boolean().optional(), includeClientStatistics: z.boolean().optional(), includeLivePlan: z.boolean().optional(), discardResults: z.boolean().optional(),
     maximumBytesBilled: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(), prices: z.boolean().optional(), preview: bigQueryPreviewTargetSchema.optional(),
     residence: z.enum(['automatic', 'memory', 'windowed']).optional(), windowCacheMiB: z.number().int().min(16).max(4096).optional(), jobKey: jobKeySchema.optional(),
@@ -201,6 +207,7 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
   'bigquery.resetSessionDefaults': bigQuerySessionInfoSchema,
   'bigquery.indexEstimate': bigQueryIndexEstimateResultSchema,
   'connections.databases': databaseListSchema,
+  'connections.changePassword': z.object({ changed: z.boolean() }).strict(),
   'databases.list': databaseListSchema,
   'language.status': languageStatusSchema,
   'language.complete': languageCompletionsSchema,
@@ -312,7 +319,9 @@ export const indexStoreConfigureSchema = z.object({
   limitMiB: z.number().int().min(objectSearchLimits.store.diskMiB.min).max(objectSearchLimits.store.diskMiB.max),
   key: z.base64().length(objectSearchLimits.store.keyChars).refine(value => Buffer.from(value, 'base64').length === 32, 'The key is 32 bytes.').optional(),
   /** Main made a new key because the old one could no longer be read: the saved indexes were reset. */
-  keyReset: z.literal(true).optional()
+  keyReset: z.literal(true).optional(),
+  /** Legacy `userData/SearchIndex` folder to clean up safely under `IndexDbLock` when the default store moved to the OS cache root. */
+  legacyFolder: z.string().min(1).max(objectSearchLimits.store.folderChars).refine(value => !value.includes('\0'), 'The legacy folder holds no NUL.').optional()
 }).strict().refine(value => (value.key !== undefined) === (value.mode === 'encrypted' || value.mode === 'clearText'), 'A key comes exactly with a mode that saves.')
   .refine(value => value.keyReset === undefined || value.mode === 'encrypted', 'A key reset comes only with an encrypted store.')
 /** Whether the system has a key store, as main tells the page (varia:index-store-storage). */

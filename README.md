@@ -57,13 +57,13 @@ Download a build from [GitHub Releases](https://github.com/CDoughty08/varia-sql-
 | Platform | Packages |
 | --- | --- |
 | Windows x64 | Setup (per-user or all users; `--silent` for unattended installs) or Portable `.exe` |
-| Linux x64 | AppImage (needs FUSE, or set `APPIMAGE_EXTRACT_AND_RUN=1` to run without FUSE; needs a system keyring to remember passwords or encrypt saved search indexes); saving the search index needs glibc 2.34 or later (RHEL/AlmaLinux 8 run without it) |
+| Linux x64 | `.deb` (Debian/Ubuntu: installs desktop entry, icon, `.sql`/`.sqlplan` MIME associations, and an AppArmor `userns` profile for Ubuntu 23.10+/24.04+) or AppImage (needs FUSE, or set `APPIMAGE_EXTRACT_AND_RUN=1` to run without FUSE; needs a system keyring to remember passwords or encrypt saved search indexes); saving the search index needs glibc 2.34 or later (RHEL/AlmaLinux 8 run without it) |
 | macOS (Apple Silicon) | DMG or ZIP; Intel Macs are not supported |
 
-On Ubuntu 23.10+ / 24.04+, AppArmor restricts the unprivileged user namespaces Electron's sandbox needs (Varia refuses `--no-sandbox`): add an AppArmor profile granting `userns` for Varia to launch with the sandbox enabled. On Linux window managers that Chromium does not auto-detect (such as sway, i3 or Hyprland), pass `--password-store=gnome-libsecret` or `--password-store=kwallet6` to use GNOME Keyring or KWallet.
+On Ubuntu 23.10+ / 24.04+, AppArmor restricts the unprivileged user namespaces Electron's sandbox needs (Varia refuses `--no-sandbox`): install the `.deb` package (which installs `/etc/apparmor.d/varia-sql-manager` automatically without a setuid-root helper), or add an AppArmor profile granting `userns` for the AppImage. On Linux window managers that Chromium does not auto-detect (such as sway, i3 or Hyprland), pass `--password-store=gnome-libsecret` or `--password-store=kwallet6` to use GNOME Keyring or KWallet.
 
 Builds are not yet code-signed, and macOS builds are not notarized, so your OS may warn before opening them. Varia
-checks GitHub for updates and installs them on restart (macOS opens the release page instead); see
+checks GitHub for updates and installs them on restart (macOS and Linux `.deb` installs open the release page instead); see
 [updates](docs/updates.md) for proxy requirements and how to turn this off.
 
 ## Quick start

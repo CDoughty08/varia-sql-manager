@@ -114,7 +114,7 @@ describe('the session and AutoRecover records for SQL Server Agent documents', (
     expect(sessionWriteSchema.safeParse({ documents: [{ ...agent, provider: 'bigquery' }], activeIndex: 0, workspace }).success).toBe(false)
     expect(sessionWriteSchema.safeParse({ documents: [{ ...agent, text: undefined }], activeIndex: 0, workspace }).success).toBe(false)
     expect(sessionWriteSchema.safeParse({ documents: [{ ...agent, text: 'x'.repeat(keptAgentLimits.stateChars + 1) }], activeIndex: 0, workspace }).success).toBe(false)
-    expect(sessionWriteSchema.safeParse({ documents: [{ ...agent, kind: 'tableDesigner' }], activeIndex: 0, workspace }).success).toBe(false)
+    expect(sessionWriteSchema.safeParse({ documents: [{ ...agent, kind: 'databaseProperties' }], activeIndex: 0, workspace }).success).toBe(false)
   })
   it('keeps an Agent document\'s AutoRecover copy with its target, and a target on no query\'s copy', () => {
     const copy = { id: uuid(9), name: 'New Job', kind: 'agentJob', eol: 'lf', targetId, text: '{}' }

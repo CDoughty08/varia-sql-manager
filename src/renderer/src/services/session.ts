@@ -1,7 +1,8 @@
 import type { ApiResult, ReloadPins, RestoredSession, SessionDocumentWrite, SessionWrite, SqlFile, VariaApi } from '../../../shared/contracts'
-import { documentMaxChars, sessionLimits, type MultiTargetSessionEntry } from '../../../shared/files/session'
+import { documentMaxChars, isKeptCustomKind, keptCustomMaxChars, sessionLimits, type MultiTargetSessionEntry } from '../../../shared/files/session'
 import { withExplorerExpansion } from '../../../shared/connection-targets'
-import { isKeptAgentKind, keptAgentLimits, keptAgentText } from '../../../shared/agent/kept'
+import { keptAgentText } from '../../../shared/agent/kept'
+import { keptDesignerText } from '../../../shared/designer/kept'
 import { isCustomKind, type QueryDocument } from '../documents'
 import type { DocumentService } from './documents'
 import type { FileService } from './files'
@@ -72,8 +73,9 @@ const associations = (documents: readonly QueryDocument[]) => JSON.stringify(doc
 /**
  * The open text tabs as hot exit keeps them, in strip order, within its caps: 64 tabs and 64 MB as main writes them (the
  * file's path, which main adds, counted too). An untitled tab or one with unsaved changes keeps its text; a clean tab with
- * a file keeps only the file. Table designers, Database Properties, monitors and the other custom tabs are not kept (a
- * designer with unsaved changes asks as before), and neither is a value still being appended or a tab past the caps.
+ * a file keeps only the file. Database Properties, monitors and other custom tabs are not kept (one with unsaved changes
+ * asks as before), while dirty SQL Server Agent documents and Table Designer drafts are kept; neither is a value still
+ * being appended or a tab past the caps.
  * With editor groups, the documents are in group order, and the groups they are in are kept by each one's place.
  */
 export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'getModel' | 'isFilling'> & Partial<Pick<DocumentService, 'getText' | 'keepCustom' | 'closeRefusal' | 'editRevision'>>, server: (connectionId: string) => string | undefined,
@@ -96,16 +98,17 @@ export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'ge
     const model = documents.getModel(document.id)
     if (written.length >= sessionLimits.documents) break
     if (pinnedOnly && !document.pinned) continue
-    // A SQL Server Agent document with unsaved changes (AG-6g) keeps its state, without secrets, on its connection target; one whose target
-    // is not kept, or whose state is past its limit, is left out and asked about. One still saving is left out too, so its close refusal stands.
-    if (isKeptAgentKind(document.kind)) {
+    // A kept custom document (SQL Server Agent document or Table Designer draft) with unsaved changes keeps its state, without secrets, on its
+    // connection target; one whose target is not kept, or whose state is past its limit, is left out and asked about. One still saving is left out too.
+    if (isKeptCustomKind(document.kind)) {
       const targetId = document.targetId && targetIds.has(document.targetId) ? document.targetId : undefined
       if (!document.dirty || !targetId || documents.closeRefusal?.(document.id)) continue
       const meta: SessionDocumentWrite = {
         name: document.name.slice(0, sessionLimits.nameChars), kind: document.kind, eol: 'lf', dirty: true,
+        ...document.pinned ? { pinned: true } : {},
         targetId, attachWanted: true, database: document.database.slice(0, sessionLimits.databaseChars)
       }
-      const cacheKey = cache && documents.editRevision ? JSON.stringify(['agent', documents.editRevision(document.id), meta]) : undefined
+      const cacheKey = cache && documents.editRevision ? JSON.stringify(['custom', documents.editRevision(document.id), meta]) : undefined
       const hit = cacheKey ? cache!.get(document.id) : undefined
       let entry: SessionDocumentWrite
       let size: number
@@ -115,7 +118,7 @@ export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'ge
         size = hit.size
       } else {
         const state = documents.keepCustom?.(document.id)
-        if (state === undefined || state.length > keptAgentLimits.stateChars) {
+        if (state === undefined || state.length > keptCustomMaxChars(document.kind)) {
           if (cacheKey) cache!.set(document.id, { key: cacheKey, tooLarge: true })
           continue
         }
@@ -266,11 +269,13 @@ export async function restoreSession({ api, documents, files, groups, connection
     try {
       if (restored.workspace && connectionTargets && !connectionTargets.restore(restored.workspace)) throw new Error('The connection workspace cannot be restored while a connection is active.')
       for (const [index, document] of restored.documents.entries()) {
-        // A kept SQL Server Agent document (AG-6g) reopens through its own service; one that cannot is named.
-        if (isKeptAgentKind(document.kind)) {
-          if (!documents.reopenKept) { problems.push(keptAgentText.notReopened(document.name)); continue }
+        // A kept custom document (Agent document or Table Designer) reopens through its own service; one that cannot is named.
+        if (isKeptCustomKind(document.kind)) {
+          const text = document.kind === 'tableDesigner' ? keptDesignerText : keptAgentText
+          if (!documents.reopenKept) { problems.push(text.notReopened(document.name)); continue }
           let id: string
-          try { id = documents.reopenKept(document.kind, { name: document.name, state: document.text, targetId: document.targetId, database: document.database }).id } catch { problems.push(keptAgentText.unreadable(document.name)); continue }
+          try { id = documents.reopenKept(document.kind, { name: document.name, state: document.text, targetId: document.targetId, database: document.database }).id } catch { problems.push(text.unreadable(document.name)); continue }
+          if (document.pinned) documents.setPinned(id, true)
           if (document.recoveryId) resumeRecovery?.(id, document.recoveryId)
           opened++
           ids[index] = id

@@ -13,6 +13,7 @@ import type { ErrorCode } from '../../../shared/ipc/wire/protocol'
 import type { QueryParseResult } from '../../../shared/query-parse'
 import type { ProviderId } from '../../../shared/providers'
 import type { PlanExecutionContext } from '../plans/RetainedPlansService'
+import type { CellCapLimits } from './status'
 
 /** Target identity supplied at multi-server run start so Summary cards and Messages render labels/environments immediately. */
 export interface MultiTargetIdentity {
@@ -60,6 +61,7 @@ export interface MultiRunState {
 export interface BeginRunOptions {
   readonly bare?: boolean
   readonly discard?: boolean
+  readonly cellCaps?: CellCapLimits
   /** True for `query.parse` (`SET PARSEONLY ON`): status surfaces and announcements say parsing/parsed, never executed. */
   readonly parseOnly?: boolean
   readonly onJob?: (job: Extract<QueryEvent, { type: 'query.job' }>) => void

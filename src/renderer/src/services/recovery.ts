@@ -1,6 +1,8 @@
 import type { ApiResult, RecoveredDocument, RecoveryEntry, SqlFile, VariaApi } from '../../../shared/contracts'
 import { recoveryLimits, type MultiTargetRecoveryEntry } from '../../../shared/files/recovery'
-import { isKeptAgentKind, keptAgentText } from '../../../shared/agent/kept'
+import { isKeptCustomKind, keptCustomMaxChars } from '../../../shared/files/session'
+import { keptAgentText } from '../../../shared/agent/kept'
+import { keptDesignerText } from '../../../shared/designer/kept'
 import type { SettingsValues } from '../../../shared/settings/catalog'
 import { SnapshotStore } from '../core/store'
 import { browserTimers, type Timers } from '../core/timers'
@@ -115,8 +117,8 @@ export class RecoveryService extends SnapshotStore<RecoverySnapshot> implements 
   /** Resumes a copy main verified against a pin that just reopened. Future edits replace it and closing removes it. */
   resume(tabId: string, id: string, matchedMetadata = false): void {
     const document = this.options.documents.get(tabId), model = this.options.documents.getModel(tabId)
-    // A SQL Server Agent document's copy, or one resumed after a reload whose metadata main did not verify, is refreshed at the next interval.
-    if (!matchedMetadata || isKeptAgentKind(document?.kind)) { this.kept.set(tabId, { id }); return }
+    // A kept custom document's copy, or one resumed after a reload whose metadata main did not verify, is refreshed at the next interval.
+    if (!matchedMetadata || isKeptCustomKind(document?.kind)) { this.kept.set(tabId, { id }); return }
     const provider = document && !document.kind ? document.provider : undefined
     const bigQuery = provider === 'bigquery'
     const server = !document?.multiMode && document?.connectionId ? this.options.server?.(document.connectionId)?.slice(0, recoveryLimits.serverChars) : undefined
@@ -145,8 +147,8 @@ export class RecoveryService extends SnapshotStore<RecoverySnapshot> implements 
   }
   private async keep(tabId: string): Promise<void> {
     const { documents } = this.options, document = documents.get(tabId), model = documents.getModel(tabId)
-    if (document?.dirty && isKeptAgentKind(document.kind)) return this.keepAgent(tabId)
-    // A table designer, Database Properties, SSIS properties, an Activity Monitor or Operations has no model: AutoRecover keeps text only.
+    if (document?.dirty && isKeptCustomKind(document.kind)) return this.keepCustomDocument(tabId)
+    // Database Properties, SSIS properties, an Activity Monitor or Operations has no model: AutoRecover keeps text and kept custom drafts only.
     if (!document?.dirty || !model || isCustomKind(document.kind)) return
     // Moving a query to another engine, renaming it, switching server/database, or changing multiTargets/crossView changes no text, but the copy must reflect it.
     const version = documents.editRevision(tabId), current = this.kept.get(tabId)
@@ -185,17 +187,17 @@ export class RecoveryService extends SnapshotStore<RecoverySnapshot> implements 
       kept.multiSignature = multiSignature
     } catch (error) { this.warnOnce(`AutoRecover could not save ${document.name}: ${failed(error)}`) }
   }
-  /** A SQL Server Agent document with unsaved changes (AG-6g): its kept state (no secrets) and connection target, when either changed. */
-  private async keepAgent(tabId: string): Promise<void> {
+  /** A kept custom document (SQL Server Agent document or Table Designer) with unsaved changes: its state (no secrets) and connection target, when either changed. */
+  private async keepCustomDocument(tabId: string): Promise<void> {
     const { documents } = this.options, document = documents.get(tabId)
     const state = documents.keepCustom(tabId)
     // A document with no durable target could never connect again once recovered, so it is not copied.
-    if (!document || !isKeptAgentKind(document.kind) || state === undefined || !document.targetId) return
+    if (!document || !isKeptCustomKind(document.kind) || state === undefined || state.length > keptCustomMaxChars(document.kind) || !document.targetId) return
     const current = this.kept.get(tabId), targetId = document.targetId
     const name = document.name.slice(0, recoveryLimits.nameChars)
     const rawServer = document.connectionId ? this.options.server?.(document.connectionId) : undefined
     const server = rawServer ? rawServer.slice(0, recoveryLimits.serverChars) : undefined
-    const database = server && document.database ? document.database.slice(0, recoveryLimits.databaseChars) : undefined
+    const database = document.database ? document.database.slice(0, recoveryLimits.databaseChars) : undefined
     if (current?.state === state && current.targetId === targetId && current.name === name && current.server === server && current.database === database) return
     const kept: Kept = current ?? { id: this.options.newId?.() ?? crypto.randomUUID() }
     this.kept.set(tabId, kept)
@@ -266,10 +268,11 @@ export class RecoveryService extends SnapshotStore<RecoverySnapshot> implements 
           let taken
           try { taken = unwrap(await this.options.api.takeRecovery(id)) } catch (error) { problems.push(failed(error)); continue }
           if (taken.file) files.push(taken.file)
-          // A SQL Server Agent document's copy reopens through its own service, on the target it was kept with.
-          if (isKeptAgentKind(taken.kind)) {
+          // A kept custom document's copy reopens through its own service, on the target it was kept with.
+          if (isKeptCustomKind(taken.kind)) {
+            const text = taken.kind === 'tableDesigner' ? keptDesignerText : keptAgentText
             let reopened
-            try { reopened = this.options.documents.reopenKept(taken.kind, { name: taken.name, state: taken.text, ...taken.targetId ? { targetId: taken.targetId } : {} }) } catch { problems.push(keptAgentText.unreadable(taken.name)); continue }
+            try { reopened = this.options.documents.reopenKept(taken.kind, { name: taken.name, state: taken.text, ...taken.targetId ? { targetId: taken.targetId } : {} }) } catch { problems.push(text.unreadable(taken.name)); continue }
             this.kept.set(reopened.id, { id })
             continue
           }

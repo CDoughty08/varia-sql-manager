@@ -9,14 +9,14 @@ import type { SettingsStore } from './settings-store'
 import { fileKinds, maxDocumentCharacters } from './sql-files'
 import { providerIds } from '../shared/providers'
 import { jobKeySchema } from '../shared/bigquery/jobs'
-import { isKeptAgentKind, keptAgentKinds, keptAgentLimits, type KeptAgentKind } from '../shared/agent/kept'
+import { isKeptCustomKind, keptCustomKinds, keptCustomMaxChars, type KeptCustomKind } from '../shared/files/session'
 
-const fits = (value: { kind: DocumentKind | KeptAgentKind; text: string }) => value.text.length <= (isKeptAgentKind(value.kind) ? keptAgentLimits.stateChars : fileKinds[value.kind].maxChars)
-/** A SQL Server Agent document's copy (AG-6g) is its state: never a file, a provider or a job key. */
-const agentShaped = (value: { kind: string; fileId?: string; path?: string; fileSha256?: string; provider?: string; jobKey?: string; targetId?: string; multiMode?: string; multiTargets?: readonly unknown[]; crossView?: string }) => !isKeptAgentKind(value.kind)
+const fits = (value: { kind: DocumentKind | KeptCustomKind; text: string }) => value.text.length <= (isKeptCustomKind(value.kind) ? keptCustomMaxChars(value.kind) : fileKinds[value.kind].maxChars)
+/** A kept custom document's copy (Agent document or Table Designer) is its state: never a file, a provider or a job key. */
+const customShaped = (value: { kind: string; fileId?: string; path?: string; fileSha256?: string; provider?: string; jobKey?: string; targetId?: string; multiMode?: string; multiTargets?: readonly unknown[]; crossView?: string }) => !isKeptCustomKind(value.kind)
   ? value.targetId === undefined
   : (value.fileId === undefined && value.path === undefined && value.fileSha256 === undefined && value.provider === undefined && value.jobKey === undefined && value.multiMode === undefined && value.multiTargets === undefined && value.crossView === undefined)
-const keptKind = z.enum([...documentKinds, ...keptAgentKinds])
+const keptKind = z.enum([...documentKinds, ...keptCustomKinds])
 const eol = z.enum(['crlf', 'lf'])
 const name = z.string().min(1).max(recoveryLimits.nameChars)
 const server = z.string().min(1).max(recoveryLimits.serverChars)
@@ -48,7 +48,7 @@ const recordId = z.uuid().regex(/^[0-9a-f-]{36}$/, 'An AutoRecover id is a lower
 /** varia:recovery-write: the query's text, at most its kind's limit, and what the dialog shows about it. */
 export const recoveryWriteSchema = z.object({
   id: recordId, name, kind: keptKind, fileId: z.uuid().optional(), eol, server: server.optional(), database: database.optional(), provider: provider.optional(), jobKey: jobKeySchema.optional(), targetId: z.uuid().optional(), text: z.string().max(maxDocumentCharacters), ...multiFields
-}).strict().refine(fits, 'The query is too large for AutoRecover.').refine(databaseFits, 'A database name has at most 128 characters.').refine(agentShaped, 'A SQL Server Agent document keeps only its state.').refine(multiShaped, 'Multi-server query targets must match the tab mode.')
+}).strict().refine(fits, 'The query is too large for AutoRecover.').refine(databaseFits, 'A database name has at most 128 characters.').refine(customShaped, 'A kept custom document keeps only its state.').refine(multiShaped, 'Multi-server query targets must match the tab mode.')
 export const recoveryDiscardSchema = z.object({ ids: z.array(recordId).min(1).max(recoveryLimits.discardIds) }).strict()
 export const recoveryTakeSchema = z.object({ id: recordId }).strict()
 
@@ -62,8 +62,8 @@ const recordFields = {
   savedAt: z.iso.datetime(), text: z.string().max(maxDocumentCharacters)
 }
 const v1RecordSchema = z.object({ ...recordFields, version: z.literal(1), database: z.string().min(1).max(recoveryLimits.databaseChars).optional() }).strict().refine(fits)
-const v2RecordSchema = z.object({ ...recordFields, version: z.literal(2), kind: keptKind, provider: provider.optional(), fileSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(), jobKey: jobKeySchema.optional(), targetId: z.uuid().optional() }).strict().refine(fits).refine(databaseFits).refine(agentShaped)
-const v3RecordSchema = z.object({ ...recordFields, version: z.literal(3), kind: keptKind, provider: provider.optional(), fileSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(), jobKey: jobKeySchema.optional(), targetId: z.uuid().optional(), ...multiFields }).strict().refine(fits).refine(databaseFits).refine(agentShaped).refine(multiShaped)
+const v2RecordSchema = z.object({ ...recordFields, version: z.literal(2), kind: keptKind, provider: provider.optional(), fileSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(), jobKey: jobKeySchema.optional(), targetId: z.uuid().optional() }).strict().refine(fits).refine(databaseFits).refine(customShaped)
+const v3RecordSchema = z.object({ ...recordFields, version: z.literal(3), kind: keptKind, provider: provider.optional(), fileSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(), jobKey: jobKeySchema.optional(), targetId: z.uuid().optional(), ...multiFields }).strict().refine(fits).refine(databaseFits).refine(customShaped).refine(multiShaped)
 export const recoveryRecordSchema = z.union([
   v3RecordSchema,
   v2RecordSchema.transform(record => ({ ...record, version: 3 as const })),

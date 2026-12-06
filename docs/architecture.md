@@ -31,11 +31,12 @@ only when a summary line stops being true.
 - **Logs and secrets.** Backend stdout carries protocol v2 frames only (`Console.Out` goes to stderr). Never log SQL text,
   names, values, credentials or connection strings. Passwords never reach disk in clear: not `mssql-connections.json`, process arguments, the
   environment, logs, traces or previews.
+  - **In-memory diagnostics.** Main keeps a bounded in-memory ring (`MainDiagnostics`, `src/main/diagnostics.ts`, 64 entries) of fixed-format `unhandledRejection` (sanitized error name/code/stack only, never messages), `render-process-gone` and unexpected backend-loss events; the renderer keeps a matching 64-entry ring of `onUnexpectedError` error names and sanitized stack frames (`src/renderer/src/core/errors.ts`, `src/shared/diagnostics.ts`). Nothing is written to disk, and **Help › Copy Diagnostics** copies a bounded plain-text summary (alongside backend status and stderr) through `varia:diagnostics-get` and `writeClipboardText`.
   - A remembered password is only Electron `safeStorage` ciphertext (async API only, `src/main/secret-cipher.ts`) in
     `mssql-saved-passwords.json` (atomic, 0600, quarantined if unreadable), keyed by its history entry's id and bound to its
     server, login and TLS settings by a hash beside it and a check inside the ciphertext. Only main reads or decrypts it;
-    the renderer learns only which entries have one, and main injects it into `connections.connect`/`.databases` only
-    for a matching binding. Save remembers a typed password only when a `connections.databases` check with `remember`
+    the renderer learns only which entries have one (and which saved entries are marked rejected), and main injects it
+    into `connections.connect`/`.databases`/`.changePassword` only for a matching binding. Save remembers a typed password only when a `connections.databases` check with `remember`
     just signed in with it: main keeps a keyed hash of that password per binding for a minute (never the password), and
     Save without a match saves nothing. Remember password is disabled where safeStorage is unavailable, Linux's backend is
     `basic_text`/`unknown`, or its keyring is unreachable: only tags `v11`/`v12` count (`v10` is Electron's fallback key; the tags are not yet confirmed on a Linux desktop).
@@ -59,8 +60,12 @@ only when a summary line stops being true.
     use and keeps only as `safeStorage` ciphertext in `search-index-key.json` (atomic, 0600; a file that does not parse,
     or a ciphertext the key store no longer opens, is quarantined and a new key made: `src/main/search-index-key.ts`).
     Only main holds the key. Each backend gets it in memory, in the sensitive main-only `explorer.indexStore.configure`
-    (`IndexStoreConfig`, `src/main/backend/index-store.ts`), with the store's folder (`SearchIndex` directly under the
-    user-data directory; the backend refuses a folder of any other name) and its disk limit. No renderer sees the key,
+    (`IndexStoreConfig`, `src/main/backend/index-store.ts`), with the store's folder (`SearchIndex` under the
+    per-machine OS cache root when using the default user-data directory — `%LOCALAPPDATA%\Varia\SearchIndex` on
+    Windows, `~/Library/Caches/Varia/SearchIndex` on macOS, `$XDG_CACHE_HOME/varia/SearchIndex` or
+    `~/.cache/varia/SearchIndex` on Linux — or directly under the user-data directory whenever `userData` is overridden;
+    the backend refuses a folder of any other name, while `search-index-key.json` stays in `userData` and any unlocked
+    legacy `userData/SearchIndex` is cleaned up on first run) and its disk limit. No renderer sees the key,
     its ciphertext or the folder: the page learns only the store's mode and figures (`explorer.index.memory`'s `store`),
     whether a key store exists, and a clear's three counts, each through a strict schema. No usable key store (judged as
     for Remember password) means no key and nothing saved, unless `objectExplorer.search.saveUnencrypted` opts in to
@@ -84,6 +89,14 @@ only when a summary line stops being true.
   - New Login's password lives only in `ObjectDialogService`'s secret slot (`setSecret`, never the snapshot), travels
     only in the sensitive `actions.execute`, reaches SQL only as one parameter in a constant batch, and is scrubbed from
     replies; Script writes `<password>`.
+- **Drag-and-drop boundary.** Preload reads dropped paths from trusted drop events (`varia:files-dropped`, never on
+  `window.varia`), and main validates each dropped path (`validateDroppedPath`, `src/main/launch-files.ts`) before
+  opening: on Windows only local drive paths without UNC, device/NT prefixes, drive-relative paths or NTFS alternate
+  data streams are accepted; only `.sql`, `.sqlplan`, `.xml`, `.txt`, `.ddl`, and `.tsql` (case-insensitive) are
+  accepted; dotfiles are refused on both the dropped name and its canonical `realpath`; and canonical paths inside
+  `userData` or standard credential folders (`.ssh`, `.aws`, `.azure`, `.config/gcloud`, `.gnupg`, `CLOUDSDK_CONFIG`,
+  `%APPDATA%\gcloud`, `%APPDATA%\gnupg`) are refused with a clean error naming only the rule. File › Open and
+  command-line launch remain unrestricted.
 - **Clipboard and permissions.** The page reads the clipboard only through the Paste role, which main runs only within
   1 s of a click, key press or tap in the focused window (`UserActivation`, `src/main/window-roles.ts`); main cannot tell
   which input chose Paste, so a page script can read it while the user types or clicks. The session's only granted permission is a sanitized clipboard write from the main window's
@@ -157,10 +170,14 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
 - **Background connect** is noninteractive: it needs a pinned prior principal and, for passwords, the exact opaque
   credential revision, independent of Remember Password. Each attempt is bounded even with an unlimited stored timeout,
   and interaction-required never opens a browser. A login refusal quarantines that saved revision without deleting
-  ciphertext until fresh typed authentication or exact stored-secret verification; keyring, network, certificate and
-  database failures keep it. The startup/reload pass starts only after session restoration, loaded settings and backend
+  ciphertext (persisting a nonsecret `rejected` flag on SQL saved passwords across restarts) until fresh typed
+  authentication, a password update, or exact stored-secret verification; keyring, network, certificate and database
+  failures keep it. The startup/reload pass starts only after session restoration, loaded settings and backend
   readiness, runs at most two attempts at once, never retries on timers, and does not rerun after an unexpected backend
-  restart in the same window. Disconnect, Stop and removal clear resume intent. Only exact query targets with attachment
+  restart in the same window. An explicit user-triggered **Reconnect All** (`connection.reconnectAll`, available in the
+  palette, Object Explorer, and post-restart banner when eligible servers exist) runs the same bounded two-at-a-time
+  noninteractive pass on demand for Explorer targets with resume intent while keeping the no-auto-rerun-after-restart
+  invariant. Disconnect, Stop and removal clear resume intent. Only exact query targets with attachment
   intent attach, never custom-document sampling. Document tasks pause admission and defer adoption/attachment without
   spending eligibility. Manual Connect preempts unaccepted work (others resume after) and supersedes its target even if
   it fails; accepted targets finish attachment unless cancelled. Every capture/checkpoint includes the target workspace
@@ -184,8 +201,8 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
 - **Language features** belong to each Monaco model, never the globally active editor. The engine-neutral broker routes
   to provider adapters; SQL Server authentication, metadata readiness and dialect rules stay in its adapter. Only typed
   language operations cross IPC. SQL Server completion, hover, diagnostics, and cache refresh (`TsqlLanguageService`) run
-  100% in-process using `ScriptDom` (`TSql180Parser` on a shared 32 MB reserved-stack parse worker thread with
-  bounded-syntax guards) and Search Objects' `IndexLookup`, across SQL Login, Windows, Microsoft Entra ID, and
+  100% in-process using `ScriptDom` (`TSql180Parser` on two lazy 32 MB reserved-stack parse worker threads—foreground for
+  completion, hover, and Go To Definition, and background for diagnostics—with bounded-syntax guards) and Search Objects' `IndexLookup`, across SQL Login, Windows, Microsoft Entra ID, and
   disconnected tabs, with zero external language-server child processes. Stale responses are discarded, management
   actions pause language requests and mark Search Objects stale, and analysis never executes the buffer.
   - Diagnostics carry their model version and a dedicated marker owner; edits, context changes and backend loss clear
@@ -511,7 +528,11 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     (sorted) view (`ResultSearcher.Local`) reads in page order instead, each row placed at its view position through the
     view's inverse, and keeps per run only the rows the answer may take (`ResultSearcher.ByPages`); it never unpacks.
   - A transposed Copy or Save holds the pages its rows lie on (`BodiesTogether`, `TOO_LARGE` when refused); a plain one
-    reads through one `ReadRoom` (refused, through the accessor and cache).
+    reads through one `ReadRoom` (refused, through the accessor and cache). A scattered sorted-view Copy or Save over a
+    packed result (`ViewPages.IsScattered`) tries `TryUnpackAll` when the selection is large enough and the budget
+    permits, and otherwise falls back to a bounded-memory block-reordered base-page gather (`ViewPages.BlockGather`,
+    up to 16 MiB reserved working memory stepping down to 1 MiB, unpacking each touched base page once per block through
+    one `ReadRoom` and emitting rows in exact view order).
   - The Memory panel's state is `partial` while some pages are packed and no whole pass has ended since the last unpack
     (`ResultSetBuffer.Memory`'s `Whole`); `ResultStore.PackingSnapshot` feeds `results.memory`, so its figures are the
     budget's. The checks' stores leave packing off unless a check turns it on (`SqlService`'s `packHidden`).
@@ -620,6 +641,7 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
 
 Every path: constant text, values as parameters, names only through server-side `QUOTENAME`, checked by its offline
 lint, on its own pool or connection with a fixed prologue (the actual-plan collector has none, below). Never log names, SQL, values or messages.
+- **Database switching (`DatabaseSwitch.UseAsync`, sole exception).** Microsoft.Data.SqlClient's `ChangeDatabaseAsync` delegates synchronously to `ChangeDatabase` (ignoring cancellation and hanging indefinitely when `ConnectTimeout` is 0), T-SQL `USE` cannot be parameterized, `EXEC(N'USE ' + QUOTENAME(@db))` does not persist database context after `EXEC` returns, and a session with `SET NOEXEC`/`PARSEONLY`/`SHOWPLAN` cannot run a pre-query `SELECT QUOTENAME(@db)`. Every SQL Server database switch therefore goes exclusively through `DatabaseSwitch.UseAsync` (`backend/Varia.Backend/DatabaseSwitch.cs`), which validates a non-blank, NUL-free `<= 128`-character `sysname`, bracket-escapes `]` to `]]` in `USE [...];`, attaches `SqlService.Attention`, and enforces a bounded 30-second fallback timeout when `ConnectTimeout == 0`. `tests/database-switch-lint.test.ts` forbids `ChangeDatabase`/`ChangeDatabaseAsync` everywhere in the backend and forbids client-constructed `USE [` SQL outside `DatabaseSwitch.cs`.
 Metadata built-ins stay out of every read: they ignore READ UNCOMMITTED, so behind another session's uncommitted DDL they
 wait out LOCK_TIMEOUT and fail with 1222, and `HAS_PERMS_BY_NAME` waits and then answers 0 without an error. The lints
 check names as SQL Server resolves them (`CatalogSql.Uses` and `SecretUses`: bracketed or quoted names unwrapped, comments
@@ -821,8 +843,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   parameter; constant builder batches (`DesignerSql.Builder`, `ActionSql.LintExecutable`'s designer form) shred it with
   OPENJSON and compose statements from `QUOTENAME`d names, `CONVERT`ed numbers and type keywords from a table generated
   from the catalogue; a live dry run proves the server builds exactly `DesignerSql.Statements` for hostile names. The
-  design lives in the renderer (`TableDesignerService`, a `CustomDocumentProvider` tab with no Monaco model), never
-  reaches AutoRecover, and saves outside the document task.
+  design lives in the renderer (`TableDesignerService`, a `CustomDocumentProvider` tab with no Monaco model), persists
+  dirty drafts through hot exit and AutoRecover as bounded nonsecret JSON (`src/shared/designer/kept.ts`, reopening
+  disconnected on its target and refreshing database metadata in place on reconnect), and saves outside the document
+  task.
 - **Activity Monitor.** Probes, panes, tables and columns, tiles, view chips, wait categories and limits live only in
   `src/shared/activity/catalog.ts` (regenerate `docs/activity-monitor.md` and embedded `Activity/activity-catalog.json`);
   its live probes are built from it, column ids unique within a probe (`liveColumnId`). SQL is constant per probe,

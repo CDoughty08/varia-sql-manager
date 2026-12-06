@@ -95,7 +95,7 @@ export function cancellableRequests<T>(
   connectRequestId?: string,
   languageRequestId?: string
 ): T | undefined {
-  if (method === 'connections.connect' || method === 'connections.databases') return connectRequestId ? channels.connections : undefined
+  if (method === 'connections.connect' || method === 'connections.databases' || method === 'connections.changePassword') return connectRequestId ? channels.connections : undefined
   if (method === 'language.complete' || method === 'language.hover' || method === 'language.lookup') return languageRequestId ? channels.language : undefined
   // explorer.indexStatus carries no requestId: it is a quick read with nothing to stop. explorer.search.more and
   // explorer.search.close are driven by searchId (closed explicitly via explorer.search.close, never varia:explorer-cancel).

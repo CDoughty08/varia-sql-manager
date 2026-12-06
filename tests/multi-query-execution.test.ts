@@ -7,9 +7,11 @@ import { defaultSettings, type SettingKey, type SettingsValues } from '../src/sh
 import { BigQueryCostService, costOptOut } from '../src/renderer/src/services/bigquery-cost'
 import { CostPromptService } from '../src/renderer/src/services/bigquery-cost-prompt'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
+import { multiTargetTriggerSummary } from '../src/renderer/src/MultiTargetPopover'
 import {
   disambiguateMultiTargetLabels,
   executeMultiTab,
+  formatDisconnectedTargetWarning,
   isBigQueryEmulatorConnection,
   MultiExecutePromptService,
   type MultiExecuteChoice,
@@ -150,14 +152,14 @@ function createHarness(options: {
 }
 
 describe('executeMultiTab: Same-Engine execution orchestration', () => {
-  it('refuses with zero IPC when 0 enabled live targets exist', async () => {
+  it('refuses with zero IPC when 0 enabled targets exist', async () => {
     const s1 = sqlConnection(1)
-    const h = createHarness({ connections: [s1], liveIds: [] })
+    const h = createHarness({ connections: [s1] })
     const doc = h.docs.documents.openMultiQuery({
       mode: 'same',
       provider: 'sqlserver',
       sql: 'SELECT 1',
-      targets: [{ targetId: s1.targetId, connectionId: s1.id, database: 'Sales', enabled: true, provider: 'sqlserver' }]
+      targets: [{ targetId: s1.targetId, connectionId: s1.id, database: 'Sales', enabled: false, provider: 'sqlserver' }]
     })
 
     const outcome = await executeMultiTab(doc.id, h.deps)
@@ -314,17 +316,17 @@ describe('executeMultiTab: Same-Engine execution orchestration', () => {
 })
 
 describe('executeMultiTab: Cross-Engine orchestration, read-only guard, and multi-project cost prompt', () => {
-  it('refuses Cross-Engine when either SQL Server or BigQuery live target is missing (zero IPC)', async () => {
+  it('refuses Cross-Engine when either SQL Server or BigQuery enabled target is missing (zero IPC)', async () => {
     const s1 = sqlConnection(1)
     const b1 = bqConnection(1)
-    const h = createHarness({ connections: [s1, b1], liveIds: [s1.id] })
+    const h = createHarness({ connections: [s1, b1] })
     const doc = h.docs.documents.openMultiQuery({
       mode: 'cross',
       sql: 'SELECT 1',
       bigQuerySql: 'SELECT 2',
       targets: [
         { targetId: s1.targetId, connectionId: s1.id, database: 'Sales', enabled: true, provider: 'sqlserver' },
-        { targetId: b1.targetId, connectionId: b1.id, database: 'analytics', enabled: true, provider: 'bigquery' }
+        { targetId: b1.targetId, connectionId: b1.id, database: 'analytics', enabled: false, provider: 'bigquery' }
       ]
     })
 
@@ -1810,5 +1812,205 @@ describe('Multi-target label disambiguation and default transaction timeout forw
     })
     await executeMultiTab(doc600.id, h600.deps)
     expect(h600.dialogRequests[0]!.executionTimeoutSeconds).toBe(600)
+  })
+
+  it('refuses same-engine and cross-engine execution when ANY enabled target is disconnected and never takes the 1-target shortcut (r2-multi-server-e2e-5)', async () => {
+    const s1 = sqlConnection(1, { displayName: 'PROD-A', environment: 'Production' })
+    const s2 = sqlConnection(2, { displayName: 'PROD-B', environment: 'Production' })
+    const s3 = sqlConnection(3, { displayName: 'PROD-C', environment: 'Production' })
+    const s4 = sqlConnection(4, { displayName: 'PROD-D', environment: 'Production' })
+    const s5 = sqlConnection(5, { displayName: 'PROD-E', environment: 'Production' })
+    const b1 = bqConnection(1, { displayName: 'BQ-PROD-1', environment: 'Production' })
+    const b2 = bqConnection(2, { displayName: 'BQ-PROD-2', environment: 'Production' })
+
+    // 1. 1 live + 2 disconnected enabled targets (connectionId cleared on disconnect) -> must NOT take 1-target shortcut!
+    const h1 = createHarness({ connections: [s1] })
+    const remembered = [
+      { id: s2.targetId!, options: s2.options, details: { displayName: 'PROD-B', environment: 'Production', autoReconnect: 'inherit' as const }, inExplorer: true, resumeWanted: false, lifecycle: { state: 'disconnected' as const } },
+      { id: s3.targetId!, options: s3.options, details: { displayName: 'PROD-C', environment: 'Production', autoReconnect: 'inherit' as const }, inExplorer: true, resumeWanted: false, lifecycle: { state: 'disconnected' as const } }
+    ]
+    const depsWithTargets: MultiExecuteDeps = { ...h1.deps, targets: { getSnapshot: () => remembered } }
+    const doc1 = h1.docs.documents.openMultiQuery({
+      mode: 'same',
+      provider: 'sqlserver',
+      sql: 'DELETE FROM dbo.Orders;',
+      targets: [
+        { targetId: s1.targetId, connectionId: s1.id, database: 'Sales', enabled: true, provider: 'sqlserver' },
+        { targetId: s2.targetId, database: 'Sales', enabled: true, provider: 'sqlserver', lastServer: 'sql-srv-02' },
+        { targetId: s3.targetId, database: 'Sales', enabled: true, provider: 'sqlserver', lastServer: 'sql-srv-03' }
+      ]
+    })
+    const out1 = await executeMultiTab(doc1.id, depsWithTargets)
+    expect(out1).toEqual({ status: 'refused', reason: 'disconnectedTargets' })
+    expect(h1.notifications[0]).toEqual({
+      severity: 'warning',
+      message: 'Cannot execute: PROD-B, PROD-C are enabled but disconnected. Reconnect or uncheck them before executing.'
+    })
+    expect(h1.dialogAskSpy).not.toHaveBeenCalled()
+    expect(h1.executeMultiCalls).toHaveLength(0)
+
+    // 2. 2 live + 1 disconnected enabled target -> refuses before opening MultiExecuteDialog (singular wording).
+    const h2 = createHarness({ connections: [s1, s2, s3], liveIds: [s1.id, s2.id] })
+    const doc2 = h2.docs.documents.openMultiQuery({
+      mode: 'same',
+      provider: 'sqlserver',
+      sql: 'SELECT 1;',
+      targets: [
+        { targetId: s1.targetId, connectionId: s1.id, database: 'Sales', enabled: true, provider: 'sqlserver' },
+        { targetId: s2.targetId, connectionId: s2.id, database: 'Sales', enabled: true, provider: 'sqlserver' },
+        { targetId: s3.targetId, connectionId: s3.id, database: 'Sales', enabled: true, provider: 'sqlserver' }
+      ]
+    })
+    const out2 = await executeMultiTab(doc2.id, h2.deps)
+    expect(out2).toEqual({ status: 'refused', reason: 'disconnectedTargets' })
+    expect(h2.notifications[0]?.message).toBe('Cannot execute: PROD-C is enabled but disconnected. Reconnect or uncheck it before executing.')
+    expect(h2.dialogAskSpy).not.toHaveBeenCalled()
+    expect(h2.executeMultiCalls).toHaveLength(0)
+
+    // 3. 4 disconnected enabled targets -> names at most 3 plus "and 1 more".
+    const h4 = createHarness({ connections: [s1, s2, s3, s4, s5], liveIds: [s1.id] })
+    const doc4 = h4.docs.documents.openMultiQuery({
+      mode: 'same',
+      provider: 'sqlserver',
+      sql: 'SELECT 1;',
+      targets: [s1, s2, s3, s4, s5].map(conn => ({ targetId: conn.targetId, connectionId: conn.id, database: 'Sales', enabled: true, provider: 'sqlserver' as const }))
+    })
+    const out4 = await executeMultiTab(doc4.id, h4.deps)
+    expect(out4).toEqual({ status: 'refused', reason: 'disconnectedTargets' })
+    expect(h4.notifications[0]?.message).toBe('Cannot execute: PROD-B, PROD-C, PROD-D and 1 more are enabled but disconnected. Reconnect or uncheck them before executing.')
+    expect(formatDisconnectedTargetWarning(['A', 'B', 'C'])).toBe('Cannot execute: A, B, C are enabled but disconnected. Reconnect or uncheck them before executing.')
+
+    // 4. Cross-Engine with 1 live SQL, 1 live BQ, and 1 disconnected enabled BQ -> refuses with zero dry runs & zero IPC.
+    const hCross = createHarness({ connections: [s1, b1, b2], liveIds: [s1.id, b1.id] })
+    const docCross = hCross.docs.documents.openMultiQuery({
+      mode: 'cross',
+      sql: 'SELECT 1',
+      bigQuerySql: 'SELECT 2',
+      targets: [
+        { targetId: s1.targetId, connectionId: s1.id, database: 'Sales', enabled: true, provider: 'sqlserver' },
+        { targetId: b1.targetId, connectionId: b1.id, database: 'analytics', enabled: true, provider: 'bigquery' },
+        { targetId: b2.targetId, connectionId: b2.id, database: 'analytics', enabled: true, provider: 'bigquery' }
+      ]
+    })
+    const outCross = await executeMultiTab(docCross.id, hCross.deps)
+    expect(outCross).toEqual({ status: 'refused', reason: 'disconnectedTargets' })
+    expect(hCross.notifications[0]?.message).toBe('Cannot execute: BQ-PROD-2 is enabled but disconnected. Reconnect or uncheck it before executing.')
+    expect(hCross.dryRunCalls).toHaveLength(0)
+    expect(hCross.executeMultiCalls).toHaveLength(0)
+
+    // 5. Enabling a disconnected target while MultiExecuteDialog is open refuses before dispatch.
+    const hMid = createHarness({ connections: [s1, s2] })
+    const docMid = hMid.docs.documents.openMultiQuery({
+      mode: 'same',
+      provider: 'sqlserver',
+      sql: 'SELECT 1;',
+      targets: [
+        { targetId: s1.targetId, connectionId: s1.id, database: 'Sales', enabled: true, provider: 'sqlserver' },
+        { targetId: s2.targetId, connectionId: s2.id, database: 'Sales', enabled: true, provider: 'sqlserver' },
+        { targetId: s3.targetId, database: 'Sales', enabled: false, provider: 'sqlserver', lastServer: 'PROD-C' }
+      ]
+    })
+    hMid.dialogAskSpy.mockImplementationOnce(async () => {
+      hMid.docs.documents.updateMultiTarget(docMid.id, 2, { enabled: true })
+      return { mode: 'fireAndForget', sequential: false, preflightDryRun: false, stopOnError: false, autoCombine: true }
+    })
+    const outMid = await executeMultiTab(docMid.id, hMid.deps)
+    expect(outMid).toEqual({ status: 'refused', reason: 'targetsChanged' })
+    expect(hMid.executeMultiCalls).toHaveLength(0)
+  })
+
+  it('multiTargetTriggerSummary surfaces disconnected enabled counts on both same-engine and cross-engine tabs', () => {
+    const s1 = sqlConnection(1, { displayName: 'PROD-A', environment: 'Production' })
+    const s2 = sqlConnection(2, { displayName: 'PROD-B', environment: 'Production' })
+    const b1 = bqConnection(1, { displayName: 'BQ-1' })
+
+    // 1/3 SQL Servers live, 2 disconnected (with 2 PROD).
+    const partialSame = multiTargetTriggerSummary({
+      multiMode: 'same',
+      provider: 'sqlserver',
+      multiTargets: [
+        { targetId: s1.targetId, connectionId: s1.id, database: 'Sales', enabled: true, provider: 'sqlserver' },
+        { targetId: s2.targetId, database: 'Sales', enabled: true, provider: 'sqlserver', lastServer: 'sql-srv-02' },
+        { database: 'Sales', enabled: true, provider: 'sqlserver', lastServer: 'sql-srv-03' }
+      ]
+    }, [s1], [
+      { id: s1.targetId!, options: s1.options, details: { displayName: 'PROD-A', environment: 'Production', autoReconnect: 'inherit' }, inExplorer: true, resumeWanted: false, lifecycle: { state: 'connected', handle: { id: s1.id, generation: 1 } } },
+      { id: s2.targetId!, options: s2.options, details: { displayName: 'PROD-B', environment: 'Production', autoReconnect: 'inherit' }, inExplorer: true, resumeWanted: false, lifecycle: { state: 'disconnected' } }
+    ])
+    expect(partialSame).toMatchObject({
+      shortLabel: '1/3 SQL Servers · 2 disconnected',
+      label: '1/3 SQL Servers · 2 disconnected (2 PROD)',
+      enabledCount: 3,
+      connectedCount: 1,
+      prodCount: 2,
+      ready: false
+    })
+
+    // 2/2 SQL Servers live -> normal clean label, ready: true.
+    const allLiveSame = multiTargetTriggerSummary({
+      multiMode: 'same',
+      provider: 'sqlserver',
+      multiTargets: [
+        { targetId: s1.targetId, connectionId: s1.id, database: 'Sales', enabled: true, provider: 'sqlserver' },
+        { targetId: s2.targetId, connectionId: s2.id, database: 'Sales', enabled: true, provider: 'sqlserver' }
+      ]
+    }, [s1, s2], [
+      { id: s1.targetId!, options: s1.options, details: { displayName: 'PROD-A', environment: 'Production', autoReconnect: 'inherit' }, inExplorer: true, resumeWanted: false, lifecycle: { state: 'connected', handle: { id: s1.id, generation: 1 } } },
+      { id: s2.targetId!, options: s2.options, details: { displayName: 'PROD-B', environment: 'Production', autoReconnect: 'inherit' }, inExplorer: true, resumeWanted: false, lifecycle: { state: 'connected', handle: { id: s2.id, generation: 1 } } }
+    ])
+    expect(allLiveSame).toMatchObject({
+      shortLabel: '2 SQL Servers',
+      label: '2 SQL Servers (2 PROD)',
+      enabledCount: 2,
+      connectedCount: 2,
+      ready: true
+    })
+
+    // 0/1 BigQuery project live -> singular noun + disconnected count, ready: false.
+    const zeroBq = multiTargetTriggerSummary({
+      multiMode: 'same',
+      provider: 'bigquery',
+      multiTargets: [
+        { targetId: b1.targetId, database: 'analytics', enabled: true, provider: 'bigquery', lastServer: 'bq-proj-01' }
+      ]
+    }, [], [])
+    expect(zeroBq).toMatchObject({
+      shortLabel: '0/1 BigQuery project · 1 disconnected',
+      label: '0/1 BigQuery project · 1 disconnected',
+      enabledCount: 1,
+      connectedCount: 0,
+      ready: false
+    })
+
+    // Cross-engine with 1/2 SQL Servers live + 1/1 BigQuery live -> surfaces disconnected count and ready: false.
+    const partialCross = multiTargetTriggerSummary({
+      multiMode: 'cross',
+      multiTargets: [
+        { targetId: s1.targetId, connectionId: s1.id, database: 'Sales', enabled: true, provider: 'sqlserver' },
+        { targetId: s2.targetId, database: 'Sales', enabled: true, provider: 'sqlserver', lastServer: 'sql-srv-02' },
+        { targetId: b1.targetId, connectionId: b1.id, database: 'analytics', enabled: true, provider: 'bigquery' }
+      ]
+    }, [s1, b1], [])
+    expect(partialCross).toMatchObject({
+      shortLabel: '1/2 SQL Servers + 1 BigQuery · 1 disconnected',
+      enabledCount: 3,
+      connectedCount: 2,
+      ready: false
+    })
+
+    // Cross-engine all live -> normal clean label, ready: true.
+    const liveCross = multiTargetTriggerSummary({
+      multiMode: 'cross',
+      multiTargets: [
+        { targetId: s1.targetId, connectionId: s1.id, database: 'Sales', enabled: true, provider: 'sqlserver' },
+        { targetId: b1.targetId, connectionId: b1.id, database: 'analytics', enabled: true, provider: 'bigquery' }
+      ]
+    }, [s1, b1], [])
+    expect(liveCross).toMatchObject({
+      shortLabel: '1 SQL Server + 1 BigQuery',
+      enabledCount: 2,
+      connectedCount: 2,
+      ready: true
+    })
   })
 })

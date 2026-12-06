@@ -4,7 +4,7 @@ import type { Disposable } from '../core/types'
 import type { ConnectionService } from './connections'
 
 /** Losses the user has not dismissed yet, added up. `unexpected` when any of them was not a manual restart. */
-export interface BackendNotice { readonly unexpected: boolean; readonly connections: number; readonly queries: number }
+export interface BackendNotice { readonly unexpected: boolean; readonly connections: number; readonly queries: number; readonly details?: string }
 export interface BackendSnapshot { readonly state: BackendState; readonly notice?: BackendNotice }
 type BackendApi = Pick<VariaApi, 'getBackendState' | 'onBackendState' | 'restartBackend'>
 
@@ -38,8 +38,22 @@ export class BackendStateService extends SnapshotStore<BackendSnapshot> implemen
       this.counted = lost.generation
       // A reload replaced the page that owned those connections, and a manual restart that closed nothing needs no note.
       if (lost.reason !== 'reload' && (lost.reason !== 'manual' || lost.connections > 0 || lost.queries > 0)) {
-        notice = { unexpected: !!notice?.unexpected || lost.reason !== 'manual', connections: (notice?.connections ?? 0) + lost.connections, queries: (notice?.queries ?? 0) + lost.queries }
+        const details = (state.status === 'restarting' || state.status === 'failed' ? state.details : undefined) ?? notice?.details
+        notice = {
+          unexpected: !!notice?.unexpected || lost.reason !== 'manual',
+          connections: (notice?.connections ?? 0) + lost.connections,
+          queries: (notice?.queries ?? 0) + lost.queries,
+          ...(details ? { details } : {})
+        }
       }
+    } else if (notice) {
+      // Late stderr lines can complete after the initial loss state (or after the next generation starts/recovers).
+      const updated = (state.status === 'restarting' || state.status === 'failed') && state.lost?.generation === this.counted
+        ? state.details
+        : (state.status === 'starting' || state.status === 'ready') && state.lastLoss?.generation === this.counted
+          ? state.lastLoss.details
+          : undefined
+      if (updated && updated !== notice.details) notice = { ...notice, details: updated }
     }
     this.connections.markLostBefore(liveGeneration(state))
     this.publish({ state, notice })

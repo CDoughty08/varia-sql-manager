@@ -6,7 +6,7 @@ import { connectLive } from './fixtures/live-rows.mjs'
 import { lowMemoryStop, lowMemoryText, stopIfLowMemory } from './fixtures/memory-load.mjs'
 import { pinStackedResults, sizeResultStack } from './fixtures/results-pane.mjs'
 import { within } from './fixtures/smoke.mjs'
-import { backendReady, outputStatus, part, pivotPanel, resultsToolbar } from './fixtures/ui.mjs'
+import { backendReady, outputStatus, part, pivotPanel, resultsToolbar, editorTextbox } from './fixtures/ui.mjs'
 import { xvfbArgs } from './fixtures/xvfb.mjs'
 
 // End-to-end Pivot timings (hand-run: node scripts/pivot-bench.mjs [--rows N] [--runs N]; not part of check or CI): the built
@@ -44,7 +44,7 @@ const wide = (top, groups) => `SELECT TOP (${top}) CASE WHEN n % 7 = 0 THEN NULL
   DATEADD(SECOND, n, CAST('2026-01-01' AS datetime2(7))) AS created, CAST(n % 100000 / 100.0 AS decimal(18,2)) AS amount,
   CONCAT(N'Note ', n, N': Lorem ipsum dolor sit amet, consectetur adipiscing elit') AS note, CONCAT(N'Region ', n % 12) AS region ${numbers};`
 
-const textbox = () => page.locator('.monaco-editor [role="textbox"]')
+const textbox = () => editorTextbox(page)
 // Grids in stack order: a pivot is appended, so the one a build adds is the last.
 const grid = index => page.locator('[data-result-grid]').nth(index)
 const show = name => resultsToolbar(page).getByRole('group', { name: 'Show', exact: true }).getByRole('button', { name, exact: true })

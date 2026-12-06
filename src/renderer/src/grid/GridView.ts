@@ -10,7 +10,7 @@ import { typeScale } from '../../../shared/theme/metrics'
 import { monoFontFamily, uiFontFamily } from '../fonts'
 import type { ResultHandle, ResultSnapshot, RowWindow } from '../results/ResultClient'
 import type { GridViewState } from '../results/ResultsService'
-import { formatCount, plural } from '../results/status'
+import { formatCount, plural, truncationLimitFor, type CellCapLimits } from '../results/status'
 import { FLAG_ERROR, FLAG_NULL, FLAG_TRUNCATED } from '../results/worker-protocol'
 import { registerGridAnchor, registerGridTarget, type GridTarget } from './anchor'
 import { gridLimits as g } from './constants'
@@ -62,7 +62,6 @@ const classes = Array.from({ length: 8192 }, (_, bits) => 'rg-c' + (bits & NULL 
 const headerMarks = ['', 'hit', 'cur', 'dim'] as const
 /** A comparison's header cues by bits (1 has changes, 2 key column): what a screen reader hears, and the tooltip's line. */
 const headerCues = ['', 'Has changes', 'Key column', 'Key column, has changes'] as const
-const truncatedAt: Record<string, string> = { binary: '32,766 bytes', document: '2,097,152 characters', text: '65,535 characters' }
 // A row's look is one class string too: odd or even, and its tone (none, one of liveTones, or a diff's kind: an unchanged
 // row, a changed entry in one row, an added or removed row, or a changed entry's old or new half); the row number's likewise.
 /** A comparison's tone kinds (UnifiedDiff.Tone); no live tone uses them (tests/results-diff.test.ts). */
@@ -186,6 +185,8 @@ export interface GridViewOptions {
   readonly whitespace?: WhitespaceMode
   /** A bar behind each row number shows the row's bytes (queryResults.grid.rowSize); off by default. */
   readonly rowSize?: boolean
+  /** Per-cell storage caps active for this result's query run (used in truncation tooltips). */
+  readonly cellCaps?: CellCapLimits
   onSelection(selection: GridSelection): void
   /** The first cell became current as rows arrived: not a selection change to announce, but what follows the selection (the
    *  column profile) should show it. */
@@ -1541,8 +1542,7 @@ export class GridView {
     return label && label !== name ? `${name}: ${label}` : name
   }
   private truncationLimit(column: number): string {
-    const info = this.descriptor.columns[column]
-    return truncatedAt[info.wire === 'binary' ? 'binary' : info.role === 'xml' || info.role === 'json' || info.role === 'plan' ? 'document' : 'text']
+    return truncationLimitFor(this.descriptor.columns[column], this.o.cellCaps)
   }
 
   private createRow(withCells = true): RowSlot {

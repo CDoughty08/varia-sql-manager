@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace Varia.Backend;
 
 /// <summary>Info is Varia's own lines (row counts and notes); Print is what the script printed (PRINT, RAISERROR with severity 10
@@ -14,18 +16,33 @@ internal sealed class QueryMessages(Action<MessageEntry>? stored = null)
     public const string Server = "server";
     public const string Print = "print";
     public const string Error = "error";
-    public const int MaxMessages = 1000;
+    public const int MaxMessages = 20_000;
+    /// <summary>Maximum entries carried by one streaming messages EVENT frame (limits.messages.eventCount in protocol.ts).</summary>
+    public const int MaxEventMessages = 1_000;
     /// <summary>Error entries kept after the caps are reached (limits.messages.lateErrors in src/shared/ipc/wire/protocol.ts),
     /// each cut at the error text cap: the error that stopped a script, or its cancellation or timeout, must still be in
     /// Messages after a flood of PRINT output or row counts.</summary>
     public const int MaxLateErrors = 20;
-    private const int MaxCharacters = 1_000_000;
+    public const int MaxCharacters = 4_000_000;
+    public const int MaxEntryCharacters = 1_000_000;
+    /// <summary>Estimated MessagePack wire byte budget across stored entries (limits.messages.bytes in protocol.ts).
+    /// Keeps messages + late errors well within the 16 MiB RESPONSE frame alongside up to 8 MiB of result descriptors.</summary>
+    public const int MaxWireBytes = 4 * 1024 * 1024;
+    private const int EntryOverheadBytes = 64;
     private const int MaxLateCharacters = 16_384;
     private readonly List<MessageEntry> messages = [];
-    private int characters, lateErrors;
-    /// <summary>Where the truncation note goes: after the last entry stored within the caps.</summary>
-    private int truncatedAt;
+    private int characters, wireBytes, lateErrors;
+    /// <summary>Where the truncation note goes: after the last entry stored within the stream caps (-1 until stream caps stop storage).</summary>
+    private int truncatedAt = -1;
+    private bool streamStopped;
     public bool Truncated { get; private set; }
+
+    /// <summary>Conservative upper-bound MessagePack byte size for one entry, covering map keys, kind, line, dialect and UTF-8 text/targetKey.</summary>
+    public static int EstimateWireBytes(MessageEntry entry) =>
+        EntryOverheadBytes
+        + Encoding.UTF8.GetByteCount(entry.Text)
+        + (string.IsNullOrEmpty(entry.TargetKey) ? 0 : Encoding.UTF8.GetByteCount(entry.TargetKey))
+        + (string.IsNullOrEmpty(entry.Dialect) ? 0 : Encoding.UTF8.GetByteCount(entry.Dialect));
 
     /// <summary>A script location only exists for a line in a submitted batch, not inside a stored procedure.</summary>
     public static int? ScriptLine(int startLine, int batchStartLine, int errorLine, string? procedure = null)
@@ -39,19 +56,40 @@ internal sealed class QueryMessages(Action<MessageEntry>? stored = null)
     {
         lock (messages)
         {
-            if (messages.Count - lateErrors >= MaxMessages || characters >= MaxCharacters)
+            var overhead = EntryOverheadBytes
+                + (string.IsNullOrEmpty(targetKey) ? 0 : Encoding.UTF8.GetByteCount(targetKey))
+                + (string.IsNullOrEmpty(dialect) ? 0 : Encoding.UTF8.GetByteCount(dialect));
+            var noRoom = streamStopped
+                || messages.Count - lateErrors >= MaxMessages
+                || characters >= MaxCharacters
+                || wireBytes + overhead > MaxWireBytes
+                || (text.Length > 0 && wireBytes + overhead >= MaxWireBytes);
+            if (noRoom)
             {
-                MarkTruncated();
-                if (kind != MessageKind.Error || lateErrors >= MaxLateErrors) return;
-                lateErrors++;
-                Store(text.Length > MaxLateCharacters ? text[..MaxLateCharacters] : text, kind, line, targetKey, dialect);
+                StopStream();
+                StoreLateErrorIfEligible(text, kind, line, targetKey, dialect);
                 return;
             }
-            var cut = text.Length > MaxCharacters - characters;
-            if (cut) text = text[..(MaxCharacters - characters)];
-            characters += text.Length;
-            Store(text, kind, line, targetKey, dialect);
-            if (cut) MarkTruncated();
+            var remainingChars = Math.Min(MaxEntryCharacters, MaxCharacters - characters);
+            var remainingBytes = MaxWireBytes - wireBytes - overhead;
+            var kept = TruncateSafe(text, remainingChars, remainingBytes);
+            if (text.Length > 0 && kept.Length == 0)
+            {
+                StopStream();
+                StoreLateErrorIfEligible(text, kind, line, targetKey, dialect);
+                return;
+            }
+            var cut = kept.Length < text.Length;
+            var keptBytes = Encoding.UTF8.GetByteCount(kept);
+            characters += kept.Length;
+            wireBytes += overhead + keptBytes;
+            Store(kept, kind, line, targetKey, dialect);
+            if (cut)
+            {
+                Truncated = true;
+                // Only freeze the stream when an overall budget filled; a single-entry clip still leaves room for later batches.
+                if (characters >= MaxCharacters || wireBytes + EntryOverheadBytes >= MaxWireBytes) StopStream();
+            }
         }
     }
 
@@ -60,16 +98,55 @@ internal sealed class QueryMessages(Action<MessageEntry>? stored = null)
         lock (messages)
         {
             var result = new List<MessageEntry>(messages);
-            if (Truncated) result.Insert(truncatedAt, new("Messages were truncated by the display limit; later statistics or PRINT output may be omitted.", Info));
+            if (Truncated)
+            {
+                var at = truncatedAt >= 0 ? truncatedAt : result.Count;
+                result.Insert(at, new("Messages were truncated by the display limit; later statistics or PRINT output may be omitted.", Info));
+            }
             return result;
         }
     }
 
-    private void MarkTruncated()
+    private void StopStream()
     {
-        if (Truncated) return;
         Truncated = true;
+        if (streamStopped) return;
+        streamStopped = true;
         truncatedAt = messages.Count;
+    }
+
+    private void StoreLateErrorIfEligible(string text, MessageKind kind, int? line, string? targetKey, string? dialect)
+    {
+        if (kind != MessageKind.Error || lateErrors >= MaxLateErrors) return;
+        lateErrors++;
+        Store(TruncateSafe(text, MaxLateCharacters, MaxLateCharacters * 3), kind, line, targetKey, dialect);
+    }
+
+    /// <summary>Cuts <paramref name="text"/> within both UTF-16 char and UTF-8 byte budgets without splitting a surrogate pair.</summary>
+    internal static string TruncateSafe(string text, int maxChars, int maxUtf8Bytes)
+    {
+        if (maxChars <= 0 || maxUtf8Bytes <= 0 || text.Length == 0) return "";
+        var len = Math.Min(text.Length, maxChars);
+        if (len < text.Length && char.IsHighSurrogate(text[len - 1])) len--;
+        if (len == 0) return "";
+        if (Encoding.UTF8.GetByteCount(text.AsSpan(0, len)) <= maxUtf8Bytes)
+            return len == text.Length ? text : text[..len];
+        int low = 0, high = len;
+        while (low < high)
+        {
+            var mid = low + ((high - low + 1) >> 1);
+            var probe = mid < text.Length && char.IsHighSurrogate(text[mid - 1]) ? mid - 1 : mid;
+            if (probe == low)
+            {
+                // mid landed on a high surrogate right after low; check the whole pair (mid + 1) if in range.
+                var pair = mid + 1;
+                if (pair <= high && Encoding.UTF8.GetByteCount(text.AsSpan(0, pair)) <= maxUtf8Bytes) low = pair;
+                else break;
+            }
+            else if (Encoding.UTF8.GetByteCount(text.AsSpan(0, probe)) <= maxUtf8Bytes) low = probe;
+            else high = probe - 1;
+        }
+        return low == 0 ? "" : text[..low];
     }
 
     private void Store(string text, MessageKind kind, int? line, string? targetKey, string? dialect)

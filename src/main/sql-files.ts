@@ -1,5 +1,5 @@
 import { constants } from 'node:fs'
-import { access, chmod, lstat, open, readlink, realpath, rm, stat } from 'node:fs/promises'
+import { access, chmod, lstat, open, readlink, realpath, rm, stat, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, extname, join, parse, resolve, sep } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -129,6 +129,8 @@ export interface SqlFileStoreOptions {
   readonly platform?: NodeJS.Platform
   /** The rename that replaces a file; tests watch it. */
   readonly replace?: typeof replaceFile
+  /** Opens a temporary sibling file (`wx`); tests simulate create-denied folders (`EACCES`/`EPERM`). */
+  readonly openTemp?: (path: string) => Promise<FileHandle>
   /** Resolves symbolic links on Windows, and names the walk's target on POSIX (`identity`); tests make it fail as it does
    *  on some volumes, map one path to another as a link would, or fold case as macOS does. */
   readonly realpath?: (path: string) => Promise<string>
@@ -256,7 +258,9 @@ export class SqlFileStore {
   /**
    * Writes `content` to a temporary file beside the real target (a symbolic link's target, so the link survives), with
    * the existing file's permissions and group on POSIX, then replaces the target with it: a failed save leaves the file
-   * as it was. A read-only target is refused without `overwriteReadOnly`, since POSIX's rename would replace it regardless.
+   * as it was. Falls back to an in-place write only for an existing regular writable file with extra hard links
+   * (`nlink > 1`) or when temp-file creation fails with `EACCES`/`EPERM`. A read-only target is refused without
+   * `overwriteReadOnly`, since POSIX's rename would replace it regardless.
    */
   async save(content: string, fileId?: string, selectedPath?: string, kind: DocumentKind = 'sql', options: SaveOptions = {}): Promise<SqlFile> {
     const existing = fileId ? this.files.get(fileId)?.file : undefined
@@ -270,13 +274,13 @@ export class SqlFileStore {
     const bytes = encodeText(content, encoding)
     if (bytes.length > fileKinds[kind].maxBytes) throw new Error(fileKinds[kind].tooLarge)
     const { target, dangling } = await this.writeTarget(path)
-    let current: { mode: number; uid: number; gid: number } | undefined
+    let current: { mode: number; uid: number; gid: number; nlink: number; dev: bigint; ino: bigint } | undefined
     // A dangling link is a new file: stat, access and chmod would each follow it again, to a file that may have appeared
     // since the walk and that the walk never checked. With no `current`, nothing below looks through the link.
     if (dangling === undefined) try {
-      const info = await stat(target)
+      const info = await stat(target, { bigint: true })
       if (!info.isFile()) throw new Error(`${basename(path)} is not a file.`)
-      current = { mode: info.mode & 0o7777, uid: info.uid, gid: info.gid }
+      current = { mode: Number(info.mode) & 0o7777, uid: Number(info.uid), gid: Number(info.gid), nlink: Number(info.nlink), dev: info.dev, ino: info.ino }
     } catch (error) { if (!missing(error)) throw error }
     let restore: number | undefined
     if (current && await isReadOnly(target)) {
@@ -286,25 +290,46 @@ export class SqlFileStore {
       await chmod(target, current.mode)
     }
     const temporaryPath = join(dirname(target), `.varia-${randomUUID()}.tmp`)
+    let temporaryCreated = false
     let replaced = false
     try {
-      const temporaryFile = await open(temporaryPath, 'wx')
-      try {
-        await temporaryFile.writeFile(bytes)
-        if (posix && current) {
-          // The new file is the saver's: a group-shared file keeps its group, and root keeps the owner too. Before chmod,
-          // since a change of owner clears set-user-ID and set-group-ID.
-          await temporaryFile.chown(process.getuid?.() === 0 ? current.uid : -1, current.gid).catch((error: NodeJS.ErrnoException) => { if (!ownershipCodes.has(error.code ?? '')) throw error })
-          // A 0600 file must not become 0644 (the umask's default) when it is replaced.
-          await temporaryFile.chmod(current.mode)
+      if (current && current.nlink > 1) {
+        // Preserve hard links and inode for existing multi-link files instead of unlinking via rename.
+        await this.writeInPlace(target, bytes, current)
+        replaced = true
+      } else {
+        const openTemp = this.options.openTemp ?? ((filePath: string) => open(filePath, 'wx'))
+        let temporaryFile: FileHandle | undefined
+        try {
+          temporaryFile = await openTemp(temporaryPath)
+          temporaryCreated = true
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException | undefined)?.code
+          // Fallback only for an existing writable regular file when creating a sibling temp file is denied; never create new files in-place.
+          if (current && (code === 'EACCES' || code === 'EPERM')) {
+            await this.writeInPlace(target, bytes, current)
+            replaced = true
+          } else throw error
         }
-        await temporaryFile.sync()
-      } finally { await temporaryFile.close() }
-      // Retries Windows' brief holds (antivirus, indexer, OneDrive) instead of failing the save.
-      await (this.options.replace ?? replaceFile)(temporaryPath, target)
-      replaced = true
+        if (temporaryFile) {
+          try {
+            await temporaryFile.writeFile(bytes)
+            if (posix && current) {
+              // The new file is the saver's: a group-shared file keeps its group, and root keeps the owner too. Before chmod,
+              // since a change of owner clears set-user-ID and set-group-ID.
+              await temporaryFile.chown(process.getuid?.() === 0 ? current.uid : -1, current.gid).catch((error: NodeJS.ErrnoException) => { if (!ownershipCodes.has(error.code ?? '')) throw error })
+              // A 0600 file must not become 0644 (the umask's default) when it is replaced.
+              await temporaryFile.chmod(current.mode)
+            }
+            await temporaryFile.sync()
+          } finally { await temporaryFile.close() }
+          // Retries Windows' brief holds (antivirus, indexer, OneDrive) instead of failing the save.
+          await (this.options.replace ?? replaceFile)(temporaryPath, target)
+          replaced = true
+        }
+      }
     } finally {
-      await rm(temporaryPath, { force: true })
+      if (temporaryCreated) await rm(temporaryPath, { force: true })
       if (!replaced && restore !== undefined) await chmod(target, restore).catch(() => {})
     }
     const file: SqlFile = { id: existing?.id ?? randomUUID(), name: basename(path), path, encoding, readOnly: false }
@@ -314,6 +339,24 @@ export class SqlFileStore {
     this.stamps.set(file.id, { size: info.size, mtimeMs: info.mtimeMs, sha256: hash })
     this.conflicts.delete(file.id)
     return file
+  }
+
+  /**
+   * Targeted in-place write for an existing regular writable file (`nlink > 1` or create-denied folder). Opens without
+   * `O_CREAT` so it can never silently create a new file, and verifies on the handle that the target is still the same
+   * regular file before writing and truncating.
+   */
+  private async writeInPlace(target: string, bytes: Uint8Array, expected: { readonly dev: bigint; readonly ino: bigint }): Promise<void> {
+    const flags = constants.O_WRONLY | (posix ? constants.O_NOFOLLOW | constants.O_NONBLOCK : 0)
+    const file = await open(target, flags)
+    try {
+      const info = await file.stat({ bigint: true })
+      if (!info.isFile()) throw new Error(`${basename(target)} is not a file.`)
+      if (info.dev !== expected.dev || info.ino !== expected.ino) throw new Error('The file changed before it could be saved.')
+      await file.writeFile(bytes)
+      await file.truncate(bytes.length)
+      await file.sync()
+    } finally { await file.close() }
   }
 
   /** Reads a registered file again (Yes in File changed), keeping its id; what it sees becomes the file's stamp. */

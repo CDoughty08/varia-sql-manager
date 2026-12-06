@@ -264,7 +264,12 @@ working memory, so the operation holds about a page a worker and the result stay
   batches of rooms, taken only from memory the budget can spare). A diff holds 35 to 89 MiB instead of both results'
   growth (1 and 4.2 GiB).
 - **Copy and Save** stay on one thread and unpack each page just before writing it (0.5 to 0.9 s per GiB, 1.4 to 2.5
-  times the raw Save). They are never refused for want of room. Decompressing ahead on a second thread was not built.
+  times the raw Save). They are never refused for want of room. For a scattered sorted-view Copy or Save over a packed
+  result (`ViewPages.IsScattered`), `ViewPages.Stored` first tries `TryUnpackAll` when the selection is large enough
+  and the budget permits (1× parallel unpack to raw speed), falling back to a bounded-memory block-reordered base-page
+  gather (`ViewPages.BlockGather`, up to 16 MiB reserved working memory stepping down to 1 MiB) that sorts each block's
+  view positions by base page, unpacks each touched base page once per block through a single `ReadRoom`, and emits
+  rows in exact view order. Decompressing ahead on a second thread was not built.
 - Fused rooms come from the store's room pool ([Room pool](#room-pool)) and go back when the operation ends.
 
 ### Room pool
@@ -404,7 +409,8 @@ not part of `npm run check` or CI. Every run warms the JIT with an untimed pass 
   `zlib<level>`, `zstd<level>` (`zstdm1` is level −1), `zstd<level>r` (one encoder and decoder kept per thread),
   `lz4`, `lz4hc3`, `w22` for a 4 MiB window, `page` for the store's own codec (`PageCodec`: zstd 2 over the
   lengths form with typed columns) and `lengths` for it without typed columns.
-- `--fused`: each operation raw, rehydrated and fused, with budget and heap peaks. `--fused --whole`: distinct lists,
+- `--fused`: each operation raw, rehydrated and fused, with budget and heap peaks (including `saveSorted`, a scattered
+  sorted-view Save comparing raw, rehydrated/`TryUnpackAll`, and the packed block-reordered base-page gather). `--fused --whole`: distinct lists,
   row identities, search and diffs.
 - `--policy`: the real `ResultPacker` over one result. `--stage2`: four results of 256 MiB, the first shown.
   `--untyped` with either, or with `--fused`, packs without typed columns.

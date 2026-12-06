@@ -842,6 +842,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     jobHistory: jobHistory.context,
     tabCostPrompts: bigQueryCost.tabPrompts,
     editorGroups,
+    startupReconnect: startup.scheduler,
     editors: () => documents.activeEditors()
   })
   const commands = new CommandService({ state: () => context.getState(), modalOpen })

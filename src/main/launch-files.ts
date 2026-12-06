@@ -1,3 +1,4 @@
+import { realpath } from 'node:fs/promises'
 import { isAbsolute, posix, win32 } from 'node:path'
 import { z } from 'zod'
 import type { OpenedFiles } from '../shared/contracts'
@@ -5,8 +6,122 @@ import type { OpenedFiles } from '../shared/contracts'
 /** Files opened at once from the command line, a second instance, macOS or a drop; more are refused or dropped. */
 export const maxLaunchFiles = 32
 const pathSchema = z.string().min(1).max(4096)
-/** varia:files-dropped: what the preload read from a trusted drop. Main still requires absolute paths to regular files. */
+/** varia:files-dropped: what the preload read from a trusted drop. Main still requires absolute paths to allowed files. */
 export const droppedPathsSchema = z.array(pathSchema).max(maxLaunchFiles)
+/** Allowed file extensions (case-insensitive) for drag-and-drop onto the window; File > Open and CLI are unrestricted. */
+export const droppedFileExtensions: ReadonlySet<string> = new Set(['.sql', '.sqlplan', '.xml', '.txt', '.ddl', '.tsql'])
+/** Where a queued file came from: drops pass the extension and sensitive-folder guard; launch args and OS open-file do not. */
+export type LaunchSource = 'launch' | 'drop'
+
+export interface DroppedPathPolicy {
+  readonly userData: string
+  readonly home: string
+  readonly env?: NodeJS.ProcessEnv
+  readonly platform?: NodeJS.Platform
+  readonly realpath?: (path: string) => Promise<string>
+}
+
+const dropRefusals = {
+  notAbsolute: 'The path is not absolute.',
+  localPath: 'Only files on a local drive (without alternate data streams) can be opened by drag and drop. Use File > Open instead.',
+  dotfile: 'Hidden files (names starting with ".") cannot be opened by drag and drop. Use File > Open instead.',
+  extension: 'Only .sql, .sqlplan, .xml, .txt, .ddl, and .tsql files can be opened by drag and drop. Use File > Open instead.',
+  protectedFolder: 'Files inside protected application or credential folders cannot be opened by drag and drop.',
+  unverifiable: 'The dropped file could not be verified.'
+} as const
+
+/** On Windows, require a plain local drive path (`C:\...` or `C:/...`) without UNC, device/NT prefixes, drive-relative paths, or NTFS ADS. */
+function isValidWindowsLocalPath(value: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(value) && !value.slice(2).includes(':')
+}
+
+/** Protected roots whose files drag-and-drop always refuses: Varia's userData and standard credential folders. */
+export function droppedRefusedRoots(policy: DroppedPathPolicy): string[] {
+  const platform = policy.platform ?? process.platform
+  const pathApi = platform === 'win32' ? win32 : posix
+  const roots: string[] = []
+  const add = (candidate: string | undefined) => {
+    if (!candidate || !pathApi.isAbsolute(candidate)) return
+    const normalized = pathApi.resolve(candidate)
+    if (!roots.some(existing => platform === 'win32' || platform === 'darwin' ? existing.toLowerCase() === normalized.toLowerCase() : existing === normalized)) {
+      roots.push(normalized)
+    }
+  }
+  add(policy.userData)
+  if (policy.home && pathApi.isAbsolute(policy.home)) {
+    for (const folder of ['.ssh', '.aws', '.azure', '.gnupg']) add(pathApi.join(policy.home, folder))
+    add(pathApi.join(policy.home, '.config', 'gcloud'))
+    if (platform === 'win32') {
+      const appData = policy.env?.APPDATA || pathApi.join(policy.home, 'AppData', 'Roaming')
+      add(pathApi.join(appData, 'gcloud'))
+      add(pathApi.join(appData, 'gnupg'))
+    }
+  }
+  add(policy.env?.CLOUDSDK_CONFIG)
+  return roots
+}
+
+function isInsideRoot(candidate: string, root: string, platform: NodeJS.Platform): boolean {
+  const pathApi = platform === 'win32' ? win32 : posix
+  const normalize = (value: string) => {
+    const resolved = pathApi.resolve(value)
+    const rootPrefix = pathApi.parse(resolved).root
+    let body = resolved.slice(rootPrefix.length)
+    if (platform === 'win32') {
+      // Win32 strips trailing dots and spaces on path segments, so `.ssh.` and `.ssh ` alias `.ssh`.
+      body = body.split(/[\\/]+/).filter(Boolean).map(segment => segment.replace(/[. ]+$/, '')).join(pathApi.sep)
+    } else if (body.length > 0) {
+      body = body.replace(/\/+$/, '')
+    }
+    const rebuilt = body ? rootPrefix + body : rootPrefix
+    return platform === 'win32' || platform === 'darwin' ? rebuilt.toLowerCase() : rebuilt
+  }
+  const target = normalize(candidate), base = normalize(root)
+  if (target === base) return true
+  const prefix = base.endsWith(pathApi.sep) ? base : base + pathApi.sep
+  return target.startsWith(prefix)
+}
+
+function checkDroppedName(filePath: string, pathApi: typeof posix | typeof win32): void {
+  const name = pathApi.basename(filePath)
+  if (!name || name.startsWith('.')) throw new Error(dropRefusals.dotfile)
+  const extension = pathApi.extname(name).toLowerCase()
+  if (!droppedFileExtensions.has(extension)) throw new Error(dropRefusals.extension)
+}
+
+/**
+ * Validates a drag-and-dropped file path before main reads it: on Windows requires a local drive path (no UNC, device/NT
+ * prefixes, drive-relative paths, or NTFS ADS), enforces the extension allowlist and dotfile refusal on both the dropped
+ * name and its canonical realpath, and refuses canonical paths inside Varia's userData or standard credential folders.
+ * Returns the verified canonical path, or throws a clean user-facing refusal without leaking targets.
+ */
+export async function validateDroppedPath(rawPath: string, policy: DroppedPathPolicy): Promise<string> {
+  const platform = policy.platform ?? process.platform
+  const pathApi = platform === 'win32' ? win32 : posix
+  const resolveReal = policy.realpath ?? realpath
+  if (!rawPath || rawPath.includes('\0') || !pathApi.isAbsolute(rawPath)) throw new Error(dropRefusals.notAbsolute)
+  if (platform === 'win32' && !isValidWindowsLocalPath(rawPath)) throw new Error(dropRefusals.localPath)
+  checkDroppedName(rawPath, pathApi)
+  const roots = droppedRefusedRoots(policy)
+  if (roots.some(root => isInsideRoot(rawPath, root, platform))) throw new Error(dropRefusals.protectedFolder)
+  let canonical: string
+  try { canonical = await resolveReal(rawPath) }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code
+    if (code === 'ENOENT' || code === 'EACCES' || code === 'EPERM' || code === 'ENOTDIR') throw error
+    throw new Error(dropRefusals.unverifiable)
+  }
+  if (!canonical || canonical.includes('\0') || !pathApi.isAbsolute(canonical)) throw new Error(dropRefusals.unverifiable)
+  if (platform === 'win32' && !isValidWindowsLocalPath(canonical)) throw new Error(dropRefusals.localPath)
+  checkDroppedName(canonical, pathApi)
+  const rootSpellings: string[] = [...roots]
+  for (const root of roots) {
+    const resolvedRoot = await resolveReal(root).catch(() => undefined)
+    if (resolvedRoot && !rootSpellings.includes(resolvedRoot)) rootSpellings.push(resolvedRoot)
+  }
+  if (rootSpellings.some(root => isInsideRoot(canonical, root, platform))) throw new Error(dropRefusals.protectedFolder)
+  return canonical
+}
 /** What a second instance hands the first (`requestSingleInstanceLock`'s additional data), which Chromium passes on as
  *  it was, unlike the command line it may reorder. */
 export const secondInstanceSchema = z.object({ files: z.array(pathSchema).max(maxLaunchFiles) }).strict()
@@ -59,13 +174,30 @@ export function fileArguments(argv: readonly string[], options: ArgumentOptions)
  */
 export class LaunchQueue {
   private paths: string[] = []
+  private readonly dropped = new Set<string>()
   constructor(private readonly closed = false) {}
-  add(paths: readonly string[]): void {
+  add(paths: readonly string[], source: LaunchSource = 'launch'): void {
     if (this.closed) return
-    for (const path of paths) if (this.paths.length < maxLaunchFiles && isAbsolute(path) && !this.paths.includes(path)) this.paths.push(path)
+    for (const path of paths) {
+      if (!isAbsolute(path)) continue
+      if (this.paths.includes(path)) {
+        // A trusted launch source (CLI, open-file, second-instance) supersedes a drop of the same path.
+        if (source === 'launch') this.dropped.delete(path)
+        continue
+      }
+      if (this.paths.length >= maxLaunchFiles) continue
+      this.paths.push(path)
+      if (source === 'drop') this.dropped.add(path)
+    }
   }
   /** Everything waiting, in arrival order; the queue is empty afterwards. */
-  take(): string[] { return this.paths.splice(0) }
+  take(): string[] { this.dropped.clear(); return this.paths.splice(0) }
+  /** Everything waiting, together with the subset that arrived via drag-and-drop. */
+  takeBatch(): { paths: string[]; dropped: Set<string> } {
+    const dropped = new Set(this.dropped)
+    this.dropped.clear()
+    return { paths: this.paths.splice(0), dropped }
+  }
   get size(): number { return this.paths.length }
 }
 
@@ -75,21 +207,24 @@ export interface LaunchDeliveryHost {
   ready(): boolean
   /** The page's generation, which a reload or crash moves on. */
   generation(): number
-  /** Reads the files, reporting each that fails; never rejects. */
-  open(paths: readonly string[]): Promise<OpenedFiles>
+  /** Reads the files, reporting each that fails; never rejects. `dropped` names paths that came from drag-and-drop. */
+  open(paths: readonly string[], dropped?: ReadonlySet<string>): Promise<OpenedFiles>
   send(opened: OpenedFiles): void
 }
 
 /**
  * Opens the files waiting for the page, once it is ready. A page that resets while they are read lost them, so they
- * wait again, and go to the next page at once when it became ready meanwhile (it found the queue empty then).
+ * wait again (keeping each path's source), and go to the next page at once when it became ready meanwhile (it found the queue empty then).
  */
 export function deliverLaunchFiles(queue: LaunchQueue, host: LaunchDeliveryHost): void {
   if (!host.ready() || !queue.size) return
-  const paths = queue.take(), generation = host.generation()
-  void host.open(paths).then(opened => {
+  const { paths, dropped } = queue.takeBatch(), generation = host.generation()
+  void (dropped.size ? host.open(paths, dropped) : host.open(paths)).then(opened => {
     if (generation === host.generation()) { host.send(opened); return }
-    queue.add(paths)
+    const launchPaths = paths.filter(path => !dropped.has(path))
+    const droppedPaths = paths.filter(path => dropped.has(path))
+    if (launchPaths.length) queue.add(launchPaths, 'launch')
+    if (droppedPaths.length) queue.add(droppedPaths, 'drop')
     deliverLaunchFiles(queue, host)
   })
 }

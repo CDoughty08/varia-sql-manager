@@ -217,7 +217,7 @@ describe('BigQuery credential material (main)', () => {
     expect(main).toContain('await store.sourceConfirmed(keyPath, source) ? { response: 0, checkboxChecked: false } : dialog.showMessageBox(window, {')
     // Main's recorded-job cancels have no one waiting on a question: they never ask.
     expect(main).toContain('const credential = await bigQueryCredentials.material(params)\n')
-    expect(main).toContain(`['connections.connect', 'connections.databases', 'actions.execute', 'bigquery.account', 'bigquery.projects'].includes(method)`)
+    expect(main).toContain(`['connections.connect', 'connections.databases', 'connections.changePassword', 'actions.execute', 'bigquery.account', 'bigquery.projects'].includes(method)`)
   })
 
   it('accepts a BigQuery connect answer with its dataset and pinned principal, and keeps SQL Server\'s bounds', () => {

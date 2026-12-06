@@ -76,6 +76,7 @@ export function queryContribution(
           return executeMultiTab(tab.id, {
             documents,
             connections,
+            targets,
             queries,
             settings,
             api: { bigQueryDryRun: api.bigQueryDryRun ?? (async () => ({ ok: false as const, error: 'BigQuery dry run is unavailable.' })) },

@@ -2,6 +2,7 @@
   {"id":"connection.connect","label":"Connect to Server…","registerAccelerator":false,"type":"normal","click":[["command","connection.connect"]]}
   {"id":"connection.disconnect","label":"Disconnect from Server…","registerAccelerator":false,"type":"normal","click":[["command","connection.disconnect"]]}
   {"id":"connection.reconnect","label":"Reconnect…","registerAccelerator":false,"type":"normal","click":[["command","connection.reconnect"]]}
+  {"id":"connection.reconnectAll","label":"Reconnect All","registerAccelerator":false,"type":"normal","click":[["command","connection.reconnectAll"]]}
   {"type":"separator"}
   {"accelerator":"Ctrl+N","id":"file.new","label":"New Query","registerAccelerator":false,"type":"normal","click":[["command","file.new"]]}
   {"accelerator":"Ctrl+O","id":"file.open","label":"Open…","registerAccelerator":false,"type":"normal","click":[["command","file.open"]]}
@@ -187,5 +188,7 @@
   {"id":"help.checkForUpdates","label":"Check for Updates","registerAccelerator":false,"type":"normal","click":[["command","help.checkForUpdates"]]}
   {"id":"help.restartToUpdate","label":"Restart to Update","registerAccelerator":false,"type":"normal","click":[["command","help.restartToUpdate"]]}
   {"id":"help.releaseNotes","label":"Release Notes","registerAccelerator":false,"type":"normal","click":[["command","help.releaseNotes"]]}
+  {"type":"separator"}
+  {"id":"help.copyDiagnostics","label":"Copy Diagnostics","registerAccelerator":false,"type":"normal","click":[["command","help.copyDiagnostics"]]}
   {"type":"separator"}
   {"id":"help.about","label":"About Varia","registerAccelerator":false,"type":"normal","click":[["command","help.about"]]}

@@ -635,7 +635,7 @@ internal sealed class SqlServerMultiRunner(
                                             {
                                                 prefetched = mayBePlan && await reader.ReadAsync(CancellationToken.None).ConfigureAwait(false);
                                                 var prefix = prefetched ? ColumnPlan.ReadShowplanPrefix(reader) : null;
-                                                var built = ColumnPlan.From(reader, prefix);
+                                                var built = ColumnPlan.From(reader, prefix, target.Caps);
                                                 if (target.DiscardResults && !built.IsPlan)
                                                 {
                                                     names?.Take(reader, isPlan: false, Raised() != raisedBefore);
@@ -708,7 +708,7 @@ internal sealed class SqlServerMultiRunner(
                                         if (unkept) { /* Already drained above. */ }
                                         else if (plan?.ForXml is not null && currentSet is not null)
                                         {
-                                            using var collector = new ForXmlCollector(service.Results, target.Budget);
+                                            using var collector = new ForXmlCollector(service.Results, target.Budget, (target.Caps ?? CellCaps.Default).Document);
                                             if (prefetched) collector.AppendRow(reader, token);
                                             while (await reader.ReadAsync(CancellationToken.None).ConfigureAwait(false))
                                                 collector.AppendRow(reader, token);

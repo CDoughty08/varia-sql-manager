@@ -254,7 +254,7 @@ export function designerCommandEntries(): { readonly [K in DesignerCommandId]: D
       unavailableHint: openDesigner, menus: [{ menu: 'tableDesigner.context', group: '2_column', order: 2, mnemonic: 'n' }]
     },
     'tableDesigner.generateChangeScript': {
-      title: 'Generate Change Script…', category: 'Table Designer', icon: 'file-code', keywords: ['script', 'create', 'sql'], precondition: `${editable} && backendReady`,
+      title: 'Generate Change Script…', category: 'Table Designer', icon: 'file-code', keywords: ['script', 'create', 'sql'], precondition: `${editable} && activeDocumentConnected && backendReady`,
       unavailableHint: 'Open the table designer on a connected server.', menus: [{ menu: 'tableDesigner.context', group: '8_script', order: 1, mnemonic: 's' }]
     },
     // SSMS's Properties window key. The designer's own: elsewhere F4 stays free.

@@ -112,6 +112,7 @@ internal static class SqlLanguageChecks
         }
 
         await BrokerLifecycleChecks(check);
+        await ParseWorkerAndFingerprintChecks(check);
 
         check(await Code(() => { TsqlLanguageService.Validate(Request(text: new string('x', 250_001))); return Task.CompletedTask; }) == "INVALID_PARAMS",
             "backend independently bounds SQL language documents");
@@ -213,6 +214,108 @@ internal static class SqlLanguageChecks
             busy.CompleteRelease.TrySetResult();
             await Task.WhenAll(held).WaitAsync(CheckWait);
             check(all && refused == "BUSY" && busy.Closes == 0, "at the document cap with every document in use, a new document is refused BUSY and none is reclaimed");
+        }
+    }
+
+    private static async Task ParseWorkerAndFingerprintChecks(Action<bool, string> check)
+    {
+        // Dual ScriptDom parse workers (fe-editor-language-5): a blocked background diagnostics parse never blocks
+        // foreground completion, hover, or Go To Definition, and a blocked foreground parse never blocks diagnostics.
+        var bgStarted = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bgRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bgTask = Task.Run(() => TsqlScopeReader.RunOnBackgroundParseThread(() =>
+        {
+            bgStarted.TrySetResult(Environment.CurrentManagedThreadId);
+            bgRelease.Task.GetAwaiter().GetResult();
+            return 1;
+        }, CancellationToken.None));
+        int bgThread;
+        int fgThread;
+        TsqlCompletionContext fgCompletion;
+        DefinitionLookup? fgDefinition;
+        try
+        {
+            bgThread = await bgStarted.Task.WaitAsync(CheckWait);
+            fgThread = await Task.Run(() => TsqlScopeReader.RunOnParseThread(() => Environment.CurrentManagedThreadId, CancellationToken.None)).WaitAsync(CheckWait);
+            fgCompletion = await Task.Run(() => TsqlScopeReader.ReadCompletion("WITH c AS (SELECT 1 AS Id) SELECT c. FROM c", new(0, 36), "One")).WaitAsync(CheckWait);
+            fgDefinition = await Task.Run(() => DefinitionNames.Find("SELECT p.PersonId FROM dbo.People AS p", new(0, 12))).WaitAsync(CheckWait);
+        }
+        finally
+        {
+            bgRelease.TrySetResult();
+            await bgTask.WaitAsync(CheckWait);
+        }
+
+        var fgStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fgRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fgTask = Task.Run(() => TsqlScopeReader.RunOnParseThread(() =>
+        {
+            fgStarted.TrySetResult();
+            fgRelease.Task.GetAwaiter().GetResult();
+            return 1;
+        }, CancellationToken.None));
+        LanguageDiagnosticResult bgDiagnostics;
+        try
+        {
+            await fgStarted.Task.WaitAsync(CheckWait);
+            bgDiagnostics = await Task.Run(() => TsqlDiagnosticService.Analyze(
+                new LanguageRefreshRequest(Guid.NewGuid().ToString(), 1, "SELECT ( FROM dbo.T", new("sqlserver")),
+                lookup: null,
+                defaultDatabase: null)).WaitAsync(CheckWait);
+        }
+        finally
+        {
+            fgRelease.TrySetResult();
+            await fgTask.WaitAsync(CheckWait);
+        }
+        check(fgThread != bgThread
+            && fgCompletion.Site == TsqlSiteKind.Member && fgCompletion.Ctes.Count == 1
+            && fgDefinition is { Candidates.Count: > 0 }
+            && bgDiagnostics.Items.Count > 0,
+            "foreground completion/definition and background diagnostics run on separate 32 MB ScriptDom parse worker threads without blocking each other");
+
+        // Broker fingerprint pass-through (fe-editor-language-6): LanguageServiceBroker computes SHA-256 once per request
+        // and passes it through PrepassAsync/CompleteAsync/HoverAsync/DiagnosticsAsync/RefreshAsync so TsqlLanguageService
+        // performs zero redundant hashes; direct standalone calls hash once (not twice).
+        var fpDoc = Guid.NewGuid().ToString();
+        var fpConn = Guid.NewGuid().ToString();
+        var fpBudget = new IndexBudget(1 << 20);
+        var fpIndex = new ConnectionIndex(fpBudget);
+        fpIndex.Put(new DatabaseIndex("One", ObjectTable.Of([
+            new IndexedObject("table", "tables", "dbo", "People"),
+            new IndexedObject("column", "columns", null, "PersonId", "table", "dbo", "People")
+        ]), 0, 0, 0) { CaseSensitive = false });
+        var fpLookup = new IndexLookup(fpIndex, fpBudget, false, new LookupLedger().Snapshot());
+        try
+        {
+            using var provider = new TsqlLanguageService(indexLookup: cid => cid == fpConn ? fpLookup : null);
+            using var broker = new LanguageServiceBroker([provider]);
+            var ctx = new LanguageContext("sqlserver", fpConn, "One");
+            var comp = await broker.CompleteAsync(new LanguageRequest(fpDoc, 1, "SELECT * FROM dbo.Peop", ctx, new(0, 22)), default);
+            var hover = await broker.HoverAsync(new LanguageRequest(fpDoc, 2, "SELECT p.PersonId FROM dbo.People AS p", ctx, new(0, 12)), default);
+            var diag = await broker.DiagnosticsAsync(new LanguageDiagnosticsRequest(fpDoc, 3, "SELECT p.Missing FROM dbo.People AS p", ctx), default);
+            var refresh = await broker.RefreshAsync(new LanguageRefreshRequest(fpDoc, 3, "SELECT p.Missing FROM dbo.People AS p", ctx), default);
+            var staleSameVersion = await Code(async () => await broker.CompleteAsync(new LanguageRequest(fpDoc, 3, "SELECT 1", ctx, new(0, 8)), default));
+            check(comp.Items.Any(i => i.Label == "[People]")
+                && hover is not null && hover.Contents.Contains("PersonId", StringComparison.Ordinal)
+                && diag.Items.Any(i => i.Code == "SQL207")
+                && refresh.Refreshed
+                && staleSameVersion == "STALE"
+                && provider.FingerprintComputations == 0,
+                "LanguageServiceBroker passes its computed SHA-256 fingerprint to TsqlLanguageService across completion, hover, diagnostics, and refresh (zero redundant hashes): computations=" + provider.FingerprintComputations);
+
+            using var standalone = new TsqlLanguageService(indexLookup: cid => cid == fpConn ? fpLookup : null);
+            var soloDoc = Guid.NewGuid().ToString();
+            await standalone.CompleteAsync(new LanguageRequest(soloDoc, 1, "SELECT * FROM dbo.Peop", ctx, new(0, 22)), default);
+            var afterComplete = standalone.FingerprintComputations;
+            await standalone.HoverAsync(new LanguageRequest(soloDoc, 2, "SELECT p.PersonId FROM dbo.People AS p", ctx, new(0, 12)), default);
+            var afterHover = standalone.FingerprintComputations;
+            check(afterComplete == 1 && afterHover == 2,
+                "standalone TsqlLanguageService computes SHA-256 once per completion/hover request instead of twice: afterComplete=" + afterComplete + ", afterHover=" + afterHover);
+        }
+        finally
+        {
+            fpIndex.Dispose();
         }
     }
 

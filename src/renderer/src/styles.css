@@ -1121,6 +1121,9 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
    unified Plan ▾ menu, Client Statistics and the connection pill. A narrow editor drops button words and key hints,
    then the lists give up width, then a long environment label is cut short, and the pill never wraps. */
 .query-bar { position: relative; isolation: isolate; display: flex; align-items: center; gap: var(--varia-space-1); height: var(--varia-bar); padding: 0 var(--varia-space-2); flex-shrink: 0; min-width: 0; overflow: hidden; container-type: inline-size; font-size: var(--varia-size-sm); background: var(--varia-editor-background); border-bottom: 1px solid var(--varia-editorGroup-border); }
+.query-size-warning { display: flex; align-items: center; gap: var(--varia-space-2); padding: 4px var(--varia-space-3); flex-shrink: 0; font-size: var(--varia-size-xs); line-height: var(--varia-line-sm); background: var(--varia-banner-warningBackground); color: var(--varia-banner-warningForeground); border-bottom: 1px solid var(--varia-editorGroup-border); }
+.query-size-warning[data-tone="error"] { background: var(--varia-banner-errorBackground); color: var(--varia-banner-errorForeground); }
+.query-size-warning-text { min-width: 0; overflow-wrap: anywhere; }
 .query-bar > * { position: relative; z-index: 1; }
 /* Connection-color hairline + soft leading wash for any preset or custom accent; neutral when unset. */
 .query-bar[data-connection-accent]::before { content: ''; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(90deg, var(--query-bar-accent) 0%, transparent 48%); opacity: 0.08; }
@@ -2011,6 +2014,50 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 }
 .messages { flex: 1; min-height: 0; overflow: auto; padding: 10px 20px; color: var(--varia-resultsMessages-foreground); }
 .messages:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
+.messages.messages-monaco { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
+.messages-editor-host { position: relative; flex: 1 1 0; min-height: 96px; min-width: 0; }
+.messages-strip .messages.messages-monaco { padding: 0; }
+.messages-strip .messages-editor-host { min-height: 44px; }
+.messages-strip .messages[data-has-jobs] .messages-editor-host { min-height: 20px; }
+.messages-monaco .monaco-editor,
+.messages-monaco .monaco-editor-background,
+.messages-monaco .monaco-editor .margin { background-color: var(--varia-panel-background); }
+.messages-monaco .monaco-editor .view-lines,
+.messages-monaco .monaco-editor .view-lines .mtk1 { color: var(--varia-resultsMessages-foreground); }
+.messages-monaco .monaco-editor .view-lines .messages-error-text { color: var(--varia-errorForeground); }
+.messages-monaco .messages-error-gutter { border-left: 2px solid var(--varia-errorForeground); margin-left: 6px; }
+.messages-monaco .monaco-editor .view-lines .messages-target-tag-inline { color: var(--varia-descriptionForeground); font-weight: 600; }
+.messages-monaco .monaco-editor .view-lines .messages-notice-text { color: var(--varia-warningForeground); font-style: italic; }
+.messages-monaco .monaco-editor .view-lines .messages-link-spacer { opacity: 0; user-select: none; pointer-events: none; }
+.messages-monaco .monaco-editor .scroll-decoration { pointer-events: none; }
+.monaco-message-link-widget { pointer-events: auto; user-select: none; white-space: nowrap; margin-left: 10px; z-index: 10; display: inline-flex; align-items: center; }
+.monaco-message-link-widget[data-wrapped] { margin-left: 0; }
+.monaco-message-source-link { height: 18px; padding: 0 6px; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-pill); background: transparent; color: var(--varia-resultsGrid-linkForeground); font-family: var(--varia-font-ui); font-size: var(--varia-size-xs); line-height: 16px; cursor: pointer; }
+.monaco-message-source-link:hover:not(:disabled) { background: var(--varia-button-secondaryHoverBackground); border-color: var(--varia-resultsGrid-linkForeground); }
+.monaco-message-source-link:disabled { opacity: 0.45; cursor: not-allowed; }
+.monaco-message-source-link:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
+.messages-job-dock { position: relative; display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; max-height: 58%; overflow: hidden; border-top: 1px solid var(--varia-panel-border); background: var(--varia-panel-background); }
+.messages-job-dock[data-compact] { max-height: 52%; }
+.messages-job-dock[data-collapsed] { flex: 0 0 auto; max-height: none; }
+.messages-job-dock-splitter { position: absolute; top: 0; left: 0; right: 0; height: 5px; z-index: 3; cursor: row-resize; touch-action: none; background: transparent; }
+.messages-job-dock-splitter:hover, .messages-job-dock-splitter:focus-visible { background: var(--varia-sash-hoverBorder); outline: none; }
+.messages-job-dock-bar { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; min-height: 26px; padding: 0 var(--varia-space-2); border-bottom: 1px solid var(--varia-panel-border); background: var(--varia-panelTitle-background); overflow: hidden; }
+.messages-job-dock[data-collapsed] > .messages-job-dock-bar { border-bottom: 0; }
+.messages-job-dock[data-compact] > .messages-job-dock-bar { min-height: 22px; }
+.messages-job-dock-toggle { display: inline-flex; align-items: center; gap: var(--varia-space-1); min-width: 0; flex: 1 1 auto; height: 100%; padding: 2px var(--varia-space-1); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); text-align: left; white-space: nowrap; overflow: hidden; }
+.messages-job-dock-toggle:hover { color: var(--varia-foreground); }
+.messages-job-dock-toggle:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
+.messages-job-dock-title { color: var(--varia-foreground); font-weight: 600; flex-shrink: 0; }
+.messages-job-dock-facts { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; color: var(--varia-descriptionForeground); }
+.messages-job-dock-fact[data-tone="error"] { color: var(--varia-errorForeground); }
+.messages-job-dock-fact[data-tone="warning"] { color: var(--varia-warningForeground); }
+.messages-job-dock-body { flex: 1 1 auto; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: var(--varia-space-2); padding: 0 var(--varia-space-3) var(--varia-space-2); }
+.messages-job-dock-body > :first-child { margin-top: var(--varia-space-2); }
+.messages-job-dock[data-compact] > .messages-job-dock-body { gap: 2px; padding: var(--varia-space-1) var(--varia-space-3); }
+.messages-job-dock[data-compact] > .messages-job-dock-body > :first-child { margin-top: 0; }
+.messages-job-dock[data-compact] .message-job-line > .msg { font-size: var(--varia-size-xs); line-height: 1.5; }
+.messages-job-dock-body > .bq-job-card { margin-top: 0; flex-shrink: 0; }
+.messages-job-dock-body > .bq-job-card:first-child { margin-top: var(--varia-space-2); }
 .messages .msg { margin: 0; font: var(--varia-size-sm)/1.7 var(--varia-font-mono); white-space: pre-wrap; overflow-wrap: anywhere; content-visibility: auto; contain-intrinsic-size: auto 20px; }
 .messages .msg.error, .output-toolbar .badge.error-count { color: var(--varia-errorForeground); }
 .message-entry { display: flex; align-items: flex-start; flex-wrap: wrap; gap: var(--varia-space-1) var(--varia-space-2); }
@@ -2028,11 +2075,12 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .messages-strip .messages { flex: 1 1 auto; padding: 2px 20px 8px; }
 
 /* BigQuery Job Summary Card anchored in Messages: surfaces temporary/named destination tables and collapsible Console-parity Job Information. */
-.bq-job-card { margin-top: var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-quickInputTitle-background); overflow: hidden; user-select: none; }
-.bq-job-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); }
-.bq-job-card-identity { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); min-width: 0; font-size: var(--varia-size-xs); }
+.bq-job-card { margin-top: var(--varia-space-3); border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-lg); background: var(--varia-quickInputTitle-background); overflow: clip; user-select: none; }
+.bq-job-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); position: sticky; top: 0; z-index: 2; background: var(--varia-quickInputTitle-background); }
+.bq-job-card[data-has-body] > .bq-job-card-head { border-bottom: 1px solid var(--varia-panel-border); margin-bottom: -1px; }
+.bq-job-card-identity { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); flex: 1 1 320px; min-width: 0; font-size: var(--varia-size-xs); }
 .bq-job-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-1); flex-shrink: 0; }
-.bq-job-id { display: inline-flex; align-items: center; min-width: 0; max-width: 360px; font-family: var(--varia-font-mono); color: var(--varia-foreground); user-select: text; }
+.bq-job-id { display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 110px; max-width: 240px; font-family: var(--varia-font-mono); color: var(--varia-foreground); user-select: text; }
 .bq-job-id-prefix { color: var(--varia-descriptionForeground); flex-shrink: 0; white-space: pre; }
 .bq-job-id-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bq-job-meta { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -2064,8 +2112,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .bq-job-children { display: flex; flex-direction: column; gap: var(--varia-space-2); padding: var(--varia-space-2) var(--varia-space-3); border-top: 1px solid var(--varia-panel-border); background: var(--varia-statusPill-infoBackground); }
 .bq-job-children[data-expired] { background: var(--varia-statusPill-criticalBackground); }
 .bq-job-children-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
+.bq-job-children-toggle { display: inline-flex; align-items: center; gap: var(--varia-space-1); padding: 1px var(--varia-space-1); margin-left: calc(var(--varia-space-1) * -1); border: 0; border-radius: var(--varia-radius-sm); background: transparent; color: var(--varia-foreground); cursor: pointer; }
+.bq-job-children-toggle:hover { background: var(--varia-button-secondaryHoverBackground); }
+.bq-job-children-toggle:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
 .bq-job-children-list { display: flex; flex-direction: column; border: 1px solid var(--varia-panel-border); border-radius: var(--varia-radius-sm); background: var(--varia-panel-background); overflow: hidden; }
-.bq-job-child-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); padding: var(--varia-space-1) var(--varia-space-2); border-top: 1px solid var(--varia-panel-border); }
+.bq-job-child-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--varia-space-2); flex-shrink: 0; padding: var(--varia-space-1) var(--varia-space-2); border-top: 1px solid var(--varia-panel-border); }
 .bq-job-child-row:first-child { border-top: 0; }
 .bq-job-child-info { display: flex; flex-wrap: wrap; align-items: center; gap: var(--varia-space-2); min-width: 0; flex: 1 1 260px; font-size: var(--varia-size-xs); }
 .bq-job-child-index { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 var(--varia-space-1); border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -2081,8 +2132,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .bq-job-label-chip { display: inline-block; padding: 1px var(--varia-space-1); border-radius: var(--varia-radius-sm); border: 1px solid var(--varia-panel-border); background: var(--varia-quickInputTitle-background); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); }
 
 @media (forced-colors: active) {
-  .bq-job-card, .bq-job-btn-outline, .bq-job-children-list, .bq-job-label-chip, .bq-job-pill { border-color: CanvasText; }
+  .bq-job-card, .bq-job-btn-outline, .bq-job-children-list, .bq-job-label-chip, .bq-job-pill, .monaco-message-source-link { border-color: CanvasText; }
   .bq-job-btn-primary:not(:disabled) { forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight; }
+  .messages-job-dock-splitter { background: CanvasText; forced-color-adjust: none; }
+  .messages-job-dock-splitter:hover, .messages-job-dock-splitter:focus-visible { background: Highlight; outline: 2px solid Highlight; }
 }
 /* A batch has one canvas and one camera. Only the independent outline and properties can scroll. */
 .plan-viewer { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; background: var(--varia-panel-background); color: var(--varia-foreground); font-size: var(--varia-size-sm); }
@@ -2118,14 +2171,17 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 @container (max-width: 239px) { .plan-minimap-control { display: none; } }
 @container (max-height: 159px) { .plan-minimap-control { display: none; } }
 .plan-operator-item .icon { display: inline-block; margin-right: 4px; vertical-align: middle; }
-.plan-outline { display: flex; flex: 0 1 220px; flex-direction: column; min-width: 120px; min-height: 0; padding: 8px 0 0; }
-.plan-outline > input { min-width: 0; width: calc(100% - 16px); margin: 0 8px 8px; box-sizing: border-box; font-size: var(--varia-size-xs); }
+.plan-outline { display: flex; flex: 0 1 220px; flex-direction: column; min-width: 120px; min-height: 0; padding: 6px 0 0; }
+.plan-outline > input { min-width: 0; width: calc(100% - 16px); margin: 0 8px 4px; box-sizing: border-box; font-size: var(--varia-size-xs); }
 .plan-warning-filter { display: flex; align-items: center; gap: 4px; padding: 0 8px; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .plan-outline-summary { padding: 8px; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .plan-operator-tree { position: relative; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .plan-operator-item { position: absolute; left: 0; right: 0; display: flex; flex-direction: column; justify-content: center; padding: 0 8px; cursor: pointer; box-sizing: border-box; }
-.plan-operator-item span, .plan-operator-item small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.plan-operator-item small { color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.plan-operator-item > span.plan-operator-row { display: flex; align-items: center; gap: 6px; overflow: hidden; }
+.plan-operator-name { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.plan-operator-metric { flex: 0 0 auto; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.plan-operator-item[aria-selected="true"] .plan-operator-metric { color: inherit; }
+.plan-operator-item small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .plan-operator-item[aria-selected="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
 .plan-canvas-shell { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
 .plan-canvas { position: absolute; inset: 0; overflow: hidden; touch-action: none; cursor: grab; }
@@ -2358,6 +2414,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .editor-status-file { gap: 0; }
 .editor-status-file > * + *::before { content: '·'; margin: 0 6px; opacity: 0.55; }
 .editor-status-readonly { display: flex; align-items: center; gap: 4px; }
+.editor-status-size-warning { display: flex; align-items: center; gap: 4px; color: var(--varia-warningForeground); font-weight: 500; }
+.editor-status-size-warning[data-tone="error"] { color: var(--varia-errorForeground); }
 .editor-status-sql { anchor-name: --status-intellisense; }
 .editor-status-sql[aria-expanded="true"] { background: var(--varia-menu-selectionBackground); color: var(--varia-menu-selectionForeground); }
 .editor-status-sql[data-tone="muted"] { opacity: 0.85; }
@@ -2543,6 +2601,16 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .connect-dialog .property-row { grid-template-columns: 164px minmax(0, 1fr); }
 .connect-dialog .property-row > label { font-size: var(--varia-size-sm); }
 .connect-pw-saved { display: inline-flex; align-items: center; gap: 5px; width: fit-content; max-width: 100%; padding: 2px 8px; border-radius: var(--varia-radius-sm); background: var(--varia-statusPill-successBackground); color: var(--varia-statusPill-successForeground); font-size: var(--varia-size-xs); font-weight: 500; }
+.connect-change-password { margin-top: var(--varia-space-2); padding: var(--varia-space-3); border: 1px solid var(--varia-widget-border); border-inline-start: 3px solid var(--varia-focusBorder); border-radius: var(--varia-radius-lg); background: var(--varia-editorWidget-background); display: flex; flex-direction: column; gap: var(--varia-space-2); scroll-margin-block: var(--varia-space-3); }
+.connect-change-password-header { display: flex; align-items: flex-start; gap: var(--varia-space-2); }
+.connect-change-password-header > [data-icon] { flex: none; margin-top: 2px; color: var(--varia-focusBorder); }
+.connect-change-password-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.connect-change-password-title h3 { margin: 0; font-size: var(--varia-size-sm); font-weight: 600; color: var(--varia-foreground); }
+.connect-change-password-label { font-size: var(--varia-size-sm); color: var(--varia-descriptionForeground); }
+.connect-change-password-login { font-size: var(--varia-size-sm); font-weight: 500; color: var(--varia-foreground); font-family: var(--varia-font-mono); overflow-wrap: anywhere; }
+.connect-change-password-error { display: flex; flex-direction: column; gap: var(--varia-space-1); }
+.connect-change-password-error > .inline-error { padding: var(--varia-space-1) 0; }
+.connect-change-password-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--varia-space-2); margin-top: var(--varia-space-1); }
 .connect-security-group { margin-top: var(--varia-space-3); }
 .connect-swatches { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .connect-swatch-btn { position: relative; width: 20px; height: 20px; padding: 0; border: 1px solid var(--varia-button-border); border-radius: 50%; flex: none; cursor: pointer; }

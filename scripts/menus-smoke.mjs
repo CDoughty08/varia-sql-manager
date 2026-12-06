@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { expandExplorerPath, explorerRow, explorerTree, revealExplorerRow } from './fixtures/explorer-tree.mjs'
 import { dialogLifecycle, longRunRefusals, rendererWatchdog } from './fixtures/dialog-lifecycle.mjs'
 import { sessionPrompts } from './fixtures/session-prompts.mjs'
-import { activeDocumentName, activeMenuItem, anyResultGrid, resultGrid, backendReady, banner, clickToClose, connectDialogWindow, dialogClosed, documentTabFullyShown, documentTabs, documentTabSlots, pressToClose, slotTab, editorText as editorTextOf, errorMessages, explorerLabel, gridCell, gridPart, matching, memoryBreakdown, memoryIndicator, menuItemNames, messages as messagesOf, openMenus as openMenusOf, outputPane, outputView, paneMenuButton, paneTab, part, queryDatabase, queryServer, quickInput, searchBox, serverRows, statusBar, submitConnect, titleBar, toolbarButton, expectEditorShown } from './fixtures/ui.mjs'
+import { activeDocumentName, activeMenuItem, anyResultGrid, resultGrid, backendReady, banner, clickToClose, connectDialogWindow, dialogClosed, documentTabFullyShown, documentTabs, documentTabSlots, pressToClose, slotTab, editorFindWidget, editorText as editorTextOf, editorViewLines, errorMessages, explorerLabel, gridCell, gridPart, matching, memoryBreakdown, memoryIndicator, menuItemNames, messages as messagesOf, openMenus as openMenusOf, outputPane, outputView, paneMenuButton, paneTab, part, queryDatabase, queryServer, quickInput, searchBox, serverRows, statusBar, submitConnect, titleBar, toolbarButton, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 const liveUser = process.env.VARIA_TEST_SQL_USER?.trim() ? process.env.VARIA_TEST_SQL_USER : undefined
@@ -34,7 +34,7 @@ const menubar = () => page.getByRole('menubar', { name: 'Application menu' })
 const menubarItem = name => menubar().getByRole('menuitem', { name, exact: true })
 const menu = name => page.getByRole('menu', { name, exact: true })
 const openMenus = () => openMenusOf(page)
-const textbox = () => page.locator('.monaco-editor [role="textbox"]')
+const textbox = () => editorTextbox(page)
 const editorText = () => editorTextOf(page)
 const tabs = () => documentTabs(page).getByRole('tab')
 const clipboard = () => application.evaluate(({ clipboard }) => clipboard.readText())
@@ -412,7 +412,7 @@ try {
     // the paste is hidden as a second layer. The click still reaches the page, auxclick included (middle-click closes tabs).
     await setPrimary('primary-into-editor')
     const before = await editorText()
-    expect(await middleClick(page.locator('.monaco-editor .view-lines'))).toEqual({ pastes: [], releases: ['pointerup', 'mouseup'], auxclicks: 1 })
+    expect(await middleClick(editorViewLines(page))).toEqual({ pastes: [], releases: ['pointerup', 'mouseup'], auxclicks: 1 })
     expect(await editorText()).toBe(before)
     // The title bar's menus cancel every pointerdown so focus stays put, which leaves the click no mouseup: with the editor
     // focused, a middle-click on File still pastes nothing (the pointerup is cancelled too), and opens no menu.
@@ -1116,11 +1116,11 @@ try {
   await outputView(page, /^Messages/).click()
   const messages = messagesOf(page)
   await expect(page.getByRole('log', { name: 'Messages', exact: true })).toBeVisible()
-  await messages.locator('pre').first().click({ button: 'right', force: true })
+  await messages.locator('.view-line').first().click({ button: 'right', force: true })
   expect(await outputLabels()).toEqual(['Copy', 'Select All', 'Close Results'])
   await expect(outputMenu.getByRole('menuitem', { name: 'Copy', exact: true })).toHaveAttribute('aria-disabled', 'true')
   await outputMenu.getByRole('menuitem', { name: 'Select All', exact: true }).click()
-  await expect(messages).toBeFocused()
+  await expect(messages.locator('[role="textbox"]')).toBeFocused()
   await page.keyboard.press('Shift+F10')
   await outputMenu.getByRole('menuitem', { name: 'Copy', exact: true }).click()
   await expect.poll(clipboard).toContain('(3 rows affected)')
@@ -1164,7 +1164,7 @@ try {
   const inMenubar = () => page.evaluate(() => !!document.activeElement?.closest('[role="menubar"]'))
   const dockTab = pane => page.locator('.dv-tab').filter({ has: paneTab(page, pane) })
   const fromEditor = open => async () => { await textbox().focus(); await open() }
-  const findField = page.locator('.find-widget .monaco-findInput .input').first(), firstTab = documentTabs(page).getByRole('tab').first()
+  const findField = editorFindWidget(page).locator('.monaco-findInput .input').first(), firstTab = documentTabs(page).getByRole('tab').first()
   let menuView = page
   const surfaces = [
     ['File by mouse', fromEditor(() => tap(menubarItem('File'))), textbox()],
@@ -1178,7 +1178,7 @@ try {
     }), textbox()],
     ['Query › Connection by keyboard', fromEditor(async () => { await page.keyboard.press('Alt+q'); await page.keyboard.press('ArrowRight'); await expect(menu('Connection')).toBeVisible() }), textbox()],
     ['Window by mouse', fromEditor(() => tap(menubarItem('Window'))), textbox()],
-    ['the editor by mouse', () => rightClick(page.locator('.monaco-editor .view-lines').getByText('SELECT', { exact: true }).first()), textbox()],
+    ['the editor by mouse', () => rightClick(editorViewLines(page).getByText('SELECT', { exact: true }).first()), textbox()],
     ['the editor by Shift+F10', fromEditor(() => page.keyboard.press('Shift+F10')), textbox()],
     ['the editor\'s Connection by the context-menu key', fromEditor(async () => { for (const key of ['ContextMenu', 'ArrowDown', 'ArrowDown', 'ArrowRight']) await page.keyboard.press(key); await expect(menu('Connection')).toBeVisible() }), textbox()],
     ['a query tab by mouse', async () => { await revealQueryTab(firstTab); await rightClick(firstTab, { force: false }) }, firstTab],
@@ -1202,7 +1202,7 @@ try {
     ['a results grid cell', async () => { await tap(outputView(page, /^Results/)); await rightClick(cell(0, 1)) }, grid],
     ['the results grid by Shift+F10', async () => { await grid.focus(); await page.keyboard.press('Shift+F10') }, grid],
     ['the second result set\'s grid', async () => { await rightClick(cell(0, 0, planGrid)) }, planGrid],
-    ['Messages', async () => { await tap(outputView(page, /^Messages/)); await rightClick(messages.locator('pre').first()) }, messages],
+    ['Messages', async () => { await tap(outputView(page, /^Messages/)); await rightClick(messages.locator('.view-line').first()) }, messages.locator('[role="textbox"]')],
     ['the find widget\'s field', fromEditor(async () => { await page.keyboard.press('Control+F'); await expect(findField).toBeFocused(); await rightClick(findField, { force: false }) }), findField, () => page.keyboard.press('Escape')],
     ['a dialog\'s field', async () => {
       await tap(toolbarButton(page, 'Connect'))
