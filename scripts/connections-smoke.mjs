@@ -1193,11 +1193,28 @@ async function rememberPassword() {
   await expect(dialog.getByRole('alert')).toContainText('The saved credential was rejected.')
   expect(await attempts()).toBe(before)
   await rm(join(control, 'reject-passwords'))
-  // (8) Remembered again, then unchecked: connecting forgets it.
+  // (8) Remembered again clears the persisted rejected flag, then unchecked: connecting forgets it.
   await form(dialog).password.fill(marker)
   await form(dialog).remember.check()
   await connected(dialog)
   await expect.poll(async () => (await entries()).length).toBe(1)
+  expect((await entries())[0].rejected).toBeUndefined()
+  // (8b) SQL error 18488 (password must be changed at first login): inline Change Password updates remembered password and connects.
+  await disconnectPasswordServer()
+  await writeFile(join(control, 'must-change-password'), '')
+  dialog = await remembered()
+  await dialog.getByRole('button', { name: 'Connect', exact: true }).click()
+  const changePanel = dialog.getByRole('region', { name: 'Password must be changed', exact: true })
+  await expect(changePanel).toBeVisible()
+  const rotatedMarker = 'rotated-horse-marker'
+  await changePanel.getByLabel('New Password', { exact: true }).fill(rotatedMarker)
+  await changePanel.getByLabel('Confirm New Password', { exact: true }).fill(rotatedMarker)
+  await changePanel.getByRole('button', { name: 'Change Password & Connect', exact: true }).click()
+  await dialogClosed(connectWin, 'Connect')
+  await expect.poll(async () => (await entries()).length).toBe(1)
+  expect((await entries())[0].rejected).toBeUndefined()
+  expect((await read(passwordsFile)).includes(rotatedMarker)).toBe(false)
+  await rm(join(control, 'must-change-password')).catch(() => {})
   dialog = await remembered()
   await form(dialog).remember.uncheck()
   await connected(dialog)
@@ -1205,7 +1222,7 @@ async function rememberPassword() {
   // (9) Remembered again, then the entry's ×: gone from both files.
   dialog = await open()
   await choose(dialog)
-  await form(dialog).password.fill(marker)
+  await form(dialog).password.fill(rotatedMarker)
   await form(dialog).remember.check()
   await connected(dialog)
   await expect.poll(async () => (await entries()).length).toBe(1)

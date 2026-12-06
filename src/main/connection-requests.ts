@@ -232,7 +232,7 @@ export async function prepare(method: string, validated: unknown, value: unknown
         const binding = credentialBinding(options), secret = rejectedSecret(options.password)
         if ([...(rejected.get(deps.savedPasswords)?.values() ?? [])].some(value => value.binding === binding && value.secret === secret)) prepared.requireFreshAuthentication = true
         else if (reference && await deps.savedPasswords.isRejected?.(reference, options).catch(() => false)) prepared.requireFreshAuthentication = true
-        else if (profileId && await deps.savedPasswords.isBindingRejected?.(options).catch(() => false)) prepared.requireFreshAuthentication = true
+        else if (await deps.savedPasswords.isBindingRejected?.(options).catch(() => false)) prepared.requireFreshAuthentication = true
         requireNotCancelled(signal)
       }
       return prepared
@@ -431,15 +431,30 @@ async function settleChangePassword(prepared: PreparedRequest, outcome: Settled,
   const result = { ...(outcome.value as ChangePasswordResult) }
   if (!result.changed) return { ok: true, value: result }
   const binding = credentialBinding(options)
-  clearRejectedBinding(deps.savedPasswords, binding)
   const policy = context?.credentialPolicy ?? (context?.remember ? 'remember' : 'forget')
-  let profileId = prepared.injectedCredential?.profileId ?? context?.profileId ?? context?.selectedProfileId
-  if (policy === 'remember') {
-    if (!profileId) {
-      const library = await libraryOf(deps).catch(() => null)
-      profileId = library?.profiles.find(profile => credentialBinding(profile.options) === binding)?.id
+  // Verify any renderer-supplied profileId against the trusted library and credential binding before writing or deleting.
+  const resolveVerifiedProfile = async (): Promise<{ trusted: boolean; profileId?: string }> => {
+    if (prepared.injectedCredential?.profileId) return { trusted: true, profileId: prepared.injectedCredential.profileId }
+    const library = await libraryOf(deps).catch(() => null)
+    if (!library) return { trusted: false }
+    for (const candidate of [context?.profileId, context?.selectedProfileId]) {
+      if (!candidate) continue
+      const matched = library.profiles.find(profile => profile.id === candidate && credentialBinding(profile.options) === binding)
+      if (matched) return { trusted: true, profileId: matched.id }
     }
-    if (profileId) {
+    return { trusted: true, profileId: library.profiles.find(profile => credentialBinding(profile.options) === binding)?.id }
+  }
+  const keepStaleRejected = async () => {
+    if (!prepared.injectedCredential) return
+    rejectCredentialReference(deps.savedPasswords, prepared.injectedCredential, options)
+    await deps.savedPasswords.markRejected?.(prepared.injectedCredential, options).catch(() => {})
+  }
+  if (policy === 'remember') {
+    const { trusted, profileId } = await resolveVerifiedProfile()
+    if (!trusted) {
+      await keepStaleRejected()
+      result.historyWarning = 'Password changed, but the saved password could not be updated.'
+    } else if (profileId) {
       const nextOptions: ConnectionOptions = { ...options, password: newPassword }
       try {
         const replaced = await deps.savedPasswords.set(profileId, nextOptions)
@@ -448,20 +463,30 @@ async function settleChangePassword(prepared: PreparedRequest, outcome: Settled,
           if (reference && await deps.savedPasswords.getReferenced(reference, nextOptions).catch(() => undefined) === newPassword) {
             admitVerifiedCredentialReference(deps.savedPasswords, reference)
             await deps.savedPasswords.clearRejected?.(reference, nextOptions).catch(() => {})
+            clearRejectedBinding(deps.savedPasswords, binding)
           }
+        } else {
+          clearRejectedBinding(deps.savedPasswords, binding)
         }
       } catch {
+        await keepStaleRejected()
         result.historyWarning = 'Password changed, but the saved password could not be updated.'
       }
     }
-  } else if (policy === 'forget' && (prepared.injected || profileId)) {
+  } else if (policy === 'forget') {
     try {
       if (!await deps.savedPasswords.storageAvailable()) throw new Error('Secret storage is unavailable.')
+      const { profileId } = await resolveVerifiedProfile()
       if (profileId) await deps.savedPasswords.forget(profileId)
       await deps.savedPasswords.forgetCredentials(options)
+      clearRejectedBinding(deps.savedPasswords, binding)
     } catch {
+      await keepStaleRejected()
       result.historyWarning = 'Password changed, but the saved password could not be removed.'
     }
+  } else {
+    // policy === 'preserve': the pre-change password on disk is now stale on SQL Server.
+    await keepStaleRejected()
   }
   return { ok: true, value: result }
 }

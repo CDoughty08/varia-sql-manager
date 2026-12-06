@@ -495,11 +495,44 @@ describe('remembered password requests', () => {
     await expect(prepare('connections.changePassword', validateRequest('connections.changePassword', { options: empty, newPassword: 'Another#3' }), {}, deps)).rejects.toThrow('current password')
     // Background mode is refused for password changes.
     await expect(prepare('connections.changePassword', validateRequest('connections.changePassword', { options, newPassword: 'Another#3' }), { mode: 'background' }, deps)).rejects.toThrow('interactive')
-    // Storage failure after SQL Server changed the password warns without failing the password change.
+    // Storage failure after SQL Server changed the password warns without failing the password change,
+    // and keeps/marks the stale pre-change revision rejected rather than clearing rejection.
     const savedAgain = await remembered({ ...options, password: 'BeforeWarn#1' })
     vi.spyOn(savedPasswords, 'set').mockRejectedValueOnce(new Error('keyring locked'))
     const warnPrepared = await prepare('connections.changePassword', validateRequest('connections.changePassword', { options: empty, newPassword: 'AfterWarn#2' }), { profileId: savedAgain, remember: true }, deps)
     expect(await settle(warnPrepared, { ok: true, value: { changed: true } }, deps)).toEqual({ ok: true, value: { changed: true, historyWarning: 'Password changed, but the saved password could not be updated.' } })
+    expect((await savedPasswords.load()).rejectedIds).toEqual([savedAgain])
+    // A forged renderer profileId/selectedProfileId pointing to another binding cannot overwrite or delete the victim's password.
+    const victimOptions: ConnectionOptions = { ...options, server: 'victim-server', username: 'victim' }
+    const victimId = await remembered({ ...victimOptions, password: 'Victim#Secret1' })
+    const attackerOptions: ConnectionOptions = { ...options, server: 'attacker-server', username: 'attacker', password: 'Attacker#Old1' }
+    const forgedRemember = await prepare('connections.changePassword', validateRequest('connections.changePassword', { options: attackerOptions, newPassword: 'Attacker#New1' }), { profileId: victimId, selectedProfileId: victimId, remember: true }, deps)
+    expect(await settle(forgedRemember, { ok: true, value: { changed: true } }, deps)).toEqual({ ok: true, value: { changed: true } })
+    expect(await savedPasswords.get(victimId, { ...victimOptions, password: '' })).toBe('Victim#Secret1')
+    const forgedForget = await prepare('connections.changePassword', validateRequest('connections.changePassword', { options: attackerOptions, newPassword: 'Attacker#New2' }), { profileId: victimId, selectedProfileId: victimId, credentialPolicy: 'forget', remember: false }, deps)
+    expect(await settle(forgedForget, { ok: true, value: { changed: true } }, deps)).toEqual({ ok: true, value: { changed: true } })
+    expect(await savedPasswords.get(victimId, { ...victimOptions, password: '' })).toBe('Victim#Secret1')
+    // Forgetting with no profileId still clears saved entries matching options' own binding.
+    const typedForget = await prepare('connections.changePassword', validateRequest('connections.changePassword', { options: { ...victimOptions, password: 'Victim#Secret1' }, newPassword: 'Victim#New2' }), { credentialPolicy: 'forget', remember: false }, deps)
+    expect(await settle(typedForget, { ok: true, value: { changed: true } }, deps)).toEqual({ ok: true, value: { changed: true } })
+    expect(await savedPasswords.get(victimId, { ...victimOptions, password: '' })).toBeUndefined()
+  })
+  it('sets requireFreshAuthentication on persisted binding rejection even when profileId is omitted after restart', async () => {
+    const cipher = testCipher()
+    const { request, remembered, directory, connections } = await setup(cipher)
+    const id = await remembered()
+    // Reject the saved credential so rejected: true is persisted on disk.
+    const { settled } = await request('connections.connect', empty, { profileId: id, remember: true }, () => ({ ok: false, error: loginFailed() }))
+    expect(settled).toMatchObject({ ok: false, credentialRejected: true })
+    // Simulate an app restart with a fresh SavedPasswordStore and ConnectionAuthenticationGuard (empty in-memory rejection map).
+    const restartedPasswords = new SavedPasswordStore(join(directory, 'saved-passwords.json'), cipher)
+    const restartedDeps = { savedPasswords: restartedPasswords, authentication: new ConnectionAuthenticationGuard(), connections }
+    const prepared = await prepare('connections.connect', validateRequest('connections.connect', { ...options, password: 'fresh-typed-password' }), {}, restartedDeps)
+    try {
+      expect(prepared.requireFreshAuthentication).toBe(true)
+    } finally {
+      prepared.release?.()
+    }
   })
   it('forgets a remembered Entra client secret that Microsoft Entra ID rejected', async () => {
     const { request, remembered, savedPasswords } = await setup()

@@ -125,15 +125,20 @@ export class SavedPasswordStore {
     }
     try { cipher = unchanged ? Buffer.from(previous!.cipher, 'base64') : await this.cipher.encrypt(seal(options, password, revision)) } catch { throw new Error(savedPasswordMessages.notSaved) }
     if (cipher.length > maxCipherBytes) throw new Error(savedPasswordMessages.notSaved)
-    const entry: Entry = {
-      profileId: z.uuid().parse(profileId), revision, binding, cipher: cipher.toString('base64'), savedAt: new Date().toISOString(),
-      ...(unchanged && previous?.rejected ? { rejected: true as const } : {})
-    }
+    const encodedCipher = cipher.toString('base64')
+    const parsedProfileId = z.uuid().parse(profileId)
     await this.change(entries => {
+      // Compute preserved rejection atomically from live entries so a concurrent mark/clear during decrypt stays consistent.
+      const keepRejected = unchanged && entries.some(item => item.binding === binding && item.revision === revision && item.rejected === true)
+      const savedAt = new Date().toISOString()
+      const entry: Entry = {
+        profileId: parsedProfileId, revision, binding, cipher: encodedCipher, savedAt,
+        ...(keepRejected ? { rejected: true as const } : {})
+      }
       const others = entries.filter(item => item.profileId !== profileId).map(item => {
         if (item.binding !== entry.binding) return item
         const { rejected: _rejected, ...rest } = item
-        return { ...rest, revision: entry.revision, cipher: entry.cipher, savedAt: entry.savedAt, ...(unchanged && item.rejected ? { rejected: true as const } : {}) }
+        return { ...rest, revision: entry.revision, cipher: entry.cipher, savedAt: entry.savedAt, ...(keepRejected ? { rejected: true as const } : {}) }
       })
       if (others.length >= maxEntries) throw new Error(savedPasswordMessages.notSaved)
       return { entries: [...others, entry], value: undefined }

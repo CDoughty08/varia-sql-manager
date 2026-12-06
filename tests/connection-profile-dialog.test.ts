@@ -854,6 +854,54 @@ describe('Save and Test Connection', () => {
     expect(view.host.querySelector('.connect-change-password')).toBeNull()
     expect(view.host.querySelector('.connect-outcome [role="status"]')?.textContent).toContain('Your password was changed, but connecting failed.')
     expect(text(view)).toContain('Cannot open database requested by the login.')
+    // Newly changed password stays in the form so the user can retry without re-entering or losing it.
+    expect(view.host.querySelector<HTMLInputElement>('#connect-password')?.value).toBe('New#Strong1')
+  })
+
+  it('reveals and focuses Current Password when changePassword returns credentialRejected, disables tabs/password while open, and renders a single Stop button while changing', async () => {
+    const saved = sqlProfile(), view = await mount(undefined, { profiles: [saved], savedPasswords: [saved.id] })
+    const setValue = async (selector: string, value: string) => {
+      const input = view.host.querySelector<HTMLInputElement>(selector)!
+      await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })) })
+    }
+    await view.choose('Sql profile')
+    view.api.connect.mockResolvedValueOnce({
+      ok: false, error: 'Password must be changed.', code: 'SQL_ERROR',
+      details: { number: 18488, state: 1, class: 14, server: saved.options.server }
+    })
+    await act(async () => view.button('Connect').click())
+    // While inline Change Password is open, outer Password and non-active tabs are disabled.
+    expect(view.host.querySelector<HTMLInputElement>('#connect-password')?.disabled).toBe(true)
+    expect(view.host.querySelector<HTMLButtonElement>('[role="tab"][aria-label^="Advanced"]')?.disabled).toBe(true)
+    expect(view.button('Connection String').disabled).toBe(true)
+    await setValue('#connect-new-password', 'New#Strong1')
+    await setValue('#connect-confirm-password', 'New#Strong1')
+    // While in flight, only one Stop button is rendered (inline panel; footer remains Cancel).
+    let settleChange!: (value: Awaited<ReturnType<typeof view.api.changePassword>>) => void
+    view.api.changePassword.mockReturnValueOnce(new Promise(resolve => { settleChange = resolve }))
+    await act(async () => view.button('Change Password & Connect').click())
+    const stopButtons = [...view.host.querySelectorAll('button')].filter(button => button.textContent === 'Stop')
+    expect(stopButtons).toHaveLength(1)
+    expect(stopButtons[0].closest('.connect-change-password')).toBeTruthy()
+    // Saved password rejected during changePassword: panel reveals Current Password instead of deadlocking on saved mode.
+    await act(async () => {
+      settleChange({ ok: false, error: "Login failed for user 'reader'.", code: 'SQL_ERROR', details: { number: 18456, state: 1, class: 14, server: saved.options.server }, credentialRejected: true })
+    })
+    const currentInput = view.host.querySelector<HTMLInputElement>('#connect-current-password')
+    expect(currentInput).toBeTruthy()
+    expect(view.host.querySelector('.connect-change-password')?.textContent).not.toContain('Using the saved password as the current password.')
+    // Entering current password + updated Database Name merges Database Name and succeeds.
+    await setValue('#connect-current-password', 'TypedCurrent#1')
+    await setValue('#connect-database', 'Sales')
+    view.api.changePassword.mockResolvedValueOnce({ ok: true, value: { changed: true, historyWarning: 'Password changed, but the saved password could not be updated.' } })
+    view.api.connect.mockResolvedValueOnce({ ok: false, error: 'Database offline.', code: 'SQL_ERROR', details: { number: 942, state: 4, class: 14, server: saved.options.server } })
+    await act(async () => view.button('Change Password & Connect').click())
+    expect(view.api.connect).toHaveBeenLastCalledWith(
+      expect.objectContaining({ server: saved.options.server, database: 'Sales', password: 'New#Strong1' }),
+      expect.anything()
+    )
+    expect(view.host.querySelector<HTMLInputElement>('#connect-password')?.value).toBe('New#Strong1')
+    expect(view.host.querySelector('.connect-outcome [role="status"]')?.textContent).toContain('Password changed, but the saved password could not be updated.')
   })
 })
 
