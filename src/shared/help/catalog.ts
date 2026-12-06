@@ -92,23 +92,25 @@ export const guideCatalog = {
   },
   'ssis-studio': {
     title: 'Build and deploy with SSIS Studio',
-    summary: 'Open SSIS solutions without Visual Studio, reuse shared scripts and blueprints, analyze diffs, lint packages, compare SSISDB environments and run locally.',
+    summary: 'Follow the visual end-to-end SSIS Studio workflow: create Clean-Git projects, design with the Toolbox and Schema Propagation, reuse shared scripts and blueprints, inspect live runs, lint and diff changes, and check Visual Studio SSDT compatibility.',
     keywords: [
-      'SSIS', 'SSIS Studio', 'dtsx', 'dtproj', 'sln', 'ispac', 'SSISDB', 'Control Flow', 'Data Flow',
-      'Column Lineage', 'Schema Propagation', 'Expression Editor', 'Script Task', 'Linked Scripts',
+      'SSIS', 'SSIS Studio', 'SSDT', 'Visual Studio', 'round-trip', 'compatibility', 'DTExec', 'DPAPI', '27123',
+      'Toolbox', 'dtsx', 'dtproj', 'sln', 'slnx', 'ispac', 'SSISDB', 'Control Flow', 'Data Flow',
+      'Column Lineage', 'Schema Propagation', 'Expression Editor', 'Script Task', 'Linked Scripts', 'shared-scripts',
       'Solution Library', 'Blueprint', 'Roslyn', 'Workspace Trust', 'Clean Git', 'Vault',
       'Pause at Start', 'Data Viewer', 'Solution Search', 'Find All References',
       'Environment Matrix', 'Semantic Diff', 'Git Diff', 'PR Diff', 'Heat Map', 'Gantt',
       'Timeline', 'Linter', 'Validate Package'
     ],
     sections: [
-      { id: 'switch', title: 'Switch to SSIS Studio' },
-      { id: 'trust', title: 'Open solutions, trust and passwords' },
-      { id: 'design', title: 'Design, lineage and propagation' },
-      { id: 'reuse', title: 'Shared scripts and blueprints' },
-      { id: 'analyze', title: 'Search, lint and Semantic Git Diff' },
-      { id: 'deploy', title: 'Env Matrix, deploy and live runs' },
-      { id: 'trouble', title: 'Common limits and remedies' }
+      { id: 'overview', title: 'End-to-end workflow and workspace switch' },
+      { id: 'projects', title: '1. Create, load and trust projects' },
+      { id: 'design', title: '2. Design with Toolbox, Data Flow and Schema Propagation' },
+      { id: 'reuse', title: '3. Shared scripts and cross-project blueprints' },
+      { id: 'run', title: '4. Local runs, Live Data Viewers, Heat Map and Gantt' },
+      { id: 'analyze', title: '5. Search, Linter, Env Matrix and Semantic Git Diff' },
+      { id: 'deploy', title: '6. Build .ispac and deploy to SSISDB' },
+      { id: 'ssdt-compat', title: 'Visual Studio SSDT round-trip compatibility' }
     ],
     related: ['connect', 'run-query', 'sql-server-agent'],
     commands: [
@@ -120,6 +122,7 @@ export const guideCatalog = {
       { id: 'ssisStudio.closeSolution', context: 'workbench' },
       { id: 'ssisCanvas.saveAsBlueprint', context: 'ssisStudio' },
       { id: 'ssisCanvas.insertBlueprint', context: 'ssisStudio' },
+      { id: 'ssisCanvas.detachScriptToLocalCopy', context: 'ssisStudio' },
       { id: 'ssis.findInSolution', context: 'ssisStudio' },
       { id: 'ssis.findAllReferences', context: 'ssisStudio' },
       { id: 'workbench.search', context: 'ssisStudio' },
@@ -136,6 +139,7 @@ export const guideCatalog = {
       'src/main/ssis-workspace-trust.ts',
       'src/main/ssis-project-vault.ts',
       'src/renderer/src/ssis-studio/',
+      'src/renderer/src/help/SsisGuideVisuals.tsx',
       'backend/Varia.Ssis.Core/',
       'backend/Varia.Ssis.ScriptLangHost/',
       'backend/Varia.SsisHost/',

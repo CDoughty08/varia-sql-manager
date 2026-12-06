@@ -1,46 +1,63 @@
 import GuidePage from '../GuidePage'
 import type { GuideProps } from '../HelpDocument'
 import { CommandRef, GestureRef, SettingRef } from '../References'
-import { SsisStudioWorkflowSample } from '../Samples'
+import {
+  SsisAnalyzeTrioVisual,
+  SsisCleanGitTreeVisual,
+  SsisDeployPipelineVisual,
+  SsisReuseWalkthroughVisual,
+  SsisRunAndGanttVisual,
+  SsisSsdtCompatMatrix,
+  SsisToolboxAndSchemaVisual,
+  SsisTrustModeVisual,
+  SsisWorkflowRoadmap
+} from '../SsisGuideVisuals'
 
 export default function SsisStudioGuide({ documentId }: GuideProps) {
   return <GuidePage id="ssis-studio" documentId={documentId} content={{
-    switch: <>
-      <p>SSIS Studio is a dedicated workspace inside Varia for designing, scripting, linting, diffing, packaging and deploying SQL Server Integration Services solutions without Visual Studio or VSTA. Use the title bar’s Workspace Switcher or <CommandRef id="workspace.toggle" context="ssisStudio" /> to move between SQL Workbench and SSIS Studio at any time.</p>
-      <p>Switching is lossless: live SQL Server and BigQuery connections, open query tabs, in-memory result grids, popped-out windows and SSISDB Operations monitors stay active while you work in SSIS Studio, while hidden PixiJS canvases pause and docked SQL live views throttle automatically.</p>
-      <p>You can show or hide the Workspace Switcher with <SettingRef id="ssisStudio.enabled" />.</p>
+    overview: <>
+      <SsisWorkflowRoadmap />
+      <p>Use the title bar’s Workspace Switcher or <CommandRef id="workspace.toggle" context="ssisStudio" /> to move between SQL Workbench and SSIS Studio at any time. Switching is lossless: live SQL Server and BigQuery connections, open query tabs, in-memory results, popped-out windows and SSISDB Operations stay active while hidden PixiJS canvases pause automatically.</p>
+      <p>Show or hide the Workspace Switcher with <SettingRef id="ssisStudio.enabled" />.</p>
     </>,
-    trust: <>
-      <p>Use <CommandRef id="ssisStudio.openSolution" context="workbench" /> to open a Visual Studio <code>.sln</code>, <code>.slnx</code> or <code>.dtproj</code>, <CommandRef id="ssisStudio.newProject" context="workbench" /> to scaffold a Clean-Git project, or <CommandRef id="ssisStudio.openStandalone" context="workbench" /> to inspect a single <code>.dtsx</code> package. <CommandRef id="ssisStudio.closeSolution" context="workbench" /> returns to the Start Page.</p>
-      <p>Every newly opened folder starts in <strong>Restricted Mode</strong> so untrusted repositories stay safe: you can browse projects, view Control Flow, Data Flow and Column Lineage, search the solution, run the offline Best-Practices Linter, compare offline local files, evaluate expressions and see bounded Roslyn C# diagnostics while script builds, Git/PR commands, Test Connection, Metadata Refresh, deploys, WinForms editors, COM Validate Package and local runs stay blocked until you explicitly trust that exact folder.</p>
-      <p>Password-protected projects (3DES-CBC and AES-256-CBC) auto-unlock silently from your operating system’s credential store when saved, or stay inline in a non-blocking Locked state without freezing the rest of the solution. Open <CommandRef id="ssisStudio.manageVault" context="workbench" /> to review or forget stored project passwords.</p>
-      <SsisStudioWorkflowSample />
+    projects: <>
+      <ul className="help-ssis-action-list">
+        <li><strong>Open an existing repo:</strong> Run <CommandRef id="ssisStudio.openSolution" context="workbench" /> for <code>.sln</code>, <code>.slnx</code> or <code>.dtproj</code> files, or <CommandRef id="ssisStudio.openStandalone" context="workbench" /> to inspect a single <code>.dtsx</code> package.</li>
+        <li><strong>Start fresh with Clean-Git defaults:</strong> Run <CommandRef id="ssisStudio.newProject" context="workbench" /> to create a solution or project, and <CommandRef id="ssisStudio.closeSolution" context="workbench" /> to return to the Start Page.</li>
+        <li><strong>Password-protected projects:</strong> 3DES-CBC and AES-256-CBC projects auto-unlock silently from the OS credential store or stay inline in a non-blocking Locked state. Manage saved passwords with <CommandRef id="ssisStudio.manageVault" context="workbench" />.</li>
+      </ul>
+      <SsisCleanGitTreeVisual />
+      <SsisTrustModeVisual />
     </>,
     design: <>
-      <p>SSIS Studio separates canonical logical <code>.dtsx</code> XML from visual layout: node positions, container collapse states and annotations live in <code>.varia/&lt;Package&gt;.dtsx.varia.json</code> so panning, zooming and auto-layout never dirty <code>.dtsx</code> in Git. Existing SSDT layouts are seeded once on first open so mixed teams can collaborate cleanly.</p>
-      <p>Open a package to work on the hardware-accelerated PixiJS <strong>Control Flow</strong>, <strong>Data Flow</strong> and <strong>Event Handlers</strong> canvases. On Windows in Trusted Mode, the Toolboxes also discover installed 3rd-party extensions and extract component-registered icons strictly at runtime in memory with seamless fallback to Calm Pro icons.</p>
-      <p>In Data Flow, click any column in the <strong>Column Lineage Inspector</strong> to trace its full upstream origin, derived expressions, type casts, error branches and broken-lineage diagnostics. After an explicit <strong>Refresh Metadata</strong>, Varia computes a pure in-memory <strong>Downstream Schema Propagation</strong> plan (covering Pass-Through transforms, Union All, Merge Join, Aggregate, Data Conversion, Lookup, Script Component warnings, destination drift and breaking removals) and applies selected hops as a single undoable transaction without writing disk early.</p>
-      <p>Double-click tasks, constraints or Data Flow components to open dedicated Calm Pro editors in resizable, maximizable OS windows—including Execute SQL with Monaco T-SQL and live SQL Indexer IntelliSense—or open the <strong>Expression Editor</strong> for live keystroke evaluation with interactive Test Overrides.</p>
+      <p>Open any <code>.dtsx</code> package to author on hardware-accelerated PixiJS <strong>Control Flow</strong>, <strong>Data Flow</strong> and <strong>Event Handlers</strong> canvases. Double-click tasks, constraints or Data Flow transforms to open resizable, maximizable Calm Pro editors—including Execute SQL with Monaco T-SQL, live SQL Indexer IntelliSense and the live <strong>Expression Editor</strong> with Test Overrides.</p>
+      <SsisToolboxAndSchemaVisual />
     </>,
     reuse: <>
-      <p>Externalized C# Script Tasks and Data Flow Script Components open inline in Monaco with live diagnostics, completion, hover and Go to Definition from the isolated Roslyn language host, building for Tier A (<code>net472</code>, zero-GAC) or opt-in Tier B (<code>.NET 11</code> out-of-process proxy).</p>
-      <p>Place reusable scripts in <code>shared-scripts/&lt;Name&gt;/</code> with declared binding contracts (<code>[SsisInput]</code>, <code>[SsisOutput]</code>, <code>[InputColumn]</code>, <code>[OutputColumn]</code>) to share one implementation across packages and projects with live reference counts, memoized multi-package <code>.ispac</code> builds and one-click <strong>Detach to Local Copy</strong>. Drag a shared script from the Toolbox’s <strong>Solution Library</strong> to insert linked by default, or use <GestureRef id="ssisLibrary.insertCopy" /> to insert an independent copy.</p>
-      <p>Select Control Flow tasks, containers or Data Flow transforms and run <CommandRef id="ssisCanvas.saveAsBlueprint" context="ssisStudio" /> to save a secret-stripped template under <code>blueprints/&lt;Name&gt;/</code>. Drag it from the Solution Library or run <CommandRef id="ssisCanvas.insertBlueprint" context="ssisStudio" /> to bind connection, parameter, variable and input-column slots and expand it into standard SSDT-compatible <code>.dtsx</code> XML with fresh <code>DTSID</code>, <code>RefId</code>, <code>lineageId</code> and <code>VSTAProjectName</code> values.</p>
+      <ul className="help-ssis-action-list">
+        <li><strong>Linked Shared Scripts:</strong> Drag a shared script from the Toolbox’s <strong>Solution Library</strong> to insert linked by default, use <GestureRef id="ssisLibrary.insertCopy" /> to insert an independent copy, or run <CommandRef id="ssisCanvas.detachScriptToLocalCopy" context="ssisStudio" /> to fork a local copy later.</li>
+        <li><strong>Cross-Project Blueprints:</strong> Select tasks, containers or Data Flow transforms and run <CommandRef id="ssisCanvas.saveAsBlueprint" context="ssisStudio" /> to export a secret-stripped template. Drag from the Solution Library or run <CommandRef id="ssisCanvas.insertBlueprint" context="ssisStudio" /> to bind slots and expand into pure standard <code>.dtsx</code> XML.</li>
+      </ul>
+      <SsisReuseWalkthroughVisual />
+    </>,
+    run: <>
+      <p>On Windows with a local SSIS runtime, run a full package, container or Ctrl+Click subset in memory via <code>Varia.SsisHost</code> with <strong>Pause at Start</strong> PID attachment. Right-click a Data Flow path and choose <CommandRef id="ssisCanvas.attachDataViewer" context="ssisStudio" /> to inspect live bounded rows in <code>GridView</code> with <CommandRef id="ssisDataViewer.find" context="ssisDataViewer" />, Pause/Next Buffer stepping, Transpose and CSV/TSV/JSON export.</p>
+      <SsisRunAndGanttVisual />
     </>,
     analyze: <>
-      <p>Run <CommandRef id="ssis.findInSolution" context="ssisStudio" /> to search Execute SQL statements, Data Flow queries, expressions, <code>Project.params</code>, variables, connections, components and C# scripts across the entire solution from a cached snapshot, or <CommandRef id="ssis.findAllReferences" context="ssisStudio" /> to trace every declaration and usage of a symbol. <CommandRef id="workbench.search" context="ssisStudio" /> also surfaces SSIS symbols directly from Quick Search while keeping sensitive values redacted and skipping locked projects cleanly.</p>
-      <p>Open the designer’s <strong>Problems</strong> tab for instant offline <strong>Best-Practices Linting</strong> (<code>SSIS001</code>–<code>SSIS012</code>, customizable in <code>.varia/linter.json</code>, safe in Restricted Mode) alongside explicit on-demand Windows COM <strong>Validate Package</strong> (supporting both project-deployment and standalone packages without executing tasks).</p>
-      <p>Run <CommandRef id="ssisStudio.compareGitDiff" context="ssisStudio" /> to open <strong>Semantic SSIS Diff</strong> across four modes: Working Tree, Branch vs. Branch (with Merge-base), remote-verified GitHub / GitHub Enterprise PR links and offline Local File comparison. Review Control Flow and Data Flow PixiJS diff overlays (Added, Modified, Removed ghosts) paired with Monaco Diff, smart language detection (<code>sql</code>, <code>googlesql</code>, <code>csharp</code>, <code>json</code>, <code>xml</code>), unconditional secret redaction and optional <code>.varia/component-hints.json</code> rules.</p>
+      <ul className="help-ssis-action-list">
+        <li><strong>Solution-Wide Search &amp; Impact:</strong> Run <CommandRef id="ssis.findInSolution" context="ssisStudio" /> to search SQL, expressions, variables, parameters, connections and C# across the solution, <CommandRef id="ssis.findAllReferences" context="ssisStudio" /> to trace symbol usages, or <CommandRef id="workbench.search" context="ssisStudio" /> for Quick Search hits with sensitive values redacted.</li>
+        <li><strong>Semantic Git &amp; PR Diff:</strong> Run <CommandRef id="ssisStudio.compareGitDiff" context="ssisStudio" /> to compare Working Tree, Branch vs. Branch, remote-verified GitHub/GHE PR links or offline Local Files without raw XML noise.</li>
+      </ul>
+      <SsisAnalyzeTrioVisual />
     </>,
     deploy: <>
-      <p>Open <strong>Env Matrix</strong> from a project card or <code>Project.params</code> to compare local project and package parameters side by side against live <code>SSISDB</code> Environments across multiple servers (such as DEV, QA and PROD) without exposing sensitive values. Spot missing required bindings, type or sensitivity mismatches and orphan variables, then generate typed <code>sql_variant</code> T-SQL sync scripts in SQL Workbench or apply directly in Trusted Mode.</p>
-      <p>Open <strong>Build &amp; Deploy</strong> to pack a deterministic <code>.ispac</code> archive or Package Deployment bundle into <code>bin/</code> without modifying source <code>.dtsx</code> files, inspect a redacted Pre-Deploy Diff, stream directly to <code>SSISDB.catalog.deploy_project</code> or reverse-engineer a catalog project with <strong>Import from SSISDB / .ispac</strong>.</p>
-      <p>On Windows with a local SSIS runtime, the Run Bar executes the full package, a container or a Ctrl+Click subset in memory via <code>Varia.SsisHost</code> with <strong>Pause at Start</strong> PID attachment. Right-click a Data Flow path and choose <CommandRef id="ssisCanvas.attachDataViewer" context="ssisStudio" /> to stream live bounded row buffers into Varia’s <code>GridView</code> with Pause, Resume, Step, Detach, Transpose, <CommandRef id="ssisDataViewer.find" context="ssisDataViewer" /> and Main-process CSV/TSV/JSON export. Toggle <strong>Heat Map</strong> and open the <strong>Timeline</strong> dock to inspect coalesce-safe local runs or imported historical <code>SSISDB</code> executions with parallel container Gantt bars, critical path and baseline regression deltas.</p>
+      <p>Open <strong>Build &amp; Deploy</strong> to build a deterministic <code>.ispac</code> or Package Deployment export cleanly into <code>bin/</code>, review a redacted <strong>Pre-Deploy Diff</strong> against live <code>SSISDB</code>, stream straight to <code>SSISDB.catalog.deploy_project</code>, or unpack an existing server project with <strong>Import from SSISDB / .ispac</strong>.</p>
+      <SsisDeployPipelineVisual />
     </>,
-    trouble: <>
-      <p><strong>Error 27123 (WINDOWS_AUTH_REQUIRED):</strong> <code>SSISDB.catalog.deploy_project</code>, <code>catalog.get_project</code> and direct Environment Matrix sync on box SQL Server instances require Windows Authentication (or Kerberos off Windows). Reconnect with Windows Authentication for server operations; local <code>.ispac</code> builds and generated T-SQL sync scripts remain available under SQL Authentication.</p>
-      <p><strong>DPAPI UserKey protection levels:</strong> Cross-platform <code>.ispac</code> builds and COM validation fail closed on <code>EncryptSensitiveWithUserKey</code> and <code>EncryptAllWithUserKey</code> payloads. Switch the build target to <code>DontSaveSensitive</code>, <code>ServerStorage</code> or a password protection level.</p>
-      <p><strong>Linux and macOS limits:</strong> Authoring, Clean-Git editing, Linked Scripts, Blueprints, Schema Propagation, Solution Search, Offline Linting, Semantic Git/PR Diff, Multi-Server Environment Matrix, Historical <code>SSISDB</code> Heat Map/Gantt import, Roslyn C# IntelliSense, <code>.ispac</code> builds and Kerberos-authenticated <code>SSISDB</code> deploy/import run natively; local COM execution, Live Data Viewers, COM Validate Package, <code>ReinitializeMetaData</code> and classic WinForms dialogs require Windows with a local SSIS runtime.</p>
+    'ssdt-compat': <>
+      <p>Mixed teams can adopt SSIS Studio incrementally alongside Visual Studio SSDT and existing CI/CD pipelines. Filter the matrix below to check exact round-trip behavior for every file type, script tier and platform boundary.</p>
+      <SsisSsdtCompatMatrix />
     </>
   }} />
 }
