@@ -23,6 +23,7 @@ using Varia.Backend.Plans;
 using Varia.Backend.Search;
 using Varia.Backend.Scripting;
 using Varia.Backend.Ssis;
+using Varia.Backend.SsisStudio;
 
 namespace Varia.Backend;
 
@@ -33,7 +34,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     [
         "plans.parse", "plans.estimate",
         "language.status", "language.complete", "language.hover", "language.diagnostics", "language.refresh", "language.close", "language.definition",
-        "system.health", "connections.connect", "connections.databases", "connections.discover", "connections.preview", "connections.disconnect",
+        "system.health", "connections.connect", "connections.databases", "connections.changePassword", "connections.discover", "connections.preview", "connections.disconnect",
         "connections.identity",
         "databases.list", "tables.columns", "query.execute", "query.executeMulti", "query.cancel", "query.session.close", "query.session.state",
         "results.visibility", "results.read", "results.close", "results.rowBytes", "results.view", "results.viewClose", "results.identify", "results.rowIds", "results.findRows", "results.diff", "results.search", "results.profile", "results.pivot", "results.combine", "explorer.children", "explorer.peek", "explorer.peekDependencies", "explorer.peekDefinition", "explorer.dependencies", "explorer.index", "explorer.indexStatus", "explorer.search", "explorer.search.more", "explorer.search.close", "results.copy", "results.export",
@@ -44,6 +45,29 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "bigquery.account", "bigquery.projects", "bigquery.connectionProjects", "bigquery.dryRun", "bigquery.properties", "bigquery.indexEstimate", "agent.profile", "agent.historyMessage", "agent.errorLogs", "agent.counterValues", "results.remoteQuery",
         "query.attach", "bigquery.endIdleSessions", "bigquery.cancelJobs", "bigquery.jobs.get", "bigquery.jobs.cancel", "bigquery.resetSessionDefaults", "bigquery.setDefaultDataset",
         "results.diffSeek", "language.parse", "language.lookup", "language.hydrate", "explorer.indexStore.configure", "explorer.indexStore.clear", "explorer.index.setMemoryLimit",
+        "ssisStudio.openSolution", "ssisStudio.openProject", "ssisStudio.createProject", "ssisStudio.closeSolution",
+        "ssisStudio.loadProject", "ssisStudio.unloadProject", "ssisStudio.unlockProject", "ssisStudio.openStandalonePackage",
+        "ssisStudio.setSecret",
+        "ssisStudio.scripts.inspect", "ssisStudio.scripts.extract", "ssisStudio.scripts.stageTierA",
+        "ssisStudio.scripts.finalizeTierA", "ssisStudio.scripts.stageTierB", "ssisStudio.scripts.finalizeTierB",
+        "ssisStudio.scripts.discoverRefs", "ssisStudio.scripts.indexShared", "ssisStudio.scripts.scanContract",
+        "ssisStudio.scripts.updateBindings", "ssisStudio.scripts.detach",
+        "ssisStudio.getProjectParams", "ssisStudio.saveProjectParams", "ssisStudio.getPackageVariables", "ssisStudio.savePackageVariables", "ssisStudio.evaluateExpression",
+        "ssisStudio.listConnections", "ssisStudio.saveConnection", "ssisStudio.deleteConnection",
+        "ssisStudio.moveConnectionScope", "ssisStudio.testConnection",
+        "ssisStudio.loadPackageGraph", "ssisStudio.savePackageGraph", "ssisStudio.savePackageLayout",
+        "ssisStudio.readPackageXml", "ssisStudio.applyPackageXml",
+        "ssisStudio.loadDataFlow", "ssisStudio.saveDataFlow", "ssisStudio.refreshMetadata",
+        "ssisStudio.planSchemaPropagation", "ssisStudio.applySchemaPropagation",
+        "ssisStudio.buildIspac", "ssisStudio.diffDeploy", "ssisStudio.deployProject", "ssisStudio.importProject",
+        "ssisStudio.diagnostics.lintPackage", "ssisStudio.diagnostics.buildValidationProjectStream", "ssisStudio.diagnostics.readValidationProjectStreamChunk",
+        "ssisStudio.search.query", "ssisStudio.search.references",
+        "ssisStudio.envMatrix.load", "ssisStudio.envMatrix.generateSyncScript", "ssisStudio.envMatrix.applySync",
+        "ssisStudio.blueprints.list", "ssisStudio.blueprints.get", "ssisStudio.blueprints.save",
+        "ssisStudio.blueprints.instantiate", "ssisStudio.blueprints.delete", "ssisStudio.blueprints.insertSharedScript",
+        "ssisStudio.blueprints.checkUpdates", "ssisStudio.blueprints.previewReapply", "ssisStudio.blueprints.reapply",
+        "ssisStudio.diff.stageBegin", "ssisStudio.diff.stageChunk", "ssisStudio.diff.stageAbort", "ssisStudio.diff.semantic",
+        "ssisStudio.perf.listRuns", "ssisStudio.perf.loadRun",
         "network.configure"
     ];
     /// <summary>The proxy routes network.configure sets (Tools › Options › Environment › Network); the checks give their own.</summary>
@@ -130,6 +154,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     private readonly ActionService actions;
     private readonly SsisService ssis;
     private readonly SsisActionService ssisActions;
+    private readonly SsisStudioDispatcher ssisStudio;
     private readonly LiveService live;
     private readonly SessionActions sessionActions;
     private readonly EntraService entra;
@@ -356,6 +381,21 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         actions = new ActionService(this, catalog: actionsCatalog);
         ssis = new SsisService(this);
         ssisActions = new SsisActionService(this, ssis);
+        var ssisStudioState = new SsisStudioWorkspaceState();
+        ssisStudio = new SsisStudioDispatcher(
+            ssisStudioState,
+            connectionTestService: new SsisConnectionTestService(
+                ssisStudioState,
+                existingConnectionProbe: ProbeSqlServerConnectionAsync),
+            metadataRefreshService: new SsisMetadataRefreshService(
+                ssisStudioState,
+                liveConnectionDescriber: DescribeSqlServerMetadataAsync),
+            deployService: new SsisDeployService(
+                ssisStudioState,
+                ssisHost: this,
+                ssisService: ssis),
+            ssisHost: this,
+            ssisService: ssis);
         live = new LiveService(this);
         sessionActions = new SessionActions(this, live);
         var readOnlyValidator = new ReadOnlySqlValidator();
@@ -559,6 +599,29 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "explorer.children" or "explorer.peek" or "explorer.peekDependencies" or "explorer.peekDefinition" or "explorer.dependencies" or "explorer.index" or "explorer.indexStatus" or "explorer.search" or "explorer.search.more" or "agent.profile" => RequestLane.Explorer,
         "actions.execute" => RequestLane.Actions,
         "ssis.describe" or "ssis.execute" or "ssis.catalogSetup" or "ssis.execution" or "ssis.packageRuns" => RequestLane.Ssis,
+        "ssisStudio.openSolution" or "ssisStudio.openProject" or "ssisStudio.createProject" or "ssisStudio.closeSolution"
+            or "ssisStudio.loadProject" or "ssisStudio.unloadProject" or "ssisStudio.unlockProject"
+            or "ssisStudio.openStandalonePackage" or "ssisStudio.setSecret"
+            or "ssisStudio.scripts.inspect" or "ssisStudio.scripts.extract" or "ssisStudio.scripts.stageTierA"
+            or "ssisStudio.scripts.finalizeTierA" or "ssisStudio.scripts.stageTierB" or "ssisStudio.scripts.finalizeTierB"
+            or "ssisStudio.scripts.discoverRefs" or "ssisStudio.scripts.indexShared" or "ssisStudio.scripts.scanContract"
+            or "ssisStudio.scripts.updateBindings" or "ssisStudio.scripts.detach"
+            or "ssisStudio.getProjectParams" or "ssisStudio.saveProjectParams" or "ssisStudio.getPackageVariables"
+            or "ssisStudio.savePackageVariables" or "ssisStudio.evaluateExpression"
+            or "ssisStudio.listConnections" or "ssisStudio.saveConnection" or "ssisStudio.deleteConnection"
+            or "ssisStudio.moveConnectionScope" or "ssisStudio.testConnection"
+            or "ssisStudio.loadPackageGraph" or "ssisStudio.savePackageGraph" or "ssisStudio.savePackageLayout"
+            or "ssisStudio.readPackageXml" or "ssisStudio.applyPackageXml"
+            or "ssisStudio.loadDataFlow" or "ssisStudio.saveDataFlow" or "ssisStudio.refreshMetadata"
+            or "ssisStudio.planSchemaPropagation" or "ssisStudio.applySchemaPropagation"
+            or "ssisStudio.buildIspac" or "ssisStudio.diffDeploy" or "ssisStudio.deployProject" or "ssisStudio.importProject"
+            or "ssisStudio.diagnostics.lintPackage" or "ssisStudio.diagnostics.buildValidationProjectStream" or "ssisStudio.diagnostics.readValidationProjectStreamChunk"
+            or "ssisStudio.search.query" or "ssisStudio.search.references"
+            or "ssisStudio.envMatrix.load" or "ssisStudio.envMatrix.generateSyncScript" or "ssisStudio.envMatrix.applySync"
+            or "ssisStudio.blueprints.list" or "ssisStudio.blueprints.get" or "ssisStudio.blueprints.save"
+            or "ssisStudio.blueprints.instantiate" or "ssisStudio.blueprints.delete" or "ssisStudio.blueprints.insertSharedScript"
+            or "ssisStudio.blueprints.checkUpdates" or "ssisStudio.blueprints.previewReapply" or "ssisStudio.blueprints.reapply"
+            or "ssisStudio.perf.listRuns" or "ssisStudio.perf.loadRun" => RequestLane.SsisStudio,
         "live.subscribe" or "activity.details" => RequestLane.Live,
         // Kill Process takes no metadata slot: it runs at once under its own gates, as object actions do under theirs.
         "activity.kill" => RequestLane.Actions,
@@ -576,8 +639,14 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
 
     /// <summary>The methods whose frames may carry a password or a sensitive value: methodPolicies' sensitive entries
     /// (tests/validation.test.ts compares the two lists), zeroed here as main zeroes its copy.</summary>
-    internal static readonly string[] SensitiveMethods = ["connections.connect", "connections.databases", "connections.preview", "ssis.execute", "actions.execute", "bigquery.account", "bigquery.projects", "bigquery.cancelJobs", "explorer.indexStore.configure", "network.configure"];
+    internal static readonly string[] SensitiveMethods = ["connections.connect", "connections.databases", "connections.changePassword", "connections.preview", "ssis.execute", "actions.execute", "bigquery.account", "bigquery.projects", "bigquery.cancelJobs", "explorer.indexStore.configure", "network.configure", "ssisStudio.createProject", "ssisStudio.unlockProject", "ssisStudio.setSecret", "ssisStudio.applyPackageXml", "ssisStudio.buildIspac", "ssisStudio.importProject", "ssisStudio.envMatrix.applySync", "ssisStudio.diff.stageChunk", "ssisStudio.diff.semantic"];
     public bool Sensitive(string method) => Array.IndexOf(SensitiveMethods, method) >= 0;
+
+    /// <summary>The methods whose responses may carry sensitive values (e.g. decrypted package XML): methodPolicies'
+    /// sensitiveResponse entries (tests/validation.test.ts compares the two lists), zeroed here after writing as main
+    /// zeroes its copy after decoding.</summary>
+    internal static readonly string[] SensitiveResponseMethods = ["ssisStudio.readPackageXml", "ssisStudio.diagnostics.buildValidationProjectStream", "ssisStudio.diagnostics.readValidationProjectStreamChunk"];
+    public bool SensitiveResponse(string method) => Array.IndexOf(SensitiveResponseMethods, method) >= 0;
 
     /// <summary>The result memory budget: global, and the most one query may use.</summary>
     public (long GlobalBytes, long QueryBytes) ResultBudget => (store.GlobalBytes, store.QueryBytes);
@@ -640,6 +709,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "connections.databases" => Providers.OfOptions(parameters) == Providers.BigQuery
             ? await bigQuery.DiscoverDatasetsAsync(Read<BigQueryConnectOptions>(parameters, json), Token(context))
             : await DiscoverDatabasesAsync(ReadConnect(parameters, json), Token(context)),
+        "connections.changePassword" => await ChangePasswordAsync(Read<ChangePasswordArgs>(parameters, json), Token(context)),
         "connections.discover" => await discovery.DiscoverAsync(Read<DiscoveryArgs>(parameters, json)),
         "connections.preview" => ConnectionSettings.Preview(ReadConnect(parameters, json)),
         "connections.disconnect" => await DisconnectAsync(Read<ConnectionArgs>(parameters, json)),
@@ -743,6 +813,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         "language.parse" => await StepParser.ParseAsync(Read<LanguageParseArgs>(parameters, json), Token(context)),
         "language.lookup" => await LookupIndexAsync(Read<LanguageLookupArgs>(parameters, json), context),
         "language.hydrate" => await HydrateIndexAsync(Read<LanguageHydrateArgs>(parameters, json), Token(context)),
+        _ when method.StartsWith("ssisStudio.", StringComparison.Ordinal) => await ssisStudio.DispatchAsync(method, parameters, json, Token(context)),
         SynthesizeMethod when hooks => Synthesize(Read<SynthesizeArgs>(parameters, json), Token(context)),
         _ => throw new RequestException("METHOD_NOT_FOUND", "Unsupported backend method.")
     };
@@ -917,6 +988,43 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     /// an unapproved synchronous open still has a physical session; cleanup exceptions are always observed.</summary>
     internal Func<SqlConnection, Task> CloseRejectedConnection { get; set; } = static connection => Task.Run(connection.Dispose);
     internal Task RejectedOpenCleanupAsync(SqlConnection connection) => owners.TryGetValue(connection, out var owner) ? owner.RejectedCleanup ?? Task.CompletedTask : Task.CompletedTask;
+
+    /// <summary>Replaces SqlConnection.ChangePassword for offline checks.</summary>
+    internal Action<string, string>? RunChangePassword { get; set; }
+
+    /// <summary>connections.changePassword: changes an expired (18487) or MUST_CHANGE (18488) SQL Server Authentication
+    /// login password off the thread pool under bounded, abandonable concurrency without logging secrets.</summary>
+    internal async Task<ChangePasswordResult> ChangePasswordAsync(ChangePasswordArgs args, CancellationToken token)
+    {
+        if (args.Options is null)
+            throw new RequestException("INVALID_PARAMS", "Connection options are required.");
+        if (args.Options.Provider is not null and not Providers.SqlServer)
+            throw new RequestException("UNSUPPORTED_PROVIDER", "This method is not available for this kind of connection.");
+        if (args.Options.Authentication != "sql")
+            throw new RequestException("INVALID_PARAMS", "Password changes apply only to SQL Server authentication.");
+        if (string.IsNullOrEmpty(args.NewPassword) || args.NewPassword.Length > 128)
+            throw new RequestException("INVALID_PARAMS", "New password must be between 1 and 128 characters.");
+        if (string.IsNullOrEmpty(args.Options.Password))
+            throw new RequestException("INVALID_PARAMS", "Current password is required.");
+        var options = args.Options with { Provider = null };
+        var builder = ConnectionSettings.Build(options);
+        builder.Pooling = false;
+        // Keep abandoned ChangePassword calls bounded even when the profile disables ConnectTimeout.
+        if (builder.ConnectTimeout == 0) builder.ConnectTimeout = 15;
+        try
+        {
+            await ConnectionFailures.ChangePasswordAsync(builder.ConnectionString, args.NewPassword, token, RunChangePassword);
+            return new ChangePasswordResult(true);
+        }
+        catch (Exception error) when (!token.IsCancellationRequested && error is not (RequestException or OperationCanceledException))
+        {
+            if (ConnectionFailures.Describe(error, options.Server, kerberos: false, static () => KerberosState.Unknown) is { } failure)
+                throw failure;
+            if (error is ArgumentException)
+                throw new RequestException("INVALID_PARAMS", "Invalid password or connection properties.");
+            throw;
+        }
+    }
 
     internal async Task<List<DatabaseInfo>> DiscoverDatabasesAsync(ConnectOptions options, CancellationToken token)
     {
@@ -1358,6 +1466,29 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
     internal ServerProfile Profile(string connectionId) =>
         connections.ContainsKey(connectionId) && profiles.TryGetValue(connectionId, out var profile) ? profile : throw new RequestException("NOT_CONNECTED", "Connect to a SQL Server first.");
 
+    private async Task<SqlConnectionProbeResult> ProbeSqlServerConnectionAsync(string connectionId, CancellationToken token)
+    {
+        _ = Profile(connectionId);
+        await using var conn = PoolConnection(connectionId, null, ExplorerPool);
+        await OpenConnectionAsync(conn, token).ConfigureAwait(false);
+        return new SqlConnectionProbeResult(conn.ServerVersion, conn.DataSource, conn.Database);
+    }
+
+    private async Task<List<DescribedSqlColumn>> DescribeSqlServerMetadataAsync(
+        string connectionId,
+        string? database,
+        string? tsql,
+        string? schema,
+        string? table,
+        int timeoutSeconds,
+        CancellationToken token)
+    {
+        _ = Profile(connectionId);
+        await using var conn = PoolConnection(connectionId, null, ExplorerPool);
+        await OpenConnectionAsync(conn, token).ConfigureAwait(false);
+        return await SsisMetadataRefreshService.ExecuteDescribeCommandAsync(conn, database, tsql, schema, table, timeoutSeconds, token).ConfigureAwait(false);
+    }
+
     /// <summary>Object Explorer's own pool: the connection's settings under a distinct program name (as SSMS does), so its
     /// READ UNCOMMITTED and LOCK_TIMEOUT never reach query tabs, SMO or databases.list. It keeps the login's initial
     /// catalog (contained-database users), and is cleared with the connection's other pools on disconnect.</summary>
@@ -1545,6 +1676,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         if (string.IsNullOrWhiteSpace(args.Sql) || args.Sql.Length > 1_000_000 || args.MaxRows < 0 || args.MaxResultSets is < 1 or > 1000
             || args.TimeoutSeconds is < 0 or > 86400 || args.StartLine is < 1 or > 1_000_000 || !Guid.TryParse(args.QueryId, out _) || !Guid.TryParse(args.SessionId, out _))
             throw new RequestException("INVALID_PARAMS", "Query text, ID, session, timeout, or row limit is invalid.");
+        var cellCaps = CellCaps.Resolve(args.MaxTextChars, args.MaxDocumentChars, args.MaxBinaryBytes);
         if (bigQuery.Find(args.ConnectionId) is { } bigQueryConnection)
             return args.Preview is { } preview ? await PreviewBigQueryAsync(args, preview, bigQueryConnection, context) : await ExecuteBigQueryAsync(args, bigQueryConnection, context);
         if (args.Preview is not null) throw new RequestException("INVALID_PARAMS", "Preview Rows through tabledata.list applies only to BigQuery connections.");
@@ -1711,19 +1843,22 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             connection.InfoMessage += onInfo;
             await OpenSessionAsync(session, token);
             if (session.Spid is { } openedSpid) events.SessionOpened(openedSpid, session.Login);
-            // ChangeDatabase must still throw for a missing database, so user errors become events only for script batches.
+            // DatabaseSwitch.UseAsync must still throw for a missing database, so user errors become events only for script batches.
             if (!string.Equals(connection.Database, args.Database, StringComparison.Ordinal))
             {
                 var before = connection.Database;
-                await connection.ChangeDatabaseAsync(args.Database!, token);
-                // SqlClient learns the catalog only from SQL Server's change notice, and a session with NOEXEC, PARSEONLY,
-                // FMTONLY or SHOWPLAN_* on compiles the USE without running it and sends none, so the script would run in
-                // the old database. So an unchanged catalog is confirmed by the server (a case-only difference from the
-                // session's name leaves it unchanged too). The confirmation is a query of Varia's own, not part of the
-                // switch, so its messages (SET STATISTICS TIME's) stay out of Messages.
                 bool confirmed;
                 connection.InfoMessage -= onInfo;
-                try { confirmed = !string.Equals(connection.Database, before, StringComparison.Ordinal) || await InDatabaseAsync(connection, args.Database!, token); }
+                try
+                {
+                    await DatabaseSwitch.UseAsync(connection, args.Database!, token);
+                    // SqlClient learns the catalog only from SQL Server's change notice, and a session with NOEXEC, PARSEONLY,
+                    // FMTONLY or SHOWPLAN_* on compiles the USE without running it and sends none, so the script would run in
+                    // the old database. So an unchanged catalog is confirmed by the server (a case-only difference from the
+                    // session's name leaves it unchanged too). Both USE and confirmation are Varia's own commands, so their
+                    // informational messages (such as SET STATISTICS TIME) stay out of Messages.
+                    confirmed = !string.Equals(connection.Database, before, StringComparison.Ordinal) || await InDatabaseAsync(connection, args.Database!, token);
+                }
                 finally { connection.InfoMessage += onInfo; }
                 if (!confirmed)
                 {
@@ -1738,7 +1873,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             {
                 var profile = Profile(args.ConnectionId);
                 if (profile.Major is > 0 and < 14 && profile.EngineEdition is not (5 or 8))
-                    messages.Add("This SQL Server does not support lightweight actual plan capture.");
+                    messages.Add(ActualPlanCapture.UnsupportedServerMessage);
                 else
                 {
                     using var setup = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -1754,7 +1889,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                     catch (Exception error) when (error is SqlException or RequestException or InvalidOperationException or OperationCanceledException or IOException)
                     {
                         token.ThrowIfCancellationRequested();
-                        messages.Add("Actual plan capture could not start. Check Extended Events permissions and lightweight profiling support on this server.");
+                        messages.Add(ActualPlanCapture.StartFailedMessage);
                     }
                 }
             }
@@ -1832,7 +1967,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                                         var current = reader;
                                         (var fate, prefetched, plan) = await tally.SortAsync(reader, args.DiscardResults, sets.Count, args.MaxResultSets, prefix =>
                                         {
-                                            var built = ColumnPlan.From(current, prefix);
+                                            var built = ColumnPlan.From(current, prefix, cellCaps);
                                             return (built, built.IsPlan, built.DescriptorBytes + descriptorBytes > MaxSummaryDescriptorBytes);
                                         }, token);
                                         // Every set with columns is counted, kept or not; once sets are no longer kept, none is named.
@@ -1857,7 +1992,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                                     else if (plan?.ForXml is not null && currentSet is not null)
                                     {
                                         // FOR XML and FOR JSON output: every row is a chunk of one value, stored as the set's one row.
-                                        using var collector = new ForXmlCollector(store, budget!);
+                                        using var collector = new ForXmlCollector(store, budget!, cellCaps.Document);
                                         while (await reader.ReadAsync(CancellationToken.None)) collector.AppendRow(reader, token);
                                         if (collector.Rows > 0)
                                         {
@@ -2033,6 +2168,13 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             var sentence = running.UserCancelled ? CancelledSentence : TimedOutSentence;
             messages.Add(sentence, MessageKind.Error);
             failure = new(running.UserCancelled ? "CANCELLED" : "TIMEOUT", Stopped(sentence), batchNumber, iteration);
+        }
+        catch (TimeoutException error)
+        {
+            if (currentSet is not null) currentSet.Incomplete = true;
+            status = "timedOut";
+            messages.Add(error.Message, MessageKind.Error);
+            failure = new("TIMEOUT", Stopped(error.Message), batchNumber, iteration);
         }
         catch (Exception error) when (error is not RequestException)
         {
@@ -3139,6 +3281,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
             throw new RequestException("INVALID_PARAMS", "Multi-server query arguments are invalid.");
         ResidenceOf(args.Residence);
         CacheBytesOf(args.WindowCacheMiB);
+        CellCaps.Resolve(args.MaxTextChars, args.MaxDocumentChars, args.MaxBinaryBytes);
         if (args.Mode == "crossEngineReadOnly")
         {
             if (args.Sql is not null || args.StartLine is not null || args.StartColumn is not null
@@ -3928,6 +4071,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         actions.CancelAll();
         ssis.CancelAll();
         ssisActions.CancelAll();
+        ssisStudio.CancelAll();
         live.CancelAll();
     }
     /// <summary>Waits, side by side, for a Create Catalog past its restore and for long object actions (a restore) with their cleanup,
@@ -3951,6 +4095,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
         actions.Dispose();
         ssis.Dispose();
         ssisActions.Dispose();
+        ssisStudio.Dispose();
         // Disposal is a stop too, so it never cancels a BigQuery job, also without the host's BeginShutdown first: a request
         // cancelled while still holding its job would send a jobs.cancel that races the client's disposal below.
         BeginShutdown();

@@ -34,9 +34,10 @@ const releaseNames = (version: string) => [...new Set([...readFileSync('.github/
 describe('update manifest', () => {
   it('recognises every file the release job packages', () => {
     const names = releaseNames('1.2.3')
-    // Windows Setup, Portable and zip, the Linux AppImage, and the Apple silicon DMG and zip (no Intel Mac files).
-    expect(names.length).toBeGreaterThanOrEqual(6)
+    // Windows Setup, Portable and zip, the Linux AppImage and .deb, and the Apple silicon DMG and zip (no Intel Mac files).
+    expect(names.length).toBeGreaterThanOrEqual(7)
     expect(classifyAsset('Varia-SQL-Manager-1.2.3-win-x64.zip', '1.2.3')).toEqual({ kind: 'win-zip', arch: 'x64' })
+    expect(classifyAsset('Varia-SQL-Manager-1.2.3-linux-amd64.deb', '1.2.3')).toEqual({ kind: 'linux-deb', arch: 'x64' })
     for (const name of names) expect(classifyAsset(name, '1.2.3'), name).toBeDefined()
     expect(classifyAsset('Varia-SQL-Manager-1.2.3-linux-x86_64.AppImage', '1.2.3')).toEqual({ kind: 'linux-appimage', arch: 'x64' })
     expect(classifyAsset('Varia-SQL-Manager-1.2.2-linux-x86_64.AppImage', '1.2.3')).toBeUndefined()
@@ -77,8 +78,8 @@ describe('update manifest', () => {
     expect(shippedSchema.safeParse(manifest).success).toBe(false)
     const legacy = legacyManifest(manifest)
     expect(shippedSchema.parse(legacy)).toEqual(legacy)
-    expect(legacy.assets).toEqual(manifest.assets.filter((asset: { kind: string }) => asset.kind !== 'win-zip'))
-    expect(legacy.assets).toHaveLength(manifest.assets.length - 1)
+    expect(legacy.assets).toEqual(manifest.assets.filter((asset: { kind: string }) => legacyKinds.includes(asset.kind)))
+    expect(legacy.assets).toHaveLength(manifest.assets.length - 2)
     expect(legacy.assets.find((asset: { kind: string }) => asset.kind === 'win-setup')).toEqual(manifest.assets.find((asset: { kind: string }) => asset.kind === 'win-setup'))
     expect(legacyKinds).toEqual(legacyAssetKinds)
     expect(legacyManifest({ ...manifest, assets: manifest.assets.filter((asset: { kind: string }) => asset.kind === 'win-zip') })).toBeUndefined()

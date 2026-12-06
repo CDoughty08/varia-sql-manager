@@ -903,9 +903,9 @@ internal sealed class SsisActionService : IDisposable
             },
             [titles[2]] = async () =>
             {
-                await connection.ChangeDatabaseAsync(name, token);
+                await DatabaseSwitch.UseAsync(connection, name, token);
                 try { await RunAsync(connection, SsisCreateSql.MasterKey, [SsisCreate.Name("@password", action.Password)], token); }
-                finally { if (connection.State == ConnectionState.Open) await connection.ChangeDatabaseAsync("master", CancellationToken.None); }
+                finally { if (connection.State == ConnectionState.Open) await DatabaseSwitch.UseAsync(connection, "master", CancellationToken.None); }
             },
             [titles[3]] = async () =>
             {
@@ -933,9 +933,9 @@ internal sealed class SsisActionService : IDisposable
             {
                 created.Jobs = true;
                 await RunAsync(connection, SsisCreateSql.CleanupLogin, [], token);
-                await connection.ChangeDatabaseAsync(name, token);
+                await DatabaseSwitch.UseAsync(connection, name, token);
                 try { await RunAsync(connection, SsisCreateSql.CleanupUser, [], token); }
-                finally { if (connection.State == ConnectionState.Open) await connection.ChangeDatabaseAsync("master", CancellationToken.None); }
+                finally { if (connection.State == ConnectionState.Open) await DatabaseSwitch.UseAsync(connection, "master", CancellationToken.None); }
                 await RunAsync(connection, SsisCreateSql.CleanupGrant, [], token);
                 await RunAsync(connection, SsisCreateSql.MaintenanceJob, [], token);
             }
@@ -1047,7 +1047,7 @@ internal sealed class SsisActionService : IDisposable
             catch (Exception) { failures.Add("an unexpected error occurred"); return false; }
         }
         await Try(SsisCreateSql.CleanupPrologue, []);
-        try { if (connection.Database != "master") await connection.ChangeDatabaseAsync("master", CancellationToken.None); }
+        try { if (connection.Database != "master") await DatabaseSwitch.UseAsync(connection, "master", CancellationToken.None); }
         catch (SqlException error) { return (error.Message, [.. plan.Select(item => item.Command)]); }
         catch (Exception) { return ("an unexpected error occurred", [.. plan.Select(item => item.Command)]); }
         foreach (var (command, parameters) in plan) if (!await Try(command, parameters)) left.Add(command);

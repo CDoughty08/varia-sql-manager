@@ -162,6 +162,7 @@ export default function ExplorerPane({ error, activeConnectionId, activeQueryId,
   const { explorerSelectionFiltered: filtered, explorerGroupBySchema: grouped } = useServiceSnapshot(explorer.context)
   const servers = useServiceSnapshot(connections).filter(connection => connection.inExplorer !== false)
   const connect = useCommandEnabled('connection.connect')
+  const canReconnectAll = useCommandEnabled('connection.reconnectAll')
   const canNewMultiQuery = useCommandEnabled('explorer.newMultiServerQuery')
   const selectedServer = explorer.menuNode(selected)?.connectionId
   const inMultiBar = multiSelected.length >= 2
@@ -173,6 +174,7 @@ export default function ExplorerPane({ error, activeConnectionId, activeQueryId,
   const live = servers.filter(isLiveConnection).length
   const headerTools: Tool[] = [
     { id: 'connection.connect', icon: 'plug', label: 'Connect Object Explorer' },
+    ...canReconnectAll ? [{ id: 'connection.reconnectAll' as const, icon: 'debug-restart' as const, label: 'Reconnect All', hint: 'Reconnect all disconnected or lost servers with resume intent.' }] : [],
     { id: 'explorer.refresh', icon: 'refresh', label: 'Refresh' },
     { id: 'explorer.collapseAll', icon: 'collapse-all', label: 'Collapse All' }
   ]

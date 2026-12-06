@@ -55,6 +55,12 @@ describe('smoke shards', () => {
     // --has-suite is a pure shard lookup and works without a SQL endpoint.
     const query = spawnSync(process.execPath, ['scripts/smoke-shards.mjs', '--has-suite', 'scripts/connections-smoke.mjs', '1/3'], { env, encoding: 'utf8' })
     expect([0, 1]).toContain(query.status)
+    // --suites validates suite names and still enforces VARIA_REQUIRE_LIVE_SQL=1.
+    expect(spawnSync(process.execPath, ['scripts/smoke-shards.mjs', '--suites'], { env, encoding: 'utf8' }).status).toBe(2)
+    expect(spawnSync(process.execPath, ['scripts/smoke-shards.mjs', '--suites', 'scripts/no-such-smoke.mjs'], { env, encoding: 'utf8' }).status).toBe(2)
+    const namedMissing = spawnSync(process.execPath, ['scripts/smoke-shards.mjs', '--suites', 'scripts/backend-smoke.mjs'], { env, encoding: 'utf8' })
+    expect(namedMissing.status).toBe(1)
+    expect(namedMissing.stderr).toContain('VARIA_TEST_SQL_SERVER')
   })
   // Runs the hung suite, stopped by `stop`, and waits for its grandchild to have gone. On POSIX the grandchild leads its own
   // process group and the suite ignores SIGINT and SIGTERM, as Playwright's Electron and a suite whose close hangs do.

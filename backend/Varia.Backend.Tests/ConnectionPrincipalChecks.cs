@@ -108,6 +108,7 @@ internal static class ConnectionPrincipalChecks
         await RegistryLifetimeAsync(check);
         await PlanOwnershipAsync(check);
         await DiscoverDatabasesFallbackAsync(check);
+        await ChangePasswordChecksAsync(check);
         await UnpooledOpensAsync(check);
         await ConnectionBindingChecks.RunAsync(check);
     }
@@ -981,5 +982,74 @@ internal static class ConnectionPrincipalChecks
                 && secondResult.Status == "failed" && Volatile.Read(ref openCalls) == 2 && secondConnection is not null && !ReferenceEquals(firstConnection, secondConnection),
                 $"cancelled initial QuerySession open removes the abandoned session, defers disposal until Open() finishes, and lets the next execute open a fresh session (status={firstResult.Status}, sessions={sessionCountAfterCancel}, pending={pendingAfterCancel}, disposed={firstDisposed}, secondStatus={secondResult.Status}, opens={Volatile.Read(ref openCalls)})");
         }
+    }
+
+    private static async Task ChangePasswordChecksAsync(Action<bool, string> check)
+    {
+        using var sql = new SqlService();
+        check(Array.IndexOf(SqlService.MethodNames, "connections.changePassword") >= 0
+            && sql.Sensitive("connections.changePassword")
+            && sql.LaneOf("connections.changePassword") == RequestLane.Metadata
+            && Providers.Of("connections.changePassword").SequenceEqual([Providers.SqlServer]),
+            "connections.changePassword is announced, sensitive, scheduled on Metadata, and SQL Server only");
+
+        var validOptions = new ConnectOptions("sql.example", "master", "sql", "reader", "old-secret", false, "mandatory",
+            Advanced: new AdvancedConnectionOptions(ConnectTimeout: 0));
+        string? capturedConnectionString = null;
+        string? capturedNewPassword = null;
+        sql.RunChangePassword = (connStr, next) => { capturedConnectionString = connStr; capturedNewPassword = next; };
+        var args = JsonSerializer.SerializeToElement(new ChangePasswordArgs(validOptions, "New#Secret123"), HostChecks.Json);
+        var result = (ChangePasswordResult)await sql.DispatchAsync("connections.changePassword", args, HostChecks.Json);
+        var parsedBuilder = capturedConnectionString is not null ? new SqlConnectionStringBuilder(capturedConnectionString) : null;
+        check(result.Changed && capturedNewPassword == "New#Secret123"
+            && parsedBuilder is { DataSource: "sql.example", UserID: "reader", Password: "old-secret", Pooling: false, ConnectTimeout: 15, Encrypt: var encrypt }
+            && encrypt == SqlConnectionEncryptOption.Mandatory,
+            "connections.changePassword validates settings, disables pooling, bounds zero ConnectTimeout, and runs ChangePassword");
+
+        // Invalid parameters are refused before reaching SqlConnection.ChangePassword.
+        var badCases = new (string Label, ChangePasswordArgs Payload, string ExpectedCode)[]
+        {
+            ("non-SQL auth", new(validOptions with { Authentication = "windows" }, "New#1"), "INVALID_PARAMS"),
+            ("BigQuery provider", new(validOptions with { Provider = Providers.BigQuery }, "New#1"), "UNSUPPORTED_PROVIDER"),
+            ("empty new password", new(validOptions, ""), "INVALID_PARAMS"),
+            ("oversized new password", new(validOptions, new string('x', 129)), "INVALID_PARAMS"),
+            ("missing current password", new(validOptions with { Password = "" }, "New#1"), "INVALID_PARAMS"),
+            ("missing username", new(validOptions with { Username = "" }, "New#1"), "INVALID_PARAMS")
+        };
+        foreach (var (label, payload, expectedCode) in badCases)
+        {
+            RequestException? error = null;
+            try { await sql.ChangePasswordAsync(payload, CancellationToken.None); }
+            catch (RequestException ex) { error = ex; }
+            check(error?.Code == expectedCode, $"connections.changePassword rejects {label} with {expectedCode} (got {error?.Code ?? "none"})");
+        }
+
+        // ArgumentException from SqlConnection.ChangePassword maps to INVALID_PARAMS without echoing secrets.
+        const string secretMarker = "SuperSecret#DoNotLeak";
+        sql.RunChangePassword = (_, _) => throw new ArgumentException("bad value " + secretMarker);
+        RequestException? argErr = null;
+        try { await sql.ChangePasswordAsync(new(validOptions, secretMarker), CancellationToken.None); }
+        catch (RequestException ex) { argErr = ex; }
+        check(argErr is { Code: "INVALID_PARAMS" } && !argErr.Message.Contains(secretMarker, StringComparison.Ordinal),
+            "connections.changePassword maps ArgumentException to INVALID_PARAMS without leaking password text");
+
+        // Cancellation abandons a slow ChangePassword promptly while observing any late fault.
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        sql.RunChangePassword = (_, _) =>
+        {
+            entered.Set();
+            release.Wait(15000);
+            throw new InvalidOperationException("late-fault-observed");
+        };
+        using var cts = new CancellationTokenSource();
+        var pending = sql.ChangePasswordAsync(new(validOptions, "New#Secret123"), cts.Token);
+        check(entered.Wait(15000), "ChangePasswordAsync runs synchronously off the thread pool");
+        cts.Cancel();
+        var cancelled = false;
+        try { await pending.WaitAsync(TimeSpan.FromSeconds(5)); }
+        catch (OperationCanceledException) { cancelled = true; }
+        release.Set();
+        check(cancelled, "cancelled ChangePasswordAsync returns promptly without waiting on a hung server");
     }
 }

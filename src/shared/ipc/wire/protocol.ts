@@ -50,12 +50,18 @@ export const limits = {
    *  (ViewSorter.MaxDistinctWindow in C#), snapshots one result keeps (MaxDistinctSnapshots), ids one results.distinctClose
    *  takes, and characters of a value's text (DistinctValueChars). A snapshot itself has no cap but the result's budget. */
   distinct: { maxWindow: 512, maxSnapshots: 24, maxClose: 64, valueChars: 256 },
-  /** Stored cell caps: characters for text, bytes for binary. */
-  cell: { text: 65_535, document: 2_097_152, vector: 65_535, binary: 32_766 },
+  /** Stored cell caps: defaults (characters for text/document/vector, bytes for binary) and per-setting bounds,
+   *  strictly below PageBuilder.MaxRowBytes (8 MiB). */
+  cell: {
+    text: 65_535, document: 2_097_152, vector: 65_535, binary: 32_766,
+    min: 1, maxText: 2_097_152, maxDocument: 4_194_304, maxBinary: 4_194_304
+  },
   maxResultSets: { min: 1, max: 1000, default: 10 },
   maxRows: 2_147_483_647,
-  /** `lateErrors`: error entries kept after the count or character cap, so the error that stopped a script is never lost. */
-  messages: { count: 1000, characters: 1_000_000, errorCharacters: 16_384, lateErrors: 20 },
+  /** `count`: max stored entries per run; `eventCount`: max entries per streaming messages EVENT frame (under eventBody);
+   *  `entryCharacters`: max UTF-16 code units in one entry; `characters`/`bytes`: total text and estimated wire-byte budgets
+   *  across stored entries; `lateErrors`: error entries kept after any cap so the error that stopped a script is never lost. */
+  messages: { count: 20_000, eventCount: 1_000, entryCharacters: 1_000_000, characters: 4_000_000, bytes: 4 * MiB, errorCharacters: 16_384, lateErrors: 20 },
   /** An error's `details`: the server that answered, and BACKEND_ERROR's exception types (ErrorDetailsLimits in C#). */
   errorDetails: { server: 256, exception: 512 },
   pending: { requests: 256, control: 32, stdinBytes: 32 * MiB },
@@ -158,6 +164,13 @@ export const errorCodes = [
   'DIFF_ROWS_TOO_LARGE',
   // Backend: a cross-engine SELECT run refused a non-read-only statement.
   'READ_ONLY_VIOLATION',
+  // Backend & main: SSIS Studio workspace, XML security, protection-level, password, and SSISDB deploy/import errors.
+  'SSIS_PATH_VIOLATION', 'SSIS_XML_SECURITY_VIOLATION', 'SSIS_XML_DEPTH_EXCEEDED', 'SSIS_XML_TOO_LARGE',
+  'SSIS_INVALID_XML', 'SSIS_INVALID_FORMAT', 'SSIS_INVALID_PASSWORD', 'SSIS_UNSUPPORTED_PROTECTION_LEVEL',
+  'SSIS_INVALID_ENCRYPTED_PAYLOAD', 'SSIS_UNSUPPORTED_ALGORITHM', 'SSIS_INVALID_SALT', 'SSIS_INVALID_IV',
+  'SSIS_UNTRUSTED_WORKSPACE', 'SSIS_LOCKED_PROJECT', 'SSIS_ARCHIVE_TOO_LARGE',
+  'SSIS_ARCHIVE_DUPLICATE_ENTRY', 'SSIS_ARCHIVE_DISALLOWED_ENTRY',
+  'ALREADY_EXISTS', 'NOT_IMPLEMENTED', 'NOT_SUPPORTED', 'WINDOWS_AUTH_REQUIRED',
   // GOAWAY.
   'PROTOCOL_ERROR', 'PROTOCOL_UNSUPPORTED', 'BACKEND_CRASH',
   // Main.

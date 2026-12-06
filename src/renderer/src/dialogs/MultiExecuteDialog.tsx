@@ -439,12 +439,12 @@ export function MultiExecuteDialogModal({
     : classification.tags
 
   const txDescription = isBigQuery
-    ? 'Opens an ephemeral BigQuery session with BEGIN TRANSACTION on each project. Waits at the commit barrier and commits all only if every project succeeds — otherwise rolls back and aborts sessions.'
-    : 'Opens a local transaction (SET XACT_ABORT ON; BEGIN TRANSACTION) on each SQL Server in parallel (no MSDTC). Waits at the commit barrier and commits all only if every server succeeds — otherwise rolls back all peers.'
+    ? 'Opens an ephemeral BigQuery session with BEGIN TRANSACTION on each project in parallel. Waits at a best-effort commit barrier and issues COMMIT only if every project succeeds — otherwise rolls back and aborts sessions.'
+    : 'Opens a local transaction (SET XACT_ABORT ON; BEGIN TRANSACTION) on each SQL Server in parallel (no MSDTC). Waits at a best-effort commit barrier and issues COMMIT only if every server succeeds — otherwise rolls back all peers.'
 
   const txCaveat = isBigQuery
-    ? 'BigQuery still bills bytes processed on rolled-back jobs. A drop during the final COMMIT step itself is reported as CommitInDoubt.'
-    : 'Cross-platform coordinated local transactions (no MSDTC required). Holds locks until the slowest peer finishes; a drop during final COMMIT is reported as CommitInDoubt.'
+    ? 'Best-effort commit barrier (not atomic 2PC): a commit-time conflict or refusal on one project cannot undo peers that already committed and is reported as Partial failure (a drop during final COMMIT is reported as Commit in doubt). BigQuery still bills bytes processed on rolled-back jobs.'
+    : 'Best-effort commit barrier (not atomic 2PC / no MSDTC): runs all targets in parallel and holds locks until the slowest peer finishes. A commit-time conflict or refusal on one server cannot undo peers that already committed and is reported as Partial failure (a drop during final COMMIT is reported as Commit in doubt).'
 
   const dialog = (
     <div className="modal-backdrop">
@@ -540,14 +540,14 @@ export function MultiExecuteDialogModal({
                     variant="tag"
                     size="small"
                     tone={txDisabled ? 'warning' : 'success'}
-                    label={txDisabled ? 'Unavailable' : 'All succeed or all roll back'}
+                    label={txDisabled ? 'Unavailable' : 'Best-effort commit barrier'}
                   />
                 </div>
                 <p className="multi-exec-mode-desc">{txDescription}</p>
                 <p className="multi-exec-mode-caveat field-note">{txCaveat}</p>
                 {!txDisabled && effectiveTimeoutSeconds === 0 && (
                   <p className="multi-exec-mode-caveat field-note">
-                    Default 5-minute (300 s) timeout applies when Execution time-out is 0 (unlimited). Set an explicit Execution time-out to allow longer runs.
+                    Default 5-minute (300 s) timeout applies when Execution time-out is 0 (unlimited), measured per target. Set an explicit Execution time-out to allow longer runs.
                   </p>
                 )}
               </div>
@@ -573,7 +573,7 @@ export function MultiExecuteDialogModal({
                   />
                 </div>
                 <p className="multi-exec-mode-desc">
-                  Runs independently on each target and reports per-target results and messages. Failures on one target never roll back peers.
+                  Runs independently on each target (up to 8 at a time in parallel, or one at a time in sequential rollout) and reports per-target results and messages. Execution time-out applies per target once it starts; failures on one target never roll back peers.
                 </p>
               </div>
             </label>

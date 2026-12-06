@@ -16,7 +16,9 @@ only when a summary line stops being true.
   checked.
   The only windows the page may open are popouts and dialog windows (`src/main/popout-windows.ts`, docs/popout-windows.md):
   same-origin `about:blank` children named `varia-popout-<uuid>` (workspace panels), `varia-editor-<uuid>` (OS query
-  popout windows) or `varia-dialog-<kind>-<uuid>` (Connect, Options, About), exact bounds on a display, no preload,
+  popout windows) or `varia-dialog-<kind>-<uuid>` (Connect, Options, About, and SSIS Studio editors, Expression Editor,
+  Connection Manager, New Project, Vault, Unlock, Build & Deploy, and Import — resizable/maximizable per `dialogWindowKinds`
+  in `src/shared/popouts.ts`, with `toggleDialogMaximize` preserving normal bounds), exact bounds on a display, no preload,
   sandboxed, isolated, no popups or navigation of its own, closed with the page. Their content is the page's DOM through
   React portals, so they send no IPC, and `trusted()` still accepts only the main window's main frame.
 - **Backend methods.** Add one in all five places: `RpcMethods` (`src/shared/contracts.ts`), a strict zod schema in
@@ -33,8 +35,8 @@ only when a summary line stops being true.
   - A remembered password is only Electron `safeStorage` ciphertext (async API only, `src/main/secret-cipher.ts`) in
     `mssql-saved-passwords.json` (atomic, 0600, quarantined if unreadable), keyed by its history entry's id and bound to its
     server, login and TLS settings by a hash beside it and a check inside the ciphertext. Only main reads or decrypts it;
-    the renderer learns only which entries have one, and main injects it into `connections.connect`/`.databases` only
-    for a matching binding. Save remembers a typed password only when a `connections.databases` check with `remember`
+    the renderer learns only which entries have one (and which saved entries are marked rejected), and main injects it
+    into `connections.connect`/`.databases`/`.changePassword` only for a matching binding. Save remembers a typed password only when a `connections.databases` check with `remember`
     just signed in with it: main keeps a keyed hash of that password per binding for a minute (never the password), and
     Save without a match saves nothing. Remember password is disabled where safeStorage is unavailable, Linux's backend is
     `basic_text`/`unknown`, or its keyring is unreachable: only tags `v11`/`v12` count (`v10` is Electron's fallback key; the tags are not yet confirmed on a Linux desktop).
@@ -58,8 +60,12 @@ only when a summary line stops being true.
     use and keeps only as `safeStorage` ciphertext in `search-index-key.json` (atomic, 0600; a file that does not parse,
     or a ciphertext the key store no longer opens, is quarantined and a new key made: `src/main/search-index-key.ts`).
     Only main holds the key. Each backend gets it in memory, in the sensitive main-only `explorer.indexStore.configure`
-    (`IndexStoreConfig`, `src/main/backend/index-store.ts`), with the store's folder (`SearchIndex` directly under the
-    user-data directory; the backend refuses a folder of any other name) and its disk limit. No renderer sees the key,
+    (`IndexStoreConfig`, `src/main/backend/index-store.ts`), with the store's folder (`SearchIndex` under the
+    per-machine OS cache root when using the default user-data directory — `%LOCALAPPDATA%\Varia\SearchIndex` on
+    Windows, `~/Library/Caches/Varia/SearchIndex` on macOS, `$XDG_CACHE_HOME/varia/SearchIndex` or
+    `~/.cache/varia/SearchIndex` on Linux — or directly under the user-data directory whenever `userData` is overridden;
+    the backend refuses a folder of any other name, while `search-index-key.json` stays in `userData` and any unlocked
+    legacy `userData/SearchIndex` is cleaned up on first run) and its disk limit. No renderer sees the key,
     its ciphertext or the folder: the page learns only the store's mode and figures (`explorer.index.memory`'s `store`),
     whether a key store exists, and a clear's three counts, each through a strict schema. No usable key store (judged as
     for Remember password) means no key and nothing saved, unless `objectExplorer.search.saveUnencrypted` opts in to
@@ -164,10 +170,14 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
 - **Background connect** is noninteractive: it needs a pinned prior principal and, for passwords, the exact opaque
   credential revision, independent of Remember Password. Each attempt is bounded even with an unlimited stored timeout,
   and interaction-required never opens a browser. A login refusal quarantines that saved revision without deleting
-  ciphertext until fresh typed authentication or exact stored-secret verification; keyring, network, certificate and
-  database failures keep it. The startup/reload pass starts only after session restoration, loaded settings and backend
+  ciphertext (persisting a nonsecret `rejected` flag on SQL saved passwords across restarts) until fresh typed
+  authentication, a password update, or exact stored-secret verification; keyring, network, certificate and database
+  failures keep it. The startup/reload pass starts only after session restoration, loaded settings and backend
   readiness, runs at most two attempts at once, never retries on timers, and does not rerun after an unexpected backend
-  restart in the same window. Disconnect, Stop and removal clear resume intent. Only exact query targets with attachment
+  restart in the same window. An explicit user-triggered **Reconnect All** (`connection.reconnectAll`, available in the
+  palette, Object Explorer, and post-restart banner when eligible servers exist) runs the same bounded two-at-a-time
+  noninteractive pass on demand for Explorer targets with resume intent while keeping the no-auto-rerun-after-restart
+  invariant. Disconnect, Stop and removal clear resume intent. Only exact query targets with attachment
   intent attach, never custom-document sampling. Document tasks pause admission and defer adoption/attachment without
   spending eligibility. Manual Connect preempts unaccepted work (others resume after) and supersedes its target even if
   it fails; accepted targets finish attachment unless cancelled. Every capture/checkpoint includes the target workspace
@@ -191,8 +201,8 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
 - **Language features** belong to each Monaco model, never the globally active editor. The engine-neutral broker routes
   to provider adapters; SQL Server authentication, metadata readiness and dialect rules stay in its adapter. Only typed
   language operations cross IPC. SQL Server completion, hover, diagnostics, and cache refresh (`TsqlLanguageService`) run
-  100% in-process using `ScriptDom` (`TSql180Parser` on a shared 32 MB reserved-stack parse worker thread with
-  bounded-syntax guards) and Search Objects' `IndexLookup`, across SQL Login, Windows, Microsoft Entra ID, and
+  100% in-process using `ScriptDom` (`TSql180Parser` on two lazy 32 MB reserved-stack parse worker threads—foreground for
+  completion, hover, and Go To Definition, and background for diagnostics—with bounded-syntax guards) and Search Objects' `IndexLookup`, across SQL Login, Windows, Microsoft Entra ID, and
   disconnected tabs, with zero external language-server child processes. Stale responses are discarded, management
   actions pause language requests and mark Search Objects stale, and analysis never executes the buffer.
   - Diagnostics carry their model version and a dedicated marker owner; edits, context changes and backend loss clear
@@ -518,7 +528,11 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
     (sorted) view (`ResultSearcher.Local`) reads in page order instead, each row placed at its view position through the
     view's inverse, and keeps per run only the rows the answer may take (`ResultSearcher.ByPages`); it never unpacks.
   - A transposed Copy or Save holds the pages its rows lie on (`BodiesTogether`, `TOO_LARGE` when refused); a plain one
-    reads through one `ReadRoom` (refused, through the accessor and cache).
+    reads through one `ReadRoom` (refused, through the accessor and cache). A scattered sorted-view Copy or Save over a
+    packed result (`ViewPages.IsScattered`) tries `TryUnpackAll` when the selection is large enough and the budget
+    permits, and otherwise falls back to a bounded-memory block-reordered base-page gather (`ViewPages.BlockGather`,
+    up to 16 MiB reserved working memory stepping down to 1 MiB, unpacking each touched base page once per block through
+    one `ReadRoom` and emitting rows in exact view order).
   - The Memory panel's state is `partial` while some pages are packed and no whole pass has ended since the last unpack
     (`ResultSetBuffer.Memory`'s `Whole`); `ResultStore.PackingSnapshot` feeds `results.memory`, so its figures are the
     budget's. The checks' stores leave packing off unless a check turns it on (`SqlService`'s `packHidden`).
@@ -627,6 +641,7 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
 
 Every path: constant text, values as parameters, names only through server-side `QUOTENAME`, checked by its offline
 lint, on its own pool or connection with a fixed prologue (the actual-plan collector has none, below). Never log names, SQL, values or messages.
+- **Database switching (`DatabaseSwitch.UseAsync`, sole exception).** Microsoft.Data.SqlClient's `ChangeDatabaseAsync` delegates synchronously to `ChangeDatabase` (ignoring cancellation and hanging indefinitely when `ConnectTimeout` is 0), T-SQL `USE` cannot be parameterized, `EXEC(N'USE ' + QUOTENAME(@db))` does not persist database context after `EXEC` returns, and a session with `SET NOEXEC`/`PARSEONLY`/`SHOWPLAN` cannot run a pre-query `SELECT QUOTENAME(@db)`. Every SQL Server database switch therefore goes exclusively through `DatabaseSwitch.UseAsync` (`backend/Varia.Backend/DatabaseSwitch.cs`), which validates a non-blank, NUL-free `<= 128`-character `sysname`, bracket-escapes `]` to `]]` in `USE [...];`, attaches `SqlService.Attention`, and enforces a bounded 30-second fallback timeout when `ConnectTimeout == 0`. `tests/database-switch-lint.test.ts` forbids `ChangeDatabase`/`ChangeDatabaseAsync` everywhere in the backend and forbids client-constructed `USE [` SQL outside `DatabaseSwitch.cs`.
 Metadata built-ins stay out of every read: they ignore READ UNCOMMITTED, so behind another session's uncommitted DDL they
 wait out LOCK_TIMEOUT and fail with 1222, and `HAS_PERMS_BY_NAME` waits and then answers 0 without an error. The lints
 check names as SQL Server resolves them (`CatalogSql.Uses` and `SecretUses`: bracketed or quoted names unwrapped, comments
@@ -828,8 +843,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   parameter; constant builder batches (`DesignerSql.Builder`, `ActionSql.LintExecutable`'s designer form) shred it with
   OPENJSON and compose statements from `QUOTENAME`d names, `CONVERT`ed numbers and type keywords from a table generated
   from the catalogue; a live dry run proves the server builds exactly `DesignerSql.Statements` for hostile names. The
-  design lives in the renderer (`TableDesignerService`, a `CustomDocumentProvider` tab with no Monaco model), never
-  reaches AutoRecover, and saves outside the document task.
+  design lives in the renderer (`TableDesignerService`, a `CustomDocumentProvider` tab with no Monaco model), persists
+  dirty drafts through hot exit and AutoRecover as bounded nonsecret JSON (`src/shared/designer/kept.ts`, reopening
+  disconnected on its target and refreshing database metadata in place on reconnect), and saves outside the document
+  task.
 - **Activity Monitor.** Probes, panes, tables and columns, tiles, view chips, wait categories and limits live only in
   `src/shared/activity/catalog.ts` (regenerate `docs/activity-monitor.md` and embedded `Activity/activity-catalog.json`);
   its live probes are built from it, column ids unique within a probe (`liveColumnId`). SQL is constant per probe,
@@ -882,6 +899,102 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
     `QUOTENAME` or `REPLACE(… COLLATE Latin1_General_BIN2, N'''', N'''''')`), database name from the catalogue or internal
     `SsisOptions.CreateScratch`. Stop cancels any statement but the restore; a Stop or failure after it removes exactly
     what the request made, waiting at most 30 s per lock.
+- **SSIS Studio** (docs/ssis-studio.md). Runs as a second mounted Dockview root (`visibility: hidden; pointer-events: none`
+  + `inert`, never `display: none`) on a dedicated `ssisStudio` request lane (`RequestLane.SsisStudio`), preserving SQL
+  Workbench sessions and throttling hidden docked SQL live views.
+  - **Opaque handles & dual-side path containment.** The renderer passes only opaque workspace/project/file/artifact IDs over
+    main-only `varia:ssis-studio-*` IPC; path- and password-taking `Varia.Backend` RPCs live strictly in `mainOnlyMethods`
+    (`tests/validation.test.ts`). Both `SsisWorkspaceRegistry` (`src/main/ssis-workspace-registry.ts`) and `SsisPathGuard`
+    in `Varia.Ssis.Core` enforce canonical `realpath` containment, refusing `..` traversal, symlink/reparse escapes, UNC
+    shares, NT device paths, ADS, Windows reserved device names, and `.git`. External sibling `.dtproj` paths require explicit
+    user authorization and open Untrusted. `.ispac` unpacking enforces per-entry Zip-Slip containment, allowlisted extensions,
+    `.git` refusal, and a 256 MiB streaming uncompressed cap.
+  - **Exact-root Workspace Trust & `safeStorage` project vault.** `SsisWorkspaceTrustStore` (`ssis-workspace-trust.json`)
+    keys trust strictly by exact canonical `realpath` (never inherited by parent or external sibling folders) and honors
+    `profilePathsRefused(smokeProfile)`. Newly opened workspaces default to Restricted Mode, blocking script builds, Test
+    Connection, Metadata Refresh, `.ispac` build/deploy, local runs, and WinForms editors. `SsisProjectVault`
+    (`ssis-project-passwords.json`, 0600, atomic, quarantined if corrupt) reuses `SecretCipher` (async `safeStorage`,
+    honoring `VARIA_TEST_SAFE_STORAGE` and `smokeProfile` lock) with an authenticated SHA-256 `sealCheck` (`timingSafeEqual`)
+    inside the ciphertext; decrypted `Project.params` / connection secrets never reach the renderer (write-only
+    `ssisStudio.setSecret` and `SensitiveMethods` / `sensitiveResponse` wire-frame zeroing).
+  - **Three-process isolation & Main-only builds.** `Varia.Backend` holds SQL/Entra/BigQuery secrets and runs only pure
+    `Varia.Ssis.Core` XML/expression/packaging/deploy logic (dedicated `SsisDeployService` with Error `27123` preflight and
+    constant-SQL lint, never overloading renderer `ssis.execute`) — never Roslyn, MSBuild, COM, or build child processes.
+    `ScriptBuildRunner` (`src/main/ssis-studio/script-build-runner.ts`) spawns `dotnet restore`/`build` solely from Electron
+    Main with scrubbed environment, bounded output, MSBuild hardening, and unconditional `will-quit` process-tree cleanup.
+  - **Staged dual-apphost Roslyn (`Varia.Ssis.ScriptLangHost`).** Lazy-spawned `.NET 11` sidecar with its own method-policy
+    table (`src/shared/ssis-lang-host/methods.ts`), zero SQL/Entra/BigQuery credentials, zero `<ProjectReference>`s shared
+    with `Varia.Backend`, and bounded Roslyn `AdhocWorkspace` (allowlisted metadata refs only, analyzers disabled, `#r`/`#load`
+    forbidden). `scripts/package-prepare.mjs` publishes `Varia.Backend` (ReadyToRun) and `Varia.Ssis.ScriptLangHost` (IL-only)
+    into separate staging folders and merges deterministically into `artifacts/release-backend`, hard-failing on any overlapping
+    assembly version mismatch (`build/backend-check.cjs`).
+  - **Zero-SSIS-ref Windows host (`Varia.SsisHost`).** Isolated Windows-only `.NET Framework 4.8` x64 sidecar
+    (`Varia.SsisHost.slnx`, CPM opt-out, zero compile-time `Microsoft.SqlServer.*` references, own method-policy table in
+    `src/shared/ssis-host/methods.ts`). Loads installed `15.0`/`16.0`/`17.0` GAC/DTS assemblies dynamically via
+    `Assembly.Load` and emits `IDTSEvents`/`IServiceProvider` proxies via `Reflection.Emit.TypeBuilder`. Protocol v2 I/O and
+    heartbeats run on non-STA threads separate from the `[STAThread]` WinForms pump; snapshots over 2 MiB transfer in memory
+    via zeroed chunked staging (`ssisHost.stage.*`, 256 MiB cap), and WinForms hosting uses an interactive in-page overlay
+    (never `BrowserWindow.setEnabled(false)`). `ComponentIconExtractor` reads registered component icons strictly at runtime
+    in memory from installed assemblies and native DLL resources (never bundled into Varia), normalizing them to bounded PNG
+    data URIs with instant fallback to Calm Pro icons.
+  - **Linked Shared Scripts, Blueprints & Schema Propagation.** `VariaLayoutSidecar` keeps `schemaVersion = 1` with
+    additive optional fields (`IsLinked`, binding maps, `BlueprintInstances`). `SharedScriptIndex` scans bounded
+    `shared-scripts/` and `scripts/_shared/` folders and `.varia/*.varia.json` sidecars under `SsisPathGuard` containment;
+    `ScriptContractScanner` (Roslyn-free in `Varia.Ssis.Core`) and `WrapperGenerator` synthesize ephemeral per-package
+    `ContractAdapter.g.cs` glue (Tier A `ContractRow` marshaling and Tier B `[VariaGeneratedEntryPoint]` precedence) without
+    writing `*.g.cs` into shared folders, while `ExternalizedScriptStore.DetachToLocalCopy` forks standalone copies and
+    `SsisDeployCoordinator` compiles referenced scripts inside workspace-contained `.varia/build-staging` with memoized
+    keys. `BlueprintStore`, `BlueprintExporter` (stripping credentials and `<EncryptedData>`), and `BlueprintInstantiator`
+    expand `blueprints/<Name>/` templates into standard `.dtsx` XML with fresh `{GUID}` `DTSID`s, `RefId`s, dual
+    connection bindings, integer and Format-8 `lineageId`s, and fresh `VSTAProjectName`s. `DataFlowSchemaPropagator` computes
+    and applies downstream `lineageId` schema plans purely in memory so `DataFlowView` commits a single undoable
+    `DataFlowHistory` snapshot without prematurely touching disk.
+  - **Interactive Live Data Viewers (`DataViewerTapInjector` / `DataViewerTapRuntime` / `DataViewerSession`).** Splices
+    zero-GAC in-memory XML taps into standalone `.dtsx` documents or in-memory `.ispac` zip streams before
+    `LoadFromXml`/`OpenProject` (preserving `IsSorted` and downstream column mappings with zero `OnInputPathDetached`, failing
+    closed on un-decrypted `<EncryptedData>`), emitting a dynamic `[DtsPipelineComponent]` subclass via `TypeBuilder` that
+    resolves columns through `BufferManager.FindColumnByLineageID`. Pause/Resume/Step/Detach waits on
+    `WaitHandle.WaitAny([resumeOrStep, detach, cancelToken])` so Stop or close never deadlocks. `execution.viewerBatch`
+    events chunk under `192 KiB` serialized bytes with dual-side `sensitive: true` wire zeroing (`RequestContext`/
+    `ProtocolHost.SendEvent` and Main's `SsisHostConnection.sensitiveEventIds`), capped at 512 columns / 50,000 rows /
+    32 MiB, exported through dedicated Main IPC (`varia:ssis-studio-viewer-export` using `src/shared/results/text-writer.ts`),
+    and scrubbed on close, run start, solution close, and `resetRendererState`.
+  - **Solution Search, Multi-Server Env Matrix & Offline Linter / On-Demand Validate.** `SsisSolutionSearchEngine` maintains
+    a bounded cached per-session snapshot invalidated on mutations, enforces `RegexOptions.NonBacktracking` + `250 ms`
+    timeouts, excludes all sensitive parameters, variables, encrypted properties, and secret connection-string keys, and
+    integrates into `workbench.search` (`Ctrl+Q` on Windows) alongside `ssisOnlyWorkspace` `mod+shift+f`/`shift+f12`
+    (preserving Linux `ctrl+q` quit). `SsisEnvMatrixService` (`SsisEnvMatrixSql.Lint`, `CASE WHEN sensitive = 1 THEN NULL`),
+    `SsisEnvMatrixComparer`, and `SsisEnvSyncScriptGenerator` compare local parameters against multi-server `SSISDB`
+    environments across all 13 legal `SSISDB` types, emit `DECLARE @v_N sql_variant = CAST(...)` T-SQL with sensitive
+    `-- TODO` placeholders, and gate direct sync behind Workspace Trust, Error `27123` preflight, `SensitiveMethods`, and
+    server-scoped `'ssis.envSync'` `LongRun`. `SsisPackageLinter` + `LinterConfig` (pre-read `<= 32 KiB`, `MaxDepth = 16`)
+    run 12 deterministic offline rules (`SSIS001`–`SSIS012`) safely in Restricted Mode; explicit on-demand
+    `ValidateHandler` (`ssisHost.exec.validate`, `kind: 'package' | 'project'`) consumes in-memory `IspacBuilder` streams
+    from `buildValidationProjectStream` (`SensitiveResponseMethods`) into a non-droppable `ValidationEventsCollector`.
+  - **Semantic SSIS Git Diff & Execution Performance Telemetry.** `GitDiffRunner` (`src/main/ssis-studio/git-diff-runner.ts`)
+    runs `git`/`gh` exclusively in Electron Main (Workspace-Trust-gated, absolute executable resolved strictly outside
+    `canonicalRoot`, `.git` `lstat`/`gitdir:` UNC refusal, scrubbed `GIT_CONFIG_NOSYSTEM`/`GIT_CONFIG_GLOBAL`/
+    `GIT_CEILING_DIRECTORIES`, low-level `cat-file blob` plumbing only, remote-verified GitHub/GHE PR fetches with zero
+    SSRF, and `killAll()` in both `resetRendererState` and `will-quit`), while offline Local File mode needs no Git or Trust.
+    Large blobs (`> 1.5 MiB` combined) stream without plaintext temp files into `DiffBlobStageStore` (`<= 2 MiB` chunks,
+    `32 MiB` cap, `SensitiveMethods`, `CryptographicOperations.ZeroMemory` on consume/abort/`CloseSession`/`Dispose`).
+    `SsisSemanticDiffEngine` + `ComponentHintsConfig` (`<= 64 KiB` pre-read, `MaxDepth = 16`, exact/prefix matching only,
+    additive-only `extraSensitiveProperties`) drive PixiJS diff overlays and Monaco Diff with unconditional secret redaction.
+    `ExecutionHandler.BuildOutcome` returns coalesce-safe sub-50 ms spans and loop aggregates alongside terminal
+    `startedAtMs`/`endedAtMs`, while `SsisPerfHistoryService` delegates directly to `SsisService.PackageRunsAsync`/
+    `ExecutionAsync` for historical `SSISDB` Heat Maps and parallel container Gantt timelines.
+  - **Bundled Tier B SDK, secured Named Pipe & single-source TFM.** `backend/Directory.Build.props` is the single source of
+    truth for `<VariaNetTargetFramework>` and `<VariaScriptSdkTargetFramework>` (`net11.0`, pinned by `tests/backend-tfm.test.ts`
+    and `build/backend-tfm.cjs`). Offline Tier B assets (`Varia.Ssis.ScriptSdk.nupkg` and zero-SSIS-ref `net472`
+    `Varia.Ssis.ScriptProxyShim.dll`) package under `resources/ssis-sdk/` (`build/ssis-sdk-check.cjs`). Tier B execution uses
+    a CSPRNG Named Pipe (passed via env/stdin), `TokenImpersonationLevel.None`, a protected `CurrentUser`-only `Allow` DACL
+    (never `Deny Everyone`), a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), and 10,000-row `PipelineBuffer`
+    batching.
+  - **Scoped `LongRun` & unconditional shutdown.** `LongRun` carries `scope: 'server' | 'local'` and `serverTotal`:
+    `ssis.deploy` and `ssis.envSync` (`scope: 'server'`) guard Restart SQL Backend, Disconnect, and window close, while
+    `ssis.localRun` (`scope: 'local'`) guards window close/reload without blocking Restart SQL Backend. `will-quit`
+    (`runWillQuitShutdown`) stops `Varia.Backend`, `Varia.SsisHost`, `Varia.Ssis.ScriptLangHost`, active `ScriptBuildRunner`
+    child trees, and `GitDiffRunner` child processes unconditionally before `Varia.Updater` swaps files.
 - **BigQuery** (`BigQueryService`, docs/bigquery.md) runs GoogleSQL through its REST client, never legacy SQL
   (`useLegacySql` false; `#legacySQL` is refused before a job exists). The connect probe dry-runs the constant
   `BigQueryService.ProbeSql`; every job carries `BigQueryService.Labels`. Its own session statements are the constants in

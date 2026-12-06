@@ -4,8 +4,11 @@ import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { backendSpawnSpec } from '../src/main/backend/spawn-spec'
+import { scriptLangSpawnSpec } from '../src/main/ssis-lang-host/spawn-spec'
+import { ssisHostSpawnSpec } from '../src/main/ssis-host/spawn-spec'
 import { windowIconPath } from '../src/main/window-icon'
 import { appIconProblems, packagedIconProblems } from '../scripts/packaged-contents.mjs'
+import { debDesktopProblems, debListingProblems, debMaintainerScriptProblems, debMimeProblems } from '../scripts/deb-check.mjs'
 import { hasPassingCiResult, isAncestorCompareStatus, isPrerelease, parseCheckRuns, parseCompareStatus, verifyReleaseGate } from '../scripts/release-gate.mjs'
 
 // Pull request runs compete for GitHub's 20 concurrent jobs (5 macOS) across every open pull request, so the queue, not the
@@ -38,7 +41,7 @@ describe('Release builds', () => {
     expect(triggers(release)).toMatch(/\n {2}push:\n {4}branches: \[main\]\n {4}tags: \['v\*'\]\n {2}workflow_dispatch:/)
     // Everything electron-builder, the fuses and the packaged smoke tests read, and nothing every pull request touches:
     // the smoke selectors (scripts/fixtures/ui.mjs) and main's index changed in a third of recent pull requests.
-    for (const path of ['.github/workflows/release.yml', '.github/workflows/package.yml', 'electron-builder.yml', 'build/**', 'package-lock.json', 'scripts/packaged-smoke.mjs', 'scripts/packaged-contents.mjs', 'scripts/package-prepare.mjs', 'scripts/portable-smoke.mjs', 'scripts/windows-installer-smoke.ps1', 'scripts/update-manifest.mjs', 'scripts/release-gate.mjs', 'src/main/app-protocol.ts', 'src/main/backend/spawn-spec.ts', 'src/main/update-install.ts', 'src/main/update-staging.ts', 'backend/Varia.Updater/**', 'scripts/appimage-check.mjs']) expect(releasePaths).toContain(path)
+    for (const path of ['.github/workflows/release.yml', '.github/workflows/package.yml', 'electron-builder.yml', 'build/**', 'package-lock.json', 'backend/Directory.Build.props', 'backend/Directory.Packages.props', 'backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj', 'backend/Varia.Ssis.ScriptSdk/**', 'backend/Varia.Ssis.ScriptProxyShim/**', 'scripts/packaged-smoke.mjs', 'scripts/packaged-contents.mjs', 'scripts/package-prepare.mjs', 'scripts/build-ssis-sdk.mjs', 'scripts/build-ssis-host.mjs', 'scripts/portable-smoke.mjs', 'scripts/windows-installer-smoke.ps1', 'scripts/update-manifest.mjs', 'scripts/release-gate.mjs', 'src/shared/backend-tfm.ts', 'src/main/app-protocol.ts', 'src/main/backend/spawn-spec.ts', 'src/main/ssis-lang-host/spawn-spec.ts', 'src/main/ssis-host/spawn-spec.ts', 'src/main/update-install.ts', 'src/main/update-staging.ts', 'backend/Varia.Updater/**', 'backend/Varia.SsisHost/**', 'scripts/appimage-check.mjs', 'scripts/deb-check.mjs', 'scripts/macos-ui-smoke.mjs']) expect(releasePaths).toContain(path)
     expect(releasePaths).toContain('scripts/prepare-electron.mjs')
     expect(releasePaths).not.toContain('src/main/backend/sqltools-runtime.ts')
     expect(releasePaths).not.toContain('scripts/prepare-sqltools-service.mjs')
@@ -147,12 +150,17 @@ describe('Release builds', () => {
   it('keeps the packaged checks, caches NuGet, and skips only unused non-tag archive compression and macOS DMG/ZIP', () => {
     // Each packaged check runs on every packaging run: a condition on the ref or the event would quietly drop it before tags.
     const steps = pack.slice(pack.indexOf('\n    steps:\n')).split(/\n {6}- /).slice(1)
-    for (const marker of ['scripts/packaged-smoke.mjs', 'scripts/portable-smoke.mjs', 'windows-installer-smoke.ps1', 'Check release assets', 'Package application', 'scripts/package-prepare.mjs']) {
+    for (const marker of ['scripts/packaged-smoke.mjs', 'scripts/portable-smoke.mjs', 'scripts/deb-check.mjs', 'scripts/macos-ui-smoke.mjs', 'windows-installer-smoke.ps1', 'Check release assets', 'Package application', 'scripts/package-prepare.mjs']) {
       const step = steps.find(candidate => candidate.includes(marker))
       expect(step, marker).toBeDefined()
       expect(/\n {8}if: (.*)/.exec(step!)?.[1] ?? '', marker).not.toMatch(/github\.ref|github\.event_name/)
     }
-    expect(pack).toContain('cache: true\n          cache-dependency-path: backend/Varia.Backend/packages.lock.json')
+    expect(pack).toContain('cache: true\n          cache-dependency-path: backend/**/packages.lock.json')
+    for (const name of ['ci.yml', 'bench-desktop.yml', 'ci-regressions.yml', 'sql-matrix.yml', 'agent-service.yml', 'package.yml']) {
+      const yaml = text(name)
+      expect(yaml, name).toContain('cache-dependency-path: backend/**/packages.lock.json')
+      expect(yaml, name).not.toContain('cache-dependency-path: backend/Varia.Backend/packages.lock.json')
+    }
     expect(pack).not.toContain('VARIA_PACKAGED_RID')
     expect(pack).toContain('--config.compression=store')
     expect(pack).toContain('--mac dir --arm64')
@@ -165,12 +173,15 @@ describe('Release builds', () => {
     const prepareScript = readFileSync('scripts/package-prepare.mjs', 'utf8')
     expect(pack.indexOf('scripts/package-prepare.mjs')).toBeGreaterThan(-1)
     expect(pack.indexOf('scripts/package-prepare.mjs')).toBeLessThan(pack.indexOf('- name: Package application'))
-    expect(pack).toContain("node scripts/package-prepare.mjs --rid ${{ inputs.rid }} ${{ runner.os == 'Windows' && '--updater' || '' }}")
-    expect(prepareScript).toContain('dotnet publish backend/Varia.Backend/Varia.Backend.csproj -c Release -r ${rid} --self-contained true -p:RestoreLockedMode=true -o artifacts/release-backend')
+    expect(pack).toContain("node scripts/package-prepare.mjs --rid ${{ inputs.rid }} ${{ runner.os == 'Windows' && '--updater --ssis-host' || '' }}")
+    expect(prepareScript).toContain('dotnet publish backend/Varia.Backend/Varia.Backend.csproj -c Release -r ${rid} --self-contained true -p:RestoreLockedMode=true -o ${stagingBackendDir}')
+    expect(prepareScript).toContain('dotnet publish backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj -c Release -r ${rid} --self-contained true -p:RestoreLockedMode=true -o ${stagingLangHostDir}')
     expect(prepareScript).toContain('dotnet publish backend/Varia.Updater/Varia.Updater.csproj -c Release -r ${rid} -o artifacts/updater')
+    expect(prepareScript).toContain('node scripts/build-ssis-sdk.mjs --configuration Release --locked-mode --output artifacts/ssis-sdk')
+    expect(prepareScript).toContain('node scripts/build-ssis-host.mjs --configuration Release --locked-mode --output artifacts/ssis-host')
     expect(prepareScript).not.toContain('sqltools')
     expect(readFileSync('electron-builder.yml', 'utf8')).not.toContain('sqltools')
-    expect(pack).toContain('"dist/Varia-SQL-Manager-$version-win-x64.zip", "dist/win-unpacked/resources/updater/Varia.Updater.exe"')
+    expect(pack).toContain('"dist/Varia-SQL-Manager-$version-win-x64.zip", "dist/win-unpacked/resources/backend/Varia.Ssis.ScriptLangHost.exe", "dist/win-unpacked/resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg", "dist/win-unpacked/resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll", "dist/win-unpacked/resources/updater/Varia.Updater.exe", "dist/win-unpacked/resources/ssis-host/Varia.SsisHost.exe"')
     const windows = release.slice(release.indexOf('rid: win-x64'), release.indexOf('- runner: ubuntu'))
     expect(windows).toMatch(/target: --win nsis portable zip --x64\n/)
     expect(windows).toMatch(/asset: \|\n {14}dist\/\*\.exe\n {14}dist\/\*\.zip\n/)
@@ -187,6 +198,31 @@ describe('Release builds', () => {
     expect(updaterProblem('win32', join('artifacts', 'no-such-project'))).toMatch(/dotnet publish backend\/Varia\.Updater/)
     expect(updaterProblem('linux', join('artifacts', 'no-such-project'))).toBeNull()
     expect(updaterProblem('darwin', join('artifacts', 'no-such-project'))).toBeNull()
+    const { ssisHostProblem } = createRequire(import.meta.url)('../build/ssis-host-check.cjs')
+    expect(readFileSync('build/before-pack.cjs', 'utf8')).toMatch(/const ssisHost = ssisHostProblem\(context\.electronPlatformName, context\.packager\.projectDir\)\n {2}if \(ssisHost\) throw new Error\(ssisHost\)/)
+    expect(ssisHostProblem('win32', join('artifacts', 'no-such-project'))).toMatch(/build-ssis-host\.mjs/)
+    expect(ssisHostProblem('linux', join('artifacts', 'no-such-project'))).toBeNull()
+    expect(ssisHostProblem('darwin', join('artifacts', 'no-such-project'))).toBeNull()
+    const ssisProject = mkdtempSync(join(tmpdir(), 'varia-ssis-host-check-'))
+    try {
+      mkdirSync(join(ssisProject, 'artifacts', 'ssis-host'), { recursive: true })
+      writeFileSync(join(ssisProject, 'artifacts', 'ssis-host', 'Varia.SsisHost.exe'), '')
+      expect(ssisHostProblem('win32', ssisProject)).toBeNull()
+    } finally { rmSync(ssisProject, { recursive: true, force: true }) }
+    const { ssisSdkProblem } = createRequire(import.meta.url)('../build/ssis-sdk-check.cjs')
+    const { parseDirectoryBuildProps } = createRequire(import.meta.url)('../build/backend-tfm.cjs')
+    const { scriptSdkLibEntry } = parseDirectoryBuildProps('.')
+    expect(readFileSync('build/before-pack.cjs', 'utf8')).toMatch(/const ssisSdk = ssisSdkProblem\(context\.packager\.projectDir\)\n {2}if \(ssisSdk\) throw new Error\(ssisSdk\)/)
+    expect(ssisSdkProblem(join('artifacts', 'no-such-project'))).toMatch(/build-ssis-sdk\.mjs/)
+    const sdkProject = mkdtempSync(join(tmpdir(), 'varia-ssis-sdk-check-'))
+    try {
+      mkdirSync(join(sdkProject, 'artifacts', 'ssis-sdk'), { recursive: true })
+      writeFileSync(join(sdkProject, 'artifacts', 'ssis-sdk', 'Varia.Ssis.ScriptSdk.nupkg'), Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from(scriptSdkLibEntry + '0'.repeat(64))]))
+      writeFileSync(join(sdkProject, 'artifacts', 'ssis-sdk', 'Varia.Ssis.ScriptProxyShim.dll'), Buffer.concat([Buffer.from('MZ'), Buffer.alloc(128)]))
+      expect(ssisSdkProblem(sdkProject)).toBeNull()
+      writeFileSync(join(sdkProject, 'artifacts', 'ssis-sdk', 'Varia.Ssis.ScriptSdk.nupkg'), Buffer.alloc(128))
+      expect(ssisSdkProblem(sdkProject)).toMatch(/not a valid \.nupkg/)
+    } finally { rmSync(sdkProject, { recursive: true, force: true }) }
     // The same for the backend: without its self-contained publish for the target, the app fails at launch (spawn ENOENT).
     const { backendFramework, backendProblem, sqliteNative, sniNative, machOSigned, glibcNeeded, glibcFloor } = createRequire(import.meta.url)('../build/backend-check.cjs')
     expect(backendFramework('.')).toBe(JSON.parse(readFileSync('global.json', 'utf8')).sdk.version.split('.').slice(0, 2).join('.'))
@@ -203,15 +239,35 @@ describe('Release builds', () => {
       bytes.writeUInt32LE(16, 36)
       return bytes
     }
-    const publish = (rid: string, selfContained: boolean, version = '11.0', native: 'signed' | 'unsigned' | 'none' = 'signed', sni = true) => {
+    const publish = (rid: string, selfContained: boolean, version = '11.0', native: 'signed' | 'unsigned' | 'none' = 'signed', options: boolean | { include?: boolean; signed?: boolean; backendSigned?: boolean; pkgVersion?: string; sni?: boolean } = {}) => {
+      const langHost = typeof options === 'boolean' ? {} : options
+      const sni = typeof options === 'boolean' ? options : (options.sni ?? true)
+      const includeLangHost = langHost.include ?? true
+      const langHostSigned = langHost.signed ?? true
+      const backendSigned = langHost.backendSigned ?? true
+      const langPkgVersion = langHost.pkgVersion ?? '1.0.0'
+      const targetKey = `.NETCoreApp,Version=v${version}/${rid}`
       rmSync(published, { recursive: true, force: true })
       mkdirSync(published, { recursive: true })
-      writeFileSync(join(published, rid.startsWith('win-') ? 'Varia.Backend.exe' : 'Varia.Backend'), '')
+      writeFileSync(join(published, rid.startsWith('win-') ? 'Varia.Backend.exe' : 'Varia.Backend'), machO(backendSigned))
       if (native !== 'none') writeFileSync(join(published, sqliteNative(rid)), machO(native === 'signed'))
       const sniFile = sniNative(rid)
       if (sni && sniFile) writeFileSync(join(published, sniFile), '')
-      writeFileSync(join(published, 'Varia.Backend.deps.json'), JSON.stringify({ runtimeTarget: { name: `.NETCoreApp,Version=v${version}/${rid}` } }))
+      writeFileSync(join(published, 'Varia.Backend.deps.json'), JSON.stringify({
+        runtimeTarget: { name: targetKey },
+        targets: { [targetKey]: { 'Shared.Pkg/1.0.0': { runtime: { 'lib/net11.0/Shared.Pkg.dll': { assemblyVersion: '1.0.0.0', fileVersion: '1.0.0.0' } } } } },
+        libraries: { 'Shared.Pkg/1.0.0': { type: 'package' } }
+      }))
       writeFileSync(join(published, 'Varia.Backend.runtimeconfig.json'), JSON.stringify({ runtimeOptions: selfContained ? { includedFrameworks: [{ name: 'Microsoft.NETCore.App' }] } : { framework: { name: 'Microsoft.NETCore.App' } } }))
+      if (includeLangHost) {
+        writeFileSync(join(published, rid.startsWith('win-') ? 'Varia.Ssis.ScriptLangHost.exe' : 'Varia.Ssis.ScriptLangHost'), machO(langHostSigned))
+        writeFileSync(join(published, 'Varia.Ssis.ScriptLangHost.deps.json'), JSON.stringify({
+          runtimeTarget: { name: targetKey },
+          targets: { [targetKey]: { [`Shared.Pkg/${langPkgVersion}`]: { runtime: { 'lib/net11.0/Shared.Pkg.dll': { assemblyVersion: `${langPkgVersion}.0`, fileVersion: `${langPkgVersion}.0` } } } } },
+          libraries: { [`Shared.Pkg/${langPkgVersion}`]: { type: 'package' } }
+        }))
+        writeFileSync(join(published, 'Varia.Ssis.ScriptLangHost.runtimeconfig.json'), JSON.stringify({ runtimeOptions: selfContained ? { includedFrameworks: [{ name: 'Microsoft.NETCore.App' }] } : { framework: { name: 'Microsoft.NETCore.App' } } }))
+      }
     }
     try {
       expect(backendProblem('osx-arm64', project)).toMatch(/not published \(artifacts\/release-backend\/Varia\.Backend\)\. Publish it for osx-arm64 first .*: node scripts\/package-prepare\.mjs --rid osx-arm64$/)
@@ -246,6 +302,14 @@ describe('Release builds', () => {
       expect(backendProblem('win-x64', project)).toBeNull()
       publish('osx-arm64', true, '11.0', 'unsigned')
       expect(backendProblem('osx-arm64', project)).toMatch(/carries no code signature, which Apple silicon refuses to load/)
+      publish('osx-arm64', true, '11.0', 'signed', { include: false })
+      expect(backendProblem('osx-arm64', project)).toMatch(/C# script language host is not published/)
+      publish('osx-arm64', true, '11.0', 'signed', { backendSigned: false })
+      expect(backendProblem('osx-arm64', project)).toMatch(/Varia\.Backend.*carries no code signature/)
+      publish('osx-arm64', true, '11.0', 'signed', { signed: false })
+      expect(backendProblem('osx-arm64', project)).toMatch(/Varia\.Ssis\.ScriptLangHost.*carries no code signature/)
+      publish('osx-arm64', true, '11.0', 'signed', { pkgVersion: '2.0.0' })
+      expect(backendProblem('osx-arm64', project)).toMatch(/incompatible dependency versions.*Shared\.Pkg/)
       expect(machOSigned(join(project, 'no-such-file'))).toBe(false)
       // The Linux native may need glibc up to the documented floor, never past it.
       expect(glibcFloor).toBe('2.34')
@@ -282,9 +346,15 @@ describe('Release builds', () => {
     const to = /\n {2}- from: artifacts\/release-backend\n {4}to: (\S+)\n/.exec(builder)?.[1]
     expect(to).toBeDefined()
     const resourcesPath = join('opt', 'varia', 'resources')
-    for (const [platform, exe] of [['win32', 'Varia.Backend.exe'], ['linux', 'Varia.Backend'], ['darwin', 'Varia.Backend']] as const) {
+    for (const [platform, exe, langExe] of [['win32', 'Varia.Backend.exe', 'Varia.Ssis.ScriptLangHost.exe'], ['linux', 'Varia.Backend', 'Varia.Ssis.ScriptLangHost'], ['darwin', 'Varia.Backend', 'Varia.Ssis.ScriptLangHost']] as const) {
       expect(backendSpawnSpec({ packaged: true, root: 'app', resourcesPath, platform, smokeTest: false }).command, platform).toBe(join(resourcesPath, to!, exe))
+      expect(scriptLangSpawnSpec({ packaged: true, root: 'app', resourcesPath, platform, smokeTest: false }).command, platform).toBe(join(resourcesPath, to!, langExe))
     }
+    const ssisTo = /\n {4}- from: artifacts\/ssis-host\n {6}to: (\S+)\n/.exec(builder)?.[1]
+    expect(ssisTo).toBe('ssis-host')
+    expect(ssisHostSpawnSpec({ packaged: true, root: 'app', resourcesPath, platform: 'win32', smokeTest: false })?.command).toBe(join(resourcesPath, ssisTo!, 'Varia.SsisHost.exe'))
+    expect(ssisHostSpawnSpec({ packaged: true, root: 'app', resourcesPath, platform: 'linux', smokeTest: false })).toBeUndefined()
+    expect(ssisHostSpawnSpec({ packaged: true, root: 'app', resourcesPath, platform: 'darwin', smokeTest: false })).toBeUndefined()
   })
 
   it('ships valid Windows ICO, macOS ICNS, and Linux PNG application icons and bundles the Linux window icon', () => {
@@ -316,5 +386,68 @@ describe('Release builds', () => {
   it('registers .sql and .sqlplan file associations in electron-builder.yml', () => {
     const builder = readFileSync('electron-builder.yml', 'utf8')
     expect(builder).toMatch(/^fileAssociations:\n {2}- ext: sql\n {4}name: SQL Query\n {4}mimeType: application\/sql\n {4}role: Editor\n {2}- ext: sqlplan\n {4}name: SQL Server Execution Plan\n {4}mimeType: application\/xml\n {4}role: Viewer$/m)
+  })
+
+  it('packages and verifies the Linux .deb target alongside AppImage with a non-setuid AppArmor userns profile', () => {
+    const builder = readFileSync('electron-builder.yml', 'utf8')
+    expect(builder).toMatch(/^linux:\n {2}target: \[AppImage, deb\]$/m)
+    expect(builder).toMatch(/^deb:\n {2}packageName: varia-sql-manager\n {2}afterInstall: build\/linux-after-install\.sh\n {2}afterRemove: build\/linux-after-remove\.sh$/m)
+    const linuxMatrix = release.slice(release.indexOf('rid: linux-x64'), release.indexOf('- runner: macos'))
+    expect(linuxMatrix).toContain('target: --linux AppImage deb --x64')
+    expect(linuxMatrix).toMatch(/asset: \|\n {14}dist\/\*\.AppImage\n {14}dist\/\*\.deb\n/)
+    expect(pack).toContain('"dist/Varia-SQL-Manager-$version-linux-amd64.deb"')
+    expect(pack).toContain('node scripts/deb-check.mjs inspect')
+    expect(pack).toContain('test -f /etc/apparmor.d/varia-sql-manager')
+    expect(pack).toContain('test ! -u "/opt/Varia SQL Manager/chrome-sandbox"')
+    expect(pack).toContain('VARIA_PACKAGED_EXECUTABLE="/opt/Varia SQL Manager/varia-sql-manager"')
+    expect(pack).toContain('sudo dpkg -r varia-sql-manager')
+    expect(pack).toContain('test ! -e /etc/apparmor.d/varia-sql-manager')
+
+    // Maintainer scripts must keep LF line endings, expand cleanly with FpmTarget's macro set, and never setuid chrome-sandbox.
+    const rawPostinst = readFileSync('build/linux-after-install.sh', 'utf8')
+    const rawPostrm = readFileSync('build/linux-after-remove.sh', 'utf8')
+    expect(rawPostinst).not.toContain('\r')
+    expect(rawPostrm).not.toContain('\r')
+    const expand = (script: string) => script.replace(/\$\{([a-zA-Z]+)\}/g, (_match, key: string) => {
+      if (key === 'executable') return 'varia-sql-manager'
+      if (key === 'sanitizedProductName') return 'Varia SQL Manager'
+      throw new Error(`Unexpected FpmTarget macro: ${key}`)
+    })
+    const postinst = expand(rawPostinst), postrm = expand(rawPostrm)
+    expect(debMaintainerScriptProblems(postinst, postrm)).toEqual([])
+    expect(debMaintainerScriptProblems(postinst.replace('chmod 0755', 'chmod 4755'), postrm)).toEqual(expect.arrayContaining([expect.stringMatching(/setuid\/setgid/)]))
+
+    const sampleListing = [
+      '-rwxr-xr-x root/root 100 2026-12-05 00:00 ./opt/Varia SQL Manager/varia-sql-manager',
+      '-rwxr-xr-x root/root 100 2026-12-05 00:00 ./opt/Varia SQL Manager/chrome-sandbox',
+      '-rw-r--r-- root/root 100 2026-12-05 00:00 ./opt/Varia SQL Manager/resources/app.asar',
+      '-rwxr-xr-x root/root 100 2026-12-05 00:00 ./opt/Varia SQL Manager/resources/backend/Varia.Backend',
+      '-rwxr-xr-x root/root 100 2026-12-05 00:00 ./opt/Varia SQL Manager/resources/backend/Varia.Ssis.ScriptLangHost',
+      '-rw-r--r-- root/root 100 2026-12-05 00:00 ./opt/Varia SQL Manager/resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg',
+      '-rw-r--r-- root/root 100 2026-12-05 00:00 ./opt/Varia SQL Manager/resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll',
+      '-rw-r--r-- root/root 100 2026-12-05 00:00 ./opt/Varia SQL Manager/resources/icons/256x256.png',
+      '-rw-r--r-- root/root 100 2026-12-05 00:00 ./usr/share/applications/varia-sql-manager.desktop',
+      '-rw-r--r-- root/root 100 2026-12-05 00:00 ./usr/share/mime/packages/varia-sql-manager.xml',
+      '-rw-r--r-- root/root 100 2026-12-05 00:00 ./usr/share/icons/hicolor/256x256/apps/varia-sql-manager.png'
+    ].join('\n')
+    expect(debListingProblems(sampleListing)).toEqual([])
+    expect(debListingProblems(sampleListing.replace('-rwxr-xr-x root/root 100 2026-12-05 00:00 ./opt/Varia SQL Manager/chrome-sandbox', '-rwsr-xr-x root/root 100 2026-12-05 00:00 ./opt/Varia SQL Manager/chrome-sandbox'))).toEqual([expect.stringMatching(/setuid/)])
+    expect(debDesktopProblems('[Desktop Entry]\nName=Varia SQL Manager\nExec="/opt/Varia SQL Manager/varia-sql-manager" %U\nIcon=varia-sql-manager\nMimeType=application/sql;application/xml;\n')).toEqual([])
+    expect(debDesktopProblems('[Desktop Entry]\nExec="/opt/Varia SQL Manager/varia-sql-manager" --no-sandbox %U\n')).toEqual(expect.arrayContaining([expect.stringMatching(/--no-sandbox/)]))
+    expect(debMimeProblems('<mime-info><mime-type type="application/sql"><glob pattern="*.sql"/></mime-type><mime-type type="application/xml"><glob pattern="*.sqlplan"/></mime-type></mime-info>')).toEqual([])
+  })
+
+  it('runs the compact macOS UI smoke check inside macOS packaging builds without adding a PR job', () => {
+    const steps = pack.slice(pack.indexOf('\n    steps:\n')).split(/\n {6}- /).slice(1)
+    const macUi = steps.find(candidate => candidate.includes('scripts/macos-ui-smoke.mjs'))
+    expect(macUi).toBeDefined()
+    expect(/\n {8}if: (.*)/.exec(macUi!)?.[1]).toBe("runner.os == 'macOS'")
+    const script = readFileSync('scripts/macos-ui-smoke.mjs', 'utf8')
+    expect(script).toContain('Menu.getApplicationMenu()')
+    expect(script).toContain('submitConnect(')
+    expect(script).toContain("page.keyboard.press('Meta+n')")
+    expect(script).toContain("page.keyboard.press('Meta+Shift+p')")
+    expect(script).toContain('-- varia-fake: sets=W1*5')
+    expect(script.indexOf('submitConnect(')).toBeLessThan(script.indexOf('-- varia-fake: sets=W1*5'))
   })
 })

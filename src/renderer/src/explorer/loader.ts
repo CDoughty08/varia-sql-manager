@@ -26,7 +26,10 @@ export interface LoadTask extends LoadRequest {
 }
 /** Numbers from `explorerLimits` (tests lower them). */
 export type ExplorerLimitValues<K extends keyof typeof explorerLimits> = { readonly [P in K]: number }
-export type LoaderLimits = ExplorerLimitValues<'inFlightPerConnection' | 'inFlightTotal' | 'queuePerConnection' | 'cancelBatch' | 'watchdogMs'>
+export type LoaderLimits = ExplorerLimitValues<'inFlightPerConnection' | 'inFlightTotal' | 'queuePerConnection' | 'cancelBatch' | 'watchdogMs'> & {
+  /** Bounded fairness overflow ceiling for idle connections (`running === 0`); defaults to `2 * inFlightTotal`. */
+  readonly inFlightMaxTotal?: number
+}
 export interface LoaderOptions {
   readonly api: Pick<VariaApi, 'explorerChildren' | 'explorerCancel'>
   readonly timers?: Timers
@@ -65,10 +68,12 @@ class ConnectionQueue {
 }
 
 /**
- * Sends Object Explorer loads: at most 4 per connection and 8 in all, user loads before background ones (FIFO within a
- * priority), deduplicated by (connection, node, cursor, generation), and at most 512 queued per connection. Aborting a
- * queued task sends nothing; aborting a running one adds its requestId to one `explorerCancel` per tick, so Collapse All
- * or a disconnect sends one call. An aborted task never settles; every other task settles exactly once, asynchronously.
+ * Sends Object Explorer loads: at most 4 per connection and 8 in total normally, plus bounded fairness overflow (up to
+ * 2× `inFlightTotal`) guaranteeing at least 1 slot to any connection with `running === 0` so unreachable servers cannot
+ * starve healthy ones. Runs user loads before background ones (FIFO within a priority), deduplicated by (connection,
+ * node, cursor, generation), and at most 512 queued per connection. Aborting a queued task sends nothing; aborting a
+ * running one adds its requestId to one `explorerCancel` per tick, so Collapse All or a disconnect sends one call. An
+ * aborted task never settles; every other task settles exactly once, asynchronously.
  */
 export class ExplorerLoader implements Disposable {
   private readonly api: LoaderOptions['api']
@@ -184,19 +189,30 @@ export class ExplorerLoader implements Disposable {
     queueMicrotask(() => { try { entry.done(outcome) } catch (error) { onUnexpectedError(error) } })
   }
 
-  /** Starts the oldest task of the highest priority whose connection has a free slot, while slots remain. */
+  private get maxTotal(): number { return Math.max(this.limits.inFlightTotal, this.limits.inFlightMaxTotal ?? this.limits.inFlightTotal * 2) }
+
+  /** Starts the oldest task of the highest priority whose connection has a free slot, while slots remain. Once
+   *  `inFlightTotal` is reached, only connections with `running === 0` may start (up to `maxTotal`) so stalled servers
+   *  never starve healthy connections. */
   private pump(): void {
-    while (!this.disposed && this.running < this.limits.inFlightTotal) {
-      const next = this.pick('user') ?? this.pick('background')
-      if (!next) return
-      this.start(next)
+    while (!this.disposed) {
+      if (this.running < this.limits.inFlightTotal) {
+        const next = this.pick('user', false) ?? this.pick('background', false)
+        if (!next) return
+        this.start(next)
+      } else if (this.running < this.maxTotal) {
+        const next = this.pick('user', true) ?? this.pick('background', true)
+        if (!next) return
+        this.start(next)
+      } else return
     }
   }
-  private pick(priority: LoadPriority): Entry | undefined {
+  private pick(priority: LoadPriority, idleOnly: boolean): Entry | undefined {
     let best: ConnectionQueue | undefined
     for (const queue of this.queues.values()) {
       const head = queue[priority][0]
-      if (head && queue.running < this.limits.inFlightPerConnection && (!best || head.task.seq < best[priority][0].task.seq)) best = queue
+      const allowed = idleOnly ? queue.running === 0 && this.limits.inFlightPerConnection > 0 : queue.running < this.limits.inFlightPerConnection
+      if (head && allowed && (!best || head.task.seq < best[priority][0].task.seq)) best = queue
     }
     return best?.[priority].shift()
   }

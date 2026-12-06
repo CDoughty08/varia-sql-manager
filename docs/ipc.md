@@ -56,6 +56,8 @@ SSMS display formats, and benchmarks. The code is the reference implementation; 
 - [Error codes and fixed sentences](#error-codes-and-fixed-sentences)
 - [Display formats](#display-formats)
 - [Security](#security)
+- [Windows SSIS host sidecar](#windows-ssis-host-sidecar)
+- [C# script language host sidecar](#c-script-language-host-sidecar)
 - [Testing](#testing)
 - [Benchmarks](#benchmarks)
 
@@ -75,7 +77,7 @@ Renderer (sandboxed)                          Main                              
 
 - **Unary methods** use `ipcRenderer.invoke('varia:request')`: `trusted()`, strict zod (`requestSchemas`), and `ApiResult`
   results with an error `code`.
-- **Connect context.** `connections.connect` and `.databases` take an optional fourth argument, a strict `ConnectContext`:
+- **Connect context.** `connections.connect`, `.databases` and `.changePassword` take an optional fourth argument, a strict `ConnectContext`:
   history `profileId`, `remember`, `requestId` (for Stop), optional durable `targetId`, `setsEnvironment`, the target's
   `expectedPrincipal` and exact opaque `credential` revision, `credentialIntent` (`preserve` or `update-credentials`) and
   `credentialPolicy` (`preserve`, `remember` or `forget`). Any other method with a context fails `Invalid request.`.
@@ -85,9 +87,11 @@ Renderer (sandboxed)                          Main                              
   - Main returns `ConnectionInfo.authentication` only from the actual server login, validates the expected account
     before saving anything, and disposes a mismatched handle.
   - An injected saved-binding login refusal carries `credentialRejected: true`; successful forgetting adds
-    `passwordForgotten: true`. SQL 18456 states 2, 5 and 8 are credential rejection; ambiguous state 1 suppresses queued
-    replays but keeps ciphertext. Grant failures and unavailable databases neither suppress other targets nor erase
-    secrets. Entra rejection is AADSTS50126 or 7000215 only.
+    `passwordForgotten: true`. SQL 18456 persists a nonsecret `rejected` flag on that saved-password revision in
+    `mssql-saved-passwords.json` (keeping its ciphertext intact) and suppresses startup auto-reconnect replays across
+    restarts until fresh typed sign-in proof or a password update clears it; Connect shows a notice when opening a
+    profile whose saved credential is rejected. Grant failures and unavailable databases neither suppress other targets
+    nor mark or erase secrets. Entra rejection is AADSTS50126 or 7000215 only and erases the saved secret.
   - Main's bounded `ConnectionAuthenticationGuard` keeps nonsecret authentication pins independently of checkpoint
     acknowledgement. Disk restore seeds them; hot-exit/reload snapshots project options, principal and credential
     references from the pins, so a forged snapshot cannot redirect an established target. The reuse owner calls
@@ -167,7 +171,7 @@ an array is an error. The C# writer produces identical bytes (`tests/fixtures/ip
 
 The backend transcodes REQUEST params to a `JsonElement` and results from System.Text.Json output (`JsonBridge`), so STJ
 records with `UnmappedMemberHandling.Disallow` still reject unknown members; JSON integers beyond ±(2⁵³ − 1) become
-float64. **Sensitive requests** (`connections.connect`, `.databases`, `.preview`, `ssis.execute` with Create Catalog's
+float64. **Sensitive requests** (`connections.connect`, `.databases`, `.changePassword`, `.preview`, `ssis.execute` with Create Catalog's
 encryption password, `actions.execute` whose `secrets` carries New Login's password; `actions.script` refuses `secrets`
 in main and the backend) are encoded into buffers zeroed after use on both sides (the source strings cannot be zeroed).
 Main zeroes methods whose `methodPolicies` entry is `sensitive`, the backend those in `SqlService.SensitiveMethods`
@@ -224,6 +228,7 @@ backend schedules it:
 | `actions` | At once, under the action service's gates: execute 1 per Varia connection, 2 in all; long actions (restore, backup) a separate long gate, also 1 and 2; each waited for at most 30 s, then `BUSY`. `activity.kill` has its own gates (1 and 2, waited for at most 5 s, then `BUSY`), so it never queues behind a DROP waiting on the session it kills. A DROP waiting on a lock never holds a metadata slot. |
 | `live` | No slot. A subscription samples on its own task; its statements and unary `live` methods (`activity.details`, via `LiveService.RunGatedAsync`) run under the live gates (2 per connection, 8 in all, waited for at most the statement's budget, Details' 10 s, then `BUSY`; an unconnected id is `NOT_CONNECTED`). |
 | `ssis` | At once, under the SSIS gates (reads 2 per connection and 4 in all, writes 1 and 2, waited for at most 30 s, then `BUSY`). |
+| `ssisStudio` | At once, for local SSIS Studio solution/project authoring RPCs (`SsisStudioDispatcher`); never competes with SQL Server `metadata`, `explorer`, or `ssis` catalog slots. |
 
 In the table, "budget N s" means the backend stops its own work after N s and answers an `error: TIMEOUT` value inside
 the header deadline. Two rows differ: `plans.estimate`'s 30 s bounds the whole acquisition (connection and
@@ -236,6 +241,7 @@ noted where it matters.
 | `system.health` | invoke | unary | control | 10 s |
 | `connections.connect` | invoke; Stop via `cancelConnectionRequests` | unary | metadata | SQL Server: (connect timeout, default 15) + 30 s, + 180 s for Entra MFA's browser sign-in; 0 means none. BigQuery: 45 s (15 s non-interactive). Sensitive. Takes either engine's options. A failed open carries error `details`. |
 | `connections.databases` | invoke; `cancelConnectionRequests` | unary | metadata | 45 s, + 180 s for Entra MFA. Sensitive. Failed open carries `details`. BigQuery: the project's datasets with `location?` ([BigQuery](bigquery.md#datasets)); main adds `credential`. |
+| `connections.changePassword` | invoke; Stop via `cancelConnectionRequests` | unary | metadata | SQL Server only: (connect timeout, default 15) + 30 s. Sensitive. Runs `SqlConnection.ChangePassword` for SQL authentication (`options`, `newPassword` 1 – 128 chars), updating the remembered password when `remember` is requested, and answers `{ changed: true }`. Failed calls carry error `details`. |
 | `connections.discover` | invoke | unary | metadata | 45 s |
 | `connections.preview` | invoke | unary | metadata | 10 s. Sensitive. |
 | `connections.disconnect` | invoke | unary | control | 30 s; answered locally `{ disconnected: false }` for a lost connection or failed backend. A BigQuery handle ends its idle sessions and answers `failedAborts?` ([Re-attaching to jobs](bigquery.md#re-attaching-to-jobs)) |
@@ -258,7 +264,7 @@ noted where it matters.
 | `plans.parse` | invoke | unary | metadata | 15 s; parses Showplan only, no SQL connection. Main compresses raw XML before the 4 MiB request bound ([Execution plan viewer](#execution-plan-viewer)) |
 | `plans.estimate` | invoke | unary | query | 35 s; 30 s acquisition budget (connection and compilation; a full gate of 2 answers `BUSY` at once); `mode: isolated \| session` (default isolated), two acquisitions, 64 documents / 2,097,152 XML characters in total; cancelled by `query.cancel(requestId)`; no query events or summary fields ([estimated plans](execution-plans.md#estimated-plans)) |
 | `query.execute` | invoke, events on the port | unary with EVENTs | query | none; backstop `timeoutSeconds + 30` s |
-| `query.executeMulti` | invoke, events on the port | unary with EVENTs | query | none; backstop `timeoutSeconds + 60` s (`transaction` mode defaults `timeoutSeconds: 0` to a 300 s safety timeout). Runs one SQL script across 1 – 32 homogeneous targets (`transaction` / `fireAndForget`) or paired `{ sqlserver, bigquery }` scripts (`crossEngineReadOnly`) |
+| `query.executeMulti` | invoke, events on the port | unary with EVENTs | query | none; backstop `waves × timeoutSeconds + margin` s (0 when `timeoutSeconds` is 0; clamped to `2^31 - 1` ms), where `margin` is 120 s in `transaction` mode (covering 30 s pre-flight, 30 s prepare, 30 s commit, and 30 s guard) and 60 s otherwise, and `waves` is `targets.length` for `sequential`, `1` for `transaction` (all targets run in parallel, bounded by the 64-ephemeral-connection cap), and `ceil(targets.length / 8)` otherwise (`transaction` mode defaults `timeoutSeconds: 0` to a 300 s per-target safety timeout, and pre-flight has its own bounded 30 s timeout, capped by `timeoutSeconds` when shorter). Runs one SQL script across 1 – 32 homogeneous targets (`transaction` / `fireAndForget`) or paired `{ sqlserver, bigquery }` scripts (`crossEngineReadOnly`) |
 | `query.cancel` | invoke | unary | control | 10 s. `detach: true` (BigQuery) leaves the job running: the request answers status `detached` and the job holds the tab's session; SQL Server refuses it with `UNSUPPORTED_PROVIDER` |
 | `query.attach` | invoke, events on the port | unary with EVENTs | query | none; BigQuery only. Re-attaches a tab to a job by reference ([Re-attaching to jobs](bigquery.md#re-attaching-to-jobs)); events, summary, session map and stamping as `query.execute`'s; Stop is `query.cancel` |
 | `results.remoteQuery` | invoke, events on the port | unary with EVENTs | query | none; BigQuery only; Stop is `query.cancel` ([Remote results](#remote-results)) |
@@ -306,6 +312,73 @@ noted where it matters.
 | `ssis.execution` | invoke; `cancelSsis` | unary | ssis | 45 s, budget 40 s (lock wait ≤ 5 s: `BLOCKED`) |
 | `ssis.packageRuns` | invoke; `cancelSsis` | unary | ssis | 45 s, budget 40 s (lock wait ≤ 5 s: `BLOCKED`) |
 | `ssis.catalogSetup` | invoke; `cancelSsis` | unary | ssis | 45 s, budget 40 s (lock timeout 10 s: `BLOCKED`) |
+| `ssisStudio.openSolution` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Opens a `.sln`/`.slnx` file using main-resolved canonical paths; returns session handle & project descriptors (`SsisPathGuard` defense-in-depth). |
+| `ssisStudio.openProject` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Loads a `.dtproj` (`.params`, `.conmgr`, `.dtsx`, externalized scripts, `.varia/` sidecars); locked encrypted projects return `locked: true` without failing. |
+| `ssisStudio.createProject` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s, sensitive. Scaffolds a new Clean-Git `.dtproj` (and optional `.sln`) inside a main-picked folder; encrypts password-protected projects when an initial password is provided. |
+| `ssisStudio.closeSolution` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 10 s. Closes the active solution session and scrubs all in-memory project passwords and secret slots. |
+| `ssisStudio.loadProject` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Reloads an unloaded `.dtproj` into the active solution session. |
+| `ssisStudio.unloadProject` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 10 s. Unloads a project and scrubs its in-memory password & secret slots. |
+| `ssisStudio.unlockProject` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Sensitive. Decrypts a password-protected project with a password supplied by main (`safeStorage` vault or prompt); request frame zeroed on both sides. |
+| `ssisStudio.openStandalonePackage` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Opens a single `.dtsx` package without a `.sln`/`.dtproj`. |
+| `ssisStudio.setSecret` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 10 s. Sensitive. Write-only secret-slot setter for sensitive parameter / connection-password / variable values; request frame zeroed on both sides. |
+| `ssisStudio.scripts.inspect` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Inspects Control Flow Script Tasks and Data Flow Script Components in a package alongside `.varia/*.varia.json` `sourcePath` bindings. |
+| `ssisStudio.scripts.extract` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Extracts a Script Task or Script Component into its `SsisPathGuard`-validated solution-relative `sourcePath` folder with generated `*.g.cs` wrappers and `varia.script.json`. |
+| `ssisStudio.scripts.stageTierA` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Purely stages an ephemeral Tier A (`net472`) build directory (`NuGet.config`, hardened `.csproj`s, embedded-resource `AssemblyResolve` bootstrapper, validated solution-local shared C# libraries); never spawns `dotnet` or MSBuild. |
+| `ssisStudio.scripts.finalizeTierA` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Inspects Tier A build outputs purely via `PEReader` (flagging native/mixed-mode DLL warnings) and optionally injects the compiled binary via `ScriptTaskProjectCodec` / `ScriptComponentCodec`. |
+| `ssisStudio.scripts.stageTierB` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Purely stages an ephemeral Tier B (`.NET 11` Script Proxy) build directory with offline `resources/ssis-sdk` `NuGet.config`, hardened worker `.csproj` (defaulting to `<VariaScriptSdkTargetFramework>` = `net11.0` from `backend/Directory.Build.props`), validated shared libraries, and thin `net472` `ScriptMain.g.cs` / `ComponentProxy.g.cs` shim glue; never spawns `dotnet` or MSBuild. |
+| `ssisStudio.scripts.finalizeTierB` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Inspects compiled Tier B worker and optional thin shim assemblies purely via `PEReader` and returns the worker SHA-256 digest and companion file count. |
+| `ssisStudio.scripts.discoverRefs` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Discovers SSIS `15.0`/`16.0`/`17.0` reference assemblies (configured ref-stub dir, local cache, or Windows GAC/SQL) and optionally extracts metadata-only ref stubs into local cache. |
+| `ssisStudio.scripts.indexShared` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Scans loaded projects' `.varia/*.varia.json` sidecars and `shared-scripts/` / `scripts/_shared/` folders (strictly contained via `SsisPathGuard`) to compute cross-package and cross-project usage counts ("Used by N packages across M projects") and declared binding contracts. |
+| `ssisStudio.scripts.scanContract` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Statically scans `varia.script.json` and portable `.cs` files (`[SsisInput]`, `[SsisOutput]`, `[InputColumn]`, `[OutputColumn]`) without Roslyn, correlating per-package `.varia.json` bindings and available variables/columns. |
+| `ssisStudio.scripts.updateBindings` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Atomically updates per-package `VariableBindings`, `InputColumnBindings`, and `OutputColumnBindings` in `.varia/<Package>.dtsx.varia.json` without mutating shared script sources or `varia.script.json`. |
+| `ssisStudio.scripts.detach` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Copies a linked shared script into a collision-safe package-local folder (`scripts/<Package>/<Task>/`) with a fresh `VSTAProjectName`, local `varia.script.json` (`isShared: false`), and local `*.g.cs` wrappers, clearing `IsLinked` on only that package. |
+| `ssisStudio.getProjectParams` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 15 s. Reads `Project.params` and `.dtproj` protection level; **never** returns decrypted `SSIS:Sensitive="1"` values (`{ hasValue, sensitive: true, value: null }` only). |
+| `ssisStudio.saveProjectParams` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 15 s. Saves `Project.params` (and optional `.dtproj` protection level), preserving unchanged secrets in backend memory and consuming write-only edits from `ssisStudio.setSecret` (refuses non-null `value` on sensitive items). |
+| `ssisStudio.getPackageVariables` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 15 s. Reads scoped package variables (Package, Container, Data Flow, Event Handler), read-only `System::` metadata, redacted parameter refs, and live evaluated previews. |
+| `ssisStudio.savePackageVariables` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 15 s. Persists scoped package variables canonically in `.dtsx`, refusing `System::` writes and sensitive plaintext payloads. |
+| `ssisStudio.evaluateExpression` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 10 s. Lexes, parses, type-checks, and evaluates an SSIS expression (`Varia.Ssis.Core.Expressions`) with optional temporary test overrides, token spans, and diagnostics; sensitive items without overrides are masked. |
+| `ssisStudio.listConnections` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Lists project `.conmgr` and package `<DTS:ConnectionManagers>` with scrubbed connection strings, `hasPassword` flags only, and `PropertyExpression` metadata. |
+| `ssisStudio.saveConnection` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Saves a project `.conmgr` or package connection manager, merging any staged `connectionPassword` write-only secret slot in backend memory under the project's `ProtectionLevel`. |
+| `ssisStudio.deleteConnection` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Deletes a project `.conmgr` or package connection manager and scrubs its session secret slot. |
+| `ssisStudio.moveConnectionScope` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Promotes a package connection manager to project `.conmgr` scope or demotes a project `.conmgr` into a package while preserving backend-held credentials. |
+| `ssisStudio.testConnection` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 45 s. Workspace-Trust-gated (`trusted: true` required in main & backend); SQL Server only when `connectionId` is supplied (`Providers.cs`); tests SQL Server cross-platform via `Microsoft.Data.SqlClient` with credential-scrubbed diagnostics and signals non-SQL providers for Windows `Varia.SsisHost`. |
+| `ssisStudio.loadPackageGraph` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Parses Control Flow executables, nested containers, precedence constraints, event handlers, and `.varia/<Package>.dtsx.varia.json` geometry (seeding once from `<DTS:DesignTimeProperties>` without writing). |
+| `ssisStudio.savePackageGraph` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Merges logical Control Flow & Event Handler mutations into canonical deterministic `.dtsx` XML preserving unknown `<DTS:ObjectData>`, variables, and pipelines (re-encrypting password-protected packages), and optionally updates `.varia.json`. |
+| `ssisStudio.savePackageLayout` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 15 s. Clean-Git geometry-only save writing strictly to `.varia/<Package>.dtsx.varia.json` (positions, sizes, pan/zoom, collapsed container state) without touching `.dtsx`. |
+| `ssisStudio.readPackageXml` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s, sensitive response (wire frame zeroed after writing/decoding). Reads decrypted logical package XML in memory for Windows WinForms `IDtsTaskUI`/`IDtsComponentUI` editing; fails closed on `UserKey` (DPAPI) and locked password-protected packages. |
+| `ssisStudio.applyPackageXml` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s, sensitive. Re-parses modified XML returned in memory from `Varia.SsisHost` (plain or gzip+base64 with 32 MiB cap) through `Varia.Ssis.Core`, writes canonical `.dtsx` preserving Clean Git Mode, and fails closed on `UserKey` or password encryption downgrades. |
+| `ssisStudio.loadDataFlow` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Loads a Data Flow task's pipeline components, paths, full upstream/downstream Column Lineage traces, broken-lineage & cycle diagnostics, and `.varia.json` `dataFlows` geometry. Pure read-only; never auto-runs metadata refresh. |
+| `ssisStudio.saveDataFlow` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Merges logical Data Flow component/path mutations into canonical deterministic `.dtsx` XML preserving unknown `<component>` properties and sibling Control Flow/Event Handlers, and optionally updates `.varia.json` `dataFlows` preserving `controlFlow`/`eventHandlers`/`scripts`. |
+| `ssisStudio.refreshMetadata` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 45 s. Explicitly user-triggered & Workspace-Trust-gated (`trusted: true` required in main & backend); SQL Server only when `connectionId` is supplied (`Providers.cs`); runs constant parameterized `sp_describe_first_result_set` or `SsisPathGuard`-validated Flat File column inference cross-platform, or applies in-memory `Varia.SsisHost` `ReinitializeMetaData` columns on Windows; fails closed on `UserKey` / locked packages. |
+| `ssisStudio.planSchemaPropagation` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Pure in-memory downstream `lineageId` schema propagation planner (never writes to disk); merges unsaved renderer Data Flow components/paths over the package DOM and computes per-hop safe, warning (opt-in), and breaking changes across Pass-Through, Union All, Merge Join, Aggregate/Pivot/Unpivot, Data Conversion, Lookup, Script Component, Derived Column, and Destination components with `CYCLE_DETECTED` protection. |
+| `ssisStudio.applySchemaPropagation` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. Pure in-memory downstream schema propagation applier (never writes to disk); applies only user-selected applicable changes (never silently deleting breaking removed columns) onto the merged in-memory Data Flow state and returns the updated `SsisDataFlowGraphDto` + remaining plan so `DataFlowView` pushes a single atomic `DataFlowHistory` Undo/Redo snapshot. |
+| `ssisStudio.buildIspac` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 60 s, sensitive. Workspace-Trust-gated (`trusted: true` required in main & backend); builds deterministic OPC `.ispac` archives (or Package Deployment `.dtsx` + `.dtsConfig` + MSDB export) into `bin/` without dirtying source `.dtsx` files, injecting Tier A/B compiled binaries, enforcing all 6 protection levels (fail-closed `UserKey` DPAPI off-Windows/unavailable), and surfacing Tier B `.NET` runtime / `$Project::ProxyPath` warnings. |
+| `ssisStudio.diffDeploy` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 60 s. SQL Server only (`connectionId`, `Providers.cs`); lists `SSISDB` folders/projects, reports Error `27123` (`WINDOWS_AUTH_REQUIRED`) preflight on SQL-Auth box servers, and computes Pre-Deploy Diff against live `SSISDB` revisions with sensitive values redacted. |
+| `ssisStudio.deployProject` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | none (`deadlineMs: 0`; cancelled via `varia:ssis-studio-cancel`). Workspace-Trust-gated in main & backend; SQL Server only (`connectionId`, `Providers.cs`); enforces Error `27123` Windows Auth preflight on SQL-Auth box servers and streams built `.ispac` via `FileStream` into `SSISDB.catalog.deploy_project` `@project_stream` (tracked as `ssis.deploy` `scope: 'server'` `LongRun`). |
+| `ssisStudio.importProject` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | none (`deadlineMs: 0`; cancelled via `varia:ssis-studio-cancel`), sensitive. Streams `SSISDB.catalog.get_project` via `SqlDataReader` `CommandBehavior.SequentialAccess` direct to disk (Error `27123`-aware, SQL-Server-only `connectionId`) or unpacks a main-picked local `.ispac`, enforcing `SsisPathGuard` Zip-Slip refusal, allowlisted extensions, `.git` refusal, duplicate-entry rejection, and a 256 MiB streaming decompression cap, scaffolding a Clean-Git `.sln`/`.dtproj`/`.varia/` workspace. |
+| `ssisStudio.diagnostics.lintPackage` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s. 100% offline, cross-platform, zero-COM static Best-Practices Linter (`SSIS001`–`SSIS012`), safe in Restricted (Untrusted) Mode; reads optional `.varia/linter.json` via `SsisPathGuard` (`FileInfo.Length <= 32 KiB`, `MaxDepth = 16`), strips secrets before evaluation, and caps output at 2,000 diagnostics. |
+| `ssisStudio.diagnostics.buildValidationProjectStream` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 60 s, `sensitiveResponse: true` (`SqlService.SensitiveResponseMethods`). Builds a pure in-memory `.ispac` via `IspacBuilder.BuildToStream` (`ProtectionLevelOverride: ServerStorage`, unlocked password from `SsisStudioWorkspaceState`, zero writes to `bin/` or source files, fail-closed on locked password projects and DPAPI `<EncryptedData>` via `EnsureNoDpapiPayload`); returns inline base64 when ≤ 10 MiB or a bounded chunked stream handle when > 10 MiB (64 MiB cap). |
+| `ssisStudio.diagnostics.readValidationProjectStreamChunk` | main only (`varia:ssis-studio-*`) | unary | ssisStudio | 30 s, `sensitiveResponse: true` (`SqlService.SensitiveResponseMethods`). Bounded 4 MiB chunked-read sibling for validation project streams > 10 MiB; zeroes and evicts the in-memory stream buffer on final-chunk completion, explicit `abort: true`, TTL expiry, `CancelAll`, or `Dispose`. |
+| `ssisStudio.search.query` | main only (`varia:ssis-studio-search`) | unary | ssisStudio | 30 s. Solution-wide Find in Solution across cached per-session search snapshots (Execute SQL, Data Flow `OpenRowset`/`SqlCommand`/`SqlCommandVariable`, expressions, `Project.params`, variables, connections, components, and externalized `.cs` scripts), enforcing `maxFiles = 2_000`, `maxMatches = 500`, `maxSnippetChars = 240`, `maxPatternChars = 256`, `RegexOptions.NonBacktracking` + `250 ms` timeout, `lockedProjectsSkipped`, and full secret redaction. |
+| `ssisStudio.search.references` | main only (`varia:ssis-studio-find-references`) | unary | ssisStudio | 30 s. Semantic Find All References across the cached per-session search snapshot (variables, `$Project`/`$Package` parameters via `SsisExpressionParser`, connection managers by name/GUID, SQL tables, and components), returning secret-redacted matches that main maps to renderer-safe opaque jump targets. |
+| `ssisStudio.envMatrix.load` | main only (`varia:ssis-studio-env-matrix-load`) | unary | ssisStudio | 45 s. SQL Server only (`connectionId`, `Providers.cs`); loads local `Project.params` and optional package parameters alongside live `SSISDB` `catalog.object_parameters`, `catalog.environment_references`, and `catalog.environment_variables` (constant parameterized RCSI-safe `TOP (@take)` SQL with unconditional `CASE WHEN sensitive = 1 THEN NULL` guards on both tables) across 1..8 selected `(folderName, environmentName)` columns, computing canonical 13-type comparison statuses (`Matched`, `OverrideActive`, `MissingRequired`, `TypeMismatch`, `SensitivityMismatch`, `UnreferencedLocalParam`, `OrphanEnvVariable`). |
+| `ssisStudio.envMatrix.generateSyncScript` | main only (`varia:ssis-studio-env-matrix-generate-sync`) | unary | ssisStudio | 30 s. Generates real-`SSISDB`-compatible T-SQL sync scripts (`QUOTENAME` identifiers only, `N'...'` string proc args, `DECLARE @v_N sql_variant = CAST(...);` before every `EXEC`, `nvarchar(4000)`, dynamic `decimal(p, s)`, refusing `> 4_000`-char strings & `UInt64 > Int64.MaxValue`, emitting `-- TODO` placeholders for sensitive items with zero plaintext secrets). |
+| `ssisStudio.envMatrix.applySync` | main only (`varia:ssis-studio-env-matrix-apply-sync`) | unary | ssisStudio | none (`deadlineMs: 0`; cancelled via `varia:ssis-studio-cancel`), sensitive (`SqlService.SensitiveMethods`). Workspace-Trust-gated in main & backend; SQL Server only (`connectionId`, `Providers.cs`); enforces Error `27123` (`WINDOWS_AUTH_REQUIRED`) preflight on SQL-Auth box servers and runs constant parameterized `[catalog].*` sync procedures tracked as an `ssis.envSync` (`scope: 'server'`) `LongRun`. |
+| `ssisStudio.blueprints.list` | main only (`varia:ssis-studio-blueprints-list`) | unary | ssisStudio | 15 s. Lists solution-contained Control Flow and Data Flow blueprints under `blueprints/<Name>/` via `SsisPathGuard` with bounded pre-read byte caps and `JsonDocumentOptions { MaxDepth = 16 }`. |
+| `ssisStudio.blueprints.get` | main only (`varia:ssis-studio-blueprints-get`) | unary | ssisStudio | 15 s. Loads a blueprint's `blueprint.json` manifest, declared slots, and normalized relative `layout.json` coordinates strictly within `blueprints/<Name>/`. |
+| `ssisStudio.blueprints.save` | main only (`varia:ssis-studio-blueprints-save`) | unary | ssisStudio | 30 s. Exports selected Control Flow executables or Data Flow components to `blueprints/<Name>/` via `BlueprintExporter`, unconditionally stripping plaintext credentials, `Sensitive="1"` values, `<EncryptedData>`, and script binaries. |
+| `ssisStudio.blueprints.instantiate` | main only (`varia:ssis-studio-blueprints-instantiate`) | unary | ssisStudio | 30 s. Deterministically expands a blueprint into pure standard `.dtsx` DOM DTOs (fresh RFC-4122 `{GUID}` `DTSID`s, rewritten `RefId`s incl. nested Event Handlers, dual `ConnectionManagerID`+`ConnectionManagerRefId` binding, integer & Format-8 RefId `lineageId` + `#{...}`/`#<id>` remapping, fresh `VSTAProjectName`, and optional `.varia.json` `VariaBlueprintInstanceRef`) without mutating `.dtsx` on disk so the canvas pushes a single undoable operation. |
+| `ssisStudio.blueprints.delete` | main only (`varia:ssis-studio-blueprints-delete`) | unary | ssisStudio | 15 s. Deletes a blueprint directory strictly contained under `blueprints/<Name>/`, refusing symlinks and reparse points. |
+| `ssisStudio.blueprints.insertSharedScript` | main only (`varia:ssis-studio-blueprints-insert-shared-script`) | unary | ssisStudio | 30 s. Prepares a Solution Library shared script for Control Flow (`scriptTask`) or Data Flow (`scriptComponent`) insertion in `linked` (`shared-scripts/<Name>/`) or `copy` (collision-safe local `scripts/<Package>/<Task>/`) mode with a fresh unique `VSTAProjectName`. |
+| `ssisStudio.blueprints.checkUpdates` | main only (`varia:ssis-studio-blueprints-check-updates`) | unary | ssisStudio | 30 s. Scans open solution packages (or a single package/blueprint filter) for `.varia/<Package>.dtsx.varia.json` `blueprintInstances`, comparing installed version and SHA-256 `contentHash`/`instanceSnapshotHash` against `blueprints/<Name>/` to return `upToDate | updateAvailable | missingBlueprint`, `hasLocalEdits`, preserved `slotBindings`, and any new required slots. |
+| `ssisStudio.blueprints.previewReapply` | main only (`varia:ssis-studio-blueprints-preview-reapply`) | unary | ssisStudio | 30 s. Strictly in-memory (zero disk writes): clones the target package, replaces the blueprint instance's `memberIds` while preserving external precedence constraints, Data Flow paths, `slotBindings`, and `namePrefix`, expands the updated blueprint, and returns an `SsisSemanticDiffEngine` diff preview plus warnings and any unbound new required slots. |
+| `ssisStudio.blueprints.reapply` | main only (`varia:ssis-studio-blueprints-reapply`) | unary | ssisStudio | 30 s. Opt-in confirmed re-apply: validates every path via `SsisPathGuard`, preserves encryption level and external constraints/paths + `slotBindings`, atomically writes the updated `.dtsx` and `.varia/<Package>.dtsx.varia.json` (`blueprintVersion`, `contentHash`, `instanceSnapshotHash`, `memberIds`), and invalidates solution search caches. |
+| `ssisStudio.diff.stageBegin` | main only (`varia:ssis-studio-diff-compare`) | unary | ssisStudio | 15 s. Opens a zero-temp-file in-memory `DiffBlobStageStore` slot linked to `solutionSessionId` (32 MiB per-blob cap, 64 MiB total cap for symmetric `beforeStageId` + `afterStageId` staging). |
+| `ssisStudio.diff.stageChunk` | main only (`varia:ssis-studio-diff-compare`) | unary | ssisStudio | 30 s, sensitive (`SqlService.SensitiveMethods`). Uploads one `<= 2 MiB` Base64 chunk into `DiffBlobStageStore`; zeroes buffers on error, consume, abort, `CloseSession`, and `Dispose`. |
+| `ssisStudio.diff.stageAbort` | main only (`varia:ssis-studio-diff-compare`) | unary | ssisStudio | 10 s. Aborts and zeroes an in-memory staged diff blob in `finally` on staging or compare failure. |
+| `ssisStudio.diff.semantic` | main only (`varia:ssis-studio-diff-compare`) | unary | ssisStudio | 45 s, sensitive (`SqlService.SensitiveMethods`). Runs the 4-layer semantic SSIS diff engine (`.dtsx`/`.dtproj`/`Project.params`/`.conmgr`/`.cs`, `.varia/component-hints.json` `<= 64 KiB` exact/prefix only, symmetric `before`/`after` inline `<= 1.5 MiB` total or staged/workspacePath, `EncryptAllWithPassword` unlock-and-redact or structured `ENCRYPTED_PACKAGE_LOCKED`). |
+| `ssisStudio.perf.listRuns` | main only (`varia:ssis-studio-perf-list-runs`) | unary | ssisStudio | 45 s. SQL Server only (`connectionId`, `Providers.cs`); delegates directly to `SsisService.PackageRunsAsync` to list recent `SSISDB` executions for `(folderName, projectName, packageName)`. |
+| `ssisStudio.perf.loadRun` | main only (`varia:ssis-studio-perf-load-run`) | unary | ssisStudio | 45 s. SQL Server only (`connectionId`, `Providers.cs`); delegates directly to `SsisService.ExecutionAsync`, matches `executable_statistics`, `execution_data_statistics`, and `usualDurations` baselines onto the open package's Control Flow & Data Flow nodes, and computes critical-path spans (`<= 2,000`), peak parallelism, heat intensities, and baseline regression deltas. |
 | `activity.details` | invoke; `cancelActivity` (closing Details) | unary | live (live gates) | 15 s, budget 10 s |
 | `activity.kill` | invoke | unary | actions (own gates) | 30 s, budget 25 s, answered with the outcomes of the sessions tried. Never re-sent |
 | `agent.profile` | invoke | unary: one login's SQL Server Agent facts ([SQL Server Agent](sql-server-agent.md)); SQL Server only | explorer, on its own slot per connection (never behind the tree's paging) | 15 s, budget 10 s from when it has the slot (`agentLimits.profileMs`). Main checks the answer (`agentProfileResultSchema`) |
@@ -340,9 +413,11 @@ Notes:
    read (`SettingsStore.onDidLoad`). A failed request is not re-sent: a value set while it was in flight, the generation's
    recovery from unresponsive, the next change or the next launch sends a new one.
 
-4. `explorer.indexStore.configure { mode, folder, limitMiB, key? }`: how the saved Search Objects index stands
-   (docs/object-search.md, Saved index). `mode` is `encrypted`, `clearText`, `disabled` or `noKeyStore`; `folder` is a
-   full path of at most 2,048 characters whose last part is `SearchIndex`; `limitMiB` is 64 to 262,144; `key` is 32
+4. `explorer.indexStore.configure { mode, folder, limitMiB, key?, keyReset?, legacyFolder? }`: how the saved Search Objects index stands
+   (docs/object-search.md, Saved index). `mode` is `encrypted`, `clearText`, `disabled` or `noKeyStore`; `folder` (and
+   optional `legacyFolder`, when the default store moved from `userData/SearchIndex` to the OS cache root so the backend
+   can clean up an unlocked legacy store under `IndexDbLock`) is a full path of at most 2,048 characters whose last part
+   is `SearchIndex`; `limitMiB` is 64 to 262,144; `key` is 32
    bytes in base64 (44 characters), present exactly when the mode is `encrypted` (the files' key) or `clearText` (a
    value that only names files). Anything else is `INVALID_PARAMS`, checked in zod (`indexStoreConfigureSchema`) and in
    C# (`IndexStore.Configure`). It answers the store's status `{ mode, files, bytes, limitBytes, keyReset?, pagesBytes?, fileBytes? }`, where `mode` may
@@ -839,7 +914,7 @@ demand, within the strict CSP; a virtualized DOM outline serves keyboard, screen
 ## Query execution
 
 `query.execute` takes `{ connectionId, sessionId, database?, dataset?, sql, queryId, maxRows, timeoutSeconds, startLine?,
-startColumn?, maxResultSets?, stopOnError?, includeActualPlan?, discardResults?, maximumBytesBilled?, prices?, preview?, residence?,
+startColumn?, maxResultSets?, maxTextChars?, maxDocumentChars?, maxBinaryBytes?, stopOnError?, includeActualPlan?, discardResults?, maximumBytesBilled?, prices?, preview?, residence?,
 windowCacheMiB? }`.
 `startColumn` (1 to 1,000,000) is a selection's first column, which BigQuery's `[line:column]` error positions add on the
 selection's first line. `database` is required for SQL Server; `dataset` (≤ 1,024 characters) is a BigQuery query's
@@ -1372,10 +1447,10 @@ statistics and the row-size bar use these; nothing re-reads SQL Server.
 ## Messages
 
 The summary's `messages` and the `messages` events carry `MessageEntry { text, kind: 'info' | 'print' | 'server' |
-'error', line?, targetKey?, dialect? }` (`line`: the absolute script line of an error in a submitted batch; `targetKey` and `dialect`: optional attribution on multi-server runs) in order, under the caps (1,000 entries, 1,000,000 characters); the summary is authoritative. Past the caps,
+'error', line?, targetKey?, dialect? }` (`line`: the absolute script line of an error in a submitted batch; `targetKey` and `dialect`: optional attribution on multi-server runs) in order, under the caps (20,000 entries, 4,000,000 characters, 1,000,000 characters per entry, and 4 MiB estimated wire bytes); the summary is authoritative. Past the caps,
 "Messages were truncated by the display limit; …" marks the cut, and up to 20 more error entries (each ≤ 16,384
 characters) are kept, so the error, cancel or timeout that stopped a script still shows. An event carries at most 1,000
-entries; a summary at most 1,028 (stored entries, late errors, up to 8 notes). A summary with an `error` but no error
+entries (under `eventBody`, 256 KiB); a summary at most 20,028 (stored entries, late errors, up to 8 notes). A summary with an `error` but no error
 entry gets one added by the renderer.
 
 - **Print:** PRINT (message number 0) and RAISERROR severity 0 – 10 (number 50000 or a user message above it). Shown like
@@ -2564,13 +2639,13 @@ Error details carry only a kind, an offset and a code: never bytes, SQL or serve
 | Control decoding | depth 16; 4,096 map entries; 1,048,576 array items; 128-byte keys; integers within ±(2⁵³ − 1) | both |
 | Page | 1 – 4,096 rows and columns; sealed at 256 KiB or 4,096 rows; first page at 64 rows or 20 ms; idle seal 200 ms | backend; checked by the worker |
 | Encoded row | 8 MiB; later cells become truncated prefixes | backend |
-| Stored cells | text 65,535 characters; xml, json and showplan 2,097,152; vector 65,535; binary and CLR types 32,766 bytes | backend |
+| Stored cells | text 65,535 characters (configurable 1 – 2,097,152 via `maxTextChars`); xml and json 2,097,152 (configurable 1 – 4,194,304 via `maxDocumentChars`; showplan keeps at least 2,097,152); vector follows `maxTextChars` (default 65,535); binary and CLR types 32,766 bytes (configurable 1 – 4,194,304 via `maxBinaryBytes`) — all strictly below the 8 MiB row limit | zod and backend |
 | Result sets kept per query | 1 – 1,000 (default 10) | zod and backend |
 | Rows stored per query | 0 – 2,147,483,647 (0 = budget only) | zod and backend |
 | Result budget | `clamp(available memory / 4, 256 MiB, 16 GiB)`, or the Options limit up to three quarters of memory; 50 % per query; none under high system memory load | backend |
-| Messages | 1,000 entries / 1,000,000 characters, then up to 20 more errors; error text 16,384 characters | backend |
+| Messages | 20,000 entries / 4,000,000 characters / 4 MiB estimated wire bytes (1,000,000 characters per entry; 1,000 entries per streaming event), then up to 20 more errors; error text 16,384 characters | backend |
 | Descriptors per summary | 8 MiB (bounded per set by names, types and 120 bytes per column) | backend |
-| FOR XML / FOR JSON value | 2,097,152 characters, the rest marks it truncated | backend |
+| FOR XML / FOR JSON value | `maxDocumentChars` (default 2,097,152; 1 – 4,194,304 characters), the rest marks it truncated | zod and backend |
 | Row sizes a request | `results.rowBytes`: 1 – 16,384 rows (`rowSizes.maxRows`) | zod and backend |
 | Shown results a set names | `results.visibility`: 0 – 4,096 distinct ids (`limits.visibility.maxResults`, `ResultVisibility.MaxResults`), `seq` 1 – 2^31 − 1, `source` a UUID | zod and backend |
 | Row identities | `results.rowIds` 1 – 16,384 rows; `results.findRows` 1 – 10,000 ids, 100,000 matches (`limits.identity`); 8 bytes a row (plus a set of the first 32,768 rows) while identifying, 8 kept, under the query budget | zod and backend |
@@ -2678,7 +2753,7 @@ terminal for live probes. Display login text is never identity proof.
 
 | Origin | Codes |
 | --- | --- |
-| Backend | `INVALID_REQUEST`, `INVALID_PARAMS`, `METHOD_NOT_FOUND`, `BUSY`, `CANCELLED`, `TIMEOUT`, `SQL_ERROR`, `SMO_ERROR`, `BACKEND_ERROR`, `NOT_CONNECTED`, `NOT_FOUND`, `DUPLICATE_QUERY`, `DUPLICATE_REQUEST`, `SESSION_BUSY`, `SESSION_LOST`, `SESSION_CLOSED`, `SESSION_TARGET`, `SESSION_LIMIT`, `AUTH_UNSUPPORTED`, `AUTH_KERBEROS`, `AUTH_ENTRA`, `AUTH_IDENTITY`, `AUTH_EXPIRED`, `AUTH_KEY_FILE`, `API_DISABLED`, `BILLING_DISABLED`, `QUOTA`, `LEGACY_SQL`, `PERMISSION_DENIED`, `LOCATION_MISMATCH`, `RESULT_TOO_LARGE`, `COST_CAP`, `ROW_ACCESS`, `JOB_RUNNING`, `JOB_FINISHED` (BigQuery; [Error codes](#error-codes-and-fixed-sentences)), `REMOTE_RESULT`, `REMOTE_EXPIRED` (windowed BigQuery results; [Remote results](#remote-results)), `UNSUPPORTED_PROVIDER` (a method for another engine's connection; [Providers](#providers)), `INVALID_SCRIPT`, `READ_ONLY_VIOLATION` (a cross-engine SELECT run refused a non-read-only statement), `TOO_LARGE`, `RESPONSE_TOO_LARGE`, `RESULT_NOT_FOUND`, `RESULT_RELEASED`, `VIEW_NOT_FOUND`, `IDENTITY_NOT_FOUND`, `EXPORT_FAILED` (message: one token), `RESULT_OPEN`, `BUDGET_STOPPED` (a pivot or diff of a query that stopped storing; [Pivots](#pivots)), `DIFF_KEY_TRUNCATED` (a `results.diff` key column holds a truncated value; [Result diffs](#result-diffs)), `DIFF_ROWS_TOO_LARGE` (an All rows `results.diff` whose stored rows do not fit; [Result diffs](#result-diffs)), `NOT_READY` (`explorer.indexStore.clear` before the store is configured, or while another process holds it) |
+| Backend | `INVALID_REQUEST`, `INVALID_PARAMS`, `METHOD_NOT_FOUND`, `BUSY`, `CANCELLED`, `TIMEOUT`, `SQL_ERROR`, `SMO_ERROR`, `BACKEND_ERROR`, `NOT_CONNECTED`, `NOT_FOUND`, `ALREADY_EXISTS`, `NOT_IMPLEMENTED`, `DUPLICATE_QUERY`, `DUPLICATE_REQUEST`, `SESSION_BUSY`, `SESSION_LOST`, `SESSION_CLOSED`, `SESSION_TARGET`, `SESSION_LIMIT`, `AUTH_UNSUPPORTED`, `AUTH_KERBEROS`, `AUTH_ENTRA`, `AUTH_IDENTITY`, `AUTH_EXPIRED`, `AUTH_KEY_FILE`, `API_DISABLED`, `BILLING_DISABLED`, `QUOTA`, `LEGACY_SQL`, `PERMISSION_DENIED`, `LOCATION_MISMATCH`, `RESULT_TOO_LARGE`, `COST_CAP`, `ROW_ACCESS`, `JOB_RUNNING`, `JOB_FINISHED` (BigQuery; [Error codes](#error-codes-and-fixed-sentences)), `REMOTE_RESULT`, `REMOTE_EXPIRED` (windowed BigQuery results; [Remote results](#remote-results)), `UNSUPPORTED_PROVIDER` (a method for another engine's connection; [Providers](#providers)), `INVALID_SCRIPT`, `READ_ONLY_VIOLATION` (a cross-engine SELECT run refused a non-read-only statement), `TOO_LARGE`, `RESPONSE_TOO_LARGE`, `RESULT_NOT_FOUND`, `RESULT_RELEASED`, `VIEW_NOT_FOUND`, `IDENTITY_NOT_FOUND`, `EXPORT_FAILED` (message: one token), `RESULT_OPEN`, `BUDGET_STOPPED` (a pivot or diff of a query that stopped storing; [Pivots](#pivots)), `DIFF_KEY_TRUNCATED` (a `results.diff` key column holds a truncated value; [Result diffs](#result-diffs)), `DIFF_ROWS_TOO_LARGE` (an All rows `results.diff` whose stored rows do not fit; [Result diffs](#result-diffs)), `NOT_READY` (`explorer.indexStore.clear` before the store is configured, or while another process holds it), `SSIS_PATH_VIOLATION`, `SSIS_INVALID_PASSWORD`, `SSIS_UNTRUSTED_WORKSPACE`, `SSIS_XML_SECURITY_VIOLATION`, `SSIS_XML_DEPTH_EXCEEDED`, `SSIS_XML_TOO_LARGE`, `SSIS_INVALID_XML`, `SSIS_INVALID_FORMAT`, `SSIS_UNSUPPORTED_PROTECTION_LEVEL`, `SSIS_INVALID_ENCRYPTED_PAYLOAD`, `SSIS_UNSUPPORTED_ALGORITHM`, `SSIS_INVALID_SALT`, `SSIS_INVALID_IV`, `SSIS_LOCKED_PROJECT`, `SSIS_ARCHIVE_TOO_LARGE`, `SSIS_ARCHIVE_DUPLICATE_ENTRY`, `SSIS_ARCHIVE_DISALLOWED_ENTRY`, `NOT_SUPPORTED`, `WINDOWS_AUTH_REQUIRED` (SSIS Studio local workspace, path guard, XML parser, password protection, `.ispac` archive validation, and SSISDB deploy/import preflight) |
 | GOAWAY | `PROTOCOL_ERROR`, `PROTOCOL_UNSUPPORTED`, `BACKEND_CRASH` |
 | Main | `BACKEND_LOST`, `BACKEND_UNAVAILABLE`, `CONNECTION_LOST`, `SESSION_LOST` (`query.session.state` of an ended generation or with no backend), `RESULT_UNAVAILABLE`, `TOO_MANY_REQUESTS`, `STREAM_PROTOCOL`, `PORT_CLOSED`, `TIMEOUT`, `CANCELLED` and `DUPLICATE_REQUEST` (Object Explorer loads, scripting, object actions and SSIS requests), `JOB_BUSY`, `TOO_LARGE` and `INVALID_REQUEST` (results jobs), `STALE` (a shortcuts save based on an older revision), `UNSUPPORTED_PROVIDER` (refused before sending), `DUPLICATE_REQUEST` and `NOT_FOUND` (live streams of the results port); an unknown backend code becomes `BACKEND_ERROR` |
 | Renderer | `PAGE_INVALID`, `RESULT_DECODER_FAILED` |
@@ -2855,6 +2930,65 @@ and reports that block skipped.
   media asks, without the setting).
   `VARIA_IPC_TRACE=1` (unpackaged only) logs each frame's kind, id and length to stderr, never a body.
 
+## Windows SSIS host sidecar
+
+`Varia.SsisHost` (`backend/Varia.SsisHost/`, `.NET Framework 4.8` x64 in `Varia.SsisHost.slnx`) is an isolated, Windows-only Protocol v2 sidecar supervised by `SsisHostSupervisor` (`src/main/ssis-host/`). It stays completely separate from `Varia.Backend`:
+
+- **Dedicated method table (`src/shared/ssis-host/methods.ts`).** `Varia.SsisHost` methods never appear in `Varia.Backend`'s `src/shared/ipc/methods.ts`, `requestSchemas`, or `portRequestSchema` (`tests/validation.test.ts` enforces this).
+- **Standby lifecycle & non-Windows degradation.** `SsisHostSupervisor` starts in `standby` (0 MB, no process spawned) until a Windows SSIS Studio operation requests it. On Linux and macOS, `probe()` returns `{ supported: false, reason: 'windows-only' }` without spawning and other sidecar RPCs fail with `UNSUPPORTED_PLATFORM`. Crashes are isolated to `Varia.SsisHost` (never disturbing `Varia.Backend` or live SQL connections), requests are generation-fenced and never re-sent, and `will-quit` stops `SsisHostSupervisor` unconditionally (even when `backendStopped || !backend`) before `Varia.Updater` swaps files.
+- **Non-STA protocol I/O isolation.** `Varia.SsisHost` runs its Protocol v2 reader, writer and `PING`/`PONG` heartbeat on dedicated MTA background threads, strictly isolated from its `[STAThread]` WinForms `StaDispatcher` pump so modal COM/WinForms dialogs never trip the heartbeat watchdog.
+- **Zero compile-time `Microsoft.SqlServer.*` references.** `Varia.SsisHost` probes and loads installed SQL Server 2019/2022/2025 `ManagedDTS` (`15.0`/`16.0`/`17.0`) assemblies at runtime via `Assembly.Load` and emits interface proxies dynamically via `System.Reflection.Emit.TypeBuilder`.
+- **Methods and `SensitiveMethods` zeroing.** `ssisHostSensitiveMethods` (`ssisHost.stage.chunk`, `ssisHost.dpapi.protect`, `ssisHost.dpapi.unprotect`, `ssisHost.connection.test`, `ssisHost.winforms.open`, `ssisHost.metadata.refresh`, `ssisHost.exec.run`, `ssisHost.exec.validate`) equals `SsisHostDispatcher.SensitiveMethods`: main zeroes encoded request frames after writing, `Varia.SsisHost` zeroes raw request buffers after decoding (and zeroes `ssisHost.dpapi.unprotect` and `ssisHost.winforms.open` response frames after writing).
+
+| Method | Deadline | Sensitive | Notes |
+| --- | --- | --- | --- |
+| `ssisHost.probe` | 10 s | no | Reports `supported`, `arch`, `runtime`, `dpapiAvailable`, `staReady`, and `15.0`/`16.0`/`17.0` `ManagedDTS` installation status |
+| `ssisHost.stage.begin` | 10 s | no | Reserves an in-memory snapshot slot (`package` or `project`, 256 MiB global cap across all active/committed stages, max 8 concurrent stages, max 512 chunks) |
+| `ssisHost.stage.chunk` | 30 s | yes | Uploads one base64 chunk (≤ 2 MiB decoded); transient buffers zeroed |
+| `ssisHost.stage.commit` | 15 s | no | Assembles chunks in memory, verifies optional SHA-256 digest in fixed time, zeroes chunk buffers; committed buffer zeroed on abort or dispose |
+| `ssisHost.stage.abort` | 10 s | no | Releases a staged snapshot and immediately zeroes all allocated buffers |
+| `ssisHost.dpapi.protect` | 10 s | yes | Windows DPAPI `CurrentUser` (`UserKey`) protect (≤ 1 MiB plaintext, ≤ 1 KiB optional entropy); transient buffers zeroed |
+| `ssisHost.dpapi.unprotect` | 10 s | yes | Windows DPAPI `CurrentUser` (`UserKey`) unprotect (≤ 2 MiB ciphertext, ≤ 1 KiB optional entropy); request and response frames zeroed |
+| `ssisHost.connection.test` | 45 s | yes | Windows non-SQL SSIS connection manager tester (OLE DB, Flat File, Excel, HTTP, SMTP, File, custom via `OleDbConnection` / runtime `ManagedDTS` reflection); request frame zeroed and all diagnostics credential-scrubbed |
+| `ssisHost.winforms.open` | none (`0`) | yes (req & resp) | Loads package XML strictly in memory (`Application.LoadFromXml` via inline base64 or committed `ssisHost.stage.*`), emits `IServiceProvider` proxies via `TypeBuilder`, runs `IDtsTaskUI`/`IDtsComponentUI` on `[STAThread]` `StaDispatcher`, and returns modified XML on OK (`changed: false` on Cancel); both request and response frames zeroed |
+| `ssisHost.winforms.bringToFront` | 5 s | no | Executes Win32 `SetForegroundWindow` on the tracked modal `HWND` from a background MTA thread so recovery stays responsive while the STA pump is blocked; safe no-op when no dialog/HWND is active |
+| `ssisHost.metadata.refresh` | 60 s | yes | Workspace-Trust-gated (`trusted: true`) in-memory `Application.LoadFromXml` + `ReinitializeMetaData` via runtime reflection (≤ 2 MiB inline base64 or committed `StageStore` snapshot; zero plaintext temp files; fails closed on `UserKey` or locked password-encrypted packages) |
+| `ssisHost.exec.run` | none (`0`) | yes (`sensitiveEvents: true`) | Workspace-Trust-gated (`trusted: true`) in-memory local package/container/subset execution (`Application.LoadFromXml` / `Project.OpenProject(MemoryStream)`, zero plaintext temp files, dynamically emitted `IDTSEvents` proxy, bounded event/row-count batcher carrying coalesce-safe `startedAtMs`/`endedAtMs` on terminal `NodeStatusItem`s, bounded completed `spans` (`<= 2,000`, `spansTruncated`, `totalSpanCount`) and per-node `nodeStats` (`minStartMs`, `maxEndMs`, `totalDurationMs`, `executionCount`, `rowsProcessed`, `rowsPerSec`) returned in `BuildOutcome`, optional `pauseAtStart` PID gate, optional `dataViewers` in-memory XML/`.ispac` tap splicing emitting `<= 192 KiB` `sensitive: true` `execution.viewerBatch` chunks zeroed on both sides via `ProtocolHost.SendEvent` and `SsisHostConnection.sensitiveEventIds`) |
+| `ssisHost.exec.resume` | 10 s | no | Releases an active `pauseAtStart` gate inside `Varia.SsisHost` for `runId` |
+| `ssisHost.exec.stop` | 10 s | no | Cancels an active or paused local SSIS execution for `runId` (triggers `OnQueryCancel` and unblocks pause/viewer backpressure gates in `< 100 ms`) |
+| `ssisHost.exec.viewerControl` | 10 s | no | Controls an attached live Data Viewer session (`pause`, `resume`, `stepBuffer`, `detach`) for `(runId, viewerId)` with deadlock-proof `WaitHandle.WaitAny` backpressure. Renderer ↔ Main Data Viewer channels: `varia:ssis-studio-viewer-control`, `varia:ssis-studio-viewer-scrub`, and dedicated `varia:ssis-studio-viewer-export` (`src/shared/results/text-writer.ts`, up to 512 cols / 50k rows / CSV, TSV, JSON + transposed) |
+| `ssisHost.exec.validate` | 60 s | yes | Explicit on-demand Workspace-Trust-gated (`trusted: true`) in-memory `Executable.Validate(Connections, Variables, IDTSEvents, IDTSLogging)` without executing tasks; supports `kind: 'package' | 'project'` (`Project.OpenProject(MemoryStream, AccessMode.Read)` / `TryLoadFromXml`), fails closed on DPAPI UserKey (`1`/`4`) on both standalone `.dtsx` and `.ispac` `@Project.manifest`/target `.dtsx`, and captures up to 2,000 diagnostics into a non-droppable `ValidationEventsCollector` |
+| `ssisHost.extensions.list` | 30 s | no | Dynamically discovers installed 3rd-party / Feature Pack / extended SSIS Control Flow tasks (`TaskInfos`), Data Flow components (`PipelineComponentInfos`), and Connection Managers (`ConnectionInfos`) via runtime `ManagedDTS` reflection (capped at 500 per category; never leaks filesystem paths) |
+
+## C# script language host sidecar
+
+`Varia.Ssis.ScriptLangHost` (`backend/Varia.Ssis.ScriptLangHost/`, `.NET 11` IL-only) is an isolated, lazy-spawned Protocol v2 sidecar supervised by `ScriptLangSupervisor` (`src/main/ssis-lang-host/`). It stays completely isolated from `Varia.Backend`:
+
+- **Dedicated method table (`src/shared/ssis-lang-host/methods.ts`).** `scriptLang.*` methods never appear in `Varia.Backend`'s `src/shared/ipc/methods.ts`, `requestSchemas`, or `portRequestSchema` (`tests/validation.test.ts` enforces this).
+- **Zero shared `<ProjectReference>`s & staged dual-apphost packaging.** `Varia.Ssis.ScriptLangHost` source-links only `Frames.cs`, `MsgPack.cs`, `JsonBridge.cs`, and `Outbound.cs` as `internal` (no `InternalsVisibleTo("Varia.Backend.Tests")`), sets `PublishReadyToRun=false` and `<SatelliteResourceLanguages>en</SatelliteResourceLanguages>`, and publishes into its own staging folder before `scripts/package-prepare.mjs` deterministically merges it beside `Varia.Backend` into `artifacts/release-backend` (failing loudly on any dependency version mismatch or unverified binary collision).
+- **Bounded Roslyn `AdhocWorkspace` & zero secrets.** Lazy-spawned on first C# script edit (`0 MB` idle standby), crash-isolated recovery, unconditional `will-quit` and `resetRendererState` teardown, max 16 sessions / 128 files / 1M chars per file / 8M total chars, per-request cancellation deadlines, allowlisted metadata references only via pluggable `IScriptReferenceProvider`, `#r`/`#load` scripting directives refused, `AnalyzerReferences` disabled, and secondary in-workspace `ProjectReference`s for solution-local shared C# class libraries.
+
+| Method | Deadline | Notes |
+| --- | --- | --- |
+| `scriptLang.health` | 10 s | Reports runtime, Roslyn version, active/max sessions, and `analyzersEnabled: false` |
+| `scriptLang.openSession` | 15 s | Creates a bounded `AdhocWorkspace` with primary script files, optional solution-local shared C# libraries, and allowlisted metadata refs |
+| `scriptLang.updateDocument` | 10 s | Updates an editable document's text inside the primary project or a referenced shared C# library |
+| `scriptLang.diagnostics` | 15 s | Returns bounded Roslyn diagnostics (`≤ 256`) across script and shared library files |
+| `scriptLang.complete` | 10 s | Returns bounded IntelliSense completions (`≤ 200`) including cross-project shared library symbols |
+| `scriptLang.hover` | 10 s | Returns C# symbol signature, kind, containing symbol, and XML doc summary |
+| `scriptLang.definition` | 10 s | Resolves source definition across primary script files and referenced solution-local shared C# libraries |
+| `scriptLang.closeSession` | 10 s | Disposes the `AdhocWorkspace` session cleanly |
+
+### Tier B `.NET` Script Proxy (`Varia.Ssis.ScriptSdk` & `Varia.Ssis.ScriptProxyShim`)
+
+Tier B scripts compile against bundled `resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg` (`net11.0`, zero third-party NuGet dependencies; single-source TFM configured in `backend/Directory.Build.props` via `<VariaNetTargetFramework>` / `<VariaScriptSdkTargetFramework>` so future `.NET 12+` upgrades are a single-line edit + lock-file restore) and execute out-of-process behind thin `net472` glue referencing `resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll`:
+
+- **Secured Named Pipe:** CSPRNG 256-bit pipe name passed via `VARIA_SSIS_PROXY_PIPE` environment variable or stdin (never CLI args), `maxNumberOfServerInstances: 1`, `TokenImpersonationLevel.None` on the client, and a protected `CurrentUser`-only `Allow` DACL (`SetAccessRuleProtection(true, false)`, zero `Deny Everyone`).
+- **Lifecycle & hang hardening:** Child process is assigned to a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) with a parent-PID watchdog, and `WaitForConnectionAsync` races against both a bounded connect timeout and child exit so missing `.NET` runtimes or startup crashes fail fast. Supports `--wait-for-debugger` structured PID reporting.
+- **Deterministic binary batch codec:** 12-byte `VSPB` v1 frame header + 10,000-row `PipelineBuffer` batching supporting all 32 SSIS `DT_*` types (including `DT_TEXT`/`DT_NTEXT`/`DT_IMAGE` BLOBs, `DT_STR` code pages, `DT_DBTIMESTAMP2`/`DT_DBTIME2`/`DT_DBTIMESTAMPOFFSET` scale, `DT_NUMERIC`/`DT_DECIMAL`, `DT_CY`, `DT_GUID`, `DT_BYTES`, NULL bitmaps, and `DirectRow()` error outputs).
+- **Enterprise delivery modes:** `$Project::ProxyPath` (pre-deployed read-only directory) or SHA-256 verified atomic cache extraction into `VARIA_SSIS_PROXY_CACHE` (protected `CurrentUser`-only `DirectorySecurity` DACL).
+- **Renderer ↔ Main channels:** `varia:ssis-studio-script-set-tier` (switches `tierA` / `tierB` and delivery mode, reopening Roslyn with `SdkRefsProvider`) and `varia:ssis-studio-script-build-tierb` (Workspace-Trust-gated Tier B build via `ScriptBuildRunner`).
+
 ## Testing
 
 docs/testing.md has the environment variables and rules; the protocol-specific pieces:
@@ -2955,7 +3089,8 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
   of a scattered view of 400,000 packed W1 rows and reports the memory a tile allocates and the full collections
   (`node.roomPool.*`; about 0.2 MB and none with the room pool, 23 to 33 MB and one every tile or two without it).
 - **The e2e run** reads every row through `window.__variaResults` in the built app (four windows in flight), watching the
-  UI thread for long tasks and frame gaps, and times 500 live ticks of `debug.synthetic` through `ResultClient.live`;
+  UI thread for long tasks and frame gaps, measures main event-loop p99 delay during a ~64 MiB Copy (`ResultsJobHost.copy`
+  decode, join, and clipboard write; report only), and times 500 live ticks of `debug.synthetic` through `ResultClient.live`;
   `--live` stores a million W1-like rows from SQL Server with `maxRows: 0`, then 200,000 rows each holding a small xml
   value, and times 200 executions of `SELECT 1` in a warm tab.
 - **The grid run** (`scripts/grid-bench.mjs`) drives the built app in a 1600 × 1000 window on the fake backend's
@@ -2966,8 +3101,9 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
   `--live` copies 100,000 rows and saves a million as CSV from SQL Server, comparing the text with the query's rows.
 - **The startup run** (`scripts/startup-bench.mjs`) launches the built app six times on one profile and times the last
   five from main process creation to the query editor and to the status bar naming the backend, then samples the process
-  tree's memory by role (idle, after 20 empty tabs, holding 500,000 W1 rows read once). Report only; part of the daily
-  desktop benchmarks, not CI's.
+  tree's memory by role (idle, after 20 empty tabs, holding 500,000 W1 rows read once). Runs under `xvfb-run` in Linux CI
+  (`bench-linux`) with floors enforced on `startup.readyMs`, `startup.idle.totalMb` and `startup.result.backendPerStored`,
+  and report-only in the daily desktop benchmarks.
 
 | Metric | Target | Floor (Linux CI) | Measured, 4 CPUs | Measured, 2 CPUs |
 | --- | --- | --- | --- | --- |
@@ -3013,6 +3149,7 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
 | First 100-row window of a stored result | ≤ 50 ms | ≤ 250 ms | 17 – 21 ms | 20 ms |
 | UI long tasks over 50 ms during W1 | 0 | ≤ 2 | 0 | 0 |
 | Largest animation-frame gap during W1 | ≤ 50 ms | ≤ 300 ms | 17 – 33 ms | 133 ms |
+| Main event-loop delay during ~64 MiB Copy (join + clipboard write), p99 | ≤ 50 ms | reported only | – | – |
 | Live: 1,000,000 W1-like rows ingested and stored | ≥ 300,000 rows/s | ≥ 75,000 rows/s | 280,000 – 298,000 rows/s | 280,000 rows/s |
 | Live: 200,000 rows with a small xml cell ingested and stored | ≥ 200,000 cells/s | ≥ 25,000 cells/s | 156,000 cells/s (Windows, 24 CPUs, local SQL Server 2025) | not measured |
 | Live: first 100-row window after `resultSet.opened` | ≤ 50 ms | ≤ 250 ms | 45 – 103 ms | 102 ms |
@@ -3047,11 +3184,11 @@ CI enforces floors on Linux (with live SQL Server); Windows and macOS report onl
 | Grid: UI long tasks over 50 ms in the measured segments / the longest | 0 / ≤ 50 ms | reported / ≤ 250 ms | 32 / 101 ms | 18 / 70 ms |
 | Grid, live: Ctrl+A, Ctrl+C of 100,000 × 8 rows → clipboard (16.7 MB) | ≤ 1.5 s | ≤ 6 s | 0.57 – 0.81 s | 0.61 s |
 | Grid, live: Save Results As CSV, 1,000,000 × 8 rows (172 MB) | ≤ 3 s | ≤ 15 s | 1.5 – 2.0 s | 1.5 s |
-| Startup: main process created → query editor in the page / status bar names the backend / both, median of 5 | ≤ 1,000 / 1,000 / 1,000 ms | reported only | 639 – 649 / 678 – 689 / 678 – 689 ms (Windows, 24 CPUs) | not measured |
-| Memory, idle: working set of the whole tree / of Electron's processes / private bytes of the tree | ≤ 750 / 650 / 400 MB | reported only | 692 / 612 / 368 MB: main 190, renderer 172, GPU 150, utility 101, backend 62 (Windows, 24 CPUs) | not measured |
+| Startup: main process created → query editor in the page / status bar names the backend / both, median of 5 | ≤ 1,000 / 1,000 / 1,000 ms | reported / reported / ≤ 5,000 ms | 639 – 649 / 678 – 689 / 678 – 689 ms (Windows, 24 CPUs) | not measured |
+| Memory, idle: working set of the whole tree / of Electron's processes / private bytes of the tree | ≤ 750 / 650 / 400 MB | ≤ 2,000 MB / reported / reported | 692 / 612 / 368 MB: main 190, renderer 172, GPU 150, utility 101, backend 62 (Windows, 24 CPUs) | not measured |
 | Memory, idle: renderer / .NET backend with no connection open | ≤ 200 / 100 MB | reported only | 170 – 172 / 62 – 70 MB (Windows, 24 CPUs) | not measured |
 | Memory: renderer growth per empty query tab, 20 opened | ≤ 1 MB | reported only | 0.64 – 0.73 MB (Windows, 24 CPUs) | not measured |
-| Memory: backend growth holding 500,000 W1 rows (109 MB of pages) / that growth ÷ page bytes | ≤ 150 MB / 1.3 | reported only | 133 – 134 MB / 1.22 – 1.23 (Windows, 24 CPUs) | not measured |
+| Memory: backend growth holding 500,000 W1 rows (109 MB of pages) / that growth ÷ page bytes | ≤ 150 MB / 1.3 | reported / ≤ 2.5 | 133 – 134 MB / 1.22 – 1.23 (Windows, 24 CPUs) | not measured |
 | Memory: renderer growth after every one of those rows was read once / working set of the tree then | ≤ 220 / 1,100 MB | reported only | 187 – 203 / 1,067 MB (Windows, 24 CPUs; the worker's heap is not collected first) | not measured |
 
 Measured in a shared Linux container (Xeon at 2.1 GHz, Node 24, .NET 10, SQL Server 2022 in Docker) with 4 CPUs and

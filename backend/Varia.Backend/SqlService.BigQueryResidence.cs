@@ -413,6 +413,8 @@ internal sealed partial class SqlService
             messages.Add(!set.IsRemote ? "The result was loaded into memory."
                 : set.SwitchedFor == TruncationReason.SystemMemory ? "The computer is low on memory, so the result stays windowed in BigQuery."
                 : "The result did not fit in memory, so it stays windowed in BigQuery.");
+            if (!set.IsRemote && readSession is not null && !window.Ordered && Wanted(loadArgs, window.TotalRows) < window.TotalRows)
+                messages.Add($"Loaded {set.RowsAvailable.ToString("N0", CultureInfo.InvariantCulture)} of {window.TotalRows.ToString("N0", CultureInfo.InvariantCulture)} rows via BigQuery Storage Read; without ORDER BY, this subset may differ from the rows shown in the windowed grid.");
         }
         catch (Exception error)
         {

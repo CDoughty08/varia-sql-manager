@@ -261,6 +261,41 @@ describe('saved passwords', () => {
     expect((await saved.load()).ids).toEqual([c])
     expect(JSON.parse(await readFile(path, 'utf8')).entries).toHaveLength(1)
   })
+  it('persists a nonsecret rejected flag per revision across restarts, keeps ciphertext intact, and clears it on rotation or clearRejected', async () => {
+    const { store: saved, path } = await store()
+    const [a, b] = [randomUUID(), randomUUID()]
+    await saved.set(a, options)
+    await saved.set(b, { ...options, database: 'Sales' })
+    const refA = (await saved.reference(a, options))!
+    const refB = (await saved.reference(b, { ...options, database: 'Sales' }))!
+    expect(refB.revision).toBe(refA.revision)
+    const before = JSON.parse(await readFile(path, 'utf8'))
+    expect(await saved.markRejected(refA, options)).toBe(true)
+    const after = JSON.parse(await readFile(path, 'utf8'))
+    // Both entries sharing the binding and revision are marked rejected, with ciphertext unchanged.
+    expect(after.entries.map((entry: { cipher: string; rejected?: boolean }) => ({ cipher: entry.cipher, rejected: entry.rejected })))
+      .toEqual(before.entries.map((entry: { cipher: string }) => ({ cipher: entry.cipher, rejected: true })))
+    // Fresh SavedPasswordStore (simulating app restart) reads the persisted rejection without decrypting.
+    const restarted = new SavedPasswordStore(path, testCipher())
+    expect(await restarted.isRejected(refA, options)).toBe(true)
+    expect(await restarted.isBindingRejected(options)).toBe(true)
+    expect((await restarted.load()).rejectedIds?.sort()).toEqual([a, b].sort())
+    expect(await restarted.getReferenced(refA, options)).toBe(marker)
+    // Saving the same password preserves the rejected flag until explicitly cleared after fresh authentication proof.
+    expect(await restarted.set(a, options)).toBe(false)
+    expect(await restarted.isRejected(refA, options)).toBe(true)
+    expect(await restarted.clearRejected(refA, options)).toBe(true)
+    expect(await restarted.isRejected(refA, options)).toBe(false)
+    expect((await restarted.load()).rejectedIds).toBeUndefined()
+    // Mark rejected again, then rotate to a new password: new revision clears rejected and stale revision cannot re-reject it.
+    await restarted.markRejected(refA, options)
+    expect(await restarted.set(a, { ...options, password: 'rotated-marker' })).toBe(true)
+    const nextRef = (await restarted.reference(a, options))!
+    expect(nextRef.revision).not.toBe(refA.revision)
+    expect(await restarted.isRejected(nextRef, options)).toBe(false)
+    expect(await restarted.markRejected(refA, options)).toBe(false)
+    expect(await restarted.isRejected(nextRef, options)).toBe(false)
+  })
 })
 
 describe('safeStorage cipher', () => {

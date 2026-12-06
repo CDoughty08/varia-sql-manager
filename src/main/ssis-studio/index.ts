@@ -1,0 +1,123 @@
+export { SsisStudioSessionService, type SsisBackendClient, type SsisHostLifecycleClient, type SsisStudioSessionDeps } from './session'
+export { promptExternalProjectAuthorization, registerSsisStudioIpc, type SsisStudioIpcDeps } from './ipc'
+export {
+  SsisScriptEditorHost,
+  registerSsisScriptLangIpc,
+  type SsisScriptBackendClient,
+  type SsisScriptEditorHostDeps,
+  type SsisScriptLangIpcDeps
+} from './script-lang-ipc'
+export {
+  ScriptBuildRunner,
+  buildCompileArgs,
+  buildHardenedMsBuildFlags,
+  buildRestoreArgs,
+  buildScrubbedBuildEnv,
+  computeScriptBuildMemoKey,
+  hashScriptSourceTree,
+  killProcessTree,
+  parseMsBuildDiagnostics,
+  type ScriptBuildCommandSpec,
+  type ScriptBuildMemoKeyParts,
+  type ScriptBuildRunnerOptions
+} from './script-build-runner'
+export {
+  SsisConnectionsService,
+  findMatchingSqlProfile,
+  registerSsisConnectionsIpc,
+  type SsisConnectionsServiceDeps,
+  type SsisHostConnectionTestClient,
+  type SsisResolvedConnectionProject
+} from './connections'
+export { loadSsisPackageGraph, registerSsisStudioGraphIpc, saveSsisPackageGraph, saveSsisPackageLayout, type SsisStudioGraphIpcDeps } from './graph'
+export {
+  SsisUntrustedWorkspaceError,
+  SsisWinFormsService,
+  registerSsisStudioWinFormsIpc,
+  type SsisStudioWinFormsIpcDeps,
+  type SsisWinFormsServiceDeps
+} from './winforms'
+export { loadSsisDataFlow, refreshSsisMetadata, registerSsisStudioDataFlowIpc, saveSsisDataFlow, type SsisStudioDataFlowIpcDeps } from './dataflow'
+export {
+  SsisDataViewerBufferStore,
+  SsisExecutionUntrustedError,
+  SsisExecutionService,
+  registerSsisStudioExecutionIpc,
+  type SsisExecutionServiceDeps,
+  type SsisStudioExecutionIpcDeps,
+  type SsisViewerExportTarget
+} from './execution'
+export { SsisDeployCoordinator, registerSsisStudioDeployIpc, type SsisStudioDeployIpcDeps } from './deploy-handlers'
+export {
+  SsisExtensionsService,
+  registerSsisStudioExtensionsIpc,
+  type SsisExtensionsServiceDeps,
+  type SsisStudioExtensionsIpcDeps
+} from './extensions'
+export {
+  SsisDiagnosticsUntrustedError,
+  SsisDiagnosticsService,
+  registerSsisStudioDiagnosticsIpc,
+  type SsisDiagnosticsServiceDeps,
+  type SsisStudioDiagnosticsIpcDeps
+} from './diagnostics'
+export {
+  findSsisReferences,
+  registerSsisStudioSearchIpc,
+  searchSsisSolution,
+  type SsisStudioSearchIpcDeps
+} from './search'
+export {
+  applySsisEnvSync,
+  generateSsisEnvSyncScript,
+  loadSsisEnvMatrix,
+  registerSsisStudioEnvMatrixIpc,
+  type SsisStudioEnvMatrixIpcDeps
+} from './env-matrix'
+export {
+  deleteSsisBlueprint,
+  getSsisBlueprint,
+  insertSsisSharedScript,
+  instantiateSsisBlueprint,
+  listSsisBlueprints,
+  registerSsisStudioBlueprintsIpc,
+  saveSsisBlueprint,
+  type SsisStudioBlueprintsIpcDeps
+} from './blueprints'
+export {
+  GitDiffRunner,
+  SsisGitSecurityError,
+  SsisGitUntrustedWorkspaceError,
+  assertValidGitRevspec,
+  buildScrubbedGitEnv,
+  inferSsisDiffFileKind,
+  isPathInsideRoot,
+  isUncOrNtDevicePath,
+  matchPrToVerifiedRemote,
+  normalizeGitRelativePath,
+  parseDiffTreeNameStatusZ,
+  parseForEachRef,
+  parseGitRemoteUrl,
+  parseGitRemotesOutput,
+  parsePorcelainStatusZ,
+  parsePrInput,
+  resolveExternalExecutable,
+  toGitRelativePath,
+  validateWorkspaceGitEntry,
+  type GitCommandResult,
+  type GitCommandSpec,
+  type GitDiffRunnerOptions,
+  type ParsedPrInput
+} from './git-diff-runner'
+export {
+  SsisDiffService,
+  registerSsisStudioDiffIpc,
+  type SsisDiffServiceDeps,
+  type SsisStudioDiffIpcDeps
+} from './diff'
+export {
+  listSsisPerfRuns,
+  loadSsisPerfRun,
+  registerSsisStudioPerfIpc,
+  type SsisStudioPerfIpcDeps
+} from './perf'

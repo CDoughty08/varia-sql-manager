@@ -1773,4 +1773,42 @@ describe('BigQueryCostPrompt (single + multi-project Cross-Engine)', () => {
     expect(disabled.form().textContent).not.toContain('Default 5-minute (300 s) timeout applies')
     disabled.unmount()
   })
+
+  it('describes Coordinated Transaction honestly as a best-effort commit barrier (not atomic 2PC) and notes per-target timeouts', async () => {
+    const sqlDialog = await mountDialog({
+      tabId: 'tab-honest-sql',
+      provider: 'sqlserver',
+      sql: 'UPDATE dbo.Orders SET Status = 1;',
+      targets: [sqlTarget(1), sqlTarget(2)],
+      prices: true,
+      executionTimeoutSeconds: 0
+    })
+    const sqlText = sqlDialog.form().textContent ?? ''
+    expect(sqlText).toContain('Best-effort commit barrier')
+    expect(sqlText).not.toContain('All succeed or all roll back')
+    expect(sqlText).toContain('not atomic 2PC')
+    expect(sqlText).toContain('Partial failure')
+    expect(sqlText).toContain('Commit in doubt')
+    expect(sqlText).toContain('measured per target')
+    expect(sqlText).toContain('Execution time-out applies per target once it starts')
+    sqlDialog.unmount()
+
+    const bqEstimator = vi.fn<BigQueryDryRunEstimator>(async () => ({ ok: true, value: { bytesProcessed: 1024 } }))
+    const bqDialog = await mountDialog({
+      tabId: 'tab-honest-bq',
+      provider: 'bigquery',
+      sql: 'UPDATE core.orders SET status = 1 WHERE true;',
+      targets: [bqTarget(1), bqTarget(2)],
+      prices: true,
+      executionTimeoutSeconds: 0
+    }, { estimateBigQuery: bqEstimator })
+    await flush()
+    const bqText = bqDialog.form().textContent ?? ''
+    expect(bqText).toContain('Best-effort commit barrier')
+    expect(bqText).not.toContain('All succeed or all roll back')
+    expect(bqText).toContain('not atomic 2PC')
+    expect(bqText).toContain('Partial failure')
+    expect(bqText).toContain('Commit in doubt')
+    bqDialog.unmount()
+  })
 })

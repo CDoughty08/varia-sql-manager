@@ -104,6 +104,74 @@ internal static class CellLengthChecks
         var wholeRow = PageReader.Read(wholeBuilder.Seal(), [WireKind.Text, WireKind.Text]).Rows[0];
         check(fixedCap == 0 && !fixedTruncated && wholeRow[0].Text == "12345" && cappedTruncated && wholeRow[1].Text!.Length == ColumnPlan.TextCap,
             "Whole falls back to TextCap when a fixed-width column has Cap == 0");
+
+        // Configurable CellCaps: strictly bounded below PageBuilder.MaxRowBytes (8 MiB), applied across SQL Server and BigQuery plans and ForXmlCollector.
+        check(CellCaps.MaxText < PageBuilder.MaxRowBytes && CellCaps.MaxDocument < PageBuilder.MaxRowBytes && CellCaps.MaxBinary < PageBuilder.MaxRowBytes
+            && CellCaps.Resolve(null, null, null) == CellCaps.Default
+            && CellCaps.Resolve(CellCaps.MinCap, CellCaps.MinCap, CellCaps.MinCap) == new CellCaps(1, 1, 1)
+            && CellCaps.Resolve(CellCaps.MaxText, CellCaps.MaxDocument, CellCaps.MaxBinary) == new CellCaps(CellCaps.MaxText, CellCaps.MaxDocument, CellCaps.MaxBinary),
+            "CellCaps resolves defaults and bounds strictly below PageBuilder.MaxRowBytes");
+        var badCaps = 0;
+        foreach (var (t, d, b) in new (int?, int?, int?)[] { (0, null, null), (-1, null, null), (CellCaps.MaxText + 1, null, null), (null, 0, null), (null, CellCaps.MaxDocument + 1, null), (null, null, 0), (null, null, CellCaps.MaxBinary + 1) })
+        {
+            try { _ = CellCaps.Resolve(t, d, b); }
+            catch (RequestException error) when (error.Code == "INVALID_PARAMS") { badCaps++; }
+        }
+        check(badCaps == 7, "CellCaps.Resolve rejects out-of-range caps with INVALID_PARAMS (" + badCaps + "/7)");
+        var customCaps = new CellCaps(250_000, 3_000_000, 512_000);
+        var lowDocCaps = new CellCaps(100, 500, 64);
+        check(ColumnPlan.Choose((int)SqlDbType.NVarChar, null, isLong: true, typeof(string), isPlan: false, customCaps).Cap == 250_000
+            && ColumnPlan.Choose((int)SqlDbType.Xml, null, isLong: true, typeof(string), isPlan: false, customCaps).Cap == 3_000_000
+            && ColumnPlan.Choose((int)SqlDbType.VarBinary, null, isLong: true, typeof(byte[]), isPlan: false, customCaps).Cap == 512_000
+            && ColumnPlan.Choose((int)SqlDbType.NVarChar, null, isLong: true, typeof(string), isPlan: true, lowDocCaps).Cap == ColumnPlan.DocumentCap
+            && ColumnPlan.Choose((int)SqlDbType.NVarChar, null, isLong: true, typeof(string), isPlan: true, customCaps).Cap == 3_000_000,
+            "ColumnPlan.Choose applies custom CellCaps while keeping execution plans at least DocumentCap");
+
+        // ForXmlCollector honors custom document cap and respects the result budget.
+        var capStore = new ResultStore(16L << 20, 8L << 20);
+        var capBudget = capStore.BeginQuery("cell-caps");
+        using (var small = new ForXmlCollector(capStore, capBudget, cap: 500))
+        {
+            small.Append(new string('x', 800));
+            check(small.Length == 500 && small.Truncated && small.TotalChars == 800,
+                "ForXmlCollector truncates at a custom lower document cap");
+        }
+        var tightStore = new ResultStore(256L << 10, 256L << 10);
+        var tightBudget = tightStore.BeginQuery("cell-caps-tight");
+        using (var tight = new ForXmlCollector(tightStore, tightBudget, cap: CellCaps.MaxDocument))
+        {
+            tight.Append(new string('y', 400_000));
+            check(tight.Stopped != TruncationReason.None,
+                "ForXmlCollector stops cleanly when a raised document cap exceeds the result budget");
+        }
+
+        // BigQueryColumnPlan honors custom CellCaps across STRING, JSON and BYTES.
+        var bqSchema = System.Text.Json.JsonSerializer.SerializeToElement(new
+        {
+            fields = new[]
+            {
+                new { name = "s", type = "STRING", mode = "NULLABLE" },
+                new { name = "j", type = "JSON", mode = "NULLABLE" },
+                new { name = "b", type = "BYTES", mode = "NULLABLE" }
+            }
+        });
+        var bqPlan = Varia.Backend.BigQuery.BigQueryColumnPlan.From(bqSchema, lowDocCaps)!;
+        var bqBuilder = new PageBuilder(1, bqPlan.Wires);
+        bqBuilder.BeginRow();
+        var bqRowJson = System.Text.Json.JsonSerializer.SerializeToElement(new
+        {
+            f = new[]
+            {
+                new { v = new string('a', 150) },
+                new { v = "{\"k\":\"" + new string('z', 600) + "\"}" },
+                new { v = Convert.ToBase64String(new byte[100]) }
+            }
+        });
+        var bqCut = bqPlan.ReadRow(bqRowJson, bqBuilder, _ => { });
+        bqBuilder.CommitRow();
+        var bqRow = PageReader.Read(bqBuilder.Seal(), bqPlan.Wires).Rows[0];
+        check(bqCut == 3 && bqRow[0].Text!.Length == 100 && bqRow[1].Text!.Length == 500 && bqRow[2].Text!.Length == 2 + 2 * 64,
+            "BigQueryColumnPlan applies custom CellCaps to STRING, JSON and BYTES");
     }
 
     private static void Counting(Action<bool, string> check)

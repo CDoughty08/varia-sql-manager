@@ -137,9 +137,16 @@ export function multiTargetTriggerSummary(
   const prodSuffix = prodCount > 0 ? ` (${prodCount} PROD)` : ''
   const colors = enabled.map(item => item.color)
 
+  const disconnectedCount = enabledCount - connectedCount
+
   if (tab.multiMode === 'cross') {
-    const ready = sqlTargets.some(item => item.live) && bqTargets.some(item => item.live)
-    const base = `${sqlCount} ${sqlCount === 1 ? 'SQL Server' : 'SQL Servers'} + ${bqCount} BigQuery`
+    const sqlConnected = sqlTargets.filter(item => item.live).length
+    const bqConnected = bqTargets.filter(item => item.live).length
+    const ready = sqlCount > 0 && bqCount > 0 && disconnectedCount === 0
+    const sqlPart = sqlConnected < sqlCount ? `${sqlConnected}/${sqlCount}` : `${sqlCount}`
+    const bqPart = bqConnected < bqCount ? `${bqConnected}/${bqCount}` : `${bqCount}`
+    const counts = `${sqlPart} ${sqlCount === 1 ? 'SQL Server' : 'SQL Servers'} + ${bqPart} BigQuery`
+    const base = disconnectedCount > 0 ? `${counts} · ${disconnectedCount} disconnected` : counts
     return {
       label: `${base}${prodSuffix}`,
       shortLabel: base,
@@ -157,8 +164,12 @@ export function multiTargetTriggerSummary(
   const noun = provider === 'bigquery'
     ? (enabledCount === 1 ? 'BigQuery project' : 'BigQuery projects')
     : (enabledCount === 1 ? 'SQL Server' : 'SQL Servers')
-  const ready = connectedCount > 0
-  const base = enabledCount === 0 ? 'No targets' : `${enabledCount} ${noun}`
+  const ready = enabledCount > 0 && disconnectedCount === 0
+  const base = enabledCount === 0
+    ? 'No targets'
+    : disconnectedCount > 0
+      ? `${connectedCount}/${enabledCount} ${noun} · ${disconnectedCount} disconnected`
+      : `${enabledCount} ${noun}`
   return {
     label: enabledCount === 0 ? base : `${base}${prodSuffix}`,
     shortLabel: base,
@@ -801,6 +812,7 @@ export default function MultiTargetPopover({ tabId, variant = 'bar', onActivate,
       aria-controls={open ? popoverId : undefined}
       data-open={open ? '' : undefined}
       data-cross={isCross ? '' : undefined}
+      data-disconnected={summary.connectedCount < summary.enabledCount ? '' : undefined}
       title={`Configure targets (${summary.label})`}
       onPointerDown={keepFocus}
       onKeyDown={triggerKeyDown}

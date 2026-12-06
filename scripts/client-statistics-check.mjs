@@ -2,7 +2,7 @@
 import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { resolve, sep } from 'node:path'
-import { backendReady, connectDialogWindow, localGrid, outputStatus, outputView, queryBarButton, submitConnect, toolbarButton } from './fixtures/ui.mjs'
+import { backendReady, connectDialogWindow, localGrid, outputStatus, outputView, queryBarButton, submitConnect, toolbarButton, editorTextbox } from './fixtures/ui.mjs'
 import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { checkClientStatistics } from './fixtures/client-statistics.mjs'
@@ -30,7 +30,7 @@ for (const live of [false, ...(process.env.VARIA_TEST_SQL_SERVER ? [true] : [])]
     }
     await enlargeOutput(page)
     const run = async (sql, { running = false } = {}) => {
-      await page.locator('.monaco-editor [role="textbox"]').focus()
+      await editorTextbox(page).focus()
       await page.keyboard.press('Control+A'); await page.keyboard.insertText(sql); await page.keyboard.press('F5')
       await expect(outputStatus(page)).toContainText(running ? /^Executing · / : /^Completed( with errors)? · /)
     }

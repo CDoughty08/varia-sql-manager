@@ -36,7 +36,7 @@ async function close() {
   await application.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })
   await application.close()
 }
-const textbox = () => page.locator('.monaco-editor [role="textbox"]')
+const textbox = () => editorTextbox(page)
 const menu = name => page.getByRole('menu', { name, exact: true })
 const nbsp = String.fromCharCode(160)
 /** The visible lines in line order (Monaco reuses line elements, so DOM order is not line order); tabs render as spaces. */

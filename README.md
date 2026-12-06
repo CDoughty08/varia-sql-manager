@@ -23,6 +23,12 @@ database management tools in one app, with SSMS's features and keys and a modern
   object properties and actions, Restore Database.
 - **Monitoring**: Activity Monitor (sessions, blocking, expensive queries, waits, file I/O) and the Integration Services
   Catalog, with live data that refreshes on its own.
+- **SSIS Studio**: dedicated workspace beside SQL Workbench (lossless switcher, Ctrl+Shift+W) for opening and creating
+  multi-project `.sln`/`.slnx`/`.dtproj`/`.dtsx` solutions with Clean Git `.varia.json` layouts, PixiJS Control Flow / Data
+  Flow / Column Lineage designers, native Calm Pro editors in maximizable OS windows, live SSIS Expression Editor,
+  externalized C# scripts (Roslyn IntelliSense, Tier A `net472` & Tier B `.NET 11` Proxy), deterministic `.ispac` builds,
+  Pre-Deploy Diff & `SSISDB` deploy/import, and Windows local execution with Pause-at-Start debugging
+  ([SSIS Studio](docs/ssis-studio.md)).
 - **SQL Server Agent**: Jobs, Job Activity Monitor, Alerts, Operators, Proxies and Error Logs in Object Explorer; each job,
   alert, operator, proxy and credential opens as a document tab with its steps, schedules, notifications and history, and
   saves in one transaction that refuses to overwrite someone else's change; the Log File Viewer, shared schedules, Create
@@ -51,13 +57,13 @@ Download a build from [GitHub Releases](https://github.com/CDoughty08/varia-sql-
 | Platform | Packages |
 | --- | --- |
 | Windows x64 | Setup (per-user or all users; `--silent` for unattended installs) or Portable `.exe` |
-| Linux x64 | AppImage (needs FUSE, or set `APPIMAGE_EXTRACT_AND_RUN=1` to run without FUSE; needs a system keyring to remember passwords or encrypt saved search indexes); saving the search index needs glibc 2.34 or later (RHEL/AlmaLinux 8 run without it) |
+| Linux x64 | `.deb` (Debian/Ubuntu: installs desktop entry, icon, `.sql`/`.sqlplan` MIME associations, and an AppArmor `userns` profile for Ubuntu 23.10+/24.04+) or AppImage (needs FUSE, or set `APPIMAGE_EXTRACT_AND_RUN=1` to run without FUSE; needs a system keyring to remember passwords or encrypt saved search indexes); saving the search index needs glibc 2.34 or later (RHEL/AlmaLinux 8 run without it) |
 | macOS (Apple Silicon) | DMG or ZIP; Intel Macs are not supported |
 
-On Ubuntu 23.10+ / 24.04+, AppArmor restricts the unprivileged user namespaces Electron's sandbox needs (Varia refuses `--no-sandbox`): add an AppArmor profile granting `userns` for Varia to launch with the sandbox enabled. On Linux window managers that Chromium does not auto-detect (such as sway, i3 or Hyprland), pass `--password-store=gnome-libsecret` or `--password-store=kwallet6` to use GNOME Keyring or KWallet.
+On Ubuntu 23.10+ / 24.04+, AppArmor restricts the unprivileged user namespaces Electron's sandbox needs (Varia refuses `--no-sandbox`): install the `.deb` package (which installs `/etc/apparmor.d/varia-sql-manager` automatically without a setuid-root helper), or add an AppArmor profile granting `userns` for the AppImage. On Linux window managers that Chromium does not auto-detect (such as sway, i3 or Hyprland), pass `--password-store=gnome-libsecret` or `--password-store=kwallet6` to use GNOME Keyring or KWallet.
 
 Builds are not yet code-signed, and macOS builds are not notarized, so your OS may warn before opening them. Varia
-checks GitHub for updates and installs them on restart (macOS opens the release page instead); see
+checks GitHub for updates and installs them on restart (macOS and Linux `.deb` installs open the release page instead); see
 [updates](docs/updates.md) for proxy requirements and how to turn this off.
 
 ## Quick start
@@ -132,7 +138,7 @@ through a small preload API that main verifies, and query results stay in backen
 | Editor | [Language services](docs/language-services.md), [commands](docs/commands.md), [gestures](docs/gestures.md), [editor groups](docs/editor-groups.md), [hot exit](docs/hot-exit.md), [popout windows](docs/popout-windows.md), [multi-server and Cross-Engine queries](docs/multi-server-query.md), [BigQuery](docs/bigquery.md) |
 | Results | [Result grid tools](docs/results-tools.md), [named results](docs/named-result-sets-scope.md), [execution plans](docs/execution-plans.md) |
 | Objects | [Object Explorer](docs/object-explorer.md), [connections](docs/connections-explorer.md), [object actions](docs/object-actions.md), [Search Objects](docs/object-search.md), [scripting](docs/scripting.md), [Table Designer](docs/table-designer.md) |
-| Monitoring | [Activity Monitor](docs/activity-monitor.md), [live data](docs/live.md), [Integration Services](docs/integration-services.md), [SQL Server Agent](docs/sql-server-agent.md) |
+| Monitoring | [Activity Monitor](docs/activity-monitor.md), [live data](docs/live.md), [Integration Services](docs/integration-services.md), [SSIS Studio](docs/ssis-studio.md), [SQL Server Agent](docs/sql-server-agent.md) |
 | App | [Settings](docs/settings.md), [themes](docs/themes/README.md), [updates](docs/updates.md), [About](docs/about.md), [Getting Started](docs/getting-started.md), [release notes](docs/release-notes.md) |
 
 No license has been chosen yet.

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ApiResult, QueryEvent, ResultDescriptor } from '../src/shared/contracts'
-import { methodAllows, optionsAllow, requestProvider } from '../src/shared/ipc/methods'
+import { deadlineFor, methodAllows, optionsAllow, requestProvider } from '../src/shared/ipc/methods'
 import { queryEventSchema, queryMultiResultSchema, type PortMessage, type PortRequest } from '../src/shared/ipc/port-messages'
 import { requestSchemas } from '../src/main/validation'
 import { sessionWriteSchema } from '../src/main/session-store'
@@ -68,6 +68,29 @@ describe('query.executeMulti validation and IPC policy', () => {
     expect(optionsAllow('query.executeMulti', 'sqlserver', { ...baseSameEngine(), stopOnError: true, mode: 'fireAndForget' })).toBe(true)
     expect(optionsAllow('query.executeMulti', 'bigquery', { ...baseSameEngine(), mode: 'fireAndForget', targets: [bqTarget(2)], stopOnError: true })).toBe(false)
     expect(optionsAllow('query.executeMulti', 'sqlserver', { ...baseSameEngine(), preflightDryRun: true })).toBe(false)
+  })
+
+  it('scales query.executeMulti main backstop by execution wave/target count and preserves unlimited 0 and 32-bit timer safety', () => {
+    const makeTargets = (n: number) => Array.from({ length: n }, (_, index) => sqlTarget(index + 1))
+
+    // Unlimited (timeoutSeconds === 0) keeps backstopMs === 0 across every mode.
+    expect(deadlineFor('query.executeMulti', { ...baseSameEngine(), timeoutSeconds: 0, targets: makeTargets(12) })).toEqual({ deadlineMs: 0, backstopMs: 0 })
+    expect(deadlineFor('query.executeMulti', { ...baseSameEngine(), mode: 'fireAndForget', sequential: true, timeoutSeconds: 0, targets: makeTargets(12) })).toEqual({ deadlineMs: 0, backstopMs: 0 })
+
+    // Transaction mode runs all targets in parallel (1 wave) + 120 s margin (pre-flight + prepare + commit + guard).
+    expect(deadlineFor('query.executeMulti', { ...baseSameEngine(), mode: 'transaction', timeoutSeconds: 30, targets: makeTargets(32) })).toEqual({ deadlineMs: 0, backstopMs: 150_000 })
+
+    // Parallel Fire-and-Forget / Cross-Engine scale by ceil(targets / 8) waves.
+    expect(deadlineFor('query.executeMulti', { ...baseSameEngine(), mode: 'fireAndForget', timeoutSeconds: 30, targets: makeTargets(8) })).toEqual({ deadlineMs: 0, backstopMs: 90_000 })
+    expect(deadlineFor('query.executeMulti', { ...baseSameEngine(), mode: 'fireAndForget', timeoutSeconds: 30, targets: makeTargets(9) })).toEqual({ deadlineMs: 0, backstopMs: 120_000 })
+    expect(deadlineFor('query.executeMulti', { ...baseSameEngine(), mode: 'fireAndForget', timeoutSeconds: 30, targets: makeTargets(32) })).toEqual({ deadlineMs: 0, backstopMs: 180_000 })
+    expect(deadlineFor('query.executeMulti', { ...baseCrossEngine(), timeoutSeconds: 30, targets: [...makeTargets(9), bqTarget(10)] })).toEqual({ deadlineMs: 0, backstopMs: 120_000 })
+
+    // Sequential Fire-and-Forget scales by targets.length.
+    expect(deadlineFor('query.executeMulti', { ...baseSameEngine(), mode: 'fireAndForget', sequential: true, timeoutSeconds: 30, targets: makeTargets(10) })).toEqual({ deadlineMs: 0, backstopMs: 360_000 })
+
+    // Extreme sequential timeout (32 * 86,400 s + 60 s) clamps to 2^31 - 1 ms so Node setTimeout never overflows to 1 ms.
+    expect(deadlineFor('query.executeMulti', { ...baseSameEngine(), mode: 'fireAndForget', sequential: true, timeoutSeconds: 86_400, targets: makeTargets(32) })).toEqual({ deadlineMs: 0, backstopMs: 2_147_483_647 })
   })
 
   it('validates new streaming queryEventSchema and queryMultiResultSchema payloads', () => {

@@ -1,43 +1,134 @@
 const { existsSync, readFileSync } = require('node:fs')
 const { join } = require('node:path')
+const { resolveProjectFramework } = require('./backend-tfm.cjs')
 
 // electron-builder only warns when an extraResources folder is missing, so `npm run package` without the self-contained
-// backend publish built an app that failed at launch with "Could not start the SQL backend" (spawn ENOENT). A publish
-// left over for another target or .NET version, or one that needs an installed .NET, fails the same way on the user's
-// machine. Refuse to build any of them. One target per run: every target publishes to the same folder.
+// dual-apphost publish (Varia.Backend + Varia.Ssis.ScriptLangHost) built an app that failed at launch with ENOENT.
+// A publish left over for another target or .NET version, one that needs an installed .NET, or one whose two apphosts
+// disagree on shared dependency versions fails on the user's machine. Refuse to build any of them.
 const folder = ['artifacts', 'release-backend']
 
 const read = path => { try { return JSON.parse(readFileSync(path, 'utf8')) } catch { return undefined } }
 
-/** The backend project's .NET version (11.0), or undefined when its csproj is missing or not one plain TargetFramework. */
+/** The backend project's .NET version (e.g. 11.0), resolved from Varia.Backend.csproj / backend/Directory.Build.props. */
 function backendFramework(projectDir) {
-  try { return /<TargetFramework>net(\d+\.\d+)<\/TargetFramework>/.exec(readFileSync(join(projectDir, 'backend', 'Varia.Backend', 'Varia.Backend.csproj'), 'utf8'))?.[1] } catch { return undefined }
+  return resolveProjectFramework(join(projectDir, 'backend', 'Varia.Backend', 'Varia.Backend.csproj'), projectDir)
+}
+
+function parseLibraryKey(key) {
+  const slash = key.indexOf('/')
+  if (slash <= 0) return { name: key, version: '' }
+  return { name: key.slice(0, slash), version: key.slice(slash + 1) }
+}
+
+function extractDepsInventory(deps) {
+  const targetName = deps?.runtimeTarget?.name
+  const target = typeof targetName === 'string' ? deps?.targets?.[targetName] : undefined
+  const libraries = new Map()
+  for (const [key, meta] of Object.entries(deps?.libraries ?? {})) {
+    if (meta?.type === 'project') continue
+    const { name, version } = parseLibraryKey(key)
+    libraries.set(name.toLowerCase(), { name, version })
+  }
+  const assemblies = new Map()
+  if (target && typeof target === 'object') {
+    for (const [libKey, libEntry] of Object.entries(target)) {
+      const { name: libName, version: libVersion } = parseLibraryKey(libKey)
+      for (const [assetPath, info] of Object.entries(libEntry?.runtime ?? {})) {
+        const fileName = assetPath.split('/').at(-1)
+        if (!fileName || !fileName.toLowerCase().endsWith('.dll')) continue
+        assemblies.set(fileName.toLowerCase(), {
+          fileName,
+          library: libName,
+          libraryVersion: libVersion,
+          assemblyVersion: info?.assemblyVersion ?? '',
+          fileVersion: info?.fileVersion ?? ''
+        })
+      }
+      for (const [assetPath, info] of Object.entries(libEntry?.runtimeTargets ?? {})) {
+        if (info?.assetType !== 'runtime') continue
+        const fileName = assetPath.split('/').at(-1)
+        if (!fileName || !fileName.toLowerCase().endsWith('.dll')) continue
+        assemblies.set(fileName.toLowerCase(), {
+          fileName,
+          library: libName,
+          libraryVersion: libVersion,
+          assemblyVersion: info?.assemblyVersion ?? '',
+          fileVersion: info?.fileVersion ?? ''
+        })
+      }
+    }
+  }
+  return { targetName, libraries, assemblies }
+}
+
+/** Returns version-parity conflicts between Varia.Backend.deps.json and Varia.Ssis.ScriptLangHost.deps.json. */
+function depsVersionConflicts(backendDeps, langHostDeps) {
+  const conflicts = []
+  const left = extractDepsInventory(backendDeps)
+  const right = extractDepsInventory(langHostDeps)
+  if (left.targetName !== right.targetName) {
+    conflicts.push(`runtimeTarget mismatch (${left.targetName} vs ${right.targetName})`)
+  }
+  for (const [key, leftLib] of left.libraries) {
+    const rightLib = right.libraries.get(key)
+    if (rightLib && leftLib.version !== rightLib.version) {
+      conflicts.push(`${leftLib.name} (${leftLib.version} vs ${rightLib.version})`)
+    }
+  }
+  for (const [key, leftAsm] of left.assemblies) {
+    const rightAsm = right.assemblies.get(key)
+    if (rightAsm && (leftAsm.libraryVersion !== rightAsm.libraryVersion || leftAsm.assemblyVersion !== rightAsm.assemblyVersion || leftAsm.fileVersion !== rightAsm.fileVersion)) {
+      conflicts.push(`${leftAsm.fileName} (${leftAsm.libraryVersion}/${leftAsm.assemblyVersion}/${leftAsm.fileVersion} vs ${rightAsm.libraryVersion}/${rightAsm.assemblyVersion}/${rightAsm.fileVersion})`)
+    }
+  }
+  return conflicts.sort((a, b) => a.localeCompare(b, 'en'))
+}
+
+function checkApphost({ name, label, rid, tfm, dir, where, fix }) {
+  const executable = `${name}${rid.startsWith('win-') ? '.exe' : ''}`
+  if (!existsSync(join(dir, executable))) return { error: `The ${label} is not published (${where}/${executable}). ${fix}` }
+  const deps = read(join(dir, `${name}.deps.json`))
+  const target = deps?.runtimeTarget?.name
+  if (typeof target !== 'string') return { error: `The published ${label} in ${where} has no readable ${name}.deps.json. ${fix}` }
+  const [framework, published = 'no runtime'] = target.split('/')
+  if (published !== rid) return { error: `The published ${label} in ${where} is for ${published}, not ${rid}. ${fix}` }
+  if (framework !== `.NETCoreApp,Version=v${tfm}`) return { error: `The published ${label} in ${where} is from a different build (${framework}, not .NET ${tfm}). ${fix}` }
+  if (!Array.isArray(read(join(dir, `${name}.runtimeconfig.json`))?.runtimeOptions?.includedFrameworks)) {
+    return { error: `The published ${label} in ${where} is not self-contained. ${fix}` }
+  }
+  return { deps, executable }
 }
 
 /** Why a package for `rid` (osx-arm64, win-x64, ...) cannot be built from `projectDir` yet, or null. */
 function backendProblem(rid, projectDir) {
   const fix = `Publish it for ${rid} first (one target per package run): node scripts/package-prepare.mjs --rid ${rid}`
   const dir = join(projectDir, ...folder), where = folder.join('/')
-  const executable = `Varia.Backend${rid.startsWith('win-') ? '.exe' : ''}`
-  if (!existsSync(join(dir, executable))) return `The SQL backend is not published (${where}/${executable}). ${fix}`
-  const target = read(join(dir, 'Varia.Backend.deps.json'))?.runtimeTarget?.name
-  if (typeof target !== 'string') return `The published SQL backend in ${where} has no readable Varia.Backend.deps.json. ${fix}`
-  const [framework, published = 'no runtime'] = target.split('/')
-  if (published !== rid) return `The published SQL backend in ${where} is for ${published}, not ${rid}. ${fix}`
   const tfm = backendFramework(projectDir)
   if (!tfm) return `Could not read the .NET version from backend/Varia.Backend/Varia.Backend.csproj's <TargetFramework>; update build/backend-check.cjs to match it.`
-  if (framework !== `.NETCoreApp,Version=v${tfm}`) return `The published SQL backend in ${where} is from a different build (${framework}, not .NET ${tfm}). ${fix}`
-  if (!Array.isArray(read(join(dir, 'Varia.Backend.runtimeconfig.json'))?.runtimeOptions?.includedFrameworks))
-    return `The published SQL backend in ${where} is not self-contained. ${fix}`
+
+  const backend = checkApphost({ name: 'Varia.Backend', label: 'SQL backend', rid, tfm, dir, where, fix })
+  if (backend.error) return backend.error
+
+  const langHost = checkApphost({ name: 'Varia.Ssis.ScriptLangHost', label: 'C# script language host', rid, tfm, dir, where, fix })
+  if (langHost.error) return langHost.error
+
+  const conflicts = depsVersionConflicts(backend.deps, langHost.deps)
+  if (conflicts.length > 0) {
+    return `The published dual apphosts in ${where} have incompatible dependency versions (${conflicts.join(', ')}). ${fix}`
+  }
+
   // The saved index's SQLite: a RID publish copies the one native for its RID to the publish root, not runtimes/<rid>/native/.
   const native = sqliteNative(rid)
   if (!existsSync(join(dir, native))) return `The published SQL backend in ${where} has no ${native} (SQLite's native library for ${rid}). ${fix}`
   // Windows SqlClient loads native SNI from the publish root; Linux and macOS use managed SNI.
   const sni = sniNative(rid)
   if (sni && !existsSync(join(dir, sni))) return `The published SQL backend in ${where} has no ${sni} (SqlClient's native SNI library for ${rid}). ${fix}`
-  // Apple silicon refuses to load native code without a signature; builds are unsigned (mac.identity: null), so the dylib
-  // must carry its own ad-hoc one, as SQLitePCLRaw's does. An identity, once configured, re-signs every Mach-O in the app.
+  // Apple silicon refuses to load native code without a signature; builds are unsigned (mac.identity: null), so both
+  // SQLite's dylib and the apphost Mach-O executables must carry their own ad-hoc signatures. An identity, once configured, re-signs every Mach-O in the app.
   if (rid === 'osx-arm64' && !machOSigned(join(dir, native))) return `The published SQL backend's ${native} in ${where} carries no code signature, which Apple silicon refuses to load. ${fix}`
+  if (rid === 'osx-arm64' && !machOSigned(join(dir, backend.executable))) return `The published SQL backend (${backend.executable}) in ${where} carries no code signature, which Apple silicon refuses to load. ${fix}`
+  if (rid === 'osx-arm64' && !machOSigned(join(dir, langHost.executable))) return `The published C# script language host (${langHost.executable}) in ${where} carries no code signature, which Apple silicon refuses to load. ${fix}`
   // Linux's floor for the saved index is glibc glibcFloor (the bundled build needs it; older systems run store-less).
   // A package update that raises it again must be a decision, not a surprise.
   if (rid.startsWith('linux-')) {
@@ -89,4 +180,4 @@ function machOSigned(path) {
   return false
 }
 
-module.exports = { backendFramework, backendProblem, sqliteNative, sniNative, machOSigned, glibcNeeded, glibcFloor }
+module.exports = { backendFramework, backendProblem, depsVersionConflicts, sqliteNative, sniNative, machOSigned, glibcNeeded, glibcFloor }

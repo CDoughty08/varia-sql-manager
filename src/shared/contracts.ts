@@ -50,6 +50,176 @@ import type { PlanDocument } from './plans'
 import type { ShortcutFile } from './commands/shortcut-schema'
 import type { SortKind } from './results/sort-kind'
 import type { LanguageRequest, LanguageCompleteRequest, LanguageHoverRequest, LanguageCompletions, LanguageHover, LanguageStatus, LanguageRefreshRequest, LanguageDiagnosticsRequest, LanguageRefreshResult, LanguageDiagnosticResult, LanguageDefinition } from './language-service'
+import type {
+  SsisCreateProjectInput,
+  SsisHostStatusView,
+  SsisPickedFolder,
+  SsisRecentView,
+  SsisSetSecretInput,
+  SsisStudioMainMethods,
+  SsisUnlockProjectInput,
+  SsisUnlockProjectResult,
+  SsisVaultListResult,
+  SsisWorkspaceSnapshot
+} from './ssis-studio/contracts.ts'
+import type {
+  SsisScriptDetachInput,
+  SsisScriptDetachView,
+  SsisScriptScanContractInput,
+  SsisScriptScanContractView,
+  SsisScriptUpdateBindingsInput,
+  SsisScriptUpdateBindingsView,
+  SsisSharedScriptIndexResult,
+  SsisStudioScriptMainMethods
+} from './ssis-studio/scripts.ts'
+import type {
+  SsisFindReferencesInput,
+  SsisSolutionSearchInput,
+  SsisSolutionSearchResult
+} from './ssis-studio/search.ts'
+import type {
+  SsisBlueprintCheckUpdatesInput,
+  SsisBlueprintCheckUpdatesResult,
+  SsisBlueprintDeleteInput,
+  SsisBlueprintDeleteResult,
+  SsisBlueprintGetResult,
+  SsisBlueprintInstantiateInput,
+  SsisBlueprintInstantiateResult,
+  SsisBlueprintListResult,
+  SsisBlueprintPreviewReapplyInput,
+  SsisBlueprintPreviewReapplyResult,
+  SsisBlueprintReapplyInput,
+  SsisBlueprintReapplyResult,
+  SsisBlueprintSaveInput,
+  SsisBlueprintSaveResult,
+  SsisInsertSharedScriptInput,
+  SsisInsertSharedScriptResult,
+  SsisStudioBlueprintsMainMethods
+} from './ssis-studio/blueprints.ts'
+import type {
+  SsisBranchDiffListResult,
+  SsisDiffCompareInput,
+  SsisDiffContextInput,
+  SsisDiffListBranchFilesInput,
+  SsisDiffLoadPrInput,
+  SsisDiffPickedFile,
+  SsisGitDiffContextResult,
+  SsisPrDiffResolution,
+  SsisSemanticDiffResultDto
+} from './ssis-studio/diff.ts'
+import type {
+  SsisPerfListRunsInput,
+  SsisPerfListRunsView,
+  SsisPerfLoadRunInput,
+  SsisPerfLoadRunView
+} from './ssis-studio/perf.ts'
+import type {
+  SsisOpenWinFormsInput,
+  SsisWinFormsActiveSession,
+  SsisWinFormsBringToFrontResult,
+  SsisWinFormsForceCloseResult,
+  SsisWinFormsOpenResult
+} from './ssis-studio/winforms.ts'
+import type {
+  SsisExtensionsCatalogResult,
+  SsisListExtensionsInput
+} from './ssis-studio/extensions.ts'
+import type {
+  SsisLintPackageInput,
+  SsisLintPackageResult,
+  SsisValidatePackageInput,
+  SsisValidatePackageResult
+} from './ssis-studio/diagnostics.ts'
+import type {
+  SsisActiveExecutionSnapshot,
+  SsisDataViewerControlInput,
+  SsisDataViewerControlResult,
+  SsisDataViewerExportInput,
+  SsisDataViewerExportResult,
+  SsisDataViewerScrubInput,
+  SsisExecutionEvent,
+  SsisResumeExecutionInput,
+  SsisResumeExecutionResult,
+  SsisStartExecutionInput,
+  SsisStartExecutionResult,
+  SsisStopExecutionInput,
+  SsisStopExecutionResult
+} from './ssis-studio/execution.ts'
+import type {
+  SsisEvaluateExpressionInput,
+  SsisEvaluateExpressionResult,
+  SsisPackageVariablesSnapshot,
+  SsisProjectParamsSnapshot,
+  SsisSavePackageVariablesInput,
+  SsisSaveProjectParamsInput
+} from './ssis-studio/expressions.ts'
+import type {
+  SsisConnectionManagerView,
+  SsisDeleteConnectionManagerInput,
+  SsisMoveConnectionScopeInput,
+  SsisOpenInSqlWorkbenchInput,
+  SsisSaveConnectionManagerInput,
+  SsisSqlWorkbenchBridgePlan,
+  SsisTestConnectionInput,
+  SsisTestConnectionResult
+} from './ssis-studio/connections.ts'
+import type {
+  SsisPackageGraphDto,
+  SsisSavePackageGraphInput,
+  SsisSavePackageGraphResult,
+  SsisSavePackageLayoutInput,
+  SsisSavePackageLayoutResult
+} from './ssis-studio/graph.ts'
+import type {
+  ScriptLangState,
+  SsisScriptBuildTierAInput,
+  SsisScriptBuildTierBInput,
+  SsisScriptCloseInput,
+  SsisScriptCompleteResult,
+  SsisScriptDefinitionResult,
+  SsisScriptDiagnosticsInput,
+  SsisScriptDiagnosticsResult,
+  SsisScriptEditorSession,
+  SsisScriptHoverResult,
+  SsisScriptOpenInput,
+  SsisScriptPositionInput,
+  SsisScriptSaveFileInput,
+  SsisScriptSetTierInput,
+  SsisScriptTierABuildOutcome,
+  SsisScriptUpdateInput
+} from './ssis-studio/script-lang.ts'
+import type {
+  SsisApplySchemaPropagationInput,
+  SsisApplySchemaPropagationResult,
+  SsisDataFlowGraphDto,
+  SsisLoadDataFlowInput,
+  SsisPlanSchemaPropagationInput,
+  SsisPlanSchemaPropagationResult,
+  SsisRefreshMetadataInput,
+  SsisRefreshMetadataResult,
+  SsisSaveDataFlowInput,
+  SsisSaveDataFlowResult
+} from './ssis-studio/dataflow.ts'
+import type {
+  SsisBuildIspacInput,
+  SsisBuildIspacView,
+  SsisDeployProjectInput,
+  SsisDeployProjectView,
+  SsisDiffDeployInput,
+  SsisDiffDeployView,
+  SsisImportProjectInput,
+  SsisImportProjectView,
+  SsisListCatalogInput,
+  SsisPickedIspacFile
+} from './ssis-studio/deploy.ts'
+import type {
+  SsisEnvApplySyncInput,
+  SsisEnvApplySyncView,
+  SsisEnvGenerateSyncScriptInput,
+  SsisEnvGenerateSyncScriptView,
+  SsisEnvMatrixLoadInput,
+  SsisEnvMatrixLoadView
+} from './ssis-studio/env-matrix.ts'
 
 /** The longest text `writeClipboardText` takes (main checks it): 8 Mi characters. */
 export const maxClipboardText = 8_388_608
@@ -169,6 +339,16 @@ export interface ConnectionInfo {
   /** Backend ordering of confirmed runtime credential/initial-database mutations. */
   bindingRevision?: number
 }
+/** connections.changePassword: SQL Server Authentication only (error 18487 expired / 18488 must change at first login). */
+export interface ChangePasswordParams {
+  options: ConnectionOptions
+  newPassword: string
+}
+export interface ChangePasswordResult {
+  changed: boolean
+  /** Set by main when the saved password could not be updated or removed after SQL Server changed it. */
+  historyWarning?: string
+}
 export interface DiscoveredServer { server: string; version: string; source: 'local' | 'network' }
 /** A database, or for BigQuery a dataset with its location (absent when BigQuery names none). */
 export interface DatabaseInfo { name: string; isSystem: boolean; isSnapshot: boolean; location?: string }
@@ -202,6 +382,12 @@ export interface QueryOptions {
   startColumn?: number
   /** Result sets kept per script, 1..1000 (default 10); later ones are counted, not stored. */
   maxResultSets?: number
+  /** Maximum characters kept per non-XML text cell (1..2,097,152; default 65,535). */
+  maxTextChars?: number
+  /** Maximum characters kept per XML/JSON cell (1..4,194,304; default 2,097,152). */
+  maxDocumentChars?: number
+  /** Maximum raw bytes kept per binary cell (1..4,194,304; default 32,766). */
+  maxBinaryBytes?: number
   /** Stop at the first batch that raises an error (SQLCMD's `:on error exit`). By default the next GO batch still runs, as in SSMS. */
   stopOnError?: boolean
   /** Collect actual execution plans for the statements that run. */
@@ -271,6 +457,12 @@ export interface MultiQueryOptions {
   maxRows: number
   /** Result sets kept across the run, 1..1000 (default 10); later ones are counted, not stored. */
   maxResultSets?: number
+  /** Maximum characters kept per non-XML text cell (1..2,097,152; default 65,535). */
+  maxTextChars?: number
+  /** Maximum characters kept per XML/JSON cell (1..4,194,304; default 2,097,152). */
+  maxDocumentChars?: number
+  /** Maximum raw bytes kept per binary cell (1..4,194,304; default 32,766). */
+  maxBinaryBytes?: number
   discardResults?: boolean
   prices?: boolean
   residence?: ResidenceSetting
@@ -885,6 +1077,7 @@ export interface RpcMethods {
   'system.health': { params: Record<string, never>; result: BackendHealth }
   'connections.connect': { params: ProviderConnectionOptions; result: ConnectionInfo }
   'connections.databases': { params: ProviderConnectionOptions; result: DatabaseInfo[] }
+  'connections.changePassword': { params: ChangePasswordParams; result: ChangePasswordResult }
   'connections.discover': { params: { scope: 'local' | 'network' }; result: { servers: DiscoveredServer[]; warning?: string } }
   'connections.preview': { params: ConnectionOptions; result: { connectionString: string } }
   /** `failedAborts`: a BigQuery handle's idle sessions whose ABORT_SESSION failed (docs/bigquery.md, Re-attaching to jobs). */
@@ -1039,7 +1232,7 @@ export interface NetworkMethods {
  *  (Clear Saved Search Indexes). `explorer.index.setMemoryLimit` applies Tools › Options' `objectExplorer.search.memoryLimitMiB`
  *  (512 to 16,384 MiB) to the running backend immediately. */
 export interface IndexStoreMethods {
-  'explorer.indexStore.configure': { params: { mode: IndexStoreConfigureMode; folder: string; limitMiB: number; key?: string; keyReset?: true }; result: IndexStoreStatus }
+  'explorer.indexStore.configure': { params: { mode: IndexStoreConfigureMode; folder: string; limitMiB: number; key?: string; keyReset?: true; legacyFolder?: string }; result: IndexStoreStatus }
   'explorer.indexStore.clear': { params: Record<string, never>; result: IndexStoreCleared }
   'explorer.index.setMemoryLimit': { params: { limitMiB: number }; result: { limitBytes: number } }
 }
@@ -1065,7 +1258,7 @@ export interface DebugMethods {
 /** Every method main sends to the backend. */
 /** Main compresses plan input before the existing 4 MiB request boundary. Renderers can supply only raw XML. */
 export interface PlanMethods { 'plans.parse': { params: { xml: string; encoding: 'gzip' }; result: PlanDocument } }
-export interface BackendMethods extends Omit<RpcMethods, 'plans.parse' | 'connections.connect' | 'connections.databases' | 'bigquery.account' | 'bigquery.projects'>, PlanMethods, PortMethods, JobMethods, AuthMethods, ResultMemoryMethods, NetworkMethods, IndexStoreMethods, BigQueryMainMethods, DebugMethods {
+export interface BackendMethods extends Omit<RpcMethods, 'plans.parse' | 'connections.connect' | 'connections.databases' | 'bigquery.account' | 'bigquery.projects'>, PlanMethods, PortMethods, JobMethods, AuthMethods, ResultMemoryMethods, NetworkMethods, IndexStoreMethods, BigQueryMainMethods, SsisStudioMainMethods, SsisStudioScriptMainMethods, SsisStudioBlueprintsMainMethods, DebugMethods {
   'connections.connect': { params: (ConnectionOptions & { nonInteractive?: boolean }) | BigQueryBackendConnectOptions; result: ConnectionInfo }
   'connections.databases': { params: (ConnectionOptions & { nonInteractive?: boolean }) | BigQueryBackendConnectOptions; result: DatabaseInfo[] }
 }
@@ -1180,6 +1373,8 @@ export interface VariaApi {
   connect(options: ProviderConnectionOptions, context?: ConnectContext): Promise<ApiResult<ConnectionInfo>>
   /** Load databases, or for BigQuery the project's datasets (with their locations). */
   discoverDatabases(options: ProviderConnectionOptions, context?: ConnectContext): Promise<ApiResult<DatabaseInfo[]>>
+  /** Changes an expired (18487) or MUST_CHANGE (18488) SQL Server Authentication password via SqlConnection.ChangePassword. */
+  changePassword(params: ChangePasswordParams, context?: ConnectContext): Promise<ApiResult<ChangePasswordResult>>
   /** The Connect dialog's Stop: cancels connects and Load databases by their `requestId`s (1–16), including a Microsoft
    *  Entra sign-in waiting for the web browser; `cancelled` counts those still running. They answer `CANCELLED`. */
   cancelConnectionRequests(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
@@ -1425,6 +1620,8 @@ export interface VariaApi {
   raisePopout(name: string): Promise<ApiResult<void>>
   /** Programmatically closes one of the page's popout windows (panel or query editor), bypassing `holdClose` during close prompts. */
   closePopout?(name: string): Promise<ApiResult<void>>
+  /** Toggles OS maximize/restore for a maximizable dialog window (`varia-dialog-<kind>-<uuid>`); returns the new maximized state. */
+  toggleDialogMaximize?(name: string): Promise<ApiResult<{ readonly maximized: boolean }>>
   /** Geometry of visible Varia OS windows in screen DIPs, in top-to-bottom MRU z-order, for cross-window drag & drop. */
   windowRects(): Promise<ApiResult<WindowRectsSnapshot>>
   /** Current page zoom factor (e.g. 1.0 at 100 %, 1.2 at +1 zoom level), read synchronously from Electron's webFrame. */
@@ -1479,6 +1676,113 @@ export interface VariaApi {
   /** Whether the main window is minimized or hidden, as main sees it: popouts turn its background throttling off, so the
    *  page's own visibility stays visible then. Sent on each change. */
   onMainWindowHidden(callback: (hidden: boolean) => void): () => void
+  /** SSIS Studio: opaque-handle workspace, trust, OS-encrypted vault, recent list, and host readiness API. */
+  ssisStudio?: SsisStudioApi
+}
+
+export interface SsisStudioApi {
+  getWorkspace(): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  openSolutionDialog(): Promise<ApiResult<SsisWorkspaceSnapshot | null>>
+  openStandaloneDialog(): Promise<ApiResult<SsisWorkspaceSnapshot | null>>
+  pickProjectFolder(): Promise<ApiResult<SsisPickedFolder | null>>
+  createProject(input: SsisCreateProjectInput): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  closeSolution(): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  loadProject(projectId: string): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  unloadProject(projectId: string): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  unlockProject(input: SsisUnlockProjectInput): Promise<ApiResult<SsisUnlockProjectResult>>
+  setStartupProject(projectId: string): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  trustWorkspace(projectId?: string): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  revokeTrust(projectId?: string): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  listVault(): Promise<ApiResult<SsisVaultListResult>>
+  forgetProjectPassword(entryId: string): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  clearVault(): Promise<ApiResult<SsisWorkspaceSnapshot>>
+  listRecent(): Promise<ApiResult<readonly SsisRecentView[]>>
+  openRecent(id: string): Promise<ApiResult<SsisWorkspaceSnapshot | null>>
+  pinRecent(id: string, pinned: boolean): Promise<ApiResult<readonly SsisRecentView[]>>
+  removeRecent(id: string): Promise<ApiResult<readonly SsisRecentView[]>>
+  probeHost(): Promise<ApiResult<SsisHostStatusView>>
+  setSecret(input: SsisSetSecretInput): Promise<ApiResult<{ stored: boolean }>>
+  getProjectParams(projectId: string): Promise<ApiResult<SsisProjectParamsSnapshot>>
+  saveProjectParams(input: SsisSaveProjectParamsInput): Promise<ApiResult<SsisProjectParamsSnapshot>>
+  getPackageVariables(input: { readonly projectId?: string; readonly packageId: string }): Promise<ApiResult<SsisPackageVariablesSnapshot>>
+  savePackageVariables(input: SsisSavePackageVariablesInput): Promise<ApiResult<SsisPackageVariablesSnapshot>>
+  evaluateExpression(input: SsisEvaluateExpressionInput): Promise<ApiResult<SsisEvaluateExpressionResult>>
+  listConnections?(projectId: string): Promise<ApiResult<readonly SsisConnectionManagerView[]>>
+  saveConnection?(input: SsisSaveConnectionManagerInput): Promise<ApiResult<SsisConnectionManagerView>>
+  deleteConnection?(input: SsisDeleteConnectionManagerInput): Promise<ApiResult<{ deleted: boolean }>>
+  moveConnectionScope?(input: SsisMoveConnectionScopeInput): Promise<ApiResult<SsisConnectionManagerView>>
+  testConnection?(input: SsisTestConnectionInput): Promise<ApiResult<SsisTestConnectionResult>>
+  openInSqlWorkbench?(input: SsisOpenInSqlWorkbenchInput): Promise<ApiResult<SsisSqlWorkbenchBridgePlan>>
+  loadPackageGraph(packageId: string): Promise<ApiResult<SsisPackageGraphDto>>
+  savePackageGraph(input: SsisSavePackageGraphInput): Promise<ApiResult<SsisSavePackageGraphResult>>
+  savePackageLayout(input: SsisSavePackageLayoutInput): Promise<ApiResult<SsisSavePackageLayoutResult>>
+  getWinFormsState?(): Promise<ApiResult<SsisWinFormsActiveSession | null>>
+  openWinFormsEditor?(input: SsisOpenWinFormsInput): Promise<ApiResult<SsisWinFormsOpenResult>>
+  bringWinFormsToFront?(): Promise<ApiResult<SsisWinFormsBringToFrontResult>>
+  forceCloseWinFormsHost?(): Promise<ApiResult<SsisWinFormsForceCloseResult>>
+  loadDataFlow?(input: SsisLoadDataFlowInput): Promise<ApiResult<SsisDataFlowGraphDto>>
+  saveDataFlow?(input: SsisSaveDataFlowInput): Promise<ApiResult<SsisSaveDataFlowResult>>
+  refreshMetadata?(input: SsisRefreshMetadataInput): Promise<ApiResult<SsisRefreshMetadataResult>>
+  planSchemaPropagation?(input: SsisPlanSchemaPropagationInput): Promise<ApiResult<SsisPlanSchemaPropagationResult>>
+  applySchemaPropagation?(input: SsisApplySchemaPropagationInput): Promise<ApiResult<SsisApplySchemaPropagationResult>>
+  getExecutionState?(): Promise<ApiResult<readonly SsisActiveExecutionSnapshot[]>>
+  startExecution?(input: SsisStartExecutionInput): Promise<ApiResult<SsisStartExecutionResult>>
+  resumeExecution?(input: SsisResumeExecutionInput): Promise<ApiResult<SsisResumeExecutionResult>>
+  stopExecution?(input: SsisStopExecutionInput): Promise<ApiResult<SsisStopExecutionResult>>
+  controlDataViewer?(input: SsisDataViewerControlInput): Promise<ApiResult<SsisDataViewerControlResult>>
+  scrubDataViewers?(input?: SsisDataViewerScrubInput): Promise<ApiResult<{ readonly scrubbed: number }>>
+  exportDataViewer?(input: SsisDataViewerExportInput): Promise<ApiResult<SsisDataViewerExportResult | null>>
+  buildIspac?(input: SsisBuildIspacInput): Promise<ApiResult<SsisBuildIspacView>>
+  listCatalog?(input: SsisListCatalogInput): Promise<ApiResult<SsisDiffDeployView>>
+  diffDeploy?(input: SsisDiffDeployInput): Promise<ApiResult<SsisDiffDeployView>>
+  deployProject?(input: SsisDeployProjectInput): Promise<ApiResult<SsisDeployProjectView>>
+  pickIspacFile?(): Promise<ApiResult<SsisPickedIspacFile | null>>
+  importProject?(input: SsisImportProjectInput): Promise<ApiResult<SsisImportProjectView>>
+  listExtensions?(input?: SsisListExtensionsInput): Promise<ApiResult<SsisExtensionsCatalogResult>>
+  lintPackage?(input: SsisLintPackageInput): Promise<ApiResult<SsisLintPackageResult>>
+  validatePackage?(input: SsisValidatePackageInput): Promise<ApiResult<SsisValidatePackageResult>>
+  searchSolution?(input: SsisSolutionSearchInput): Promise<ApiResult<SsisSolutionSearchResult>>
+  findAllReferences?(input: SsisFindReferencesInput): Promise<ApiResult<SsisSolutionSearchResult>>
+  loadEnvMatrix?(input: SsisEnvMatrixLoadInput): Promise<ApiResult<SsisEnvMatrixLoadView>>
+  generateEnvSyncScript?(input: SsisEnvGenerateSyncScriptInput): Promise<ApiResult<SsisEnvGenerateSyncScriptView>>
+  applyEnvSync?(input: SsisEnvApplySyncInput): Promise<ApiResult<SsisEnvApplySyncView>>
+  listBlueprints?(): Promise<ApiResult<SsisBlueprintListResult>>
+  getBlueprint?(name: string): Promise<ApiResult<SsisBlueprintGetResult>>
+  saveBlueprint?(input: SsisBlueprintSaveInput): Promise<ApiResult<SsisBlueprintSaveResult>>
+  instantiateBlueprint?(input: SsisBlueprintInstantiateInput): Promise<ApiResult<SsisBlueprintInstantiateResult>>
+  deleteBlueprint?(input: SsisBlueprintDeleteInput): Promise<ApiResult<SsisBlueprintDeleteResult>>
+  insertSharedScript?(input: SsisInsertSharedScriptInput): Promise<ApiResult<SsisInsertSharedScriptResult>>
+  checkBlueprintUpdates?(input?: SsisBlueprintCheckUpdatesInput): Promise<ApiResult<SsisBlueprintCheckUpdatesResult>>
+  previewBlueprintReapply?(input: SsisBlueprintPreviewReapplyInput): Promise<ApiResult<SsisBlueprintPreviewReapplyResult>>
+  reapplyBlueprint?(input: SsisBlueprintReapplyInput): Promise<ApiResult<SsisBlueprintReapplyResult>>
+  getDiffContext?(input?: SsisDiffContextInput): Promise<ApiResult<SsisGitDiffContextResult>>
+  listBranchDiffFiles?(input: SsisDiffListBranchFilesInput): Promise<ApiResult<SsisBranchDiffListResult>>
+  loadPrDiff?(input: SsisDiffLoadPrInput): Promise<ApiResult<SsisPrDiffResolution>>
+  pickDiffLocalFile?(): Promise<ApiResult<SsisDiffPickedFile | null>>
+  computeSemanticDiff?(input: SsisDiffCompareInput): Promise<ApiResult<SsisSemanticDiffResultDto>>
+  listPerfRuns?(input: SsisPerfListRunsInput): Promise<ApiResult<SsisPerfListRunsView>>
+  loadPerfRun?(input: SsisPerfLoadRunInput): Promise<ApiResult<SsisPerfLoadRunView>>
+  cancel(requestIds: readonly string[]): Promise<ApiResult<{ cancelled: number }>>
+  onWorkspaceChanged(callback: (snapshot: SsisWorkspaceSnapshot) => void): () => void
+  onRecentChanged(callback: (items: readonly SsisRecentView[]) => void): () => void
+  onWinFormsChanged?(callback: (session: SsisWinFormsActiveSession | null) => void): () => void
+  onExecutionEvent?(callback: (event: SsisExecutionEvent) => void): () => void
+  scriptLangState?(): Promise<ApiResult<ScriptLangState>>
+  openScript?(input: SsisScriptOpenInput): Promise<ApiResult<SsisScriptEditorSession>>
+  updateScriptDocument?(input: SsisScriptUpdateInput): Promise<ApiResult<{ sessionId: string; version: number; fileCount: number }>>
+  saveScriptFile?(input: SsisScriptSaveFileInput): Promise<ApiResult<{ saved: true; version: number }>>
+  scriptDiagnostics?(input: SsisScriptDiagnosticsInput): Promise<ApiResult<SsisScriptDiagnosticsResult>>
+  scriptComplete?(input: SsisScriptPositionInput): Promise<ApiResult<SsisScriptCompleteResult>>
+  scriptHover?(input: SsisScriptPositionInput): Promise<ApiResult<SsisScriptHoverResult>>
+  scriptDefinition?(input: SsisScriptPositionInput): Promise<ApiResult<SsisScriptDefinitionResult>>
+  closeScriptSession?(input: SsisScriptCloseInput): Promise<ApiResult<{ sessionId: string; closed: boolean }>>
+  buildScriptTierA?(input: SsisScriptBuildTierAInput): Promise<ApiResult<SsisScriptTierABuildOutcome>>
+  buildScriptTierB?(input: SsisScriptBuildTierBInput): Promise<ApiResult<SsisScriptTierABuildOutcome>>
+  setScriptTier?(input: SsisScriptSetTierInput): Promise<ApiResult<SsisScriptEditorSession>>
+  listSharedScripts?(): Promise<ApiResult<SsisSharedScriptIndexResult>>
+  scanScriptContract?(input: SsisScriptScanContractInput): Promise<ApiResult<SsisScriptScanContractView>>
+  updateScriptBindings?(input: SsisScriptUpdateBindingsInput): Promise<ApiResult<SsisScriptUpdateBindingsView>>
+  detachSharedScript?(input: SsisScriptDetachInput): Promise<ApiResult<SsisScriptDetachView>>
 }
 
 /** Geometry of a visible Varia OS window in screen DIPs, for zoom- and DPI-exact cross-window drag & drop. */

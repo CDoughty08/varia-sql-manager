@@ -49,7 +49,7 @@ function cachedWhen(clause: string) {
  * Menu items left without an access key. The result grid's menu shows more items than its titles have letters (none has
  * k, q or x), so Update Pivot takes 'u' and Pivot Results… goes without; every other item keeps the key users know. More results tools has used every letter of Column Profile on Left, so it goes without too.
  */
-const keylessItems: Partial<Record<MenuId, readonly string[]>> = { 'output.context': ['Copy Raw', 'Then Sort Descending', 'Pivot Results…', 'Go to Previous Difference', 'Go to Possible Match', 'Preview Cell', 'Cell Preview'], 'output.tools': ['Go to Next Difference', 'Go to Previous Difference', 'Cell Preview', 'Cell Preview on Left', 'Column Profile on Left'] }
+const keylessItems: Partial<Record<MenuId, readonly string[]>> = { 'output.context': ['Copy Raw', 'Then Sort Descending', 'Pivot Results…', 'Go to Previous Difference', 'Go to Possible Match', 'Preview Cell', 'Cell Preview'], 'output.tools': ['Go to Next Difference', 'Go to Previous Difference', 'Cell Preview', 'Cell Preview on Left', 'Column Profile on Left'], 'explorer.tools': ['Reconnect All'] }
 /** Whether two placements' `when` clauses can both hold: for Object Explorer's menu, on some node, with any other keys. */
 function showTogether(menu: MenuId, ...clauses: (string | undefined)[]): boolean {
   const entries = clauses.flatMap(clause => clause === undefined ? [] : [cachedWhen(clause)])
@@ -92,7 +92,7 @@ describe('command catalogue', () => {
   it('is the renderer\'s command id type', () => {
     expectTypeOf<CommandId>().toEqualTypeOf<RendererCommandId>()
     // Includes generated Script As commands and internal lifecycle commands.
-    expect(commandIds).toHaveLength(526)
+    expect(commandIds).toHaveLength(572)
     expect(commandIds.filter(id => id.startsWith('explorer.script') && id.includes('To'))).toEqual([...scriptCommandIds])
   })
   it('has a handler for every command once all contributions have run', () => {
@@ -279,7 +279,7 @@ describe('context keys', () => {
     expect(contextRecord('darwin')).toMatchObject({ isMac: true, isWindows: false, isLinux: false })
     expect(keysOfScope('target')).toEqual([
       'explorerNode', 'explorerServerLost', 'explorerMultiSelected', 'explorerSameEngineMultiple', 'explorerFolderFilterable', 'explorerFolderFiltered', 'explorerFolder', 'explorerNodePeekable', 'explorerNodeDependencies', 'explorerFolderInsertable', 'explorerNodeNameless', 'explorerNodeStatus', 'explorerPackageRunning', 'explorerServerEngine', 'explorerServerLinux', 'explorerProvider', 'explorerBigQueryProjectRole', 'agentRole',
-      'outputView', 'outputGridTransposable', 'outputGridBare', 'outputLiveFilterable', 'outputLiveRows', 'outputLiveSortable', 'pane', 'panePopout', 'explorerToolsLost', 'explorerToolsPopout', 'documentTabPopout', 'searchHitSchema', 'searchHitQualified', 'searchHitBracketed', 'searchHitBigQuery', 'outputGridComparison'
+      'outputView', 'outputGridTransposable', 'outputGridBare', 'outputLiveFilterable', 'outputLiveRows', 'outputLiveSortable', 'pane', 'panePopout', 'explorerToolsLost', 'explorerToolsPopout', 'documentTabPopout', 'searchHitSchema', 'searchHitQualified', 'searchHitBracketed', 'searchHitBigQuery', 'ssisNodeKind', 'ssisProjectState', 'ssisProjectStartup', 'ssisProjectTrusted', 'ssisCanvasTargetKind', 'ssisCanvasMultiSelected', 'ssisCanvasNodeDisabled', 'ssisCanvasContainerCollapsed', 'ssisCanvasConstraintValue', 'ssisCanvasConstraintOr', 'ssisCanvasIsDataFlow', 'outputGridComparison'
     ])
     expect(isContextKey('__proto__')).toBe(false)
     expect(isContextKey('constructor')).toBe(false)

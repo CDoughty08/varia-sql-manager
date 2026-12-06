@@ -109,6 +109,21 @@ export const queryResultsSettings = [
     description: 'Rows after this many, counted over every result set of one execution, are still read and counted, but not kept; the grid says how many of how many it shows. The query itself is not changed, so the server still returns every row.'
   },
   {
+    key: 'queryResults.grid.maxTextChars', page: 'queryResults.sqlServer.grid', group: 'Limits and memory', label: 'Maximum characters retrieved (non-XML data)', title: 'Maximum non-XML characters retrieved per cell', type: 'integer', min: 1, max: 2_097_152, default: 65_535, unit: 'chars',
+    varia: true, applies: 'nextExecution', keywords: ['characters', 'text', 'truncate', 'cap', 'limit', 'varchar', 'nvarchar', 'non-xml', 'cell'],
+    description: 'Maximum characters kept per non-XML text cell (char, varchar, nchar, nvarchar, text, ntext, sql_variant, vector). Longer values are truncated at this limit and still count toward the result memory limit and the 8 MiB per-row limit.'
+  },
+  {
+    key: 'queryResults.grid.maxDocumentChars', page: 'queryResults.sqlServer.grid', group: 'Limits and memory', label: 'Maximum characters retrieved (XML and JSON data)', title: 'Maximum XML and JSON characters retrieved per cell', type: 'integer', min: 1, max: 4_194_304, default: 2_097_152, unit: 'chars',
+    varia: true, applies: 'nextExecution', keywords: ['xml', 'json', 'document', 'characters', 'truncate', 'cap', 'limit', 'for xml', 'for json', 'cell'],
+    description: 'Maximum characters kept per XML or JSON cell (xml, json, FOR XML, FOR JSON, and BigQuery JSON, STRUCT, ARRAY and GEOGRAPHY). Longer values are truncated at this limit and still count toward the result memory limit and the 8 MiB per-row limit. Execution plan XML keeps at least 2,097,152 characters.'
+  },
+  {
+    key: 'queryResults.grid.maxBinaryBytes', page: 'queryResults.sqlServer.grid', group: 'Limits and memory', label: 'Maximum bytes retrieved (binary data)', title: 'Maximum binary bytes retrieved per cell', type: 'integer', min: 1, max: 4_194_304, default: 32_766, unit: 'bytes',
+    varia: true, applies: 'nextExecution', keywords: ['binary', 'varbinary', 'image', 'bytes', 'hex', 'truncate', 'cap', 'limit', 'cell'],
+    description: 'Maximum raw bytes kept per binary cell (binary, varbinary, image, CLR UDT, and BigQuery BYTES). Longer values are truncated at this limit and still count toward the result memory limit and the 8 MiB per-row limit.'
+  },
+  {
     key: 'queryResults.grid.memoryLimitGiB', page: 'queryResults.sqlServer.grid', group: 'Limits and memory', label: 'Result memory limit', type: 'integer', min: 0, max: 1024, default: 0, unit: 'GiB', hint: '0 = automatic',
     varia: true, applies: 'immediately', keywords: ['memory', 'budget', 'limit', 'rows', 'truncated', 'large', 'million'],
     description: 'How much memory all query results may hold together; one query may use half of it. Automatic is a quarter of the computer\'s memory, at least 256 MiB and at most 16 GiB. A limit set here is used as it is, up to three quarters of the computer\'s memory. Rows past the limit are still read and counted, but not kept. A change applies at once: lowering the limit below what results hold keeps them, and stores nothing more until enough are closed. Sorting, filtering, pivoting or profiling a result takes its working memory from the same limit, so a result that fills its share leaves no room for them. Closing results may keep the memory they used for new results instead of giving it back to the computer: Varia gives memory back after a close, once more than 64 MiB has been closed, or the last results are, and what remains is no more than has been closed since it last gave memory back, and no more than 8 GiB unless memory runs short, because giving memory back pauses Varia while it moves what stays, about a second for every 8 GiB that stays; with a limit over 8 GiB, results that stay stored past 8 GiB can keep the memory of closed results until enough of them are closed.'

@@ -187,6 +187,14 @@ export function effectiveAutoReconnect(preference: AutoReconnectPreference, glob
 export function shouldAutoReconnect(target: Pick<PersistedConnectionTarget, 'details' | 'inExplorer' | 'resumeWanted'>, globalDefault = true): boolean {
   return target.inExplorer && target.resumeWanted && effectiveAutoReconnect(target.details.autoReconnect, globalDefault)
 }
+const interactiveReconnectReasons: ReadonlySet<ConnectionFailureReason> = new Set(['credentials-required', 'sign-in-required', 'secret-storage-unavailable', 'identity-changed'])
+/** Whether an offline Explorer target with resume intent can run through the bounded noninteractive bulk reconnect pass. */
+export function canBulkReconnect(target: Pick<ConnectionTarget, 'options' | 'inExplorer' | 'resumeWanted' | 'expectedPrincipal' | 'credential' | 'lifecycle'>): boolean {
+  return target.inExplorer && target.resumeWanted && !!target.expectedPrincipal
+    && !(targetUsesPassword(target.options) && !target.credential)
+    && (target.lifecycle.state === 'disconnected' || target.lifecycle.state === 'lost')
+    && (!target.lifecycle.reason || !interactiveReconnectReasons.has(target.lifecycle.reason))
+}
 
 export const connectionDetailFields = ['displayName', 'color', 'environment', 'autoReconnect'] as const
 export type ConnectionDetailField = typeof connectionDetailFields[number]

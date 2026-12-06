@@ -31,26 +31,53 @@ function fixture(limits: Partial<LoaderLimits> = {}) {
 }
 
 describe('ExplorerLoader', () => {
-  it('runs at most 4 loads per connection and 8 in all, oldest first', async () => {
+  it('runs at most 4 loads per connection and 8 in all normally, plus 1 fairness slot per idle connection up to 2× total', async () => {
     const f = fixture()
     const tasks = ['a', 'b', 'c'].flatMap(connection => Array.from({ length: 6 }, (_, index) => f.enqueue(connection, index + 1)))
     const byConnection = () => f.sent.reduce<Record<string, number>>((counts, entry) => ({ ...counts, [entry.params.connectionId]: (counts[entry.params.connectionId] ?? 0) + 1 }), {})
-    expect(f.requests()).toHaveLength(8)
-    expect(byConnection()).toEqual({ a: 4, b: 4 })
-    expect(f.loader.inFlight).toBe(8)
+    // a and b fill the 8 shared slots (4 each); c still gets 1 guaranteed fairness slot immediately.
+    expect(f.requests()).toHaveLength(9)
+    expect(byConnection()).toEqual({ a: 4, b: 4, c: 1 })
+    expect(f.loader.inFlight).toBe(9)
     expect(f.loader.pending).toBe(18)
-    // A freed slot goes to the oldest waiting load whose connection has room.
+    // While c holds the overflow slot (inFlight = 9 -> 8), finishing one of a's loads does not let a take a 4th slot above 8.
     f.answer(tasks[0].requestId)
     await settle()
-    expect(f.requests().at(-1)).toBe(tasks[4].requestId)
-    f.answer(tasks[6].requestId)
+    expect(f.requests()).toHaveLength(9)
+    expect(f.loader.inFlight).toBe(8)
+    // Once c finishes its load (inFlight drops to 7 < 8), oldest waiting load (a's 5th) takes slot 8 AND c immediately gets its next fairness slot (9).
+    f.answer(tasks[12].requestId)
     await settle()
-    expect(f.requests().at(-1)).toBe(tasks[10].requestId)
+    expect(f.requests().slice(-2)).toEqual([tasks[4].requestId, tasks[13].requestId])
+    expect(f.loader.inFlight).toBe(9)
     expect(f.outcomes.get(tasks[0].requestId)).toEqual({ ok: true, result: page })
     expect(f.sent[0].params).toEqual({ node: { type: 'object', object: { kind: 'server' } }, connectionId: 'a', requestId: tasks[0].requestId })
   })
+  it('never lets two stalled servers starve a third healthy server, while capping fairness overflow at 2× inFlightTotal', async () => {
+    const f = fixture({ inFlightPerConnection: 2, inFlightTotal: 4 })
+    // Two unreachable servers fill all 4 shared slots.
+    for (const dead of ['dead1', 'dead2']) for (let i = 1; i <= 3; i++) f.enqueue(dead, i)
+    expect(f.loader.inFlight).toBe(4)
+    // Healthy server gets 1 slot immediately, completes multiple queued folders one by one, and never takes a 2nd slot while total >= 4.
+    const h1 = f.enqueue('healthy', 1), h2 = f.enqueue('healthy', 2)
+    expect([h1.state, h2.state]).toEqual(['running', 'queued'])
+    expect(f.loader.inFlight).toBe(5)
+    f.answer(h1.requestId)
+    await settle()
+    expect(f.outcomes.get(h1.requestId)).toEqual({ ok: true, result: page })
+    expect(h2.state).toBe('running')
+    expect(f.loader.inFlight).toBe(5)
+    // Additional idle servers share up to 2× inFlightTotal (8 total = 4 dead + 4 healthy); a 5th healthy server queues until one finishes.
+    const extra = ['s2', 's3', 's4', 's5'].map(id => f.enqueue(id, 1))
+    expect(extra.map(task => task.state)).toEqual(['running', 'running', 'running', 'queued'])
+    expect(f.loader.inFlight).toBe(8)
+    f.answer(h2.requestId)
+    await settle()
+    expect(extra[3].state).toBe('running')
+    expect(f.loader.inFlight).toBe(8)
+  })
   it('runs user loads before background ones, first in first out within each', async () => {
-    const f = fixture({ inFlightTotal: 1 })
+    const f = fixture({ inFlightTotal: 1, inFlightMaxTotal: 1 })
     const first = f.enqueue('a', 1, 'background')
     const background = [f.enqueue('a', 2, 'background'), f.enqueue('b', 3, 'background')]
     const user = [f.enqueue('b', 4, 'user'), f.enqueue('a', 5, 'user')]

@@ -29,6 +29,7 @@ internal static class IndexDbChecks
         await Replacing(check);
         await Shutdown(check);
         await ServiceShutdown(check);
+        LegacyCleanup(check);
     }
 
     // ---- Helpers ----
@@ -1379,5 +1380,116 @@ internal static class IndexDbChecks
         }
         finally { service.Dispose(); }
         await Task.CompletedTask;
+    }
+
+    // ---- Legacy userData/SearchIndex cleanup under IndexDbLock (be-search-index-2) ----
+
+    private static void LegacyCleanup(Action<bool, string> check)
+    {
+        var keyBase64 = Convert.ToBase64String([.. Enumerable.Range(0, 32).Select(i => (byte)(i * 17 + 3))]);
+
+        // 1. SameFolder & Absent: untouched.
+        using (var active = new Folder())
+        using (var legacy = new Folder())
+        {
+            File.WriteAllBytes(active.File("index-0.db"), [1, 2, 3]);
+            check(IndexStore.CleanupLegacyFolder(active.Path, active.Path) == IndexStore.LegacyCleanupOutcome.SameFolder
+                && File.Exists(active.File("index-0.db")),
+                "legacy cleanup is a no-op when legacyFolder equals activeFolder");
+
+            Directory.Delete(legacy.Path, recursive: true);
+            check(IndexStore.CleanupLegacyFolder(legacy.Path, active.Path) == IndexStore.LegacyCleanupOutcome.Absent,
+                "legacy cleanup returns Absent when the legacy folder does not exist");
+        }
+
+        // 2. Held IndexDbLock on legacy folder: returns Locked and leaves every file completely untouched (works on Windows, macOS, and Linux via real IndexDbLock).
+        using (var active = new Folder())
+        using (var legacy = new Folder())
+        {
+            File.WriteAllBytes(legacy.File("index-0.db"), [1, 2, 3]);
+            File.WriteAllBytes(legacy.File("index-0.db-wal"), [4, 5]);
+            File.WriteAllBytes(legacy.File("damaged-index.db"), [6]);
+            using var held = new IndexDbLock(legacy.Path);
+            var acquired = held.TryAcquire();
+            var outcome = IndexStore.CleanupLegacyFolder(legacy.Path, active.Path);
+            check(acquired && outcome == IndexStore.LegacyCleanupOutcome.Locked
+                && legacy.Files.SequenceEqual(["damaged-index.db", "index-0.db", "index-0.db-wal", IndexDbLock.FileName]),
+                "legacy cleanup refuses to touch a legacy folder whose IndexDbLock is held by another process: " + outcome + " / " + string.Join(",", legacy.Files));
+            held.Release();
+
+            // 3. Once released, foreign files and subdirectories are preserved while known index/damaged/legacy files are removed.
+            File.WriteAllText(legacy.File("user-notes.txt"), "keep");
+            Directory.CreateDirectory(System.IO.Path.Combine(legacy.Path, "subdir"));
+            File.WriteAllText(System.IO.Path.Combine(legacy.Path, "subdir", "nested.txt"), "keep");
+            File.WriteAllBytes(legacy.File("RF1234AB.TMP"), [7]);
+            var partial = IndexStore.CleanupLegacyFolder(legacy.Path, active.Path);
+            check(partial == IndexStore.LegacyCleanupOutcome.Partial
+                && File.Exists(legacy.File("user-notes.txt"))
+                && Directory.Exists(System.IO.Path.Combine(legacy.Path, "subdir"))
+                && !File.Exists(legacy.File("index-0.db"))
+                && !File.Exists(legacy.File("index-0.db-wal"))
+                && !File.Exists(legacy.File("damaged-index.db"))
+                && !File.Exists(legacy.File("RF1234AB.TMP")),
+                "unlocked legacy cleanup deletes known store/damaged/legacy files and preserves foreign files and subdirectories: " + partial + " / " + string.Join(",", legacy.Files));
+
+            // 4. Configure(..., LegacyFolder: ...) removes remaining known files and the empty legacy directory while opening the active store.
+            File.Delete(legacy.File("user-notes.txt"));
+            Directory.Delete(System.IO.Path.Combine(legacy.Path, "subdir"), recursive: true);
+            File.WriteAllBytes(legacy.File("index-1.db"), [1]);
+            File.WriteAllBytes(legacy.File("index-1.db-shm"), [2]);
+            File.WriteAllBytes(legacy.File("index-1.db-journal"), [3]);
+            using var store = new IndexStore();
+            var status = store.Configure(new IndexStoreConfigureArgs("encrypted", active.Path, 64, keyBase64, LegacyFolder: legacy.Path));
+            check(status.Mode == "encrypted" && !Directory.Exists(legacy.Path) && Directory.Exists(active.Path),
+                "IndexStore.Configure cleans up an unlocked legacy folder completely and removes the empty directory");
+
+            // 5. Invalid LegacyFolder (wrong leaf name, relative path, NUL, too long) is rejected with INVALID_PARAMS.
+            var badLegacyRejected = true;
+            foreach (var bad in new[] { "SearchIndex", System.IO.Path.Combine(active.Root, "NotSearchIndex"), active.Path + "\0", new string('x', IndexStoreLimits.FolderChars + 1) })
+            {
+                try
+                {
+                    store.Configure(new IndexStoreConfigureArgs("encrypted", active.Path, 64, keyBase64, LegacyFolder: bad));
+                    badLegacyRejected = false;
+                }
+                catch (RequestException ex) when (ex.Code == "INVALID_PARAMS") { }
+            }
+            check(badLegacyRejected, "IndexStore.Configure rejects invalid LegacyFolder values with INVALID_PARAMS");
+        }
+
+        // 6. Symlinked legacy folder (and symlinked file inside legacy folder) are never followed or deleted.
+        using (var active = new Folder())
+        using (var parent = new Folder())
+        {
+            var realTarget = System.IO.Path.Combine(parent.Root, "outside-target");
+            Directory.CreateDirectory(realTarget);
+            File.WriteAllBytes(System.IO.Path.Combine(realTarget, "index-0.db"), [9, 9]);
+            var linkedLegacy = System.IO.Path.Combine(parent.Root, "linked-home", IndexStoreLimits.FolderName);
+            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(linkedLegacy)!);
+            var createdDirLink = false;
+            try
+            {
+                Directory.CreateSymbolicLink(linkedLegacy, realTarget);
+                createdDirLink = true;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or PlatformNotSupportedException) { }
+            if (createdDirLink)
+            {
+                var outcome = IndexStore.CleanupLegacyFolder(linkedLegacy, active.Path);
+                check(outcome == IndexStore.LegacyCleanupOutcome.Skipped && File.Exists(System.IO.Path.Combine(realTarget, "index-0.db")),
+                    "legacy cleanup never follows or deletes a symlinked legacy folder: " + outcome);
+            }
+
+            // Symlinked file inside a real legacy folder is treated as foreign (not deleted, target untouched).
+            using var legacy = new Folder();
+            var targetFile = System.IO.Path.Combine(parent.Root, "external.db");
+            File.WriteAllBytes(targetFile, [4, 2]);
+            if (TryLink(legacy.File("index-0.db"), targetFile))
+            {
+                var outcome = IndexStore.CleanupLegacyFolder(legacy.Path, active.Path);
+                check(outcome == IndexStore.LegacyCleanupOutcome.Partial && File.Exists(targetFile) && File.Exists(legacy.File("index-0.db")),
+                    "legacy cleanup preserves symlinked entries inside the legacy folder and never touches their targets: " + outcome);
+            }
+        }
     }
 }

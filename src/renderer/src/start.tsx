@@ -7,6 +7,8 @@ import 'monaco-editor/languages/definitions/xml/register.js'
 // Job steps' PowerShell and CmdExec commands (AG-6b).
 import 'monaco-editor/languages/definitions/powershell/register.js'
 import 'monaco-editor/languages/definitions/bat/register.js'
+// SSIS Studio Script Task & Script Component C# editor (PR 4A-2).
+import 'monaco-editor/languages/definitions/csharp/register.js'
 import 'monaco-editor/editor/contrib/find/browser/findController.js'
 import 'monaco-editor/editor/contrib/clipboard/browser/clipboard.js'
 // With text drag-and-drop enabled, this also places the caret when a selection is clicked without dragging.
@@ -106,7 +108,14 @@ export async function start(root: Root): Promise<void> {
           render: (props, tile) => chart.render(<WorkbenchProvider workbench={workbench}>{tile ? <Tile caption={tile}><LiveChart {...props} /></Tile> : <LiveChart {...props} />}</WorkbenchProvider>),
           unmount: () => chart.unmount()
         }
-      }, workbench.ssisTree, workbench.agentTree)
+      }, workbench.ssisTree, workbench.agentTree),
+      __variaSsisScript: {
+        openSession: (session: Parameters<typeof workbench.ssisStudio.setActiveScriptSession>[0], diagnostics?: Parameters<typeof workbench.ssisStudio.setActiveScriptSession>[1], buildOutcome?: Parameters<typeof workbench.ssisStudio.setActiveScriptSession>[2]) => {
+          workbench.workspace.switchTo('ssis')
+          workbench.ssisStudio.setActiveScriptSession(session, diagnostics, buildOutcome)
+        },
+        close: () => workbench.ssisStudio.closeScript()
+      }
     })
   }
   root.render(<React.StrictMode><ShellErrorBoundary

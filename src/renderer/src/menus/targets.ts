@@ -11,6 +11,7 @@ import { explorerNodeProvider } from '../../../shared/providers'
 import { onUnexpectedError } from '../core/errors'
 import type { CommandArgs } from '../core/types'
 import { gridAnchor, gridTarget } from '../grid/anchor'
+import { messagesEditorOf } from '../results/messages-editor-registry'
 import { turnableKinds } from '../results/ResultsService'
 
 /**
@@ -180,16 +181,48 @@ export type MenuTarget =
   | { readonly kind: 'cellPreview'; readonly tabId: string }
   /** A step in a job document's Steps › Flow view (its node, or its item in the graph's accessible tree); its menu acts on that step. */
   | { readonly kind: 'agentStep'; readonly tabId: string; readonly key: string }
+  /** A node in SSIS Studio's Solution Explorer tree (solution band, project row, folder, package, script, or sidecar). */
+  | SsisExplorerTarget
+  /** An item or background on an SSIS Studio Control Flow / Event Handlers canvas. */
+  | SsisCanvasTarget
+
+export interface SsisCanvasTarget {
+  readonly kind: 'ssisCanvas'
+  readonly packageId: string
+  readonly scopeKey: string
+  readonly targetKind: 'canvas' | 'task' | 'container' | 'constraint'
+  readonly nodeId?: string
+  readonly constraintId?: string
+  readonly multiSelected?: boolean
+  readonly disabled?: boolean
+  readonly collapsed?: boolean
+  readonly constraintValue?: 'Success' | 'Failure' | 'Completion'
+  readonly constraintOr?: boolean
+  readonly isDataFlow?: boolean
+}
+
+export interface SsisExplorerTarget {
+  readonly kind: 'ssisExplorer'
+  readonly nodeKind: 'solution' | 'project' | 'folder' | 'package' | 'param' | 'connection' | 'script' | 'sidecar' | 'blueprint'
+  readonly rootId: string
+  readonly projectId?: string
+  readonly packageId?: string
+  readonly blueprintName?: string
+  readonly relativePath?: string
+  readonly projectState?: 'loaded' | 'unloaded' | 'locked' | 'error'
+  readonly isStartup?: boolean
+  readonly trusted?: boolean
+}
 
 export const menuForTarget: Readonly<Record<MenuTarget['kind'], ContextMenuId>> = {
   editor: 'editor.context', explorer: 'explorer.context', explorerTools: 'explorer.tools', tableDesigner: 'tableDesigner.context', documentTab: 'documentTab.context', output: 'output.context', dockTab: 'dockTab.context', input: 'input.context',
-  ssisOperations: 'ssis.operation.context', jobHistory: 'bigquery.jobs.context', searchHit: 'search.hit.context', resultsTools: 'output.tools', peekProperties: 'peek.properties.context',
+  ssisOperations: 'ssis.operation.context', ssisExplorer: 'ssisExplorer.context', ssisCanvas: 'ssisCanvas.context', jobHistory: 'bigquery.jobs.context', searchHit: 'search.hit.context', resultsTools: 'output.tools', peekProperties: 'peek.properties.context',
   planOutline: 'plan.outline.context', planProperties: 'plan.properties.context', jobActivity: 'agent.jobs.context', agentStep: 'agent.steps.context', columnProfile: 'output.profile.context', cellPreview: 'output.preview.context'
 }
 /** Each context menu's accessible name. */
 export const contextMenuLabels: Readonly<Record<ContextMenuId, string>> = {
   'editor.context': 'Query editor', 'explorer.context': 'Object Explorer', 'explorer.tools': 'Object Explorer menu', 'tableDesigner.context': 'Table Designer', 'documentTab.context': 'Query tab', 'output.context': 'Query output',
-  'dockTab.context': 'Panel tab', 'input.context': 'Text field', 'ssis.operation.context': 'Integration Services Operations', 'bigquery.jobs.context': 'Job History',
+  'dockTab.context': 'Panel tab', 'input.context': 'Text field', 'ssis.operation.context': 'Integration Services Operations', 'ssisExplorer.context': 'SSIS Solution Explorer', 'ssisCanvas.context': 'SSIS Control Flow canvas', 'bigquery.jobs.context': 'Job History',
   'search.hit.context': 'Search result', 'output.tools': 'More results tools', 'peek.properties.context': 'Peek properties',
   'plan.outline.context': 'Plan outline', 'plan.properties.context': 'Plan properties', 'agent.jobs.context': 'Job Activity Monitor', 'agent.steps.context': 'Step actions', 'output.profile.context': 'Column profile', 'output.preview.context': 'Cell preview'
 }
@@ -233,7 +266,18 @@ export function targetKeys(target: MenuTarget | undefined): TargetKeys {
     searchHitSchema: target?.kind === 'searchHit' && searchHitNames(target.hit.object).schema !== undefined,
     searchHitQualified: target?.kind === 'searchHit' && searchHitNames(target.hit.object).qualified !== undefined,
     searchHitBracketed: target?.kind === 'searchHit' && searchHitNames(target.hit.object).bracketed !== undefined,
-    searchHitBigQuery: target?.kind === 'searchHit' && target.hit.object.project !== undefined
+    searchHitBigQuery: target?.kind === 'searchHit' && target.hit.object.project !== undefined,
+    ssisNodeKind: target?.kind === 'ssisExplorer' ? target.nodeKind : '',
+    ssisProjectState: target?.kind === 'ssisExplorer' ? target.projectState ?? '' : '',
+    ssisProjectStartup: target?.kind === 'ssisExplorer' && !!target.isStartup,
+    ssisProjectTrusted: target?.kind === 'ssisExplorer' && !!target.trusted,
+    ssisCanvasTargetKind: target?.kind === 'ssisCanvas' ? target.targetKind : '',
+    ssisCanvasMultiSelected: target?.kind === 'ssisCanvas' && !!target.multiSelected,
+    ssisCanvasNodeDisabled: target?.kind === 'ssisCanvas' && !!target.disabled,
+    ssisCanvasContainerCollapsed: target?.kind === 'ssisCanvas' && !!target.collapsed,
+    ssisCanvasConstraintValue: target?.kind === 'ssisCanvas' ? target.constraintValue ?? '' : '',
+    ssisCanvasConstraintOr: target?.kind === 'ssisCanvas' && !!target.constraintOr,
+    ssisCanvasIsDataFlow: target?.kind === 'ssisCanvas' && !!target.isDataFlow
   }
 }
 /**
@@ -263,6 +307,8 @@ const pressedJobKeys = { jobHistoryJobSelected: true, jobHistoryCanOpenResults: 
 /** The Job History row a menu was opened on, when it is not the active row. */
 /** The job step a Steps › Flow menu was opened for. */
 export const agentStepOf = (args: CommandArgs | undefined): { readonly tabId: string; readonly key: string } | undefined => args?.target?.kind === 'agentStep' ? args.target : undefined
+export const ssisExplorerOf = (args: CommandArgs | undefined): SsisExplorerTarget | undefined => args?.target?.kind === 'ssisExplorer' ? args.target : undefined
+export const ssisCanvasOf = (args: CommandArgs | undefined): SsisCanvasTarget | undefined => args?.target?.kind === 'ssisCanvas' ? args.target : undefined
 export const jobHistoryRowOf = (args: CommandArgs | undefined): number | undefined => args?.target?.kind === 'jobHistory' ? args.target.row : undefined
 export const peekPropertiesOf = (args: CommandArgs | undefined): PeekPropertiesTarget | undefined => args?.target?.kind === 'peekProperties' ? args.target : undefined
 export const planOutlineOf = (args: CommandArgs | undefined): PlanOutlineTarget | undefined => args?.target?.kind === 'planOutline' ? args.target : undefined
@@ -380,7 +426,9 @@ export function outputTarget(element: Element): OutputTarget | undefined {
   const bare = kind === 'grid' && view.hasAttribute('data-result-bare')
   const transposed = kind === 'grid' && view.getAttribute('data-orientation') === 'transposed'
   const inputsOpen = kind === 'grid' && view.getAttribute('data-comparison-inputs') === 'open'
-  return { kind: 'output', tabId, view: kind as OutputView, ...(kind === 'grid' ? { entry } : {}), selectedText: kind === 'grid' ? '' : selectedTextIn(view), element: view,
+  const inMessagesEditor = kind === 'messages' && !!element.closest('[data-messages-editor]')
+  const messagesSelected = inMessagesEditor ? messagesEditorOf(view)?.selectedText() : undefined
+  return { kind: 'output', tabId, view: kind as OutputView, ...(kind === 'grid' ? { entry } : {}), selectedText: kind === 'grid' ? '' : (messagesSelected ?? selectedTextIn(view)), element: view,
     ...(column !== undefined ? { column } : {}), ...(row !== undefined ? { row } : {}), ...(result ? { result } : {}), ...(resultKind ? { resultKind } : {}), ...(transposed ? { transposed } : {}), ...(inputsOpen ? { inputsOpen } : {}), ...(partner ? { rowHasPartner: true } : {}), ...(bare ? { bare: true as const } : {}) }
 }
 
@@ -444,9 +492,12 @@ export class MenuTargetService {
     } catch (error) { onUnexpectedError(error); return undefined }
   }
 
-  private outputHit(element: Element): TargetHit | undefined {
+  private outputHit(element: Element): TargetHit | null | undefined {
     const output = outputTarget(element)
     if (!output) return undefined
+    if (output.view === 'messages' && element.closest(editorChrome)) return null
+    const jobDock = output.view === 'messages' ? element.closest('.messages-job-dock') : null
+    const messagesEditor = output.view === 'messages' && element.closest('[data-messages-editor]') ? messagesEditorOf(output.element) : undefined
     // Keyboard menus open below the grid's active cell, else its first cell.
     const anchor = output.view !== 'messages' ? gridAnchor(output.element) ?? output.element.querySelector('.rg-c.is-act') ?? output.element.querySelector('.rg-c') ?? undefined : undefined
     // Without a clicked column the menu is for the anchor's cell: its column, and its row with whether that row has a
@@ -455,7 +506,13 @@ export class MenuTargetService {
     const column = cell?.column, row = output.row === undefined ? cell?.row : undefined
     const target = column === undefined && row === undefined ? output
       : { ...output, ...(column !== undefined ? { column } : {}), ...(row !== undefined ? { row, ...(cell?.partner ? { rowHasPartner: true } : {}) } : {}) }
-    return { target, element: output.element, focus: output.element, ...(anchor ? { anchor } : {}) }
+    const dockFocus = jobDock ? element.closest<HTMLElement>(focusable) ?? undefined : undefined
+    const focusTarget = messagesEditor
+      ? { onFocus: () => messagesEditor.focus() }
+      : jobDock
+        ? (dockFocus && jobDock.contains(dockFocus) ? { focus: dockFocus } : {})
+        : { focus: output.element }
+    return { target, element: output.element, ...focusTarget, ...(anchor ? { anchor } : {}) }
   }
 
   private hit({ provider, focus: registeredFocus }: TargetRegistration, registered: Element, from: Element): TargetHit | null {

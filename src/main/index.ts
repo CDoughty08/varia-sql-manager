@@ -8,9 +8,16 @@ import { BackendSupervisor } from './backend/supervisor'
 import { MainDiagnostics } from './diagnostics'
 import { BackendError, sentences } from './backend/errors'
 import { backendSpawnSpec, resultMemoryEnvironment } from './backend/spawn-spec'
+import { SsisHostExecutionClient, SsisHostExtensionsClient, SsisHostMetadataClient, SsisHostSupervisor, SsisHostValidateClient, WinFormsModalCoordinator, runWillQuitShutdown, ssisHostSpawnSpec } from './ssis-host'
+import { ScriptLangSupervisor, scriptLangSpawnSpec } from './ssis-lang-host'
+import { SsisRecentStore } from './ssis-recent'
+import { SsisWorkspaceRegistry } from './ssis-workspace-registry'
+import { SsisWorkspaceTrustStore } from './ssis-workspace-trust'
+import { SsisProjectVault } from './ssis-project-vault'
+import { GitDiffRunner, ScriptBuildRunner, SsisConnectionsService, SsisDiagnosticsService, SsisDiffService, SsisExecutionService, SsisExtensionsService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc } from './ssis-studio'
 import { ResultMemoryLimit } from './backend/result-memory'
 import { IndexMemoryLimit, stampIndexMemoryLimit } from './backend/index-memory'
-import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings } from './backend/index-store'
+import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings, legacyIndexStoreFolder } from './backend/index-store'
 import { SearchIndexKeyStore, searchIndexKeyFile } from './search-index-key'
 import { rendererUrlVerifier } from './trusted-renderer'
 import { appIndexUrl, appProtocolHandler, appScheme, appSchemePrivileges } from './app-protocol'
@@ -32,7 +39,7 @@ import { dialogQueue } from './dialog-queue'
 import { saveDefaultPath } from './file-names'
 import { bigQuerySetDefaultDatasetParams, bigQuerySetDefaultDatasetResultSchema, connectionAcceptSchema, connectionCancelSchema, connectionPruneSchema, indexStoreClearedSchema, proxySignInSaveSchema, secretStorageStateSchema, validateRequest, validateResult } from './validation'
 import { SqlFileStore, fileKinds, reloadPromptSchema, saveDocument, saveFileError, saveFileSchema, type TargetCache } from './sql-files'
-import { isKeptAgentKind } from '../shared/agent/kept'
+import { isKeptCustomKind } from '../shared/files/session'
 import { openRecentEntry, RecentFilesStore, systemRecentDocuments } from './recent-files-store'
 import { deliverLaunchFiles as deliverWaiting, droppedPathsSchema, fileArguments, LaunchQueue, maxLaunchFiles, openEach, secondInstanceSchema, validateDroppedPath, type SecondInstanceData } from './launch-files'
 import { recentFilesMenuModel } from '../shared/files/recent'
@@ -67,7 +74,7 @@ import { sessionLimits, type ReloadPins, type RestoredDocument, type RestoredSes
 import { remapEditorGroups } from '../shared/editor-groups'
 import { lossDetails } from '../shared/files/recovery'
 import { commandTitle } from '../shared/settings/catalog'
-import { anyPopoutWindowName, dialogWindowKind } from '../shared/popouts'
+import { anyPopoutWindowName, dialogWindowKind, dialogWindowName } from '../shared/popouts'
 import { windowControls } from '../shared/theme/metrics'
 import { AppearanceService, windowChromeFor } from './appearance'
 import { applicationMenuTemplate, dispatchApplicationCommand, type ApplicationMenuActions } from './application-menu'
@@ -131,6 +138,15 @@ const isRendererUrl = rendererUrlVerifier(developmentUrl)
 protocol.registerSchemesAsPrivileged([{ scheme: appScheme, privileges: appSchemePrivileges }])
 let mainWindow: BrowserWindow | null = null
 let backend: BackendSupervisor
+let ssisHost: SsisHostSupervisor | undefined
+let scriptLang: ScriptLangSupervisor | undefined
+let ssisScriptEditorHost: SsisScriptEditorHost | undefined
+let ssisStudioSession: SsisStudioSessionService | undefined
+let ssisWinForms: SsisWinFormsService | undefined
+let ssisExecution: SsisExecutionService | undefined
+let ssisScriptBuildRunner: ScriptBuildRunner | undefined
+let gitDiffRunner: GitDiffRunner | undefined
+let ssisDiff: SsisDiffService | undefined
 let resultsPort: ResultsPortHost | undefined
 let resultsJobs: ResultsJobHost | undefined
 // Test seams (fake backend, liveness override, __variaTest, the renderer test-mode flag) exist only in unpackaged smoke runs.
@@ -208,6 +224,10 @@ let closeIntent: CloseIntent | undefined
 /** The app is quitting (before-quit went ahead), so a closed window needs no new backend. */
 let quitting = false
 let backendStopped = false
+let ssisHostStopped = false
+let scriptLangStopped = false
+let scriptBuildsStopped = false
+let quitShutdown: Promise<void> | undefined
 // The title bar starts active, so a window that never gets OS focus (smoke tests) keeps the active colors.
 let windowActive = true
 // The user's last click or key press in the window: the page may run Paste only just after one.
@@ -488,6 +508,15 @@ function resetRendererState({ relaunch = true, replacePage = false } = {}): void
   if (!hotExitAvailable) connectionOpen?.retainTargets([])
 
   void (relaunch ? backend?.restart('reload') : backend?.stop())
+  void ssisWinForms?.reset()
+  void ssisExecution?.reset()
+  void (relaunch ? ssisHost?.reset() : ssisHost?.stop())
+  void (relaunch ? scriptLang?.reset() : scriptLang?.stop())
+  ssisScriptEditorHost?.reset()
+  void ssisScriptBuildRunner?.killAll(!relaunch)
+  void gitDiffRunner?.killAll()
+  ssisDiff?.reset()
+  ssisStudioSession?.reset()
   // Reads still finishing for the old page can only register files in its own store.
   files = new SqlFileStore(fileStoreOptions)
 }
@@ -596,11 +625,11 @@ function pendingReload(): boolean {
 async function reopenDocument(document: SessionRecordDocument, targets: TargetCache): Promise<RestoredDocument> {
   const { path, text, fileSha256, ...rest } = document
   if (text !== undefined) {
-    // A SQL Server Agent document's text is its kept state (AG-6g): it never has a file.
-    const file = path && !isKeptAgentKind(document.kind) ? await files.register(path, document.kind, { baseSha256: fileSha256 }, targets) : undefined
+    // A kept custom document's text is its kept state: it never has a file.
+    const file = path && !isKeptCustomKind(document.kind) ? await files.register(path, document.kind, { baseSha256: fileSha256 }, targets) : undefined
     return { ...rest, text, ...file ? { file } : {} }
   }
-  if (!path || isKeptAgentKind(document.kind)) throw new Error(`${document.name} could not be reopened.`)
+  if (!path || isKeptCustomKind(document.kind)) throw new Error(`${document.name} could not be reopened.`)
   try {
     const file = await files.read(path, { kind: document.kind, targets })
     return { ...rest, eol: file.eol, text: file.content, dirty: false, file: { id: file.id, name: file.name, path: file.path, encoding: file.encoding, ...file.codePage ? { codePage: file.codePage } : {}, readOnly: file.readOnly } }
@@ -716,10 +745,10 @@ function multiJobRecorder(_queryId: string, jobKey: string, targets: RpcMethods[
 function restartBackend(): Promise<boolean> {
   restarting ??= (async () => {
     try {
-      if (backend.connectionCount() > 0 || longRuns.total > 0) {
+      if (backend.connectionCount() > 0 || longRuns.serverTotal > 0) {
         const { response } = await pageDialog((window, signal) => {
           const count = backend.connectionCount()
-          return count === 0 && longRuns.total === 0 ? Promise.resolve({ response: 0 }) : dialog.showMessageBox(window, { type: 'warning', title: 'Restart SQL backend', message: 'Restart the SQL backend?', detail: restartDetail(longRuns, count, backend.hasProvider('bigquery')), buttons: ['Restart', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true, signal })
+          return count === 0 && longRuns.serverTotal === 0 ? Promise.resolve({ response: 0 }) : dialog.showMessageBox(window, { type: 'warning', title: 'Restart SQL backend', message: 'Restart the SQL backend?', detail: restartDetail(longRuns, count, backend.hasProvider('bigquery')), buttons: ['Restart', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true, signal })
         }, { response: 1 }, true)
         if (response !== 0) return false
       }
@@ -1087,6 +1116,19 @@ app.whenReady().then(async () => {
     },
     ...liveness
   })
+  // Isolated Windows .NET Framework 4.8 SSIS host: stays in Standby (0 MB) until an SSIS Studio operation needs it.
+  ssisHost = new SsisHostSupervisor(ssisHostSpawnSpec({ packaged: app.isPackaged, root, resourcesPath: process.resourcesPath, platform: process.platform, smokeTest: process.env.VARIA_SMOKE_TEST === '1', env: process.env }), {
+    appVersion: app.getVersion(),
+    platform: process.platform,
+    trace: !app.isPackaged && process.env.VARIA_IPC_TRACE === '1' ? line => console.error(line) : undefined,
+    power: powerMonitor
+  })
+  // Isolated .NET 11 Roslyn C# script language host: lazy-spawned (0 MB idle until a C# script opens).
+  scriptLang = new ScriptLangSupervisor(scriptLangSpawnSpec({ packaged: app.isPackaged, root, resourcesPath: process.resourcesPath, platform: process.platform, smokeTest: process.env.VARIA_SMOKE_TEST === '1', env: process.env }), {
+    appVersion: app.getVersion(),
+    trace: !app.isPackaged && process.env.VARIA_IPC_TRACE === '1' ? line => console.error(line) : undefined,
+    power: powerMonitor
+  })
   const memoryLimit = new ResultMemoryLimit({
     request: (params, generation) => backend.request('results.setMemoryLimit', params, { generation }),
     onState: listener => backend.onState(listener), read: () => settings.current()['queryResults.grid.memoryLimitGiB']
@@ -1169,6 +1211,114 @@ app.whenReady().then(async () => {
   const testStorage = testSeams ? process.env.VARIA_TEST_SAFE_STORAGE : undefined
   const secretCipher = smokeProfile ? lockedCipher() : testStorage === 'test' ? testCipher() : testStorage === 'none' ? lockedCipher('no-keyring') : safeStorageCipher(safeStorage, process.platform)
   const savedPasswords = new SavedPasswordStore(join(app.getPath('userData'), profileFiles.savedPasswords.current), secretCipher)
+  // SSIS Studio: opaque workspace handle registry, exact-root trust store, OS-encrypted project password vault, and recent list.
+  const ssisRecent = new SsisRecentStore(join(app.getPath('userData'), 'ssis-recent.json'), { smokeProfile })
+  const ssisRegistry = new SsisWorkspaceRegistry({ smokeProfile })
+  const ssisTrust = new SsisWorkspaceTrustStore(join(app.getPath('userData'), 'ssis-workspace-trust.json'), { smokeProfile })
+  ssisScriptBuildRunner = new ScriptBuildRunner({ isWorkspaceTrusted: rootPath => ssisTrust.isTrusted(rootPath) })
+  gitDiffRunner = new GitDiffRunner({ isWorkspaceTrusted: rootPath => ssisTrust.isTrusted(rootPath) })
+  const ssisVault = new SsisProjectVault(join(app.getPath('userData'), 'ssis-project-passwords.json'), secretCipher)
+  let ssisConnections: SsisConnectionsService | undefined
+  ssisStudioSession = new SsisStudioSessionService({
+    backend: {
+      request: (method, params, options) => backend.request(method, params, options),
+      cancel: (generation, id) => backend.cancel(generation, id, 1),
+      onState: listener => backend.onState(listener)
+    },
+    registry: ssisRegistry,
+    trust: ssisTrust,
+    vault: ssisVault,
+    recent: ssisRecent,
+    host: ssisHost,
+    authorizeExternalProject: request => promptExternalProjectAuthorization(() => mainWindow, request),
+    onWorkspaceChanged: snapshot => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-workspace-changed', snapshot) },
+    onRecentChanged: items => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-recent-changed', items) },
+    onConnectionSecretSet: (projectId, ownerId, value) => ssisConnections?.rememberSessionSecret(projectId, ownerId, value),
+    onProjectSecretsCleared: projectId => projectId ? ssisConnections?.scrubProjectSecrets(projectId) : ssisConnections?.scrubAllSecrets()
+  })
+  ssisConnections = new SsisConnectionsService({
+    session: ssisStudioSession,
+    backend: {
+      request: (method, params, options) => backend.request(method, params, options),
+      cancel: (generation, id) => backend.cancel(generation, id, 1)
+    },
+    trust: ssisTrust,
+    host: ssisHost,
+    sqlConnections: connectionStore,
+    savedPasswords,
+    providerOfConnection: id => backend.providerOf(id)
+  })
+  const winFormsCoordinator = new WinFormsModalCoordinator({
+    host: ssisHost,
+    onSessionChanged: active => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-winforms-changed', active) }
+  })
+  ssisWinForms = new SsisWinFormsService({
+    session: ssisStudioSession,
+    trust: ssisTrust,
+    coordinator: winFormsCoordinator,
+    hostSupported: () => ssisHost?.supported ?? false
+  })
+  const ssisHostMetadata = new SsisHostMetadataClient({ host: ssisHost })
+  const ssisHostExecution = new SsisHostExecutionClient({
+    host: ssisHost,
+    onEvent: event => {
+      ssisExecution?.recordExecutionEvent(event)
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-exec-event', event)
+    }
+  })
+  ssisExecution = new SsisExecutionService({
+    session: ssisStudioSession,
+    trust: ssisTrust,
+    client: ssisHostExecution,
+    hostSupported: () => ssisHost?.supported ?? false,
+    getWindow: () => mainWindow
+  })
+  const ssisHostExtensions = new SsisHostExtensionsClient({ host: ssisHost })
+  const ssisExtensions = new SsisExtensionsService({
+    client: ssisHostExtensions,
+    getWorkspace: () => ssisStudioSession!.getWorkspace()
+  })
+  const ssisBundledSdkDir = app.isPackaged ? join(process.resourcesPath, 'ssis-sdk') : join(root, 'artifacts', 'ssis-sdk')
+  const ssisHostValidate = new SsisHostValidateClient({ host: ssisHost })
+  const ssisDiagnostics = new SsisDiagnosticsService({
+    session: ssisStudioSession,
+    trust: ssisTrust,
+    validateClient: ssisHostValidate,
+    hostSupported: () => ssisHost?.supported ?? false
+  })
+  ssisDiff = new SsisDiffService({
+    session: ssisStudioSession,
+    gitRunner: gitDiffRunner,
+    getWindow: () => mainWindow
+  })
+  registerSsisStudioIpc({
+    ipcMain,
+    trusted,
+    getWindow: () => mainWindow,
+    session: ssisStudioSession,
+    connections: ssisConnections,
+    winforms: ssisWinForms,
+    execution: ssisExecution,
+    extensions: ssisExtensions,
+    diagnostics: ssisDiagnostics,
+    diff: ssisDiff,
+    trust: ssisTrust,
+    buildRunner: ssisScriptBuildRunner,
+    bundledSdkDir: ssisBundledSdkDir,
+    hostMetadata: ssisHostMetadata,
+    providerOfConnection: id => backend.providerOf(id)
+  })
+  ssisScriptEditorHost = new SsisScriptEditorHost({
+    scriptLang,
+    registry: ssisRegistry,
+    trust: ssisTrust,
+    buildRunner: ssisScriptBuildRunner,
+    bundledSdkDir: ssisBundledSdkDir,
+    backend: {
+      request: (method, params) => backend.request(method, params)
+    }
+  })
+  registerSsisScriptLangIpc({ ipcMain, trusted, host: ssisScriptEditorHost })
   // Tools › Options › Environment › Network (docs/network.md): each backend use's proxy route, with Automatic resolved by
   // Chromium on a session of its own that follows the system's settings, and the proxy sign-in, which only main reads.
   const proxyCredentials = new ProxyCredentialStore(join(app.getPath('userData'), proxyCredentialsFile), secretCipher)
@@ -1187,11 +1337,16 @@ app.whenReady().then(async () => {
   // backend is told the key, the folder and the limit in memory (IndexStoreConfig). No renderer sees any of the three.
   let indexSettingsRead = false
   const searchIndexKeys = new SearchIndexKeyStore(join(app.getPath('userData'), searchIndexKeyFile), secretCipher)
+  const storeFolder = indexStoreFolder(app.getPath('userData'), {
+    defaultUserData: join(app.getPath('appData'), app.getName()), platform: process.platform, env: process.env, homeDir: homedir(),
+    customUserDataDir: app.commandLine.hasSwitch('user-data-dir')
+  })
+  const legacyStoreFolder = legacyIndexStoreFolder(app.getPath('userData'), storeFolder, process.platform)
   indexStore = new IndexStoreConfig({
     request: (params, generation) => backend.request('explorer.indexStore.configure', params, { generation }),
     onState: listener => backend.onState(listener), state: () => backend.state,
     settings: () => indexSettingsRead && !indexStoreSettingKeys.some(key => settings.wasReset(key)) ? indexStoreSettings(settings.current()) : undefined,
-    folder: indexStoreFolder(app.getPath('userData')), keys: searchIndexKeys
+    folder: storeFolder, ...legacyStoreFolder ? { legacyFolder: legacyStoreFolder } : {}, keys: searchIndexKeys
   })
   // Nothing is configured until the settings are read: the first read fires no change, so the store is configured then.
   const indexSettingsLoaded = (): void => { indexSettingsRead = true; indexStore?.settingsChanged() }
@@ -1480,7 +1635,7 @@ app.whenReady().then(async () => {
     }
     try {
       const validated = validateRequest(method, params)
-      if (closeApproved && (['connections.connect', 'connections.databases', 'actions.execute', 'bigquery.account', 'bigquery.projects'].includes(method) || method === 'query.executeMulti')) throw new BackendError('BACKEND_UNAVAILABLE', 'The application is closing.')
+      if (closeApproved && (['connections.connect', 'connections.databases', 'connections.changePassword', 'actions.execute', 'bigquery.account', 'bigquery.projects'].includes(method) || method === 'query.executeMulti')) throw new BackendError('BACKEND_UNAVAILABLE', 'The application is closing.')
       // A connection goes out on the routes as they stand (Options › Environment › Network), never the ones from before.
       if (usesNetworkRoutes(method, validated)) await networkProxy.ensure()
       if (method === 'connections.connect') {
@@ -1503,6 +1658,19 @@ app.whenReady().then(async () => {
           finally { signal.removeEventListener('abort', cancel); load.end() }
         })
         if (!outcome.ok) return { ...failure(outcome.error, 'Backend request failed.'), ...(outcome.passwordForgotten ? { passwordForgotten: true as const } : {}), ...(outcome.credentialRejected ? { credentialRejected: true as const } : {}) }
+        return { ok: true, value: outcome.value }
+      }
+      if (method === 'connections.changePassword') {
+        if (!connectionOpen) throw new Error('The connection owner is unavailable.')
+        const outcome = await connectionOpen.changePassword(validated as RpcMethods['connections.changePassword']['params'], context, async (params, signal) => {
+          const requestId = randomUUID(), load = connectionRequests.begin(requestId)
+          const cancel = () => { connectionRequests.cancel([requestId]) }
+          signal.addEventListener('abort', cancel, { once: true })
+          if (signal.aborted) cancel()
+          try { return validateResult('connections.changePassword', await backend.request('connections.changePassword', params, { onSent: load.sent })) as RpcMethods['connections.changePassword']['result'] }
+          finally { signal.removeEventListener('abort', cancel); load.end() }
+        })
+        if (!outcome.ok) return { ...failure(outcome.error, 'Password change failed.'), ...(outcome.passwordForgotten ? { passwordForgotten: true as const } : {}), ...(outcome.credentialRejected ? { credentialRejected: true as const } : {}) }
         return { ok: true, value: outcome.value }
       }
       // BigQuery before connecting: main adds the credential material the renderer never holds.
@@ -1722,7 +1890,7 @@ app.whenReady().then(async () => {
   handle('varia:recovery-list', () => recovery.list(pageGeneration))
   handle('varia:recovery-take', async (value): Promise<RecoveredDocument> => {
     const generation = pageGeneration, record = await recovery.take(recoveryTakeSchema.parse(value).id, generation)
-    const file = record.path && !isKeptAgentKind(record.kind) && generation === rendererGeneration ? await files.register(record.path, record.kind, { baseSha256: record.fileSha256 }) : undefined
+    const file = record.path && !isKeptCustomKind(record.kind) && generation === rendererGeneration ? await files.register(record.path, record.kind, { baseSha256: record.fileSha256 }) : undefined
     // A BigQuery copy brings its job key back, with the jobs main still has records of under it, to re-attach to.
     const jobs = record.jobKey ? await jobRecords.load().then(() => restoredJobs(jobRecords.forKeys([record.jobKey!])), () => []) : []
     return { text: record.text, name: record.name, kind: record.kind, eol: record.eol, ...file ? { file } : {}, ...record.provider ? { provider: record.provider } : {},
@@ -1902,6 +2070,11 @@ app.whenReady().then(async () => {
     const name = z.string().refine(anyPopoutWindowName, 'Invalid popout window name.').parse(value)
     popouts.closeByName(name)
   })
+  // Toggles maximize/restore on one of the page's own maximizable dialog windows (`varia-dialog-<kind>-<uuid>`).
+  handle('varia:dialog-toggle-maximize', value => {
+    const name = z.string().refine(text => dialogWindowName.test(text), 'Invalid dialog window name.').parse(value)
+    return popouts.toggleDialogMaximize(name) ?? { maximized: false }
+  })
   // Read-only geometry of visible Varia windows in top-to-bottom MRU z-order, plus Wayland/mixed-DPI metadata for cross-window drag & drop.
   handle('varia:window-rects', () => {
     const displays = screen.getAllDisplays()
@@ -2009,13 +2182,23 @@ app.on('before-quit', event => {
 // certain. Electron exits as soon as will-quit returns, so the exit waits for the bounded stop (stdin end, 2 s, then
 // kill): a backend that cannot act on EOF would otherwise outlive the app, holding its sessions and their locks.
 app.on('will-quit', event => {
-  if (backendStopped || !backend) return
-  event.preventDefault()
-  // Every window is closed: a relaunch during the wait must start a new instance, not be handed to this one and dropped.
-  app.releaseSingleInstanceLock()
-  // The window's last place is written by then too (its close started the write), within a bound of its own; so are the
-  // BigQuery job records, whose last events can arrive while the stop ends idle sessions.
-  void Promise.all([backend.stop().then(() => jobRecords.flush()), windowTracker.flush()]).finally(async () => { backendStopped = true; await installArmedUpdate(); app.exit(0) })
+  if (quitShutdown) { event.preventDefault(); return }
+  ssisStudioSession?.dispose()
+  // Stop Varia.SsisHost, Varia.Ssis.ScriptLangHost and any active ScriptBuildRunner child trees unconditionally (even when backendStopped || !backend) before Varia.Updater swaps files.
+  quitShutdown = runWillQuitShutdown({
+    stopBackend: !backendStopped && backend ? () => backend.stop().then(() => jobRecords.flush()) : undefined,
+    stopSsisHost: !ssisHostStopped && ssisHost ? () => ssisHost!.stop() : undefined,
+    stopScriptLang: !scriptLangStopped && scriptLang ? () => scriptLang!.stop() : undefined,
+    stopScriptBuilds: !scriptBuildsStopped && (ssisScriptBuildRunner || gitDiffRunner)
+      ? () => Promise.allSettled([ssisScriptBuildRunner?.killAll(true), gitDiffRunner?.killAll()]).then(() => {})
+      : undefined,
+    preventDefault: () => event.preventDefault(),
+    releaseSingleInstanceLock: () => app.releaseSingleInstanceLock(),
+    flushWindowTracker: () => windowTracker.flush(),
+    markStopped: () => { backendStopped = true; ssisHostStopped = true; scriptLangStopped = true; scriptBuildsStopped = true },
+    installArmedUpdate,
+    exit: code => app.exit(code)
+  })
 })
 
 /** Main's record of a release that could not be staged or swapped in (update-staging.ts), in the profile. */

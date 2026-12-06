@@ -635,6 +635,7 @@ internal sealed partial class IndexStore : IDisposable
             _ => throw Invalid("mode.")
         };
         var folder = CheckFolder(args.Folder);
+        var legacyFolder = args.LegacyFolder is not null ? CheckFolder(args.LegacyFolder) : null;
         if (args.LimitMiB is not (>= IndexStoreLimits.MinDiskMiB and <= IndexStoreLimits.MaxDiskMiB)) throw Invalid("limitMiB.");
         var saves = mode is IndexStoreMode.Encrypted or IndexStoreMode.ClearText;
         if (saves != args.Key is not null) throw Invalid("key.");
@@ -647,6 +648,7 @@ internal sealed partial class IndexStore : IDisposable
         }
         var limit = args.LimitMiB.Value * 1024L * 1024;
         if (!Prepare(folder) || FolderFails) mode = IndexStoreMode.Unavailable;
+        if (legacyFolder is not null) CleanupLegacyFolder(legacyFolder, folder);
         Open? before, next, same = null;
         long mine;
         var isReset = false;
@@ -942,6 +944,125 @@ internal sealed partial class IndexStore : IDisposable
             return info.Exists && (info.Attributes & FileAttributes.ReparsePoint) == 0 && info.LinkTarget is null;
         }
         catch (Exception error) when (IsIo(error)) { return false; }
+    }
+
+    internal enum LegacyCleanupOutcome { SameFolder, Absent, Skipped, Locked, Partial, Removed }
+
+    private static bool SameFolder(string left, string right) =>
+        string.Equals(left, right, OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Safely removes a legacy <c>userData/SearchIndex</c> folder on first run after the default store moved to the
+    /// per-machine OS cache root. Holds a real cross-platform <see cref="IndexDbLock"/> (<see cref="FileShare.None"/> on
+    /// Windows, advisory <c>flock</c> on Linux and macOS) across the entire deletion so another process's active store is
+    /// never touched with zero TOCTOU race. Never follows symlinks/reparse points and never deletes unknown files or subdirs.
+    /// </summary>
+    internal static LegacyCleanupOutcome CleanupLegacyFolder(string legacyFolder, string activeFolder)
+    {
+        if (SameFolder(legacyFolder, activeFolder)) return LegacyCleanupOutcome.SameFolder;
+        try
+        {
+            var info = new DirectoryInfo(legacyFolder);
+            if ((info.Attributes != (FileAttributes)(-1) && (info.Attributes & FileAttributes.ReparsePoint) != 0) || info.LinkTarget is not null)
+                return LegacyCleanupOutcome.Skipped;
+            if (!info.Exists) return LegacyCleanupOutcome.Absent;
+            if (!RealFolder(legacyFolder)) return LegacyCleanupOutcome.Skipped;
+
+            var lockPath = Path.Combine(legacyFolder, IndexDbLock.FileName);
+            if (!IndexDbFiles.Plain(lockPath)) return LegacyCleanupOutcome.Skipped;
+            var hadLockBefore = File.Exists(lockPath);
+
+            using var legacyLock = new IndexDbLock(legacyFolder);
+            if (!legacyLock.TryAcquire()) return legacyLock.State == IndexDbLockState.Refused ? LegacyCleanupOutcome.Skipped : LegacyCleanupOutcome.Locked;
+
+            var hasForeign = false;
+            var anyFailed = false;
+            try
+            {
+                if (!RealFolder(legacyFolder)) return LegacyCleanupOutcome.Skipped;
+                var listing = new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = true, RecurseSubdirectories = false, MatchType = MatchType.Simple };
+                var databases = new List<string>();
+                var sidecars = new List<string>();
+                var legacyDev = new List<string>();
+                foreach (var entryPath in Directory.EnumerateFileSystemEntries(legacyFolder, "*", listing))
+                {
+                    var name = Path.GetFileName(entryPath);
+                    if (string.Equals(name, IndexDbLock.FileName, StringComparison.Ordinal)) continue;
+                    if (!IndexDbFiles.Plain(entryPath)) { hasForeign = true; continue; }
+                    if (IndexDbFiles.TryParse(name, out _, out var isDb))
+                    {
+                        if (isDb) databases.Add(name);
+                        else sidecars.Add(name);
+                    }
+                    else if (IndexDbFiles.IsDamagedFile(name, out var isDamagedDb))
+                    {
+                        if (isDamagedDb) databases.Add(name);
+                        else sidecars.Add(name);
+                    }
+                    else if (IndexDbFiles.IsLegacyFile(name))
+                    {
+                        legacyDev.Add(name);
+                    }
+                    else
+                    {
+                        hasForeign = true;
+                    }
+                }
+
+                // Delete database files before their sidecars so a busy database keeps its -wal/-shm intact.
+                var blockedDbs = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var name in databases)
+                {
+                    var path = Path.Combine(legacyFolder, name);
+                    if (!IndexDbFiles.Plain(path)) { hasForeign = true; continue; }
+                    try { File.Delete(path); }
+                    catch (Exception error) when (IsIo(error)) { blockedDbs.Add(name); anyFailed = true; }
+                }
+                foreach (var name in sidecars)
+                {
+                    var ownerDb = name.EndsWith("-wal", StringComparison.Ordinal) || name.EndsWith("-shm", StringComparison.Ordinal)
+                        ? name[..^4] : name.EndsWith("-journal", StringComparison.Ordinal) ? name[..^8] : name;
+                    if (blockedDbs.Contains(ownerDb)) continue;
+                    var path = Path.Combine(legacyFolder, name);
+                    if (!IndexDbFiles.Plain(path)) { hasForeign = true; continue; }
+                    try { File.Delete(path); }
+                    catch (Exception error) when (IsIo(error)) { anyFailed = true; }
+                }
+                foreach (var name in legacyDev)
+                {
+                    var path = Path.Combine(legacyFolder, name);
+                    if (!IndexDbFiles.Plain(path)) { hasForeign = true; continue; }
+                    try { File.Delete(path); }
+                    catch (Exception error) when (IsIo(error)) { anyFailed = true; }
+                }
+            }
+            finally
+            {
+                legacyLock.Release();
+            }
+
+            if (hasForeign || anyFailed)
+            {
+                if (!hadLockBefore && IndexDbFiles.Plain(lockPath) && File.Exists(lockPath))
+                {
+                    try { File.Delete(lockPath); } catch (Exception error) when (IsIo(error)) { }
+                }
+                return LegacyCleanupOutcome.Partial;
+            }
+
+            if (IndexDbFiles.Plain(lockPath) && File.Exists(lockPath))
+            {
+                try { File.Delete(lockPath); }
+                catch (Exception error) when (IsIo(error)) { return LegacyCleanupOutcome.Partial; }
+            }
+            try { Directory.Delete(legacyFolder, recursive: false); }
+            catch (Exception error) when (IsIo(error)) { return LegacyCleanupOutcome.Partial; }
+            return LegacyCleanupOutcome.Removed;
+        }
+        catch (Exception error) when (IsIo(error))
+        {
+            return LegacyCleanupOutcome.Skipped;
+        }
     }
 
     private static bool IsIo(Exception error) =>

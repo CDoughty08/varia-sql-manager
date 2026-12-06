@@ -140,6 +140,13 @@ if (args is [ResultWorkBench.Argument, ..])
     return;
 }
 
+// Large-result analysis scaling benchmark (sort and diff wall-clock vs working-memory TOO_LARGE), run by hand: measures only.
+if (args is [AnalysisScalingBench.Argument, ..])
+{
+    AnalysisScalingBench.Run(args);
+    return;
+}
+
 // A store's close waits up to a second in the product; a starved runner passes that, and the file then keeps its lock or the
 // store is given up under whichever check is running. Every host the checks make waits longer; a stuck-close check sets the
 // product's limit on its own host. Set once here, before any suite runs beside another.
@@ -216,6 +223,102 @@ if (args is ["--seal-packing-checks"])
 {
     SealPackingChecks.Run(Check);
     Console.WriteLine("Passed " + passed + " seal packing checks.");
+    return;
+}
+if (args is [SsisCoreChecks.Argument])
+{
+    SsisCoreChecks.Run(Check);
+    Console.WriteLine("Passed " + passed + " SSIS core checks.");
+    return;
+}
+if (args is [SsisCryptoChecks.Argument])
+{
+    SsisCryptoChecks.Run(Check);
+    Console.WriteLine("Passed " + passed + " SSIS crypto checks.");
+    return;
+}
+if (args is [SsisStudioChecks.Argument])
+{
+    await SsisStudioChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS Studio checks.");
+    return;
+}
+if (args is [SsisScriptCodecChecks.Argument])
+{
+    await SsisScriptCodecChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS script codec checks.");
+    return;
+}
+if (args is [SsisExpressionChecks.Argument])
+{
+    await SsisExpressionChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS expression checks.");
+    return;
+}
+if (args is [SsisScriptLangChecks.Argument])
+{
+    await SsisScriptLangChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS script language host checks.");
+    return;
+}
+if (args is [SsisLineageChecks.Argument])
+{
+    await SsisLineageChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS lineage & Data Flow checks.");
+    return;
+}
+if (args is [SsisSchemaPropagationChecks.Argument])
+{
+    await SsisSchemaPropagationChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS schema propagation checks.");
+    return;
+}
+if (args is [SsisScriptProxyProtocolChecks.Argument])
+{
+    await SsisScriptProxyProtocolChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " SSIS script proxy protocol checks.");
+    return;
+}
+if (args is [SsisDeployChecks.Argument])
+{
+    await SsisDeployChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS deploy & import checks.");
+    return;
+}
+if (args is [SsisLinterChecks.Argument])
+{
+    await SsisLinterChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS linter & validation stream checks.");
+    return;
+}
+if (args is [SsisLinkedScriptChecks.Argument])
+{
+    await SsisLinkedScriptChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS linked script checks.");
+    return;
+}
+if (args is [SsisSolutionSearchChecks.Argument])
+{
+    await SsisSolutionSearchChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS solution search checks.");
+    return;
+}
+if (args is [SsisEnvMatrixChecks.Argument])
+{
+    await SsisEnvMatrixChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS environment matrix checks.");
+    return;
+}
+if (args is [SsisPerfHistoryChecks.Argument])
+{
+    await SsisPerfHistoryChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS perf history checks.");
+    return;
+}
+if (args is [SsisBlueprintChecks.Argument])
+{
+    await SsisBlueprintChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS blueprint checks.");
     return;
 }
 if (args is [IndexBuildLimitChecks.Argument])
@@ -617,15 +720,39 @@ if (liveGroup is null)
         "only located SQL errors carry a positive source line in stored and streamed Messages");
     messages = new QueryMessages();
     messages.Add(new string('x', 1_000_001));
-    Check(messages.Truncated && messages.Snapshot()[0].Text.Length == 1_000_000 && messages.Snapshot().Last().Text.Contains("truncated"), "message text budget is explicit");
+    Check(messages.Truncated && messages.Snapshot()[0].Text.Length == QueryMessages.MaxEntryCharacters && messages.Snapshot().Last().Text.Contains("truncated"), "single-entry message text budget is explicit");
     messages = new QueryMessages();
-    for (var i = 0; i < 1001; i++) messages.Add("message");
-    Check(messages.Truncated && messages.Snapshot().Count == 1001, "message count budget is explicit");
+    for (var i = 0; i < QueryMessages.MaxMessages + 1; i++) messages.Add("message");
+    Check(messages.Truncated && messages.Snapshot().Count == QueryMessages.MaxMessages + 1, "message count budget (20,000) is explicit");
     for (var i = 0; i < 25; i++) messages.Add("Msg 50000, Level 16, State 1, Line 1\n" + new string('e', 20_000), MessageKind.Error);
     messages.Add("printed later");
     var late = messages.Snapshot();
-    Check(late.Count == 1000 + 1 + QueryMessages.MaxLateErrors && late[1000].Text.StartsWith("Messages were truncated") && late.Skip(1001).All(entry => entry.Kind == "error" && entry.Text.Length == 16_384),
-        "after the message caps, up to 20 errors are still kept (cut at 16,384 characters), after the truncation note");
+    Check(late.Count == QueryMessages.MaxMessages + 1 + QueryMessages.MaxLateErrors && late[QueryMessages.MaxMessages].Text.StartsWith("Messages were truncated") && late.Skip(QueryMessages.MaxMessages + 1).All(entry => entry.Kind == "error" && entry.Text.Length == 16_384),
+        "after the 20,000 message cap, up to 20 errors are still kept (cut at 16,384 characters), after the truncation note");
+    // Multi-byte Unicode respects the 4 MiB wire byte budget without splitting UTF-16 surrogate pairs, and keeps the encoded summary well below 16 MiB.
+    messages = new QueryMessages();
+    var emojiChunk = string.Concat(Enumerable.Repeat("😀", 100_000)); // 200,000 UTF-16 chars, 400,000 UTF-8 bytes
+    for (var i = 0; i < 15; i++) messages.Add(emojiChunk);
+    messages.Add("Msg 50000, Level 16, State 1, Line 1\nFinal error after Unicode flood.", MessageKind.Error, 1);
+    var unicodeSnap = messages.Snapshot();
+    var unicodeWire = Varia.Backend.Protocol.JsonBridge.Encode(new { Messages = unicodeSnap }, json).Length;
+    var noSplitSurrogates = unicodeSnap.All(entry => entry.Text.Length == 0 || (!char.IsHighSurrogate(entry.Text[^1]) && !char.IsLowSurrogate(entry.Text[0])));
+    Check(messages.Truncated && noSplitSurrogates && unicodeWire < 6 * 1024 * 1024 && unicodeSnap.Any(entry => entry.Kind == "error" && entry.Line == 1),
+        $"UTF-8 wire byte budget bounds multi-byte Unicode messages cleanly without splitting surrogates ({unicodeWire / 1024} KiB)");
+    // QueryEventSink chunks >1,000 messages into <=MaxEventMessages batches under EventBody (256 KiB) and skips oversized single entries safely.
+    var emittedEvents = new List<byte[]>();
+    using (var sink = new Varia.Backend.Results.QueryEventSink((body, _) => emittedEvents.Add(Varia.Backend.Protocol.JsonBridge.Encode(body, json))))
+    {
+        var streamed = new QueryMessages(sink.Message);
+        for (var i = 0; i < 2_500; i++) streamed.Add($"line {i}", MessageKind.Print);
+        streamed.Add(new string('z', 250_000), MessageKind.Info);
+    }
+    Check(emittedEvents.Count >= 3 && emittedEvents.All(frame => frame.Length <= Varia.Backend.Protocol.ProtocolLimits.EventBody),
+        $"QueryEventSink chunks large message streams into bounded EVENT frames (<= 256 KiB; {emittedEvents.Count} frames, max {emittedEvents.Max(f => f.Length)} B)");
+    var worstCaseEntry = new MessageEntry("Msg 50000, Level 16, State 1, Line 123456\nDivide by zero error.", QueryMessages.Error, 123_456, new string('k', 64), "sqlserver");
+    var encodedWorstCase = Varia.Backend.Protocol.JsonBridge.Encode(worstCaseEntry, json).Length;
+    Check(encodedWorstCase <= QueryMessages.EstimateWireBytes(worstCaseEntry),
+        $"EstimateWireBytes ({QueryMessages.EstimateWireBytes(worstCaseEntry)} B) is a conservative upper bound for encoded multi-server error entries ({encodedWorstCase} B)");
     messages = new QueryMessages();
     messages.Add("(1 row affected)");
     messages.Add("printed", MessageKind.Print);
@@ -785,6 +912,23 @@ if (liveGroup is null)
         ("ActivityQuery", Sync(() => ActivityQueryChecks.Run(Check))),
         ("ActivityAction", () => ActivityActionChecks.RunAsync(Check, json)),
         ("SsisOperations", Sync(() => SsisOperationsChecks.Run(Check))),
+        ("SsisCore", Sync(() => SsisCoreChecks.Run(Check))),
+        ("SsisCrypto", Sync(() => SsisCryptoChecks.Run(Check))),
+        ("SsisStudio", () => SsisStudioChecks.RunAsync(Check, json)),
+        ("SsisScriptCodec", () => SsisScriptCodecChecks.RunAsync(Check, json)),
+        ("SsisExpression", () => SsisExpressionChecks.RunAsync(Check, json)),
+        ("SsisScriptLang", () => SsisScriptLangChecks.RunAsync(Check, json)),
+        ("SsisLineage", () => SsisLineageChecks.RunAsync(Check, json)),
+        ("SsisSchemaPropagation", () => SsisSchemaPropagationChecks.RunAsync(Check, json)),
+        ("SsisScriptProxy", () => SsisScriptProxyProtocolChecks.RunAsync(Check)),
+        ("SsisDeploy", () => SsisDeployChecks.RunAsync(Check, json)),
+        ("SsisLinter", () => SsisLinterChecks.RunAsync(Check, json)),
+        ("SsisLinkedScript", () => SsisLinkedScriptChecks.RunAsync(Check, json)),
+        ("SsisSolutionSearch", () => SsisSolutionSearchChecks.RunAsync(Check, json)),
+        ("SsisEnvMatrix", () => SsisEnvMatrixChecks.RunAsync(Check, json)),
+        ("SsisBlueprints", () => SsisBlueprintChecks.RunAsync(Check, json)),
+        ("SsisSemanticDiff", () => SsisSemanticDiffChecks.RunAsync(Check, json)),
+        ("SsisPerfHistory", () => SsisPerfHistoryChecks.RunAsync(Check, json)),
         ("Updater", Sync(() => UpdaterChecks.Run(Check))),
         ("Agent", () => AgentChecks.RunAsync(Check)),
         ("AgentActions", () => AgentActionChecks.RunAsync(Check)),
@@ -972,8 +1116,11 @@ if (liveGroup is null)
         && ((Func<bool>)(() => { try { LiveGroups.Parse(["--live-suite", "NoSuchSuite"]); return false; } catch (ArgumentException) { return true; } }))()
         && ((Func<bool>)(() => { try { LiveGroups.Parse(["--live-suite", "Agent,NoSuchSuite"]); return false; } catch (ArgumentException) { return true; } }))()
         && LiveGroups.Parse(["--live-suite", "Agent,AgentService"]) is { } pair && LiveGroups.Runs(pair, "Agent") && LiveGroups.Runs(pair, "AgentService") && !LiveGroups.Runs(pair, "Query")
-        && !LiveGroups.Runs(null, "AgentService") && !LiveGroups.Runs(new LiveGroups.Group(1, 1), "AgentService") && LiveGroups.Covers([.. LiveGroups.Suites.Select(suite => suite.Name), "AgentService"]),
-        "--live-group k/n names one group of n, --live-suite one or more known suites, and a run without either runs every suite but the excluded ones (AgentService), which only --live-suite runs");
+        && LiveGroups.Parse(["--live-suite", "SsisScriptMatrix"]) is { Suite: "SsisScriptMatrix" } matrixOnly && LiveGroups.Runs(matrixOnly, "SsisScriptMatrix") && !LiveGroups.Runs(matrixOnly, "Query")
+        && !LiveGroups.Runs(null, "AgentService") && !LiveGroups.Runs(new LiveGroups.Group(1, 1), "AgentService")
+        && !LiveGroups.Runs(null, "SsisScriptMatrix") && !LiveGroups.Runs(new LiveGroups.Group(1, 1), "SsisScriptMatrix")
+        && LiveGroups.Covers([.. LiveGroups.Suites.Select(suite => suite.Name), "AgentService", "SsisScriptMatrix"]),
+        "--live-group k/n names one group of n, --live-suite one or more known suites, and a run without either runs every suite but the excluded ones (AgentService, SsisScriptMatrix), which only --live-suite runs");
     Console.WriteLine("Passed " + passed + " offline .NET checks.");
 }
 
@@ -1355,7 +1502,10 @@ try
     await Suite("SsisCreate", () => SsisCreateLiveChecks.RunAsync(Check, service, info, Live, json));
     await Suite("Entra", () => EntraChecks.LiveAsync(Check, Live("master"), json));
     await Suite("Agent", () => AgentLiveChecks.RunAsync(Check, service, info, json));
+    await Suite("SsisDeploy", () => SsisDeployLiveChecks.RunAsync(Check, service, info, Live, json));
+    await Suite("SsisEnvMatrix", () => SsisEnvMatrixLiveChecks.RunAsync(Check, service, info, Live, json));
     await Suite("AgentService", () => AgentActionLiveChecks.ServiceAsync(Check, service, info, json));
+    await Suite("SsisScriptMatrix", () => SsisScriptMatrixLiveChecks.RunAsync(Check, service, info, Live, json));
     Check(LiveGroups.Covers(reached), "the live suites are LiveGroups.Suites, in order: " + string.Join(", ", reached));
     Console.WriteLine(liveGroup is null
         ? "Passed " + passed + " total .NET checks including live SQL batches, statistics variants, isolation, failure, cancellation, timeout, and cleanup."

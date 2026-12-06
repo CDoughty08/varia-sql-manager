@@ -12,11 +12,10 @@ import { checkClientStatistics } from './fixtures/client-statistics.mjs'
 import { enlargeOutput, pinStackedResults, sizeResultStack } from './fixtures/results-pane.mjs'
 import { expandExplorerPath, explorerRow } from './fixtures/explorer-tree.mjs'
 import {
-  activeDocument, anyResultGrid, captionFits, cellPreview, comparisonTools, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorMessages, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
+  activeDocument, anyResultGrid, captionFits, cellPreview, comparisonTools, nameCut, namedResultGrid, resultFacts, backendReady, columnProfile, documentTabs, emptyState, emptyStateDetail, emptyStateIcon, emptyStateTitle, errorMessages, errorMessagesText, explorerTree, gridCell, gridCellSelector, gridPart, jobNotice,
   jobProgress, kindIcon, localGrid, localGridFrame, moreResultsTools, operationAnnouncer, operationCancel, operationNotice, operationProgress, lostServerRows, matching, memoryBreakdown, memoryIndicator, memorySaved, memoryUsage, menuItemNames, messageLines, messages, messagesStrip, outputAnnouncer, outputEmpty, outputPane, outputStatus,
   outputPaneIds, outputPanel, outputToolbar, outputView, pane, paneTab, part, planViewer, planCanvas, queryBar, queryBarButton, queryFacts, queryPlanButton, clickQueryPlanOption, queryStatus, quickInput, quickInputActive, quickInputRows, resultClose, resultGrid, resultSplitters, resultsToolbar, resultsToolbarFit, resultsToolsMenu, resultToggle, statusBar,
-  pivotFacts, pivotPanel, pivotSource, profileCard, resultEntryKey, profileFigures, resultsSearchAnnouncer, resultsSearchCount, statusSegment, toastAnnouncer, toastMessage, toasts, toolbarButton, transposedCell, transposedGridSelector, transposedName, unsavedMark, connectDialogWindow, dialogClosed, dialogWindow, pressToClose, submitConnect
-} from './fixtures/ui.mjs'
+  pivotFacts, pivotPanel, pivotSource, profileCard, resultEntryKey, profileFigures, resultsSearchAnnouncer, resultsSearchCount, statusSegment, toastAnnouncer, toastMessage, toasts, toolbarButton, transposedCell, transposedGridSelector, transposedName, unsavedMark, connectDialogWindow, dialogClosed, dialogWindow, pressToClose, submitConnect, editorTextbox } from './fixtures/ui.mjs'
 
 await mkdir('artifacts', { recursive: true })
 const profile = await mkdtemp(resolve('artifacts', 'results-profile-'))
@@ -43,7 +42,7 @@ page.setDefaultTimeout(30000)
 const failures = [], cleanups = []
 page.on('pageerror', error => failures.push(error.message))
 
-const textbox = () => page.locator('.monaco-editor [role="textbox"]')
+const textbox = () => editorTextbox(page)
 const clipboard = () => application.evaluate(({ clipboard }) => clipboard.readText())
 const setClipboard = text => application.evaluate(({ clipboard }, value) => clipboard.writeText(value), text)
 const status = () => outputStatus(page)
@@ -563,7 +562,7 @@ try {
   await expect(messagesStrip(page)).toHaveAccessibleName('Messages, 1 message, 1 error')
   await expect(messagesStrip(page)).toHaveAttribute('aria-expanded', 'true')
   await expect(outputTab(/^Results/)).toHaveAttribute('aria-selected', 'true')
-  await expect(errorMessages(page)).toContainText('Fake error 1.')
+  await expect(errorMessages(page).filter({ hasText: 'Fake error 1.' })).toHaveCount(1)
   // Closed, its line shows the first error's message, which describes it.
   await messagesStrip(page).click()
   await expect(messagesStrip(page)).toContainText('Fake error 1.')
@@ -1519,8 +1518,8 @@ try {
   await expect(status()).toContainText(/^Completed · /)
   await expect(xmlSource.getByRole('option')).toHaveCount(3)
   await expect(xmlSource.locator('option:checked')).toHaveText('Result 2, plan 1')
-  await expect(planStatement.locator('option:checked')).toHaveText(/^5\. SELECT SUM/)
-  await expect(planStatement.getByRole('option').first()).toHaveText('1. SELECT · Batch 1, repetition 2')
+  await expect(planStatement.locator('option:checked')).toHaveText(/^5\. Est\. 31% of batch · SELECT SUM/)
+  await expect(planStatement.getByRole('option').first()).toHaveText('1. Est. 31% of batch · SELECT · Batch 1, repetition 2')
   await planViewer(page).getByRole('button', { name: 'Open plan document', exact: true }).click()
   await page.getByRole('button', { name: 'XML source', exact: true }).click()
   expect(await editorText()).toContain('dbo.PickedPlan')
@@ -1641,8 +1640,19 @@ try {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await rm(join(control, 'hold', 'query.execute'))
   await expect(status()).toContainText(/^Completed with errors · /)
-  const entries = await messageLines(page).evaluateAll((items, error) => items.map(item => [item.matches(error) ? 'error' : 'info', item.textContent]), part.errorMessage)
-  expect(entries.slice(0, 5)).toEqual([['info', 'Message 1'], ['info', 'Message 2'], ['info', 'Message 3'], ['error', 'Msg 50000, Level 16, State 1, Line 1\nFake error 1.'], ['error', 'Msg 50000, Level 16, State 1, Line 2\nFake error 2.']])
+  const entries = await messageLines(page).evaluateAll((items, error) => items
+    .map(item => ({ top: Number.parseFloat(item.style.top) || 0, kind: item.matches(error) || !!item.querySelector(error) ? 'error' : 'info', text: (item.textContent ?? '').replaceAll('\u00a0', ' ') }))
+    .sort((a, b) => a.top - b.top)
+    .map(({ kind, text }) => [kind, text]), part.errorMessage)
+  expect(entries.slice(0, 7)).toEqual([
+    ['info', 'Message 1'],
+    ['info', 'Message 2'],
+    ['info', 'Message 3'],
+    ['error', 'Msg 50000, Level 16, State 1, Line 1'],
+    ['error', 'Fake error 1.'],
+    ['error', 'Msg 50000, Level 16, State 1, Line 2'],
+    ['error', 'Fake error 2.']
+  ])
   expect(entries.at(-1)[1]).toMatch(/^Completion time: \d{4}-\d\d-\d\dT/)
   expect((await computed(errorMessages(page).first())).color).toBe(await tokenColor('errorForeground'))
   await expect(outputTab(/^Messages/).locator(part.errorCount)).toHaveText('!')
@@ -1668,17 +1678,17 @@ try {
   await run('-- varia-fake: sets=W1*0')
   await outputTab(/^Messages/).click()
   await expect(messages(page)).toContainText('Commands completed successfully.')
-  // Ctrl+A in Messages is the catalogue's output.selectAll (messagesFocus): it selects only their text, not the window's,
-  // and Ctrl+C there stays Chromium's copy of it.
+  // Ctrl+A in Messages is the catalogue's output.selectAll (messagesFocus): it selects only the Monaco Messages model text,
+  // never the window chrome, and Ctrl+C copies it cleanly; Ctrl+F opens Monaco's Find widget inside Messages.
   await messages(page).click()
   await page.keyboard.press('Control+A')
-  await expect.poll(() => messages(page).evaluate(log => {
-    const selection = log.ownerDocument.getSelection(), range = selection.rangeCount === 1 ? selection.getRangeAt(0) : undefined
-    return !!range && log.contains(range.startContainer) && log.contains(range.endContainer) && selection.toString().includes('Commands completed successfully.')
-  })).toBe(true)
   await setClipboard('')
   await page.keyboard.press('Control+C')
   await expect.poll(clipboard).toContain('Commands completed successfully.')
+  expect(await clipboard()).not.toContain('Object Explorer')
+  await page.keyboard.press('Control+F')
+  await expect(messages(page).locator('.find-widget.visible')).toBeVisible()
+  await page.keyboard.press('Escape')
   console.log('Results checks: Messages stream, show errors in red and in order, and end with the completion time; Ctrl+A selects only their text.')
 
   // A result that stopped keeping rows (its budget full) while the script runs: the strip offers Stop query, reached by
@@ -3523,7 +3533,7 @@ try {
   if (!(await server().inputValue())) await server().selectOption({ index: 1 })
   await typeSql('SELECT 1;')
   await page.keyboard.press('F5')
-  await expect(errorMessages(page)).toContainText('The SQL backend stopped', { timeout: 30000 })
+  await expect.poll(() => errorMessagesText(page), { timeout: 30000 }).toContain('The SQL backend stopped')
   await queryTabs().first().click()
   await expect(page.locator(gridPart.overlay)).toHaveText('These results are no longer available because the SQL backend restarted.', { timeout: 30000 })
   // Nothing is left to save.
@@ -3760,8 +3770,14 @@ try {
     await expect(status()).toContainText(/^Completed with errors · /)
     await expect(outputTab(/^Results/)).toHaveAttribute('aria-selected', 'true')
     await expect(messagesStrip(page)).toHaveAttribute('aria-expanded', 'true')
-    const messages = await messageLines(page).evaluateAll((items, error) => items.map(item => [item.matches(error) ? 'error' : 'info', item.textContent]), part.errorMessage)
-    expect(messages.slice(0, 3)).toEqual([['info', 'before'], ['error', 'Msg 8134, Level 16, State 1, Line 2\nDivide by zero error encountered.'], ['info', 'after']])
+    await expect.poll(() => errorMessagesText(page)).toContain('Msg 8134, Level 16, State 1, Line 2')
+    // Full Messages tab renders all lines including Completion time (the compact 4-line strip virtualizes below its fold).
+    await outputTab(/^Messages/).click()
+    const messages = await messageLines(page).evaluateAll((items, error) => items
+      .map(item => ({ top: Number.parseFloat(item.style.top) || 0, kind: item.matches(error) || !!item.querySelector(error) ? 'error' : 'info', text: (item.textContent ?? '').replaceAll('\u00a0', ' ') }))
+      .sort((a, b) => a.top - b.top)
+      .map(({ kind, text }) => [kind, text]), part.errorMessage)
+    expect(messages.slice(0, 4)).toEqual([['info', 'before'], ['error', 'Msg 8134, Level 16, State 1, Line 2'], ['error', 'Divide by zero error encountered.'], ['info', 'after']])
     expect(messages.at(-1)[1]).toMatch(/^Completion time: \d{4}-\d\d-\d\dT/)
     // Memory: Close Results in one tab races the summary of a 1,000-set run in another. The summary takes its figure
     // before it is serialized, so the close's fall can arrive first; the indicator must still end on what the backend

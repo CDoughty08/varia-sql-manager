@@ -71,6 +71,8 @@ internal static partial class PageCompressionBench
         // The text column with many equal 8-byte starts: the shape's longest text (note, message), else its text column.
         var tieColumn = shapeName switch { "orders" => 11, "log" => 5, _ => shape.TextColumn };
         var all = set.SealedSnapshot();
+        var sortedOrder = ViewSorter.Build(set, all, [new ViewKey(shape.IntColumn, true, SortMode.Value)], [], none, Spare()).Order;
+        var sortedView = new ResultView(1, set, sortedOrder, [new ViewKey(shape.IntColumn, true, SortMode.Value)], false, true, 0);
         ResultSetBuffer[] one = [set];
         // A diff and its unified result (three rows of context), released after; the warm pass (a few pages) skips it.
         object Diff(StoredPage[] pages, ResultSetBuffer second)
@@ -101,6 +103,7 @@ internal static partial class PageCompressionBench
             ("profile", one, pages => ColumnProfiler.Profile(set, pages, null, shape.Profile, true, none).Columns.Length),
             ("pivot", one, pages => ResultPivoter.Build(set, pages, null, pivotSpec, none, _ => true).RowGroups),
             ("save", one, pages => SaveThrough(set, pages, columns)),
+            ("saveSorted", one, pages => SaveSortedThrough(set, sortedView, pages.Length < all.Length ? Math.Min(4096, sortedOrder.Length) : sortedOrder.Length, columns)),
         ];
 
         void Measure(string mode, Func<ResultSetBuffer[], Func<StoredPage[], object>, object> run, Action<ResultSetBuffer[]>? after = null)
@@ -198,5 +201,25 @@ internal static partial class PageCompressionBench
             return output.Written;
         }
         finally { set.ReturnWork(reserved); }
+    }
+
+    /// <summary>A sorted-view Save through <c>ViewPages.Stored()</c>: in <c>rehydrate</c> mode the set is already
+    /// unpacked (matching the <c>TryUnpackAll</c> fast path); in <c>fused</c> mode the set stays packed and exercises
+    /// the bounded-memory block-reordered base-page gather.</summary>
+    private static long SaveSortedThrough(ResultSetBuffer set, ResultView view, int count, ResultColumn[] columns)
+    {
+        var output = new Discard();
+        var writer = new ResultTextWriter(output, TextOptions.Export(TextFormat.Csv, true, "NULL"), columns);
+        int[] selected = [.. Enumerable.Range(0, columns.Length)];
+        var scratch = new int[PageView.ScratchLength(columns.Length)];
+        writer.Begin();
+        writer.Header(selected);
+        foreach (var page in ViewPages.Stored(view, 0, count, endOnRelease: false, allowUnpackAll: false))
+        {
+            var viewPage = PageView.Parse(page.Body(), columns.Length, scratch);
+            for (var row = 0; row < viewPage.Rows; row++) writer.Row(viewPage, row, selected);
+        }
+        writer.End();
+        return output.Written;
     }
 }

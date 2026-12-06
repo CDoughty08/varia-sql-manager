@@ -1,4 +1,4 @@
-import { commandDescriptor, isCommandId, type CommandId } from './catalog'
+import { commandAllowsWorkspace, commandDescriptor, commandWorkspaces, isCommandId, type CommandId } from './catalog'
 import { contextKeyValues, contextRecord, keysOfScope, type ContextKey, type FocusKeys } from './context-keys'
 import { intrinsicChords } from './intrinsic'
 import { altGrReason, defaultRules, formatLabel, KeySpecError, parseKeySpec, reservedReason, reservedWhere, splitChord, toAccelerator, workbenchRules, type Platform, type ResolvedRule } from './keybindings'
@@ -56,6 +56,7 @@ export const focusSamples: readonly { readonly name: string; readonly keys: Part
   { name: 'optionsDialog', keys: { optionsDialogFocus: true }, modal: true },
   { name: 'optionsSearch', keys: { optionsDialogFocus: true, inputFocus: true, textInputFocus: true }, modal: true },
   { name: 'titleBar', keys: {} },
+  { name: 'ssisCanvas', keys: { ssisCanvasFocus: true } },
   { name: 'quickInput', keys: { inputFocus: true, textInputFocus: true } },
   { name: 'body', keys: {} }
 ]
@@ -98,7 +99,9 @@ function sampleContexts(platform: Platform): readonly { readonly name: string; r
  * keys come from the samples and static keys from the platform; only state keys vary freely.
  */
 function findContext(rules: readonly ResolvedRule[], platform: Platform, holds: (context: Context) => boolean): string | undefined {
-  const keys = [...new Set(rules.flatMap(rule => rule.when ? referencedKeys(rule.when) : []))].filter((key): key is ContextKey => stateKeys.has(key))
+  const fromWhen = rules.flatMap(rule => rule.when ? referencedKeys(rule.when) : [])
+  const scopedWorkspace = rules.some(rule => commandWorkspaces(rule.command).length === 1)
+  const keys = [...new Set([...fromWhen, ...(scopedWorkspace ? ['activeWorkspace'] : [])])].filter((key): key is ContextKey => stateKeys.has(key))
   if (keys.length > maxEnumeratedKeys) throw new Error(`Keybindings for ${rules[0].chords[0]} read ${keys.length} state keys; conflict analysis enumerates at most ${maxEnumeratedKeys}.`)
   const samples = sampleContexts(platform)
   if (keys.length === 0) {
@@ -123,7 +126,7 @@ function findContext(rules: readonly ResolvedRule[], platform: Platform, holds: 
   }
   return undefined
 }
-const active = (rule: ResolvedRule, context: Context) => (!context[inModal] || rule.modal === true) && (!rule.when || evaluateWhen(rule.when, context))
+const active = (rule: ResolvedRule, context: Context) => (!context[inModal] || rule.modal === true) && commandAllowsWorkspace(rule.command, context.activeWorkspace) && (!rule.when || evaluateWhen(rule.when, context))
 /**
  * Whether two overlapping rules are a shadow rather than a conflict: both workbench rules, one Global (with or without
  * the typing guard) and the other in a narrower preset scope, which wins (`workbenchRules` lists it first). Returns the

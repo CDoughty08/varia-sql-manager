@@ -32,6 +32,7 @@ internal sealed partial class SqlService
         if (query.Dataset is { } tabDataset && !BqNames.IsDataset(tabDataset))
             throw new RequestException("INVALID_PARAMS", "A dataset name has only letters, numbers and underscores.");
         // Bounded as Execute bounds them, though a preview's rows are always read into memory (its 1,000 rows).
+        var cellCaps = CellCaps.Resolve(query.MaxTextChars, query.MaxDocumentChars, query.MaxBinaryBytes);
         ResidenceOf(query.Residence);
         CacheBytesOf(query.WindowCacheMiB);
         var args = new PreviewRequest(query.ConnectionId, query.SessionId, query.QueryId, target.Project, target.Dataset, target.Table);
@@ -82,7 +83,7 @@ internal sealed partial class SqlService
             if (type is not ("TABLE" or "SNAPSHOT"))
                 throw new RequestException("INVALID_PARAMS", "Preview Rows reads stored tables only; " + name + " is " + (type is null ? "not a table" : "a " + type.Replace('_', ' ').ToLowerInvariant())
                     + ". Use Script As › SELECT to query it (billed).");
-            var plan = BigQueryColumnPlan.From(table.Schema) ?? throw new RequestException("INVALID_PARAMS", "Table " + name + " has no columns to preview.");
+            var plan = BigQueryColumnPlan.From(table.Schema, cellCaps) ?? throw new RequestException("INVALID_PARAMS", "Table " + name + " has no columns to preview.");
             budget = store.BeginQuery(args.SessionId);
             if (plan.TruncatedColumns)
                 messages.Add("The table has " + plan.SchemaColumns.ToString("N0", CultureInfo.InvariantCulture) + " columns; the first " + PageBuilder.MaxColumns.ToString("N0", CultureInfo.InvariantCulture) + " are shown.");

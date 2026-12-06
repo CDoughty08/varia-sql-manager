@@ -1,0 +1,726 @@
+using System.Text.Json;
+using Varia.Backend.Protocol;
+using Varia.Backend.SsisStudio;
+using Varia.Ssis.Core;
+using Varia.Ssis.Core.Crypto;
+using Varia.Ssis.Core.Expressions;
+
+namespace Varia.Backend.Tests;
+
+internal static class SsisExpressionChecks
+{
+    public const string Argument = "--ssis-expression-checks";
+
+    public static async Task RunAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        CheckPrecedenceAndShortCircuit(check);
+        CheckNullPropagation(check);
+        CheckTypeCastsAndTruncation(check);
+        CheckBuiltInFunctions(check);
+        CheckDiagnosticsAndSpans(check);
+        CheckDepthLengthAndDoSBounds(check);
+        await CheckBackendHandlersAndSecretIsolationAsync(check, json);
+    }
+
+    private static void CheckPrecedenceAndShortCircuit(Action<bool, string> check)
+    {
+        var r1 = SsisExpressionEngine.Evaluate("2 + 3 * 4");
+        check(r1.Valid && r1.Value?.FormatDisplay() == "14" && r1.ResultType.Kind == SsisDataTypeKind.I4, "Multiplication precedes addition (2 + 3 * 4 == 14)");
+
+        var r2 = SsisExpressionEngine.Evaluate("(2 + 3) * 4");
+        check(r2.Valid && r2.Value?.FormatDisplay() == "20", "Parentheses override precedence ((2 + 3) * 4 == 20)");
+
+        var r3 = SsisExpressionEngine.Evaluate("(DT_WSTR, 10) 42 + \"_ok\"");
+        check(r3.Valid && r3.Value?.FormatDisplay() == "42_ok", "Unary cast binds tighter than binary '+'");
+
+        var r4 = SsisExpressionEngine.Evaluate("FALSE ? 1 : TRUE ? 2 : 3");
+        check(r4.Valid && r4.Value?.FormatDisplay() == "2", "Conditional ternary is right-associative");
+
+        var r5 = SsisExpressionEngine.Evaluate("(1 | 2) == 3 && (7 & 3) == 3 && (5 ^ 1) == 4 && !FALSE");
+        check(r5.Valid && r5.Value?.RawValue is true, "Bitwise &, |, ^ and logical ! precedence");
+
+        // Short-circuiting must NOT evaluate 1 / 0
+        var sc1 = SsisExpressionEngine.Evaluate("FALSE && (1 / 0 == 0)");
+        check(sc1.Valid && sc1.Value?.RawValue is false, "&& short-circuits right side when left is FALSE");
+
+        var sc2 = SsisExpressionEngine.Evaluate("TRUE || (1 / 0 == 0)");
+        check(sc2.Valid && sc2.Value?.RawValue is true, "|| short-circuits right side when left is TRUE");
+
+        var sc3 = SsisExpressionEngine.Evaluate("TRUE ? \"safe\" : (DT_WSTR, 10)(1 / 0)");
+        check(sc3.Valid && sc3.Value?.FormatDisplay() == "safe", "Ternary ?: short-circuits false branch when condition is TRUE");
+
+        var sc4 = SsisExpressionEngine.Evaluate("FALSE ? (1 / 0) : 99");
+        check(sc4.Valid && sc4.Value?.FormatDisplay() == "99", "Ternary ?: short-circuits true branch when condition is FALSE");
+
+        // Variable bindings & escape sequences
+        var ctx = new SsisExpressionEvaluationContext();
+        ctx.AddBinding(new SsisExpressionVariableBinding("$Project", "TargetBatchDate", SsisValue.FromString("2026-12-03")));
+        ctx.AddBinding(new SsisExpressionVariableBinding("$Project", "DryRun", SsisValue.FromBool(false)));
+        ctx.AddBinding(new SsisExpressionVariableBinding("User", "StagingRowCount", SsisValue.FromI4(142_800)));
+
+        var pathExpr = SsisExpressionEngine.Evaluate("\"\\\\\\\\etl-share\\\\archive\\\\\" + (DT_WSTR, 10)@[$Project::TargetBatchDate] + \"\\\\\"", ctx);
+        check(pathExpr.Valid && pathExpr.Value?.FormatDisplay() == "\\\\etl-share\\archive\\2026-12-03\\", "String escape sequences + @[$Project::...] concatenation");
+
+        var condExpr = SsisExpressionEngine.Evaluate("@[User::StagingRowCount] > 0 && !@[$Project::DryRun]", ctx);
+        check(condExpr.Valid && condExpr.Value?.RawValue is true && condExpr.ResultType.Kind == SsisDataTypeKind.Bool, "Precedence constraint expression evaluates to DT_BOOL True");
+    }
+
+    private static void CheckNullPropagation(Action<bool, string> check)
+    {
+        var n1 = SsisExpressionEngine.Evaluate("NULL(DT_I4) + 5");
+        check(n1.Valid && n1.Value is { IsNull: true } && n1.ResultType.Kind == SsisDataTypeKind.I4, "Arithmetic with NULL propagates NULL(DT_I4)");
+
+        var n2 = SsisExpressionEngine.Evaluate("\"prefix_\" + NULL(DT_WSTR, 20)");
+        check(n2.Valid && n2.Value is { IsNull: true } && n2.ResultType.Kind == SsisDataTypeKind.Wstr, "String concatenation with NULL propagates NULL(DT_WSTR)");
+
+        var n3 = SsisExpressionEngine.Evaluate("NULL(DT_I4) == NULL(DT_I4)");
+        check(n3.Valid && n3.Value is { IsNull: true } && n3.ResultType.Kind == SsisDataTypeKind.Bool, "SSIS NULL == NULL evaluates to NULL(DT_BOOL), not True");
+
+        var n4 = SsisExpressionEngine.Evaluate("NULL(DT_BOOL) ? \"yes\" : \"no\"");
+        check(n4.Valid && n4.Value is { IsNull: true }, "Conditional with NULL predicate propagates NULL");
+
+        var n5 = SsisExpressionEngine.Evaluate("FALSE && NULL(DT_BOOL)");
+        check(n5.Valid && n5.Value?.RawValue is false, "FALSE && NULL short-circuits to False");
+
+        var n6 = SsisExpressionEngine.Evaluate("TRUE && NULL(DT_BOOL)");
+        check(n6.Valid && n6.Value is { IsNull: true }, "TRUE && NULL propagates NULL");
+
+        var n7 = SsisExpressionEngine.Evaluate("TRUE || NULL(DT_BOOL)");
+        check(n7.Valid && n7.Value?.RawValue is true, "TRUE || NULL short-circuits to True");
+
+        var n8 = SsisExpressionEngine.Evaluate("ISNULL(NULL(DT_I4))");
+        check(n8.Valid && n8.Value?.RawValue is true, "ISNULL(NULL(DT_I4)) returns True");
+
+        var n9 = SsisExpressionEngine.Evaluate("ISNULL(0)");
+        check(n9.Valid && n9.Value?.RawValue is false, "ISNULL(0) returns False");
+
+        var n10 = SsisExpressionEngine.Evaluate("REPLACENULL(NULL(DT_WSTR, 20), \"fallback\")");
+        check(n10.Valid && n10.Value?.FormatDisplay() == "fallback", "REPLACENULL returns fallback when first argument is NULL");
+
+        var n11 = SsisExpressionEngine.Evaluate("REPLACENULL(\"actual\", \"fallback\")");
+        check(n11.Valid && n11.Value?.FormatDisplay() == "actual", "REPLACENULL preserves non-NULL first argument");
+    }
+
+    private static void CheckTypeCastsAndTruncation(Action<bool, string> check)
+    {
+        // DT_WSTR truncation emits CAST_TRUNCATION warning with exact cast span
+        var c1 = SsisExpressionEngine.Evaluate("(DT_WSTR, 5) \"HelloWorld\"");
+        check(c1.Valid && c1.Value?.FormatDisplay() == "Hello", "(DT_WSTR, 5) truncates string to 5 chars");
+        check(c1.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.CastTruncation && d.Severity == SsisExpressionDiagnosticSeverity.Warning),
+            "(DT_WSTR, 5) emits EXPR_CAST_TRUNCATION warning");
+
+        // DT_STR truncation
+        var c2 = SsisExpressionEngine.Evaluate("(DT_STR, 4, 1252) \"ABCDEF\"");
+        check(c2.Valid && c2.Value?.FormatDisplay() == "ABCD" && c2.ResultType == SsisDataType.Str(4, 1252), "(DT_STR, 4, 1252) truncates to 4 chars");
+        check(c2.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.CastTruncation), "(DT_STR, 4, 1252) emits truncation warning");
+
+        // DT_NUMERIC rounding warning & precision overflow error
+        var c3 = SsisExpressionEngine.Evaluate("(DT_NUMERIC, 10, 2) 12.3456");
+        check(c3.Valid && c3.Value?.FormatDisplay() == "12.35", "(DT_NUMERIC, 10, 2) rounds to scale 2");
+        check(c3.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.CastTruncation), "(DT_NUMERIC, 10, 2) emits scale truncation warning");
+
+        var c4 = SsisExpressionEngine.Evaluate("(DT_NUMERIC, 4, 2) 100.00");
+        check(!c4.Valid && c4.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.CastOverflow),
+            "(DT_NUMERIC, 4, 2) rejects 100.00 with EXPR_CAST_OVERFLOW");
+
+        // Integer overflow & fractional truncation
+        var c5 = SsisExpressionEngine.Evaluate("(DT_UI1) 300");
+        check(!c5.Valid && c5.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.CastOverflow),
+            "(DT_UI1) 300 rejects overflow with EXPR_CAST_OVERFLOW");
+
+        var c6 = SsisExpressionEngine.Evaluate("(DT_I4) 12.75");
+        check(c6.Valid && c6.Value?.FormatDisplay() == "12"
+            && c6.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.CastTruncation),
+            "(DT_I4) 12.75 truncates fractional part and emits warning");
+
+        var c7 = SsisExpressionEngine.Evaluate("(DT_BOOL) 1");
+        check(c7.Valid && c7.Value?.RawValue is true, "(DT_BOOL) 1 evaluates to True");
+
+        var c8 = SsisExpressionEngine.Evaluate("(DT_DBTIMESTAMP) \"2026-12-03 06:04:12\"");
+        check(c8.Valid && c8.ResultType.Kind == SsisDataTypeKind.DbTimestamp && c8.Value?.FormatDisplay() == "2026-12-03 06:04:12",
+            "(DT_DBTIMESTAMP) parses ISO date/time string");
+
+        var c9 = SsisExpressionEngine.Evaluate("(DT_GUID) \"{11111111-2222-3333-4444-555555555555}\"");
+        check(c9.Valid && c9.ResultType.Kind == SsisDataTypeKind.Guid, "(DT_GUID) parses GUID string");
+    }
+
+    private static void CheckBuiltInFunctions(Action<bool, string> check)
+    {
+        var frozenUtc = new DateTime(2026, 12, 3, 14, 30, 0, DateTimeKind.Utc);
+        var ctx = new SsisExpressionEvaluationContext { UtcNowProvider = () => frozenUtc };
+
+        // String functions
+        check(SsisExpressionEngine.Evaluate("SUBSTRING(\"abcdef\", 2, 3)").Value?.FormatDisplay() == "bcd", "SUBSTRING is 1-based");
+        check(!SsisExpressionEngine.Evaluate("SUBSTRING(\"abc\", 0, 2)").Valid, "SUBSTRING rejects 0 position");
+        check(SsisExpressionEngine.Evaluate("REPLACE(\"2026-12-03\", \"-\", \"\")").Value?.FormatDisplay() == "20261203", "REPLACE replaces all occurrences");
+        check(SsisExpressionEngine.Evaluate("FINDSTRING(\"a_b_c\", \"_\", 2)").Value?.FormatDisplay() == "4", "FINDSTRING returns 1-based nth occurrence");
+        check(SsisExpressionEngine.Evaluate("LEFT(\"RetailDW\", 6)").Value?.FormatDisplay() == "Retail", "LEFT extracts prefix");
+        check(SsisExpressionEngine.Evaluate("RIGHT(\"RetailDW\", 2)").Value?.FormatDisplay() == "DW", "RIGHT extracts suffix");
+        check(SsisExpressionEngine.Evaluate("LEN(\"RetailDW\")").Value?.FormatDisplay() == "8", "LEN counts characters");
+        check(SsisExpressionEngine.Evaluate("TRIM(\"  hi  \")").Value?.FormatDisplay() == "hi", "TRIM removes whitespace");
+        check(SsisExpressionEngine.Evaluate("LTRIM(\"  hi\")").Value?.FormatDisplay() == "hi", "LTRIM removes leading whitespace");
+        check(SsisExpressionEngine.Evaluate("RTRIM(\"hi  \")").Value?.FormatDisplay() == "hi", "RTRIM removes trailing whitespace");
+        check(SsisExpressionEngine.Evaluate("UPPER(\"dw\") + \"_\" + LOWER(\"PROD\")").Value?.FormatDisplay() == "DW_prod", "UPPER and LOWER transform casing");
+        check(SsisExpressionEngine.Evaluate("REVERSE(\"abc\")").Value?.FormatDisplay() == "cba", "REVERSE reverses string");
+        check(SsisExpressionEngine.Evaluate("REPLICATE(\"ab\", 3)").Value?.FormatDisplay() == "ababab", "REPLICATE repeats string");
+        check(SsisExpressionEngine.Evaluate("TOKEN(\"alpha,beta,gamma\", \",\", 2)").Value?.FormatDisplay() == "beta", "TOKEN returns nth delimited token");
+        check(SsisExpressionEngine.Evaluate("TOKENCOUNT(\"alpha,beta,gamma\", \",\")").Value?.FormatDisplay() == "3", "TOKENCOUNT counts tokens");
+        check(SsisExpressionEngine.Evaluate("HEX(255)").Value?.FormatDisplay() == "FF", "HEX formats uppercase hex");
+        check(SsisExpressionEngine.Evaluate("CODEPOINT(\"A\")").Value?.FormatDisplay() == "65", "CODEPOINT returns Unicode code unit");
+
+        // Date/Time functions
+        check(SsisExpressionEngine.Evaluate("YEAR((DT_DBTIMESTAMP)\"2026-12-03\")").Value?.FormatDisplay() == "2026", "YEAR extracts year");
+        check(SsisExpressionEngine.Evaluate("MONTH((DT_DBTIMESTAMP)\"2026-12-03\")").Value?.FormatDisplay() == "12", "MONTH extracts month");
+        check(SsisExpressionEngine.Evaluate("DAY((DT_DBTIMESTAMP)\"2026-12-03\")").Value?.FormatDisplay() == "3", "DAY extracts day");
+        check(SsisExpressionEngine.Evaluate("DATEPART(\"qq\", (DT_DBTIMESTAMP)\"2026-12-03\")").Value?.FormatDisplay() == "4", "DATEPART extracts quarter");
+        check(SsisExpressionEngine.Evaluate("DATEADD(\"dd\", 5, (DT_DBTIMESTAMP)\"2026-12-01\")").Value?.FormatDisplay() == "2026-12-06 00:00:00", "DATEADD adds days");
+        check(SsisExpressionEngine.Evaluate("DATEDIFF(\"dd\", (DT_DBTIMESTAMP)\"2026-12-01\", (DT_DBTIMESTAMP)\"2026-12-10\")").Value?.FormatDisplay() == "9", "DATEDIFF computes day difference");
+        check(SsisExpressionEngine.Evaluate("YEAR(GETUTCDATE())", ctx).Value?.FormatDisplay() == "2026", "GETUTCDATE uses injected UTC clock");
+
+        // Math functions
+        check(SsisExpressionEngine.Evaluate("ABS(-42)").Value?.FormatDisplay() == "42", "ABS computes absolute value");
+        check(SsisExpressionEngine.Evaluate("ROUND(3.14159, 2)").Value?.FormatDisplay() == "3.14", "ROUND rounds to 2 digits");
+        check(SsisExpressionEngine.Evaluate("CEILING(2.1)").Value?.FormatDisplay() == "3", "CEILING rounds up");
+        check(SsisExpressionEngine.Evaluate("FLOOR(2.9)").Value?.FormatDisplay() == "2", "FLOOR rounds down");
+        check(SsisExpressionEngine.Evaluate("POWER(2, 8)").Value?.FormatDisplay() == "256", "POWER computes exponentiation");
+        check(SsisExpressionEngine.Evaluate("SQRT(16)").Value?.FormatDisplay() == "4", "SQRT computes square root");
+        check(SsisExpressionEngine.Evaluate("SQUARE(5)").Value?.FormatDisplay() == "25", "SQUARE computes square");
+        check(SsisExpressionEngine.Evaluate("SIGN(-9)").Value?.FormatDisplay() == "-1", "SIGN returns -1 for negative");
+        check(SsisExpressionEngine.Evaluate("LOG(100)").Value?.FormatDisplay() == "2", "LOG is base-10 in SSIS");
+        check(SsisExpressionEngine.Evaluate("LN(1)").Value?.FormatDisplay() == "0", "LN(1) == 0");
+        check(SsisExpressionEngine.Evaluate("EXP(0)").Value?.FormatDisplay() == "1", "EXP(0) == 1");
+    }
+
+    private static void CheckDiagnosticsAndSpans(Action<bool, string> check)
+    {
+        var eq = SsisExpressionEngine.Evaluate("1 = 2");
+        check(!eq.Valid && eq.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.AssignmentInsteadOfEquality && d.Start == 2 && d.Length == 1),
+            "Single '=' produces EXPR_USE_DOUBLE_EQUALS with exact span");
+
+        var neq = SsisExpressionEngine.Evaluate("1 <> 2");
+        check(!neq.Valid && neq.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.SqlNotEqualOperator && d.Start == 2 && d.Length == 2),
+            "SQL '<>' produces EXPR_USE_BANG_EQUALS with exact span");
+
+        var unterm = SsisExpressionEngine.Evaluate("\"hello");
+        check(!unterm.Valid && unterm.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.UnterminatedString && d.Start == 0),
+            "Unterminated string emits EXPR_UNTERMINATED_STRING");
+
+        var unbal = SsisExpressionEngine.Evaluate("(1 + 2");
+        check(!unbal.Valid && unbal.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.ExpectedToken),
+            "Unbalanced parenthesis emits EXPR_EXPECTED_TOKEN");
+
+        var mismatch = SsisExpressionEngine.Evaluate("\"abc\" + 123");
+        check(!mismatch.Valid && mismatch.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.TypeMismatch),
+            "String + Int without cast emits EXPR_TYPE_MISMATCH");
+
+        var unknownFn = SsisExpressionEngine.Evaluate("NO_SUCH_FN(1)");
+        check(!unknownFn.Valid && unknownFn.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.UnknownFunction && d.Start == 0),
+            "Unknown function emits EXPR_UNKNOWN_FUNCTION");
+
+        var divZero = SsisExpressionEngine.Evaluate("10 / 0");
+        check(!divZero.Valid && divZero.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.DivideByZero),
+            "Division by zero emits EXPR_DIVIDE_BY_ZERO");
+    }
+
+    private static void CheckDepthLengthAndDoSBounds(Action<bool, string> check)
+    {
+        var tooLong = new string('a', 4_500);
+        var rLen = SsisExpressionEngine.Evaluate("\"" + tooLong + "\"");
+        check(!rLen.Valid && rLen.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.ExpressionTooLong),
+            "Expression exceeding MaxExpressionLength fails safely with EXPR_TOO_LONG");
+
+        var deep = new string('(', 90) + "1" + new string(')', 90);
+        var rDepth = SsisExpressionEngine.Evaluate(deep);
+        check(!rDepth.Valid && rDepth.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.MaxDepthExceeded),
+            "Deeply nested expression fails safely with EXPR_MAX_DEPTH");
+
+        var bomb = SsisExpressionEngine.Evaluate("REPLICATE(\"1234567890\", 10000)");
+        check(!bomb.Valid && bomb.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.StringResultTooLong),
+            "REPLICATE string amplification fails safely with EXPR_STRING_TOO_LONG");
+    }
+
+    private static async Task CheckBackendHandlersAndSecretIsolationAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        // Verify all 5 new RPC methods are registered on SqlService.MethodNames and SsisStudio lane,
+        // and NONE of them require SensitiveMethods (since secret writes reuse ssisStudio.setSecret).
+        string[] newMethods =
+        [
+            "ssisStudio.getProjectParams",
+            "ssisStudio.saveProjectParams",
+            "ssisStudio.getPackageVariables",
+            "ssisStudio.savePackageVariables",
+            "ssisStudio.evaluateExpression"
+        ];
+        using (var sql = new SqlService())
+        {
+            foreach (var m in newMethods)
+            {
+                check(SqlService.MethodNames.Contains(m), $"SqlService.MethodNames contains {m}");
+                check(sql.LaneOf(m) == RequestLane.SsisStudio, $"{m} routes to RequestLane.SsisStudio");
+                check(!SqlService.SensitiveMethods.Contains(m), $"{m} is not in SensitiveMethods (reuses ssisStudio.setSecret)");
+            }
+        }
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-expr-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            const string projectPassword = "VaultTestPassword!2026";
+            const string initialSecret = "SUPER_SECRET_API_KEY_991122";
+            const string rotatedSecret = "ROTATED_SECRET_API_KEY_778899";
+
+            using var dispatcher = new SsisStudioDispatcher();
+
+            // 1. Create password-encrypted project
+            var createArgs = JsonSerializer.SerializeToElement(new SsisStudioCreateProjectArgs(
+                RootPath: tempDir,
+                SolutionPath: null,
+                SolutionName: "ExprSuite",
+                ProjectName: "RetailDW",
+                DeploymentModel: "Project",
+                TargetServerVersion: "SQLServer2022",
+                ProtectionLevel: "EncryptSensitiveWithPassword",
+                CleanGitMode: true,
+                Password: projectPassword), json);
+            var created = (SsisStudioCreateProjectResult)await dispatcher.DispatchAsync("ssisStudio.createProject", createArgs, json, CancellationToken.None);
+            var sessionId = created.SolutionSessionId;
+            var projectDir = Path.GetDirectoryName(created.ProjectPath)!;
+
+            // 2. Stage secret via write-only ssisStudio.setSecret, then save Project.params
+            var setSecretArgs = JsonSerializer.SerializeToElement(new SsisStudioSetSecretArgs(
+                sessionId, created.ProjectGuid, "projectParam", "Project.params", "ApiKey", initialSecret), json);
+            var setSecretRes = (SsisStudioSetSecretResult)await dispatcher.DispatchAsync("ssisStudio.setSecret", setSecretArgs, json, CancellationToken.None);
+            check(Equals(setSecretRes, new SsisStudioSetSecretResult(true)), "setSecret stores sensitive project parameter value in backend memory");
+
+            var saveParamsArgs = JsonSerializer.SerializeToElement(new SsisStudioSaveProjectParamsArgs(
+                sessionId, tempDir, created.ProjectPath, created.ProjectGuid, ProtectionLevel: null,
+                Parameters:
+                [
+                    new(null, "TargetBatchDate", null, 18, Sensitive: false, Required: true, Value: "2026-12-03", ClearSecret: false, Description: "Batch date"),
+                    new(null, "ApiKey", null, 18, Sensitive: true, Required: true, Value: null, ClearSecret: false, Description: "Partner API token")
+                ]), json);
+            var savedParams = (SsisStudioProjectParamsResult)await dispatcher.DispatchAsync("ssisStudio.saveProjectParams", saveParamsArgs, json, CancellationToken.None);
+            var serializedSaved = JsonSerializer.Serialize(savedParams, json);
+            check(!serializedSaved.Contains(initialSecret, StringComparison.Ordinal), "saveProjectParams IPC response NEVER leaks sensitive value");
+            var apiKeyDto = savedParams.Parameters.Single(p => p.Name == "ApiKey");
+            check(apiKeyDto.Sensitive && apiKeyDto.HasValue && apiKeyDto.Value is null, "Sensitive param returns { sensitive: true, hasValue: true, value: null }");
+
+            // Verify Project.params on disk does NOT contain plaintext initialSecret (encrypted with password!)
+            var paramsOnDisk = File.ReadAllText(Path.Combine(projectDir, "Project.params"));
+            check(!paramsOnDisk.Contains(initialSecret, StringComparison.Ordinal), "Encrypted Project.params on disk never stores plaintext secret");
+
+            // 3. Reject any attempt to send plaintext value in saveProjectParams for a sensitive parameter
+            var rejectedPlaintext = false;
+            try
+            {
+                var badSaveArgs = JsonSerializer.SerializeToElement(new SsisStudioSaveProjectParamsArgs(
+                    sessionId, tempDir, created.ProjectPath, created.ProjectGuid, null,
+                    [new(apiKeyDto.Id, "ApiKey", null, 18, Sensitive: true, Required: true, Value: "LEAKED_VALUE", ClearSecret: false, Description: "")]), json);
+                await dispatcher.DispatchAsync("ssisStudio.saveProjectParams", badSaveArgs, json, CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS")
+            {
+                rejectedPlaintext = true;
+            }
+            check(rejectedPlaintext, "saveProjectParams rejects plaintext value on sensitive parameter with INVALID_PARAMS");
+
+            // 4. Reload Project.params and confirm non-leakage + unchanged secret preservation on unrelated edit
+            var getParamsArgs = JsonSerializer.SerializeToElement(new SsisStudioGetProjectParamsArgs(
+                sessionId, tempDir, created.ProjectPath, created.ProjectGuid), json);
+            var loadedParams = (SsisStudioProjectParamsResult)await dispatcher.DispatchAsync("ssisStudio.getProjectParams", getParamsArgs, json, CancellationToken.None);
+            var serializedLoaded = JsonSerializer.Serialize(loadedParams, json);
+            check(!serializedLoaded.Contains(initialSecret, StringComparison.Ordinal), "getProjectParams IPC response NEVER leaks sensitive value");
+            check(loadedParams.Parameters.Single(p => p.Name == "ApiKey") is { Sensitive: true, HasValue: true, Value: null },
+                "getProjectParams preserves HasValue=true while keeping Value=null");
+
+            // Edit TargetBatchDate without touching ApiKey -> ApiKey secret must remain preserved on disk!
+            var editOtherArgs = JsonSerializer.SerializeToElement(new SsisStudioSaveProjectParamsArgs(
+                sessionId, tempDir, created.ProjectPath, created.ProjectGuid, null,
+                [
+                    new(loadedParams.Parameters.Single(p => p.Name == "TargetBatchDate").Id, "TargetBatchDate", null, 18, false, true, "2026-12-04", false, "Updated date"),
+                    new(apiKeyDto.Id, "ApiKey", null, 18, true, true, null, false, "Partner API token")
+                ]), json);
+            await dispatcher.DispatchAsync("ssisStudio.saveProjectParams", editOtherArgs, json, CancellationToken.None);
+
+            // Decrypt Project.params directly with SsisPasswordCryptoProvider to verify unchanged secret was preserved!
+            var decryptedAfterEdit = new SsisPasswordCryptoProvider().DecryptProjectParamsXml(
+                File.ReadAllText(Path.Combine(projectDir, "Project.params")),
+                projectPassword.AsSpan());
+            var preservedDoc = ProjectParamsSerializer.Parse(decryptedAfterEdit);
+            check(preservedDoc.Parameters.Single(p => p.Name == "ApiKey").Value == initialSecret,
+                "Unchanged sensitive parameter value is preserved in backend memory & disk across unrelated edits");
+
+            // Rotate secret via setSecret and save
+            await dispatcher.DispatchAsync("ssisStudio.setSecret", JsonSerializer.SerializeToElement(
+                new SsisStudioSetSecretArgs(sessionId, created.ProjectGuid, "projectParam", "Project.params", "ApiKey", rotatedSecret), json), json, CancellationToken.None);
+            await dispatcher.DispatchAsync("ssisStudio.saveProjectParams", editOtherArgs, json, CancellationToken.None);
+            var decryptedAfterRotate = new SsisPasswordCryptoProvider().DecryptProjectParamsXml(
+                File.ReadAllText(Path.Combine(projectDir, "Project.params")),
+                projectPassword.AsSpan());
+            check(ProjectParamsSerializer.Parse(decryptedAfterRotate).Parameters.Single(p => p.Name == "ApiKey").Value == rotatedSecret,
+                "Rotated secret written via setSecret persists encrypted on disk");
+
+            // 5. Evaluate expression referencing sensitive @[$Project::ApiKey] -> MUST mask & never leak!
+            var pkgPath = Path.Combine(projectDir, "Package.dtsx");
+            var evalSensitiveArgs = JsonSerializer.SerializeToElement(new SsisStudioEvaluateExpressionArgs(
+                sessionId,
+                Expression: "\"Bearer \" + @[$Project::ApiKey]",
+                RootPath: tempDir,
+                PackagePath: pkgPath,
+                ProjectPath: created.ProjectPath,
+                ProjectKey: created.ProjectGuid), json);
+            var evalSensitiveRes = (SsisStudioEvaluateExpressionResult)await dispatcher.DispatchAsync("ssisStudio.evaluateExpression", evalSensitiveArgs, json, CancellationToken.None);
+            var serializedEval = JsonSerializer.Serialize(evalSensitiveRes, json);
+            check(!serializedEval.Contains(rotatedSecret, StringComparison.Ordinal) && !serializedEval.Contains(initialSecret, StringComparison.Ordinal),
+                "evaluateExpression NEVER leaks decrypted sensitive parameter into result or refs");
+            check(evalSensitiveRes.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.SensitiveReferenceMasked),
+                "evaluateExpression emits EXPR_SENSITIVE_MASKED warning when referencing sensitive param");
+
+            // Providing explicit temporary test override allows previewing without exposing real secret
+            var evalOverrideArgs = JsonSerializer.SerializeToElement(new SsisStudioEvaluateExpressionArgs(
+                sessionId,
+                Expression: "\"Bearer \" + @[$Project::ApiKey]",
+                RootPath: tempDir,
+                PackagePath: pkgPath,
+                ProjectPath: created.ProjectPath,
+                ProjectKey: created.ProjectGuid,
+                Overrides: new Dictionary<string, SsisStudioExpressionOverrideDto>
+                {
+                    ["@[$Project::ApiKey]"] = new("SAMPLE_TOKEN_123", "DT_WSTR(50)")
+                }), json);
+            var evalOverrideRes = (SsisStudioEvaluateExpressionResult)await dispatcher.DispatchAsync("ssisStudio.evaluateExpression", evalOverrideArgs, json, CancellationToken.None);
+            check(evalOverrideRes.Valid && evalOverrideRes.ResultValue == "Bearer SAMPLE_TOKEN_123",
+                "evaluateExpression applies temporary test overrides cleanly");
+
+            // 6. Scoped Package Variables read/write + live Evaluated Preview + System:: read-only enforcement
+            // Add a Sequence Container and Data Flow executable to Package.dtsx so we verify multi-scope discovery.
+            var pkgRaw = new SsisPasswordCryptoProvider().DecryptPackageXml(File.ReadAllText(pkgPath), projectPassword.AsSpan());
+            var pkg = DtsxSerializer.Parse(pkgRaw);
+            pkg.Executables.Add(new DtsxExecutable
+            {
+                RefId = "Package\\Load Sequence",
+                ObjectName = "Load Sequence",
+                CreationName = "STOCK:SEQUENCE",
+                DtsId = "{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}",
+                Executables =
+                {
+                    new DtsxExecutable
+                    {
+                        RefId = "Package\\Load Sequence\\Transform Sales",
+                        ObjectName = "Transform Sales",
+                        CreationName = "Microsoft.Pipeline",
+                        DtsId = "{BBBBBBBB-CCCC-DDDD-EEEE-FFFFFFFFFFFF}"
+                    }
+                }
+            });
+            var updatedPkgXml = new SsisPasswordCryptoProvider().EncryptPackageXml(
+                DtsxSerializer.Write(pkg, DtsxSaveMode.CleanGit), projectPassword.AsSpan(), pkg.ProtectionLevel);
+            File.WriteAllText(pkgPath, updatedPkgXml);
+
+            var getVarsArgs = JsonSerializer.SerializeToElement(new SsisStudioGetPackageVariablesArgs(
+                sessionId, tempDir, pkgPath, created.ProjectPath, created.ProjectGuid), json);
+            var initialVars = (SsisStudioPackageVariablesResult)await dispatcher.DispatchAsync("ssisStudio.getPackageVariables", getVarsArgs, json, CancellationToken.None);
+            check(initialVars.Scopes.Any(s => s.Kind == "package")
+                && initialVars.Scopes.Any(s => s.Kind == "container")
+                && initialVars.Scopes.Any(s => s.Kind == "dataFlow"),
+                "getPackageVariables discovers Package, Container, and Data Flow scopes");
+            check(initialVars.SystemVariables.Any(s => s.Name == "PackageName"), "getPackageVariables includes read-only System:: metadata");
+            check(initialVars.ProjectParameters.Single(p => p.Name == "ApiKey") is { Sensitive: true, PreviewValue: null },
+                "getPackageVariables redacts sensitive $Project:: parameter previews");
+
+            // Save scoped variables (one in Package scope, one expression var in Container scope referencing $Project::TargetBatchDate)
+            var containerScope = initialVars.Scopes.Single(s => s.Kind == "container");
+            var pkgScope = initialVars.Scopes.Single(s => s.Kind == "package");
+            var saveVarsArgs = JsonSerializer.SerializeToElement(new SsisStudioSavePackageVariablesArgs(
+                sessionId, tempDir, pkgPath, created.ProjectPath, created.ProjectGuid,
+                [
+                    new(null, pkgScope.Id, "User", "StagingRowCount", 3, "142800", false, false, false, false, false, ""),
+                    new(null, containerScope.Id, "User", "ArchivePath", 8, "", false, false, false, false, true,
+                        "\"\\\\\\\\etl\\\\\" + @[$Project::TargetBatchDate] + \"\\\\\" + (DT_WSTR, 10)@[User::StagingRowCount]")
+                ]), json);
+            var savedVars = (SsisStudioPackageVariablesResult)await dispatcher.DispatchAsync("ssisStudio.savePackageVariables", saveVarsArgs, json, CancellationToken.None);
+            var archiveVar = savedVars.Variables.Single(v => v.Name == "ArchivePath");
+            check(archiveVar.ScopeKind == "container" && archiveVar.EvaluateAsExpression
+                && archiveVar.EvaluatedPreview == "\\\\etl\\2026-12-04\\142800",
+                "savePackageVariables persists scoped variables and evaluates expression preview across scopes");
+
+            // Attempting to write a System:: variable is refused
+            var refusedSystemWrite = false;
+            try
+            {
+                var badSysArgs = JsonSerializer.SerializeToElement(new SsisStudioSavePackageVariablesArgs(
+                    sessionId, tempDir, pkgPath, created.ProjectPath, created.ProjectGuid,
+                    [new(null, pkgScope.Id, "System", "PackageName", 8, "Hacked", false, false, true, false, false, "")]), json);
+                await dispatcher.DispatchAsync("ssisStudio.savePackageVariables", badSysArgs, json, CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS")
+            {
+                refusedSystemWrite = true;
+            }
+            check(refusedSystemWrite, "savePackageVariables refuses modifications to read-only System:: namespace");
+
+            // ---- Regression #8: Evaluator edge cases ----
+            var nullCondTyped = SsisExpressionEngine.Evaluate("NULL(DT_BOOL) ? \"yes\" : \"no\"");
+            check(nullCondTyped.Valid && nullCondTyped.Value is { IsNull: true } && nullCondTyped.ResultType.IsString,
+                "NULL conditional preserves compatible branch type (DT_WSTR)");
+
+            var nullCondMismatch = SsisExpressionEngine.Evaluate("NULL(DT_BOOL) ? 1 : \"no\"");
+            check(!nullCondMismatch.Valid && nullCondMismatch.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.TypeMismatch),
+                "NULL conditional rejects incompatible branch types");
+
+            var i4Overflow = SsisExpressionEngine.Evaluate("2147483647 + 1");
+            check(!i4Overflow.Valid && i4Overflow.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.ArithmeticOverflow),
+                "DT_I4 + DT_I4 overflow reports EXPR_OVERFLOW instead of widening to DT_I8");
+
+            var cyOverflow = SsisExpressionEngine.Evaluate("(DT_CY)\"999999999999999.00\"");
+            check(!cyOverflow.Valid && cyOverflow.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.CastOverflow),
+                "DT_CY cast enforces 64-bit currency upper bound");
+
+            var cyMaxOk = SsisExpressionEngine.Evaluate("(DT_CY)\"922337203685477.5807\"");
+            check(cyMaxOk.Valid && cyMaxOk.Value?.RawValue is 922_337_203_685_477.5807m,
+                "DT_CY cast accepts exact currency upper bound");
+
+            var wkSatToSun = SsisExpressionEngine.Evaluate("DATEDIFF(\"wk\", (DT_DBTIMESTAMP)\"2026-01-03\", (DT_DBTIMESTAMP)\"2026-01-04\")");
+            check(wkSatToSun.Valid && wkSatToSun.Value?.RawValue is 1,
+                "DATEDIFF('wk', Sat, Sun) counts Sunday week-boundary crossing as 1");
+
+            var wkSunToSat = SsisExpressionEngine.Evaluate("DATEDIFF(\"wk\", (DT_DBTIMESTAMP)\"2026-01-04\", (DT_DBTIMESTAMP)\"2026-01-10\")");
+            check(wkSunToSat.Valid && wkSunToSat.Value?.RawValue is 0,
+                "DATEDIFF('wk', Sun, Sat) within same week returns 0");
+
+            // ---- Regression #8 (handler): Invalid non-sensitive design value reports clear diagnostic ----
+            var badDesignSaveArgs = JsonSerializer.SerializeToElement(new SsisStudioSaveProjectParamsArgs(
+                sessionId, tempDir, created.ProjectPath, created.ProjectGuid, "EncryptSensitiveWithPassword",
+                [
+                    new("{11111111-1111-1111-1111-111111111111}", "TargetBatchDate", null, 18, false, true, "2026-12-04", false, "Batch date"),
+                    new("{22222222-2222-2222-2222-222222222222}", "ApiKey", null, 18, true, true, null, false, "Partner key"),
+                    new(null, "BrokenIntParam", null, 9, false, false, "not-an-integer", false, "Bad int")
+                ]), json);
+            await dispatcher.DispatchAsync("ssisStudio.saveProjectParams", badDesignSaveArgs, json, CancellationToken.None);
+
+            var badDesignEval = (SsisStudioEvaluateExpressionResult)await dispatcher.DispatchAsync(
+                "ssisStudio.evaluateExpression",
+                JsonSerializer.SerializeToElement(new SsisStudioEvaluateExpressionArgs(
+                    sessionId, "@[$Project::BrokenIntParam] + 1", tempDir, pkgPath, created.ProjectPath, created.ProjectGuid, pkgScope.Id, null), json),
+                json, CancellationToken.None);
+            check(!badDesignEval.Valid && badDesignEval.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.InvalidDesignValue),
+                "Unparseable non-sensitive design value emits EXPR_INVALID_DESIGN_VALUE instead of EXPR_UNRESOLVED_REF");
+
+            var state = dispatcher.State;
+            var paramsPath = Path.Combine(projectDir, "Project.params");
+
+            // ---- Regression #2: Scope isolation, ancestor shadowing & unknown scope rejection ----
+            var scopedPkgXml = SsisXml.LoadFile(tempDir, pkgPath);
+            var scopedPkg = DtsxSerializer.Parse(state.PasswordCrypto.DecryptPackageXml(SsisXml.WriteCanonical(scopedPkgXml), projectPassword.AsSpan()));
+            scopedPkg.Executables.Add(new DtsxExecutable
+            {
+                RefId = "Package\\SiblingContainerB",
+                DtsId = "{BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB}",
+                ObjectName = "SiblingContainerB",
+                CreationName = "STOCK:SEQUENCE",
+                Variables =
+                [
+                    new DtsxVariable { DtsId = "{B1111111-1111-1111-1111-111111111111}", RefId = "Package\\SiblingContainerB.Variables[User::OnlyB]", ObjectName = "OnlyB", Namespace = "User", DataType = 8, Value = "fromB" },
+                    new DtsxVariable { DtsId = "{B2222222-2222-2222-2222-222222222222}", RefId = "Package\\SiblingContainerB.Variables[User::Shadowed]", ObjectName = "Shadowed", Namespace = "User", DataType = 8, Value = "bVal" }
+                ]
+            });
+            var seqA = scopedPkg.Executables.First(e => e.ObjectName == "Load Sequence");
+            seqA.Variables.Add(new DtsxVariable { DtsId = "{A1111111-1111-1111-1111-111111111111}", RefId = $"{seqA.RefId}.Variables[User::OnlyA]", ObjectName = "OnlyA", Namespace = "User", DataType = 8, Value = "fromA" });
+            seqA.Variables.Add(new DtsxVariable { DtsId = "{A2222222-2222-2222-2222-222222222222}", RefId = $"{seqA.RefId}.Variables[User::Shadowed]", ObjectName = "Shadowed", Namespace = "User", DataType = 8, Value = "aVal" });
+            scopedPkg.Variables.Add(new DtsxVariable { DtsId = "{P2222222-2222-2222-2222-222222222222}", RefId = "Package.Variables[User::Shadowed]", ObjectName = "Shadowed", Namespace = "User", DataType = 8, Value = "pkgVal" });
+            var encryptedScopedXml = state.PasswordCrypto.EncryptPackageXml(DtsxSerializer.Write(scopedPkg), projectPassword.AsSpan(), scopedPkg.ProtectionLevel);
+            File.WriteAllText(pkgPath, encryptedScopedXml);
+
+            // Omitted scopeId resolves ONLY package root (no sibling leak)
+            var rootEvalShadowed = (SsisStudioEvaluateExpressionResult)await dispatcher.DispatchAsync(
+                "ssisStudio.evaluateExpression",
+                JsonSerializer.SerializeToElement(new SsisStudioEvaluateExpressionArgs(
+                    sessionId, "@[User::Shadowed]", tempDir, pkgPath, created.ProjectPath, created.ProjectGuid, null, null), json),
+                json, CancellationToken.None);
+            check(rootEvalShadowed.Valid && rootEvalShadowed.ResultValue == "pkgVal",
+                "Omitted scopeId resolves package-root variable value without sibling shadowing");
+
+            var rootEvalSiblingLeak = (SsisStudioEvaluateExpressionResult)await dispatcher.DispatchAsync(
+                "ssisStudio.evaluateExpression",
+                JsonSerializer.SerializeToElement(new SsisStudioEvaluateExpressionArgs(
+                    sessionId, "@[User::OnlyA]", tempDir, pkgPath, created.ProjectPath, created.ProjectGuid, null, null), json),
+                json, CancellationToken.None);
+            check(!rootEvalSiblingLeak.Valid && rootEvalSiblingLeak.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.UnresolvedReference),
+                "Omitted scopeId does not leak container-scoped variables");
+
+            // Child DataFlow under LoadSequence sees LoadSequence's shadowed value, not Package's or SiblingContainerB's
+            var dfScope = initialVars.Scopes.Single(s => s.Kind == "dataFlow");
+            var dfEvalShadowed = (SsisStudioEvaluateExpressionResult)await dispatcher.DispatchAsync(
+                "ssisStudio.evaluateExpression",
+                JsonSerializer.SerializeToElement(new SsisStudioEvaluateExpressionArgs(
+                    sessionId, "@[User::Shadowed]", tempDir, pkgPath, created.ProjectPath, created.ProjectGuid, dfScope.Id, null), json),
+                json, CancellationToken.None);
+            check(dfEvalShadowed.Valid && dfEvalShadowed.ResultValue == "aVal",
+                "Child Data Flow scope resolves ancestor-shadowed variable from parent Container");
+
+            var dfEvalSiblingBlocked = (SsisStudioEvaluateExpressionResult)await dispatcher.DispatchAsync(
+                "ssisStudio.evaluateExpression",
+                JsonSerializer.SerializeToElement(new SsisStudioEvaluateExpressionArgs(
+                    sessionId, "@[User::OnlyB]", tempDir, pkgPath, created.ProjectPath, created.ProjectGuid, dfScope.Id, null), json),
+                json, CancellationToken.None);
+            check(!dfEvalSiblingBlocked.Valid && dfEvalSiblingBlocked.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.UnresolvedReference),
+                "Sibling container variable is isolated from other containers/data flows");
+
+            var unknownScopeRejected = false;
+            try
+            {
+                await dispatcher.DispatchAsync(
+                    "ssisStudio.evaluateExpression",
+                    JsonSerializer.SerializeToElement(new SsisStudioEvaluateExpressionArgs(
+                        sessionId, "@[User::Shadowed]", tempDir, pkgPath, created.ProjectPath, created.ProjectGuid, "Package\\NoSuchScope", null), json),
+                    json, CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS")
+            {
+                unknownScopeRejected = true;
+            }
+            check(unknownScopeRejected, "Unknown scopeId is rejected with INVALID_PARAMS");
+
+            // ---- Regression #5: Sensitive variable RefId recompute & secret scrubbing on move/rename/delete ----
+            await dispatcher.DispatchAsync("ssisStudio.setSecret", JsonSerializer.SerializeToElement(new SsisStudioSetSecretArgs(
+                sessionId, created.ProjectGuid, "variable", pkgScope.Id, "SecretToken", "VAR_SECRET_999"), json), json, CancellationToken.None);
+            check(state.HasSecret(sessionId, created.ProjectGuid, "variable", pkgScope.Id, "SecretToken"),
+                "HasSecret confirms staged variable secret without allocating plaintext string");
+
+            var saveSensVarArgs = JsonSerializer.SerializeToElement(new SsisStudioSavePackageVariablesArgs(
+                sessionId, tempDir, pkgPath, created.ProjectPath, created.ProjectGuid,
+                [new("{CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCCCC}", pkgScope.Id, "User", "SecretToken", 8, null, true, false, false, false, false, "")]), json);
+            await dispatcher.DispatchAsync("ssisStudio.savePackageVariables", saveSensVarArgs, json, CancellationToken.None);
+
+            // Move & rename sensitive variable to container scope -> RefId must update and old secret slot must be scrubbed
+            var moveSensVarArgs = JsonSerializer.SerializeToElement(new SsisStudioSavePackageVariablesArgs(
+                sessionId, tempDir, pkgPath, created.ProjectPath, created.ProjectGuid,
+                [new("{CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCCCC}", containerScope.Id, "User", "MovedToken", 8, null, true, false, false, false, false, "")]), json);
+            await dispatcher.DispatchAsync("ssisStudio.savePackageVariables", moveSensVarArgs, json, CancellationToken.None);
+
+            var decryptedMovedXml = state.PasswordCrypto.DecryptPackageXml(File.ReadAllText(pkgPath), projectPassword.AsSpan());
+            var movedPkg = DtsxSerializer.Parse(decryptedMovedXml);
+            var movedVar = movedPkg.Executables.First(e => e.ObjectName == "Load Sequence").Variables.Single(v => v.ObjectName == "MovedToken");
+            check(movedVar.RefId.Contains("Load Sequence", StringComparison.Ordinal) && movedVar.RefId.EndsWith(".Variables[User::MovedToken]", StringComparison.Ordinal),
+                "savePackageVariables recomputes DTS:refId when variable scope or name changes");
+            check(!state.HasSecret(sessionId, created.ProjectGuid, "variable", pkgScope.Id, "SecretToken")
+                && state.HasSecret(sessionId, created.ProjectGuid, "variable", containerScope.Id, "MovedToken"),
+                "savePackageVariables migrates secret slot and scrubs old slot on move/rename");
+
+            // Delete sensitive variable -> scrub remaining secret slot
+            var delSensVarArgs = JsonSerializer.SerializeToElement(new SsisStudioSavePackageVariablesArgs(
+                sessionId, tempDir, pkgPath, created.ProjectPath, created.ProjectGuid, []), json);
+            await dispatcher.DispatchAsync("ssisStudio.savePackageVariables", delSensVarArgs, json, CancellationToken.None);
+            check(!state.HasSecret(sessionId, created.ProjectGuid, "variable", containerScope.Id, "MovedToken"),
+                "savePackageVariables scrubs secret slot when sensitive variable is deleted");
+
+            // ---- Regression #5 (ProjectParams): Rename + toggle off Sensitive scrubs previous name slot ----
+            await dispatcher.DispatchAsync("ssisStudio.setSecret", JsonSerializer.SerializeToElement(new SsisStudioSetSecretArgs(
+                sessionId, created.ProjectGuid, "projectParam", "Project.params", "ApiKey", "TO_BE_SCRUBBED"), json), json, CancellationToken.None);
+            var renameOffArgs = JsonSerializer.SerializeToElement(new SsisStudioSaveProjectParamsArgs(
+                sessionId, tempDir, created.ProjectPath, created.ProjectGuid, "EncryptSensitiveWithPassword",
+                [
+                    new("{11111111-1111-1111-1111-111111111111}", "TargetBatchDate", null, 18, false, true, "2026-12-04", false, "Batch date"),
+                    new("{22222222-2222-2222-2222-222222222222}", "PublicKeyName", "ApiKey", 18, false, true, "public-val", false, "Renamed non-sensitive")
+                ]), json);
+            await dispatcher.DispatchAsync("ssisStudio.saveProjectParams", renameOffArgs, json, CancellationToken.None);
+            check(!state.HasSecret(sessionId, created.ProjectGuid, "projectParam", "Project.params", "ApiKey")
+                && !state.HasSecret(sessionId, created.ProjectGuid, "projectParam", "Project.params", "PublicKeyName"),
+                "saveProjectParams scrubs previous name secret slot when sensitive param is renamed and toggled off");
+
+            // ---- Regression #4: EncryptAllWithPassword Project.params root marker check ----
+            await dispatcher.DispatchAsync("ssisStudio.setSecret", JsonSerializer.SerializeToElement(new SsisStudioSetSecretArgs(
+                sessionId, created.ProjectGuid, "projectParam", "Project.params", "AllEncSecret", "ALL_ENC_VALUE_777"), json), json, CancellationToken.None);
+            var encAllArgs = JsonSerializer.SerializeToElement(new SsisStudioSaveProjectParamsArgs(
+                sessionId, tempDir, created.ProjectPath, created.ProjectGuid, "EncryptAllWithPassword",
+                [
+                    new("{11111111-1111-1111-1111-111111111111}", "TargetBatchDate", null, 18, false, true, "2026-12-04", false, "Batch date"),
+                    new("{33333333-3333-3333-3333-333333333333}", "AllEncSecret", null, 18, true, true, null, false, "Encrypted all")
+                ]), json);
+            await dispatcher.DispatchAsync("ssisStudio.saveProjectParams", encAllArgs, json, CancellationToken.None);
+
+            var encAllDiskText = File.ReadAllText(paramsPath);
+            check(encAllDiskText.Contains("Salt=", StringComparison.Ordinal) && encAllDiskText.Contains("IV=", StringComparison.Ordinal)
+                && !encAllDiskText.Contains("ALL_ENC_VALUE_777", StringComparison.Ordinal)
+                && !encAllDiskText.Contains("TargetBatchDate", StringComparison.Ordinal),
+                "EncryptAllWithPassword writes root-encrypted <SSIS:Parameters SSIS:Salt/IV> with no plaintext leak");
+
+            // Unload password -> locked getProjectParams handles root SSIS:Salt/IV cleanly without throwing
+            state.UnloadProject(sessionId, created.ProjectGuid);
+            var lockedEncAll = (SsisStudioProjectParamsResult)await dispatcher.DispatchAsync("ssisStudio.getProjectParams", getParamsArgs, json, CancellationToken.None);
+            check(lockedEncAll.Locked && lockedEncAll.Parameters.Count == 0,
+                "LoadProjectParams recognizes <SSIS:Parameters SSIS:Salt/IV> root marker when locked");
+
+            // ---- Regression #3: Fail-closed plaintext refusal when password/encryption is unavailable ----
+            // 3a: Saving password-protected package without password refuses to write plaintext
+            var refusedLockedPkgSave = false;
+            try
+            {
+                var unlockedPkgSaveArgs = JsonSerializer.SerializeToElement(new SsisStudioSavePackageVariablesArgs(
+                    sessionId, tempDir, pkgPath, null, null,
+                    [new(null, pkgScope.Id, "User", "ShouldFail", 8, "plain", false, false, false, false, false, "")]), json);
+                await dispatcher.DispatchAsync("ssisStudio.savePackageVariables", unlockedPkgSaveArgs, json, CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == SsisCryptoErrorCodes.InvalidPassword)
+            {
+                refusedLockedPkgSave = true;
+            }
+            check(refusedLockedPkgSave, "savePackageVariables fails closed when password-protected package has no password");
+
+            // 3b: Switching DontSaveSensitive project to UserKey or Password (without password) fails closed
+            var cleanDir = Path.Combine(tempDir, "clean-proj");
+            Directory.CreateDirectory(cleanDir);
+            var cleanCreated = (SsisStudioCreateProjectResult)await dispatcher.DispatchAsync(
+                "ssisStudio.createProject",
+                JsonSerializer.SerializeToElement(new SsisStudioCreateProjectArgs(
+                    RootPath: cleanDir,
+                    SolutionPath: null,
+                    SolutionName: "CleanSln",
+                    ProjectName: "CleanProj",
+                    DeploymentModel: "Project",
+                    TargetServerVersion: "SQLServer2022",
+                    ProtectionLevel: "DontSaveSensitive",
+                    CleanGitMode: true,
+                    Password: null), json),
+                json, CancellationToken.None);
+
+            await dispatcher.DispatchAsync("ssisStudio.setSecret", JsonSerializer.SerializeToElement(new SsisStudioSetSecretArgs(
+                cleanCreated.SolutionSessionId, cleanCreated.ProjectGuid, "projectParam", "Project.params", "TopSecret", "NEVER_WRITE_PLAIN"), json), json, CancellationToken.None);
+
+            var refusedSwitchToPassword = false;
+            try
+            {
+                await dispatcher.DispatchAsync("ssisStudio.saveProjectParams", JsonSerializer.SerializeToElement(new SsisStudioSaveProjectParamsArgs(
+                    cleanCreated.SolutionSessionId, cleanDir, cleanCreated.ProjectPath, cleanCreated.ProjectGuid, "EncryptSensitiveWithPassword",
+                    [new(null, "TopSecret", null, 18, true, true, null, false, "")]), json), json, CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == "INVALID_PARAMS")
+            {
+                refusedSwitchToPassword = true;
+            }
+            check(refusedSwitchToPassword, "saveProjectParams fails closed when switching to password mode without a password");
+
+            var refusedSwitchToUserKey = false;
+            try
+            {
+                await dispatcher.DispatchAsync("ssisStudio.saveProjectParams", JsonSerializer.SerializeToElement(new SsisStudioSaveProjectParamsArgs(
+                    cleanCreated.SolutionSessionId, cleanDir, cleanCreated.ProjectPath, cleanCreated.ProjectGuid, "EncryptSensitiveWithUserKey",
+                    [new(null, "TopSecret", null, 18, true, true, null, false, "")]), json), json, CancellationToken.None);
+            }
+            catch (RequestException ex) when (ex.Code == SsisCryptoErrorCodes.UnsupportedProtectionLevel)
+            {
+                refusedSwitchToUserKey = true;
+            }
+            check(refusedSwitchToUserKey, "saveProjectParams fails closed on unsupported DPAPI UserKey encryption");
+
+            var cleanParamsPath = Path.Combine(Path.GetDirectoryName(cleanCreated.ProjectPath)!, "Project.params");
+            var cleanParamsDisk = File.Exists(cleanParamsPath) ? File.ReadAllText(cleanParamsPath) : string.Empty;
+            check(!cleanParamsDisk.Contains("NEVER_WRITE_PLAIN", StringComparison.Ordinal),
+                "Fail-closed refusal leaves zero plaintext secrets on disk");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { /* ignore cleanup race */ }
+        }
+    }
+}

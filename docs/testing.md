@@ -31,6 +31,9 @@ rules.
     worker threads; docs/ipc.md's "Worker threads measured".
   - `--result-work-bench [--rows N] [--runs N] [--only name,name]`: a pivot's Distinct Count, Compare Results and a
     column's distinct values past the coded limit, stage by stage, on synthetic results (4,000,000 rows by default).
+  - `--analysis-scaling-bench [--rows 1000000,5000000,10000000] [--budget-gib 4] [--pack] [--only sort,diff]`:
+    measures sort and diff wall-clock time versus working-memory `TOO_LARGE` refusals across rising row counts (and
+    their ratio to the 120 s per-method deadline) so any future deadline scaling is evidence-based.
   - `--index-verify-bench <server> <database> [runs]`: the object index's fingerprint, listing and post-read check on one
     database, Integrated authentication, read only (docs/object-search.md's Cost of the checks; a database of 300,000
     objects, such as a marked `VariaScratch_bench300k`).
@@ -255,8 +258,15 @@ from start to exit:
   (restored as `VariaScratch_…_ssisref`) against `manifest.json`, which `VARIA_UPDATE_SSIS_MANIFEST=1` rewrites (then
   regenerate `schema.sql` with `npx vitest run tests/ssisdb-fixtures.test.ts -u`). These never create, alter or drop
   `SSISDB`; only the opt-in `VARIA_TEST_SSIS_CREATE=1` creates and drops it, on a server whose owner allows it and only
-  when it has no `SSISDB`: it never drops a catalog it did not create. docs/integration-services.md records what is
-  verified.
+  when it has no `SSISDB`: it never drops a catalog it did not create. `VARIA_TEST_SSIS_MATRIX=1` (Windows only, opt-in
+  via `-- --live-suite SsisScriptMatrix`, `Varia.SsisHost.Tests`, or `node scripts/ssis-script-matrix-live.mjs`) runs the
+  12-cell cross-project script reuse live matrix (`SsisScriptMatrixLiveChecks` + `SsisScriptMatrixHostChecks`): a
+  temporary multi-project solution (`ProjectAlpha` + `ProjectBeta`) sharing a `netstandard2.0` C# class library and Linked
+  Shared Scripts across Tier A (`net472`), Tier B (`net11.0` framework-dependent), and Tier B (`net11.0` self-contained
+  `win-x64`) for both Script Tasks and Data Flow Script Components, verified end-to-end across `DTExec`, `Varia.SsisHost`,
+  and live `SSISDB` with full scratch folder and temp cleanup in `finally`. `SsisScriptMatrix` is registered in
+  `LiveGroups.Excluded` and skips cleanly with exit 0 when `VARIA_TEST_SSIS_MATRIX=1` is unset so CI live shards are
+  unaffected. docs/integration-services.md records what is verified.
 - **SQL Server Agent.** `VARIA_TEST_SQL_AGENT=1` (set by CI's live job and, for a container with Agent enabled, the
   session hook) runs the Agent live suites: they wait for Agent to come up (Agent XPs on and an Agent session; it starts
   after the container's health check), up to `agentLimits.agentUpWaitMs`, and fail if it never does; without the variable

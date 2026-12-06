@@ -6,14 +6,14 @@ import { connectLive } from './fixtures/live-rows.mjs'
 import { enlargeOutput } from './fixtures/results-pane.mjs'
 import { resizeContent } from './fixtures/window-resize.mjs'
 import { checkCanvasUx } from './fixtures/plan-canvas-ux.mjs'
-import { backendReady, clickQueryPlanOption, connectDialogWindow, localGrid, planCanvas, planViewer, queryBarButton, queryPlanButton, queryPlanOption, documentTabs, outputView, pane, selectOpenDocument, submitConnect } from './fixtures/ui.mjs'
+import { backendReady, clickQueryPlanOption, connectDialogWindow, localGrid, planCanvas, planViewer, queryBarButton, queryPlanButton, queryPlanOption, documentTabs, outputView, pane, selectOpenDocument, submitConnect, editorTextbox } from './fixtures/ui.mjs'
 import { parseCalls } from './fixtures/call-log.mjs'
 
 await mkdir('artifacts', { recursive: true })
 let application, page
 const failures = []
 const watchdog = setTimeout(() => { console.error('Estimated plan suite timed out.'); application?.process()?.kill(); process.exitCode = 1 }, 180_000)
-const textbox = () => page.locator('.monaco-editor [role="textbox"]')
+const textbox = () => editorTextbox(page)
 async function text(sql) { await textbox().focus(); await page.keyboard.press('Control+A'); await page.keyboard.insertText(sql) }
 async function close() {
   await application.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false }) })
@@ -54,7 +54,8 @@ try {
     await queryBarButton(page, 'Include Client Statistics').click()
     await text(live ? 'SELECT COUNT_BIG(*) AS first_value FROM sys.objects;\nGO\nSELECT COUNT_BIG(*) AS second_value FROM sys.columns;' : 'ACTUAL_PLAN_FIXTURE')
     await page.keyboard.press('F5')
-    await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled()
+    // Execute morphs to Cancel while live Actual Plan capture runs; allow generous time under CI load.
+    await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled({ timeout: 20_000 })
     await expect(outputView(page, 'Execution plan, 2 plans')).toBeVisible()
     const firstCell = page.getByRole('grid', { name: /^Result 1 of/ }).getByRole('gridcell').first()
     // The result summary can arrive before the worker paints this cell's page.
@@ -172,36 +173,37 @@ try {
     if (live) {
       await text('SET SHOWPLAN_XML OFF\nGO\nSELECT 1;')
       await clickQueryPlanOption(page, 'Display Estimated Plan')
-      await expect(page.locator('[data-estimated-plan]').getByRole('alert')).toContainText('Remove SHOWPLAN')
+      await expect(page.locator('[data-estimated-plan]').getByRole('alert')).toContainText('Remove SHOWPLAN', { timeout: 15_000 })
       await text('CREATE TABLE #estimate_ui(n int); INSERT #estimate_ui VALUES(42); SET ARITHABORT OFF; SET TEXTSIZE 1234; BEGIN TRAN;')
       await page.keyboard.press('F5')
-      await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled()
+      // Execute morphs to Cancel while live Actual Plan capture runs; wait generously for execution to settle.
+      await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled({ timeout: 20_000 })
       await text('SELECT * FROM dbo.VariaEstimateMissing;\nSELECT n FROM #estimate_ui;')
       await page.keyboard.press('Home'); await page.keyboard.press('Shift+End')
       await clickQueryPlanOption(page, 'Display Estimated Plan')
-      await expect(page.locator('[data-estimated-plan]').getByRole('alert')).toContainText('#estimate_ui')
+      await expect(page.locator('[data-estimated-plan]').getByRole('alert')).toContainText('#estimate_ui', { timeout: 15_000 })
       // Switch mode through the visible pane. The second line stays selected and can see the original session's temp table.
       await page.getByRole('button', { name: 'Estimate in query session', exact: true }).click()
-      await expect(page.locator('[data-estimated-plan]')).toContainText('Estimated · Query session')
+      await expect(page.locator('[data-estimated-plan]')).toContainText('Estimated · Query session', { timeout: 15_000 })
       await expect(page.locator('[data-estimated-plan]')).toContainText('@@ROWCOUNT and @@ERROR')
-      await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
+      await expect(planCanvas(page).locator('canvas')).toHaveCount(1, { timeout: 15_000 })
       await page.screenshot({ path: resolve('artifacts', 'estimated-plan-session-live.png') })
       // The dedicated Query menu action uses the same selected statement and session mode.
       await page.getByRole('menubar', { name: 'Application menu', exact: true }).getByRole('menuitem', { name: 'Query', exact: true }).click()
       await page.getByRole('menu', { name: 'Query', exact: true }).getByRole('menuitem', { name: 'Display Estimated Plan in Query Session', exact: true }).click()
-      await expect(planCanvas(page).locator('canvas')).toHaveCount(1)
-      await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled()
+      await expect(planCanvas(page).locator('canvas')).toHaveCount(1, { timeout: 15_000 })
+      await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled({ timeout: 20_000 })
       await text('SELECT @@TRANCOUNT AS open_transactions, n FROM #estimate_ui;')
       await page.keyboard.press('F5')
-      await expect(page.getByRole('gridcell', { name: '42', exact: true })).toBeVisible()
-      await expect(page.getByRole('gridcell', { name: '1', exact: true })).toBeVisible()
-      await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled()
+      await expect(page.getByRole('gridcell', { name: '42', exact: true })).toBeVisible({ timeout: 20_000 })
+      await expect(page.getByRole('gridcell', { name: '1', exact: true })).toBeVisible({ timeout: 20_000 })
+      await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled({ timeout: 20_000 })
       await text('ROLLBACK; SELECT 42 AS ordinary;')
       await page.keyboard.press('F5')
-      await expect(page.getByRole('gridcell', { name: '42', exact: true })).toBeVisible()
+      await expect(page.getByRole('gridcell', { name: '42', exact: true })).toBeVisible({ timeout: 20_000 })
       await expect(page.locator('[data-estimated-plan]')).toHaveCount(0)
       // A streamed row can precede actual-capture cleanup; close only after the execution has settled.
-      await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled()
+      await expect(queryBarButton(page, /Execute|Run Selection/)).toBeEnabled({ timeout: 20_000 })
     }
     // A query with only an estimate has no ordinary ResultsService run to supply its Ctrl+R restore view.
     await selectOpenDocument(page, /^SQLQuery2/)

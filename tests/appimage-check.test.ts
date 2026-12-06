@@ -67,8 +67,10 @@ describe('AppImage check', () => {
     expect(script).toContain("const appImage = executable.endsWith('.AppImage')")
     for (const read of ['getCurrentFuseWire(', 'readAsar(', 'isReadyToRun(']) {
       expect(skipped, read).toContain(read)
-      expect(script.split(read).length, read).toBe(2)
+      // Every call to these unpacked-resource checks must stay inside the `if (!appImage)` guard.
+      expect(skipped.split(read).length, read).toBe(script.split(read).length)
     }
+    expect(skipped.split('isReadyToRun(').length).toBe(3)
     // The refusal launch restricts unprivileged user namespaces only for itself.
     const refusal = steps.find(candidate => candidate.includes('scripts/appimage-check.mjs refusal'))!
     expect(refusal).toMatch(/kernel\.apparmor_restrict_unprivileged_userns=1[\s\S]*kernel\.apparmor_restrict_unprivileged_userns=0/)

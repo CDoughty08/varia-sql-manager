@@ -7,7 +7,7 @@ import type { CanvasColors, HoveredOperator, PlanCanvas } from './PlanCanvas'
 import type { Camera, PlanLayout } from './geometry'
 import { loadPlanSources, type PlanSource, type SourceStatement } from './sources'
 import { PlanHoverCard } from './PlanHoverCard'
-import { discrepancyLabel, formatPlanMetric, rankOperators, rankingValue, type OperatorRanking } from './diagnostics'
+import { allOperatorCosts, batchStatementCostShares, discrepancyLabel, formatCostPercent, formatPlanMetric, rankOperators, rankingValue, type OperatorRanking } from './diagnostics'
 import type { QueryPlanState } from './QueryPlansService'
 import { completedPlanView, planTopology, queryPlanStatements } from './live-model'
 import { revealAncestors, rowFlow, visibleOperators, operatorIcon } from './presentation'
@@ -302,6 +302,8 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     return () => observer.dispose()
   }, [outline, topology])
   const matches = useMemo(() => findOperators(content.statements, query, warningsOnly), [content.statements, query, warningsOnly])
+  const operatorCosts = useMemo(() => allOperatorCosts(content.statements), [content.statements])
+  const statementShares = useMemo(() => batchStatementCostShares(content.statements), [content.statements])
   const allNodes = useMemo(() => new Map(content.statements.flatMap((entry, s) => entry.nodes.map(node => [node.id, { node, statement: s }] as const))), [content.statements])
   const parents = useMemo(() => new Map(statements.flatMap(s => s.nodes.map(n => [n.id, n.parentId] as const))), [fullTopology])
   const branches = useMemo(() => new Set(statements.flatMap(s => s.nodes.flatMap(n => n.parentId ? [n.parentId] : []))), [fullTopology])
@@ -310,7 +312,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   const selectedNode = selectedMatch?.node
   const activeStatement = selectedMatch?.statement ?? Math.max(0, content.statements.findIndex(entry => entry.id === statement?.id))
   const current = content.statements[activeStatement]
-  const shown = useMemo(() => rankOperators(query.trim() || warningsOnly ? matches : matches.filter(match => match.statement === activeStatement), ranking), [matches, query, warningsOnly, activeStatement, ranking])
+  const shown = useMemo(() => rankOperators(query.trim() || warningsOnly ? matches : matches.filter(match => match.statement === activeStatement), ranking, operatorCosts), [matches, query, warningsOnly, activeStatement, ranking, operatorCosts])
   const rowHeight = 32, first = Math.max(0, Math.floor(scroll / rowHeight) - 3), last = Math.min(shown.length, Math.ceil((scroll + height) / rowHeight) + 3)
   const choose = (id: string) => {
     if (!allNodes.has(id)) return
@@ -449,7 +451,11 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
       {(navigateXml || openDocument) && <button type="button" disabled={!xmlTarget} onClick={() => { if (xmlTarget) { if (navigateXml) navigateXml(xmlTarget); else openDocument?.(current.sourceKey, xmlTarget) } }}>Go to XML</button>}
       <button type="button" disabled={!current?.text.trim()} aria-pressed={showSql} onClick={() => setShowSql(value => !value)}>Statement SQL</button>
       <label>Statement <select aria-label="Plan statement" value={current?.id ?? ''} onChange={event => selectStatement(event.target.value)} disabled={!content.statements.length}>
-        {content.statements.map((entry, index) => <option key={entry.id} value={entry.id}>{index + 1}. {entry.text.trim().slice(0, 72) || [entry.type || 'Statement', entry.batchLabel].filter(Boolean).join(' · ')}</option>)}
+        {content.statements.map((entry, index) => {
+          const share = statementShares.get(entry.id)
+          const shareLabel = share !== undefined ? `Est. ${formatCostPercent(share, true)} of batch · ` : ''
+          return <option key={entry.id} value={entry.id}>{index + 1}. {shareLabel}{entry.text.trim().slice(0, 72) || [entry.type || 'Statement', entry.batchLabel].filter(Boolean).join(' · ')}</option>
+        })}
       </select></label>
       <button type="button" onClick={() => canvas.current?.fit(activeStatement)} disabled={!content.layout}>Fit statement</button>
       <button type="button" onClick={() => canvas.current?.fit()} disabled={!content.layout}>Fit batch</button>
@@ -462,10 +468,13 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     <div className="plan-body">
       <aside className="plan-outline" aria-label="Plan outline" hidden={!outline} style={{ flexBasis: outlineWidth }}>
         <input type="search" aria-label="Find plan operators" placeholder="Find operators or objects" maxLength={256} value={query} onChange={event => { setQuery(event.target.value); setScroll(0); if (tree.current) tree.current.scrollTop = 0 }} />
-        <label className="plan-warning-filter"><input type="checkbox" checked={warningsOnly} onChange={event => { setWarningsOnly(event.target.checked); setScroll(0); if (tree.current) tree.current.scrollTop = 0 }} />Warnings only ({warnings})</label>
-        <div className="plan-outline-actions"><span className="plan-outline-summary" role="status">{shown.length} {query.trim() || warningsOnly ? 'matching' : ''} operators{ranking !== 'plan' ? ' available' : ''}</span>
-          <select className="plan-ranking" aria-label="Operator ranking" aria-description="Descending available values, including measured zero. CPU sums threads; elapsed is the maximum thread in milliseconds. Operator times may overlap. Row discrepancy compares total rows to all estimated executions. Live totals are partial." value={ranking} onChange={event => { setRanking(event.target.value as OperatorRanking); setScroll(0); if (tree.current) tree.current.scrollTop = 0 }}>
-            <option value="plan">Plan order</option><option value="cpu">CPU · summed threads</option><option value="elapsed">Elapsed · max thread</option><option value="rows">Row-estimate discrepancy</option>
+        <div className="plan-outline-meta">
+          <label className="plan-warning-filter"><input type="checkbox" checked={warningsOnly} onChange={event => { setWarningsOnly(event.target.checked); setScroll(0); if (tree.current) tree.current.scrollTop = 0 }} />Warnings only ({warnings})</label>
+          <span className="plan-outline-summary" role="status">{shown.length} {query.trim() || warningsOnly ? 'matching' : ''} operators{ranking !== 'plan' ? ' available' : ''}</span>
+        </div>
+        <div className="plan-outline-actions">
+          <select className="plan-ranking" aria-label="Operator ranking" aria-description="Descending available values, including measured zero. Estimated cost is an optimizer estimate derived from each operator's subtree cost minus its direct inputs. CPU sums threads; elapsed is the maximum thread in milliseconds. Operator times may overlap. Row discrepancy compares total rows to all estimated executions. Live totals are partial." value={ranking} onChange={event => { setRanking(event.target.value as OperatorRanking); setScroll(0); if (tree.current) tree.current.scrollTop = 0 }}>
+            <option value="plan">Plan order</option><option value="cost">Estimated cost · optimizer</option><option value="cpu">CPU · summed threads</option><option value="elapsed">Elapsed · max thread</option><option value="rows">Row-estimate discrepancy</option>
           </select></div>
         <div className="plan-operator-tree" ref={element => { tree.current = element; if (element) outlineMenu(element) }} data-plan-outline="" role="tree" aria-label="Plan operators" aria-description="Lists all operators, including inputs collapsed in the graph. Selecting an operator reveals its ancestors. Left collapses graph inputs; Right expands them." tabIndex={0} onKeyDown={navigate}
           // Edit › Copy (Electron's copy role) reaches the focused outline as a copy event; Ctrl+C is handled as a key above.
@@ -476,11 +485,13 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
           if (event.currentTarget.clientHeight) { reveal.current = undefined; outlineScroll.current = event.currentTarget.scrollTop; setScroll(outlineScroll.current) }
         }}
           aria-activedescendant={shown.slice(first, last).some(match => match.node.id === selected) ? labelId + selected : undefined}>
-          <div style={{ height: shown.length * rowHeight, position: 'relative' }}>{shown.slice(first, last).map(({ node }, offset) => <div key={node.id} id={labelId + node.id} ref={rowMenu} data-operator={node.id}
+          <div style={{ height: shown.length * rowHeight, position: 'relative' }}>{shown.slice(first, last).map(({ node }, offset) => {
+            const costPct = operatorCosts.get(node.id)?.statementPct
+            return <div key={node.id} id={labelId + node.id} ref={rowMenu} data-operator={node.id}
             role="treeitem" aria-selected={selected === node.id} aria-expanded={branches.has(node.id) ? !collapsed.has(node.id) : undefined} aria-level={1} aria-setsize={shown.length} aria-posinset={first + offset + 1}
-            className="plan-operator-item" data-comparison-change={marks?.has(node.id) && marks.get(node.id) !== 'Paired' || undefined} style={{ top: (first + offset) * rowHeight, height: rowHeight }} onClick={() => { choose(node.id); tree.current?.focus() }} title={[node.physicalOp, node.object, ...node.warnings].filter(Boolean).join(' · ')}>
-            <span><Icon name={operatorIcon(node.physicalOp, node.logicalOp)} />{node.physicalOp}{collapsed.has(node.id) ? ' · Inputs collapsed' : ''}{ranking !== 'plan' ? ` · ${ranking === 'rows' ? discrepancyLabel(node) : formatPlanMetric(rankingValue(node, ranking)) + ' ms'}` : ''}</span><small>{marks?.get(node.id) ? `${marks.get(node.id)} · ` : ''}{node.warnings.length ? 'Warning · ' : ''}{node.object || `Node ${node.nodeId}`} · {rowFlow(node, content.statements[allNodes.get(node.id)!.statement].partial).label}</small>
-          </div>)}</div>
+            className="plan-operator-item" data-comparison-change={marks?.has(node.id) && marks.get(node.id) !== 'Paired' || undefined} style={{ top: (first + offset) * rowHeight, height: rowHeight }} onClick={() => { choose(node.id); tree.current?.focus() }} title={[node.physicalOp, node.object, ...costPct !== undefined ? [`Est. cost: ${formatCostPercent(costPct, true)} (optimizer)`] : [], ...node.warnings].filter(Boolean).join(' · ')}>
+            <span className="plan-operator-row"><span className="plan-operator-name"><Icon name={operatorIcon(node.physicalOp, node.logicalOp)} />{node.physicalOp}{collapsed.has(node.id) ? ' · Inputs collapsed' : ''}</span>{ranking !== 'plan' && <><span className="visually-hidden"> · </span><span className="plan-operator-metric">{ranking === 'cost' ? `Est. cost: ${formatCostPercent(costPct, true)}` : ranking === 'rows' ? discrepancyLabel(node) : formatPlanMetric(rankingValue(node, ranking, operatorCosts)) + ' ms'}</span></>}</span><small>{marks?.get(node.id) ? `${marks.get(node.id)} · ` : ''}{node.warnings.length ? 'Warning · ' : ''}{node.object || `Node ${node.nodeId}`}{ranking !== 'cost' && costPct !== undefined ? ` · Est. cost: ${formatCostPercent(costPct, true)}` : ''} · {rowFlow(node, content.statements[allNodes.get(node.id)!.statement].partial).label}</small>
+          </div> })}</div>
         </div>
       </aside>
       {outline && <PlanPaneSizer name="outline" value={outlineWidth} minimum={120} defaultWidth={220} resize={setOutlineWidth} commit={value => void settings.choose('queryResults.plan.outlineWidth', value)} />}
@@ -496,14 +507,14 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
           }} onPointerDown={event => { if (event.button !== 0) return; event.currentTarget.setPointerCapture(event.pointerId); const box = event.currentTarget.getBoundingClientRect(); canvas.current?.navigateMinimap(event.clientX - box.left, event.clientY - box.top) }}
           onPointerMove={event => { if (!event.currentTarget.hasPointerCapture(event.pointerId)) return; const box = event.currentTarget.getBoundingClientRect(); canvas.current?.navigateMinimap(event.clientX - box.left, event.clientY - box.top) }}
           onPointerUp={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId) }} />}
-        {hovered && hoveredNode && root.current && <PlanHoverCard node={hoveredNode} anchor={hovered.anchor} owner={root.current.ownerDocument} id={labelId + 'stats'}
+        {hovered && hoveredNode && root.current && <PlanHoverCard node={hoveredNode} cost={operatorCosts.get(hoveredNode.id)} anchor={hovered.anchor} owner={root.current.ownerDocument} id={labelId + 'stats'}
           hold={() => canvas.current?.holdHover()} leave={() => canvas.current?.leaveHover()} />}
         {!showSql && (!content.layout || gpuFailed) && <div className="plan-canvas-state"><EmptyState icon="execution-plan" detail={gpuFailed ? 'GPU rendering is unavailable. Use the operator outline and properties, or open the XML source.' : content.error ?? (content.empty ? 'This plan contains no statements to display. Its XML source is available.' : statements.length || sources.length ? 'Preparing execution plans…' : 'Plans appear here when the query returns them.')}
           actions={content.error || gpuFailed ? [{ label: 'Retry plan viewer', run: () => setRetry(value => value + 1) }] : undefined} /></div>}
       </div>
       {inspector && <PlanPaneSizer name="properties" value={propertiesWidth} minimum={140} defaultWidth={260} reverse resize={setPropertiesWidth} commit={value => void settings.choose('queryResults.plan.propertiesWidth', value)} />}
       <aside className="plan-inspector" aria-label="Plan properties" hidden={!inspector} style={{ flexBasis: propertiesWidth }}>
-        <PlanPropertiesPane statement={current} node={selectedNode} liveRunning={live?.running && mode === 'live'} />
+        <PlanPropertiesPane statement={current} node={selectedNode} cost={selectedNode ? operatorCosts.get(selectedNode.id) : undefined} batchCostShare={current ? statementShares.get(current.id) : undefined} liveRunning={live?.running && mode === 'live'} />
       </aside>
     </div>
   </section>

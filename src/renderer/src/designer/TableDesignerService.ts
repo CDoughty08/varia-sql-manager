@@ -3,6 +3,7 @@ import { actionLimits, unknownOutcomeMessage } from '../../../shared/actions/cat
 import type { ActionExecuteResult } from '../../../shared/actions/schema.ts'
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import { defaultNewType, defaultTableName, designerCaption, designerStrings, typeSpec } from '../../../shared/designer/catalog.ts'
+import { decodeKeptDesignerState, encodeKeptDesignerState, keptDesignerText, type KeptDesignerRow } from '../../../shared/designer/kept.ts'
 import { designProblems, tableNameProblem, type DesignProblem, type TableDesign, type TableDesignerModel } from '../../../shared/designer/schema.ts'
 import { formatTypeText, identityAllowed, parseTypeText, type DesignType } from '../../../shared/designer/type-text.ts'
 import type { Platform } from '../../../shared/commands/keybindings.ts'
@@ -17,7 +18,8 @@ import { pressButton } from '../grid/selection'
 import { gesturesFor } from '../core/gestures'
 import type { ExplorerMenuNode } from '../menus/targets'
 import type { LiveConnection } from '../services/connections'
-import type { CustomDocumentProvider, DocumentService } from '../services/documents'
+import type { CustomDocumentProvider, DocumentService, KeptCustomDocument } from '../services/documents'
+import type { QueryDocument } from '../documents'
 
 /** A grid row: the column's name, the Data Type cell's text and the type it names (undefined while the text names none,
  *  with `typeError` saying why), Allow Nulls, and the identity's seed and increment as typed (blank means 1). `key` is
@@ -68,12 +70,14 @@ export interface DesignerState {
   readonly order: 'categorized' | 'alphabetical'
   readonly prompt?: DesignerPrompt
   readonly scripting: boolean
+  /** Reopened from hot exit or AutoRecover; follows its target on reconnect and refreshes database metadata in place. */
+  readonly restored?: boolean
 }
 export interface DesignerSnapshot { readonly designers: Readonly<Record<string, DesignerState>> }
 
 export interface TableDesignerServiceOptions extends CustomDocumentTargetOptions {
   readonly api: Pick<VariaApi, 'describeObject' | 'scriptObjectAction' | 'executeObjectAction' | 'cancelObjectActions'>
-  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'update' | 'setDirty' | 'activate' | 'getSnapshot' | 'subscribe'>
+  readonly documents: Pick<DocumentService, 'openCustom' | 'registerProvider' | 'get' | 'update' | 'setDirty' | 'activate' | 'getSnapshot' | 'subscribe'> & Partial<Pick<DocumentService, 'openKeptCustom'>>
   readonly files: { saveCopy(name: string, content: string): Promise<unknown> }
   readonly connections: ExternalStore<readonly LiveConnection[]>
   readonly explorer: {
@@ -108,6 +112,8 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
   private readonly prompts = new Map<string, (value: string | undefined) => void>()
   /** Each mounted grid's cell editor: commits what is typed in it, which Save and Generate Change Script read first. */
   private readonly editors = new Map<string, () => void>()
+  /** Tracks which live connection id already refreshed a restored designer's database metadata. */
+  private readonly rereadOn = new Map<string, string>()
   private tables = 0
   private rowKeys = 0
   private readonly targetBindings: CustomDocumentTargets
@@ -494,6 +500,85 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
   follows(_id: string, _server: string): boolean { return false }
   canFollowTarget(id: string, targetId: string): boolean { return this.targetBindings.canFollowTarget(id, targetId) }
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
+  /** Hot exit and AutoRecover: keeps a dirty editable table design as bounded JSON (no secrets). */
+  keep(id: string): string | undefined {
+    const state = this.get(id)
+    if (!state || !state.dirty || state.phase !== 'ready') return undefined
+    const rows: KeptDesignerRow[] = state.rows.map(row => ({
+      name: row.name,
+      typeText: row.typeText,
+      allowNulls: row.allowNulls,
+      ...row.identity ? { identity: { seed: row.identity.seed, increment: row.identity.increment } } : {}
+    }))
+    const primaryKey = state.primaryKey.map(key => state.rows.findIndex(row => row.key === key)).filter(index => index >= 0)
+    return encodeKeptDesignerState({
+      version: 1,
+      kind: 'tableDesigner',
+      server: state.server,
+      database: state.database,
+      schema: state.schema,
+      ...state.folderSchema ? { folderSchema: state.folderSchema } : {},
+      name: state.name,
+      nameChosen: state.nameChosen,
+      rows,
+      primaryKey,
+      propertiesVisible: state.propertiesVisible,
+      identityExpanded: state.identityExpanded,
+      order: state.order,
+      ...state.model ? { model: state.model } : {}
+    })
+  }
+  /** Reopens a kept table designer draft disconnected on its target, ready to edit and save once connected. */
+  reopenKept(kept: KeptCustomDocument): QueryDocument {
+    if (this.disposed || !this.options.documents.openKeptCustom) throw new Error(keptDesignerText.unreadable(kept.name))
+    const decoded = decodeKeptDesignerState(kept.state)
+    if (!decoded) throw new Error(keptDesignerText.unreadable(kept.name))
+    const rows: DesignerRow[] = decoded.rows.map(row => {
+      const key = ++this.rowKeys
+      if (row.name === '' && row.typeText === '') return { key, name: '', typeText: '', allowNulls: row.allowNulls }
+      return {
+        key,
+        name: row.name,
+        allowNulls: row.allowNulls,
+        ...this.typed(row.typeText, decoded.model?.band),
+        ...row.identity ? { identity: { seed: row.identity.seed, increment: row.identity.increment } } : {}
+      }
+    })
+    const primaryKey = decoded.primaryKey.map(index => rows[index]?.key).filter((key): key is number => key !== undefined)
+    const document = this.options.documents.openKeptCustom('tableDesigner', designerCaption(decoded.server, decoded.database, decoded.schema, decoded.name), decoded.database, kept.targetId)
+    if (kept.targetId) this.targetBindings.bindTarget(document.id, kept.targetId)
+    const state: DesignerState = {
+      id: document.id,
+      server: decoded.server,
+      database: decoded.database,
+      phase: 'ready',
+      ...decoded.model ? { model: decoded.model } : {},
+      name: decoded.name,
+      schema: decoded.schema,
+      ...decoded.folderSchema ? { folderSchema: decoded.folderSchema } : {},
+      nameChosen: decoded.nameChosen,
+      rows,
+      primaryKey,
+      selected: [],
+      current: { row: 0, column: 'name' },
+      revision: 1,
+      dirty: true,
+      notice: keptDesignerText.restored(decoded.server),
+      propertiesVisible: decoded.propertiesVisible ?? false,
+      identityExpanded: decoded.identityExpanded ?? true,
+      order: decoded.order ?? 'categorized',
+      scripting: false,
+      restored: true
+    }
+    this.put(state)
+    this.options.documents.setDirty(document.id, true)
+    const liveConnection = kept.targetId
+      ? this.options.connections.getSnapshot().find(connection => !connection.lost && (!connection.lifecycle || connection.lifecycle.state === 'connected') && this.options.targetIdOf?.(connection.id) === kept.targetId)
+      : undefined
+    if (liveConnection) this.options.documents.update(document.id, { connectionId: liveConnection.id })
+    return document
+  }
+  attachesOnReconnect(id: string): boolean { return !!this.get(id)?.restored }
   /** The grid's cell editor registers here while it is mounted. */
   registerEditor(id: string, commit: () => void): Disposable {
     this.editors.set(id, commit)
@@ -504,6 +589,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
   }
   closed(id: string): void {
     this.targetBindings.forget(id)
+    this.rereadOn.delete(id)
     const request = this.requests.get(id)
     if (request) { this.requests.delete(id); this.cancel([request.id]) }
     this.prompts.get(id)?.(undefined)
@@ -517,6 +603,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     if (this.disposed) return
     this.disposed = true
     this.targetBindings.clear()
+    this.rereadOn.clear()
     for (const resolve of this.prompts.values()) resolve(undefined)
     this.prompts.clear()
     this.cancel([...this.requests.values()].map(request => request.id))
@@ -572,7 +659,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     for (const state of Object.values(this.getSnapshot().designers)) {
       const targets = this.targets(state)
       byDocument[state.id] = {
-        editable: state.phase === 'ready' && this.live(state.id), rowSelected: targets.length > 0,
+        editable: state.phase === 'ready', rowSelected: targets.length > 0,
         keyRemovable: targets.length > 0 && targets.every(row => state.primaryKey.includes(row.key))
       }
     }
@@ -611,17 +698,45 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
   private async call<T>(send: () => Promise<ApiResult<T>>): Promise<ApiResult<T>> {
     try { return await send() } catch (failure) { return { ok: false, error: failure instanceof Error ? failure.message : 'The request failed.' } }
   }
+  /** Refreshes cached database metadata once a restored designer's target connects, keeping every unsaved edit intact. */
+  private async refreshRestoredModel(id: string, connectionId: string): Promise<void> {
+    const state = this.get(id)
+    if (!state || state.phase !== 'ready' || !this.live(id)) return
+    const requestId = this.begin(id, 'describe')
+    const result = await this.call(() => this.options.api.describeObject({ connectionId, requestId, dialog: 'tableDesigner', target: { kind: 'database', name: state.database } }))
+    if (!this.end(id, requestId)) return
+    const current = this.get(id)
+    if (!current || current.phase !== 'ready') return
+    const model = result.ok ? result.value.tableDesigner : undefined
+    if (!model) {
+      this.patch(id, { error: (result.ok ? result.value.error?.message : error(result)) ?? designerStrings.loadFailed })
+      return
+    }
+    const bandChanged = current.model?.band !== model.band
+    const rows = bandChanged
+      ? current.rows.map(row => row.name === '' && row.typeText === '' ? row : { ...row, ...this.typed(row.typeText, model.band) })
+      : current.rows
+    this.patch(id, { model, rows, restored: undefined, error: undefined, notice: keptDesignerText.reconnected })
+    this.rereadOn.delete(id)
+  }
   /** A server that disconnects: a running save's outcome is unknown, and its request is cancelled in the backend. */
   private connectionsChanged(): void {
     for (const state of Object.values(this.getSnapshot().designers)) {
-      if (this.live(state.id)) continue
+      if (this.live(state.id)) {
+        const connectionId = this.connectionOf(state.id)
+        if (state.restored && state.phase === 'ready' && connectionId && !this.requests.has(state.id) && this.rereadOn.get(state.id) !== connectionId) {
+          this.rereadOn.set(state.id, connectionId)
+          void this.refreshRestoredModel(state.id, connectionId)
+        }
+        continue
+      }
       const request = this.requests.get(state.id)
       if (request && !request.dropped) {
         request.dropped = true
         this.requests.delete(state.id)
         this.cancel([request.id])
         if (request.kind === 'save') this.patch(state.id, { phase: 'ready', error: unknownOutcomeMessage })
-        else if (request.kind === 'describe') this.patch(state.id, { phase: 'loadFailed', error: designerStrings.disconnected })
+        else if (request.kind === 'describe' && !state.restored) this.patch(state.id, { phase: 'loadFailed', error: designerStrings.disconnected })
         else this.patch(state.id, { scripting: false })
       }
     }

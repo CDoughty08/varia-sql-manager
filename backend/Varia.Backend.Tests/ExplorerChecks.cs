@@ -1012,5 +1012,141 @@ internal static class ExplorerChecks
         await peekA;
         var queued = await peekB;
         check(held.Connections == 3, "the queued peek runs once the slot is free instead of timing out in the queue: " + queued.Error?.Code);
+
+        // OpenAsync runs outside the global gate with a bounded connect timeout: a dead server hanging in OpenAsync holds
+        // zero global execution slots, times out at ConnectTimeout (well before Budget), and never blocks healthy servers.
+        var openEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var openHost = new FakeHost
+        {
+            Opening = async (_, ct) =>
+            {
+                openEntered.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            }
+        };
+        using var openBounded = new ExplorerService(openHost, new ExplorerOptions { PerConnection = 1, Total = 1, MaxTotal = 1, Budget = TimeSpan.FromSeconds(10), ConnectTimeout = TimeSpan.FromMilliseconds(150) });
+        var deadConn = Guid.NewGuid().ToString();
+        var deadOpen = Task.Run(() => openBounded.ChildrenAsync(Args(Folder(server, "logins")) with { ConnectionId = deadConn }, CancellationToken.None));
+        await openEntered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        var busyDuringOpen = openBounded.GlobalBusy;
+        var deadResult = await deadOpen.WaitAsync(TimeSpan.FromSeconds(15));
+        check(busyDuringOpen == 0 && deadResult.Error is { Code: "TIMEOUT", Retryable: true } && openBounded.GlobalBusy == 0,
+            "OpenAsync holds no global gate slot and returns TIMEOUT at ConnectTimeout: busy=" + busyDuringOpen + ", error=" + deadResult.Error?.Code);
+
+        // Fair-share execution gate: two stalled connections holding all Total slots inside statement execution cannot starve
+        // a third healthy connection (which gets 1 guaranteed fairness slot immediately, capped at 1 while total >= Total, and
+        // bounded overall at MaxTotal = 2 * Total).
+        var stallA = new SemaphoreSlim(0);
+        var stallB = new SemaphoreSlim(0);
+        var holdHealthy = new SemaphoreSlim(0);
+        var healthyEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var deadInExec = 0;
+        var fairHost = new FakeHost { Opening = (_, _) => Task.CompletedTask };
+        var dead1 = Guid.NewGuid().ToString();
+        var dead2 = Guid.NewGuid().ToString();
+        var healthy = Guid.NewGuid().ToString();
+        var healthy2 = Guid.NewGuid().ToString();
+        var healthy3 = Guid.NewGuid().ToString();
+        // Identify each caller by folder statement so dead1/dead2 stall while healthy can be controlled deterministically.
+        using var fair = new ExplorerService(fairHost, new ExplorerOptions
+        {
+            PerConnection = 2,
+            Total = 4,
+            MaxTotal = 6,
+            TestStatementFailure = async (_, stmt, ct) =>
+            {
+                if (stmt.Contains("sys.server_principals", StringComparison.Ordinal))
+                {
+                    Interlocked.Increment(ref deadInExec);
+                    await stallA.WaitAsync(ct);
+                }
+                else if (stmt.Contains("sys.credentials", StringComparison.Ordinal))
+                {
+                    Interlocked.Increment(ref deadInExec);
+                    await stallB.WaitAsync(ct);
+                }
+                else if (stmt.Contains("sys.server_audits", StringComparison.Ordinal))
+                {
+                    healthyEntered.TrySetResult();
+                    await holdHealthy.WaitAsync(ct);
+                }
+                return ConnectionFailureChecks.Sql(229, 5, 14, "server", "Permission denied.");
+            }
+        });
+        var stalledTasks = new[]
+        {
+            Task.Run(() => fair.ChildrenAsync(Args(Folder(server, "logins")) with { ConnectionId = dead1 }, CancellationToken.None)),
+            Task.Run(() => fair.ChildrenAsync(Args(Folder(server, "logins")) with { ConnectionId = dead1 }, CancellationToken.None)),
+            Task.Run(() => fair.ChildrenAsync(Args(Folder(server, "credentials")) with { ConnectionId = dead2 }, CancellationToken.None)),
+            Task.Run(() => fair.ChildrenAsync(Args(Folder(server, "credentials")) with { ConnectionId = dead2 }, CancellationToken.None))
+        };
+        SpinWait.SpinUntil(() => Volatile.Read(ref deadInExec) == 4 && fair.GlobalBusy == 4, 15_000);
+        // Healthy server gets its guaranteed 1st slot immediately even though Total (4) is completely full.
+        var h1 = Task.Run(() => fair.ChildrenAsync(Args(Folder(server, "audits")) with { ConnectionId = healthy }, CancellationToken.None));
+        await healthyEntered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        var busyWithOneHealthy = fair.GlobalBusy;
+        // A 2nd concurrent load on the same healthy server waits while Total is full (only running == 0 may overflow).
+        var h2 = Task.Run(() => fair.ChildrenAsync(Args(Folder(server, "backupDevices")) with { ConnectionId = healthy }, CancellationToken.None));
+        SpinWait.SpinUntil(() => fair.RunningCount == 6, 15_000);
+        // Another idle healthy server takes the last overflow slot (MaxTotal = 6) and completes immediately.
+        var otherHealthy = await fair.ChildrenAsync(Args(Folder(server, "backupDevices")) with { ConnectionId = healthy2 }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(15));
+        // Release h1 so h2 immediately takes healthy's guaranteed slot and completes.
+        var h2StillWaiting = !h2.IsCompleted;
+        holdHealthy.Release();
+        var h1Res = await h1.WaitAsync(TimeSpan.FromSeconds(15));
+        var h2Res = await h2.WaitAsync(TimeSpan.FromSeconds(15));
+        var thirdHealthy = await fair.ChildrenAsync(Args(Folder(server, "backupDevices")) with { ConnectionId = healthy3 }, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(15));
+
+        // Cancelling a waiter queued while MaxTotal is full leaks no slot and leaves GlobalBusy exact for subsequent waiters.
+        var holdCancelFillA = new SemaphoreSlim(0);
+        var holdCancelFillB = new SemaphoreSlim(0);
+        var cancelFillEntered = 0;
+        var cancelHost = new FakeHost { Opening = (_, _) => Task.CompletedTask };
+        using var cancelGate = new ExplorerService(cancelHost, new ExplorerOptions
+        {
+            PerConnection = 1,
+            Total = 1,
+            MaxTotal = 2,
+            TestStatementFailure = async (_, stmt, ct) =>
+            {
+                if (stmt.Contains("sys.server_principals", StringComparison.Ordinal))
+                {
+                    Interlocked.Increment(ref cancelFillEntered);
+                    await holdCancelFillA.WaitAsync(ct);
+                }
+                else if (stmt.Contains("sys.credentials", StringComparison.Ordinal))
+                {
+                    Interlocked.Increment(ref cancelFillEntered);
+                    await holdCancelFillB.WaitAsync(ct);
+                }
+                return ConnectionFailureChecks.Sql(229, 5, 14, "server", "Permission denied.");
+            }
+        });
+        var fill1 = Task.Run(() => cancelGate.ChildrenAsync(Args(Folder(server, "logins")) with { ConnectionId = Guid.NewGuid().ToString() }, CancellationToken.None));
+        var fill2 = Task.Run(() => cancelGate.ChildrenAsync(Args(Folder(server, "credentials")) with { ConnectionId = Guid.NewGuid().ToString() }, CancellationToken.None));
+        SpinWait.SpinUntil(() => Volatile.Read(ref cancelFillEntered) == 2 && cancelGate.GlobalBusy == 2, 15_000);
+        using var cancelWaiterCts = new CancellationTokenSource();
+        var cancelledWaiter = Task.Run(() => cancelGate.ChildrenAsync(Args(Folder(server, "backupDevices")) with { ConnectionId = Guid.NewGuid().ToString() }, cancelWaiterCts.Token));
+        SpinWait.SpinUntil(() => cancelGate.GlobalWaiters == 1, 15_000);
+        cancelWaiterCts.Cancel();
+        var cancelledThrew = false;
+        try { await cancelledWaiter.WaitAsync(TimeSpan.FromSeconds(15)); }
+        catch (OperationCanceledException) { cancelledThrew = true; }
+        var busyAfterCancel = cancelGate.GlobalBusy;
+        var waitersAfterCancel = cancelGate.GlobalWaiters;
+        var nextWaiter = Task.Run(() => cancelGate.ChildrenAsync(Args(Folder(server, "backupDevices")) with { ConnectionId = Guid.NewGuid().ToString() }, CancellationToken.None));
+        SpinWait.SpinUntil(() => cancelGate.GlobalWaiters == 1, 15_000);
+        holdCancelFillB.Release();
+        var nextRes = await nextWaiter.WaitAsync(TimeSpan.FromSeconds(15));
+        holdCancelFillA.Release();
+        await Task.WhenAll(fill1, fill2).WaitAsync(TimeSpan.FromSeconds(15));
+
+        stallA.Release(2);
+        stallB.Release(2);
+        await Task.WhenAll(stalledTasks).WaitAsync(TimeSpan.FromSeconds(15));
+        check(busyWithOneHealthy == 5 && h2StillWaiting && otherHealthy.Error?.Code == "PERMISSION_DENIED" && h1Res.Error?.Code == "PERMISSION_DENIED"
+            && h2Res.Error?.Code == "PERMISSION_DENIED" && thirdHealthy.Error?.Code == "PERMISSION_DENIED" && fair.GlobalBusy == 0
+            && cancelledThrew && busyAfterCancel == 2 && waitersAfterCancel == 0 && nextRes.Error?.Code == "PERMISSION_DENIED" && cancelGate.GlobalBusy == 0,
+            "fair global gate admits an idle healthy connection while dead servers fill Total, limits it to 1 overflow slot at a time, handles waiter cancellation without leaking slots, and releases cleanly: busy=" + busyWithOneHealthy + ", h2Waited=" + h2StillWaiting + ", busyAfterCancel=" + busyAfterCancel + ", waitersAfterCancel=" + waitersAfterCancel);
     }
 }
