@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (570)
+## Commands (571)
 
 ### File
 
@@ -293,6 +293,7 @@ keys it uses are listed below.
 | Disconnect and Remove from Explorer | `connection.disconnectAndRemove` | — | — | — | `hasConnection && !documentBusy` | Object Explorer context menu › Disconnect and Remove from Explorer; Object Explorer header › More actions › Disconnect and Remove from Explorer |
 | Set Connection Environment… | `connection.environment` | — | — | — | `hasConnection && !documentBusy` | Query › Connection › Environment…; Object Explorer context menu › Environment… |
 | Reconnect… | `connection.reconnect` | — | — | — | `(hasLostConnection \|\| activeConnectionLost) && backendReady` | File › Reconnect…; Query › Connection › Reconnect…; Object Explorer context menu › Reconnect…; Object Explorer header › More actions › Reconnect… |
+| Reconnect All | `connection.reconnectAll` | — | — | — | `hasReconnectableConnection && backendReady` | File › Reconnect All; Object Explorer context menu › Reconnect All; Object Explorer header › More actions › Reconnect All |
 | Remove from Explorer | `connection.removeFromExplorer` | — | — | — | `hasLostConnection && !documentBusy` | Object Explorer context menu › Remove from Explorer; Object Explorer header › More actions › Remove from Explorer |
 | Remove Lost Connection… (not in the palette) | `connection.removeLost` | — | — | — | `hasLostConnection && !documentBusy` | — |
 | Restart SQL Backend… | `backend.restart` | — | — | — | Always | — |
@@ -412,7 +413,7 @@ keys it uses are listed below.
 | Remove Primary Key | `tableDesigner.removePrimaryKey` | — | — | — | `activeDocumentIsDesigner && designerEditable && designerPrimaryKeyRemovable` | Table designer context menu › Remove Primary Key |
 | Insert Column | `tableDesigner.insertColumn` | — | — | — | `activeDocumentIsDesigner && designerEditable && designerRowSelected` | Table designer context menu › Insert Column |
 | Delete Column | `tableDesigner.deleteColumn` | — | — | — | `activeDocumentIsDesigner && designerEditable && designerRowSelected` | Table designer context menu › Delete Column |
-| Generate Change Script… | `tableDesigner.generateChangeScript` | — | — | — | `activeDocumentIsDesigner && designerEditable && backendReady` | Table designer context menu › Generate Change Script… |
+| Generate Change Script… | `tableDesigner.generateChangeScript` | — | — | — | `activeDocumentIsDesigner && designerEditable && activeDocumentConnected && backendReady` | Table designer context menu › Generate Change Script… |
 | Properties | `tableDesigner.properties` | F4 (`designerFocus`) | F4 (`designerFocus`) | F4 (`designerFocus`) | `activeDocumentIsDesigner` | Table designer context menu › Properties |
 | Stop | `tableDesigner.stop` | — | — | — | `designerSaving` | — |
 
@@ -699,6 +700,7 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `0_connect` | Conn**e**ct to Server… | `connection.connect` | Always |
 | `0_connect` | **D**isconnect from Server… | `connection.disconnect` | Always |
 | `0_connect` | **R**econnect… | `connection.reconnect` | Always |
+| `0_connect` | Reconnec**t** All | `connection.reconnectAll` | Always |
 | `1_file` | **N**ew Query | `file.new` | Always |
 | `1_file` | **O**pen… | `file.open` | Always |
 | `1_file` | **S**ave | `file.save` | Always |
@@ -934,8 +936,9 @@ Right-click an Object Explorer node (which selects it) or the empty area below t
 | `0_connect` | **D**isconnect | `connection.disconnect` | `explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected` |
 | `0_connect` | Disc**o**nnect and Remove from Explorer | `connection.disconnectAndRemove` | `explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected` |
 | `0_connect` | **R**econnect… | `connection.reconnect` | `explorerServerLost && !explorerMultiSelected` |
-| `0_connect` | Rem**o**ve from Explorer | `connection.removeFromExplorer` | `explorerServerLost && !explorerMultiSelected` |
+| `0_connect` | R**e**connect All | `connection.reconnectAll` | `((explorerNode == 'server' && explorerServerLost) \|\| explorerNode == 'background') && hasReconnectableConnection && !explorerMultiSelected` |
 | `0_connect` | En**v**ironment… | `connection.environment` | `explorerNode == 'server' && !explorerServerLost && !explorerMultiSelected` |
+| `0_connect` | Rem**o**ve from Explorer | `connection.removeFromExplorer` | `explorerServerLost && !explorerMultiSelected` |
 | `0_new` | **N**ew › | Submenu: Object Explorer context menu › New | `(explorerNode == 'folder' && (explorerFolder == 'tables' \|\| (explorerFolder == 'serverSecurity' && (explorerServerEngine == 'box' \|\| explorerServerEngine == 'managedInstance') && !explorerServerLost))) \|\| explorerNode == 'agent'` |
 | `0_new` | **N**ew Alert… | `agent.newAlert` | `((explorerNode == 'folder' && explorerFolder == 'agentAlerts') \|\| explorerNode == 'agentAlert') && !explorerServerLost` |
 | `0_new` | **N**ew Credential… | `agent.newCredential` | `((explorerNode == 'folder' && explorerFolder == 'credentials') \|\| explorerNode == 'credential') && !explorerServerLost && (explorerServerEngine == 'box' \|\| explorerServerEngine == 'managedInstance')` |
@@ -1417,6 +1420,7 @@ Click the ⋯ button at the end of the Object Explorer header, or press Enter or
 | `0_connect` | **D**isconnect | `connection.disconnect` | `!explorerToolsLost` |
 | `0_connect` | Reco**n**nect… | `connection.reconnect` | `explorerToolsLost` |
 | `0_connect` | Disconnect and Remo**v**e from Explorer | `connection.disconnectAndRemove` | `!explorerToolsLost` |
+| `0_connect` | Reconnect All | `connection.reconnectAll` | `hasReconnectableConnection` |
 | `0_connect` | Remo**v**e from Explorer | `connection.removeFromExplorer` | `explorerToolsLost` |
 | `1_tools` | Sto**p** | `explorer.stop` | Always |
 | `1_tools` | F**i**lter Settings… | `explorer.filter` | Always |
@@ -1576,7 +1580,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (241)
+## Context keys (242)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1657,7 +1661,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `ssisOperationsPaused` | boolean | state | The active Integration Services Operations document is paused (Pause): it reads nothing until resumed. |
 | `ssisOperationsRefreshable` | boolean | state | The active Integration Services Operations document reads the catalog, or stopped on a failure that Refresh may get past (not a missing catalog). |
 | `ssisOperationsPausable` | boolean | state | The active Integration Services Operations document has not stopped, so Pause applies. |
-| `designerEditable` | boolean | state | The active table designer has loaded, is not saving or saved, and its server is connected. |
+| `designerEditable` | boolean | state | The active table designer has loaded and is not saving or saved. |
 | `designerSaving` | boolean | state | A table designer is saving its table (Stop cancels it). |
 | `designerRowSelected` | boolean | state | The active table designer has a column selected. |
 | `designerPrimaryKeyRemovable` | boolean | state | Every column selected in the active table designer is a primary key column, so Remove Primary Key replaces Set Primary Key. |
@@ -1688,6 +1692,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `hasConnection` | boolean | state | At least one server is connected (lost connections do not count). |
 | `activeDocumentConnected` | boolean | state | The active query's server is connected and its connection was not lost. |
 | `hasLostConnection` | boolean | state | A remembered server is disconnected or was lost and has not been reconnected or removed. |
+| `hasReconnectableConnection` | boolean | state | At least one disconnected or lost server in Object Explorer keeps resume intent and can reconnect without prompts. |
 | `activeConnectionLost` | boolean | state | The active query's remembered server is disconnected or was lost. |
 | `queryRunning` | boolean | state | The active query is running. |
 | `activeTabCostPrompt` | `''`, `'off'`, `'asks'`, `'skipped'` | state | How the active BigQuery query tab's cost-threshold prompt stands: 'asks', 'skipped' (Don't ask again in this tab), 'off' (turned off in Tools › Options or for every connection the tab runs on), or '' (not a connected BigQuery tab). |

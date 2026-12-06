@@ -1,7 +1,6 @@
 import type { editor } from 'monaco-editor'
 import type { DocumentKind, LineEnding, RestoredDocument, VariaApi } from '../../../shared/contracts'
-import { cleanTabName, type KeptDocumentKind } from '../../../shared/files/session'
-import { isKeptAgentKind } from '../../../shared/agent/kept'
+import { cleanTabName, isKeptCustomKind, type KeptDocumentKind } from '../../../shared/files/session'
 import { parseCrossEngineSql, serializeCrossEngineSql, type ParseCrossEngineResult } from '../../../shared/multi-query'
 import { bigQueryCommitTimeout, type SessionCloseNote, type SessionEnd, type SessionPlanEntry } from '../../../shared/sessions'
 import type { SettingsValues } from '../../../shared/settings/catalog'
@@ -112,7 +111,7 @@ export interface CustomDocumentProvider {
   canFollowTarget?(id: string, targetId: string): boolean
   /** Main proved these target identities equivalent; migrate only this provider's existing binding. */
   coalesceTarget?(id: string, fromTargetId: string, toTargetId: string): boolean
-  /** Hot exit and AutoRecover (AG-6g, a SQL Server Agent document): its unsaved state as bounded JSON with no secret in it, or undefined
+  /** Hot exit and AutoRecover (SQL Server Agent documents and Table Designer drafts): its unsaved state as bounded JSON with no secret in it, or undefined
    *  when there is nothing it can keep (the tab is then asked about on close, as before hot exit). */
   keep?(id: string): string | undefined
   /** Reopens a kept state, disconnected, on its kept connection target (DocumentService.openKeptCustom). Throws when the state is unreadable. */
@@ -618,7 +617,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
   /** Moves a text tab to the boundary between the shelves, keeping the rest in their current order. */
   setPinned(id: string, pinned: boolean): boolean {
     const current = this.getSnapshot(), document = this.get(id)
-    if (!document || !this.entries.has(id) || this.disposed || (pinned && this.isFilling(id)) || !!document.pinned === pinned) return false
+    if (!document || (!this.entries.has(id) && !isKeptCustomKind(document.kind)) || this.disposed || (pinned && this.isFilling(id)) || !!document.pinned === pinned) return false
     const documents = current.documents.filter(tab => tab.id !== id)
     const firstUnpinned = documents.findIndex(tab => !tab.pinned)
     documents.splice(firstUnpinned < 0 ? documents.length : firstUnpinned, 0, { ...document, pinned })
@@ -711,8 +710,8 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
    */
   restore(name: string, text: string, kind: KeptDocumentKind, eol: LineEnding, file?: QueryDocument['file'], provider?: ProviderId, jobKey?: string,
     multi?: { readonly multiMode: 'same' | 'cross'; readonly multiTargets: readonly MultiDocumentTarget[]; readonly crossView?: 'split' | 'file' }): QueryDocument {
-    // A SQL Server Agent document's copy is its state, which its service reopens (reopenKept), never as text.
-    if (isKeptAgentKind(kind)) throw new Error(`${name} could not be reopened.`)
+    // A kept custom document's copy is its state, which its service reopens (reopenKept), never as text.
+    if (isKeptCustomKind(kind)) throw new Error(`${name} could not be reopened.`)
     if (kind === 'sql' && multi) {
       return this.openMultiQuery({
         mode: multi.multiMode,
@@ -746,7 +745,7 @@ export class DocumentService extends SnapshotStore<DocumentSnapshot> implements 
    * with no connection; `lastServer` remembers its server. New queries are numbered after the reopened ones.
    */
   reopen(o: RestoredDocument): QueryDocument {
-    if (isKeptAgentKind(o.kind)) throw new Error(`${o.name} could not be reopened.`)
+    if (isKeptCustomKind(o.kind)) throw new Error(`${o.name} could not be reopened.`)
     const kind = o.kind === 'sql' ? undefined : o.kind
     const number = /^SQLQuery(\d+)\.sql$/i.exec(o.baseName ?? o.name)?.[1]
     if (number && Number(number) < 1_000_000) this.queryCounter = Math.max(this.queryCounter, Number(number))

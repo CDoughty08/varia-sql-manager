@@ -4,7 +4,7 @@ import { useMenuTarget } from '../menus/useMenuTarget'
 import type { PlanPropertiesTarget } from '../menus/targets'
 import { factText, selectedFacts } from '../menus/selected-facts'
 import type { SourceStatement } from './sources'
-import { discrepancyLabel, estimatedTotalRows, formatPlanMetric as amount } from './diagnostics'
+import { discrepancyLabel, estimatedTotalRows, formatCostPercent, formatPlanMetric as amount, type OperatorCostInfo } from './diagnostics'
 import './diagnostics.css'
 
 type Property = { name: string; value: string }
@@ -74,15 +74,18 @@ function useFactMenu() {
 }
 
 /** The Properties pane, focusable, with a menu whose Copy and Copy Value write its facts. */
-export function PlanPropertiesPane(props: { statement?: SourceStatement; node?: PlanNode; liveRunning?: boolean }) {
+export function PlanPropertiesPane(props: { statement?: SourceStatement; node?: PlanNode; cost?: OperatorCostInfo; batchCostShare?: number; liveRunning?: boolean }) {
   const [copy] = useState(planPropertiesMenu)
   const menu = useMenuTarget<HTMLDivElement>(pane => copy.target(pane))
   return <div ref={element => { if (element) { paneMenus.set(element, copy); menu(element) } }} className="plan-properties-pane" tabIndex={0} role="group" aria-label="Properties"
     onPointerDownCapture={event => copy.press(event.currentTarget)}><PlanProperties {...props} /></div>
 }
 
-export function PlanProperties({ statement, node, liveRunning }: { statement?: SourceStatement; node?: PlanNode; liveRunning?: boolean }) {
+export function PlanProperties({ statement, node, cost, batchCostShare, liveRunning }: { statement?: SourceStatement; node?: PlanNode; cost?: OperatorCostInfo; batchCostShare?: number; liveRunning?: boolean }) {
   const data = statement?.diagnostics, diagnostic = node?.diagnostics
+  const operatorCostText = cost
+    ? cost.statementPct !== undefined ? `${formatCostPercent(cost.statementPct)} (${amount(cost.ownCost)})` : amount(cost.ownCost)
+    : 'Unavailable'
   return <>
     <h3>{node?.physicalOp ?? 'Statement properties'}</h3>
     {statement && <>
@@ -90,7 +93,9 @@ export function PlanProperties({ statement, node, liveRunning }: { statement?: S
       <Facts values={[
         ...statement.batchLabel ? [['Position', statement.batchLabel] as const] : [],
         ['Plan data', statement.captureLabel ?? (statement.partial ? liveRunning ? 'Live (partial)' : 'Partial live snapshot' : statement.nodes.some(n => [n.actualRows, n.cpuMs, n.elapsedMs, n.executions].some(value => value !== null) || n.diagnostics?.threads.length) ? 'Actual' : 'Estimated')],
-        ['Statement estimated cost', amount(statement.estimatedCost)], ['Degree of parallelism', amount(data?.degreeOfParallelism)]
+        ['Statement estimated cost', amount(statement.estimatedCost)],
+        ['Statement batch cost share · optimizer estimate', formatCostPercent(batchCostShare)],
+        ['Degree of parallelism', amount(data?.degreeOfParallelism)]
       ]} />
       <p className="plan-diagnostic-note">Costs are optimizer estimates, including in actual plans. Operator times may overlap and include child work; do not add them to obtain query time.</p>
       {statement.warnings.map((warning, index) => <p className="plan-warning" key={index}>{warning}</p>)}
@@ -111,11 +116,13 @@ export function PlanProperties({ statement, node, liveRunning }: { statement?: S
         ['Node ID', node.nodeId], ['Logical operation', node.logicalOp], ['Object', node.object],
         ['Estimated rows per execution', amount(node.estimatedRows)], ['Estimated executions', amount(diagnostic?.estimatedExecutions)],
         ['Estimated rows · all estimated executions', amount(estimatedTotalRows(node))], ['Actual rows · total', amount(node.actualRows)],
-        ['Row-estimate discrepancy · totals', discrepancyLabel(node)], ['Estimated subtree cost', amount(node.estimatedCost)],
+        ['Row-estimate discrepancy · totals', discrepancyLabel(node)],
+        ['Estimated operator cost · optimizer estimate', operatorCostText],
+        ['Estimated subtree cost', amount(node.estimatedCost)],
         ['Elapsed (ms, maximum thread)', amount(node.elapsedMs)], ['CPU (ms, summed threads)', amount(node.cpuMs)], ['Executions (summed threads)', amount(node.executions)],
         ['Parallel operator', diagnostic?.parallel == null ? 'Unavailable' : diagnostic.parallel ? 'Yes' : 'No'], ['Estimated execution mode', diagnostic?.estimatedExecutionMode ?? '']
       ]} />
-      <details><summary>Metric definitions</summary><p className="plan-diagnostic-note">Rows and CPU sum all reported thread entries, across their executions. Elapsed is the maximum thread total, not query wall time. A missing counter on any thread makes its aggregate unavailable. Execution counts include workers. Row discrepancy compares total rows with estimated rows multiplied by (1 + estimated rebinds + estimated rewinds), without a worker multiplier.</p></details>
+      <details><summary>Metric definitions</summary><p className="plan-diagnostic-note">Rows and CPU sum all reported thread entries, across their executions. Elapsed is the maximum thread total, not query wall time. A missing counter on any thread makes its aggregate unavailable. Execution counts include workers. Row discrepancy compares total rows with estimated rows multiplied by (1 + estimated rebinds + estimated rewinds), without a worker multiplier. Estimated operator cost is an optimizer estimate derived as max(0, operator subtree cost − sum of direct inputs' subtree costs) as a percentage of statement estimated cost; batch share divides statement estimated cost by total batch estimated cost.</p></details>
       {statement?.partial && <p className="plan-diagnostic-note">Live totals are partial. Thread, spill and grant details require captured actual XML.</p>}
       <details><summary>Predicates ({diagnostic?.predicates.filter(p => p.columns.length || p.expressions.length).length ?? 0})</summary>{diagnostic?.predicates.filter(p => p.columns.length || p.expressions.length).map((predicate, index) => <div key={index} className="plan-diagnostic-detail"><strong>{predicate.kind}</strong><Facts values={[
         ['Comparison', predicate.comparison], ['Columns', predicate.columns.join(', ')], ['Expressions', predicate.expressions.join('; ')]

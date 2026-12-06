@@ -3,6 +3,7 @@ File
   Conn&ect to Server…  ++++
   &Disconnect from Server…  -++-
   &Reconnect…  ----
+  Reconnec&t All  ----
   ---
   &New Query  Ctrl+N  +++-
   &Open…  Ctrl+O  +++-

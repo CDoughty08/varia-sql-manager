@@ -165,7 +165,10 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   authentication, a password update, or exact stored-secret verification; keyring, network, certificate and database
   failures keep it. The startup/reload pass starts only after session restoration, loaded settings and backend
   readiness, runs at most two attempts at once, never retries on timers, and does not rerun after an unexpected backend
-  restart in the same window. Disconnect, Stop and removal clear resume intent. Only exact query targets with attachment
+  restart in the same window. An explicit user-triggered **Reconnect All** (`connection.reconnectAll`, available in the
+  palette, Object Explorer, and post-restart banner when eligible servers exist) runs the same bounded two-at-a-time
+  noninteractive pass on demand for Explorer targets with resume intent while keeping the no-auto-rerun-after-restart
+  invariant. Disconnect, Stop and removal clear resume intent. Only exact query targets with attachment
   intent attach, never custom-document sampling. Document tasks pause admission and defer adoption/attachment without
   spending eligibility. Manual Connect preempts unaccepted work (others resume after) and supersedes its target even if
   it fails; accepted targets finish attachment unless cancelled. Every capture/checkpoint includes the target workspace
@@ -831,8 +834,10 @@ refuses a word glued to a number (`CatalogSql.GluedNumbers`; T-SQL reads `1DELET
   parameter; constant builder batches (`DesignerSql.Builder`, `ActionSql.LintExecutable`'s designer form) shred it with
   OPENJSON and compose statements from `QUOTENAME`d names, `CONVERT`ed numbers and type keywords from a table generated
   from the catalogue; a live dry run proves the server builds exactly `DesignerSql.Statements` for hostile names. The
-  design lives in the renderer (`TableDesignerService`, a `CustomDocumentProvider` tab with no Monaco model), never
-  reaches AutoRecover, and saves outside the document task.
+  design lives in the renderer (`TableDesignerService`, a `CustomDocumentProvider` tab with no Monaco model), persists
+  dirty drafts through hot exit and AutoRecover as bounded nonsecret JSON (`src/shared/designer/kept.ts`, reopening
+  disconnected on its target and refreshing database metadata in place on reconnect), and saves outside the document
+  task.
 - **Activity Monitor.** Probes, panes, tables and columns, tiles, view chips, wait categories and limits live only in
   `src/shared/activity/catalog.ts` (regenerate `docs/activity-monitor.md` and embedded `Activity/activity-catalog.json`);
   its live probes are built from it, column ids unique within a probe (`liveColumnId`). SQL is constant per probe,

@@ -18,6 +18,7 @@ export default function BackendBanner() {
   const { backend, commands } = useWorkbench()
   const { state, notice } = useServiceSnapshot(backend)
   const canReconnect = useCommandEnabled('connection.reconnect')
+  const canReconnectAll = useCommandEnabled('connection.reconnectAll')
   // Which details were copied, so a later failure offers its own copy again.
   const [copied, setCopied] = useState<string>()
   const restart = () => { void commands.execute('backend.restart', undefined, 'toolbar') }
@@ -40,6 +41,7 @@ export default function BackendBanner() {
   return <div className="global-error backend-banner" role="alert">
     <span className="backend-banner-text">{noticeText(notice)}</span>
     <div className="backend-banner-actions">
+      {canReconnectAll && <button onClick={() => { void commands.execute('connection.reconnectAll', undefined, 'toolbar') }}>Reconnect All</button>}
       {canReconnect && <button onClick={() => { void commands.execute('connection.reconnect', undefined, 'toolbar') }}>Reconnect…</button>}
       <button onClick={() => backend.dismiss()}>Dismiss</button>
     </div>

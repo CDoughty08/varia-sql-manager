@@ -399,4 +399,108 @@ describe('startup reconnect scheduling', () => {
     attempts.forEach(attempt => attempt.resolve({}))
     expect(attempts).toHaveLength(2)
   })
+
+  it('runs manual Reconnect All 2-at-a-time for offline Explorer targets with resume intent, even when autoReconnect is off', async () => {
+    const unrememberedSql = record(5, {
+      options: { server: 'sql-pwd', database: 'master', authentication: 'sql', username: 'sa', trustServerCertificate: false },
+      credential: undefined
+    })
+    const { registry, service, attempts, next } = fixture([
+      record(1, { details: { autoReconnect: 'off' } }),
+      record(2, { details: { autoReconnect: 'inherit' } }),
+      record(3, { details: { autoReconnect: 'off' } }),
+      record(4, { resumeWanted: false }),
+      unrememberedSql,
+      record(6, { inExplorer: false }),
+      record(7, { expectedPrincipal: undefined })
+    ], () => false)
+
+    // Automatic startup pass does nothing when autoReconnect is off.
+    expect(service.start(1)).toBe(true)
+    expect(attempts).toHaveLength(0)
+
+    // Simulate backend restart to generation 2: targets become lost, still eligible for manual Reconnect All.
+    const changes: boolean[] = []
+    const unsubscribe = service.subscribe(() => changes.push(service.canReconnectAll()))
+    registry.markLostBefore(2)
+    expect(service.canReconnectAll()).toBe(true)
+
+    expect(service.reconnectAll(2)).toBe(3)
+    // With 3 offline targets (2 active + 1 queued), none remain unqueued, so canReconnectAll flips false immediately.
+    expect(service.canReconnectAll()).toBe(false)
+    expect(changes.at(-1)).toBe(false)
+    expect(service.reconnectAll(2)).toBe(0)
+    expect(attempts.map(attempt => attempt.target.id)).toEqual([id(1), id(2)])
+    expect(attempts[0].request).toMatchObject({ explicit: false, generation: 2, mode: 'background', credentialIntent: 'preserve' })
+
+    attempts[0].resolve({})
+    await next(3)
+    expect(attempts.map(attempt => attempt.target.id)).toEqual([id(1), id(2), id(3)])
+    // Targets 1-3 remain disconnected after failure so canReconnectAll flips back true once an attempt finishes, unless rejected.
+    attempts[1].resolve({})
+    attempts[2].resolve({})
+    await service.whenIdle()
+    expect(service.canReconnectAll()).toBe(true)
+
+    // Close pause disables canReconnectAll and notifies subscribers until disposed.
+    const closing = service.beginManual(true)
+    expect(service.canReconnectAll()).toBe(false)
+    expect(changes.at(-1)).toBe(false)
+    closing.dispose()
+    expect(service.canReconnectAll()).toBe(true)
+    expect(changes.at(-1)).toBe(true)
+
+    // Stale generation is ignored.
+    expect(service.reconnectAll(1)).toBe(0)
+    unsubscribe()
+    service.dispose()
+  })
+
+  it('excludes targets whose saved credential was rejected and notifies subscribers immediately', async () => {
+    const sqlTarget = record(1, {
+      options: { server: 'sql-cred', database: 'master', authentication: 'sql', username: 'sa', trustServerCertificate: false },
+      credential: { profileId: id(90), revision: id(91) }
+    })
+    const { registry, service, attempts } = fixture([sqlTarget], () => false)
+    const changes: boolean[] = []
+    const unsubscribe = service.subscribe(() => changes.push(service.canReconnectAll()))
+    registry.markLostBefore(2)
+    expect(service.canReconnectAll()).toBe(true)
+
+    expect(service.reconnectAll(2)).toBe(1)
+    expect(service.canReconnectAll()).toBe(false)
+    expect(attempts).toHaveLength(1)
+
+    // Main rejects the saved credential binding: target stays offline but is no longer eligible for bulk reconnect.
+    attempts[0].resolve({ credentialRejected: true })
+    await service.whenIdle()
+    expect(service.canReconnectAll()).toBe(false)
+    expect(changes).toEqual([false])
+    expect(service.reconnectAll(2)).toBe(0)
+    unsubscribe()
+    service.dispose()
+  })
+
+  it('skips targets with interactive-required failure reasons and respects preemption in manual Reconnect All', async () => {
+    const { registry, service, attempts, next } = fixture([record(1), record(2), record(3)], () => false)
+    // Mark target 2 as sign-in-required via a failed connect attempt.
+    registry.markLostBefore(1)
+    const op = registry.beginConnect(id(2), 1, id(200))!
+    registry.failConnect(op, 'sign-in-required')
+
+    expect(service.reconnectAll(1)).toBe(2)
+    expect(attempts.map(attempt => attempt.target.id)).toEqual([id(1), id(3)])
+
+    // Foreground manual connect preempts bulk pass and resumes remaining target in order.
+    const manual = service.beginManual()
+    expect(attempts.every(attempt => attempt.request.signal.aborted)).toBe(true)
+    attempts[0].resolve({ interrupted: true })
+    attempts[1].resolve({})
+    manual.dispose()
+    await next(1, 2)
+    expect(attempts.at(-1)!.target.id).toBe(id(1))
+    attempts.at(-1)!.resolve({})
+    await service.whenIdle()
+    service.dispose()
+  })
 })

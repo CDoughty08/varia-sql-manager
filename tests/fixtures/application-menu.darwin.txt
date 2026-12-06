@@ -12,6 +12,7 @@
   {"id":"connection.connect","label":"Connect to Server…","registerAccelerator":false,"type":"normal","click":[["command","connection.connect"]]}
   {"id":"connection.disconnect","label":"Disconnect from Server…","registerAccelerator":false,"type":"normal","click":[["command","connection.disconnect"]]}
   {"id":"connection.reconnect","label":"Reconnect…","registerAccelerator":false,"type":"normal","click":[["command","connection.reconnect"]]}
+  {"id":"connection.reconnectAll","label":"Reconnect All","registerAccelerator":false,"type":"normal","click":[["command","connection.reconnectAll"]]}
   {"type":"separator"}
   {"accelerator":"Cmd+N","id":"file.new","label":"New Query","registerAccelerator":false,"type":"normal","click":[["command","file.new"]]}
   {"accelerator":"Cmd+O","id":"file.open","label":"Open…","registerAccelerator":false,"type":"normal","click":[["command","file.open"]]}
