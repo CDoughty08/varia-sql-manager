@@ -187,7 +187,8 @@ internal sealed class AnalyzePortabilityHandler(SsisStudioWorkspaceState state) 
         SsisStudioLimits.RequireBounded(dto.Kind, "targetCapabilities.kind", 64);
         if (!dto.Kind.Equals("localCrossPlatform", StringComparison.OrdinalIgnoreCase)
             && !dto.Kind.Equals("localWindows", StringComparison.OrdinalIgnoreCase)
-            && !dto.Kind.Equals("remoteWindows", StringComparison.OrdinalIgnoreCase))
+            && !dto.Kind.Equals("remoteWindows", StringComparison.OrdinalIgnoreCase)
+            && !dto.Kind.Equals("hybridSplit", StringComparison.OrdinalIgnoreCase))
         {
             throw new RequestException("INVALID_PARAMS", $"Unsupported targetCapabilities.kind '{dto.Kind}'.");
         }

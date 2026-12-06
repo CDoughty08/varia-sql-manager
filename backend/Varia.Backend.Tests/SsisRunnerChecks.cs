@@ -233,6 +233,68 @@ static class SsisRunnerChecks
         check(sawResumedEvent, "Resumed run emits execution.resumed");
         check(resumedRunReply.Value.GetProperty("result").GetProperty("ok").GetBoolean(), "Resumed run completes with ok=true");
 
+        // 9b. PR 8F-1 Hybrid Split Protocol v2 round-trip: hybridMode -> execution.hybridLeafRequest -> ssisHost.exec.hybridLeafComplete
+        WriteRequest(clientToServer, 910, "ssisHost.exec.run", new
+        {
+            trusted = true,
+            runId = "run-hybrid-rpc",
+            kind = "package",
+            scope = "package",
+            packageXmlBase64 = Convert.ToBase64String(sampleBytes),
+            targetBand = "17.0",
+            hybridMode = new
+            {
+                remoteHostLabel = "WIN-ETL-01",
+                remoteTargetNodeIds = new[] { "{22222222-2222-2222-2222-222222222222}" },
+            },
+        });
+        JsonElement? hybridLeafReq = null;
+        JsonElement? hybridLeafAck = null;
+        JsonElement? hybridRunReply = null;
+        while (hybridRunReply is null)
+        {
+            var f = reader.Read() ?? throw new InvalidOperationException("Unexpected EOF waiting for hybrid RPC run");
+            if (f.Header.Kind == FrameKind.Event)
+            {
+                var ev = JsonBridge.ParseControl(f.Body);
+                if (ev.GetProperty("type").GetString() == "execution.hybridLeafRequest")
+                {
+                    hybridLeafReq = ev;
+                    var proxyCallId = ev.GetProperty("proxyCallId").GetString()!;
+                    WriteRequest(clientToServer, 911, "ssisHost.exec.hybridLeafComplete", new
+                    {
+                        runId = "run-hybrid-rpc",
+                        proxyCallId,
+                        ok = true,
+                        cancelled = false,
+                        hostOrigin = "Remote: WIN-ETL-01",
+                        durationMs = 24,
+                        rowsProcessed = 500,
+                        variableMutations = new Dictionary<string, object>
+                        {
+                            ["User::Counter"] = new { dataType = "Int32", value = 99 },
+                        },
+                    });
+                }
+            }
+            else if (f.Header.Kind == FrameKind.Response)
+            {
+                var body = JsonBridge.ParseControl(f.Body);
+                if (f.Header.Id == 911) hybridLeafAck = body;
+                else if (f.Header.Id == 910) hybridRunReply = body;
+            }
+        }
+        check(hybridLeafReq.HasValue && hybridLeafReq.Value.GetProperty("executableId").GetString() == "{22222222-2222-2222-2222-222222222222}",
+            "Runner --rpc hybridMode emits execution.hybridLeafRequest for targeted leaf");
+        check(hybridLeafAck.HasValue && hybridLeafAck.Value.GetProperty("result").GetProperty("completed").GetBoolean(),
+            "Runner --rpc ssisHost.exec.hybridLeafComplete completes pending leaf proxy");
+        var hybridRunOut = hybridRunReply.Value.GetProperty("result");
+        var hybridSpans = hybridRunOut.GetProperty("spans").EnumerateArray().ToList();
+        check(hybridRunOut.GetProperty("ok").GetBoolean()
+            && hybridSpans.Any(s => s.TryGetProperty("hostOrigin", out var ho) && ho.GetString() == "Local .NET")
+            && hybridSpans.Any(s => s.TryGetProperty("hostOrigin", out var ho) && ho.GetString() == "Remote: WIN-ETL-01"),
+            "Runner --rpc hybrid run succeeds with both Local .NET and Remote: WIN-ETL-01 tagged spans");
+
         // 10. Pause-at-Start + Stop
         WriteRequest(clientToServer, 12, "ssisHost.exec.run", new
         {

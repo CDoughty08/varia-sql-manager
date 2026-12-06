@@ -4,7 +4,8 @@ import type {
   SsisHostMethods,
   SsisHostProbeResult,
   SsisHostState,
-  SsisHostTargetBand
+  SsisHostTargetBand,
+  SsisVariableOverrideValue
 } from '../../shared/ssis-host/methods'
 import {
   SSIS_TARGET_LOCAL_CP_ID,
@@ -163,6 +164,44 @@ export class LocalCrossPlatformExecutionProvider implements ISsisExecutionProvid
     options?: SsisHostRequestOptions
   ): Promise<SsisHostMethods['ssisHost.exec.viewerControl']['result']> {
     return this.supervisor.controlDataViewer(params, options)
+  }
+
+  /** Delivers a completed remote Windows leaf result back to an active hybrid run inside `Varia.Ssis.Runner`. */
+  async completeHybridLeaf(
+    params: {
+      readonly runId: string
+      readonly proxyCallId: string
+      readonly ok: boolean
+      readonly cancelled?: boolean
+      readonly hostOrigin: string
+      readonly durationMs?: number
+      readonly errorMessage?: string
+      readonly errorCode?: number
+      readonly rowsProcessed?: number
+      readonly variableMutations?: Readonly<Record<string, SsisVariableOverrideValue>>
+    },
+    options?: { readonly generation?: number }
+  ): Promise<{ readonly runId: string; readonly proxyCallId: string; readonly completed: boolean; readonly found: boolean }> {
+    const conn = this.supervisor.current
+    if (!conn || conn.lost || (options?.generation !== undefined && conn.generation !== options.generation)) {
+      return { runId: params.runId, proxyCallId: params.proxyCallId, completed: false, found: false }
+    }
+    await conn.ready
+    if (!conn.isMethodSupported('ssisHost.exec.hybridLeafComplete')) {
+      return { runId: params.runId, proxyCallId: params.proxyCallId, completed: false, found: false }
+    }
+    const sent = conn.sendRunnerCallback('ssisHost.exec.hybridLeafComplete', params, {
+      deadlineMs: 10_000,
+      backstopMs: 15_000,
+      sensitive: true
+    })
+    const raw = await sent.done as { runId?: string; proxyCallId?: string; completed?: boolean; found?: boolean }
+    return {
+      runId: raw?.runId ?? params.runId,
+      proxyCallId: raw?.proxyCallId ?? params.proxyCallId,
+      completed: raw?.completed === true,
+      found: raw?.found === true
+    }
   }
 
   validatePackage(

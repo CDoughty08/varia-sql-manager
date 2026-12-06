@@ -7311,6 +7311,11 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-exec-group-pill.is-iter { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); }
 .ssis-exec-group-pill.is-err { background: var(--varia-statusPill-criticalBackground); color: var(--varia-statusPill-criticalForeground); }
 .ssis-exec-group-pill.is-warn { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
+.ssis-exec-group-pill.is-host-remote { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); font-weight: 600; }
+.ssis-exec-group-pill.is-host-local { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); font-weight: 500; }
+.ssis-exec-log-origin { display: inline-flex; align-items: center; margin-right: 6px; padding: 0 5px; height: 16px; border-radius: var(--varia-radius-pill); font-family: var(--varia-font-mono); font-size: var(--varia-size-xs); font-weight: 600; vertical-align: middle; }
+.ssis-exec-log-origin.is-remote { background: var(--varia-statusPill-warningBackground); color: var(--varia-statusPill-warningForeground); }
+.ssis-exec-log-origin.is-local { background: var(--varia-statusPill-infoBackground); color: var(--varia-statusPill-infoForeground); font-weight: 500; }
 .ssis-exec-jump-btn { flex: none; height: 20px; width: 22px; padding: 0; color: var(--varia-descriptionForeground); }
 .ssis-exec-jump-btn:hover { color: var(--varia-foreground); }
 .ssis-exec-group-entries { display: flex; flex-direction: column; border-top: 1px solid var(--varia-panel-border); background: var(--varia-editor-background); }
@@ -10080,6 +10085,10 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   box-sizing: border-box;
   overflow: hidden;
 }
+.ssis-gantt-dock.is-hybrid .ssis-gantt-label-col {
+  flex: 0 0 340px;
+  max-width: 380px;
+}
 .ssis-gantt-track-col {
   position: relative;
   flex: 1 1 0;
@@ -10202,6 +10211,26 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
   font-family: var(--varia-font-mono);
   font-size: var(--varia-size-xs);
   font-weight: 600;
+}
+.ssis-gantt-origin-pill {
+  flex: none;
+  padding: 0 6px;
+  height: 16px;
+  line-height: 16px;
+  border-radius: var(--varia-radius-pill);
+  font-family: var(--varia-font-mono);
+  font-size: var(--varia-size-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ssis-gantt-origin-pill.is-remote {
+  background: var(--varia-statusPill-warningBackground);
+  color: var(--varia-statusPill-warningForeground);
+}
+.ssis-gantt-origin-pill.is-local {
+  background: var(--varia-statusPill-infoBackground);
+  color: var(--varia-statusPill-infoForeground);
+  font-weight: 500;
 }
 .ssis-gantt-gridlines {
   position: absolute;
@@ -10474,6 +10503,9 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-port-target-btn:hover {
   background: var(--varia-toolbar-hoverBackground);
 }
+.ssis-port-target-btn.is-hybrid {
+  color: var(--varia-statusPill-runningForeground);
+}
 .ssis-port-target-prefix {
   color: var(--varia-descriptionForeground);
   font-weight: 500;
@@ -10613,6 +10645,10 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-port-target-state.is-preview {
   background: var(--varia-statusPill-warningBackground);
   color: var(--varia-statusPill-warningForeground);
+}
+.ssis-port-target-state.is-hybrid {
+  background: var(--varia-statusPill-infoBackground);
+  color: var(--varia-statusPill-infoForeground);
 }
 .ssis-port-target-option-meta {
   display: flex;

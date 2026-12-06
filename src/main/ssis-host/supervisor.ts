@@ -8,6 +8,7 @@ import {
   ssisExtensionPropertyEditorKinds,
   ssisHostDeadlineFor,
   ssisHostDpapiLimits,
+  ssisHostHybridLimits,
   ssisHostStageLimits,
   ssisHostTargetBands,
   type SsisHostMethod,
@@ -16,6 +17,7 @@ import {
   type SsisHostState,
   type SsisHostTargetBand
 } from '../../shared/ssis-host/methods'
+import { boundedRecord } from '../../shared/zod-bounds'
 import { ssisExtensionIconDataUrlSchema } from '../../shared/ssis-studio/extensions'
 import { ssisExecutionLimits, ssisExecutionSpanSchema, ssisNodePerfStatSchema } from '../../shared/ssis-studio/execution'
 import { systemClock, type Clock } from '../backend/connection'
@@ -163,6 +165,15 @@ const metadataRefreshResultSchema = z.object({
   code: z.string().max(64).optional()
 }).strict()
 
+const variableMutationValueSchema = z.object({
+  dataType: z.string().min(1).max(ssisHostHybridLimits.maxOverrideDataTypeChars),
+  value: z.union([
+    z.string().max(ssisHostHybridLimits.maxOverrideValueChars),
+    z.number().finite(),
+    z.boolean()
+  ]).nullable().optional()
+}).strict()
+
 export const execRunResultSchema = z.object({
   ok: z.boolean(),
   status: z.enum(['succeeded', 'failed', 'cancelled', 'unsupported']),
@@ -178,7 +189,8 @@ export const execRunResultSchema = z.object({
   spans: z.array(ssisExecutionSpanSchema).max(ssisExecutionLimits.maxSpans).optional(),
   nodeStats: z.array(ssisNodePerfStatSchema).max(ssisExecutionLimits.maxNodeStats).optional(),
   spansTruncated: z.boolean().optional(),
-  totalSpanCount: z.number().int().min(0).optional()
+  totalSpanCount: z.number().int().min(0).optional(),
+  variableMutations: boundedRecord(z.record(z.string().min(1).max(ssisHostHybridLimits.maxOverrideNameChars), variableMutationValueSchema), ssisHostHybridLimits.maxReturnedVariableMutations, `variableMutations cannot exceed ${ssisHostHybridLimits.maxReturnedVariableMutations} entries.`).optional()
 }).strict()
 
 const execResumeResultSchema = z.object({

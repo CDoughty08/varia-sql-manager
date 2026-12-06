@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Varia.Ssis.Engine.ControlFlow;
 using Varia.Ssis.Engine.DataFlow;
 
 namespace Varia.Ssis.Runner;
@@ -11,6 +12,7 @@ public sealed class RunnerExecutionSession : IDisposable
 {
     private readonly CancellationTokenSource _stopCts;
     private readonly TaskCompletionSource<bool> _resumeTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly ConcurrentDictionary<string, TaskCompletionSource<HybridRemoteTaskResult>> _pendingHybridCalls = new(StringComparer.Ordinal);
     private readonly object _gate = new();
     private int _paused;
     private int _resumed;
@@ -59,6 +61,31 @@ public sealed class RunnerExecutionSession : IDisposable
         }
     }
 
+    public async Task<HybridRemoteTaskResult> AwaitHybridLeafAsync(string proxyCallId, CancellationToken cancellationToken)
+    {
+        var tcs = new TaskCompletionSource<HybridRemoteTaskResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!_pendingHybridCalls.TryAdd(proxyCallId, tcs))
+            throw new InvalidOperationException($"Duplicate hybrid proxyCallId '{proxyCallId}'.");
+
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(_stopCts.Token, cancellationToken);
+        using var reg = linked.Token.Register(() => tcs.TrySetCanceled(linked.Token));
+        try
+        {
+            return await tcs.Task.ConfigureAwait(false);
+        }
+        finally
+        {
+            _pendingHybridCalls.TryRemove(proxyCallId, out _);
+        }
+    }
+
+    public bool CompleteHybridLeaf(string proxyCallId, HybridRemoteTaskResult result)
+    {
+        if (!_pendingHybridCalls.TryRemove(proxyCallId, out var tcs))
+            return false;
+        return tcs.TrySetResult(result);
+    }
+
     public bool Cancel()
     {
         lock (_gate)
@@ -72,6 +99,10 @@ public sealed class RunnerExecutionSession : IDisposable
                 catch (ObjectDisposedException) { }
             }
             _resumeTcs.TrySetResult(false);
+            foreach (var kv in _pendingHybridCalls)
+            {
+                kv.Value.TrySetCanceled();
+            }
             return !already;
         }
     }
@@ -84,6 +115,11 @@ public sealed class RunnerExecutionSession : IDisposable
             _disposed = true;
             try { _stopCts.Cancel(); } catch { }
             _resumeTcs.TrySetResult(false);
+            foreach (var kv in _pendingHybridCalls)
+            {
+                kv.Value.TrySetCanceled();
+            }
+            _pendingHybridCalls.Clear();
             DataViewerController.Dispose();
             _stopCts.Dispose();
         }
@@ -150,6 +186,13 @@ public sealed class RunnerExecutionRegistry : IDisposable
         if (!_sessions.TryGetValue(runId, out var session))
             return (false, false, "not_found");
         return session.DataViewerController.Control(viewerId, action);
+    }
+
+    public (bool Completed, bool Found) CompleteHybridLeaf(string runId, string proxyCallId, HybridRemoteTaskResult result)
+    {
+        if (!_sessions.TryGetValue(runId, out var session))
+            return (false, false);
+        return (session.CompleteHybridLeaf(proxyCallId, result), true);
     }
 
     public void CancelAll()

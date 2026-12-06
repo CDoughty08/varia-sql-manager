@@ -2,9 +2,11 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Varia.SsisHost.Execution;
@@ -28,6 +30,32 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
     public const int MaxIdChars = 1024;
     public const int MaxPasswordChars = 1024;
     public const int MaxSelectedExecutables = 512;
+    public const int MaxVariableOverrides = 256;
+    public const int MaxParameterOverrides = 256;
+    public const int MaxOverrideNameChars = 128;
+    public const int MaxOverrideDataTypeChars = 64;
+    public const int MaxOverrideValueChars = 65_536;
+    public const int MaxReturnedVariableMutations = 256;
+
+    private static readonly Regex SensitiveVariableNameRegex = new(
+        @"(?i)(password|passwd|(?<![a-z])pwd(?![a-z])|secret|token|key|connection\s*string|connstr|credential|bearer)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex SensitiveInlineValueRegex = new(
+        @"(?i)(?:^|;)\s*(?:Password|Pwd|AccountKey|SharedAccessKey|ClientSecret|Client\s*Secret|Access\s*Token)\s*=",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private sealed class VariableOverrideSpec
+    {
+        public VariableOverrideSpec(string dataType, object? value)
+        {
+            DataType = dataType;
+            Value = value;
+        }
+
+        public string DataType { get; }
+        public object? Value { get; }
+    }
 
     private static readonly int MaxInlineBase64Chars = ((MaxInlineXmlBytes + 2) / 3) * 4 + 4;
 
@@ -74,7 +102,9 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
             "targetExecutableId",
             "selectedExecutableIds",
             "pauseAtStart",
-            "dataViewers");
+            "dataViewers",
+            "variableOverrides",
+            "parameterOverrides");
         context.Token.ThrowIfCancellationRequested();
 
         // Defense-in-depth Workspace Trust check inside Varia.SsisHost.
@@ -105,6 +135,8 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         var targetExecutableId = ParamValidation.OptionalString(parameters, "targetExecutableId", 1, MaxIdChars)?.Trim();
         var selectedExecutableIds = ParseStringList(parameters, "selectedExecutableIds", MaxSelectedExecutables, MaxIdChars);
         var dataViewers = ParseDataViewers(parameters);
+        var variableOverrides = ParseOverrides(parameters, "variableOverrides", MaxVariableOverrides, allowParameterPrefixes: false);
+        var parameterOverrides = ParseOverrides(parameters, "parameterOverrides", MaxParameterOverrides, allowParameterPrefixes: true);
         var pauseAtStart = parameters.TryGetValue("pauseAtStart", out var pauseObj) && pauseObj is bool p && p;
 
         if (parameters.TryGetValue("pauseAtStart", out var rawPause) && rawPause is not null && rawPause is not bool)
@@ -131,7 +163,11 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         string? effectiveXml = null;
         IReadOnlyList<string> skippedIds = Array.Empty<string>();
         IReadOnlyList<InjectedTapRecord> injectedTaps = Array.Empty<InjectedTapRecord>();
-        var secrets = string.IsNullOrEmpty(packagePassword) ? Array.Empty<string>() : new[] { packagePassword! };
+        var secretList = new List<string>();
+        if (!string.IsNullOrEmpty(packagePassword)) secretList.Add(packagePassword!);
+        CollectSensitiveOverrideSecrets(variableOverrides, secretList);
+        CollectSensitiveOverrideSecrets(parameterOverrides, secretList);
+        var secrets = secretList.Count == 0 ? Array.Empty<string>() : secretList.ToArray();
 
         using var batcher = new ExecutionEventBatcher(
             runId,
@@ -395,6 +431,8 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 packagePassword,
                 targetExecutableId,
                 selectedExecutableIds,
+                variableOverrides,
+                parameterOverrides,
                 eventsProxy,
                 errorCapture,
                 secrets,
@@ -421,7 +459,8 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 skippedIds: skippedIds,
                 message: ConnectionTestHandler.ScrubDiagnostics(execResult.Message, secrets),
                 code: execResult.Code,
-                perf: bridge.GetPerformanceOutcome());
+                perf: bridge.GetPerformanceOutcome(),
+                variableMutations: execResult.VariableMutations);
         }
         finally
         {
@@ -477,7 +516,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         }
     }
 
-    private (string Status, string Message, string? Code) ExecuteInMemory(
+    private (string Status, string Message, string? Code, Dictionary<string, object?>? VariableMutations) ExecuteInMemory(
         Assembly managedDts,
         string kind,
         string scope,
@@ -488,6 +527,8 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         string? packagePassword,
         string? targetExecutableId,
         IReadOnlyList<string> selectedExecutableIds,
+        IReadOnlyDictionary<string, VariableOverrideSpec> variableOverrides,
+        IReadOnlyDictionary<string, VariableOverrideSpec> parameterOverrides,
         object? eventsProxy,
         ErrorCapturingEventsBridge errorCapture,
         IReadOnlyList<string> secrets,
@@ -505,10 +546,10 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
             {
                 loadedProject = OpenProjectInMemory(managedDts, rawBytes, rawLength, packagePassword, eventsProxy);
                 if (loadedProject is null)
-                    return ("failed", "Project.OpenProject(MemoryStream) returned null.", "SSIS_RUNTIME_ERROR");
+                    return ("failed", "Project.OpenProject(MemoryStream) returned null.", "SSIS_RUNTIME_ERROR", null);
                 loadedPackage = ResolvePackageFromProject(loadedProject, packageEntryName!, eventsProxy);
                 if (loadedPackage is null)
-                    return ("failed", $"Package '{packageEntryName}' was not found inside the staged project stream.", "NOT_FOUND");
+                    return ("failed", $"Package '{packageEntryName}' was not found inside the staged project stream.", "NOT_FOUND", null);
                 if (scope == "subset")
                 {
                     var (_, runtimeSkipped) = SubsetPackageMutator.ApplyToRuntimePackage(loadedPackage, selectedExecutableIds);
@@ -522,45 +563,51 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 var appType = runtimeLoader.ResolveRequiredType(managedDts, "Microsoft.SqlServer.Dts.Runtime.Application");
                 var app = Activator.CreateInstance(appType);
                 if (app is null)
-                    return ("failed", "Could not instantiate ManagedDTS Application.", "SSIS_RUNTIME_ERROR");
+                    return ("failed", "Could not instantiate ManagedDTS Application.", "SSIS_RUNTIME_ERROR", null);
                 loadedPackage = ManagedDtsPackageLoader.TryLoadFromXml(managedDts, app, effectiveXml!, packagePassword, eventsProxy);
                 if (loadedPackage is null)
-                    return ("failed", "ManagedDTS could not load package XML in memory.", "SSIS_RUNTIME_ERROR");
+                    return ("failed", "ManagedDTS could not load package XML in memory.", "SSIS_RUNTIME_ERROR", null);
             }
 
             // H3: Post-load / post-decrypt runtime package inspection (catches encrypted packages!).
             RemoteHostPolicyGuard.ValidateLoadedManagedDtsPackage(loadedPackage, effectivePolicy);
 
             if (session.IsCancelled)
-                return ("cancelled", "Local SSIS execution was cancelled before start.", null);
+                return ("cancelled", "Local SSIS execution was cancelled before start.", null, null);
+
+            if (parameterOverrides.Count > 0)
+                ApplyParameterOverrides(loadedProject, loadedPackage, parameterOverrides);
+            if (variableOverrides.Count > 0)
+                ApplyVariableOverrides(loadedPackage, variableOverrides);
 
             object targetExecutable = loadedPackage;
             if (scope == "container")
             {
                 var found = FindExecutableRecursive(loadedPackage, targetExecutableId!);
                 if (found is null)
-                    return ("failed", $"Executable '{targetExecutableId}' was not found in the loaded package.", "NOT_FOUND");
+                    return ("failed", $"Executable '{targetExecutableId}' was not found in the loaded package.", "NOT_FOUND", null);
                 targetExecutable = found;
             }
 
             var dtsResult = InvokeExecute(targetExecutable, loadedPackage, eventsProxy);
             if (session.IsCancelled)
-                return ("cancelled", "Local SSIS execution was cancelled.", null);
+                return ("cancelled", "Local SSIS execution was cancelled.", null, null);
 
+            var variableMutations = CaptureNonSensitiveVariableMutations(loadedPackage);
             var outcome = InterpretDtsExecResult(dtsResult);
             return outcome switch
             {
-                "succeeded" => ("succeeded", "Local SSIS execution succeeded.", null),
-                "cancelled" => ("cancelled", "Local SSIS execution was cancelled.", null),
-                _ => ("failed", "Local SSIS execution failed. Review errors in Build & Execution Output.", "EXECUTION_FAILED")
+                "succeeded" => ("succeeded", "Local SSIS execution succeeded.", null, variableMutations),
+                "cancelled" => ("cancelled", "Local SSIS execution was cancelled.", null, null),
+                _ => ("failed", "Local SSIS execution failed. Review errors in Build & Execution Output.", "EXECUTION_FAILED", variableMutations)
             };
         }
         catch (TargetInvocationException tie)
         {
             var inner = tie.InnerException ?? tie;
             if (inner is OperationCanceledException || session.IsCancelled)
-                return ("cancelled", "Local SSIS execution was cancelled.", null);
-            return ("failed", DtsLoadErrorFormatter.FormatLoadFailureSummary(inner, errorCapture.Snapshot(), secrets), "EXECUTION_FAILED");
+                return ("cancelled", "Local SSIS execution was cancelled.", null, null);
+            return ("failed", DtsLoadErrorFormatter.FormatLoadFailureSummary(inner, errorCapture.Snapshot(), secrets), "EXECUTION_FAILED", null);
         }
         catch (RequestException)
         {
@@ -568,11 +615,11 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         }
         catch (OperationCanceledException)
         {
-            return ("cancelled", "Local SSIS execution was cancelled.", null);
+            return ("cancelled", "Local SSIS execution was cancelled.", null, null);
         }
         catch (Exception ex)
         {
-            return ("failed", DtsLoadErrorFormatter.FormatLoadFailureSummary(ex, errorCapture.Snapshot(), secrets), "EXECUTION_FAILED");
+            return ("failed", DtsLoadErrorFormatter.FormatLoadFailureSummary(ex, errorCapture.Snapshot(), secrets), "EXECUTION_FAILED", null);
         }
         finally
         {
@@ -934,7 +981,8 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         IReadOnlyList<string> skippedIds,
         string message,
         string? code = null,
-        ExecutionPerfOutcome? perf = null)
+        ExecutionPerfOutcome? perf = null,
+        Dictionary<string, object?>? variableMutations = null)
     {
         var skipped = new List<object?>(skippedIds.Count);
         for (var i = 0; i < skippedIds.Count; i++) skipped.Add(skippedIds[i]);
@@ -966,7 +1014,433 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         };
         if (scriptProxyPid.HasValue) dict["scriptProxyPid"] = (long)scriptProxyPid.Value;
         if (!string.IsNullOrEmpty(code)) dict["code"] = code;
+        if (variableMutations is not null && variableMutations.Count > 0)
+            dict["variableMutations"] = variableMutations;
         return dict;
+    }
+
+    internal static bool IsSensitiveVariableName(string? name) =>
+        !string.IsNullOrWhiteSpace(name) && SensitiveVariableNameRegex.IsMatch(name!);
+
+    private static IReadOnlyDictionary<string, VariableOverrideSpec> ParseOverrides(
+        IReadOnlyDictionary<string, object?> parameters,
+        string key,
+        int maxCount,
+        bool allowParameterPrefixes)
+    {
+        if (!parameters.TryGetValue(key, out var raw) || raw is null)
+            return new Dictionary<string, VariableOverrideSpec>(StringComparer.OrdinalIgnoreCase);
+        if (raw is not IReadOnlyDictionary<string, object?> map)
+            throw new RequestException("INVALID_PARAMS", $"Parameter '{key}' must be an object.");
+        if (map.Count > maxCount)
+            throw new RequestException("INVALID_PARAMS", $"Parameter '{key}' exceeds the maximum of {maxCount} entries.");
+
+        var result = new Dictionary<string, VariableOverrideSpec>(map.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in map)
+        {
+            var rawName = kv.Key?.Trim() ?? string.Empty;
+            if (rawName.Length == 0 || rawName.Length > MaxOverrideNameChars)
+                throw new RequestException("INVALID_PARAMS", $"Override name in '{key}' must be between 1 and {MaxOverrideNameChars} characters.");
+
+            var (ns, localName) = SplitQualifiedName(rawName);
+            if (localName.Length == 0)
+                throw new RequestException("INVALID_PARAMS", $"Override name '{rawName}' in '{key}' is invalid.");
+            if (string.Equals(ns, "System", StringComparison.OrdinalIgnoreCase))
+                throw new RequestException("INVALID_PARAMS", $"Overriding System:: variable '{rawName}' is not permitted.");
+            if (!allowParameterPrefixes
+                && (string.Equals(ns, "$Project", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(ns, "$Package", StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new RequestException("INVALID_PARAMS", $"Parameter '{rawName}' must be supplied in 'parameterOverrides', not 'variableOverrides'.");
+            }
+
+            if (kv.Value is not IReadOnlyDictionary<string, object?> entryMap)
+                throw new RequestException("INVALID_PARAMS", $"Override '{rawName}' in '{key}' must be an object with 'dataType' and optional 'value'.");
+
+            ParamValidation.EnsureOnlyKeys(entryMap, "dataType", "value");
+            var dataType = ParamValidation.RequireString(entryMap, "dataType", 1, MaxOverrideDataTypeChars).Trim();
+            object? value = null;
+            if (entryMap.TryGetValue("value", out var rawVal) && rawVal is not null)
+            {
+                if (rawVal is string strVal)
+                {
+                    if (strVal.Length > MaxOverrideValueChars)
+                        throw new RequestException("TOO_LARGE", $"Override '{rawName}' exceeds the {MaxOverrideValueChars}-character string limit.");
+                    value = strVal;
+                }
+                else if (rawVal is bool or long or int or double)
+                {
+                    if (rawVal is double d && (double.IsNaN(d) || double.IsInfinity(d)))
+                        throw new RequestException("INVALID_PARAMS", $"Override '{rawName}' contains a non-finite floating-point value.");
+                    value = rawVal;
+                }
+                else
+                {
+                    throw new RequestException("INVALID_PARAMS", $"Override '{rawName}' value must be a scalar (string, number, boolean, or null).");
+                }
+            }
+
+            result[rawName] = new VariableOverrideSpec(dataType, value);
+        }
+
+        return result;
+    }
+
+    private static void CollectSensitiveOverrideSecrets(
+        IReadOnlyDictionary<string, VariableOverrideSpec> overrides,
+        List<string> secrets)
+    {
+        foreach (var kv in overrides)
+        {
+            if (kv.Value.Value is string s && s.Length >= 3
+                && (IsSensitiveVariableName(kv.Key) || SensitiveInlineValueRegex.IsMatch(s)))
+            {
+                secrets.Add(s);
+            }
+        }
+    }
+
+    private static (string Namespace, string Name) SplitQualifiedName(string raw)
+    {
+        var trimmed = raw.Trim();
+        if (trimmed.StartsWith("@[", StringComparison.Ordinal) && trimmed.EndsWith("]", StringComparison.Ordinal) && trimmed.Length > 3)
+            trimmed = trimmed.Substring(2, trimmed.Length - 3).Trim();
+        var sep = trimmed.IndexOf("::", StringComparison.Ordinal);
+        if (sep >= 0)
+            return (trimmed.Substring(0, sep).Trim(), trimmed.Substring(sep + 2).Trim());
+        return (string.Empty, trimmed);
+    }
+
+    private static void ApplyParameterOverrides(
+        object? loadedProject,
+        object loadedPackage,
+        IReadOnlyDictionary<string, VariableOverrideSpec> overrides)
+    {
+        foreach (var kv in overrides)
+        {
+            var (ns, name) = SplitQualifiedName(kv.Key);
+            if (string.Equals(ns, "$Project", StringComparison.OrdinalIgnoreCase))
+            {
+                if (loadedProject is not null)
+                    TrySetParameterInContainer(loadedProject, name, kv.Value);
+            }
+            else if (string.Equals(ns, "$Package", StringComparison.OrdinalIgnoreCase))
+            {
+                TrySetParameterInContainer(loadedPackage, name, kv.Value);
+            }
+            else
+            {
+                if (!TrySetParameterInContainer(loadedPackage, name, kv.Value) && loadedProject is not null)
+                    TrySetParameterInContainer(loadedProject, name, kv.Value);
+            }
+        }
+    }
+
+    private static bool TrySetParameterInContainer(object container, string name, VariableOverrideSpec spec)
+    {
+        var paramsObj = container.GetType().GetProperty("Parameters", BindingFlags.Public | BindingFlags.Instance)?.GetValue(container);
+        if (paramsObj is not IEnumerable enumerable) return false;
+        foreach (var item in enumerable)
+        {
+            if (item is null) continue;
+            var itemType = item.GetType();
+            var paramName = itemType.GetProperty("Name", BindingFlags.Public | BindingFlags.Instance)?.GetValue(item)?.ToString();
+            if (!string.Equals(paramName, name, StringComparison.OrdinalIgnoreCase)) continue;
+            var valueProp = itemType.GetProperty("Value", BindingFlags.Public | BindingFlags.Instance);
+            if (valueProp is null || !valueProp.CanWrite) return false;
+            var targetTypeCode = ReadTypeCode(itemType, item);
+            var converted = ConvertOverrideValue(spec.DataType, spec.Value, targetTypeCode, valueProp.GetValue(item)?.GetType());
+            valueProp.SetValue(item, converted);
+            return true;
+        }
+        return false;
+    }
+
+    private static void ApplyVariableOverrides(
+        object loadedPackage,
+        IReadOnlyDictionary<string, VariableOverrideSpec> overrides)
+    {
+        var varsObj = loadedPackage.GetType().GetProperty("Variables", BindingFlags.Public | BindingFlags.Instance)?.GetValue(loadedPackage);
+        if (varsObj is not IEnumerable enumerable) return;
+
+        foreach (var variable in enumerable)
+        {
+            if (variable is null) continue;
+            var vType = variable.GetType();
+            var ns = vType.GetProperty("Namespace", BindingFlags.Public | BindingFlags.Instance)?.GetValue(variable)?.ToString() ?? string.Empty;
+            var name = vType.GetProperty("Name", BindingFlags.Public | BindingFlags.Instance)?.GetValue(variable)?.ToString() ?? string.Empty;
+            if (string.IsNullOrEmpty(name)) continue;
+
+            // Never override System:: variables, read-only variables, or expression-evaluated variables.
+            var isSystem = string.Equals(ns, "System", StringComparison.OrdinalIgnoreCase)
+                || ReadBoolProperty(vType, variable, "SystemVariable");
+            if (isSystem) continue;
+            if (ReadBoolProperty(vType, variable, "ReadOnly")) continue;
+            if (ReadBoolProperty(vType, variable, "EvaluateAsExpression")) continue;
+
+            var qualified = string.IsNullOrEmpty(ns) ? name : $"{ns}::{name}";
+            VariableOverrideSpec? spec = null;
+            if (!overrides.TryGetValue(qualified, out spec)
+                && (string.IsNullOrEmpty(ns) || string.Equals(ns, "User", StringComparison.OrdinalIgnoreCase)))
+            {
+                overrides.TryGetValue(name, out spec);
+            }
+            if (spec is null) continue;
+
+            var valueProp = vType.GetProperty("Value", BindingFlags.Public | BindingFlags.Instance);
+            if (valueProp is null || !valueProp.CanWrite) continue;
+
+            var targetTypeCode = ReadTypeCode(vType, variable);
+            var converted = ConvertOverrideValue(spec.DataType, spec.Value, targetTypeCode, valueProp.GetValue(variable)?.GetType());
+            valueProp.SetValue(variable, converted);
+        }
+    }
+
+    /// <summary>
+    /// Captures post-run non-sensitive ReadWrite User::* scalar variables.
+    /// UNCONDITIONALLY excludes sensitive variables (v.Sensitive == true OR sensitive name patterns
+    /// such as Password/Secret/Token/Key/ConnectionString OR inline credential values) so
+    /// ssisHost.exec.run keeps IsSensitiveResponse => false safely.
+    /// </summary>
+    private static Dictionary<string, object?>? CaptureNonSensitiveVariableMutations(object loadedPackage)
+    {
+        var varsObj = loadedPackage.GetType().GetProperty("Variables", BindingFlags.Public | BindingFlags.Instance)?.GetValue(loadedPackage);
+        if (varsObj is not IEnumerable enumerable) return null;
+
+        var mutations = new Dictionary<string, object?>(StringComparer.Ordinal);
+        foreach (var variable in enumerable)
+        {
+            if (mutations.Count >= MaxReturnedVariableMutations) break;
+            if (variable is null) continue;
+
+            var vType = variable.GetType();
+            var ns = vType.GetProperty("Namespace", BindingFlags.Public | BindingFlags.Instance)?.GetValue(variable)?.ToString() ?? string.Empty;
+            var name = vType.GetProperty("Name", BindingFlags.Public | BindingFlags.Instance)?.GetValue(variable)?.ToString() ?? string.Empty;
+            if (string.IsNullOrEmpty(name)) continue;
+
+            // Only ReadWrite User::* variables (never System::*, never ReadOnly, never EvaluateAsExpression).
+            if (!string.Equals(ns, "User", StringComparison.OrdinalIgnoreCase)) continue;
+            if (ReadBoolProperty(vType, variable, "SystemVariable")) continue;
+            if (ReadBoolProperty(vType, variable, "ReadOnly")) continue;
+            if (ReadBoolProperty(vType, variable, "EvaluateAsExpression")) continue;
+
+            // UNCONDITIONAL sensitive exclusion (flag AND name pattern).
+            if (ReadBoolProperty(vType, variable, "Sensitive")) continue;
+            if (IsSensitiveVariableName(name)) continue;
+
+            var qualified = $"User::{name}";
+            if (qualified.Length > MaxOverrideNameChars) continue;
+
+            var rawVal = vType.GetProperty("Value", BindingFlags.Public | BindingFlags.Instance)?.GetValue(variable);
+            if (!TrySerializeScalarVariable(rawVal, ReadTypeCode(vType, variable), out var dataType, out var wireVal))
+                continue;
+
+            var entry = new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["dataType"] = dataType
+            };
+            if (wireVal is not null) entry["value"] = wireVal;
+            mutations[qualified] = entry;
+        }
+
+        return mutations.Count > 0 ? mutations : null;
+    }
+
+    private static bool TrySerializeScalarVariable(object? rawVal, TypeCode? declaredTypeCode, out string dataType, out object? wireVal)
+    {
+        dataType = string.Empty;
+        wireVal = null;
+
+        if (declaredTypeCode == TypeCode.Object)
+            return false;
+
+        if (rawVal is null || rawVal == DBNull.Value)
+        {
+            if (!declaredTypeCode.HasValue || declaredTypeCode.Value == TypeCode.Empty || declaredTypeCode.Value == TypeCode.Object)
+                return false;
+            dataType = declaredTypeCode.Value.ToString();
+            wireVal = null;
+            return true;
+        }
+
+        switch (rawVal)
+        {
+            case bool b:
+                dataType = "Boolean";
+                wireVal = b;
+                return true;
+            case sbyte sb:
+                dataType = "SByte";
+                wireVal = (long)sb;
+                return true;
+            case byte by:
+                dataType = "Byte";
+                wireVal = (long)by;
+                return true;
+            case short s16:
+                dataType = "Int16";
+                wireVal = (long)s16;
+                return true;
+            case ushort u16:
+                dataType = "UInt16";
+                wireVal = (long)u16;
+                return true;
+            case int i32:
+                dataType = "Int32";
+                wireVal = (long)i32;
+                return true;
+            case uint u32:
+                dataType = "UInt32";
+                wireVal = (long)u32;
+                return true;
+            case long i64:
+                dataType = "Int64";
+                wireVal = i64;
+                return true;
+            case ulong u64 when u64 <= long.MaxValue:
+                dataType = "UInt64";
+                wireVal = (long)u64;
+                return true;
+            case float f when !float.IsNaN(f) && !float.IsInfinity(f):
+                dataType = "Single";
+                wireVal = (double)f;
+                return true;
+            case double d when !double.IsNaN(d) && !double.IsInfinity(d):
+                dataType = "Double";
+                wireVal = d;
+                return true;
+            case decimal dec:
+                dataType = "Decimal";
+                wireVal = dec.ToString(CultureInfo.InvariantCulture);
+                return true;
+            case DateTime dt:
+                dataType = "DateTime";
+                wireVal = dt.ToString("O", CultureInfo.InvariantCulture);
+                return true;
+            case Guid g:
+                dataType = "Guid";
+                wireVal = g.ToString("D");
+                return true;
+            case char ch:
+                dataType = "Char";
+                wireVal = ch.ToString();
+                return true;
+            case string str:
+                if (str.Length > MaxOverrideValueChars) return false;
+                if (SensitiveInlineValueRegex.IsMatch(str)) return false;
+                dataType = "String";
+                wireVal = str;
+                return true;
+            default:
+                // Non-scalar (Object, DataTable, DataSet, COM wrapper): never serialize.
+                return false;
+        }
+    }
+
+    private static bool ReadBoolProperty(Type type, object instance, string propertyName)
+    {
+        var prop = type.GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance);
+        if (prop is null || !prop.CanRead) return false;
+        var val = prop.GetValue(instance);
+        return val is bool b && b;
+    }
+
+    private static TypeCode? ReadTypeCode(Type type, object instance)
+    {
+        var prop = type.GetProperty("DataType", BindingFlags.Public | BindingFlags.Instance);
+        if (prop is null || !prop.CanRead) return null;
+        var val = prop.GetValue(instance);
+        if (val is TypeCode tc) return tc;
+        if (val is Enum e && Enum.TryParse<TypeCode>(e.ToString(), ignoreCase: true, out var parsed)) return parsed;
+        if (val is int i && Enum.IsDefined(typeof(TypeCode), i)) return (TypeCode)i;
+        return null;
+    }
+
+    private static object? ConvertOverrideValue(string dataType, object? rawVal, TypeCode? targetTypeCode, Type? existingClrType)
+    {
+        if (rawVal is null) return null;
+
+        var normalized = dataType.Trim().ToUpperInvariant();
+        if (targetTypeCode.HasValue && targetTypeCode.Value != TypeCode.Empty && targetTypeCode.Value != TypeCode.Object)
+        {
+            normalized = targetTypeCode.Value.ToString().ToUpperInvariant();
+        }
+
+        try
+        {
+            switch (normalized)
+            {
+                case "BOOLEAN":
+                case "BOOL":
+                case "DT_BOOL":
+                    return rawVal is bool b ? b : Convert.ToBoolean(rawVal, CultureInfo.InvariantCulture);
+                case "SBYTE":
+                case "DT_I1":
+                    return Convert.ToSByte(rawVal, CultureInfo.InvariantCulture);
+                case "BYTE":
+                case "DT_UI1":
+                    return Convert.ToByte(rawVal, CultureInfo.InvariantCulture);
+                case "INT16":
+                case "SHORT":
+                case "DT_I2":
+                    return Convert.ToInt16(rawVal, CultureInfo.InvariantCulture);
+                case "UINT16":
+                case "DT_UI2":
+                    return Convert.ToUInt16(rawVal, CultureInfo.InvariantCulture);
+                case "INT32":
+                case "INT":
+                case "DT_I4":
+                    return Convert.ToInt32(rawVal, CultureInfo.InvariantCulture);
+                case "UINT32":
+                case "DT_UI4":
+                    return Convert.ToUInt32(rawVal, CultureInfo.InvariantCulture);
+                case "INT64":
+                case "LONG":
+                case "DT_I8":
+                    return Convert.ToInt64(rawVal, CultureInfo.InvariantCulture);
+                case "UINT64":
+                case "DT_UI8":
+                    return Convert.ToUInt64(rawVal, CultureInfo.InvariantCulture);
+                case "SINGLE":
+                case "FLOAT":
+                case "DT_R4":
+                    return Convert.ToSingle(rawVal, CultureInfo.InvariantCulture);
+                case "DOUBLE":
+                case "DT_R8":
+                    return Convert.ToDouble(rawVal, CultureInfo.InvariantCulture);
+                case "DECIMAL":
+                case "DT_DECIMAL":
+                case "DT_NUMERIC":
+                case "DT_CY":
+                    return Convert.ToDecimal(rawVal, CultureInfo.InvariantCulture);
+                case "DATETIME":
+                case "DT_DATE":
+                case "DT_DBTIMESTAMP":
+                    return rawVal is string ds
+                        ? DateTime.Parse(ds, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind)
+                        : Convert.ToDateTime(rawVal, CultureInfo.InvariantCulture);
+                case "GUID":
+                case "DT_GUID":
+                    return rawVal is string gs ? Guid.Parse(gs) : rawVal;
+                case "CHAR":
+                    var chStr = Convert.ToString(rawVal, CultureInfo.InvariantCulture);
+                    return string.IsNullOrEmpty(chStr) ? '\0' : chStr![0];
+                case "STRING":
+                case "DT_WSTR":
+                case "DT_STR":
+                case "DT_TEXT":
+                case "DT_NTEXT":
+                    return Convert.ToString(rawVal, CultureInfo.InvariantCulture) ?? string.Empty;
+                default:
+                    if (existingClrType is not null && existingClrType != typeof(object))
+                        return Convert.ChangeType(rawVal, existingClrType, CultureInfo.InvariantCulture);
+                    return rawVal;
+            }
+        }
+        catch (Exception ex)
+        {
+            throw new RequestException("INVALID_PARAMS", $"Could not convert override value to '{dataType}': {ex.Message}");
+        }
     }
 }
 

@@ -281,11 +281,13 @@ export default function RunBar({
     return selectedTargetId === SSIS_TARGET_AUTO_ID ? 'Auto' : resolvedTarget.shortLabel
   }, [resolvedTarget, selectedTargetId])
 
-  const targetIcon: IconId = resolvedTarget?.kind === 'remoteWindows'
-    ? 'remote'
-    : resolvedTarget?.kind === 'localCrossPlatform'
-      ? 'layers'
-      : 'ssis-host'
+  const targetIcon: IconId = resolvedTarget?.kind === 'hybridSplit'
+    ? 'arrow-swap'
+    : resolvedTarget?.kind === 'remoteWindows'
+      ? 'remote'
+      : resolvedTarget?.kind === 'localCrossPlatform'
+        ? 'layers'
+        : 'ssis-host'
 
   const portabilityBadge = useMemo(
     () => buildPortabilityBadge(portabilityReport, portabilityLoading),
@@ -367,7 +369,7 @@ export default function RunBar({
       <button
         ref={targetBtnRef}
         type="button"
-        className={`ui-button ssis-run-btn ssis-port-target-btn${targetMenuOpen ? ' is-pressed' : ''}`}
+        className={`ui-button ssis-run-btn ssis-port-target-btn${resolvedTarget?.kind === 'hybridSplit' ? ' is-hybrid' : ''}${targetMenuOpen ? ' is-pressed' : ''}`}
         data-control-variant="secondary"
         aria-haspopup="menu"
         aria-expanded={targetMenuOpen}
@@ -499,10 +501,10 @@ export default function RunBar({
             }}
           >
             <div className="ssis-port-target-option-top">
-              <Icon name={isSelected ? 'check' : target.kind === 'remoteWindows' ? 'remote' : target.kind === 'localCrossPlatform' ? 'layers' : 'ssis-host'} />
+              <Icon name={isSelected ? 'check' : target.kind === 'hybridSplit' ? 'arrow-swap' : target.kind === 'remoteWindows' ? 'remote' : target.kind === 'localCrossPlatform' ? 'layers' : 'ssis-host'} />
               <strong>{target.label}</strong>
-              <span className={`ssis-port-target-state ${target.available ? 'is-ready' : 'is-preview'}`}>
-                {target.available ? 'Ready' : target.kind === 'localCrossPlatform' ? 'Preview' : 'Unavailable'}
+              <span className={`ssis-port-target-state ${!target.available ? 'is-preview' : target.kind === 'hybridSplit' ? 'is-hybrid' : 'is-ready'}`}>
+                {target.available ? (target.kind === 'hybridSplit' ? 'Hybrid Split' : 'Ready') : target.kind === 'localCrossPlatform' ? 'Preview' : 'Unavailable'}
               </span>
             </div>
             <div className="ssis-port-target-option-meta">

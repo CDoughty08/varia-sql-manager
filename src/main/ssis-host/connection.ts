@@ -193,7 +193,7 @@ export class SsisHostConnection {
   get stderr(): readonly string[] { return (this.stderrPartial ? [...this.stderrLines, this.stderrPartial] : this.stderrLines).slice(-stderrRing.lines) }
   get silentMs(): number { return this.clock.now() - this.lastFrameAt }
 
-  isMethodSupported(method: SsisHostMethod): boolean {
+  isMethodSupported(method: string): boolean {
     return this.hello ? this.hello.methods.includes(method) : false
   }
 
@@ -203,6 +203,34 @@ export class SsisHostConnection {
   }
 
   send(method: SsisHostMethod, params: unknown, o: SsisHostSendOptions): { id: number; done: Promise<unknown> } {
+    const policy = ssisHostMethodPolicies[method]
+    return this.sendInternal(method, params, {
+      ...o,
+      sensitive: o.sensitive ?? policy.sensitive === true,
+      sensitiveResponse: policy.sensitiveResponse === true,
+      sensitiveEvents: policy.sensitiveEvents === true
+    })
+  }
+
+  /** Sends a runner-internal Protocol v2 callback RPC (such as `ssisHost.exec.hybridLeafComplete`) without polluting `ssisHostMethods`. */
+  sendRunnerCallback(
+    method: 'ssisHost.exec.hybridLeafComplete',
+    params: unknown,
+    o: SsisHostSendOptions
+  ): { id: number; done: Promise<unknown> } {
+    return this.sendInternal(method, params, {
+      ...o,
+      sensitive: o.sensitive ?? true,
+      sensitiveResponse: false,
+      sensitiveEvents: false
+    })
+  }
+
+  private sendInternal(
+    method: string,
+    params: unknown,
+    o: SsisHostSendOptions & { sensitive: boolean; sensitiveResponse: boolean; sensitiveEvents: boolean }
+  ): { id: number; done: Promise<unknown> } {
     const refuse = (code: SsisHostErrorCode, message: string) => ({ id: 0, done: Promise.reject(new SsisHostError(code, message)) })
     if (this.loss) return refuse('HOST_LOST', ssisHostSentences.lost)
     if (this.pending.size >= this.limits.pending) return refuse('TOO_MANY_REQUESTS', ssisHostSentences.tooMany)
@@ -211,8 +239,7 @@ export class SsisHostConnection {
       return refuse('HOST_LOST', ssisHostSentences.lost)
     }
 
-    const policy = ssisHostMethodPolicies[method]
-    const sensitive = o.sensitive ?? policy.sensitive === true
+    const sensitive = o.sensitive
     const envelope = { method, params }
     let body: Uint8Array
     try { body = sensitive ? encodeSensitiveControl(envelope) : encodeControl(envelope) }
@@ -237,9 +264,9 @@ export class SsisHostConnection {
     const done = new Promise<unknown>((onResolve, onReject) => { resolve = onResolve; reject = onReject })
     const pending: Pending = {
       id,
-      method,
-      sensitiveResponse: policy.sensitiveResponse === true,
-      sensitiveEvents: policy.sensitiveEvents === true,
+      method: method as SsisHostMethod,
+      sensitiveResponse: o.sensitiveResponse,
+      sensitiveEvents: o.sensitiveEvents,
       resolve,
       reject,
       onEvent: o.onEvent

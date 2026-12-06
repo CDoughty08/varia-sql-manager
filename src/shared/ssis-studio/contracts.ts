@@ -403,7 +403,7 @@ export interface SsisStudioMainMethods extends SsisStudioExpressionMainMethods, 
       readonly projectKey?: string
       readonly targetCapabilities?: {
         readonly targetId: string
-        readonly kind: 'localCrossPlatform' | 'localWindows' | 'remoteWindows'
+        readonly kind: 'localCrossPlatform' | 'localWindows' | 'remoteWindows' | 'hybridSplit'
         readonly os: 'win32' | 'linux' | 'darwin'
         readonly arch: string
         readonly ssisBand?: string

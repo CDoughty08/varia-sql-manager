@@ -20,7 +20,9 @@ import {
   ssisRemoteWinFormsOpenSchema,
   ssisRemoteWinFormsResizeSchema
 } from '../../shared/ssis-studio/remote-winforms.ts'
+import { hybridTargetIdForRemote } from '../../shared/ssis-studio/portability.ts'
 import type { SsisExecutionRouter } from './execution-router'
+import { HybridExecutionCoordinator, type HybridLocalProviderLike } from './hybrid-coordinator'
 import type { SsisRemoteExtensionEditorService } from './remote-extension-editor'
 import type { LocalWindowsRemoteHostManager, RemoteHostRegistry } from './remote-hosts'
 import type { RemoteWinFormsClient } from './remote-winforms-client'
@@ -55,19 +57,38 @@ export async function syncRemoteHostsToRouter(
   await registry.load()
   const profiles = registry.listProfileViews()
   const wantedIds = new Set(profiles.map(p => p.targetId))
+  const wantedHybridIds = new Set(profiles.map(p => hybridTargetIdForRemote(p.targetId)))
 
   for (const existing of router.listProviders()) {
     if (existing.kind === 'remoteWindows' && !wantedIds.has(existing.targetId)) {
       await existing.stop?.().catch(() => {})
       router.unregister(existing.targetId)
+    } else if (existing.kind === 'hybridSplit' && !wantedHybridIds.has(existing.targetId)) {
+      router.unregister(existing.targetId)
     }
   }
 
+  const localCp = router.listProviders().find(
+    (p): p is HybridLocalProviderLike =>
+      p.kind === 'localCrossPlatform' && p.supported && typeof (p as Partial<HybridLocalProviderLike>).completeHybridLeaf === 'function'
+  )
+
   for (const profile of profiles) {
-    if (!router.getProvider(profile.targetId)) {
-      router.register(new RemoteWindowsExecutionProvider(profile.id, registry))
+    let remoteProvider = router.getProvider(profile.targetId)
+    if (!remoteProvider) {
+      remoteProvider = new RemoteWindowsExecutionProvider(profile.id, registry)
+      router.register(remoteProvider)
     } else {
       router.clearCapabilityCache(profile.targetId)
+    }
+
+    if (localCp) {
+      const hybridId = hybridTargetIdForRemote(profile.targetId)
+      if (!router.getProvider(hybridId)) {
+        router.register(new HybridExecutionCoordinator(localCp, remoteProvider))
+      } else {
+        router.clearCapabilityCache(hybridId)
+      }
     }
   }
 

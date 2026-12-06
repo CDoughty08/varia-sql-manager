@@ -45,6 +45,7 @@ interface TimelineRowModel {
   readonly regressionSeverity: string
   readonly rowsProcessed: number | null
   readonly rowsPerSec: number | null
+  readonly hostOrigin: string | null
   readonly spans: readonly SsisPerfSpanView[]
 }
 
@@ -128,7 +129,8 @@ export function buildTimelineRows(
       deltaPercent: first.deltaPercent ?? null,
       regressionSeverity: first.regressionSeverity,
       rowsProcessed: first.rowsProcessed ?? null,
-      rowsPerSec: first.rowsPerSec ?? null
+      rowsPerSec: first.rowsPerSec ?? null,
+      ...(first.hostOrigin ? { hostOrigin: first.hostOrigin } : {})
     })
   }
 
@@ -194,6 +196,10 @@ export function buildTimelineRows(
       const visibleKids = criticalOnly ? kids.filter(k => checkCritical(k, depth + 1)) : kids
       const rowSpans = spansByNode.get(key) ?? []
       const isCont = isContainerKind(m.kind) || visibleKids.length > 0
+      const resolvedOrigin = m.hostOrigin
+        ?? rowSpans.find(s => typeof s.hostOrigin === 'string' && s.hostOrigin.toLowerCase().startsWith('remote:'))?.hostOrigin
+        ?? rowSpans.find(s => Boolean(s.hostOrigin))?.hostOrigin
+        ?? null
 
       rows.push({
         key,
@@ -218,6 +224,7 @@ export function buildTimelineRows(
         regressionSeverity: m.regressionSeverity,
         rowsProcessed: m.rowsProcessed ?? null,
         rowsPerSec: m.rowsPerSec ?? null,
+        hostOrigin: resolvedOrigin,
         spans: rowSpans
       })
 
@@ -333,19 +340,26 @@ export default function ExecutionTimelineDock({
     })
   }
 
+  const hasHybridSpans = snapshot.spans.some(s => typeof s.hostOrigin === 'string' && s.hostOrigin.trim().length > 0)
+    || snapshot.nodeMetrics.some(m => typeof m.hostOrigin === 'string' && m.hostOrigin.trim().length > 0)
+
   const sourceLabel = snapshot.source === 'ssisdb' && snapshot.executionId !== undefined
     ? `SSISDB #${snapshot.executionId}`
-    : 'Local Run'
+    : hasHybridSpans
+      ? 'Hybrid Split'
+      : 'Local Run'
 
-  return <div className="ssis-gantt-dock" role="region" aria-label="Execution Timeline">
+  return <div className={`ssis-gantt-dock${hasHybridSpans ? ' is-hybrid' : ''}`} role="region" aria-label="Execution Timeline">
     <div className="ssis-gantt-summary">
       <span
         className={`ssis-pill ${snapshot.source === 'ssisdb' ? 'info' : 'accent'} ssis-gantt-source-badge`}
         title={snapshot.source === 'ssisdb'
           ? `${snapshot.serverLabel ? `${snapshot.serverLabel} / ` : ''}${snapshot.folder ?? ''}/${snapshot.project ?? ''}/${snapshot.packageName}`
-          : `Local execution run ${snapshot.runId ?? ''}`}
+          : hasHybridSpans
+            ? `Task-Level Hybrid Split execution run ${snapshot.runId ?? ''}`
+            : `Local execution run ${snapshot.runId ?? ''}`}
       >
-        <Icon name={snapshot.source === 'ssisdb' ? 'database' : 'play'} />
+        <Icon name={snapshot.source === 'ssisdb' ? 'database' : hasHybridSpans ? 'arrow-swap' : 'play'} />
         <span>{sourceLabel}</span>
       </span>
 
@@ -514,6 +528,15 @@ export default function ExecutionTimelineDock({
             >
               <Icon name={iconForKind(row.kind)} />
               <span className="ssis-gantt-node-name">{row.name}</span>
+              {row.hostOrigin && <span
+                className={`ssis-gantt-origin-pill ${row.hostOrigin.toLowerCase().startsWith('remote:') ? 'is-remote' : 'is-local'}`}
+                data-testid="ssis-gantt-host-origin-pill"
+                title={row.hostOrigin.toLowerCase().startsWith('remote:')
+                  ? `Proxied remotely to ${row.hostOrigin}`
+                  : 'Executed locally on cross-platform .NET engine'}
+              >
+                {row.hostOrigin}
+              </span>}
               {row.executionCount > 1 && <span className="ssis-gantt-iter-badge" title={`${row.executionCount} loop iterations`}>
                 {row.executionCount}x
               </span>}
@@ -535,7 +558,8 @@ export default function ExecutionTimelineDock({
               const spanEndMs = spanIsRunning ? span.endedAtMs + tickDeltaMs : span.endedAtMs
               const spanDurMs = spanIsRunning ? Math.max(0, spanEndMs - span.startedAtMs) : span.durationMs
               const barStyle = computeBarStyle(span.startedAtMs, spanEndMs)
-              const barTitle = `${row.name}: ${formatPerfDuration(spanDurMs)} (${formatPerfDuration(span.startedAtMs)} to ${formatPerfDuration(spanEndMs)})${spanIsRunning ? ' [Running]' : ''}${span.isCriticalPath ? ' [Critical Path]' : ''}`
+              const originSuffix = span.hostOrigin ? ` [${span.hostOrigin}]` : ''
+              const barTitle = `${row.name}: ${formatPerfDuration(spanDurMs)} (${formatPerfDuration(span.startedAtMs)} to ${formatPerfDuration(spanEndMs)})${originSuffix}${spanIsRunning ? ' [Running]' : ''}${span.isCriticalPath ? ' [Critical Path]' : ''}`
               return <button
                 key={span.spanId}
                 type="button"

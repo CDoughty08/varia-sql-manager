@@ -163,6 +163,7 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
     private const int MaxExpressionEvalDepth = 8;
 
     private readonly Func<DateTime> _utcNow;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _hybridLeafIterations = new(StringComparer.OrdinalIgnoreCase);
     private int _packageErrorCount;
     private int _packageFailed;
 
@@ -202,6 +203,7 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
 
     public int IncrementPackageErrors() => Interlocked.Increment(ref _packageErrorCount);
     public void MarkPackageFailed() => Interlocked.Exchange(ref _packageFailed, 1);
+    public int NextHybridLeafIteration(string nodeId) => _hybridLeafIterations.AddOrUpdate(nodeId, 1, (_, prev) => prev + 1);
 
     public SsisVariableScope CreateChildScope(string name, SsisVariableScope parent, IEnumerable<DtsxVariable>? localVariables)
     {

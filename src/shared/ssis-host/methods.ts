@@ -21,6 +21,21 @@ export const ssisHostDpapiLimits = {
   maxEntropyBytes: KiB
 } as const
 
+export const ssisHostHybridLimits = {
+  maxVariableOverrides: 256,
+  maxParameterOverrides: 256,
+  maxOverrideNameChars: 128,
+  maxOverrideDataTypeChars: 64,
+  maxOverrideValueChars: 65_536,
+  maxReturnedVariableMutations: 256,
+  maxHostOriginChars: 160
+} as const
+
+export interface SsisVariableOverrideValue {
+  readonly dataType: string
+  readonly value?: string | number | boolean | null
+}
+
 export const ssisHostErrorCodes = [
   'INVALID_REQUEST', 'INVALID_PARAMS', 'METHOD_NOT_FOUND', 'BUSY', 'CANCELLED', 'TIMEOUT',
   'TOO_LARGE', 'RESPONSE_TOO_LARGE', 'NOT_FOUND', 'DPAPI_ERROR', 'BACKEND_ERROR', 'BACKEND_CRASH',
@@ -365,6 +380,12 @@ export interface SsisHostMethods {
       readonly pauseAtStart?: boolean
       readonly workspaceRoot?: string
       readonly requireWorkspacePluginPin?: boolean
+      readonly variableOverrides?: Readonly<Record<string, SsisVariableOverrideValue>>
+      readonly parameterOverrides?: Readonly<Record<string, SsisVariableOverrideValue>>
+      readonly hybridMode?: {
+        readonly remoteHostLabel: string
+        readonly remoteTargetNodeIds: readonly string[]
+      }
       readonly dataViewers?: readonly {
         readonly viewerId: string
         readonly taskId: string
@@ -402,6 +423,7 @@ export interface SsisHostMethods {
         readonly iterationIndex: number
         readonly rowsProcessed?: number
         readonly rowsPerSec?: number
+        readonly hostOrigin?: string
       }[]
       readonly nodeStats?: readonly {
         readonly nodeId: string
@@ -417,9 +439,11 @@ export interface SsisHostMethods {
         readonly executionCount: number
         readonly rowsProcessed?: number
         readonly rowsPerSec?: number
+        readonly hostOrigin?: string
       }[]
       readonly spansTruncated?: boolean
       readonly totalSpanCount?: number
+      readonly variableMutations?: Readonly<Record<string, SsisVariableOverrideValue>>
     }
   }
   'ssisHost.exec.resume': {

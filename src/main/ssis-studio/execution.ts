@@ -335,13 +335,49 @@ export class SsisExecutionService {
     }
 
     // 3. Respect selected execution target in SsisExecutionRouter before touching Varia.SsisHost.
-    if (this.deps.router && !this.deps.router.resolveExecutableProvider()) {
+    const activeProvider = this.deps.router?.resolveExecutableProvider()
+    if (this.deps.router && !activeProvider) {
       const selected = this.deps.router.resolveProvider()
       return {
         supported: false,
         reason: 'host-unavailable',
         message: selected?.unavailableReason ?? 'The selected SSIS execution target is not available for package execution.'
       }
+    }
+
+    // 3b. When running in opt-in Hybrid Split mode, evaluate portability guardrails upfront and collect
+    //     Windows-only leaf node IDs so ineligible packages fail closed recommending full remote execution.
+    let hybridMode: { readonly remoteHostLabel: string; readonly remoteTargetNodeIds: readonly string[] } | undefined
+    if (activeProvider?.kind === 'hybridSplit') {
+      let projectPath: string | undefined
+      if (target.projectId && this.deps.session.resolveConnectionProject) {
+        const proj = this.deps.session.resolveConnectionProject(target.projectId)
+        if (!proj.isStandalone) projectPath = proj.canonicalPath
+      }
+      const report = await this.deps.session.invokeBackend('ssisStudio.portability.analyze', {
+        rootPath: target.canonicalRoot,
+        packagePath: target.canonicalPath,
+        ...(projectPath ? { projectPath } : {}),
+        ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
+        ...(target.projectKey ? { projectKey: target.projectKey } : {})
+      })
+      if (!report.summary.hybridEligible) {
+        const reason = report.summary.hybridBlockedReasons.length > 0
+          ? report.summary.hybridBlockedReasons.join(' ')
+          : 'This package is not eligible for Task-Level Hybrid Split Execution.'
+        return {
+          supported: false,
+          reason: 'host-unavailable',
+          message: `${reason} Switch target to full Remote Windows execution instead.`
+        }
+      }
+      const remoteTargetNodeIds = Object.entries(report.nodeTiers)
+        .filter(([, tier]) => tier === 'windowsRequired')
+        .map(([nodeId]) => nodeId)
+      const remoteHostLabel = 'remoteHostLabel' in activeProvider && typeof (activeProvider as { remoteHostLabel?: unknown }).remoteHostLabel === 'string'
+        ? (activeProvider as { remoteHostLabel: string }).remoteHostLabel
+        : activeProvider.shortLabel
+      hybridMode = { remoteHostLabel, remoteTargetNodeIds }
     }
 
     // 4. Fast non-Windows clean diagnostic before reading package XML.
@@ -391,6 +427,7 @@ export class SsisExecutionService {
             ...(input.selectedExecutableIds ? { selectedExecutableIds: input.selectedExecutableIds } : {}),
             pauseAtStart: input.pauseAtStart === true,
             workspaceRoot: target.canonicalRoot,
+            ...(hybridMode ? { hybridMode } : {}),
             dataViewers: input.dataViewers
           })
         } finally {
@@ -419,6 +456,7 @@ export class SsisExecutionService {
       ...(input.selectedExecutableIds ? { selectedExecutableIds: input.selectedExecutableIds } : {}),
       pauseAtStart: input.pauseAtStart === true,
       workspaceRoot: target.canonicalRoot,
+      ...(hybridMode ? { hybridMode } : {}),
       ...(hasViewers ? { dataViewers: input.dataViewers } : {})
     })
   }

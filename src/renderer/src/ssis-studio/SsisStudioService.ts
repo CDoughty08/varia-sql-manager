@@ -415,6 +415,7 @@ interface MutableLiveSpan {
   durationMs: number | null
   readonly iterationIndex: number
   rowsProcessed: number | null
+  hostOrigin: string | null
 }
 
 interface LivePerfRunTracker {
@@ -1752,7 +1753,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       endedAtMs: s.endedAtMs,
       durationMs: s.durationMs,
       iterationIndex: s.iterationIndex,
-      rowsProcessed: s.rowsProcessed
+      rowsProcessed: s.rowsProcessed,
+      ...(s.hostOrigin ? { hostOrigin: s.hostOrigin } : {})
     }))
     return buildLiveLocalPerfSnapshot({
       packageId: tracker.packageId,
@@ -1787,6 +1789,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       maxEndMs: number
       totalDurationMs: number
       executionCount: number
+      hostOrigin?: string
     }>()
 
     for (const s of tracker.spans) {
@@ -1811,7 +1814,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         startedAtMs: start,
         endedAtMs: end,
         durationMs: dur,
-        iterationIndex: s.iterationIndex
+        iterationIndex: s.iterationIndex,
+        ...(s.hostOrigin ? { hostOrigin: s.hostOrigin } : {})
       })
       const key = s.nodeId.toLowerCase()
       const existing = aggByNode.get(key)
@@ -1827,13 +1831,15 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
           minStartMs: start,
           maxEndMs: end,
           totalDurationMs: dur,
-          executionCount: 1
+          executionCount: 1,
+          ...(s.hostOrigin ? { hostOrigin: s.hostOrigin } : {})
         })
       } else {
         if (start < existing.minStartMs) existing.minStartMs = start
         if (end > existing.maxEndMs) existing.maxEndMs = end
         existing.totalDurationMs += dur
         existing.executionCount += 1
+        if (s.hostOrigin && (!existing.hostOrigin || s.hostOrigin.startsWith('Remote:'))) existing.hostOrigin = s.hostOrigin
         if (finalStatus === 'failed') existing.status = 'failed'
         else if (existing.status !== 'failed') existing.status = finalStatus
       }
@@ -2205,7 +2211,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
               endedAtMs: null,
               durationMs: null,
               iterationIndex: iter,
-              rowsProcessed: null
+              rowsProcessed: null,
+              hostOrigin: u.hostOrigin ?? null
             }
             if (!stack) {
               stack = []
@@ -2231,6 +2238,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
                   : Math.max(popped.startedAtMs, nowRelMs)
               popped.endedAtMs = end
               popped.durationMs = u.durationMs !== undefined ? Math.max(0, Math.round(u.durationMs)) : Math.max(0, end - popped.startedAtMs)
+              if (u.hostOrigin) popped.hostOrigin = u.hostOrigin
             } else {
               // Sub-50ms task whose 'running' status was coalesced by Varia.SsisHost batching.
               const iter = (tracker.iterCountByNodeKey.get(nodeKey) ?? 0) + 1
@@ -2255,7 +2263,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
                 endedAtMs: Math.max(start, end),
                 durationMs: dur,
                 iterationIndex: iter,
-                rowsProcessed: null
+                rowsProcessed: null,
+                hostOrigin: u.hostOrigin ?? null
               }
               tracker.totalSpanCount += 1
               if (tracker.spans.length < ssisPerfLimits.maxSpans) {

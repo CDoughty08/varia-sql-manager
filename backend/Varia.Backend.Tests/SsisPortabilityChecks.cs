@@ -1047,6 +1047,163 @@ internal static class SsisPortabilityChecks
         check(!blockedMig.CanMigrate && blockedMig.Blockers.Count >= 3,
             "Roslyn ScriptTierMigrator flags namespace-scoped using, [DllImport], and qualified System.Drawing.Bitmap as blockers");
 
+        // 6b. PR 8F-1 Hybrid Split Portability Guardrails:
+        //  (1) EvaluateHybridEligibility on eligible mixed package returns RemoteTargetNodeIds for leaf only.
+        var mixedHybridElig = SsisPortabilityAnalyzer.EvaluateHybridEligibility(mixedPkg, new SsisPortabilityContext(
+            CustomAssemblyBytes: new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Contoso.BigQueryCliTask"] = pureIlBytes,
+            }));
+        check(mixedHybridElig.Eligible
+            && mixedHybridElig.BlockedReasons.Count == 0
+            && mixedHybridElig.WindowsRequiredLeafNodeIds.Contains("{E2000000-0000-0000-0000-000000000002}")
+            && !mixedHybridElig.WindowsRequiredLeafNodeIds.Contains("{E1000000-0000-0000-0000-000000000001}"),
+            "EvaluateHybridEligibility selects only Windows-only leaf nodes for mixed eligible package");
+
+        var hybridTargetCaps = new SsisExecutionTargetCapabilities(
+            TargetId: "hybrid:remote:win-etl-01",
+            Kind: "hybridSplit",
+            Os: "linux",
+            Arch: "x64",
+            SsisBand: "17.0",
+            InstalledProviders: ["Microsoft.Data.SqlClient", "MSOLEDBSQL19", "Microsoft.ACE.OLEDB.16.0"],
+            InstalledExtensions: ["Contoso.BigQueryCliTask"],
+            SupportsWindowsAuth: true,
+            SupportsMsdtc: false,
+            SupportsUnixOdbc: true);
+        var hybridVerdict = SsisPortabilityAnalyzer.EvaluateForTarget(staticReport, hybridTargetCaps);
+        check(hybridVerdict.CanExecute && hybridVerdict.Blockers.Count == 0,
+            "EvaluateForTarget allows eligible mixed package on hybridSplit target");
+
+        //  (2) Guardrail 1: Parent container with TransactionOption=Supported wrapping a Windows-only leaf blocks Hybrid Split.
+        var txParentPkg = new DtsxPackage { ObjectName = "TxParentPkg" };
+        var txSeq = new DtsxExecutable
+        {
+            DtsId = "{TX000000-0000-0000-0000-000000000001}",
+            RefId = "Package\\TxSeq",
+            ObjectName = "TxSeq",
+            CreationName = "STOCK:SEQUENCE",
+        };
+        txSeq.UnknownAttributes[SsisNamespaces.Dts + "TransactionOption"] = "Supported";
+        txSeq.Executables.Add(new DtsxExecutable
+        {
+            DtsId = "{TX000000-0000-0000-0000-000000000002}",
+            RefId = "Package\\TxSeq\\WinLeaf",
+            ObjectName = "WinLeaf",
+            CreationName = "Microsoft.MessageQueueTask",
+        });
+        txParentPkg.Executables.Add(txSeq);
+        var txParentElig = SsisPortabilityAnalyzer.EvaluateHybridEligibility(txParentPkg);
+        var txParentVerdict = SsisPortabilityAnalyzer.EvaluateForTarget(SsisPortabilityAnalyzer.Analyze(txParentPkg), hybridTargetCaps);
+        check(!txParentElig.Eligible && txParentElig.BlockedReasons.Any(r => r.Contains("TransactionOption", StringComparison.OrdinalIgnoreCase))
+            && !txParentVerdict.CanExecute,
+            "Parent container TransactionOption=Supported around Windows-only leaf refuses Hybrid Split");
+
+        //  (3) Guardrail 2 (PORT015): Non-serializable Object / DataTable variable shared between Windows-only leaf and cross-platform task blocks Hybrid Split.
+        var objVarPkg = new DtsxPackage { ObjectName = "ObjVarPkg" };
+        objVarPkg.Variables.Add(new DtsxVariable
+        {
+            Namespace = "User",
+            ObjectName = "SharedResultSet",
+            DataType = 13, // Object / DataTable
+        });
+        objVarPkg.Executables.Add(new DtsxExecutable
+        {
+            DtsId = "{OV000000-0000-0000-0000-000000000001}",
+            RefId = "Package\\LocalSql",
+            ObjectName = "LocalSql",
+            CreationName = "Microsoft.ExecuteSQLTask",
+            RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                new XElement("SqlTaskData", new XAttribute("ResultSetType", "ResultSetType_Rowset"),
+                    new XElement("ResultBinding", new XAttribute("DtsVariableName", "User::SharedResultSet")))),
+        });
+        objVarPkg.Executables.Add(new DtsxExecutable
+        {
+            DtsId = "{OV000000-0000-0000-0000-000000000002}",
+            RefId = "Package\\WinLeaf",
+            ObjectName = "WinLeaf",
+            CreationName = "Microsoft.MessageQueueTask",
+            RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                new XElement("MsmqData", new XAttribute("Variable", "User::SharedResultSet"))),
+        });
+        var objVarReport = SsisPortabilityAnalyzer.Analyze(objVarPkg);
+        check(objVarReport.Findings.Any(f => f.RuleCode == "PORT015") && !objVarReport.Summary.HybridEligible,
+            "Shared non-serializable Object/DataTable variable emits PORT015 and refuses Hybrid Split");
+
+        //  (4) Guardrail 3 (PORT016): Unmapped local file path on Windows-only leaf blocks Hybrid Split unless under SharedFileRoots.
+        var unmappedFilePkg = new DtsxPackage { ObjectName = "UnmappedFilePkg" };
+        unmappedFilePkg.ConnectionManagers.Add(new ConnectionManagerDocument
+        {
+            DtsId = "{UF000000-0000-0000-0000-000000000001}",
+            RefId = "Package.ConnectionManagers[LocalCsv]",
+            ObjectName = "LocalCsv",
+            CreationName = "FLATFILE",
+            ConnectionString = "C:\\local_only\\drop\\data.csv",
+        });
+        var unmappedDf = new DtsxDataFlowPipeline();
+        unmappedDf.Components.Add(new DtsxPipelineComponent
+        {
+            Id = "1",
+            RefId = "Package\\WinCsvDf\\FlatSrc",
+            Name = "FlatSrc",
+            ComponentClassId = "Microsoft.FlatFileSource",
+            Connections = { new DtsxComponentConnection { Id = "2", Name = "FlatFileConnection", ConnectionManagerId = "{UF000000-0000-0000-0000-000000000001}" } },
+        });
+        unmappedDf.Components.Add(new DtsxPipelineComponent
+        {
+            Id = "3",
+            RefId = "Package\\WinCsvDf\\Fuzzy",
+            Name = "Fuzzy",
+            ComponentClassId = "Microsoft.FuzzyLookup",
+        });
+        unmappedFilePkg.Executables.Add(new DtsxExecutable
+        {
+            DtsId = "{UF000000-0000-0000-0000-000000000003}",
+            RefId = "Package\\LocalPrep",
+            ObjectName = "LocalPrep",
+            CreationName = "Microsoft.ExpressionTask",
+        });
+        unmappedFilePkg.Executables.Add(new DtsxExecutable
+        {
+            DtsId = "{UF000000-0000-0000-0000-000000000002}",
+            RefId = "Package\\WinCsvDf",
+            ObjectName = "WinCsvDf",
+            CreationName = "Microsoft.Pipeline",
+            DataFlow = unmappedDf,
+        });
+        var unmappedReport = SsisPortabilityAnalyzer.Analyze(unmappedFilePkg);
+        var mappedReport = SsisPortabilityAnalyzer.Analyze(unmappedFilePkg, new SsisPortabilityContext(
+            SharedFileRoots: ["C:\\local_only\\drop"]));
+        check(unmappedReport.Findings.Any(f => f.RuleCode == "PORT016") && !unmappedReport.Summary.HybridEligible
+            && mappedReport.Summary.HybridEligible,
+            "Unmapped local file path on Windows-only leaf emits PORT016 & refuses Hybrid Split, while configured SharedFileRoots allows it");
+
+        //  (5) Guardrail 4 (PORT017): Windows-only parent container (unsupported ForEachEnumerator) refuses Hybrid Split.
+        var winParentPkg = new DtsxPackage { ObjectName = "WinParentPkg" };
+        var winForEach = new DtsxExecutable
+        {
+            DtsId = "{WP000000-0000-0000-0000-000000000001}",
+            RefId = "Package\\WinForEach",
+            ObjectName = "WinForEach",
+            CreationName = "STOCK:FOREACHLOOP",
+            UnknownElements =
+            {
+                new XElement(SsisNamespaces.Dts + "ForEachEnumerator",
+                    new XAttribute(SsisNamespaces.Dts + "CreationName", "Microsoft.ForEachSMOEnumerator")),
+            },
+        };
+        winForEach.Executables.Add(new DtsxExecutable
+        {
+            DtsId = "{WP000000-0000-0000-0000-000000000002}",
+            RefId = "Package\\WinForEach\\InnerSql",
+            ObjectName = "InnerSql",
+            CreationName = "Microsoft.ExecuteSQLTask",
+        });
+        winParentPkg.Executables.Add(winForEach);
+        var winParentReport = SsisPortabilityAnalyzer.Analyze(winParentPkg);
+        check(winParentReport.Findings.Any(f => f.RuleCode == "PORT017") && !winParentReport.Summary.HybridEligible,
+            "Windows-only parent ForEach container (ForEachSMOEnumerator) emits PORT017 and refuses Hybrid Split");
+
         // 7. End-to-end SsisStudioDispatcher RPC checks:
         //    - ssisStudio.portability.analyze preserves solution search cache (ReadOnlySearchSafeMethods)
         //    - ssisStudio.portability.applyTierBMigration updates varia.script.json & invalidates cache.

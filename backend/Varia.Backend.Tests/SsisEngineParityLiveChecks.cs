@@ -10,7 +10,10 @@ using System.Xml.Linq;
 using Microsoft.Data.SqlClient;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Expressions;
+using Varia.Ssis.Engine;
+using Varia.Ssis.Engine.Connections;
 using Varia.Ssis.Engine.ControlFlow;
+using Varia.Ssis.Engine.Telemetry;
 
 namespace Varia.Backend.Tests;
 
@@ -90,6 +93,7 @@ internal static partial class SsisEngineParityLiveChecks
         CheckDifferentialComparatorOffline(check);
         await CheckOfflineControlFlowSelfParityAsync(check).ConfigureAwait(false);
         await CheckOfflineDataFlowFlatFileAndSpillSelfParityAsync(check).ConfigureAwait(false);
+        await CheckOfflineHybridSplitSelfParityAsync(check).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -593,6 +597,183 @@ internal static partial class SsisEngineParityLiveChecks
         }
     }
 
+    private static async Task CheckOfflineHybridSplitSelfParityAsync(Action<bool, string> check)
+    {
+        // Build a mixed Format-8 .dtsx package with a local init task, a local ForLoop (1..3) containing
+        // a local Expression Task + a proxied Windows-only leaf task, and a final local Expression Task.
+        var pkg = NewPackage("OfflineHybridSplitParity", maxErrors: 1);
+        pkg.Variables.Add(MakeVar("Iter", 3, "0"));
+        pkg.Variables.Add(MakeVar("RunningTotal", 3, "0"));
+        pkg.Variables.Add(MakeVar("IterLog", 8, ""));
+        pkg.Variables.Add(MakeVar("ApiPassword", 8, "TOP-SECRET-LOCAL-ONLY"));
+        pkg.Variables.Add(MakeVar("FinalAnswer", 3, "0"));
+        pkg.PackageParameters.Add(new DtsxPackageParameter
+        {
+            DtsId = NewGuid(),
+            ObjectName = "BatchPrefix",
+            DataType = 18,
+            Value = "BATCH",
+            Sensitive = false,
+        });
+        pkg.PackageParameters.Add(new DtsxPackageParameter
+        {
+            DtsId = NewGuid(),
+            ObjectName = "ServiceSecretToken",
+            DataType = 18,
+            Value = "SHOULD-NEVER-LEAVE",
+            Sensitive = true,
+        });
+
+        var initTask = MakeExprTask(@"Package\InitLocal", "InitLocal", "@[User::RunningTotal] = 10");
+        var loopBodyLocal = MakeExprTask(@"Package\ForLoop_Hybrid\LocalStep", "LocalStep",
+            "@[User::RunningTotal] = @[User::RunningTotal] + 1");
+        var remoteLeaf = MakeExprTask(@"Package\ForLoop_Hybrid\RemoteLeaf", "RemoteLeaf",
+            "@[User::RunningTotal] = @[User::RunningTotal] + 10");
+        var loop = new DtsxExecutable
+        {
+            RefId = @"Package\ForLoop_Hybrid",
+            ObjectName = "ForLoop_Hybrid",
+            DtsId = NewGuid(),
+            CreationName = "STOCK:FORLOOP",
+            ExecutableType = "STOCK:FORLOOP",
+            UnknownAttributes =
+            {
+                [SsisNamespaces.Dts + "InitExpression"] = "@[User::Iter] = 1",
+                [SsisNamespaces.Dts + "EvalExpression"] = "@[User::Iter] <= 3",
+                [SsisNamespaces.Dts + "AssignExpression"] = "@[User::Iter] = @[User::Iter] + 1",
+            },
+        };
+        loop.Executables.Add(loopBodyLocal);
+        loop.Executables.Add(remoteLeaf);
+        loop.PrecedenceConstraints.Add(MakeConstraint(loop.RefId, "C_LoopBody", loopBodyLocal.RefId, remoteLeaf.RefId, value: 0));
+
+        var finalizeTask = MakeExprTask(@"Package\FinalizeLocal", "FinalizeLocal",
+            "@[User::FinalAnswer] = @[User::RunningTotal] * 2");
+
+        pkg.Executables.AddRange([initTask, loop, finalizeTask]);
+        pkg.PrecedenceConstraints.Add(MakeConstraint("Package", "C_InitToLoop", initTask.RefId, loop.RefId, value: 0));
+        pkg.PrecedenceConstraints.Add(MakeConstraint("Package", "C_LoopToFinal", loop.RefId, finalizeTask.RefId, value: 0));
+
+        var xml = DtsxSerializer.Write(pkg);
+        var executor = new SsisEngineExecutor();
+
+        // Direct 100%-local run for parity baseline
+        var directRes = await executor.ExecutePackageXmlAsync(xml).ConfigureAwait(false);
+        check(directRes.Succeeded, $"Offline Hybrid direct baseline succeeded ({directRes.Message})");
+
+        // Hybrid Split run: parent ForLoop & local tasks run on Local .NET; ONLY RemoteLeaf is proxied remotely!
+        var proxyCalls = new List<HybridRemoteTaskRequest>();
+        var proxy = new OfflineMockHybridProxy(
+            remoteHostLabel: "WIN-ETL-01",
+            targetLeafId: remoteLeaf.DtsId,
+            handler: (req, _) =>
+            {
+                proxyCalls.Add(req);
+                var cur = req.VariableOverrides.TryGetValue("User::RunningTotal", out var v)
+                    ? Convert.ToInt32(v.Value, CultureInfo.InvariantCulture)
+                    : 0;
+                var prevLog = req.VariableOverrides.TryGetValue("User::IterLog", out var l)
+                    ? Convert.ToString(l.Value, CultureInfo.InvariantCulture) ?? ""
+                    : "";
+                var prefix = req.ParameterOverrides.TryGetValue("$Package::BatchPrefix", out var p)
+                    ? Convert.ToString(p.Value, CultureInfo.InvariantCulture) ?? ""
+                    : "";
+                return Task.FromResult(new HybridRemoteTaskResult(
+                    Succeeded: true,
+                    Cancelled: false,
+                    HostOrigin: "Remote: WIN-ETL-01",
+                    DurationMs: 12,
+                    RowsProcessed: 150,
+                    VariableMutations: new Dictionary<string, HybridVariableValue>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["User::RunningTotal"] = new("Int32", cur + 10),
+                        ["User::IterLog"] = new("String", $"{prevLog}{prefix}{req.IterationIndex}:"),
+                        // Deliberate leak/override attempt on sensitive variable: MUST be stripped by HybridTaskProxyExecutor!
+                        ["User::ApiPassword"] = new("String", "OVERWRITTEN-BY-ROGUE-HOST"),
+                    },
+                    Logs: [new HybridRemoteLogEntry("info", req.ExecutableName, $"Remote leaf executed iter {req.IterationIndex}")]));
+            });
+
+        var hybridRes = await executor.ExecutePackageXmlAsync(xml, new SsisExecutionOptions
+        {
+            HybridRemoteProxy = proxy,
+        }).ConfigureAwait(false);
+
+        check(hybridRes.Succeeded, $"Offline Hybrid Split execution succeeded ({hybridRes.Message})");
+        check(proxyCalls.Count == 3 && proxyCalls.All(c => string.Equals(c.ExecutableId, remoteLeaf.DtsId, StringComparison.OrdinalIgnoreCase)),
+            $"Offline Hybrid Split dispatched ONLY leaf task 3x (never parent ForLoop; calls={proxyCalls.Count})");
+        check(proxyCalls.All(c => !c.VariableOverrides.ContainsKey("User::ApiPassword")
+                && !c.VariableOverrides.Keys.Any(k => k.StartsWith("System::", StringComparison.OrdinalIgnoreCase))
+                && !c.ParameterOverrides.ContainsKey("$Package::ServiceSecretToken")
+                && c.ParameterOverrides.ContainsKey("$Package::BatchPrefix")),
+            "Offline Hybrid Split excluded sensitive variables/parameters and System::* while forwarding non-sensitive params");
+
+        directRes.FinalVariables.TryGetValue("User::FinalAnswer", out var directFinal);
+        hybridRes.FinalVariables.TryGetValue("User::FinalAnswer", out var hybridFinal);
+        hybridRes.FinalVariables.TryGetValue("User::IterLog", out var iterLog);
+        hybridRes.FinalVariables.TryGetValue("User::ApiPassword", out var pwAfter);
+        check(Convert.ToInt32(directFinal, CultureInfo.InvariantCulture) == 86
+            && Convert.ToInt32(hybridFinal, CultureInfo.InvariantCulture) == 86
+            && string.Equals(Convert.ToString(iterLog, CultureInfo.InvariantCulture), "BATCH1:BATCH2:BATCH3:", StringComparison.Ordinal)
+            && string.Equals(Convert.ToString(pwAfter, CultureInfo.InvariantCulture), "TOP-SECRET-LOCAL-ONLY", StringComparison.Ordinal),
+            $"Offline Hybrid Split variable parity exact (direct={directFinal}, hybrid={hybridFinal}, iterLog={iterLog}, secretIntact={Equals(pwAfter, "TOP-SECRET-LOCAL-ONLY")})");
+
+        var loopSpan = hybridRes.Perf.Spans.FirstOrDefault(s =>
+            string.Equals(s.ExecutableId, loop.DtsId, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(s.NodeId, loop.RefId, StringComparison.OrdinalIgnoreCase));
+        var leafSpans = hybridRes.Perf.Spans.Where(s =>
+            string.Equals(s.ExecutableId, remoteLeaf.DtsId, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(s.NodeId, remoteLeaf.RefId, StringComparison.OrdinalIgnoreCase)).ToList();
+        check(loopSpan is not null && loopSpan.HostOrigin == HybridTaskProxyExecutor.LocalHostOrigin
+            && leafSpans.Count == 3 && leafSpans.All(s => s.HostOrigin == "Remote: WIN-ETL-01"),
+            $"Offline Hybrid Split telemetry tagged parent ForLoop as Local .NET and all 3 leaf spans as Remote: WIN-ETL-01 (loop={loopSpan?.HostOrigin}, leafCount={leafSpans.Count})");
+
+        // Fail-closed guardrail: HybridTaskProxyExecutor refuses parent container dispatch directly.
+        var runtimeState = new SsisExecutionRuntimeState(
+            pkg,
+            new SsisExecutionOptions { HybridRemoteProxy = proxy },
+            new SsisExecutionTelemetryCollector(),
+            new SsisEngineConnectionManager([], []),
+            Guid.NewGuid().ToString("B"));
+        var containerRefused = false;
+        try
+        {
+            await HybridTaskProxyExecutor.ExecuteLeafAsync(
+                loop,
+                loop.DtsId,
+                parentNodeId: null,
+                iterationIndex: 1,
+                runtimeState.RootScope,
+                runtimeState,
+                proxy,
+                CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (SsisEngineException ex) when (ex.Message.Contains("container", StringComparison.OrdinalIgnoreCase))
+        {
+            containerRefused = true;
+        }
+        check(containerRefused,
+            "HybridTaskProxyExecutor refuses parent container dispatch fail-closed");
+
+        // Cancellation propagation through HybridTaskProxyExecutor.
+        using var cancelCts = new CancellationTokenSource();
+        var cancelProxy = new OfflineMockHybridProxy(
+            remoteHostLabel: "WIN-ETL-01",
+            targetLeafId: remoteLeaf.DtsId,
+            handler: async (_, ct) =>
+            {
+                cancelCts.Cancel();
+                await Task.Delay(5000, ct).ConfigureAwait(false);
+                return new HybridRemoteTaskResult(true, false, "Remote: WIN-ETL-01");
+            });
+        var cancelledRes = await executor.ExecutePackageXmlAsync(xml, new SsisExecutionOptions
+        {
+            HybridRemoteProxy = cancelProxy,
+        }, cancelCts.Token).ConfigureAwait(false);
+        check(!cancelledRes.Succeeded && cancelledRes.Status == SsisExecutionStatus.Cancelled,
+            $"Offline Hybrid Split honors CancellationToken during active remote leaf execution (status={cancelledRes.Status})");
+    }
+
     // -------------------------------------------------------------------------
     // Live Differential Parity Core (Varia.Ssis.Engine vs. Real Windows DTExec)
     // -------------------------------------------------------------------------
@@ -689,6 +870,10 @@ internal static partial class SsisEngineParityLiveChecks
             // Category 5: Flat File Source & Destination (Codepage 1252 Exact Bytes)
             summaries.Add(await RunFlatFileCp1252ParityCaseAsync(
                 SoftCheck, dtExec, tempRoot, password).ConfigureAwait(false));
+
+            // Category 6: PR 8F-1 Task-Level Hybrid Split Differential Parity (Local .NET + Remote Windows DTExec Leaf vs 100% Windows DTExec)
+            summaries.Add(await RunHybridSplitParityCaseAsync(
+                SoftCheck, dtExec, tempRoot, dbSqlClientConnStr, oleDbConnStr, password).ConfigureAwait(false));
 
             // Print Parity Matrix Summary
             Console.WriteLine();
@@ -961,6 +1146,23 @@ internal static partial class SsisEngineParityLiveChecks
                 ErrorCode int NOT NULL,
                 ErrorColumn int NOT NULL
             );
+
+            -- Case 6: PR 8F-1 Task-Level Hybrid Split Differential Parity
+            CREATE TABLE dbo.Parity_Hybrid_Log (
+                Iter int NOT NULL,
+                InputTotal int NOT NULL,
+                OutputTotal int NOT NULL,
+                LeafTag nvarchar(60) NOT NULL
+            );
+            CREATE TABLE dbo.Parity_Hybrid_Summary (
+                FinalTotal int NOT NULL,
+                LastTag nvarchar(60) NOT NULL,
+                LocalSecretLen int NOT NULL
+            );
+            CREATE TABLE dbo.Parity_Hybrid_VarScratch (
+                RunningTotal int NOT NULL,
+                LastTag nvarchar(60) NOT NULL
+            );
             """;
 
         await ExecNonQueryAsync(conn, ddl).ConfigureAwait(false);
@@ -975,6 +1177,22 @@ internal static partial class SsisEngineParityLiveChecks
                 SET NOCOUNT ON;
                 SET @OutVal = (@InVal * 3) + 7;
                 RETURN 42;
+            END
+            """).ConfigureAwait(false);
+
+        // Stored procedure for Case 6 Hybrid Split remote leaf execution
+        await ExecNonQueryAsync(conn, """
+            CREATE PROCEDURE dbo.usp_HybridLeafStep
+                @Iter int,
+                @CurrentTotal int
+            AS
+            BEGIN
+                SET NOCOUNT ON;
+                DECLARE @NextTotal int = @CurrentTotal + 7;
+                DECLARE @Tag nvarchar(60) = N'BATCH_' + CAST(@Iter AS nvarchar(16));
+                INSERT INTO dbo.Parity_Hybrid_Log (Iter, InputTotal, OutputTotal, LeafTag)
+                VALUES (@Iter, @CurrentTotal, @NextTotal, @Tag);
+                SELECT @NextTotal AS NextTotal, @Tag AS LeafTag;
             END
             """).ConfigureAwait(false);
 
@@ -1562,6 +1780,348 @@ internal static partial class SsisEngineParityLiveChecks
         finally
         {
             DeleteFileBestEffort(dtsxPath);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Case 6: PR 8F-1 Task-Level Hybrid Split Differential Parity
+    //         (Local .NET Control Flow + Real Windows DTExec 17.0 Leaf Proxy vs 100% Windows DTExec)
+    // -------------------------------------------------------------------------
+
+    private static async Task<ParityCaseSummary> RunHybridSplitParityCaseAsync(
+        Action<bool, string> check,
+        DtExecInstallation dtExec,
+        string tempRoot,
+        string dbConnStr,
+        string oleDbConnStr,
+        string? password)
+    {
+        var (pkg, remoteLeaf, loopExec) = BuildHybridSplitParityPackage(oleDbConnStr);
+        var xml = DtsxSerializer.Write(pkg);
+        var dtsxPath = Path.Combine(tempRoot, "06_HybridSplitParity.dtsx");
+        try
+        {
+            await File.WriteAllTextAsync(dtsxPath, xml, new UTF8Encoding(false)).ConfigureAwait(false);
+
+            const string queryLog = "SELECT Iter, InputTotal, OutputTotal, LeafTag FROM dbo.Parity_Hybrid_Log ORDER BY Iter;";
+            const string querySummary = "SELECT FinalTotal, LastTag, LocalSecretLen FROM dbo.Parity_Hybrid_Summary;";
+
+            // Baseline: 100%-Windows native DTExec execution of the entire package
+            await TruncateTablesAsync(dbConnStr, "dbo.Parity_Hybrid_Log", "dbo.Parity_Hybrid_Summary", "dbo.Parity_Hybrid_VarScratch").ConfigureAwait(false);
+            var (dtExit, dtOut, dtErr) = await RunDtExecFileAsync(dtExec.Path, dtsxPath).ConfigureAwait(false);
+            var dtOk = dtExit == 0;
+            var dtLogSnap = await SnapshotQueryAsync(dbConnStr, "dbo.Parity_Hybrid_Log", queryLog).ConfigureAwait(false);
+            var dtSumSnap = await SnapshotQueryAsync(dbConnStr, "dbo.Parity_Hybrid_Summary", querySummary).ConfigureAwait(false);
+
+            // Hybrid Split: Local .NET executes Init, ForLoop, LocalExpr, Finalize; REAL Windows DTExec executes ONLY Step2b_RemoteLeaf!
+            await TruncateTablesAsync(dbConnStr, "dbo.Parity_Hybrid_Log", "dbo.Parity_Hybrid_Summary", "dbo.Parity_Hybrid_VarScratch").ConfigureAwait(false);
+            var liveProxy = new LiveDtExecLeafHybridProxy(
+                dtExec,
+                pkg,
+                remoteLeaf,
+                tempRoot,
+                dbConnStr,
+                oleDbConnStr,
+                password);
+            var executor = new SsisEngineExecutor();
+            var hybRes = await executor.ExecutePackageXmlAsync(xml, new SsisExecutionOptions
+            {
+                HybridRemoteProxy = liveProxy,
+            }).ConfigureAwait(false);
+            var hybOk = hybRes.Succeeded;
+            var hybLogSnap = await SnapshotQueryAsync(dbConnStr, "dbo.Parity_Hybrid_Log", queryLog).ConfigureAwait(false);
+            var hybSumSnap = await SnapshotQueryAsync(dbConnStr, "dbo.Parity_Hybrid_Summary", querySummary).ConfigureAwait(false);
+
+            var logDiff = CompareTables(dtLogSnap, hybLogSnap);
+            var sumDiff = CompareTables(dtSumSnap, hybSumSnap);
+            var proxyVerified = liveProxy.Invocations.Count == 3
+                && liveProxy.Invocations.All(r => string.Equals(r.ExecutableId, remoteLeaf.DtsId, StringComparison.OrdinalIgnoreCase))
+                && liveProxy.Invocations.All(r => !r.VariableOverrides.ContainsKey("User::LocalSecretPassword"));
+            var loopLocal = hybRes.Perf.Spans.Any(s =>
+                (string.Equals(s.ExecutableId, loopExec.DtsId, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(s.NodeId, loopExec.RefId, StringComparison.OrdinalIgnoreCase))
+                && s.HostOrigin == HybridTaskProxyExecutor.LocalHostOrigin);
+            var leafRemote = hybRes.Perf.Spans.Count(s =>
+                (string.Equals(s.ExecutableId, remoteLeaf.DtsId, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(s.NodeId, remoteLeaf.RefId, StringComparison.OrdinalIgnoreCase))
+                && s.HostOrigin == $"Remote: DTExec {dtExec.Band}") == 3;
+            // Expected math: seed=100 -> iter1: 100+10=110 -> leaf +7=117 -> iter2: 117+20=137 -> leaf +7=144 -> iter3: 144+30=174 -> leaf +7=181
+            var sentinelOk = hybLogSnap.Rows.Count == 3 && hybSumSnap.Rows.Count == 1 && hybSumSnap.Rows[0][0] == "181" && hybSumSnap.Rows[0][1] == "BATCH_3";
+
+            var matched = dtOk && hybOk && logDiff is null && sumDiff is null && proxyVerified && loopLocal && leafRemote && sentinelOk;
+            check(dtOk, $"[Case 6 Hybrid Split] 100%-Windows DTExec baseline succeeded (exit={dtExit}; out={TrimDiag(dtOut, password)}; err={TrimDiag(dtErr, password)})");
+            check(hybOk, $"[Case 6 Hybrid Split] Hybrid Split (Local .NET + Remote DTExec {dtExec.Band} leaf) succeeded ({ScrubSecrets(hybRes.Message, password)})");
+            check(proxyVerified && loopLocal && leafRemote,
+                $"[Case 6 Hybrid Split] Parent ForLoop ran on Local .NET ({loopLocal}), leaf proxied 3x to Remote DTExec ({liveProxy.Invocations.Count}/3), secret excluded ({proxyVerified})");
+            check(matched, $"[Case 6 Hybrid Split] Hybrid Split vs 100%-Windows DTExec exact parity (logDiff={logDiff ?? "none"}, sumDiff={sumDiff ?? "none"}, sentinelOk={sentinelOk})");
+
+            var detail = matched
+                ? $"3x Remote DTExec {dtExec.Band} leaf sync + Local .NET ForLoop -> FinalTotal={hybSumSnap.Rows[0][0]} ({hybSumSnap.Rows[0][1]}) EXACT"
+                : $"dtOk={dtOk}, hybOk={hybOk}, logDiff={logDiff ?? "none"}, sumDiff={sumDiff ?? "none"}, proxy={proxyVerified}";
+            return new ParityCaseSummary("6", "Hybrid Split (Local .NET + Remote DTExec Leaf)", dtOk, hybOk, matched, detail);
+        }
+        finally
+        {
+            DeleteFileBestEffort(dtsxPath);
+        }
+    }
+
+    private static (DtsxPackage Package, DtsxExecutable RemoteLeaf, DtsxExecutable ForLoop) BuildHybridSplitParityPackage(string oleDbConnStr)
+    {
+        var pkg = NewPackage("HybridSplitParity", maxErrors: 1);
+        var connId = NewGuid();
+        pkg.ConnectionManagers.Add(MakeOleDbConnection("ParityDb", connId, oleDbConnStr));
+
+        pkg.Variables.Add(MakeVar("Iter", 3, "0"));
+        pkg.Variables.Add(MakeVar("RunningTotal", 3, "0"));
+        pkg.Variables.Add(MakeVar("LastTag", 8, ""));
+        pkg.Variables.Add(MakeVar("LocalSecretPassword", 8, "LOCAL-ONLY-SECRET-123"));
+
+        var initSql = MakeExecuteSqlTask(
+            @"Package\Step1_LocalInit",
+            "Step1_LocalInit",
+            connId,
+            "SELECT 100 AS SeedTotal;",
+            "ResultSetType_SingleRow",
+            results: [("0", "User::RunningTotal")]);
+
+        var localExpr = MakeExprTask(
+            @"Package\ForLoop_Batches\Step2a_LocalExpr",
+            "Step2a_LocalExpr",
+            "@[User::RunningTotal] = @[User::RunningTotal] + (@[User::Iter] * 10)");
+
+        var remoteLeaf = MakeExecuteSqlTask(
+            @"Package\ForLoop_Batches\Step2b_RemoteLeaf",
+            "Step2b_RemoteLeaf",
+            connId,
+            "EXEC dbo.usp_HybridLeafStep ?, ?;",
+            "ResultSetType_SingleRow",
+            parameters:
+            [
+                ("0", "User::Iter", "Input", 3, -1),
+                ("1", "User::RunningTotal", "Input", 3, -1),
+            ],
+            results:
+            [
+                ("0", "User::RunningTotal"),
+                ("1", "User::LastTag"),
+            ]);
+
+        var loop = new DtsxExecutable
+        {
+            RefId = @"Package\ForLoop_Batches",
+            ObjectName = "ForLoop_Batches",
+            DtsId = NewGuid(),
+            CreationName = "STOCK:FORLOOP",
+            ExecutableType = "STOCK:FORLOOP",
+            UnknownAttributes =
+            {
+                [SsisNamespaces.Dts + "InitExpression"] = "@[User::Iter] = 1",
+                [SsisNamespaces.Dts + "EvalExpression"] = "@[User::Iter] <= 3",
+                [SsisNamespaces.Dts + "AssignExpression"] = "@[User::Iter] = @[User::Iter] + 1",
+            },
+        };
+        loop.Executables.Add(localExpr);
+        loop.Executables.Add(remoteLeaf);
+        loop.PrecedenceConstraints.Add(MakeConstraint(loop.RefId, "C_LoopStep", localExpr.RefId, remoteLeaf.RefId, value: 0));
+
+        var finalizeSql = MakeExecuteSqlTask(
+            @"Package\Step3_LocalFinalize",
+            "Step3_LocalFinalize",
+            connId,
+            "INSERT INTO dbo.Parity_Hybrid_Summary (FinalTotal, LastTag, LocalSecretLen) VALUES (?, ?, LEN(?));",
+            "ResultSetType_None",
+            parameters:
+            [
+                ("0", "User::RunningTotal", "Input", 3, -1),
+                ("1", "User::LastTag", "Input", 130, 60),
+                ("2", "User::LocalSecretPassword", "Input", 130, 60),
+            ]);
+
+        pkg.Executables.AddRange([initSql, loop, finalizeSql]);
+        pkg.PrecedenceConstraints.Add(MakeConstraint("Package", "C_InitLoop", initSql.RefId, loop.RefId, value: 0));
+        pkg.PrecedenceConstraints.Add(MakeConstraint("Package", "C_LoopFinal", loop.RefId, finalizeSql.RefId, value: 0));
+
+        return (pkg, remoteLeaf, loop);
+    }
+
+    private sealed class OfflineMockHybridProxy : IHybridRemoteTaskProxy
+    {
+        private readonly string _targetLeafId;
+        private readonly Func<HybridRemoteTaskRequest, CancellationToken, Task<HybridRemoteTaskResult>> _handler;
+
+        public OfflineMockHybridProxy(
+            string remoteHostLabel,
+            string targetLeafId,
+            Func<HybridRemoteTaskRequest, CancellationToken, Task<HybridRemoteTaskResult>> handler)
+        {
+            RemoteHostLabel = remoteHostLabel;
+            _targetLeafId = targetLeafId;
+            _handler = handler;
+        }
+
+        public string RemoteHostLabel { get; }
+
+        public bool ShouldProxyLeaf(DtsxExecutable executable, SsisExecutionRuntimeState state) =>
+            !HybridTaskProxyExecutor.IsContainerExecutable(executable)
+            && string.Equals(executable.DtsId, _targetLeafId, StringComparison.OrdinalIgnoreCase);
+
+        public Task<HybridRemoteTaskResult> ExecuteLeafAsync(HybridRemoteTaskRequest request, CancellationToken cancellationToken) =>
+            _handler(request, cancellationToken);
+    }
+
+    private sealed class LiveDtExecLeafHybridProxy : IHybridRemoteTaskProxy
+    {
+        private readonly DtExecInstallation _dtExec;
+        private readonly DtsxPackage _sourcePackage;
+        private readonly DtsxExecutable _targetLeaf;
+        private readonly string _tempRoot;
+        private readonly string _dbConnStr;
+        private readonly string _oleDbConnStr;
+        private readonly string? _password;
+
+        public LiveDtExecLeafHybridProxy(
+            DtExecInstallation dtExec,
+            DtsxPackage sourcePackage,
+            DtsxExecutable targetLeaf,
+            string tempRoot,
+            string dbConnStr,
+            string oleDbConnStr,
+            string? password)
+        {
+            _dtExec = dtExec;
+            _sourcePackage = sourcePackage;
+            _targetLeaf = targetLeaf;
+            _tempRoot = tempRoot;
+            _dbConnStr = dbConnStr;
+            _oleDbConnStr = oleDbConnStr;
+            _password = password;
+            RemoteHostLabel = $"DTExec {dtExec.Band}";
+        }
+
+        public string RemoteHostLabel { get; }
+        public List<HybridRemoteTaskRequest> Invocations { get; } = [];
+
+        public bool ShouldProxyLeaf(DtsxExecutable executable, SsisExecutionRuntimeState state) =>
+            !HybridTaskProxyExecutor.IsContainerExecutable(executable)
+            && string.Equals(executable.DtsId, _targetLeaf.DtsId, StringComparison.OrdinalIgnoreCase);
+
+        public async Task<HybridRemoteTaskResult> ExecuteLeafAsync(
+            HybridRemoteTaskRequest request,
+            CancellationToken cancellationToken)
+        {
+            Invocations.Add(request);
+            var sw = Stopwatch.StartNew();
+            var leafDtsxPath = Path.Combine(_tempRoot, $"06_leaf_iter_{request.IterationIndex}.dtsx");
+            try
+            {
+                // Build a targeted single-leaf wrapper package containing ONLY the proxied leaf + post-leaf variable capture.
+                var connId = _sourcePackage.ConnectionManagers[0].DtsId;
+                var leafPkg = NewPackage($"HybridLeaf_{request.IterationIndex}", maxErrors: 1);
+                leafPkg.ConnectionManagers.Add(MakeOleDbConnection("ParityDb", connId, _oleDbConnStr));
+                leafPkg.Variables.Add(MakeVar("Iter", 3, "0"));
+                leafPkg.Variables.Add(MakeVar("RunningTotal", 3, "0"));
+                leafPkg.Variables.Add(MakeVar("LastTag", 8, ""));
+
+                var leafExec = MakeExecuteSqlTask(
+                    @"Package\Step2b_RemoteLeaf",
+                    "Step2b_RemoteLeaf",
+                    connId,
+                    "EXEC dbo.usp_HybridLeafStep ?, ?;",
+                    "ResultSetType_SingleRow",
+                    parameters:
+                    [
+                        ("0", "User::Iter", "Input", 3, -1),
+                        ("1", "User::RunningTotal", "Input", 3, -1),
+                    ],
+                    results:
+                    [
+                        ("0", "User::RunningTotal"),
+                        ("1", "User::LastTag"),
+                    ]);
+                var captureVars = MakeExecuteSqlTask(
+                    @"Package\CaptureLeafMutations",
+                    "CaptureLeafMutations",
+                    connId,
+                    "TRUNCATE TABLE dbo.Parity_Hybrid_VarScratch; INSERT INTO dbo.Parity_Hybrid_VarScratch (RunningTotal, LastTag) VALUES (?, ?);",
+                    "ResultSetType_None",
+                    parameters:
+                    [
+                        ("0", "User::RunningTotal", "Input", 3, -1),
+                        ("1", "User::LastTag", "Input", 130, 60),
+                    ]);
+                leafPkg.Executables.AddRange([leafExec, captureVars]);
+                leafPkg.PrecedenceConstraints.Add(MakeConstraint("Package", "C_LeafCapture", leafExec.RefId, captureVars.RefId, value: 0));
+
+                await File.WriteAllTextAsync(leafDtsxPath, DtsxSerializer.Write(leafPkg), new UTF8Encoding(false), cancellationToken).ConfigureAwait(false);
+
+                // Invoke real Windows DTExec.exe with /SET variable overrides from HybridTaskProxyExecutor!
+                var psi = new ProcessStartInfo
+                {
+                    FileName = _dtExec.Path,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                psi.ArgumentList.Add("/FILE");
+                psi.ArgumentList.Add(leafDtsxPath);
+                foreach (var (varName, overrideVal) in request.VariableOverrides)
+                {
+                    if (!varName.StartsWith("User::", StringComparison.OrdinalIgnoreCase)) continue;
+                    var raw = Convert.ToString(overrideVal.Value, CultureInfo.InvariantCulture) ?? string.Empty;
+                    if (raw.Length == 0) continue; // DTExec /SET rejects empty trailing values after ';'
+                    psi.ArgumentList.Add("/SET");
+                    psi.ArgumentList.Add($@"\Package.Variables[{varName}].Properties[Value];{raw}");
+                }
+                psi.ArgumentList.Add("/REPORTING");
+                psi.ArgumentList.Add("E");
+
+                using var proc = Process.Start(psi) ?? throw new InvalidOperationException($"Failed to start DTExec at '{_dtExec.Path}'.");
+                var outTask = proc.StandardOutput.ReadToEndAsync(cancellationToken);
+                var errTask = proc.StandardError.ReadToEndAsync(cancellationToken);
+                await proc.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+                var stdout = await outTask.ConfigureAwait(false);
+                var stderr = await errTask.ConfigureAwait(false);
+                sw.Stop();
+
+                if (proc.ExitCode != 0)
+                {
+                    return new HybridRemoteTaskResult(
+                        Succeeded: false,
+                        Cancelled: false,
+                        HostOrigin: $"Remote: {RemoteHostLabel}",
+                        DurationMs: sw.ElapsedMilliseconds,
+                        ErrorMessage: $"DTExec leaf exit={proc.ExitCode}: {TrimDiag(stdout + " " + stderr, _password)}");
+                }
+
+                // Read back non-sensitive ReadWrite variable mutations captured after the leaf executed.
+                var mutations = new Dictionary<string, HybridVariableValue>(StringComparer.OrdinalIgnoreCase);
+                await using (var conn = new SqlConnection(_dbConnStr))
+                {
+                    await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
+                    await using var cmd = conn.CreateCommand();
+                    cmd.CommandText = "SELECT TOP 1 RunningTotal, LastTag FROM dbo.Parity_Hybrid_VarScratch;";
+                    await using var rdr = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                    if (await rdr.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        mutations["User::RunningTotal"] = new HybridVariableValue("Int32", rdr.GetInt32(0));
+                        mutations["User::LastTag"] = new HybridVariableValue("String", rdr.GetString(1));
+                    }
+                }
+
+                return new HybridRemoteTaskResult(
+                    Succeeded: true,
+                    Cancelled: false,
+                    HostOrigin: $"Remote: {RemoteHostLabel}",
+                    DurationMs: sw.ElapsedMilliseconds,
+                    VariableMutations: mutations,
+                    Logs: [new HybridRemoteLogEntry("info", request.ExecutableName, $"Executed leaf via live Windows DTExec {_dtExec.Version} (iter {request.IterationIndex})")]);
+            }
+            finally
+            {
+                DeleteFileBestEffort(leafDtsxPath);
+            }
         }
     }
 

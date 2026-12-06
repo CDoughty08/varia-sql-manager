@@ -116,6 +116,13 @@ public sealed class SsisExecutionOptions
 
     /// <summary>Optional resolver mapping a pure-IL Tier A Script Task executable to its compiled net472 assembly path (.dll).</summary>
     public Func<DtsxExecutable, string?>? TierAScriptAssemblyResolver { get; init; }
+
+    /// <summary>
+    /// Optional hybrid split remote leaf task proxy (Phase 8F). When set, Windows-only leaf executables
+    /// are dispatched remotely with variable/parameter sync while cross-platform tasks and parent containers
+    /// execute locally on <c>Varia.Ssis.Engine</c>.
+    /// </summary>
+    public IHybridRemoteTaskProxy? HybridRemoteProxy { get; init; }
 }
 
 public sealed record SqlBulkCopyRequest(
