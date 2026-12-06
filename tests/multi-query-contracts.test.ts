@@ -77,8 +77,8 @@ describe('query.executeMulti validation and IPC policy', () => {
     expect(deadlineFor('query.executeMulti', { ...baseSameEngine(), timeoutSeconds: 0, targets: makeTargets(12) })).toEqual({ deadlineMs: 0, backstopMs: 0 })
     expect(deadlineFor('query.executeMulti', { ...baseSameEngine(), mode: 'fireAndForget', sequential: true, timeoutSeconds: 0, targets: makeTargets(12) })).toEqual({ deadlineMs: 0, backstopMs: 0 })
 
-    // Transaction mode runs all targets in parallel (1 wave) -> 1 * timeout + 60.
-    expect(deadlineFor('query.executeMulti', { ...baseSameEngine(), mode: 'transaction', timeoutSeconds: 30, targets: makeTargets(32) })).toEqual({ deadlineMs: 0, backstopMs: 90_000 })
+    // Transaction mode runs all targets in parallel (1 wave) + 120 s margin (pre-flight + prepare + commit + guard).
+    expect(deadlineFor('query.executeMulti', { ...baseSameEngine(), mode: 'transaction', timeoutSeconds: 30, targets: makeTargets(32) })).toEqual({ deadlineMs: 0, backstopMs: 150_000 })
 
     // Parallel Fire-and-Forget / Cross-Engine scale by ceil(targets / 8) waves.
     expect(deadlineFor('query.executeMulti', { ...baseSameEngine(), mode: 'fireAndForget', timeoutSeconds: 30, targets: makeTargets(8) })).toEqual({ deadlineMs: 0, backstopMs: 90_000 })

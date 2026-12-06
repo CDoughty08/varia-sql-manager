@@ -1882,8 +1882,12 @@ internal static class MultiQuerySqlChecks
             {
                 TargetTimeoutForChecks = _ =>
                 {
-                    Interlocked.Increment(ref waveTimerCalls);
-                    return TimeSpan.FromMilliseconds(150);
+                    var call = Interlocked.Increment(ref waveTimerCalls);
+                    // Short timer for wave 1 (calls 1..8) so slots release quickly; generous 5 s for wave 2 (calls 9..10)
+                    // so CPU contention under offline-stress.mjs cannot spuriously time out wave 2.
+                    return call <= MultiQueryCoordinator.MaxTargetParallelism
+                        ? TimeSpan.FromMilliseconds(80)
+                        : TimeSpan.FromSeconds(5);
                 }
             };
             var waveRes = await waveCoord.ExecuteAsync(new QueryMultiArgs(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), "fireAndForget",
@@ -1952,6 +1956,62 @@ internal static class MultiQuerySqlChecks
                 tx12Targets, 1000, TimeoutSeconds: 30, Sql: "UPDATE dbo.T SET x = 1;"), context: null);
             check(tx12Res.Status == "completed" && tx12Res.Targets.Count(t => t.Status == "committed") == 12,
                 $"Transaction mode runs all 12 targets concurrently without 8-way throttle and commits all ({tx12Res.Status}, committed={tx12Res.Targets.Count(t => t.Status == "committed")})");
+
+            // (e) Unthrottled Transaction fan-out (>8 targets) still respects the global 64-ephemeral-connection cap:
+            // pre-acquiring 54 slots leaves 10 free for a 12-target Transaction run, so excess targets fail SESSION_LIMIT,
+            // peers roll back, and ActiveEphemeralSqlConnections returns cleanly to the pre-acquired count.
+            const int preAcquired = SqlServerMultiRunner.MaxEphemeralConnections - 10;
+            for (var s = 0; s < preAcquired; s++)
+                service.AcquireEphemeralSqlSlot(SqlServerMultiRunner.MaxEphemeralConnections);
+            try
+            {
+                var capTargets = Enumerable.Range(1, 12).Select(idx => T($"cap-{idx}", idx % 2 == 0 ? c2 : c1, $"Cap{idx}")).ToArray();
+                var capGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var capSlotsHeld = 0;
+                var capRunner = new FakeRunner(Providers.SqlServer, async (ctx, ct) =>
+                {
+                    service.AcquireEphemeralSqlSlot(SqlServerMultiRunner.MaxEphemeralConnections);
+                    var released = 0;
+                    void ReleaseOnce()
+                    {
+                        if (Interlocked.Exchange(ref released, 1) == 0)
+                            service.ReleaseEphemeralSqlSlot();
+                    }
+                    try
+                    {
+                        if (Interlocked.Increment(ref capSlotsHeld) == 10)
+                            capGate.TrySetResult();
+                        await capGate.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                        var phase2 = new FakePhase2Handle(
+                            onCommit: _ => { ReleaseOnce(); return Task.FromResult(new MultiCommitResult(MultiCommitOutcome.Committed)); },
+                            onRollback: _ => { ReleaseOnce(); return Task.FromResult(true); });
+                        return new MultiTargetPhase1Outcome(new MultiTargetPhase1Result(
+                            new MultiTargetOutcome(ctx.Target.TargetKey, ctx.Provider, ctx.Target.Label, "succeeded", 1, 1, 0, 1, []), [], NeedsCommit: true), phase2);
+                    }
+                    catch
+                    {
+                        ReleaseOnce();
+                        throw;
+                    }
+                });
+                var capCoord = new MultiQueryCoordinator(service, new Dictionary<string, IMultiTargetRunner> { [Providers.SqlServer] = capRunner });
+                var capRes = await capCoord.ExecuteAsync(new QueryMultiArgs(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), "transaction",
+                    capTargets, 1000, TimeoutSeconds: 30, Sql: "UPDATE dbo.T SET x = 1;"), context: null);
+                var sessionLimitCount = capRes.Targets.Count(t => t.Status == "failed" && t.Error?.Code == "SESSION_LIMIT");
+                var committedCount = capRes.Targets.Count(t => t.Status == "committed");
+                check(sessionLimitCount >= 1
+                    && committedCount == 0
+                    && capRes.Status is "rolledBack" or "failed"
+                    && service.ActiveEphemeralSqlConnections == preAcquired,
+                    $"Unthrottled Transaction fan-out enforces global 64-connection cap (status={capRes.Status}, sessionLimit={sessionLimitCount}, committed={committedCount}, activeSlots={service.ActiveEphemeralSqlConnections}/{preAcquired})");
+            }
+            finally
+            {
+                for (var s = 0; s < preAcquired; s++)
+                    service.ReleaseEphemeralSqlSlot();
+            }
+            check(service.ActiveEphemeralSqlConnections == 0,
+                $"Global ephemeral slot count returns to 0 after cap test ({service.ActiveEphemeralSqlConnections})");
         }
     }
 

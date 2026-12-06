@@ -917,9 +917,15 @@ internal static class MultiQueryBigQueryChecks
             check(resNetRetry.Outcome == MultiCommitOutcome.Committed && attemptsNet == 6 && bq.Aborts.Count == netAbortsBefore + 1,
                 $"CommitEphemeralSessionAsync retries transient pre-send transport errors past InsertAttempts and commits on attempt 6 ({resNetRetry}, attempts={attemptsNet})");
 
-            // Persistent 429 across a short CommitLimit retries > InsertAttempts times, then returns Refused/QUOTA and aborts cleanly (not InDoubt).
+            // Persistent 429 hitting CommitLimit (triggered deterministically via CommitBackingOff after > InsertAttempts)
+            // returns Refused/QUOTA and aborts cleanly (not InDoubt, zero PendingAborts).
             var attemptsExhaust = 0;
-            service.BigQuery.CommitLimit = TimeSpan.FromMilliseconds(160);
+            service.BigQuery.CommitLimit = TimeSpan.FromSeconds(5);
+            service.BigQuery.CommitBackingOff = limit =>
+            {
+                if (Volatile.Read(ref attemptsExhaust) > service.BigQuery.InsertAttempts)
+                    limit.Cancel();
+            };
             bq.CommitReply = job =>
             {
                 Interlocked.Increment(ref attemptsExhaust);
@@ -930,14 +936,42 @@ internal static class MultiQueryBigQueryChecks
             var pendingBeforeExhaust = service.BigQuery.PendingAborts;
             var sessionExhaust = new BigQueryTabSession("ephem-429-exhaust", conn) { Id = "sess-429-exhaust", Location = "US", Transaction = BigQueryTransaction.Open };
             var resExhaust = await service.BigQuery.CommitEphemeralSessionAsync(sessionExhaust, CancellationToken.None);
+            service.BigQuery.CommitBackingOff = null;
             bq.CommitReply = null;
-            service.BigQuery.RetryDelay = prevDelayRetry;
-            service.BigQuery.CommitLimit = prevLimitRetry;
             check(resExhaust.Outcome == MultiCommitOutcome.Refused && resExhaust.Error?.Code == "QUOTA"
                 && attemptsExhaust > service.BigQuery.InsertAttempts
                 && bq.Aborts.Count == abortsBeforeExhaust + 1
                 && service.BigQuery.PendingAborts == pendingBeforeExhaust,
                 $"CommitEphemeralSessionAsync persistent 429 retries > InsertAttempts across CommitLimit then Refused/QUOTA + AbortAsync ({resExhaust}, attempts={attemptsExhaust})");
+
+            // Caller token cancellation mid-retry (after > InsertAttempts 429s) returns CancelledBeforeSend (not InDoubt) and calls AbortAsync.
+            var attemptsMidCancel = 0;
+            using var midCancelCts = new CancellationTokenSource();
+            service.BigQuery.CommitLimit = TimeSpan.FromSeconds(5);
+            service.BigQuery.CommitBackingOff = _ =>
+            {
+                if (Volatile.Read(ref attemptsMidCancel) > service.BigQuery.InsertAttempts)
+                    midCancelCts.Cancel();
+            };
+            bq.CommitReply = job =>
+            {
+                Interlocked.Increment(ref attemptsMidCancel);
+                bq.Jobs.TryRemove(job.Id, out _);
+                return new(429, BigQuerySessionChecks.Bq.Error(429, "Rate limit exceeded", "rateLimitExceeded"));
+            };
+            var abortsBeforeMidCancel = bq.Aborts.Count;
+            var pendingBeforeMidCancel = service.BigQuery.PendingAborts;
+            var sessionMidCancel = new BigQueryTabSession("ephem-429-cancel", conn) { Id = "sess-429-cancel", Location = "US", Transaction = BigQueryTransaction.Open };
+            var resMidCancel = await service.BigQuery.CommitEphemeralSessionAsync(sessionMidCancel, midCancelCts.Token);
+            service.BigQuery.CommitBackingOff = null;
+            bq.CommitReply = null;
+            service.BigQuery.RetryDelay = prevDelayRetry;
+            service.BigQuery.CommitLimit = prevLimitRetry;
+            check(resMidCancel.Outcome == MultiCommitOutcome.CancelledBeforeSend
+                && attemptsMidCancel > service.BigQuery.InsertAttempts
+                && bq.Aborts.Count == abortsBeforeMidCancel + 1
+                && service.BigQuery.PendingAborts == pendingBeforeMidCancel,
+                $"CommitEphemeralSessionAsync caller cancel mid-429-retry returns CancelledBeforeSend (not InDoubt) + AbortAsync ({resMidCancel}, attempts={attemptsMidCancel})");
         }
 
         // 6. Cancelled/peer-aborted running DML in Transaction mode settles cleanly as rolledBack (NOT commitInDoubt) and emits done job event.

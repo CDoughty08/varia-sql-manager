@@ -348,7 +348,7 @@ internal sealed class MultiQueryCoordinator(
                             }
                             catch (OperationCanceledException)
                             {
-                                phase1Outcomes[index] = BuildUnstartedOutcome(ctx, treatCancelAsSkippedWhenPeerAborted: true);
+                                phase1Outcomes[index] = BuildUnstartedOutcome(ctx, treatCancelAsSkippedWhenPeerAborted: false);
                                 return;
                             }
 
@@ -727,7 +727,7 @@ internal sealed class MultiQueryCoordinator(
         bool usedDefaultTransactionTimeout,
         IMultiQueryQuota quota,
         SqlService.RunningQuery running,
-        CancellationTokenSource timeoutCts,
+        CancellationTokenSource deadlineCts,
         CancellationTokenSource shutdownCts,
         QueryBudget budget,
         QueryMessages messages,
@@ -741,7 +741,7 @@ internal sealed class MultiQueryCoordinator(
         var preflightDryRun = args.PreflightDryRun ?? false;
         Func<bool> isAbandoned = () => running.Abandoned || shutdownCts.IsCancellationRequested;
         Func<bool> isUserCancelled = () => running.UserCancelled;
-        Func<bool> isTimedOut = () => !running.UserCancelled && !running.Abandoned && !shutdownCts.IsCancellationRequested && timeoutCts.IsCancellationRequested;
+        Func<bool> isTimedOut = () => !running.UserCancelled && !running.Abandoned && !shutdownCts.IsCancellationRequested && deadlineCts.IsCancellationRequested;
 
         for (var i = 0; i < args.Targets.Length; i++)
         {
