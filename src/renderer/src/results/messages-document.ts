@@ -36,12 +36,14 @@ const truncationPrefix = 'Messages were truncated'
 
 /** Normalizes CRLF and stray CR to LF so line indices match Monaco's ITextModel line numbering 1-to-1. */
 export function normalizeMessageText(text: string): string {
-  return text.includes('\r') ? text.replace(/\r\n?/g, '\n') : text
+  const safe = typeof text === 'string' ? text : ''
+  return safe.includes('\r') ? safe.replace(/\r\n?/g, '\n') : safe
 }
 
 /** Formats one message entry with its optional `[targetLabel] ` prefix for the Monaco text model. */
 export function formatEntryText(entry: MessageEntry, targetLabel: string | undefined): { readonly text: string; readonly targetPrefixLength: number } {
-  const normalized = normalizeMessageText(entry.text)
+  const raw = typeof entry === 'string' ? entry : entry?.text
+  const normalized = normalizeMessageText(raw)
   if (!targetLabel) return { text: normalized, targetPrefixLength: 0 }
   const prefix = `[${targetLabel}] `
   return { text: prefix + normalized, targetPrefixLength: prefix.length }
@@ -83,7 +85,7 @@ export function buildMessagesDocument(
       ...entry.dialect !== undefined ? { dialect: entry.dialect } : {},
       ...entry.targetKey !== undefined ? { targetKey: entry.targetKey } : {},
       targetPrefixLength: formatted.targetPrefixLength,
-      isTruncationNotice: entry.kind === 'info' && entry.text.startsWith(truncationPrefix)
+      isTruncationNotice: entry.kind === 'info' && typeof entry.text === 'string' && entry.text.startsWith(truncationPrefix)
     }
     spans.push(span)
     if (entry.kind === 'error') {

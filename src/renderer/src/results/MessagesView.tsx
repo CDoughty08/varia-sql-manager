@@ -507,7 +507,7 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
     if (lastRun.current !== runKey) {
       lastRun.current = runKey
       shownError.current = -1
-      atBottom.current = true
+      atBottom.current = tab.status === 'running'
     }
     if (lastFilter.current !== validFilter) {
       lastFilter.current = validFilter
@@ -517,6 +517,7 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
     let state = modelStateRef.current
     const needsNewModel = !state || state.model.isDisposed() || state.runKey !== runKey
     if (needsNewModel) {
+      if (tab.status !== 'running') atBottom.current = false
       clearWidgets(instance)
       clearDecorations()
       if (state) {
@@ -579,7 +580,7 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
       if (scrollHeight !== undefined && scrollHeight > layoutHeight) instance.setScrollTop?.(scrollHeight - layoutHeight)
     }
     syncVisibleWidgets()
-  }, [hasMonaco, editorVersion, visible, messageDoc, filtered, tail.length, runKey, validFilter, firstError, workbench.monaco, ownerDoc, applyDecorations, clearDecorations, clearWidgets, syncVisibleWidgets])
+  }, [hasMonaco, editorVersion, visible, messageDoc, filtered, tail.length, runKey, validFilter, firstError, tab.status, workbench.monaco, ownerDoc, applyDecorations, clearDecorations, clearWidgets, syncVisibleWidgets])
 
   // Fallback DOM scrolling when Monaco is unavailable (SSR / minimal test doubles).
   useLayoutEffect(() => {
@@ -587,7 +588,7 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
     if (lastRun.current !== runKey) {
       lastRun.current = runKey
       shownError.current = -1
-      atBottom.current = true
+      atBottom.current = tab.status === 'running'
     }
     if (lastFilter.current !== validFilter) {
       lastFilter.current = validFilter
@@ -604,7 +605,7 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
       return
     }
     if (atBottom.current) element.scrollTop = element.scrollHeight
-  }, [hasMonaco, filtered, tail.length, tab.summary?.job, multiJobs.length, firstError, runKey, validFilter])
+  }, [hasMonaco, filtered, tail.length, tab.summary?.job, multiJobs.length, firstError, runKey, validFilter, tab.status])
 
   const resolvedStatus = endedStatus(tab.status, tab.closedFrom)
   const jobCards = hasJobs ? <>

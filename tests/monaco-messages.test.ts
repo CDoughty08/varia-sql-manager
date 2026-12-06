@@ -609,4 +609,49 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(fake.editors[0].disposed).toBe(true)
     expect(fake.models[0].disposed).toBe(true)
   })
+
+  it('handles legacy string/missing-text message entries safely and opens completed runs at top while tail-following running queries', () => {
+    const doc = buildMessagesDocument(
+      [
+        { originalIndex: 0, entry: 'Legacy string entry' as unknown as MessageEntry },
+        { originalIndex: 1, entry: { text: undefined as unknown as string, kind: 'info' } }
+      ],
+      []
+    )
+    expect(doc.text).toBe('Legacy string entry\n')
+    expect(doc.lineCount).toBe(2)
+
+    const { f, fake, workbench } = setupMonacoWorkbench()
+    const tabDoc = f.documents.create('scroll.sql', 'SELECT 1', 'master')
+    f.results.begin(tabDoc.id, 'q-done')
+    void f.results.finish(tabDoc.id, 'q-done', {
+      summary: summaryOf([], { status: 'completed', messages: Array.from({ length: 40 }, (_, i) => ({ text: `Done line ${i + 1}`, kind: 'info' })) })
+    })
+    const host = document.body.appendChild(document.createElement('div'))
+    const root: Root = createRoot(host)
+    cleanups.add(() => { act(() => root.unmount()); host.remove() })
+
+    // Opening an already-completed run keeps scrollTop at 0 so line 1 stays visible in short viewports.
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: tabDoc.id, tab: f.results.getSnapshot()[tabDoc.id] })
+      }))
+    })
+    expect(fake.editors[0].scrollTop).toBe(0)
+
+    // Starting a running/streaming query tail-follows new messages to the bottom.
+    f.results.begin(tabDoc.id, 'q-live')
+    const liveTab = {
+      ...f.results.getSnapshot()[tabDoc.id],
+      messages: Array.from({ length: 40 }, (_, i) => ({ text: `Stream line ${i + 1}`, kind: 'print' as const }))
+    }
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: tabDoc.id, tab: liveTab })
+      }))
+    })
+    expect(fake.editors[0].scrollTop).toBeGreaterThan(0)
+  })
 })
