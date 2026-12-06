@@ -96,9 +96,13 @@ function createFakeMonaco() {
       for (const listener of this.modelListeners) listener()
     }
     updateOptions(options: Record<string, unknown>) { Object.assign(this.lastOptions, options) }
-    layout() {}
+    layoutCalls = 0
+    layoutWidgetCalls = 0
+    scrolledPos: { top: number; left: number; height: number } | null = { top: 0, left: 200, height: 19 }
+    layout() { this.layoutCalls++ }
     focus() { this.focused = true }
-    getLayoutInfo() { return { height: 240, width: 800 } }
+    getLayoutInfo() { return { height: 240, width: 800, contentLeft: 14, contentWidth: 786, verticalScrollbarWidth: 10 } }
+    getScrolledVisiblePosition() { return this.scrolledPos }
     getScrollHeight() { return this.scrollHeight }
     setScrollTop(value: number) { this.scrollTop = value }
     revealLineNearTop(line: number) { this.revealedLines.push(line) }
@@ -124,6 +128,7 @@ function createFakeMonaco() {
       this.widgetsContainer.appendChild(widget.getDomNode())
     }
     layoutContentWidget(widget: FakeContentWidget) {
+      this.layoutWidgetCalls++
       widget.getPosition()
     }
     removeContentWidget(widget: FakeContentWidget) {
@@ -311,12 +316,26 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(editor.lastOptions).toMatchObject({ readOnly: true, lineNumbers: 'off', wordWrap: 'on', contextmenu: false })
     expect(model.getValue()).toBe('Batch 1 started\nMsg 8134, Level 16, State 1, Line 2\nDivide by zero error encountered.\nOff-screen filler')
 
-    // Red error decoration covers both lines of the error with gutter accent & overview ruler marker.
+    // Red error decoration covers both lines of the error with gutter accent & overview ruler marker,
+    // plus an after injected-text spacer so word-wrap reserves space for the Go to line widget without polluting copy.
     const errorDeco = editor.decorations.find(d => d.options.inlineClassName === 'messages-error-text')
     expect(errorDeco).toBeDefined()
     expect(errorDeco!.range).toMatchObject({ startLineNumber: 2, endLineNumber: 3 })
     expect(errorDeco!.options.linesDecorationsClassName).toBe('messages-error-gutter')
     expect(errorDeco!.options.overviewRuler?.position).toBe(4)
+    const spacerDeco = editor.decorations.find(d => (d.options as { after?: { inlineClassName?: string } }).after?.inlineClassName === 'messages-link-spacer')
+    expect(spacerDeco).toBeDefined()
+    expect(spacerDeco!.range).toMatchObject({ startLineNumber: 2, endLineNumber: 2 })
+    expect(editor.layoutWidgetCalls).toBeGreaterThan(0)
+    const activeWidget = [...editor.widgets.values()][0]
+    expect(activeWidget.getPosition()?.preference).toEqual([0])
+    // When an error line ends near the right edge, the widget moves to the blank wrapped spacer line (BELOW = 2) instead of clipping.
+    editor.scrolledPos = { top: 0, left: 760, height: 19 }
+    expect(activeWidget.getPosition()?.preference).toEqual([2])
+    expect(activeWidget.getDomNode().dataset.wrapped).toBe('true')
+    editor.scrolledPos = { top: 0, left: 200, height: 19 }
+    expect(activeWidget.getPosition()?.preference).toEqual([0])
+    expect(activeWidget.getDomNode().dataset.wrapped).toBeUndefined()
 
     // Go to line 2 button renders as an accessible portal widget and dispatches output.revealError cleanly.
     const linkBtn = host.querySelector<HTMLButtonElement>('button.monaco-message-source-link')!
@@ -653,5 +672,200 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
       }))
     })
     expect(fake.editors[0].scrollTop).toBeGreaterThan(0)
+  })
+
+  it('supports heavy BigQuery scripts with 14 child jobs: dock collapse, child-table toggle, Job details, and Monaco re-layout', () => {
+    const { f, fake, workbench } = setupMonacoWorkbench()
+    const childTables = Array.from({ length: 14 }, (_, i) => ({
+      resultIndex: i + 1,
+      name: `Statement ${i + 1} Rollup`,
+      jobId: `child_job_${i + 1}`,
+      location: 'US',
+      rows: 1000 + i * 500,
+      bytesProcessed: 100 * 1024 * 1024,
+      destination: { project: 'bq-analytics-us', dataset: '_anon_script', table: `anon_child_${i + 1}`, temporary: true }
+    }))
+    const heavyJob: BigQueryJobSummary = {
+      project: 'bq-analytics-us',
+      jobId: 'bquxjob_heavy_script_01',
+      location: 'US',
+      statementType: 'SCRIPT',
+      bytesProcessed: 14 * 1024 ** 3,
+      slotMs: 184_000,
+      childTables
+    }
+    const doc = f.documents.create('heavy-script.sql', 'SELECT 1', 'revenue_prod')
+    f.results.begin(doc.id, 'q-heavy')
+    void f.results.finish(doc.id, 'q-heavy', {
+      summary: {
+        ...summaryOf([], {
+          status: 'completed',
+          messages: Array.from({ length: 30 }, (_, i) => ({ text: `Script step ${i + 1} completed`, kind: 'info' as const }))
+        }),
+        job: heavyJob
+      }
+    })
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const root: Root = createRoot(host)
+    cleanups.add(() => { act(() => root.unmount()); host.remove() })
+
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: doc.id, tab: f.results.getSnapshot()[doc.id] })
+      }))
+    })
+
+    const dock = host.querySelector<HTMLElement>('.messages-job-dock')!
+    expect(dock.getAttribute('data-job-count')).toBe('1')
+    expect(dock.querySelector('.messages-job-dock-bar')?.textContent).toContain('BigQuery job')
+    expect(dock.querySelector('.messages-job-dock-bar')?.textContent).toContain('14 script tables')
+    expect(dock.querySelectorAll('.bq-job-child-row')).toHaveLength(14)
+    expect(dock.querySelector('[data-bq-job-card]')?.hasAttribute('data-has-body')).toBe(true)
+
+    // Collapsing the script destination tables list inside BigQueryJobCard hides rows while keeping the card & Job details usable.
+    const childrenToggle = dock.querySelector<HTMLButtonElement>('.bq-job-children-toggle')!
+    expect(childrenToggle.getAttribute('aria-expanded')).toBe('true')
+    act(() => { childrenToggle.click() })
+    expect(childrenToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(dock.querySelectorAll('.bq-job-child-row')).toHaveLength(0)
+
+    // Expanding Job details still opens cleanly even when child tables are collapsed.
+    const detailsBtn = [...dock.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.includes('Job details'))!
+    act(() => { detailsBtn.click() })
+    expect(dock.querySelector('.bq-job-details')).not.toBeNull()
+    expect(detailsBtn.getAttribute('aria-expanded')).toBe('true')
+
+    // Collapsing the entire dock gives the Monaco log full height and triggers Monaco layout().
+    const layoutsBeforeCollapse = fake.editors[0].layoutCalls
+    const dockToggle = dock.querySelector<HTMLButtonElement>('.messages-job-dock-toggle')!
+    expect(dockToggle.getAttribute('aria-expanded')).toBe('true')
+    act(() => { dockToggle.click() })
+    expect(dockToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(dock.hasAttribute('data-collapsed')).toBe(true)
+    expect(dock.querySelector('.messages-job-dock-body')).toBeNull()
+    expect(fake.editors[0].layoutCalls).toBeGreaterThan(layoutsBeforeCollapse)
+
+    // Compact MessagesStrip also shows the collapsible dock bar for heavy (>5) script tables.
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: doc.id, tab: f.results.getSnapshot()[doc.id], firstError: true })
+      }))
+    })
+    const compactDock = host.querySelector<HTMLElement>('.messages-job-dock')!
+    expect(compactDock.hasAttribute('data-compact')).toBe(true)
+    expect(compactDock.querySelector('.messages-job-dock-bar')?.textContent).toContain('14 script tables')
+  })
+
+  it('supports multi-server BigQuery runs with 7 targets: dock summary, filter updates, keyboard splitter resize, and compact strip toggle', () => {
+    const { f, fake, workbench } = setupMonacoWorkbench()
+    const doc = f.documents.create('multi-bq.sql', 'SELECT 1', 'revenue_prod')
+    const targetSpecs = Array.from({ length: 7 }, (_, i) => ({
+      targetKey: `bq-${i + 1}`,
+      connectionId: `conn-bq-${i + 1}`,
+      provider: 'bigquery' as const,
+      label: `bq-project-${i + 1}`
+    }))
+    f.results.begin(doc.id, 'q-multi-bq', undefined, { multi: { mode: 'fireAndForget', targets: targetSpecs } })
+    const baseTab = f.results.getSnapshot()[doc.id]
+    const multiTab = {
+      ...baseTab,
+      status: 'completedWithErrors' as const,
+      messages: [
+        { text: 'Coordinator dispatched 7 BigQuery projects.', kind: 'info' as const },
+        ...targetSpecs.map((spec, i) => ({
+          text: i === 3 ? 'Access Denied on restricted_gl' : `Completed ${spec.label}`,
+          kind: i === 3 ? 'error' as const : 'info' as const,
+          targetKey: spec.targetKey,
+          ...(i === 3 ? { line: 9, dialect: 'bigquery' as const } : {})
+        }))
+      ],
+      multi: {
+        ...baseTab.multi!,
+        targets: baseTab.multi!.targets.map((target, i) => ({
+          ...target,
+          phase: i === 3 ? 'failed' as const : 'succeeded' as const,
+          elapsedMs: 1000 + i * 250,
+          job: {
+            project: target.label,
+            jobId: `bquxjob_m_${i + 1}`,
+            location: 'US',
+            bytesProcessed: (i + 1) * 512 * 1024 * 1024,
+            destination: { project: target.label, dataset: '_anon_m', table: `anon_${i + 1}`, temporary: true }
+          }
+        }))
+      },
+      multiSummary: {
+        status: 'partialFailure' as const,
+        mode: 'fireAndForget' as const,
+        targets: [],
+        resultSets: [],
+        discardedResultSets: 0,
+        messages: [],
+        messagesTruncated: false,
+        elapsedMs: 3200,
+        budget: { usedBytes: 1024, globalBytes: 1024 ** 3, queryBytes: 1024 ** 3, generation: 1, seq: 1 },
+        completedAt: '2026-12-06T15:04:09.0000000-06:00'
+      }
+    }
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const root: Root = createRoot(host)
+    cleanups.add(() => { act(() => root.unmount()); host.remove() })
+
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: doc.id, tab: multiTab })
+      }))
+    })
+
+    // 7 targets switches the filter bar to <select>, shows 7 BigQueryJobCards, and summarizes 6/7 succeeded · 1 failed in the dock bar.
+    const select = host.querySelector<HTMLSelectElement>('select.messages-filter-select')!
+    expect(select).not.toBeNull()
+    const dock = host.querySelector<HTMLElement>('.messages-job-dock')!
+    expect(dock.getAttribute('data-job-count')).toBe('7')
+    expect(dock.querySelectorAll('[data-bq-job-card]')).toHaveLength(7)
+    expect(dock.querySelector('.messages-job-dock-bar')?.textContent).toContain('BigQuery jobs (7)')
+    expect(dock.querySelector('.messages-job-dock-bar')?.textContent).toContain('6/7 succeeded · 1 failed')
+
+    // Keyboard resize on the dock splitter adjusts dock height and resets on Home, re-laying out Monaco.
+    const splitter = dock.querySelector<HTMLElement>('.messages-job-dock-splitter')!
+    expect(splitter.getAttribute('role')).toBe('separator')
+    const layoutsBeforeResize = fake.editors[0].layoutCalls
+    act(() => { splitter.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })) })
+    expect(dock.style.height).not.toBe('')
+    expect(fake.editors[0].layoutCalls).toBeGreaterThan(layoutsBeforeResize)
+    act(() => { splitter.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true })) })
+    expect(dock.style.height).toBe('')
+
+    // Filtering to one BigQuery target updates both the Monaco model and the job dock to just that target's card.
+    act(() => {
+      select.value = 'bq-4'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(dock.getAttribute('data-job-count')).toBe('1')
+    expect(dock.querySelectorAll('[data-bq-job-card]')).toHaveLength(1)
+    expect(dock.querySelector('.messages-job-dock-bar')?.textContent).toContain('BigQuery job')
+    expect(fake.models[0].getValue()).toContain('Access Denied on restricted_gl')
+    expect(fake.models[0].getValue()).not.toContain('Completed bq-project-1')
+
+    // Reset filter to 'all' and verify compact MessagesStrip with 7 targets shows the slim collapsible dock bar.
+    act(() => {
+      select.value = 'all'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: doc.id, tab: multiTab, firstError: true })
+      }))
+    })
+    const compactDock = host.querySelector<HTMLElement>('.messages-job-dock')!
+    expect(compactDock.hasAttribute('data-compact')).toBe(true)
+    expect(compactDock.querySelector('.messages-job-dock-splitter')).toBeNull()
+    expect(compactDock.querySelector('.messages-job-dock-bar')?.textContent).toContain('BigQuery jobs (7)')
   })
 })

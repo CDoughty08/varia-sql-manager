@@ -1,6 +1,7 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import type { editor as MonacoEditor } from 'monaco-editor'
+import { formatBytes } from '../../../shared/bigquery/cost'
 import type { MessageEntry } from '../../../shared/contracts'
 import { hasMultiSummary, type TabResults } from './ResultsService'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
@@ -9,16 +10,22 @@ import { observeResize } from '../core/windows'
 import { createQueryEditor, type QueryEditorInstance } from '../editor/create-editor'
 import { peekEditorContextKey } from '../explorer/peek-editor'
 import Icon from '../Icon'
+import { followPointerDrag } from '../kit/pointer-drag'
 import BigQueryJobCard, { jobLinkConnection } from './BigQueryJobCard'
 import { buildMessagesDocument, findErrorSpanAtLine, visibleErrorSpansWithLine, type MessageLineSpan, type MessagesDocument } from './messages-document'
 import { registerMessagesEditor } from './messages-editor-registry'
-import { endedStatus } from './status'
+import { endedStatus, formatCount, plural } from './status'
 
 export { jobLinkConnection }
 
 const coordinatorFilter = '__coordinator__'
 const exactContentWidgetPreference = 0 // monaco.editor.ContentWidgetPositionPreference.EXACT
+const belowContentWidgetPreference = 2 // monaco.editor.ContentWidgetPositionPreference.BELOW
+const noInjectedCursorStops = 0 // monaco.editor.InjectedTextCursorStops.None
 const rightOverviewRulerLane = 4 // monaco.editor.OverviewRulerLane.Right
+const minEditorHeightPx = 96
+const minDockHeightPx = 110
+const compactChildDockThreshold = 5
 
 /** Fallback DOM message row used only when full Monaco is unavailable (SSR and minimal unit-test doubles). */
 const Message = memo(function Message({ entry, tabId, queryId, index, targetLabel, canReveal, commands, gestures }: {
@@ -108,6 +115,25 @@ function buildDecorations(
           ...errorColor ? { overviewRuler: { color: errorColor, position: rightOverviewRulerLane } } : {}
         }
       })
+      if (span.line !== undefined) {
+        const headerEndColumn = model.getLineMaxColumn(span.startLine)
+        const spacerWidth = Math.max(14, `Go to line ${span.line}`.length + 5)
+        decorations.push({
+          range: {
+            startLineNumber: span.startLine,
+            startColumn: Math.max(1, headerEndColumn - 1),
+            endLineNumber: span.startLine,
+            endColumn: headerEndColumn
+          },
+          options: {
+            after: {
+              content: ' ' + '·'.repeat(spacerWidth),
+              inlineClassName: 'messages-link-spacer',
+              cursorStops: noInjectedCursorStops
+            }
+          }
+        })
+      }
     } else if (span.isTruncationNotice) {
       decorations.push({
         range: {
@@ -197,6 +223,47 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
   }, [multi, tab.status, targets, validFilter])
   const hasSingleJob = tab.status !== 'running' && !!tab.summary?.job
   const hasJobs = hasSingleJob || multiJobs.length > 0
+  const dockBodyId = useId()
+  const dockRef = useRef<HTMLDivElement | null>(null)
+  const [dockState, setDockState] = useState<{ readonly runKey: string; readonly collapsed: boolean; readonly height?: number }>({ runKey, collapsed: false })
+  const dockCollapsed = dockState.runKey === runKey ? dockState.collapsed : false
+  const dockHeight = dockState.runKey === runKey ? dockState.height : undefined
+  const toggleDock = useCallback(() => {
+    setDockState(current => current.runKey === runKey ? { ...current, collapsed: !current.collapsed } : { runKey, collapsed: true })
+  }, [runKey])
+  const setDockHeight = useCallback((height: number | undefined) => {
+    setDockState(current => current.runKey === runKey ? { ...current, height } : { runKey, collapsed: false, height })
+  }, [runKey])
+  const clampDockHeight = useCallback((requested: number) => {
+    const containerHeight = logElementRef.current?.getBoundingClientRect().height ?? 0
+    const maxHeight = containerHeight > 0 ? Math.max(minDockHeightPx, containerHeight - minEditorHeightPx) : requested
+    return Math.round(Math.max(minDockHeightPx, Math.min(maxHeight, requested)))
+  }, [])
+  const onDockSplitterDown = useCallback((event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    const dock = dockRef.current
+    if (!dock) return
+    event.preventDefault()
+    const startY = event.clientY
+    const startHeight = dock.getBoundingClientRect().height
+    followPointerDrag(event.currentTarget, event.pointerId, moved => {
+      setDockHeight(clampDockHeight(startHeight + (startY - moved.clientY)))
+    })
+  }, [clampDockHeight, setDockHeight])
+  const onDockSplitterKey = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    const currentHeight = dockHeight ?? Math.round(dockRef.current?.getBoundingClientRect().height ?? 240)
+    if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      setDockHeight(clampDockHeight(currentHeight + 32))
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      setDockHeight(clampDockHeight(currentHeight - 32))
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      setDockHeight(undefined)
+    }
+  }, [clampDockHeight, dockHeight, setDockHeight])
 
   const tail = useMemo(() => messageTail(tab), [tab.status, tab.messages.length, tab.notices, tab.summary?.completedAt, tab.multiSummary?.completedAt])
   const showTargetLabels = multi && validFilter === 'all'
@@ -311,8 +378,21 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
             if (!currentModel || currentModel.isDisposed()) return null
             const lineNumber = Math.min(active.span.startLine, currentModel.getLineCount())
             if (lineNumber < 1) return null
+            const column = currentModel.getLineMaxColumn(lineNumber)
+            const layout = instance.getLayoutInfo?.()
+            const pos = instance.getScrolledVisiblePosition?.({ lineNumber, column })
+            const widgetWidth = Math.max(domNode.offsetWidth, 96) + 12
+            const usableRight = layout ? layout.contentLeft + layout.contentWidth - layout.verticalScrollbarWidth : undefined
+            if (pos && usableRight !== undefined && pos.left + widgetWidth > usableRight) {
+              domNode.dataset.wrapped = 'true'
+              return {
+                position: { lineNumber, column },
+                preference: [belowContentWidgetPreference]
+              }
+            }
+            delete domNode.dataset.wrapped
             return {
-              position: { lineNumber, column: currentModel.getLineMaxColumn(lineNumber) },
+              position: { lineNumber, column },
               preference: [exactContentWidgetPreference]
             }
           }
@@ -473,12 +553,19 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
     editorRef.current?.instance.updateOptions({ padding: { top: firstError ? 4 : 10, bottom: firstError ? 6 : 10 } })
   }, [firstError])
 
-  // Re-layout Monaco when BigQuery job dock mounts, unmounts, or changes card count.
+  // Re-layout content widgets once React portals mount the button DOM inside each widget container.
+  useLayoutEffect(() => {
+    const instance = editorRef.current?.instance
+    if (!instance || typeof instance.layoutContentWidget !== 'function') return
+    for (const active of widgetsRef.current.values()) instance.layoutContentWidget(active.widget)
+  }, [portalWidgets])
+
+  // Re-layout Monaco when BigQuery job dock mounts, unmounts, collapses, resizes, or changes card count.
   useLayoutEffect(() => {
     if (!hasMonaco || !visible) return
     editorRef.current?.instance.layout()
     syncVisibleWidgets()
-  }, [hasMonaco, visible, hasJobs, multiJobs.length, syncVisibleWidgets])
+  }, [hasMonaco, visible, hasJobs, multiJobs.length, dockCollapsed, dockHeight, syncVisibleWidgets])
 
   // Sync message text, error decorations, scroll position, and strict model disposal on run change / hide (including Close Results).
   useLayoutEffect(() => {
@@ -608,6 +695,47 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
   }, [hasMonaco, filtered, tail.length, tab.summary?.job, multiJobs.length, firstError, runKey, validFilter, tab.status])
 
   const resolvedStatus = endedStatus(tab.status, tab.closedFrom)
+  const totalJobs = (hasSingleJob ? 1 : 0) + multiJobs.length
+  const totalChildTables = (hasSingleJob ? (tab.summary!.job!.childTables?.length ?? 0) : 0)
+    + multiJobs.reduce((sum, target) => sum + (target.job?.childTables?.length ?? 0), 0)
+  const showDockBar = hasJobs && (!firstError || totalJobs > 1 || totalChildTables > compactChildDockThreshold)
+  const dockSummary = useMemo(() => {
+    if (!hasJobs) return undefined
+    if (multiJobs.length > 1) {
+      let okCount = 0
+      let failCount = 0
+      let totalBytes = 0
+      let anyBytes = false
+      for (const target of multiJobs) {
+        if (target.phase === 'succeeded' || target.phase === 'committed') okCount++
+        else if (target.phase === 'failed' || target.phase === 'timedOut' || target.phase === 'commitInDoubt') failCount++
+        if (target.job?.bytesProcessed !== undefined) {
+          totalBytes += target.job.bytesProcessed
+          anyBytes = true
+        }
+      }
+      const facts: string[] = []
+      if (failCount > 0) facts.push(`${formatCount(okCount)}/${formatCount(multiJobs.length)} succeeded`, `${formatCount(failCount)} failed`)
+      else facts.push(`${formatCount(okCount)} succeeded`)
+      if (totalChildTables > 0) facts.push(`${formatCount(totalChildTables)} script ${plural(totalChildTables, 'table')}`)
+      if (anyBytes) facts.push(`${formatBytes(totalBytes)} processed`)
+      return { title: `BigQuery jobs (${formatCount(multiJobs.length)})`, facts: facts.join(' · '), hasErrors: failCount > 0 }
+    }
+    const singleJob = hasSingleJob ? tab.summary!.job! : multiJobs[0]?.job
+    const singleTargetLabel = !hasSingleJob && multiJobs.length === 1 && validFilter === 'all' ? multiJobs[0]?.label : undefined
+    const facts: string[] = []
+    if (totalChildTables > 0) facts.push(`${formatCount(totalChildTables)} script ${plural(totalChildTables, 'table')}`)
+    if (singleJob?.bytesProcessed !== undefined) facts.push(`${formatBytes(singleJob.bytesProcessed)} processed`)
+    const title = singleTargetLabel ? `BigQuery job · ${singleTargetLabel}` : 'BigQuery job'
+    const hasErrors = hasSingleJob
+      ? resolvedStatus === 'failed' || resolvedStatus === 'timedOut' || resolvedStatus === 'completedWithErrors'
+      : multiJobs[0]?.phase === 'failed' || multiJobs[0]?.phase === 'timedOut' || multiJobs[0]?.phase === 'commitInDoubt'
+    return { title, facts: facts.join(' · '), hasErrors }
+  }, [hasJobs, hasSingleJob, multiJobs, tab.summary?.job, totalChildTables, validFilter, resolvedStatus])
+  const dockStyle: CSSProperties | undefined = !dockCollapsed && !firstError && dockHeight !== undefined
+    ? { height: dockHeight, maxHeight: `calc(100% - ${minEditorHeightPx}px)` }
+    : undefined
+
   const jobCards = hasJobs ? <>
     {hasSingleJob && <BigQueryJobCard key={`${tabId}:${tab.queryId}:${tab.summary!.job!.jobId}`}
       job={tab.summary!.job!} tabId={tabId} connectionId={tabConnectionId}
@@ -645,7 +773,22 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
             `msg-link-${runKey}-${key}`
           )
         })}
-        {jobCards && <div className="messages-job-dock" data-compact={firstError || undefined}>{jobCards}</div>}
+        {jobCards && <div ref={dockRef} className="messages-job-dock" data-compact={firstError || undefined}
+          data-collapsed={(showDockBar && dockCollapsed) || undefined} data-job-count={totalJobs} style={dockStyle}>
+          {!firstError && !dockCollapsed && <div className="messages-job-dock-splitter" role="separator" aria-orientation="horizontal"
+            aria-label="Resize BigQuery jobs pane" tabIndex={0}
+            title="Drag to resize BigQuery jobs pane (double-click to reset)"
+            onPointerDown={onDockSplitterDown} onDoubleClick={() => setDockHeight(undefined)} onKeyDown={onDockSplitterKey} />}
+          {showDockBar && dockSummary && <div className="messages-job-dock-bar">
+            <button type="button" className="messages-job-dock-toggle" aria-expanded={!dockCollapsed} aria-controls={dockBodyId}
+              onClick={toggleDock}>
+              <Icon name={dockCollapsed ? 'chevron-right' : 'chevron-down'} />
+              <span className="messages-job-dock-title">{dockSummary.title}</span>
+              {dockSummary.facts && <span className="messages-job-dock-facts" data-errors={dockSummary.hasErrors || undefined}>· {dockSummary.facts}</span>}
+            </button>
+          </div>}
+          {(!showDockBar || !dockCollapsed) && <div id={dockBodyId} className="messages-job-dock-body">{jobCards}</div>}
+        </div>}
       </div>
     : <div ref={setLogRef} id={id} className="messages" role="log" aria-label="Messages" tabIndex={0} data-output-view="messages" data-tab-id={tabId} data-pane-focus="messages"
         onScroll={event => { const element = event.currentTarget; atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 4 }}>
