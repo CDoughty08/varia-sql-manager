@@ -188,7 +188,7 @@ internal sealed partial class ActionService
         var (facts, row) = await LoginAsync(connection, name, null, (int)catalog.Logins.Limit("ownedDatabases"), token);
         if (facts is null) return (null, null, null, null);
         var sid = SidBytes(facts);
-        var actual = row!.Text("name") ?? name;
+        var actual = row!.NameOrNull("name") ?? name;
         facts = facts with { OwnedJobs = await LoginJobsAsync(connection, sid, token) };
         var service = facts.Type == "U" ? await LoginServiceAsync(connection, actual, token) : null;
         var users = scan ? await ScanMappedUsersAsync(connection, sid, (int)catalog.Logins.Limit("mappedUsers"), ScanBudget, token) : null;

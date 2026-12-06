@@ -120,14 +120,14 @@ internal sealed partial class ActionService
             if (await reader.NextResultAsync(token) && await reader.ReadAsync(token)) certificate = reader.GetString(0);
             if (await reader.NextResultAsync(token) && await reader.ReadAsync(token)) key = reader.GetString(0);
         }
-        var state = facts.Type.Trim() == "S" ? await LoginLockAsync(connection, row!.Text("name") ?? target.Name!, token) : null;
+        var state = facts.Type.Trim() == "S" ? await LoginLockAsync(connection, row!.NameOrNull("name") ?? target.Name!, token) : null;
         var model = (await DescribeNewLoginJobAsync(connection, profile, band, token)).NewLogin;
         var (users, _, databases, _) = await ScanAsync(connection, SidBytes(facts), LoginSql.PropertiesMappedUser, (int)catalog.Logins.Limit("databases"), ScanBudget, token,
             (database, _, _, reader) => new LoginMappedUserDto(database, reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1), reader.GetBoolean(2)));
         var read = databases.Where(database => database.Checked).Select(database => database.Name).ToList();
         // Status' Disabled or Deny asks first when a service runs as the login (loginStatusConfirm), as the loginFacts describe
         // tells Disable; without it the prompt could never name the service.
-        var service = facts.Type.Trim() == "U" ? await LoginServiceAsync(connection, row!.Text("name") ?? target.Name!, token) : null;
+        var service = facts.Type.Trim() == "U" ? await LoginServiceAsync(connection, row!.NameOrNull("name") ?? target.Name!, token) : null;
         // SQL Server's own logins never change here, so their Securables page reads nothing (SSMS's SecurablePermissions = null).
         var (permissions, permissionsTruncated) = facts.Subtype == "system" ? (new List<ExplicitPermissionDto>(), false) : await ExplicitPermissionsAsync(connection, facts.PrincipalId, token);
         return new(null, 0, NewLogin: model, Login: facts with { Service = service }, Lock: state,
@@ -290,7 +290,7 @@ internal sealed partial class ActionService
         var (done, failure, _) = await RunStepsAsync(connection, steps, null, token, CleanupBudget(args.Action), serverText: Scrubbed);
         // The connections that sign in as this login keep working: their later sessions use the new password, never the old one.
         if (secrets?.Password is { } changed && done.Any(step => step.Title == LoginPasswordStep && step.Status == "done"))
-            host.PasswordChanged(args.ConnectionId, row.Text("name") ?? login, changed);
+            host.PasswordChanged(args.ConnectionId, row.NameOrNull("name") ?? login, changed);
         if (failure is not null) failure = PartlyChanged(failure, done, changes.Password?.OldPassword == true);
         return new(done, [.. messages.Collected().Select(Scrubbed)], 0, failure);
     }

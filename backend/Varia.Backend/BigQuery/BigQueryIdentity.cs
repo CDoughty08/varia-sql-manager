@@ -58,18 +58,23 @@ internal static class BigQueryIdentity
         await ((ITokenAccess)credential).GetAccessTokenForRequestAsync(null, token);
 
     /// <summary>Signs the credential in (so a refused credential fails here, mapped by BigQueryErrors) and resolves its pin.</summary>
-    public static async Task<BigQueryPrincipal> ResolveAsync(LoadedCredential credential, IHttpClientFactory http, CancellationToken token)
+    public static async Task<BigQueryPrincipal> ResolveAsync(LoadedCredential credential, IHttpClientFactory http, CancellationToken token) =>
+        (await ResolveWithTokenAsync(credential, http, token)).Principal;
+
+    /// <summary>Resolves the principal for <paramref name="accessToken"/> (or acquires one when null) and returns both the
+    /// verified principal and the exact access token that was verified.</summary>
+    internal static async Task<(BigQueryPrincipal Principal, string AccessToken)> ResolveWithTokenAsync(LoadedCredential credential, IHttpClientFactory http, CancellationToken token, string? accessToken = null)
     {
-        var access = await TokenAsync(credential.Credential, token);
+        var access = accessToken ?? await TokenAsync(credential.Credential, token);
         if (credential.Base is { } baseCredential)
         {
             var basePrincipal = await ResolveAsync(baseCredential, http, token);
-            return new("impersonated", basePrincipal.Account, Pin("impersonated", credential.Impersonated + "|" + basePrincipal.Pin), credential.Impersonated);
+            return (new("impersonated", basePrincipal.Account, Pin("impersonated", credential.Impersonated + "|" + basePrincipal.Pin), credential.Impersonated), access);
         }
         switch (credential.Kind)
         {
             case "serviceAccount":
-                return new("serviceAccount", Account(credential.Email!), Pin("serviceAccount", credential.Email!.ToLowerInvariant()));
+                return (new("serviceAccount", Account(credential.Email!), Pin("serviceAccount", credential.Email!.ToLowerInvariant())), access);
             case "user":
             {
                 using var client = http.CreateHttpClient(new CreateHttpClientArgs());
@@ -80,7 +85,7 @@ internal static class BigQueryIdentity
                 var email = Text(info, "email");
                 var subject = Text(info, "sub");
                 if (email is null && subject is null) throw Unverified();
-                return new("user", Account(email ?? subject!), Pin("user", email?.ToLowerInvariant() ?? "sub:" + subject));
+                return (new("user", Account(email ?? subject!), Pin("user", email?.ToLowerInvariant() ?? "sub:" + subject)), access);
             }
             case "computeEngine":
             {
@@ -91,24 +96,24 @@ internal static class BigQueryIdentity
                 if (!response.IsSuccessStatusCode) throw Unverified();
                 var email = (await Body(response, token)).Trim();
                 if (email.Length is 0 or > BigQueryLimits.ServiceAccount) throw Unverified();
-                return new("computeEngine", Account(email), Pin("computeEngine", email.ToLowerInvariant()));
+                return (new("computeEngine", Account(email), Pin("computeEngine", email.ToLowerInvariant())), access);
             }
             case "external":
             {
                 var subject = credential.Subject?.LastSubject ?? throw new RequestException("AUTH_IDENTITY", "The federated token carries no subject Varia can pin. Use a token with a subject (an OIDC or SAML token).");
                 credential.Subject.Pin(subject);
                 var basePin = Pin("external", credential.Audience + "|" + subject);
-                return credential.ConfigImpersonated is { } target
+                return (credential.ConfigImpersonated is { } target
                     ? new("impersonated", Account(subject), Pin("impersonated", target + "|" + basePin), target)
-                    : new("external", Account(subject), basePin);
+                    : new("external", Account(subject), basePin), access);
             }
             case "aws":
             {
                 var role = await AwsRoleAsync(http, token);
                 var basePin = Pin("aws", credential.Audience + "|" + role);
-                return credential.ConfigImpersonated is { } target
+                return (credential.ConfigImpersonated is { } target
                     ? new("impersonated", Account(role), Pin("impersonated", target + "|" + basePin), target)
-                    : new("aws", Account(role), basePin);
+                    : new("aws", Account(role), basePin), access);
             }
             case "externalUser":
             {
@@ -119,7 +124,7 @@ internal static class BigQueryIdentity
                 using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
                 var info = await Json(response, token);
                 var name = Text(info, "username") ?? Text(info, "sub") ?? throw Unverified();
-                return new("externalUser", Account(name), Pin("externalUser", credential.Audience + "|" + name));
+                return (new("externalUser", Account(name), Pin("externalUser", credential.Audience + "|" + name)), access);
             }
             default: throw Unverified();
         }
@@ -190,8 +195,9 @@ internal static class BigQueryIdentity
 /// </summary>
 internal sealed class PinnedCredential(LoadedCredential credential, BigQueryPrincipal pinned, IHttpClientFactory http) : ICredential, IHttpExecuteInterceptor, IHttpUnsuccessfulResponseHandler
 {
+    private sealed record VerifiedToken(string Token, long Generation);
     private readonly SemaphoreSlim gate = new(1, 1);
-    private string? verified;
+    private VerifiedToken? verified;
     /// <summary>Called with each new token before it is used; the checks count refreshes through it.</summary>
     internal Action? Refreshed { get; set; }
 
@@ -205,27 +211,35 @@ internal sealed class PinnedCredential(LoadedCredential credential, BigQueryPrin
 
     public async Task<string> GetAccessTokenForRequestAsync(string? authUri = null, CancellationToken cancellationToken = default)
     {
+        var seen = Volatile.Read(ref verified);
         var token = await BigQueryIdentity.TokenAsync(credential.Credential, cancellationToken);
-        if (token == Volatile.Read(ref verified)) return token;
+        if (Volatile.Read(ref verified) is { } current && token == current.Token) return token;
         await gate.WaitAsync(cancellationToken);
         try
         {
-            if (token == verified) return token;
+            if (verified is { } locked && token == locked.Token) return token;
+            // If another caller refreshed and verified a newer token while we waited (or while our outer TokenAsync ran),
+            // re-read the credential's current token instead of overwriting `verified` with a stale pre-gate token.
+            if (!ReferenceEquals(verified, seen))
+            {
+                token = await BigQueryIdentity.TokenAsync(credential.Credential, cancellationToken);
+                if (verified is { } latest && token == latest.Token) return token;
+            }
             if (verified is not null)
             {
                 Refreshed?.Invoke();
-                var now = await BigQueryIdentity.ResolveAsync(credential, http, cancellationToken);
+                var (now, _) = await BigQueryIdentity.ResolveWithTokenAsync(credential, http, cancellationToken, accessToken: token);
                 if (now.Pin != pinned.Pin)
                     throw new RequestException("AUTH_IDENTITY", "The Google credentials now sign in as a different " + Describe(now.Kind) + " than the " + Describe(pinned.Kind) + " this connection was opened with. Reconnect to use the new account.");
             }
-            Volatile.Write(ref verified, token);
+            Volatile.Write(ref verified, new VerifiedToken(token, (verified?.Generation ?? 0) + 1));
             return token;
         }
         finally { gate.Release(); }
     }
 
     /// <summary>The token the connection verified at connect; the first token after it is checked against the pin.</summary>
-    internal void Verified(string token) => Volatile.Write(ref verified, token);
+    internal void Verified(string token) => Volatile.Write(ref verified, new VerifiedToken(token, (Volatile.Read(ref verified)?.Generation ?? 0) + 1));
 
     static string Describe(string kind) => kind switch
     {

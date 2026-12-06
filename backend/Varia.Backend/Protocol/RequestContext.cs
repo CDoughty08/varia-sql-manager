@@ -82,9 +82,18 @@ internal sealed class RequestContext : IDisposable
     public Action? Unsent { get; set; }
 
     /// <summary>Called when the handler's result is dropped because a CANCEL or the deadline answered the request first, for
-    /// a handler whose result main never learns of otherwise (results.diff), so what it stored is released. A query's
-    /// results reached main in its events, so query.execute does not set it.</summary>
+    /// a handler whose result main never learns of otherwise (results.diff, results.view, results.distinct, results.identify),
+    /// so what it stored is released. A query's results reached main in its events, so query.execute does not set it.</summary>
     public Action? Dropped { get; set; }
+
+    /// <summary>Called under <see cref="TrySettle(Action?)"/> before the request settles, for mutations (such as installing
+    /// a row identity or committing a view) that must fail closed before a success reply is sent if the result was released or
+    /// demoted meanwhile.</summary>
+    public Action? BeforeSettle { get; set; }
+
+    /// <summary>Called once the handler's answer has won <see cref="TrySettle(Action?)"/> and is about to be written to main,
+    /// for post-commit notifications (such as reporting updated result memory) outside the context lock.</summary>
+    public Action? Committed { get; set; }
 
     /// <summary>Tells the host the request was cancelled, once, whichever of a CANCEL or the deadline comes first.</summary>
     private void Announce()
@@ -96,10 +105,17 @@ internal sealed class RequestContext : IDisposable
     // thread (a worker's op.progress) would otherwise be queued after the CANCELLED answer, which main counts as a violation.
     private readonly Lock eventGate = new();
 
-    /// <summary>True exactly once; the caller that wins writes the RESPONSE, after every EVENT already queued.</summary>
-    public bool TrySettle()
+    /// <summary>True exactly once; the caller that wins writes the RESPONSE, after every EVENT already queued. When
+    /// <paramref name="beforeSettle"/> throws, the request stays unsettled so the caller can answer with that failure.</summary>
+    public bool TrySettle(Action? beforeSettle = null)
     {
-        lock (eventGate) return Interlocked.Exchange(ref settled, 1) == 0;
+        lock (eventGate)
+        {
+            if (Volatile.Read(ref settled) != 0) return false;
+            beforeSettle?.Invoke();
+            Volatile.Write(ref settled, 1);
+            return true;
+        }
     }
 
     /// <summary>Claims the reason and announces the cancel. <paramref name="offThread"/> runs the token's callbacks on the thread

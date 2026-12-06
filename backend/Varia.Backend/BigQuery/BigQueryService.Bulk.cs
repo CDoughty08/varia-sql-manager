@@ -102,6 +102,8 @@ internal sealed partial class BigQueryService
         BigQueryBulkBudget budget, Func<string, string, bool> wanted, [EnumeratorCancellation] CancellationToken token)
     {
         var connection = Connection(connectionId);
+        // Keep the client open past a concurrent Disconnect so finally's CancelDdlAsync can still lease it and cancel billed jobs.
+        using var lease = connection.Lease() ?? throw new RequestException("NOT_CONNECTED", "The connection is no longer open.");
         var limit = connection.Options.MaximumBytesBilled ?? cap;
         var queries = BigQueryBulkSql.Queries(project, location, definitions);
         // A location the budget cannot give every job its floor is not started: its datasets get the free calls.
