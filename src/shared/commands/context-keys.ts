@@ -5,6 +5,7 @@ import { folderIds, nodeKinds, nodeStatuses, serverEngines } from '../explorer/c
 import { scriptAsTitleKeys, scriptVerbContextKey, scriptVerbs, scriptVerbSpecs, type ScriptVerbContextKey } from '../scripting/catalog.ts'
 import { ssisVerbContextKey, ssisVerbs, ssisVerbSpecs, type SsisVerbContextKey } from '../ssis/catalog.ts'
 import { providerIds } from '../providers.ts'
+import { workspaceIds } from '../workspace.ts'
 import { agentRoleValues } from '../agent/profile.ts'
 
 /**
@@ -16,7 +17,7 @@ import { agentRoleValues } from '../agent/profile.ts'
 export type ContextKeyScope = 'static' | 'state' | 'focus' | 'target'
 interface Declared { readonly scope: Exclude<ContextKeyScope, 'target'>; readonly description: string; readonly menu?: undefined }
 /** A target key describes one kind of context-menu target, so it may appear only in that context menu's placements. */
-interface DeclaredTarget { readonly scope: 'target'; readonly description: string; readonly menu: 'explorer.context' | 'explorer.tools' | 'output.context' | 'dockTab.context' | 'documentTab.context' | 'search.hit.context' }
+interface DeclaredTarget { readonly scope: 'target'; readonly description: string; readonly menu: 'explorer.context' | 'explorer.tools' | 'output.context' | 'dockTab.context' | 'documentTab.context' | 'search.hit.context' | 'ssisExplorer.context' | 'ssisCanvas.context' }
 export type ContextKeyDeclaration =
   | ({ readonly type: 'boolean' } & (Declared | DeclaredTarget))
   | ({ readonly type: 'enum'; readonly values: readonly string[] } & (Declared | DeclaredTarget))
@@ -62,6 +63,7 @@ export const contextKeys = {
   queryBarFocus: { type: 'boolean', scope: 'focus', description: "Focus is in the active query's bar (Execute, Cancel and its server and database lists); activePanel is then 'editor'." },
   agentStepsFocus: { type: 'boolean', scope: 'focus', description: "Focus is in a SQL Server Agent job document's Steps section (its list or the selected step's fields, but not its command editor, whose Monaco keeps Alt+Up/Down)." },
   agentFlowFocus: { type: 'boolean', scope: 'focus', description: "Focus is on the graph of a SQL Server Agent job document's Steps › Flow view, where Enter edits the selected step and Delete deletes it." },
+  ssisCanvasFocus: { type: 'boolean', scope: 'focus', description: 'Focus is on an SSIS Studio Control Flow or Event Handlers PixiJS canvas.' },
   activityMonitorFocus: { type: 'boolean', scope: 'focus', description: "Focus is in the active Activity Monitor; activePanel is then 'editor'." },
   documentTabFocus: { type: 'boolean', scope: 'focus', description: "Focus is on a document tab in the strip, or in its rename box; activePanel is then 'editor'." },
   peekFocus: { type: 'boolean', scope: 'focus', description: "Focus is in Object Explorer's Peek card, which floats outside every pane (activePanel is then '')." },
@@ -69,6 +71,10 @@ export const contextKeys = {
   peekEditorFocus: { type: 'boolean', scope: 'focus', description: "Focus is in Peek's read-only definition editor (a card's or a Peek tab's), its find widget included. It is not the query editor: editorFocus and editorTextFocus stay false, so query commands (Execute, Parse and the rest) leave it alone." },
   objectInspectorFocus: { type: 'boolean', scope: 'focus', description: 'Focus is inside a unified object inspector (Peek card, Peek tab or Properties document), so Ctrl+1 to Ctrl+9 (⌘1 to ⌘9 on macOS) jump between its sections.' },
   quickInputVisible: { type: 'boolean', scope: 'state', description: 'The command palette or a picker is open.' },
+  activeWorkspace: { type: 'enum', scope: 'state', values: [...workspaceIds], description: "The active workspace in the main window: 'sql' for SQL Workbench or 'ssis' for SSIS Studio." },
+  ssisStudioEnabled: { type: 'boolean', scope: 'state', description: 'SSIS Studio is enabled in Tools › Options (ssisStudio.enabled).' },
+  ssisSolutionOpen: { type: 'boolean', scope: 'state', description: 'An SSIS solution, project, or standalone package is open in SSIS Studio.' },
+  ssisWorkspaceTrusted: { type: 'boolean', scope: 'state', description: 'The open SSIS Studio workspace root is trusted (not in Restricted Mode).' },
   backendStatus: { type: 'enum', scope: 'state', values: ['starting', 'ready', 'unresponsive', 'restarting', 'failed', 'stopped', ''], description: "The SQL backend's state; '' before the workbench has heard from main." },
   backendReady: { type: 'boolean', scope: 'state', description: "`backendStatus == 'ready'`." },
   hasActiveDocument: { type: 'boolean', scope: 'state', description: 'A query is open.' },
@@ -275,6 +281,17 @@ export const contextKeys = {
   searchHitQualified: { type: 'boolean', scope: 'target', menu: 'search.hit.context', description: 'The Search Objects result the menu is for has a fully qualified name (schema-qualified SQL object, BigQuery path, SSIS Catalog path, or Agent job step).' },
   searchHitBracketed: { type: 'boolean', scope: 'target', menu: 'search.hit.context', description: 'The Search Objects result the menu is for has a bracketed T-SQL name.' },
   searchHitBigQuery: { type: 'boolean', scope: 'target', menu: 'search.hit.context', description: 'The Search Objects result the menu is for is a BigQuery object, whose full name is its backtick-quoted path rather than a bracketed one.' },
+  ssisNodeKind: { type: 'enum', scope: 'target', menu: 'ssisExplorer.context', values: ['', 'solution', 'project', 'folder', 'package', 'param', 'connection', 'script', 'sidecar', 'blueprint'], description: "The kind of SSIS Studio Solution Explorer node the context menu is for, or '' for none." },
+  ssisProjectState: { type: 'enum', scope: 'target', menu: 'ssisExplorer.context', values: ['', 'loaded', 'unloaded', 'locked', 'error'], description: "The load state of the SSIS project node the context menu is for ('loaded', 'unloaded', 'locked', or 'error'), or '' for non-project nodes." },
+  ssisProjectStartup: { type: 'boolean', scope: 'target', menu: 'ssisExplorer.context', description: 'The SSIS project node the context menu is for is the solution startup project.' },
+  ssisProjectTrusted: { type: 'boolean', scope: 'target', menu: 'ssisExplorer.context', description: 'The SSIS solution or project node the context menu is for belongs to a trusted workspace folder.' },
+  ssisCanvasTargetKind: { type: 'enum', scope: 'target', menu: 'ssisCanvas.context', values: ['', 'canvas', 'task', 'container', 'constraint'], description: "What an SSIS Studio canvas context menu opened on ('canvas', 'task', 'container', or 'constraint'), or '' for none." },
+  ssisCanvasMultiSelected: { type: 'boolean', scope: 'target', menu: 'ssisCanvas.context', description: 'Multiple nodes are selected in the SSIS Studio canvas when the context menu opens.' },
+  ssisCanvasNodeDisabled: { type: 'boolean', scope: 'target', menu: 'ssisCanvas.context', description: 'The SSIS Studio canvas node or constraint the context menu is for is disabled.' },
+  ssisCanvasContainerCollapsed: { type: 'boolean', scope: 'target', menu: 'ssisCanvas.context', description: 'The SSIS Studio container the context menu is for is currently collapsed.' },
+  ssisCanvasConstraintValue: { type: 'enum', scope: 'target', menu: 'ssisCanvas.context', values: ['', 'Success', 'Failure', 'Completion'], description: "The outcome value of the SSIS precedence constraint the context menu is for ('Success', 'Failure', or 'Completion'), or ''." },
+  ssisCanvasConstraintOr: { type: 'boolean', scope: 'target', menu: 'ssisCanvas.context', description: 'The SSIS precedence constraint the context menu is for uses Logical OR (LogicalAnd is false).' },
+  ssisCanvasIsDataFlow: { type: 'boolean', scope: 'target', menu: 'ssisCanvas.context', description: 'The SSIS Studio canvas the context menu opened on is a Data Flow designer canvas rather than Control Flow or Event Handlers.' },
   resultsGridComparison: { type: 'boolean', scope: 'state', description: "The results grid that last had the focus in the active query is a comparison (Compare); in a results grid's own menu, that grid is." },
   comparisonInputsOpen: { type: 'boolean', scope: 'state', description: "Both results that comparison compared are still open, so its toolbar and commands can change it; while one is closed they are unavailable." },
   outputGridComparison: { type: 'boolean', scope: 'target', menu: 'output.context', description: "The menu is for a comparison's results grid." },
@@ -307,7 +324,7 @@ export const staticContextKeys = (platform: Platform): Pick<ContextKeys, 'isMac'
 
 const defaultBase = (platform: Platform): Record<string, boolean | string> => {
   const record: Record<string, boolean | string> = Object.create(null)
-  for (const key of contextKeyNames) { const info = declaration(key); record[key] = info.type === 'enum' ? '' : false }
+  for (const key of contextKeyNames) { const info = declaration(key); record[key] = info.type === 'enum' ? (info.values.includes('') ? '' : info.values[0]) : false }
   Object.assign(record, staticContextKeys(platform))
   return record
 }

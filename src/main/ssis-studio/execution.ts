@@ -1,0 +1,648 @@
+import { createHash, randomBytes } from 'node:crypto'
+import { promises as fs } from 'node:fs'
+import { basename, dirname, extname, join } from 'node:path'
+import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, SaveDialogOptions } from 'electron'
+import type { ApiResult } from '../../shared/contracts'
+import type { ErrorCode } from '../../shared/ipc/wire/protocol'
+import { exportText, type PageAt, type TextColumn, type TextFormat } from '../../shared/results/text-writer'
+import type { SsisHostTargetBand } from '../../shared/ssis-host/methods'
+import type { SsisTargetServerVersion } from '../../shared/ssis-studio/contracts.ts'
+import { ssisDiagnosticsLimits } from '../../shared/ssis-studio/diagnostics.ts'
+import {
+  ssisDataViewerControlSchema,
+  ssisDataViewerExportSchema,
+  ssisDataViewerLimits,
+  ssisDataViewerScrubSchema,
+  ssisResumeExecutionSchema,
+  ssisStartExecutionSchema,
+  ssisStopExecutionSchema,
+  type SsisActiveExecutionSnapshot,
+  type SsisDataViewerColumn,
+  type SsisDataViewerControlInput,
+  type SsisDataViewerControlResult,
+  type SsisDataViewerExportFormat,
+  type SsisDataViewerExportInput,
+  type SsisDataViewerExportResult,
+  type SsisDataViewerScrubInput,
+  type SsisExecutionEvent,
+  type SsisResumeExecutionResult,
+  type SsisStartExecutionInput,
+  type SsisStartExecutionResult,
+  type SsisStopExecutionResult
+} from '../../shared/ssis-studio/execution.ts'
+import type { SsisHostExecutionClient } from '../ssis-host/execution-client'
+import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
+import type { SsisStudioSessionService } from './session'
+
+export class SsisExecutionUntrustedError extends Error {
+  readonly code = 'SSIS_UNTRUSTED_WORKSPACE'
+  constructor(message = 'This SSIS workspace is in Restricted Mode. Trust the workspace folder before running packages locally.') {
+    super(message)
+    this.name = 'SsisExecutionUntrustedError'
+  }
+}
+
+export interface SsisViewerExportTarget {
+  readonly path: string
+  readonly format: SsisDataViewerExportFormat
+}
+
+export interface SsisExecutionServiceDeps {
+  readonly session: Pick<SsisStudioSessionService, 'resolvePackageTarget' | 'invokeBackend'>
+    & Partial<Pick<SsisStudioSessionService, 'resolveConnectionProject'>>
+  readonly trust: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
+  readonly client: Pick<SsisHostExecutionClient, 'supported' | 'getActiveRuns' | 'start' | 'resume' | 'stop' | 'reset'>
+    & Partial<Pick<SsisHostExecutionClient, 'controlDataViewer'>>
+  readonly hostSupported?: () => boolean
+  readonly getWindow?: () => BrowserWindow | null
+  /** Injectable save dialog hook for Vitest tests (defaults to Electron dialog.showSaveDialog). */
+  readonly chooseExportFile?: (suggestedName: string, preferredFormat?: SsisDataViewerExportFormat) => Promise<SsisViewerExportTarget | null>
+  /** Injectable atomic file writer for Vitest tests. */
+  readonly writeExportFile?: (path: string, data: Uint8Array) => Promise<void>
+}
+
+export interface SsisStudioExecutionIpcDeps {
+  readonly ipcMain: Pick<IpcMain, 'handle'>
+  readonly trusted: (event: IpcMainInvokeEvent) => boolean
+  readonly execution: SsisExecutionService
+}
+
+interface StoredViewerBuffer {
+  readonly runId: string
+  readonly viewerId: string
+  readonly packageId: string
+  pathName: string
+  columns: SsisDataViewerColumn[]
+  rows: (string | null)[][]
+  byteSize: number
+}
+
+const numericSsisTypes = new Set([
+  'DT_I1', 'DT_I2', 'DT_I4', 'DT_I8',
+  'DT_UI1', 'DT_UI2', 'DT_UI4', 'DT_UI8',
+  'DT_R4', 'DT_R8', 'DT_CY', 'DT_DECIMAL', 'DT_NUMERIC'
+])
+
+const utf8Encoder = new TextEncoder()
+const EXPORT_PAGE_ROWS = 512
+
+function targetBandFor(version: SsisTargetServerVersion | undefined): SsisHostTargetBand {
+  if (version === 'SQLServer2019') return '15.0'
+  if (version === 'SQLServer2025') return '17.0'
+  return '16.0'
+}
+
+function asFailure(error: unknown, fallback: string): ApiResult<never> {
+  const message = error instanceof Error && error.message ? error.message : fallback
+  const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
+    ? (error as { code: ErrorCode }).code
+    : undefined
+  return { ok: false, error: message, ...(code ? { code } : {}) }
+}
+
+function toTextColumns(columns: readonly SsisDataViewerColumn[]): TextColumn[] {
+  return columns.map(col => {
+    const dt = col.dataType.toUpperCase()
+    const dataType = dt === 'DT_BOOL'
+      ? 'bit'
+      : numericSsisTypes.has(dt)
+        ? 'decimal'
+        : 'nvarchar'
+    return { name: col.name, dataType, wire: 'text' }
+  })
+}
+
+type ViewerExportPage = ReturnType<PageAt>
+type ViewerExportColumn = ViewerExportPage['columns'][number]
+
+function buildViewerPage(
+  rows: readonly (readonly (string | null)[])[],
+  columnCount: number,
+  rowOrder: readonly number[] | undefined,
+  first: number,
+  count: number
+): ViewerExportPage {
+  const total = rowOrder ? rowOrder.length : rows.length
+  const effectiveCount = Math.max(0, Math.min(count, total - first))
+  let byteLength = 0
+  const columns: ViewerExportColumn[] = new Array(columnCount)
+
+  for (let col = 0; col < columnCount; col++) {
+    const offsets = new Uint32Array(effectiveCount + 1)
+    const validity = new Uint8Array(Math.ceil(effectiveCount / 8))
+    let data = new Uint8Array(Math.max(64, effectiveCount * 16))
+    let at = 0
+
+    for (let i = 0; i < effectiveCount; i++) {
+      const sourceRowIndex = rowOrder ? rowOrder[first + i]! : first + i
+      const row = rows[sourceRowIndex]
+      const value = row ? (row[col] ?? null) : null
+      if (value !== null) {
+        validity[i >>> 3] |= 1 << (i & 7)
+        if (value.length > 0) {
+          if (at + value.length * 3 > data.length) {
+            const grown = new Uint8Array(Math.max(data.length * 2, at + value.length * 3))
+            grown.set(data.subarray(0, at))
+            data = grown
+          }
+          const encoded = utf8Encoder.encodeInto(value, data.subarray(at))
+          at += encoded.written
+        }
+      }
+      offsets[i + 1] = at
+    }
+
+    const finalData = at === data.length ? data : data.subarray(0, at)
+    byteLength += at
+    columns[col] = { wire: 'text', validity, offsets, data: finalData, truncated: undefined, errors: undefined }
+  }
+
+  return { resultId: 0, firstRow: first, rowCount: effectiveCount, columns, byteLength }
+}
+
+function sanitizeExportFileName(raw: string): string {
+  const cleaned = raw.replace(/[<>:"/\\|?*\x00-\x1f]+/g, '_').trim()
+  return cleaned.slice(0, 96) || 'DataViewer'
+}
+
+function formatFromExtension(filePath: string, fallback: SsisDataViewerExportFormat): SsisDataViewerExportFormat {
+  const ext = extname(filePath).toLowerCase()
+  if (ext === '.json') return 'json'
+  if (ext === '.tsv' || ext === '.txt') return 'tsv'
+  if (ext === '.csv') return 'csv'
+  return fallback
+}
+
+async function writeExportAtomic(targetPath: string, data: Uint8Array): Promise<void> {
+  const dir = dirname(targetPath)
+  const tempPath = join(dir, `.varia-export-${randomBytes(8).toString('hex')}.tmp`)
+  try {
+    await fs.writeFile(tempPath, data)
+    await fs.rename(tempPath, targetPath)
+  } catch (error) {
+    await fs.unlink(tempPath).catch(() => {})
+    throw error
+  }
+}
+
+/**
+ * Bounded Main-process store holding live Data Viewer samples (`<= 512` cols, `<= 50,000` rows/viewer, `<= 32 MiB` total)
+ * for dedicated `varia:ssis-studio-viewer-export` formatting and lifecycle scrubbing.
+ */
+export class SsisDataViewerBufferStore {
+  private readonly buffers = new Map<string, StoredViewerBuffer>()
+  private totalBytes = 0
+
+  get totalBufferedBytes(): number {
+    return this.totalBytes
+  }
+
+  get bufferCount(): number {
+    return this.buffers.size
+  }
+
+  getBuffer(runId: string, viewerId: string): {
+    readonly pathName: string
+    readonly columns: readonly SsisDataViewerColumn[]
+    readonly rows: readonly (readonly (string | null)[])[]
+    readonly byteSize: number
+  } | undefined {
+    return this.buffers.get(`${runId}:${viewerId}`)
+  }
+
+  recordEvent(event: SsisExecutionEvent): void {
+    if (event.type === 'viewerMeta') {
+      const key = `${event.runId}:${event.viewerId}`
+      const existing = this.buffers.get(key)
+      const cols = event.columns.slice(0, ssisDataViewerLimits.maxColumns)
+      if (existing) {
+        existing.columns = [...cols]
+        existing.pathName = event.pathName
+      } else {
+        this.buffers.set(key, {
+          runId: event.runId,
+          viewerId: event.viewerId,
+          packageId: event.packageId,
+          pathName: event.pathName,
+          columns: [...cols],
+          rows: [],
+          byteSize: 0
+        })
+      }
+      return
+    }
+
+    if (event.type === 'viewerBatch') {
+      const key = `${event.runId}:${event.viewerId}`
+      let buf = this.buffers.get(key)
+      if (!buf) {
+        buf = {
+          runId: event.runId,
+          viewerId: event.viewerId,
+          packageId: event.packageId,
+          pathName: event.viewerId,
+          columns: [],
+          rows: [],
+          byteSize: 0
+        }
+        this.buffers.set(key, buf)
+      }
+
+      for (const rawRow of event.rows) {
+        if (buf.rows.length >= ssisDataViewerLimits.maxRowsPerViewer) break
+        const colLimit = buf.columns.length > 0 ? buf.columns.length : Math.min(rawRow.length, ssisDataViewerLimits.maxColumns)
+        const clampedRow: (string | null)[] = new Array(colLimit)
+        let rowBytes = 16
+        for (let c = 0; c < colLimit; c++) {
+          const rawCell = rawRow[c] ?? null
+          if (rawCell === null) {
+            clampedRow[c] = null
+            rowBytes += 2
+          } else {
+            const cell = rawCell.length > ssisDataViewerLimits.maxCellChars
+              ? rawCell.slice(0, ssisDataViewerLimits.maxCellChars)
+              : rawCell
+            clampedRow[c] = cell
+            rowBytes += Buffer.byteLength(cell, 'utf8') + 4
+          }
+        }
+        if (this.totalBytes + rowBytes > ssisDataViewerLimits.maxBufferBytes) break
+        buf.rows.push(clampedRow)
+        buf.byteSize += rowBytes
+        this.totalBytes += rowBytes
+      }
+    }
+  }
+
+  scrub(filter?: SsisDataViewerScrubInput): number {
+    let removed = 0
+    for (const [key, buf] of [...this.buffers.entries()]) {
+      const matchRun = !filter?.runId || buf.runId === filter.runId
+      const matchViewer = !filter?.viewerId || buf.viewerId === filter.viewerId
+      const matchPkg = !filter?.packageId || buf.packageId === filter.packageId
+      if (matchRun && matchViewer && matchPkg) {
+        this.totalBytes = Math.max(0, this.totalBytes - buf.byteSize)
+        buf.rows.length = 0
+        buf.columns.length = 0
+        buf.byteSize = 0
+        this.buffers.delete(key)
+        removed++
+      }
+    }
+    if (this.buffers.size === 0) this.totalBytes = 0
+    return removed
+  }
+}
+
+/**
+ * Main-process orchestration service for Local Execution, Partial Subset Run, Pause at Start,
+ * and PR 7B Live Data Viewers:
+ * - Enforces exact-root Workspace Trust (`SSIS_UNTRUSTED_WORKSPACE`) BEFORE touching `Varia.SsisHost` or reading XML/streams.
+ * - Routes project-deployment packages with attached Data Viewers through PR 7G's in-memory
+ *   `buildValidationProjectStream` (`ProtectionLevelOverride: ServerStorage`, 64 MiB cap) so `$Project::*`
+ *   parameters and project `.conmgr` connections stay intact during XML tap splicing.
+ * - Maintains bounded Main-held viewer buffers (`<= 512` cols, `<= 50k` rows, `<= 32 MiB`) scrubbed on panel close,
+ *   new run start, solution close, and `resetRendererState`.
+ * - Exposes dedicated `varia:ssis-studio-viewer-export` using `src/shared/results/text-writer.ts` (CSV/JSON/TSV + Transpose).
+ */
+export class SsisExecutionService {
+  readonly viewerBuffers = new SsisDataViewerBufferStore()
+
+  constructor(private readonly deps: SsisExecutionServiceDeps) {}
+
+  getActiveRuns(): readonly SsisActiveExecutionSnapshot[] {
+    return this.deps.client.getActiveRuns()
+  }
+
+  recordExecutionEvent(event: SsisExecutionEvent): void {
+    this.viewerBuffers.recordEvent(event)
+  }
+
+  scrubDataViewers(filter?: SsisDataViewerScrubInput): { readonly scrubbed: number } {
+    return { scrubbed: this.viewerBuffers.scrub(filter) }
+  }
+
+  async start(input: SsisStartExecutionInput): Promise<SsisStartExecutionResult> {
+    // 1. Resolve opaque packageId strictly via SsisWorkspaceRegistry (never accepts raw paths from renderer).
+    const target = this.deps.session.resolvePackageTarget(input.packageId)
+
+    // 2. Enforce exact-root Workspace Trust BEFORE touching Varia.SsisHost or reading package XML!
+    const isTrusted = await this.deps.trust.isTrusted(target.canonicalRoot)
+    if (!isTrusted) {
+      throw new SsisExecutionUntrustedError()
+    }
+
+    // 3. Fast non-Windows clean diagnostic before reading package XML.
+    const supported = this.deps.hostSupported ? this.deps.hostSupported() : this.deps.client.supported
+    if (!supported) {
+      return {
+        supported: false,
+        reason: 'windows-only',
+        message: 'Local SSIS package execution requires Windows with a local SQL Server Integration Services runtime.'
+      }
+    }
+
+    // Scrub previous run's viewer buffers for this package before starting a new run.
+    this.viewerBuffers.scrub({ packageId: target.packageId })
+
+    const targetBand = targetBandFor(target.targetServerVersion)
+    const hasViewers = !!input.dataViewers && input.dataViewers.length > 0
+
+    // 4. When Data Viewers are attached to a project-deployment package, route through PR 7G's in-memory
+    //    `buildValidationProjectStream` (ProtectionLevelOverride: ServerStorage, 64 MiB cap) so Varia.SsisHost
+    //    splices taps inside the in-memory .ispac zip before Project.OpenProject(MemoryStream).
+    if (hasViewers && target.projectId && this.deps.session.resolveConnectionProject) {
+      const proj = this.deps.session.resolveConnectionProject(target.projectId)
+      if (!proj.isStandalone) {
+        const streamMeta = await this.deps.session.invokeBackend('ssisStudio.diagnostics.buildValidationProjectStream', {
+          rootPath: target.canonicalRoot,
+          projectPath: proj.canonicalPath,
+          packagePath: target.canonicalPath,
+          ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
+          ...(target.projectKey ? { projectKey: target.projectKey } : {})
+        })
+
+        let ispacBytes: Buffer | undefined
+        try {
+          ispacBytes = await this.materializeProjectStream(streamMeta)
+          const packageName = basename(streamMeta.packageEntryName, '.dtsx') || streamMeta.packageEntryName
+          return await this.deps.client.start({
+            trusted: true,
+            packageId: target.packageId,
+            packageName,
+            kind: 'project',
+            scope: input.scope,
+            targetBand,
+            ispacBytes,
+            packageEntryName: streamMeta.packageEntryName,
+            ...(input.targetExecutableId ? { targetExecutableId: input.targetExecutableId } : {}),
+            ...(input.selectedExecutableIds ? { selectedExecutableIds: input.selectedExecutableIds } : {}),
+            pauseAtStart: input.pauseAtStart === true,
+            dataViewers: input.dataViewers
+          })
+        } finally {
+          ispacBytes?.fill(0)
+        }
+      }
+    }
+
+    // 5. Read logical package XML strictly in memory via Varia.Ssis.Core (fails closed on UserKey / locked projects).
+    const readRes = await this.deps.session.invokeBackend('ssisStudio.readPackageXml', {
+      ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
+      ...(target.projectKey ? { projectKey: target.projectKey } : {}),
+      rootPath: target.canonicalRoot,
+      packagePath: target.canonicalPath
+    })
+
+    return this.deps.client.start({
+      trusted: true,
+      packageId: target.packageId,
+      packageName: readRes.packageName,
+      kind: 'package',
+      scope: input.scope,
+      targetBand,
+      packageXml: readRes.packageXml,
+      ...(input.targetExecutableId ? { targetExecutableId: input.targetExecutableId } : {}),
+      ...(input.selectedExecutableIds ? { selectedExecutableIds: input.selectedExecutableIds } : {}),
+      pauseAtStart: input.pauseAtStart === true,
+      ...(hasViewers ? { dataViewers: input.dataViewers } : {})
+    })
+  }
+
+  resume(runId: string): Promise<SsisResumeExecutionResult> {
+    return this.deps.client.resume(runId)
+  }
+
+  stop(runId: string): Promise<SsisStopExecutionResult> {
+    return this.deps.client.stop(runId)
+  }
+
+  async controlDataViewer(input: SsisDataViewerControlInput): Promise<SsisDataViewerControlResult> {
+    if (!this.deps.client.controlDataViewer) {
+      return { runId: input.runId, viewerId: input.viewerId, action: input.action, applied: false, found: false, state: 'unsupported' }
+    }
+    return this.deps.client.controlDataViewer(input)
+  }
+
+  async exportDataViewer(input: SsisDataViewerExportInput): Promise<SsisDataViewerExportResult | null> {
+    const buf = this.viewerBuffers.getBuffer(input.runId, input.viewerId)
+    if (!buf || buf.columns.length === 0) {
+      throw new Error('No buffered Data Viewer data is available to export for this viewer.')
+    }
+
+    if (input.headerColumn !== undefined && input.headerColumn >= buf.columns.length) {
+      throw new Error('Selected transpose header column is out of range.')
+    }
+
+    const rowOrder = input.rowOrder
+    if (rowOrder) {
+      for (let i = 0; i < rowOrder.length; i++) {
+        const idx = rowOrder[i]!
+        if (idx < 0 || idx >= buf.rows.length) {
+          throw new Error('Export row order contains an out-of-range row index.')
+        }
+      }
+    }
+
+    const suggested = sanitizeExportFileName(input.suggestedName ?? `${buf.pathName || 'DataViewer'}_sample`)
+    const preferredFormat: SsisDataViewerExportFormat = input.format ?? 'csv'
+    const chosen = this.deps.chooseExportFile
+      ? await this.deps.chooseExportFile(suggested, preferredFormat)
+      : await this.showExportDialog(suggested, preferredFormat)
+    if (!chosen) return null
+
+    const format: TextFormat = chosen.format
+    const transposed = input.transposed === true
+    const headers = input.includeHeaders ?? true
+    const nullText: 'empty' | 'NULL' = input.nullText ?? (format === 'csv' ? 'empty' : 'NULL')
+    const textColumns = toTextColumns(buf.columns)
+    const totalRows = rowOrder ? rowOrder.length : buf.rows.length
+
+    let cachedPage: ViewerExportPage | undefined
+    const pageAt: PageAt = (row: number): ViewerExportPage => {
+      if (cachedPage && row >= cachedPage.firstRow && row < cachedPage.firstRow + cachedPage.rowCount) {
+        return cachedPage
+      }
+      cachedPage = buildViewerPage(buf.rows, buf.columns.length, rowOrder, row, EXPORT_PAGE_ROWS)
+      return cachedPage
+    }
+
+    const writer = await exportText(
+      {
+        columns: textColumns,
+        pageAt,
+        rows: totalRows,
+        format,
+        headers,
+        nullText,
+        transposed,
+        ...(transposed && input.headerColumn !== undefined ? { headerColumn: input.headerColumn } : {})
+      },
+      () => new Promise(resolve => setImmediate(resolve))
+    )
+
+    const bytes = writer.out.bytes()
+    try {
+      await (this.deps.writeExportFile ?? writeExportAtomic)(chosen.path, bytes)
+      return {
+        fileName: basename(chosen.path),
+        format,
+        rows: writer.rows,
+        bytes: bytes.byteLength,
+        transposed,
+        capped: writer.capped
+      }
+    } finally {
+      bytes.fill(0)
+    }
+  }
+
+  async reset(): Promise<void> {
+    this.viewerBuffers.scrub()
+    await this.deps.client.reset()
+  }
+
+  private async showExportDialog(suggestedName: string, preferredFormat: SsisDataViewerExportFormat): Promise<SsisViewerExportTarget | null> {
+    const win = this.deps.getWindow?.() ?? null
+    const filters: { name: string; extensions: string[] }[] = preferredFormat === 'json'
+      ? [
+          { name: 'JSON Files', extensions: ['json'] },
+          { name: 'CSV Files', extensions: ['csv'] },
+          { name: 'Tab-Delimited Files', extensions: ['tsv', 'txt'] }
+        ]
+      : preferredFormat === 'tsv'
+        ? [
+            { name: 'Tab-Delimited Files', extensions: ['tsv', 'txt'] },
+            { name: 'CSV Files', extensions: ['csv'] },
+            { name: 'JSON Files', extensions: ['json'] }
+          ]
+        : [
+            { name: 'CSV Files', extensions: ['csv'] },
+            { name: 'Tab-Delimited Files', extensions: ['tsv', 'txt'] },
+            { name: 'JSON Files', extensions: ['json'] }
+          ]
+
+    const options: SaveDialogOptions = {
+      title: 'Export Live Data Viewer Buffer (May Contain Sensitive Pipeline Data)',
+      defaultPath: `${suggestedName}.${preferredFormat}`,
+      filters
+    }
+    const { dialog } = await import('electron')
+    const picked = win && !win.isDestroyed()
+      ? await dialog.showSaveDialog(win, options)
+      : await dialog.showSaveDialog(options)
+    if (picked.canceled || !picked.filePath) return null
+    return {
+      path: picked.filePath,
+      format: formatFromExtension(picked.filePath, preferredFormat)
+    }
+  }
+
+  private async materializeProjectStream(meta: {
+    readonly totalBytes: number
+    readonly sha256: string
+    readonly chunked: boolean
+    readonly ispacBase64?: string | null
+    readonly streamId?: string | null
+    readonly chunkCount?: number | null
+  }): Promise<Buffer> {
+    if (meta.totalBytes <= 0 || meta.totalBytes > ssisDiagnosticsLimits.maxStreamBytes) {
+      throw new Error('In-memory execution project stream exceeds the 64 MiB limit.')
+    }
+
+    let assembled: Buffer
+    if (!meta.chunked) {
+      if (!meta.ispacBase64) throw new Error('Execution project stream response was empty.')
+      assembled = Buffer.from(meta.ispacBase64, 'base64')
+    } else {
+      const streamId = meta.streamId
+      const chunkCount = meta.chunkCount ?? 0
+      if (!streamId || chunkCount <= 0) {
+        throw new Error('Chunked execution project stream metadata was incomplete.')
+      }
+
+      const chunks: Buffer[] = []
+      let collected = 0
+      try {
+        for (let i = 0; i < chunkCount; i++) {
+          const chunk = await this.deps.session.invokeBackend('ssisStudio.diagnostics.readValidationProjectStreamChunk', {
+            streamId,
+            chunkIndex: i
+          })
+          const buf = Buffer.from(chunk.dataBase64, 'base64')
+          collected += buf.byteLength
+          if (collected > ssisDiagnosticsLimits.maxStreamBytes) {
+            buf.fill(0)
+            throw new Error('Chunked execution project stream exceeded the 64 MiB limit.')
+          }
+          chunks.push(buf)
+        }
+        assembled = Buffer.concat(chunks, collected)
+      } catch (error) {
+        await this.deps.session.invokeBackend('ssisStudio.diagnostics.readValidationProjectStreamChunk', {
+          streamId,
+          chunkIndex: 0,
+          abort: true
+        }).catch(() => {})
+        throw error
+      } finally {
+        for (const buf of chunks) buf.fill(0)
+      }
+    }
+
+    const digest = createHash('sha256').update(assembled).digest('hex')
+    if (assembled.byteLength !== meta.totalBytes || digest !== meta.sha256.toLowerCase()) {
+      assembled.fill(0)
+      throw new Error('In-memory execution project stream integrity verification failed.')
+    }
+    return assembled
+  }
+}
+
+/** Registers strict main-only local execution & Data Viewer IPC channels (`varia:ssis-studio-exec-*`, `varia:ssis-studio-viewer-*`). */
+export function registerSsisStudioExecutionIpc(deps: SsisStudioExecutionIpcDeps): void {
+  const { ipcMain, trusted, execution } = deps
+
+  const register = <T>(channel: string, action: (arg: unknown) => Promise<T> | T, fallback: string): void => {
+    ipcMain.handle(channel, async (event, arg): Promise<ApiResult<T>> => {
+      if (!trusted(event)) return { ok: false, error: 'Untrusted IPC sender.' }
+      try {
+        return { ok: true, value: await action(arg) }
+      } catch (error) {
+        return asFailure(error, fallback)
+      }
+    })
+  }
+
+  register('varia:ssis-studio-exec-state', () => execution.getActiveRuns(), 'Could not read local SSIS execution state.')
+
+  register('varia:ssis-studio-exec-start', async arg => {
+    const input = ssisStartExecutionSchema.parse(arg)
+    return execution.start(input)
+  }, 'Could not start local SSIS execution.')
+
+  register('varia:ssis-studio-exec-resume', async arg => {
+    const { runId } = ssisResumeExecutionSchema.parse(arg)
+    return execution.resume(runId)
+  }, 'Could not resume paused SSIS execution.')
+
+  register('varia:ssis-studio-exec-stop', async arg => {
+    const { runId } = ssisStopExecutionSchema.parse(arg)
+    return execution.stop(runId)
+  }, 'Could not stop local SSIS execution.')
+
+  register('varia:ssis-studio-viewer-control', async arg => {
+    const input = ssisDataViewerControlSchema.parse(arg)
+    return execution.controlDataViewer(input)
+  }, 'Could not control live SSIS Data Viewer.')
+
+  register('varia:ssis-studio-viewer-scrub', arg => {
+    const input = ssisDataViewerScrubSchema.parse(arg ?? {})
+    return execution.scrubDataViewers(input)
+  }, 'Could not scrub live SSIS Data Viewer buffers.')
+
+  register('varia:ssis-studio-viewer-export', async arg => {
+    const input = ssisDataViewerExportSchema.parse(arg)
+    return execution.exportDataViewer(input)
+  }, 'Could not export live SSIS Data Viewer buffer.')
+}

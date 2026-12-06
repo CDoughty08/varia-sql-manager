@@ -22,6 +22,7 @@ import type { IconId } from '../icons.ts'
 import { ssisCommandEntries } from '../ssis/catalog.ts'
 import { catalogPropertiesCommandEntries } from '../ssis/catalog-properties.ts'
 import { bothProviders, providerAllows, providersOf, type ProviderContext, type ProviderId } from '../providers.ts'
+import { workspaceIds, type WorkspaceId } from '../workspace.ts'
 import type { BackendMethod } from '../contracts'
 
 export type Category = 'File' | 'Edit' | 'View' | 'Query' | 'Connection' | 'Object Explorer' | 'Table Designer' | 'Database Properties' | 'Table Properties' | 'New Database' | 'Restore Database' | 'Integration Services' | 'Tools' | 'Activity Monitor' | 'Preferences' | 'Developer' | 'Help' | 'SQL Server Agent' | 'BigQuery'
@@ -108,10 +109,20 @@ export interface CommandDescriptor {
    * its engine; only a menu opened on an object checks it, and the method gate refuses another engine's request.
    */
   readonly providerContext?: 'own'
+  /**
+   * The workspaces whose keybindings may invoke this command; absent, SQL Workbench only (`['sql']`), so SQL-only keys
+   * never fire against a hidden SQL Workbench while SSIS Studio is active. Global shell commands declare `bothWorkspaces`.
+   */
+  readonly workspaces?: readonly WorkspaceId[]
 }
 
 /** Provider-neutral entries (editing, results, layout, help): they work the same for every engine. */
 const both = bothProviders
+/** Workspace-neutral entries (shell, palette, search, workspace switch, preferences, zoom, help): active in SQL and SSIS. */
+const bothWorkspaces: readonly WorkspaceId[] = workspaceIds
+const sqlOnlyWorkspace: readonly WorkspaceId[] = ['sql']
+const ssisOnlyWorkspace: readonly WorkspaceId[] = ['ssis']
+const ssisCanvasKeys = 'ssisCanvasFocus && !textInputFocus'
 const openFirst = 'Open a query first.'
 const tabKeys = 'documentTabFocus && !inputFocus'
 const noServer = 'No server is connected.'
@@ -213,40 +224,40 @@ export const commandCatalog = {
   },
   // Custom menus run the renderer's close flow; native menus show Electron's quit role. Exit and Quit pick their own mnemonic.
   'window.close': {
-    title: 'Close Window', palette: false, allowInModal: true, role: 'quit', platformTitles: { win32: 'Exit', linux: 'Quit' }, providers: both,
+    title: 'Close Window', palette: false, allowInModal: true, role: 'quit', platformTitles: { win32: 'Exit', linux: 'Quit' }, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ win: 'alt+f4', native: true }, { linux: 'ctrl+q', native: true }], menus: [{ menu: 'file', group: 'z_quit', order: 1, platforms: ['win32', 'linux'] }]
   },
   'edit.undo': {
-    title: 'Undo', category: 'Edit', icon: 'discard', allowInModal: true, providers: both,
+    title: 'Undo', category: 'Edit', icon: 'discard', allowInModal: true, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+z', native: true }], menus: [{ menu: 'edit', group: '1_undo', order: 1, mnemonic: 'u' }, { menu: 'input.context', group: '1_undo', order: 1, mnemonic: 'u' }]
   },
   'edit.redo': {
-    title: 'Redo', category: 'Edit', icon: 'redo', allowInModal: true, providers: both,
+    title: 'Redo', category: 'Edit', icon: 'redo', allowInModal: true, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ win: 'ctrl+y', linux: 'ctrl+y', mac: 'mod+shift+z', native: true }, { win: 'ctrl+shift+z', linux: 'ctrl+shift+z', native: true }],
     menus: [{ menu: 'edit', group: '1_undo', order: 2, mnemonic: 'r' }, { menu: 'input.context', group: '1_undo', order: 2, mnemonic: 'r' }]
   },
   // Electron's roles: Chromium edits text fields and the editor's EditContext itself, so these keys are only labels here.
   'edit.cut': {
-    title: 'Cut', category: 'Edit', palette: false, allowInModal: true, role: 'cut', providers: both,
+    title: 'Cut', category: 'Edit', palette: false, allowInModal: true, role: 'cut', providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+x', native: true }],
     menus: [{ menu: 'edit', group: '2_clipboard', order: 1, mnemonic: 't' }, { menu: 'editor.context', group: '3_clipboard', order: 1, mnemonic: 't' }, { menu: 'input.context', group: '2_clipboard', order: 1, mnemonic: 't' }]
   },
   'edit.copy': {
-    title: 'Copy', category: 'Edit', icon: 'copy', palette: false, allowInModal: true, role: 'copy', providers: both,
+    title: 'Copy', category: 'Edit', icon: 'copy', palette: false, allowInModal: true, role: 'copy', providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+c', native: true }],
     menus: [{ menu: 'edit', group: '2_clipboard', order: 2, mnemonic: 'c' }, { menu: 'editor.context', group: '3_clipboard', order: 2, mnemonic: 'c' }, { menu: 'input.context', group: '2_clipboard', order: 2, mnemonic: 'c' }]
   },
   'edit.paste': {
-    title: 'Paste', category: 'Edit', icon: 'clippy', palette: false, allowInModal: true, role: 'paste', providers: both,
+    title: 'Paste', category: 'Edit', icon: 'clippy', palette: false, allowInModal: true, role: 'paste', providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+v', native: true }],
     menus: [{ menu: 'edit', group: '2_clipboard', order: 3, mnemonic: 'p' }, { menu: 'editor.context', group: '3_clipboard', order: 3, mnemonic: 'p' }, { menu: 'input.context', group: '2_clipboard', order: 3, mnemonic: 'p' }]
   },
   'edit.delete': {
-    title: 'Delete', category: 'Edit', palette: false, allowInModal: true, role: 'delete', providers: both,
+    title: 'Delete', category: 'Edit', palette: false, allowInModal: true, role: 'delete', providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'delete', native: true }], menus: [{ menu: 'edit', group: '2_clipboard', order: 4, mnemonic: 'd' }, { menu: 'input.context', group: '2_clipboard', order: 4, mnemonic: 'd' }]
   },
   'edit.selectAll': {
-    title: 'Select All', category: 'Edit', palette: false, allowInModal: true, role: 'selectAll', providers: both,
+    title: 'Select All', category: 'Edit', palette: false, allowInModal: true, role: 'selectAll', providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+a', native: true }], menus: [{ menu: 'edit', group: '2_clipboard', order: 5, mnemonic: 'a' }, { menu: 'input.context', group: '3_select', order: 1, mnemonic: 'a' }]
   },
   'window.explorer': {
@@ -366,14 +377,32 @@ export const commandCatalog = {
     menus: [{ menu: 'query', group: '2_cost', order: 1 }]
   },
   'workbench.showCommands': {
-    title: 'Show All Commands', palette: false, providers: both,
+    title: 'Show All Commands', palette: false, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+shift+p' }, { key: 'f1' }],
     menus: [{ menu: 'view', group: '0_palette', order: 1, title: 'Command Palette…', mnemonic: 'c' }, { menu: 'editor.context', group: '9_palette', order: 1, title: 'Command Palette…', mnemonic: 'a' }]
   },
   // Shift+F10 and the context-menu key open the focused element's context menu, in dialogs too (text fields).
   'workbench.showContextMenu': {
-    title: 'Show Context Menu', palette: false, allowInModal: true, precondition: '!quickInputVisible', providers: both,
+    title: 'Show Context Menu', palette: false, allowInModal: true, precondition: '!quickInputVisible', providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'shift+f10', modal: true }, { win: 'contextmenu', linux: 'contextmenu', modal: true }]
+  },
+  'workspace.switchSql': {
+    title: 'Switch to SQL Workbench', category: 'View', icon: 'database', keywords: ['workspace', 'sql', 'workbench', 'switch'],
+    precondition: 'ssisStudioEnabled', unavailableHint: 'Enable SSIS Studio in Tools › Options first.', toggled: "activeWorkspace == 'sql'",
+    providers: both, workspaces: bothWorkspaces,
+    menus: [{ menu: 'view', group: '0_workspace', order: 1, title: 'SQL Workbench', mnemonic: 'w' }]
+  },
+  'workspace.switchSsis': {
+    title: 'Switch to SSIS Studio', category: 'View', icon: 'ssis-package', keywords: ['workspace', 'ssis', 'studio', 'switch', 'etl', 'dtsx'],
+    precondition: 'ssisStudioEnabled', unavailableHint: 'Enable SSIS Studio in Tools › Options first.', toggled: "activeWorkspace == 'ssis'",
+    providers: both, workspaces: bothWorkspaces,
+    menus: [{ menu: 'view', group: '0_workspace', order: 2, title: 'SSIS Studio', mnemonic: 'u' }]
+  },
+  'workspace.toggle': {
+    title: 'Toggle SQL Workbench / SSIS Studio', category: 'View', icon: 'ssis-workspace-switch', keywords: ['workspace', 'toggle', 'switch', 'sql', 'ssis', 'studio'],
+    precondition: 'ssisStudioEnabled', unavailableHint: 'Enable SSIS Studio in Tools › Options first.',
+    providers: both, workspaces: bothWorkspaces,
+    keybindings: [{ key: 'mod+shift+w', when: 'ssisStudioEnabled' }]
   },
   'workbench.quickOpen': {
     title: 'Go to Query…', icon: 'go-to-file', precondition: 'hasActiveDocument', unavailableHint: 'No queries are open.', providers: both,
@@ -1210,42 +1239,42 @@ export const commandCatalog = {
   'preferences.setTheme': { title: 'Set Color Theme', category: 'Preferences', palette: false, providers: both },
   // SSMS's Tools › Options; ⌘, is the macOS settings key.
   'preferences.options': {
-    title: 'Options…', category: 'Preferences', icon: 'settings-gear', keywords: ['settings', 'scripting', 'ssms', 'preferences', 'timeout', 'font', 'tab', 'wrap'], providers: both,
+    title: 'Options…', category: 'Preferences', icon: 'settings-gear', keywords: ['settings', 'scripting', 'ssms', 'preferences', 'timeout', 'font', 'tab', 'wrap'], providers: both, workspaces: bothWorkspaces,
     keybindings: [{ mac: 'mod+,' }], menus: [{ menu: 'tools', group: '1_options', order: 1, mnemonic: 'o' }]
   },
   // The Options dialog's search box, as Visual Studio's Ctrl+E; the dialog is modal, so its key is too.
   'options.focusSearch': {
-    title: 'Search Options', category: 'Preferences', palette: false, allowInModal: true, providers: both,
+    title: 'Search Options', category: 'Preferences', palette: false, allowInModal: true, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+e', when: 'optionsDialogFocus', modal: true }]
   },
   // Ctrl+Shift+= too: Electron's own Zoom In key (Ctrl++, ⌘+), which the menus used before they showed Ctrl+=.
   'view.zoomIn': {
-    title: 'Zoom In', category: 'View', icon: 'zoom-in', role: 'zoomIn', keybindings: [{ key: 'mod+=', native: true }, { key: 'mod+shift+=', native: true }], providers: both,
+    title: 'Zoom In', category: 'View', icon: 'zoom-in', role: 'zoomIn', keybindings: [{ key: 'mod+=', native: true }, { key: 'mod+shift+=', native: true }], providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'view', group: '4_zoom', order: 1, mnemonic: 'i' }]
   },
   'view.zoomOut': {
-    title: 'Zoom Out', category: 'View', icon: 'zoom-out', role: 'zoomOut', keybindings: [{ key: 'mod+-', native: true }], menus: [{ menu: 'view', group: '4_zoom', order: 2, mnemonic: 'o' }], providers: both
+    title: 'Zoom Out', category: 'View', icon: 'zoom-out', role: 'zoomOut', keybindings: [{ key: 'mod+-', native: true }], menus: [{ menu: 'view', group: '4_zoom', order: 2, mnemonic: 'o' }], providers: both, workspaces: bothWorkspaces
   },
   'view.resetZoom': {
-    title: 'Reset Zoom', category: 'View', role: 'resetZoom', keybindings: [{ key: 'mod+0', native: true }], menus: [{ menu: 'view', group: '4_zoom', order: 3, mnemonic: 'z' }], providers: both
+    title: 'Reset Zoom', category: 'View', role: 'resetZoom', keybindings: [{ key: 'mod+0', native: true }], menus: [{ menu: 'view', group: '4_zoom', order: 3, mnemonic: 'z' }], providers: both, workspaces: bothWorkspaces
   },
   'view.toggleFullScreen': {
-    title: 'Toggle Full Screen', category: 'View', icon: 'screen-full', role: 'togglefullscreen', keybindings: [{ win: 'f11', linux: 'f11', mac: 'ctrl+meta+f', native: true }], providers: both,
+    title: 'Toggle Full Screen', category: 'View', icon: 'screen-full', role: 'togglefullscreen', keybindings: [{ win: 'f11', linux: 'f11', mac: 'ctrl+meta+f', native: true }], providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'view', group: '4_zoom', order: 4, title: 'Full Screen', mnemonic: 'f' }]
   },
   // Toasts never take focus by themselves: this moves it to the newest, where Tab reaches its buttons and Escape dismisses it.
   'notifications.focus': {
-    title: 'Focus Notifications', category: 'View', icon: 'bell', keywords: ['toast', 'notification', 'message'], precondition: 'hasNotifications', providers: both,
+    title: 'Focus Notifications', category: 'View', icon: 'bell', keywords: ['toast', 'notification', 'message'], precondition: 'hasNotifications', providers: both, workspaces: bothWorkspaces,
     unavailableHint: 'There are no notifications.'
   },
   'notifications.clearAll': {
-    title: 'Clear All Notifications', category: 'View', icon: 'clear-all', keywords: ['toast', 'notification', 'dismiss'], precondition: 'hasNotifications', providers: both,
+    title: 'Clear All Notifications', category: 'View', icon: 'clear-all', keywords: ['toast', 'notification', 'dismiss'], precondition: 'hasNotifications', providers: both, workspaces: bothWorkspaces,
     unavailableHint: 'There are no notifications.'
   },
   // No key: Ctrl+R and ⌘R toggle the results pane, as in SSMS.
-  'developer.reloadWindow': { title: 'Reload Window', category: 'Developer', menus: [{ menu: 'view', group: 'z_developer', order: 1, mnemonic: 'e' }], providers: both },
+  'developer.reloadWindow': { title: 'Reload Window', category: 'Developer', menus: [{ menu: 'view', group: 'z_developer', order: 1, mnemonic: 'e' }], providers: both, workspaces: bothWorkspaces },
   'developer.toggleDevTools': {
-    title: 'Toggle Developer Tools', category: 'Developer', icon: 'tools', role: 'toggleDevTools', keybindings: [{ win: 'ctrl+shift+i', linux: 'ctrl+shift+i', mac: 'alt+meta+i', native: true }], providers: both,
+    title: 'Toggle Developer Tools', category: 'Developer', icon: 'tools', role: 'toggleDevTools', keybindings: [{ win: 'ctrl+shift+i', linux: 'ctrl+shift+i', mac: 'alt+meta+i', native: true }], providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'view', group: 'z_developer', order: 2, mnemonic: 'd' }]
   },
   'help.gettingStarted': {
@@ -1757,7 +1786,7 @@ export const commandCatalog = {
   // The header's search box: open queries, commands, and the servers' objects (Search Objects' search). SSMS 22's search box
   // (the Visual Studio shell's) is Ctrl+Q; Linux and macOS keep that key for quitting.
   'workbench.search': {
-    title: 'Search…', category: 'View', icon: 'search', keywords: ['find', 'objects', 'tables', 'goto', 'launch'], providers: both,
+    title: 'Search…', category: 'View', icon: 'search', keywords: ['find', 'objects', 'tables', 'goto', 'launch'], providers: both, workspaces: bothWorkspaces,
     keybindings: [{ win: 'ctrl+q' }], menus: [{ menu: 'view', group: '0_palette', order: 3, mnemonic: 'a' }]
   },
   // Search Objects: a tab that searches a server's object index (names and module definitions), loaded in the tree or not.
@@ -1830,6 +1859,307 @@ export const commandCatalog = {
     providerContext: 'own',
     title: 'Copy Plan Property Values', category: 'Query', palette: false,
     menus: [{ menu: 'plan.properties.context', group: '1_copy', order: 2, title: 'Copy Value', mnemonic: 'v' }]
+  },
+  // SSIS Studio Solution Explorer & local workspace commands (docs/ssis-studio-plan.md, PR 2A).
+  'ssisStudio.openSolution': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Open SSIS Solution / Project…', category: 'Integration Services', icon: 'ssis-solution',
+    keywords: ['ssis', 'solution', 'project', 'sln', 'slnx', 'dtproj', 'open'],
+    precondition: 'ssisStudioEnabled', unavailableHint: 'Enable SSIS Studio in Tools › Options first.',
+    menus: [{ menu: 'file', group: '1_ssis', order: 1, title: 'Open SSIS Solution / Project…', mnemonic: 'i' }]
+  },
+  'ssisStudio.newProject': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'New SSIS Project…', category: 'Integration Services', icon: 'add',
+    keywords: ['ssis', 'new', 'project', 'dtproj', 'solution', 'create'],
+    precondition: 'ssisStudioEnabled', unavailableHint: 'Enable SSIS Studio in Tools › Options first.',
+    menus: [
+      { menu: 'file', group: '1_ssis', order: 2, mnemonic: 'j' },
+      { menu: 'ssisExplorer.context', group: '0_solution', order: 1, title: 'Add New SSIS Project…', mnemonic: 'a', when: "ssisNodeKind == 'solution'" }
+    ]
+  },
+  'ssisStudio.openStandalone': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Open Standalone .dtsx Package…', category: 'Integration Services', icon: 'file-code',
+    keywords: ['ssis', 'dtsx', 'package', 'standalone', 'open'],
+    precondition: 'ssisStudioEnabled', unavailableHint: 'Enable SSIS Studio in Tools › Options first.',
+    menus: [{ menu: 'file', group: '1_ssis', order: 3, mnemonic: 'k' }]
+  },
+  'ssisStudio.closeSolution': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Close SSIS Solution', category: 'Integration Services', icon: 'close',
+    keywords: ['ssis', 'close', 'solution', 'project'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'No SSIS solution or project is open.',
+    menus: [
+      { menu: 'file', group: '1_ssis', order: 4, mnemonic: 'u' },
+      { menu: 'ssisExplorer.context', group: '9_close', order: 1, title: 'Close Solution', mnemonic: 'c', when: "ssisNodeKind == 'solution'" }
+    ]
+  },
+  'ssisStudio.manageVault': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Manage Saved SSIS Passwords…', category: 'Integration Services', icon: 'key',
+    keywords: ['ssis', 'vault', 'password', 'secret', 'keyring', 'credentials'],
+    precondition: 'ssisStudioEnabled', unavailableHint: 'Enable SSIS Studio in Tools › Options first.',
+    menus: [
+      { menu: 'tools', group: '3_ssis', order: 1, title: 'SSIS Saved Passwords…', mnemonic: 'v' },
+      { menu: 'ssisExplorer.context', group: '5_security', order: 2, title: 'Manage Saved Passwords…', mnemonic: 'm', when: "ssisNodeKind == 'solution' || ssisNodeKind == 'project'" }
+    ]
+  },
+  'ssisStudio.loadProject': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Load SSIS Project', category: 'Integration Services', icon: 'refresh', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Open an SSIS solution first.',
+    menus: [{ menu: 'ssisExplorer.context', group: '1_project', order: 1, title: 'Load Project', mnemonic: 'l', when: "ssisNodeKind == 'project' && ssisProjectState == 'unloaded'" }]
+  },
+  'ssisStudio.unloadProject': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Unload SSIS Project', category: 'Integration Services', icon: 'circle-slash', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Open an SSIS solution first.',
+    menus: [{ menu: 'ssisExplorer.context', group: '1_project', order: 2, title: 'Unload Project', mnemonic: 'u', when: "ssisNodeKind == 'project' && ssisProjectState != 'unloaded'" }]
+  },
+  'ssisStudio.unlockProject': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Unlock Encrypted SSIS Project…', category: 'Integration Services', icon: 'unlock', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Open an SSIS solution first.',
+    menus: [{ menu: 'ssisExplorer.context', group: '1_project', order: 3, title: 'Unlock Project…', mnemonic: 'k', when: "ssisNodeKind == 'project' && ssisProjectState == 'locked'" }]
+  },
+  'ssisStudio.setStartupProject': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Set as Startup Project', category: 'Integration Services', icon: 'star-full', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Open an SSIS solution first.',
+    menus: [{ menu: 'ssisExplorer.context', group: '2_startup', order: 1, title: 'Set as Startup Project', mnemonic: 's', when: "ssisNodeKind == 'project' && !ssisProjectStartup && ssisProjectState != 'unloaded'" }]
+  },
+  'ssisStudio.trustFolder': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Trust SSIS Workspace Folder', category: 'Integration Services', icon: 'workspace-trusted', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Open an SSIS solution first.',
+    menus: [{ menu: 'ssisExplorer.context', group: '5_security', order: 1, title: 'Trust Folder', mnemonic: 't', when: "(ssisNodeKind == 'solution' || ssisNodeKind == 'project') && !ssisProjectTrusted" }]
+  },
+  'ssisStudio.revokeTrust': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Revoke SSIS Workspace Trust', category: 'Integration Services', icon: 'lock', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen', unavailableHint: 'Open an SSIS solution first.',
+    menus: [{ menu: 'ssisExplorer.context', group: '5_security', order: 1, title: 'Revoke Folder Trust', mnemonic: 'r', when: "(ssisNodeKind == 'solution' || ssisNodeKind == 'project') && ssisProjectTrusted" }]
+  },
+  // SSIS Studio Control Flow & Event Handlers Canvas commands (docs/ssis-studio-plan.md, PR 3A).
+  // Native Ctrl/Cmd+Z and Ctrl+Y/Cmd+Shift+Z flow through `edit.undo`/`edit.redo` into the focused SSIS canvas controller.
+  'ssisCanvas.undo': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Undo Canvas Change', category: 'Integration Services', icon: 'discard',
+    keywords: ['ssis', 'canvas', 'undo', 'control', 'flow'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen'
+  },
+  'ssisCanvas.redo': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Redo Canvas Change', category: 'Integration Services', icon: 'redo',
+    keywords: ['ssis', 'canvas', 'redo', 'control', 'flow'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen'
+  },
+  'ssisCanvas.save': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Save SSIS Package', category: 'Integration Services', icon: 'save',
+    keywords: ['ssis', 'package', 'dtsx', 'save'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    keybindings: [{ key: 'mod+s', when: ssisCanvasKeys }]
+  },
+  'ssisCanvas.delete': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Delete Canvas Selection', category: 'Integration Services', icon: 'trash', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    keybindings: [{ key: 'delete', when: ssisCanvasKeys }, { key: 'backspace', when: ssisCanvasKeys }],
+    menus: [{ menu: 'ssisCanvas.context', group: '9_delete', order: 1, title: 'Delete', mnemonic: 'd', when: "ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container' || ssisCanvasTargetKind == 'constraint'" }]
+  },
+  'ssisCanvas.selectAll': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Select All Canvas Executables', category: 'Integration Services',
+    keywords: ['ssis', 'canvas', 'select', 'all'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    keybindings: [{ key: 'mod+a', when: ssisCanvasKeys }],
+    menus: [{ menu: 'ssisCanvas.context', group: '2_view', order: 3, title: 'Select All', mnemonic: 'a', when: "ssisCanvasTargetKind == 'canvas'" }]
+  },
+  'ssisCanvas.zoomFit': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Zoom SSIS Canvas to Fit', category: 'Integration Services', icon: 'screen-full',
+    keywords: ['ssis', 'canvas', 'zoom', 'fit'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    keybindings: [{ key: 'mod+shift+0', when: ssisCanvasKeys }],
+    menus: [{ menu: 'ssisCanvas.context', group: '2_view', order: 2, title: 'Zoom to Fit', mnemonic: 'z', when: "ssisCanvasTargetKind == 'canvas'" }]
+  },
+  'ssisCanvas.zoomIn': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Zoom In SSIS Canvas', category: 'Integration Services', icon: 'zoom-in', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    keybindings: [{ key: 'mod+alt+=', when: ssisCanvasKeys }]
+  },
+  'ssisCanvas.zoomOut': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Zoom Out SSIS Canvas', category: 'Integration Services', icon: 'zoom-out', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    keybindings: [{ key: 'mod+alt+-', when: ssisCanvasKeys }]
+  },
+  'ssisCanvas.rename': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Rename SSIS Executable', category: 'Integration Services', icon: 'edit', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    keybindings: [{ key: 'f2', when: ssisCanvasKeys }],
+    menus: [{ menu: 'ssisCanvas.context', group: '1_edit', order: 1, title: 'Rename', mnemonic: 'r', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container') && !ssisCanvasMultiSelected" }]
+  },
+  'ssisCanvas.disable': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Disable SSIS Executable', category: 'Integration Services', icon: 'circle-slash', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisCanvas.context', group: '1_edit', order: 2, title: 'Disable', mnemonic: 'b', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container') && !ssisCanvasNodeDisabled && !ssisCanvasIsDataFlow" }]
+  },
+  'ssisCanvas.enable': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Enable SSIS Executable', category: 'Integration Services', icon: 'play', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisCanvas.context', group: '1_edit', order: 3, title: 'Enable', mnemonic: 'e', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container') && ssisCanvasNodeDisabled && !ssisCanvasIsDataFlow" }]
+  },
+  'ssisCanvas.collapseContainer': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Collapse SSIS Container', category: 'Integration Services', icon: 'collapse-all', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisCanvas.context', group: '1_edit', order: 4, title: 'Collapse Container', mnemonic: 'c', when: "ssisCanvasTargetKind == 'container' && !ssisCanvasContainerCollapsed && !ssisCanvasIsDataFlow" }]
+  },
+  'ssisCanvas.expandContainer': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Expand SSIS Container', category: 'Integration Services', icon: 'chevron-down', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisCanvas.context', group: '1_edit', order: 5, title: 'Expand Container', mnemonic: 'x', when: "ssisCanvasTargetKind == 'container' && ssisCanvasContainerCollapsed && !ssisCanvasIsDataFlow" }]
+  },
+  'ssisCanvas.openEventHandlers': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Open Event Handlers', category: 'Integration Services', icon: 'zap', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisCanvas.context', group: '3_events', order: 1, title: 'Event Handlers (OnError)…', mnemonic: 'v', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container' || ssisCanvasTargetKind == 'canvas') && !ssisCanvasIsDataFlow" }]
+  },
+  'ssisCanvas.autoLayout': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Auto-Arrange SSIS Canvas', category: 'Integration Services', icon: 'layout',
+    keywords: ['ssis', 'canvas', 'arrange', 'align'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisCanvas.context', group: '2_view', order: 1, title: 'Auto-Arrange', mnemonic: 'r', when: "ssisCanvasTargetKind == 'canvas'" }]
+  },
+  'ssisCanvas.constraintSuccess': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Set Constraint to Success', category: 'Integration Services', icon: 'pass', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisCanvas.context', group: '1_constraint', order: 1, title: 'Success', mnemonic: 's', when: "ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow" }]
+  },
+  'ssisCanvas.constraintFailure': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Set Constraint to Failure', category: 'Integration Services', icon: 'error', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisCanvas.context', group: '1_constraint', order: 2, title: 'Failure', mnemonic: 'f', when: "ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow" }]
+  },
+  'ssisCanvas.constraintCompletion': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Set Constraint to Completion', category: 'Integration Services', icon: 'info', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisCanvas.context', group: '1_constraint', order: 3, title: 'Completion', mnemonic: 'o', when: "ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow" }]
+  },
+  'ssisCanvas.constraintLogicalOr': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Switch Constraint to Logical OR', category: 'Integration Services', icon: 'arrow-swap', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisCanvas.context', group: '2_logic', order: 1, title: 'Switch to Logical OR', mnemonic: 'g', when: "ssisCanvasTargetKind == 'constraint' && !ssisCanvasConstraintOr && !ssisCanvasIsDataFlow" }]
+  },
+  'ssisCanvas.constraintLogicalAnd': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Switch Constraint to Logical AND', category: 'Integration Services', icon: 'arrow-swap', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisCanvas.context', group: '2_logic', order: 2, title: 'Switch to Logical AND', mnemonic: 'n', when: "ssisCanvasTargetKind == 'constraint' && ssisCanvasConstraintOr && !ssisCanvasIsDataFlow" }]
+  },
+  'ssisCanvas.edit': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Edit SSIS Item…', category: 'Integration Services', icon: 'settings-gear', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 1, title: 'Edit…', mnemonic: 'i', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container' || (ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow)) && !ssisCanvasMultiSelected" }]
+  },
+  'ssisCanvas.openWinFormsEditor': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Open Native SSIS Editor (WinForms)…', category: 'Integration Services', icon: 'ssis-host', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 2, title: 'Open Native SSIS Editor (WinForms)…', mnemonic: 'w', when: "ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected && !ssisCanvasIsDataFlow" }]
+  },
+  // SSIS Studio Solution-Wide Impact Analysis & Find All References (docs/ssis-studio-phase6-7-plan.md, PR 7C).
+  // Zero Ctrl+Q collision: Ctrl+Q stays bound to workbench.search on Windows (which plugs in SSIS search when in SSIS Studio)
+  // and window.close on Linux; dedicated SSIS search shortcuts are mod+shift+f and shift+f12 on ssisOnlyWorkspace.
+  'ssis.findInSolution': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Find in SSIS Solution…', category: 'Integration Services', icon: 'search',
+    keywords: ['ssis', 'search', 'find', 'impact', 'solution', 'sql', 'expression'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    unavailableHint: 'Open an SSIS solution, project, or package to search it.',
+    keybindings: [{ key: 'mod+shift+f' }]
+  },
+  'ssis.findAllReferences': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Find All SSIS References', category: 'Integration Services', icon: 'references',
+    keywords: ['ssis', 'references', 'usages', 'impact', 'variable', 'parameter', 'connection'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    unavailableHint: 'Open an SSIS solution, project, or package to find references.',
+    keybindings: [{ key: 'shift+f12' }],
+    menus: [{ menu: 'ssisCanvas.context', group: '3_events', order: 2, title: 'Find All References', mnemonic: 'f', when: "(ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container') && !ssisCanvasMultiSelected" }]
+  },
+  // SSIS Studio Solution Library & Cross-Project Blueprints commands (docs/ssis-studio-phase6-7-plan.md, PR 6B).
+  'ssisCanvas.saveAsBlueprint': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Save Selection as SSIS Blueprint…', category: 'Integration Services', icon: 'layers',
+    keywords: ['ssis', 'blueprint', 'template', 'reuse', 'export', 'library'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    unavailableHint: 'Open an SSIS package and select tasks or components to save as a blueprint.',
+    menus: [{ menu: 'ssisCanvas.context', group: '4_blueprints', order: 1, title: 'Save as Blueprint…', mnemonic: 'p', when: "ssisCanvasTargetKind == 'task' || ssisCanvasTargetKind == 'container'" }]
+  },
+  'ssisCanvas.insertBlueprint': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Insert SSIS Blueprint…', category: 'Integration Services', icon: 'insert',
+    keywords: ['ssis', 'blueprint', 'insert', 'template', 'library', 'reuse'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    unavailableHint: 'Open an SSIS package canvas to insert a blueprint.',
+    menus: [{ menu: 'ssisCanvas.context', group: '4_blueprints', order: 2, title: 'Insert Blueprint…', mnemonic: 'u', when: "ssisCanvasTargetKind == 'canvas' || ssisCanvasTargetKind == 'container'" }]
+  },
+  'ssisCanvas.detachScriptToLocalCopy': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Detach Linked Script to Local Copy', category: 'Integration Services', icon: 'debug-disconnect', palette: false,
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    menus: [{ menu: 'ssisCanvas.context', group: '4_blueprints', order: 3, title: 'Detach to Local Copy', mnemonic: 'l', when: "ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected" }]
+  },
+  // SSIS Studio Interactive Live Data Viewers (docs/ssis-studio-phase6-7-plan.md, PR 7B).
+  'ssisCanvas.attachDataViewer': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Attach Data Viewer to Path', category: 'Integration Services', icon: 'eye',
+    keywords: ['ssis', 'viewer', 'tap', 'inspect', 'rows', 'dataflow', 'path'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    unavailableHint: 'Open an SSIS Data Flow and select a path to attach a live Data Viewer.',
+    menus: [{ menu: 'ssisCanvas.context', group: '0_editor', order: 3, title: 'Attach Data Viewer', mnemonic: 'v', when: "ssisCanvasTargetKind == 'constraint' && ssisCanvasIsDataFlow" }]
+  },
+  'ssisDataViewer.find': {
+    providerContext: 'own', providers: both, workspaces: ssisOnlyWorkspace,
+    title: 'Find in Live Data Viewer', category: 'Integration Services', icon: 'search',
+    keywords: ['ssis', 'viewer', 'find', 'search', 'grid', 'rows'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    unavailableHint: 'Focus a live Data Viewer grid to search buffered rows.',
+    keybindings: [{ key: 'mod+f', when: 'outputGridFocus' }]
+  },
+  // SSIS Studio Semantic Git Diff (docs/ssis-studio-phase6-7-plan.md, PR 7E).
+  'ssisStudio.compareGitDiff': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Compare with Git HEAD / Branch / PR…', category: 'Integration Services', icon: 'git-compare',
+    keywords: ['ssis', 'git', 'diff', 'compare', 'branch', 'pr', 'pull', 'request', 'semantic', 'head'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    unavailableHint: 'Open an SSIS solution, project, or package to run Semantic Git Diff.',
+    menus: [{ menu: 'ssisExplorer.context', group: '4_diff', order: 1, title: 'Compare with Git HEAD / Branch / PR…', mnemonic: 'g', when: "ssisNodeKind == 'solution' || ssisNodeKind == 'project' || ssisNodeKind == 'package' || ssisNodeKind == 'param' || ssisNodeKind == 'script'" }]
+  },
+  // SSIS Studio Opt-in Blueprint Update Check & Semantic Diff Preview (PR 8D).
+  'ssisStudio.checkBlueprintUpdates': {
+    providerContext: 'own', providers: both, workspaces: bothWorkspaces,
+    title: 'Check for Blueprint Updates…', category: 'Integration Services', icon: 'layers',
+    keywords: ['ssis', 'blueprint', 'update', 'reapply', 'diff', 'template', 'version'],
+    precondition: 'ssisStudioEnabled && ssisSolutionOpen',
+    unavailableHint: 'Open an SSIS solution, project, or package to check for blueprint updates.',
+    menus: [{ menu: 'ssisExplorer.context', group: '4_blueprints', order: 1, title: 'Check for Blueprint Updates…', mnemonic: 'b', when: "ssisNodeKind == 'solution' || ssisNodeKind == 'project' || ssisNodeKind == 'package' || ssisNodeKind == 'blueprint'" }]
   }
 } as const satisfies Record<string, CommandDescriptor>
 
@@ -1860,3 +2190,7 @@ export const commandAllowsProvider = (id: CommandId, keys: { readonly activeDocu
   const key = commandProviderKey(id, onObject)
   return key === undefined || providerAllows(commandProviders(id), keys[key])
 }
+/** The workspaces whose keybindings may invoke `id` (`workspaces`, or SQL Workbench only). */
+export const commandWorkspaces = (id: CommandId): readonly WorkspaceId[] => commandDescriptor(id).workspaces ?? sqlOnlyWorkspace
+/** Whether `id`'s keybindings apply while `workspace` is active. */
+export const commandAllowsWorkspace = (id: CommandId, workspace: WorkspaceId): boolean => commandWorkspaces(id).includes(workspace)

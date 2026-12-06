@@ -13,7 +13,7 @@ const point = (event: ReactPointerEvent) => ({ x: event.clientX, y: event.client
  * the document title on every platform. The menubar has no key handlers: `KeybindingService` routes keys to the menus
  * while they own the keyboard, and focus follows the menus' state.
  */
-export default function TitleBar({ title, center, actions }: { title: string; center?: ReactNode; actions?: ReactNode }) {
+export default function TitleBar({ title, switcher, center, actions }: { title: string; switcher?: ReactNode; center?: ReactNode; actions?: ReactNode }) {
   const { menus, platform } = useWorkbench()
   const view = useServiceSnapshot(menus.controller)
   const { altHeld } = useServiceSnapshot(menus.access)
@@ -50,12 +50,16 @@ export default function TitleBar({ title, center, actions }: { title: string; ce
 
   return <header className="title-bar" data-platform={platform} data-overlay={overlayVisible}>
     <div className="title-bar-content">
-      <div className="title-bar-left">
+      <div className="title-bar-left" data-has-switcher={switcher ? 'true' : undefined}>
         <span className="title-bar-brand" title="Varia SQL Manager"><Icon name="varia" /></span>
         {platform !== 'darwin' && <nav className="title-bar-menus" role="menubar" aria-label="Application menu" data-mnemonics={altHeld || (view.mnemonics && focused) ? 'visible' : 'hidden'}>
           {applicationMenus.map(menu => button(menu.id, menu.label, menu.mnemonic))}
         </nav>}
         {platform === 'darwin' && <span className="title-bar-caption" title={title}>{title}</span>}
+        {switcher && <>
+          <span className="title-bar-switcher-sep" aria-hidden="true" />
+          {switcher}
+        </>}
       </div>
       <div className="title-bar-center">{center}</div>
       <div className="title-bar-actions">{actions}</div>

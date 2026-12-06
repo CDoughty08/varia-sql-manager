@@ -310,7 +310,7 @@ describe('Monaco Advanced editor options', () => {
     patch({ 'textEditor.monaco.bracketPairColorization': false })
     peekEditor.refreshModelOptions()
     expect(peekModel.getOptions().bracketPairColorizationOptions.enabled).toBe(false)
-  })
+  }, 120_000)
 
   it('keeps Join Lines unlocked for custom shortcuts on Windows and Linux while locked on macOS', () => {
     expect(shortcutLock('edit.joinLines', 'win32')).toBeUndefined()

@@ -18,8 +18,9 @@ export type MethodKind = 'unary' | 'stream'
  *  subscription (lane live) takes no slot: its own task samples on its own schedule, one tick at a time. Its statements,
  *  and those of a unary method on lane live, run under the live gates (2 per connection, 8 in all, each waited for at most
  *  the statement's budget, then BUSY). lookup runs editor lookups, completion and hover without holding metadata slots,
- *  under the search service's own waiter caps (at most 1 distinct cold load waited on per connection, 8 waiters in all). */
-export type MethodLane = 'control' | 'metadata' | 'query' | 'results' | 'explorer' | 'actions' | 'live' | 'ssis' | 'lookup'
+ *  under the search service's own waiter caps (at most 1 distinct cold load waited on per connection, 8 waiters in all).
+ *  ssisStudio runs SSIS Studio workspace, XML model, and secret-slot operations isolated from metadata and SSISDB catalog lanes. */
+export type MethodLane = 'control' | 'metadata' | 'query' | 'results' | 'explorer' | 'actions' | 'live' | 'ssis' | 'ssisStudio' | 'lookup'
 
 export interface MethodPolicy<M extends BackendMethod = BackendMethod> {
   readonly kind: MethodKind
@@ -30,6 +31,8 @@ export interface MethodPolicy<M extends BackendMethod = BackendMethod> {
   readonly backstopMs?: (params: BackendMethods[M]['params']) => number
   /** The request carries a password: its frame is zeroed once written. */
   readonly sensitive?: boolean
+  /** The response carries sensitive data (e.g. decrypted package XML): its wire frame is zeroed after writing/decoding. */
+  readonly sensitiveResponse?: boolean
   /** While such a request is pending, how long a generation main closes may run after its stdin ends before main kills it, in ms
    *  (at least the usual stop grace): the backend first finishes work that must not end half done. */
   readonly drainMs?: (params: BackendMethods[M]['params']) => number
@@ -238,12 +241,105 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'live.subscribe': { kind: 'stream', lane: 'live', deadlineMs: 0, creditedEvents: true, ...both },
   // Applied at once to the subscription's settings; its next scheduler wake uses them.
   'live.update': { ...control, ...both },
+  // SSIS Studio (main-only Varia.Backend RPCs on the dedicated ssisStudio lane; never renderer-callable).
+  'ssisStudio.openSolution': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.openProject': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.createProject': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000, sensitive: true },
+  'ssisStudio.closeSolution': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 10_000 },
+  'ssisStudio.loadProject': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.unloadProject': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 10_000 },
+  'ssisStudio.unlockProject': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000, sensitive: true },
+  'ssisStudio.openStandalonePackage': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.setSecret': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 10_000, sensitive: true },
+  'ssisStudio.scripts.inspect': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.scripts.extract': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.scripts.stageTierA': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.scripts.finalizeTierA': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.scripts.stageTierB': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.scripts.finalizeTierB': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.scripts.discoverRefs': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.scripts.indexShared': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.scripts.scanContract': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.scripts.updateBindings': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.scripts.detach': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.getProjectParams': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 15_000 },
+  'ssisStudio.saveProjectParams': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 15_000 },
+  'ssisStudio.getPackageVariables': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 15_000 },
+  'ssisStudio.savePackageVariables': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 15_000 },
+  'ssisStudio.evaluateExpression': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 10_000 },
+  'ssisStudio.listConnections': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.saveConnection': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.deleteConnection': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.moveConnectionScope': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.testConnection': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 45_000 },
+  'ssisStudio.loadPackageGraph': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.savePackageGraph': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.savePackageLayout': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 15_000 },
+  'ssisStudio.readPackageXml': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000, sensitiveResponse: true },
+  'ssisStudio.applyPackageXml': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000, sensitive: true },
+  'ssisStudio.loadDataFlow': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.saveDataFlow': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.refreshMetadata': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 45_000 },
+  'ssisStudio.planSchemaPropagation': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.applySchemaPropagation': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.buildIspac': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 60_000, sensitive: true },
+  'ssisStudio.diffDeploy': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 60_000 },
+  'ssisStudio.deployProject': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 0 },
+  'ssisStudio.importProject': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 0, sensitive: true },
+  'ssisStudio.diagnostics.lintPackage': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.diagnostics.buildValidationProjectStream': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 60_000, sensitiveResponse: true },
+  'ssisStudio.diagnostics.readValidationProjectStreamChunk': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000, sensitiveResponse: true },
+  'ssisStudio.search.query': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.search.references': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.envMatrix.load': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 45_000 },
+  'ssisStudio.envMatrix.generateSyncScript': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.envMatrix.applySync': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 0, sensitive: true },
+  'ssisStudio.blueprints.list': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 15_000 },
+  'ssisStudio.blueprints.get': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 15_000 },
+  'ssisStudio.blueprints.save': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.blueprints.instantiate': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.blueprints.delete': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 15_000 },
+  'ssisStudio.blueprints.insertSharedScript': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.blueprints.checkUpdates': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.blueprints.previewReapply': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.blueprints.reapply': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.diff.stageBegin': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 15_000 },
+  'ssisStudio.diff.stageChunk': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000, sensitive: true },
+  'ssisStudio.diff.stageAbort': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 10_000 },
+  'ssisStudio.diff.semantic': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 45_000, sensitive: true },
+  'ssisStudio.perf.listRuns': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 45_000 },
+  'ssisStudio.perf.loadRun': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 45_000 },
   'debug.results.synthesize': { kind: 'unary', lane: 'metadata', deadlineMs: 120_000 }
 }
 
 /** Methods only main sends, on its own behalf: no renderer schema (requestSchemas) or port schema accepts them. */
 export const mainOnlyMethods = ['results.copy', 'results.export', 'entra.cache.clear', 'results.setMemoryLimit', 'debug.results.synthesize', 'bigquery.endIdleSessions', 'bigquery.cancelJobs', 'bigquery.setDefaultDataset',
-  'explorer.indexStore.configure', 'explorer.indexStore.clear', 'explorer.index.setMemoryLimit', 'network.configure'] as const satisfies readonly BackendMethod[]
+  'explorer.indexStore.configure', 'explorer.indexStore.clear', 'explorer.index.setMemoryLimit', 'network.configure',
+  'ssisStudio.openSolution', 'ssisStudio.openProject', 'ssisStudio.createProject', 'ssisStudio.closeSolution',
+  'ssisStudio.loadProject', 'ssisStudio.unloadProject', 'ssisStudio.unlockProject', 'ssisStudio.openStandalonePackage',
+  'ssisStudio.setSecret',
+  'ssisStudio.scripts.inspect', 'ssisStudio.scripts.extract', 'ssisStudio.scripts.stageTierA',
+  'ssisStudio.scripts.finalizeTierA', 'ssisStudio.scripts.stageTierB', 'ssisStudio.scripts.finalizeTierB',
+  'ssisStudio.scripts.discoverRefs', 'ssisStudio.scripts.indexShared', 'ssisStudio.scripts.scanContract',
+  'ssisStudio.scripts.updateBindings', 'ssisStudio.scripts.detach',
+  'ssisStudio.getProjectParams', 'ssisStudio.saveProjectParams', 'ssisStudio.getPackageVariables',
+  'ssisStudio.savePackageVariables', 'ssisStudio.evaluateExpression',
+  'ssisStudio.listConnections', 'ssisStudio.saveConnection', 'ssisStudio.deleteConnection',
+  'ssisStudio.moveConnectionScope', 'ssisStudio.testConnection',
+  'ssisStudio.loadPackageGraph', 'ssisStudio.savePackageGraph', 'ssisStudio.savePackageLayout',
+  'ssisStudio.readPackageXml', 'ssisStudio.applyPackageXml',
+  'ssisStudio.loadDataFlow', 'ssisStudio.saveDataFlow', 'ssisStudio.refreshMetadata',
+  'ssisStudio.planSchemaPropagation', 'ssisStudio.applySchemaPropagation',
+  'ssisStudio.buildIspac', 'ssisStudio.diffDeploy', 'ssisStudio.deployProject', 'ssisStudio.importProject',
+  'ssisStudio.diagnostics.lintPackage', 'ssisStudio.diagnostics.buildValidationProjectStream',
+  'ssisStudio.diagnostics.readValidationProjectStreamChunk',
+  'ssisStudio.search.query', 'ssisStudio.search.references',
+  'ssisStudio.envMatrix.load', 'ssisStudio.envMatrix.generateSyncScript', 'ssisStudio.envMatrix.applySync',
+  'ssisStudio.blueprints.list', 'ssisStudio.blueprints.get', 'ssisStudio.blueprints.save',
+  'ssisStudio.blueprints.instantiate', 'ssisStudio.blueprints.delete', 'ssisStudio.blueprints.insertSharedScript',
+  'ssisStudio.blueprints.checkUpdates', 'ssisStudio.blueprints.previewReapply', 'ssisStudio.blueprints.reapply',
+  'ssisStudio.diff.stageBegin', 'ssisStudio.diff.stageChunk', 'ssisStudio.diff.stageAbort', 'ssisStudio.diff.semantic',
+  'ssisStudio.perf.listRuns', 'ssisStudio.perf.loadRun'] as const satisfies readonly BackendMethod[]
 
 /** Every method main may call; a backend whose HELLO lacks one of them is from a different build. `debug.*` methods
  *  exist only in a backend started with test hooks, so HELLO need not list them. */

@@ -9,7 +9,7 @@ which the editor dispatches: menus show them, but Varia's key dispatcher does no
 "Available when" is the condition under which menus, the toolbar, and the keyboard can run the command; the context
 keys it uses are listed below.
 
-## Commands (526)
+## Commands (571)
 
 ### File
 
@@ -110,6 +110,9 @@ keys it uses are listed below.
 | Save Layout… | `layout.save` | — | — | — | Always | View › Save Layout…; Window › Save Window Layout… |
 | Load Layout… | `layout.load` | — | — | — | Always | View › Load Layout…; Window › Load Window Layout… |
 | Reset Layout | `layout.reset` | — | — | — | Always | View › Reset Layout; Window › Reset Window Layout |
+| Switch to SQL Workbench | `workspace.switchSql` | — | — | — | `ssisStudioEnabled`; checked when `activeWorkspace == 'sql'` | View › SQL Workbench |
+| Switch to SSIS Studio | `workspace.switchSsis` | — | — | — | `ssisStudioEnabled`; checked when `activeWorkspace == 'ssis'` | View › SSIS Studio |
+| Toggle SQL Workbench / SSIS Studio | `workspace.toggle` | Ctrl+Shift+W (`ssisStudioEnabled`) | Ctrl+Shift+W (`ssisStudioEnabled`) | ⇧⌘W (`ssisStudioEnabled`) | `ssisStudioEnabled` | — |
 | Next Query | `document.next` | Ctrl+Tab, Ctrl+PageDown (`!resultsFocus \|\| !multipleResults`) | Ctrl+Tab, Ctrl+PageDown (`!resultsFocus \|\| !multipleResults`) | ⌃⇥ | `multipleDocuments` | Window › Next Query |
 | Previous Query | `document.previous` | Ctrl+Shift+Tab, Ctrl+PageUp (`!resultsFocus \|\| !multipleResults`) | Ctrl+Shift+Tab, Ctrl+PageUp (`!resultsFocus \|\| !multipleResults`) | ⌃⇧⇥ | `multipleDocuments` | Window › Previous Query |
 | Go to Query 1 | `document.goToQuery1` | Ctrl+1 (`(!resultsFocus \|\| !multipleResults) && !objectInspectorFocus`) | Ctrl+1 (`(!resultsFocus \|\| !multipleResults) && !objectInspectorFocus`) | ⌘1 (`(!resultsFocus \|\| !multipleResults) && !objectInspectorFocus`) | `hasActiveDocument` | — |
@@ -483,6 +486,48 @@ keys it uses are listed below.
 | Discard Catalog Property Changes | `ssisCatalogProperties.discard` | — | — | — | `backendReady && activeDocumentIsSsisCatalog` | — |
 | Refresh Catalog Properties | `ssisCatalogProperties.refresh` | — | — | — | `backendReady && activeDocumentIsSsisCatalog` | — |
 | Stop Applying Catalog Properties | `ssisCatalogProperties.stop` | — | — | — | `activeDocumentIsSsisCatalog` | — |
+| Open SSIS Solution / Project… | `ssisStudio.openSolution` | — | — | — | `ssisStudioEnabled` | File › Open SSIS Solution / Project… |
+| New SSIS Project… | `ssisStudio.newProject` | — | — | — | `ssisStudioEnabled` | File › New SSIS Project…; SSIS Solution Explorer context menu › Add New SSIS Project… |
+| Open Standalone .dtsx Package… | `ssisStudio.openStandalone` | — | — | — | `ssisStudioEnabled` | File › Open Standalone .dtsx Package… |
+| Close SSIS Solution | `ssisStudio.closeSolution` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | File › Close SSIS Solution; SSIS Solution Explorer context menu › Close Solution |
+| Manage Saved SSIS Passwords… | `ssisStudio.manageVault` | — | — | — | `ssisStudioEnabled` | Tools › SSIS Saved Passwords…; SSIS Solution Explorer context menu › Manage Saved Passwords… |
+| Load SSIS Project (not in the palette) | `ssisStudio.loadProject` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Load Project |
+| Unload SSIS Project (not in the palette) | `ssisStudio.unloadProject` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Unload Project |
+| Unlock Encrypted SSIS Project… (not in the palette) | `ssisStudio.unlockProject` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Unlock Project… |
+| Set as Startup Project (not in the palette) | `ssisStudio.setStartupProject` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Set as Startup Project |
+| Trust SSIS Workspace Folder (not in the palette) | `ssisStudio.trustFolder` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Trust Folder |
+| Revoke SSIS Workspace Trust (not in the palette) | `ssisStudio.revokeTrust` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Revoke Folder Trust |
+| Undo Canvas Change | `ssisCanvas.undo` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Redo Canvas Change | `ssisCanvas.redo` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Save SSIS Package | `ssisCanvas.save` | Ctrl+S (`ssisCanvasFocus && !textInputFocus`) | Ctrl+S (`ssisCanvasFocus && !textInputFocus`) | ⌘S (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Delete Canvas Selection (not in the palette) | `ssisCanvas.delete` | Delete (`ssisCanvasFocus && !textInputFocus`), Backspace (`ssisCanvasFocus && !textInputFocus`) | Delete (`ssisCanvasFocus && !textInputFocus`), Backspace (`ssisCanvasFocus && !textInputFocus`) | ⌦ (`ssisCanvasFocus && !textInputFocus`), ⌫ (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Delete |
+| Select All Canvas Executables | `ssisCanvas.selectAll` | Ctrl+A (`ssisCanvasFocus && !textInputFocus`) | Ctrl+A (`ssisCanvasFocus && !textInputFocus`) | ⌘A (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Select All |
+| Zoom SSIS Canvas to Fit | `ssisCanvas.zoomFit` | Ctrl+Shift+0 (`ssisCanvasFocus && !textInputFocus`) | Ctrl+Shift+0 (`ssisCanvasFocus && !textInputFocus`) | ⇧⌘0 (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Zoom to Fit |
+| Zoom In SSIS Canvas (not in the palette) | `ssisCanvas.zoomIn` | Ctrl+Alt+= (`ssisCanvasFocus && !textInputFocus`) | Ctrl+Alt+= (`ssisCanvasFocus && !textInputFocus`) | ⌥⌘= (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Zoom Out SSIS Canvas (not in the palette) | `ssisCanvas.zoomOut` | Ctrl+Alt+- (`ssisCanvasFocus && !textInputFocus`) | Ctrl+Alt+- (`ssisCanvasFocus && !textInputFocus`) | ⌥⌘- (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Rename SSIS Executable (not in the palette) | `ssisCanvas.rename` | F2 (`ssisCanvasFocus && !textInputFocus`) | F2 (`ssisCanvasFocus && !textInputFocus`) | F2 (`ssisCanvasFocus && !textInputFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Rename |
+| Disable SSIS Executable (not in the palette) | `ssisCanvas.disable` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Disable |
+| Enable SSIS Executable (not in the palette) | `ssisCanvas.enable` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Enable |
+| Collapse SSIS Container (not in the palette) | `ssisCanvas.collapseContainer` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Collapse Container |
+| Expand SSIS Container (not in the palette) | `ssisCanvas.expandContainer` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Expand Container |
+| Open Event Handlers (not in the palette) | `ssisCanvas.openEventHandlers` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Event Handlers (OnError)… |
+| Auto-Arrange SSIS Canvas | `ssisCanvas.autoLayout` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Auto-Arrange |
+| Set Constraint to Success (not in the palette) | `ssisCanvas.constraintSuccess` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Success |
+| Set Constraint to Failure (not in the palette) | `ssisCanvas.constraintFailure` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Failure |
+| Set Constraint to Completion (not in the palette) | `ssisCanvas.constraintCompletion` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Completion |
+| Switch Constraint to Logical OR (not in the palette) | `ssisCanvas.constraintLogicalOr` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Switch to Logical OR |
+| Switch Constraint to Logical AND (not in the palette) | `ssisCanvas.constraintLogicalAnd` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Switch to Logical AND |
+| Edit SSIS Item… (not in the palette) | `ssisCanvas.edit` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Edit… |
+| Open Native SSIS Editor (WinForms)… (not in the palette) | `ssisCanvas.openWinFormsEditor` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Open Native SSIS Editor (WinForms)… |
+| Find in SSIS Solution… | `ssis.findInSolution` | Ctrl+Shift+F | Ctrl+Shift+F | ⇧⌘F | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Find All SSIS References | `ssis.findAllReferences` | Shift+F12 | Shift+F12 | ⇧F12 | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Find All References |
+| Save Selection as SSIS Blueprint… | `ssisCanvas.saveAsBlueprint` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Save as Blueprint… |
+| Insert SSIS Blueprint… | `ssisCanvas.insertBlueprint` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Insert Blueprint… |
+| Detach Linked Script to Local Copy (not in the palette) | `ssisCanvas.detachScriptToLocalCopy` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Detach to Local Copy |
+| Attach Data Viewer to Path | `ssisCanvas.attachDataViewer` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Control Flow canvas context menu › Attach Data Viewer |
+| Find in Live Data Viewer | `ssisDataViewer.find` | Ctrl+F (`outputGridFocus`) | Ctrl+F (`outputGridFocus`) | ⌘F (`outputGridFocus`) | `ssisStudioEnabled && ssisSolutionOpen` | — |
+| Compare with Git HEAD / Branch / PR… | `ssisStudio.compareGitDiff` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Compare with Git HEAD / Branch / PR… |
+| Check for Blueprint Updates… | `ssisStudio.checkBlueprintUpdates` | — | — | — | `ssisStudioEnabled && ssisSolutionOpen` | SSIS Solution Explorer context menu › Check for Blueprint Updates… |
 
 ### Tools
 
@@ -661,6 +706,10 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `1_file` | **S**ave | `file.save` | Always |
 | `1_file` | Save **A**s… | `file.saveAs` | Always |
 | `1_file` | Save A**l**l | `file.saveAll` | Always |
+| `1_ssis` | Open SS**I**S Solution / Project… | `ssisStudio.openSolution` | Always |
+| `1_ssis` | New SSIS Pro**j**ect… | `ssisStudio.newProject` | Always |
+| `1_ssis` | Open Standalone .dtsx Pac**k**age… | `ssisStudio.openStandalone` | Always |
+| `1_ssis` | Close SSIS Sol**u**tion | `ssisStudio.closeSolution` | Always |
 | `2_close` | **C**lose Query | `file.close` | Always |
 | `2_close` | Reo**p**en Closed Query | `file.reopenClosed` | Always |
 | `7_recent` | Recent **F**iles › | Submenu: File › Recent Files | Always |
@@ -753,6 +802,8 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | `0_palette` | **G**o to Query… | `workbench.quickOpen` | Always |
 | `0_palette` | Se**a**rch… | `workbench.search` | Always |
 | `0_palette` | Search Ob**j**ects… | `explorer.searchObjects` | Always |
+| `0_workspace` | SQL **W**orkbench | `workspace.switchSql` | Always |
+| `0_workspace` | SSIS St**u**dio | `workspace.switchSsis` | Always |
 | `1_layout` | **S**ave Layout… | `layout.save` | Always |
 | `1_layout` | **L**oad Layout… | `layout.load` | Always |
 | `1_layout` | **R**eset Layout | `layout.reset` | Always |
@@ -810,6 +861,7 @@ platforms or, in a context menu, to targets that match its condition; an item th
 | Group | Item | Command | Shown |
 | --- | --- | --- | --- |
 | `1_options` | **O**ptions… | `preferences.options` | Always |
+| `3_ssis` | SSIS Sa**v**ed Passwords… | `ssisStudio.manageVault` | Always |
 
 #### Window (Alt+W)
 
@@ -1271,6 +1323,53 @@ Right-click the Integration Services Operations grid (a right-click outside the 
 | `8_view` | **R**efresh | `ssis.refreshOperations` | Always |
 | `8_view` | **P**ause | `ssis.pauseOperations` | Always |
 
+#### SSIS Solution Explorer context menu (`ssisExplorer.context`)
+
+Right-click a solution, project, or item in SSIS Studio's Solution Explorer, or press Shift+F10 or the context-menu key in the tree. Items act on that node: Load Project, Unload Project, Unlock Project, Set as Startup Project, Trust Folder, Revoke Folder Trust, Add New SSIS Project, Manage Saved Passwords, and Close Solution.
+
+| Group | Item | Command | Shown |
+| --- | --- | --- | --- |
+| `0_solution` | **A**dd New SSIS Project… | `ssisStudio.newProject` | `ssisNodeKind == 'solution'` |
+| `1_project` | **L**oad Project | `ssisStudio.loadProject` | `ssisNodeKind == 'project' && ssisProjectState == 'unloaded'` |
+| `1_project` | **U**nload Project | `ssisStudio.unloadProject` | `ssisNodeKind == 'project' && ssisProjectState != 'unloaded'` |
+| `1_project` | Unloc**k** Project… | `ssisStudio.unlockProject` | `ssisNodeKind == 'project' && ssisProjectState == 'locked'` |
+| `2_startup` | **S**et as Startup Project | `ssisStudio.setStartupProject` | `ssisNodeKind == 'project' && !ssisProjectStartup && ssisProjectState != 'unloaded'` |
+| `4_blueprints` | Check for **B**lueprint Updates… | `ssisStudio.checkBlueprintUpdates` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project' \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'blueprint'` |
+| `4_diff` | Compare with **G**it HEAD / Branch / PR… | `ssisStudio.compareGitDiff` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project' \|\| ssisNodeKind == 'package' \|\| ssisNodeKind == 'param' \|\| ssisNodeKind == 'script'` |
+| `5_security` | **R**evoke Folder Trust | `ssisStudio.revokeTrust` | `(ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project') && ssisProjectTrusted` |
+| `5_security` | **T**rust Folder | `ssisStudio.trustFolder` | `(ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project') && !ssisProjectTrusted` |
+| `5_security` | **M**anage Saved Passwords… | `ssisStudio.manageVault` | `ssisNodeKind == 'solution' \|\| ssisNodeKind == 'project'` |
+| `9_close` | **C**lose Solution | `ssisStudio.closeSolution` | `ssisNodeKind == 'solution'` |
+
+#### SSIS Control Flow canvas context menu (`ssisCanvas.context`)
+
+Right-click a task, container, precedence constraint, or empty background on an SSIS Studio Control Flow or Event Handlers canvas, or press Shift+F10 or the context-menu key while the canvas has focus. Items act on the clicked or selected canvas item: Rename, Enable/Disable, Expand/Collapse Container, Open Event Handlers, constraint outcome and Logical AND/OR, Auto-Layout, Zoom to Fit, and Delete.
+
+| Group | Item | Command | Shown |
+| --- | --- | --- | --- |
+| `0_editor` | Ed**i**t… | `ssisCanvas.edit` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container' \|\| (ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow)) && !ssisCanvasMultiSelected` |
+| `0_editor` | Open Native SSIS Editor (**W**inForms)… | `ssisCanvas.openWinFormsEditor` | `ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected && !ssisCanvasIsDataFlow` |
+| `0_editor` | Attach Data **V**iewer | `ssisCanvas.attachDataViewer` | `ssisCanvasTargetKind == 'constraint' && ssisCanvasIsDataFlow` |
+| `1_constraint` | **S**uccess | `ssisCanvas.constraintSuccess` | `ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow` |
+| `1_constraint` | **F**ailure | `ssisCanvas.constraintFailure` | `ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow` |
+| `1_constraint` | C**o**mpletion | `ssisCanvas.constraintCompletion` | `ssisCanvasTargetKind == 'constraint' && !ssisCanvasIsDataFlow` |
+| `1_edit` | **R**ename | `ssisCanvas.rename` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container') && !ssisCanvasMultiSelected` |
+| `1_edit` | Disa**b**le | `ssisCanvas.disable` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container') && !ssisCanvasNodeDisabled && !ssisCanvasIsDataFlow` |
+| `1_edit` | **E**nable | `ssisCanvas.enable` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container') && ssisCanvasNodeDisabled && !ssisCanvasIsDataFlow` |
+| `1_edit` | **C**ollapse Container | `ssisCanvas.collapseContainer` | `ssisCanvasTargetKind == 'container' && !ssisCanvasContainerCollapsed && !ssisCanvasIsDataFlow` |
+| `1_edit` | E**x**pand Container | `ssisCanvas.expandContainer` | `ssisCanvasTargetKind == 'container' && ssisCanvasContainerCollapsed && !ssisCanvasIsDataFlow` |
+| `2_logic` | Switch to Lo**g**ical OR | `ssisCanvas.constraintLogicalOr` | `ssisCanvasTargetKind == 'constraint' && !ssisCanvasConstraintOr && !ssisCanvasIsDataFlow` |
+| `2_logic` | Switch to Logical A**N**D | `ssisCanvas.constraintLogicalAnd` | `ssisCanvasTargetKind == 'constraint' && ssisCanvasConstraintOr && !ssisCanvasIsDataFlow` |
+| `2_view` | Auto-A**r**range | `ssisCanvas.autoLayout` | `ssisCanvasTargetKind == 'canvas'` |
+| `2_view` | **Z**oom to Fit | `ssisCanvas.zoomFit` | `ssisCanvasTargetKind == 'canvas'` |
+| `2_view` | Select **A**ll | `ssisCanvas.selectAll` | `ssisCanvasTargetKind == 'canvas'` |
+| `3_events` | E**v**ent Handlers (OnError)… | `ssisCanvas.openEventHandlers` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container' \|\| ssisCanvasTargetKind == 'canvas') && !ssisCanvasIsDataFlow` |
+| `3_events` | **F**ind All References | `ssis.findAllReferences` | `(ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container') && !ssisCanvasMultiSelected` |
+| `4_blueprints` | Save as Blue**p**rint… | `ssisCanvas.saveAsBlueprint` | `ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container'` |
+| `4_blueprints` | Insert Bl**u**eprint… | `ssisCanvas.insertBlueprint` | `ssisCanvasTargetKind == 'canvas' \|\| ssisCanvasTargetKind == 'container'` |
+| `4_blueprints` | Detach to **L**ocal Copy | `ssisCanvas.detachScriptToLocalCopy` | `ssisCanvasTargetKind == 'task' && !ssisCanvasMultiSelected` |
+| `9_delete` | **D**elete | `ssisCanvas.delete` | `ssisCanvasTargetKind == 'task' \|\| ssisCanvasTargetKind == 'container' \|\| ssisCanvasTargetKind == 'constraint'` |
+
 #### BigQuery Job History context menu (`bigquery.jobs.context`)
 
 Right-click the BigQuery Job History grid (a right-click outside the selection selects that row first), or press Shift+F10 or the context-menu key in it. Items act on the selected job; one that does not apply to it is greyed once the selected row's cells are read, and its reason shows in the details pane.
@@ -1481,7 +1580,7 @@ Right-click the cell preview panel beside the results, or press Shift+F10 or the
 | `1_dock` | **M**ove to Right | `output.moveCellPreviewRight` | `resultsCellPreviewLeft` |
 | `z_close` | **C**lose Cell Preview | `output.closeCellPreview` | Always |
 
-## Context keys (226)
+## Context keys (242)
 
 `static` keys never change while Varia runs, `state` keys follow the open queries and connections, `focus` keys follow
 keyboard focus, and `target` keys describe what a context menu was opened for. "Available when" conditions use only
@@ -1512,6 +1611,7 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `queryBarFocus` | boolean | focus | Focus is in the active query's bar (Execute, Cancel and its server and database lists); activePanel is then 'editor'. |
 | `agentStepsFocus` | boolean | focus | Focus is in a SQL Server Agent job document's Steps section (its list or the selected step's fields, but not its command editor, whose Monaco keeps Alt+Up/Down). |
 | `agentFlowFocus` | boolean | focus | Focus is on the graph of a SQL Server Agent job document's Steps › Flow view, where Enter edits the selected step and Delete deletes it. |
+| `ssisCanvasFocus` | boolean | focus | Focus is on an SSIS Studio Control Flow or Event Handlers PixiJS canvas. |
 | `activityMonitorFocus` | boolean | focus | Focus is in the active Activity Monitor; activePanel is then 'editor'. |
 | `documentTabFocus` | boolean | focus | Focus is on a document tab in the strip, or in its rename box; activePanel is then 'editor'. |
 | `peekFocus` | boolean | focus | Focus is in Object Explorer's Peek card, which floats outside every pane (activePanel is then ''). |
@@ -1519,6 +1619,10 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `peekEditorFocus` | boolean | focus | Focus is in Peek's read-only definition editor (a card's or a Peek tab's), its find widget included. It is not the query editor: editorFocus and editorTextFocus stay false, so query commands (Execute, Parse and the rest) leave it alone. |
 | `objectInspectorFocus` | boolean | focus | Focus is inside a unified object inspector (Peek card, Peek tab or Properties document), so Ctrl+1 to Ctrl+9 (⌘1 to ⌘9 on macOS) jump between its sections. |
 | `quickInputVisible` | boolean | state | The command palette or a picker is open. |
+| `activeWorkspace` | `'sql'`, `'ssis'` | state | The active workspace in the main window: 'sql' for SQL Workbench or 'ssis' for SSIS Studio. |
+| `ssisStudioEnabled` | boolean | state | SSIS Studio is enabled in Tools › Options (ssisStudio.enabled). |
+| `ssisSolutionOpen` | boolean | state | An SSIS solution, project, or standalone package is open in SSIS Studio. |
+| `ssisWorkspaceTrusted` | boolean | state | The open SSIS Studio workspace root is trusted (not in Restricted Mode). |
 | `backendStatus` | `'starting'`, `'ready'`, `'unresponsive'`, `'restarting'`, `'failed'`, `'stopped'`, `''` | state | The SQL backend's state; '' before the workbench has heard from main. |
 | `backendReady` | boolean | state | `backendStatus == 'ready'`. |
 | `hasActiveDocument` | boolean | state | A query is open. |
@@ -1709,6 +1813,17 @@ use focus keys, and context-menu items may also use the target keys of their own
 | `searchHitQualified` | boolean | target | The Search Objects result the menu is for has a fully qualified name (schema-qualified SQL object, BigQuery path, SSIS Catalog path, or Agent job step). |
 | `searchHitBracketed` | boolean | target | The Search Objects result the menu is for has a bracketed T-SQL name. |
 | `searchHitBigQuery` | boolean | target | The Search Objects result the menu is for is a BigQuery object, whose full name is its backtick-quoted path rather than a bracketed one. |
+| `ssisNodeKind` | `''`, `'solution'`, `'project'`, `'folder'`, `'package'`, `'param'`, `'connection'`, `'script'`, `'sidecar'`, `'blueprint'` | target | The kind of SSIS Studio Solution Explorer node the context menu is for, or '' for none. |
+| `ssisProjectState` | `''`, `'loaded'`, `'unloaded'`, `'locked'`, `'error'` | target | The load state of the SSIS project node the context menu is for ('loaded', 'unloaded', 'locked', or 'error'), or '' for non-project nodes. |
+| `ssisProjectStartup` | boolean | target | The SSIS project node the context menu is for is the solution startup project. |
+| `ssisProjectTrusted` | boolean | target | The SSIS solution or project node the context menu is for belongs to a trusted workspace folder. |
+| `ssisCanvasTargetKind` | `''`, `'canvas'`, `'task'`, `'container'`, `'constraint'` | target | What an SSIS Studio canvas context menu opened on ('canvas', 'task', 'container', or 'constraint'), or '' for none. |
+| `ssisCanvasMultiSelected` | boolean | target | Multiple nodes are selected in the SSIS Studio canvas when the context menu opens. |
+| `ssisCanvasNodeDisabled` | boolean | target | The SSIS Studio canvas node or constraint the context menu is for is disabled. |
+| `ssisCanvasContainerCollapsed` | boolean | target | The SSIS Studio container the context menu is for is currently collapsed. |
+| `ssisCanvasConstraintValue` | `''`, `'Success'`, `'Failure'`, `'Completion'` | target | The outcome value of the SSIS precedence constraint the context menu is for ('Success', 'Failure', or 'Completion'), or ''. |
+| `ssisCanvasConstraintOr` | boolean | target | The SSIS precedence constraint the context menu is for uses Logical OR (LogicalAnd is false). |
+| `ssisCanvasIsDataFlow` | boolean | target | The SSIS Studio canvas the context menu opened on is a Data Flow designer canvas rather than Control Flow or Event Handlers. |
 | `resultsGridComparison` | boolean | state | The results grid that last had the focus in the active query is a comparison (Compare); in a results grid's own menu, that grid is. |
 | `comparisonInputsOpen` | boolean | state | Both results that comparison compared are still open, so its toolbar and commands can change it; while one is closed they are unavailable. |
 | `outputGridComparison` | boolean | target | The menu is for a comparison's results grid. |

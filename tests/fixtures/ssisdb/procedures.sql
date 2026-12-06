@@ -13,6 +13,7 @@ CREATE TABLE [catalog].[varia_fake_settings] ([refuse_sql_auth] bit NOT NULL);
 INSERT [catalog].[varia_fake_settings] ([refuse_sql_auth]) VALUES (1);
 -- The order in which varia_fake_run's messages committed, next to their ids.
 CREATE TABLE [catalog].[varia_fake_commits] ([commit_sequence] bigint IDENTITY(1, 1) NOT NULL PRIMARY KEY, [operation_message_id] bigint NOT NULL, [thread] int NOT NULL);
+CREATE TABLE [catalog].[varia_fake_project_streams] ([folder_name] nvarchar(128) NOT NULL, [project_name] nvarchar(128) NOT NULL, [project_stream] varbinary(max) NOT NULL, [object_version_lsn] bigint NOT NULL, CONSTRAINT [PK_Varia_Fake_Project_Streams] PRIMARY KEY ([folder_name], [project_name]));
 GO
 
 -- The real catalog's test (internal.get_user_info, then sys.server_principals and sys.database_principals by SUSER_SID()),
@@ -542,6 +543,359 @@ BEGIN
         RETURN 1;
     END
     DELETE [catalog].[environment_references] WHERE [reference_id] = @reference_id;
+    COMMIT TRANSACTION;
+    RETURN 0;
+END
+GO
+
+-- As the real one: 27123 first, then null check (27138), then insert into catalog.folders.
+CREATE PROCEDURE [catalog].[create_folder]
+    @folder_name nvarchar(128),
+    @folder_id bigint = NULL OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF [catalog].[varia_fake_sql_auth]() = 1
+    BEGIN
+        RAISERROR(27123, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @folder_name IS NULL OR LEN(@folder_name) = 0
+    BEGIN
+        RAISERROR(27138, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    DECLARE @existing_id bigint = (SELECT [folder_id] FROM [catalog].[folders] WHERE [name] = @folder_name);
+    IF @existing_id IS NOT NULL
+    BEGIN
+        SET @folder_id = @existing_id;
+        RETURN 0;
+    END
+    INSERT [catalog].[folders] ([name], [description], [created_by_sid], [created_by_name], [created_time])
+    VALUES (@folder_name, NULL, SUSER_SID(), SUSER_SNAME(), SYSDATETIMEOFFSET());
+    SET @folder_id = SCOPE_IDENTITY();
+    RETURN 0;
+END
+GO
+
+-- As the real one: 27123 first, then null/empty checks (27138, 27101), folder lookup (27104),
+-- then serializable upsert of project metadata, stored .ispac stream, and Deploy Project operation (type 101).
+CREATE PROCEDURE [catalog].[deploy_project]
+    @folder_name nvarchar(128),
+    @project_name nvarchar(128),
+    @project_stream varbinary(max),
+    @operation_id bigint = NULL OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF [catalog].[varia_fake_sql_auth]() = 1
+    BEGIN
+        RAISERROR(27123, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @folder_name IS NULL OR @project_name IS NULL OR @project_stream IS NULL
+    BEGIN
+        RAISERROR(27138, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF DATALENGTH(@project_stream) = 0
+    BEGIN
+        RAISERROR(27101, 16, 1, N'project_stream') WITH NOWAIT;
+        RETURN 1;
+    END
+    DECLARE @now datetimeoffset(7) = SYSDATETIMEOFFSET();
+    INSERT [catalog].[operations] ([operation_type], [created_time], [object_type], [object_id], [object_name], [status], [start_time], [caller_sid], [caller_name],
+        [server_name], [machine_name], [operation_guid])
+    VALUES (101, @now, 20, NULL, @project_name, 2, @now, SUSER_SID(), SUSER_SNAME(),
+        CONVERT(nvarchar(128), SERVERPROPERTY('ServerName')), CONVERT(nvarchar(128), SERVERPROPERTY('MachineName')), NEWID());
+    SET @operation_id = SCOPE_IDENTITY();
+    SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+    BEGIN TRANSACTION;
+    DECLARE @folder_id bigint = (SELECT [folder_id] FROM [catalog].[folders] WHERE [name] = @folder_name);
+    IF @folder_id IS NULL
+    BEGIN
+        ROLLBACK TRANSACTION;
+        UPDATE [catalog].[operations] SET [status] = 4, [end_time] = SYSDATETIMEOFFSET() WHERE [operation_id] = @operation_id;
+        RAISERROR(27104, 16, 1, @folder_name) WITH NOWAIT;
+        RETURN 1;
+    END
+    DECLARE @project_id bigint, @next_lsn bigint = 1;
+    SELECT @project_id = [project_id], @next_lsn = [object_version_lsn] + 1
+    FROM [catalog].[projects] WHERE [folder_id] = @folder_id AND [name] = @project_name;
+    IF @project_id IS NULL
+    BEGIN
+        INSERT [catalog].[projects] ([folder_id], [name], [project_format_version], [deployed_by_sid], [deployed_by_name], [last_deployed_time], [created_time],
+            [object_version_lsn], [validation_status])
+        VALUES (@folder_id, @project_name, 1, SUSER_SID(), SUSER_SNAME(), @now, @now, 1, 'N');
+        SET @project_id = SCOPE_IDENTITY();
+        SET @next_lsn = 1;
+    END
+    ELSE
+    BEGIN
+        UPDATE [catalog].[projects]
+        SET [deployed_by_sid] = SUSER_SID(), [deployed_by_name] = SUSER_SNAME(), [last_deployed_time] = @now, [object_version_lsn] = @next_lsn
+        WHERE [project_id] = @project_id;
+    END
+    IF EXISTS (SELECT 1 FROM [catalog].[varia_fake_project_streams] WHERE [folder_name] = @folder_name AND [project_name] = @project_name)
+        UPDATE [catalog].[varia_fake_project_streams] SET [project_stream] = @project_stream, [object_version_lsn] = @next_lsn
+        WHERE [folder_name] = @folder_name AND [project_name] = @project_name;
+    ELSE
+        INSERT [catalog].[varia_fake_project_streams] ([folder_name], [project_name], [project_stream], [object_version_lsn])
+        VALUES (@folder_name, @project_name, @project_stream, @next_lsn);
+    UPDATE [catalog].[operations] SET [object_id] = @project_id, [status] = 7, [end_time] = SYSDATETIMEOFFSET() WHERE [operation_id] = @operation_id;
+    COMMIT TRANSACTION;
+    RETURN 0;
+END
+GO
+
+-- As the real one: 27123 first, then null checks (27138), folder check (27104), project check (27109),
+-- then streams the deployed .ispac varbinary(max) payload back to the caller.
+CREATE PROCEDURE [catalog].[get_project]
+    @folder_name nvarchar(128),
+    @project_name nvarchar(128)
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF [catalog].[varia_fake_sql_auth]() = 1
+    BEGIN
+        RAISERROR(27123, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @folder_name IS NULL OR @project_name IS NULL
+    BEGIN
+        RAISERROR(27138, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    DECLARE @folder_id bigint = (SELECT [folder_id] FROM [catalog].[folders] WHERE [name] = @folder_name);
+    IF @folder_id IS NULL
+    BEGIN
+        RAISERROR(27104, 16, 1, @folder_name) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF NOT EXISTS (SELECT 1 FROM [catalog].[projects] WHERE [folder_id] = @folder_id AND [name] = @project_name)
+        OR NOT EXISTS (SELECT 1 FROM [catalog].[varia_fake_project_streams] WHERE [folder_name] = @folder_name AND [project_name] = @project_name)
+    BEGIN
+        RAISERROR(27109, 16, 1, @project_name) WITH NOWAIT;
+        RETURN 1;
+    END
+    SELECT [project_stream] FROM [catalog].[varia_fake_project_streams]
+    WHERE [folder_name] = @folder_name AND [project_name] = @project_name;
+    RETURN 0;
+END
+GO
+
+-- As the real one: 27123 first, then null checks (27138), folder check (27104), then inserts the environment row.
+CREATE PROCEDURE [catalog].[create_environment]
+    @folder_name nvarchar(128),
+    @environment_name nvarchar(128),
+    @environment_description nvarchar(1024) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF [catalog].[varia_fake_sql_auth]() = 1
+    BEGIN
+        RAISERROR(27123, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @folder_name IS NULL OR @environment_name IS NULL
+    BEGIN
+        RAISERROR(27138, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+    BEGIN TRANSACTION;
+    DECLARE @folder_id bigint = (SELECT [folder_id] FROM [catalog].[folders] WHERE [name] = @folder_name);
+    IF @folder_id IS NULL
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27104, 16, 1, @folder_name) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF EXISTS (SELECT 1 FROM [catalog].[environments] WHERE [folder_id] = @folder_id AND [name] = @environment_name)
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27101, 16, 1, N'environment_name') WITH NOWAIT;
+        RETURN 1;
+    END
+    INSERT [catalog].[environments] ([name], [folder_id], [description], [created_by_sid], [created_by_name], [created_time])
+    VALUES (@environment_name, @folder_id, @environment_description, SUSER_SID(), SUSER_SNAME(), SYSDATETIMEOFFSET());
+    COMMIT TRANSACTION;
+    RETURN 0;
+END
+GO
+
+-- As the real one: 27123 first, null checks (27138), data_type check (27101), folder (27104), environment (27182),
+-- and stores NULL for [value] when @sensitive = 1 (mirroring catalog.environment_variables view redaction).
+CREATE PROCEDURE [catalog].[create_environment_variable]
+    @folder_name sysname,
+    @environment_name nvarchar(128),
+    @variable_name nvarchar(128),
+    @data_type nvarchar(128),
+    @sensitive bit,
+    @value sql_variant,
+    @description nvarchar(1024) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF [catalog].[varia_fake_sql_auth]() = 1
+    BEGIN
+        RAISERROR(27123, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @folder_name IS NULL OR @environment_name IS NULL OR @variable_name IS NULL OR @data_type IS NULL OR @sensitive IS NULL
+    BEGIN
+        RAISERROR(27138, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @data_type NOT IN (N'Boolean', N'Byte', N'DateTime', N'Decimal', N'Double', N'Int16', N'Int32', N'Int64', N'SByte', N'Single', N'String', N'UInt32', N'UInt64')
+    BEGIN
+        RAISERROR(27101, 16, 1, N'data_type') WITH NOWAIT;
+        RETURN 1;
+    END
+    SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+    BEGIN TRANSACTION;
+    DECLARE @folder_id bigint = (SELECT [folder_id] FROM [catalog].[folders] WHERE [name] = @folder_name);
+    IF @folder_id IS NULL
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27104, 16, 1, @folder_name) WITH NOWAIT;
+        RETURN 1;
+    END
+    DECLARE @environment_id bigint = (SELECT [environment_id] FROM [catalog].[environments] WHERE [folder_id] = @folder_id AND [name] = @environment_name);
+    IF @environment_id IS NULL
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27182, 16, 1, @environment_name) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF EXISTS (SELECT 1 FROM [catalog].[environment_variables] WHERE [environment_id] = @environment_id AND [name] = @variable_name)
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27101, 16, 1, N'variable_name') WITH NOWAIT;
+        RETURN 1;
+    END
+    INSERT [catalog].[environment_variables] ([environment_id], [name], [description], [type], [sensitive], [value])
+    VALUES (@environment_id, @variable_name, @description, @data_type, @sensitive, CASE WHEN @sensitive = 1 THEN NULL ELSE @value END);
+    COMMIT TRANSACTION;
+    RETURN 0;
+END
+GO
+
+-- As the real one: 27123 first, null checks (27138), folder (27104), environment (27182), then updates the variable value.
+CREATE PROCEDURE [catalog].[set_environment_variable_value]
+    @folder_name nvarchar(128),
+    @environment_name nvarchar(128),
+    @variable_name nvarchar(128),
+    @value sql_variant
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF [catalog].[varia_fake_sql_auth]() = 1
+    BEGIN
+        RAISERROR(27123, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @folder_name IS NULL OR @environment_name IS NULL OR @variable_name IS NULL
+    BEGIN
+        RAISERROR(27138, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+    BEGIN TRANSACTION;
+    DECLARE @folder_id bigint = (SELECT [folder_id] FROM [catalog].[folders] WHERE [name] = @folder_name);
+    IF @folder_id IS NULL
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27104, 16, 1, @folder_name) WITH NOWAIT;
+        RETURN 1;
+    END
+    DECLARE @environment_id bigint = (SELECT [environment_id] FROM [catalog].[environments] WHERE [folder_id] = @folder_id AND [name] = @environment_name);
+    IF @environment_id IS NULL
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27182, 16, 1, @environment_name) WITH NOWAIT;
+        RETURN 1;
+    END
+    UPDATE [catalog].[environment_variables]
+    SET [value] = CASE WHEN [sensitive] = 1 THEN NULL ELSE @value END
+    WHERE [environment_id] = @environment_id AND [name] = @variable_name;
+    IF @@ROWCOUNT = 0
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27176, 16, 1, @variable_name) WITH NOWAIT;
+        RETURN 1;
+    END
+    COMMIT TRANSACTION;
+    RETURN 0;
+END
+GO
+
+-- As the real one: 27123 first, null/domain checks (27138, 27101), folder (27104), project (27109), then updates catalog.object_parameters.
+CREATE PROCEDURE [catalog].[set_object_parameter_value]
+    @object_type smallint,
+    @folder_name nvarchar(128),
+    @project_name nvarchar(128),
+    @parameter_name nvarchar(128),
+    @parameter_value sql_variant,
+    @object_name nvarchar(260) = NULL,
+    @value_type char(1) = 'V'
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF [catalog].[varia_fake_sql_auth]() = 1
+    BEGIN
+        RAISERROR(27123, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @object_type IS NULL OR @folder_name IS NULL OR @project_name IS NULL OR @parameter_name IS NULL OR @value_type IS NULL
+    BEGIN
+        RAISERROR(27138, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @object_type NOT IN (20, 30)
+    BEGIN
+        RAISERROR(27101, 16, 1, N'object_type') WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @value_type NOT IN ('V', 'R')
+    BEGIN
+        RAISERROR(27101, 16, 1, N'value_type') WITH NOWAIT;
+        RETURN 1;
+    END
+    IF @object_type = 30 AND @object_name IS NULL
+    BEGIN
+        RAISERROR(27138, 16, 1) WITH NOWAIT;
+        RETURN 1;
+    END
+    SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+    BEGIN TRANSACTION;
+    DECLARE @folder_id bigint = (SELECT [folder_id] FROM [catalog].[folders] WHERE [name] = @folder_name);
+    IF @folder_id IS NULL
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27104, 16, 1, @folder_name) WITH NOWAIT;
+        RETURN 1;
+    END
+    DECLARE @project_id bigint = (SELECT [project_id] FROM [catalog].[projects] WHERE [folder_id] = @folder_id AND [name] = @project_name);
+    IF @project_id IS NULL
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27109, 16, 1, @project_name) WITH NOWAIT;
+        RETURN 1;
+    END
+    DECLARE @target_object nvarchar(260) = CASE WHEN @object_type = 20 THEN @project_name ELSE @object_name END;
+    UPDATE [catalog].[object_parameters]
+    SET [value_type] = @value_type,
+        [value_set] = 1,
+        [default_value] = CASE WHEN @value_type = 'V' AND [sensitive] = 0 THEN @parameter_value ELSE NULL END,
+        [referenced_variable_name] = CASE WHEN @value_type = 'R' THEN CONVERT(nvarchar(128), @parameter_value) ELSE NULL END
+    WHERE [project_id] = @project_id AND [object_type] = @object_type AND [object_name] = @target_object AND [parameter_name] = @parameter_name;
+    IF @@ROWCOUNT = 0
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR(27176, 16, 1, @parameter_name) WITH NOWAIT;
+        RETURN 1;
+    END
     COMMIT TRANSACTION;
     RETURN 0;
 END

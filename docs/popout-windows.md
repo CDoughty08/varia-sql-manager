@@ -76,33 +76,21 @@ Text editor documents (SQL queries, Multi-Server and Cross-Engine SELECT tabs, a
 
 ## Dialog windows
 
-Connect, Tools › Options and Help › About open in OS windows of their own (`src/renderer/src/popouts/DialogWindow.tsx`), so they
-can move off the main window, onto another display.
+Connect, Tools › Options, Help › About, and SSIS Studio editors/dialogs (`ssisEditor`, `ssisExpression`, `ssisConnection`, `ssisNewProject`, `ssisVault`, `ssisUnlock`, plus reserved `ssisDeploy` and `ssisImport`) open in OS windows of their own (`src/renderer/src/popouts/DialogWindow.tsx`), so they can move off the main window, onto another display, and resize or maximize cleanly.
 
-- **Same trust model.** Each is a same-origin `about:blank` child named `varia-dialog-<kind>-<uuid>`, where the kind is
-  `connect`, `options` or `about` (`dialogWindowKinds` in `src/shared/popouts.ts`), with exact bounds at least the kind's minimum
-  size on a display (`dialogRequest`). It gets the popouts' explicit preferences (no preload, sandboxed, isolated, no
-  Node, no test arguments), denies popups and navigation, has no IPC of its own and closes with the page. At most six
-  are open at once (two of a kind while one closes), and they do not count against the popout limit.
-- **Themed, like the main window.** The page draws the title bar (`DialogHeading`) in the theme's colours, dragged to
-  move the window. On Windows and Linux the window is frameless and the title bar has its own close button; macOS keeps
-  its traffic lights (`titleBarStyle: 'hidden'`) with only close enabled (`minimizable` and `maximizable` are off). Main
-  makes the window a child of the main window (`setParentWindow`), so it stays above it and closes with it.
+- **Same trust model.** Each is a same-origin `about:blank` child named `varia-dialog-<kind>-<uuid>`, where the kind is one of `dialogWindowKinds` in `src/shared/popouts.ts`, with exact bounds at least the kind's minimum size on a display (`dialogRequest`). It gets the popouts' explicit preferences (no preload, sandboxed, isolated, no Node, no test arguments), denies popups and navigation, has no IPC of its own and closes with the page. At most two of a kind (while one closes) and `dialogLimits.maxWindows` total are open at once, and they do not count against the popout limit.
+- **Themed, like the main window — with optional maximize.** The page draws the title bar (`DialogHeading`) in the theme's colours, dragged to move the window. On Windows and Linux the window is frameless and the title bar has its own close button (plus a Maximize/Restore button and titlebar double-click maximize when the kind sets `maximizable: true`, routed from the main window's trusted frame over `varia:dialog-toggle-maximize`); macOS keeps its traffic lights (`titleBarStyle: 'hidden'`) with `minimizable` off and `maximizable` matching the kind's setting. Main makes the window a child of the main window (`setParentWindow`), so it stays above it and closes with it. Opening a child dialog from inside another dialog window (e.g. `ExpressionEditorModal` from `SsisEditorModal` or `ConnectionManagerEditor`) stacks cleanly above it and returns focus to the opener when closed.
+- **Monaco multi-window support.** `workbench.attachWindow` registers every dialog window with Monaco 0.58's multi-window registry (`registerMonacoWindow(child)`) on open and disposes it on close so embedded Monaco T-SQL editors (such as `MonacoSqlField` in SSIS Studio) render suggest, hover, parameter-hint, and find widgets accurately inside the child window.
 - **Theme changes wait for a closing window.** Electron 45 can crash when the theme source changes while it is still
   tearing down a child window that has just closed, so main holds `nativeTheme.themeSource` changes until no child window
   has closed in the last half second (`PopoutWindows.settled`, `settledNativeTheme`); popouts benefit too.
 - **Modeless.** The workbench keeps working in the main window while a dialog window is open. Keys pressed in the
   dialog window are the dialog's: `modalOpen` (`core/modal.ts`) holds the workbench's keys there and not in the main
   window. File › Connect or Tools › Options… while that dialog is open brings its window forward.
-- **Size and position.** Connect opens at 900 × 730 (at least 640 × 480) with a resizable connection-list rail
-  (`varia.connect.railWidth`), Options opens at 960 × 700 (at least 640 × 440), and both can be resized; the bounds they
-  were left at (`x`, `y`, `width`, `height`) are kept in `localStorage` (`varia.dialogWindow.<kind>`), a cache with no IPC,
-  as the palette's history is. A stored size that would exceed the current screen falls back to the kind's default size,
-  and an off-screen position falls back to centering on the main window. About has a fixed size and opens centred on
-  the main window.
+- **Size and position.** Connect opens at 900 × 730 (at least 640 × 480) with a resizable connection-list rail (`varia.connect.railWidth`), Options opens at 960 × 700 (at least 640 × 440), and SSIS Studio editors open spaciously (e.g. `ssisEditor` at 1060 × 760, `ssisExpression` at 960 × 700, `ssisConnection` at 760 × 680). Resizable kinds remember their normal (non-maximized) bounds (`x`, `y`, `width`, `height`) in `localStorage` (`varia.dialogWindow.<kind>`), a cache with no IPC, as the palette's history is. A stored size that would exceed the current screen falls back to the kind's default size, and an off-screen position falls back to centering on the main window. Fixed-size kinds (`about`, `ssisUnlock`) open centred on the main window.
 - **Closing.** The window's close button, Alt+F4 or ⌘W is the dialog's Cancel (while OK is saving, or while Options asks
   to confirm discarding unsaved edits, Options moves over the main window until the save or confirmation finishes); closing the dialog closes its window
-  and gives focus back to where it was, in the main window or the popout it opened from (or to a dialog opened over the
+  and gives focus back to where it was, in the main window or the popout/dialog it opened from (or to a dialog opened over the
   main window meanwhile). On Windows and Linux, before an active dialog window goes, main activates the Varia window the
   user was in last (the main window, a popout or another dialog), since the OS may otherwise activate another
   app's window.
@@ -112,7 +100,7 @@ can move off the main window, onto another display.
   the global `document`, and tests elements with `isElement` and `tagName` (`core/focus.ts`): `instanceof HTMLElement`
   is false for another window's elements, as in popouts.
 - **Fallback.** Where main refuses the window (no display under the main window, or at the window limits), or the page runs without windows
-  (unit tests), the dialog shows over the main window as before, with its own close button.
+  (unit tests), the dialog shows over the main window as before, with its own close button (and an interactive Maximize/Restore expand toggle for maximizable kinds).
 
 Other dialogs (object dialogs, properties) still show over the main window; they can move to dialog windows
 by adding a kind to `dialogWindowKinds` and wrapping their dialog in `DialogWindow`.

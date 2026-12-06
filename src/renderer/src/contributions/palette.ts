@@ -1,6 +1,8 @@
 import { commandDescriptor, commandIds, isCommandId, type CommandId } from '../../../shared/commands/catalog'
 import { searchHitLabel, type ObjectSearchHit } from '../../../shared/explorer/search.ts'
+import type { IconId } from '../../../shared/icons'
 import { commandTitle } from '../../../shared/settings/catalog'
+import type { SsisSearchCategory, SsisSolutionSearchMatch } from '../../../shared/ssis-studio/search'
 import { onUnexpectedError } from '../core/errors'
 import type { Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
@@ -35,15 +37,29 @@ export function objectRow(hit: ObjectSearchHit, server: string): { label: string
     : [object.database]
   return { label: shown.text, description: [server, ...where].filter(Boolean).join(' › '), ...shown.range ? { ranges: [[shown.range[0], shown.range[0] + shown.range[1]]] } : {} }
 }
-export type PaletteWorkbench = Pick<Workbench, 'commands' | 'keybindings' | 'quickInput' | 'documents' | 'connections' | 'events'> & Partial<Pick<Workbench, 'settings' | 'explorer' | 'objectSearch' | 'targets' | 'jobDocuments' | 'schedules' | 'alertDocuments' | 'operatorDocuments' | 'proxyDocuments' | 'ssisProperties'>>
+export type PaletteWorkbench = Pick<Workbench, 'commands' | 'keybindings' | 'quickInput' | 'documents' | 'connections' | 'events'> & Partial<Pick<Workbench, 'settings' | 'explorer' | 'objectSearch' | 'targets' | 'jobDocuments' | 'schedules' | 'alertDocuments' | 'operatorDocuments' | 'proxyDocuments' | 'ssisProperties' | 'workspace' | 'ssisStudio'>>
 /** What no prefix searches: open queries (Go to Query), or open queries, commands and the servers' objects (Search). */
 type Scope = 'queries' | 'search'
 /** The groups Search lists, in this order. */
-export const searchGroups = { queries: 'open queries', commands: 'commands', objects: 'objects' } as const
+export const searchGroups = { queries: 'open queries', commands: 'commands', objects: 'objects', ssis: 'SSIS solution' } as const
 /** Search's last row: the same text in a Search Objects tab, with every hit, definitions and the filters. */
 export const seeAllObjects = 'See all in Search Objects'
 const seeAllId = 'objects:all'
+/** SSIS Search's last row: opens Find in SSIS Solution dock with category filters and full matches. */
+export const seeAllSsisResults = 'See all in Find in SSIS Solution'
+const seeAllSsisId = 'ssis:all'
 const count = (value: number) => value.toLocaleString('en-US')
+
+function ssisCategoryIcon(category: SsisSearchCategory): IconId {
+  switch (category) {
+    case 'sql': return 'database'
+    case 'expressions': return 'ssis-expression'
+    case 'variables': return 'ssis-parameters'
+    case 'connections': return 'plug'
+    case 'scripts': return 'ssis-script'
+    case 'components': return 'ssis-controlflow'
+  }
+}
 
 /**
  * The command palette (F1, mod+Shift+P), Go to Query (mod+P) and Search (the header's search box): one quick input whose
@@ -60,6 +76,9 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
   let anchor: QuickInputAnchor | undefined
   /** What the open Search's object rows stand for, by row id, and the text they answer. */
   let found: { readonly text: string; readonly hits: ReadonlyMap<string, { readonly connectionId: string; readonly hit: ObjectSearchHit }> } = { text: '', hits: new Map() }
+  /** What the open Search's SSIS solution rows stand for, by row id, and the text they answer. */
+  let ssisFound: { readonly text: string; readonly hits: ReadonlyMap<string, SsisSolutionSearchMatch> } = { text: '', hits: new Map() }
+  const isSsisWorkspace = () => workbench.workspace?.active === 'ssis' && !!workbench.ssisStudio
 
   const commandItems = (): QuickPickItem[] => commandIds.filter(id => commandDescriptor(id).palette !== false && commands.has(id)).map(id => {
       // Titles follow settings ("Select Top 50 Rows") and the selection a shared verb acts on ("Enable Job" for a job, "Enable Login" for a login).
@@ -181,11 +200,116 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
     try { workbench.objectSearch?.open(live.length > 1 ? undefined : live[0]?.id, text, live.length > 1, undefined, true, query) }
     catch (error) { commands.reportError(error instanceof Error ? error.message : 'Search Objects could not open.') }
   }
+  /**
+   * When activeWorkspace === 'ssis', workbench.search (Ctrl+Q on Windows) queries SSIS Studio's cached solution search
+   * engine alongside commands so users can jump straight to SQL, expressions, variables, params, connections, components,
+   * and externalized C# scripts without colliding with Linux Ctrl+Q quit.
+   */
+  function searchSsisSolution(text: string): { search(text: string): void; dispose(): void } | undefined {
+    const { ssisStudio } = workbench
+    if (!ssisStudio) return undefined
+    let disposed = false
+    let seq = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let activeReqId: string | undefined
+
+    const cancelActive = () => {
+      if (timer !== undefined) { clearTimeout(timer); timer = undefined }
+      if (activeReqId) {
+        void ssisStudio.cancelRequest(activeReqId)
+        activeReqId = undefined
+      }
+    }
+
+    const run = (value: string) => {
+      cancelActive()
+      const trimmed = value.trim()
+      if (!trimmed) {
+        ssisFound = { text: '', hits: new Map() }
+        quickInput.setAnswer({ items: [] })
+        return
+      }
+      const ws = ssisStudio.getSnapshot().workspace
+      if (ws.kind === 'none') {
+        ssisFound = { text: trimmed, hits: new Map() }
+        quickInput.setAnswer({
+          items: [],
+          message: { text: 'Open an SSIS solution, project, or package to search it', severity: 'info' }
+        })
+        return
+      }
+      const currentSeq = ++seq
+      quickInput.setAnswer({ items: [], busy: true })
+      timer = setTimeout(() => {
+        timer = undefined
+        if (disposed || currentSeq !== seq) return
+        const reqId = `palette-ssis-${currentSeq}-${Date.now()}`
+        activeReqId = reqId
+        void ssisStudio.searchSolution({ pattern: trimmed, maxMatches: 25, requestId: reqId }).then(result => {
+          if (disposed || currentSeq !== seq) return
+          if (activeReqId === reqId) activeReqId = undefined
+          const hits = new Map<string, SsisSolutionSearchMatch>()
+          const items: QuickPickAnswerItem[] = []
+          for (let i = 0; i < result.matches.length; i++) {
+            const match = result.matches[i]!
+            const id = `ssis:${i}`
+            hits.set(id, match)
+            items.push({
+              id,
+              label: match.symbolName,
+              description: [match.projectName, match.packageName, match.snippet].filter(Boolean).join(' · '),
+              icon: ssisCategoryIcon(match.category),
+              group: searchGroups.ssis
+            })
+          }
+          items.push({
+            id: seeAllSsisId,
+            label: seeAllSsisResults,
+            icon: 'search',
+            group: searchGroups.ssis,
+            description: result.truncated
+              ? `Showing ${count(hits.size)} of ${count(result.totalMatches)}+ matches — open with category filters`
+              : hits.size > 0
+                ? `${count(hits.size)} ${hits.size === 1 ? 'match' : 'matches'} — open with category filters`
+                : 'Open Find in SSIS Solution with category filters'
+          })
+          ssisFound = { text: trimmed, hits }
+          const message: QuickInputMessage | undefined = result.timedOut
+            ? { text: 'Search timed out — refine your pattern or open Find in SSIS Solution', severity: 'info' }
+            : result.lockedProjectsSkipped.length > 0
+              ? { text: `${count(result.lockedProjectsSkipped.length)} locked ${result.lockedProjectsSkipped.length === 1 ? 'project' : 'projects'} skipped`, severity: 'info' }
+              : undefined
+          quickInput.setAnswer({ items, busy: false, ...(message ? { message } : {}) })
+        }, error => {
+          if (disposed || currentSeq !== seq) return
+          if (activeReqId === reqId) activeReqId = undefined
+          ssisFound = { text: trimmed, hits: new Map() }
+          const textMsg = error instanceof Error ? error.message : 'SSIS solution search failed.'
+          quickInput.setAnswer({ items: [], busy: false, message: { text: textMsg, severity: 'error' } })
+        })
+      }, 60)
+    }
+
+    run(text)
+    return {
+      search: value => run(value),
+      dispose: () => {
+        disposed = true
+        seq++
+        cancelActive()
+      }
+    }
+  }
   // Each row's id says which list it is from.
   const searchPicker = (): Picker => {
-    const queries = queryItems().map(item => ({ ...item, id: 'query:' + item.id, group: searchGroups.queries }))
+    const ssisMode = isSsisWorkspace()
+    const queries = ssisMode ? [] : queryItems().map(item => ({ ...item, id: 'query:' + item.id, group: searchGroups.queries }))
     return {
-      ariaLabel: 'Search', placeholder: 'Search open queries, commands and objects (type > for commands, ? for help)', noun: 'items', sort: 'grouped', matchOnDescription: true,
+      ariaLabel: 'Search',
+      placeholder: ssisMode
+        ? 'Search SSIS symbols, SQL, expressions, parameters, connections, scripts and commands (type > for commands, ? for help)'
+        : 'Search open queries, commands and objects (type > for commands, ? for help)',
+      noun: 'items', sort: 'grouped', matchOnDescription: true,
       items: [...queries, ...commandItems().map(item => ({ ...item, id: 'command:' + item.id, group: searchGroups.commands }))],
       // The previous query, as in Go to Query, so Enter switches back.
       activeId: queries[1]?.id,
@@ -195,6 +319,8 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
         else if (kind === 'command') runCommand(id)
         else if (item.id === seeAllId) openSearchObjects(found.text)
         else if (kind === 'object') { const object = found.hits.get(item.id); if (object) revealObject(object.connectionId, object.hit) }
+        else if (item.id === seeAllSsisId) workbench.ssisStudio?.openSearchDock({ mode: 'search', query: ssisFound.text, autoRun: true })
+        else if (kind === 'ssis') { const match = ssisFound.hits.get(item.id); if (match) workbench.ssisStudio?.navigateToSearchTarget(match.target, match) }
       }
     }
   }
@@ -225,7 +351,9 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
       onDidHide: () => { objects?.dispose(); if (session === token) mode = undefined }
     })
     // After the widget shows, so the mode this one replaced has ended its own search first.
-    if (next === '' && scope === 'search' && quickInput.visible && session === token) objects = searchObjects(value)
+    if (next === '' && scope === 'search' && quickInput.visible && session === token) {
+      objects = isSsisWorkspace() ? searchSsisSolution(value) : searchObjects(value)
+    }
   }
 
   const registrations = [

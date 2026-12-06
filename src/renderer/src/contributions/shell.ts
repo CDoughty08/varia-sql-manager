@@ -8,6 +8,7 @@ import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { explorerNodeOf, inputOf } from '../menus/targets'
 import type { PaneLocation } from '../services/panes'
+import { getSsisCanvasController } from '../ssis-studio/canvas/canvas-registry'
 import { serverItems } from './query'
 
 /** Dock-workspace layout close hooks that App attaches while mounted and detaches on unmount. */
@@ -74,6 +75,14 @@ function edit(documents: Workbench['documents'], command: 'undo' | 'redo', args?
       if (!modal || focused.closest('[aria-modal="true"]')) surface.execCommand(command)
       return
     }
+    if (!modal && isElement(focused) && focused.closest('[data-ssis-canvas="true"]')) {
+      const ssisCanvas = getSsisCanvasController()
+      if (ssisCanvas) {
+        if (command === 'undo') ssisCanvas.undo()
+        else ssisCanvas.redo()
+        return
+      }
+    }
   }
   // A table designer has no text to undo: its fields undo their own text above.
   const targetId = args?.target?.kind === 'editor' ? args.target.tabId : documents.getSnapshot().activeId
@@ -127,7 +136,7 @@ export function bindMainChannel(
  * dock workspace; when unmounted, editorGroups' hooks still run and dock flush no-ops cleanly.
  */
 export function windowCloseContribution(
-  { commands, files, longRuns, startupReconnect, editorGroups }: Pick<Workbench, 'commands' | 'files' | 'longRuns' | 'startupReconnect'> & Partial<Pick<Workbench, 'editorGroups'>>,
+  { commands, files, longRuns, startupReconnect, editorGroups, ssisStudio }: Pick<Workbench, 'commands' | 'files' | 'longRuns' | 'startupReconnect'> & Partial<Pick<Workbench, 'editorGroups' | 'ssisStudio'>>,
   layoutHost: () => LayoutCloseHost | null | undefined
 ): Disposable {
   // Remembering the layout is best-effort; a failed preferences write must never prevent exit.
@@ -140,7 +149,7 @@ export function windowCloseContribution(
       await files.closeWindow(async () => {
         editorGroups?.prepareClose()
         await layoutHost()?.flushLayout().catch(() => {})
-      }, () => longRuns.closeRefusal())
+      }, () => longRuns.closeRefusal(), ssisStudio?.dirtyCloseGuard)
     } finally {
       // An approved exit keeps admission paused until workbench disposal, including after main acknowledges close.
       if (!files.exiting) {
@@ -156,7 +165,7 @@ export function windowCloseContribution(
  * Commands the React shell carries out while App is mounted (`window.close` lives in `windowCloseContribution` for the
  * workbench's full lifetime). The panel commands act on the panel whose tab menu runs them.
  */
-export function shellContribution({ commands, documents, quickInput, connections, shellOptions, longRuns, editorGroups, startupReconnect, backend }: Pick<Workbench, 'commands' | 'documents' | 'quickInput' | 'connections' | 'queries' | 'panes' | 'shellOptions' | 'longRuns'> & Partial<Pick<Workbench, 'files' | 'startupReconnect' | 'editorGroups' | 'backend'>>, host: ShellHost): Disposable {
+export function shellContribution({ commands, documents, quickInput, connections, shellOptions, longRuns, editorGroups, startupReconnect, backend }: Pick<Workbench, 'commands' | 'documents' | 'quickInput' | 'connections' | 'queries' | 'panes' | 'shellOptions' | 'longRuns'> & Partial<Pick<Workbench, 'files' | 'startupReconnect' | 'editorGroups' | 'backend' | 'ssisStudio'>>, host: ShellHost): Disposable {
   const located = (args: CommandArgs | undefined, location: PaneLocation) => { const pane = paneOf(args); return !!pane && host.paneLocation(pane) === location }
   const open = (args: CommandArgs | undefined) => { const pane = paneOf(args); return !!pane && host.paneLocation(pane) !== 'closed' }
   const dockAt = (side: DockSide) => ({ when: open, run: onPane(pane => host.dockPaneAt(pane, side)) })

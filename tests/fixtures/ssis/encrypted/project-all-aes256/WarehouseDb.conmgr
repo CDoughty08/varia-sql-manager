@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<DTS:ConnectionManager xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+  DTS:ObjectName="WarehouseDb"
+  DTS:DTSID="{A55D1310-0386-40DE-98A6-24746364E850}"
+  DTS:CreationName="OLEDB"
+  p1:Salt="kPwtLZr4oUs="
+  p1:IV="TrYrvhAgnXXuoacAjWh9Bw=="
+  p1:Algorithm="http://www.w3.org/2001/04/xmlenc#aes256-cbc" xmlns:p1="www.microsoft.com/SqlServer/SSIS">dnNAKH4begUiWMXW+1++NAM0Fy3HSeopljHBbiVQab2eh/I8JfmX8X6UL4PKXdlC8jysmNtF1Ud3k0N6teH0hwcKN+ZzsJuKDtQkXcR6ALrIvAsVl8s92K8WBLDDv1pI+470Jx70zipLEkClF4xANSn3yxN0JOhEU5GTl8ZmZ/7qO0GWtITg9dYdLYwtN+zUngnoRC52UqgvCc+HiQx0l4/1+NufLqF2ePehFVxBBXf8yS9lTNdVTPYyjGx10FixTJY62LkSV0SdvLsNBcOaKaUi2hnSYXLZ+FoczDIhB3UinQ1/F7TTZnJAOtuFynCRpK2c4pqmgmUA38knTqPgduA8suBim8roVN+4fu/xDUdiSTtugCKt7FhK950PRacGOXD5OUjIHyEnMIERpgdumxMIz2FINKDDVdVWGJ/Z9ZDuYi48vtLIvOSEf7flLiVkH8c3LL6C7alH24mHxV5jwCmA/DDbm58db2/wDe8Lrvqo/wxWTt7NoizQd+yu8YyH2oHsMrM5mUz8+jf/7p8f4Ip9TgFBif5PCxaPFdys7qzEVPWSoCXmPH6uTSsiRPf1S02jwKGx/0+rQYef7aGMpZnhxvQiUy57PPQ0ijoptH/TuOeJFsZpMs+lyTmNG7ZL2eLj1gtIeMc8Psn86yaRKAK+ioSy4x7C427v1V0SqKqttUODQOQKDGIepmPiBeWYKqmSCSuyDWUCKo19rwlCf0B3HVFyok4QTP7zHxf3r6BBvOv2aC/grrU+lf0rEnj6</DTS:ConnectionManager>
