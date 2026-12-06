@@ -1543,9 +1543,9 @@ app.whenReady().then(async () => {
         ? multiJobRecorder(effectiveQueryId!, jobKey, (validated as RpcMethods['query.executeMulti']['params']).targets)
         : jobRecorder(queryId!, jobKey, profileOf((validated as { connectionId?: string }).connectionId ?? ''), (validated as { connectionId?: string }).connectionId, method === 'query.attach' ? (validated as { jobId?: string }).jobId : undefined)
       // An Object Explorer load, a script, an object action, an SSIS Catalog read or write, a session's Details, a waiting
-      // language lookup/hover with a requestId, or a connect with a requestId is registered before it is sent, so its cancel
+      // language lookup/completion/hover with a requestId, or a connect with a requestId is registered before it is sent, so its cancel
       // channel can always find it.
-      const languageRequestId = method === 'language.hover' || method === 'language.lookup' ? (validated as { requestId?: string }).requestId : undefined
+      const languageRequestId = method === 'language.complete' || method === 'language.hover' || method === 'language.lookup' ? (validated as { requestId?: string }).requestId : undefined
       const cancellable = cancellableRequests(method, { explorer: explorerRequests, scripting: scriptingRequests, actions: actionRequests, ssis: ssisRequests, activity: activityRequests, connections: connectionRequests, language: languageRequests }, prepared.context?.requestId, languageRequestId)
       const load = cancellable?.begin(prepared.context?.requestId ?? languageRequestId ?? (validated as RpcMethods['explorer.children' | 'explorer.index' | 'explorer.search' | 'explorer.peek' | 'explorer.peekDependencies' | 'explorer.peekDefinition' | 'explorer.dependencies' | 'scripting.script' | 'actions.describe' | 'actions.script' | 'actions.execute' | 'ssis.describe' | 'ssis.execute' | 'ssis.catalogSetup' | 'ssis.execution' | 'ssis.packageRuns' | 'activity.details']['params']).requestId)
       // A long action's STATS progress goes back only to the window that sent it (varia:actions-progress).
@@ -1606,7 +1606,7 @@ app.whenReady().then(async () => {
   handle('varia:ssis-cancel', value => ({ cancelled: ssisRequests.cancel(ssisCancelSchema.parse(value).requestIds) }))
   // Closing an Activity Monitor session's Details: its read stops in SQL Server (an attention) and answers CANCELLED.
   handle('varia:activity-cancel', value => ({ cancelled: activityRequests.cancel(activityCancelSchema.parse(value).requestIds) }))
-  // Cancelling a waiting language hover or lookup stops its backend wait at once while any cold load in flight continues.
+  // Cancelling a waiting language completion, hover or lookup stops its backend wait at once while any cold load in flight continues.
   handle('varia:language-cancel', value => ({ cancelled: languageRequests.cancel(languageCancelSchema.parse(value).requestIds) }))
   // The Connect dialog's Stop: a connect waiting for SQL Server or for a Microsoft Entra sign-in in the browser ends at once.
   handle('varia:connections-cancel', async value => {

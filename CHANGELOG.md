@@ -70,6 +70,10 @@
 
 - **Clearer SSIS Execute Package and catalog action errors:** If Execute Package fails or is stopped after creating an execution, the error now names the created execution ID, and unexpected errors during SSIS action steps record failed and skipped steps and run Create Catalog cleanup cleanly.
 
+#### Query editor
+
+- **Faster, more accurate T-SQL IntelliSense:** Completion and hover now resolve CTEs, derived tables, and subquery aliases on the last statement before END, ELSE, END TRY, and END CATCH without splitting CASE ... ELSE ... END expressions; superseded completion requests cancel immediately instead of blocking later keystrokes; keyword, date-part, @@ global, and local-variable completions no longer wait while the search index finishes its initial build; large databases rank the top 500 objects without scanning the full catalog into memory; and cross-database suggestions re-query as you type more characters when capped at 50 matches.
+
 ## [0.10.1] - 2026-12-04
 
 Run SSIS packages from Varia and watch them live, a Cell Preview panel and raw copy in results grids, BigQuery sessions you can see and reset, Agent and SSIS objects in Search Objects, saved search indexes that work as a disk cache, Monaco editing commands, and a round of Agent, BigQuery and workbench fixes\.
