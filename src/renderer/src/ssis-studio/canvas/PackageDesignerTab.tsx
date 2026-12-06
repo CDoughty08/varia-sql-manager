@@ -1120,7 +1120,7 @@ export default function PackageDesignerTab({
     if (outputOpen && activeDockTab === 'output') {
       setOutputOpen(false)
     } else {
-      if (activeDockTab !== 'timeline') setActiveDockTab('output')
+      setActiveDockTab('output')
       setOutputOpen(true)
     }
   }, [outputOpen, activeDockTab])
