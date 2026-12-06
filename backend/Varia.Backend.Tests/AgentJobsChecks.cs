@@ -57,12 +57,12 @@ internal static class AgentJobsChecks
     }
 
     private static object?[] JobRow(AgentStatement statement, Guid id, string name, int enabled, int status, string step, int outcome, int lastDate, int lastTime, int steps, int retry = 0,
-        string category = "Database Maintenance") => [.. statement.Columns.Select(column => (object?)(column switch
+        string category = "Database Maintenance", int type = 1) => [.. statement.Columns.Select(column => (object?)(column switch
     {
         "job_id" => id, "name" => name, "enabled" => (byte)enabled, "category" => category, "owner" => "sa", "date_created" => new DateTime(2026, 1, 2, 3, 4, 5, 678),
         "date_modified" => new DateTime(2026, 1, 2), "version_number" => 1, "last_run_date" => lastDate, "last_run_time" => lastTime, "last_run_outcome" => outcome,
         "next_run_date" => enabled == 1 ? 20261116 : 0, "next_run_time" => enabled == 1 ? 23000 : 0, "current_execution_status" => status, "current_execution_step" => step,
-        "has_step" => steps, "has_schedule" => enabled, "current_retry_attempt" => retry, _ => null
+        "has_step" => steps, "has_schedule" => enabled, "current_retry_attempt" => retry, "type" => type, _ => null
     }))];
 
     private static object?[] HistoryRow(AgentStatement statement, int instance, int step, string name, int status, int date, int time, int duration, string message) =>
@@ -207,6 +207,20 @@ internal static class AgentJobsChecks
         var afterIdle = ran.Count(id => id == "lastRunHistory");
         check(firstReads == 1 && reused.SequenceEqual([0, 0, 0]) && periodic == 1 && refreshed == 1 && changed == 1 && idleRecompute is null && afterIdle == 1,
             "AgentJobsReader caches LastRunHistory for idle unchanged jobs, forces periodic/manual/change re-reads, and clears cache on Idle(): " + string.Join(",", reused));
+
+        // Multi-server jobs (type = 2) never reuse cached LastRunHistory across idle ticks.
+        var msxRan = new List<string>();
+        var msxReader = new AgentJobsReader(new(Nightly.ToString()))
+        {
+            Reader = Fake(msxRan, (statement, _) => statement.Id == "jobActivity"
+                ? new(statement.Columns, [JobRow(statement, Nightly, "Nightly", 1, 4, "0 (unknown)", 0, 20261115, 23000, 3, category: "ETL", type: 2)], false)
+                : null)
+        };
+        await msxReader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(AgentJobsReader.ListProbe), null, CancellationToken.None);
+        msxRan.Clear();
+        await msxReader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(AgentJobsReader.ListProbe), null, CancellationToken.None);
+        check(msxRan.Count(id => id == "lastRunHistory") == 1,
+            "AgentJobsReader never caches LastRunHistory for multi-server jobs (type = 2): " + string.Join(", ", msxRan));
     }
 
     private static async Task FailuresAsync(Action<bool, string> check)

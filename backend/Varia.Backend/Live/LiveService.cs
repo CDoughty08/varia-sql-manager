@@ -858,8 +858,10 @@ internal sealed partial class LiveService(ILiveHost host, LiveCatalog? catalog =
                 var waitMs = subscription.WaitMs(Now);
                 if (waitMs != 0)
                 {
-                    // Nothing due for a while: the connection goes back to the pool rather than sit idle on the server.
-                    if (subscription.IdleFor(waitMs)) subscription.Sampler.Idle();
+                    // Paused/stopped (waitMs < 0): give back connection AND release idle in-memory caches.
+                    // Active slow-interval wait (waitMs > 0 && IdleFor): give back pooled connection only, preserving active caches.
+                    if (waitMs < 0) subscription.Sampler.Idle();
+                    else if (subscription.IdleFor(waitMs)) subscription.Sampler.ReleaseConnection();
                     await subscription.WaitAsync(waitMs, token).ConfigureAwait(false);
                     continue;
                 }

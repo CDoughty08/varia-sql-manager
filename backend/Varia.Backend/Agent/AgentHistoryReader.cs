@@ -665,8 +665,8 @@ internal sealed class AgentHistoryReader(AgentHistoryLiveArgs? args = null, Agen
         }
 
         public bool SameIdleHistory(Job other) =>
-            !IsRunning && !other.IsRunning && LastRunDate == other.LastRunDate && LastRunTime == other.LastRunTime
-            && LastOutcome == other.LastOutcome && Local == other.Local;
+            !IsRunning && !other.IsRunning && Local && other.Local && LastRunDate == other.LastRunDate && LastRunTime == other.LastRunTime
+            && LastOutcome == other.LastOutcome;
     }
 
     /// <summary>A result's history rows, leaving out rows with no instance or step (a multi-server job's target-server rows).</summary>

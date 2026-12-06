@@ -1000,16 +1000,17 @@ internal static class LiveSchedulerChecks
         check(failing.Recorder.Ticks[0] is { Spid: 77, Errors: [{ Code: "BLOCKED", RetryInMs: 10 }] } && failing.Recorder.Ticks[1].Errors is [{ RetryInMs: >= 18 and <= 22 }],
             "a tick names the probe's retry delay (the period, then doubled with jitter) and the session the source reopened");
 
-        // Paused: the source is told to give back its connection while nothing is due.
-        // Each waits for the Idle call rather than a fixed 200 ms, which a starved CI runner's scheduler thread can miss.
+        // Paused (waitMs < 0): the source is told to give back its connection and release idle caches (Idle).
+        // Active slow-interval wait (>= 30 s): the source returns its pooled connection (ReleaseConnection) without clearing active caches.
         var idle = await Start(until: r => r.Ticks.Count >= 1, during: (service, id, sampler) =>
         {
             service.Update(new LiveUpdateArgs(id, "fx", Paused: true), HostChecks.Json);
             SpinWait.SpinUntil(() => Volatile.Read(ref sampler.Idles) >= 1, 15_000);
         });
-        check(idle.Sampler.Idles >= 1, "while every probe is paused the source gives back its connection (Idle)");
-        var slowPeriod = await Start(periodMs: 30_000, until: r => r.Ticks.Count >= 1, during: (_, _, sampler) => SpinWait.SpinUntil(() => Volatile.Read(ref sampler.Idles) >= 1, 15_000));
-        check(slowPeriod.Sampler.Idles >= 1 && slowPeriod.Sampler.Calls == 1, "between the samples of a 30 s probe the source gives back its connection (Idle) without a pause");
+        check(idle.Sampler.Idles >= 1 && idle.Sampler.ConnectionReleases == 0, "while every probe is paused the source gives back its connection and clears idle caches (Idle)");
+        var slowPeriod = await Start(periodMs: 30_000, until: r => r.Ticks.Count >= 1, during: (_, _, sampler) => SpinWait.SpinUntil(() => Volatile.Read(ref sampler.ConnectionReleases) >= 1, 15_000));
+        check(slowPeriod.Sampler.ConnectionReleases >= 1 && slowPeriod.Sampler.Idles == 0 && slowPeriod.Sampler.Calls == 1,
+            "between the samples of an active 30 s probe the source returns its pooled connection (ReleaseConnection) without calling Idle");
 
         // A refused sign-in on reconnect stops the probe: no attempt follows on its own, and the view ends failed.
         var signIn = await Start(sampler => sampler.Next = due => new([], [.. due.Select(item => LiveErrors.Create(item.Probe.Spec.Id, LiveErrors.Classify(18456, 14), LiveErrors.LoginFailedMessage))]));

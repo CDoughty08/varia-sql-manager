@@ -94,6 +94,8 @@ internal sealed partial class ExplorerService : IDisposable
     public int RunningCount => running.Count;
     /// <summary>Shared catalog executions currently holding the global execution gate (offline checks).</summary>
     internal int GlobalBusy => globalGate.Busy;
+    /// <summary>Shared catalog executions currently queued on the global execution gate (offline checks).</summary>
+    internal int GlobalWaiters => globalGate.Waiters;
 
     public async Task<ExplorerChildrenResult> ChildrenAsync(ExplorerChildrenArgs args, CancellationToken token)
     {
@@ -629,6 +631,7 @@ internal sealed class ExplorerFairGate
     }
 
     internal int Busy { get { lock (gate) return runningTotal; } }
+    internal int Waiters { get { lock (gate) return waiters.Count; } }
 
     public async Task<IDisposable> WaitAsync(string connectionId, CancellationToken token)
     {

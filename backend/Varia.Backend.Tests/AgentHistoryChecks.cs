@@ -593,6 +593,27 @@ internal static class AgentHistoryChecks
         };
         await inflight.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
         check(!inflight.HasCache, "Idle() arriving while ReadAsync is in flight keeps cached rows cleared");
+
+        // Multi-server jobs (type = 2, Local == false) never qualify for idle cache reuse because sp_help_job only reports local sysjobservers metadata.
+        object?[] MultiServerJob(AgentStatement statement, Guid id, string name) =>
+            [.. statement.Columns.Select(column => (object?)(column switch
+            {
+                "job_id" => id, "name" => name, "enabled" => (byte)1, "owner" => "sa", "current_execution_status" => 4,
+                "last_run_date" => 20261115, "last_run_time" => 30000, "last_run_outcome" => 1, "type" => 2, _ => null
+            }))];
+        var msxRan = new List<string>();
+        var msxCachedReader = new AgentHistoryReader(new())
+        {
+            Reader = Fake(msxRan, statement => statement.Id == "jobActivity"
+                ? new(statement.Columns, [IdleJob(statement, Nightly, "Nightly", 4, 20261115, 30000, 0), MultiServerJob(statement, Backup, "Backup")], false)
+                : null),
+            TestService = () => (1, 4)
+        };
+        await msxCachedReader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        msxRan.Clear();
+        await msxCachedReader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        check(msxRan.Count(id => id == "historyAll") == 1,
+            "multi-server jobs (type = 2) never reuse cached history across idle ticks: " + string.Join(", ", msxRan));
     }
 
     private static async Task FailuresAsync(Action<bool, string> check)

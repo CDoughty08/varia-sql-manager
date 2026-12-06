@@ -231,7 +231,7 @@ internal sealed class AgentJobsReader(AgentJobsLiveArgs? args = null, AgentCatal
                 LastRunCache? cached;
                 lock (gate) cached = lastRunCache;
                 if (!item.Refresh && cached is not null && cached.JobId == expanded
-                    && !expandedJob.IsRunning && !cached.WasRunning
+                    && expandedJob.Local && !expandedJob.IsRunning && !cached.WasRunning
                     && cached.LastRunDate == expandedJob.LastRunDate && cached.LastRunTime == expandedJob.LastRunTime
                     && cached.LastOutcome == expandedJob.LastOutcome && cached.ReuseTicks < FullRereadEveryTicks - 1)
                 {
@@ -249,7 +249,9 @@ internal sealed class AgentJobsReader(AgentJobsLiveArgs? args = null, AgentCatal
                         lastRunTable = new(1, lastRows, more);
                         lock (gate)
                             if (generation == startedGeneration)
-                                lastRunCache = new(expanded, expandedJob.LastRunDate, expandedJob.LastRunTime, expandedJob.LastOutcome, expandedJob.IsRunning, lastRows, more, 0);
+                                lastRunCache = expandedJob.Local
+                                    ? new(expanded, expandedJob.LastRunDate, expandedJob.LastRunTime, expandedJob.LastOutcome, expandedJob.IsRunning, lastRows, more, 0)
+                                    : null;
                     }
                     else
                     {
@@ -452,7 +454,7 @@ internal sealed class AgentJobsReader(AgentJobsLiveArgs? args = null, AgentCatal
     // --- Helpers -----------------------------------------------------------------------------------------------------
 
     private sealed record Job(Guid Id, string? Name, bool Enabled, string? Category, string? Owner, string Created, DateTime? LastRun, int LastOutcome, DateTime? NextRun, int Status,
-        int? Step, string? StepName, int Steps, int Schedules, int RetryAttempt, int? LastRunDate = null, int? LastRunTime = null)
+        int? Step, string? StepName, int Steps, int Schedules, int RetryAttempt, int? LastRunDate = null, int? LastRunTime = null, bool Local = true)
     {
         public bool IsRunning => Running.Contains(Status);
 
@@ -461,13 +463,14 @@ internal sealed class AgentJobsReader(AgentJobsLiveArgs? args = null, AgentCatal
             var (step, name) = ParseStep(result.Value(row, "current_execution_step") as string);
             var lastDate = Int(result.Value(row, "last_run_date"));
             var lastTime = Int(result.Value(row, "last_run_time"));
+            var local = result.Index("type") is var typeAt and >= 0 ? (Int(row[typeAt]) ?? 1) == 1 : true;
             return new((Guid)result.Value(row, "job_id")!, result.Value(row, "name") as string, Int(result.Value(row, "enabled")) == 1, result.Value(row, "category") as string,
                 result.Value(row, "owner") as string,
                 result.Value(row, "date_created") is DateTime created ? created.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture) : "",
                 When(lastDate, lastTime), Int(result.Value(row, "last_run_outcome")) ?? 5,
                 When(Int(result.Value(row, "next_run_date")), Int(result.Value(row, "next_run_time"))), Int(result.Value(row, "current_execution_status")) ?? 4,
                 step, name, Int(result.Value(row, "has_step")) ?? 0, Int(result.Value(row, "has_schedule")) ?? 0, Int(result.Value(row, "current_retry_attempt")) ?? 0,
-                lastDate, lastTime);
+                lastDate, lastTime, local);
         }
     }
 
