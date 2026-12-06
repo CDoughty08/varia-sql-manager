@@ -18,6 +18,7 @@ public sealed class AdoNetDestinationOperator : IPipelineOperator
         var tableName = context.GetProperty("TableOrViewName")
             ?? context.GetProperty("OpenRowset")
             ?? throw new SsisEngineException(SsisEngineErrorCodes.DataFlowFailed, $"ADO.NET Destination '{context.Component.Name}' is missing TableOrViewName.");
+        var quotedTable = SqlIdentifierQuoter.QuoteMultipartTable(tableName, useDoubleQuotes: false);
         var useBulk = context.GetBoolProperty("UseBulkInsertWhenPossible", true);
         var batchSize = Math.Max(1, context.GetIntProperty("BatchSize", PipelineBatch.DefaultBufferMaxRows));
         var timeout = context.GetIntProperty("CommandTimeout", 30);
@@ -27,11 +28,12 @@ public sealed class AdoNetDestinationOperator : IPipelineOperator
         var errDisp = PipelineTypeConverter.ParseDisposition(primaryInputDef?.ErrorRowDisposition);
         var mappings = OleDbDestinationOperator.BuildExplicitColumnMappings(primaryInputDef, input.Schema);
 
-        var useRowRedirect = errDisp == PipelineErrorDisposition.RedirectRow && errorOut is not null;
+        var useRowLevelErrorHandling = (errDisp == PipelineErrorDisposition.RedirectRow && errorOut is not null)
+            || errDisp == PipelineErrorDisposition.IgnoreFailure;
         var resolvedConn = context.ResolveComponentConnection("IDbConnection");
         var bulkOverride = context.TaskContext.RuntimeState.Options.SqlBulkCopyOverride;
 
-        if (useBulk && !useRowRedirect && bulkOverride is not null)
+        if (useBulk && !useRowLevelErrorHandling && bulkOverride is not null)
         {
             long totalOverride = 0;
             var named = mappings.Select(m => (m.SourceColumn, m.DestinationColumn)).ToList();
@@ -40,7 +42,7 @@ public sealed class AdoNetDestinationOperator : IPipelineOperator
                 if (batch.RowCount == 0) continue;
                 var req = new SqlBulkCopyRequest(
                     resolvedConn,
-                    tableName.Trim(),
+                    quotedTable,
                     SqlBulkCopyOptions.Default,
                     batchSize,
                     timeout,
@@ -64,11 +66,11 @@ public sealed class AdoNetDestinationOperator : IPipelineOperator
                 cancellationToken.ThrowIfCancellationRequested();
                 if (batch.RowCount == 0) continue;
 
-                if (useBulk && !useRowRedirect && conn is SqlConnection sqlConn)
+                if (useBulk && !useRowLevelErrorHandling && conn is SqlConnection sqlConn)
                 {
                     using var bulkCopy = new SqlBulkCopy(sqlConn)
                     {
-                        DestinationTableName = tableName.Trim(),
+                        DestinationTableName = quotedTable,
                         BatchSize = batchSize,
                         BulkCopyTimeout = timeout > 0 ? timeout : 30,
                     };
@@ -84,7 +86,7 @@ public sealed class AdoNetDestinationOperator : IPipelineOperator
                 {
                     var (inserted, nextErrBatch) = await OleDbDestinationOperator.InsertBatchParameterizedAsync(
                         conn,
-                        tableName.Trim(),
+                        quotedTable,
                         mappings,
                         batch,
                         errDisp,
@@ -93,6 +95,7 @@ public sealed class AdoNetDestinationOperator : IPipelineOperator
                         errColMap,
                         context.Component.Name,
                         usePositionalQuestionMark: false,
+                        commandTimeout: timeout,
                         cancellationToken).ConfigureAwait(false);
                     total += inserted;
                     errorBatch = nextErrBatch;

@@ -363,13 +363,21 @@ public static class PipelineTypeConverter
                     else if (raw is string strVal)
                     {
                         var trimmed = strVal.Trim();
-                        if (decimal.TryParse(trimmed, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsedDec))
-                        {
-                            sd = new SqlDecimal(parsedDec);
-                        }
-                        else
+                        // Try SqlDecimal.Parse FIRST to preserve full 29-38 digit precision without C# decimal 28-digit rounding!
+                        try
                         {
                             sd = SqlDecimal.Parse(trimmed);
+                        }
+                        catch (Exception ex) when (ex is FormatException or OverflowException or SqlTypeException)
+                        {
+                            if (decimal.TryParse(trimmed, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsedDec))
+                            {
+                                sd = new SqlDecimal(parsedDec);
+                            }
+                            else
+                            {
+                                throw;
+                            }
                         }
                     }
                     else
@@ -377,9 +385,10 @@ public static class PipelineTypeConverter
                         sd = new SqlDecimal(Convert.ToDecimal(raw, CultureInfo.InvariantCulture));
                     }
 
+                    // SSIS DT_DECIMAL has fixed precision 29 (not 28), DT_CY is (19,4), DT_NUMERIC is (1..38, 0..p).
                     var targetPrecision = (byte)Math.Clamp(
                         targetType.Kind == SsisDataTypeKind.Cy ? 19
-                        : targetType.Kind == SsisDataTypeKind.Decimal ? 28
+                        : targetType.Kind == SsisDataTypeKind.Decimal ? 29
                         : (targetType.Precision ?? 18),
                         1,
                         38);
@@ -507,7 +516,7 @@ public static class PipelineTypeConverter
         string s => s,
         bool b => b ? "True" : "False",
         SqlDecimal sd => sd.ToString(),
-        DateTime dt => dt.Millisecond == 0
+        DateTime dt => dt.Ticks % TimeSpan.TicksPerSecond == 0
             ? dt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
             : dt.ToString("yyyy-MM-dd HH:mm:ss.fffffff", CultureInfo.InvariantCulture),
         DateTimeOffset dto => dto.ToString("yyyy-MM-dd HH:mm:ss.fffffff zzz", CultureInfo.InvariantCulture),

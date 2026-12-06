@@ -9,7 +9,11 @@ public sealed class MergeOperator : IPipelineOperator
     public async Task<long> ExecuteAsync(PipelineOperatorContext context, CancellationToken cancellationToken)
     {
         var primaryOut = context.GetPrimaryOutput();
-        if (primaryOut is null || context.Inputs.Count == 0) return 0;
+        if (primaryOut is null || context.Inputs.Count == 0)
+        {
+            await context.DrainAllInputsAsync(cancellationToken).ConfigureAwait(false);
+            return 0;
+        }
 
         var outSchema = primaryOut.Schema;
         var batchCap = context.ComputeBatchCapacity(outSchema);

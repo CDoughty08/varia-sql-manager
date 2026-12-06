@@ -93,6 +93,7 @@ public sealed class SsisEngineExecutor
             RunId = effectiveOptions.RunId,
             PackagePassword = effectiveOptions.PackagePassword,
             BaseDirectory = effectiveOptions.BaseDirectory,
+            AllowedFileRoots = effectiveOptions.AllowedFileRoots,
             ProjectParameters = projectParams,
             ProjectConnections = projectConns,
             ProjectPackages = projectPackages,

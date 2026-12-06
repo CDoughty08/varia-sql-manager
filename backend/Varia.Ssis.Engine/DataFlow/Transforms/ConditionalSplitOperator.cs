@@ -1,6 +1,7 @@
 using System.Globalization;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Expressions;
+using Varia.Ssis.Engine.Tasks;
 
 namespace Varia.Ssis.Engine.DataFlow.Transforms;
 
@@ -83,6 +84,24 @@ public sealed class ConditionalSplitOperator : IPipelineOperator
                     }
 
                     var val = eval.Value.Value;
+                    if (!val.IsNull && !val.DataType.IsBoolean)
+                    {
+                        var decision = ErrorDispositionEngine.Evaluate(
+                            branch.ErrorDisp,
+                            isTruncation: false,
+                            ErrorDispositionEngine.ExpressionEvalErrorCode,
+                            errorColumnLineageId: 0,
+                            context.Component.Name,
+                            $"Conditional Split branch '{branch.Output.Name}' predicate evaluated to non-boolean type '{val.DataType}'.",
+                            hasErrorOutput: errorOut is not null);
+                        if (decision.Action == ErrorRowAction.RedirectToError)
+                        {
+                            redirected = true;
+                            errCode = decision.ErrorCode;
+                            break;
+                        }
+                        continue;
+                    }
                     if (!val.IsNull && val.DataType.IsBoolean && val.RawValue is true)
                     {
                         matched = branch;
@@ -141,7 +160,7 @@ public sealed class ConditionalSplitOperator : IPipelineOperator
             if (output.IsErrorOut) continue;
 
             var isDefaultRaw = PipelineOperatorContext.GetOutputProperty(output, "IsDefaultOut");
-            var isDefault = bool.TryParse(isDefaultRaw, out var d) && d;
+            var isDefault = TaskXmlHelper.ParseBool(isDefaultRaw, false);
             var orderRaw = PipelineOperatorContext.GetOutputProperty(output, "EvaluationOrder");
             var order = int.TryParse(orderRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var o) ? o : idx;
             var expr = PipelineOperatorContext.GetOutputProperty(output, "Expression")

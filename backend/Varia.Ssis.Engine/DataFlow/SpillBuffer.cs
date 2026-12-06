@@ -1,6 +1,9 @@
 using System.Buffers.Binary;
 using System.Data.SqlTypes;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using Varia.Ssis.Core.Expressions;
 
@@ -32,7 +35,7 @@ public sealed class SpillDiskQuota
         while (true)
         {
             var current = Interlocked.Read(ref _usedBytes);
-            if (current + bytes > _maxBytes)
+            if (bytes > _maxBytes - current)
             {
                 throw new SsisEngineException(
                     SsisEngineErrorCodes.SpillQuotaExceeded,
@@ -49,15 +52,16 @@ public sealed class SpillDiskQuota
 /// <summary>
 /// Ephemeral per-run AES-256-GCM encrypted temp-disk spill manager for blocking Data Flow transforms
 /// (<c>Sort</c> and <c>Aggregate</c>). Generates a fresh 256-bit CSPRNG key per run, authenticates every chunk
-/// with unique 96-bit nonces and chunk-header associated data (AAD), opens temp files with
-/// <see cref="FileOptions.DeleteOnClose"/> and <c>0600</c> POSIX permissions / isolated user temp directory,
-/// enforces a hard per-run disk quota, and zeros sensitive key and plaintext buffers via
-/// <see cref="CryptographicOperations.ZeroMemory"/>.
+/// with strictly unique 96-bit nonces (with overflow guards) and chunk-header associated data (AAD), opens temp
+/// files with <see cref="FileOptions.DeleteOnClose"/> and owner-only permissions (<c>0600</c>/unlinked on POSIX;
+/// protected owner-only DACL on Windows), enforces a hard per-run disk quota, and zeros sensitive key and
+/// plaintext buffers via <see cref="CryptographicOperations.ZeroMemory"/> in <c>finally</c>.
 /// </summary>
 public sealed class EncryptedSpillStore : IDisposable
 {
     internal static readonly byte[] ChunkMagic = [(byte)'V', (byte)'S', (byte)'P', (byte)'1'];
     internal const int HeaderLength = 4 + 4 + 4 + 12 + 16; // magic + chunkIndex + plaintextLen + nonce + tag
+    internal const int MaxChunkPlaintextBytes = 64 * 1024 * 1024;
 
     private readonly byte[] _key = new byte[32];
     private readonly byte[] _runNoncePrefix = new byte[4];
@@ -75,14 +79,7 @@ public sealed class EncryptedSpillStore : IDisposable
 
         var parentDir = string.IsNullOrWhiteSpace(rootTempDirectory) ? Path.GetTempPath() : rootTempDirectory;
         _spillDir = Path.Combine(parentDir, "varia-ssis-spill-" + Guid.NewGuid().ToString("N"));
-        if (!OperatingSystem.IsWindows())
-        {
-            Directory.CreateDirectory(_spillDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
-        else
-        {
-            Directory.CreateDirectory(_spillDir);
-        }
+        CreateOwnerOnlyDirectory(_spillDir);
     }
 
     public SpillDiskQuota Quota { get; }
@@ -94,12 +91,64 @@ public sealed class EncryptedSpillStore : IDisposable
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            var partitionId = Interlocked.Increment(ref _nextPartitionId);
+            if (_nextPartitionId >= int.MaxValue - 1)
+            {
+                throw new SsisEngineException(
+                    SsisEngineErrorCodes.SpillQuotaExceeded,
+                    "Encrypted spill partition counter reached maximum safe AES-GCM nonce limit.");
+            }
+            var partitionId = ++_nextPartitionId;
             var filePath = Path.Combine(_spillDir, $"part-{partitionId:D6}.vsp");
             var partition = new EncryptedSpillPartition(this, partitionId, filePath, schema);
             _partitions.Add(partition);
             return partition;
         }
+    }
+
+    internal static void CreateOwnerOnlyDirectory(string directoryPath)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(directoryPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        else
+        {
+            Directory.CreateDirectory(directoryPath);
+            ApplyWindowsOwnerOnlyDirectoryAcl(directoryPath);
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static void ApplyWindowsOwnerOnlyDirectoryAcl(string directoryPath)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        if (identity.User is null) return;
+        var dirInfo = new DirectoryInfo(directoryPath);
+        var security = new DirectorySecurity();
+        security.SetOwner(identity.User);
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.AddAccessRule(new FileSystemAccessRule(
+            identity.User,
+            FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None,
+            AccessControlType.Allow));
+        dirInfo.SetAccessControl(security);
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static void ApplyWindowsOwnerOnlyFileAcl(FileStream stream)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        if (identity.User is null) return;
+        var security = new FileSecurity();
+        security.SetOwner(identity.User);
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.AddAccessRule(new FileSystemAccessRule(
+            identity.User,
+            FileSystemRights.FullControl,
+            AccessControlType.Allow));
+        stream.SetAccessControl(security);
     }
 
     internal void EncryptChunk(
@@ -216,7 +265,8 @@ public sealed class EncryptedSpillStore : IDisposable
 
 /// <summary>
 /// One AES-256-GCM encrypted temp-disk spill partition backed by a <see cref="FileOptions.DeleteOnClose"/> stream.
-/// Supports writing sequential <see cref="PipelineBatch"/> chunks and streaming them back with full GCM verification.
+/// Supports thread-safe sequential <see cref="PipelineBatch"/> chunk writing (auto-splitting batches over 64 MiB)
+/// and streaming decryption with immediate plaintext buffer zeroing.
 /// </summary>
 public sealed class EncryptedSpillPartition : IDisposable
 {
@@ -224,7 +274,9 @@ public sealed class EncryptedSpillPartition : IDisposable
     private readonly int _partitionId;
     private readonly PipelineSchema _schema;
     private readonly FileStream _stream;
+    private readonly object _ioGate = new();
     private int _chunkCount;
+    private long _totalEncryptedBytes;
     private bool _disposed;
 
     internal EncryptedSpillPartition(
@@ -256,22 +308,61 @@ public sealed class EncryptedSpillPartition : IDisposable
             // Immediately unlink on POSIX while keeping the open file descriptor valid until Dispose().
             try { File.Delete(filePath); } catch { }
         }
+        else
+        {
+            // Explicitly lock file DACL to current Windows user owner-only on the open stream handle.
+            try { EncryptedSpillStore.ApplyWindowsOwnerOnlyFileAcl(_stream); } catch { }
+        }
     }
 
     public string FilePath { get; }
-    public int ChunkCount => _chunkCount;
-    public long TotalEncryptedBytes { get; private set; }
+    public int ChunkCount { get { lock (_ioGate) return _chunkCount; } }
+    public long TotalEncryptedBytes { get { lock (_ioGate) return _totalEncryptedBytes; } }
+    internal int MaxChunkPlaintextBytes { get; set; } = EncryptedSpillStore.MaxChunkPlaintextBytes;
 
     public void WriteBatch(PipelineBatch batch)
     {
         ArgumentNullException.ThrowIfNull(batch);
-        ObjectDisposedException.ThrowIf(_disposed, this);
         if (batch.RowCount == 0) return;
+
+        lock (_ioGate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            WriteRowRangeLocked(batch, 0, batch.RowCount);
+        }
+    }
+
+    private void WriteRowRangeLocked(PipelineBatch batch, int startRow, int rowCount)
+    {
+        if (rowCount <= 0) return;
 
         byte[]? plaintext = null;
         try
         {
-            plaintext = SerializeBatch(batch);
+            plaintext = SerializeBatchRange(batch, startRow, rowCount);
+            if (plaintext.Length > MaxChunkPlaintextBytes)
+            {
+                if (rowCount <= 1)
+                {
+                    throw new SsisEngineException(
+                        SsisEngineErrorCodes.SpillQuotaExceeded,
+                        $"Single row plaintext size ({plaintext.Length} bytes) exceeds maximum encrypted spill chunk ceiling ({MaxChunkPlaintextBytes} bytes).");
+                }
+                CryptographicOperations.ZeroMemory(plaintext);
+                plaintext = null;
+                var mid = rowCount / 2;
+                WriteRowRangeLocked(batch, startRow, mid);
+                WriteRowRangeLocked(batch, startRow + mid, rowCount - mid);
+                return;
+            }
+
+            if (_chunkCount >= int.MaxValue - 1)
+            {
+                throw new SsisEngineException(
+                    SsisEngineErrorCodes.SpillQuotaExceeded,
+                    "Encrypted spill chunk counter reached maximum safe AES-GCM nonce limit.");
+            }
+
             var chunkIndex = _chunkCount;
             var frameBytes = EncryptedSpillStore.HeaderLength + plaintext.Length;
             _store.Quota.ReserveOrThrow(frameBytes);
@@ -291,8 +382,8 @@ public sealed class EncryptedSpillPartition : IDisposable
             _stream.Write(frame, 0, frame.Length);
             _stream.Flush(flushToDisk: false);
 
-            _chunkCount++;
-            TotalEncryptedBytes += frame.Length;
+            _chunkCount = checked(_chunkCount + 1);
+            _totalEncryptedBytes += frame.Length;
         }
         finally
         {
@@ -305,36 +396,51 @@ public sealed class EncryptedSpillPartition : IDisposable
 
     public IEnumerable<PipelineBatch> ReadAllBatches()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        _stream.Seek(0, SeekOrigin.Begin);
+        int totalChunks;
+        long nextOffset = 0;
+        lock (_ioGate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            totalChunks = _chunkCount;
+        }
 
         var header = new byte[EncryptedSpillStore.HeaderLength];
-        for (var expectedChunk = 0; expectedChunk < _chunkCount; expectedChunk++)
+        for (var expectedChunk = 0; expectedChunk < totalChunks; expectedChunk++)
         {
-            ReadExact(_stream, header, expectedChunk);
-
-            if (!header.AsSpan(0, 4).SequenceEqual(EncryptedSpillStore.ChunkMagic))
-            {
-                throw new SsisEngineException(
-                    SsisEngineErrorCodes.SpillCorrupted,
-                    $"Encrypted spill chunk {expectedChunk} has invalid header magic.");
-            }
-
-            var storedIndex = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(4, 4));
-            var plainLen = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(8, 4));
-            if (storedIndex != expectedChunk || plainLen < 0 || plainLen > 64 * 1024 * 1024)
-            {
-                throw new SsisEngineException(
-                    SsisEngineErrorCodes.SpillCorrupted,
-                    $"Encrypted spill chunk {expectedChunk} has corrupted framing metadata.");
-            }
-
-            var cipher = new byte[plainLen];
-            ReadExact(_stream, cipher, expectedChunk);
-
-            var plaintext = new byte[plainLen];
+            PipelineBatch decoded;
+            byte[]? plaintext = null;
             try
             {
+                byte[] cipher;
+                int plainLen;
+                lock (_ioGate)
+                {
+                    ObjectDisposedException.ThrowIf(_disposed, this);
+                    _stream.Seek(nextOffset, SeekOrigin.Begin);
+                    ReadExact(_stream, header, expectedChunk);
+
+                    if (!header.AsSpan(0, 4).SequenceEqual(EncryptedSpillStore.ChunkMagic))
+                    {
+                        throw new SsisEngineException(
+                            SsisEngineErrorCodes.SpillCorrupted,
+                            $"Encrypted spill chunk {expectedChunk} has invalid header magic.");
+                    }
+
+                    var storedIndex = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(4, 4));
+                    plainLen = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(8, 4));
+                    if (storedIndex != expectedChunk || plainLen < 0 || plainLen > EncryptedSpillStore.MaxChunkPlaintextBytes)
+                    {
+                        throw new SsisEngineException(
+                            SsisEngineErrorCodes.SpillCorrupted,
+                            $"Encrypted spill chunk {expectedChunk} has corrupted framing metadata.");
+                    }
+
+                    cipher = new byte[plainLen];
+                    ReadExact(_stream, cipher, expectedChunk);
+                    nextOffset = _stream.Position;
+                }
+
+                plaintext = new byte[plainLen];
                 _store.DecryptChunk(
                     _partitionId,
                     expectedChunk,
@@ -344,55 +450,67 @@ public sealed class EncryptedSpillPartition : IDisposable
                     header.AsSpan(24, 16),
                     plaintext);
 
-                yield return DeserializeBatch(_schema, plaintext);
+                // Deserialize completely BEFORE yield return so plaintext is zeroed immediately in finally.
+                decoded = DeserializeBatch(_schema, plaintext);
             }
             finally
             {
-                CryptographicOperations.ZeroMemory(plaintext);
+                if (plaintext is not null)
+                {
+                    CryptographicOperations.ZeroMemory(plaintext);
+                }
             }
+
+            yield return decoded;
         }
     }
 
     internal byte[] ReadRawOnDiskBytesForTest()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        var savedPos = _stream.Position;
-        try
+        lock (_ioGate)
         {
-            _stream.Flush();
-            var bytes = new byte[_stream.Length];
-            _stream.Seek(0, SeekOrigin.Begin);
-            var read = 0;
-            while (read < bytes.Length)
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var savedPos = _stream.Position;
+            try
             {
-                var n = _stream.Read(bytes, read, bytes.Length - read);
-                if (n <= 0) break;
-                read += n;
+                _stream.Flush();
+                var bytes = new byte[_stream.Length];
+                _stream.Seek(0, SeekOrigin.Begin);
+                var read = 0;
+                while (read < bytes.Length)
+                {
+                    var n = _stream.Read(bytes, read, bytes.Length - read);
+                    if (n <= 0) break;
+                    read += n;
+                }
+                return bytes;
             }
-            return bytes;
-        }
-        finally
-        {
-            _stream.Seek(savedPos, SeekOrigin.Begin);
+            finally
+            {
+                _stream.Seek(savedPos, SeekOrigin.Begin);
+            }
         }
     }
 
     internal void TamperByteForTest(long offset)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        var savedPos = _stream.Position;
-        try
+        lock (_ioGate)
         {
-            _stream.Seek(offset, SeekOrigin.Begin);
-            var b = _stream.ReadByte();
-            if (b < 0) throw new ArgumentOutOfRangeException(nameof(offset));
-            _stream.Seek(offset, SeekOrigin.Begin);
-            _stream.WriteByte((byte)(b ^ 0xFF));
-            _stream.Flush();
-        }
-        finally
-        {
-            _stream.Seek(savedPos, SeekOrigin.Begin);
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var savedPos = _stream.Position;
+            try
+            {
+                _stream.Seek(offset, SeekOrigin.Begin);
+                var b = _stream.ReadByte();
+                if (b < 0) throw new ArgumentOutOfRangeException(nameof(offset));
+                _stream.Seek(offset, SeekOrigin.Begin);
+                _stream.WriteByte((byte)(b ^ 0xFF));
+                _stream.Flush();
+            }
+            finally
+            {
+                _stream.Seek(savedPos, SeekOrigin.Begin);
+            }
         }
     }
 
@@ -412,105 +530,125 @@ public sealed class EncryptedSpillPartition : IDisposable
         }
     }
 
-    private static byte[] SerializeBatch(PipelineBatch batch)
+    private static byte[] SerializeBatchRange(PipelineBatch batch, int startRow, int rowCount)
     {
         using var ms = new MemoryStream(Math.Max(256, (int)Math.Min(batch.EstimatedBytes, 1024 * 1024)));
-        using var bw = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true);
-
-        bw.Write(batch.RowCount);
-        bw.Write(batch.Columns.Length);
-
-        for (var c = 0; c < batch.Columns.Length; c++)
+        try
         {
-            var col = batch.Columns[c];
-            var kind = col.Column.DataType.Kind;
-            bw.Write((byte)kind);
+            using var bw = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true);
 
-            for (var r = 0; r < batch.RowCount; r++)
+            bw.Write(rowCount);
+            bw.Write(batch.Columns.Length);
+
+            var endRow = startRow + rowCount;
+            for (var c = 0; c < batch.Columns.Length; c++)
             {
-                if (col.IsNull(r))
+                var col = batch.Columns[c];
+                var kind = col.Column.DataType.Kind;
+                bw.Write((byte)kind);
+
+                for (var r = startRow; r < endRow; r++)
                 {
-                    bw.Write((byte)0);
-                    continue;
-                }
-                bw.Write((byte)1);
-                switch (kind)
-                {
-                    case SsisDataTypeKind.Bool: bw.Write(col.GetBool(r)); break;
-                    case SsisDataTypeKind.I1: bw.Write(col.GetSByte(r)); break;
-                    case SsisDataTypeKind.I2: bw.Write(col.GetInt16(r)); break;
-                    case SsisDataTypeKind.I4: bw.Write(col.GetInt32(r)); break;
-                    case SsisDataTypeKind.I8: bw.Write(col.GetInt64(r)); break;
-                    case SsisDataTypeKind.UI1: bw.Write(col.GetByte(r)); break;
-                    case SsisDataTypeKind.UI2: bw.Write(col.GetUInt16(r)); break;
-                    case SsisDataTypeKind.UI4: bw.Write(col.GetUInt32(r)); break;
-                    case SsisDataTypeKind.UI8: bw.Write(col.GetUInt64(r)); break;
-                    case SsisDataTypeKind.R4: bw.Write(col.GetSingle(r)); break;
-                    case SsisDataTypeKind.R8: bw.Write(col.GetDouble(r)); break;
-                    case SsisDataTypeKind.Cy or SsisDataTypeKind.Decimal or SsisDataTypeKind.Numeric:
+                    if (col.IsNull(r))
                     {
-                        var sd = col.GetSqlDecimal(r);
-                        bw.Write(sd.Precision);
-                        bw.Write(sd.Scale);
-                        bw.Write(sd.IsPositive);
-                        var data = sd.Data;
-                        bw.Write(data[0]);
-                        bw.Write(data[1]);
-                        bw.Write(data[2]);
-                        bw.Write(data[3]);
-                        break;
+                        bw.Write((byte)0);
+                        continue;
                     }
-                    case SsisDataTypeKind.Date or SsisDataTypeKind.DbDate or SsisDataTypeKind.DbTimestamp
-                        or SsisDataTypeKind.DbTimestamp2 or SsisDataTypeKind.FileTime:
-                        bw.Write(col.GetDateTime(r).ToBinary());
-                        break;
-                    case SsisDataTypeKind.DbTimestampOffset:
+                    bw.Write((byte)1);
+                    switch (kind)
                     {
-                        var dto = col.GetDateTimeOffset(r);
-                        bw.Write(dto.Ticks);
-                        bw.Write((short)dto.Offset.TotalMinutes);
-                        break;
-                    }
-                    case SsisDataTypeKind.DbTime or SsisDataTypeKind.DbTime2:
-                        bw.Write(col.GetTimeSpan(r).Ticks);
-                        break;
-                    case SsisDataTypeKind.Guid:
-                        bw.Write(col.GetGuid(r).ToByteArray());
-                        break;
-                    case SsisDataTypeKind.Str or SsisDataTypeKind.Wstr or SsisDataTypeKind.Text or SsisDataTypeKind.NText:
-                    {
-                        var str = col.GetString(r) ?? string.Empty;
-                        var bytes = Encoding.UTF8.GetBytes(str);
-                        bw.Write(bytes.Length);
-                        bw.Write(bytes);
-                        break;
-                    }
-                    case SsisDataTypeKind.Bytes or SsisDataTypeKind.Image:
-                    {
-                        var b = col.GetBytes(r) ?? [];
-                        bw.Write(b.Length);
-                        bw.Write(b);
-                        break;
-                    }
-                    default:
-                    {
-                        var s = col.GetValueAsObject(r)?.ToString() ?? string.Empty;
-                        var bytes = Encoding.UTF8.GetBytes(s);
-                        bw.Write(bytes.Length);
-                        bw.Write(bytes);
-                        break;
+                        case SsisDataTypeKind.Bool: bw.Write(col.GetBool(r)); break;
+                        case SsisDataTypeKind.I1: bw.Write(col.GetSByte(r)); break;
+                        case SsisDataTypeKind.I2: bw.Write(col.GetInt16(r)); break;
+                        case SsisDataTypeKind.I4: bw.Write(col.GetInt32(r)); break;
+                        case SsisDataTypeKind.I8: bw.Write(col.GetInt64(r)); break;
+                        case SsisDataTypeKind.UI1: bw.Write(col.GetByte(r)); break;
+                        case SsisDataTypeKind.UI2: bw.Write(col.GetUInt16(r)); break;
+                        case SsisDataTypeKind.UI4: bw.Write(col.GetUInt32(r)); break;
+                        case SsisDataTypeKind.UI8: bw.Write(col.GetUInt64(r)); break;
+                        case SsisDataTypeKind.R4: bw.Write(col.GetSingle(r)); break;
+                        case SsisDataTypeKind.R8: bw.Write(col.GetDouble(r)); break;
+                        case SsisDataTypeKind.Cy or SsisDataTypeKind.Decimal or SsisDataTypeKind.Numeric:
+                        {
+                            var sd = col.GetSqlDecimal(r);
+                            bw.Write(sd.Precision);
+                            bw.Write(sd.Scale);
+                            bw.Write(sd.IsPositive);
+                            var data = sd.Data;
+                            bw.Write(data[0]);
+                            bw.Write(data[1]);
+                            bw.Write(data[2]);
+                            bw.Write(data[3]);
+                            break;
+                        }
+                        case SsisDataTypeKind.Date or SsisDataTypeKind.DbDate or SsisDataTypeKind.DbTimestamp
+                            or SsisDataTypeKind.DbTimestamp2 or SsisDataTypeKind.FileTime:
+                            bw.Write(col.GetDateTime(r).ToBinary());
+                            break;
+                        case SsisDataTypeKind.DbTimestampOffset:
+                        {
+                            var dto = col.GetDateTimeOffset(r);
+                            bw.Write(dto.Ticks);
+                            bw.Write((short)dto.Offset.TotalMinutes);
+                            break;
+                        }
+                        case SsisDataTypeKind.DbTime or SsisDataTypeKind.DbTime2:
+                            bw.Write(col.GetTimeSpan(r).Ticks);
+                            break;
+                        case SsisDataTypeKind.Guid:
+                            bw.Write(col.GetGuid(r).ToByteArray());
+                            break;
+                        case SsisDataTypeKind.Str or SsisDataTypeKind.Wstr or SsisDataTypeKind.Text or SsisDataTypeKind.NText:
+                        {
+                            var str = col.GetString(r) ?? string.Empty;
+                            var bytes = Encoding.UTF8.GetBytes(str);
+                            try
+                            {
+                                bw.Write(bytes.Length);
+                                bw.Write(bytes);
+                            }
+                            finally
+                            {
+                                CryptographicOperations.ZeroMemory(bytes);
+                            }
+                            break;
+                        }
+                        case SsisDataTypeKind.Bytes or SsisDataTypeKind.Image:
+                        {
+                            var b = col.GetBytes(r) ?? [];
+                            bw.Write(b.Length);
+                            bw.Write(b);
+                            break;
+                        }
+                        default:
+                        {
+                            var s = col.GetValueAsObject(r)?.ToString() ?? string.Empty;
+                            var bytes = Encoding.UTF8.GetBytes(s);
+                            try
+                            {
+                                bw.Write(bytes.Length);
+                                bw.Write(bytes);
+                            }
+                            finally
+                            {
+                                CryptographicOperations.ZeroMemory(bytes);
+                            }
+                            break;
+                        }
                     }
                 }
             }
-        }
 
-        bw.Flush();
-        var result = ms.ToArray();
-        if (ms.TryGetBuffer(out var internalBuf) && internalBuf.Array is not null)
-        {
-            CryptographicOperations.ZeroMemory(internalBuf.Array.AsSpan(internalBuf.Offset, internalBuf.Count));
+            bw.Flush();
+            return ms.ToArray();
         }
-        return result;
+        finally
+        {
+            if (ms.TryGetBuffer(out var internalBuf) && internalBuf.Array is not null)
+            {
+                CryptographicOperations.ZeroMemory(internalBuf.Array.AsSpan(internalBuf.Offset, internalBuf.Count));
+            }
+        }
     }
 
     private static PipelineBatch DeserializeBatch(PipelineSchema schema, byte[] plaintext)
@@ -589,8 +727,8 @@ public sealed class EncryptedSpillPartition : IDisposable
                     {
                         var len = br.ReadInt32();
                         var bytes = br.ReadBytes(len);
-                        col.SetString(r, Encoding.UTF8.GetString(bytes));
-                        CryptographicOperations.ZeroMemory(bytes);
+                        try { col.SetString(r, Encoding.UTF8.GetString(bytes)); }
+                        finally { CryptographicOperations.ZeroMemory(bytes); }
                         break;
                     }
                     case SsisDataTypeKind.Bytes or SsisDataTypeKind.Image:
@@ -603,8 +741,8 @@ public sealed class EncryptedSpillPartition : IDisposable
                     {
                         var len = br.ReadInt32();
                         var bytes = br.ReadBytes(len);
-                        col.SetValueDirect(r, Encoding.UTF8.GetString(bytes));
-                        CryptographicOperations.ZeroMemory(bytes);
+                        try { col.SetValueDirect(r, Encoding.UTF8.GetString(bytes)); }
+                        finally { CryptographicOperations.ZeroMemory(bytes); }
                         break;
                     }
                 }
@@ -617,9 +755,12 @@ public sealed class EncryptedSpillPartition : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        try { _stream.Dispose(); } catch { }
+        lock (_ioGate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            try { _stream.Dispose(); } catch { }
+        }
         try
         {
             if (File.Exists(FilePath))

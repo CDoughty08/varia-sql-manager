@@ -36,6 +36,35 @@ public sealed class PipelineOperatorContext
     public PipelineChannel? GetErrorOutput() =>
         Outputs.FirstOrDefault(o => o.Output.IsErrorOut)?.Channel;
 
+    /// <summary>
+    /// Drains all connected input channels concurrently so upstream producers never block on a bounded
+    /// channel when a transform has no connected outputs and returns early.
+    /// </summary>
+    public async Task DrainAllInputsAsync(CancellationToken cancellationToken)
+    {
+        if (Inputs.Count == 0) return;
+        if (Inputs.Count == 1)
+        {
+            await foreach (var _ in Inputs[0].Channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            {
+            }
+            return;
+        }
+
+        var tasks = new Task[Inputs.Count];
+        for (var i = 0; i < Inputs.Count; i++)
+        {
+            var reader = Inputs[i].Channel.Reader;
+            tasks[i] = Task.Run(async () =>
+            {
+                await foreach (var _ in reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+                {
+                }
+            }, cancellationToken);
+        }
+        await Task.WhenAll(tasks).ConfigureAwait(false);
+    }
+
     public PipelineChannel? FindOutputChannel(DtsxComponentOutput output)
     {
         foreach (var o in Outputs)
@@ -198,23 +227,78 @@ public sealed class PipelineOperatorContext
                 $"Flat File connection '{resolved.Name}' has an empty file path.");
         }
 
-        var baseDir = TaskContext.RuntimeState.Options.BaseDirectory;
-        if (!string.IsNullOrWhiteSpace(baseDir))
+        return ValidateAndResolveEnginePath(
+            raw,
+            TaskContext.RuntimeState.Options.BaseDirectory,
+            TaskContext.RuntimeState.Options.AllowedFileRoots,
+            label: $"Flat File '{resolved.Name}'");
+    }
+
+    internal static string ValidateAndResolveEnginePath(
+        string rawPath,
+        string? baseDirectory,
+        IReadOnlyList<string>? allowedFileRoots,
+        string label)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
         {
-            try
+            throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"{label} path is empty.");
+        }
+
+        var trimmed = rawPath.Trim();
+        for (var i = 0; i < trimmed.Length; i++)
+        {
+            if (char.IsControl(trimmed[i]))
             {
-                return SsisPathGuard.ResolveContainedPath(baseDir, raw);
-            }
-            catch (SsisCoreException ex)
-            {
-                throw new SsisEngineException(
-                    SsisEngineErrorCodes.PathSecurityError,
-                    $"Flat File path '{raw}' violates BaseDirectory containment: {ex.Message}",
-                    ex);
+                throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"{label} path contains illegal control characters.");
             }
         }
 
-        return Path.GetFullPath(raw);
+        // Reject UNC paths (\\server\share or //server/share), Windows device paths (\\?\, \\.\), and NTFS ADS (: after drive).
+        if (trimmed.StartsWith("\\\\", StringComparison.Ordinal)
+            || trimmed.StartsWith("//", StringComparison.Ordinal))
+        {
+            throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"{label} UNC or device path '{trimmed}' is not permitted.");
+        }
+
+        var colonScanStart = trimmed.Length >= 2 && char.IsLetter(trimmed[0]) && trimmed[1] == ':' ? 2 : 0;
+        if (trimmed.IndexOf(':', colonScanStart) >= 0)
+        {
+            throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"{label} path '{trimmed}' contains an illegal ':' (NTFS alternate data stream).");
+        }
+
+        // Collect all configured containment roots (BaseDirectory + AllowedFileRoots)
+        var roots = new List<string>();
+        if (!string.IsNullOrWhiteSpace(baseDirectory)) roots.Add(baseDirectory!);
+        if (allowedFileRoots is not null)
+        {
+            foreach (var r in allowedFileRoots)
+            {
+                if (!string.IsNullOrWhiteSpace(r)) roots.Add(r);
+            }
+        }
+
+        if (roots.Count > 0)
+        {
+            Exception? lastEx = null;
+            foreach (var root in roots)
+            {
+                try
+                {
+                    return SsisPathGuard.ResolveContainedPath(root, trimmed);
+                }
+                catch (SsisCoreException ex)
+                {
+                    lastEx = ex;
+                }
+            }
+            throw new SsisEngineException(
+                SsisEngineErrorCodes.PathSecurityError,
+                $"{label} path '{trimmed}' violates configured root containment.",
+                lastEx);
+        }
+
+        return Path.GetFullPath(trimmed);
     }
 
     public static string ResolveOutputKey(DtsxComponentOutput output) =>

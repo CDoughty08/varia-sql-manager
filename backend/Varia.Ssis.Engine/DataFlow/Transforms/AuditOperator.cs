@@ -11,7 +11,12 @@ public sealed class AuditOperator : IPipelineOperator
     {
         var input = context.GetPrimaryInput();
         var primaryOut = context.GetPrimaryOutput();
-        if (input is null || primaryOut is null) return 0;
+        if (input is null) return 0;
+        if (primaryOut is null)
+        {
+            await context.DrainAllInputsAsync(cancellationToken).ConfigureAwait(false);
+            return 0;
+        }
 
         var outSchema = primaryOut.Schema;
         var baseMap = PipelineBatch.BuildColumnMap(input.Schema, outSchema);
@@ -29,7 +34,7 @@ public sealed class AuditOperator : IPipelineOperator
                 var dstRow = outBatch.AppendRowCopy(inBatch, r, baseMap);
                 for (var i = 0; i < auditBindings.Count; i++)
                 {
-                    outBatch.Columns[auditBindings[i].Ordinal].SetValueDirect(dstRow, auditBindings[i].Value);
+                    outBatch.SetCellValueAndUpdateEstimate(auditBindings[i].Ordinal, dstRow, auditBindings[i].Value);
                 }
                 totalRows++;
             }

@@ -29,7 +29,12 @@ public sealed class CharacterMapOperator : IPipelineOperator
     {
         var input = context.GetPrimaryInput();
         var primaryOut = context.GetPrimaryOutput();
-        if (input is null || primaryOut is null) return 0;
+        if (input is null) return 0;
+        if (primaryOut is null)
+        {
+            await context.DrainAllInputsAsync(cancellationToken).ConfigureAwait(false);
+            return 0;
+        }
 
         var errorOut = context.GetErrorOutput();
         var outSchema = primaryOut.Schema;
@@ -126,7 +131,7 @@ public sealed class CharacterMapOperator : IPipelineOperator
                 var dstRow = outBatch.AppendRowCopy(inBatch, r, baseMap);
                 for (var i = 0; i < specs.Count; i++)
                 {
-                    outBatch.Columns[specs[i].TargetOutputOrdinal].SetValueDirect(dstRow, mappedVals[i]);
+                    outBatch.SetCellValueAndUpdateEstimate(specs[i].TargetOutputOrdinal, dstRow, mappedVals[i]);
                 }
                 totalRows++;
             }

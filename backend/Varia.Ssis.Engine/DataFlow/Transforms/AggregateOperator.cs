@@ -43,11 +43,7 @@ public sealed class AggregateOperator : IPipelineOperator
             var hc = new HashCode();
             for (var i = 0; i < values.Length; i++)
             {
-                var v = values[i];
-                if (v is null) hc.Add(0);
-                else if (v is string s && ignoreCase[i]) hc.Add(s, StringComparer.OrdinalIgnoreCase);
-                else if (v is string s2) hc.Add(s2, StringComparer.Ordinal);
-                else hc.Add(v);
+                hc.Add(PipelineValueComparer.GetCanonicalHashCode(values[i], ignoreCase[i]));
             }
             _hash = hc.ToHashCode();
         }
@@ -86,7 +82,12 @@ public sealed class AggregateOperator : IPipelineOperator
     {
         var input = context.GetPrimaryInput();
         var primaryOut = context.GetPrimaryOutput();
-        if (input is null || primaryOut is null) return 0;
+        if (input is null) return 0;
+        if (primaryOut is null)
+        {
+            await context.DrainAllInputsAsync(cancellationToken).ConfigureAwait(false);
+            return 0;
+        }
 
         var outSchema = primaryOut.Schema;
         var specs = BuildAggSpecs(context, input.Schema, outSchema);
@@ -121,35 +122,38 @@ public sealed class AggregateOperator : IPipelineOperator
                     continue;
                 }
 
-                retainedBatchesForSpill.Add(inBatch);
-                estimatedMem += Math.Max(64, inBatch.EstimatedBytes);
-
-                if (estimatedMem >= memBudget && groupSpecs.Count > 0)
+                if (groupSpecs.Count > 0)
                 {
-                    spilled = true;
-                    groups.Clear();
-                    spillPartitions = new EncryptedSpillPartition[PartitionCount];
-                    spillBuffers = new PipelineBatch[PartitionCount];
-                    for (var p = 0; p < PartitionCount; p++)
-                    {
-                        spillPartitions[p] = context.SpillStore.CreatePartition(input.Schema);
-                        spillBuffers[p] = new PipelineBatch(input.Schema, Math.Min(batchCap, 512));
-                    }
+                    retainedBatchesForSpill.Add(inBatch);
+                    estimatedMem += Math.Max(64, inBatch.EstimatedBytes);
 
-                    foreach (var retained in retainedBatchesForSpill)
+                    if (estimatedMem >= memBudget)
                     {
-                        PartitionBatchToSpill(retained, groupSpecs, ignoreCaseFlags, spillPartitions, spillBuffers, input.Schema);
+                        spilled = true;
+                        groups.Clear();
+                        spillPartitions = new EncryptedSpillPartition[PartitionCount];
+                        spillBuffers = new PipelineBatch[PartitionCount];
+                        for (var p = 0; p < PartitionCount; p++)
+                        {
+                            spillPartitions[p] = context.SpillStore.CreatePartition(input.Schema);
+                            spillBuffers[p] = new PipelineBatch(input.Schema, Math.Min(batchCap, 512));
+                        }
+
+                        foreach (var retained in retainedBatchesForSpill)
+                        {
+                            PartitionBatchToSpill(retained, groupSpecs, ignoreCaseFlags, spillPartitions, spillBuffers, input.Schema);
+                        }
+                        retainedBatchesForSpill.Clear();
+                        continue;
                     }
-                    retainedBatchesForSpill.Clear();
-                    continue;
                 }
 
-                AccumulateBatch(inBatch, groupSpecs, measureSpecs, ignoreCaseFlags, groups);
+                AccumulateBatch(inBatch, groupSpecs, measureSpecs, ignoreCaseFlags, groups, context.Component.Name);
             }
 
             if (!spilled)
             {
-                return await EmitGroupsAsync(groups, groupSpecs, measureSpecs, outSchema, batchCap, primaryOut, cancellationToken).ConfigureAwait(false);
+                return await EmitGroupsAsync(groups, groupSpecs, measureSpecs, outSchema, batchCap, primaryOut, context.Component.Name, cancellationToken).ConfigureAwait(false);
             }
 
             // Flush partial partition spill buffers
@@ -171,12 +175,12 @@ public sealed class AggregateOperator : IPipelineOperator
                 foreach (var pBatch in spillPartitions![p].ReadAllBatches())
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    AccumulateBatch(pBatch, groupSpecs, measureSpecs, ignoreCaseFlags, partGroups);
+                    AccumulateBatch(pBatch, groupSpecs, measureSpecs, ignoreCaseFlags, partGroups, context.Component.Name);
                 }
 
                 foreach (var (key, accs) in partGroups)
                 {
-                    WriteGroupRow(outBatch, key, accs, groupSpecs, measureSpecs);
+                    WriteGroupRow(outBatch, key, accs, groupSpecs, measureSpecs, context.Component.Name);
                     totalEmitted++;
                     if (outBatch.IsFull)
                     {
@@ -229,7 +233,8 @@ public sealed class AggregateOperator : IPipelineOperator
         IReadOnlyList<AggColumnSpec> groupSpecs,
         IReadOnlyList<AggColumnSpec> measureSpecs,
         bool[] ignoreCaseFlags,
-        Dictionary<GroupKey, AggAccumulator[]> groups)
+        Dictionary<GroupKey, AggAccumulator[]> groups,
+        string componentName)
     {
         for (var r = 0; r < batch.RowCount; r++)
         {
@@ -242,7 +247,9 @@ public sealed class AggregateOperator : IPipelineOperator
                     accs[m] = new AggAccumulator
                     {
                         UseDouble = measureSpecs[m].OutputType.IsFloatingPoint,
-                        DistinctSet = measureSpecs[m].Kind == AggregateKind.CountDistinct ? new HashSet<object>() : null,
+                        DistinctSet = measureSpecs[m].Kind == AggregateKind.CountDistinct
+                            ? new HashSet<object>(new PipelineValueEqualityComparer(measureSpecs[m].IgnoreCase))
+                            : null,
                     };
                 }
                 groups[key] = accs;
@@ -286,10 +293,20 @@ public sealed class AggregateOperator : IPipelineOperator
                         }
                         else
                         {
-                            var sd = val is SqlDecimal existingSd
-                                ? existingSd
-                                : new SqlDecimal(Convert.ToDecimal(val, CultureInfo.InvariantCulture));
-                            acc.DecimalSum += sd;
+                            try
+                            {
+                                var sd = val is SqlDecimal existingSd
+                                    ? existingSd
+                                    : new SqlDecimal(Convert.ToDecimal(val, CultureInfo.InvariantCulture));
+                                acc.DecimalSum += sd;
+                            }
+                            catch (Exception ex) when (ex is OverflowException or SqlTypeException)
+                            {
+                                throw new SsisEngineException(
+                                    SsisEngineErrorCodes.DataFlowFailed,
+                                    $"Aggregate '{componentName}' arithmetic overflow while accumulating column ordinal {spec.InputOrdinal}: {ex.Message}",
+                                    ex);
+                            }
                         }
                         break;
 
@@ -335,6 +352,7 @@ public sealed class AggregateOperator : IPipelineOperator
         PipelineSchema outSchema,
         int batchCap,
         PipelineChannel output,
+        string componentName,
         CancellationToken cancellationToken)
     {
         var outBatch = new PipelineBatch(outSchema, batchCap);
@@ -343,7 +361,7 @@ public sealed class AggregateOperator : IPipelineOperator
         foreach (var (key, accs) in groups)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            WriteGroupRow(outBatch, key, accs, groupSpecs, measureSpecs);
+            WriteGroupRow(outBatch, key, accs, groupSpecs, measureSpecs, componentName);
             emitted++;
             if (outBatch.IsFull)
             {
@@ -362,7 +380,8 @@ public sealed class AggregateOperator : IPipelineOperator
         GroupKey key,
         AggAccumulator[] accs,
         IReadOnlyList<AggColumnSpec> groupSpecs,
-        IReadOnlyList<AggColumnSpec> measureSpecs)
+        IReadOnlyList<AggColumnSpec> measureSpecs,
+        string componentName)
     {
         var row = outBatch.AllocateRow();
 
@@ -375,23 +394,40 @@ public sealed class AggregateOperator : IPipelineOperator
         {
             var spec = measureSpecs[m];
             var acc = accs[m];
-            object? result = spec.Kind switch
+            object? result;
+            try
             {
-                AggregateKind.Count or AggregateKind.CountAll => acc.Count,
-                AggregateKind.CountDistinct => (long)(acc.DistinctSet?.Count ?? 0),
-                AggregateKind.Sum => !acc.HasNumeric
-                    ? null
-                    : acc.UseDouble ? acc.DoubleSum : acc.DecimalSum,
-                AggregateKind.Average => acc.Count == 0
-                    ? null
-                    : acc.UseDouble ? acc.DoubleSum / acc.Count : acc.DecimalSum / new SqlDecimal(acc.Count),
-                AggregateKind.Minimum => acc.Min,
-                AggregateKind.Maximum => acc.Max,
-                _ => null,
-            };
+                result = spec.Kind switch
+                {
+                    AggregateKind.Count or AggregateKind.CountAll => acc.Count,
+                    AggregateKind.CountDistinct => (long)(acc.DistinctSet?.Count ?? 0),
+                    AggregateKind.Sum => !acc.HasNumeric
+                        ? null
+                        : acc.UseDouble ? acc.DoubleSum : acc.DecimalSum,
+                    AggregateKind.Average => acc.Count == 0
+                        ? null
+                        : acc.UseDouble ? acc.DoubleSum / acc.Count : acc.DecimalSum / new SqlDecimal(acc.Count),
+                    AggregateKind.Minimum => acc.Min,
+                    AggregateKind.Maximum => acc.Max,
+                    _ => null,
+                };
+            }
+            catch (Exception ex) when (ex is OverflowException or SqlTypeException)
+            {
+                throw new SsisEngineException(
+                    SsisEngineErrorCodes.DataFlowFailed,
+                    $"Aggregate '{componentName}' arithmetic overflow computing '{outBatch.Schema[spec.OutputOrdinal].Name}': {ex.Message}",
+                    ex);
+            }
 
             var conv = PipelineTypeConverter.ConvertValue(result, spec.OutputType);
-            outBatch.Columns[spec.OutputOrdinal].SetValueDirect(row, conv.Succeeded ? conv.Value : result);
+            if (!conv.Succeeded)
+            {
+                throw new SsisEngineException(
+                    SsisEngineErrorCodes.DataFlowFailed,
+                    $"Aggregate '{componentName}' failed converting result for column '{outBatch.Schema[spec.OutputOrdinal].Name}' to {spec.OutputType}: {conv.ErrorMessage ?? "conversion failed"}");
+            }
+            outBatch.Columns[spec.OutputOrdinal].SetValueDirect(row, conv.Value);
         }
 
         outBatch.CommitRowEstimatedBytes(row);

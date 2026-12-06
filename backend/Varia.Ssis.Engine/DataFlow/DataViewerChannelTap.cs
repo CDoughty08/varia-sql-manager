@@ -69,10 +69,9 @@ public sealed class NativeDataViewerSession : IDisposable
     private const int EnvelopeHeadroomBytes = 512;
 
     private readonly object _stateGate = new();
-    private readonly ManualResetEvent _unblockEvent;
-    private readonly ManualResetEvent _detachEvent;
-    private readonly CancellationToken _runCancelToken;
-    private readonly Action<DataViewerEventEnvelope> _emitEvent;
+    private TaskCompletionSource<bool>? _resumeWaiter;
+    private CancellationToken _runCancelToken;
+    private Action<DataViewerEventEnvelope> _emitEvent;
     private readonly Action<byte[]>? _sensitiveBufferZeroHook;
     private readonly DataViewerBudgetTracker _budget;
     private readonly int _maxRows;
@@ -115,8 +114,20 @@ public sealed class NativeDataViewerSession : IDisposable
         _maxBatchWireBytes = Math.Clamp(maxBatchWireBytes, 4 * 1024, MaxBatchWireBytes);
 
         _paused = spec.StartPaused;
-        _unblockEvent = new ManualResetEvent(initialState: !_paused);
-        _detachEvent = new ManualResetEvent(initialState: false);
+    }
+
+    /// <summary>
+    /// Rebinds cancellation token and telemetry sink when a Data Flow Task re-executes inside a
+    /// Control Flow loop (<c>ForLoop</c>/<c>ForEachLoop</c>), preserving <see cref="IterationIndex"/>,
+    /// sampled totals, and pause state across iterations.
+    /// </summary>
+    internal void RebindIteration(CancellationToken runCancelToken, Action<DataViewerEventEnvelope> emitEvent)
+    {
+        lock (_stateGate)
+        {
+            _runCancelToken = runCancelToken;
+            _emitEvent = emitEvent ?? throw new ArgumentNullException(nameof(emitEvent));
+        }
     }
 
     public string RunId { get; }
@@ -145,6 +156,9 @@ public sealed class NativeDataViewerSession : IDisposable
     {
         var emitStatus = false;
         string state;
+        TaskCompletionSource<bool>? waiterToSignal = null;
+        var signalResult = true;
+
         lock (_stateGate)
         {
             if (_disposed || _detached)
@@ -160,7 +174,6 @@ public sealed class NativeDataViewerSession : IDisposable
                     if (_stepPending <= 0)
                     {
                         _stepPending = 0;
-                        _unblockEvent.Reset();
                     }
                     _pausedAnnounced = true;
                     state = "paused";
@@ -172,7 +185,9 @@ public sealed class NativeDataViewerSession : IDisposable
                     _paused = false;
                     _stepPending = 0;
                     _pausedAnnounced = false;
-                    _unblockEvent.Set();
+                    waiterToSignal = _resumeWaiter;
+                    _resumeWaiter = null;
+                    signalResult = true;
                     state = "streaming";
                     emitStatus = true;
                     break;
@@ -183,7 +198,9 @@ public sealed class NativeDataViewerSession : IDisposable
                     _paused = true;
                     _stepPending++;
                     _pausedAnnounced = false;
-                    _unblockEvent.Set();
+                    waiterToSignal = _resumeWaiter;
+                    _resumeWaiter = null;
+                    signalResult = true;
                     state = "stepping";
                     emitStatus = true;
                     break;
@@ -193,8 +210,9 @@ public sealed class NativeDataViewerSession : IDisposable
                     _detached = true;
                     _paused = false;
                     _stepPending = 0;
-                    _detachEvent.Set();
-                    _unblockEvent.Set();
+                    waiterToSignal = _resumeWaiter;
+                    _resumeWaiter = null;
+                    signalResult = false;
                     state = "detached";
                     emitStatus = true;
                     break;
@@ -203,6 +221,8 @@ public sealed class NativeDataViewerSession : IDisposable
                     throw new ArgumentException($"Unknown Data Viewer control action '{action}'.", nameof(action));
             }
         }
+
+        waiterToSignal?.TrySetResult(signalResult);
 
         if (emitStatus)
         {
@@ -216,17 +236,65 @@ public sealed class NativeDataViewerSession : IDisposable
     {
         var iter = Interlocked.Increment(ref _iterationIndex);
         var cappedCols = Math.Min(schema.Count, MaxColumns);
-        Volatile.Write(ref _columnsTruncated, schema.Count > MaxColumns);
-        Volatile.Write(ref _activeColumnCount, cappedCols);
+        var truncated = schema.Count > MaxColumns;
 
-        var colsPayload = new List<object?>(cappedCols);
-        for (var i = 0; i < cappedCols; i++)
+        var colsPayload = BuildColumnsMetaPayload(schema, cappedCols, maxNameChars: 128, maxLineageChars: 512);
+        var ev = BuildViewerMetaEnvelope(iter, colsPayload, truncated);
+        var size = MeasureAndZeroSensitivePayload(ev, sensitive: false);
+
+        if (size > _maxBatchWireBytes)
+        {
+            // First compact long names/lineageIds before dropping columns.
+            colsPayload = BuildColumnsMetaPayload(schema, cappedCols, maxNameChars: 64, maxLineageChars: 128);
+            ev = BuildViewerMetaEnvelope(iter, colsPayload, truncated);
+            size = MeasureAndZeroSensitivePayload(ev, sensitive: false);
+        }
+
+        if (size > _maxBatchWireBytes && cappedCols > 0)
+        {
+            // Binary-search largest column prefix whose execution.viewerMeta stays <= _maxBatchWireBytes.
+            truncated = true;
+            var lo = 0;
+            var hi = cappedCols;
+            var bestCount = 0;
+            while (lo <= hi)
+            {
+                var mid = lo + ((hi - lo) / 2);
+                var candidateCols = BuildColumnsMetaPayload(schema, mid, maxNameChars: 64, maxLineageChars: 128);
+                var candidateEv = BuildViewerMetaEnvelope(iter, candidateCols, columnsTruncated: true);
+                var candidateSize = MeasureAndZeroSensitivePayload(candidateEv, sensitive: false);
+                if (candidateSize <= _maxBatchWireBytes)
+                {
+                    bestCount = mid;
+                    lo = mid + 1;
+                }
+                else
+                {
+                    hi = mid - 1;
+                }
+            }
+
+            cappedCols = bestCount;
+            colsPayload = BuildColumnsMetaPayload(schema, cappedCols, maxNameChars: 64, maxLineageChars: 128);
+            ev = BuildViewerMetaEnvelope(iter, colsPayload, columnsTruncated: true);
+            size = MeasureAndZeroSensitivePayload(ev, sensitive: false);
+        }
+
+        Volatile.Write(ref _columnsTruncated, truncated);
+        Volatile.Write(ref _activeColumnCount, cappedCols);
+        EmitEnvelope(new DataViewerEventEnvelope(ev, Droppable: false, Sensitive: false, SerializedByteSize: size));
+    }
+
+    private static List<object?> BuildColumnsMetaPayload(PipelineSchema schema, int count, int maxNameChars, int maxLineageChars)
+    {
+        var colsPayload = new List<object?>(count);
+        for (var i = 0; i < count; i++)
         {
             var c = schema[i];
             var colMap = new Dictionary<string, object?>(StringComparer.Ordinal)
             {
-                ["name"] = ClampString(c.Name, 128),
-                ["lineageId"] = ClampString(c.LineageId, 512),
+                ["name"] = ClampString(c.Name, maxNameChars),
+                ["lineageId"] = ClampString(c.LineageId, maxLineageChars),
                 ["dataType"] = ClampString(c.DataType.ToSsisString(), 64),
             };
             if (c.DataType.Length.HasValue) colMap["length"] = (long)c.DataType.Length.Value;
@@ -234,8 +302,11 @@ public sealed class NativeDataViewerSession : IDisposable
             if (c.DataType.Scale.HasValue) colMap["scale"] = (long)c.DataType.Scale.Value;
             colsPayload.Add(colMap);
         }
+        return colsPayload;
+    }
 
-        var ev = new Dictionary<string, object?>(StringComparer.Ordinal)
+    private Dictionary<string, object?> BuildViewerMetaEnvelope(int iter, List<object?> colsPayload, bool columnsTruncated) =>
+        new(StringComparer.Ordinal)
         {
             ["type"] = "execution.viewerMeta",
             ["runId"] = RunId,
@@ -246,23 +317,25 @@ public sealed class NativeDataViewerSession : IDisposable
             ["iterationIndex"] = (long)iter,
             ["columns"] = colsPayload,
             ["optimizedOutCount"] = 0L,
-            ["columnsTruncated"] = Volatile.Read(ref _columnsTruncated),
+            ["columnsTruncated"] = columnsTruncated,
             ["paused"] = IsPaused,
         };
 
-        var size = MeasureAndZeroSensitivePayload(ev, sensitive: false);
-        _emitEvent(new DataViewerEventEnvelope(ev, Droppable: false, Sensitive: false, SerializedByteSize: size));
-    }
+    public bool WaitBeforeBuffer() =>
+        WaitBeforeBufferAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult();
 
-    public bool WaitBeforeBuffer()
+    public async ValueTask<bool> WaitBeforeBufferAsync(CancellationToken cancellationToken = default)
     {
-        WaitHandle[]? handles = null;
         while (true)
         {
             var shouldAnnouncePause = false;
+            Task<bool> waitTask;
+            CancellationToken runCt;
+
             lock (_stateGate)
             {
-                if (_detached || _disposed || _runCancelToken.IsCancellationRequested)
+                runCt = _runCancelToken;
+                if (_detached || _disposed || runCt.IsCancellationRequested || cancellationToken.IsCancellationRequested)
                 {
                     return false;
                 }
@@ -275,10 +348,6 @@ public sealed class NativeDataViewerSession : IDisposable
                 if (_stepPending > 0)
                 {
                     _stepPending--;
-                    if (_stepPending == 0 && _paused)
-                    {
-                        _unblockEvent.Reset();
-                    }
                     return true;
                 }
 
@@ -288,7 +357,8 @@ public sealed class NativeDataViewerSession : IDisposable
                     shouldAnnouncePause = true;
                 }
 
-                handles ??= [_unblockEvent, _detachEvent, _runCancelToken.WaitHandle];
+                _resumeWaiter ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                waitTask = _resumeWaiter.Task;
             }
 
             if (shouldAnnouncePause)
@@ -298,23 +368,40 @@ public sealed class NativeDataViewerSession : IDisposable
 
             try
             {
-                var signaled = WaitHandle.WaitAny(handles);
-                if (signaled != 0)
+                bool resumed;
+                if (!cancellationToken.CanBeCanceled)
+                {
+                    resumed = await waitTask.WaitAsync(runCt).ConfigureAwait(false);
+                }
+                else if (!runCt.CanBeCanceled)
+                {
+                    resumed = await waitTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(runCt, cancellationToken);
+                    resumed = await waitTask.WaitAsync(linked.Token).ConfigureAwait(false);
+                }
+
+                if (!resumed)
                 {
                     return false;
                 }
             }
-            catch (ObjectDisposedException)
+            catch (OperationCanceledException)
             {
                 return false;
             }
         }
     }
 
-    public void OnBatch(PipelineBatch batch)
+    public void OnBatch(PipelineBatch batch) =>
+        OnBatchAsync(batch, CancellationToken.None).AsTask().GetAwaiter().GetResult();
+
+    public async ValueTask OnBatchAsync(PipelineBatch batch, CancellationToken cancellationToken = default)
     {
-        if (IsDetached || _runCancelToken.IsCancellationRequested) return;
-        if (!WaitBeforeBuffer()) return;
+        if (IsDetached || IsRunCancelled(cancellationToken)) return;
+        if (!await WaitBeforeBufferAsync(cancellationToken).ConfigureAwait(false)) return;
 
         var bufIdx = Interlocked.Increment(ref _bufferIndex);
         var iter = Math.Max(1, Volatile.Read(ref _iterationIndex));
@@ -353,13 +440,13 @@ public sealed class NativeDataViewerSession : IDisposable
         }
 
         var colCount = Math.Min(MaxColumns, _activeColumnCount > 0 ? _activeColumnCount : batch.Columns.Length);
-        var currentBatch = new List<List<object?>>();
+        var currentBatch = new List<(long RowIndex, List<object?> Cells)>();
         var currentBatchEstimatedBytes = EnvelopeHeadroomBytes;
         var emittedEndOfRowset = false;
 
         for (var r = 0; r < incomingCount; r++)
         {
-            if (IsDetached || _runCancelToken.IsCancellationRequested) break;
+            if (IsDetached || IsRunCancelled(cancellationToken)) break;
 
             var sampledSoFar = Interlocked.Read(ref _rowsSampled);
             if (sampledSoFar >= _maxRows)
@@ -405,9 +492,9 @@ public sealed class NativeDataViewerSession : IDisposable
                     currentBatch = [];
                     currentBatchEstimatedBytes = EnvelopeHeadroomBytes;
                 }
-                Interlocked.Increment(ref _rowsSampled);
+                var wideRowIdx = Interlocked.Increment(ref _rowsSampled) - 1;
                 var isWideEnd = batch.EndOfRowset && r == incomingCount - 1;
-                EmitWideRowChunks(sanitized, iter, bufIdx, endOfRowset: isWideEnd);
+                EmitWideRowChunks(sanitized, wideRowIdx, iter, bufIdx, endOfRowset: isWideEnd);
                 if (isWideEnd) emittedEndOfRowset = true;
                 continue;
             }
@@ -419,9 +506,9 @@ public sealed class NativeDataViewerSession : IDisposable
                 currentBatchEstimatedBytes = EnvelopeHeadroomBytes;
             }
 
-            currentBatch.Add(sanitized);
+            var rowIdx = Interlocked.Increment(ref _rowsSampled) - 1;
+            currentBatch.Add((rowIdx, sanitized));
             currentBatchEstimatedBytes += (int)rowUtf8Bytes;
-            Interlocked.Increment(ref _rowsSampled);
         }
 
         if (currentBatch.Count > 0 || (batch.EndOfRowset && !emittedEndOfRowset))
@@ -441,6 +528,20 @@ public sealed class NativeDataViewerSession : IDisposable
         EmitStatus("completed");
     }
 
+    private bool IsRunCancelled(CancellationToken ct)
+    {
+        CancellationToken runCt;
+        lock (_stateGate) runCt = _runCancelToken;
+        return runCt.IsCancellationRequested || ct.IsCancellationRequested;
+    }
+
+    private void EmitEnvelope(DataViewerEventEnvelope env)
+    {
+        Action<DataViewerEventEnvelope> sink;
+        lock (_stateGate) sink = _emitEvent;
+        sink(env);
+    }
+
     private bool ComputePostBufferPausedState()
     {
         lock (_stateGate)
@@ -454,11 +555,10 @@ public sealed class NativeDataViewerSession : IDisposable
         }
     }
 
-    private void EmitWideRowChunks(List<object?> fullRow, int iter, int bufIdx, bool endOfRowset)
+    private void EmitWideRowChunks(List<object?> fullRow, long rowIndex, int iter, int bufIdx, bool endOfRowset)
     {
         var totalCols = fullRow.Count;
         var colStart = 0;
-        var rowIndex = Interlocked.Read(ref _rowsSampled) - 1;
 
         while (colStart < totalCols)
         {
@@ -480,20 +580,52 @@ public sealed class NativeDataViewerSession : IDisposable
                 for (var i = 0; i < take; i++) slice.Add(fullRow[colStart + i]);
 
                 var isFinal = colStart + take >= totalCols;
-                var payload = BuildBatchEnvelope(Array.Empty<object?>(), iter, bufIdx, isFinal && endOfRowset);
-                payload["wideRow"] = new Dictionary<string, object?>(StringComparer.Ordinal)
-                {
-                    ["rowIndex"] = rowIndex,
-                    ["colOffset"] = (long)colStart,
-                    ["totalCols"] = (long)totalCols,
-                    ["cells"] = slice,
-                    ["done"] = isFinal,
-                };
-
+                var payload = BuildWideRowPayload(slice, rowIndex, colStart, totalCols, isFinal, iter, bufIdx, isFinal && endOfRowset);
                 var measured = MeasureAndZeroSensitivePayload(payload, sensitive: true);
-                if (measured <= _maxBatchWireBytes || take == 1)
+
+                if (measured <= _maxBatchWireBytes)
                 {
-                    _emitEvent(new DataViewerEventEnvelope(payload, Droppable: false, Sensitive: true, SerializedByteSize: measured));
+                    EmitEnvelope(new DataViewerEventEnvelope(payload, Droppable: false, Sensitive: true, SerializedByteSize: measured));
+                    colStart += take;
+                    break;
+                }
+
+                if (take == 1)
+                {
+                    // Single cell exceeded wire budget (e.g., dense JSON escaping or tiny wire cap):
+                    // binary-search largest string prefix that fits strictly within _maxBatchWireBytes.
+                    if (slice[0] is string oversizeStr && oversizeStr.Length > 0)
+                    {
+                        var lo = 0;
+                        var hi = oversizeStr.Length;
+                        var bestLen = 0;
+                        while (lo <= hi)
+                        {
+                            var mid = lo + ((hi - lo) / 2);
+                            var candSlice = new List<object?>(1) { oversizeStr[..mid] };
+                            var candPayload = BuildWideRowPayload(candSlice, rowIndex, colStart, totalCols, isFinal, iter, bufIdx, isFinal && endOfRowset);
+                            var candSize = MeasureAndZeroSensitivePayload(candPayload, sensitive: true);
+                            if (candSize <= _maxBatchWireBytes)
+                            {
+                                bestLen = mid;
+                                lo = mid + 1;
+                            }
+                            else
+                            {
+                                hi = mid - 1;
+                            }
+                        }
+
+                        if (bestLen < oversizeStr.Length)
+                        {
+                            Interlocked.Increment(ref _truncatedCells);
+                        }
+                        slice[0] = oversizeStr[..bestLen];
+                        payload = BuildWideRowPayload(slice, rowIndex, colStart, totalCols, isFinal, iter, bufIdx, isFinal && endOfRowset);
+                        measured = MeasureAndZeroSensitivePayload(payload, sensitive: true);
+                    }
+
+                    EmitEnvelope(new DataViewerEventEnvelope(payload, Droppable: false, Sensitive: true, SerializedByteSize: measured));
                     colStart += take;
                     break;
                 }
@@ -503,7 +635,29 @@ public sealed class NativeDataViewerSession : IDisposable
         }
     }
 
-    private void EmitBatchChunk(IReadOnlyList<List<object?>> rows, int iter, int bufIdx, bool endOfRowset)
+    private Dictionary<string, object?> BuildWideRowPayload(
+        List<object?> slice,
+        long rowIndex,
+        int colStart,
+        int totalCols,
+        bool isFinal,
+        int iter,
+        int bufIdx,
+        bool endOfRowset)
+    {
+        var payload = BuildBatchEnvelope(Array.Empty<object?>(), iter, bufIdx, endOfRowset);
+        payload["wideRow"] = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["rowIndex"] = rowIndex,
+            ["colOffset"] = (long)colStart,
+            ["totalCols"] = (long)totalCols,
+            ["cells"] = slice,
+            ["done"] = isFinal,
+        };
+        return payload;
+    }
+
+    private void EmitBatchChunk(IReadOnlyList<(long RowIndex, List<object?> Cells)> rows, int iter, int bufIdx, bool endOfRowset)
     {
         if (rows.Count == 0)
         {
@@ -511,7 +665,7 @@ public sealed class NativeDataViewerSession : IDisposable
             var size = MeasureAndZeroSensitivePayload(emptyPayload, sensitive: true);
             if (size <= _maxBatchWireBytes)
             {
-                _emitEvent(new DataViewerEventEnvelope(emptyPayload, Droppable: true, Sensitive: true, SerializedByteSize: size));
+                EmitEnvelope(new DataViewerEventEnvelope(emptyPayload, Droppable: true, Sensitive: true, SerializedByteSize: size));
             }
             return;
         }
@@ -522,7 +676,7 @@ public sealed class NativeDataViewerSession : IDisposable
         {
             var take = Math.Min(count, rows.Count - start);
             var slice = new List<object?>(take);
-            for (var i = 0; i < take; i++) slice.Add(rows[start + i]);
+            for (var i = 0; i < take; i++) slice.Add(rows[start + i].Cells);
 
             var isLast = start + take >= rows.Count;
             var payload = BuildBatchEnvelope(slice, iter, bufIdx, endOfRowset && isLast);
@@ -531,11 +685,11 @@ public sealed class NativeDataViewerSession : IDisposable
             {
                 if (measured > _maxBatchWireBytes && take == 1)
                 {
-                    EmitWideRowChunks(rows[start], iter, bufIdx, endOfRowset && isLast);
+                    EmitWideRowChunks(rows[start].Cells, rows[start].RowIndex, iter, bufIdx, endOfRowset && isLast);
                 }
                 else
                 {
-                    _emitEvent(new DataViewerEventEnvelope(payload, Droppable: true, Sensitive: true, SerializedByteSize: measured));
+                    EmitEnvelope(new DataViewerEventEnvelope(payload, Droppable: true, Sensitive: true, SerializedByteSize: measured));
                 }
                 start += take;
                 count = rows.Count - start;
@@ -582,7 +736,7 @@ public sealed class NativeDataViewerSession : IDisposable
             ["rowsSampled"] = Interlocked.Read(ref _rowsSampled),
         };
         var size = MeasureAndZeroSensitivePayload(ev, sensitive: false);
-        _emitEvent(new DataViewerEventEnvelope(ev, Droppable: false, Sensitive: false, SerializedByteSize: size));
+        EmitEnvelope(new DataViewerEventEnvelope(ev, Droppable: false, Sensitive: false, SerializedByteSize: size));
     }
 
     private int MeasureAndZeroSensitivePayload(Dictionary<string, object?> payload, bool sensitive)
@@ -639,6 +793,7 @@ public sealed class NativeDataViewerSession : IDisposable
 
     public void Dispose()
     {
+        TaskCompletionSource<bool>? waiterToSignal;
         lock (_stateGate)
         {
             if (_disposed) return;
@@ -646,11 +801,10 @@ public sealed class NativeDataViewerSession : IDisposable
             _detached = true;
             _paused = false;
             _stepPending = 0;
-            try { _detachEvent.Set(); } catch { }
-            try { _unblockEvent.Set(); } catch { }
+            waiterToSignal = _resumeWaiter;
+            _resumeWaiter = null;
         }
-        try { _unblockEvent.Dispose(); } catch { }
-        try { _detachEvent.Dispose(); } catch { }
+        waiterToSignal?.TrySetResult(false);
     }
 }
 
@@ -670,6 +824,9 @@ public sealed class DataViewerChannelTap
 
     public void TapBatch(PipelineBatch batch) => Session.OnBatch(batch);
 
+    public ValueTask TapBatchAsync(PipelineBatch batch, CancellationToken cancellationToken) =>
+        Session.OnBatchAsync(batch, cancellationToken);
+
     public void Complete() => Session.OnPostExecute();
 }
 
@@ -688,6 +845,28 @@ public sealed class NativeDataViewerController : IDisposable
     }
 
     public DataViewerBudgetTracker Budget => _budget;
+
+    public NativeDataViewerSession GetOrRegister(
+        string runId,
+        DataViewerTapSpec spec,
+        CancellationToken runCancelToken,
+        Action<DataViewerEventEnvelope> emitEvent,
+        int maxRows = NativeDataViewerSession.MaxRowsPerViewer,
+        int maxBatchWireBytes = NativeDataViewerSession.MaxBatchWireBytes,
+        Action<byte[]>? sensitiveBufferZeroHook = null)
+    {
+        if (_sessions.TryGetValue(spec.ViewerId, out var existing))
+        {
+            if (!existing.IsDetached)
+            {
+                existing.RebindIteration(runCancelToken, emitEvent);
+                return existing;
+            }
+            _sessions.TryRemove(new KeyValuePair<string, NativeDataViewerSession>(spec.ViewerId, existing));
+        }
+
+        return Register(runId, spec, runCancelToken, emitEvent, maxRows, maxBatchWireBytes, sensitiveBufferZeroHook);
+    }
 
     public NativeDataViewerSession Register(
         string runId,

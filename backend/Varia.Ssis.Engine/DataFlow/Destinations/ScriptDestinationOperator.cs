@@ -16,38 +16,44 @@ public sealed class ScriptDestinationOperator : IPipelineOperator
         var input = context.GetPrimaryInput();
         if (input is null) return 0;
 
-        var (assemblyPath, tempDir, roVars, rwVars) = ScriptComponentHostHelper.ResolveAssemblyAndBindings(context);
-        var variableBag = ScriptComponentHostHelper.BuildVariableBag(context, roVars, rwVars);
+        string? tempDir = null;
         var eventSink = new BufferedSsisEventSink();
-        var connections = context.TaskContext.RuntimeState.Connections.BuildScriptDescriptors(
-            expr => context.TaskContext.RuntimeState.EvaluateStringExpression(expr, context.TaskContext.Scope));
-
-        var inputScriptSchema = input.Schema.ToScriptColumnSchemas();
-        var compCtx = new SsisComponentContext(
-            context.Component.Name,
-            variableBag,
-            eventSink,
-            inputColumns: inputScriptSchema,
-            outputColumns: [],
-            connections: connections,
-            batchSize: context.ComputeBatchCapacity(input.Schema),
-            cancellationToken: cancellationToken);
-
-        var batches = new List<PipelineBatch>();
-        await foreach (var batch in input.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
-        {
-            if (batch.RowCount > 0) batches.Add(batch);
-        }
-
+        SsisVariableBag? variableBag = null;
         try
         {
+            var batches = new List<PipelineBatch>();
+            await foreach (var batch in input.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (batch.RowCount > 0) batches.Add(batch);
+            }
+
+            var (assemblyPath, stagedDir, roVars, rwVars) = ScriptComponentHostHelper.ResolveAssemblyAndBindings(context);
+            tempDir = stagedDir;
+            variableBag = ScriptComponentHostHelper.BuildVariableBag(context, roVars, rwVars);
+            var connections = context.TaskContext.RuntimeState.Connections.BuildScriptDescriptors(
+                expr => context.TaskContext.RuntimeState.EvaluateStringExpression(expr, context.TaskContext.Scope));
+
+            var inputScriptSchema = input.Schema.ToScriptColumnSchemas();
+            var compCtx = new SsisComponentContext(
+                context.Component.Name,
+                variableBag,
+                eventSink,
+                inputColumns: inputScriptSchema,
+                outputColumns: [],
+                connections: connections,
+                batchSize: context.ComputeBatchCapacity(input.Schema),
+                cancellationToken: cancellationToken);
+
             var consumed = ExecuteInCollectibleAlc(assemblyPath, context.Component.Name, inputScriptSchema, batches, compCtx);
             ScriptComponentHostHelper.FlushEventsAndSyncVariables(context, eventSink, variableBag, succeeded: true);
             return consumed;
         }
         catch
         {
-            ScriptComponentHostHelper.FlushEventsAndSyncVariables(context, eventSink, variableBag, succeeded: false);
+            if (variableBag is not null)
+            {
+                ScriptComponentHostHelper.FlushEventsAndSyncVariables(context, eventSink, variableBag, succeeded: false);
+            }
             throw;
         }
         finally

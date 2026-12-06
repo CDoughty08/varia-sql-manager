@@ -84,11 +84,23 @@ public sealed class FlatFileDestinationOperator : IPipelineOperator
         var sb = new StringBuilder();
         for (var i = 0; i < mappings.Count; i++)
         {
-            var colName = i < spec.Columns.Count ? spec.Columns[i].Name : mappings[i].DestinationColumn;
+            var colSpec = i < spec.Columns.Count ? spec.Columns[i] : null;
+            var colName = colSpec is not null ? colSpec.Name : mappings[i].DestinationColumn;
+            var isLast = i == mappings.Count - 1;
             if (spec.Format == FlatFileFormatKind.Delimited)
             {
-                if (i > 0) sb.Append(spec.ColumnDelimiter);
-                sb.Append(ApplyQualifier(colName, spec.TextQualifier, forceQualify: false, spec.ColumnDelimiter, spec.RowDelimiter));
+                if (i > 0)
+                {
+                    var prevDelim = (i - 1 < spec.Columns.Count && !string.IsNullOrEmpty(spec.Columns[i - 1].ColumnDelimiter))
+                        ? spec.Columns[i - 1].ColumnDelimiter
+                        : spec.ColumnDelimiter;
+                    sb.Append(prevDelim);
+                }
+                var effectiveDelim = (!isLast && colSpec is not null && !string.IsNullOrEmpty(colSpec.ColumnDelimiter))
+                    ? colSpec.ColumnDelimiter
+                    : spec.ColumnDelimiter;
+                var qualify = colSpec?.TextQualified ?? !string.IsNullOrEmpty(spec.TextQualifier);
+                sb.Append(ApplyQualifier(colName, qualify ? spec.TextQualifier : string.Empty, forceQualify: false, effectiveDelim, spec.RowDelimiter));
             }
             else if (spec.Format == FlatFileFormatKind.FixedWidth || (spec.Format == FlatFileFormatKind.RaggedRight && i < mappings.Count - 1))
             {
@@ -122,12 +134,19 @@ public sealed class FlatFileDestinationOperator : IPipelineOperator
 
             if (spec.Format == FlatFileFormatKind.Delimited)
             {
-                if (i > 0) sb.Append(colSpec is not null && !string.IsNullOrEmpty(spec.Columns[i - 1].ColumnDelimiter)
-                    ? spec.Columns[i - 1].ColumnDelimiter
-                    : spec.ColumnDelimiter);
+                if (i > 0)
+                {
+                    var prevDelim = (i - 1 < spec.Columns.Count && !string.IsNullOrEmpty(spec.Columns[i - 1].ColumnDelimiter))
+                        ? spec.Columns[i - 1].ColumnDelimiter
+                        : spec.ColumnDelimiter;
+                    sb.Append(prevDelim);
+                }
 
+                var effectiveDelim = (!isLast && colSpec is not null && !string.IsNullOrEmpty(colSpec.ColumnDelimiter))
+                    ? colSpec.ColumnDelimiter
+                    : spec.ColumnDelimiter;
                 var qualify = colSpec?.TextQualified ?? !string.IsNullOrEmpty(spec.TextQualifier);
-                sb.Append(ApplyQualifier(formatted, qualify ? spec.TextQualifier : string.Empty, forceQualify: false, spec.ColumnDelimiter, spec.RowDelimiter));
+                sb.Append(ApplyQualifier(formatted, qualify ? spec.TextQualifier : string.Empty, forceQualify: false, effectiveDelim, spec.RowDelimiter));
             }
             else if (spec.Format == FlatFileFormatKind.FixedWidth || (spec.Format == FlatFileFormatKind.RaggedRight && !isLast))
             {
@@ -167,7 +186,7 @@ public sealed class FlatFileDestinationOperator : IPipelineOperator
         null => string.Empty,
         string s => s,
         bool b => b ? "True" : "False",
-        DateTime dt => dt.Millisecond == 0
+        DateTime dt => dt.Ticks % TimeSpan.TicksPerSecond == 0
             ? dt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
             : dt.ToString("yyyy-MM-dd HH:mm:ss.fffffff", CultureInfo.InvariantCulture),
         DateTimeOffset dto => dto.ToString("yyyy-MM-dd HH:mm:ss.fffffff zzz", CultureInfo.InvariantCulture),

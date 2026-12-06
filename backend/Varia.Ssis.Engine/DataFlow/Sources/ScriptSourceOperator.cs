@@ -17,27 +17,30 @@ public sealed class ScriptSourceOperator : IPipelineOperator
         var primaryOut = context.GetPrimaryOutput();
         if (primaryOut is null) return 0;
 
-        var (assemblyPath, tempDir, roVars, rwVars) = ScriptComponentHostHelper.ResolveAssemblyAndBindings(context);
-        var variableBag = ScriptComponentHostHelper.BuildVariableBag(context, roVars, rwVars);
+        string? tempDir = null;
         var eventSink = new BufferedSsisEventSink();
-        var connections = context.TaskContext.RuntimeState.Connections.BuildScriptDescriptors(
-            expr => context.TaskContext.RuntimeState.EvaluateStringExpression(expr, context.TaskContext.Scope));
-
-        var outSchema = primaryOut.Schema;
-        var outScriptSchema = outSchema.ToScriptColumnSchemas();
-        var batchSize = context.ComputeBatchCapacity(outSchema);
-        var compCtx = new SsisComponentContext(
-            context.Component.Name,
-            variableBag,
-            eventSink,
-            inputColumns: [],
-            outputColumns: outScriptSchema,
-            connections: connections,
-            batchSize: batchSize,
-            cancellationToken: cancellationToken);
-
+        SsisVariableBag? variableBag = null;
         try
         {
+            var (assemblyPath, stagedDir, roVars, rwVars) = ScriptComponentHostHelper.ResolveAssemblyAndBindings(context);
+            tempDir = stagedDir;
+            variableBag = ScriptComponentHostHelper.BuildVariableBag(context, roVars, rwVars);
+            var connections = context.TaskContext.RuntimeState.Connections.BuildScriptDescriptors(
+                expr => context.TaskContext.RuntimeState.EvaluateStringExpression(expr, context.TaskContext.Scope));
+
+            var outSchema = primaryOut.Schema;
+            var outScriptSchema = outSchema.ToScriptColumnSchemas();
+            var batchSize = context.ComputeBatchCapacity(outSchema);
+            var compCtx = new SsisComponentContext(
+                context.Component.Name,
+                variableBag,
+                eventSink,
+                inputColumns: [],
+                outputColumns: outScriptSchema,
+                connections: connections,
+                batchSize: batchSize,
+                cancellationToken: cancellationToken);
+
             var (rowsEmitted, batches) = ExecuteInCollectibleAlc(assemblyPath, context.Component.Name, outSchema, outScriptSchema, compCtx);
 
             ScriptComponentHostHelper.FlushEventsAndSyncVariables(context, eventSink, variableBag, succeeded: true);
@@ -59,7 +62,10 @@ public sealed class ScriptSourceOperator : IPipelineOperator
         }
         catch
         {
-            ScriptComponentHostHelper.FlushEventsAndSyncVariables(context, eventSink, variableBag, succeeded: false);
+            if (variableBag is not null)
+            {
+                ScriptComponentHostHelper.FlushEventsAndSyncVariables(context, eventSink, variableBag, succeeded: false);
+            }
             throw;
         }
         finally

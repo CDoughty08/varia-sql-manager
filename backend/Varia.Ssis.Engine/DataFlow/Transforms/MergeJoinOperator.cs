@@ -16,7 +16,11 @@ public sealed class MergeJoinOperator : IPipelineOperator
     public async Task<long> ExecuteAsync(PipelineOperatorContext context, CancellationToken cancellationToken)
     {
         var primaryOut = context.GetPrimaryOutput();
-        if (primaryOut is null || context.Inputs.Count < 2) return 0;
+        if (primaryOut is null || context.Inputs.Count < 2)
+        {
+            await context.DrainAllInputsAsync(cancellationToken).ConfigureAwait(false);
+            return 0;
+        }
 
         var leftIn = context.Inputs[0];
         var rightIn = context.Inputs[1];
@@ -37,6 +41,8 @@ public sealed class MergeJoinOperator : IPipelineOperator
             numKeys = 1;
         }
         numKeys = Math.Min(numKeys, Math.Min(leftKeys.Count, rightKeys.Count));
+        var leftKeySlice = leftKeys.Take(numKeys).ToList();
+        var rightKeySlice = rightKeys.Take(numKeys).ToList();
 
         var bindings = BuildOutputBindings(context, leftIn.Channel.Schema, rightIn.Channel.Schema, outSchema);
 
@@ -84,29 +90,32 @@ public sealed class MergeJoinOperator : IPipelineOperator
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var leftHasNull = !treatNullsAsEqual && HasNullKey(leftCursor.Batch!, leftCursor.Row, leftKeys, numKeys);
-            var rightHasNull = !treatNullsAsEqual && HasNullKey(rightCursor.Batch!, rightCursor.Row, rightKeys, numKeys);
+            var leftHasNull = !treatNullsAsEqual && HasNullKey(leftCursor.Batch!, leftCursor.Row, leftKeySlice, numKeys);
+            var rightHasNull = !treatNullsAsEqual && HasNullKey(rightCursor.Batch!, rightCursor.Row, rightKeySlice, numKeys);
 
-            if (leftHasNull)
+            var cmp = MergeOperator.CompareCursors(leftCursor, leftKeySlice, rightCursor, rightKeySlice, numKeys);
+            if (leftHasNull || rightHasNull)
             {
-                if (joinType is JoinLeftOuter or JoinFullOuter)
+                // Preserve sorted order even on multi-key partial NULLs (e.g., (1, NULL) vs (0, 5)) while never joining NULL keys.
+                if (cmp <= 0)
                 {
-                    await EmitCombinedAsync(leftCursor.Batch, leftCursor.Row, null, -1).ConfigureAwait(false);
+                    if (joinType is JoinLeftOuter or JoinFullOuter)
+                    {
+                        await EmitCombinedAsync(leftCursor.Batch, leftCursor.Row, null, -1).ConfigureAwait(false);
+                    }
+                    hasLeft = await leftCursor.MoveNextAsync(cancellationToken).ConfigureAwait(false);
                 }
-                hasLeft = await leftCursor.MoveNextAsync(cancellationToken).ConfigureAwait(false);
+                else
+                {
+                    if (joinType == JoinFullOuter)
+                    {
+                        await EmitCombinedAsync(null, -1, rightCursor.Batch, rightCursor.Row).ConfigureAwait(false);
+                    }
+                    hasRight = await rightCursor.MoveNextAsync(cancellationToken).ConfigureAwait(false);
+                }
                 continue;
             }
-            if (rightHasNull)
-            {
-                if (joinType == JoinFullOuter)
-                {
-                    await EmitCombinedAsync(null, -1, rightCursor.Batch, rightCursor.Row).ConfigureAwait(false);
-                }
-                hasRight = await rightCursor.MoveNextAsync(cancellationToken).ConfigureAwait(false);
-                continue;
-            }
 
-            var cmp = MergeOperator.CompareCursors(leftCursor, leftKeys, rightCursor, rightKeys, numKeys);
             if (cmp < 0)
             {
                 if (joinType is JoinLeftOuter or JoinFullOuter)
@@ -131,7 +140,7 @@ public sealed class MergeJoinOperator : IPipelineOperator
                 anchorLeft.AppendRowCopy(leftCursor.Batch!, leftCursor.Row);
 
                 var leftRows = new List<PipelineBatch>();
-                while (hasLeft && PipelineValueComparer.CompareRowsByKeys(anchorLeft, 0, leftCursor.Batch!, leftCursor.Row, leftKeys.Take(numKeys).ToList()) == 0)
+                while (hasLeft && PipelineValueComparer.CompareRowsByKeys(anchorLeft, 0, leftCursor.Batch!, leftCursor.Row, leftKeySlice) == 0)
                 {
                     if (leftGroup.IsFull)
                     {
@@ -148,7 +157,7 @@ public sealed class MergeJoinOperator : IPipelineOperator
                 anchorRight.AppendRowCopy(rightCursor.Batch!, rightCursor.Row);
 
                 var rightRows = new List<PipelineBatch>();
-                while (hasRight && PipelineValueComparer.CompareRowsByKeys(anchorRight, 0, rightCursor.Batch!, rightCursor.Row, rightKeys.Take(numKeys).ToList()) == 0)
+                while (hasRight && PipelineValueComparer.CompareRowsByKeys(anchorRight, 0, rightCursor.Batch!, rightCursor.Row, rightKeySlice) == 0)
                 {
                     if (rightGroup.IsFull)
                     {

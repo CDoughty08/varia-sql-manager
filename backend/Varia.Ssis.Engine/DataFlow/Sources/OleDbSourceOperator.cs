@@ -1,5 +1,6 @@
 using System.Data;
 using System.Data.Common;
+using Microsoft.Data.SqlClient;
 using Varia.Ssis.Core;
 using Varia.Ssis.Engine.Tasks;
 
@@ -8,7 +9,8 @@ namespace Varia.Ssis.Engine.DataFlow.Sources;
 /// <summary>
 /// Shared relational <see cref="DbDataReader"/> streaming engine used by OLE DB, ADO.NET, and ODBC Sources.
 /// Streams rows into typed columnar <see cref="PipelineBatch"/>es with full column-level error/truncation
-/// disposition handling (<c>RD_FailComponent</c>, <c>RD_IgnoreFailure</c>, <c>RD_RedirectRow</c>).
+/// disposition handling (<c>RD_FailComponent</c>, <c>RD_IgnoreFailure</c>, <c>RD_RedirectRow</c>) and
+/// full 29-38 digit <see cref="System.Data.SqlTypes.SqlDecimal"/> extraction on <see cref="SqlDataReader"/>.
 /// </summary>
 internal static class DbSourceStreamer
 {
@@ -35,25 +37,46 @@ internal static class DbSourceStreamer
 
         // Map each output column to its reader ordinal (preferring ExternalMetadataColumn name, then column name, then ordinal).
         var readerOrdinals = ResolveReaderOrdinals(reader, context.Component, outSchema);
+        var sqlReader = reader as SqlDataReader;
 
         var batch = new PipelineBatch(outSchema, batchCapacity);
         PipelineBatch? errorBatch = errorOut is not null ? new PipelineBatch(errSchema, Math.Min(batchCapacity, 2_048)) : null;
         long totalRows = 0;
 
+        var rawValues = new object?[outSchema.Count];
+        var rowValues = new object?[outSchema.Count];
+
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+            // Read every mapped column ONCE per row (preserving full 38-digit SqlDecimal on SqlDataReader)
+            // and cache rawValues for both normal conversion and error-output redirect without re-reading reader.
+            for (var c = 0; c < outSchema.Count; c++)
+            {
+                var rOrd = readerOrdinals[c];
+                if (rOrd < 0 || reader.IsDBNull(rOrd))
+                {
+                    rawValues[c] = null;
+                }
+                else if (sqlReader is not null && outSchema[c].DataType.IsDecimalLike && reader.GetFieldType(rOrd) == typeof(decimal))
+                {
+                    rawValues[c] = sqlReader.GetSqlDecimal(rOrd);
+                }
+                else
+                {
+                    rawValues[c] = reader.GetValue(rOrd);
+                }
+            }
+
             var redirected = false;
             var errCode = 0;
             var errColLineage = 0;
-            var rowValues = new object?[outSchema.Count];
 
             for (var c = 0; c < outSchema.Count; c++)
             {
                 var col = outSchema[c];
-                var rOrd = readerOrdinals[c];
-                object? raw = rOrd >= 0 && !reader.IsDBNull(rOrd) ? reader.GetValue(rOrd) : null;
+                var raw = rawValues[c];
 
                 var conv = PipelineTypeConverter.ConvertValue(raw, col.DataType);
                 if (!conv.Succeeded)
@@ -105,8 +128,7 @@ internal static class DbSourceStreamer
                 var errRow = errorBatch.AllocateRow();
                 for (var c = 0; c < outSchema.Count && c < errorBatch.Columns.Length; c++)
                 {
-                    var rOrd = readerOrdinals[c];
-                    var raw = rOrd >= 0 && !reader.IsDBNull(rOrd) ? reader.GetValue(rOrd) : null;
+                    var raw = rawValues[c];
                     if (raw is null) errorBatch.Columns[c].SetNull(errRow);
                     else
                     {
@@ -228,13 +250,8 @@ internal static class DbSourceStreamer
         return ordinals;
     }
 
-    public static string QuoteTableIdentifier(string tableName)
-    {
-        var trimmed = tableName.Trim();
-        if (trimmed.StartsWith('[') || trimmed.StartsWith('"')) return trimmed;
-        var parts = trimmed.Split('.', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        return string.Join(".", parts.Select(p => "[" + p.Replace("]", "]]", StringComparison.Ordinal) + "]"));
-    }
+    public static string QuoteTableIdentifier(string tableName, bool useDoubleQuotes = false) =>
+        SqlIdentifierQuoter.QuoteMultipartTable(tableName, useDoubleQuotes);
 }
 
 /// <summary>
@@ -260,7 +277,7 @@ public sealed class OleDbSourceOperator : IPipelineOperator
             cmd.CommandText = rewritten.RewrittenSql;
             BindParameterMappings(cmd, context, rewritten.ParameterNames);
 
-            await using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.SequentialAccess, cancellationToken).ConfigureAwait(false);
+            await using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.Default, cancellationToken).ConfigureAwait(false);
             return await DbSourceStreamer.StreamReaderAsync(reader, context, cancellationToken).ConfigureAwait(false);
         }
         finally

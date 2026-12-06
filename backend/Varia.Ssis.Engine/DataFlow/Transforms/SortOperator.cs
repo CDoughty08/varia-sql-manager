@@ -13,7 +13,12 @@ public sealed class SortOperator : IPipelineOperator
     {
         var input = context.GetPrimaryInput();
         var primaryOut = context.GetPrimaryOutput();
-        if (input is null || primaryOut is null) return 0;
+        if (input is null) return 0;
+        if (primaryOut is null)
+        {
+            await context.DrainAllInputsAsync(cancellationToken).ConfigureAwait(false);
+            return 0;
+        }
 
         var outSchema = primaryOut.Schema;
         var inToOutMap = PipelineBatch.BuildColumnMap(input.Schema, outSchema);
@@ -327,10 +332,24 @@ public sealed class SortOperator : IPipelineOperator
                 var flagsStr = PipelineOperatorContext.GetColumnProperty(ic, "NewComparisonFlags");
                 int.TryParse(flagsStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out var flags);
 
-                if (outSchema.TryResolveOrdinal(ic.LineageId, ic.CachedName ?? ic.Name, out var outOrd))
+                var normalizedLineage = DataConversionOperator.UnwrapLineageSyntax(ic.LineageId ?? string.Empty);
+                var outOrd = -1;
+                if (!string.IsNullOrWhiteSpace(normalizedLineage))
                 {
-                    raw.Add((Math.Abs(pos), new SortKeySpec(outOrd, Descending: pos < 0, IgnoreCase: (flags & 1) != 0)));
+                    for (var i = 0; i < outSchema.Count; i++)
+                    {
+                        if (string.Equals(outSchema[i].SourceColumnLineageId, normalizedLineage, StringComparison.OrdinalIgnoreCase))
+                        {
+                            outOrd = i;
+                            break;
+                        }
+                    }
                 }
+                if (outOrd < 0 && !outSchema.TryResolveOrdinal(ic.LineageId, ic.CachedName ?? ic.Name, out outOrd))
+                {
+                    continue;
+                }
+                raw.Add((Math.Abs(pos), new SortKeySpec(outOrd, Descending: pos < 0, IgnoreCase: (flags & 1) != 0)));
             }
         }
 

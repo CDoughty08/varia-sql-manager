@@ -22,7 +22,12 @@ public sealed class DerivedColumnOperator : IPipelineOperator
     {
         var input = context.GetPrimaryInput();
         var primaryOut = context.GetPrimaryOutput();
-        if (input is null || primaryOut is null) return 0;
+        if (input is null) return 0;
+        if (primaryOut is null)
+        {
+            await context.DrainAllInputsAsync(cancellationToken).ConfigureAwait(false);
+            return 0;
+        }
 
         var errorOut = context.GetErrorOutput();
         var outSchema = primaryOut.Schema;
@@ -138,7 +143,7 @@ public sealed class DerivedColumnOperator : IPipelineOperator
                 var dstRow = outBatch.AppendRowCopy(inBatch, r, baseMap);
                 for (var i = 0; i < rules.Count; i++)
                 {
-                    outBatch.Columns[rules[i].TargetOutputOrdinal].SetValueDirect(dstRow, computed[i]);
+                    outBatch.SetCellValueAndUpdateEstimate(rules[i].TargetOutputOrdinal, dstRow, computed[i]);
                 }
                 totalRows++;
             }

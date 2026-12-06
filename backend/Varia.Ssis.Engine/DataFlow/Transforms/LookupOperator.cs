@@ -1,5 +1,7 @@
 using System.Data;
 using System.Data.Common;
+using Microsoft.Data.SqlClient;
+using Varia.Ssis.Engine.DataFlow.Destinations;
 using Varia.Ssis.Engine.Tasks;
 
 namespace Varia.Ssis.Engine.DataFlow.Transforms;
@@ -37,10 +39,7 @@ public sealed class LookupOperator : IPipelineOperator
             var hc = new HashCode();
             for (var i = 0; i < values.Length; i++)
             {
-                var v = values[i];
-                if (v is null) hc.Add(0);
-                else if (v is string s) hc.Add(s, StringComparer.Ordinal);
-                else hc.Add(v);
+                hc.Add(PipelineValueComparer.GetCanonicalHashCode(values[i], ignoreCase: false));
             }
             _hash = hc.ToHashCode();
         }
@@ -178,7 +177,7 @@ public sealed class LookupOperator : IPipelineOperator
                                 if (refRow.TryGetValue(cc.ReferenceColumnName, out var rv))
                                 {
                                     var conv = PipelineTypeConverter.ConvertValue(rv, matchSchema[cc.OutputOrdinal].DataType);
-                                    matchBatch.Columns[cc.OutputOrdinal].SetValueDirect(dstRow, conv.Succeeded ? conv.Value : rv);
+                                    matchBatch.SetCellValueAndUpdateEstimate(cc.OutputOrdinal, dstRow, conv.Succeeded ? conv.Value : rv);
                                 }
                             }
                             if (matchBatch.IsFull)
@@ -270,27 +269,21 @@ public sealed class LookupOperator : IPipelineOperator
         var map = new Dictionary<OrdinalKey, Dictionary<string, object?>>();
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = sqlCommand;
-        await using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.SequentialAccess, ct).ConfigureAwait(false);
-
-        var keyOrdinals = new int[joinKeys.Count];
-        for (var k = 0; k < joinKeys.Count; k++)
-        {
-            keyOrdinals[k] = FindReaderOrdinal(reader, joinKeys[k].ReferenceColumnName);
-        }
+        await using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.Default, ct).ConfigureAwait(false);
 
         while (await reader.ReadAsync(ct).ConfigureAwait(false))
         {
             var row = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
             for (var i = 0; i < reader.FieldCount; i++)
             {
-                row[reader.GetName(i)] = reader.IsDBNull(i) ? null : reader.GetValue(i);
+                row[reader.GetName(i)] = ReadReaderValue(reader, i);
             }
 
             var keyVals = new object?[joinKeys.Count];
             for (var k = 0; k < joinKeys.Count; k++)
             {
-                var ord = keyOrdinals[k];
-                keyVals[k] = ord >= 0 && !reader.IsDBNull(ord) ? reader.GetValue(ord) : null;
+                row.TryGetValue(joinKeys[k].ReferenceColumnName, out var kv);
+                keyVals[k] = kv;
             }
 
             map.TryAdd(new OrdinalKey(keyVals), row);
@@ -320,7 +313,7 @@ public sealed class LookupOperator : IPipelineOperator
         {
             var p = cmd.CreateParameter();
             p.ParameterName = rewritten.ParameterNames[i];
-            p.Value = keyVals[i] ?? DBNull.Value;
+            OleDbDestinationOperator.BindParameterValue(p, keyVals[i]);
             cmd.Parameters.Add(p);
         }
 
@@ -333,25 +326,26 @@ public sealed class LookupOperator : IPipelineOperator
         var row = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < reader.FieldCount; i++)
         {
-            row[reader.GetName(i)] = reader.IsDBNull(i) ? null : reader.GetValue(i);
+            row[reader.GetName(i)] = ReadReaderValue(reader, i);
         }
         return row;
+    }
+
+    private static object? ReadReaderValue(DbDataReader reader, int ordinal)
+    {
+        if (reader.IsDBNull(ordinal)) return null;
+        if (reader is SqlDataReader sqlReader && reader.GetFieldType(ordinal) == typeof(decimal))
+        {
+            return sqlReader.GetSqlDecimal(ordinal);
+        }
+        return reader.GetValue(ordinal);
     }
 
     private static string BuildParamLookupSql(string baseSql, IReadOnlyList<JoinKeyBinding> joinKeys)
     {
         var cleanBase = baseSql.Trim().TrimEnd(';').TrimEnd();
-        var whereClauses = joinKeys.Select(k => $"[refTable].[{k.ReferenceColumnName.Replace("]", "]]", StringComparison.Ordinal)}] = ?");
+        var whereClauses = joinKeys.Select(k => $"[refTable].{SqlIdentifierQuoter.QuoteColumn(k.ReferenceColumnName, useDoubleQuotes: false)} = ?");
         return $"SELECT * FROM ({cleanBase}) AS [refTable] WHERE {string.Join(" AND ", whereClauses)}";
-    }
-
-    private static int FindReaderOrdinal(DbDataReader reader, string colName)
-    {
-        for (var i = 0; i < reader.FieldCount; i++)
-        {
-            if (reader.GetName(i).Equals(colName, StringComparison.OrdinalIgnoreCase)) return i;
-        }
-        return -1;
     }
 
     private static List<JoinKeyBinding> ExtractJoinKeys(PipelineOperatorContext context, PipelineSchema inputSchema)

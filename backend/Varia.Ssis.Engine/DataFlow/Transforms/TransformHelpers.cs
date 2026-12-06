@@ -118,15 +118,51 @@ internal static class PipelineValueComparer
             return cmp.CompareTo(right);
         }
 
-        // Cross-numeric fallback
+        // Cross-numeric fallback: if either operand is float/double, compare in IEEE-754 double space
+        // so large doubles (|d| > 1e38) or NaN/Infinity never overflow SqlDecimal.
         if (IsNumericObject(left) && IsNumericObject(right))
         {
+            if (left is float or double || right is float or double)
+            {
+                return ConvertToDoubleCanonical(left).CompareTo(ConvertToDoubleCanonical(right));
+            }
+
             var dl = ToSqlDecimalSafe(left);
             var dr = ToSqlDecimalSafe(right);
             return dl.CompareTo(dr);
         }
 
         return StringComparer.Ordinal.Compare(left.ToString(), right.ToString());
+    }
+
+    /// <summary>
+    /// Computes a canonical hash code consistent with <see cref="CompareNonNullValues"/> across
+    /// numeric types (<c>int</c>, <c>long</c>, <c>decimal</c>, <c>SqlDecimal</c>, <c>float</c>, <c>double</c>),
+    /// <c>byte[]</c> sequences, and case-sensitive/insensitive strings.
+    /// </summary>
+    public static int GetCanonicalHashCode(object? value, bool ignoreCase = false)
+    {
+        if (value is null) return 0;
+        if (value is string s)
+        {
+            return ignoreCase
+                ? StringComparer.OrdinalIgnoreCase.GetHashCode(s)
+                : StringComparer.Ordinal.GetHashCode(s);
+        }
+        if (value is byte[] bytes)
+        {
+            var hc = new HashCode();
+            hc.Add(bytes.Length);
+            hc.AddBytes(bytes);
+            return hc.ToHashCode();
+        }
+        if (IsNumericObject(value))
+        {
+            var d = ConvertToDoubleCanonical(value);
+            if (d == 0.0) d = 0.0; // normalize -0.0 to +0.0
+            return d.GetHashCode();
+        }
+        return value.GetHashCode();
     }
 
     public static int CompareRowsByKeys(PipelineBatch leftBatch, int leftRow, PipelineBatch rightBatch, int rightRow, IReadOnlyList<SortKeySpec> keys)
@@ -143,6 +179,15 @@ internal static class PipelineValueComparer
     private static bool IsNumericObject(object v) =>
         v is sbyte or byte or short or ushort or int or uint or long or ulong or float or double or decimal or SqlDecimal;
 
+    private static double ConvertToDoubleCanonical(object v) => v switch
+    {
+        double d => d,
+        float f => f,
+        SqlDecimal sd => sd.ToDouble(),
+        decimal m => (double)m,
+        _ => Convert.ToDouble(v, System.Globalization.CultureInfo.InvariantCulture),
+    };
+
     private static SqlDecimal ToSqlDecimalSafe(object v) => v switch
     {
         SqlDecimal sd => sd,
@@ -153,4 +198,23 @@ internal static class PipelineValueComparer
         float fl => new SqlDecimal(fl),
         _ => new SqlDecimal(Convert.ToDecimal(v, System.Globalization.CultureInfo.InvariantCulture)),
     };
+}
+
+internal sealed class PipelineValueEqualityComparer : IEqualityComparer<object>
+{
+    private readonly bool _ignoreCase;
+
+    public PipelineValueEqualityComparer(bool ignoreCase = false)
+    {
+        _ignoreCase = ignoreCase;
+    }
+
+    public new bool Equals(object? x, object? y)
+    {
+        if (ReferenceEquals(x, y)) return true;
+        if (x is null || y is null) return false;
+        return PipelineValueComparer.CompareNonNullValues(x, y, _ignoreCase) == 0;
+    }
+
+    public int GetHashCode(object obj) => PipelineValueComparer.GetCanonicalHashCode(obj, _ignoreCase);
 }

@@ -92,8 +92,14 @@ public sealed class PipelineExecutor
         // 2. Resolve paths and verify DAG acyclicity via Kahn's topological sort
         var resolvedPaths = new List<(DtsxPipelinePath Path, ComponentNode SrcNode, DtsxComponentOutput SrcOut, ComponentNode DstNode, DtsxComponentInput DstIn)>();
         var inDegree = new int[nodes.Count];
+        var originalInDegree = new int[nodes.Count];
         var outgoingEdges = new List<int>[nodes.Count];
-        for (var i = 0; i < nodes.Count; i++) outgoingEdges[i] = [];
+        var incomingEdges = new List<int>[nodes.Count];
+        for (var i = 0; i < nodes.Count; i++)
+        {
+            outgoingEdges[i] = [];
+            incomingEdges[i] = [];
+        }
 
         foreach (var path in pipeline.Paths)
         {
@@ -103,10 +109,13 @@ public sealed class PipelineExecutor
 
             resolvedPaths.Add((path, src.Node, src.Output, dst.Node, dst.Input));
             outgoingEdges[src.Node.Index].Add(dst.Node.Index);
+            incomingEdges[dst.Node.Index].Add(src.Node.Index);
             inDegree[dst.Node.Index]++;
+            originalInDegree[dst.Node.Index]++;
         }
 
         var topoOrder = ComputeTopologicalOrder(nodes, inDegree, outgoingEdges);
+        var (reachableFromFanOut, canReachFanIn) = ComputeDiamondMembership(nodes.Count, outgoingEdges, incomingEdges, originalInDegree);
 
         // 3. Propagate effective output schemas in topological order
         var incomingByInput = new Dictionary<DtsxComponentInput, List<(ComponentNode SrcNode, DtsxComponentOutput SrcOut)>>();
@@ -151,7 +160,7 @@ public sealed class PipelineExecutor
                     var rp = resolvedPaths[pIdx];
                     if (MatchesPathSpec(spec, rp.Path))
                     {
-                        var session = viewerController.Register(
+                        var session = viewerController.GetOrRegister(
                             runId,
                             spec,
                             pipelineCts.Token,
@@ -180,6 +189,10 @@ public sealed class PipelineExecutor
                     : path.Name;
 
                 tapsByPathIndex.TryGetValue(pIdx, out var taps);
+                // Decouple diamond reconvergence branches and multi-input fan-in channels so
+                // Multicast/ConditionalSplit -> multi-branch -> Merge/MergeJoin/UnionAll never deadlocks!
+                var decoupleForDiamond = originalInDegree[dstNode.Index] > 1
+                    || (reachableFromFanOut[srcNode.Index] && canReachFanIn[dstNode.Index]);
                 var channel = new PipelineChannel(
                     pathId: pathId,
                     pathName: string.IsNullOrWhiteSpace(path.Name) ? $"{srcNode.Component.Name} -> {dstNode.Component.Name}" : path.Name,
@@ -187,7 +200,8 @@ public sealed class PipelineExecutor
                     destComponentName: dstNode.Component.Name,
                     schema: schema,
                     telemetry: telemetry,
-                    taps: taps);
+                    taps: taps,
+                    unbounded: decoupleForDiamond);
 
                 srcNode.ConnectedOutputs.Add(new ConnectedOutput(srcOut, channel));
                 dstNode.ConnectedInputs.Add(new ConnectedInput(dstIn, channel));
@@ -313,15 +327,70 @@ public sealed class PipelineExecutor
         }
         finally
         {
-            foreach (var session in activeViewerSessions)
-            {
-                try { session.Dispose(); } catch { }
-            }
             if (ownsViewerController)
             {
+                foreach (var session in activeViewerSessions)
+                {
+                    try { session.Dispose(); } catch { }
+                }
                 viewerController.Dispose();
             }
         }
+    }
+
+    private static (bool[] ReachableFromFanOut, bool[] CanReachFanIn) ComputeDiamondMembership(
+        int nodeCount,
+        List<int>[] outgoing,
+        List<int>[] incoming,
+        int[] inDegree)
+    {
+        var fromFanOut = new bool[nodeCount];
+        var toFanIn = new bool[nodeCount];
+
+        var q = new Queue<int>();
+        for (var i = 0; i < nodeCount; i++)
+        {
+            if (outgoing[i].Count > 1)
+            {
+                fromFanOut[i] = true;
+                q.Enqueue(i);
+            }
+        }
+        while (q.Count > 0)
+        {
+            var cur = q.Dequeue();
+            foreach (var next in outgoing[cur])
+            {
+                if (!fromFanOut[next])
+                {
+                    fromFanOut[next] = true;
+                    q.Enqueue(next);
+                }
+            }
+        }
+
+        for (var i = 0; i < nodeCount; i++)
+        {
+            if (inDegree[i] > 1)
+            {
+                toFanIn[i] = true;
+                q.Enqueue(i);
+            }
+        }
+        while (q.Count > 0)
+        {
+            var cur = q.Dequeue();
+            foreach (var prev in incoming[cur])
+            {
+                if (!toFanIn[prev])
+                {
+                    toFanIn[prev] = true;
+                    q.Enqueue(prev);
+                }
+            }
+        }
+
+        return (fromFanOut, toFanIn);
     }
 
     private static List<ComponentNode> ComputeTopologicalOrder(
@@ -420,8 +489,9 @@ public sealed class PipelineExecutor
                     var added = PipelineSchema.FromOutputColumns(output.OutputColumns, lineageSeedStart: 5000);
                     foreach (var addCol in added.Columns)
                     {
-                        if (!primaryInSchema.TryGetOrdinalByLineageId(addCol.LineageId, out _)
-                            && !primaryInSchema.TryGetOrdinalByName(addCol.Name, out _))
+                        // Deduplicate by LineageId only so transforms adding a column with the same name
+                        // but a distinct LineageId (e.g., Data Conversion / Copy Column / Derived Column) are preserved.
+                        if (!primaryInSchema.TryGetOrdinalByLineageId(addCol.LineageId, out _))
                         {
                             cols.Add(addCol with { Index = cols.Count });
                         }

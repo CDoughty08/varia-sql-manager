@@ -51,7 +51,7 @@ public sealed class OleDbCommandOperator : IPipelineOperator
                 var ord = i < paramInputOrdinals.Count ? paramInputOrdinals[i] : -1;
                 if (ord >= 0 && ord < input.Schema.Count)
                 {
-                    p.DbType = PipelineTypeConverter.ToDbType(input.Schema[ord].DataType);
+                    Destinations.OleDbDestinationOperator.ConfigureParameterType(p, input.Schema[ord].DataType);
                 }
                 cmd.Parameters.Add(p);
                 parameters[i] = p;
@@ -83,12 +83,7 @@ public sealed class OleDbCommandOperator : IPipelineOperator
                         }
                         else
                         {
-                            var val = inBatch.Columns[ord].GetValueAsObject(r);
-                            if (val is SqlDecimal sd)
-                            {
-                                try { val = (decimal)sd; } catch (OverflowException) { val = sd; }
-                            }
-                            parameters[pIdx].Value = val ?? DBNull.Value;
+                            Destinations.OleDbDestinationOperator.BindParameterValue(parameters[pIdx], inBatch.Columns[ord].GetValueAsObject(r));
                         }
                     }
 

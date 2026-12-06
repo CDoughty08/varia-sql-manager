@@ -24,7 +24,7 @@ public sealed class OdbcSourceOperator : IPipelineOperator
             }
             else
             {
-                sql = $"SELECT * FROM {table}";
+                sql = $"SELECT * FROM {SqlIdentifierQuoter.QuoteMultipartTable(table, useDoubleQuotes: true)}";
             }
         }
         else
@@ -40,7 +40,7 @@ public sealed class OdbcSourceOperator : IPipelineOperator
             if (commandTimeout > 0) cmd.CommandTimeout = commandTimeout;
             cmd.CommandText = sql;
 
-            await using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.SequentialAccess, cancellationToken).ConfigureAwait(false);
+            await using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.Default, cancellationToken).ConfigureAwait(false);
             return await DbSourceStreamer.StreamReaderAsync(reader, context, cancellationToken).ConfigureAwait(false);
         }
         finally

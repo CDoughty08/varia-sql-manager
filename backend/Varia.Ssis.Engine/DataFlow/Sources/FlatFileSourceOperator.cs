@@ -1,11 +1,12 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace Varia.Ssis.Engine.DataFlow.Sources;
 
 /// <summary>
-/// Cross-platform Flat File Source operator supporting delimited, fixed-width, and ragged-right formats,
-/// text qualifiers with doubled-quote escaping, legacy code pages (Windows-1252, UTF-8, Shift-JIS, etc.
-/// via <see cref="Varia.Ssis.Core.Expressions.SsisCodePages"/>, failing closed on unknown code pages),
+/// Cross-platform streaming Flat File Source operator supporting delimited, fixed-width, and ragged-right formats,
+/// per-column delimiters &amp; text qualifiers with doubled-quote escaping, legacy code pages (Windows-1252, UTF-8,
+/// Shift-JIS, etc. via <see cref="Varia.Ssis.Core.Expressions.SsisCodePages"/>, failing closed on unknown code pages),
 /// header row skipping, retain-nulls, and column-level error/truncation redirect.
 /// </summary>
 public sealed class FlatFileSourceOperator : IPipelineOperator
@@ -31,20 +32,22 @@ public sealed class FlatFileSourceOperator : IPipelineOperator
                 $"Flat File Source '{context.Component.Name}' input file was not found: '{Path.GetFileName(filePath)}'.");
         }
 
-        var content = await File.ReadAllTextAsync(filePath, spec.Encoding, cancellationToken).ConfigureAwait(false);
-        var records = ParseRecords(content, spec);
-
         var startIdx = spec.HeaderRowsToSkip + (spec.ColumnNamesInFirstDataRow ? 1 : 0);
         var batchCapacity = context.ComputeBatchCapacity(outSchema);
         var batch = new PipelineBatch(outSchema, batchCapacity);
         PipelineBatch? errorBatch = errorOut is not null ? new PipelineBatch(errSchema, Math.Min(batchCapacity, 2_048)) : null;
 
         long totalRows = 0;
+        long rIdx = -1;
 
-        for (var rIdx = startIdx; rIdx < records.Count; rIdx++)
+        await using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 65_536, useAsync: true);
+        using var reader = new StreamReader(fs, spec.Encoding, detectEncodingFromByteOrderMarks: true);
+
+        await foreach (var rawFields in StreamRecordsAsync(reader, spec, cancellationToken).ConfigureAwait(false))
         {
+            rIdx++;
+            if (rIdx < startIdx) continue;
             cancellationToken.ThrowIfCancellationRequested();
-            var rawFields = records[rIdx];
 
             var redirected = false;
             var errCode = 0;
@@ -115,9 +118,21 @@ public sealed class FlatFileSourceOperator : IPipelineOperator
                 {
                     errorBatch.Columns[rawColIdx].SetValueDirect(errRow, rawLine);
                 }
-                else if (errorBatch.Columns.Length > 0 && !errorBatch.Schema[0].IsErrorMetaColumn)
+                else if (errorBatch.Columns.Length > 0
+                    && !errorBatch.Schema[0].IsErrorMetaColumn
+                    && errorBatch.Schema[0].DataType.IsString)
                 {
                     errorBatch.Columns[0].SetValueDirect(errRow, rawLine);
+                }
+                else
+                {
+                    // Safe fallback when error output schema mirrors typed non-string columns: convert each field safely without throwing.
+                    for (var ec = 0; ec < errorBatch.Schema.Count && ec < rawFields.Length; ec++)
+                    {
+                        if (errorBatch.Schema[ec].IsErrorMetaColumn) continue;
+                        var convField = PipelineTypeConverter.ConvertValue(rawFields[ec], errorBatch.Schema[ec].DataType);
+                        errorBatch.Columns[ec].SetValueDirect(errRow, convField.Succeeded ? convField.Value : null);
+                    }
                 }
 
                 if (errorBatch.Schema.TryGetOrdinalByName("ErrorCode", out var ecIdx))
@@ -171,28 +186,47 @@ public sealed class FlatFileSourceOperator : IPipelineOperator
     internal static List<string[]> ParseRecords(string content, FlatFileFormatSpec spec)
     {
         if (string.IsNullOrEmpty(content)) return [];
-
-        return spec.Format switch
+        using var sr = new StringReader(content);
+        var list = new List<string[]>();
+        var asyncEnum = StreamRecordsAsync(sr, spec, CancellationToken.None);
+        var enumerator = asyncEnum.GetAsyncEnumerator();
+        try
         {
-            FlatFileFormatKind.FixedWidth => ParseFixedWidth(content, spec),
-            FlatFileFormatKind.RaggedRight => ParseRaggedRight(content, spec),
-            _ => ParseDelimited(content, spec),
-        };
+            while (enumerator.MoveNextAsync().AsTask().GetAwaiter().GetResult())
+            {
+                list.Add(enumerator.Current);
+            }
+        }
+        finally
+        {
+            enumerator.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        }
+        return list;
     }
 
-    private static List<string[]> ParseFixedWidth(string content, FlatFileFormatSpec spec)
-    {
-        var results = new List<string[]>();
-        var totalWidth = spec.Columns.Sum(c => Math.Max(0, c.MaximumWidth));
-        if (totalWidth <= 0) return results;
-
-        var pos = 0;
-        while (pos < content.Length)
+    private static IAsyncEnumerable<string[]> StreamRecordsAsync(TextReader reader, FlatFileFormatSpec spec, CancellationToken ct) =>
+        spec.Format switch
         {
-            // Support optional line breaks between fixed-width records if present.
-            if (content[pos] is '\r' or '\n')
+            FlatFileFormatKind.FixedWidth => StreamFixedWidthAsync(reader, spec, ct),
+            FlatFileFormatKind.RaggedRight => StreamRaggedRightAsync(reader, spec, ct),
+            _ => StreamDelimitedAsync(reader, spec, ct),
+        };
+
+    private static async IAsyncEnumerable<string[]> StreamFixedWidthAsync(
+        TextReader reader,
+        FlatFileFormatSpec spec,
+        [EnumeratorCancellation] CancellationToken ct)
+    {
+        var totalWidth = spec.Columns.Sum(c => Math.Max(0, c.MaximumWidth));
+        if (totalWidth <= 0) yield break;
+
+        var scanner = new LookaheadCharScanner(reader);
+        while (await scanner.EnsureCharsAsync(1, ct).ConfigureAwait(false) > 0)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (scanner.Peek(0) is '\r' or '\n')
             {
-                pos++;
+                scanner.Advance(1);
                 continue;
             }
 
@@ -200,167 +234,264 @@ public sealed class FlatFileSourceOperator : IPipelineOperator
             for (var c = 0; c < spec.Columns.Count; c++)
             {
                 var width = Math.Max(0, spec.Columns[c].MaximumWidth);
-                var avail = Math.Min(width, content.Length - pos);
-                fields[c] = avail > 0 ? content.Substring(pos, avail) : string.Empty;
-                pos += avail;
+                var avail = await scanner.EnsureCharsAsync(width, ct).ConfigureAwait(false);
+                var take = Math.Min(width, avail);
+                fields[c] = take > 0 ? scanner.ReadString(take) : string.Empty;
             }
-            results.Add(fields);
+            yield return fields;
         }
-        return results;
     }
 
-    private static List<string[]> ParseRaggedRight(string content, FlatFileFormatSpec spec)
+    private static async IAsyncEnumerable<string[]> StreamRaggedRightAsync(
+        TextReader reader,
+        FlatFileFormatSpec spec,
+        [EnumeratorCancellation] CancellationToken ct)
     {
-        var results = new List<string[]>();
-        var lines = SplitLines(content, spec.RowDelimiter);
-        foreach (var line in lines)
-        {
-            var fields = new string[spec.Columns.Count];
-            var pos = 0;
-            for (var c = 0; c < spec.Columns.Count; c++)
-            {
-                var isLast = c == spec.Columns.Count - 1;
-                if (isLast)
-                {
-                    fields[c] = pos < line.Length ? line[pos..] : string.Empty;
-                }
-                else
-                {
-                    var width = Math.Max(0, spec.Columns[c].MaximumWidth);
-                    var avail = Math.Min(width, Math.Max(0, line.Length - pos));
-                    fields[c] = avail > 0 ? line.Substring(pos, avail) : string.Empty;
-                    pos += avail;
-                }
-            }
-            results.Add(fields);
-        }
-        return results;
-    }
-
-    private static List<string[]> ParseDelimited(string content, FlatFileFormatSpec spec)
-    {
-        var results = new List<string[]>();
-        var colDelim = string.IsNullOrEmpty(spec.ColumnDelimiter) ? "," : spec.ColumnDelimiter;
         var rowDelim = string.IsNullOrEmpty(spec.RowDelimiter) ? "\r\n" : spec.RowDelimiter;
-        var q = spec.TextQualifier;
-        var hasQualifier = !string.IsNullOrEmpty(q);
-
-        var fields = new List<string>();
+        var scanner = new LookaheadCharScanner(reader);
         var sb = new StringBuilder();
-        var inQuotes = false;
-        var pos = 0;
-        var len = content.Length;
 
-        while (pos < len)
+        while (true)
         {
-            if (hasQualifier && inQuotes)
+            ct.ThrowIfCancellationRequested();
+            var avail = await scanner.EnsureCharsAsync(Math.Max(2, rowDelim.Length), ct).ConfigureAwait(false);
+            if (avail == 0)
             {
-                if (MatchesAt(content, pos, q))
+                if (sb.Length > 0)
                 {
-                    // Escaped doubled qualifier inside quoted field (e.g. "" -> ")
-                    if (MatchesAt(content, pos + q.Length, q))
-                    {
-                        sb.Append(q);
-                        pos += q.Length * 2;
-                        continue;
-                    }
-                    inQuotes = false;
-                    pos += q.Length;
-                    continue;
+                    yield return SplitRaggedRightLine(sb.ToString(), spec);
                 }
-                sb.Append(content[pos++]);
-                continue;
+                yield break;
             }
 
-            if (hasQualifier && sb.Length == 0 && MatchesAt(content, pos, q))
+            if (scanner.MatchesRowDelimiter(rowDelim, out var delimLen))
             {
-                inQuotes = true;
-                pos += q.Length;
-                continue;
-            }
-
-            if (MatchesAt(content, pos, colDelim))
-            {
-                fields.Add(sb.ToString());
+                scanner.Advance(delimLen);
+                yield return SplitRaggedRightLine(sb.ToString(), spec);
                 sb.Clear();
-                pos += colDelim.Length;
                 continue;
             }
 
-            if (MatchesRowDelimiter(content, pos, rowDelim, out var rowDelimLen))
-            {
-                fields.Add(sb.ToString());
-                sb.Clear();
-                results.Add([.. fields]);
-                fields.Clear();
-                pos += rowDelimLen;
-                continue;
-            }
-
-            sb.Append(content[pos++]);
+            sb.Append(scanner.ReadChar());
         }
-
-        if (sb.Length > 0 || fields.Count > 0)
-        {
-            fields.Add(sb.ToString());
-            results.Add([.. fields]);
-        }
-
-        return results;
     }
 
-    private static List<string> SplitLines(string content, string rowDelim)
+    private static string[] SplitRaggedRightLine(string line, FlatFileFormatSpec spec)
     {
-        var lines = new List<string>();
-        var start = 0;
+        var fields = new string[spec.Columns.Count];
         var pos = 0;
-        while (pos < content.Length)
+        for (var c = 0; c < spec.Columns.Count; c++)
         {
-            if (MatchesRowDelimiter(content, pos, rowDelim, out var delimLen))
+            var isLast = c == spec.Columns.Count - 1;
+            if (isLast)
             {
-                lines.Add(content[start..pos]);
-                pos += delimLen;
-                start = pos;
+                fields[c] = pos < line.Length ? line[pos..] : string.Empty;
             }
             else
             {
-                pos++;
+                var width = Math.Max(0, spec.Columns[c].MaximumWidth);
+                var avail = Math.Min(width, Math.Max(0, line.Length - pos));
+                fields[c] = avail > 0 ? line.Substring(pos, avail) : string.Empty;
+                pos += avail;
             }
         }
-        if (start < content.Length)
-        {
-            lines.Add(content[start..]);
-        }
-        return lines;
+        return fields;
     }
 
-    private static bool MatchesRowDelimiter(string text, int pos, string configuredDelim, out int matchedLength)
+    private static async IAsyncEnumerable<string[]> StreamDelimitedAsync(
+        TextReader reader,
+        FlatFileFormatSpec spec,
+        [EnumeratorCancellation] CancellationToken ct)
     {
-        if (MatchesAt(text, pos, configuredDelim))
+        var defaultColDelim = string.IsNullOrEmpty(spec.ColumnDelimiter) ? "," : spec.ColumnDelimiter;
+        var rowDelim = string.IsNullOrEmpty(spec.RowDelimiter) ? "\r\n" : spec.RowDelimiter;
+        var q = spec.TextQualifier;
+        var hasGlobalQualifier = !string.IsNullOrEmpty(q);
+
+        var maxTokenLen = Math.Max(2, Math.Max(defaultColDelim.Length, Math.Max(rowDelim.Length, q.Length * 2)));
+        for (var i = 0; i < spec.Columns.Count; i++)
         {
-            matchedLength = configuredDelim.Length;
-            return true;
-        }
-        // Gracefully accept LF on POSIX or CRLF on Windows when configured delimiter is CRLF/LF.
-        if (configuredDelim is "\r\n" or "\n")
-        {
-            if (text[pos] == '\r' && pos + 1 < text.Length && text[pos + 1] == '\n')
+            if (spec.Columns[i].ColumnDelimiter.Length > maxTokenLen)
             {
-                matchedLength = 2;
-                return true;
-            }
-            if (text[pos] == '\n')
-            {
-                matchedLength = 1;
-                return true;
+                maxTokenLen = spec.Columns[i].ColumnDelimiter.Length;
             }
         }
-        matchedLength = 0;
-        return false;
+
+        var scanner = new LookaheadCharScanner(reader);
+        var fields = new List<string>();
+        var sb = new StringBuilder();
+        var inQuotes = false;
+        var fieldStarted = false;
+
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var avail = await scanner.EnsureCharsAsync(maxTokenLen, ct).ConfigureAwait(false);
+            if (avail == 0)
+            {
+                break;
+            }
+
+            var colIdx = fields.Count;
+            var colSpec = colIdx < spec.Columns.Count ? spec.Columns[colIdx] : null;
+            var isLastConfiguredCol = spec.Columns.Count > 0 && colIdx >= spec.Columns.Count - 1;
+            var colDelim = (!isLastConfiguredCol && colSpec is not null && !string.IsNullOrEmpty(colSpec.ColumnDelimiter))
+                ? colSpec.ColumnDelimiter
+                : defaultColDelim;
+            var colQualified = hasGlobalQualifier && (colSpec?.TextQualified ?? true);
+
+            if (colQualified && inQuotes)
+            {
+                if (scanner.MatchesAt(0, q))
+                {
+                    if (scanner.MatchesAt(q.Length, q))
+                    {
+                        sb.Append(q);
+                        scanner.Advance(q.Length * 2);
+                        continue;
+                    }
+                    inQuotes = false;
+                    scanner.Advance(q.Length);
+                    continue;
+                }
+                sb.Append(scanner.ReadChar());
+                continue;
+            }
+
+            if (colQualified && !fieldStarted && sb.Length == 0 && scanner.MatchesAt(0, q))
+            {
+                inQuotes = true;
+                fieldStarted = true;
+                scanner.Advance(q.Length);
+                continue;
+            }
+
+            if (!isLastConfiguredCol && scanner.MatchesAt(0, colDelim))
+            {
+                fields.Add(sb.ToString());
+                sb.Clear();
+                fieldStarted = false;
+                scanner.Advance(colDelim.Length);
+                continue;
+            }
+
+            if (scanner.MatchesRowDelimiter(rowDelim, out var rowDelimLen))
+            {
+                fields.Add(sb.ToString());
+                sb.Clear();
+                fieldStarted = false;
+                yield return [.. fields];
+                fields.Clear();
+                scanner.Advance(rowDelimLen);
+                continue;
+            }
+
+            // If there are extra columns beyond configured spec columns on a delimited row, still split on defaultColDelim.
+            if (isLastConfiguredCol && colDelim != rowDelim && scanner.MatchesAt(0, defaultColDelim))
+            {
+                fields.Add(sb.ToString());
+                sb.Clear();
+                fieldStarted = false;
+                scanner.Advance(defaultColDelim.Length);
+                continue;
+            }
+
+            fieldStarted = true;
+            sb.Append(scanner.ReadChar());
+        }
+
+        if (sb.Length > 0 || fields.Count > 0 || fieldStarted)
+        {
+            fields.Add(sb.ToString());
+            yield return [.. fields];
+        }
     }
 
-    private static bool MatchesAt(string text, int pos, string token) =>
-        token.Length > 0
-        && pos + token.Length <= text.Length
-        && text.AsSpan(pos, token.Length).Equals(token.AsSpan(), StringComparison.Ordinal);
+    private sealed class LookaheadCharScanner
+    {
+        private readonly TextReader _reader;
+        private char[] _buf = new char[16_384];
+        private int _pos;
+        private int _end;
+        private bool _eof;
+
+        public LookaheadCharScanner(TextReader reader) => _reader = reader;
+
+        public async ValueTask<int> EnsureCharsAsync(int needed, CancellationToken ct)
+        {
+            var available = _end - _pos;
+            if (available >= needed || _eof) return available;
+
+            if (_pos > 0)
+            {
+                if (available > 0)
+                {
+                    Buffer.BlockCopy(_buf, _pos * sizeof(char), _buf, 0, available * sizeof(char));
+                }
+                _pos = 0;
+                _end = available;
+            }
+
+            if (_buf.Length < needed)
+            {
+                Array.Resize(ref _buf, Math.Max(_buf.Length * 2, needed + 1024));
+            }
+
+            while (_end - _pos < needed && !_eof)
+            {
+                var read = await _reader.ReadAsync(_buf.AsMemory(_end, _buf.Length - _end), ct).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    _eof = true;
+                    break;
+                }
+                _end += read;
+            }
+
+            return _end - _pos;
+        }
+
+        public char Peek(int offset) => _buf[_pos + offset];
+
+        public char ReadChar() => _buf[_pos++];
+
+        public string ReadString(int count)
+        {
+            var s = new string(_buf, _pos, count);
+            _pos += count;
+            return s;
+        }
+
+        public void Advance(int count) => _pos += count;
+
+        public bool MatchesAt(int offset, string token) =>
+            token.Length > 0
+            && _pos + offset + token.Length <= _end
+            && _buf.AsSpan(_pos + offset, token.Length).Equals(token.AsSpan(), StringComparison.Ordinal);
+
+        public bool MatchesRowDelimiter(string configuredDelim, out int matchedLength)
+        {
+            if (MatchesAt(0, configuredDelim))
+            {
+                matchedLength = configuredDelim.Length;
+                return true;
+            }
+            if (configuredDelim is "\r\n" or "\n")
+            {
+                var avail = _end - _pos;
+                if (avail >= 2 && _buf[_pos] == '\r' && _buf[_pos + 1] == '\n')
+                {
+                    matchedLength = 2;
+                    return true;
+                }
+                if (avail >= 1 && _buf[_pos] == '\n')
+                {
+                    matchedLength = 1;
+                    return true;
+                }
+            }
+            matchedLength = 0;
+            return false;
+        }
+    }
 }

@@ -9,7 +9,12 @@ public sealed class CopyColumnOperator : IPipelineOperator
     {
         var input = context.GetPrimaryInput();
         var primaryOut = context.GetPrimaryOutput();
-        if (input is null || primaryOut is null) return 0;
+        if (input is null) return 0;
+        if (primaryOut is null)
+        {
+            await context.DrainAllInputsAsync(cancellationToken).ConfigureAwait(false);
+            return 0;
+        }
 
         var outSchema = primaryOut.Schema;
         var colMap = PipelineBatch.BuildColumnMap(input.Schema, outSchema);

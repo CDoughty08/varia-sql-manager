@@ -26,7 +26,8 @@ public sealed class PipelineChannel
         PipelineSchema schema,
         SsisExecutionTelemetryCollector telemetry,
         IReadOnlyList<DataViewerChannelTap>? taps = null,
-        int boundedCapacity = DefaultBoundedCapacity)
+        int boundedCapacity = DefaultBoundedCapacity,
+        bool unbounded = false)
     {
         PathId = pathId;
         PathName = pathName;
@@ -35,12 +36,18 @@ public sealed class PipelineChannel
         Schema = schema;
         _telemetry = telemetry;
         _taps = taps is not null ? [.. taps] : [];
-        _channel = Channel.CreateBounded<PipelineBatch>(new BoundedChannelOptions(Math.Max(1, boundedCapacity))
-        {
-            SingleWriter = true,
-            SingleReader = true,
-            FullMode = BoundedChannelFullMode.Wait,
-        });
+        _channel = unbounded
+            ? Channel.CreateUnbounded<PipelineBatch>(new UnboundedChannelOptions
+            {
+                SingleWriter = true,
+                SingleReader = true,
+            })
+            : Channel.CreateBounded<PipelineBatch>(new BoundedChannelOptions(Math.Max(1, boundedCapacity))
+            {
+                SingleWriter = true,
+                SingleReader = true,
+                FullMode = BoundedChannelFullMode.Wait,
+            });
     }
 
     public string PathId { get; }
@@ -78,7 +85,7 @@ public sealed class PipelineChannel
 
             foreach (var tap in _taps)
             {
-                tap.TapBatch(batch);
+                await tap.TapBatchAsync(batch, cancellationToken).ConfigureAwait(false);
             }
         }
 

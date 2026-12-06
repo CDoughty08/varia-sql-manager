@@ -66,6 +66,20 @@ public sealed class PipelineBatch
         EstimatedBytes += bytes;
     }
 
+    public void SetCellValueAndUpdateEstimate(int columnOrdinal, int rowIndex, object? value)
+    {
+        var col = Columns[columnOrdinal];
+        var before = col.EstimateCellBytes(rowIndex);
+        col.SetValueDirect(rowIndex, value);
+        var after = col.EstimateCellBytes(rowIndex);
+        var delta = after - before;
+        if (delta != 0)
+        {
+            var updated = EstimatedBytes + delta;
+            EstimatedBytes = updated < 0 ? 0 : updated;
+        }
+    }
+
     public void SetRowCount(int rowCount)
     {
         if ((uint)rowCount > (uint)Capacity) throw new ArgumentOutOfRangeException(nameof(rowCount));

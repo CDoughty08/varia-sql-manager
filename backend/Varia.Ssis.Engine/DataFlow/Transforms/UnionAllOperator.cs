@@ -10,35 +10,77 @@ public sealed class UnionAllOperator : IPipelineOperator
     public async Task<long> ExecuteAsync(PipelineOperatorContext context, CancellationToken cancellationToken)
     {
         var primaryOut = context.GetPrimaryOutput();
-        if (primaryOut is null) return 0;
+        if (primaryOut is null)
+        {
+            await context.DrainAllInputsAsync(cancellationToken).ConfigureAwait(false);
+            return 0;
+        }
 
         var outSchema = primaryOut.Schema;
         var batchCap = context.ComputeBatchCapacity(outSchema);
-        var outBatch = new PipelineBatch(outSchema, batchCap);
         long totalRows = 0;
 
-        foreach (var connectedIn in context.Inputs)
+        if (context.Inputs.Count > 0)
         {
-            var colMap = BuildInputToOutputMap(connectedIn, outSchema);
+            // Drain all N inputs concurrently so diamond topologies (e.g., Multicast -> 2 branches -> UnionAll)
+            // never deadlock on bounded channel backpressure!
+            using var writeGate = new SemaphoreSlim(1, 1);
+            var inputTasks = new Task[context.Inputs.Count];
 
-            await foreach (var inBatch in connectedIn.Channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            for (var i = 0; i < context.Inputs.Count; i++)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                for (var r = 0; r < inBatch.RowCount; r++)
+                var connectedIn = context.Inputs[i];
+                var colMap = BuildInputToOutputMap(connectedIn, outSchema);
+                inputTasks[i] = Task.Run(async () =>
                 {
-                    outBatch.AppendRowCopy(inBatch, r, colMap);
-                    totalRows++;
-                    if (outBatch.IsFull)
+                    var localBatch = new PipelineBatch(outSchema, batchCap);
+                    long localCount = 0;
+
+                    await foreach (var inBatch in connectedIn.Channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
                     {
-                        await primaryOut.WriteBatchAsync(outBatch, cancellationToken).ConfigureAwait(false);
-                        outBatch = new PipelineBatch(outSchema, batchCap);
+                        cancellationToken.ThrowIfCancellationRequested();
+                        for (var r = 0; r < inBatch.RowCount; r++)
+                        {
+                            localBatch.AppendRowCopy(inBatch, r, colMap);
+                            localCount++;
+                            if (localBatch.IsFull)
+                            {
+                                await writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                                try
+                                {
+                                    await primaryOut.WriteBatchAsync(localBatch, cancellationToken).ConfigureAwait(false);
+                                }
+                                finally
+                                {
+                                    writeGate.Release();
+                                }
+                                localBatch = new PipelineBatch(outSchema, batchCap);
+                            }
+                        }
                     }
-                }
+
+                    if (localBatch.RowCount > 0)
+                    {
+                        await writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                        try
+                        {
+                            await primaryOut.WriteBatchAsync(localBatch, cancellationToken).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            writeGate.Release();
+                        }
+                    }
+
+                    Interlocked.Add(ref totalRows, localCount);
+                }, cancellationToken);
             }
+
+            await Task.WhenAll(inputTasks).ConfigureAwait(false);
         }
 
-        outBatch.EndOfRowset = true;
-        await primaryOut.WriteBatchAsync(outBatch, cancellationToken).ConfigureAwait(false);
+        var eosBatch = new PipelineBatch(outSchema, 1) { EndOfRowset = true };
+        await primaryOut.WriteBatchAsync(eosBatch, cancellationToken).ConfigureAwait(false);
         return totalRows;
     }
 

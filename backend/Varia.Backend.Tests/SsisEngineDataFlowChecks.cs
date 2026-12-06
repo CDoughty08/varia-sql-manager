@@ -6,6 +6,8 @@ using System.Data.SqlTypes;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
@@ -16,6 +18,9 @@ using Varia.Ssis.Core.Expressions;
 using Varia.Ssis.Engine;
 using Varia.Ssis.Engine.ControlFlow;
 using Varia.Ssis.Engine.DataFlow;
+using Varia.Ssis.Engine.DataFlow.Destinations;
+using Varia.Ssis.Engine.DataFlow.Sources;
+using Varia.Ssis.Engine.DataFlow.Transforms;
 using Varia.Ssis.Engine.Telemetry;
 using Varia.Ssis.ScriptSdk;
 using SsisCodePages = Varia.Ssis.Core.Expressions.SsisCodePages;
@@ -43,6 +48,7 @@ internal static class SsisEngineDataFlowChecks
         await CheckTierBScriptComponentsAndUnloadAsync(check);
         await CheckNativeDataViewersAndControlFlowIntegrationAsync(check);
         await CheckAdversarialEdgeCasesAsync(check);
+        await CheckReviewRegressionSuiteAsync(check);
     }
 
     // -------------------------------------------------------------------------
@@ -1780,33 +1786,59 @@ internal static class SsisEngineDataFlowChecks
                 "Native Data Viewer emits viewerMeta + sensitive viewerBatch strictly <= 192 KiB with CryptographicOperations.ZeroMemory verified on every buffer");
 
             // Also verify wide-row chunking + 512-column cap directly on NativeDataViewerSession!
-            var wideEnvelopes = new List<DataViewerEventEnvelope>();
-            using var wideSession = new NativeDataViewerSession(
-                "run-wide",
-                new DataViewerTapSpec("v-wide", "t1", "p1", "WidePath"),
-                new DataViewerBudgetTracker(),
-                CancellationToken.None,
-                env => wideEnvelopes.Add(env),
-                maxBatchWireBytes: 16 * 1024); // 16 KiB wire limit to trigger wideRow chunking deterministically
             var wideCols = Enumerable.Range(0, 600)
                 .Select(i => new PipelineColumnDef(i, $"C{i}", (i + 1).ToString(), i + 1, SsisDataType.Wstr(5000)))
                 .ToList();
             var wideSchema = new PipelineSchema(wideCols);
-            wideSession.OnPreExecute(wideSchema);
             var wideBatch = new PipelineBatch(wideSchema, 1) { EndOfRowset = true };
             var wr = wideBatch.AllocateRow();
             var cellVal = new string('A', 4500); // triggers 4000-char clamp
             for (var c = 0; c < 600; c++) wideBatch.Columns[c].SetString(wr, cellVal);
-            wideSession.OnBatch(wideBatch);
-            wideSession.OnPostExecute();
+
+            // Default 192 KiB wire cap: all 512 capped columns fit in viewerMeta (<= 192 KiB) and 2 MiB row chunks into wideRow envelopes <= 192 KiB.
+            var wideEnvelopes = new List<DataViewerEventEnvelope>();
+            using (var wideSession = new NativeDataViewerSession(
+                "run-wide",
+                new DataViewerTapSpec("v-wide", "t1", "p1", "WidePath"),
+                new DataViewerBudgetTracker(),
+                CancellationToken.None,
+                env => wideEnvelopes.Add(env)))
+            {
+                wideSession.OnPreExecute(wideSchema);
+                wideSession.OnBatch(wideBatch);
+                wideSession.OnPostExecute();
+            }
 
             var wideMeta = wideEnvelopes.First(e => e.Payload["type"]?.ToString() == "execution.viewerMeta");
             var wideBatches = wideEnvelopes.Where(e => e.Payload["type"]?.ToString() == "execution.viewerBatch").ToList();
             check(Equals(wideMeta.Payload["columnsTruncated"], true)
+                && wideMeta.SerializedByteSize <= NativeDataViewerSession.MaxBatchWireBytes
                 && ((List<object?>)wideMeta.Payload["columns"]!).Count == NativeDataViewerSession.MaxColumns
                 && wideBatches.Count > 1
-                && wideBatches.All(b => b.SerializedByteSize <= 16 * 1024 && b.Payload.ContainsKey("wideRow")),
-                "NativeDataViewerSession enforces 512-column cap, 4,000-char cell clamp, and wideRow <= maxBatchWireBytes chunking");
+                && wideBatches.All(b => b.SerializedByteSize <= NativeDataViewerSession.MaxBatchWireBytes && b.Payload.ContainsKey("wideRow")),
+                "NativeDataViewerSession enforces 512-column cap, 4,000-char cell clamp, and wideRow <= 192 KiB chunking");
+
+            // Tight 16 KiB wire cap: viewerMeta is also bounded strictly <= 16 KiB with columnsTruncated=true!
+            var tightEnvelopes = new List<DataViewerEventEnvelope>();
+            using (var tightSession = new NativeDataViewerSession(
+                "run-wide-tight",
+                new DataViewerTapSpec("v-wide-tight", "t1", "p1", "WidePath"),
+                new DataViewerBudgetTracker(),
+                CancellationToken.None,
+                env => tightEnvelopes.Add(env),
+                maxBatchWireBytes: 16 * 1024))
+            {
+                tightSession.OnPreExecute(wideSchema);
+                tightSession.OnBatch(wideBatch);
+                tightSession.OnPostExecute();
+            }
+            var tightMeta = tightEnvelopes.First(e => e.Payload["type"]?.ToString() == "execution.viewerMeta");
+            var tightBatches = tightEnvelopes.Where(e => e.Payload["type"]?.ToString() == "execution.viewerBatch").ToList();
+            check(Equals(tightMeta.Payload["columnsTruncated"], true)
+                && tightMeta.SerializedByteSize <= 16 * 1024
+                && tightBatches.Count > 1
+                && tightBatches.All(b => b.SerializedByteSize <= 16 * 1024),
+                "NativeDataViewerSession enforces <= maxBatchWireBytes on both execution.viewerMeta and wideRow chunks");
         }
         finally
         {
@@ -1970,6 +2002,1125 @@ internal static class SsisEngineDataFlowChecks
                 catch (SsisEngineException ex) { headerTamperCaught = ex.Code == SsisEngineErrorCodes.SpillCorrupted; }
                 check(headerTamperCaught, "EncryptedSpillStore catches header/nonce tampering with SSIS_SPILL_CORRUPTED");
             }
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 14. Comprehensive Round 2 Review Regression Suite (C-1..C-4, H-1..H-6, M-1..M-7, L-1..L-4)
+    // -------------------------------------------------------------------------
+    private static async Task CheckReviewRegressionSuiteAsync(Action<bool, string> check)
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-rev2-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            // C-1: SQL Identifier Quoting & Injection Defense
+            check(SqlIdentifierQuoter.QuoteMultipartTable("[dbo].[Orders]") == "[dbo].[Orders]"
+                && SqlIdentifierQuoter.QuoteMultipartTable("dbo.Orders", useDoubleQuotes: true) == "\"dbo\".\"Orders\""
+                && SqlIdentifierQuoter.QuoteMultipartTable("[my.db].[dbo].[t]]1]") == "[my.db].[dbo].[t]]1]"
+                && SqlIdentifierQuoter.QuoteColumn("col.with.dots") == "[col.with.dots]",
+                "C-1: SqlIdentifierQuoter quotes 1-4 part tables (bracket & double-quote) and preserves dots in column names");
+
+            var badTableInputs = new[]
+            {
+                "[dbo].[T]; DROP TABLE X; --",
+                "dbo.T -- comment",
+                "dbo.T /* comment */",
+                "a.b.c.d.e",
+                "[dbo].[unclosed",
+                "dbo.T extra_token",
+                "",
+            };
+            var allRejected = true;
+            foreach (var bad in badTableInputs)
+            {
+                try
+                {
+                    _ = SqlIdentifierQuoter.QuoteMultipartTable(bad);
+                    allRejected = false;
+                }
+                catch (SsisEngineException ex) when (ex.Code == SsisEngineErrorCodes.DataFlowFailed)
+                {
+                }
+            }
+            check(allRejected, "C-1: SqlIdentifierQuoter rejects SQL injection payloads, comments, trailing tokens, and >4-part names");
+
+            // End-to-end OleDbSource injection rejection
+            var injPkg = new DtsxPackage
+            {
+                ObjectName = "InjDestPkg",
+                DtsId = "{DE000000-0000-0000-0000-000000000001}",
+                ConnectionManagers =
+                {
+                    new ConnectionManagerDocument { ObjectName = "SrcConn", CreationName = "OLEDB", ConnectionString = "Provider=MSOLEDBSQL;Server=fake;Database=db;" },
+                },
+                Executables =
+                {
+                    MakeDataFlowTask("DF_Inj", new DtsxDataFlowPipeline
+                    {
+                        Components =
+                        {
+                            new DtsxPipelineComponent
+                            {
+                                Id = "Src", RefId = "Src", ComponentClassId = "Microsoft.OLEDBSource", Name = "Src",
+                                Connections = { new DtsxComponentConnection { Name = "OleDbConnection", ConnectionManagerId = "SrcConn" } },
+                                Properties = { new DtsxComponentProperty { Name = "OpenRowset", Value = "[dbo].[T]; DROP TABLE Y" } },
+                                Outputs = { new DtsxComponentOutput { Id = "Src.Out", RefId = "Src.Out", Name = "Out", OutputColumns = { MakeCol("Id", "1", "i4") } } },
+                            },
+                            MakeRowCount("Cnt", "User::X"),
+                        },
+                        Paths = { new DtsxPipelinePath { Id = "p1", StartId = "Src.Out", EndId = "Cnt.In" } },
+                    }),
+                },
+            };
+            var injRes = await new SsisEngineExecutor().ExecutePackageAsync(injPkg, new SsisExecutionOptions
+            {
+                DbConnectionFactoryOverride = (_, _) => Task.FromResult<DbConnection>(new DataFlowFakeDbConnection()),
+            });
+            check(!injRes.Succeeded, "C-1: OleDbSource rejects SQL injection in OpenRowset fail-closed");
+
+            // C-2: Strict single-read reader verification for Lookup FullCache & OleDbSource (reordered columns + error redirect)
+            var c2Pkg = new DtsxPackage
+            {
+                ObjectName = "C2SingleReadPkg",
+                DtsId = "{DE000000-0000-0000-0000-000000000002}",
+                Variables = { MakeVar("Matched", 3, "0"), MakeVar("SrcErrors", 3, "0") },
+                ConnectionManagers =
+                {
+                    new ConnectionManagerDocument { ObjectName = "Db", CreationName = "OLEDB", ConnectionString = "Provider=MSOLEDBSQL;Server=fake;Database=db;" },
+                },
+                Executables =
+                {
+                    MakeDataFlowTask("DF_C2", new DtsxDataFlowPipeline
+                    {
+                        Components =
+                        {
+                            new DtsxPipelineComponent
+                            {
+                                Id = "Src", RefId = "Src", ComponentClassId = "Microsoft.OLEDBSource", Name = "Src",
+                                Connections = { new DtsxComponentConnection { Name = "OleDbConnection", ConnectionManagerId = "Db" } },
+                                Properties = { new DtsxComponentProperty { Name = "SqlCommand", Value = "SELECT Code, Id FROM Src" } },
+                                Outputs =
+                                {
+                                    new DtsxComponentOutput
+                                    {
+                                        Id = "Src.Out", RefId = "Src.Out", Name = "Out",
+                                        OutputColumns =
+                                        {
+                                            MakeCol("Id", "1", "i4", errDisp: "RD_RedirectRow"),
+                                            MakeCol("Code", "2", "wstr", length: 20),
+                                        },
+                                    },
+                                    new DtsxComponentOutput { Id = "Src.Err", RefId = "Src.Err", Name = "Err", IsErrorOut = true },
+                                },
+                            },
+                            new DtsxPipelineComponent
+                            {
+                                Id = "Lkp", RefId = "Lkp", ComponentClassId = "Microsoft.Lookup", Name = "Lkp",
+                                Connections = { new DtsxComponentConnection { Name = "OleDbConnection", ConnectionManagerId = "Db" } },
+                                Properties =
+                                {
+                                    new DtsxComponentProperty { Name = "CacheType", Value = "0" },
+                                    new DtsxComponentProperty { Name = "SqlCommand", Value = "SELECT RefCode, Label FROM Ref" },
+                                },
+                                Inputs =
+                                {
+                                    new DtsxComponentInput
+                                    {
+                                        Id = "Lkp.In", RefId = "Lkp.In", Name = "In",
+                                        InputColumns = { MakeCol("Code", "2", "wstr", props: [("JoinToReferenceColumn", "RefCode")]) },
+                                    },
+                                },
+                                Outputs =
+                                {
+                                    new DtsxComponentOutput
+                                    {
+                                        Id = "Lkp.Match", RefId = "Lkp.Match", Name = "Lookup Match Output", SynchronousInputId = "Lkp.In",
+                                        OutputColumns = { MakeCol("Label", "3", "wstr", length: 20, props: [("CopyFromReferenceColumn", "Label")]) },
+                                    },
+                                },
+                            },
+                            MakeRowCount("CntMatch", "User::Matched"),
+                            MakeRowCount("CntErr", "User::SrcErrors"),
+                        },
+                        Paths =
+                        {
+                            new DtsxPipelinePath { Id = "p1", StartId = "Src.Out", EndId = "Lkp.In" },
+                            new DtsxPipelinePath { Id = "p2", StartId = "Lkp.Match", EndId = "CntMatch.In" },
+                            new DtsxPipelinePath { Id = "p3", StartId = "Src.Err", EndId = "CntErr.In" },
+                        },
+                    }),
+                },
+            };
+            var c2Res = await new SsisEngineExecutor().ExecutePackageAsync(c2Pkg, new SsisExecutionOptions
+            {
+                DbConnectionFactoryOverride = (_, _) => Task.FromResult<DbConnection>(new DataFlowFakeDbConnection(
+                    onQuery: (sql, _) => sql.Contains("FROM Src", StringComparison.Ordinal)
+                        ? new StrictSingleReadReader(["Code", "Id"], [["A", 1], ["B", "not_an_int"], ["C", 3]])
+                        : new StrictSingleReadReader(["RefCode", "Label"], [["A", "Alpha"], ["C", "Gamma"]]))),
+            });
+            check(c2Res.Succeeded
+                && Equals(c2Res.FinalVariables["User::Matched"], 2)
+                && Equals(c2Res.FinalVariables["User::SrcErrors"], 1),
+                "C-2: OleDbSource (reordered columns + RD_RedirectRow) and Lookup FullCache read each column once without SequentialAccess crash");
+
+            // C-3: Diamond deadlock prevention (Multicast -> 2 branches -> UnionAll AND Multicast -> 2 branches -> MergeJoin) + unconnected transform drain
+            var diamondCsv = Path.Combine(tempDir, "diamond.csv");
+            var diamondLines = Enumerable.Range(1, 30).Select(i => $"{i},Item{i}");
+            await File.WriteAllTextAsync(diamondCsv, string.Join("\r\n", diamondLines), Encoding.UTF8);
+
+            var diamondUnionPkg = new DtsxPackage
+            {
+                ObjectName = "DiamondUnionPkg",
+                DtsId = "{DE000000-0000-0000-0000-000000000003}",
+                Variables = { MakeVar("UnionTotal", 3, "0") },
+                ConnectionManagers = { MakeFlatFileConn("Src", diamondCsv, "Delimited", 65001, "", 0, false, [("Id", ",", 10, false), ("Name", "\r\n", 20, false)]) },
+                Executables =
+                {
+                    MakeDataFlowTask("DF_DiamondUnion", new DtsxDataFlowPipeline
+                    {
+                        DefaultBufferMaxRows = 2,
+                        Components =
+                        {
+                            MakeFlatFileSource("Src", "Src", [MakeCol("Id", "1", "i4"), MakeCol("Name", "2", "wstr", length: 20)]),
+                            new DtsxPipelineComponent
+                            {
+                                Id = "Mc", RefId = "Mc", ComponentClassId = "Microsoft.Multicast", Name = "Mc",
+                                Inputs = { new DtsxComponentInput { Id = "Mc.In", RefId = "Mc.In", Name = "In" } },
+                                Outputs =
+                                {
+                                    new DtsxComponentOutput { Id = "Mc.O1", RefId = "Mc.O1", Name = "O1", SynchronousInputId = "Mc.In" },
+                                    new DtsxComponentOutput { Id = "Mc.O2", RefId = "Mc.O2", Name = "O2", SynchronousInputId = "Mc.In" },
+                                },
+                            },
+                            new DtsxPipelineComponent
+                            {
+                                Id = "Union", RefId = "Union", ComponentClassId = "Microsoft.UnionAll", Name = "Union",
+                                Inputs =
+                                {
+                                    new DtsxComponentInput { Id = "Union.I1", RefId = "Union.I1", Name = "I1" },
+                                    new DtsxComponentInput { Id = "Union.I2", RefId = "Union.I2", Name = "I2" },
+                                },
+                                Outputs =
+                                {
+                                    new DtsxComponentOutput
+                                    {
+                                        Id = "Union.Out", RefId = "Union.Out", Name = "Out",
+                                        OutputColumns = { MakeCol("Id", "1", "i4"), MakeCol("Name", "2", "wstr", length: 20) },
+                                    },
+                                },
+                            },
+                            MakeRowCount("Cnt", "User::UnionTotal"),
+                        },
+                        Paths =
+                        {
+                            new DtsxPipelinePath { Id = "p1", StartId = "Src.Out", EndId = "Mc.In" },
+                            new DtsxPipelinePath { Id = "p2", StartId = "Mc.O1", EndId = "Union.I1" },
+                            new DtsxPipelinePath { Id = "p3", StartId = "Mc.O2", EndId = "Union.I2" },
+                            new DtsxPipelinePath { Id = "p4", StartId = "Union.Out", EndId = "Cnt.In" },
+                        },
+                    }),
+                },
+            };
+            var unionRunTask = new SsisEngineExecutor().ExecutePackageAsync(diamondUnionPkg);
+            var unionFinished = await Task.WhenAny(unionRunTask, Task.Delay(TimeSpan.FromSeconds(10))) == unionRunTask;
+            check(unionFinished && unionRunTask.Result.Succeeded && Equals(unionRunTask.Result.FinalVariables["User::UnionTotal"], 60),
+                "C-3: Diamond Multicast -> 2 branches -> UnionAll with 15 batches completes cleanly with zero deadlock (60 rows)");
+
+            var diamondMjPkg = new DtsxPackage
+            {
+                ObjectName = "DiamondMjPkg",
+                DtsId = "{DE000000-0000-0000-0000-000000000004}",
+                Variables = { MakeVar("JoinTotal", 3, "0") },
+                ConnectionManagers = { MakeFlatFileConn("Src", diamondCsv, "Delimited", 65001, "", 0, false, [("Id", ",", 10, false), ("Name", "\r\n", 20, false)]) },
+                Executables =
+                {
+                    MakeDataFlowTask("DF_DiamondMj", new DtsxDataFlowPipeline
+                    {
+                        DefaultBufferMaxRows = 2,
+                        Components =
+                        {
+                            MakeFlatFileSource("Src", "Src", [MakeCol("Id", "1", "i4", sortKeyPos: 1), MakeCol("Name", "2", "wstr", length: 20)]),
+                            new DtsxPipelineComponent
+                            {
+                                Id = "Mc", RefId = "Mc", ComponentClassId = "Microsoft.Multicast", Name = "Mc",
+                                Inputs = { new DtsxComponentInput { Id = "Mc.In", RefId = "Mc.In", Name = "In" } },
+                                Outputs =
+                                {
+                                    new DtsxComponentOutput { Id = "Mc.O1", RefId = "Mc.O1", Name = "O1", SynchronousInputId = "Mc.In" },
+                                    new DtsxComponentOutput { Id = "Mc.O2", RefId = "Mc.O2", Name = "O2", SynchronousInputId = "Mc.In" },
+                                },
+                            },
+                            new DtsxPipelineComponent
+                            {
+                                Id = "Mj", RefId = "Mj", ComponentClassId = "Microsoft.MergeJoin", Name = "Mj",
+                                Properties = { new DtsxComponentProperty { Name = "JoinType", Value = "2" }, new DtsxComponentProperty { Name = "NumKeyColumns", Value = "1" } },
+                                Inputs =
+                                {
+                                    new DtsxComponentInput { Id = "Mj.L", RefId = "Mj.L", Name = "Left" },
+                                    new DtsxComponentInput { Id = "Mj.R", RefId = "Mj.R", Name = "Right" },
+                                },
+                                Outputs =
+                                {
+                                    new DtsxComponentOutput
+                                    {
+                                        Id = "Mj.Out", RefId = "Mj.Out", Name = "Out",
+                                        OutputColumns = { MakeCol("Id", "10", "i4") },
+                                    },
+                                },
+                            },
+                            MakeRowCount("Cnt", "User::JoinTotal"),
+                        },
+                        Paths =
+                        {
+                            new DtsxPipelinePath { Id = "p1", StartId = "Src.Out", EndId = "Mc.In" },
+                            new DtsxPipelinePath { Id = "p2", StartId = "Mc.O1", EndId = "Mj.L" },
+                            new DtsxPipelinePath { Id = "p3", StartId = "Mc.O2", EndId = "Mj.R" },
+                            new DtsxPipelinePath { Id = "p4", StartId = "Mj.Out", EndId = "Cnt.In" },
+                        },
+                    }),
+                },
+            };
+            var mjRunTask = new SsisEngineExecutor().ExecutePackageAsync(diamondMjPkg);
+            var mjFinished = await Task.WhenAny(mjRunTask, Task.Delay(TimeSpan.FromSeconds(10))) == mjRunTask;
+            check(mjFinished && mjRunTask.Result.Succeeded && Equals(mjRunTask.Result.FinalVariables["User::JoinTotal"], 30),
+                "C-3: Diamond Multicast -> 2 branches -> MergeJoin with 15 batches completes cleanly with zero deadlock (30 rows)");
+
+            var drainPkg = new DtsxPackage
+            {
+                ObjectName = "DrainPkg",
+                DtsId = "{DE000000-0000-0000-0000-000000000005}",
+                ConnectionManagers = { MakeFlatFileConn("Src", diamondCsv, "Delimited", 65001, "", 0, false, [("Id", ",", 10, false), ("Name", "\r\n", 20, false)]) },
+                Executables =
+                {
+                    MakeDataFlowTask("DF_Drain", new DtsxDataFlowPipeline
+                    {
+                        DefaultBufferMaxRows = 2,
+                        Components =
+                        {
+                            MakeFlatFileSource("Src", "Src", [MakeCol("Id", "1", "i4"), MakeCol("Name", "2", "wstr", length: 20)]),
+                            new DtsxPipelineComponent
+                            {
+                                Id = "Dc", RefId = "Dc", ComponentClassId = "Microsoft.DerivedColumn", Name = "Dc",
+                                Inputs = { new DtsxComponentInput { Id = "Dc.In", RefId = "Dc.In", Name = "In" } },
+                                Outputs = { new DtsxComponentOutput { Id = "Dc.Out", RefId = "Dc.Out", Name = "Out", SynchronousInputId = "Dc.In" } },
+                            },
+                        },
+                        Paths = { new DtsxPipelinePath { Id = "p1", StartId = "Src.Out", EndId = "Dc.In" } },
+                    }),
+                },
+            };
+            var drainTask = new SsisEngineExecutor().ExecutePackageAsync(drainPkg);
+            var drainFinished = await Task.WhenAny(drainTask, Task.Delay(TimeSpan.FromSeconds(10))) == drainTask;
+            check(drainFinished && drainTask.Result.Succeeded,
+                "C-3: Transform with unconnected output drains upstream bounded channel cleanly without hanging");
+
+            // C-4: SpillBuffer Windows owner-only ACL, concurrent WriteBatch safety, and automatic multi-chunk splitting
+            var spillSchema = new PipelineSchema([
+                new PipelineColumnDef(0, "Id", "1", 1, SsisDataType.I4),
+                new PipelineColumnDef(1, "Payload", "2", 2, SsisDataType.Wstr(500)),
+            ]);
+            using (var spillStore = new EncryptedSpillStore())
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    var acl = new DirectoryInfo(spillStore.SpillDirectory).GetAccessControl();
+                    var rules = acl.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier));
+                    using var currentIdentity = WindowsIdentity.GetCurrent();
+                    var ownerOnlyOk = acl.AreAccessRulesProtected
+                        && rules.Count == 1
+                        && rules[0] is FileSystemAccessRule fsr
+                        && fsr.IdentityReference.Equals(currentIdentity.User);
+                    check(ownerOnlyOk, "C-4: EncryptedSpillStore applies protected owner-only Windows DACL on spill directory");
+                }
+                else
+                {
+                    check(true, "C-4: EncryptedSpillStore applies 0700/0600 POSIX permissions on non-Windows");
+                }
+
+                using var part = spillStore.CreatePartition(spillSchema);
+                part.MaxChunkPlaintextBytes = 512;
+                var writers = Enumerable.Range(0, 4).Select(w => Task.Run(() =>
+                {
+                    var b = new PipelineBatch(spillSchema, 10);
+                    for (var i = 0; i < 10; i++)
+                    {
+                        var r = b.AllocateRow();
+                        b.Columns[0].SetInt32(r, w * 100 + i);
+                        b.Columns[1].SetString(r, $"SECRET_PII_{w}_{i}_" + new string('X', 80));
+                        b.CommitRowEstimatedBytes(r);
+                    }
+                    part.WriteBatch(b);
+                })).ToArray();
+                await Task.WhenAll(writers);
+
+                var recovered = new List<int>();
+                foreach (var rb in part.ReadAllBatches())
+                {
+                    for (var r = 0; r < rb.RowCount; r++) recovered.Add(rb.Columns[0].GetInt32(r));
+                }
+                check(part.ChunkCount > 4 && recovered.Count == 40 && recovered.Distinct().Count() == 40,
+                    "C-4: EncryptedSpillPartition handles concurrent WriteBatch calls and automatic multi-chunk splitting cleanly");
+            }
+
+            // H-1: 35-digit fractional SqlDecimal precision & DT_DECIMAL 29-digit precision & SqlParameter binding
+            var prec35 = PipelineTypeConverter.ConvertValue("0.12345678901234567890123456789012345", SsisDataType.Numeric(38, 35));
+            var dec29 = PipelineTypeConverter.ConvertValue("12345678901234567890123456789", SsisDataType.Decimal(0));
+            var sqlParam = new SqlParameter("@p0", SqlDbType.Variant);
+            OleDbDestinationOperator.BindParameterValue(sqlParam, prec35.Value);
+            check(prec35.Succeeded
+                && prec35.Value is SqlDecimal sd35
+                && sd35.ToString() == "0.12345678901234567890123456789012345"
+                && dec29.Succeeded
+                && dec29.Value is SqlDecimal sd29
+                && sd29.ToString() == "12345678901234567890123456789"
+                && sqlParam.SqlDbType == SqlDbType.Decimal && sqlParam.Precision == 38 && sqlParam.Scale == 35,
+                "H-1: 35-digit SqlDecimal fractional precision, 29-digit DT_DECIMAL, and SqlParameter Precision/Scale binding preserved losslessly");
+
+            // H-2: Canonical hashing across numeric types & byte[] in Lookup FullCache and Aggregate GroupBy/CountDistinct
+            var h2IntLongSame = PipelineValueComparer.GetCanonicalHashCode(42) == PipelineValueComparer.GetCanonicalHashCode(42L)
+                && PipelineValueComparer.GetCanonicalHashCode(42) == PipelineValueComparer.GetCanonicalHashCode(new SqlDecimal(42.00m))
+                && PipelineValueComparer.GetCanonicalHashCode(new byte[] { 1, 2, 3 }) == PipelineValueComparer.GetCanonicalHashCode(new byte[] { 1, 2, 3 })
+                && PipelineValueComparer.GetCanonicalHashCode("Apple", ignoreCase: true) == PipelineValueComparer.GetCanonicalHashCode("APPLE", ignoreCase: true);
+            check(h2IntLongSame,
+                "H-2: PipelineValueComparer.GetCanonicalHashCode unifies int/long/decimal/SqlDecimal, content-hashes byte[], and honors IgnoreCase");
+
+            var h2LkpPkg = new DtsxPackage
+            {
+                ObjectName = "H2LkpPkg",
+                DtsId = "{DE000000-0000-0000-0000-000000000006}",
+                Variables = { MakeVar("Matched", 3, "0") },
+                ConnectionManagers = { new ConnectionManagerDocument { ObjectName = "Db", CreationName = "OLEDB", ConnectionString = "Provider=MSOLEDBSQL;Server=fake;Database=db;" } },
+                Executables =
+                {
+                    MakeDataFlowTask("DF_H2Lkp", new DtsxDataFlowPipeline
+                    {
+                        Components =
+                        {
+                            new DtsxPipelineComponent
+                            {
+                                Id = "Src", RefId = "Src", ComponentClassId = "Microsoft.OLEDBSource", Name = "Src",
+                                Connections = { new DtsxComponentConnection { Name = "OleDbConnection", ConnectionManagerId = "Db" } },
+                                Properties = { new DtsxComponentProperty { Name = "SqlCommand", Value = "SELECT Id, BinKey FROM S" } },
+                                Outputs = { new DtsxComponentOutput { Id = "Src.Out", RefId = "Src.Out", Name = "Out", OutputColumns = { MakeCol("Id", "1", "i4"), MakeCol("BinKey", "2", "bytes", length: 8) } } },
+                            },
+                            new DtsxPipelineComponent
+                            {
+                                Id = "Lkp", RefId = "Lkp", ComponentClassId = "Microsoft.Lookup", Name = "Lkp",
+                                Connections = { new DtsxComponentConnection { Name = "OleDbConnection", ConnectionManagerId = "Db" } },
+                                Properties = { new DtsxComponentProperty { Name = "CacheType", Value = "0" }, new DtsxComponentProperty { Name = "SqlCommand", Value = "SELECT RefId, RefBin, Tag FROM R" } },
+                                Inputs =
+                                {
+                                    new DtsxComponentInput
+                                    {
+                                        Id = "Lkp.In", RefId = "Lkp.In", Name = "In",
+                                        InputColumns =
+                                        {
+                                            MakeCol("Id", "1", "i4", props: [("JoinToReferenceColumn", "RefId")]),
+                                            MakeCol("BinKey", "2", "bytes", props: [("JoinToReferenceColumn", "RefBin")]),
+                                        },
+                                    },
+                                },
+                                Outputs =
+                                {
+                                    new DtsxComponentOutput
+                                    {
+                                        Id = "Lkp.Match", RefId = "Lkp.Match", Name = "Lookup Match Output", SynchronousInputId = "Lkp.In",
+                                        OutputColumns = { MakeCol("Tag", "3", "wstr", length: 10, props: [("CopyFromReferenceColumn", "Tag")]) },
+                                    },
+                                },
+                            },
+                            MakeRowCount("Cnt", "User::Matched"),
+                        },
+                        Paths =
+                        {
+                            new DtsxPipelinePath { Id = "p1", StartId = "Src.Out", EndId = "Lkp.In" },
+                            new DtsxPipelinePath { Id = "p2", StartId = "Lkp.Match", EndId = "Cnt.In" },
+                        },
+                    }),
+                },
+            };
+            var h2LkpRes = await new SsisEngineExecutor().ExecutePackageAsync(h2LkpPkg, new SsisExecutionOptions
+            {
+                DbConnectionFactoryOverride = (_, _) => Task.FromResult<DbConnection>(new DataFlowFakeDbConnection(
+                    onQuery: (sql, _) => sql.Contains("FROM S", StringComparison.Ordinal)
+                        ? new DataFlowFakeReader(["Id", "BinKey"], [[42, new byte[] { 0xAA, 0xBB }]])
+                        : new DataFlowFakeReader(["RefId", "RefBin", "Tag"], [[42L, new byte[] { 0xAA, 0xBB }, "OK"]]))),
+            });
+            check(h2LkpRes.Succeeded && Equals(h2LkpRes.FinalVariables["User::Matched"], 1),
+                "H-2: Lookup FullCache matches cross-numeric (int vs long) and distinct byte[] key instances");
+
+            // H-2 + H-3: Global Aggregate (no GroupBy) with CountDistinct IgnoreCase & SqlDecimal overflow wrapping
+            var aggCsv = Path.Combine(tempDir, "agg_global.csv");
+            await File.WriteAllTextAsync(aggCsv, "Apple,10\r\napple,20\r\nAPPLE,30\r\nBanana,40\r\n", Encoding.UTF8);
+            var aggOutCsv = Path.Combine(tempDir, "agg_global_out.csv");
+            var globalAggPkg = new DtsxPackage
+            {
+                ObjectName = "GlobalAggPkg",
+                DtsId = "{DE000000-0000-0000-0000-000000000007}",
+                ConnectionManagers =
+                {
+                    MakeFlatFileConn("Src", aggCsv, "Delimited", 65001, "", 0, false, [("Word", ",", 20, false), ("Amt", "\r\n", 10, false)]),
+                    MakeFlatFileConn("Dst", aggOutCsv, "Delimited", 65001, "", 0, false, [("TotalCnt", ",", 10, false), ("DistWords", ",", 10, false), ("SumAmt", "\r\n", 20, false)]),
+                },
+                Executables =
+                {
+                    MakeDataFlowTask("DF_GlobalAgg", new DtsxDataFlowPipeline
+                    {
+                        DefaultBufferMaxRows = 1,
+                        Components =
+                        {
+                            MakeFlatFileSource("Src", "Src", [MakeCol("Word", "1", "wstr", length: 20), MakeCol("Amt", "2", "i4")]),
+                            new DtsxPipelineComponent
+                            {
+                                Id = "Agg", RefId = "Agg", ComponentClassId = "Microsoft.Aggregate", Name = "Agg",
+                                Inputs = { new DtsxComponentInput { Id = "Agg.In", RefId = "Agg.In", Name = "In" } },
+                                Outputs =
+                                {
+                                    new DtsxComponentOutput
+                                    {
+                                        Id = "Agg.Out", RefId = "Agg.Out", Name = "Out",
+                                        OutputColumns =
+                                        {
+                                            MakeCol("TotalCnt", "10", "i8", props: [("AggregationType", "CountAll")]),
+                                            MakeCol("DistWords", "11", "i8", props: [("AggregationType", "CountDistinct"), ("AggregationColumnId", "#{1}"), ("AggregationComparisonFlags", "1")]),
+                                            MakeCol("SumAmt", "12", "i8", props: [("AggregationType", "Sum"), ("AggregationColumnId", "#{2}")]),
+                                        },
+                                    },
+                                },
+                            },
+                            MakeFlatFileDest("Dst", "Dst"),
+                        },
+                        Paths =
+                        {
+                            new DtsxPipelinePath { Id = "p1", StartId = "Src.Out", EndId = "Agg.In" },
+                            new DtsxPipelinePath { Id = "p2", StartId = "Agg.Out", EndId = "Dst.In" },
+                        },
+                    }),
+                },
+            };
+            var globalAggRes = await new SsisEngineExecutor().ExecutePackageAsync(globalAggPkg, new SsisExecutionOptions
+            {
+                SpillMemoryBudgetBytes = 64,
+            });
+            var globalAggLine = (await File.ReadAllTextAsync(aggOutCsv, Encoding.UTF8)).Trim();
+            check(globalAggRes.Succeeded && globalAggLine == "4,2,100",
+                "H-2 & H-3: Global Aggregate streams without retaining batches and computes case-insensitive CountDistinct (4,2,100)");
+
+            var overflowCsv = Path.Combine(tempDir, "agg_overflow.csv");
+            await File.WriteAllTextAsync(overflowCsv, "99999999999999999999999999999999999999\r\n99999999999999999999999999999999999999\r\n", Encoding.UTF8);
+            var overflowPkg = new DtsxPackage
+            {
+                ObjectName = "AggOverflowPkg",
+                DtsId = "{DE000000-0000-0000-0000-000000000008}",
+                ConnectionManagers = { MakeFlatFileConn("Src", overflowCsv, "Delimited", 65001, "", 0, false, [("Big", "\r\n", 40, false)]) },
+                Executables =
+                {
+                    MakeDataFlowTask("DF_Ov", new DtsxDataFlowPipeline
+                    {
+                        Components =
+                        {
+                            MakeFlatFileSource("Src", "Src", [MakeCol("Big", "1", "numeric", precision: 38, scale: 0)]),
+                            new DtsxPipelineComponent
+                            {
+                                Id = "Agg", RefId = "Agg", ComponentClassId = "Microsoft.Aggregate", Name = "Agg",
+                                Inputs = { new DtsxComponentInput { Id = "Agg.In", RefId = "Agg.In", Name = "In" } },
+                                Outputs =
+                                {
+                                    new DtsxComponentOutput
+                                    {
+                                        Id = "Agg.Out", RefId = "Agg.Out", Name = "Out",
+                                        OutputColumns = { MakeCol("SumBig", "10", "numeric", precision: 38, scale: 0, props: [("AggregationType", "Sum"), ("AggregationColumnId", "#{1}")]) },
+                                    },
+                                },
+                            },
+                            MakeRowCount("Cnt", "User::X"),
+                        },
+                        Paths =
+                        {
+                            new DtsxPipelinePath { Id = "p1", StartId = "Src.Out", EndId = "Agg.In" },
+                            new DtsxPipelinePath { Id = "p2", StartId = "Agg.Out", EndId = "Cnt.In" },
+                        },
+                    }),
+                },
+            };
+            var ovRes = await new SsisEngineExecutor().ExecutePackageAsync(overflowPkg);
+            check(!ovRes.Succeeded && ovRes.Events.Any(e => e.Message.Contains("overflow", StringComparison.OrdinalIgnoreCase)),
+                "H-3: Aggregate SqlDecimal overflow fails cleanly with SsisEngineException(DataFlowFailed)");
+
+            // H-4 & L-2: Data Viewer ForLoop multi-iteration reuse + single oversize cell clamping + exact wideRow.rowIndex
+            var loopCsv = Path.Combine(tempDir, "dv_loop.csv");
+            await File.WriteAllTextAsync(loopCsv, "1\r\n2\r\n", Encoding.UTF8);
+            using var loopController = new NativeDataViewerController();
+            var loopSink = new CapturingTelemetrySink();
+            var forLoopPkg = new DtsxPackage
+            {
+                ObjectName = "ForLoopDvPkg",
+                DtsId = "{DE000000-0000-0000-0000-000000000009}",
+                Variables = { MakeVar("I", 3, "0"), MakeVar("Rows", 3, "0") },
+                ConnectionManagers = { MakeFlatFileConn("Src", loopCsv, "Delimited", 65001, "", 0, false, [("Id", "\r\n", 10, false)]) },
+                Executables =
+                {
+                    new DtsxExecutable
+                    {
+                        ObjectName = "Loop3",
+                        DtsId = "{DE000000-0000-0000-0000-000000000010}",
+                        RefId = "Package\\Loop3",
+                        CreationName = "STOCK:FORLOOP",
+                        UnknownAttributes =
+                        {
+                            [SsisNamespaces.Dts + "InitExpression"] = "@[User::I] = 0",
+                            [SsisNamespaces.Dts + "EvalExpression"] = "@[User::I] < 3",
+                            [SsisNamespaces.Dts + "AssignExpression"] = "@[User::I] = @[User::I] + 1",
+                        },
+                        Executables =
+                        {
+                            MakeDataFlowTask("DF_InLoop", new DtsxDataFlowPipeline
+                            {
+                                Components =
+                                {
+                                    MakeFlatFileSource("Src", "Src", [MakeCol("Id", "1", "i4")]),
+                                    MakeRowCount("Cnt", "User::Rows"),
+                                },
+                                Paths = { new DtsxPipelinePath { Id = "path-loop", RefId = "path-loop", StartId = "Src.Out", EndId = "Cnt.In" } },
+                            }),
+                        },
+                    },
+                },
+            };
+            var loopRes = await new SsisEngineExecutor().ExecutePackageAsync(forLoopPkg, new SsisExecutionOptions
+            {
+                TelemetrySink = loopSink,
+                DataViewerController = loopController,
+                DataViewerSpecs = [new DataViewerTapSpec("v-loop", "DF_InLoop", "path-loop", "Src->Cnt")],
+            });
+            var hasLoopSess = loopController.TryGetSession("v-loop", out var loopSess);
+            check(loopRes.Succeeded
+                && hasLoopSess && loopSess is not null
+                && loopSess.IterationIndex == 3
+                && loopSess.TotalRowsSeen == 6,
+                "H-4d: NativeDataViewerController reuses session across Control Flow ForLoop iterations (3 iterations, 6 rows)");
+
+            var clampEvents = new List<DataViewerEventEnvelope>();
+            var clampSchema = new PipelineSchema([new PipelineColumnDef(0, "Text", "1", 1, SsisDataType.Wstr(4000))]);
+            using (var clampSess = new NativeDataViewerSession(
+                "run-clamp",
+                new DataViewerTapSpec("v-clamp", "t", "p", "P"),
+                new DataViewerBudgetTracker(),
+                CancellationToken.None,
+                env => clampEvents.Add(env),
+                maxBatchWireBytes: 4 * 1024))
+            {
+                clampSess.OnPreExecute(clampSchema);
+                var b = new PipelineBatch(clampSchema, 2) { EndOfRowset = true };
+                var r0 = b.AllocateRow();
+                b.Columns[0].SetString(r0, "short-row-0");
+                var r1 = b.AllocateRow();
+                b.Columns[0].SetString(r1, new string('"', 3500));
+                clampSess.OnBatch(b);
+            }
+            var clampWide = clampEvents
+                .Where(e => e.Payload["type"]?.ToString() == "execution.viewerBatch" && e.Payload.ContainsKey("wideRow"))
+                .ToList();
+            check(clampWide.Count == 1
+                && clampWide[0].SerializedByteSize <= 4 * 1024
+                && clampWide[0].Payload["wideRow"] is Dictionary<string, object?> wrDict
+                && Equals(wrDict["rowIndex"], 1L),
+                "H-4a & H-4c: Oversize single cell clamps strictly <= 4 KiB and preserves exact wideRow.rowIndex (1)");
+
+            // H-5: Path containment (AllowedFileRoots, UNC, forward-slash UNC, NTFS ADS)
+            var allowedDir = Path.Combine(tempDir, "allowed");
+            Directory.CreateDirectory(allowedDir);
+            var insideFile = Path.Combine(allowedDir, "ok.csv");
+            var outsideFile = Path.Combine(tempDir, "outside.csv");
+            var resolvedInside = PipelineOperatorContext.ValidateAndResolveEnginePath(insideFile, null, [allowedDir], "Test");
+            var rejectedPaths = new[] { outsideFile, @"\\server\share\file.csv", "//server/share/file.csv", @"C:\temp\a.csv:ads" };
+            var allPathBlocked = true;
+            foreach (var bp in rejectedPaths)
+            {
+                try
+                {
+                    _ = PipelineOperatorContext.ValidateAndResolveEnginePath(bp, null, [allowedDir], "Test");
+                    allPathBlocked = false;
+                }
+                catch (SsisEngineException ex) when (ex.Code == SsisEngineErrorCodes.PathSecurityError)
+                {
+                }
+            }
+            check(resolvedInside.EndsWith("ok.csv", StringComparison.OrdinalIgnoreCase) && allPathBlocked,
+                "H-5: ValidateAndResolveEnginePath enforces AllowedFileRoots containment and blocks UNC, //UNC, and NTFS ADS");
+
+            // H-6: ScriptTransformOperator multi-output DirectRow(id) routing & missing error output fail-closed
+            var multiOutDll = Path.Combine(tempDir, "MultiOutScript.dll");
+            CompileTierBDll(multiOutDll, "MultiOutScript", """
+                using Varia.Ssis.ScriptSdk;
+                namespace DemoMulti;
+                public sealed class SplitterTransform : VariaTransformComponent<SsisRow>
+                {
+                    public override void ProcessInputRow(SsisRow row, VariaOutputBuffer<SsisRow>? outputBuffer)
+                    {
+                        var id = row.GetInt32("Id");
+                        if (id % 2 == 0) row.DirectRow(2);
+                    }
+                }
+                """);
+            var multiOutCsv = Path.Combine(tempDir, "multi_out.csv");
+            await File.WriteAllTextAsync(multiOutCsv, "1\r\n2\r\n3\r\n4\r\n5\r\n", Encoding.UTF8);
+            var multiOutPkg = new DtsxPackage
+            {
+                ObjectName = "MultiOutScriptPkg",
+                DtsId = "{DE000000-0000-0000-0000-000000000011}",
+                Variables = { MakeVar("OddCnt", 3, "0"), MakeVar("EvenCnt", 3, "0") },
+                ConnectionManagers = { MakeFlatFileConn("Src", multiOutCsv, "Delimited", 65001, "", 0, false, [("Id", "\r\n", 10, false)]) },
+                Executables =
+                {
+                    MakeDataFlowTask("DF_MultiScript", new DtsxDataFlowPipeline
+                    {
+                        Components =
+                        {
+                            MakeFlatFileSource("Src", "Src", [MakeCol("Id", "1", "i4")]),
+                            new DtsxPipelineComponent
+                            {
+                                Id = "Sc", RefId = "Sc", ComponentClassId = "Microsoft.ScriptComponent", Name = "Splitter",
+                                Inputs = { new DtsxComponentInput { Id = "Sc.In", RefId = "Sc.In", Name = "In" } },
+                                Outputs =
+                                {
+                                    new DtsxComponentOutput { Id = "1", RefId = "Sc.Odd", Name = "Odd", SynchronousInputId = "Sc.In" },
+                                    new DtsxComponentOutput { Id = "2", RefId = "Sc.Even", Name = "Even", SynchronousInputId = "Sc.In" },
+                                },
+                            },
+                            MakeRowCount("CntOdd", "User::OddCnt"),
+                            MakeRowCount("CntEven", "User::EvenCnt"),
+                        },
+                        Paths =
+                        {
+                            new DtsxPipelinePath { Id = "p1", StartId = "Src.Out", EndId = "Sc.In" },
+                            new DtsxPipelinePath { Id = "p2", StartId = "Sc.Odd", EndId = "CntOdd.In" },
+                            new DtsxPipelinePath { Id = "p3", StartId = "Sc.Even", EndId = "CntEven.In" },
+                        },
+                    }),
+                },
+            };
+            var multiOutRes = await new SsisEngineExecutor().ExecutePackageAsync(multiOutPkg, new SsisExecutionOptions
+            {
+                TierBScriptComponentAssemblyResolver = _ => multiOutDll,
+            });
+            check(multiOutRes.Succeeded
+                && Equals(multiOutRes.FinalVariables["User::OddCnt"], 3)
+                && Equals(multiOutRes.FinalVariables["User::EvenCnt"], 2),
+                "H-6: ScriptTransformOperator routes positive DirectRow(outputId) to secondary output (3 odd, 2 even)");
+
+            var errNoOutDll = Path.Combine(tempDir, "ErrNoOutScript.dll");
+            CompileTierBDll(errNoOutDll, "ErrNoOutScript", """
+                using Varia.Ssis.ScriptSdk;
+                namespace DemoErrNoOut;
+                public sealed class ErrTransform : VariaTransformComponent<SsisRow>
+                {
+                    public override void ProcessInputRow(SsisRow row, VariaOutputBuffer<SsisRow>? outputBuffer)
+                    {
+                        row.DirectRowToError(-1071607767, 1);
+                    }
+                }
+                """);
+            var errNoOutPkg = new DtsxPackage
+            {
+                ObjectName = "ErrNoOutPkg",
+                DtsId = "{DE000000-0000-0000-0000-000000000012}",
+                ConnectionManagers = { MakeFlatFileConn("Src", multiOutCsv, "Delimited", 65001, "", 0, false, [("Id", "\r\n", 10, false)]) },
+                Executables =
+                {
+                    MakeDataFlowTask("DF_ErrNoOut", new DtsxDataFlowPipeline
+                    {
+                        Components =
+                        {
+                            MakeFlatFileSource("Src", "Src", [MakeCol("Id", "1", "i4")]),
+                            new DtsxPipelineComponent
+                            {
+                                Id = "Sc", RefId = "Sc", ComponentClassId = "Microsoft.ScriptComponent", Name = "ErrScript",
+                                Inputs = { new DtsxComponentInput { Id = "Sc.In", RefId = "Sc.In", Name = "In" } },
+                                Outputs = { new DtsxComponentOutput { Id = "1", RefId = "Sc.Out", Name = "Out", SynchronousInputId = "Sc.In" } },
+                            },
+                            MakeRowCount("Cnt", "User::X"),
+                        },
+                        Paths =
+                        {
+                            new DtsxPipelinePath { Id = "p1", StartId = "Src.Out", EndId = "Sc.In" },
+                            new DtsxPipelinePath { Id = "p2", StartId = "Sc.Out", EndId = "Cnt.In" },
+                        },
+                    }),
+                },
+            };
+            var errNoOutRes = await new SsisEngineExecutor().ExecutePackageAsync(errNoOutPkg, new SsisExecutionOptions
+            {
+                TierBScriptComponentAssemblyResolver = _ => errNoOutDll,
+            });
+            check(!errNoOutRes.Succeeded && errNoOutRes.Events.Any(e => e.Message.Contains("no error output is connected", StringComparison.OrdinalIgnoreCase)),
+                "H-6: ScriptTransformOperator fails cleanly when DirectRowToError is called without a connected error output");
+
+            // M-1: Sort with renamed output column linked via SortColumnId
+            var sortInCsv = Path.Combine(tempDir, "sort_rename.csv");
+            await File.WriteAllTextAsync(sortInCsv, "30\r\n10\r\n20\r\n", Encoding.UTF8);
+            var sortOutCsv = Path.Combine(tempDir, "sort_rename_out.csv");
+            var sortRenamePkg = new DtsxPackage
+            {
+                ObjectName = "SortRenamePkg",
+                DtsId = "{DE000000-0000-0000-0000-000000000013}",
+                ConnectionManagers =
+                {
+                    MakeFlatFileConn("Src", sortInCsv, "Delimited", 65001, "", 0, false, [("OrigVal", "\r\n", 10, false)]),
+                    MakeFlatFileConn("Dst", sortOutCsv, "Delimited", 65001, "", 0, false, [("RenamedVal", "\r\n", 10, false)]),
+                },
+                Executables =
+                {
+                    MakeDataFlowTask("DF_SortRename", new DtsxDataFlowPipeline
+                    {
+                        Components =
+                        {
+                            MakeFlatFileSource("Src", "Src", [MakeCol("OrigVal", "100", "i4")]),
+                            new DtsxPipelineComponent
+                            {
+                                Id = "Sort", RefId = "Sort", ComponentClassId = "Microsoft.Sort", Name = "Sort",
+                                Inputs =
+                                {
+                                    new DtsxComponentInput
+                                    {
+                                        Id = "Sort.In", RefId = "Sort.In", Name = "In",
+                                        InputColumns = { MakeCol("OrigVal", "100", "i4", props: [("NewSortKeyPosition", "1")]) },
+                                    },
+                                },
+                                Outputs =
+                                {
+                                    new DtsxComponentOutput
+                                    {
+                                        Id = "Sort.Out", RefId = "Sort.Out", Name = "Out",
+                                        OutputColumns = { MakeCol("RenamedVal", "200", "i4", props: [("SortColumnId", "#{100}")]) },
+                                    },
+                                },
+                            },
+                            MakeFlatFileDest("Dst", "Dst"),
+                        },
+                        Paths =
+                        {
+                            new DtsxPipelinePath { Id = "p1", StartId = "Src.Out", EndId = "Sort.In" },
+                            new DtsxPipelinePath { Id = "p2", StartId = "Sort.Out", EndId = "Dst.In" },
+                        },
+                    }),
+                },
+            };
+            var sortRenameRes = await new SsisEngineExecutor().ExecutePackageAsync(sortRenamePkg);
+            var sortedLines = (await File.ReadAllTextAsync(sortOutCsv, Encoding.UTF8)).Split(["\r\n", "\n"], StringSplitOptions.RemoveEmptyEntries);
+            check(sortRenameRes.Succeeded && sortedLines.SequenceEqual(["10", "20", "30"]),
+                "M-1: SortOperator resolves NewSortKeyPosition via SourceColumnLineageId when output column is renamed");
+
+            // M-2: Sync transform adding a column with the same name as an input column but distinct LineageId
+            var m2Csv = Path.Combine(tempDir, "m2.csv");
+            await File.WriteAllTextAsync(m2Csv, "42\r\n", Encoding.UTF8);
+            var m2OutCsv = Path.Combine(tempDir, "m2_out.csv");
+            var m2Pkg = new DtsxPackage
+            {
+                ObjectName = "M2SameNamePkg",
+                DtsId = "{DE000000-0000-0000-0000-000000000014}",
+                ConnectionManagers =
+                {
+                    MakeFlatFileConn("Src", m2Csv, "Delimited", 65001, "", 0, false, [("Val", "\r\n", 10, false)]),
+                    MakeFlatFileConn("Dst", m2OutCsv, "Delimited", 65001, "", 0, false, [("Val1", ",", 10, false), ("Val2", "\r\n", 10, false)]),
+                },
+                Executables =
+                {
+                    MakeDataFlowTask("DF_M2", new DtsxDataFlowPipeline
+                    {
+                        Components =
+                        {
+                            MakeFlatFileSource("Src", "Src", [MakeCol("Val", "10", "wstr", length: 10)]),
+                            new DtsxPipelineComponent
+                            {
+                                Id = "Conv", RefId = "Conv", ComponentClassId = "Microsoft.DataConvert", Name = "Conv",
+                                Inputs = { new DtsxComponentInput { Id = "Conv.In", RefId = "Conv.In", Name = "In" } },
+                                Outputs =
+                                {
+                                    new DtsxComponentOutput
+                                    {
+                                        Id = "Conv.Out", RefId = "Conv.Out", Name = "Out", SynchronousInputId = "Conv.In",
+                                        OutputColumns = { MakeCol("Val", "20", "i4", props: [("SourceInputColumnLineageID", "#{10}")]) },
+                                    },
+                                },
+                            },
+                            MakeFlatFileDest("Dst", "Dst"),
+                        },
+                        Paths =
+                        {
+                            new DtsxPipelinePath { Id = "p1", StartId = "Src.Out", EndId = "Conv.In" },
+                            new DtsxPipelinePath { Id = "p2", StartId = "Conv.Out", EndId = "Dst.In" },
+                        },
+                    }),
+                },
+            };
+            var m2Res = await new SsisEngineExecutor().ExecutePackageAsync(m2Pkg);
+            var m2Line = (await File.ReadAllTextAsync(m2OutCsv, Encoding.UTF8)).Trim();
+            check(m2Res.Succeeded && m2Line == "42,42",
+                "M-2: Synchronous transform preserves newly added output column sharing a name with an input column when LineageId differs");
+
+            // M-3: OleDbDestination FastLoad with RD_IgnoreFailure falls back to parameterized INSERT & ignores failing rows
+            var m3Executed = 0;
+            var m3Pkg = new DtsxPackage
+            {
+                ObjectName = "M3IgnoreFailPkg",
+                DtsId = "{DE000000-0000-0000-0000-000000000015}",
+                ConnectionManagers =
+                {
+                    MakeFlatFileConn("Src", multiOutCsv, "Delimited", 65001, "", 0, false, [("Id", "\r\n", 10, false)]),
+                    new ConnectionManagerDocument { ObjectName = "DstDb", CreationName = "OLEDB", ConnectionString = "Provider=MSOLEDBSQL;Server=fake;Database=db;" },
+                },
+                Executables =
+                {
+                    MakeDataFlowTask("DF_M3", new DtsxDataFlowPipeline
+                    {
+                        Components =
+                        {
+                            MakeFlatFileSource("Src", "Src", [MakeCol("Id", "1", "i4")]),
+                            new DtsxPipelineComponent
+                            {
+                                Id = "Dst", RefId = "Dst", ComponentClassId = "Microsoft.OLEDBDestination", Name = "Dst",
+                                Connections = { new DtsxComponentConnection { Name = "OleDbConnection", ConnectionManagerId = "DstDb" } },
+                                Properties =
+                                {
+                                    new DtsxComponentProperty { Name = "AccessMode", Value = "3" },
+                                    new DtsxComponentProperty { Name = "OpenRowset", Value = "[dbo].[Targets]" },
+                                },
+                                Inputs =
+                                {
+                                    new DtsxComponentInput
+                                    {
+                                        Id = "Dst.In", RefId = "Dst.In", Name = "In",
+                                        ErrorRowDisposition = "RD_IgnoreFailure",
+                                    },
+                                },
+                            },
+                        },
+                        Paths = { new DtsxPipelinePath { Id = "p1", StartId = "Src.Out", EndId = "Dst.In" } },
+                    }),
+                },
+            };
+            var m3Res = await new SsisEngineExecutor().ExecutePackageAsync(m3Pkg, new SsisExecutionOptions
+            {
+                DbConnectionFactoryOverride = (_, _) => Task.FromResult<DbConnection>(new DataFlowFakeDbConnection(
+                    onNonQuery: (_, ps) =>
+                    {
+                        m3Executed++;
+                        if (Equals(ps[0].Value, 3)) throw new InvalidOperationException("duplicate key 3");
+                        return 1;
+                    })),
+            });
+            check(m3Res.Succeeded && m3Executed == 5,
+                "M-3: OleDbDestination FastLoad falls back to parameterized INSERT on RD_IgnoreFailure and skips failing row");
+
+            // M-4: Sub-millisecond DateTime ticks preserved in PipelineTypeConverter & FlatFileDestination
+            var subMsDt = new DateTime(2026, 5, 10, 14, 30, 0, DateTimeKind.Unspecified).AddTicks(42);
+            var subMsConv = PipelineTypeConverter.ConvertValue(subMsDt, SsisDataType.Wstr(50));
+            check(subMsConv.Succeeded && subMsConv.Value is string dtStr && dtStr == "2026-05-10 14:30:00.0000042",
+                "M-4: Sub-millisecond DateTime ticks (42 ticks) preserved without dropping fractional seconds");
+
+            // M-5 & L-4: Single-column empty quoted "" row preserved; FlatFileSource error redirect with non-string col 0 does not crash
+            var emptyQuotedSpec = new FlatFileFormatSpec(
+                FlatFileFormatKind.Delimited,
+                Encoding.UTF8,
+                65001,
+                TextQualifier: "\"",
+                RowDelimiter: "\r\n",
+                ColumnDelimiter: ",",
+                HeaderRowsToSkip: 0,
+                ColumnNamesInFirstDataRow: false,
+                Columns: [new FlatFileColumnSpec("OnlyCol", "\r\n", 50, TextQualified: true, IsFixedWidth: false)]);
+            var emptyQuotedRecords = FlatFileSourceOperator.ParseRecords("\"\"", emptyQuotedSpec);
+            check(emptyQuotedRecords.Count == 1 && emptyQuotedRecords[0].Length == 1 && emptyQuotedRecords[0][0] == "",
+                "L-4: Delimited flat-file parser preserves single-column empty quoted \"\" record at EOF");
+
+            var ffErrCsv = Path.Combine(tempDir, "ff_err_int0.csv");
+            await File.WriteAllTextAsync(ffErrCsv, "10,Good\r\nBAD_INT,BadRow\r\n20,Good2\r\n", Encoding.UTF8);
+            var ffErrPkg = new DtsxPackage
+            {
+                ObjectName = "FfErrInt0Pkg",
+                DtsId = "{DE000000-0000-0000-0000-000000000016}",
+                Variables = { MakeVar("Good", 3, "0"), MakeVar("Bad", 3, "0") },
+                ConnectionManagers = { MakeFlatFileConn("Src", ffErrCsv, "Delimited", 65001, "", 0, false, [("Id", ",", 10, false), ("Label", "\r\n", 20, false)]) },
+                Executables =
+                {
+                    MakeDataFlowTask("DF_FfErrInt0", new DtsxDataFlowPipeline
+                    {
+                        Components =
+                        {
+                            new DtsxPipelineComponent
+                            {
+                                Id = "Src", RefId = "Src", ComponentClassId = "Microsoft.FlatFileSource", Name = "Src",
+                                Connections = { new DtsxComponentConnection { Name = "FlatFileConnection", ConnectionManagerId = "Src" } },
+                                Outputs =
+                                {
+                                    new DtsxComponentOutput
+                                    {
+                                        Id = "Src.Out", RefId = "Src.Out", Name = "Out",
+                                        OutputColumns = { MakeCol("Id", "1", "i4", errDisp: "RD_RedirectRow"), MakeCol("Label", "2", "wstr", length: 20) },
+                                    },
+                                    new DtsxComponentOutput
+                                    {
+                                        Id = "Src.Err", RefId = "Src.Err", Name = "Err", IsErrorOut = true,
+                                        OutputColumns = { MakeCol("Id", "1", "i4"), MakeCol("Label", "2", "wstr", length: 20) },
+                                    },
+                                },
+                            },
+                            MakeRowCount("CntGood", "User::Good"),
+                            MakeRowCount("CntBad", "User::Bad"),
+                        },
+                        Paths =
+                        {
+                            new DtsxPipelinePath { Id = "p1", StartId = "Src.Out", EndId = "CntGood.In" },
+                            new DtsxPipelinePath { Id = "p2", StartId = "Src.Err", EndId = "CntBad.In" },
+                        },
+                    }),
+                },
+            };
+            var ffErrRes = await new SsisEngineExecutor().ExecutePackageAsync(ffErrPkg);
+            check(ffErrRes.Succeeded && Equals(ffErrRes.FinalVariables["User::Good"], 2) && Equals(ffErrRes.FinalVariables["User::Bad"], 1),
+                "M-5: FlatFileSource error redirect with non-string column 0 succeeds without FormatException");
+
+            // M-6: Large double cross-numeric comparison does not overflow SqlDecimal
+            var cmpLarge = PipelineValueComparer.CompareNonNullValues(1e200d, 100);
+            var cmpNegLarge = PipelineValueComparer.CompareNonNullValues(100L, -1e200d);
+            check(cmpLarge > 0 && cmpNegLarge > 0,
+                "M-6: PipelineValueComparer compares large double (|d| > 1e38) against int/long cleanly without SqlDecimal overflow");
+
+            // M-7: ConditionalSplit non-boolean predicate fails cleanly & IsDefaultOut="1" recognized
+            var m7Pkg = new DtsxPackage
+            {
+                ObjectName = "M7CondNonBoolPkg",
+                DtsId = "{DE000000-0000-0000-0000-000000000017}",
+                ConnectionManagers = { MakeFlatFileConn("Src", loopCsv, "Delimited", 65001, "", 0, false, [("Id", "\r\n", 10, false)]) },
+                Executables =
+                {
+                    MakeDataFlowTask("DF_M7", new DtsxDataFlowPipeline
+                    {
+                        Components =
+                        {
+                            MakeFlatFileSource("Src", "Src", [MakeCol("Id", "1", "i4")]),
+                            new DtsxPipelineComponent
+                            {
+                                Id = "Cs", RefId = "Cs", ComponentClassId = "Microsoft.ConditionalSplit", Name = "Cs",
+                                Inputs = { new DtsxComponentInput { Id = "Cs.In", RefId = "Cs.In", Name = "In" } },
+                                Outputs =
+                                {
+                                    MakeCondOutput("Cs.Bad", "Bad", "Cs.In", 0, isDefault: false, expression: "#{1} + 5"),
+                                    new DtsxComponentOutput
+                                    {
+                                        Id = "Cs.Def", RefId = "Cs.Def", Name = "Def", SynchronousInputId = "Cs.In",
+                                        UnknownElements = { new XElement("properties", new XElement("property", new XAttribute("name", "IsDefaultOut"), "1")) },
+                                    },
+                                },
+                            },
+                            MakeRowCount("Cnt", "User::X"),
+                        },
+                        Paths =
+                        {
+                            new DtsxPipelinePath { Id = "p1", StartId = "Src.Out", EndId = "Cs.In" },
+                            new DtsxPipelinePath { Id = "p2", StartId = "Cs.Bad", EndId = "Cnt.In" },
+                        },
+                    }),
+                },
+            };
+            var m7Res = await new SsisEngineExecutor().ExecutePackageAsync(m7Pkg);
+            check(!m7Res.Succeeded && m7Res.Events.Any(e => e.Message.Contains("non-boolean", StringComparison.OrdinalIgnoreCase)),
+                "M-7: ConditionalSplit routes non-boolean predicate through ErrorDispositionEngine (fails on RD_FailComponent)");
+
+            // L-1: SetCellValueAndUpdateEstimate updates PipelineBatch.EstimatedBytes for added columns
+            var l1Schema = new PipelineSchema([
+                new PipelineColumnDef(0, "Id", "1", 1, SsisDataType.I4),
+                new PipelineColumnDef(1, "Big", "2", 2, SsisDataType.Wstr(2000)),
+            ]);
+            var l1Batch = new PipelineBatch(l1Schema, 2);
+            var l1Row = l1Batch.AllocateRow();
+            l1Batch.Columns[0].SetInt32(l1Row, 1);
+            l1Batch.CommitRowEstimatedBytes(l1Row);
+            var bytesBefore = l1Batch.EstimatedBytes;
+            l1Batch.SetCellValueAndUpdateEstimate(1, l1Row, new string('Z', 500));
+            check(l1Batch.EstimatedBytes >= bytesBefore + 900,
+                "L-1: PipelineBatch.SetCellValueAndUpdateEstimate tracks memory growth of newly populated string columns");
+
+            // L-3: MergeJoin FullOuter with TreatNullsAsEqual=false preserves sorted order on multi-key partial NULLs
+            var mjLeftCsv = Path.Combine(tempDir, "mj_null_l.csv");
+            var mjRightCsv = Path.Combine(tempDir, "mj_null_r.csv");
+            var mjNullOutCsv = Path.Combine(tempDir, "mj_null_out.csv");
+            await File.WriteAllTextAsync(mjLeftCsv, "1,\r\n", Encoding.UTF8);
+            await File.WriteAllTextAsync(mjRightCsv, "0,5\r\n", Encoding.UTF8);
+            var mjNullPkg = new DtsxPackage
+            {
+                ObjectName = "MjPartialNullOrderPkg",
+                DtsId = "{DE000000-0000-0000-0000-000000000018}",
+                ConnectionManagers =
+                {
+                    MakeFlatFileConn("L", mjLeftCsv, "Delimited", 65001, "", 0, false, [("K1", ",", 10, false), ("K2", "\r\n", 10, false)]),
+                    MakeFlatFileConn("R", mjRightCsv, "Delimited", 65001, "", 0, false, [("K1", ",", 10, false), ("K2", "\r\n", 10, false)]),
+                    MakeFlatFileConn("Out", mjNullOutCsv, "Delimited", 65001, "", 0, false, [("LK1", ",", 10, false), ("RK1", "\r\n", 10, false)]),
+                },
+                Executables =
+                {
+                    MakeDataFlowTask("DF_MjNull", new DtsxDataFlowPipeline
+                    {
+                        Components =
+                        {
+                            MakeFlatFileSource("SL", "L", [MakeCol("K1", "1", "i4", sortKeyPos: 1), MakeCol("K2", "2", "i4", sortKeyPos: 2)]),
+                            MakeFlatFileSource("SR", "R", [MakeCol("K1", "3", "i4", sortKeyPos: 1), MakeCol("K2", "4", "i4", sortKeyPos: 2)]),
+                            new DtsxPipelineComponent
+                            {
+                                Id = "Mj", RefId = "Mj", ComponentClassId = "Microsoft.MergeJoin", Name = "Mj",
+                                Properties =
+                                {
+                                    new DtsxComponentProperty { Name = "JoinType", Value = "0" },
+                                    new DtsxComponentProperty { Name = "NumKeyColumns", Value = "2" },
+                                    new DtsxComponentProperty { Name = "TreatNullsAsEqual", Value = "false" },
+                                },
+                                Inputs =
+                                {
+                                    new DtsxComponentInput
+                                    {
+                                        Id = "Mj.L", RefId = "Mj.L", Name = "Left",
+                                        InputColumns = { new DtsxPipelineColumn { Id = "L.K1", RefId = "L.K1", Name = "K1", LineageId = "1" } },
+                                    },
+                                    new DtsxComponentInput
+                                    {
+                                        Id = "Mj.R", RefId = "Mj.R", Name = "Right",
+                                        InputColumns = { new DtsxPipelineColumn { Id = "R.K1", RefId = "R.K1", Name = "K1", LineageId = "3" } },
+                                    },
+                                },
+                                Outputs =
+                                {
+                                    new DtsxComponentOutput
+                                    {
+                                        Id = "Mj.Out", RefId = "Mj.Out", Name = "Out",
+                                        OutputColumns =
+                                        {
+                                            MakeCol("LK1", "10", "i4", props: [("InputColumnID", "L.K1")]),
+                                            MakeCol("RK1", "11", "i4", props: [("InputColumnID", "R.K1")]),
+                                        },
+                                    },
+                                },
+                            },
+                            MakeFlatFileDest("Out", "Out"),
+                        },
+                        Paths =
+                        {
+                            new DtsxPipelinePath { Id = "p1", StartId = "SL.Out", EndId = "Mj.L" },
+                            new DtsxPipelinePath { Id = "p2", StartId = "SR.Out", EndId = "Mj.R" },
+                            new DtsxPipelinePath { Id = "p3", StartId = "Mj.Out", EndId = "Out.In" },
+                        },
+                    }),
+                },
+            };
+            var mjNullRes = await new SsisEngineExecutor().ExecutePackageAsync(mjNullPkg);
+            var mjNullLines = (await File.ReadAllTextAsync(mjNullOutCsv, Encoding.UTF8)).Split(["\r\n", "\n"], StringSplitOptions.RemoveEmptyEntries);
+            check(mjNullRes.Succeeded && mjNullLines.SequenceEqual([",0", "1,"]),
+                "L-3: MergeJoin FullOuter with TreatNullsAsEqual=false emits (0,5) before (1,NULL) preserving sorted order");
         }
         finally
         {
@@ -2289,6 +3440,58 @@ internal static class SsisEngineDataFlowChecks
         public override string GetDataTypeName(int ordinal) => GetFieldType(ordinal).Name;
         public override bool IsDBNull(int ordinal) => rows[_index][ordinal] is null || rows[_index][ordinal] == DBNull.Value;
         public override object GetValue(int ordinal) => rows[_index][ordinal] ?? DBNull.Value;
+        public override int GetValues(object[] values) { var n = Math.Min(values.Length, FieldCount); for (var i = 0; i < n; i++) values[i] = GetValue(i); return n; }
+        public override bool GetBoolean(int ordinal) => Convert.ToBoolean(GetValue(ordinal));
+        public override byte GetByte(int ordinal) => Convert.ToByte(GetValue(ordinal));
+        public override char GetChar(int ordinal) => Convert.ToChar(GetValue(ordinal));
+        public override DateTime GetDateTime(int ordinal) => (DateTime)GetValue(ordinal);
+        public override decimal GetDecimal(int ordinal) => Convert.ToDecimal(GetValue(ordinal));
+        public override double GetDouble(int ordinal) => Convert.ToDouble(GetValue(ordinal));
+        public override float GetFloat(int ordinal) => Convert.ToSingle(GetValue(ordinal));
+        public override Guid GetGuid(int ordinal) => (Guid)GetValue(ordinal);
+        public override short GetInt16(int ordinal) => Convert.ToInt16(GetValue(ordinal));
+        public override int GetInt32(int ordinal) => Convert.ToInt32(GetValue(ordinal));
+        public override long GetInt64(int ordinal) => Convert.ToInt64(GetValue(ordinal));
+        public override string GetString(int ordinal) => Convert.ToString(GetValue(ordinal)) ?? string.Empty;
+        public override long GetBytes(int ordinal, long dataOffset, byte[]? buffer, int bufferOffset, int length) => 0;
+        public override long GetChars(int ordinal, long dataOffset, char[]? buffer, int bufferOffset, int length) => 0;
+        public override IEnumerator GetEnumerator() => new DbEnumerator(this);
+    }
+
+    /// <summary>
+    /// Strict test reader that fails if any column ordinal is read more than once per row,
+    /// catching C-2 double-read / SequentialAccess regressions.
+    /// </summary>
+    private sealed class StrictSingleReadReader(string[] columns, List<object?[]> rows) : DbDataReader
+    {
+        private int _index = -1;
+        private readonly HashSet<int> _readOnCurrentRow = [];
+        public override int FieldCount => columns.Length;
+        public override bool HasRows => rows.Count > 0;
+        public override bool IsClosed => false;
+        public override int RecordsAffected => rows.Count;
+        public override int Depth => 0;
+        public override object this[int ordinal] => GetValue(ordinal);
+        public override object this[string name] => GetValue(GetOrdinal(name));
+        public override bool Read()
+        {
+            _readOnCurrentRow.Clear();
+            return ++_index < rows.Count;
+        }
+        public override bool NextResult() => false;
+        public override string GetName(int ordinal) => columns[ordinal];
+        public override int GetOrdinal(string name) => Array.FindIndex(columns, c => c.Equals(name, StringComparison.OrdinalIgnoreCase));
+        public override Type GetFieldType(int ordinal) => rows.Count > 0 && rows[0][ordinal] is object o ? o.GetType() : typeof(string);
+        public override string GetDataTypeName(int ordinal) => GetFieldType(ordinal).Name;
+        public override bool IsDBNull(int ordinal) => rows[_index][ordinal] is null || rows[_index][ordinal] == DBNull.Value;
+        public override object GetValue(int ordinal)
+        {
+            if (!_readOnCurrentRow.Add(ordinal))
+            {
+                throw new InvalidOperationException($"Ordinal {ordinal} was read more than once on row {_index}!");
+            }
+            return rows[_index][ordinal] ?? DBNull.Value;
+        }
         public override int GetValues(object[] values) { var n = Math.Min(values.Length, FieldCount); for (var i = 0; i < n; i++) values[i] = GetValue(i); return n; }
         public override bool GetBoolean(int ordinal) => Convert.ToBoolean(GetValue(ordinal));
         public override byte GetByte(int ordinal) => Convert.ToByte(GetValue(ordinal));

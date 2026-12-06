@@ -42,26 +42,11 @@ internal static class ScriptComponentHostHelper
         var explicitPath = context.GetProperty("TierBAssemblyPath");
         if (!string.IsNullOrWhiteSpace(explicitPath))
         {
-            var baseDir = context.TaskContext.RuntimeState.Options.BaseDirectory;
-            string resolvedPath;
-            if (!string.IsNullOrWhiteSpace(baseDir))
-            {
-                try
-                {
-                    resolvedPath = SsisPathGuard.ResolveContainedPath(baseDir, explicitPath);
-                }
-                catch (SsisCoreException ex)
-                {
-                    throw new SsisEngineException(
-                        SsisEngineErrorCodes.PathSecurityError,
-                        $"Tier B script component assembly path '{explicitPath}' violates BaseDirectory containment: {ex.Message}",
-                        ex);
-                }
-            }
-            else
-            {
-                resolvedPath = Path.GetFullPath(explicitPath);
-            }
+            var resolvedPath = PipelineOperatorContext.ValidateAndResolveEnginePath(
+                explicitPath,
+                context.TaskContext.RuntimeState.Options.BaseDirectory,
+                context.TaskContext.RuntimeState.Options.AllowedFileRoots,
+                label: $"Tier B script component '{comp.Name}'");
             return (resolvedPath, null, readOnlyVars, readWriteVars);
         }
 
@@ -91,27 +76,51 @@ internal static class ScriptComponentHostHelper
                 if (entryDll is not null && entrySafeName is not null)
                 {
                     var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-sc-" + Guid.NewGuid().ToString("N"));
-                    if (!OperatingSystem.IsWindows())
+                    try
                     {
-                        Directory.CreateDirectory(tempDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-                    }
-                    else
-                    {
-                        Directory.CreateDirectory(tempDir);
-                    }
+                        EncryptedSpillStore.CreateOwnerOnlyDirectory(tempDir);
 
-                    foreach (var item in project.BinaryItems)
-                    {
-                        var safeName = TierBScriptTaskRunner.SanitizeBinaryItemFileName(item.Name);
-                        if (safeName.Equals("Varia.Ssis.ScriptSdk.dll", StringComparison.OrdinalIgnoreCase))
+                        foreach (var item in project.BinaryItems)
                         {
-                            continue;
+                            var safeName = TierBScriptTaskRunner.SanitizeBinaryItemFileName(item.Name);
+                            if (safeName.Equals("Varia.Ssis.ScriptSdk.dll", StringComparison.OrdinalIgnoreCase))
+                            {
+                                continue;
+                            }
+                            string staged;
+                            try
+                            {
+                                staged = SsisPathGuard.ResolveContainedPath(tempDir, safeName);
+                            }
+                            catch (SsisCoreException ex)
+                            {
+                                throw new SsisEngineException(
+                                    SsisEngineErrorCodes.PathSecurityError,
+                                    $"Script component binary '{safeName}' violates staging containment: {ex.Message}",
+                                    ex);
+                            }
+                            File.WriteAllBytes(staged, item.Bytes);
                         }
-                        var staged = SsisPathGuard.ResolveContainedPath(tempDir, safeName);
-                        File.WriteAllBytes(staged, item.Bytes);
-                    }
 
-                    return (SsisPathGuard.ResolveContainedPath(tempDir, entrySafeName), tempDir, readOnlyVars, readWriteVars);
+                        string entryPath;
+                        try
+                        {
+                            entryPath = SsisPathGuard.ResolveContainedPath(tempDir, entrySafeName);
+                        }
+                        catch (SsisCoreException ex)
+                        {
+                            throw new SsisEngineException(
+                                SsisEngineErrorCodes.PathSecurityError,
+                                $"Script component entry binary '{entrySafeName}' violates staging containment: {ex.Message}",
+                                ex);
+                        }
+                        return (entryPath, tempDir, readOnlyVars, readWriteVars);
+                    }
+                    catch
+                    {
+                        CleanupTempDir(tempDir);
+                        throw;
+                    }
                 }
             }
         }

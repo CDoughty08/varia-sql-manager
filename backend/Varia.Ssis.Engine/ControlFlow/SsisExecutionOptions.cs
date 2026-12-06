@@ -31,6 +31,11 @@ public sealed class SsisExecutionOptions
     public string? RunId { get; init; }
     public string? PackagePassword { get; init; }
     public string? BaseDirectory { get; init; }
+    /// <summary>
+    /// Optional list of allowed root directories for Flat File and Tier B script file paths.
+    /// When configured (or when <see cref="BaseDirectory"/> is set), paths outside these roots fail closed.
+    /// </summary>
+    public IReadOnlyList<string>? AllowedFileRoots { get; init; }
     public ProjectParamsDocument? ProjectParameters { get; init; }
     public IReadOnlyList<ConnectionManagerDocument>? ProjectConnections { get; init; }
     public IReadOnlyDictionary<string, DtsxPackage>? ProjectPackages { get; init; }

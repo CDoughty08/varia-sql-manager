@@ -15,6 +15,7 @@ public sealed class OdbcDestinationOperator : IPipelineOperator
         var tableName = context.GetProperty("TableName")
             ?? context.GetProperty("OpenRowset")
             ?? throw new SsisEngineException(SsisEngineErrorCodes.DataFlowFailed, $"ODBC Destination '{context.Component.Name}' is missing TableName.");
+        var timeout = context.GetIntProperty("StatementTimeout", context.GetIntProperty("CommandTimeout", 0));
 
         var errorOut = context.GetErrorOutput();
         var primaryInputDef = context.Component.Inputs.FirstOrDefault();
@@ -45,6 +46,7 @@ public sealed class OdbcDestinationOperator : IPipelineOperator
                     errColMap,
                     context.Component.Name,
                     usePositionalQuestionMark: true,
+                    commandTimeout: timeout,
                     cancellationToken).ConfigureAwait(false);
                 total += inserted;
                 errorBatch = nextErrBatch;

@@ -225,9 +225,10 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
         var errDisp = PipelineTypeConverter.ParseDisposition(primaryInputDef?.ErrorRowDisposition);
 
         var mappings = BuildExplicitColumnMappings(primaryInputDef, inputSchema);
+        var quotedTable = SqlIdentifierQuoter.QuoteMultipartTable(tableName, useDoubleQuotes: false);
 
         return new ResolvedBulkCopyConfig(
-            DestinationTableName: tableName.Trim(),
+            DestinationTableName: quotedTable,
             IsFastLoad: isFastLoad,
             Options: options,
             BatchSize: batchSize,
@@ -295,8 +296,9 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
 
         var errorOut = context.GetErrorOutput();
         var config = BuildBulkCopyConfig(context, input.Schema);
-        var useRowLevelRedirect = config.ErrorDisposition == PipelineErrorDisposition.RedirectRow && errorOut is not null;
-        var useBulkCopy = config.IsFastLoad && !useRowLevelRedirect;
+        var useRowLevelErrorHandling = (config.ErrorDisposition == PipelineErrorDisposition.RedirectRow && errorOut is not null)
+            || config.ErrorDisposition == PipelineErrorDisposition.IgnoreFailure;
+        var useBulkCopy = config.IsFastLoad && !useRowLevelErrorHandling;
 
         var resolvedConn = context.ResolveComponentConnection("OleDbConnection");
         var bulkOverride = context.TaskContext.RuntimeState.Options.SqlBulkCopyOverride;
@@ -364,6 +366,7 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
                         errColMap,
                         context.Component.Name,
                         usePositionalQuestionMark: false,
+                        commandTimeout: config.BulkCopyTimeout,
                         cancellationToken).ConfigureAwait(false);
                     totalRows += inserted;
                     errorBatch = nextErrBatch;
@@ -398,10 +401,11 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
         int[]? errColMap,
         string componentName,
         bool usePositionalQuestionMark,
+        int commandTimeout,
         CancellationToken cancellationToken)
     {
-        var quotedTable = DbSourceStreamer.QuoteTableIdentifier(destinationTableName);
-        var colList = string.Join(", ", mappings.Select(m => DbSourceStreamer.QuoteTableIdentifier(m.DestinationColumn)));
+        var quotedTable = SqlIdentifierQuoter.QuoteMultipartTable(destinationTableName, useDoubleQuotes: usePositionalQuestionMark);
+        var colList = string.Join(", ", mappings.Select(m => SqlIdentifierQuoter.QuoteColumn(m.DestinationColumn, useDoubleQuotes: usePositionalQuestionMark)));
         var paramPlaceholders = usePositionalQuestionMark
             ? string.Join(", ", mappings.Select(_ => "?"))
             : string.Join(", ", mappings.Select((_, idx) => $"@p{idx}"));
@@ -410,6 +414,7 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
         long inserted = 0;
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = sql;
+        if (commandTimeout > 0) cmd.CommandTimeout = commandTimeout;
 
         var parameters = new DbParameter[mappings.Count];
         for (var i = 0; i < mappings.Count; i++)
@@ -419,7 +424,7 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
             var ord = mappings[i].InputOrdinal;
             if (ord >= 0 && ord < batch.Schema.Count)
             {
-                p.DbType = PipelineTypeConverter.ToDbType(batch.Schema[ord].DataType);
+                ConfigureParameterType(p, batch.Schema[ord].DataType);
             }
             cmd.Parameters.Add(p);
             parameters[i] = p;
@@ -437,12 +442,7 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
                 }
                 else
                 {
-                    var val = batch.Columns[ord].GetValueAsObject(r);
-                    if (val is SqlDecimal sd)
-                    {
-                        try { val = (decimal)sd; } catch (OverflowException) { val = sd; }
-                    }
-                    parameters[i].Value = val ?? DBNull.Value;
+                    BindParameterValue(parameters[i], batch.Columns[ord].GetValueAsObject(r));
                 }
             }
 
@@ -475,5 +475,48 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
         }
 
         return (inserted, errorBatch);
+    }
+
+    internal static void ConfigureParameterType(DbParameter p, Core.Expressions.SsisDataType dataType)
+    {
+        if (p is SqlParameter sqlParam && dataType.IsDecimalLike)
+        {
+            sqlParam.SqlDbType = SqlDbType.Decimal;
+            sqlParam.Precision = (byte)Math.Clamp(
+                dataType.Kind == Core.Expressions.SsisDataTypeKind.Cy ? 19
+                : dataType.Kind == Core.Expressions.SsisDataTypeKind.Decimal ? 29
+                : (dataType.Precision ?? 38),
+                1,
+                38);
+            sqlParam.Scale = (byte)Math.Clamp(
+                dataType.Kind == Core.Expressions.SsisDataTypeKind.Cy ? 4 : (dataType.Scale ?? 0),
+                0,
+                sqlParam.Precision);
+            return;
+        }
+        p.DbType = PipelineTypeConverter.ToDbType(dataType);
+    }
+
+    internal static void BindParameterValue(DbParameter p, object? val)
+    {
+        if (val is null || val == DBNull.Value)
+        {
+            p.Value = DBNull.Value;
+            return;
+        }
+        if (val is SqlDecimal sd)
+        {
+            if (p is SqlParameter sqlParam)
+            {
+                sqlParam.SqlDbType = SqlDbType.Decimal;
+                sqlParam.Precision = sd.Precision;
+                sqlParam.Scale = sd.Scale;
+                sqlParam.Value = sd;
+                return;
+            }
+            try { p.Value = (decimal)sd; } catch (OverflowException) { p.Value = sd; }
+            return;
+        }
+        p.Value = val;
     }
 }
