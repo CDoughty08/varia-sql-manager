@@ -185,16 +185,33 @@ export default function RunBar({
   const targetBtnRef = useRef<HTMLButtonElement | null>(null)
   const targetMenuRef = useRef<HTMLDivElement | null>(null)
 
+  const hasMenuPos = menuPos !== null
+  useEffect(() => {
+    if (!targetMenuOpen || !hasMenuPos) return
+    const frame = requestAnimationFrame(() => {
+      const menuEl = targetMenuRef.current
+      if (!menuEl) return
+      const checked = menuEl.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]')
+      const first = menuEl.querySelector<HTMLElement>('[role="menuitemradio"]')
+      ;(checked ?? first ?? menuEl).focus()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [targetMenuOpen, hasMenuPos])
+
   useEffect(() => {
     if (!targetMenuOpen) return
     const updatePosition = () => {
       const rect = targetBtnRef.current?.getBoundingClientRect()
       if (!rect) return
+      if (rect.width === 0 && rect.height === 0) {
+        setTargetMenuOpen(false)
+        return
+      }
       const menuWidth = 310
       const maxLeft = Math.max(8, window.innerWidth - menuWidth - 8)
       setMenuPos({
         top: Math.round(rect.bottom + 4),
-        left: Math.round(Math.min(rect.left, maxLeft))
+        left: Math.round(Math.min(Math.max(8, rect.left), maxLeft))
       })
     }
     updatePosition()
@@ -205,9 +222,11 @@ export default function RunBar({
     }
     window.addEventListener('mousedown', onPointerDown)
     window.addEventListener('resize', updatePosition)
+    window.addEventListener('scroll', updatePosition, true)
     return () => {
       window.removeEventListener('mousedown', onPointerDown)
       window.removeEventListener('resize', updatePosition)
+      window.removeEventListener('scroll', updatePosition, true)
     }
   }, [targetMenuOpen])
 
@@ -354,6 +373,16 @@ export default function RunBar({
         title={`Execution Target: ${targetDisplayLabel} (click to switch target or inspect capabilities)`}
         data-testid="ssis-target-selector-btn"
         onClick={() => setTargetMenuOpen(v => !v)}
+        onKeyDown={e => {
+          if (e.key === 'Escape' && targetMenuOpen) {
+            e.preventDefault()
+            e.stopPropagation()
+            setTargetMenuOpen(false)
+          } else if (e.key === 'ArrowDown' && !targetMenuOpen) {
+            e.preventDefault()
+            setTargetMenuOpen(true)
+          }
+        }}
       >
         <Icon name={targetIcon} />
         <span className="ssis-port-target-prefix">Target:</span>
@@ -381,12 +410,33 @@ export default function RunBar({
 
       {targetMenuOpen && menuPos && <div
         ref={targetMenuRef}
+        tabIndex={-1}
         className="ssis-port-target-menu"
         role="menu"
         aria-label="Execution targets"
         data-testid="ssis-target-selector-menu"
         style={{ top: `${menuPos.top}px`, left: `${menuPos.left}px` }}
-        onKeyDown={e => { if (e.key === 'Escape') setTargetMenuOpen(false) }}
+        onKeyDown={e => {
+          if (e.key === 'Escape') {
+            e.preventDefault()
+            e.stopPropagation()
+            setTargetMenuOpen(false)
+            targetBtnRef.current?.focus()
+            return
+          }
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+            const items = [...(targetMenuRef.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])]
+            if (items.length === 0) return
+            e.preventDefault()
+            const curIdx = items.indexOf(document.activeElement as HTMLElement)
+            let nextIdx = 0
+            if (e.key === 'Home') nextIdx = 0
+            else if (e.key === 'End') nextIdx = items.length - 1
+            else if (e.key === 'ArrowDown') nextIdx = curIdx >= 0 ? (curIdx + 1) % items.length : 0
+            else nextIdx = curIdx >= 0 ? (curIdx - 1 + items.length) % items.length : items.length - 1
+            items[nextIdx]?.focus()
+          }
+        }}
       >
         <div className="ssis-port-target-menu-hdr">
           <span>Execution Target</span>
@@ -410,12 +460,13 @@ export default function RunBar({
           onClick={() => {
             setTargetMenuOpen(false)
             onSelectTarget?.(SSIS_TARGET_AUTO_ID)
+            targetBtnRef.current?.focus()
           }}
         >
           <div className="ssis-port-target-option-top">
             <Icon name={selectedTargetId === SSIS_TARGET_AUTO_ID ? 'check' : 'circle-outline'} />
             <strong>Auto</strong>
-            <span className="ssis-port-target-state is-ready">
+            <span className={`ssis-port-target-state ${resolvedTarget?.available ? 'is-ready' : 'is-preview'}`}>
               {resolvedTarget ? resolvedTarget.shortLabel : 'Best Available'}
             </span>
           </div>
@@ -442,6 +493,7 @@ export default function RunBar({
             onClick={() => {
               setTargetMenuOpen(false)
               onSelectTarget?.(target.targetId)
+              targetBtnRef.current?.focus()
             }}
           >
             <div className="ssis-port-target-option-top">

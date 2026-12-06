@@ -141,6 +141,7 @@ export interface SsisTierBMigrationFileDiff {
 }
 
 export interface SsisTierBMigrationPreview {
+  readonly previewToken: string
   readonly projectId: string
   readonly packageId?: string
   readonly sourcePath: string
@@ -184,9 +185,14 @@ export interface SsisTierBMigrationPreviewInput {
 export interface SsisTierBMigrationApplyInput {
   readonly projectId: string
   readonly sourcePath: string
+  readonly previewToken: string
   readonly updatedSourceFiles?: Readonly<Record<string, string>>
   readonly targetFramework?: string
 }
+
+export const ssisExecutionListTargetsSchema = z.object({
+  forceRefresh: z.boolean().optional()
+}).strict()
 
 export const ssisPortabilityAnalyzeSchema = z.object({
   packageId: z.string().min(1).max(ssisPortabilityLimits.maxPackageIdChars),
@@ -211,6 +217,7 @@ export const ssisTierBMigrationPreviewSchema = z.object({
 export const ssisTierBMigrationApplySchema = z.object({
   projectId: z.string().min(1).max(ssisPortabilityLimits.maxProjectIdChars),
   sourcePath: z.string().min(1).max(ssisPortabilityLimits.maxSourcePathChars),
+  previewToken: z.string().min(1).max(128),
   updatedSourceFiles: boundedRecord(z.record(z.string().min(1).max(512), z.string().max(ssisPortabilityLimits.maxUpdatedFileChars)), ssisPortabilityLimits.maxUpdatedFiles, `updatedSourceFiles cannot exceed ${ssisPortabilityLimits.maxUpdatedFiles} files.`).optional(),
   targetFramework: z.string().min(1).max(64).optional()
 }).strict()
@@ -273,8 +280,18 @@ export function buildPortabilityBadge(
     }
   }
 
-  if (report.summary.missingDependencyCount > 0) {
-    const n = report.summary.missingDependencyCount
+  let findingMissing = 0
+  let findingWindows = 0
+  let findingTranslated = 0
+  for (const f of report.findings) {
+    if (f.tier === 'missingDependency') findingMissing++
+    else if (f.tier === 'windowsRequired') findingWindows++
+    else if (f.tier === 'translatedCrossPlatform') findingTranslated++
+  }
+
+  const blockerCount = Math.max(report.summary.missingDependencyCount, findingMissing)
+  if (blockerCount > 0 || report.overallTier === 'missingDependency') {
+    const n = Math.max(1, blockerCount)
     return {
       label: `${n} ${n === 1 ? 'Blocker' : 'Blockers'}`,
       compactCount: String(n),
@@ -283,27 +300,29 @@ export function buildPortabilityBadge(
     }
   }
 
-  if (report.summary.windowsRequiredCount > 0) {
-    const n = report.summary.windowsRequiredCount
+  const windowsCount = Math.max(report.summary.windowsRequiredCount, findingWindows)
+  if (windowsCount > 0 || report.overallTier === 'windowsRequired') {
+    const n = Math.max(1, windowsCount)
     return {
       label: `${n} Windows-Only`,
       compactCount: String(n),
       tone: 'windows',
       title: verdict?.summary
         ? `${verdict.summary} (Click to open Portability Report)`
-        : `${n} Windows-only component${n === 1 ? '' : 's'} require Windows ManagedDTS (Click to inspect)`
+        : `${n} Windows-only item${n === 1 ? '' : 's'} require Windows ManagedDTS (Click to inspect)`
     }
   }
 
-  if (report.summary.translatedCount > 0) {
-    const n = report.summary.translatedCount
+  const translatedCount = Math.max(report.summary.translatedCount, findingTranslated)
+  if (translatedCount > 0 || report.overallTier === 'translatedCrossPlatform') {
+    const n = Math.max(1, translatedCount)
     return {
       label: `${n} Translated`,
       compactCount: String(n),
       tone: 'translated',
       title: verdict?.summary
         ? `${verdict.summary} (Click to open Portability Report)`
-        : `${n} component${n === 1 ? '' : 's'} run via cross-platform translation or clean-room facade`
+        : `${n} item${n === 1 ? '' : 's'} run via cross-platform translation or clean-room facade`
     }
   }
 

@@ -1094,12 +1094,21 @@ export default function PackageDesignerTab({
     return { errors, warnings, infos }
   }, [linterDiagnostics, validationDiagnostics])
 
+  const resolvedExecTarget = useMemo(() => {
+    const targets = studioState.executionTargets
+    if (!targets) return undefined
+    return targets.targets.find(t => t.targetId === targets.resolvedTargetId)
+  }, [studioState.executionTargets])
+  const selectedTargetUnavailableReason = resolvedExecTarget && !resolvedExecTarget.available
+    ? (resolvedExecTarget.unavailableReason ?? `Selected target '${resolvedExecTarget.label}' is unavailable.`)
+    : undefined
+
   const runDisabledReason = !projectTrusted
     ? 'This workspace is in Restricted Mode. Trust the workspace folder before running packages locally.'
-    : undefined
+    : selectedTargetUnavailableReason
   const validateDisabledReason = !projectTrusted
     ? 'This workspace is in Restricted Mode. Trust the workspace folder before running live COM Validate Package.'
-    : undefined
+    : selectedTargetUnavailableReason
 
   const handleRefreshLint = useCallback(() => {
     void ssisStudio.lintPackage(packageId)
@@ -1216,7 +1225,7 @@ export default function PackageDesignerTab({
 
   const handleJumpToPortabilityFinding = useCallback((finding: SsisPortabilityFinding) => {
     if (!model) return
-    if (finding.surface === 'connections') {
+    if (finding.surface === 'connection' || finding.surface === 'connections') {
       if (projectId) ssisStudio.selectNode(`project:${projectId}:connections`)
       ssisStudio.openConnectionsTab()
       return
@@ -1243,7 +1252,11 @@ export default function PackageDesignerTab({
       if (matchedTask && (matchedTask.hasDataFlow || matchedTask.kind === 'DataFlow')) {
         setActiveDataFlowId(matchedTask.id)
         setSubTab('dataFlow')
-        const compKey = finding.nodeId || finding.nodeName
+        const nodeIdPointsToParentTask = !!finding.nodeId && (
+          (!!finding.dataFlowTaskId && norm(finding.nodeId) === norm(finding.dataFlowTaskId))
+          || matchesExec(matchedTask, finding.nodeId)
+        )
+        const compKey = (!nodeIdPointsToParentTask && finding.nodeId) ? finding.nodeId : finding.nodeName
         if (compKey) {
           setDfFocusTarget(prev => ({ componentId: compKey, seq: (prev?.seq ?? 0) + 1 }))
         }
@@ -1263,18 +1276,16 @@ export default function PackageDesignerTab({
     }
   }, [model, projectId, ssisStudio])
 
+  const effectivePortabilityProjectId = projectId ?? packageId
+
   const handlePreviewTierBMigration = useCallback(async (sourcePath: string, finding?: SsisPortabilityFinding): Promise<SsisTierBMigrationPreview> => {
-    if (!projectId) {
-      throw new Error('Tier B migration requires an open SSIS project.')
-    }
-    const kind = finding?.surface === 'dataFlow' ? 'scriptComponent' : 'scriptTask'
     return ssisStudio.previewTierBMigration({
-      projectId,
+      projectId: effectivePortabilityProjectId,
       packageId,
       sourcePath,
-      kind
+      ...(finding ? { kind: finding.surface === 'dataFlow' ? 'scriptComponent' : 'scriptTask' } : {})
     })
-  }, [projectId, packageId, ssisStudio])
+  }, [effectivePortabilityProjectId, packageId, ssisStudio])
 
   const handleApplyTierBMigration = useCallback(async (preview: SsisTierBMigrationPreview) => {
     const updatedSourceFiles: Record<string, string> = {}
@@ -1286,6 +1297,7 @@ export default function PackageDesignerTab({
     const result = await ssisStudio.applyTierBMigration({
       projectId: preview.projectId,
       sourcePath: preview.sourcePath,
+      previewToken: preview.previewToken,
       updatedSourceFiles
     })
     return result
@@ -2359,13 +2371,14 @@ export default function PackageDesignerTab({
         report={studioState.portabilityByPackage[packageId]?.report ?? null}
         loading={studioState.portabilityByPackage[packageId]?.loading ?? false}
         error={studioState.portabilityByPackage[packageId]?.error}
-        projectId={projectId}
+        projectId={effectivePortabilityProjectId}
         packageId={packageId}
+        workspaceTrusted={projectTrusted}
         targets={studioState.executionTargets}
         onReanalyze={() => schedulePortabilityAnalyze(undefined, 0)}
         onSelectTarget={handleSelectExecutionTarget}
         onJumpToNode={handleJumpToPortabilityFinding}
-        onPreviewTierBMigration={projectId ? handlePreviewTierBMigration : undefined}
+        onPreviewTierBMigration={handlePreviewTierBMigration}
         onApplyTierBMigration={handleApplyTierBMigration}
         onClose={() => setPortabilityOpen(false)}
       />

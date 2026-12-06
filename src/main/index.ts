@@ -1244,6 +1244,13 @@ app.whenReady().then(async () => {
     coordinator: winFormsCoordinator,
     hostSupported: () => ssisHost?.supported ?? false
   })
+  const ssisExecutionRouter = new SsisExecutionRouter({
+    onTargetsChanged: snapshot => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-execution-targets-changed', snapshot)
+    }
+  })
+  ssisExecutionRouter.register(new LocalWindowsExecutionProvider(ssisHost))
+  ssisExecutionRouter.register(new LocalCrossPlatformPreviewProvider())
   const ssisHostMetadata = new SsisHostMetadataClient({ host: ssisHost })
   const ssisHostExecution = new SsisHostExecutionClient({
     host: ssisHost,
@@ -1257,6 +1264,7 @@ app.whenReady().then(async () => {
     trust: ssisTrust,
     client: ssisHostExecution,
     hostSupported: () => ssisHost?.supported ?? false,
+    router: ssisExecutionRouter,
     getWindow: () => mainWindow
   })
   const ssisHostExtensions = new SsisHostExtensionsClient({ host: ssisHost })
@@ -1270,23 +1278,18 @@ app.whenReady().then(async () => {
     session: ssisStudioSession,
     trust: ssisTrust,
     validateClient: ssisHostValidate,
-    hostSupported: () => ssisHost?.supported ?? false
+    hostSupported: () => ssisHost?.supported ?? false,
+    router: ssisExecutionRouter
   })
   ssisDiff = new SsisDiffService({
     session: ssisStudioSession,
     gitRunner: gitDiffRunner,
     getWindow: () => mainWindow
   })
-  const ssisExecutionRouter = new SsisExecutionRouter({
-    onTargetsChanged: snapshot => {
-      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-execution-targets-changed', snapshot)
-    }
-  })
-  ssisExecutionRouter.register(new LocalWindowsExecutionProvider(ssisHost))
-  ssisExecutionRouter.register(new LocalCrossPlatformPreviewProvider())
   const ssisPortability = new SsisPortabilityService({
     session: ssisStudioSession,
     router: ssisExecutionRouter,
+    trust: ssisTrust,
     scriptLang
   })
   registerSsisStudioIpc({

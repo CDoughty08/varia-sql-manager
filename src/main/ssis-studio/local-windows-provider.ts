@@ -156,10 +156,9 @@ export class LocalWindowsExecutionProvider implements ISsisExecutionProvider {
     const st = this.host.state
     const arch = this.lastProbe?.arch ?? (st.status === 'ready' ? st.arch : this.arch)
     const ssisBand = this.activeBand()
-    const installedProviders = this.host.supported
-      ? ['MSOLEDBSQL', 'SQLNCLI11', 'SQLOLEDB', 'Microsoft.Data.SqlClient', 'FlatFile', 'ODBC']
-      : []
 
+    // Omit `installedProviders` until real Windows OLE DB provider probing is implemented so
+    // SsisPortabilityAnalyzer.EvaluateForTarget does not falsely block MSOLEDBSQL19 / ACE / Oracle on Windows.
     return {
       targetId: this.targetId,
       kind: this.kind,
@@ -167,7 +166,6 @@ export class LocalWindowsExecutionProvider implements ISsisExecutionProvider {
       arch,
       ...(ssisBand ? { ssisBand } : {}),
       supports32BitRuntime: this.host.supported,
-      installedProviders,
       supportsWindowsAuth: this.host.supported,
       supportsMsdtc: this.host.supported,
       supportsUnixOdbc: false,

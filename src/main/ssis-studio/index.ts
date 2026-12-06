@@ -134,6 +134,7 @@ export {
 } from './local-windows-provider'
 export {
   SsisPortabilityService,
+  SsisPortabilityUntrustedError,
   registerSsisStudioPortabilityIpc,
   type SsisPortabilityServiceDeps,
   type SsisStudioPortabilityIpcDeps

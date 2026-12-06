@@ -1,6 +1,6 @@
 // Calm Pro SSIS Portability Report Drawer & 1-click Tier A -> Tier B Roslyn Migration Preview (PR 8A-2).
 // Zero inline <svg>, zero Unicode symbol/arrow glyphs (tests/icons.test.ts), zero raw DOM HTML sinks (tests/grid-lint.test.ts).
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   SSIS_TARGET_LOCAL_WINDOWS_ID,
   portabilityTierLabel,
@@ -24,6 +24,7 @@ export interface PortabilityDrawerProps {
   readonly error?: string
   readonly projectId?: string
   readonly packageId: string
+  readonly workspaceTrusted?: boolean
   readonly targets?: SsisExecutionTargetsSnapshot | null
   readonly onReanalyze: () => void
   readonly onSelectTarget?: (targetId: string) => void
@@ -34,6 +35,11 @@ export interface PortabilityDrawerProps {
 }
 
 type TierFilter = 'all' | SsisPortabilityTier
+
+interface EffectivePortabilityFinding {
+  readonly finding: SsisPortabilityFinding
+  readonly effectiveTier: SsisPortabilityTier
+}
 
 function tierToneClass(tier: SsisPortabilityTier): string {
   switch (tier) {
@@ -57,11 +63,16 @@ function surfaceLabel(surface: string): string {
   switch (surface) {
     case 'controlFlow': return 'Control Flow'
     case 'dataFlow': return 'Data Flow'
+    case 'connection':
     case 'connections': return 'Connection Managers'
     case 'script': return 'Script'
     case 'package': return 'Package'
     default: return surface
   }
+}
+
+function isConnectionSurface(surface: string): boolean {
+  return surface === 'connection' || surface === 'connections'
 }
 
 export default function PortabilityDrawer({
@@ -71,6 +82,7 @@ export default function PortabilityDrawer({
   error,
   projectId,
   packageId,
+  workspaceTrusted = true,
   targets,
   onReanalyze,
   onSelectTarget,
@@ -89,39 +101,113 @@ export default function PortabilityDrawer({
   const [migrationError, setMigrationError] = useState('')
   const [migrationNotice, setMigrationNotice] = useState('')
 
+  const mountedRef = useRef(true)
+  const openRef = useRef(open)
+  openRef.current = open
+  const packageIdRef = useRef(packageId)
+  packageIdRef.current = packageId
+  const migrationReqSeqRef = useRef(0)
+  const migrationModalRef = useRef<HTMLDivElement | null>(null)
+  const lastFocusBeforeModalRef = useRef<HTMLElement | null>(null)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  // Reset all drawer filters and transient migration state whenever packageId changes.
+  useEffect(() => {
+    migrationReqSeqRef.current++
+    setTierFilter('all')
+    setCategoryFilter('all')
+    setSearchQuery('')
+    setMigrationPreview(null)
+    setMigrationLoadingPath(null)
+    setMigrationApplying(false)
+    setMigrationError('')
+    setMigrationNotice('')
+  }, [packageId])
+
+  // Clear modal, pending loading indicator, errors, and notices when drawer closes.
   useEffect(() => {
     if (!open) {
+      migrationReqSeqRef.current++
       setMigrationPreview(null)
+      setMigrationLoadingPath(null)
       setMigrationError('')
+      setMigrationNotice('')
     }
-  }, [open, packageId])
+  }, [open])
 
-  const allFindings = useMemo<readonly SsisPortabilityFinding[]>(() => {
+  // Focus migration preview modal on open so Escape dismisses immediately; restore focus on close.
+  const modalOpen = migrationPreview !== null
+  useEffect(() => {
+    if (modalOpen) {
+      lastFocusBeforeModalRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      requestAnimationFrame(() => {
+        migrationModalRef.current?.focus()
+      })
+    } else if (lastFocusBeforeModalRef.current) {
+      const target = lastFocusBeforeModalRef.current
+      lastFocusBeforeModalRef.current = null
+      if (target.isConnected) target.focus()
+    }
+  }, [modalOpen])
+
+  const effectiveFindings = useMemo<readonly EffectivePortabilityFinding[]>(() => {
     if (!report) return []
-    const byId = new Map<string, SsisPortabilityFinding>()
+    const blockerIds = new Set<string>(report.targetVerdict?.blockers.map(b => b.id) ?? [])
+    const byId = new Map<string, EffectivePortabilityFinding>()
     if (report.targetVerdict) {
-      for (const f of report.targetVerdict.blockers) byId.set(f.id, f)
-      for (const f of report.targetVerdict.warnings) if (!byId.has(f.id)) byId.set(f.id, f)
-      for (const f of report.targetVerdict.infoNotes) if (!byId.has(f.id)) byId.set(f.id, f)
+      for (const f of report.targetVerdict.blockers) {
+        byId.set(f.id, { finding: f, effectiveTier: 'missingDependency' })
+      }
+      for (const f of report.targetVerdict.warnings) {
+        if (!byId.has(f.id)) byId.set(f.id, { finding: f, effectiveTier: f.tier })
+      }
+      for (const f of report.targetVerdict.infoNotes) {
+        if (!byId.has(f.id)) byId.set(f.id, { finding: f, effectiveTier: f.tier })
+      }
     }
     for (const f of report.findings) {
-      if (!byId.has(f.id)) byId.set(f.id, f)
+      if (!byId.has(f.id)) {
+        byId.set(f.id, {
+          finding: f,
+          effectiveTier: blockerIds.has(f.id) ? 'missingDependency' : f.tier
+        })
+      }
     }
     return [...byId.values()]
   }, [report])
 
+  const findingTierCounts = useMemo(() => {
+    let blockers = 0
+    let windows = 0
+    let translated = 0
+    let native = 0
+    for (const item of effectiveFindings) {
+      switch (item.effectiveTier) {
+        case 'missingDependency': blockers++; break
+        case 'windowsRequired': windows++; break
+        case 'translatedCrossPlatform': translated++; break
+        case 'nativeCrossPlatform': native++; break
+      }
+    }
+    return { all: effectiveFindings.length, blockers, windows, translated, native }
+  }, [effectiveFindings])
+
   const categories = useMemo(() => {
     const set = new Set<string>()
-    for (const f of allFindings) {
-      if (f.category) set.add(f.category)
+    for (const { finding } of effectiveFindings) {
+      if (finding.category) set.add(finding.category)
     }
     return [...set].sort((a, b) => a.localeCompare(b))
-  }, [allFindings])
+  }, [effectiveFindings])
 
   const filteredFindings = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
-    return allFindings.filter(f => {
-      if (tierFilter !== 'all' && f.tier !== tierFilter) return false
+    return effectiveFindings.filter(({ finding: f, effectiveTier }) => {
+      if (tierFilter !== 'all' && effectiveTier !== tierFilter) return false
       if (categoryFilter !== 'all' && f.category !== categoryFilter) return false
       if (!q) return true
       return f.ruleCode.toLowerCase().includes(q)
@@ -131,38 +217,59 @@ export default function PortabilityDrawer({
         || (f.providerOrComponent?.toLowerCase().includes(q) ?? false)
         || f.category.toLowerCase().includes(q)
     })
-  }, [allFindings, tierFilter, categoryFilter, searchQuery])
+  }, [effectiveFindings, tierFilter, categoryFilter, searchQuery])
 
   const handleOpenMigration = async (sourcePath: string, finding?: SsisPortabilityFinding) => {
     if (!onPreviewTierBMigration) return
+    const reqSeq = ++migrationReqSeqRef.current
+    const reqPackageId = packageId
     setMigrationError('')
     setMigrationNotice('')
     setMigrationLoadingPath(sourcePath)
     try {
       const preview = await onPreviewTierBMigration(sourcePath, finding)
+      if (!mountedRef.current || !openRef.current || packageIdRef.current !== reqPackageId || migrationReqSeqRef.current !== reqSeq) {
+        return
+      }
       setMigrationPreview(preview)
       const firstChanged = preview.files.findIndex(f => f.changed)
       setMigrationFileIdx(firstChanged >= 0 ? firstChanged : 0)
     } catch (err) {
+      if (!mountedRef.current || !openRef.current || packageIdRef.current !== reqPackageId || migrationReqSeqRef.current !== reqSeq) {
+        return
+      }
       setMigrationError(err instanceof Error ? err.message : 'Could not generate Tier A to Tier B migration preview.')
     } finally {
-      setMigrationLoadingPath(null)
+      if (mountedRef.current && migrationReqSeqRef.current === reqSeq) {
+        setMigrationLoadingPath(null)
+      }
     }
   }
 
   const handleApplyMigration = async () => {
-    if (!migrationPreview || !onApplyTierBMigration || !migrationPreview.canMigrate) return
+    if (!migrationPreview || !onApplyTierBMigration || !migrationPreview.canMigrate || !workspaceTrusted) return
+    const reqSeq = ++migrationReqSeqRef.current
+    const reqPackageId = packageId
+    const targetPreview = migrationPreview
     setMigrationApplying(true)
     setMigrationError('')
     try {
-      const result = await onApplyTierBMigration(migrationPreview)
+      const result = await onApplyTierBMigration(targetPreview)
+      if (!mountedRef.current || packageIdRef.current !== reqPackageId || migrationReqSeqRef.current !== reqSeq) {
+        return
+      }
       setMigrationPreview(null)
       setMigrationNotice(`Migrated ${result.sourcePath} to Tier B (${result.targetFramework}; updated ${result.updatedFiles.length} file${result.updatedFiles.length === 1 ? '' : 's'}).`)
       onReanalyze()
     } catch (err) {
+      if (!mountedRef.current || packageIdRef.current !== reqPackageId || migrationReqSeqRef.current !== reqSeq) {
+        return
+      }
       setMigrationError(err instanceof Error ? err.message : 'Could not apply Tier B script migration.')
     } finally {
-      setMigrationApplying(false)
+      if (mountedRef.current && migrationReqSeqRef.current === reqSeq) {
+        setMigrationApplying(false)
+      }
     }
   }
 
@@ -174,6 +281,18 @@ export default function PortabilityDrawer({
     return winTarget?.targetId ?? SSIS_TARGET_LOCAL_WINDOWS_ID
   }
 
+  const findMatchingFinding = (rem: SsisPortabilityRemediation): SsisPortabilityFinding | undefined => {
+    if (rem.scriptSourcePath) {
+      const byPath = effectiveFindings.find(({ finding }) => finding.remediation?.scriptSourcePath === rem.scriptSourcePath)
+      if (byPath) return byPath.finding
+    }
+    if (rem.nodeId) {
+      const byNode = effectiveFindings.find(({ finding }) => finding.nodeId === rem.nodeId)
+      if (byNode) return byNode.finding
+    }
+    return undefined
+  }
+
   const handleRemediationClick = (rem: SsisPortabilityRemediation, finding?: SsisPortabilityFinding) => {
     if (rem.kind === 'switchTarget' && onSelectTarget) {
       const targetId = resolveSwitchTargetId(rem)
@@ -181,14 +300,13 @@ export default function PortabilityDrawer({
       return
     }
     if (rem.kind === 'migrateTierB' && rem.scriptSourcePath && onPreviewTierBMigration) {
-      void handleOpenMigration(rem.scriptSourcePath, finding)
+      const resolvedFinding = finding ?? findMatchingFinding(rem)
+      void handleOpenMigration(rem.scriptSourcePath, resolvedFinding)
       return
     }
-    if (finding) {
-      onJumpToNode(finding)
-    } else if (rem.nodeId) {
-      const matched = allFindings.find(f => f.nodeId === rem.nodeId)
-      if (matched) onJumpToNode(matched)
+    const targetFinding = finding ?? findMatchingFinding(rem)
+    if (targetFinding) {
+      onJumpToNode(targetFinding)
     }
   }
 
@@ -200,6 +318,11 @@ export default function PortabilityDrawer({
   const summary = report?.summary
   const verdict = report?.targetVerdict
   const activeMigrationFile = migrationPreview?.files[migrationFileIdx] ?? migrationPreview?.files[0]
+  const applyDisabledReason = !workspaceTrusted
+    ? 'Workspace Trust is required before applying Tier B script migrations. Click "Trust Folder" in Solution Explorer.'
+    : migrationPreview && !migrationPreview.canMigrate
+      ? 'Resolve the Windows-only API blockers before applying Tier B migration.'
+      : undefined
 
   return <>
     <aside
@@ -300,7 +423,7 @@ export default function PortabilityDrawer({
               onClick={() => setTierFilter('all')}
             >
               <span>All</span>
-              <strong>{allFindings.length}</strong>
+              <strong>{findingTierCounts.all}</strong>
             </button>
             <button
               type="button"
@@ -310,7 +433,7 @@ export default function PortabilityDrawer({
               onClick={() => setTierFilter('missingDependency')}
             >
               <span>Blockers</span>
-              <strong>{summary.missingDependencyCount}</strong>
+              <strong>{findingTierCounts.blockers}</strong>
             </button>
             <button
               type="button"
@@ -320,7 +443,7 @@ export default function PortabilityDrawer({
               onClick={() => setTierFilter('windowsRequired')}
             >
               <span>Windows</span>
-              <strong>{summary.windowsRequiredCount}</strong>
+              <strong>{findingTierCounts.windows}</strong>
             </button>
             <button
               type="button"
@@ -330,7 +453,7 @@ export default function PortabilityDrawer({
               onClick={() => setTierFilter('translatedCrossPlatform')}
             >
               <span>Translated</span>
-              <strong>{summary.translatedCount}</strong>
+              <strong>{findingTierCounts.translated}</strong>
             </button>
             <button
               type="button"
@@ -340,7 +463,7 @@ export default function PortabilityDrawer({
               onClick={() => setTierFilter('nativeCrossPlatform')}
             >
               <span>Native</span>
-              <strong>{summary.nativeCount}</strong>
+              <strong>{findingTierCounts.native}</strong>
             </button>
           </div>
         </div>
@@ -409,29 +532,29 @@ export default function PortabilityDrawer({
           {filteredFindings.length === 0 && <div className="ssis-port-empty">
             <Icon name="pass" />
             <span>
-              {allFindings.length === 0
+              {effectiveFindings.length === 0
                 ? 'No portability blockers or translation notes found. Package is 100% native cross-platform.'
                 : 'No portability findings match the current filter.'}
             </span>
           </div>}
 
-          {filteredFindings.map(finding => {
+          {filteredFindings.map(({ finding, effectiveTier }) => {
             const rem = finding.remediation
             const canMigrate = rem?.kind === 'migrateTierB' && !!rem.scriptSourcePath && !!onPreviewTierBMigration && !!projectId
             const canSwitch = rem?.kind === 'switchTarget' && !!onSelectTarget
             const isMigratingThis = canMigrate && migrationLoadingPath === rem?.scriptSourcePath
-            const canJump = !!(finding.nodeId || finding.dataFlowTaskId || finding.surface === 'connections' || finding.nodeName)
+            const canJump = !!(finding.nodeId || finding.dataFlowTaskId || isConnectionSurface(finding.surface) || finding.nodeName)
 
             return <article
               key={finding.id}
               role="listitem"
-              className={`ssis-port-card ${tierToneClass(finding.tier)}`}
+              className={`ssis-port-card ${tierToneClass(effectiveTier)}`}
               data-testid={`ssis-port-finding-${finding.ruleCode}`}
             >
               <div className="ssis-port-card-hdr">
-                <span className={`ssis-port-tier-dot ${tierToneClass(finding.tier)}`} aria-hidden="true" />
+                <span className={`ssis-port-tier-dot ${tierToneClass(effectiveTier)}`} aria-hidden="true" />
                 <span className="ssis-port-rule-code">{finding.ruleCode}</span>
-                <span className={`ssis-port-card-tier ${tierToneClass(finding.tier)}`}>{portabilityTierShortLabel(finding.tier)}</span>
+                <span className={`ssis-port-card-tier ${tierToneClass(effectiveTier)}`}>{portabilityTierShortLabel(effectiveTier)}</span>
                 <span className="ssis-port-card-cat">{finding.category}</span>
                 <span className="ssis-port-card-surface">{surfaceLabel(finding.surface)}</span>
               </div>
@@ -488,9 +611,17 @@ export default function PortabilityDrawer({
       className="ssis-port-migration-backdrop"
       role="presentation"
       onClick={e => { if (e.target === e.currentTarget && !migrationApplying) setMigrationPreview(null) }}
-      onKeyDown={e => { if (e.key === 'Escape' && !migrationApplying) setMigrationPreview(null) }}
+      onKeyDown={e => {
+        if (e.key === 'Escape' && !migrationApplying) {
+          e.preventDefault()
+          e.stopPropagation()
+          setMigrationPreview(null)
+        }
+      }}
     >
       <div
+        ref={migrationModalRef}
+        tabIndex={-1}
         className="ssis-port-migration-modal"
         role="dialog"
         aria-modal="true"
@@ -588,8 +719,10 @@ export default function PortabilityDrawer({
         </div>
 
         <div className="ssis-port-mig-ftr">
-          <span className="ssis-port-mig-hint">
-            Updates C# files and <code>varia.script.json</code> only when you confirm.
+          <span className="ssis-port-mig-hint" data-testid="ssis-tierb-migration-hint">
+            {!workspaceTrusted
+              ? 'Restricted Mode: diff preview is read-only. Trust the workspace folder to apply Tier B migrations.'
+              : <>Updates C# files and <code>varia.script.json</code> only when you confirm.</>}
           </span>
           <div className="ssis-port-mig-ftr-actions">
             <button
@@ -604,12 +737,13 @@ export default function PortabilityDrawer({
             <button
               type="button"
               className="ui-button primary"
-              disabled={migrationApplying || !migrationPreview.canMigrate || !onApplyTierBMigration}
+              disabled={migrationApplying || !migrationPreview.canMigrate || !workspaceTrusted || !onApplyTierBMigration}
+              title={applyDisabledReason}
               data-testid="ssis-tierb-migration-apply-btn"
               onClick={() => { void handleApplyMigration() }}
             >
-              <Icon name={migrationApplying ? 'loading' : 'check'} spin={migrationApplying} />
-              <span>{migrationApplying ? 'Applying Migration...' : 'Apply Tier B Migration'}</span>
+              <Icon name={migrationApplying ? 'loading' : workspaceTrusted ? 'check' : 'lock'} spin={migrationApplying} />
+              <span>{migrationApplying ? 'Applying Migration...' : workspaceTrusted ? 'Apply Tier B Migration' : 'Trust Workspace to Apply'}</span>
             </button>
           </div>
         </div>

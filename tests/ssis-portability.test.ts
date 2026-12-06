@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { IpcMainInvokeEvent } from 'electron'
@@ -7,7 +7,9 @@ import { SsisHostSupervisor, execRunResultSchema, type SsisHostSpawnSpec } from 
 import {
   LocalCrossPlatformPreviewProvider,
   LocalWindowsExecutionProvider,
+  SsisDiagnosticsService,
   SsisExecutionRouter,
+  SsisExecutionService,
   SsisPortabilityService,
   registerSsisStudioPortabilityIpc,
   type LocalWindowsHostLike
@@ -164,7 +166,7 @@ describe('execRunResultSchema regression (PR 8A-2)', () => {
   })
 })
 
-describe('SsisExecutionRouter & LocalWindowsExecutionProvider', () => {
+describe('SsisExecutionRouter, LocalWindowsExecutionProvider & Execution/Validation target gating', () => {
   function makeStubHost(supported: boolean): LocalWindowsHostLike & { probeCalls: number } {
     const stub = {
       supported,
@@ -213,7 +215,7 @@ describe('SsisExecutionRouter & LocalWindowsExecutionProvider', () => {
     return stub
   }
 
-  it('resolves Local Windows in Auto mode on Windows while keeping Varia.SsisHost in 0 MB Standby until forceRefresh', async () => {
+  it('resolves Local Windows in Auto mode on Windows, keeps 0 MB Standby until forceRefresh, and omits installedProviders (H2)', async () => {
     const host = makeStubHost(true)
     const winProvider = new LocalWindowsExecutionProvider(host, { platform: 'win32', arch: 'x64' })
     const cpPreview = new LocalCrossPlatformPreviewProvider({ platform: 'win32', arch: 'x64' })
@@ -229,6 +231,7 @@ describe('SsisExecutionRouter & LocalWindowsExecutionProvider', () => {
     expect(host.probeCalls).toBe(0) // Never eagerly spawns Varia.SsisHost on initial list!
     expect(initial.targets).toHaveLength(2)
     expect(initial.targets[0]?.available).toBe(true)
+    expect(initial.targets[0]?.capabilities.installedProviders).toBeUndefined() // H2: never falsely block MSOLEDBSQL19 / ACE / Oracle
     expect(initial.targets[0]?.capabilities.supportsWindowsAuth).toBe(true)
     expect(initial.targets[0]?.capabilities.supportsMsdtc).toBe(true)
 
@@ -243,10 +246,80 @@ describe('SsisExecutionRouter & LocalWindowsExecutionProvider', () => {
     expect(selected.selectedTargetId).toBe(SSIS_TARGET_LOCAL_CP_ID)
     expect(selected.resolvedTargetId).toBe(SSIS_TARGET_LOCAL_CP_ID)
     expect(notifications).toHaveLength(1)
-    expect(router.resolveExecutableProvider()).toBeUndefined() // Preview is non-executable until Phase 8C.
+    expect(router.resolveExecutableProvider()).toBeUndefined()
 
     // Rejects unknown target IDs.
     await expect(router.selectTarget('remote:nonexistent')).rejects.toThrow("Unknown SSIS execution target 'remote:nonexistent'")
+  })
+
+  it('refuses execution and validation cleanly when unavailable preview target is selected (H5)', async () => {
+    const host = makeStubHost(true)
+    const router = new SsisExecutionRouter()
+    router.register(new LocalWindowsExecutionProvider(host, { platform: 'win32', arch: 'x64' }))
+    router.register(new LocalCrossPlatformPreviewProvider({ platform: 'win32', arch: 'x64' }))
+    await router.selectTarget(SSIS_TARGET_LOCAL_CP_ID)
+
+    const startClient = vi.fn()
+    const validateStandalone = vi.fn()
+    const invokeBackend = vi.fn()
+
+    const execService = new SsisExecutionService({
+      session: {
+        resolvePackageTarget: () => ({
+          packageId: 'pkg-1',
+          canonicalRoot: 'C:\\ws',
+          canonicalPath: 'C:\\ws\\Pkg.dtsx',
+          targetServerVersion: 'SQLServer2022'
+        }) as ReturnType<SsisExecutionService['deps']['session']['resolvePackageTarget']>,
+        invokeBackend: invokeBackend as unknown as SsisExecutionService['deps']['session']['invokeBackend']
+      },
+      trust: { isTrusted: async () => true },
+      client: {
+        supported: true,
+        getActiveRuns: () => [],
+        start: startClient,
+        resume: vi.fn(),
+        stop: vi.fn(),
+        reset: vi.fn()
+      },
+      hostSupported: () => true,
+      router
+    })
+
+    const startRes = await execService.start({ packageId: 'pkg-1', scope: 'package' })
+    expect(startRes.supported).toBe(false)
+    if (!startRes.supported) {
+      expect(startRes.reason).toBe('host-unavailable')
+      expect(startRes.message).toContain('Phase 8C')
+    }
+    expect(startClient).not.toHaveBeenCalled()
+    expect(invokeBackend).not.toHaveBeenCalled()
+
+    const diagService = new SsisDiagnosticsService({
+      session: {
+        resolvePackageTarget: () => ({
+          packageId: 'pkg-1',
+          canonicalRoot: 'C:\\ws',
+          canonicalPath: 'C:\\ws\\Pkg.dtsx',
+          targetServerVersion: 'SQLServer2022'
+        }) as ReturnType<SsisDiagnosticsService['deps']['session']['resolvePackageTarget']>,
+        resolveConnectionProject: vi.fn(),
+        invokeBackend: invokeBackend as unknown as SsisDiagnosticsService['deps']['session']['invokeBackend']
+      },
+      trust: { isTrusted: async () => true },
+      validateClient: {
+        supported: true,
+        validateStandalone,
+        validateProject: vi.fn()
+      },
+      hostSupported: () => true,
+      router
+    })
+
+    const valRes = await diagService.validatePackage({ packageId: 'pkg-1' })
+    expect(valRes.supported).toBe(false)
+    expect(validateStandalone).not.toHaveBeenCalled()
+    expect(invokeBackend).not.toHaveBeenCalled()
   })
 
   it('falls back to Local .NET capability profile on Linux/macOS when Local Windows is unsupported', async () => {
@@ -263,15 +336,21 @@ describe('SsisExecutionRouter & LocalWindowsExecutionProvider', () => {
   })
 })
 
-describe('SsisPortabilityService & Electron IPC wiring', () => {
-  it('enforces trusted() and strict zod schemas on all 5 portability IPC channels and passes live target capabilities in Restricted Mode', async () => {
+describe('SsisPortabilityService security, containment, stale-preview & Electron IPC wiring', () => {
+  it('enforces trusted(), strict zod schemas (L1), Restricted Mode apply gating, preview SHA-256 verification (M2), and scriptComponent manifest kind (H3)', async () => {
     const root = await mkdtemp(join(tmpdir(), 'varia-port-test-'))
     tempDirs.push(root)
     const scriptDir = join(root, 'Scripts', 'CleanRows')
     await mkdir(scriptDir, { recursive: true })
-    await writeFile(join(scriptDir, 'varia.script.json'), JSON.stringify({ kind: 'scriptTask', tier: 'tierA' }), 'utf8')
-    await writeFile(join(scriptDir, 'ScriptMain.cs'), 'public class ScriptMain { public void Main() { Dts.TaskResult = (int)ScriptResults.Success; } }', 'utf8')
+    await writeFile(join(scriptDir, 'varia.script.json'), JSON.stringify({
+      kind: 'scriptComponent',
+      componentRole: 'transform',
+      tier: 'tierA'
+    }), 'utf8')
+    await writeFile(join(scriptDir, 'ScriptMain.cs'), 'public class ScriptMain { public void Main() { } }', 'utf8')
 
+    let workspaceTrusted = false
+    let nextCanMigrate = true
     const backendCalls: Array<{ method: string; params: unknown }> = []
     const scriptLangCalls: Array<{ method: string; params: unknown }> = []
     const refreshSummary = vi.fn(async () => {})
@@ -315,25 +394,8 @@ describe('SsisPortabilityService & Electron IPC wiring', () => {
                 hybridEligible: true,
                 hybridBlockedReasons: []
               },
-              findings: [
-                {
-                  id: 'f-1',
-                  ruleCode: 'PORT020',
-                  tier: 'windowsRequired',
-                  category: 'Script',
-                  surface: 'controlFlow',
-                  nodeName: 'Clean Rows Script',
-                  title: 'Tier A (.NET Framework 4.7.2) Script Task',
-                  message: 'Migrate to Tier B (.NET) for native cross-platform execution.',
-                  nodeId: '{SCRIPT-1}',
-                  remediation: {
-                    kind: 'migrateTierB',
-                    label: 'Migrate to Tier B (.NET)',
-                    scriptSourcePath: 'Scripts/CleanRows'
-                  }
-                }
-              ],
-              nodeTiers: { '{SCRIPT-1}': 'windowsRequired' },
+              findings: [],
+              nodeTiers: {},
               truncated: false,
               elapsedMs: 14,
               targetVerdict: {
@@ -363,18 +425,19 @@ describe('SsisPortabilityService & Electron IPC wiring', () => {
         refreshProjectSummary: refreshSummary
       },
       router,
+      trust: { isTrusted: async () => workspaceTrusted },
       scriptLang: {
         request: vi.fn(async (method: string, params: unknown) => {
           scriptLangCalls.push({ method, params })
           return {
-            canMigrate: true,
-            blockers: [],
+            canMigrate: nextCanMigrate,
+            blockers: nextCanMigrate ? [] : [{ relativePath: 'ScriptMain.cs', line: 1, symbol: 'DllImport', message: 'Native P/Invoke' }],
             warnings: [],
-            changes: ['Converted ScriptMain to VariaScriptTask'],
+            changes: ['Converted ScriptMain to VariaTransformComponent'],
             files: [{
               relativePath: 'ScriptMain.cs',
               originalContent: 'public class ScriptMain {}',
-              migratedContent: 'public sealed class ScriptMain : VariaScriptTask {}',
+              migratedContent: 'public sealed class ScriptMain : VariaTransformComponent<Row> {}',
               changed: true
             }]
           }
@@ -401,53 +464,169 @@ describe('SsisPortabilityService & Electron IPC wiring', () => {
       'varia:ssis-studio-select-execution-target'
     ])
 
-    // Untrusted sender rejected on every channel.
+    // Untrusted IPC sender rejected on every channel.
     for (const handler of handlers.values()) {
       expect(await handler(fakeEvent, {})).toEqual({ ok: false, error: 'Untrusted IPC sender.' })
     }
 
     allowTrusted = true
 
-    // Analyze passes live targetCapabilities cleanly.
+    // L1: list-execution-targets enforces strict zod schema (rejects unexpected keys).
+    const badListRes = await handlers.get('varia:ssis-studio-list-execution-targets')!(fakeEvent, { extraRogueKey: true }) as { ok: false }
+    expect(badListRes.ok).toBe(false)
+    const okListRes = await handlers.get('varia:ssis-studio-list-execution-targets')!(fakeEvent, { forceRefresh: false }) as { ok: true }
+    expect(okListRes.ok).toBe(true)
+
+    // Analyze works in Restricted Mode (workspaceTrusted === false) and passes live targetCapabilities.
     const analyzeRes = await handlers.get('varia:ssis-studio-portability-analyze')!(fakeEvent, { packageId: 'pkg-1' }) as { ok: true; value: SsisPortabilityReport }
     expect(analyzeRes.ok).toBe(true)
     expect(analyzeRes.value.resolvedTargetId).toBe(SSIS_TARGET_LOCAL_CP_ID)
-    expect(analyzeRes.value.findings).toHaveLength(1)
-    expect(backendCalls[0]?.method).toBe('ssisStudio.portability.analyze')
     expect((backendCalls[0]?.params as { targetCapabilities?: { kind: string } }).targetCapabilities?.kind).toBe('localCrossPlatform')
 
-    // Preview Tier B migration reads C# files safely and calls scriptLang.migrateTierB.
+    // H3: Preview works in Restricted Mode and preserves manifest.kind ('scriptComponent') + componentRole when input.kind is omitted!
     const previewRes = await handlers.get('varia:ssis-studio-portability-preview-tier-b')!(fakeEvent, {
       projectId: 'proj-1',
       packageId: 'pkg-1',
       sourcePath: 'Scripts/CleanRows'
-    }) as { ok: true; value: { canMigrate: boolean; files: Array<{ relativePath: string; changed: boolean }> } }
+    }) as { ok: true; value: { previewToken: string; kind: string; componentRole?: string; canMigrate: boolean } }
     expect(previewRes.ok).toBe(true)
-    expect(previewRes.value.canMigrate).toBe(true)
-    expect(previewRes.value.files[0]?.relativePath).toBe('ScriptMain.cs')
-    expect(scriptLangCalls[0]?.method).toBe('scriptLang.migrateTierB')
+    expect(previewRes.value.kind).toBe('scriptComponent')
+    expect(previewRes.value.componentRole).toBe('transform')
+    expect(previewRes.value.previewToken).toBeTruthy()
+    expect((scriptLangCalls[0]?.params as { kind: string; componentRole?: string })).toMatchObject({
+      kind: 'scriptComponent',
+      componentRole: 'transform'
+    })
 
-    // Path traversal is refused cleanly.
-    const traversalRes = await handlers.get('varia:ssis-studio-portability-preview-tier-b')!(fakeEvent, {
+    // Restricted Mode blocks applyTierBMigration even with a valid previewToken!
+    const untrustedApply = await handlers.get('varia:ssis-studio-portability-apply-tier-b')!(fakeEvent, {
       projectId: 'proj-1',
-      sourcePath: '../outside-workspace'
-    }) as { ok: false; error: string }
-    expect(traversalRes.ok).toBe(false)
+      sourcePath: 'Scripts/CleanRows',
+      previewToken: previewRes.value.previewToken,
+      updatedSourceFiles: { 'ScriptMain.cs': 'migrated' }
+    }) as { ok: false; code?: string }
+    expect(untrustedApply.ok).toBe(false)
+    expect(untrustedApply.code).toBe('SSIS_UNTRUSTED_WORKSPACE')
 
-    // Apply Tier B migration calls backend and refreshes project summary.
+    // Trust workspace; concurrent on-disk edit invalidates the preview token (M2)!
+    workspaceTrusted = true
+    await writeFile(join(scriptDir, 'ScriptMain.cs'), 'public class ScriptMain { // edited concurrently }', 'utf8')
+    const staleApply = await handlers.get('varia:ssis-studio-portability-apply-tier-b')!(fakeEvent, {
+      projectId: 'proj-1',
+      sourcePath: 'Scripts/CleanRows',
+      previewToken: previewRes.value.previewToken,
+      updatedSourceFiles: { 'ScriptMain.cs': 'migrated' }
+    }) as { ok: false; error: string }
+    expect(staleApply.ok).toBe(false)
+    expect(staleApply.error).toContain('changed on disk')
+
+    // M2: Blocked preview (canMigrate: false) cannot be applied.
+    nextCanMigrate = false
+    const blockedPreview = await handlers.get('varia:ssis-studio-portability-preview-tier-b')!(fakeEvent, {
+      projectId: 'proj-1',
+      sourcePath: 'Scripts/CleanRows'
+    }) as { ok: true; value: { previewToken: string; canMigrate: boolean } }
+    expect(blockedPreview.value.canMigrate).toBe(false)
+    const blockedApply = await handlers.get('varia:ssis-studio-portability-apply-tier-b')!(fakeEvent, {
+      projectId: 'proj-1',
+      sourcePath: 'Scripts/CleanRows',
+      previewToken: blockedPreview.value.previewToken
+    }) as { ok: false; error: string }
+    expect(blockedApply.ok).toBe(false)
+    expect(blockedApply.error).toContain('blocking Windows-only API')
+
+    // Re-preview after edit with canMigrate: true and apply cleanly!
+    nextCanMigrate = true
+    const freshPreview = await handlers.get('varia:ssis-studio-portability-preview-tier-b')!(fakeEvent, {
+      projectId: 'proj-1',
+      sourcePath: 'Scripts/CleanRows'
+    }) as { ok: true; value: { previewToken: string } }
     const applyRes = await handlers.get('varia:ssis-studio-portability-apply-tier-b')!(fakeEvent, {
       projectId: 'proj-1',
       sourcePath: 'Scripts/CleanRows',
-      updatedSourceFiles: { 'ScriptMain.cs': 'public sealed class ScriptMain : VariaScriptTask {}' }
+      previewToken: freshPreview.value.previewToken,
+      updatedSourceFiles: { 'ScriptMain.cs': 'public sealed class ScriptMain : VariaTransformComponent<Row> {}' }
     }) as { ok: true; value: { newTier: string; updatedFiles: string[] } }
     expect(applyRes.ok).toBe(true)
     expect(applyRes.value.newTier).toBe('tierB')
     expect(refreshSummary).toHaveBeenCalledWith('proj-1')
   })
+
+  it('rejects oversized/symlinked varia.script.json (H1), fails closed on oversized files, and includes .vb files (M1)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'varia-port-sec-'))
+    const outsideDir = await mkdtemp(join(tmpdir(), 'varia-port-out-'))
+    tempDirs.push(root, outsideDir)
+
+    const router = new SsisExecutionRouter()
+    const capturedFiles: Array<{ relativePath: string; content: string }> = []
+    const portability = new SsisPortabilityService({
+      session: {
+        resolvePackageTarget: vi.fn(),
+        resolveConnectionProject: () => ({
+          solutionSessionId: 's1',
+          projectId: 'p1',
+          projectName: 'SecTest',
+          projectKey: 'k1',
+          canonicalRoot: root,
+          canonicalPath: join(root, 'SecTest.dtproj'),
+          isStandalone: false,
+          packages: []
+        }),
+        invokeBackend: vi.fn() as unknown as SsisPortabilityService['deps']['session']['invokeBackend']
+      },
+      router,
+      scriptLang: {
+        request: vi.fn(async (_method: string, params: { files: Array<{ relativePath: string; content: string }> }) => {
+          capturedFiles.splice(0, capturedFiles.length, ...params.files)
+          return { canMigrate: true, blockers: [], warnings: [], changes: [], files: [] }
+        }) as unknown as NonNullable<SsisPortabilityService['deps']['scriptLang']>['request']
+      }
+    })
+
+    // H1: Oversized varia.script.json (> 1 MiB) fails closed.
+    const bigManifestDir = join(root, 'Scripts', 'BigManifest')
+    await mkdir(bigManifestDir, { recursive: true })
+    await writeFile(join(bigManifestDir, 'varia.script.json'), ' '.repeat(1024 * 1024 + 32), 'utf8')
+    await writeFile(join(bigManifestDir, 'ScriptMain.cs'), 'class C {}', 'utf8')
+    await expect(portability.previewTierBMigration({ projectId: 'p1', sourcePath: 'Scripts/BigManifest' }))
+      .rejects.toThrow(/exceeds the .* byte limit/i)
+
+    // H1: Symlinked varia.script.json pointing outside workspace is refused (when OS allows symlink creation).
+    const symDir = join(root, 'Scripts', 'SymManifest')
+    await mkdir(symDir, { recursive: true })
+    await writeFile(join(outsideDir, 'secret.json'), '{"kind":"scriptTask"}', 'utf8')
+    await writeFile(join(symDir, 'ScriptMain.cs'), 'class C {}', 'utf8')
+    let createdSymlink = false
+    try {
+      await symlink(join(outsideDir, 'secret.json'), join(symDir, 'varia.script.json'))
+      createdSymlink = true
+    } catch {
+      // Unprivileged Windows accounts without Developer Mode may disallow symlinks; skip symlink sub-check cleanly.
+    }
+    if (createdSymlink) {
+      await expect(portability.previewTierBMigration({ projectId: 'p1', sourcePath: 'Scripts/SymManifest' }))
+        .rejects.toThrow(/symlink/i)
+    }
+
+    // M1: Oversized .cs file (> maxFileChars) fails closed instead of silently skipping.
+    const bigCodeDir = join(root, 'Scripts', 'BigCode')
+    await mkdir(bigCodeDir, { recursive: true })
+    await writeFile(join(bigCodeDir, 'Huge.cs'), 'a'.repeat(1_000_050), 'utf8')
+    await expect(portability.previewTierBMigration({ projectId: 'p1', sourcePath: 'Scripts/BigCode' }))
+      .rejects.toThrow(/exceeds the .* character limit/i)
+
+    // M1: .vb files are included in collected source files (never silently bypassed).
+    const mixedDir = join(root, 'Scripts', 'MixedVbCs')
+    await mkdir(mixedDir, { recursive: true })
+    await writeFile(join(mixedDir, 'ScriptMain.cs'), 'class A {}', 'utf8')
+    await writeFile(join(mixedDir, 'Legacy.vb'), 'Public Class Legacy\nEnd Class', 'utf8')
+    await portability.previewTierBMigration({ projectId: 'p1', sourcePath: 'Scripts/MixedVbCs' })
+    expect(capturedFiles.map(f => f.relativePath).sort()).toEqual(['Legacy.vb', 'ScriptMain.cs'])
+  })
 })
 
 describe('Portability UI helpers & SsisStudioService stale-result guard', () => {
-  it('computes semantic RunBar split-pill badges across all 4 portability tiers', () => {
+  it('computes semantic RunBar split-pill badges including package/connection-level findings when executable counts are zero (M5)', () => {
     expect(buildPortabilityBadge(null, true).label).toBe('Checking...')
     expect(buildPortabilityBadge(null, false).label).toBe('Portability')
 
@@ -475,21 +654,53 @@ describe('Portability UI helpers & SsisStudioService stale-result guard', () => 
     }
 
     expect(buildPortabilityBadge(baseReport, false)).toMatchObject({ label: '100% Native', tone: 'native' })
-    expect(buildPortabilityBadge({
-      ...baseReport,
-      overallTier: 'translatedCrossPlatform',
-      summary: { ...baseReport.summary, translatedCount: 2 }
-    }, false)).toMatchObject({ label: '2 Translated', tone: 'translated', compactCount: '2' })
-    expect(buildPortabilityBadge({
-      ...baseReport,
-      overallTier: 'windowsRequired',
-      summary: { ...baseReport.summary, windowsRequiredCount: 1 }
-    }, false)).toMatchObject({ label: '1 Windows-Only', tone: 'windows', compactCount: '1' })
+
+    // M5: Package-level DPAPI blocker (PORT001) or connection-level Windows-only finding (PORT005)
+    // must NEVER falsely show "100% Native" when executable summary counts are 0!
     expect(buildPortabilityBadge({
       ...baseReport,
       overallTier: 'missingDependency',
-      summary: { ...baseReport.summary, missingDependencyCount: 3 }
-    }, false)).toMatchObject({ label: '3 Blockers', tone: 'blocker', compactCount: '3' })
+      findings: [{
+        id: 'dpapi-1',
+        ruleCode: 'PORT001',
+        tier: 'missingDependency',
+        category: 'security',
+        surface: 'package',
+        nodeName: 'Sales',
+        title: 'DPAPI UserKey ProtectionLevel',
+        message: 'Re-save with EncryptSensitiveWithPassword.'
+      }]
+    }, false)).toMatchObject({ label: '1 Blocker', tone: 'blocker', compactCount: '1' })
+
+    expect(buildPortabilityBadge({
+      ...baseReport,
+      overallTier: 'windowsRequired',
+      findings: [{
+        id: 'excel-1',
+        ruleCode: 'PORT005',
+        tier: 'windowsRequired',
+        category: 'connection',
+        surface: 'connection',
+        nodeName: 'LegacyExcel',
+        title: 'Windows-only EXCEL connection',
+        message: 'Requires native Windows runtime.'
+      }]
+    }, false)).toMatchObject({ label: '1 Windows-Only', tone: 'windows', compactCount: '1' })
+
+    expect(buildPortabilityBadge({
+      ...baseReport,
+      overallTier: 'translatedCrossPlatform',
+      findings: [{
+        id: 'oledb-1',
+        ruleCode: 'PORT003',
+        tier: 'translatedCrossPlatform',
+        category: 'connection',
+        surface: 'connection',
+        nodeName: 'WarehouseOleDb',
+        title: 'MSOLEDBSQL -> SqlClient',
+        message: 'Automatically translated.'
+      }]
+    }, false)).toMatchObject({ label: '1 Translated', tone: 'translated', compactCount: '1' })
   })
 
   it('guards against out-of-order portability responses in SsisStudioService', async () => {

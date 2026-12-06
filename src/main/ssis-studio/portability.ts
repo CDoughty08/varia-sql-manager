@@ -1,10 +1,12 @@
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { createHash, randomBytes } from 'node:crypto'
+import { lstat, readdir, readFile } from 'node:fs/promises'
 import { extname, join, relative } from 'node:path'
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
 import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import { scriptLangLimits, type ScriptLangFileInput } from '../../shared/ssis-lang-host/methods'
 import {
+  ssisExecutionListTargetsSchema,
   ssisExecutionSelectTargetSchema,
   ssisPortabilityAnalyzeSchema,
   ssisTierBMigrationApplySchema,
@@ -19,8 +21,17 @@ import {
 } from '../../shared/ssis-studio/portability.ts'
 import type { ScriptLangSupervisor } from '../ssis-lang-host'
 import { canonicalizeWorkspaceRoot, resolveContainedPath } from '../ssis-workspace-registry'
+import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { SsisExecutionRouter } from './execution-router'
 import type { SsisStudioSessionService } from './session'
+
+export class SsisPortabilityUntrustedError extends Error {
+  readonly code = 'SSIS_UNTRUSTED_WORKSPACE'
+  constructor(message = 'This SSIS workspace is in Restricted Mode. Trust the workspace folder before applying Tier B script migrations.') {
+    super(message)
+    this.name = 'SsisPortabilityUntrustedError'
+  }
+}
 
 export interface SsisPortabilityServiceDeps {
   readonly session: Pick<
@@ -28,6 +39,7 @@ export interface SsisPortabilityServiceDeps {
     'resolvePackageTarget' | 'resolveConnectionProject' | 'invokeBackend'
   > & Partial<Pick<SsisStudioSessionService, 'refreshProjectSummary'>>
   readonly router: SsisExecutionRouter
+  readonly trust?: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
   readonly scriptLang?: Pick<ScriptLangSupervisor, 'request'>
 }
 
@@ -39,6 +51,18 @@ export interface SsisStudioPortabilityIpcDeps {
 
 const skippedFolders = new Set(['.git', 'bin', 'obj', 'node_modules'])
 const maxEnumerateDepth = 16
+const maxManifestBytes = 1024 * 1024
+const maxPreviewTokens = 32
+const previewTokenTtlMs = 15 * 60 * 1000
+
+interface PreviewSnapshotRecord {
+  readonly projectId: string
+  readonly canonicalRoot: string
+  readonly sourcePath: string
+  readonly canMigrate: boolean
+  readonly fileHashes: ReadonlyMap<string, string>
+  readonly createdAtMs: number
+}
 
 function asFailure(error: unknown, fallback: string): ApiResult<never> {
   const message = error instanceof Error && error.message ? error.message : fallback
@@ -53,16 +77,47 @@ function isGeneratedScriptFile(relativePath: string): boolean {
   return lower.endsWith('.g.cs') || lower === 'bufferwrapper.cs' || lower === 'componentwrapper.cs'
 }
 
+function sha256Hex(content: string | Uint8Array): string {
+  return createHash('sha256').update(content).digest('hex')
+}
+
 interface ScriptManifestHint {
   readonly kind?: 'scriptTask' | 'scriptComponent'
   readonly componentRole?: 'transform' | 'source' | 'destination'
   readonly readOnlyVariables?: readonly string[]
   readonly readWriteVariables?: readonly string[]
+  readonly manifestHash?: string
 }
 
-async function readManifestHint(dirPath: string): Promise<ScriptManifestHint> {
+async function readManifestHint(canonicalRoot: string, resolvedSourceDir: string): Promise<ScriptManifestHint> {
+  const candidatePath = join(resolvedSourceDir, 'varia.script.json')
+  let preInfo
   try {
-    const raw = await readFile(join(dirPath, 'varia.script.json'), 'utf8')
+    preInfo = await lstat(candidatePath)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return {}
+    throw error
+  }
+  if (preInfo.isSymbolicLink()) {
+    throw new Error('Refusing to read symlinked varia.script.json manifest.')
+  }
+  if (!preInfo.isFile()) {
+    throw new Error('varia.script.json must be a regular file.')
+  }
+  if (preInfo.size > maxManifestBytes) {
+    throw new Error(`varia.script.json exceeds the ${maxManifestBytes} byte limit.`)
+  }
+
+  const candidateRel = relative(canonicalRoot, candidatePath).replace(/\\/g, '/')
+  const resolvedManifest = await resolveContainedPath(canonicalRoot, candidateRel)
+  const info = await lstat(resolvedManifest)
+  if (info.isSymbolicLink() || !info.isFile() || info.size > maxManifestBytes) {
+    throw new Error('Refusing to read invalid or oversized varia.script.json manifest.')
+  }
+
+  const raw = await readFile(resolvedManifest, 'utf8')
+  const manifestHash = sha256Hex(raw)
+  try {
     const parsed = JSON.parse(raw) as Record<string, unknown>
     const kind = parsed.kind === 'scriptComponent' ? 'scriptComponent'
       : parsed.kind === 'scriptTask' ? 'scriptTask'
@@ -78,57 +133,103 @@ async function readManifestHint(dirPath: string): Promise<ScriptManifestHint> {
       ...(kind ? { kind } : {}),
       ...(componentRole ? { componentRole } : {}),
       ...(toStringList(parsed.readOnlyVariables) ? { readOnlyVariables: toStringList(parsed.readOnlyVariables) } : {}),
-      ...(toStringList(parsed.readWriteVariables) ? { readWriteVariables: toStringList(parsed.readWriteVariables) } : {})
+      ...(toStringList(parsed.readWriteVariables) ? { readWriteVariables: toStringList(parsed.readWriteVariables) } : {}),
+      manifestHash
     }
   } catch {
-    return {}
+    return { manifestHash }
   }
 }
 
-async function collectScriptCSharpFiles(rootDir: string): Promise<ScriptLangFileInput[]> {
+async function collectScriptSourceFiles(
+  canonicalRoot: string,
+  resolvedSourceDir: string
+): Promise<{ readonly files: readonly ScriptLangFileInput[]; readonly hashes: Map<string, string> }> {
+  const dirInfo = await lstat(resolvedSourceDir)
+  if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) {
+    throw new Error('Script sourcePath must resolve to a regular directory inside the workspace.')
+  }
+
   const files: ScriptLangFileInput[] = []
+  const hashes = new Map<string, string>()
   let totalChars = 0
 
   const walk = async (dir: string, depth: number): Promise<void> => {
-    if (depth > maxEnumerateDepth || files.length >= scriptLangLimits.maxFilesPerSession) return
+    if (depth > maxEnumerateDepth) {
+      throw new Error(`Script directory nesting exceeds the maximum depth of ${maxEnumerateDepth}.`)
+    }
     const entries = await readdir(dir, { withFileTypes: true })
     entries.sort((a, b) => a.name.localeCompare(b.name))
     for (const entry of entries) {
-      if (files.length >= scriptLangLimits.maxFilesPerSession) break
-      if (entry.isSymbolicLink()) continue
+      if (entry.isSymbolicLink()) {
+        throw new Error(`Refusing to follow symbolic link '${entry.name}' inside script folder.`)
+      }
       const fullPath = join(dir, entry.name)
-      if (entry.isDirectory()) {
+      const preStat = await lstat(fullPath)
+      if (preStat.isSymbolicLink()) {
+        throw new Error(`Refusing to follow symbolic link '${entry.name}' inside script folder.`)
+      }
+      const relFromRoot = relative(canonicalRoot, fullPath).replace(/\\/g, '/')
+      const contained = await resolveContainedPath(canonicalRoot, relFromRoot)
+      const entryStat = await lstat(contained)
+      if (entryStat.isSymbolicLink()) {
+        throw new Error(`Refusing to follow symbolic link '${entry.name}' inside script folder.`)
+      }
+      if (entryStat.isDirectory()) {
         if (skippedFolders.has(entry.name.toLowerCase())) continue
-        await walk(fullPath, depth + 1)
+        await walk(contained, depth + 1)
         continue
       }
-      if (!entry.isFile() || extname(entry.name).toLowerCase() !== '.cs') continue
-      const rel = relative(rootDir, fullPath).replace(/\\/g, '/')
+      if (!entryStat.isFile()) continue
+      const ext = extname(entry.name).toLowerCase()
+      if (ext !== '.cs' && ext !== '.vb') continue
+
+      const rel = relative(resolvedSourceDir, contained).replace(/\\/g, '/')
       if (!rel || rel.startsWith('..') || isGeneratedScriptFile(rel)) continue
-      const info = await stat(fullPath)
-      if (info.size > scriptLangLimits.maxFileChars * 4) continue
-      const content = await readFile(fullPath, 'utf8')
-      if (content.length > scriptLangLimits.maxFileChars) continue
-      if (totalChars + content.length > scriptLangLimits.maxTotalChars) break
+      if (files.length >= scriptLangLimits.maxFilesPerSession) {
+        throw new Error(`Script folder exceeds the maximum of ${scriptLangLimits.maxFilesPerSession} source files for Tier B migration.`)
+      }
+      if (entryStat.size > scriptLangLimits.maxFileChars * 4) {
+        throw new Error(`Script file '${rel}' exceeds the maximum supported size for Tier B migration.`)
+      }
+      const content = await readFile(contained, 'utf8')
+      if (content.length > scriptLangLimits.maxFileChars) {
+        throw new Error(`Script file '${rel}' exceeds the ${scriptLangLimits.maxFileChars} character limit for Tier B migration.`)
+      }
+      if (totalChars + content.length > scriptLangLimits.maxTotalChars) {
+        throw new Error(`Script folder exceeds the ${scriptLangLimits.maxTotalChars} total character limit for Tier B migration.`)
+      }
       totalChars += content.length
       files.push({ relativePath: rel, content })
+      hashes.set(rel, sha256Hex(content))
     }
   }
 
-  await walk(rootDir, 0)
-  return files
+  await walk(resolvedSourceDir, 0)
+  return { files, hashes }
+}
+
+function mapsEqual(a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>): boolean {
+  if (a.size !== b.size) return false
+  for (const [k, v] of a) {
+    if (b.get(k) !== v) return false
+  }
+  return true
 }
 
 /**
  * Main-process orchestrator for Phase 8A SSIS Portability Analyzer & Tier A -> Tier B migration:
  * - `analyzePackage`: 100% offline, zero-COM, safe in Restricted (Untrusted) Mode; supplies the
  *   selected execution target's live capabilities to `ssisStudio.portability.analyze`.
- * - `previewTierBMigration`: Reads externalized C# script files safely within workspace bounds and
- *   invokes `scriptLang.migrateTierB` on the isolated Roslyn sidecar to generate side-by-side diffs.
- * - `applyTierBMigration`: Calls `ssisStudio.portability.applyTierBMigration` only after explicit
- *   user confirmation of the diff preview, then refreshes the project summary.
+ * - `previewTierBMigration`: Reads externalized C#/VB script files safely within workspace bounds
+ *   (no symlink traversal, fail-closed bounds), invokes `scriptLang.migrateTierB`, and binds the
+ *   preview to a Main-held SHA-256 snapshot token.
+ * - `applyTierBMigration`: Workspace-Trust-gated; verifies the preview token (`canMigrate === true`)
+ *   and current on-disk SHA-256 hashes match the preview snapshot before mutating workspace files.
  */
 export class SsisPortabilityService {
+  private readonly previewTokens = new Map<string, PreviewSnapshotRecord>()
+
   constructor(private readonly deps: SsisPortabilityServiceDeps) {}
 
   listTargets(forceRefresh = false): Promise<SsisExecutionTargetsSnapshot> {
@@ -186,11 +287,15 @@ export class SsisPortabilityService {
     const ctx = this.deps.session.resolveConnectionProject(input.projectId)
     const canonicalRoot = await canonicalizeWorkspaceRoot(ctx.canonicalRoot)
     const resolvedSourceDir = await resolveContainedPath(canonicalRoot, input.sourcePath)
-    const manifest = await readManifestHint(resolvedSourceDir)
-    const files = await collectScriptCSharpFiles(resolvedSourceDir)
+    const manifest = await readManifestHint(canonicalRoot, resolvedSourceDir)
+    const { files, hashes } = await collectScriptSourceFiles(canonicalRoot, resolvedSourceDir)
 
     if (files.length === 0) {
-      throw new Error(`No editable C# source files were found under '${input.sourcePath}'.`)
+      throw new Error(`No editable script source files were found under '${input.sourcePath}'.`)
+    }
+
+    if (manifest.manifestHash) {
+      hashes.set('__manifest__:varia.script.json', manifest.manifestHash)
     }
 
     const kind = input.kind ?? manifest.kind ?? 'scriptTask'
@@ -206,7 +311,17 @@ export class SsisPortabilityService {
       ...(readWriteVariables ? { readWriteVariables } : {})
     })
 
+    const previewToken = this.storePreviewSnapshot({
+      projectId: input.projectId,
+      canonicalRoot,
+      sourcePath: input.sourcePath,
+      canMigrate: res.canMigrate,
+      fileHashes: hashes,
+      createdAtMs: Date.now()
+    })
+
     return {
+      previewToken,
       projectId: input.projectId,
       ...(input.packageId ? { packageId: input.packageId } : {}),
       sourcePath: input.sourcePath,
@@ -222,15 +337,67 @@ export class SsisPortabilityService {
 
   async applyTierBMigration(input: SsisTierBMigrationApplyInput): Promise<SsisTierBMigrationApplyResult> {
     const ctx = this.deps.session.resolveConnectionProject(input.projectId)
+    const canonicalRoot = await canonicalizeWorkspaceRoot(ctx.canonicalRoot)
+
+    if (this.deps.trust && !(await this.deps.trust.isTrusted(canonicalRoot))) {
+      throw new SsisPortabilityUntrustedError()
+    }
+
+    this.pruneExpiredTokens()
+    const snapshot = this.previewTokens.get(input.previewToken)
+    if (
+      !snapshot
+      || snapshot.projectId !== input.projectId
+      || snapshot.canonicalRoot !== canonicalRoot
+      || snapshot.sourcePath !== input.sourcePath
+    ) {
+      throw new Error('Tier B migration preview has expired or does not match this script. Please re-open the migration preview.')
+    }
+    if (!snapshot.canMigrate) {
+      throw new Error('Cannot apply Tier B migration while blocking Windows-only API errors remain.')
+    }
+
+    // Verify on-disk script files and manifest still match the exact previewed snapshot (zero silent overwrite of concurrent edits).
+    const resolvedSourceDir = await resolveContainedPath(canonicalRoot, input.sourcePath)
+    const currentManifest = await readManifestHint(canonicalRoot, resolvedSourceDir)
+    const { hashes: currentHashes } = await collectScriptSourceFiles(canonicalRoot, resolvedSourceDir)
+    if (currentManifest.manifestHash) {
+      currentHashes.set('__manifest__:varia.script.json', currentManifest.manifestHash)
+    }
+    if (!mapsEqual(snapshot.fileHashes, currentHashes)) {
+      this.previewTokens.delete(input.previewToken)
+      throw new Error('Script files changed on disk after the migration preview was generated. Re-open the preview to review the latest diff before applying.')
+    }
+
     const res = await this.deps.session.invokeBackend('ssisStudio.portability.applyTierBMigration', {
-      rootPath: ctx.canonicalRoot,
+      rootPath: canonicalRoot,
       sourcePath: input.sourcePath,
       ...(input.updatedSourceFiles ? { updatedSourceFiles: input.updatedSourceFiles } : {}),
       ...(input.targetFramework ? { targetFramework: input.targetFramework } : {}),
       ...(ctx.solutionSessionId ? { solutionSessionId: ctx.solutionSessionId } : {})
     })
+    this.previewTokens.delete(input.previewToken)
     await this.deps.session.refreshProjectSummary?.(input.projectId).catch(() => {})
     return res
+  }
+
+  private storePreviewSnapshot(record: PreviewSnapshotRecord): string {
+    this.pruneExpiredTokens()
+    while (this.previewTokens.size >= maxPreviewTokens) {
+      const oldestKey = this.previewTokens.keys().next().value
+      if (!oldestKey) break
+      this.previewTokens.delete(oldestKey)
+    }
+    const token = randomBytes(16).toString('hex')
+    this.previewTokens.set(token, record)
+    return token
+  }
+
+  private pruneExpiredTokens(): void {
+    const cutoff = Date.now() - previewTokenTtlMs
+    for (const [key, entry] of this.previewTokens) {
+      if (entry.createdAtMs < cutoff) this.previewTokens.delete(key)
+    }
   }
 }
 
@@ -250,8 +417,8 @@ export function registerSsisStudioPortabilityIpc(deps: SsisStudioPortabilityIpcD
   }
 
   register('varia:ssis-studio-list-execution-targets', arg => {
-    const forceRefresh = typeof arg === 'object' && arg !== null && (arg as { forceRefresh?: unknown }).forceRefresh === true
-    return portability.listTargets(forceRefresh)
+    const { forceRefresh } = ssisExecutionListTargetsSchema.parse(arg ?? {})
+    return portability.listTargets(forceRefresh === true)
   }, 'Could not list SSIS execution targets.')
 
   register('varia:ssis-studio-select-execution-target', arg => {
