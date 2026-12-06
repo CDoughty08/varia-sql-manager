@@ -46,6 +46,13 @@ internal static class ConnectionTestChecks
             "::ffff:169.254.0.1",       // IPv4-mapped IPv6 link-local
             "fe80::1",                  // IPv6 link-local
             "fd00:ec2::254",            // AWS IPv6 IMDS
+            "fd00:ec2::254%1",          // C4: IPv6 Zone-ID AWS IMDS bypass!
+            "::1%1",                    // C4: IPv6 Zone-ID loopback bypass!
+            "::%1",                     // C4: IPv6 Zone-ID unspecified bypass!
+            "fe80::1%2",                // C4: IPv6 Zone-ID link-local!
+            "64:ff9b::169.254.169.254", // C4: NAT64 embedded metadata!
+            "::ffff:0:169.254.169.254", // C4: SIIT embedded metadata!
+            "::169.254.169.254",        // C4: IPv4-compatible embedded metadata!
             "0.0.0.0",                  // Unspecified IPv4
             "224.0.0.1",                // Multicast IPv4
             "ff02::1"                   // Multicast IPv6
@@ -98,6 +105,55 @@ internal static class ConnectionTestChecks
             _ => Task.FromResult(new[] { IPAddress.Parse("93.184.216.34"), IPAddress.Parse("::ffff:169.254.169.254") }),
             CancellationToken.None).GetAwaiter().GetResult();
         check(!mixedRecordsRes.Allowed && mixedRecordsRes.ErrorCode == "SSRF_BLOCKED", "Multi-record DNS containing IPv4-mapped metadata IP rejected fail-closed");
+
+        // C4: Zone-ID literal in ResolveAndValidateTargetAsync is rejected unconditionally.
+        var zoneRes = RemoteHostPolicyGuard.ResolveAndValidateTargetAsync(
+            "[fd00:ec2::254%1]",
+            allowPrivatePolicy,
+            null,
+            CancellationToken.None).GetAwaiter().GetResult();
+        check(!zoneRes.Allowed && zoneRes.ErrorCode == "SSRF_BLOCKED", "Bracketed IPv6 zone-ID target rejected with SSRF_BLOCKED");
+
+        // C4: OLEDB / EXCEL / FTP / ADO.NET / Custom SSRF & AllowedRoots enforcement!
+        var strictHandler = new ConnectionTestHandler(
+            remotePolicy: strictPolicy,
+            dnsResolver: h => Task.FromResult(new[] { IPAddress.Parse("169.254.169.254") }));
+
+        using var ctxOleDb = new RequestContext(10, ConnectionTestHandler.MethodName, 5000);
+        var oleDbSsrf = (Dictionary<string, object?>)strictHandler.HandleAsync(
+            new Dictionary<string, object?>
+            {
+                ["creationName"] = "OLEDB",
+                ["connectionString"] = "Provider=MSOLEDBSQL;Data Source=metadata-sql.internal,1433;Initial Catalog=master;"
+            }, ctxOleDb).GetAwaiter().GetResult();
+        check(oleDbSsrf["ok"] is false && (string?)oleDbSsrf["code"] == "SSRF_BLOCKED", "OLEDB targeting metadata IP returns SSRF_BLOCKED");
+
+        using var ctxFtp = new RequestContext(11, ConnectionTestHandler.MethodName, 5000);
+        var ftpSsrf = (Dictionary<string, object?>)strictHandler.HandleAsync(
+            new Dictionary<string, object?>
+            {
+                ["creationName"] = "FTP",
+                ["connectionString"] = "ServerName=169.254.169.254;ServerPort=21;"
+            }, ctxFtp).GetAwaiter().GetResult();
+        check(ftpSsrf["ok"] is false && (string?)ftpSsrf["code"] == "SSRF_BLOCKED", "FTP targeting metadata IP returns SSRF_BLOCKED");
+
+        using var ctxAdo = new RequestContext(12, ConnectionTestHandler.MethodName, 5000);
+        var adoSsrf = (Dictionary<string, object?>)strictHandler.HandleAsync(
+            new Dictionary<string, object?>
+            {
+                ["creationName"] = "ADO.NET:System.Data.SqlClient.SqlConnection",
+                ["connectionString"] = "Server=10.0.0.5,1433;Database=master;"
+            }, ctxAdo).GetAwaiter().GetResult();
+        check(adoSsrf["ok"] is false && (string?)adoSsrf["code"] == "SSRF_BLOCKED", "ADO.NET targeting internal RFC1918 IP returns SSRF_BLOCKED");
+
+        using var ctxUnknown = new RequestContext(13, ConnectionTestHandler.MethodName, 5000);
+        var unknownCustom = (Dictionary<string, object?>)strictHandler.HandleAsync(
+            new Dictionary<string, object?>
+            {
+                ["creationName"] = "CUSTOM_OPAQUE_PROVIDER",
+                ["connectionString"] = "OpaqueBlob=xyz"
+            }, ctxUnknown).GetAwaiter().GetResult();
+        check(unknownCustom["ok"] is false && (string?)unknownCustom["code"] == "POLICY_CONNECTION_DENIED", "Unrecognized custom provider with unverifiable target fails closed");
     }
 
     private static void CheckSingleDnsToctouFreeHttpAndSmtp(Action<bool, string> check)
@@ -253,6 +309,60 @@ internal static class ConnectionTestChecks
             var rJunction = (Dictionary<string, object?>)handler.HandleAsync(
                 new Dictionary<string, object?> { ["creationName"] = "FLATFILE", ["connectionString"] = Path.Combine(junction, "secret.csv") }, ctx3).GetAwaiter().GetResult();
             check(rJunction["ok"] is false && (string?)rJunction["code"] == "POLICY_PATH_DENIED", "NTFS junction escape denied via GetFinalPathNameByHandleW with POLICY_PATH_DENIED");
+
+            // C4: MULTIFILE: pipe-delimited path escaping AllowedRoots denied!
+            using var ctxMulti = new RequestContext(4, ConnectionTestHandler.MethodName, 5000);
+            var rMulti = (Dictionary<string, object?>)handler.HandleAsync(
+                new Dictionary<string, object?> { ["creationName"] = "MULTIFILE:1", ["connectionString"] = okFile + "|" + outFile }, ctxMulti).GetAwaiter().GetResult();
+            check(rMulti["ok"] is false && (string?)rMulti["code"] == "POLICY_PATH_DENIED", "MULTIFILE: with one path outside AllowedRoots denied with POLICY_PATH_DENIED");
+
+            // C4: EXCEL outside AllowedRoots denied!
+            using var ctxExcel = new RequestContext(5, ConnectionTestHandler.MethodName, 5000);
+            var rExcel = (Dictionary<string, object?>)handler.HandleAsync(
+                new Dictionary<string, object?> { ["creationName"] = "EXCEL", ["connectionString"] = $"Provider=Microsoft.ACE.OLEDB.16.0;Data Source={outFile};" }, ctxExcel).GetAwaiter().GetResult();
+            check(rExcel["ok"] is false && (string?)rExcel["code"] == "POLICY_PATH_DENIED", "EXCEL Data Source outside AllowedRoots denied with POLICY_PATH_DENIED");
+
+            // H4: Forward-slash device prefixes & ADS denied even when AllowedRoots is empty!
+            var emptyRootsHandler = new ConnectionTestHandler(remotePolicy: new RemoteHostPolicyOptions(true, Array.Empty<string>()));
+            using var ctxDev = new RequestContext(6, ConnectionTestHandler.MethodName, 5000);
+            var rDev = (Dictionary<string, object?>)emptyRootsHandler.HandleAsync(
+                new Dictionary<string, object?> { ["creationName"] = "FILE", ["connectionString"] = "//?/C:/Windows/win.ini" }, ctxDev).GetAwaiter().GetResult();
+            check(rDev["ok"] is false && (string?)rDev["code"] == "PATH_VIOLATION", "Forward-slash //?/ device prefix denied");
+
+            using var ctxAds = new RequestContext(7, ConnectionTestHandler.MethodName, 5000);
+            var rAds = (Dictionary<string, object?>)emptyRootsHandler.HandleAsync(
+                new Dictionary<string, object?> { ["creationName"] = "FILE", ["connectionString"] = okFile + ":ads" }, ctxAds).GetAwaiter().GetResult();
+            check(rAds["ok"] is false && (string?)rAds["code"] == "POLICY_PATH_DENIED", "NTFS ADS denied under remote policy even when AllowedRoots is empty");
+
+            // H4: Dangling NTFS junction (delete target dir after creating junction) MUST fail closed!
+            var danglingTarget = Path.Combine(temp, "DanglingOutside");
+            Directory.CreateDirectory(danglingTarget);
+            var danglingJunction = Path.Combine(allowed, "dangling_junc");
+            using (var mkDangling = Process.Start(new ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = $"/c mklink /J \"{danglingJunction}\" \"{danglingTarget}\"",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            })!)
+            {
+                mkDangling.WaitForExit(10_000);
+                check(mkDangling.ExitCode == 0, "Created junction for dangling-link test");
+            }
+            Directory.Delete(danglingTarget);
+            try
+            {
+                using var ctxDangling = new RequestContext(8, ConnectionTestHandler.MethodName, 5000);
+                var rDangling = (Dictionary<string, object?>)handler.HandleAsync(
+                    new Dictionary<string, object?> { ["creationName"] = "FLATFILE", ["connectionString"] = Path.Combine(danglingJunction, "new.csv") }, ctxDangling).GetAwaiter().GetResult();
+                check(rDangling["ok"] is false && (string?)rDangling["code"] == "POLICY_PATH_DENIED", "Dangling NTFS junction fails closed with POLICY_PATH_DENIED");
+            }
+            finally
+            {
+                try { if (Directory.Exists(danglingJunction)) Directory.Delete(danglingJunction); } catch { }
+            }
         }
         finally
         {
@@ -330,6 +440,65 @@ internal static class ConnectionTestChecks
             }
             catch (RequestException ex) { taskErrCode = ex.Code; }
             check(taskErrCode == "POLICY_TASK_DENIED", $"ExecutionRunHandler rejects ExecuteProcessTask when allowExecuteProcess=false (got {taskErrCode})");
+
+            // H3: Legacy DTSX1 ExecutableType="Microsoft.SqlServer.Dts.Tasks.ExecuteProcess.ExecuteProcess, ..." also blocked!
+            var dtsxLegacyExecProc = @"<?xml version=""1.0""?>
+<DTS:Executable xmlns:DTS=""www.microsoft.com/SqlServer/Dts"" DTS:ExecutableType=""Microsoft.Package"" DTS:ObjectName=""Pkg"">
+  <DTS:Executables>
+    <DTS:Executable DTS:ExecutableType=""Microsoft.SqlServer.Dts.Tasks.ExecuteProcess.ExecuteProcess, Microsoft.SqlServer.ExecProcTask"" DTS:ObjectName=""LegacyRun"" />
+  </DTS:Executables>
+</DTS:Executable>";
+            string? legacyErrCode = null;
+            try { RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(dtsxLegacyExecProc, policy); }
+            catch (RequestException ex) { legacyErrCode = ex.Code; }
+            check(legacyErrCode == "POLICY_TASK_DENIED", $"Legacy DTSX1 ExecuteProcess ExecutableType blocked (got {legacyErrCode})");
+
+            // H3: ValidateHandler & MetadataRefreshHandler enforce RemoteHostPolicyGuard before ManagedDTS!
+            var validateHandler = new ValidateHandler(store, loader, emitter, remotePolicy: policy);
+            using var ctxVal = new RequestContext(3, ValidateHandler.MethodName, 5000);
+            string? valErrCode = null;
+            try
+            {
+                validateHandler.HandleAsync(new Dictionary<string, object?>
+                {
+                    ["trusted"] = true,
+                    ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(dtsxOutside))
+                }, ctxVal).GetAwaiter().GetResult();
+            }
+            catch (RequestException ex) { valErrCode = ex.Code; }
+            check(valErrCode == "POLICY_PATH_DENIED", $"ValidateHandler enforces AllowedRoots fail-closed (got {valErrCode})");
+
+            var metaHandler = new MetadataRefreshHandler(store, loader, remotePolicy: policy);
+            using var ctxMeta = new RequestContext(4, MetadataRefreshHandler.MethodName, 5000);
+            string? metaErrCode = null;
+            try
+            {
+                metaHandler.HandleAsync(new Dictionary<string, object?>
+                {
+                    ["trusted"] = true,
+                    ["taskId"] = "DataFlow1",
+                    ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(dtsxOutside))
+                }, ctxMeta).GetAwaiter().GetResult();
+            }
+            catch (RequestException ex) { metaErrCode = ex.Code; }
+            check(metaErrCode == "POLICY_PATH_DENIED", $"MetadataRefreshHandler enforces AllowedRoots fail-closed (got {metaErrCode})");
+
+            // H3: Post-decrypt / post-load runtime ManagedDTS package inspection catches decrypted connections & tasks!
+            var fakeDecryptedPkg = new FakeLoadedPackage(
+                connections: new[] { new FakeConnectionManager("FLATFILE", outsideFile) },
+                executables: Array.Empty<object>());
+            string? postLoadPathErr = null;
+            try { RemoteHostPolicyGuard.ValidateLoadedManagedDtsPackage(fakeDecryptedPkg, policy); }
+            catch (RequestException ex) { postLoadPathErr = ex.Code; }
+            check(postLoadPathErr == "POLICY_PATH_DENIED", $"Post-decrypt ValidateLoadedManagedDtsPackage blocks outside FLATFILE connection (got {postLoadPathErr})");
+
+            var fakeDecryptedExecProcPkg = new FakeLoadedPackage(
+                connections: Array.Empty<object>(),
+                executables: new[] { new FakeTaskHost("Microsoft.ExecuteProcessTask") });
+            string? postLoadTaskErr = null;
+            try { RemoteHostPolicyGuard.ValidateLoadedManagedDtsPackage(fakeDecryptedExecProcPkg, policy); }
+            catch (RequestException ex) { postLoadTaskErr = ex.Code; }
+            check(postLoadTaskErr == "POLICY_TASK_DENIED", $"Post-decrypt ValidateLoadedManagedDtsPackage blocks ExecuteProcessTask (got {postLoadTaskErr})");
         }
         finally
         {
@@ -341,5 +510,33 @@ internal static class ConnectionTestChecks
     {
         public IReadOnlyList<ManagedDtsBandInfo> ProbeBands() => Array.Empty<ManagedDtsBandInfo>();
         public System.Reflection.Assembly LoadBand(string band) => throw new FileNotFoundException("No band");
+    }
+
+    private sealed class FakeLoadedPackage
+    {
+        public FakeLoadedPackage(object[] connections, object[] executables)
+        {
+            Connections = connections;
+            Executables = executables;
+        }
+        public object[] Connections { get; }
+        public object[] Executables { get; }
+    }
+
+    private sealed class FakeConnectionManager
+    {
+        public FakeConnectionManager(string creationName, string connectionString)
+        {
+            CreationName = creationName;
+            ConnectionString = connectionString;
+        }
+        public string CreationName { get; }
+        public string ConnectionString { get; }
+    }
+
+    private sealed class FakeTaskHost
+    {
+        public FakeTaskHost(string creationName) => CreationName = creationName;
+        public string CreationName { get; }
     }
 }

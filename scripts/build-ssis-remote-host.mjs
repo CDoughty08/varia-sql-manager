@@ -8,7 +8,7 @@ import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 
-const { remoteHostProblem } = createRequire(import.meta.url)('../build/remote-host-check.cjs')
+const { remoteHostProblemForDir } = createRequire(import.meta.url)('../build/remote-host-check.cjs')
 
 export const remoteHostProject = 'backend/Varia.SsisRemoteHost/Varia.SsisRemoteHost.csproj'
 export const defaultRemoteHostOutput = 'artifacts/remote-host'
@@ -89,8 +89,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     copyBundledSsisHost(values['ssis-host-dir'], values.output)
   }
 
-  const problem = remoteHostProblem('win32', resolve(values.output, '..', '..'))
-  if (resolve(values.output) === resolve(defaultRemoteHostOutput) && problem) {
+  const problem = remoteHostProblemForDir('win32', resolve(values.output))
+  if (problem) {
     console.error(problem)
     process.exit(1)
   }

@@ -3,7 +3,6 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.IO.Compression;
 using System.Reflection;
 using System.Text;
 using System.Threading;
@@ -196,7 +195,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
 
                 if (effectivePolicy.RemoteHostPolicyActive)
                 {
-                    ValidateProjectArchiveEntryForPolicy(ownedBytes, ownedLength, packageEntryName!, effectivePolicy);
+                    RemoteHostPolicyGuard.ValidateProjectArchiveForPolicy(ownedBytes, ownedLength, effectivePolicy);
                 }
             }
 
@@ -401,6 +400,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 secrets,
                 session,
                 batcher,
+                effectivePolicy,
                 ref skippedIds)).ConfigureAwait(false);
 
             batcher.FlushFinal();
@@ -493,6 +493,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         IReadOnlyList<string> secrets,
         ExecutionSession session,
         ExecutionEventBatcher batcher,
+        RemoteHostPolicyOptions effectivePolicy,
         ref IReadOnlyList<string> skippedIds)
     {
         object? loadedProject = null;
@@ -527,6 +528,9 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                     return ("failed", "ManagedDTS could not load package XML in memory.", "SSIS_RUNTIME_ERROR");
             }
 
+            // H3: Post-load / post-decrypt runtime package inspection (catches encrypted packages!).
+            RemoteHostPolicyGuard.ValidateLoadedManagedDtsPackage(loadedPackage, effectivePolicy);
+
             if (session.IsCancelled)
                 return ("cancelled", "Local SSIS execution was cancelled before start.", null);
 
@@ -557,6 +561,10 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
             if (inner is OperationCanceledException || session.IsCancelled)
                 return ("cancelled", "Local SSIS execution was cancelled.", null);
             return ("failed", DtsLoadErrorFormatter.FormatLoadFailureSummary(inner, errorCapture.Snapshot(), secrets), "EXECUTION_FAILED");
+        }
+        catch (RequestException)
+        {
+            throw;
         }
         catch (OperationCanceledException)
         {
@@ -959,29 +967,6 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         if (scriptProxyPid.HasValue) dict["scriptProxyPid"] = (long)scriptProxyPid.Value;
         if (!string.IsNullOrEmpty(code)) dict["code"] = code;
         return dict;
-    }
-
-    private static void ValidateProjectArchiveEntryForPolicy(
-        byte[] archiveBytes,
-        int archiveLength,
-        string packageEntryName,
-        RemoteHostPolicyOptions policy)
-    {
-        if (policy.AllowedRoots.Count == 0 && policy.AllowExecuteProcess) return;
-        using var ms = new MemoryStream(archiveBytes, 0, archiveLength, writable: false);
-        using var zip = new ZipArchive(ms, ZipArchiveMode.Read, leaveOpen: true);
-        foreach (var entry in zip.Entries)
-        {
-            var isTargetPackage = string.Equals(entry.FullName, packageEntryName, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(entry.Name, packageEntryName, StringComparison.OrdinalIgnoreCase);
-            var isProjectConnMgr = entry.FullName.EndsWith(".conmgr", StringComparison.OrdinalIgnoreCase);
-            if (!isTargetPackage && !isProjectConnMgr) continue;
-
-            using var stream = entry.Open();
-            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-            var xml = reader.ReadToEnd();
-            RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(xml, policy);
-        }
     }
 }
 

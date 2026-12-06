@@ -69,6 +69,8 @@ public sealed class PairingService : IDisposable
     private readonly ConcurrentDictionary<string, Queue<DateTimeOffset>> ipRateWindows = new(StringComparer.Ordinal);
     private Dictionary<string, PairedClientRecord> pairedClients = new(StringComparer.OrdinalIgnoreCase);
     private HashSet<string> revokedThumbprints = new(StringComparer.OrdinalIgnoreCase);
+    private bool revocationStoreCorrupt;
+    private bool clientsStoreCorrupt;
     private PersistedPairingState? activePairing;
     private long clientsFileStamp;
     private long revokedFileStamp;
@@ -311,6 +313,14 @@ public sealed class PairingService : IDisposable
         {
             ReloadStateFromDiskIfChanged(force: false);
             var oldThumb = GetSha256Thumbprint(currentClientCert!);
+            // M6: Re-verify authorization inside stateGate after hot-reload to close TOCTOU window.
+            if (revocationStoreCorrupt || clientsStoreCorrupt
+                || revokedThumbprints.Contains(oldThumb)
+                || !pairedClients.ContainsKey(oldThumb))
+            {
+                audit.Record("client.renewed", "denied", clientThumbprint: oldThumb, remoteIp: remoteIp, reason: "Client certificate revoked or no longer authorized.");
+                return new PairingEnrollOutcome(false, 403, "CLIENT_REVOKED", "Client certificate has been revoked or is no longer authorized.");
+            }
             var existingLabel = pairedClients.TryGetValue(oldThumb, out var oldRecord) ? oldRecord.Label : "renewed-client";
 
             var issued = IssueClientCertificateFromCsr(csrPem, existingLabel, validityDays, now, out var errorCode, out var errorMessage);
@@ -404,6 +414,16 @@ public sealed class PairingService : IDisposable
         lock (stateGate)
         {
             ReloadStateFromDiskIfChanged(force: false);
+            if (revocationStoreCorrupt)
+            {
+                denialReason = "Revocation store is unreadable or corrupt; failing closed.";
+                return false;
+            }
+            if (clientsStoreCorrupt)
+            {
+                denialReason = "Paired clients store is unreadable or corrupt; failing closed.";
+                return false;
+            }
             if (revokedThumbprints.Contains(thumbprint))
             {
                 denialReason = "Client certificate has been revoked.";
@@ -488,11 +508,27 @@ public sealed class PairingService : IDisposable
 
     private bool CheckIpRateLimit(string remoteIp, DateTimeOffset now)
     {
+        var cutoff = now.AddMinutes(-1);
+        if (ipRateWindows.Count > 1024)
+        {
+            foreach (var kv in ipRateWindows)
+            {
+                lock (kv.Value)
+                {
+                    while (kv.Value.Count > 0 && kv.Value.Peek() < cutoff)
+                        kv.Value.Dequeue();
+                    if (kv.Value.Count == 0)
+                        ipRateWindows.TryRemove(kv.Key, out _);
+                }
+            }
+            if (ipRateWindows.Count > 4096)
+                ipRateWindows.Clear();
+        }
+
         var key = string.IsNullOrWhiteSpace(remoteIp) ? "unknown" : remoteIp;
         var window = ipRateWindows.GetOrAdd(key, _ => new Queue<DateTimeOffset>());
         lock (window)
         {
-            var cutoff = now.AddMinutes(-1);
             while (window.Count > 0 && window.Peek() < cutoff)
                 window.Dequeue();
             if (window.Count >= RateLimitMaxRequestsPerMinute)
@@ -533,23 +569,25 @@ public sealed class PairingService : IDisposable
         var subject = new X500DistinguishedName($"CN=varia-client-{safeLabel}, O=Varia SQL Manager");
 
         // Build a brand-new CertificateRequest copying ONLY the verified public key — stripping ALL CSR extensions!
+        // Dispose extracted native public key handles deterministically via `using`.
+        using var ecdsaPub = parsedCsr.PublicKey.GetECDsaPublicKey();
+        using var rsaPub = ecdsaPub is null ? parsedCsr.PublicKey.GetRSAPublicKey() : null;
+
         CertificateRequest cleanRequest;
-        if (parsedCsr.PublicKey.GetECDsaPublicKey() is { } ecdsaPub)
+        if (ecdsaPub is not null)
         {
             if (ecdsaPub.KeySize < 256)
             {
-                ecdsaPub.Dispose();
                 errorCode = "WEAK_KEY";
                 errorMessage = "ECDSA key must be at least 256 bits (P-256).";
                 return null;
             }
             cleanRequest = new CertificateRequest(subject, ecdsaPub, HashAlgorithmName.SHA256);
         }
-        else if (parsedCsr.PublicKey.GetRSAPublicKey() is { } rsaPub)
+        else if (rsaPub is not null)
         {
             if (rsaPub.KeySize < 2048)
             {
-                rsaPub.Dispose();
                 errorCode = "WEAK_KEY";
                 errorMessage = "RSA key must be at least 2048 bits.";
                 return null;
@@ -592,6 +630,8 @@ public sealed class PairingService : IDisposable
     {
         if (File.Exists(caPfxPath) && File.Exists(serverPfxPath))
         {
+            SecureFileAcl.RestrictFileToCurrentUser(caPfxPath);
+            SecureFileAcl.RestrictFileToCurrentUser(serverPfxPath);
             var flags = OperatingSystem.IsWindows()
                 ? X509KeyStorageFlags.UserKeySet | X509KeyStorageFlags.Exportable
                 : X509KeyStorageFlags.Exportable;
@@ -601,73 +641,80 @@ public sealed class PairingService : IDisposable
         }
 
         var now = timeProvider.GetUtcNow();
-
-        // 1. Generate self-signed ECDSA P-256 Host Root CA.
-        using var caKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var caReq = new CertificateRequest(
-            new X500DistinguishedName("CN=Varia SSIS Remote Host CA, O=Varia SQL Manager"),
-            caKey,
-            HashAlgorithmName.SHA256);
-        caReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(
-            certificateAuthority: true,
-            hasPathLengthConstraint: true,
-            pathLengthConstraint: 0,
-            critical: true));
-        caReq.CertificateExtensions.Add(new X509KeyUsageExtension(
-            X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign,
-            critical: true));
-        caReq.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(caReq.PublicKey, critical: false));
-
-        using var rawCa = caReq.CreateSelfSigned(now.AddMinutes(-5), now.AddYears(5));
-        var caPfxBytes = rawCa.Export(X509ContentType.Pkcs12);
-        SecureFileAcl.WriteRestrictedBytes(caPfxPath, caPfxBytes);
-        SecureFileAcl.WriteRestrictedText(caCertPemPath, rawCa.ExportCertificatePem());
-
-        // 2. Generate ECDSA P-256 TLS Server Certificate signed by the Host CA.
-        using var serverKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var serverReq = new CertificateRequest(
-            new X500DistinguishedName("CN=Varia SSIS Remote Host"),
-            serverKey,
-            HashAlgorithmName.SHA256);
-        serverReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, critical: true));
-        serverReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, critical: true));
-        serverReq.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
-            new OidCollection { ServerAuthEkuOid },
-            critical: true));
-        var sanBuilder = new SubjectAlternativeNameBuilder();
-        sanBuilder.AddDnsName("localhost");
-        sanBuilder.AddIpAddress(IPAddress.Loopback);
-        sanBuilder.AddIpAddress(IPAddress.IPv6Loopback);
-        if (!IPAddress.IsLoopback(bindAddress) && !bindAddress.Equals(IPAddress.Any) && !bindAddress.Equals(IPAddress.IPv6Any))
-        {
-            sanBuilder.AddIpAddress(bindAddress);
-        }
+        byte[]? caPfxBytes = null;
+        byte[]? serverPfxBytes = null;
         try
         {
-            var machine = Environment.MachineName;
-            if (!string.IsNullOrWhiteSpace(machine) && Uri.CheckHostName(machine) == UriHostNameType.Dns)
-                sanBuilder.AddDnsName(machine);
+            // 1. Generate self-signed ECDSA P-256 Host Root CA.
+            using var caKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var caReq = new CertificateRequest(
+                new X500DistinguishedName("CN=Varia SSIS Remote Host CA, O=Varia SQL Manager"),
+                caKey,
+                HashAlgorithmName.SHA256);
+            caReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(
+                certificateAuthority: true,
+                hasPathLengthConstraint: true,
+                pathLengthConstraint: 0,
+                critical: true));
+            caReq.CertificateExtensions.Add(new X509KeyUsageExtension(
+                X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign,
+                critical: true));
+            caReq.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(caReq.PublicKey, critical: false));
+
+            using var rawCa = caReq.CreateSelfSigned(now.AddMinutes(-5), now.AddYears(5));
+            caPfxBytes = rawCa.Export(X509ContentType.Pkcs12);
+            SecureFileAcl.WriteRestrictedBytes(caPfxPath, caPfxBytes);
+            SecureFileAcl.WriteRestrictedText(caCertPemPath, rawCa.ExportCertificatePem());
+
+            // 2. Generate ECDSA P-256 TLS Server Certificate signed by the Host CA.
+            using var serverKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var serverReq = new CertificateRequest(
+                new X500DistinguishedName("CN=Varia SSIS Remote Host"),
+                serverKey,
+                HashAlgorithmName.SHA256);
+            serverReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, critical: true));
+            serverReq.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, critical: true));
+            serverReq.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
+                new OidCollection { ServerAuthEkuOid },
+                critical: true));
+            var sanBuilder = new SubjectAlternativeNameBuilder();
+            sanBuilder.AddDnsName("localhost");
+            sanBuilder.AddIpAddress(IPAddress.Loopback);
+            sanBuilder.AddIpAddress(IPAddress.IPv6Loopback);
+            if (!IPAddress.IsLoopback(bindAddress) && !bindAddress.Equals(IPAddress.Any) && !bindAddress.Equals(IPAddress.IPv6Any))
+            {
+                sanBuilder.AddIpAddress(bindAddress);
+            }
+            try
+            {
+                var machine = Environment.MachineName;
+                if (!string.IsNullOrWhiteSpace(machine) && Uri.CheckHostName(machine) == UriHostNameType.Dns)
+                    sanBuilder.AddDnsName(machine);
+            }
+            catch { }
+            serverReq.CertificateExtensions.Add(sanBuilder.Build());
+
+            var serial = RandomNumberGenerator.GetBytes(16);
+            serial[0] &= 0x7F;
+            using var serverPublic = serverReq.Create(rawCa, now.AddMinutes(-5), now.AddYears(2), serial);
+            using var serverWithKey = serverPublic.CopyWithPrivateKey(serverKey);
+            serverPfxBytes = serverWithKey.Export(X509ContentType.Pkcs12);
+            SecureFileAcl.WriteRestrictedBytes(serverPfxPath, serverPfxBytes);
+            SecureFileAcl.WriteRestrictedText(serverCertPemPath, serverWithKey.ExportCertificatePem());
+
+            var loadFlags = OperatingSystem.IsWindows()
+                ? X509KeyStorageFlags.UserKeySet | X509KeyStorageFlags.Exportable
+                : X509KeyStorageFlags.Exportable;
+
+            var persistentCa = X509CertificateLoader.LoadPkcs12(caPfxBytes, password: null, loadFlags);
+            var persistentServer = X509CertificateLoader.LoadPkcs12(serverPfxBytes, password: null, loadFlags);
+            return (persistentCa, persistentServer);
         }
-        catch { }
-        serverReq.CertificateExtensions.Add(sanBuilder.Build());
-
-        var serial = RandomNumberGenerator.GetBytes(16);
-        serial[0] &= 0x7F;
-        using var serverPublic = serverReq.Create(rawCa, now.AddMinutes(-5), now.AddYears(2), serial);
-        using var serverWithKey = serverPublic.CopyWithPrivateKey(serverKey);
-        var serverPfxBytes = serverWithKey.Export(X509ContentType.Pkcs12);
-        SecureFileAcl.WriteRestrictedBytes(serverPfxPath, serverPfxBytes);
-        SecureFileAcl.WriteRestrictedText(serverCertPemPath, serverWithKey.ExportCertificatePem());
-
-        var loadFlags = OperatingSystem.IsWindows()
-            ? X509KeyStorageFlags.UserKeySet | X509KeyStorageFlags.Exportable
-            : X509KeyStorageFlags.Exportable;
-
-        var persistentCa = X509CertificateLoader.LoadPkcs12(caPfxBytes, password: null, loadFlags);
-        var persistentServer = X509CertificateLoader.LoadPkcs12(serverPfxBytes, password: null, loadFlags);
-        CryptographicOperations.ZeroMemory(caPfxBytes);
-        CryptographicOperations.ZeroMemory(serverPfxBytes);
-        return (persistentCa, persistentServer);
+        finally
+        {
+            if (caPfxBytes is not null) CryptographicOperations.ZeroMemory(caPfxBytes);
+            if (serverPfxBytes is not null) CryptographicOperations.ZeroMemory(serverPfxBytes);
+        }
     }
 
     private bool IsActivePairingArmedLocked()
@@ -680,69 +727,101 @@ public sealed class PairingService : IDisposable
     private void ReloadStateFromDiskIfChanged(bool force)
     {
         var currentClientsStamp = GetFileStamp(clientsPath);
-        if (force || currentClientsStamp != clientsFileStamp)
+        if (force || clientsStoreCorrupt || currentClientsStamp != clientsFileStamp)
         {
-            clientsFileStamp = currentClientsStamp;
             if (File.Exists(clientsPath))
             {
-                try
+                if (TryReadJsonWithRetry<List<PairedClientRecord>>(clientsPath, out var list) && list is not null)
                 {
-                    var list = JsonSerializer.Deserialize<List<PairedClientRecord>>(File.ReadAllText(clientsPath), JsonOptions) ?? [];
                     pairedClients = list.ToDictionary(r => NormalizeThumbprint(r.ThumbprintSha256), r => r, StringComparer.OrdinalIgnoreCase);
+                    clientsStoreCorrupt = false;
+                    clientsFileStamp = currentClientsStamp;
                 }
-                catch
+                else
                 {
-                    pairedClients = new Dictionary<string, PairedClientRecord>(StringComparer.OrdinalIgnoreCase);
+                    // C1: Fail closed! Never advance stamp or wipe state on transient I/O or corrupt store.
+                    clientsStoreCorrupt = true;
                 }
             }
             else
             {
                 pairedClients = new Dictionary<string, PairedClientRecord>(StringComparer.OrdinalIgnoreCase);
+                clientsStoreCorrupt = false;
+                clientsFileStamp = currentClientsStamp;
             }
         }
 
         var currentRevokedStamp = GetFileStamp(revokedPath);
-        if (force || currentRevokedStamp != revokedFileStamp)
+        if (force || revocationStoreCorrupt || currentRevokedStamp != revokedFileStamp)
         {
-            revokedFileStamp = currentRevokedStamp;
             if (File.Exists(revokedPath))
             {
-                try
+                if (TryReadJsonWithRetry<List<string>>(revokedPath, out var list) && list is not null)
                 {
-                    var list = JsonSerializer.Deserialize<List<string>>(File.ReadAllText(revokedPath), JsonOptions) ?? [];
                     revokedThumbprints = new HashSet<string>(list.Select(NormalizeThumbprint), StringComparer.OrdinalIgnoreCase);
+                    revocationStoreCorrupt = false;
+                    revokedFileStamp = currentRevokedStamp;
                 }
-                catch
+                else
                 {
-                    revokedThumbprints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    // C1: Fail closed! Never clear revokedThumbprints or advance stamp on read/parse error.
+                    revocationStoreCorrupt = true;
                 }
             }
             else
             {
                 revokedThumbprints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                revocationStoreCorrupt = false;
+                revokedFileStamp = currentRevokedStamp;
             }
         }
 
         var currentPairingStamp = GetFileStamp(pairingStatePath);
         if (force || currentPairingStamp != pairingFileStamp)
         {
-            pairingFileStamp = currentPairingStamp;
             if (File.Exists(pairingStatePath))
             {
-                try
+                if (TryReadJsonWithRetry<PersistedPairingState>(pairingStatePath, out var state))
                 {
-                    activePairing = JsonSerializer.Deserialize<PersistedPairingState>(File.ReadAllText(pairingStatePath), JsonOptions);
+                    activePairing = state;
+                    pairingFileStamp = currentPairingStamp;
                 }
-                catch
+                else
                 {
+                    // Fail closed: disarm pairing on unreadable pairing file without advancing stamp.
                     activePairing = null;
                 }
             }
             else
             {
                 activePairing = null;
+                pairingFileStamp = currentPairingStamp;
             }
         }
+    }
+
+    private static bool TryReadJsonWithRetry<T>(string path, out T? value)
+    {
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                var text = File.ReadAllText(path);
+                value = JsonSerializer.Deserialize<T>(text, JsonOptions);
+                return value is not null;
+            }
+            catch (IOException) when (attempt < 2)
+            {
+                Thread.Sleep(10);
+            }
+            catch
+            {
+                value = default;
+                return false;
+            }
+        }
+        value = default;
+        return false;
     }
 
     private void SaveClientsLocked()

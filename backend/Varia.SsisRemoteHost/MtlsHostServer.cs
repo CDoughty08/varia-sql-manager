@@ -99,6 +99,12 @@ public sealed class MtlsHostServer : IAsyncDisposable
         audit.Record("host.start", "ok", reason: $"Listening on {BoundUri} (mode={policy.Mode}).");
     }
 
+    public async Task WaitForShutdownAsync(CancellationToken ct = default)
+    {
+        if (app is null) return;
+        await app.WaitForShutdownAsync(ct).ConfigureAwait(false);
+    }
+
     public async Task StopAsync(CancellationToken ct = default)
     {
         if (app is null) return;
@@ -136,8 +142,8 @@ public sealed class MtlsHostServer : IAsyncDisposable
             var path = context.Request.Path.Value ?? string.Empty;
             var remoteIp = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
 
-            if (string.Equals(path, "/v2/pair", StringComparison.Ordinal)
-                || string.Equals(path, "/pair", StringComparison.Ordinal))
+            if (string.Equals(path, "/v2/pair", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(path, "/pair", StringComparison.OrdinalIgnoreCase))
             {
                 if (!pairingService.IsArmed)
                 {
@@ -302,6 +308,12 @@ public sealed class MtlsHostServer : IAsyncDisposable
         var thumb = PairingService.GetSha256Thumbprint(cert);
         var remoteIp = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
         var band = context.Request.Query["band"].ToString();
+        if (!string.IsNullOrWhiteSpace(band) && band is not ("15.0" or "16.0" or "17.0"))
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            await context.Response.WriteAsJsonAsync(new { error = "INVALID_BAND", message = "Query parameter 'band' must be 15.0, 16.0, or 17.0." }, JsonOptions).ConfigureAwait(false);
+            return;
+        }
 
         context.Response.StatusCode = StatusCodes.Status200OK;
         context.Response.ContentType = "application/x-varia-protocol-v2";
@@ -319,9 +331,11 @@ public sealed class MtlsHostServer : IAsyncDisposable
 
     private static async Task<T?> ReadJsonBodyAsync<T>(HttpContext context) where T : class
     {
+        using var readTimeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+        readTimeout.CancelAfter(TimeSpan.FromSeconds(15));
         try
         {
-            return await JsonSerializer.DeserializeAsync<T>(context.Request.Body, JsonOptions, context.RequestAborted).ConfigureAwait(false);
+            return await JsonSerializer.DeserializeAsync<T>(context.Request.Body, JsonOptions, readTimeout.Token).ConfigureAwait(false);
         }
         catch
         {

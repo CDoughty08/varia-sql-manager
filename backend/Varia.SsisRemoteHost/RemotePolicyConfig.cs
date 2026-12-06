@@ -18,7 +18,7 @@ public sealed class PolicyValidationException : Exception
 public sealed class RemotePolicyConfig
 {
     public const int DefaultPort = 47921;
-    public const int DefaultMaxConcurrentRuns = 4;
+    public const int DefaultMaxConcurrentRuns = 2;
     public const int MaxAllowedConcurrentRuns = 16;
     public const long DefaultMaxStagedPayloadBytes = 64L * 1024 * 1024;
     public const long MaxAllowedStagedPayloadBytes = 64L * 1024 * 1024;
@@ -221,6 +221,8 @@ public sealed class RemotePolicyConfig
             || path.StartsWith(@"\\.\", StringComparison.Ordinal)
             || path.StartsWith(@"\??\", StringComparison.Ordinal)
             || path.StartsWith("/??/", StringComparison.Ordinal)
+            || path.StartsWith("//?/", StringComparison.Ordinal)
+            || path.StartsWith("//./", StringComparison.Ordinal)
             || path.StartsWith(@"\/", StringComparison.Ordinal)
             || path.StartsWith(@"/\", StringComparison.Ordinal))
         {
@@ -251,42 +253,15 @@ public sealed class RemotePolicyConfig
 
     private static string ResolveAllSymlinks(string fullPath)
     {
-        var remaining = new Stack<string>();
-        var current = fullPath;
-
-        // Walk up until we find an existing file or directory.
-        while (!string.IsNullOrEmpty(current) && !File.Exists(current) && !Directory.Exists(current))
-        {
-            var parent = Path.GetDirectoryName(current);
-            if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.Ordinal))
-                break;
-            remaining.Push(Path.GetFileName(current));
-            current = parent;
-        }
-
-        // Resolve symlink chain at every ancestor level of the existing prefix.
-        var existingResolved = ResolveExistingHierarchy(current);
-        var combined = existingResolved;
-        while (remaining.Count > 0)
-        {
-            combined = Path.Combine(combined, remaining.Pop());
-        }
-        return Path.GetFullPath(combined);
-    }
-
-    private static string ResolveExistingHierarchy(string existingPath)
-    {
-        if (string.IsNullOrEmpty(existingPath)) return existingPath;
-
+        // Walk from root down segment-by-segment so dangling symlinks/junctions are detected and
+        // never silently skipped by File.Exists/Directory.Exists returning false.
         var segments = new Stack<string>();
-        var cursor = TrimTrailingDirectorySeparator(existingPath);
+        var cursor = TrimTrailingDirectorySeparator(fullPath);
         while (true)
         {
             var parent = Path.GetDirectoryName(cursor);
             if (string.IsNullOrEmpty(parent) || string.Equals(parent, cursor, StringComparison.Ordinal))
-            {
                 break;
-            }
             segments.Push(Path.GetFileName(cursor));
             cursor = TrimTrailingDirectorySeparator(parent);
         }
@@ -297,24 +272,82 @@ public sealed class RemotePolicyConfig
 
         while (segments.Count > 0)
         {
-            rebuilt = Path.Combine(rebuilt, segments.Pop());
-            try
+            var nextSeg = segments.Pop();
+            rebuilt = Path.Combine(rebuilt, nextSeg);
+
+            var attrs = TryGetAttributesNoFollow(rebuilt);
+            if (attrs is null)
             {
-                FileSystemInfo? info = File.Exists(rebuilt)
-                    ? new FileInfo(rebuilt)
-                    : (Directory.Exists(rebuilt) ? new DirectoryInfo(rebuilt) : null);
-                var target = info?.ResolveLinkTarget(returnFinalTarget: true);
-                if (target is not null)
+                // Segment does not exist as file, dir, or reparse point; remaining suffix is non-existent.
+                while (segments.Count > 0)
+                    rebuilt = Path.Combine(rebuilt, segments.Pop());
+                break;
+            }
+
+            if ((attrs.Value & FileAttributes.ReparsePoint) != 0)
+            {
+                var info = (attrs.Value & FileAttributes.Directory) != 0
+                    ? (FileSystemInfo)new DirectoryInfo(rebuilt)
+                    : new FileInfo(rebuilt);
+                FileSystemInfo? resolved = null;
+                try
                 {
-                    rebuilt = Path.GetFullPath(target.FullName);
+                    resolved = info.ResolveLinkTarget(returnFinalTarget: true);
+                }
+                catch (Exception ex)
+                {
+                    throw new UnauthorizedAccessException($"Failed to resolve reparse point '{rebuilt}': {ex.Message}", ex);
+                }
+
+                if (resolved is not null)
+                {
+                    rebuilt = Path.GetFullPath(resolved.FullName);
+                }
+                else if (!string.IsNullOrWhiteSpace(info.LinkTarget))
+                {
+                    // Dangling symlink: resolve relative LinkTarget against its parent directory so
+                    // containment check evaluates the true escape target instead of failing open!
+                    var parentDir = Path.GetDirectoryName(rebuilt) ?? string.Empty;
+                    rebuilt = Path.IsPathRooted(info.LinkTarget)
+                        ? Path.GetFullPath(info.LinkTarget)
+                        : Path.GetFullPath(Path.Combine(parentDir, info.LinkTarget));
+                }
+                else
+                {
+                    throw new UnauthorizedAccessException($"Unresolvable reparse point at '{rebuilt}'.");
                 }
             }
-            catch
-            {
-                // Fall back to current segment if link target cannot be queried; containment check stays strict.
-            }
         }
-        return rebuilt;
+        return Path.GetFullPath(rebuilt);
+    }
+
+    private static FileAttributes? TryGetAttributesNoFollow(string path)
+    {
+        try
+        {
+            return File.GetAttributes(path);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            throw;
+        }
+        catch (IOException)
+        {
+            // Distinguish missing leaf from broken/inaccessible reparse point via LinkTarget probe.
+            var fi = new FileInfo(path);
+            if (!string.IsNullOrEmpty(fi.LinkTarget)) return FileAttributes.ReparsePoint;
+            var di = new DirectoryInfo(path);
+            if (!string.IsNullOrEmpty(di.LinkTarget)) return FileAttributes.ReparsePoint | FileAttributes.Directory;
+            return null;
+        }
     }
 
     internal static string TrimTrailingDirectorySeparator(string path)

@@ -69,11 +69,9 @@ public static class Program
                 var bridge = new RemoteSessionBridge(policy, audit);
                 await using var server = new MtlsHostServer(policy, pairing, bridge, audit, envProbe);
 
-                var webApp = server.BuildApplication(useWinService);
-                audit.Record("host.start", "ok", reason: $"Serving on {policy.BindAddress}:{policy.Port} (mode={policy.Mode}).");
-                await stdout.WriteLineAsync($"Varia.SsisRemoteHost listening on https://{policy.BindAddress}:{policy.Port} (fp={pairing.ServerFingerprintSha256})").ConfigureAwait(false);
-                await webApp.StartAsync(cancellationToken).ConfigureAwait(false);
-                await webApp.WaitForShutdownAsync(cancellationToken).ConfigureAwait(false);
+                await server.StartAsync(useWinService, cancellationToken).ConfigureAwait(false);
+                await stdout.WriteLineAsync($"Varia.SsisRemoteHost listening on {server.BoundUri} (fp={pairing.ServerFingerprintSha256})").ConfigureAwait(false);
+                await server.WaitForShutdownAsync(cancellationToken).ConfigureAwait(false);
                 return 0;
             }
 

@@ -35,6 +35,10 @@ public sealed class RemoteAuditLogger : IDisposable
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
+    private static readonly Regex AuthHeaderSchemePattern = new(
+        @"(?i)\b(bearer|basic)\s+[^\s;&,\r\n""']+",
+        RegexOptions.Compiled);
+
     private static readonly Regex SecretKeyValuePattern = new(
         @"(?i)\b(password|pwd|user\s*password|proxy\s*password|access\s*token|accesstoken|sharedaccesskey|accountkey|client\s*secret|clientsecret|user\s*secret|token|secret|authorization|bearer|connectionstring|connection\s*string)\s*[:=]\s*(?:""(?:[^""]|"""")*""|'(?:[^']|'')*'|[^\s;&,\r\n]*)",
         RegexOptions.Compiled);
@@ -122,6 +126,7 @@ public sealed class RemoteAuditLogger : IDisposable
         if (string.IsNullOrEmpty(value)) return null;
         var clean = value.Replace('\r', ' ').Replace('\n', ' ');
         clean = PairingUriTokenPattern.Replace(clean, "$1[REDACTED]");
+        clean = AuthHeaderSchemePattern.Replace(clean, "$1 [REDACTED]");
         clean = SecretKeyValuePattern.Replace(clean, "$1=[REDACTED]");
         clean = ConnectionStringPattern.Replace(clean, "[REDACTED_CONNECTION_STRING]");
         if (clean.Length > maxChars)
@@ -184,8 +189,27 @@ internal static class SecureFileAcl
         var tmpPath = filePath + ".tmp." + Guid.NewGuid().ToString("N");
         try
         {
-            File.WriteAllBytes(tmpPath, bytes);
-            RestrictFileToCurrentUser(tmpPath);
+            if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            {
+                // Atomically create with 0600 permissions on POSIX (zero 0644 umask window).
+                var opts = new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew,
+                    Access = FileAccess.Write,
+                    Share = FileShare.None,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+                };
+                using (var fs = new FileStream(tmpPath, opts))
+                {
+                    fs.Write(bytes, 0, bytes.Length);
+                    fs.Flush(flushToDisk: true);
+                }
+            }
+            else
+            {
+                File.WriteAllBytes(tmpPath, bytes);
+                RestrictFileToCurrentUser(tmpPath);
+            }
             File.Move(tmpPath, filePath, overwrite: true);
             RestrictFileToCurrentUser(filePath);
         }

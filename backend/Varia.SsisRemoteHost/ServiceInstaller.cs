@@ -23,7 +23,9 @@ public static class ServiceInstaller
         @"NT AUTHORITY\SYSTEM",
         @"NT AUTHORITY\LocalSystem",
         "SYSTEM",
-        @".\LocalSystem"
+        @".\SYSTEM",
+        @".\LocalSystem",
+        "S-1-5-18"
     };
 
     public static void ValidateServiceAccount(string? account)
@@ -71,14 +73,15 @@ public static class ServiceInstaller
             ? $"\"{executablePath}\" --serve --windows-service"
             : $"\"{executablePath}\" --serve --windows-service --policy \"{policyPath}\"";
 
+        // sc.exe requires each `key=` token and its value to be separate argv entries.
         var args = new List<string>
         {
             "create",
             serviceName,
-            $"binPath= {binPath}",
-            $"DisplayName= {DefaultDisplayName}",
-            "start= demand",
-            $"obj= {account.Trim()}"
+            "binPath=", binPath,
+            "DisplayName=", DefaultDisplayName,
+            "start=", "demand",
+            "obj=", account.Trim()
         };
 
         return new ProcessCommandSpec("sc.exe", args);
@@ -157,9 +160,15 @@ public static class ServiceInstaller
             proc.StartInfo.ArgumentList.Add(arg);
 
         proc.Start();
-        var stdout = proc.StandardOutput.ReadToEnd();
-        var stderr = proc.StandardError.ReadToEnd();
-        proc.WaitForExit(30_000);
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+        var stderrTask = proc.StandardError.ReadToEndAsync();
+        if (!proc.WaitForExit(30_000))
+        {
+            try { proc.Kill(entireProcessTree: true); } catch { }
+            return new ServiceInstallOutcome(false, -1, string.Empty, $"{spec.FileName} timed out after 30s.");
+        }
+        var stdout = stdoutTask.GetAwaiter().GetResult();
+        var stderr = stderrTask.GetAwaiter().GetResult();
         return new ServiceInstallOutcome(proc.ExitCode == 0, proc.ExitCode, stdout.Trim(), stderr.Trim());
     }
 
@@ -167,6 +176,8 @@ public static class ServiceInstaller
     {
         if (string.IsNullOrWhiteSpace(path))
             throw new ArgumentException($"{paramName} cannot be empty.", paramName);
+        if (path.EndsWith('\\'))
+            throw new ArgumentException($"{paramName} must not end with a trailing backslash.", paramName);
         if (path.Any(c => char.IsControl(c) || c == '"'))
             throw new ArgumentException($"{paramName} contains forbidden characters.", paramName);
     }

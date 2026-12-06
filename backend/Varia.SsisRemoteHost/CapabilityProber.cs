@@ -322,7 +322,8 @@ public static class CapabilityProber
                     if (allowListKey is not null)
                     {
                         var disabled = allowListKey.GetValue("fDisabledAllowList") is int d && d != 0;
-                        rdsRemoteApp = !disabled;
+                        using var appsKey = allowListKey.OpenSubKey("Applications");
+                        rdsRemoteApp = !disabled && appsKey is not null && appsKey.SubKeyCount > 0;
                     }
                 }
                 catch { }

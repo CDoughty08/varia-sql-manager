@@ -31,6 +31,7 @@ public static class Program
         if (OperatingSystem.IsWindows())
         {
             await RunSuiteAsync("SessionJobObject 1-session-to-1-Job-Object child process teardown on disconnect", CheckWindowsJobObjectTeardownAsync);
+            await RunSuiteAsync("Real Windows child-process bridge disconnect & idle-timeout teardown (C3 regression)", CheckRealWindowsChildProcessBridgeTeardownAsync);
         }
 
         Console.WriteLine($"Varia.SsisRemoteHost.Tests: {passed} passed, {failed} failed.");
@@ -112,7 +113,7 @@ public static class Program
             // 1. Loopback default validates cleanly.
             var defaultPolicy = new RemotePolicyConfig { DataDirectory = temp, AllowedRoots = [allowed] }.Validate();
             Check(IPAddress.IsLoopback(defaultPolicy.BindAddress), "Default bindAddress is loopback");
-            Check(defaultPolicy.MaxConcurrentRuns == RemotePolicyConfig.DefaultMaxConcurrentRuns, "Default maxConcurrentRuns is 4");
+            Check(defaultPolicy.MaxConcurrentRuns == RemotePolicyConfig.DefaultMaxConcurrentRuns && defaultPolicy.MaxConcurrentRuns == 2, "Default maxConcurrentRuns is 2");
             Check(!defaultPolicy.AllowLanBind, "Default allowLanBind is false");
             Check(!defaultPolicy.AllowRemoteWinForms, "Default allowRemoteWinForms is false");
 
@@ -138,6 +139,8 @@ public static class Program
             Check(!defaultPolicy.IsPathAllowed(outsideFile), "Outside directory file is denied");
             Check(!defaultPolicy.IsPathAllowed(Path.Combine(allowed, "..", "Outside", "secret.dtsx")), "Dot-dot traversal outside AllowedRoots is denied");
             Check(!defaultPolicy.IsPathAllowed(@"\\.\PhysicalDrive0"), "NT device path is denied");
+            Check(!defaultPolicy.IsPathAllowed("//?/C:/Windows/win.ini"), "Forward-slash //?/ device prefix is denied");
+            Check(!defaultPolicy.IsPathAllowed("//./PhysicalDrive0"), "Forward-slash //./ device prefix is denied");
             if (OperatingSystem.IsWindows())
             {
                 Check(!defaultPolicy.IsPathAllowed(allowedFile + ":hiddenstream"), "NTFS ADS path is denied");
@@ -263,7 +266,23 @@ public static class Program
             Check(validitySpan <= TimeSpan.FromDays(PairingService.MaxClientValidityDays + 1), $"Client cert validity bounded <= 180 days ({validitySpan.TotalDays:F1} d)");
             Check(pairing.IsAuthorizedClient(issuedCert, out _), "Issued client cert is authorized");
 
-            // 6. Audit log must NEVER contain the pairing token!
+            // 6. C1 regression: corrupt/unreadable revoked.json MUST fail closed (never clear revokedThumbprints!).
+            var revokedFile = Path.Combine(pairing.PkiDirectory, "revoked.json");
+            var enrolledThumb = PairingService.GetSha256Thumbprint(issuedCert);
+            Check(pairing.RevokeClient(enrolledThumb), "Revoked enrolled client");
+            Check(!pairing.IsAuthorizedClient(issuedCert, out _), "Revoked client is rejected");
+
+            // Corrupt revoked.json on disk -> MUST still reject (fail closed, NOT un-revoke!).
+            File.WriteAllText(revokedFile, "{ corrupt-json");
+            Check(!pairing.IsAuthorizedClient(issuedCert, out var corruptReason) && corruptReason is not null && corruptReason.Contains("failing closed", StringComparison.OrdinalIgnoreCase),
+                $"Corrupt revoked.json fails closed instead of un-revoking ({corruptReason})");
+
+            // Restore valid revoked.json -> recovers and keeps revoked client rejected.
+            File.WriteAllText(revokedFile, $"[\"{enrolledThumb}\"]\n");
+            Check(!pairing.IsAuthorizedClient(issuedCert, out var afterRestoreReason) && afterRestoreReason is not null && afterRestoreReason.Contains("revoked", StringComparison.OrdinalIgnoreCase),
+                $"Recovered valid revoked.json preserves revocation ({afterRestoreReason})");
+
+            // 7. Audit log must NEVER contain the pairing token!
             var allAudit = string.Join('\n', auditLines);
             Check(!allAudit.Contains(validChallenge.Token, StringComparison.Ordinal), "Audit log does not leak pairing token");
             Check(!allAudit.Contains(lockoutChallenge.Token, StringComparison.Ordinal), "Audit log does not leak burned pairing token");
@@ -412,6 +431,14 @@ public static class Program
                     await reqPipe.Writer.CompleteAsync();
                 }
 
+                // 3c. L3: Invalid ?band query param rejected with 400 Bad Request.
+                using var badBandResp = await mtlsClient.SendAsync(new HttpRequestMessage(HttpMethod.Post, new Uri(baseUri, "/v2/rpc?band=99.0"))
+                {
+                    Version = HttpVersion.Version20,
+                    VersionPolicy = HttpVersionPolicy.RequestVersionExact
+                });
+                Check(badBandResp.StatusCode == HttpStatusCode.BadRequest, $"Invalid ?band=99.0 rejected with 400 (got {(int)badBandResp.StatusCode})");
+
                 // 4. Authenticated /v2/renew issues a fresh leaf cert.
                 using var renewKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
                 var renewCsr = new CertificateRequest(new X500DistinguishedName("CN=desktop-1-renew"), renewKey, HashAlgorithmName.SHA256);
@@ -510,19 +537,25 @@ public static class Program
             var pong = await RemoteProtocolV2.ReadFrameAsync(cIn, RemoteFrameDirection.ToClient, RemoteProtocolV2.MaxResponseBodyBytes, cts.Token);
             Check(pong.HasValue && pong.Value.Header.Kind == RemoteFrameKind.Pong && pong.Value.Header.Arg == 777, "PING/PONG bridged cleanly");
 
-            // 2. AllowedRoots denial on exec.run, validate, winforms.open, stage.upload BEFORE forwarding to child!
-            var deniedMethods = new (uint Id, string Method, Dictionary<string, object?> Params, string ExpectedCode)[]
+            // 2. C2 + M3: AllowedRoots, AllowRemoteWinForms (incl. params:null & bringToFront), and disallowed methods (dpapi.*) denied BEFORE forwarding!
+            var deniedMethods = new (uint Id, string Method, Dictionary<string, object?>? Params, string ExpectedCode)[]
             {
                 (10, "exec.run", new() { ["workspaceRoot"] = outside, ["packagePath"] = Path.Combine(outside, "p.dtsx") }, "POLICY_PATH_DENIED"),
                 (11, "validate", new() { ["packagePath"] = Path.Combine(outside, "p.dtsx") }, "POLICY_PATH_DENIED"),
-                (12, "winforms.open", new() { ["workspaceRoot"] = allowed }, "POLICY_WINFORMS_DISABLED"),
+                (12, "winforms.open", null, "POLICY_WINFORMS_DISABLED"),
+                (120, "ssisHost.winforms.bringToFront", new(), "POLICY_WINFORMS_DISABLED"),
+                (121, "ssisHost.dpapi.protect", new() { ["dataBase64"] = "YWJj" }, "METHOD_NOT_ALLOWED"),
+                (122, "ssisHost.unknown.method", new(), "METHOD_NOT_ALLOWED"),
                 (13, "stage.upload", new() { ["relativePath"] = "../escape.dtsx", ["totalBytes"] = 100L }, "POLICY_PATH_DENIED"),
-                (14, "ssisHost.connection.test", new() { ["creationName"] = "FLATFILE", ["connectionString"] = Path.Combine(outside, "secret.csv") }, "POLICY_PATH_DENIED")
+                (14, "ssisHost.connection.test", new() { ["creationName"] = "FLATFILE", ["connectionString"] = Path.Combine(outside, "secret.csv") }, "POLICY_PATH_DENIED"),
+                (140, "ssisHost.connection.test", new() { ["creationName"] = "FLATFILE", ["workspaceRoot"] = allowed, ["connectionString"] = @"..\Outside\secret.csv" }, "POLICY_PATH_DENIED")
             };
 
             foreach (var (id, method, p, expectedCode) in deniedMethods)
             {
-                var reqPayload = RemoteProtocolV2.EncodeMap(new Dictionary<string, object?> { ["method"] = method, ["params"] = p });
+                var reqDict = new Dictionary<string, object?> { ["method"] = method };
+                if (p is not null) reqDict["params"] = p;
+                var reqPayload = RemoteProtocolV2.EncodeMap(reqDict);
                 var reqFrame = RemoteProtocolV2.EncodeFrame(RemoteFrameKind.Request, id, 5000, reqPayload);
                 await cOut.WriteAsync(reqFrame, cts.Token);
                 await cOut.FlushAsync(cts.Token);
@@ -533,7 +566,7 @@ public static class Program
                 var errMap = respMap?["error"] as Dictionary<string, object?>;
                 Check((string?)errMap?["code"] == expectedCode, $"Denied method {method} returned {expectedCode} (got {errMap?["code"]})");
             }
-            Check(mockFactory.ForwardedRequestCount == 0, $"None of the 5 policy-denied requests reached Varia.SsisHost child (forwarded={mockFactory.ForwardedRequestCount})");
+            Check(mockFactory.ForwardedRequestCount == 0, $"None of the {deniedMethods.Length} policy-denied requests reached Varia.SsisHost child (forwarded={mockFactory.ForwardedRequestCount})");
 
             // 3. Oversized > 4 MiB request frame rejected cleanly with TOO_LARGE and stream stays in sync!
             var oversizeHeader = new byte[RemoteFrameHeader.Size];
@@ -625,6 +658,104 @@ public static class Program
                 CancellationToken.None);
             await idleTask.WaitAsync(TimeSpan.FromSeconds(5));
             Check(idleBridge.ActiveSessions == 0, "Idle timeout tore down inactive session automatically");
+
+            // 6. C2 regression: unparseable MsgPack Request body fails closed with GoAway and NEVER reaches child!
+            {
+                var rawFactory = new ScriptedBackendFactory();
+                var failClosedBridge = new RemoteSessionBridge(policy, audit, rawFactory);
+                var pIn = new Pipe();
+                var pOut = new Pipe();
+                var t = failClosedBridge.BridgeAsync(pIn.Reader.AsStream(), pOut.Writer.AsStream(), new string('d', 64), "CN=bad-req", "127.0.0.1", null, CancellationToken.None);
+                // Invalid MsgPack byte 0xC1 (never used in MessagePack).
+                var badFrame = RemoteProtocolV2.EncodeFrame(RemoteFrameKind.Request, 1, 5000, [0xC1]);
+                await pIn.Writer.WriteAsync(badFrame);
+                await pIn.Writer.FlushAsync();
+                var goAway = await RemoteProtocolV2.ReadFrameAsync(pOut.Reader.AsStream(), RemoteFrameDirection.ToClient, RemoteProtocolV2.MaxResponseBodyBytes, CancellationToken.None);
+                Check(goAway.HasValue && goAway.Value.Header.Kind == RemoteFrameKind.GoAway, "Unparseable Request frame returns GOAWAY fail-closed");
+                Check(rawFactory.ForwardedRequestCount == 0, "Unparseable Request frame NEVER forwarded to child");
+                await pIn.Writer.CompleteAsync();
+                await t.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+
+            // 7. H1 regression: duplicate in-flight exec.run ID rejected with GOAWAY and leaks ZERO concurrency slots!
+            {
+                var dupPolicy = new RemotePolicyConfig
+                {
+                    BindAddress = "127.0.0.1",
+                    Port = 0,
+                    DataDirectory = temp,
+                    AllowedRoots = [allowed],
+                    MaxConcurrentRuns = 2,
+                    IdleTimeoutSeconds = 30
+                }.Validate();
+                var dupFactory = new ScriptedBackendFactory { HoldNextExecRun = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+                var dupBridge = new RemoteSessionBridge(dupPolicy, audit, dupFactory);
+                var pIn = new Pipe();
+                var pOut = new Pipe();
+                var t = dupBridge.BridgeAsync(pIn.Reader.AsStream(), pOut.Writer.AsStream(), new string('e', 64), "CN=dup-id", "127.0.0.1", null, CancellationToken.None);
+                var payload = RemoteProtocolV2.EncodeMap(new Dictionary<string, object?>
+                {
+                    ["method"] = "ssisHost.exec.run",
+                    ["params"] = new Dictionary<string, object?> { ["workspaceRoot"] = allowed }
+                });
+                await pIn.Writer.WriteAsync(RemoteProtocolV2.EncodeFrame(RemoteFrameKind.Request, 77, 5000, payload));
+                await pIn.Writer.FlushAsync();
+                await dupFactory.ExecRunEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                // Send second exec.run with SAME request Id=77!
+                await pIn.Writer.WriteAsync(RemoteProtocolV2.EncodeFrame(RemoteFrameKind.Request, 77, 5000, payload));
+                await pIn.Writer.FlushAsync();
+                var goAway = await RemoteProtocolV2.ReadFrameAsync(pOut.Reader.AsStream(), RemoteFrameDirection.ToClient, RemoteProtocolV2.MaxResponseBodyBytes, CancellationToken.None);
+                Check(goAway.HasValue && goAway.Value.Header.Kind == RemoteFrameKind.GoAway, "Duplicate in-flight exec.run ID triggers GOAWAY");
+                dupFactory.HoldNextExecRun.TrySetResult();
+                await pIn.Writer.CompleteAsync();
+                await t.WaitAsync(TimeSpan.FromSeconds(5));
+                Check(dupBridge.ActiveRuns == 0, "Zero MaxConcurrentRuns slot leak after duplicate-ID rejection");
+            }
+
+            // 8. H2 regression: MaxRunDurationSeconds terminates runaway exec.run even when PING resets idle timer!
+            {
+                var durPolicy = new RemotePolicyConfig
+                {
+                    BindAddress = "127.0.0.1",
+                    Port = 0,
+                    DataDirectory = temp,
+                    AllowedRoots = [allowed],
+                    MaxConcurrentRuns = 2,
+                    MaxRunDurationSeconds = 1,
+                    IdleTimeoutSeconds = 60
+                }.Validate();
+                var durFactory = new ScriptedBackendFactory { HoldNextExecRun = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+                var durBridge = new RemoteSessionBridge(durPolicy, audit, durFactory);
+                var pIn = new Pipe();
+                var pOut = new Pipe();
+                var t = durBridge.BridgeAsync(pIn.Reader.AsStream(), pOut.Writer.AsStream(), new string('9', 64), "CN=dur-client", "127.0.0.1", null, CancellationToken.None);
+                var payload = RemoteProtocolV2.EncodeMap(new Dictionary<string, object?>
+                {
+                    ["method"] = "ssisHost.exec.run",
+                    ["params"] = new Dictionary<string, object?> { ["workspaceRoot"] = allowed }
+                });
+                // Client passes Arg=0 (no deadline) trying to bypass duration cap!
+                await pIn.Writer.WriteAsync(RemoteProtocolV2.EncodeFrame(RemoteFrameKind.Request, 88, 0, payload));
+                await pIn.Writer.FlushAsync();
+                await durFactory.ExecRunEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await t.WaitAsync(TimeSpan.FromSeconds(5));
+                Check(durBridge.ActiveRuns == 0 && durBridge.ActiveSessions == 0, "MaxRunDurationSeconds terminated runaway exec.run and released slot");
+            }
+
+            // 9. H6 regression: Event frames (Live Data Viewer rows) from host are zeroed in finally!
+            {
+                var evZeroed = new ConcurrentQueue<byte[]>();
+                var evFactory = new EventEmittingBackendFactory();
+                var evBridge = new RemoteSessionBridge(policy, audit, evFactory) { OnSensitiveFrameZeroed = b => evZeroed.Enqueue(b) };
+                var pIn = new Pipe();
+                var pOut = new Pipe();
+                var t = evBridge.BridgeAsync(pIn.Reader.AsStream(), pOut.Writer.AsStream(), new string('8', 64), "CN=ev-client", "127.0.0.1", null, CancellationToken.None);
+                var evFrame = await RemoteProtocolV2.ReadFrameAsync(pOut.Reader.AsStream(), RemoteFrameDirection.ToClient, RemoteProtocolV2.MaxResponseBodyBytes, CancellationToken.None);
+                Check(evFrame.HasValue && evFrame.Value.Header.Kind == RemoteFrameKind.Event, "Received Event frame from host");
+                await pIn.Writer.CompleteAsync();
+                await t.WaitAsync(TimeSpan.FromSeconds(5));
+                Check(evZeroed.TryPeek(out _) && evZeroed.All(b => b.All(x => x == 0)), "Host Event frame body was zeroed in finally");
+            }
         }
         finally
         {
@@ -680,22 +811,29 @@ public static class Program
 
     private static Task CheckServiceInstallerAsync()
     {
-        // Hard-refuse SYSTEM accounts!
-        foreach (var bad in new[] { "", "LocalSystem", @"NT AUTHORITY\SYSTEM", "SYSTEM", @".\LocalSystem", @"NT AUTHORITY\LocalSystem" })
+        // Hard-refuse SYSTEM accounts (including S-1-5-18 and .\SYSTEM)!
+        foreach (var bad in new[] { "", "LocalSystem", @"NT AUTHORITY\SYSTEM", "SYSTEM", @".\SYSTEM", @".\LocalSystem", @"NT AUTHORITY\LocalSystem", "S-1-5-18" })
         {
             CheckThrows<Exception>(
                 () => ServiceInstaller.BuildInstallWindowsServiceCommand(@"C:\Varia\Varia.SsisRemoteHost.exe", null, bad),
                 $"ServiceInstaller refuses forbidden account '{bad}'");
         }
 
-        // Valid service account produces clean sc.exe ArgumentList.
+        // Refuse trailing backslash in path argument (prevents closing-quote escape).
+        CheckThrows<ArgumentException>(
+            () => ServiceInstaller.BuildInstallWindowsServiceCommand(@"C:\Varia\", null, @"CORP\svc-ssis$"),
+            "ServiceInstaller refuses trailing backslash path");
+
+        // Valid service account produces separate sc.exe key= / value ArgumentList entries.
         var svcCmd = ServiceInstaller.BuildInstallWindowsServiceCommand(
             @"C:\Varia\Varia.SsisRemoteHost.exe",
             @"C:\Varia\remote-host.policy.json",
             @"CORP\svc-ssis$");
         Check(svcCmd.FileName == "sc.exe", "Service install uses sc.exe");
-        Check(svcCmd.Arguments.Contains("start= demand"), "Service install uses opt-in demand start");
-        Check(svcCmd.Arguments.Contains(@"obj= CORP\svc-ssis$"), "Service install sets explicit non-SYSTEM account");
+        var startIdx = svcCmd.Arguments.ToList().IndexOf("start=");
+        Check(startIdx >= 0 && startIdx + 1 < svcCmd.Arguments.Count && svcCmd.Arguments[startIdx + 1] == "demand", "Service install passes separate sc.exe args 'start=' and 'demand'");
+        var objIdx = svcCmd.Arguments.ToList().IndexOf("obj=");
+        Check(objIdx >= 0 && objIdx + 1 < svcCmd.Arguments.Count && svcCmd.Arguments[objIdx + 1] == @"CORP\svc-ssis$", "Service install passes separate sc.exe args 'obj=' and explicit non-SYSTEM account");
 
         var userCmd = ServiceInstaller.BuildInstallUserSessionCommand(@"C:\Varia\Varia.SsisRemoteHost.exe", null);
         Check(userCmd.FileName == "schtasks.exe" && userCmd.Arguments.Contains("LIMITED"), "User-Session install uses schtasks /RL LIMITED (zero admin)");
@@ -722,7 +860,7 @@ public static class Program
                     "pairing.failed",
                     "denied",
                     remoteIp: "127.0.0.1",
-                    reason: "Rejected uri=varia-pair://host:47921?fp=abc&token=SecretPairingTok999");
+                    reason: "Rejected uri=varia-pair://host:47921?fp=abc&token=SecretPairingTok999 Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secretpayload Basic dXNlcjpwYXNz");
             }
 
             var lines = File.ReadAllLines(auditFile);
@@ -731,6 +869,8 @@ public static class Program
             Check(!combined.Contains("TopSecret123!", StringComparison.Ordinal), "Audit log scrubbed Password");
             Check(!combined.Contains("BearerXYZ", StringComparison.Ordinal), "Audit log scrubbed AccessToken");
             Check(!combined.Contains("SecretPairingTok999", StringComparison.Ordinal), "Audit log scrubbed pairing token");
+            Check(!combined.Contains("eyJhbGciOiJIUzI1NiJ9", StringComparison.Ordinal), "Audit log scrubbed Authorization Bearer JWT");
+            Check(!combined.Contains("dXNlcjpwYXNz", StringComparison.Ordinal), "Audit log scrubbed Basic auth token");
             Check(!combined.Contains("prod-sql", StringComparison.Ordinal), "Audit log scrubbed connection string");
             Check(lines[0].Contains("[REDACTED_CONNECTION_STRING]", StringComparison.Ordinal), "Audit log redacted connection string");
             Check(lines[1].Contains("[REDACTED]", StringComparison.Ordinal), "Audit log redacted pairing token");
@@ -822,6 +962,102 @@ public static class Program
         var exited = proc.WaitForExit(5000);
         Check(exited, "Disposing SessionJobObject immediately killed child process (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)");
         return Task.CompletedTask;
+    }
+
+    private static async Task CheckRealWindowsChildProcessBridgeTeardownAsync()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var temp = CreateTempDir("real-child");
+        try
+        {
+            // Spawn `sort.exe` (silent on stdout until EOF -> guarantees Process.StandardOutput.BaseStream
+            // is genuinely blocked inside synchronous Win32 ReadFile when disconnect and idle timeout fire!).
+            var sortExe = Path.Combine(Environment.SystemDirectory, "sort.exe");
+            var policy = new RemotePolicyConfig
+            {
+                BindAddress = "127.0.0.1",
+                Port = 0,
+                DataDirectory = temp,
+                IdleTimeoutSeconds = 1,
+                SsisHostExecutablePath = sortExe
+            }.Validate();
+
+            using var audit = new RemoteAuditLogger(Path.Combine(temp, "audit.jsonl"));
+            var trackingFactory = new PidTrackingBackendFactory(new SsisHostChildBackendFactory());
+            var bridge = new RemoteSessionBridge(policy, audit, trackingFactory);
+
+            // 1. Client disconnect while real child's synchronous stdout ReadFile is blocked.
+            var discIn = new Pipe();
+            var discOut = new Pipe();
+            var discTask = bridge.BridgeAsync(
+                discIn.Reader.AsStream(),
+                discOut.Writer.AsStream(),
+                new string('1', 64),
+                "CN=real-child-disc",
+                "127.0.0.1",
+                null,
+                CancellationToken.None);
+            await Task.Delay(100);
+            var discPid = trackingFactory.LastPid;
+            Check(discPid.HasValue && discPid.Value > 0, "Spawned real child process for disconnect check");
+            await discIn.Writer.CompleteAsync();
+            await discTask.WaitAsync(TimeSpan.FromSeconds(5));
+            Check(bridge.ActiveSessions == 0, "Real Windows child-process bridge completed without deadlock on client disconnect");
+            Check(WaitForPidGone(discPid!.Value, 3000), "Real child process terminated (zero orphan) after client disconnect");
+
+            // 2. Idle timeout while real child's synchronous stdout ReadFile is blocked in kernel!
+            var sw = Stopwatch.StartNew();
+            var idleIn = new Pipe();
+            var idleOut = new Pipe();
+            var idleTask = bridge.BridgeAsync(
+                idleIn.Reader.AsStream(),
+                idleOut.Writer.AsStream(),
+                new string('2', 64),
+                "CN=real-child-idle",
+                "127.0.0.1",
+                null,
+                CancellationToken.None);
+            await idleTask.WaitAsync(TimeSpan.FromSeconds(5));
+            sw.Stop();
+            var idlePid = trackingFactory.LastPid;
+            Check(sw.ElapsedMilliseconds >= 800, $"Idle timeout actually waited for 1s idle window while ReadFile blocked ({sw.ElapsedMilliseconds} ms)");
+            Check(bridge.ActiveSessions == 0, "Real Windows child-process bridge tore down without deadlock on idle timeout");
+            Check(idlePid.HasValue && WaitForPidGone(idlePid.Value, 3000), "Real child process terminated (zero orphan) after idle timeout");
+        }
+        finally
+        {
+            CleanupDir(temp);
+        }
+    }
+
+    private static bool WaitForPidGone(int pid, int timeoutMs)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            try
+            {
+                using var p = Process.GetProcessById(pid);
+                if (p.HasExited) return true;
+            }
+            catch (ArgumentException)
+            {
+                return true;
+            }
+            Thread.Sleep(25);
+        }
+        return false;
+    }
+
+    private sealed class PidTrackingBackendFactory(ISessionBackendFactory inner) : ISessionBackendFactory
+    {
+        public int? LastPid { get; private set; }
+        public ISessionBackend CreateSessionBackend(ValidatedRemotePolicy policy, string? targetBand)
+        {
+            var b = inner.CreateSessionBackend(policy, targetBand);
+            LastPid = b.ProcessId;
+            return b;
+        }
     }
 
     private static HttpClient CreateHttp2Client(string expectedServerFp, X509Certificate2? clientCert) =>
@@ -965,6 +1201,42 @@ public static class Program
                 await inPipe.Writer.CompleteAsync();
                 try { await pump; } catch { }
                 cts.Dispose();
+            }
+        }
+    }
+
+    private sealed class EventEmittingBackendFactory : ISessionBackendFactory
+    {
+        public ISessionBackend CreateSessionBackend(ValidatedRemotePolicy policy, string? targetBand) => new EventBackend();
+
+        private sealed class EventBackend : ISessionBackend
+        {
+            private readonly Pipe inPipe = new();
+            private readonly Pipe outPipe = new();
+
+            public EventBackend()
+            {
+                _ = Task.Run(async () =>
+                {
+                    var evPayload = RemoteProtocolV2.EncodeMap(new Dictionary<string, object?>
+                    {
+                        ["type"] = "execution.viewerBatch",
+                        ["rows"] = "SensitivePiiRowData"
+                    });
+                    var frame = RemoteProtocolV2.EncodeFrame(RemoteFrameKind.Event, 1, 0, evPayload);
+                    await outPipe.Writer.WriteAsync(frame);
+                    await outPipe.Writer.FlushAsync();
+                });
+            }
+
+            public Stream Input => inPipe.Writer.AsStream();
+            public Stream Output => outPipe.Reader.AsStream();
+            public int? ProcessId => null;
+
+            public async ValueTask DisposeAsync()
+            {
+                await inPipe.Writer.CompleteAsync();
+                await outPipe.Writer.CompleteAsync();
             }
         }
     }

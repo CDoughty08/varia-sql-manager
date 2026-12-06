@@ -85,7 +85,8 @@ public static class RemoteProtocolV2
     public const int MaxRequestBodyBytes = 4 * 1024 * 1024;
     public const int MaxResponseBodyBytes = 16 * 1024 * 1024;
     private const int MaxMsgPackDepth = 16;
-    private const int MaxMsgPackEntries = 4096;
+    private const int MaxMsgPackMapEntries = 4096;
+    private const int MaxMsgPackArrayLength = 1_048_576;
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
@@ -260,8 +261,8 @@ public static class RemoteProtocolV2
 
     private static List<object?> ReadArray(byte[] data, ref int pos, int count, int depth)
     {
-        if (count > MaxMsgPackEntries) throw new InvalidDataException("ARRAY_LIMIT");
-        var list = new List<object?>(count);
+        if (count > MaxMsgPackArrayLength) throw new InvalidDataException("ARRAY_LIMIT");
+        var list = new List<object?>(Math.Min(count, 4096));
         for (var i = 0; i < count; i++)
             list.Add(ReadValue(data, ref pos, depth));
         return list;
@@ -269,7 +270,7 @@ public static class RemoteProtocolV2
 
     private static Dictionary<string, object?> ReadMap(byte[] data, ref int pos, int count, int depth)
     {
-        if (count > MaxMsgPackEntries) throw new InvalidDataException("MAP_LIMIT");
+        if (count > MaxMsgPackMapEntries) throw new InvalidDataException("MAP_LIMIT");
         var map = new Dictionary<string, object?>(count, StringComparer.Ordinal);
         for (var i = 0; i < count; i++)
         {
@@ -454,8 +455,6 @@ public sealed class SsisHostChildBackendFactory : ISessionBackendFactory
         };
         foreach (var kv in policy.BuildChildPolicyEnvironment())
             startInfo.Environment[kv.Key] = kv.Value;
-        if (!string.IsNullOrWhiteSpace(targetBand))
-            startInfo.Environment["VARIA_SSIS_PREFERRED_BAND"] = targetBand.Trim();
 
         var proc = new Process { StartInfo = startInfo };
         if (!proc.Start())
@@ -669,28 +668,78 @@ public sealed class SessionJobObject : IDisposable
 /// </summary>
 public sealed class RemoteSessionBridge
 {
+    // C2: Explicit remote method allowlist — ssisHost.dpapi.* and unknown methods are blocked fail-closed!
+    private static readonly HashSet<string> AllowedRemoteMethods = new(StringComparer.Ordinal)
+    {
+        "ssisHost.probe",
+        "ssisHost.stage.begin",
+        "ssisHost.stage.chunk",
+        "ssisHost.stage.commit",
+        "ssisHost.stage.abort",
+        "stage.upload",
+        "ssisHost.connection.test",
+        "ssisHost.metadata.refresh",
+        "ssisHost.exec.run",
+        "exec.run",
+        "ssisHost.exec.resume",
+        "ssisHost.exec.stop",
+        "ssisHost.exec.viewerControl",
+        "ssisHost.exec.validate",
+        "validate",
+        "ssisHost.extensions.list",
+        "ssisHost.extensions.inspect",
+        "ssisHost.extensions.applyAndValidate",
+        "ssisHost.winforms.open",
+        "winforms.open",
+        "ssisHost.winforms.bringToFront",
+        "ssisHost.winforms.input",
+        "ssisHost.winforms.clipboard",
+        "ssisHost.winforms.resize"
+    };
+
+    private static readonly HashSet<string> WinFormsMethods = new(StringComparer.Ordinal)
+    {
+        "ssisHost.winforms.open",
+        "winforms.open",
+        "ssisHost.winforms.bringToFront",
+        "ssisHost.winforms.input",
+        "ssisHost.winforms.clipboard",
+        "ssisHost.winforms.resize"
+    };
+
     private static readonly HashSet<string> SensitiveRequestMethods = new(StringComparer.Ordinal)
     {
         "ssisHost.stage.chunk",
         "stage.upload",
-        "ssisHost.dpapi.protect",
-        "ssisHost.dpapi.unprotect",
         "ssisHost.connection.test",
         "ssisHost.winforms.open",
         "winforms.open",
+        "ssisHost.winforms.input",
+        "ssisHost.winforms.clipboard",
         "ssisHost.metadata.refresh",
         "ssisHost.exec.run",
         "exec.run",
         "ssisHost.exec.validate",
-        "validate"
+        "validate",
+        "ssisHost.extensions.inspect",
+        "ssisHost.extensions.applyAndValidate"
     };
 
     private static readonly HashSet<string> SensitiveResponseMethods = new(StringComparer.Ordinal)
     {
-        "ssisHost.dpapi.unprotect",
         "ssisHost.winforms.open",
-        "winforms.open"
+        "winforms.open",
+        "ssisHost.winforms.clipboard",
+        "ssisHost.extensions.inspect",
+        "ssisHost.extensions.applyAndValidate"
     };
+
+    private sealed class ActiveRunEntry(string packageName, CancellationTokenSource durationCts) : IDisposable
+    {
+        public string PackageName { get; } = packageName;
+        public CancellationTokenSource DurationCts { get; } = durationCts;
+        public void Dispose() => DurationCts.Dispose();
+    }
 
     private static readonly HashSet<string> PathEnforcedMethods = new(StringComparer.Ordinal)
     {
@@ -761,9 +810,10 @@ public sealed class RemoteSessionBridge
             sessionId: sessionId);
 
         ISessionBackend? backend = null;
-        var activeSessionRuns = new ConcurrentDictionary<uint, string>();
+        var activeSessionRuns = new ConcurrentDictionary<uint, ActiveRunEntry>();
         var pendingMethods = new ConcurrentDictionary<uint, string>();
         using var clientWriteLock = new SemaphoreSlim(1, 1);
+        using var hostWriteLock = new SemaphoreSlim(1, 1);
         using var idleCts = new CancellationTokenSource();
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(requestAborted, idleCts.Token);
 
@@ -782,6 +832,7 @@ public sealed class RemoteSessionBridge
                 clientOutput,
                 clientWriteLock,
                 backend.Input,
+                hostWriteLock,
                 sessionId,
                 clientThumbprint,
                 clientSubject,
@@ -789,7 +840,7 @@ public sealed class RemoteSessionBridge
                 activeSessionRuns,
                 pendingMethods,
                 ResetIdleTimer,
-                linkedCts.Token);
+                linkedCts);
 
             var hostToClient = PumpHostToClientAsync(
                 backend.Output,
@@ -806,15 +857,29 @@ public sealed class RemoteSessionBridge
 
             await Task.WhenAny(clientToHost, hostToClient).ConfigureAwait(false);
             linkedCts.Cancel();
-            try { await Task.WhenAll(clientToHost, hostToClient).ConfigureAwait(false); } catch { }
+
+            // C3: Dispose child backend (closing stdin + killing Windows Job Object) BEFORE awaiting Task.WhenAll
+            // so a synchronous Win32 ReadFile on Process.StandardOutput.BaseStream unblocks immediately with zero deadlock!
+            if (backend is not null)
+            {
+                await backend.DisposeAsync().ConfigureAwait(false);
+                backend = null;
+            }
+
+            try
+            {
+                await Task.WhenAll(clientToHost, hostToClient).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            }
+            catch { }
         }
         finally
         {
             // Release any run slots still held by this session on disconnect/timeout.
             foreach (var kv in activeSessionRuns)
             {
-                if (activeSessionRuns.TryRemove(kv.Key, out var pkgName))
+                if (activeSessionRuns.TryRemove(kv.Key, out var entry))
                 {
+                    entry.Dispose();
                     ReleaseRunSlot();
                     audit.Record(
                         "rpc.exec.end",
@@ -824,7 +889,7 @@ public sealed class RemoteSessionBridge
                         remoteIp: remoteIp,
                         sessionId: sessionId,
                         method: "ssisHost.exec.run",
-                        packageName: pkgName,
+                        packageName: entry.PackageName,
                         exitCode: -1);
                 }
             }
@@ -848,15 +913,17 @@ public sealed class RemoteSessionBridge
         Stream clientOutput,
         SemaphoreSlim clientWriteLock,
         Stream hostInput,
+        SemaphoreSlim hostWriteLock,
         string sessionId,
         string clientThumbprint,
         string clientSubject,
         string remoteIp,
-        ConcurrentDictionary<uint, string> activeSessionRuns,
+        ConcurrentDictionary<uint, ActiveRunEntry> activeSessionRuns,
         ConcurrentDictionary<uint, string> pendingMethods,
         Action resetIdle,
-        CancellationToken ct)
+        CancellationTokenSource linkedCts)
     {
+        var ct = linkedCts.Token;
         try
         {
             while (!ct.IsCancellationRequested)
@@ -908,6 +975,16 @@ public sealed class RemoteSessionBridge
                         remoteIp: remoteIp,
                         sessionId: sessionId,
                         reason: $"Request frame exceeded 4 MiB cap ({frame.Header.Length} bytes).");
+                    if (frame.Header.Kind == RemoteFrameKind.Hello)
+                    {
+                        // M2: Oversized HELLO terminates the session cleanly with GOAWAY.
+                        await SendToClientLockedAsync(
+                            clientOutput,
+                            clientWriteLock,
+                            RemoteProtocolV2.EncodeGoAwayFrame("PROTOCOL_ERROR", "HELLO frame exceeded limit."),
+                            CancellationToken.None).ConfigureAwait(false);
+                        break;
+                    }
                     if (frame.Header.Kind == RemoteFrameKind.Request)
                     {
                         await SendToClientLockedAsync(
@@ -922,24 +999,136 @@ public sealed class RemoteSessionBridge
                     continue;
                 }
 
-                var isSensitive = false;
+                var invokeZeroHook = false;
+                var forwardHeader = frame.Header;
                 try
                 {
                     if (frame.Header.Kind == RemoteFrameKind.Request)
                     {
+                        // C2: Fail closed on EVERY unparseable, missing-method, bad-params, or non-allowlisted Request!
                         var control = RemoteProtocolV2.TryDecodeControlMap(frame.Body);
-                        var method = control?.TryGetValue("method", out var mObj) == true ? mObj as string : null;
-                        var paramMap = control?.TryGetValue("params", out var pObj) == true ? pObj as Dictionary<string, object?> : null;
-
-                        if (method is not null)
+                        if (control is null
+                            || !control.TryGetValue("method", out var mObj)
+                            || mObj is not string method
+                            || string.IsNullOrWhiteSpace(method))
                         {
-                            isSensitive = SensitiveRequestMethods.Contains(method);
-                            pendingMethods[frame.Header.Id] = method;
+                            invokeZeroHook = true;
+                            audit.Record(
+                                "policy.denied",
+                                "denied",
+                                clientThumbprint: clientThumbprint,
+                                clientSubject: clientSubject,
+                                remoteIp: remoteIp,
+                                sessionId: sessionId,
+                                reason: "Unparseable or missing-method Protocol v2 request rejected fail-closed.");
+                            await SendToClientLockedAsync(
+                                clientOutput,
+                                clientWriteLock,
+                                RemoteProtocolV2.EncodeGoAwayFrame("PROTOCOL_ERROR", "Malformed Protocol v2 request payload."),
+                                CancellationToken.None).ConfigureAwait(false);
+                            break;
+                        }
 
-                            var denial = EvaluateRequestPolicy(method, paramMap, out var isExecRun, out var pkgName, out var payloadHash);
-                            if (denial is not null)
+                        invokeZeroHook = SensitiveRequestMethods.Contains(method);
+
+                        // H1: Reject Id == 0 or duplicate in-flight request IDs BEFORE acquiring any run slot!
+                        if (frame.Header.Id == 0 || !pendingMethods.TryAdd(frame.Header.Id, method))
+                        {
+                            audit.Record(
+                                "policy.denied",
+                                "denied",
+                                clientThumbprint: clientThumbprint,
+                                clientSubject: clientSubject,
+                                remoteIp: remoteIp,
+                                sessionId: sessionId,
+                                method: method,
+                                reason: $"Invalid or duplicate in-flight request id ({frame.Header.Id}).");
+                            await SendToClientLockedAsync(
+                                clientOutput,
+                                clientWriteLock,
+                                RemoteProtocolV2.EncodeGoAwayFrame("PROTOCOL_ERROR", "Invalid or duplicate in-flight request id."),
+                                CancellationToken.None).ConfigureAwait(false);
+                            break;
+                        }
+
+                        if (!AllowedRemoteMethods.Contains(method))
+                        {
+                            pendingMethods.TryRemove(frame.Header.Id, out _);
+                            var msg = $"Method '{method}' is not permitted on Varia.SsisRemoteHost.";
+                            audit.Record(
+                                "policy.denied",
+                                "denied",
+                                clientThumbprint: clientThumbprint,
+                                clientSubject: clientSubject,
+                                remoteIp: remoteIp,
+                                sessionId: sessionId,
+                                method: method,
+                                reason: msg);
+                            await SendToClientLockedAsync(
+                                clientOutput,
+                                clientWriteLock,
+                                RemoteProtocolV2.EncodeErrorResponseFrame(frame.Header.Id, "METHOD_NOT_ALLOWED", msg),
+                                ct).ConfigureAwait(false);
+                            continue;
+                        }
+
+                        Dictionary<string, object?> paramMap;
+                        if (!control.TryGetValue("params", out var pObj) || pObj is null)
+                        {
+                            paramMap = new Dictionary<string, object?>(StringComparer.Ordinal);
+                        }
+                        else if (pObj is Dictionary<string, object?> parsedParams)
+                        {
+                            paramMap = parsedParams;
+                        }
+                        else
+                        {
+                            pendingMethods.TryRemove(frame.Header.Id, out _);
+                            audit.Record(
+                                "policy.denied",
+                                "denied",
+                                clientThumbprint: clientThumbprint,
+                                clientSubject: clientSubject,
+                                remoteIp: remoteIp,
+                                sessionId: sessionId,
+                                method: method,
+                                reason: "Request 'params' field must be a map.");
+                            await SendToClientLockedAsync(
+                                clientOutput,
+                                clientWriteLock,
+                                RemoteProtocolV2.EncodeErrorResponseFrame(frame.Header.Id, "INVALID_PARAMS", "Request 'params' must be a map."),
+                                ct).ConfigureAwait(false);
+                            continue;
+                        }
+
+                        var denial = EvaluateRequestPolicy(method, paramMap, out var isExecRun, out var pkgName, out var payloadHash);
+                        if (denial is not null)
+                        {
+                            pendingMethods.TryRemove(frame.Header.Id, out _);
+                            audit.Record(
+                                "policy.denied",
+                                "denied",
+                                clientThumbprint: clientThumbprint,
+                                clientSubject: clientSubject,
+                                remoteIp: remoteIp,
+                                sessionId: sessionId,
+                                method: method,
+                                packageName: pkgName,
+                                reason: denial.Value.Message);
+                            await SendToClientLockedAsync(
+                                clientOutput,
+                                clientWriteLock,
+                                RemoteProtocolV2.EncodeErrorResponseFrame(frame.Header.Id, denial.Value.Code, denial.Value.Message),
+                                ct).ConfigureAwait(false);
+                            continue;
+                        }
+
+                        if (isExecRun)
+                        {
+                            if (!TryAcquireRunSlot())
                             {
                                 pendingMethods.TryRemove(frame.Header.Id, out _);
+                                var msg = $"Remote host concurrency limit reached (maxConcurrentRuns={policy.MaxConcurrentRuns}).";
                                 audit.Record(
                                     "policy.denied",
                                     "denied",
@@ -949,62 +1138,90 @@ public sealed class RemoteSessionBridge
                                     sessionId: sessionId,
                                     method: method,
                                     packageName: pkgName,
-                                    reason: denial.Value.Message);
+                                    reason: msg);
                                 await SendToClientLockedAsync(
                                     clientOutput,
                                     clientWriteLock,
-                                    RemoteProtocolV2.EncodeErrorResponseFrame(frame.Header.Id, denial.Value.Code, denial.Value.Message),
+                                    RemoteProtocolV2.EncodeErrorResponseFrame(frame.Header.Id, "CONCURRENCY_LIMIT", msg),
                                     ct).ConfigureAwait(false);
                                 continue;
                             }
 
-                            if (isExecRun)
-                            {
-                                if (!TryAcquireRunSlot())
-                                {
-                                    pendingMethods.TryRemove(frame.Header.Id, out _);
-                                    var msg = $"Remote host concurrency limit reached (maxConcurrentRuns={policy.MaxConcurrentRuns}).";
-                                    audit.Record(
-                                        "policy.denied",
-                                        "denied",
-                                        clientThumbprint: clientThumbprint,
-                                        clientSubject: clientSubject,
-                                        remoteIp: remoteIp,
-                                        sessionId: sessionId,
-                                        method: method,
-                                        packageName: pkgName,
-                                        reason: msg);
-                                    await SendToClientLockedAsync(
-                                        clientOutput,
-                                        clientWriteLock,
-                                        RemoteProtocolV2.EncodeErrorResponseFrame(frame.Header.Id, "CONCURRENCY_LIMIT", msg),
-                                        ct).ConfigureAwait(false);
-                                    continue;
-                                }
+                            // H2: Clamp forwarded deadline to policy.MaxRunDurationSeconds AND arm host-side duration timer!
+                            var maxDurationMs = (uint)Math.Min(uint.MaxValue, (long)policy.MaxRunDurationSeconds * 1000L);
+                            var clampedArg = frame.Header.Arg == 0 ? maxDurationMs : Math.Min(frame.Header.Arg, maxDurationMs);
+                            forwardHeader = new RemoteFrameHeader(frame.Header.Kind, frame.Header.Length, frame.Header.Id, clampedArg);
 
-                                activeSessionRuns[frame.Header.Id] = pkgName ?? "package";
+                            var runDurationCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                            runDurationCts.CancelAfter(TimeSpan.FromSeconds(policy.MaxRunDurationSeconds));
+                            var runEntry = new ActiveRunEntry(pkgName ?? "package", runDurationCts);
+                            if (!activeSessionRuns.TryAdd(frame.Header.Id, runEntry))
+                            {
+                                runEntry.Dispose();
+                                ReleaseRunSlot();
+                                pendingMethods.TryRemove(frame.Header.Id, out _);
+                                await SendToClientLockedAsync(
+                                    clientOutput,
+                                    clientWriteLock,
+                                    RemoteProtocolV2.EncodeGoAwayFrame("PROTOCOL_ERROR", "Duplicate active execution id."),
+                                    CancellationToken.None).ConfigureAwait(false);
+                                break;
+                            }
+
+                            var reqId = frame.Header.Id;
+                            runDurationCts.Token.Register(() =>
+                            {
+                                if (ct.IsCancellationRequested || !activeSessionRuns.ContainsKey(reqId)) return;
                                 audit.Record(
-                                    "rpc.exec.start",
-                                    "started",
+                                    "policy.denied",
+                                    "timeout",
                                     clientThumbprint: clientThumbprint,
                                     clientSubject: clientSubject,
                                     remoteIp: remoteIp,
                                     sessionId: sessionId,
                                     method: method,
-                                    packageName: pkgName,
-                                    payloadSha256: payloadHash);
-                            }
+                                    packageName: runEntry.PackageName,
+                                    reason: $"Run exceeded maxRunDurationSeconds ({policy.MaxRunDurationSeconds} s); terminating session.");
+                                _ = Task.Run(async () =>
+                                {
+                                    try
+                                    {
+                                        await SendToHostLockedAsync(
+                                            hostInput,
+                                            hostWriteLock,
+                                            new RemoteFrameHeader(RemoteFrameKind.Cancel, 0, reqId, 0),
+                                            ReadOnlyMemory<byte>.Empty,
+                                            CancellationToken.None).ConfigureAwait(false);
+                                    }
+                                    catch { }
+                                    try { await Task.Delay(100).ConfigureAwait(false); } catch { }
+                                    try { linkedCts.Cancel(); } catch { }
+                                });
+                            });
+
+                            audit.Record(
+                                "rpc.exec.start",
+                                "started",
+                                clientThumbprint: clientThumbprint,
+                                clientSubject: clientSubject,
+                                remoteIp: remoteIp,
+                                sessionId: sessionId,
+                                method: method,
+                                packageName: pkgName,
+                                payloadSha256: payloadHash);
                         }
                     }
 
-                    await RemoteProtocolV2.WriteFrameAsync(hostInput, frame.Header, frame.Body, ct).ConfigureAwait(false);
+                    await SendToHostLockedAsync(hostInput, hostWriteLock, forwardHeader, frame.Body, ct).ConfigureAwait(false);
                 }
                 finally
                 {
-                    if (isSensitive && frame.Body.Length > 0)
+                    // H6: Unconditionally zero every non-empty request frame buffer immediately after handling/forwarding.
+                    if (frame.Body.Length > 0)
                     {
                         CryptographicOperations.ZeroMemory(frame.Body);
-                        OnSensitiveFrameZeroed?.Invoke(frame.Body);
+                        if (invokeZeroHook)
+                            OnSensitiveFrameZeroed?.Invoke(frame.Body);
                     }
                 }
             }
@@ -1021,7 +1238,7 @@ public sealed class RemoteSessionBridge
         string clientThumbprint,
         string clientSubject,
         string remoteIp,
-        ConcurrentDictionary<uint, string> activeSessionRuns,
+        ConcurrentDictionary<uint, ActiveRunEntry> activeSessionRuns,
         ConcurrentDictionary<uint, string> pendingMethods,
         Action resetIdle,
         CancellationToken ct)
@@ -1041,18 +1258,50 @@ public sealed class RemoteSessionBridge
                 resetIdle();
                 var frame = maybeFrame.Value;
                 if (frame.Oversize)
+                {
+                    // M2: Never drop an oversized Response silently — release slot and notify client!
+                    if (frame.Header.Kind == RemoteFrameKind.Response)
+                    {
+                        pendingMethods.TryRemove(frame.Header.Id, out _);
+                        if (activeSessionRuns.TryRemove(frame.Header.Id, out var oversizeEntry))
+                        {
+                            oversizeEntry.Dispose();
+                            ReleaseRunSlot();
+                            audit.Record(
+                                "rpc.exec.end",
+                                "failed",
+                                clientThumbprint: clientThumbprint,
+                                clientSubject: clientSubject,
+                                remoteIp: remoteIp,
+                                sessionId: sessionId,
+                                method: "ssisHost.exec.run",
+                                packageName: oversizeEntry.PackageName,
+                                exitCode: 1,
+                                reason: "Response exceeded 16 MiB frame limit.");
+                        }
+                        await SendToClientLockedAsync(
+                            clientOutput,
+                            clientWriteLock,
+                            RemoteProtocolV2.EncodeErrorResponseFrame(
+                                frame.Header.Id,
+                                "RESPONSE_TOO_LARGE",
+                                $"Host response exceeded {RemoteProtocolV2.MaxResponseBodyBytes} byte limit."),
+                            ct).ConfigureAwait(false);
+                    }
                     continue;
+                }
 
-                var isSensitiveResponse = false;
+                var invokeZeroHook = frame.Header.Kind is RemoteFrameKind.Event or RemoteFrameKind.Data;
                 try
                 {
                     if (frame.Header.Kind == RemoteFrameKind.Response)
                     {
                         if (pendingMethods.TryRemove(frame.Header.Id, out var method))
-                            isSensitiveResponse = SensitiveResponseMethods.Contains(method);
+                            invokeZeroHook = SensitiveResponseMethods.Contains(method);
 
-                        if (activeSessionRuns.TryRemove(frame.Header.Id, out var pkgName))
+                        if (activeSessionRuns.TryRemove(frame.Header.Id, out var entry))
                         {
+                            entry.Dispose();
                             ReleaseRunSlot();
                             var respMap = RemoteProtocolV2.TryDecodeControlMap(frame.Body);
                             var hasError = respMap?.ContainsKey("error") == true;
@@ -1067,7 +1316,7 @@ public sealed class RemoteSessionBridge
                                 remoteIp: remoteIp,
                                 sessionId: sessionId,
                                 method: "ssisHost.exec.run",
-                                packageName: pkgName,
+                                packageName: entry.PackageName,
                                 exitCode: exitCode);
                         }
                     }
@@ -1079,16 +1328,17 @@ public sealed class RemoteSessionBridge
                     }
                     finally
                     {
-                        if (isSensitiveResponse)
-                            CryptographicOperations.ZeroMemory(encoded);
+                        // H6: Zero encoded wire buffer unconditionally for all forwarded Response/Event/Data frames.
+                        CryptographicOperations.ZeroMemory(encoded);
                     }
                 }
                 finally
                 {
-                    if (isSensitiveResponse && frame.Body.Length > 0)
+                    if (frame.Body.Length > 0)
                     {
                         CryptographicOperations.ZeroMemory(frame.Body);
-                        OnSensitiveFrameZeroed?.Invoke(frame.Body);
+                        if (invokeZeroHook)
+                            OnSensitiveFrameZeroed?.Invoke(frame.Body);
                     }
                 }
             }
@@ -1099,7 +1349,7 @@ public sealed class RemoteSessionBridge
 
     private (string Code, string Message)? EvaluateRequestPolicy(
         string method,
-        Dictionary<string, object?>? parameters,
+        Dictionary<string, object?> parameters,
         out bool isExecRun,
         out string? packageName,
         out string? payloadSha256)
@@ -1108,7 +1358,9 @@ public sealed class RemoteSessionBridge
         packageName = null;
         payloadSha256 = null;
 
-        if (parameters is null) return null;
+        // C2: Enforce allowRemoteWinForms across ALL winforms.* methods BEFORE checking parameters!
+        if (WinFormsMethods.Contains(method) && !policy.AllowRemoteWinForms)
+            return ("POLICY_WINFORMS_DISABLED", "Remote WinForms editors are disabled by host policy (allowRemoteWinForms=false).");
 
         if (parameters.TryGetValue("packageEntryName", out var entryObj) && entryObj is string entryStr && !string.IsNullOrWhiteSpace(entryStr))
             packageName = Path.GetFileName(entryStr.Trim());
@@ -1120,12 +1372,18 @@ public sealed class RemoteSessionBridge
             var approxBytes = (xmlB64.Length * 3L) / 4L;
             if (approxBytes > policy.MaxStagedPayloadBytes)
                 return ("TOO_LARGE", $"Inline payload exceeds maxStagedPayloadBytes ({policy.MaxStagedPayloadBytes} bytes).");
-            var hash = SHA256.HashData(Encoding.UTF8.GetBytes(xmlB64));
-            payloadSha256 = Convert.ToHexString(hash).ToLowerInvariant();
+            var utf8Bytes = Encoding.UTF8.GetBytes(xmlB64);
+            try
+            {
+                var hash = SHA256.HashData(utf8Bytes);
+                payloadSha256 = Convert.ToHexString(hash).ToLowerInvariant();
+            }
+            finally
+            {
+                // H6: Zero temporary UTF-8 payload buffer immediately.
+                CryptographicOperations.ZeroMemory(utf8Bytes);
+            }
         }
-
-        if (method is "winforms.open" or "ssisHost.winforms.open" && !policy.AllowRemoteWinForms)
-            return ("POLICY_WINFORMS_DISABLED", "Remote WinForms editors are disabled by host policy (allowRemoteWinForms=false).");
 
         if (method is "stage.upload" or "ssisHost.stage.begin")
         {
@@ -1140,12 +1398,15 @@ public sealed class RemoteSessionBridge
 
         if (PathEnforcedMethods.Contains(method))
         {
+            string? validatedWorkspaceRoot = null;
             foreach (var key in PathParameterKeys)
             {
                 if (parameters.TryGetValue(key, out var valObj) && valObj is string pathVal && !string.IsNullOrWhiteSpace(pathVal))
                 {
-                    if (!policy.TryValidateContainedPath(pathVal, out _, out var reason))
+                    if (!policy.TryValidateContainedPath(pathVal, out var canonical, out var reason))
                         return ("POLICY_PATH_DENIED", $"Parameter '{key}' denied by host policy: {reason}");
+                    if (key == "workspaceRoot")
+                        validatedWorkspaceRoot = canonical;
                 }
             }
 
@@ -1156,10 +1417,23 @@ public sealed class RemoteSessionBridge
                 var upper = creationName.Trim().ToUpperInvariant();
                 if (upper is "FILE" or "FLATFILE" or "MULTIFILE"
                     || upper.StartsWith("FILE:", StringComparison.Ordinal)
-                    || upper.StartsWith("FLATFILE:", StringComparison.Ordinal))
+                    || upper.StartsWith("FLATFILE:", StringComparison.Ordinal)
+                    || upper.StartsWith("MULTIFILE:", StringComparison.Ordinal))
                 {
-                    if (!policy.TryValidateContainedPath(connStr, out _, out var reason))
-                        return ("POLICY_PATH_DENIED", $"File connection path denied by host policy: {reason}");
+                    // M3: Resolve relative connectionString against validated workspaceRoot & split MULTIFILE '|' segments!
+                    var segments = upper == "MULTIFILE" || upper.StartsWith("MULTIFILE:", StringComparison.Ordinal)
+                        ? connStr.Split('|', StringSplitOptions.RemoveEmptyEntries)
+                        : [connStr];
+                    foreach (var rawSeg in segments)
+                    {
+                        var trimmedSeg = rawSeg.Trim();
+                        if (trimmedSeg.Length == 0) continue;
+                        var candidate = !Path.IsPathRooted(trimmedSeg) && !string.IsNullOrEmpty(validatedWorkspaceRoot)
+                            ? Path.Combine(validatedWorkspaceRoot, trimmedSeg)
+                            : trimmedSeg;
+                        if (!policy.TryValidateContainedPath(candidate, out _, out var reason))
+                            return ("POLICY_PATH_DENIED", $"File connection path denied by host policy: {reason}");
+                    }
                 }
             }
         }
@@ -1188,6 +1462,19 @@ public sealed class RemoteSessionBridge
         {
             await clientOutput.WriteAsync(frameBytes, ct).ConfigureAwait(false);
             await clientOutput.FlushAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private static async Task SendToHostLockedAsync(Stream hostInput, SemaphoreSlim gate, RemoteFrameHeader header, ReadOnlyMemory<byte> body, CancellationToken ct)
+    {
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await RemoteProtocolV2.WriteFrameAsync(hostInput, header, body, ct).ConfigureAwait(false);
         }
         finally
         {
