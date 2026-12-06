@@ -42,7 +42,7 @@ describe('Release builds', () => {
     expect(triggers(release)).toMatch(/\n {2}push:\n {4}branches: \[main\]\n {4}tags: \['v\*'\]\n {2}workflow_dispatch:/)
     // Everything electron-builder, the fuses and the packaged smoke tests read, and nothing every pull request touches:
     // the smoke selectors (scripts/fixtures/ui.mjs) and main's index changed in a third of recent pull requests.
-    for (const path of ['.github/workflows/release.yml', '.github/workflows/package.yml', 'electron-builder.yml', 'build/**', 'package-lock.json', 'backend/Directory.Build.props', 'backend/Directory.Packages.props', 'backend/Varia.Ssis.Runner/**', 'backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj', 'backend/Varia.Ssis.ScriptSdk/**', 'backend/Varia.Ssis.ScriptProxyShim/**', 'scripts/packaged-smoke.mjs', 'scripts/packaged-contents.mjs', 'scripts/package-prepare.mjs', 'scripts/build-ssis-sdk.mjs', 'scripts/build-ssis-host.mjs', 'scripts/build-ssis-remote-host.mjs', 'scripts/portable-smoke.mjs', 'scripts/windows-installer-smoke.ps1', 'scripts/update-manifest.mjs', 'scripts/release-gate.mjs', 'src/shared/backend-tfm.ts', 'src/main/app-protocol.ts', 'src/main/backend/spawn-spec.ts', 'src/main/ssis-lang-host/spawn-spec.ts', 'src/main/ssis-runner/spawn-spec.ts', 'src/main/ssis-host/spawn-spec.ts', 'src/main/update-install.ts', 'src/main/update-staging.ts', 'backend/Varia.Updater/**', 'backend/Varia.SsisHost/**', 'backend/Varia.SsisRemoteHost/**', 'scripts/appimage-check.mjs', 'scripts/deb-check.mjs', 'scripts/macos-ui-smoke.mjs']) expect(releasePaths).toContain(path)
+    for (const path of ['.github/workflows/release.yml', '.github/workflows/package.yml', 'electron-builder.yml', 'build/**', 'package-lock.json', 'backend/Directory.Build.props', 'backend/Directory.Packages.props', 'backend/Varia.Ssis.Core/Varia.Ssis.Core.csproj', 'backend/Varia.Ssis.Engine/Varia.Ssis.Engine.csproj', 'backend/Varia.Ssis.Runner/**', 'backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj', 'backend/Varia.Ssis.ScriptSdk/**', 'backend/Varia.Ssis.ScriptProxyShim/**', 'scripts/packaged-smoke.mjs', 'scripts/packaged-contents.mjs', 'scripts/package-prepare.mjs', 'scripts/build-ssis-sdk.mjs', 'scripts/build-ssis-host.mjs', 'scripts/build-ssis-remote-host.mjs', 'scripts/portable-smoke.mjs', 'scripts/windows-installer-smoke.ps1', 'scripts/update-manifest.mjs', 'scripts/release-gate.mjs', 'src/shared/backend-tfm.ts', 'src/main/app-protocol.ts', 'src/main/backend/spawn-spec.ts', 'src/main/ssis-lang-host/spawn-spec.ts', 'src/main/ssis-runner/spawn-spec.ts', 'src/main/ssis-host/spawn-spec.ts', 'src/main/update-install.ts', 'src/main/update-staging.ts', 'backend/Varia.Updater/**', 'backend/Varia.SsisHost/**', 'backend/Varia.SsisRemoteHost/**', 'scripts/appimage-check.mjs', 'scripts/deb-check.mjs', 'scripts/macos-ui-smoke.mjs']) expect(releasePaths).toContain(path)
     expect(releasePaths).toContain('scripts/prepare-electron.mjs')
     expect(releasePaths).not.toContain('src/main/backend/sqltools-runtime.ts')
     expect(releasePaths).not.toContain('scripts/prepare-sqltools-service.mjs')
@@ -346,6 +346,30 @@ describe('Release builds', () => {
       expect(backendProblem('osx-arm64', project)).toMatch(/incompatible dependency versions.*Shared\.Pkg/)
       publish('osx-arm64', true, '11.0', 'signed', { runnerPkgVersion: '2.0.0' })
       expect(backendProblem('osx-arm64', project)).toMatch(/Varia\.Backend vs Varia\.Ssis\.Runner.*incompatible dependency versions.*Shared\.Pkg/)
+      // Pair 3 (Varia.Ssis.ScriptLangHost vs Varia.Ssis.Runner): conflict on a package absent from Varia.Backend.
+      publish('osx-arm64', true, '11.0', 'signed')
+      const pair3Target = '.NETCoreApp,Version=v11.0/osx-arm64'
+      writeFileSync(join(published, 'Varia.Ssis.ScriptLangHost.deps.json'), JSON.stringify({
+        runtimeTarget: { name: pair3Target },
+        targets: {
+          [pair3Target]: {
+            'Shared.Pkg/1.0.0': { runtime: { 'lib/net11.0/Shared.Pkg.dll': { assemblyVersion: '1.0.0.0', fileVersion: '1.0.0.0' } } },
+            'LangRunnerOnly.Pkg/1.0.0': { runtime: { 'lib/net11.0/LangRunnerOnly.Pkg.dll': { assemblyVersion: '1.0.0.0', fileVersion: '1.0.0.0' } } }
+          }
+        },
+        libraries: { 'Shared.Pkg/1.0.0': { type: 'package' }, 'LangRunnerOnly.Pkg/1.0.0': { type: 'package' } }
+      }))
+      writeFileSync(join(published, 'Varia.Ssis.Runner.deps.json'), JSON.stringify({
+        runtimeTarget: { name: pair3Target },
+        targets: {
+          [pair3Target]: {
+            'Shared.Pkg/1.0.0': { runtime: { 'lib/net11.0/Shared.Pkg.dll': { assemblyVersion: '1.0.0.0', fileVersion: '1.0.0.0' } } },
+            'LangRunnerOnly.Pkg/2.0.0': { runtime: { 'lib/net11.0/LangRunnerOnly.Pkg.dll': { assemblyVersion: '2.0.0.0', fileVersion: '2.0.0.0' } } }
+          }
+        },
+        libraries: { 'Shared.Pkg/1.0.0': { type: 'package' }, 'LangRunnerOnly.Pkg/2.0.0': { type: 'package' } }
+      }))
+      expect(backendProblem('osx-arm64', project)).toMatch(/Varia\.Ssis\.ScriptLangHost vs Varia\.Ssis\.Runner.*incompatible dependency versions.*LangRunnerOnly\.Pkg/)
       expect(machOSigned(join(project, 'no-such-file'))).toBe(false)
       // The Linux native may need glibc up to the documented floor, never past it.
       expect(glibcFloor).toBe('2.34')

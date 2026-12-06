@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { variaNetTargetFramework } from '../../shared/backend-tfm'
 import type { SsisHostSpawnSpec } from '../ssis-host/spawn-spec'
@@ -58,10 +59,11 @@ export function ssisRunnerSpawnSpec(options: {
     }
   }
 
+  const exists = options.exists ?? existsSync
   const dll = join(options.root, 'backend/Varia.Ssis.Runner/bin', options.smokeTest ? 'Release' : 'Debug', `${variaNetTargetFramework}/Varia.Ssis.Runner.dll`)
-  if (options.exists && !options.exists(dll)) {
+  if (!exists(dll)) {
     const stagedExe = join(options.root, 'artifacts/release-backend', exeName)
-    if (options.exists(stagedExe)) {
+    if (exists(stagedExe)) {
       return { command: stagedExe, args: ['--rpc'], cwd: options.root, env, packaged: false, requires: stagedExe }
     }
   }

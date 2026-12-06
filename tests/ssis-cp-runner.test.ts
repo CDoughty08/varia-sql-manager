@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { spawn as nodeSpawn } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { variaNetTargetFramework } from '../src/shared/backend-tfm'
 import { SSIS_TARGET_AUTO_ID, SSIS_TARGET_LOCAL_CP_ID, SSIS_TARGET_LOCAL_WINDOWS_ID } from '../src/shared/ssis-studio/portability'
@@ -93,6 +95,28 @@ describe('ssisRunnerSpawnSpec (src/main/ssis-runner/spawn-spec.ts)', () => {
     expect(stagedSpec.command).toBe(stagedExe)
     expect(stagedSpec.args).toEqual(['--rpc'])
     expect(stagedSpec.requires).toBe(stagedExe)
+
+    // L1: Default `exists = existsSync` allows dev callers (e.g. src/main/index.ts) to reach the staged apphost fallback.
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'varia-runner-spec-'))
+    try {
+      const stagedDir = join(tmpRoot, 'artifacts', 'release-backend')
+      mkdirSync(stagedDir, { recursive: true })
+      const exeName = process.platform === 'win32' ? 'Varia.Ssis.Runner.exe' : 'Varia.Ssis.Runner'
+      const stagedBin = join(stagedDir, exeName)
+      writeFileSync(stagedBin, '')
+      const defaultFallback = ssisRunnerSpawnSpec({
+        packaged: false,
+        root: tmpRoot,
+        resourcesPath: tmpRoot,
+        platform: process.platform,
+        smokeTest: false
+      })
+      expect(defaultFallback.command).toBe(stagedBin)
+      expect(defaultFallback.args).toEqual(['--rpc'])
+      expect(defaultFallback.requires).toBe(stagedBin)
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true })
+    }
 
     // Mock smoke hook requires absolute VARIA_TEST_NODE.
     expect(() => ssisRunnerSpawnSpec({

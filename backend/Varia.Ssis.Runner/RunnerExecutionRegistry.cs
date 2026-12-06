@@ -95,6 +95,7 @@ public sealed class RunnerExecutionRegistry : IDisposable
 {
     public const int MaxConcurrentExecutions = 4;
 
+    private readonly object _gate = new();
     private readonly ConcurrentDictionary<string, RunnerExecutionSession> _sessions = new(StringComparer.Ordinal);
     private bool _disposed;
 
@@ -102,25 +103,32 @@ public sealed class RunnerExecutionRegistry : IDisposable
 
     public RunnerExecutionSession Register(string runId, CancellationToken requestToken)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_sessions.Count >= MaxConcurrentExecutions)
-            throw new RunnerRequestException(RunnerErrorCodes.Busy, "Too many concurrent SSIS executions are already running.");
-
-        var session = new RunnerExecutionSession(runId, requestToken);
-        if (!_sessions.TryAdd(runId, session))
+        lock (_gate)
         {
-            session.Dispose();
-            throw new RunnerRequestException(RunnerErrorCodes.Busy, $"An execution with runId '{runId}' is already active.");
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_sessions.Count >= MaxConcurrentExecutions)
+                throw new RunnerRequestException(RunnerErrorCodes.Busy, "Too many concurrent SSIS executions are already running.");
+            if (_sessions.ContainsKey(runId))
+                throw new RunnerRequestException(RunnerErrorCodes.Busy, $"An execution with runId '{runId}' is already active.");
+
+            var session = new RunnerExecutionSession(runId, requestToken);
+            if (!_sessions.TryAdd(runId, session))
+            {
+                session.Dispose();
+                throw new RunnerRequestException(RunnerErrorCodes.Busy, $"An execution with runId '{runId}' is already active.");
+            }
+            return session;
         }
-        return session;
     }
 
     public void Unregister(string runId)
     {
-        if (_sessions.TryRemove(runId, out var session))
+        RunnerExecutionSession? removed;
+        lock (_gate)
         {
-            session.Dispose();
+            _sessions.TryRemove(runId, out removed);
         }
+        removed?.Dispose();
     }
 
     public (bool Resumed, bool Found) Resume(string runId)
@@ -154,14 +162,23 @@ public sealed class RunnerExecutionRegistry : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        foreach (var kv in _sessions)
+        List<RunnerExecutionSession> toDispose;
+        lock (_gate)
         {
-            if (_sessions.TryRemove(kv.Key, out var session))
+            if (_disposed) return;
+            _disposed = true;
+            toDispose = new List<RunnerExecutionSession>(_sessions.Count);
+            foreach (var kv in _sessions)
             {
-                session.Dispose();
+                if (_sessions.TryRemove(kv.Key, out var session))
+                {
+                    toDispose.Add(session);
+                }
             }
+        }
+        foreach (var session in toDispose)
+        {
+            session.Dispose();
         }
     }
 }

@@ -111,22 +111,47 @@ public static class CliModeRunner
             return ExitFailure;
         }
 
+        // Enforce upfront file-size cap before loading into memory (M5).
+        var fileLen = new FileInfo(fullPath).Length;
+        if (fileLen > RpcModeHandler.MaxStagePayloadBytes)
+        {
+            await WriteErrorResultAsync(
+                stdout,
+                stderr,
+                parsed.JsonOutput,
+                ExitFailure,
+                RunnerErrorCodes.TooLarge,
+                $"Input file exceeds the {RpcModeHandler.MaxStagePayloadBytes / (1024 * 1024)} MiB maximum size limit.",
+                parsed.Secrets).ConfigureAwait(false);
+            return ExitFailure;
+        }
+
+        // Construct timeout/cancellation link BEFORE reading --password-stdin so --timeout bounds stalled stdin (M5).
+        using var timeoutCts = parsed.TimeoutSeconds.HasValue
+            ? new CancellationTokenSource(TimeSpan.FromSeconds(parsed.TimeoutSeconds.Value))
+            : new CancellationTokenSource();
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+
         string? password = null;
         if (parsed.PasswordStdin)
         {
-            password = await stdin.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                password = await stdin.ReadLineAsync(linkedCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                await WriteErrorResultAsync(stdout, stderr, parsed.JsonOutput, ExitCancelled, RunnerErrorCodes.Cancelled, "Execution cancelled while reading password from stdin.", parsed.Secrets).ConfigureAwait(false);
+                return ExitCancelled;
+            }
             if (!string.IsNullOrEmpty(password))
             {
                 parsed.Secrets.Add(password);
             }
         }
 
-        using var timeoutCts = parsed.TimeoutSeconds.HasValue
-            ? new CancellationTokenSource(TimeSpan.FromSeconds(parsed.TimeoutSeconds.Value))
-            : new CancellationTokenSource();
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
-
         var isIspac = fullPath.EndsWith(".ispac", StringComparison.OrdinalIgnoreCase);
+        byte[]? ispacBytes = null;
 
         try
         {
@@ -137,7 +162,7 @@ public static class CliModeRunner
 
             if (isIspac)
             {
-                var ispacBytes = await File.ReadAllBytesAsync(fullPath, linkedCts.Token).ConfigureAwait(false);
+                ispacBytes = await File.ReadAllBytesAsync(fullPath, linkedCts.Token).ConfigureAwait(false);
                 try
                 {
                     RunnerSubsetMutator.ValidateIspacEncryptionFailClosed(ispacBytes, parsed.PackageEntry, password);
@@ -359,6 +384,10 @@ public static class CliModeRunner
             await WriteErrorResultAsync(stdout, stderr, parsed.JsonOutput, ExitFailure, RunnerErrorCodes.BackendError, ex.Message, parsed.Secrets).ConfigureAwait(false);
             return ExitFailure;
         }
+        finally
+        {
+            RunnerSecureBuffer.Zero(ispacBytes);
+        }
     }
 
     private static ParsedCliArgs ParseArgs(string[] args, Func<string, string?> envLookup)
@@ -402,6 +431,7 @@ public static class CliModeRunner
                 var spec = RequireFlagValue(args, ref i, "--param");
                 var (k, v) = SplitKeyValue(spec, "--param");
                 parsed.ParamOverrides[k] = v;
+                RegisterPotentialSecrets(parsed.Secrets, k, v);
                 continue;
             }
             if (arg == "--var")
@@ -409,21 +439,27 @@ public static class CliModeRunner
                 var spec = RequireFlagValue(args, ref i, "--var");
                 var (k, v) = SplitKeyValue(spec, "--var");
                 parsed.VarOverrides[k] = v;
+                RegisterPotentialSecrets(parsed.Secrets, k, v);
                 continue;
             }
             if (arg == "--env-var")
             {
                 var spec = RequireFlagValue(args, ref i, "--env-var");
                 var eq = spec.IndexOf('=');
+                if (eq == 0)
+                    throw new ArgumentException("--env-var requires a non-empty target name before '='.");
                 if (eq > 0)
                 {
                     // Syntax: --env-var Name=ENV_NAME (maps env var value to param/var without exposing secret in argv)
                     var targetName = spec[..eq].Trim();
                     var envName = spec[(eq + 1)..].Trim();
+                    if (string.IsNullOrEmpty(targetName) || string.IsNullOrEmpty(envName))
+                        throw new ArgumentException("--env-var Name=ENV_NAME requires both non-empty target and environment variable names.");
                     var envVal = envLookup(envName);
                     if (envVal is null)
                         throw new ArgumentException($"Environment variable '{envName}' referenced by --env-var is not set.");
                     if (envVal.Length >= 3) parsed.Secrets.Add(envVal);
+                    RegisterPotentialSecrets(parsed.Secrets, targetName, envVal);
                     if (targetName.StartsWith("User::", StringComparison.OrdinalIgnoreCase))
                         parsed.VarOverrides[targetName] = envVal;
                     else
@@ -433,10 +469,13 @@ public static class CliModeRunner
                 {
                     // Syntax: --env-var ENV_NAME (uses ENV_NAME as parameter name and reads its value from environment)
                     var envName = spec.Trim();
+                    if (string.IsNullOrEmpty(envName))
+                        throw new ArgumentException("--env-var requires a non-empty environment variable name.");
                     var envVal = envLookup(envName);
                     if (envVal is null)
                         throw new ArgumentException($"Environment variable '{envName}' referenced by --env-var is not set.");
                     if (envVal.Length >= 3) parsed.Secrets.Add(envVal);
+                    RegisterPotentialSecrets(parsed.Secrets, envName, envVal);
                     parsed.ParamOverrides[envName] = envVal;
                 }
                 continue;
@@ -472,6 +511,23 @@ public static class CliModeRunner
             }
         }
         return parsed;
+    }
+
+    private static void RegisterPotentialSecrets(List<string> secrets, string name, string value)
+    {
+        if (string.IsNullOrEmpty(value)) return;
+        if (value.Length >= 3 && RunnerSecretScrubber.IsSensitiveVariableOrParamName(name)
+            && !secrets.Contains(value, StringComparer.Ordinal))
+        {
+            secrets.Add(value);
+        }
+        foreach (var extracted in RunnerSecretScrubber.ExtractConnectionSecrets(value))
+        {
+            if (!secrets.Contains(extracted, StringComparer.Ordinal))
+            {
+                secrets.Add(extracted);
+            }
+        }
     }
 
     private static string RequireFlagValue(string[] args, ref int index, string flag)

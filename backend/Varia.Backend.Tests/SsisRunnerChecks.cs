@@ -32,6 +32,7 @@ static class SsisRunnerChecks
     {
         await RunRpcPipeChecksAsync(check).ConfigureAwait(false);
         await RunCliChecksAsync(check).ConfigureAwait(false);
+        await RunRound1HardeningChecksAsync(check).ConfigureAwait(false);
         await RunSpawnedRunnerSmokeChecksAsync(check).ConfigureAwait(false);
     }
 
@@ -511,6 +512,296 @@ static class SsisRunnerChecks
         finally
         {
             try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static async Task RunRound1HardeningChecksAsync(Action<bool, string> check)
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-runner-r1-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            // H1: SSRF bypasses (NAT64, local NAT64, SIIT, IPv4-compat, IPv6 zone-ID, bare IPv6 SMTP),
+            // HTTP non-2xx/3xx/405 & header injection, and unconditional UNC/NT-device/ADS file path blocking.
+            var ssrfUrls = new[]
+            {
+                "http://[64:ff9b::169.254.169.254]/latest/meta-data/",
+                "http://[64:ff9b:1::169.254.169.254]/latest/meta-data/",
+                "http://[::ffff:0:169.254.169.254]/latest/meta-data/",
+                "http://[::169.254.169.254]/latest/meta-data/",
+                "http://[fd00:ec2::254]/latest/meta-data/",
+                "http://[fe80::1]/latest/meta-data/",
+            };
+            foreach (var url in ssrfUrls)
+            {
+                var res = await RunnerConnectionTester.TestAsync("HTTP", url, 5, null, CancellationToken.None).ConfigureAwait(false);
+                check(!res.Ok && res.Code == "SSRF_BLOCKED", $"H1 blocks SSRF URL '{url}' (got ok={res.Ok}, code={res.Code})");
+            }
+
+            // Bare IPv6 SMTP & zone-ID SMTP must fail closed with SSRF_BLOCKED (not split on last ':').
+            var smtpIpv6 = await RunnerConnectionTester.TestAsync("SMTP", "SmtpServer=fd00:ec2::254", 5, null, CancellationToken.None).ConfigureAwait(false);
+            check(!smtpIpv6.Ok && smtpIpv6.Code == "SSRF_BLOCKED", $"H1 blocks bare IPv6 AWS metadata SMTP host (got code={smtpIpv6.Code})");
+
+            var smtpZone = await RunnerConnectionTester.TestAsync("SMTP", "SmtpServer=fd00:ec2::254%1", 5, null, CancellationToken.None).ConfigureAwait(false);
+            check(!smtpZone.Ok && smtpZone.Code == "SSRF_BLOCKED", $"H1 blocks IPv6 zone-ID SMTP host (got code={smtpZone.Code})");
+
+            // Unconditional UNC, NT device, and NTFS ADS blocking even when workspaceRoot is null.
+            foreach (var badPath in new[] { @"\\attacker.example\share\file.csv", @"\\.\PhysicalDrive0", @"\\?\C:\Windows\win.ini", Path.Combine(tempDir, "file.csv") + ":hidden" })
+            {
+                var fileRes = await RunnerConnectionTester.TestAsync("FLATFILE", badPath, 5, workspaceRoot: null, CancellationToken.None).ConfigureAwait(false);
+                check(!fileRes.Ok && fileRes.Code == "UNSAFE_PATH", $"H1 blocks unsafe file path '{badPath}' without workspaceRoot (got code={fileRes.Code})");
+            }
+
+            // MULTIFILE '|' splitting verifies every entry and fails if any entry is unsafe.
+            var f1 = Path.Combine(tempDir, "a.csv");
+            var f2 = Path.Combine(tempDir, "b.csv");
+            await File.WriteAllTextAsync(f1, "x\n").ConfigureAwait(false);
+            await File.WriteAllTextAsync(f2, "y\n").ConfigureAwait(false);
+            var multiOk = await RunnerConnectionTester.TestAsync("MULTIFILE", $"{f1}|{f2}", 5, tempDir, CancellationToken.None).ConfigureAwait(false);
+            check(multiOk.Ok, $"H1 MULTIFILE '|' succeeds when all files exist (msg={multiOk.Message})");
+            var multiBad = await RunnerConnectionTester.TestAsync("MULTIFILE", $"{f1}|\\\\attacker\\share\\x.csv", 5, null, CancellationToken.None).ConfigureAwait(false);
+            check(!multiBad.Ok && multiBad.Code == "UNSAFE_PATH", $"H1 MULTIFILE '|' rejects mixed unsafe UNC entry (code={multiBad.Code})");
+
+            // HTTP 404/500 must fail (only 2xx/3xx/405 succeed).
+            using (var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0))
+            {
+                listener.Start();
+                var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+                var serverTask = Task.Run(async () =>
+                {
+                    using var client = await listener.AcceptTcpClientAsync().ConfigureAwait(false);
+                    using var stream = client.GetStream();
+                    var reqBuf = new byte[512];
+                    _ = await stream.ReadAsync(reqBuf).ConfigureAwait(false);
+                    var resp = Encoding.ASCII.GetBytes("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    await stream.WriteAsync(resp).ConfigureAwait(false);
+                });
+                var http500 = await RunnerConnectionTester.TestAsync("HTTP", $"http://127.0.0.1:{port}/health", 5, null, CancellationToken.None).ConfigureAwait(false);
+                await serverTask.ConfigureAwait(false);
+                check(!http500.Ok && http500.Code == "HTTP_ERROR", $"H1 HTTP 500 fails with HTTP_ERROR (got ok={http500.Ok}, code={http500.Code})");
+            }
+
+            // H2: EncryptAllWithPassword (ProtectionLevel=3, root <EncryptedData>) + EncryptAllWithUserKey (4)
+            var encPass = "EncryptAllSecret!99";
+            var encAllXml = SsisPasswordCryptoProvider.LargePackageInstance.EncryptPackageXml(
+                BuildControlFlowPackageXml(),
+                encPass,
+                SsisProtectionLevel.EncryptAllWithPassword);
+            var encAllPath = Path.Combine(tempDir, "EncAll.dtsx");
+            await File.WriteAllTextAsync(encAllPath, encAllXml).ConfigureAwait(false);
+
+            // CLI missing password on EncryptAllWithPassword -> exit 2 (blocker, not exit 1).
+            var cliMissOut = new StringWriter();
+            var cliMissErr = new StringWriter();
+            var exitMiss = await CliModeRunner.RunAsync(["run", encAllPath, "--json"], cliMissOut, cliMissErr, TextReader.Null).ConfigureAwait(false);
+            check(exitMiss == CliModeRunner.ExitBlocker, $"H2 CLI missing password on EncryptAllWithPassword returns exit 2 (got {exitMiss})");
+
+            // CLI DPAPI EncryptAllWithUserKey (root <EncryptedData> without Salt/IV) -> exit 2.
+            var dpapiAllXml = """<?xml version="1.0"?><EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><CipherData><CipherValue>AAAA</CipherValue></CipherData></EncryptedData>""";
+            var dpapiAllPath = Path.Combine(tempDir, "DpapiAll.dtsx");
+            await File.WriteAllTextAsync(dpapiAllPath, dpapiAllXml).ConfigureAwait(false);
+            var exitDpapiAll = await CliModeRunner.RunAsync(["run", dpapiAllPath], new StringWriter(), new StringWriter(), TextReader.Null).ConfigureAwait(false);
+            check(exitDpapiAll == CliModeRunner.ExitBlocker, $"H2 CLI EncryptAllWithUserKey root <EncryptedData> returns exit 2 (got {exitDpapiAll})");
+
+            // RPC: missing password -> SSIS_PASSWORD_REQUIRED; subset run with valid password succeeds; validate with wrong password -> SSIS_INVALID_PASSWORD.
+            using (var handler = new RpcModeHandler())
+            {
+                var ctx = new RpcRequestContext(CancellationToken.None, (_, _, _) => { });
+                var encB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(encAllXml));
+
+                string? missCode = null;
+                try
+                {
+                    await handler.DispatchAsync("ssisHost.exec.run", JsonSerializer.SerializeToElement(new
+                    {
+                        trusted = true,
+                        runId = "h2-miss-pw",
+                        kind = "package",
+                        scope = "package",
+                        packageXmlBase64 = encB64,
+                        targetBand = "16.0",
+                    }), ctx).ConfigureAwait(false);
+                }
+                catch (RunnerRequestException rex) { missCode = rex.Code; }
+                check(missCode == RunnerErrorCodes.PasswordRequired, $"H2 RPC missing password on EncryptAllWithPassword returns SSIS_PASSWORD_REQUIRED (got {missCode})");
+
+                var subsetEncObj = await handler.DispatchAsync("ssisHost.exec.run", JsonSerializer.SerializeToElement(new
+                {
+                    trusted = true,
+                    runId = "h2-subset-enc",
+                    kind = "package",
+                    scope = "subset",
+                    packageXmlBase64 = encB64,
+                    packagePassword = encPass,
+                    targetBand = "16.0",
+                    selectedExecutableIds = new[] { "{11111111-1111-1111-1111-111111111111}" },
+                }), ctx).ConfigureAwait(false);
+                var subsetEncMap = (Dictionary<string, object?>)subsetEncObj;
+                check(subsetEncMap["ok"] is true, "H2 RPC subset run on EncryptAllWithPassword decrypts before mutation and succeeds");
+
+                string? wrongPwCode = null;
+                try
+                {
+                    await handler.DispatchAsync("ssisHost.exec.validate", JsonSerializer.SerializeToElement(new
+                    {
+                        trusted = true,
+                        kind = "package",
+                        packageXmlBase64 = encB64,
+                        packagePassword = "WrongPassword!00",
+                    }), ctx).ConfigureAwait(false);
+                }
+                catch (RunnerRequestException rex) { wrongPwCode = rex.Code; }
+                check(wrongPwCode == RunnerErrorCodes.InvalidPassword, $"H2 RPC exec.validate maps wrong password to SSIS_INVALID_PASSWORD (got {wrongPwCode})");
+
+                // M3: Pre-try rejection aborts caller's stageId cleanly (zero leaked reserved bytes).
+                var stageBytes = Encoding.UTF8.GetBytes(BuildControlFlowPackageXml());
+                var beginRes = (Dictionary<string, object?>)await handler.DispatchAsync("ssisHost.stage.begin", JsonSerializer.SerializeToElement(new
+                {
+                    kind = "package",
+                    totalBytes = stageBytes.Length,
+                    expectedChunks = 1,
+                }), ctx).ConfigureAwait(false);
+                var leakStageId = (string)beginRes["stageId"]!;
+                await handler.DispatchAsync("ssisHost.stage.chunk", JsonSerializer.SerializeToElement(new
+                {
+                    stageId = leakStageId,
+                    index = 0,
+                    dataBase64 = Convert.ToBase64String(stageBytes),
+                }), ctx).ConfigureAwait(false);
+                await handler.DispatchAsync("ssisHost.stage.commit", JsonSerializer.SerializeToElement(new { stageId = leakStageId }), ctx).ConfigureAwait(false);
+                try
+                {
+                    await handler.DispatchAsync("ssisHost.exec.run", JsonSerializer.SerializeToElement(new
+                    {
+                        trusted = false,
+                        runId = "m3-untrusted",
+                        kind = "package",
+                        scope = "package",
+                        stageId = leakStageId,
+                    }), ctx).ConfigureAwait(false);
+                }
+                catch (RunnerRequestException) { }
+                var abortAfter = (Dictionary<string, object?>)await handler.DispatchAsync("ssisHost.stage.abort", JsonSerializer.SerializeToElement(new { stageId = leakStageId }), ctx).ConfigureAwait(false);
+                check(abortAfter["aborted"] is false, "M3 pre-try rejection in exec.run immediately aborts caller stageId");
+            }
+
+            // H3: RunnerEventBatcher chunks > 512 nodeStatus / rowCounts into <= 512 events and never emits after FlushFinal.
+            var emittedEvents = new List<Dictionary<string, object?>>();
+            using (var batcher = new RunnerEventBatcher("run-h3", (payload, _, _) => emittedEvents.Add((Dictionary<string, object?>)payload), flushIntervalMs: 0))
+            {
+                for (var i = 0; i < 600; i++)
+                {
+                    batcher.OnNodeState(new Varia.Ssis.Engine.Telemetry.ExecutionNodeStateUpdate($"node-{i}", null, $"N{i}", "succeeded"));
+                    batcher.OnPathRowCount(new Varia.Ssis.Engine.Telemetry.PathRowCountItem($"path-{i}", $"P{i}", "S", "D", i + 1, false));
+                }
+                batcher.FlushFinal();
+                var countAfterFinal = emittedEvents.Count;
+                batcher.OnEvent(new Varia.Ssis.Engine.Telemetry.ExecutionEventEntry(1, DateTime.UtcNow.ToString("O"), "info", "Late", "Must not emit"));
+                batcher.Flush(essential: true);
+                check(emittedEvents.Count == countAfterFinal, "H3 RunnerEventBatcher emits zero events after FlushFinal");
+            }
+            var nodeStatusBatches = emittedEvents.Where(e => (string?)e["type"] == "execution.nodeStatus").ToList();
+            var rowCountBatches = emittedEvents.Where(e => (string?)e["type"] == "execution.rowCounts").ToList();
+            check(nodeStatusBatches.Count == 2 && nodeStatusBatches.All(b => ((List<object?>)b["updates"]!).Count <= 512),
+                "H3 RunnerEventBatcher chunks > 512 nodeStatus updates into <= 512 per event");
+            check(rowCountBatches.Count == 2 && rowCountBatches.All(b => ((List<object?>)b["updates"]!).Count <= 512),
+                "H3 RunnerEventBatcher chunks > 512 rowCounts updates into <= 512 per event");
+
+            // M2: Quoted semicolon password extraction + CLI --param secret scrubbing.
+            var quotedSecrets = RunnerSecretScrubber.ExtractConnectionSecrets("Server=db;User Id=sa;Password=\"abc;def;ghi\";Encrypt=True");
+            check(quotedSecrets.Contains("abc;def;ghi"), "M2 RunnerSecretScrubber preserves quoted semicolons in passwords");
+            var scrubbedQuoted = RunnerSecretScrubber.Scrub("Failed login for abc;def;ghi on Server=db", quotedSecrets);
+            check(!scrubbedQuoted.Contains("abc;def;ghi", StringComparison.Ordinal), "M2 RunnerSecretScrubber scrubs full quoted-semicolon secret");
+
+            // M3: StageStore per-stage 64 MiB cap & ownership-transfer TakeCommittedBytes.
+            using (var store = new RunnerStageStore())
+            {
+                string? tooLargeCode = null;
+                try { store.Begin("package", 65L * 1024 * 1024, 33, null); }
+                catch (RunnerRequestException rex) { tooLargeCode = rex.Code; }
+                check(tooLargeCode == RunnerErrorCodes.TooLarge, "M3 RunnerStageStore enforces 64 MiB per-stage cap");
+
+                var sid = store.Begin("package", 4, 1, null);
+                store.AddChunk(sid, 0, [1, 2, 3, 4]);
+                store.Commit(sid, null);
+                var taken = store.TakeCommittedBytes(sid, 64 * 1024 * 1024);
+                check(taken.Length == 4 && store.ReservedBytes == 0 && store.Count == 0,
+                    "M3 TakeCommittedBytes transfers ownership and releases ReservedBytes immediately");
+            }
+
+            // M4: RunnerExecutionRegistry atomic MaxConcurrentExecutions enforcement under concurrency.
+            using (var reg = new RunnerExecutionRegistry())
+            {
+                var succeeded = 0;
+                Parallel.For(0, 12, i =>
+                {
+                    try
+                    {
+                        reg.Register($"concurrent-{i}", CancellationToken.None);
+                        Interlocked.Increment(ref succeeded);
+                    }
+                    catch (RunnerRequestException rex) when (rex.Code == RunnerErrorCodes.Busy) { }
+                });
+                check(succeeded == RunnerExecutionRegistry.MaxConcurrentExecutions && reg.ActiveCount == RunnerExecutionRegistry.MaxConcurrentExecutions,
+                    $"M4 RunnerExecutionRegistry atomically enforces MaxConcurrentExecutions={RunnerExecutionRegistry.MaxConcurrentExecutions} (got {succeeded})");
+            }
+
+            // M5: --timeout bounds stalled --password-stdin read cleanly with exit 130.
+            var samplePath = Path.Combine(tempDir, "TimeoutStdin.dtsx");
+            await File.WriteAllTextAsync(samplePath, BuildControlFlowPackageXml()).ConfigureAwait(false);
+            using var blockingReader = new BlockingTextReader();
+            var timeoutStdinExit = await CliModeRunner.RunAsync(
+                ["run", samplePath, "--password-stdin", "--timeout", "1", "--json"],
+                new StringWriter(),
+                new StringWriter(),
+                blockingReader).ConfigureAwait(false);
+            check(timeoutStdinExit == CliModeRunner.ExitCancelled, $"M5 CLI --timeout bounds stalled --password-stdin with exit 130 (got {timeoutStdinExit})");
+
+            // M6: .ispac rejects > 512 entries, '..' path traversal, and DPAPI UserKey Project.params.
+            var traversalIspac = Path.Combine(tempDir, "Traversal.ispac");
+            using (var fs = File.Create(traversalIspac))
+            using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+            {
+                var e = zip.CreateEntry("../escape.dtsx");
+                using var sw = new StreamWriter(e.Open());
+                await sw.WriteAsync(BuildControlFlowPackageXml()).ConfigureAwait(false);
+            }
+            var exitTrav = await CliModeRunner.RunAsync(["run", traversalIspac], new StringWriter(), new StringWriter(), TextReader.Null).ConfigureAwait(false);
+            check(exitTrav == CliModeRunner.ExitFailure, $"M6 .ispac rejects '..' traversal entry (got exit {exitTrav})");
+
+            var dpapiParamsIspac = Path.Combine(tempDir, "DpapiParams.ispac");
+            using (var fs = File.Create(dpapiParamsIspac))
+            using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+            {
+                var p = zip.CreateEntry("Project.params");
+                using (var sw = new StreamWriter(p.Open()))
+                    await sw.WriteAsync("""<?xml version="1.0"?><SSIS:Parameters xmlns:SSIS="www.microsoft.com/SqlServer/SSIS"><EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"><CipherData><CipherValue>AAAA</CipherValue></CipherData></EncryptedData></SSIS:Parameters>""").ConfigureAwait(false);
+                var d = zip.CreateEntry("Main.dtsx");
+                using (var sw = new StreamWriter(d.Open()))
+                    await sw.WriteAsync(BuildControlFlowPackageXml()).ConfigureAwait(false);
+            }
+            var exitDpapiParams = await CliModeRunner.RunAsync(["run", dpapiParamsIspac], new StringWriter(), new StringWriter(), TextReader.Null).ConfigureAwait(false);
+            check(exitDpapiParams == CliModeRunner.ExitBlocker, $"M6 .ispac rejects DPAPI UserKey Project.params with exit 2 (got {exitDpapiParams})");
+
+            // L2: CLI rejects --env-var =ENV and --env-var Name= cleanly with exit 1.
+            var exitEq0 = await CliModeRunner.RunAsync(["run", samplePath, "--env-var", "=ENV"], new StringWriter(), new StringWriter(), TextReader.Null).ConfigureAwait(false);
+            check(exitEq0 == CliModeRunner.ExitFailure, $"L2 CLI rejects '--env-var =ENV' (got {exitEq0})");
+            var exitEmptyEnv = await CliModeRunner.RunAsync(["run", samplePath, "--env-var", "Foo="], new StringWriter(), new StringWriter(), TextReader.Null).ConfigureAwait(false);
+            check(exitEmptyEnv == CliModeRunner.ExitFailure, $"L2 CLI rejects '--env-var Foo=' (got {exitEmptyEnv})");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private sealed class BlockingTextReader : TextReader
+    {
+        public override async ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+            return null;
         }
     }
 

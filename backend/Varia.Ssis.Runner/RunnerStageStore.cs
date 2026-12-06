@@ -11,6 +11,7 @@ namespace Varia.Ssis.Runner;
 public sealed class RunnerStageStore : IDisposable
 {
     public const int MaxChunkBytes = 2 * 1024 * 1024;
+    public const long MaxStageBytes = 64L * 1024 * 1024;
     public const long MaxTotalBytes = 256L * 1024 * 1024;
     public const int MaxChunksPerStage = 512;
     public const int MaxConcurrentStages = 8;
@@ -72,8 +73,9 @@ public sealed class RunnerStageStore : IDisposable
     {
         if (kind is not ("package" or "project"))
             throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Stage kind must be 'package' or 'project'.");
-        if (totalBytes < 1 || totalBytes > _maxTotalBytes)
-            throw new RunnerRequestException(RunnerErrorCodes.TooLarge, "Staged snapshot exceeds the 256 MiB limit.");
+        var perStageCap = Math.Min(MaxStageBytes, _maxTotalBytes);
+        if (totalBytes < 1 || totalBytes > perStageCap)
+            throw new RunnerRequestException(RunnerErrorCodes.TooLarge, $"Staged snapshot exceeds the {perStageCap / (1024 * 1024)} MiB per-stage limit.");
         if (expectedChunks < 1 || expectedChunks > MaxChunksPerStage)
             throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Expected chunk count is out of range.");
         if (totalBytes > (long)expectedChunks * MaxChunkBytes)
@@ -198,18 +200,23 @@ public sealed class RunnerStageStore : IDisposable
         }
     }
 
-    /// <summary>Takes a copy of committed bytes into a caller-owned buffer (so callers can zero it independently) and validates max limit.</summary>
-    public byte[] CopyCommittedBytes(string stageId, int maxBytes)
+    /// <summary>Transfers ownership of committed bytes directly to the caller (zero extra copy), releasing stage reservation immediately.</summary>
+    public byte[] TakeCommittedBytes(string stageId, int maxBytes)
     {
         lock (_gate)
         {
             if (_disposed || !_entries.TryGetValue(stageId, out var entry) || !entry.Committed || entry.Assembled is null)
                 throw new RunnerRequestException(RunnerErrorCodes.NotFound, "Committed staged snapshot was not found.");
-            if (entry.Assembled.Length > maxBytes)
+            var assembled = entry.Assembled;
+            entry.Assembled = null;
+            _entries.Remove(stageId);
+            _reservedBytes -= entry.TotalBytes;
+            if (assembled.Length > maxBytes)
+            {
+                RunnerSecureBuffer.Zero(assembled);
                 throw new RunnerRequestException(RunnerErrorCodes.TooLarge, $"Staged SSIS payload exceeds the {maxBytes / (1024 * 1024)} MiB in-memory limit.");
-            var copy = new byte[entry.Assembled.Length];
-            Buffer.BlockCopy(entry.Assembled, 0, copy, 0, copy.Length);
-            return copy;
+            }
+            return assembled;
         }
     }
 

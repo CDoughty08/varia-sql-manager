@@ -19,8 +19,11 @@ internal static class RunnerSubsetMutator
     private const string DtsNamespace = "www.microsoft.com/SqlServer/Dts";
     private const int MaxDepth = 64;
     private const long MaxDocumentChars = 64L * 1024 * 1024;
-    private const int MaxIspacEntries = 1_024;
+    private const int MaxIspacEntries = 512;
+    private const int MaxEntryNameChars = 260;
     private const long MaxIspacUncompressedBytes = 128L * 1024 * 1024;
+    private const int MaxCompressionRatio = 100;
+    private const long CompressionRatioCheckThresholdBytes = 1024L * 1024L;
 
     private sealed class ExecNode(XmlElement element, ExecNode? parent, string? dtsId, string? refId, string? objectName)
     {
@@ -50,6 +53,26 @@ internal static class RunnerSubsetMutator
         if (root is null)
             throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Package XML has no root element.");
 
+        // ProtectionLevel=3 (EncryptAllWithPassword) and ProtectionLevel=4 (EncryptAllWithUserKey)
+        // wrap the entire .dtsx in a root <EncryptedData> element instead of <DTS:Executable>.
+        if (string.Equals(root.LocalName, "EncryptedData", StringComparison.Ordinal))
+        {
+            var hasPasswordMarkers = HasSaltAndIvAttributes(root);
+            if (!hasPasswordMarkers)
+            {
+                throw new RunnerRequestException(
+                    RunnerErrorCodes.UnsupportedProtectionLevel,
+                    "ProtectionLevel 'EncryptAllWithUserKey' (DPAPI UserKey) is unsupported. Re-save the package with EncryptAllWithPassword, EncryptSensitiveWithPassword, or DontSaveSensitive.");
+            }
+            if (string.IsNullOrEmpty(packagePassword))
+            {
+                throw new RunnerRequestException(
+                    RunnerErrorCodes.PasswordRequired,
+                    "Package uses ProtectionLevel 'EncryptAllWithPassword' and requires a password to unlock.");
+            }
+            return;
+        }
+
         var prot = ReadProtectionLevel(root);
         if (prot is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
         {
@@ -58,10 +81,17 @@ internal static class RunnerSubsetMutator
                 $"ProtectionLevel '{prot}' (DPAPI UserKey) is unsupported. Re-save the package with EncryptSensitiveWithPassword or DontSaveSensitive.");
         }
 
+        var (hasAnyEncrypted, hasUserKeyEncrypted) = InspectEncryptedNodes(doc);
+        if (hasUserKeyEncrypted && prot is not (SsisProtectionLevel.EncryptSensitiveWithPassword or SsisProtectionLevel.EncryptAllWithPassword))
+        {
+            throw new RunnerRequestException(
+                RunnerErrorCodes.UnsupportedProtectionLevel,
+                "Package contains DPAPI UserKey encrypted elements which are unsupported. Re-save with EncryptSensitiveWithPassword or DontSaveSensitive.");
+        }
+
         if (prot is SsisProtectionLevel.EncryptSensitiveWithPassword or SsisProtectionLevel.EncryptAllWithPassword)
         {
-            var hasEncryptedData = doc.GetElementsByTagName("EncryptedData").Count > 0;
-            if (hasEncryptedData && string.IsNullOrEmpty(packagePassword))
+            if (hasAnyEncrypted && string.IsNullOrEmpty(packagePassword))
             {
                 throw new RunnerRequestException(
                     RunnerErrorCodes.PasswordRequired,
@@ -86,22 +116,37 @@ internal static class RunnerSubsetMutator
         using (archive)
         {
             if (archive.Entries.Count > MaxIspacEntries)
-                throw new RunnerRequestException(RunnerErrorCodes.TooLarge, "The .ispac archive exceeds the maximum allowed entry count.");
+                throw new RunnerRequestException(RunnerErrorCodes.TooLarge, "The .ispac archive exceeds the maximum allowed entry count (512).");
 
             long totalRead = 0;
             var matchedEntry = false;
 
             foreach (var entry in archive.Entries)
             {
-                if (!entry.FullName.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase)) continue;
-                var isTarget = string.IsNullOrEmpty(packageEntryName)
-                    || string.Equals(entry.FullName, packageEntryName, StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(Path.GetFileName(entry.FullName), Path.GetFileName(packageEntryName), StringComparison.OrdinalIgnoreCase);
-                if (!isTarget) continue;
+                ValidateZipEntryName(entry.FullName);
 
-                matchedEntry = true;
-                var xml = ReadBoundedEntryUtf8(entry, ref totalRead);
-                ValidatePackageEncryptionFailClosed(xml, packagePassword);
+                if (entry.FullName.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
+                {
+                    var isTarget = string.IsNullOrEmpty(packageEntryName)
+                        || string.Equals(entry.FullName, packageEntryName, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(Path.GetFileName(entry.FullName), Path.GetFileName(packageEntryName), StringComparison.OrdinalIgnoreCase);
+                    if (!isTarget) continue;
+
+                    matchedEntry = true;
+                    var xml = ReadBoundedEntryUtf8(entry, ref totalRead);
+                    ValidatePackageEncryptionFailClosed(xml, packagePassword);
+                    continue;
+                }
+
+                // Also validate Project.params, *.conmgr, and @Project.manifest for DPAPI UserKey markers.
+                var fileName = Path.GetFileName(entry.FullName);
+                if (string.Equals(fileName, "Project.params", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(fileName, "@Project.manifest", StringComparison.OrdinalIgnoreCase)
+                    || fileName.EndsWith(".conmgr", StringComparison.OrdinalIgnoreCase))
+                {
+                    var auxXml = ReadBoundedEntryUtf8(entry, ref totalRead);
+                    ValidateAuxiliaryXmlEncryptionFailClosed(auxXml, fileName, packagePassword);
+                }
             }
 
             if (!string.IsNullOrEmpty(packageEntryName) && !matchedEntry)
@@ -111,6 +156,96 @@ internal static class RunnerSubsetMutator
                     $"Package entry '{packageEntryName}' was not found inside the .ispac archive.");
             }
         }
+    }
+
+    private static void ValidateAuxiliaryXmlEncryptionFailClosed(string xml, string entryName, string? packagePassword)
+    {
+        if (string.IsNullOrWhiteSpace(xml)) return;
+        var doc = LoadHardenedXml(xml);
+        var root = doc.DocumentElement;
+        if (root is null) return;
+
+        if (string.Equals(root.LocalName, "EncryptedData", StringComparison.Ordinal))
+        {
+            if (!HasSaltAndIvAttributes(root))
+            {
+                throw new RunnerRequestException(
+                    RunnerErrorCodes.UnsupportedProtectionLevel,
+                    $"Project entry '{entryName}' uses DPAPI UserKey encryption, which is unsupported.");
+            }
+            if (string.IsNullOrEmpty(packagePassword))
+            {
+                throw new RunnerRequestException(
+                    RunnerErrorCodes.PasswordRequired,
+                    $"Project entry '{entryName}' is encrypted with a password. Provide the project password to unlock it.");
+            }
+            return;
+        }
+
+        var prot = ReadProtectionLevel(root);
+        if (prot is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
+        {
+            throw new RunnerRequestException(
+                RunnerErrorCodes.UnsupportedProtectionLevel,
+                $"Project entry '{entryName}' uses ProtectionLevel '{prot}' (DPAPI UserKey), which is unsupported.");
+        }
+
+        var (hasAnyEncrypted, hasUserKeyEncrypted) = InspectEncryptedNodes(doc);
+        if (hasUserKeyEncrypted && prot is not (SsisProtectionLevel.EncryptSensitiveWithPassword or SsisProtectionLevel.EncryptAllWithPassword))
+        {
+            throw new RunnerRequestException(
+                RunnerErrorCodes.UnsupportedProtectionLevel,
+                $"Project entry '{entryName}' contains DPAPI UserKey encrypted elements, which are unsupported.");
+        }
+        if (hasAnyEncrypted && string.IsNullOrEmpty(packagePassword))
+        {
+            throw new RunnerRequestException(
+                RunnerErrorCodes.PasswordRequired,
+                $"Project entry '{entryName}' contains encrypted elements and requires a password.");
+        }
+    }
+
+    private static void ValidateZipEntryName(string fullName)
+    {
+        if (string.IsNullOrWhiteSpace(fullName) || fullName.Length > MaxEntryNameChars)
+            throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Invalid .ispac entry name length.");
+        if (fullName.Contains('\0')
+            || fullName.StartsWith('/')
+            || fullName.StartsWith('\\')
+            || fullName.Contains(':'))
+        {
+            throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Unsafe .ispac entry path.");
+        }
+        var segments = fullName.Split(['/', '\\']);
+        foreach (var seg in segments)
+        {
+            if (seg == "..")
+                throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Path traversal segment '..' is forbidden in .ispac entries.");
+        }
+    }
+
+    private static bool HasSaltAndIvAttributes(XmlElement el) =>
+        !string.IsNullOrEmpty(GetDtsAttr(el, "Salt")) && !string.IsNullOrEmpty(GetDtsAttr(el, "IV"));
+
+    private static (bool HasAnyEncrypted, bool HasUserKeyEncrypted) InspectEncryptedNodes(XmlDocument doc)
+    {
+        var hasAny = false;
+        var hasUserKey = false;
+        foreach (XmlNode node in doc.GetElementsByTagName("*"))
+        {
+            if (node is not XmlElement el) continue;
+            if (string.Equals(el.LocalName, "EncryptedData", StringComparison.Ordinal))
+            {
+                hasAny = true;
+                if (!HasSaltAndIvAttributes(el)) hasUserKey = true;
+            }
+            else if (HasSaltAndIvAttributes(el))
+            {
+                // SSIS ProtectionLevel=2 can encrypt sensitive attributes/values inline with Salt/IV attributes.
+                hasAny = true;
+            }
+        }
+        return (hasAny, hasUserKey);
     }
 
     public static RunnerSubsetResult MutateForSubset(string packageXml, IReadOnlyList<string> selectedIds)
@@ -289,13 +424,18 @@ internal static class RunnerSubsetMutator
         using var stream = entry.Open();
         using var ms = new MemoryStream();
         var buf = new byte[16 * 1024];
+        long entryRead = 0;
+        var compressedLen = entry.CompressedLength;
         while (true)
         {
             var n = stream.Read(buf, 0, buf.Length);
             if (n == 0) break;
+            entryRead += n;
             totalRead += n;
             if (totalRead > MaxIspacUncompressedBytes)
                 throw new RunnerRequestException(RunnerErrorCodes.TooLarge, "Decompressed .ispac content exceeds the safety limit.");
+            if (entryRead > CompressionRatioCheckThresholdBytes && compressedLen > 0 && entryRead / compressedLen > MaxCompressionRatio)
+                throw new RunnerRequestException(RunnerErrorCodes.TooLarge, "Suspicious .ispac compression ratio exceeded safety limit.");
             ms.Write(buf, 0, n);
         }
         var text = Encoding.UTF8.GetString(ms.ToArray());

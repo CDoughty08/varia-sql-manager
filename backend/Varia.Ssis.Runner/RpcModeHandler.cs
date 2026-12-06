@@ -229,68 +229,99 @@ public sealed class RpcModeHandler : IDisposable
 
     private async Task<object> HandleExecRunAsync(JsonElement parameters, RpcRequestContext context)
     {
-        EnsureOnlyKeys(
-            parameters,
-            "trusted",
-            "runId",
-            "kind",
-            "scope",
-            "stageId",
-            "packageXmlBase64",
-            "packageEntryName",
-            "packagePassword",
-            "targetBand",
-            "targetExecutableId",
-            "selectedExecutableIds",
-            "pauseAtStart",
-            "dataViewers");
-        context.Token.ThrowIfCancellationRequested();
-
-        // Defense-in-depth Workspace Trust gate (fail closed).
-        if (!TryGetBool(parameters, "trusted", out var trusted) || !trusted)
+        // Peek stageId early so any pre-try validation/trust/Busy rejection still frees caller's staged buffer (M3).
+        string? earlyStageId = null;
+        if (parameters.TryGetProperty("stageId", out var rawEarlyStage) && rawEarlyStage.ValueKind == JsonValueKind.String)
         {
-            throw new RunnerRequestException(
-                RunnerErrorCodes.UntrustedWorkspace,
-                "Local .NET SSIS execution is blocked in Restricted (Untrusted) Mode. Trust this workspace folder first.");
+            earlyStageId = rawEarlyStage.GetString()?.Trim();
         }
 
-        var runId = OptionalString(parameters, "runId", 1, 64)?.Trim() ?? Guid.NewGuid().ToString("D");
-        var kind = OptionalString(parameters, "kind", 1, 16) ?? "package";
-        if (kind is not ("package" or "project"))
-            throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Parameter 'kind' must be 'package' or 'project'.");
+        string runId;
+        string kind;
+        string scope;
+        string? stageId;
+        string? packageXmlBase64;
+        string? packageEntryName;
+        string? packagePassword;
+        string targetBand;
+        string? targetExecutableId;
+        IReadOnlyList<string> selectedExecutableIds;
+        IReadOnlyList<DataViewerTapSpec> dataViewers;
+        bool pauseAtStart;
+        bool hasStage;
+        RunnerExecutionSession session;
 
-        var scope = OptionalString(parameters, "scope", 1, 16) ?? "package";
-        if (scope is not ("package" or "container" or "subset"))
-            throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Parameter 'scope' must be 'package', 'container', or 'subset'.");
+        try
+        {
+            EnsureOnlyKeys(
+                parameters,
+                "trusted",
+                "runId",
+                "kind",
+                "scope",
+                "stageId",
+                "packageXmlBase64",
+                "packageEntryName",
+                "packagePassword",
+                "targetBand",
+                "targetExecutableId",
+                "selectedExecutableIds",
+                "pauseAtStart",
+                "dataViewers");
+            context.Token.ThrowIfCancellationRequested();
 
-        var stageId = OptionalString(parameters, "stageId", 1, 64)?.Trim();
-        var packageXmlBase64 = OptionalString(parameters, "packageXmlBase64", 1, MaxInlineBase64Chars);
-        var packageEntryName = OptionalString(parameters, "packageEntryName", 1, MaxIdChars)?.Trim();
-        var packagePassword = OptionalString(parameters, "packagePassword", 0, MaxPasswordChars);
-        var targetBand = OptionalString(parameters, "targetBand", 3, 16) ?? "16.0";
-        if (targetBand is not ("15.0" or "16.0" or "17.0"))
-            throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Parameter 'targetBand' must be 15.0, 16.0, or 17.0.");
+            // Defense-in-depth Workspace Trust gate (fail closed).
+            if (!TryGetBool(parameters, "trusted", out var trusted) || !trusted)
+            {
+                throw new RunnerRequestException(
+                    RunnerErrorCodes.UntrustedWorkspace,
+                    "Local .NET SSIS execution is blocked in Restricted (Untrusted) Mode. Trust this workspace folder first.");
+            }
 
-        var targetExecutableId = OptionalString(parameters, "targetExecutableId", 1, MaxIdChars)?.Trim();
-        var selectedExecutableIds = ParseStringList(parameters, "selectedExecutableIds", MaxSelectedExecutables, MaxIdChars);
-        var dataViewers = ParseDataViewers(parameters);
-        var pauseAtStart = OptionalBool(parameters, "pauseAtStart", defaultValue: false);
+            runId = OptionalString(parameters, "runId", 1, 64)?.Trim() ?? Guid.NewGuid().ToString("D");
+            kind = OptionalString(parameters, "kind", 1, 16) ?? "package";
+            if (kind is not ("package" or "project"))
+                throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Parameter 'kind' must be 'package' or 'project'.");
 
-        if (scope == "container" && string.IsNullOrEmpty(targetExecutableId))
-            throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Single-container execution requires 'targetExecutableId'.");
-        if (scope == "subset" && selectedExecutableIds.Count == 0)
-            throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Partial subset execution requires at least one entry in 'selectedExecutableIds'.");
-        if (kind == "project" && string.IsNullOrEmpty(packageEntryName))
-            throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Project stream execution requires 'packageEntryName'.");
+            scope = OptionalString(parameters, "scope", 1, 16) ?? "package";
+            if (scope is not ("package" or "container" or "subset"))
+                throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Parameter 'scope' must be 'package', 'container', or 'subset'.");
 
-        var hasStage = !string.IsNullOrEmpty(stageId);
-        var hasInline = !string.IsNullOrEmpty(packageXmlBase64);
-        if (hasStage == hasInline)
-            throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Exactly one of 'stageId' or 'packageXmlBase64' must be provided.");
+            stageId = OptionalString(parameters, "stageId", 1, 64)?.Trim();
+            packageXmlBase64 = OptionalString(parameters, "packageXmlBase64", 1, MaxInlineBase64Chars);
+            packageEntryName = OptionalString(parameters, "packageEntryName", 1, MaxIdChars)?.Trim();
+            packagePassword = OptionalString(parameters, "packagePassword", 0, MaxPasswordChars);
+            targetBand = OptionalString(parameters, "targetBand", 3, 16) ?? "16.0";
+            if (targetBand is not ("15.0" or "16.0" or "17.0"))
+                throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Parameter 'targetBand' must be 15.0, 16.0, or 17.0.");
+
+            targetExecutableId = OptionalString(parameters, "targetExecutableId", 1, MaxIdChars)?.Trim();
+            selectedExecutableIds = ParseStringList(parameters, "selectedExecutableIds", MaxSelectedExecutables, MaxIdChars);
+            dataViewers = ParseDataViewers(parameters);
+            pauseAtStart = OptionalBool(parameters, "pauseAtStart", defaultValue: false);
+
+            if (scope == "container" && string.IsNullOrEmpty(targetExecutableId))
+                throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Single-container execution requires 'targetExecutableId'.");
+            if (scope == "subset" && selectedExecutableIds.Count == 0)
+                throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Partial subset execution requires at least one entry in 'selectedExecutableIds'.");
+            if (kind == "project" && string.IsNullOrEmpty(packageEntryName))
+                throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Project stream execution requires 'packageEntryName'.");
+
+            hasStage = !string.IsNullOrEmpty(stageId);
+            var hasInline = !string.IsNullOrEmpty(packageXmlBase64);
+            if (hasStage == hasInline)
+                throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Exactly one of 'stageId' or 'packageXmlBase64' must be provided.");
+
+            session = _executions.Register(runId, context.Token);
+        }
+        catch
+        {
+            if (!string.IsNullOrEmpty(earlyStageId)) _stageStore.Abort(earlyStageId);
+            throw;
+        }
 
         var sw = Stopwatch.StartNew();
         var hostPid = Environment.ProcessId;
-        var session = _executions.Register(runId, context.Token);
         byte[]? ownedBytes = null;
         IReadOnlyList<string> skippedIds = [];
         var secrets = string.IsNullOrEmpty(packagePassword) ? Array.Empty<string>() : [packagePassword!];
@@ -303,7 +334,7 @@ public sealed class RpcModeHandler : IDisposable
         try
         {
             ownedBytes = hasStage
-                ? _stageStore.CopyCommittedBytes(stageId!, MaxStagePayloadBytes)
+                ? _stageStore.TakeCommittedBytes(stageId!, MaxStagePayloadBytes)
                 : DecodeBoundedBase64(packageXmlBase64!, MaxInlineXmlBytes, "packageXmlBase64", requireNonEmpty: true);
 
             DtsxPackage packageToRun;
@@ -319,22 +350,24 @@ public sealed class RpcModeHandler : IDisposable
 
                 RunnerSubsetMutator.ValidatePackageEncryptionFailClosed(packageXml, packagePassword);
 
-                var effectiveXml = packageXml;
+                // Decrypt BEFORE subset/container mutation so ProtectionLevel=3 (EncryptAllWithPassword)
+                // root <EncryptedData> is unwrapped into <DTS:Executable> first (H2).
+                var decryptedXml = DecryptPackageXmlIfNeeded(packageXml, packagePassword);
+                var effectiveXml = decryptedXml;
                 if (scope == "container")
                 {
-                    var mutated = RunnerSubsetMutator.MutateForSubset(packageXml, [targetExecutableId!]);
+                    var mutated = RunnerSubsetMutator.MutateForSubset(decryptedXml, [targetExecutableId!]);
                     effectiveXml = mutated.EffectiveXml;
                     skippedIds = mutated.SkippedExecutableIds;
                 }
                 else if (scope == "subset")
                 {
-                    var mutated = RunnerSubsetMutator.MutateForSubset(packageXml, selectedExecutableIds);
+                    var mutated = RunnerSubsetMutator.MutateForSubset(decryptedXml, selectedExecutableIds);
                     effectiveXml = mutated.EffectiveXml;
                     skippedIds = mutated.SkippedExecutableIds;
                 }
 
-                var decryptedXml = DecryptPackageXmlIfNeeded(effectiveXml, packagePassword);
-                packageToRun = DtsxSerializer.Parse(decryptedXml);
+                packageToRun = DtsxSerializer.Parse(effectiveXml);
             }
             else
             {
@@ -566,45 +599,66 @@ public sealed class RpcModeHandler : IDisposable
 
     private Task<object> HandleExecValidateAsync(JsonElement parameters, RpcRequestContext context)
     {
-        EnsureOnlyKeys(
-            parameters,
-            "trusted",
-            "kind",
-            "stageId",
-            "packageXmlBase64",
-            "packageEntryName",
-            "packagePassword",
-            "targetBand",
-            "timeoutSeconds");
-        context.Token.ThrowIfCancellationRequested();
-
-        if (!TryGetBool(parameters, "trusted", out var trusted) || !trusted)
+        string? earlyStageId = null;
+        if (parameters.TryGetProperty("stageId", out var rawEarlyStage) && rawEarlyStage.ValueKind == JsonValueKind.String)
         {
-            throw new RunnerRequestException(
-                RunnerErrorCodes.UntrustedWorkspace,
-                "Local .NET SSIS validation is blocked in Restricted (Untrusted) Mode. Trust this workspace folder first.");
+            earlyStageId = rawEarlyStage.GetString()?.Trim();
         }
 
-        var kind = OptionalString(parameters, "kind", 1, 16) ?? "package";
-        if (kind is not ("package" or "project"))
-            throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Parameter 'kind' must be 'package' or 'project'.");
+        string kind;
+        string? stageId;
+        string? packageXmlBase64;
+        string? packageEntryName;
+        string? packagePassword;
+        bool hasStage;
 
-        var stageId = OptionalString(parameters, "stageId", 1, 64)?.Trim();
-        var packageXmlBase64 = OptionalString(parameters, "packageXmlBase64", 1, MaxInlineBase64Chars);
-        var packageEntryName = OptionalString(parameters, "packageEntryName", 1, MaxIdChars)?.Trim();
-        var packagePassword = OptionalString(parameters, "packagePassword", 0, MaxPasswordChars);
-        var targetBand = OptionalString(parameters, "targetBand", 3, 16);
-        if (targetBand is not null && targetBand is not ("15.0" or "16.0" or "17.0"))
-            throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Parameter 'targetBand' must be 15.0, 16.0, or 17.0.");
-        _ = OptionalInt64(parameters, "timeoutSeconds", 1, 300);
+        try
+        {
+            EnsureOnlyKeys(
+                parameters,
+                "trusted",
+                "kind",
+                "stageId",
+                "packageXmlBase64",
+                "packageEntryName",
+                "packagePassword",
+                "targetBand",
+                "timeoutSeconds");
+            context.Token.ThrowIfCancellationRequested();
 
-        if (kind == "project" && string.IsNullOrEmpty(packageEntryName))
-            throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Project validation requires 'packageEntryName'.");
+            if (!TryGetBool(parameters, "trusted", out var trusted) || !trusted)
+            {
+                throw new RunnerRequestException(
+                    RunnerErrorCodes.UntrustedWorkspace,
+                    "Local .NET SSIS validation is blocked in Restricted (Untrusted) Mode. Trust this workspace folder first.");
+            }
 
-        var hasStage = !string.IsNullOrEmpty(stageId);
-        var hasInline = !string.IsNullOrEmpty(packageXmlBase64);
-        if (hasStage == hasInline)
-            throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Exactly one of 'stageId' or 'packageXmlBase64' must be provided.");
+            kind = OptionalString(parameters, "kind", 1, 16) ?? "package";
+            if (kind is not ("package" or "project"))
+                throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Parameter 'kind' must be 'package' or 'project'.");
+
+            stageId = OptionalString(parameters, "stageId", 1, 64)?.Trim();
+            packageXmlBase64 = OptionalString(parameters, "packageXmlBase64", 1, MaxInlineBase64Chars);
+            packageEntryName = OptionalString(parameters, "packageEntryName", 1, MaxIdChars)?.Trim();
+            packagePassword = OptionalString(parameters, "packagePassword", 0, MaxPasswordChars);
+            var targetBand = OptionalString(parameters, "targetBand", 3, 16);
+            if (targetBand is not null && targetBand is not ("15.0" or "16.0" or "17.0"))
+                throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Parameter 'targetBand' must be 15.0, 16.0, or 17.0.");
+            _ = OptionalInt64(parameters, "timeoutSeconds", 1, 300);
+
+            if (kind == "project" && string.IsNullOrEmpty(packageEntryName))
+                throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Project validation requires 'packageEntryName'.");
+
+            hasStage = !string.IsNullOrEmpty(stageId);
+            var hasInline = !string.IsNullOrEmpty(packageXmlBase64);
+            if (hasStage == hasInline)
+                throw new RunnerRequestException(RunnerErrorCodes.InvalidParams, "Exactly one of 'stageId' or 'packageXmlBase64' must be provided.");
+        }
+        catch
+        {
+            if (!string.IsNullOrEmpty(earlyStageId)) _stageStore.Abort(earlyStageId);
+            throw;
+        }
 
         var sw = Stopwatch.StartNew();
         var secrets = string.IsNullOrEmpty(packagePassword) ? Array.Empty<string>() : [packagePassword!];
@@ -613,7 +667,7 @@ public sealed class RpcModeHandler : IDisposable
         try
         {
             ownedBytes = hasStage
-                ? _stageStore.CopyCommittedBytes(stageId!, MaxStagePayloadBytes)
+                ? _stageStore.TakeCommittedBytes(stageId!, MaxStagePayloadBytes)
                 : DecodeBoundedBase64(packageXmlBase64!, MaxInlineXmlBytes, "packageXmlBase64", requireNonEmpty: true);
 
             DtsxPackage pkg;
@@ -733,6 +787,21 @@ public sealed class RpcModeHandler : IDisposable
                 ["diagnostics"] = diagnostics,
                 ["message"] = summaryMessage,
             });
+        }
+        catch (RunnerRequestException)
+        {
+            throw;
+        }
+        catch (SsisCoreException ex)
+        {
+            var mappedCode = ex.Code switch
+            {
+                SsisCryptoErrorCodes.UnsupportedProtectionLevel => RunnerErrorCodes.UnsupportedProtectionLevel,
+                SsisCryptoErrorCodes.InvalidPassword => RunnerErrorCodes.InvalidPassword,
+                SsisCryptoErrorCodes.InvalidEncryptedPayload => RunnerErrorCodes.InvalidParams,
+                _ => string.IsNullOrWhiteSpace(ex.Code) ? RunnerErrorCodes.InvalidParams : ex.Code,
+            };
+            throw new RunnerRequestException(mappedCode, RunnerSecretScrubber.Scrub(ex.Message, secrets), ex);
         }
         finally
         {

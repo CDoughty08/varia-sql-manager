@@ -188,10 +188,15 @@ public sealed class RunnerProtocolHost
         string method;
         int start, length;
         try { (method, start, length) = ParseEnvelope(body); }
-        catch (ProtocolException error) { return Fatal("PROTOCOL_ERROR", "Invalid request envelope (" + error.Code + ").", ExitProtocolError, "envelope " + error.Code); }
+        catch (ProtocolException error)
+        {
+            RunnerSecureBuffer.Zero(body);
+            return Fatal("PROTOCOL_ERROR", "Invalid request envelope (" + error.Code + ").", ExitProtocolError, "envelope " + error.Code);
+        }
 
         if (header.Id == 0 || _inFlight.ContainsKey(header.Id))
         {
+            RunnerSecureBuffer.Zero(body);
             return Fatal("PROTOCOL_ERROR", "Invalid request id.", ExitProtocolError, "request id");
         }
         if (start < 0)
@@ -266,9 +271,11 @@ public sealed class RunnerProtocolHost
         var maxBytes = droppable ? ProtocolLimits.EventBody : ProtocolLimits.EssentialEventBody;
         if (sensitive)
         {
-            // Dedicated non-pooled buffers zeroed immediately in finally so Data Viewer rows never linger in thread-static scratch.
-            var jsonBuf = new ArrayBufferWriter<byte>(4096);
-            var msgBuf = new ArrayBufferWriter<byte>(4096);
+            // Dedicated non-pooled buffers pre-sized to the frame ceiling (<= 256 KiB) so Data Viewer rows
+            // never trigger ArrayBufferWriter regrowth leaks or linger in thread-static scratch (M1).
+            var initialCap = Math.Min(maxBytes, ProtocolLimits.EventBody);
+            var jsonBuf = new ArrayBufferWriter<byte>(initialCap);
+            var msgBuf = new ArrayBufferWriter<byte>(initialCap);
             try
             {
                 using (var writer = new Utf8JsonWriter(jsonBuf))
@@ -322,10 +329,10 @@ public sealed class RunnerProtocolHost
 
     private byte[] MapFailure(InFlightRequest req, Exception error) => error switch
     {
-        RunnerRequestException rex => EncodeError(rex.Code, rex.Message),
+        RunnerRequestException rex => EncodeError(rex.Code, RunnerSecretScrubber.Scrub(rex.Message)),
         OperationCanceledException when req.Expired => EncodeError(RunnerErrorCodes.Timeout, "The SSIS runner request timed out."),
         OperationCanceledException => EncodeError(RunnerErrorCodes.Cancelled, "The SSIS runner request was cancelled."),
-        _ => EncodeError(RunnerErrorCodes.BackendError, string.IsNullOrWhiteSpace(error.Message) ? "The SSIS runner request failed." : error.Message),
+        _ => EncodeError(RunnerErrorCodes.BackendError, string.IsNullOrWhiteSpace(error.Message) ? "The SSIS runner request failed." : RunnerSecretScrubber.Scrub(error.Message)),
     };
 
     private void Respond(uint requestId, byte[] preFramedResponse)

@@ -13,6 +13,7 @@ public sealed class RunnerEventBatcher : ISsisExecutionTelemetrySink, IDisposabl
     public const int DefaultMaxQueueItems = 512;
     public const int DefaultMaxBatchLogs = 32;
     public const int DefaultFlushIntervalMs = 50;
+    public const int MaxUpdatesPerEvent = 512;
     public const int MaxSourceChars = 260;
     public const int MaxMessageChars = 2048;
 
@@ -22,6 +23,7 @@ public sealed class RunnerEventBatcher : ISsisExecutionTelemetrySink, IDisposabl
     private readonly int _maxQueueItems;
     private readonly int _maxBatchLogs;
     private readonly object _gate = new();
+    private readonly object _emitGate = new();
     private readonly Queue<ExecutionEventEntry> _logQueue = new();
     private readonly Dictionary<string, ExecutionNodeStateUpdate> _pendingStatuses = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, PathRowCountItem> _pendingRowCounts = new(StringComparer.OrdinalIgnoreCase);
@@ -158,11 +160,25 @@ public sealed class RunnerEventBatcher : ISsisExecutionTelemetrySink, IDisposabl
 
     public void OnDataViewerEvent(DataViewerEventEnvelope envelope)
     {
-        if (Volatile.Read(ref _disposed)) return;
-        _emit(envelope.Payload, envelope.Droppable, envelope.Sensitive);
+        lock (_emitGate)
+        {
+            lock (_gate)
+            {
+                if (_disposed) return;
+            }
+            _emit(envelope.Payload, envelope.Droppable, envelope.Sensitive);
+        }
     }
 
     public void Flush(bool essential)
+    {
+        lock (_emitGate)
+        {
+            FlushUnderEmitGate(essential, allowWhenFinalizing: false);
+        }
+    }
+
+    private bool FlushUnderEmitGate(bool essential, bool allowWhenFinalizing)
     {
         List<ExecutionNodeStateUpdate>? statuses = null;
         List<PathRowCountItem>? rowCounts = null;
@@ -171,6 +187,7 @@ public sealed class RunnerEventBatcher : ISsisExecutionTelemetrySink, IDisposabl
 
         lock (_gate)
         {
+            if (_disposed && !allowWhenFinalizing) return false;
             if (_pendingStatuses.Count > 0)
             {
                 statuses = [.. _pendingStatuses.Values];
@@ -191,56 +208,66 @@ public sealed class RunnerEventBatcher : ISsisExecutionTelemetrySink, IDisposabl
                 }
             }
             currentDropped = _droppedCount;
-            if (statuses is null && rowCounts is null && logs is null) return;
+            if (statuses is null && rowCounts is null && logs is null) return false;
         }
 
         if (statuses is { Count: > 0 })
         {
-            var list = new List<object?>(statuses.Count);
-            foreach (var st in statuses)
+            for (var offset = 0; offset < statuses.Count; offset += MaxUpdatesPerEvent)
             {
-                var entry = new Dictionary<string, object?>(StringComparer.Ordinal)
+                var count = Math.Min(MaxUpdatesPerEvent, statuses.Count - offset);
+                var list = new List<object?>(count);
+                for (var i = 0; i < count; i++)
                 {
-                    ["status"] = st.Status,
-                };
-                if (!string.IsNullOrEmpty(st.ExecutableId)) entry["executableId"] = st.ExecutableId;
-                if (!string.IsNullOrEmpty(st.RefId)) entry["refId"] = st.RefId;
-                if (!string.IsNullOrEmpty(st.Name)) entry["name"] = st.Name;
-                if (st.DurationMs.HasValue) entry["durationMs"] = st.DurationMs.Value;
-                if (st.StartedAtMs.HasValue) entry["startedAtMs"] = st.StartedAtMs.Value;
-                if (st.EndedAtMs.HasValue) entry["endedAtMs"] = st.EndedAtMs.Value;
-                list.Add(entry);
+                    var st = statuses[offset + i];
+                    var entry = new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["status"] = st.Status,
+                    };
+                    if (!string.IsNullOrEmpty(st.ExecutableId)) entry["executableId"] = st.ExecutableId;
+                    if (!string.IsNullOrEmpty(st.RefId)) entry["refId"] = st.RefId;
+                    if (!string.IsNullOrEmpty(st.Name)) entry["name"] = st.Name;
+                    if (st.DurationMs.HasValue) entry["durationMs"] = st.DurationMs.Value;
+                    if (st.StartedAtMs.HasValue) entry["startedAtMs"] = st.StartedAtMs.Value;
+                    if (st.EndedAtMs.HasValue) entry["endedAtMs"] = st.EndedAtMs.Value;
+                    list.Add(entry);
+                }
+                _emit(new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["type"] = "execution.nodeStatus",
+                    ["runId"] = _runId,
+                    ["updates"] = list,
+                }, false, false);
             }
-            _emit(new Dictionary<string, object?>(StringComparer.Ordinal)
-            {
-                ["type"] = "execution.nodeStatus",
-                ["runId"] = _runId,
-                ["updates"] = list,
-            }, false, false);
         }
 
         if (rowCounts is { Count: > 0 })
         {
-            var list = new List<object?>(rowCounts.Count);
-            foreach (var rc in rowCounts)
+            for (var offset = 0; offset < rowCounts.Count; offset += MaxUpdatesPerEvent)
             {
-                var entry = new Dictionary<string, object?>(StringComparer.Ordinal)
+                var count = Math.Min(MaxUpdatesPerEvent, rowCounts.Count - offset);
+                var list = new List<object?>(count);
+                for (var i = 0; i < count; i++)
                 {
-                    ["rows"] = rc.Rows,
-                    ["active"] = rc.Active,
-                };
-                if (!string.IsNullOrEmpty(rc.PathId)) entry["pathId"] = rc.PathId;
-                if (!string.IsNullOrEmpty(rc.PathName)) entry["pathName"] = rc.PathName;
-                if (!string.IsNullOrEmpty(rc.SourceName)) entry["sourceName"] = rc.SourceName;
-                if (!string.IsNullOrEmpty(rc.DestName)) entry["destName"] = rc.DestName;
-                list.Add(entry);
+                    var rc = rowCounts[offset + i];
+                    var entry = new Dictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["rows"] = rc.Rows,
+                        ["active"] = rc.Active,
+                    };
+                    if (!string.IsNullOrEmpty(rc.PathId)) entry["pathId"] = rc.PathId;
+                    if (!string.IsNullOrEmpty(rc.PathName)) entry["pathName"] = rc.PathName;
+                    if (!string.IsNullOrEmpty(rc.SourceName)) entry["sourceName"] = rc.SourceName;
+                    if (!string.IsNullOrEmpty(rc.DestName)) entry["destName"] = rc.DestName;
+                    list.Add(entry);
+                }
+                _emit(new Dictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["type"] = "execution.rowCounts",
+                    ["runId"] = _runId,
+                    ["updates"] = list,
+                }, !essential, false);
             }
-            _emit(new Dictionary<string, object?>(StringComparer.Ordinal)
-            {
-                ["type"] = "execution.rowCounts",
-                ["runId"] = _runId,
-                ["updates"] = list,
-            }, !essential, false);
         }
 
         if (logs is { Count: > 0 })
@@ -269,28 +296,36 @@ public sealed class RunnerEventBatcher : ISsisExecutionTelemetrySink, IDisposabl
             if (currentDropped > 0) payload["droppedCount"] = currentDropped;
             _emit(payload, !essential, false);
         }
+
+        return true;
     }
 
     public void FlushFinal()
     {
-        for (var i = 0; i < 64; i++)
+        try { _timer?.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
+        lock (_emitGate)
         {
-            bool hasMore;
             lock (_gate)
             {
-                hasMore = _pendingStatuses.Count > 0 || _pendingRowCounts.Count > 0 || _logQueue.Count > 0;
+                if (_disposed) return;
+                _disposed = true;
             }
-            if (!hasMore) break;
-            Flush(essential: true);
+            for (var i = 0; i < 64; i++)
+            {
+                if (!FlushUnderEmitGate(essential: true, allowWhenFinalizing: true)) break;
+            }
         }
     }
 
     public void Dispose()
     {
-        lock (_gate)
+        try { _timer?.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
+        lock (_emitGate)
         {
-            if (_disposed) return;
-            _disposed = true;
+            lock (_gate)
+            {
+                _disposed = true;
+            }
         }
         try { _timer?.Dispose(); } catch { }
     }

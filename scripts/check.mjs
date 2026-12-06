@@ -60,7 +60,7 @@ export const steps = {
  * outcome, so one failure hides nothing) or `{ gate, then }` (`then` only if `gate` passed: nothing runs on a failed build).
  */
 export function plan({ cpus, build = false, skip = [], platform = process.platform }) {
-  if (build) return { all: [{ chain: ['Release backend', 'Release SSIS runner'] }, 'Release script lang host', 'Release SSIS SDK', 'electron-vite build', 'Prepare Electron', ...(platform === 'win32' ? ['Release SSIS host'] : [])] }
+  if (build) return { all: [{ chain: ['Release backend', 'Release SSIS SDK', 'Release SSIS runner'] }, 'Release script lang host', 'electron-vite build', 'Prepare Electron', ...(platform === 'win32' ? ['Release SSIS host'] : [])] }
   const wide = cpus >= 8
   const typecheck = skip.includes('typecheck') ? [] : ['Type check']
   const viteBuild = skip.includes('build') ? [] : ['electron-vite build']

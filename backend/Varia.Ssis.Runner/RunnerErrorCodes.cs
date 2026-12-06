@@ -17,6 +17,7 @@ public static class RunnerErrorCodes
     public const string UntrustedWorkspace = "SSIS_UNTRUSTED_WORKSPACE";
     public const string UnsupportedProtectionLevel = "SSIS_UNSUPPORTED_PROTECTION_LEVEL";
     public const string PasswordRequired = "SSIS_PASSWORD_REQUIRED";
+    public const string InvalidPassword = "SSIS_INVALID_PASSWORD";
 }
 
 public sealed class RunnerRequestException : Exception
