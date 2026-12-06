@@ -610,7 +610,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
   if (stagedShortcuts) pendingParts.push(`${stagedShortcuts} ${stagedShortcuts === 1 ? 'shortcut' : 'shortcuts'}`)
   const pendingSummary = pendingParts.length ? `${pendingParts.join(', ')} pending` : appliedNotice ? 'Changes applied' : ''
 
-  return <DialogWindow kind="options" onClose={finishClose} raise={request}><form ref={setForm} className="connection-modal options-dialog" data-options-dialog role="dialog" aria-modal="true" aria-labelledby="options-title" noValidate tabIndex={-1}
+  return <DialogWindow kind="options" onClose={requestClose} raise={request}><form ref={setForm} className="connection-modal options-dialog" data-options-dialog role="dialog" aria-modal="true" aria-labelledby="options-title" noValidate tabIndex={-1}
     onSubmit={event => { event.preventDefault(); void commit(false) }} onKeyDown={keyDown}>
     <DialogHeading id="options-title" title="Options" closeLabel="Close options" disabled={saving} onClose={requestClose} />
     <ResizableSplit
@@ -632,7 +632,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
           <div className="options-search-box">
             <Icon name="search" />
             <input ref={search} type="search" className="ui-field options-search" data-options-search placeholder={platform === 'darwin' ? 'Search Options (⌘E)' : 'Search Options (Ctrl+E)'} aria-label="Search Options"
-              maxLength={256} value={query} autoFocus onChange={event => changeQuery(event.target.value)} />
+              maxLength={256} value={query} autoFocus={!confirmClose} onChange={event => changeQuery(event.target.value)} />
             {query && <button type="button" className="ui-button icon-button options-search-clear" aria-label="Clear search" title="Clear search" onClick={() => { changeQuery(''); search.current?.focus() }}><Icon name="close" /></button>}
           </div>
           <div className="options-nav-filters">

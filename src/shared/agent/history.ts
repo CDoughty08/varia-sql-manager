@@ -82,14 +82,44 @@ export const historyActiveFilters = (filters: HistoryFilters): number =>
 
 // --- One row's whole message ------------------------------------------------------------------------------------------
 
-/** agent.historyMessage: one history row's whole message (the grids cut them at gridMessageChars), by its job and instance_id. */
-export interface AgentHistoryMessageRequest { readonly connectionId: string; readonly requestId: string; readonly jobId: string; readonly instanceId: number }
+/** Whether a grid cell's message was truncated at `agentLimits.gridMessageChars` and needs `agent.historyMessage`. */
+export const isHistoryMessageCut = (message: string): boolean => message.length >= agentLimits.gridMessageChars && message.endsWith('…')
+
+/** Whether an msdb `run_date` integer (`yyyymmdd`) is a valid calendar date in msdb's range (1990-01-01 to 9999-12-31). */
+export function isValidHistoryRunDate(value: number): boolean {
+  if (!Number.isInteger(value) || value < 19900101 || value > 99991231) return false
+  const year = Math.floor(value / 10000), month = Math.floor(value / 100) % 100, day = value % 100
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false
+  const date = new Date(Date.UTC(year, month - 1, day))
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+}
+
+/** Extracts an msdb `yyyymmdd` run_date from a formatted `yyyy-mm-dd…` timestamp cell, or undefined when absent or invalid. */
+export function parseHistoryRunDate(text: string): number | undefined {
+  const match = /^([0-9]{4})-([0-9]{2})-([0-9]{2})(?:[ T]|$)/.exec(text)
+  if (!match) return undefined
+  const value = Number(match[1]) * 10000 + Number(match[2]) * 100 + Number(match[3])
+  return isValidHistoryRunDate(value) ? value : undefined
+}
+
+/** agent.historyMessage: one history row's whole message (the grids cut them at gridMessageChars), by its job and instance_id,
+ *  with optional stepId and runDate (`yyyymmdd`) to narrow the non-sysadmin `sp_help_jobhistory` fallback. */
+export interface AgentHistoryMessageRequest {
+  readonly connectionId: string
+  readonly requestId: string
+  readonly jobId: string
+  readonly instanceId: number
+  readonly stepId?: number
+  readonly runDate?: number
+}
 export interface AgentHistoryMessageResult {
   readonly message?: string; readonly elapsedMs: number
   readonly error?: { readonly code: ActionErrorCode; readonly message: string; readonly retryable: boolean }
 }
 export const agentHistoryMessageSchema = z.object({
-  connectionId: z.uuid(), requestId: z.uuid(), jobId: z.guid(), instanceId: z.number().int().min(1).max(2_147_483_647)
+  connectionId: z.uuid(), requestId: z.uuid(), jobId: z.guid(), instanceId: z.number().int().min(1).max(2_147_483_647),
+  stepId: z.number().int().min(0).max(2_147_483_647).optional(),
+  runDate: z.number().int().min(19900101).max(99991231).refine(isValidHistoryRunDate, 'Invalid runDate.').optional()
 }).strict() satisfies z.ZodType<AgentHistoryMessageRequest>
 /** msdb's message column is nvarchar(4000). */
 export const historyMessageChars = 4000

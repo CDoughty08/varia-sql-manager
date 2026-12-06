@@ -91,6 +91,8 @@ internal sealed class ResultCombiner : IResultCombiner
                 return new CombineOutput(null, warnings);
             }
 
+            DisambiguateLabels(inMemory);
+
             var plan = AlignColumns(inMemory, warnings);
             int? statementSlot = inMemory[0].Set.StatementSlot;
             for (var s = 1; s < inMemory.Count; s++)
@@ -267,6 +269,72 @@ internal sealed class ResultCombiner : IResultCombiner
         !string.IsNullOrWhiteSpace(src.TargetLabel) ? src.TargetLabel
         : !string.IsNullOrWhiteSpace(src.TargetKey) ? src.TargetKey
         : "server";
+
+    /// <summary>Defensive collision disambiguator for direct results.combine calls whose source buffers still share
+    /// the same SourceLabel: keeps unique labels and first occurrences intact, appending " (#2)", " (#3)", ... within
+    /// the 128-character _server column limit while avoiding collisions with any already-used label.</summary>
+    private static void DisambiguateLabels(List<(ResultSetBuffer Set, StoredPage[] Pages, string Label)> inMemory)
+    {
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var item in inMemory)
+        {
+            counts.TryGetValue(item.Label, out var c);
+            counts[item.Label] = c + 1;
+        }
+        var hasCollision = false;
+        foreach (var c in counts.Values)
+        {
+            if (c > 1) { hasCollision = true; break; }
+        }
+        if (!hasCollision) return;
+
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        var keptFirst = new HashSet<string>(StringComparer.Ordinal);
+        var assigned = new string?[inMemory.Count];
+        for (var i = 0; i < inMemory.Count; i++)
+        {
+            var label = inMemory[i].Label;
+            if (counts[label] == 1 || keptFirst.Add(label))
+            {
+                assigned[i] = label;
+                used.Add(label);
+            }
+        }
+
+        var nextIndex = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var i = 0; i < inMemory.Count; i++)
+        {
+            if (assigned[i] is not null) continue;
+            var baseLabel = inMemory[i].Label;
+            var n = nextIndex.TryGetValue(baseLabel, out var prev) ? prev : 2;
+            string candidate;
+            do
+            {
+                var suffix = $" (#{n.ToString(CultureInfo.InvariantCulture)})";
+                candidate = FitLabelWithSuffix(baseLabel, suffix, 128);
+                n++;
+            }
+            while (!used.Add(candidate));
+            nextIndex[baseLabel] = n;
+            assigned[i] = candidate;
+        }
+
+        for (var i = 0; i < inMemory.Count; i++)
+        {
+            if (assigned[i] is { } updated && updated != inMemory[i].Label)
+                inMemory[i] = (inMemory[i].Set, inMemory[i].Pages, updated);
+        }
+    }
+
+    private static string FitLabelWithSuffix(string baseLabel, string suffix, int maxChars)
+    {
+        if (baseLabel.Length + suffix.Length <= maxChars) return baseLabel + suffix;
+        var take = maxChars - suffix.Length;
+        if (take <= 0) return suffix.Length <= maxChars ? suffix : suffix[..maxChars];
+        if (take > 0 && char.IsHighSurrogate(baseLabel[take - 1])) take--;
+        var trimmed = baseLabel[..take].TrimEnd();
+        return trimmed.Length > 0 ? trimmed + suffix : suffix.TrimStart();
+    }
 
     private static void MeasureCopied(
         PageBuilder builder,

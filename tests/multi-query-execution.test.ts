@@ -8,6 +8,7 @@ import { BigQueryCostService, costOptOut } from '../src/renderer/src/services/bi
 import { CostPromptService } from '../src/renderer/src/services/bigquery-cost-prompt'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
 import {
+  disambiguateMultiTargetLabels,
   executeMultiTab,
   isBigQueryEmulatorConnection,
   MultiExecutePromptService,
@@ -1706,5 +1707,108 @@ describe('executeMultiTab: pre-dispatch revalidation and queued cost prompt moot
     expect(costService.incompleteWarnings.has(singleBqTab.id, singleSig)).toBe(false)
     costPrompts.dispose()
     multiExecutePrompts.dispose()
+  })
+})
+
+describe('Multi-target label disambiguation and default transaction timeout forwarding', () => {
+  it('leaves non-colliding labels untouched and disambiguates colliding labels by database, login, and (#N) within 128 chars', () => {
+    expect(disambiguateMultiTargetLabels([
+      { baseLabel: 'sql-01', qualifier: 'Sales', login: 'alice' },
+      { baseLabel: 'sql-02', qualifier: 'Sales', login: 'alice' }
+    ])).toEqual(['sql-01', 'sql-02'])
+
+    expect(disambiguateMultiTargetLabels([
+      { baseLabel: 'sql-01', qualifier: 'Sales', login: 'alice' },
+      { baseLabel: 'sql-01', qualifier: 'Reporting', login: 'alice' }
+    ])).toEqual(['sql-01 (Sales)', 'sql-01 (Reporting)'])
+
+    expect(disambiguateMultiTargetLabels([
+      { baseLabel: 'sql-01', qualifier: 'Sales', login: 'alice' },
+      { baseLabel: 'sql-01', qualifier: 'Sales', login: 'bob' }
+    ])).toEqual(['sql-01 (alice)', 'sql-01 (bob)'])
+
+    expect(disambiguateMultiTargetLabels([
+      { baseLabel: 'sql-01', qualifier: 'Sales', login: 'alice' },
+      { baseLabel: 'sql-01', qualifier: 'Sales', login: 'bob' },
+      { baseLabel: 'sql-01', qualifier: 'Reporting', login: 'alice' }
+    ])).toEqual(['sql-01 (Sales, alice)', 'sql-01 (Sales, bob)', 'sql-01 (Reporting)'])
+
+    expect(disambiguateMultiTargetLabels([
+      { baseLabel: 'sql-01', qualifier: 'Sales' },
+      { baseLabel: 'sql-01', qualifier: 'Sales' },
+      { baseLabel: 'sql-01 (#2)', qualifier: 'Sales' }
+    ])).toEqual(['sql-01', 'sql-01 (#3)', 'sql-01 (#2)'])
+
+    const longServer = 'S'.repeat(126)
+    const longLabels = disambiguateMultiTargetLabels([
+      { baseLabel: longServer, qualifier: 'DatabaseAlpha' },
+      { baseLabel: longServer, qualifier: 'DatabaseBeta' }
+    ])
+    expect(longLabels[0]).not.toBe(longLabels[1])
+    expect(longLabels[0]!.length).toBeLessThanOrEqual(128)
+    expect(longLabels[1]!.length).toBeLessThanOrEqual(128)
+  })
+
+  it('disambiguates colliding target labels in executeMultiTab across dialog items and dispatched query targets', async () => {
+    const s1 = sqlConnection(1, { server: 'shared-sql', database: 'Sales', login: 'alice' })
+    const s2 = sqlConnection(2, { server: 'shared-sql', database: 'Reporting', login: 'alice' })
+    const s3 = sqlConnection(3, { server: 'shared-sql', database: 'Sales', login: 'bob' })
+    const h = createHarness({
+      connections: [s1, s2, s3],
+      dialogChoice: { mode: 'fireAndForget', sequential: false, preflightDryRun: false, stopOnError: false, autoCombine: true }
+    })
+    const doc = h.docs.documents.openMultiQuery({
+      mode: 'same',
+      provider: 'sqlserver',
+      sql: 'SELECT 1;',
+      targets: [
+        { targetId: s1.targetId, connectionId: s1.id, database: 'Sales', enabled: true, provider: 'sqlserver' },
+        { targetId: s2.targetId, connectionId: s2.id, database: 'Reporting', enabled: true, provider: 'sqlserver' },
+        { targetId: s3.targetId, connectionId: s3.id, database: 'Sales', enabled: true, provider: 'sqlserver' }
+      ]
+    })
+
+    const outcome = await executeMultiTab(doc.id, h.deps)
+    expect(outcome).toEqual({ status: 'executed', mode: 'fireAndForget', targetCount: 3 })
+    expect(h.dialogRequests[0]!.targets.map(t => t.label)).toEqual([
+      'shared-sql (Sales, alice)',
+      'shared-sql (Reporting)',
+      'shared-sql (Sales, bob)'
+    ])
+    expect(h.executeMultiCalls[0]!.request.targets?.map(t => t.label)).toEqual([
+      'shared-sql (Sales, alice)',
+      'shared-sql (Reporting)',
+      'shared-sql (Sales, bob)'
+    ])
+  })
+
+  it('forwards effective executionTimeoutSeconds to MultiExecuteDialogRequest', async () => {
+    const s1 = sqlConnection(1)
+    const s2 = sqlConnection(2)
+    const h0 = createHarness({ connections: [s1, s2], settings: { 'queryExecution.executionTimeout': 0 } })
+    const doc0 = h0.docs.documents.openMultiQuery({
+      mode: 'same',
+      provider: 'sqlserver',
+      sql: 'UPDATE dbo.T SET x = 1;',
+      targets: [
+        { targetId: s1.targetId, connectionId: s1.id, database: 'Sales', enabled: true, provider: 'sqlserver' },
+        { targetId: s2.targetId, connectionId: s2.id, database: 'Sales', enabled: true, provider: 'sqlserver' }
+      ]
+    })
+    await executeMultiTab(doc0.id, h0.deps)
+    expect(h0.dialogRequests[0]!.executionTimeoutSeconds).toBe(0)
+
+    const h600 = createHarness({ connections: [s1, s2], settings: { 'queryExecution.executionTimeout': 600 } })
+    const doc600 = h600.docs.documents.openMultiQuery({
+      mode: 'same',
+      provider: 'sqlserver',
+      sql: 'UPDATE dbo.T SET x = 1;',
+      targets: [
+        { targetId: s1.targetId, connectionId: s1.id, database: 'Sales', enabled: true, provider: 'sqlserver' },
+        { targetId: s2.targetId, connectionId: s2.id, database: 'Sales', enabled: true, provider: 'sqlserver' }
+      ]
+    })
+    await executeMultiTab(doc600.id, h600.deps)
+    expect(h600.dialogRequests[0]!.executionTimeoutSeconds).toBe(600)
   })
 })

@@ -126,6 +126,13 @@ internal sealed partial class ActionService
                     var done = Done();
                     failure = done.Count == 0 ? value : value with { Message = ScriptingErrors.Clip(value.Message + " Completed before the failure: " + string.Join(", ", done) + ".", ActionErrors.MaxMessage) };
                 }
+                catch (Exception)
+                {
+                    var value = Error("BACKEND_ERROR", "The step \"" + step.Title + "\" failed unexpectedly.");
+                    Add("failed", step, value.Message);
+                    var done = Done();
+                    failure = done.Count == 0 ? value : value with { Message = ScriptingErrors.Clip(value.Message + " Completed before the failure: " + string.Join(", ", done) + ".", ActionErrors.MaxMessage) };
+                }
             }
         }
         finally
@@ -188,6 +195,11 @@ internal sealed partial class ActionService
             {
                 Add("failed", step, "The connection was lost, so this step could not run.");
                 outcomes.Add("\"" + step.Title + "\" could not run");
+            }
+            catch (Exception)
+            {
+                Add("failed", step, "This step failed unexpectedly.");
+                outcomes.Add("\"" + step.Title + "\" failed unexpectedly");
             }
         }
         if (outcomes.Count > 0) failure = failure with { Message = WithOutcomes(failure.Message, outcomes) };

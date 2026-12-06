@@ -174,6 +174,10 @@ export function ssisContribution({ commands, explorer, ssisProperties, ssisCatal
       when: args => { const id = args?.tabId ?? documents.getSnapshot().activeId; return documents.get(id)?.kind === 'ssisExecutePackage' && ssisExecute.canExecute(id) },
       run: async args => { const id = args?.tabId ?? documents.getSnapshot().activeId; if (id) await ssisExecute.execute(id) }
     }),
+    commands.register('ssis.stopExecutePackage', {
+      when: args => { const id = args?.tabId ?? documents.getSnapshot().activeId; return documents.get(id)?.kind === 'ssisExecutePackage' && ssisExecute.canStop(id) },
+      run: args => { const id = args?.tabId ?? documents.getSnapshot().activeId; if (id) ssisExecute.stop(id) }
+    }),
     commands.register('ssis.refreshExecutePackage', {
       when: args => { const id = args?.tabId ?? documents.getSnapshot().activeId; return documents.get(id)?.kind === 'ssisExecutePackage' && ssisExecute.canRefresh(id) },
       run: args => { const id = args?.tabId ?? documents.getSnapshot().activeId; if (id) ssisExecute.refresh(id) }

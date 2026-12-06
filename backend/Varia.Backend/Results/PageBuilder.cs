@@ -75,6 +75,8 @@ internal sealed class PageBuilder
     public long FirstRow { get; private set; }
     public int RowCount => rows;
     public bool HasRows => rows > 0;
+    /// <summary>Whether a row has been begun and not yet committed or aborted.</summary>
+    public bool HasOpenRow => next >= 0;
     /// <summary>Approximate encoded size of the committed rows: cell bytes plus offsets.</summary>
     public long ByteCount => dataBytes + 4L * columns.Length * (rows + 1);
     public bool IsFull => rows >= MaxRows || ByteCount >= sealBytes;
@@ -313,29 +315,39 @@ internal sealed class PageBuilder
 
     private static bool Any(byte[]? bitmap, int rows)
     {
-        if (bitmap is null) return false;
-        var span = bitmap.AsSpan(0, (rows + 7) / 8);
-        return span.ContainsAnyExcept((byte)0);
+        if (bitmap is null || rows <= 0) return false;
+        var full = rows >> 3;
+        if (full > 0 && bitmap.AsSpan(0, full).ContainsAnyExcept((byte)0)) return true;
+        var tail = rows & 7;
+        return tail != 0 && (bitmap[full] & ((1 << tail) - 1)) != 0;
     }
 
     /// <summary>The page for the committed rows, in one exact-size array; the builder then starts the next page.</summary>
     public byte[] Seal() => Seal(out _);
 
     /// <summary><see cref="Seal()"/>, with the page's lengths sidecar in exact-size arrays.</summary>
-    public byte[] Seal(out PageLengths lengths)
+    public byte[] Seal(out PageLengths lengths) => SealCore(out lengths, allowOpenRow: false);
+
+    /// <summary>Seals the committed rows even while a newer row is open, shifting that open row down to row 0 of the
+    /// next page so mid-row waits still surface earlier committed rows.</summary>
+    public byte[] SealCommitted(out PageLengths lengths) => SealCore(out lengths, allowOpenRow: true);
+
+    private byte[] SealCore(out PageLengths lengths, bool allowOpenRow)
     {
-        if (next >= 0) throw new InvalidOperationException("Commit or abort the open row first.");
+        if (!allowOpenRow && next >= 0) throw new InvalidOperationException("Commit or abort the open row first.");
         if (rows == 0) throw new InvalidOperationException("A page needs at least one row.");
         var bitmapBytes = (rows + 7) / 8;
+        var tailMask = rows % 8 != 0 ? (byte)((1 << (rows % 8)) - 1) : (byte)0xFF;
         // Per column: validity, offsets, data, truncated, errors; each present region starts 8-aligned in the blob.
         var regions = new (int Offset, int Length)[columns.Length, 5];
         var position = 0;
         for (var c = 0; c < columns.Length; c++)
         {
             var column = columns[c];
+            var committedLength = (int)column.Offsets[rows];
             regions[c, 0] = Place(ref position, Any(column.Nulls, rows) ? bitmapBytes : -1);
             regions[c, 1] = Place(ref position, 4 * (rows + 1));
-            regions[c, 2] = Place(ref position, column.Length);
+            regions[c, 2] = Place(ref position, committedLength);
             regions[c, 3] = Place(ref position, Any(column.Truncated, rows) ? bitmapBytes : -1);
             regions[c, 4] = Place(ref position, Any(column.Errors, rows) ? bitmapBytes : -1);
         }
@@ -382,19 +394,35 @@ internal sealed class PageBuilder
                     case 0:
                         // Validity is the inverted NULL bitmap; bits past the last row stay zero.
                         for (var i = 0; i < bitmapBytes; i++) region[i] = (byte)~column.Nulls![i];
-                        if (rows % 8 != 0) region[^1] &= (byte)((1 << (rows % 8)) - 1);
+                        region[^1] &= tailMask;
                         break;
                     case 1:
                         BinaryPrimitives.WriteUInt32LittleEndian(region, 0);
                         for (var row = 1; row <= rows; row++) BinaryPrimitives.WriteUInt32LittleEndian(region[(4 * row)..], column.Offsets[row]);
                         break;
                     case 2: column.Data.AsSpan(0, length).CopyTo(region); break;
-                    case 3: column.Truncated.AsSpan(0, length).CopyTo(region); break;
-                    default: column.Errors.AsSpan(0, length).CopyTo(region); break;
+                    case 3:
+                        column.Truncated.AsSpan(0, length).CopyTo(region);
+                        region[^1] &= tailMask;
+                        break;
+                    default:
+                        column.Errors.AsSpan(0, length).CopyTo(region);
+                        region[^1] &= tailMask;
+                        break;
                 }
             }
         }
-        lengths = new PageLengths(rowLengths.AsSpan(0, rows).ToArray(), [.. cells], [.. large], exacts.Count == 0 ? null : [.. exacts]);
+        var committedCells = cells.Count - (next >= 0 ? openCells : 0);
+        var committedExacts = exacts.Count - (next >= 0 ? openExacts : 0);
+        var sealedCells = committedCells == 0 ? [] : new CellLength[committedCells];
+        if (committedCells > 0) cells.CopyTo(0, sealedCells, 0, committedCells);
+        ExactValue[]? sealedExacts = null;
+        if (committedExacts > 0)
+        {
+            sealedExacts = new ExactValue[committedExacts];
+            exacts.CopyTo(0, sealedExacts, 0, committedExacts);
+        }
+        lengths = new PageLengths(rowLengths.AsSpan(0, rows).ToArray(), sealedCells, [.. large], sealedExacts);
         Reset();
         return page;
     }
@@ -408,21 +436,70 @@ internal sealed class PageBuilder
         return (offset, length);
     }
 
+    private static void ShiftBitmap(byte[]? bitmap, int rows, int clearBytes, bool hasOpenCell)
+    {
+        if (bitmap is null) return;
+        var openBit = hasOpenCell && (bitmap[rows >> 3] & (1 << (rows & 7))) != 0;
+        bitmap.AsSpan(0, clearBytes).Clear();
+        if (openBit) bitmap[0] = 1;
+    }
+
     private void Reset()
     {
-        FirstRow += rows;
-        var bitmapBytes = (rows + 7) / 8;
-        foreach (var column in columns)
+        var sealedRows = rows;
+        FirstRow += sealedRows;
+        if (next < 0)
         {
-            column.Length = 0;
-            column.Nulls?.AsSpan(0, bitmapBytes).Clear();
-            column.Truncated?.AsSpan(0, bitmapBytes).Clear();
-            column.Errors?.AsSpan(0, bitmapBytes).Clear();
+            var bitmapBytes = (sealedRows + 7) / 8;
+            foreach (var column in columns)
+            {
+                column.Length = 0;
+                column.Nulls?.AsSpan(0, bitmapBytes).Clear();
+                column.Truncated?.AsSpan(0, bitmapBytes).Clear();
+                column.Errors?.AsSpan(0, bitmapBytes).Clear();
+            }
+            rows = 0;
+            dataBytes = 0;
+            cells.Clear();
+            large.Clear();
+            exacts.Clear();
+            return;
         }
+        var clearBytes = (sealedRows + 8) / 8;
+        for (var c = 0; c < columns.Length; c++)
+        {
+            var column = columns[c];
+            var hasOpenCell = c < next;
+            if (hasOpenCell)
+            {
+                var committedLength = (int)column.Offsets[sealedRows];
+                var openLength = column.Length - committedLength;
+                if (openLength > 0) column.Data.AsSpan(committedLength, openLength).CopyTo(column.Data);
+                column.Length = openLength;
+                column.Offsets[0] = 0;
+                column.Offsets[1] = (uint)openLength;
+            }
+            else column.Length = 0;
+            ShiftBitmap(column.Nulls, sealedRows, clearBytes, hasOpenCell);
+            ShiftBitmap(column.Truncated, sealedRows, clearBytes, hasOpenCell);
+            ShiftBitmap(column.Errors, sealedRows, clearBytes, hasOpenCell);
+        }
+        var committedCells = cells.Count - openCells;
+        for (var i = 0; i < openCells; i++)
+        {
+            var entry = cells[committedCells + i];
+            cells[i] = new CellLength(0, entry.Column, entry.Chars, entry.Bytes, entry.Exact);
+        }
+        if (cells.Count > openCells) cells.RemoveRange(openCells, cells.Count - openCells);
+        var committedExacts = exacts.Count - openExacts;
+        for (var i = 0; i < openExacts; i++)
+        {
+            var entry = exacts[committedExacts + i];
+            exacts[i] = new ExactValue(0, entry.Column, entry.Value);
+        }
+        if (exacts.Count > openExacts) exacts.RemoveRange(openExacts, exacts.Count - openExacts);
+        large.Clear();
         rows = 0;
         dataBytes = 0;
-        cells.Clear();
-        large.Clear();
-        exacts.Clear();
     }
 }

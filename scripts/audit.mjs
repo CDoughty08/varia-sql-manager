@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 
-// The audit workflow's one step (.github/workflows/audit.yml, docs/ci.md): npm audit on the lockfile, failing on high and
+// The audit workflow's npm step (.github/workflows/audit.yml, docs/ci.md): npm audit on the lockfile, failing on high and
 // critical advisories only. A bare `npm audit` exits non-zero for an advisory and for an outage of npm's advisory endpoint
 // alike, which once turned every pull request red on either; here an endpoint that gives no report is retried, then reported
 // as a warning without failing, so only an advisory fails the run.

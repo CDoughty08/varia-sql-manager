@@ -116,7 +116,7 @@ internal static partial class BigQueryExecutionChecks
     /// <summary>A windowed result of 3,000 rows of (n, s), as the store too small for it windows it.</summary>
     static async Task<(Harness Harness, uint Id)> WindowedAsync(int rows = 3000)
     {
-        var harness = new Harness(Lines(rows), new ResultStore(4L << 20, 32 * 1024));
+        var harness = new Harness(Lines(rows), new ResultStore(4L << 20, 48 * 1024));
         await harness.ConnectAsync();
         var (code, executed, message) = await harness.Execute("SELECT n, s FROM t");
         var set = executed?.ResultSets.Single();

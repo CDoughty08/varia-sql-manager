@@ -21,7 +21,7 @@ export default function ConnectionDetailsDialog({ current, selected, server, dat
   const dialog = useRef<HTMLDivElement>(null), [returnFocus] = useState(focusToReturn)
   useEffect(() => { dialog.current?.querySelector<HTMLButtonElement>('button')?.focus() }, [])
   const choose = (choice: 'selected' | 'current' | 'cancel') => { flushSync(() => onChoose(choice)); returnFocusTo(returnFocus) }
-  return <div className="modal-backdrop"><div ref={dialog} className="connection-modal connection-details-dialog" role="dialog" aria-modal="true" aria-labelledby="connection-details-title" aria-describedby="connection-details-effects" onKeyDown={event => {
+  return <div className="modal-backdrop"><div ref={dialog} className="connection-modal connection-details-dialog" role="dialog" aria-modal="true" aria-labelledby="connection-details-title" aria-describedby="connection-details-effects" tabIndex={-1} onKeyDown={event => {
     trapFocus(event)
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); choose('cancel') }
   }}>

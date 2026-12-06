@@ -4,8 +4,8 @@
 // what the section draws: the newest runs, the selected run (the newest until the person picks one) and its rows, the failed step with its
 // whole message (agent.historyMessage when the grid's copy is cut), and the usual durations. Failures are values; nothing throws into React.
 import type { VariaApi } from '../../../shared/contracts'
-import { agentLimits, runStatuses } from '../../../shared/agent/catalog.ts'
-import { agentHistoryProbe, agentHistorySource, historyRunKeyText, parseHistoryRunKey, type HistoryRunKey } from '../../../shared/agent/history.ts'
+import { runStatuses } from '../../../shared/agent/catalog.ts'
+import { agentHistoryProbe, agentHistorySource, historyRunKeyText, isHistoryMessageCut, parseHistoryRunDate, parseHistoryRunKey, type HistoryRunKey } from '../../../shared/agent/history.ts'
 import {
   durationSeconds, failedStep, jobHistoryArgs, jobHistoryLimits, runIsInProgress, sameRun, type JobHistoryRun, type JobHistoryStep, type JobUsual
 } from '../../../shared/agent/job-history.ts'
@@ -286,14 +286,19 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
   private async readMessage(id: string, row: JobHistoryStep): Promise<void> {
     const state = this.get(id), connectionId = this.options.connectionOf(id), api = this.options.api.agentHistoryMessage
     if (!state) return
-    const cut = row.message.length >= agentLimits.gridMessageChars && row.message.endsWith('…')
+    const cut = isHistoryMessageCut(row.message)
     if (!cut) { this.patch(id, { message: { instance: row.instance, state: 'ready', text: row.message } }); return }
     // Cut, with no way to read the rest now: the start of it shows, said as such.
     if (!connectionId || !api) { this.patch(id, { message: { instance: row.instance, state: 'failed' } }); return }
     this.patch(id, { message: { instance: row.instance, state: 'reading' } })
     let message: JobHistoryMessage
+    const stepId = Number.isInteger(row.stepId) && row.stepId >= 0 ? row.stepId : undefined
+    const runDate = parseHistoryRunDate(row.started)
     try {
-      const result = await api({ connectionId, requestId: this.options.newId(), jobId: state.jobId, instanceId: row.instance })
+      const result = await api({
+        connectionId, requestId: this.options.newId(), jobId: state.jobId, instanceId: row.instance,
+        ...stepId !== undefined ? { stepId } : {}, ...runDate !== undefined ? { runDate } : {}
+      })
       message = result.ok && result.value.message !== undefined ? { instance: row.instance, state: 'ready', text: result.value.message } : { instance: row.instance, state: 'failed' }
     } catch { message = { instance: row.instance, state: 'failed' } }
     if (this.get(id)?.step === row.instance) this.patch(id, { message })

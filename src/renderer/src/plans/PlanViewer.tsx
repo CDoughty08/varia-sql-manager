@@ -20,7 +20,7 @@ import { isCopyKey } from '../search/hit-actions'
 import { outlineCopyText } from './plan-copy'
 import { PlanPropertiesPane } from './PlanProperties'
 
-export interface PlanViewerHandle { getCamera(): Camera | undefined; setCamera(camera: Camera): void; getSelectedOperator(): string
+export interface PlanViewerHandle { getCamera(): Camera | undefined; setCamera(camera: Camera): void; restoreCamera(camera: Camera): void; getSelectedOperator(): string
   /** Selects a known operator, or clears the selection when given ''. Unknown non-empty ids are ignored. `onSelectionChanged` fires only when the selection changes, so linked viewers can echo it. */
   selectOperator(id: string): void }
 export interface PlanViewerProps {
@@ -57,7 +57,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   }, [resultClient])
   const colors = useServiceSnapshot(theme).active.colors
   const [parsed, setParsed] = useState<Content>({ statements: [], notices: [] })
-  const [layoutState, setLayoutState] = useState<{ topology?: string; layout?: PlanLayout; error?: string }>({})
+  const [layoutState, setLayoutState] = useState<{ scope?: string; identity?: string; topology?: string; layout?: PlanLayout; statements?: readonly PlanStatement[]; error?: string }>({})
   const [mode, setMode] = useState<'live' | 'actual'>(live?.running ? 'live' : 'actual')
   const actual = useMemo(() => live ? queryPlanStatements(parsed.statements) : parsed.statements, [parsed.statements, !!live])
   const display = useMemo(() => live ? mode === 'live' ? { statements: live.model.statements, omitted: 0 } : completedPlanView(live.model.statements, actual) : { statements: actual, omitted: 0 }, [live?.model.statements, actual, mode])
@@ -81,8 +81,22 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     return statementsRef.current.map(entry => ({ id: entry.id, nodes: entry.nodes.map((node, index) => ({ id: node.id, parentId: node.parentId, index })).filter(node => visible.has(node.id)) }))
   }, [fullTopology, collapsed])
   const topology = useMemo(() => JSON.stringify(projection), [projection])
-  const content: Content = { ...parsed, ...layoutState.topology === topology ? layoutState : {}, statements: statements as SourceStatement[], notices: [...parsed.notices, ...parsed.error && statements.length ? [parsed.error] : [],
-    ...display.omitted ? ['Some partial snapshots were omitted to stay within the combined viewer limits. Captured actual plans take priority; use Live mode to inspect retained snapshots.'] : [], ...live?.note ? [live.note] : []] }
+  const sameLayoutContext = layoutState.scope === scope && layoutState.identity === identity
+  const exactLayout = sameLayoutContext && layoutState.topology === topology
+  const activeLayout = exactLayout ? layoutState : sameLayoutContext && statements.length > 0 && !layoutState.error && layoutState.layout ? layoutState : undefined
+  const layoutStatements = exactLayout ? statements : activeLayout?.statements ?? statements
+  const content: Content = {
+    ...parsed,
+    ...activeLayout?.layout ? { layout: activeLayout.layout } : {},
+    ...exactLayout && layoutState.error ? { error: layoutState.error } : {},
+    empty: !statements.length && parsed.empty && (sources.length > 0 || !!prepared),
+    statements: statements as SourceStatement[],
+    notices: [...parsed.notices, ...parsed.error && statements.length ? [parsed.error] : [],
+      ...display.omitted ? ['Some partial snapshots were omitted to stay within the combined viewer limits. Captured actual plans take priority; use Live mode to inspect retained snapshots.'] : [], ...live?.note ? [live.note] : []]
+  }
+  const hasLayout = !!content.layout
+  const layoutRef = useRef<{ layout?: PlanLayout; statements: readonly PlanStatement[] }>({ layout: content.layout, statements: layoutStatements })
+  layoutRef.current = { layout: content.layout, statements: layoutStatements }
   const [selected, setSelected] = useState(saved?.selected ?? '')
   const [statement, setStatement] = useState(saved?.statement)
   const [xmlSource, setXmlSource] = useState(saved?.xmlSource)
@@ -149,6 +163,13 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   useImperativeHandle(controllerRef, () => ({ getCamera: () => camera.current ? { ...camera.current } : undefined,
     getSelectedOperator: () => latest.current.selected,
     setCamera: value => { if (canvas.current) canvas.current.setCamera(value); else if ([value.x, value.y, value.scale].every(Number.isFinite) && value.scale > 0) camera.current = { ...value, scale: Math.max(0.00001, Math.min(3, value.scale)) } },
+    restoreCamera: value => {
+      if (![value.x, value.y, value.scale].every(Number.isFinite) || value.scale <= 0) return
+      const clamped = { ...value, scale: Math.max(0.00001, Math.min(3, value.scale)) }
+      camera.current = clamped
+      setZoom(current => current === clamped.scale ? current : clamped.scale)
+      canvas.current?.restoreCamera(clamped)
+    },
     selectOperator: id => { if (id) selection.current(id); else clearSelection() } }), [])
   const sourceRef = useRef(sources)
   sourceRef.current = sources
@@ -175,21 +196,28 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   useEffect(() => {
     if (!graphActive) return
     const cached = planPreparation.layout(scope, topology)
-    setLayoutState(cached ? { topology, layout: cached } : {})
-    setGpuFailed(false)
-    if (cached || !statementsRef.current.length) return
+    if (cached) {
+      setLayoutState({ scope, identity, topology, layout: cached, statements: statementsRef.current })
+      return
+    }
+    if (!statementsRef.current.length) {
+      setLayoutState({})
+      return
+    }
+    // Keep the previous layout on screen while the worker lays out the new topology within the same viewer context.
+    setLayoutState(previous => previous.scope === scope && previous.identity === identity && previous.layout && !previous.error ? previous : {})
     const epoch = planPreparation.epoch
     let worker: Worker
     try { worker = new Worker(new URL('./layout.worker.ts', import.meta.url), { type: 'module' }) }
     catch {
-      setLayoutState({ topology, error: 'The plan layout worker could not be started. Its operator outline and XML source are available.' })
+      setLayoutState({ scope, identity, topology, error: 'The plan layout worker could not be started. Its operator outline and XML source are available.' })
       return
     }
     let stopped = false
     const failed = () => {
       if (stopped) return
       stopped = true; clearTimeout(timer); worker.terminate()
-      setLayoutState({ topology, error: 'The plan could not be laid out within 20 seconds. Its operator outline and XML source are available.' })
+      setLayoutState({ scope, identity, topology, error: 'The plan could not be laid out within 20 seconds. Its operator outline and XML source are available.' })
     }
     const timer = setTimeout(failed, 20_000)
     worker.onerror = failed
@@ -199,7 +227,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
       worker.terminate()
       if (!stopped) {
         if (event.data.ok) planPreparation.rememberLayout(scope, topology, event.data.layout, sourceRef.current, epoch)
-        setLayoutState(event.data.ok ? { topology, layout: event.data.layout } : { topology, error: event.data.error })
+        setLayoutState(event.data.ok ? { scope, identity, topology, layout: event.data.layout, statements: statementsRef.current } : { scope, identity, topology, error: event.data.error })
       }
     }
     worker.postMessage(projection)
@@ -213,12 +241,13 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   const canvasPreferences = useRef({ minimap, flow, collapsed })
   canvasPreferences.current = { minimap, flow, collapsed }
   useEffect(() => {
-    const element = root.current, layout = content.layout
-    if (!graphActive || !element || !layout) return
+    setGpuFailed(false)
+    const element = root.current
+    if (!graphActive || !element || !hasLayout) return
     let disposed = false
     void import('./PlanCanvas').then(({ PlanCanvas }) => {
-      if (disposed) return
-      canvas.current = new PlanCanvas({ root: element, statements: statementsRef.current, layout, colors: paletteRef.current, camera: camera.current,
+      if (disposed || !layoutRef.current.layout) return
+      canvas.current = new PlanCanvas({ root: element, statements: layoutRef.current.statements, layout: layoutRef.current.layout, colors: paletteRef.current, camera: camera.current,
         select: id => selection.current(id), hover: setHovered,
         minimap: canvasPreferences.current.minimap, rowFlow: canvasPreferences.current.flow, collapsed: canvasPreferences.current.collapsed,
         cameraChanged: value => { camera.current = value; setZoom(current => current === value.scale ? current : value.scale); events.current.onCameraChanged?.(value); navigationRef.current?.cameraChanged?.(value) }, failed: () => setGpuFailed(true) })
@@ -226,8 +255,16 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
       revealPending.current = false
     }).catch(() => { if (!disposed) setGpuFailed(true) })
     return () => { disposed = true; canvas.current?.dispose(); canvas.current = undefined }
-  }, [content.layout, graphActive, retry])
-  useEffect(() => { canvas.current?.update(content.statements) }, [content.statements])
+  }, [identity, scope, graphActive, retry, hasLayout])
+  useEffect(() => {
+    if (!content.layout || !canvas.current) return
+    canvas.current.setLayout(content.layout, layoutRef.current.statements)
+    if (revealPending.current) {
+      canvas.current.select(latest.current.selected, true)
+      revealPending.current = false
+    }
+  }, [content.layout])
+  useEffect(() => { if (exactLayout) canvas.current?.update(content.statements) }, [content.statements, exactLayout])
   useEffect(() => { canvas.current?.colors(palette) }, [palette])
   useEffect(() => { canvas.current?.preferences(minimap, flow, collapsed) }, [minimap, flow, collapsed])
   useEffect(() => { canvas.current?.select(selected, true) }, [selected])
@@ -461,7 +498,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
           onPointerUp={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId) }} />}
         {hovered && hoveredNode && root.current && <PlanHoverCard node={hoveredNode} anchor={hovered.anchor} owner={root.current.ownerDocument} id={labelId + 'stats'}
           hold={() => canvas.current?.holdHover()} leave={() => canvas.current?.leaveHover()} />}
-        {!showSql && (!content.layout || gpuFailed) && <div className="plan-canvas-state"><EmptyState icon="execution-plan" detail={gpuFailed ? 'GPU rendering is unavailable. Use the operator outline and properties, or open the XML source.' : content.error ?? (content.empty ? 'This plan contains no statements to display. Its XML source is available.' : sources.length ? 'Preparing execution plans…' : 'Plans appear here when the query returns them.')}
+        {!showSql && (!content.layout || gpuFailed) && <div className="plan-canvas-state"><EmptyState icon="execution-plan" detail={gpuFailed ? 'GPU rendering is unavailable. Use the operator outline and properties, or open the XML source.' : content.error ?? (content.empty ? 'This plan contains no statements to display. Its XML source is available.' : statements.length || sources.length ? 'Preparing execution plans…' : 'Plans appear here when the query returns them.')}
           actions={content.error || gpuFailed ? [{ label: 'Retry plan viewer', run: () => setRetry(value => value + 1) }] : undefined} /></div>}
       </div>
       {inspector && <PlanPaneSizer name="properties" value={propertiesWidth} minimum={140} defaultWidth={260} reverse resize={setPropertiesWidth} commit={value => void settings.choose('queryResults.plan.propertiesWidth', value)} />}

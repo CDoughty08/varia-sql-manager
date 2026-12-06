@@ -642,7 +642,7 @@ describe('real .NET sidecar results (test hooks)', () => {
 
     let refusedData = 0
     const refused = connection.send('results.copy', { ...params, maxBytes: 1024 * 1024 }, { deadlineMs: 120_000, credit: 64 * 1024, stream: { data: () => { refusedData++ } } })
-    await expect(refused.done).rejects.toMatchObject({ code: 'TOO_LARGE', message: expect.stringMatching(/^The selection is too large to copy \(\d+ MB; the limit is 1 MB\)\. Use Save Results As instead\.$/) })
+    await expect(refused.done).rejects.toMatchObject({ code: 'TOO_LARGE', message: expect.stringMatching(/^The selection is too large to copy \((?:more than )?\d+ MB; the limit is 1 MB\)\. Use Save Results As instead\.$/) })
     expect(refusedData).toBe(0)
 
     // Without more credit the copy waits after its first chunk; CANCEL then ends it.

@@ -259,6 +259,29 @@ internal static class ScriptingChecks
         };
         var misread = scans.Select((scan, index) => (scan, index)).Where(item => SmoScriptRunner.StepWithoutProxy(item.scan.Batch) != item.scan.Expected).Select(item => item.index).ToList();
         check(misread.Count == 0, "a job step of a subsystem that can run as a proxy, naming none, is found outside literals and comments only: cases " + string.Join(", ", misread));
+        // Credential Script As: CREATE and DROP And CREATE emit CredentialSecretWarning (first, even with HeaderGuard.Warning) while
+        // keeping the SQL text untouched for SSMS golden parity; DROP emits no secret warning.
+        var credRow = Catalog.Row("credential", "")!;
+        var credRef = new ObjectRefDto("credential", Name: "BackupCred");
+        var credTarget = new ResolvedTarget(credRef, "master", "credential", "", credRow, new ScriptSubject("BackupCred", "Credential", "CREATE", null), Identity: "DOMAIN\\svc");
+        var credDto = ScriptingLiveChecks.Defaults(Json) with { IncludeHeaders = false };
+        var createWarnings = new List<string>();
+        var createSql = SmoScriptRunner.Credential(credTarget, ScriptVerb.Create, credDto, 1_000_000, cloud: false, createWarnings);
+        var dropCreateWarnings = new List<string>();
+        var dropCreateSql = SmoScriptRunner.Credential(credTarget, ScriptVerb.DropAndCreate, credDto, 1_000_000, cloud: false, dropCreateWarnings);
+        var dropWarnings = new List<string>();
+        var dropSql = SmoScriptRunner.Credential(credTarget, ScriptVerb.Drop, credDto, 1_000_000, cloud: false, dropWarnings);
+        var commentTarget = credTarget with { Ref = new ObjectRefDto("credential", Name: "bad/*cred") };
+        var commentWarnings = new List<string>();
+        SmoScriptRunner.Credential(commentTarget, ScriptVerb.Create, credDto with { IncludeHeaders = true }, 1_000_000, cloud: false, commentWarnings);
+        check(createWarnings.SequenceEqual([SmoScriptRunner.CredentialSecretWarning])
+            && dropCreateWarnings.SequenceEqual([SmoScriptRunner.CredentialSecretWarning])
+            && dropWarnings.Count == 0
+            && commentWarnings.SequenceEqual([SmoScriptRunner.CredentialSecretWarning, HeaderGuard.Warning])
+            && createSql == ScriptFormatter.Frame(ScriptFormatter.Use("master"), true) + ScriptFormatter.Frame("CREATE CREDENTIAL [BackupCred] WITH IDENTITY = N'DOMAIN\\svc'", true)
+            && dropCreateSql.Contains("DROP CREDENTIAL [BackupCred]", StringComparison.Ordinal) && dropCreateSql.Contains("CREATE CREDENTIAL [BackupCred] WITH IDENTITY = N'DOMAIN\\svc'", StringComparison.Ordinal)
+            && !dropSql.Contains("CREATE CREDENTIAL", StringComparison.Ordinal),
+            "credential Script As warns about the omitted SECRET on CREATE and DROP And CREATE (first before HeaderGuard), omits it on DROP, and keeps SQL text unchanged");
     }
 
     private static readonly ServerProfile Box2022 = new(16, "16.0.4135.4", 3, "sa", false, true, false, 16);

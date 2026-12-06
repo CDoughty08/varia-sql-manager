@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Data;
@@ -105,6 +107,8 @@ internal static class ConnectionPrincipalChecks
         await LaterOpensAsync(check, expected);
         await RegistryLifetimeAsync(check);
         await PlanOwnershipAsync(check);
+        await DiscoverDatabasesFallbackAsync(check);
+        await UnpooledOpensAsync(check);
         await ConnectionBindingChecks.RunAsync(check);
     }
 
@@ -691,6 +695,291 @@ internal static class ConnectionPrincipalChecks
             service.OpenConnection = open;
             service.ProbePrincipal = principal;
             SqlConnection.ClearPool(handle);
+        }
+    }
+
+    private static async Task DiscoverDatabasesFallbackAsync(Action<bool, string> check)
+    {
+        // FailoverPartner requires Initial Catalog in SqlClient: blank-DB discovery must clear it,
+        // while a contained-DB fallback retry with options.Database keeps FailoverPartner and still clears AttachDbFilename.
+        var attempts = new List<SqlConnectionStringBuilder>();
+        using (var sql = new SqlService())
+        {
+            sql.OpenUser = (text, _, _) =>
+            {
+                attempts.Add(new SqlConnectionStringBuilder(text));
+                throw ConnectionFailureChecks.Sql(18456, 1, 14, "offline", "Login failed for user 'contained'.");
+            };
+            var options = new ConnectOptions("offline", "ContainedDb", "sql", "contained", "secret-marker", true,
+                Advanced: new(AttachDbFilename: @"C:\data\app.mdf", FailoverPartner: "mirror-host", FailoverPartnerSpn: "MSSQLSvc/mirror-host:1433"));
+            RequestException? failed = null;
+            try { await sql.DiscoverDatabasesAsync(options, CancellationToken.None); }
+            catch (RequestException error) { failed = error; }
+            check(failed is { Code: "SQL_ERROR", Details.Number: 18456 }
+                && attempts.Count == 2
+                && attempts[0].InitialCatalog == "" && attempts[0].FailoverPartner == "" && attempts[0].FailoverPartnerSPN == "" && attempts[0].AttachDBFilename == "" && !attempts[0].Pooling
+                && attempts[1].InitialCatalog == "ContainedDb" && attempts[1].FailoverPartner == "mirror-host" && attempts[1].FailoverPartnerSPN == "MSSQLSvc/mirror-host:1433" && attempts[1].AttachDBFilename == "" && !attempts[1].Pooling,
+                "DiscoverDatabasesAsync clears FailoverPartner/AttachDbFilename for blank-DB discovery and retries once with Database Name (keeping FailoverPartner) on login/default-DB error");
+        }
+
+        // Verify all four retryable SQL errors (18456, 4060, 4064, 916) retry once with options.Database and NonInteractive timeout clamp.
+        foreach (var number in new[] { 18456, 4060, 4064, 916 })
+        {
+            var seen = new List<SqlConnectionStringBuilder>();
+            using var sql = new SqlService();
+            sql.OpenUser = (text, _, _) =>
+            {
+                seen.Add(new SqlConnectionStringBuilder(text));
+                if (seen.Count == 1) throw ConnectionFailureChecks.Sql(number, 1, 14, "offline", "default db unavailable");
+                throw new InvalidOperationException("fallback-reached");
+            };
+            var options = new ConnectOptions("offline", "AppDb", "sql", "reader", "secret-marker", true,
+                Advanced: new(ConnectTimeout: 60), NonInteractive: true);
+            InvalidOperationException? reached = null;
+            try { await sql.DiscoverDatabasesAsync(options, CancellationToken.None); }
+            catch (InvalidOperationException error) when (error.Message == "fallback-reached") { reached = error; }
+            check(reached is not null && seen.Count == 2 && seen[0].InitialCatalog == "" && seen[1].InitialCatalog == "AppDb" && seen[1].ConnectTimeout == 15 && !seen[1].Pooling,
+                "DiscoverDatabasesAsync falls back to options.Database with clamped timeout on SQL error " + number);
+        }
+
+        // Non-login errors (e.g. network 53), empty Database, or FailoverPartner with empty Database do not retry or throw INVALID_PARAMS.
+        foreach (var (db, errorNumber) in new[] { ("AppDb", 53), ("", 18456) })
+        {
+            var count = 0;
+            using var sql = new SqlService();
+            sql.OpenUser = (text, _, _) =>
+            {
+                count++;
+                throw ConnectionFailureChecks.Sql(errorNumber, 1, 20, "offline", "failure");
+            };
+            var options = new ConnectOptions("offline", db, "sql", "reader", "secret-marker", true,
+                Advanced: new(FailoverPartner: "mirror-host", FailoverPartnerSpn: "MSSQLSvc/mirror-host:1433"));
+            RequestException? failed = null;
+            try { await sql.DiscoverDatabasesAsync(options, CancellationToken.None); }
+            catch (RequestException error) { failed = error; }
+            check(failed is { Code: "SQL_ERROR" } && count == 1,
+                $"DiscoverDatabasesAsync does not retry for db='{db}' error={errorNumber} and never throws INVALID_PARAMS for FailoverPartner");
+        }
+    }
+
+    private static async Task UnpooledOpensAsync(Action<bool, string> check)
+    {
+        using (var unpooled = new SqlConnection("Data Source=offline;Pooling=false"))
+        using (var pooled = new SqlConnection("Data Source=offline;Pooling=true"))
+        using (var defaulted = new SqlConnection("Data Source=offline"))
+            check(ConnectionFailures.IsUnpooled(unpooled) && !ConnectionFailures.IsUnpooled(pooled) && !ConnectionFailures.IsUnpooled(defaulted),
+                "IsUnpooled detects Pooling=false without misclassifying pooled connections");
+
+        // ExecutionContext (EntraConnectScope) must flow to the LongRunning unpooled open thread.
+        using (var cts = new CancellationTokenSource())
+        using (var scope = new EntraConnectScope(cts.Token, "entra:tenant:object"))
+        using (var connection = new SqlConnection("Data Source=offline;Pooling=false"))
+        {
+            bool authorized = false;
+            string? principal = null;
+            CancellationToken seenToken = default;
+            int openThread = 0;
+            await ConnectionFailures.OpenUnpooledAsync(connection, cts.Token, _ =>
+            {
+                authorized = EntraConnectScope.Authorized;
+                principal = EntraConnectScope.ExpectedPrincipal;
+                seenToken = EntraConnectScope.Token;
+                openThread = Environment.CurrentManagedThreadId;
+            });
+            check(authorized && principal == "entra:tenant:object" && seenToken == cts.Token && openThread != 0,
+                "OpenUnpooledAsync preserves ExecutionContext and EntraConnectScope on its LongRunning open thread");
+        }
+
+        // Bounded semaphore gating: a second unpooled open waits on the gate and cancels cleanly without leaking the slot.
+        using (var gate = new SemaphoreSlim(1, 1))
+        using (var entered = new ManualResetEventSlim())
+        using (var release = new ManualResetEventSlim())
+        using (var first = new SqlConnection("Data Source=offline;Pooling=false"))
+        using (var second = new SqlConnection("Data Source=offline;Pooling=false"))
+        {
+            var firstTask = ConnectionFailures.OpenUnpooledAsync(first, CancellationToken.None, _ => { entered.Set(); release.Wait(15000); }, gate);
+            check(entered.Wait(15000), "first unpooled open acquires the bounded semaphore slot");
+            using var cancelSecond = new CancellationTokenSource(50);
+            var secondCancelled = false;
+            try { await ConnectionFailures.OpenUnpooledAsync(second, cancelSecond.Token, _ => { }, gate); }
+            catch (OperationCanceledException) { secondCancelled = true; }
+            release.Set();
+            await firstTask;
+            check(secondCancelled && gate.CurrentCount == 1, "a waiting unpooled open cancels cleanly and the semaphore slot is released");
+        }
+
+        // Real-driver regression: ProcessorCount blocked unpooled opens against a blackhole TCP listener must NOT block
+        // concurrent unpooled opens (which SqlClient's OpenAsync s_pendingOpenNonPooled throttle would queue for ConnectTimeout),
+        // and cancelling the blocked opens must return immediately via abandon-and-dispose.
+        var blackhole = new TcpListener(IPAddress.Loopback, 0);
+        var fastClose = new TcpListener(IPAddress.Loopback, 0);
+        blackhole.Start();
+        fastClose.Start();
+        var acceptedSockets = new List<Socket>();
+        var acceptGate = new object();
+        var blockersCount = Math.Min(Math.Max(2, Environment.ProcessorCount), ConnectionFailures.MaxConcurrentUnpooledOpens - 2);
+        var allAccepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var listenersCts = new CancellationTokenSource();
+        var acceptBlackhole = Task.Run(async () =>
+        {
+            try
+            {
+                while (!listenersCts.IsCancellationRequested)
+                {
+                    var socket = await blackhole.AcceptSocketAsync(listenersCts.Token);
+                    int count;
+                    lock (acceptGate) { acceptedSockets.Add(socket); count = acceptedSockets.Count; }
+                    if (count >= blockersCount) allAccepted.TrySetResult();
+                }
+            }
+            catch (Exception) { }
+        });
+        var acceptFastClose = Task.Run(async () =>
+        {
+            try
+            {
+                while (!listenersCts.IsCancellationRequested)
+                {
+                    var socket = await fastClose.AcceptSocketAsync(listenersCts.Token);
+                    socket.Close();
+                }
+            }
+            catch (Exception) { }
+        });
+        var blackholePort = ((IPEndPoint)blackhole.LocalEndpoint).Port;
+        var fastClosePort = ((IPEndPoint)fastClose.LocalEndpoint).Port;
+        var blackholeString = $"Data Source=tcp:127.0.0.1,{blackholePort};Pooling=false;Connect Timeout=30;Encrypt=Optional;Connect Retry Count=0";
+        var fastCloseString = $"Data Source=tcp:127.0.0.1,{fastClosePort};Pooling=false;Connect Timeout=15;Encrypt=Optional;Connect Retry Count=0";
+        using var cancelBlockers = new CancellationTokenSource();
+        var blockedConnections = Enumerable.Range(0, blockersCount).Select(_ => new SqlConnection(blackholeString)).ToList();
+        try
+        {
+            var blockedTasks = blockedConnections.Select(c => ConnectionFailures.OpenAsync(c, cancelBlockers.Token)).ToList();
+            await allAccepted.Task.WaitAsync(TimeSpan.FromSeconds(15));
+
+            // While all ProcessorCount unpooled opens are actively blocked in SNI, verify both ConnectionFailures.OpenAsync
+            // and SqlService.OpenAbandonableAsync bypass s_pendingOpenNonPooled and complete promptly.
+            var probeWatch = System.Diagnostics.Stopwatch.StartNew();
+            SqlException? openAsyncError = null;
+            using (var probe1 = new SqlConnection(fastCloseString))
+            {
+                try { await ConnectionFailures.OpenAsync(probe1, CancellationToken.None); }
+                catch (SqlException error) { openAsyncError = error; }
+            }
+            SqlException? abandonableError = null;
+            try { await SqlService.OpenAbandonableAsync(new SqlConnection(fastCloseString), CancellationToken.None); }
+            catch (SqlException error) { abandonableError = error; }
+            probeWatch.Stop();
+            check(openAsyncError is not null && !openAsyncError.Message.Contains("Timeout attempting to open the connection", StringComparison.OrdinalIgnoreCase)
+                && abandonableError is not null && !abandonableError.Message.Contains("Timeout attempting to open the connection", StringComparison.OrdinalIgnoreCase)
+                && probeWatch.Elapsed < TimeSpan.FromSeconds(12),
+                $"ProcessorCount ({blockersCount}) blocked unpooled opens do not throttle concurrent unpooled opens ({probeWatch.ElapsedMilliseconds} ms)");
+
+            // Cancel the blocked opens: they must abandon immediately instead of waiting for ConnectTimeout (30 s).
+            var cancelWatch = System.Diagnostics.Stopwatch.StartNew();
+            cancelBlockers.Cancel();
+            var cancelledCount = 0;
+            foreach (var task in blockedTasks)
+            {
+                try { await task.WaitAsync(TimeSpan.FromSeconds(15)); }
+                catch (OperationCanceledException) { cancelledCount++; }
+            }
+            cancelWatch.Stop();
+            check(cancelledCount == blockersCount && cancelWatch.Elapsed < TimeSpan.FromSeconds(12),
+                $"cancelling {blockersCount} blocked unpooled opens abandons promptly ({cancelWatch.ElapsedMilliseconds} ms)");
+        }
+        finally
+        {
+            cancelBlockers.Cancel();
+            listenersCts.Cancel();
+            lock (acceptGate) { foreach (var socket in acceptedSockets) { try { socket.Close(); } catch { } } acceptedSockets.Clear(); }
+            blackhole.Stop();
+            fastClose.Stop();
+            try { await Task.WhenAll(acceptBlackhole, acceptFastClose).WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
+        }
+
+        // Cancelled SqlService.Open on a pinned Owned unpooled connection: must skip synchronous DisposeAsync while
+        // Open() is still running, must not fire ClearPool / CloseRejectedConnection / spurious AUTH_IDENTITY when the
+        // delayed Open() raises StateChange(Open), must fence commands, and must dispose via the abandon continuation.
+        using (var sql = new SqlService())
+        using (var entered = new ManualResetEventSlim())
+        using (var release = new ManualResetEventSlim())
+        using (var syncDone = new ManualResetEventSlim())
+        {
+            var id = sql.Register("Data Source=offline;Integrated Security=true", ServerProfile.Fallback("16.00.1000") with { PrincipalId = "sid:01" }, "master");
+            var rejectedCleanups = 0;
+            Exception? lateOpenError = null;
+            sql.CloseRejectedConnection = conn => { Interlocked.Increment(ref rejectedCleanups); return Task.Run(conn.Dispose); };
+            sql.OpenConnection = (conn, cancel) => ConnectionFailures.OpenUnpooledAsync(conn, cancel, syncOpen: c =>
+            {
+                try
+                {
+                    entered.Set();
+                    release.Wait(15000);
+                    RaiseOpen(c);
+                }
+                catch (Exception error) { lateOpenError = error; throw; }
+                finally { syncDone.Set(); }
+            });
+            var owned = sql.CreateConnection(id, "master", stateful: true);
+            using var cancelOpen = new CancellationTokenSource();
+            var openTask = sql.Open(owned, cancelOpen.Token);
+            check(entered.Wait(15000), "pinned Owned unpooled open enters synchronous Open()");
+            cancelOpen.Cancel();
+            var cancelled = false;
+            try { await openTask.WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (OperationCanceledException) { cancelled = true; }
+            var pendingBeforeRelease = ConnectionFailures.HasPendingAbandonedOpen(owned);
+            var keptConnectionStringBeforeRelease = owned.ConnectionString.Length > 0;
+            release.Set();
+            var completedSync = syncDone.Wait(15000);
+            var disposedAfter = SpinWait.SpinUntil(() => owned.ConnectionString.Length == 0 && !ConnectionFailures.HasPendingAbandonedOpen(owned), 15000);
+            var fenced = false;
+            try { CommandTracker.ThrowIfRejected(owned); }
+            catch (RequestException error) { fenced = error.Code == "AUTH_IDENTITY"; }
+            check(cancelled && pendingBeforeRelease && keptConnectionStringBeforeRelease && completedSync && lateOpenError is null && rejectedCleanups == 0 && fenced && disposedAfter,
+                $"cancelled SqlService.Open on a pinned Owned unpooled connection defers disposal, fences commands without spurious AUTH_IDENTITY/ClearPool, and disposes once Open() finishes (cancelled={cancelled}, pending={pendingBeforeRelease}, kept={keptConnectionStringBeforeRelease}, lateErr={lateOpenError?.GetType().Name}, cleanups={rejectedCleanups}, fenced={fenced}, disposed={disposedAfter})");
+        }
+
+        // Cancelled initial QuerySession open in query.execute: abandoned session must be removed from sessions
+        // without synchronous Dispose while Open() is in flight, and the next execute gets a fresh session.
+        using (var sql = new SqlService())
+        using (var entered = new ManualResetEventSlim())
+        using (var release = new ManualResetEventSlim())
+        {
+            var id = sql.Register("Data Source=offline;Integrated Security=true", ServerProfile.Fallback("16.00.1000") with { PrincipalId = "sid:01" }, "master");
+            var sessionId = Guid.NewGuid().ToString();
+            var openCalls = 0;
+            SqlConnection? firstConnection = null;
+            SqlConnection? secondConnection = null;
+            sql.OpenConnection = (conn, cancel) =>
+            {
+                if (Interlocked.Increment(ref openCalls) == 1)
+                {
+                    firstConnection = conn;
+                    return ConnectionFailures.OpenUnpooledAsync(conn, cancel, syncOpen: _ => { entered.Set(); release.Wait(15000); });
+                }
+                secondConnection = conn;
+                throw new InvalidOperationException("second-session-reached");
+            };
+            using var firstCtx = new RequestContext(1, "query.execute", RequestLane.Query, 0);
+            var firstArgs = JsonSerializer.SerializeToElement(new QueryArgs(id, sessionId, "master", "SELECT 1;", Guid.NewGuid().ToString(), 100, 30), HostChecks.Json);
+            var firstRun = sql.DispatchAsync("query.execute", firstArgs, HostChecks.Json, firstCtx);
+            check(entered.Wait(15000), "initial QuerySession open enters synchronous Open()");
+            firstCtx.Cancel(CancelReason.User);
+            var firstResult = (QueryResult)await firstRun.WaitAsync(TimeSpan.FromSeconds(5));
+            var sessionsField = typeof(SqlService).GetField("sessions", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var sessionCountAfterCancel = (int)sessionsField.GetValue(sql)!.GetType().GetProperty("Count")!.GetValue(sessionsField.GetValue(sql))!;
+            var pendingAfterCancel = firstConnection is not null && ConnectionFailures.HasPendingAbandonedOpen(firstConnection);
+            var notDisposedYet = firstConnection is not null && firstConnection.ConnectionString.Length > 0;
+            release.Set();
+            var firstDisposed = firstConnection is not null && SpinWait.SpinUntil(() => firstConnection.ConnectionString.Length == 0 && !ConnectionFailures.HasPendingAbandonedOpen(firstConnection), 15000);
+
+            var secondArgs = JsonSerializer.SerializeToElement(new QueryArgs(id, sessionId, "master", "SELECT 1;", Guid.NewGuid().ToString(), 100, 30), HostChecks.Json);
+            var secondResult = (QueryResult)await sql.DispatchAsync("query.execute", secondArgs, HostChecks.Json);
+            check(firstResult.Status == "cancelled" && sessionCountAfterCancel == 0 && pendingAfterCancel && notDisposedYet && firstDisposed
+                && secondResult.Status == "failed" && Volatile.Read(ref openCalls) == 2 && secondConnection is not null && !ReferenceEquals(firstConnection, secondConnection),
+                $"cancelled initial QuerySession open removes the abandoned session, defers disposal until Open() finishes, and lets the next execute open a fresh session (status={firstResult.Status}, sessions={sessionCountAfterCancel}, pending={pendingAfterCancel}, disposed={firstDisposed}, secondStatus={secondResult.Status}, opens={Volatile.Read(ref openCalls)})");
         }
     }
 }

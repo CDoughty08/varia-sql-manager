@@ -67,12 +67,16 @@ internal sealed class PackedPage(byte[] bytes, PageFilter? filter = null)
 /// counts as free the pages a running sort or read still holds.</summary>
 internal sealed class ResultSetBuffer
 {
-    private static readonly TimeSpan FirstPageDelay = TimeSpan.FromMilliseconds(20);
-    private static readonly TimeSpan IdleSealDelay = TimeSpan.FromMilliseconds(200);
+    private const long FirstPageDelayMs = 20;
+    private const long IdleSealDelayMs = 200;
+    private static readonly TimeSpan FirstPageDelay = TimeSpan.FromMilliseconds(FirstPageDelayMs);
+    private static readonly TimeSpan IdleSealDelay = TimeSpan.FromMilliseconds(IdleSealDelayMs);
     private readonly object gate = new();
     private readonly ResultStore store;
     private readonly List<StoredPage> pages = [];
     private PageBuilder? builder;
+    private bool openRowSynchronized;
+    private bool autoSeal;
     private long charged, slack, working, pending;
     private long rowsRead, rowsStored, rowsAvailable, bytesStored, truncatedCells;
     private long firstRowAt;
@@ -108,6 +112,7 @@ internal sealed class ResultSetBuffer
     private TruncationReason refused;
     private volatile bool incomplete;
     private volatile bool rolledBackPreview;
+    private int statementSlot = -1;
     /// <summary>The last search's memo (<see cref="SearchMemo"/>), its bytes counted in <see cref="charged"/>.</summary>
     private SearchMemo? searchMemo;
     /// <summary>Sealed pages waiting to be packed as they sealed (<see cref="ResultStore.PackAtSeal"/>), oldest first, each
@@ -168,7 +173,11 @@ internal sealed class ResultSetBuffer
     public string? TargetLabel { get; init; }
     public string? TargetEnvironment { get; init; }
     public string? TargetProvider { get; init; }
-    public int? StatementSlot { get; init; }
+    public int? StatementSlot
+    {
+        get { var slot = Volatile.Read(ref statementSlot); return slot >= 0 ? slot : null; }
+        internal set => Volatile.Write(ref statementSlot, value is >= 0 ? value.Value : -1);
+    }
     /// <summary>Multi-server: true when this target's transaction was rolled back after producing preview rows.</summary>
     public bool RolledBackPreview { get => rolledBackPreview; set => rolledBackPreview = value; }
     /// <summary>A diff's two input results (results.diff), recorded when it is written: its row identity (results.identify)
@@ -190,9 +199,13 @@ internal sealed class ResultSetBuffer
     public int SealedPages => Volatile.Read(ref sealedPages);
     /// <summary>Rows waiting in the page being built.</summary>
     public bool HasPendingRows { get { lock (gate) return builder?.HasRows == true; } }
+    /// <summary>Lock guarding <see cref="builder"/> writes when concurrent time-based sealing is active.</summary>
+    internal object SyncRoot => gate;
+    /// <summary>Whether <see cref="QueryEventSink"/>'s timer checks this set for overdue first-page / idle seals.</summary>
+    internal bool AutoSeal { get => Volatile.Read(ref autoSeal); set => Volatile.Write(ref autoSeal, value); }
 
     /// <summary>How long ingestion may wait for the next row before sealing what it has: the first page is sealed 20 ms
-    /// after its first row, later pages after 200 ms without a row. Null when nothing waits.</summary>
+    /// after its first row, later pages after 200 ms from their first row. Null when nothing waits.</summary>
     public TimeSpan? SealDelay
     {
         get
@@ -200,10 +213,26 @@ internal sealed class ResultSetBuffer
             lock (gate)
             {
                 if (builder?.HasRows != true) return null;
-                if (pages.Count > 0) return IdleSealDelay;
-                var waited = TimeSpan.FromMilliseconds(Environment.TickCount64 - firstRowAt);
-                return waited >= FirstPageDelay ? TimeSpan.Zero : FirstPageDelay - waited;
+                var delay = pages.Count == 0 ? FirstPageDelay : IdleSealDelay;
+                var waited = TimeSpan.FromMilliseconds(Math.Max(0, Environment.TickCount64 - firstRowAt));
+                return waited >= delay ? TimeSpan.Zero : delay - waited;
             }
+        }
+    }
+
+    /// <summary>Seals pending committed rows when their page has waited at least 20 ms (first page) or 200 ms (later
+    /// pages) since its first committed row. Safe while a row is open only when that row was begun with
+    /// <c>synchronized: true</c> and its cell writes hold <see cref="SyncRoot"/>. Returns whether a page was sealed.</summary>
+    public bool TrySealIfDue(long nowTick)
+    {
+        lock (gate)
+        {
+            if (builder is null || state != 0 || !builder.HasRows) return false;
+            if (builder.HasOpenRow && !openRowSynchronized) return false;
+            var delayMs = pages.Count == 0 ? FirstPageDelayMs : IdleSealDelayMs;
+            if (nowTick - firstRowAt < delayMs) return false;
+            SealLocked(allowOpenRow: true);
+            return true;
         }
     }
 
@@ -344,7 +373,7 @@ internal sealed class ResultSetBuffer
 
     /// <summary>The builder for the next row, or null when this set stores nothing more: released, its query stopped, or,
     /// for a derived set, a row the budget refused or a page sealed under low system memory.</summary>
-    public PageBuilder? BeginRow()
+    public PageBuilder? BeginRow(bool synchronized = false)
     {
         lock (gate)
         {
@@ -352,6 +381,7 @@ internal sealed class ResultSetBuffer
             if (Budget.Stopped is var stopped and not TruncationReason.None) { Skip(stopped); return null; }
             if (refused != TruncationReason.None) { Skip(refused); return null; }
             builder.BeginRow();
+            openRowSynchronized = synchronized;
             return builder;
         }
     }
@@ -371,18 +401,37 @@ internal sealed class ResultSetBuffer
         {
             roomWanted = 0;
             if (builder is null) return false;
+            if (Budget.Stopped is var stopped and not TruncationReason.None)
+            {
+                Skip(stopped);
+                builder.AbortRow();
+                openRowSynchronized = false;
+                return false;
+            }
+            if (refused != TruncationReason.None)
+            {
+                Skip(refused);
+                builder.AbortRow();
+                openRowSynchronized = false;
+                return false;
+            }
             var growth = Math.Max(0, builder.WorkingBytes - working);
             var rowBytes = builder.OpenRowBytes + 4L * Wires.Count + builder.OpenRowLengthBytes;
             var need = growth + rowBytes;
             if (state != 0 || (need > slack && !Reserve(need - slack, mayWait)))
             {
-                if (roomWanted == 0) builder.AbortRow();
+                if (roomWanted == 0)
+                {
+                    builder.AbortRow();
+                    openRowSynchronized = false;
+                }
                 return false;
             }
             slack -= need;
             working += growth;
             pending += rowBytes;
             builder.CommitRow();
+            openRowSynchronized = false;
             rowsStored++;
             truncatedCells += truncatedCellsInRow;
             if (builder.RowCount == 1) firstRowAt = Environment.TickCount64;
@@ -414,7 +463,11 @@ internal sealed class ResultSetBuffer
     /// <summary>Rolls back a row whose cells could not all be read (the provider failed mid-row).</summary>
     public void AbortRow()
     {
-        lock (gate) builder?.AbortRow();
+        lock (gate)
+        {
+            builder?.AbortRow();
+            openRowSynchronized = false;
+        }
     }
 
     /// <summary>Seals the rows waiting in the builder, so results.read can serve them.</summary>
@@ -423,12 +476,12 @@ internal sealed class ResultSetBuffer
         lock (gate) SealLocked();
     }
 
-    private void SealLocked()
+    private void SealLocked(bool allowOpenRow = false)
     {
         if (builder is null || !builder.HasRows) return;
         var first = builder.FirstRow;
         var rows = builder.RowCount;
-        var page = builder.Seal(out var lengths);
+        var page = allowOpenRow ? builder.SealCommitted(out var lengths) : builder.Seal(out lengths);
         var cost = page.Length + ResultStore.PageOverhead + lengths.MemoryBytes;
         // The rows were reserved as they were committed; the page header and alignment add a little.
         var extra = cost - pending;

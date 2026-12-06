@@ -227,6 +227,28 @@ describe('remembered password requests', () => {
     expect(await readFile(join(directory, 'saved-passwords.json'), 'utf8')).toBe(before)
     await expect(prepare('connections.connect', empty, context, deps)).rejects.toThrow('was rejected')
   })
+  it('does not quarantine a valid remembered password when passive connections.databases fails with redacted 18456 state 1', async () => {
+    const { request, remembered, savedPasswords } = await setup()
+    const id = await remembered({ ...options, database: 'ContainedDb' })
+    const emptyContained: ConnectionOptions = { ...empty, database: 'ContainedDb' }
+    // Passive database discovery failing with redacted 18456 state 1 (e.g. contained DB user) must not quarantine the revision.
+    const discovery = await request('connections.databases', emptyContained, { profileId: id }, () => ({
+      ok: false,
+      error: new BackendError('SQL_ERROR', 'Login failed.', { number: 18456, state: 1 })
+    }))
+    expect(discovery.settled.ok).toBe(false)
+    expect(!discovery.settled.ok && discovery.settled.credentialRejected).toBeUndefined()
+    expect(!discovery.settled.ok && discovery.settled.passwordForgotten).toBeUndefined()
+    // Subsequent Connect with the remembered password must still inject and succeed.
+    let sentPassword: string | undefined
+    const connected = await request('connections.connect', emptyContained, { profileId: id, remember: true }, sent => {
+      sentPassword = sent.password
+      return { ok: true, value: info() }
+    })
+    expect(sentPassword).toBe(marker)
+    expect(connected.settled.ok).toBe(true)
+    expect(await savedPasswords.get(id, emptyContained)).toBe(marker)
+  })
   it('readmits an unchanged rejected revision only after fresh same-account authentication and exact saved-secret proof', async () => {
     const { remembered, deps, savedPasswords } = await setup()
     const id = await remembered(), credential = (await savedPasswords.reference(id, empty))!

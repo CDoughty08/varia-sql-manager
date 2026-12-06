@@ -295,7 +295,8 @@ describe('SQL language editor integration', () => {
     expect(f.documents.active?.id).toBe(b.id)
     const result = await f.complete(a.id)
     expect(f.api.languageComplete).toHaveBeenCalledWith({ documentId: a.id, version: 1, text: 'SELECT a',
-      context: { providerId: 'sqlserver', connectionId: 'connection-a', database: 'catalog-a' }, position: { line: 0, character: 3 } })
+      context: { providerId: 'sqlserver', connectionId: 'connection-a', database: 'catalog-a' }, position: { line: 0, character: 3 },
+      requestId: expect.stringMatching(/^[0-9a-f-]{36}$/i) })
     expect(result.suggestions[0]).toMatchObject({ label: { label: 'Customer' }, kind: 700 })
   })
 
@@ -597,25 +598,25 @@ describe('SQL language editor integration', () => {
     expect(f.service.availability(tab.id).label).toBe('IntelliSense')
   })
 
-  it('waits for canceled quick suggestions and then delivers the latest cursor request without another keystroke', async () => {
+  it('cancels superseded quick suggestions immediately and delivers the latest cursor request without waiting on the old reply', async () => {
     const f = await fixture(), tab = f.documents.create('a.sql', 'Customer', 'master')
     const oldAnswer = deferred<ApiResult<LanguageCompletions>>(), latestAnswer = deferred<ApiResult<LanguageCompletions>>()
     f.api.languageComplete.mockReturnValueOnce(oldAnswer.promise).mockReturnValueOnce(latestAnswer.promise)
     const oldToken = cancellationSource(), latestToken = cancellationSource()
     const old = f.complete(tab.id, { lineNumber: 1, column: 3 } as Monaco.Position, oldToken.token)
     expect(f.api.languageComplete).toHaveBeenCalledTimes(1)
+    const oldReqId = f.api.languageComplete.mock.calls[0][0].requestId!
+    expect(oldReqId).toMatch(/^[0-9a-f-]{36}$/i)
     oldToken.cancel()
-    const latest = f.complete(tab.id, { lineNumber: 1, column: 7 } as Monaco.Position, latestToken.token)
-    let latestSettled = false
-    void latest.then(() => { latestSettled = true })
-    await Promise.resolve()
-    expect(f.api.languageComplete).toHaveBeenCalledTimes(1)
-    expect(latestSettled).toBe(false)
-    oldAnswer.resolve({ ok: true, value: { items: [{ label: 'Old suggestion' }], isIncomplete: false } })
+    expect(f.api.languageCancel).toHaveBeenCalledWith([oldReqId])
+    expect(f.service.isForegroundBusy(tab.id)).toBe(false)
     expect((await old).suggestions).toEqual([])
+    const latest = f.complete(tab.id, { lineNumber: 1, column: 7 } as Monaco.Position, latestToken.token)
     await landed(() => expect(f.api.languageComplete).toHaveBeenCalledTimes(2))
     expect(f.api.languageComplete.mock.calls[1][0].position).toEqual({ line: 0, character: 6 })
-    // The older finally must not release the newer request's slot while its own backend reply is pending.
+    // The older reply settling later must not release the newer request's slot while its own backend reply is pending.
+    oldAnswer.resolve({ ok: true, value: { items: [{ label: 'Old suggestion' }], isIncomplete: false } })
+    await Promise.resolve()
     expect(await f.complete(tab.id)).toEqual({ suggestions: [], incomplete: true })
     expect(f.api.languageComplete).toHaveBeenCalledTimes(2)
     latestAnswer.resolve({ ok: true, value: { items: [{ label: 'Latest suggestion' }], isIncomplete: false } })
@@ -623,25 +624,26 @@ describe('SQL language editor integration', () => {
     expect(latestToken.listenerCount()).toBe(0)
   })
 
-  it('retains the actual in-flight barrier when a canceled queued request is replaced again', async () => {
+  it('releases a canceled queued completion immediately and lets its replacement run without waiting on the older reply', async () => {
     const f = await fixture(), tab = f.documents.create('a.sql', 'Customer', 'master')
     const oldAnswer = deferred<ApiResult<LanguageCompletions>>()
     f.api.languageComplete.mockReturnValueOnce(oldAnswer.promise)
     const oldToken = cancellationSource(), middleToken = cancellationSource()
     const old = f.complete(tab.id, position, oldToken.token)
+    const oldReqId = f.api.languageComplete.mock.calls[0][0].requestId!
     oldToken.cancel()
+    expect(f.api.languageCancel).toHaveBeenCalledWith([oldReqId])
     const middle = f.complete(tab.id, { lineNumber: 1, column: 5 } as Monaco.Position, middleToken.token)
     middleToken.cancel()
     expect((await middle).suggestions).toEqual([])
     expect(middleToken.listenerCount()).toBe(0)
-    const latest = f.complete(tab.id, { lineNumber: 1, column: 8 } as Monaco.Position)
-    await Promise.resolve()
     expect(f.api.languageComplete).toHaveBeenCalledTimes(1)
-    oldAnswer.resolve({ ok: true, value: completions })
-    await old
+    const latest = f.complete(tab.id, { lineNumber: 1, column: 8 } as Monaco.Position)
     expect((await latest).suggestions).toHaveLength(1)
     expect(f.api.languageComplete).toHaveBeenCalledTimes(2)
     expect(f.api.languageComplete.mock.calls[1][0].position).toEqual({ line: 0, character: 7 })
+    oldAnswer.resolve({ ok: true, value: completions })
+    expect((await old).suggestions).toEqual([])
   })
 
   it.each(['cancellation', 'disposal'] as const)('releases a queued hover immediately on %s while an older backend reply is still pending', async change => {
@@ -661,7 +663,7 @@ describe('SQL language editor integration', () => {
     expect(await old).toBeNull()
   })
 
-  it('keeps the eight-request limit while a canceled request has a queued replacement', async () => {
+  it('keeps the eight-request limit while a canceled request has a replacement in flight', async () => {
     const f = await fixture(), tabs = Array.from({ length: 9 }, (_, index) => f.documents.create(`${index}.sql`, 'Customer', 'master'))
     const answer = deferred<ApiResult<LanguageCompletions>>()
     f.api.languageComplete.mockImplementation(() => answer.promise)
@@ -670,11 +672,10 @@ describe('SQL language editor integration', () => {
     oldToken.cancel()
     const replacement = f.complete(tabs[0].id)
     expect(await f.complete(tabs[8].id)).toEqual({ suggestions: [], incomplete: true })
-    expect(f.api.languageComplete).toHaveBeenCalledTimes(8)
+    await landed(() => expect(f.api.languageComplete).toHaveBeenCalledTimes(9))
     answer.resolve({ ok: true, value: completions })
     await Promise.all(pending)
     expect((await replacement).suggestions).toHaveLength(1)
-    expect(f.api.languageComplete).toHaveBeenCalledTimes(9)
   })
 
   it('closes used documents, unregisters providers once, and discards responses after disposal', async () => {
@@ -1926,5 +1927,40 @@ describe('SQL Server lazy schema preview drawer (resolveCompletionItem)', () => 
     stepCancel.cancel()
     expect(await stepHover).toBeNull()
     expect(f.api.languageCancel).not.toHaveBeenCalled()
+
+    // 3. Completion cancelled during waitForIndexStateStep must NOT send languageCancel for the already-settled requestId,
+    //    while cancelling an in-flight completion (or retry) sends languageCancel for that active requestId and unblocks its successor immediately.
+    f.api.languageCancel.mockClear()
+    f.api.languageComplete.mockResolvedValueOnce({ ok: true, value: { isIncomplete: true, items: [] } })
+    const compStepCancel = cancellationSource()
+    const compStep = f.complete(tab.id, position, compStepCancel.token)
+    await new Promise<void>(resolve => {
+      if (subs >= 2) resolve()
+      else stepWaiters.push(resolve)
+    })
+    compStepCancel.cancel()
+    expect((await compStep).suggestions).toEqual([])
+    expect(f.api.languageCancel).not.toHaveBeenCalled()
+
+    const slowRetry = deferred<ApiResult<LanguageCompletions>>()
+    f.api.languageComplete
+      .mockResolvedValueOnce({ ok: true, value: { isIncomplete: true, items: [] } })
+      .mockReturnValueOnce(slowRetry.promise)
+    const retryCancel = cancellationSource()
+    const retryComp = f.complete(tab.id, position, retryCancel.token)
+    await new Promise<void>(resolve => {
+      if (subs >= 2) resolve()
+      else stepWaiters.push(resolve)
+    })
+    const publishIndex = (next: Snap) => { (backing as unknown as { publish(s: Snap): void }).publish(next) }
+    publishIndex({ indexes: { 'sql-1': { requestId: 'build-1', status: undefined } } })
+    await landed(() => expect(f.api.languageComplete.mock.calls.length).toBeGreaterThanOrEqual(4))
+    const retryReqId = f.api.languageComplete.mock.calls.at(-1)![0].requestId!
+    expect(retryReqId).toMatch(/^[0-9a-f-]{36}$/i)
+    retryCancel.cancel()
+    expect(f.api.languageCancel).toHaveBeenCalledWith([retryReqId])
+    expect(f.service.isForegroundBusy(tab.id)).toBe(false)
+    expect((await retryComp).suggestions).toEqual([])
+    slowRetry.resolve({ ok: true, value: { isIncomplete: false, items: [] } })
   })
 })

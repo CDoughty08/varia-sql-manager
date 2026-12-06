@@ -1,12 +1,18 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import {
-  buildExecutePackageScript, isValidDumpEventCode, missingRequiredParameters, parameterOverrideKey, partitionExecuteParameters, resolveExecuteParameter
+  buildExecutePackageScript, isValidDumpEventCode, missingRequiredParameters, parameterOverrideKey, partitionExecuteParameters, resolveExecuteParameter,
+  sensitiveScriptHeader, sensitiveValuePlaceholder
 } from '../src/shared/ssis/execute-script'
 import type { SsisExecutePackage, SsisPackageExecuteModel, SsisParameter } from '../src/shared/ssis/schema'
 import { ssisExecuteSchema } from '../src/shared/ssis/schema'
 import { ssisCatalogChips, ssisContainerChips, ssisPackageChips, serverChips } from '../src/shared/explorer/status'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { rowStatus } from '../src/renderer/src/explorer/ExplorerStatusService'
 import { dataFlowsTable, timeline } from '../src/renderer/src/ssis/run-page'
+import SsisExecutePackageView from '../src/renderer/src/ssis/SsisExecutePackage'
 import { SsisExplorerStatusService, ssisExplorerProbe } from '../src/renderer/src/ssis/SsisExplorerStatusService'
 import { executionLiveProbe } from '../src/renderer/src/ssis/SsisOperationsService'
 import { SsisWatchedService, ssisWatchedProbe, watchedSsisText } from '../src/renderer/src/ssis/SsisWatchedService'
@@ -153,9 +159,25 @@ describe('Execute Package script & parameter helpers', () => {
     expect(script).toContain('catalog].[set_execution_property_override_value]')
     expect(script).toContain('catalog].[start_execution]')
     expect(script).toContain('@retry_count = 2')
-    // Sensitive values are NEVER emitted into the T-SQL script.
+    // Sensitive values are NEVER emitted into the T-SQL script; unquoted <sensitive value> placeholders fail to parse unedited and a header comment explains why.
     expect(script).not.toContain('super-secret-value')
     expect(script).not.toContain('top-secret-prop')
+    expect(script.startsWith(`${sensitiveScriptHeader}\n`)).toBe(true)
+    expect(script).toContain(`@parameter_name = N'ApiKey', @parameter_value = ${sensitiveValuePlaceholder};`)
+    expect(script).toContain(`@property_path = N'\\Package.Variables[Token]', @property_value = ${sensitiveValuePlaceholder}, @sensitive = 1;`)
+    expect(script).not.toContain(`N'${sensitiveValuePlaceholder}'`)
+    expect(script).not.toContain("N'/* sensitive")
+    // A script with only a sensitive property override still includes the header; one with no sensitive values omits both header and placeholder.
+    const propSensitiveOnly = buildExecutePackageScript({ ...action, parameters: [] })
+    expect(propSensitiveOnly.startsWith(`${sensitiveScriptHeader}\n`)).toBe(true)
+    expect(propSensitiveOnly).toContain(`@property_value = ${sensitiveValuePlaceholder}, @sensitive = 1;`)
+    const nonSensitive = buildExecutePackageScript({
+      ...action,
+      parameters: action.parameters.filter(p => !p.sensitive),
+      propertyOverrides: action.propertyOverrides.filter(o => !o.sensitive)
+    })
+    expect(nonSensitive).not.toContain(sensitiveScriptHeader)
+    expect(nonSensitive).not.toContain(sensitiveValuePlaceholder)
     // Commented SYNCHRONIZED snippet is offered (like SSMS) using DECLARE + EXEC without running synchronously by default.
     expect(script).toContain('-- DECLARE @synchronized smallint = 1;')
     expect(script).toMatch(/-- EXEC \[SSISDB\]\.\[catalog\]\.\[set_execution_parameter_value\].*SYNCHRONIZED.*@synchronized/)
@@ -426,6 +448,66 @@ describe('SsisExecutePackageService & SsisWatchedService', () => {
     expect(fixture.api.executeSsis).toHaveBeenCalledWith(expect.objectContaining({
       action: expect.objectContaining({ verb: 'executePackage', loggingLevel: 100, customizedLoggingLevel: 'AuditLevel' })
     }))
+    fixture.dispose()
+  })
+
+  it('cancels an in-flight Execute Package request via Stop without cancelling on tab close', async () => {
+    const fixture = workbenchFixture()
+    fixture.api.push(readyBackend())
+    const conn = connectionInfo('srv-stop-exec')
+    fixture.connect(conn)
+    const simpleModel: SsisPackageExecuteModel = { ...sampleModel(), projectParameters: [], packageParameters: [] }
+    fixture.api.describeSsis.mockResolvedValue({ ok: true, value: { model: simpleModel, elapsedMs: 5 } })
+    let resolveExec!: (value: Awaited<ReturnType<typeof fixture.api.executeSsis>>) => void
+    fixture.api.executeSsis.mockImplementation(() => new Promise(resolve => { resolveExec = resolve }))
+
+    const docId = fixture.ssisExecute.open({ connectionId: conn.id, folder: 'Finance', project: 'Warehouse', package: 'LoadSales.dtsx' })
+    await vi.waitFor(() => expect(fixture.ssisExecute.canExecute(docId)).toBe(true))
+    expect(fixture.ssisExecute.canStop(docId)).toBe(false)
+    expect(fixture.commands.isEnabled('ssis.stopExecutePackage', { tabId: docId })).toBe(false)
+
+    const execPromise = fixture.ssisExecute.execute(docId)
+    expect(fixture.ssisExecute.get(docId)?.executing).toBe(true)
+    expect(fixture.ssisExecute.canStop(docId)).toBe(true)
+    expect(fixture.commands.isEnabled('ssis.stopExecutePackage', { tabId: docId })).toBe(true)
+
+    const workbench = { ...fixture, platform: 'win32' } as unknown as Workbench
+    const markup = renderToStaticMarkup(createElement(WorkbenchProvider, { workbench, children: createElement(SsisExecutePackageView, { documentId: docId }) }))
+    expect(markup).toContain('data-command="ssis.stopExecutePackage"')
+    expect(markup).toContain('>Stop<')
+
+    const requestId = fixture.api.executeSsis.mock.calls[0][0].requestId
+    await fixture.commands.execute('ssis.stopExecutePackage', { tabId: docId }, 'toolbar')
+    expect(fixture.api.cancelSsis).toHaveBeenCalledWith([requestId])
+
+    resolveExec({
+      ok: true,
+      value: {
+        steps: [{ title: 'Create the execution', status: 'done' }, { title: 'Start the execution', status: 'cancelled' }],
+        executionId: 404,
+        elapsedMs: 120,
+        error: { code: 'CANCELLED', message: 'The action was stopped at "Start the execution"; SQL Server cancelled that statement. Execution 404 was created in the catalog but was not started.', retryable: true }
+      }
+    })
+    await execPromise
+    expect(fixture.ssisExecute.get(docId)?.executing).toBe(false)
+    expect(fixture.ssisExecute.canStop(docId)).toBe(false)
+    expect(fixture.ssisExecute.get(docId)?.executeError?.code).toBe('CANCELLED')
+    expect(fixture.ssisExecute.get(docId)?.executeError?.message).toContain('Execution 404')
+    expect(fixture.ssisWatched.getSnapshot().runs).toHaveLength(0)
+
+    // Closing the tab while Execute Package is in flight preserves intentional behavior: do NOT cancel on tab close.
+    fixture.api.cancelSsis.mockClear()
+    let resolveSecond!: (value: Awaited<ReturnType<typeof fixture.api.executeSsis>>) => void
+    fixture.api.executeSsis.mockImplementationOnce(() => new Promise(resolve => { resolveSecond = resolve }))
+    const secondPromise = fixture.ssisExecute.execute(docId)
+    expect(fixture.ssisExecute.get(docId)?.executing).toBe(true)
+    await fixture.documents.close(docId)
+    expect(fixture.api.cancelSsis).not.toHaveBeenCalled()
+    expect(fixture.ssisExecute.get(docId)).toBeUndefined()
+    resolveSecond({ ok: true, value: { steps: [], elapsedMs: 10, executionId: 405 } })
+    await secondPromise
+    expect(fixture.ssisWatched.getSnapshot().runs).toHaveLength(0)
     fixture.dispose()
   })
 })

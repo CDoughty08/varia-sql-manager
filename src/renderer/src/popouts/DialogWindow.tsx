@@ -152,6 +152,7 @@ export default function DialogWindow({ kind, onClose, raise, children }: { reado
   // undefined until the window is tried; null when the dialog shows over the main window.
   const [host, setHost] = useState<Host | null>()
   const closeRef = useRef(onClose)
+  const fellBack = useRef(false)
   closeRef.current = onClose
   useLayoutEffect(() => {
     // A microtask later, so React's development double run (StrictMode) cancels the first before it opens a window.
@@ -166,9 +167,14 @@ export default function DialogWindow({ kind, onClose, raise, children }: { reado
     setHost(opened ?? null)
     if (!opened) return undefined
     const { child } = opened
-    let closing = false, timer: ReturnType<typeof setTimeout> | undefined
+    let closing = false, hostDisposed = false, timer: ReturnType<typeof setTimeout> | undefined
     let poll: ReturnType<typeof setInterval> | undefined
     let lastSnapshot = ''
+    const disposeOpened = () => {
+      if (hostDisposed) return
+      hostDisposed = true
+      opened.dispose()
+    }
     const saveNow = () => {
       if (child.closed) return
       const current = readChildBounds(child)
@@ -177,14 +183,19 @@ export default function DialogWindow({ kind, onClose, raise, children }: { reado
       lastSnapshot = encoded
       rememberDialogWindowBounds(kind, current)
     }
-    // Once, whichever notices first (pagehide or the poll): a dialog still open after it (a save failed) stays open.
+    // Once, whichever notices first (pagehide or the poll): a dialog still open after it (saving or confirming unsaved
+    // edits) moves over the main window.
     const closed = () => {
       if (closing) return
       closing = true
       clearInterval(poll)
+      clearTimeout(timer)
+      saveNow()
+      disposeOpened()
+      fellBack.current = true
       closeRef.current()
-      // A dialog that stays open (Options while OK saves) shows over the main window from here; one that closed is gone
-      // in the same render.
+      // A dialog that stays open (Options while OK saves or asking to discard unsaved edits) shows over the main window
+      // from here; one that closed is gone in the same render.
       setHost(current => current === opened ? null : current)
     }
     const resized = () => {
@@ -207,12 +218,17 @@ export default function DialogWindow({ kind, onClose, raise, children }: { reado
       child.removeEventListener('pagehide', closed)
       child.removeEventListener('resize', resized)
       child.removeEventListener('blur', saveNow)
-      opened.dispose()
+      disposeOpened()
       if (!child.closed) child.close()
       // The main window takes the keyboard back for the focus the dialog returns, when the dialog opened from it.
       if (!opener || opener === window) window.focus()
     }
   }
+  useEffect(() => {
+    if (host !== null || !fellBack.current) return
+    fellBack.current = false
+    window.focus()
+  }, [host])
   useEffect(() => { if (raise !== undefined && host && !host.child.closed) host.child.focus() }, [raise, host])
   if (host === undefined) return null
   const state: DialogWindowState = { inWindow: !!host, platform: workbench.platform, ownerDocument: host ? host.child.document : defaultDocument() }
