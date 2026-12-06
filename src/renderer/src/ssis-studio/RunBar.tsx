@@ -2,9 +2,8 @@
 // Zero inline <svg>, zero Unicode symbol/arrow glyphs (tests/icons.test.ts), zero raw DOM HTML sinks (tests/grid-lint.test.ts).
 import { useEffect, useMemo, useState } from 'react'
 import type {
-  SsisExecutionLogEntry,
-  SsisExecutionLogLevel,
-  SsisExecutionStatus
+  SsisExecutionStatus,
+  SsisNodeExecutionStatus
 } from '../../../shared/ssis-studio/execution'
 import type { SsisDiagnosticItem } from '../../../shared/ssis-studio/diagnostics'
 import type { SsisPerfSnapshot } from '../../../shared/ssis-studio/perf'
@@ -12,6 +11,16 @@ import type { IconId } from '../../../shared/icons'
 import Icon from '../Icon'
 import ProblemsPanel from './ProblemsPanel'
 import ExecutionTimelineDock from './ExecutionTimelineDock'
+import ExecutionOutputLog, {
+  formatLogTime,
+  type ExecutionOutputKnownNode,
+  type ExecutionOutputLogEntry,
+  type OutputFilter,
+  type OutputViewMode
+} from './ExecutionOutputLog'
+
+export { formatLogTime }
+export type { OutputFilter, OutputViewMode }
 
 export type ExecutionDockTab = 'output' | 'problems' | 'timeline'
 
@@ -56,7 +65,10 @@ export interface ExecutionOutputDockProps {
   readonly packageName: string
   readonly ssisHostPid?: number
   readonly scriptProxyPid?: number
-  readonly entries: readonly SsisExecutionLogEntry[]
+  readonly entries: readonly ExecutionOutputLogEntry[]
+  readonly nodeStatuses?: Readonly<Record<string, SsisNodeExecutionStatus>>
+  readonly knownNodes?: readonly ExecutionOutputKnownNode[]
+  readonly defaultOutputViewMode?: OutputViewMode
   readonly errorCount: number
   readonly warningCount: number
   readonly droppedCount: number
@@ -80,6 +92,8 @@ export interface ExecutionOutputDockProps {
   readonly onOpenImportSsisDb?: () => void
   readonly onClearPerf?: () => void
   readonly onSelectPerfNode?: (nodeId: string, surface: 'controlFlow' | 'dataFlow', dataFlowTaskId?: string) => void
+  readonly onJumpToOutputNode?: (nodeId: string, surface: 'controlFlow' | 'dataFlow', dataFlowTaskId?: string) => void
+  readonly onCopyOutputText?: (text: string) => Promise<void> | void
   readonly onRefreshLint?: () => void
   readonly onValidatePackage?: () => void
   readonly onClearValidation?: () => void
@@ -87,8 +101,6 @@ export interface ExecutionOutputDockProps {
   readonly onClear: () => void
   readonly onClose: () => void
 }
-
-export type OutputFilter = 'all' | 'error' | 'warning' | 'info' | 'rows'
 
 export function formatElapsed(ms: number): string {
   const clamped = Math.max(0, Math.floor(ms))
@@ -99,13 +111,6 @@ export function formatElapsed(ms: number): string {
   const mins = Math.floor(totalSec / 60)
   const pad2 = (n: number) => (n < 10 ? `0${n}` : `${n}`)
   return `${pad2(mins)}:${pad2(secs)}.${tenths}`
-}
-
-export function formatLogTime(iso: string): string {
-  const date = new Date(iso)
-  if (Number.isNaN(date.getTime())) return '--:--:--'
-  const pad2 = (n: number) => (n < 10 ? `0${n}` : `${n}`)
-  return `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
 }
 
 function statusChipInfo(status: SsisExecutionStatus): { readonly label: string; readonly tone: string; readonly icon: IconId; readonly spin?: boolean } {
@@ -337,12 +342,6 @@ export default function RunBar({
   </div>
 }
 
-function matchesFilter(level: SsisExecutionLogLevel, filter: OutputFilter): boolean {
-  if (filter === 'all') return true
-  if (filter === 'info') return level === 'info' || level === 'progress'
-  return level === filter
-}
-
 export function ExecutionOutputDock({
   open,
   activeTab = 'output',
@@ -352,6 +351,9 @@ export function ExecutionOutputDock({
   ssisHostPid,
   scriptProxyPid,
   entries,
+  nodeStatuses,
+  knownNodes,
+  defaultOutputViewMode = 'grouped',
   errorCount,
   warningCount,
   droppedCount,
@@ -375,6 +377,8 @@ export function ExecutionOutputDock({
   onOpenImportSsisDb,
   onClearPerf,
   onSelectPerfNode,
+  onJumpToOutputNode,
+  onCopyOutputText,
   onRefreshLint,
   onValidatePackage,
   onClearValidation,
@@ -382,8 +386,6 @@ export function ExecutionOutputDock({
   onClear,
   onClose
 }: ExecutionOutputDockProps) {
-  const [filter, setFilter] = useState<OutputFilter>('all')
-  const [search, setSearch] = useState('')
   const [internalTab, setInternalTab] = useState<ExecutionDockTab>(activeTab)
 
   useEffect(() => {
@@ -395,15 +397,6 @@ export function ExecutionOutputDock({
     if (onSelectTab) onSelectTab(tab)
     else setInternalTab(tab)
   }
-
-  const rowEventCount = useMemo(
-    () => entries.reduce((acc, e) => acc + (e.level === 'rows' ? 1 : 0), 0),
-    [entries]
-  )
-  const infoEventCount = useMemo(
-    () => entries.reduce((acc, e) => acc + (e.level === 'info' || e.level === 'progress' ? 1 : 0), 0),
-    [entries]
-  )
 
   const problemCounts = useMemo(() => {
     let errors = 0
@@ -422,16 +415,9 @@ export function ExecutionOutputDock({
     return { total, errors, warnings }
   }, [linterDiagnostics, validationDiagnostics])
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    return entries.filter(entry => {
-      if (!matchesFilter(entry.level, filter)) return false
-      if (!q) return true
-      return entry.source.toLowerCase().includes(q) || entry.message.toLowerCase().includes(q)
-    })
-  }, [entries, filter, search])
-
   if (!open) return null
+
+  const jumpToOutputNode = onJumpToOutputNode ?? onSelectPerfNode
 
   return <section
     className={`ssis-exec-output-dock${currentTab === 'timeline' ? ' is-timeline' : ''}`}
@@ -480,86 +466,11 @@ export function ExecutionOutputDock({
 
       <span className="ssis-exec-output-pkg">{packageName}</span>
 
-      {currentTab === 'output' && <>
-        <span className="ssis-bar-sep" aria-hidden="true" />
-        <div className="ssis-exec-filter-group" role="tablist" aria-label="Output event filters">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={filter === 'all'}
-            className={`ssis-exec-filter-btn${filter === 'all' ? ' is-active' : ''}`}
-            onClick={() => setFilter('all')}
-          >
-            All ({entries.length})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={filter === 'error'}
-            className={`ssis-exec-filter-btn${filter === 'error' ? ' is-active' : ''}`}
-            onClick={() => setFilter('error')}
-          >
-            Errors ({errorCount})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={filter === 'warning'}
-            className={`ssis-exec-filter-btn${filter === 'warning' ? ' is-active' : ''}`}
-            onClick={() => setFilter('warning')}
-          >
-            Warnings ({warningCount})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={filter === 'info'}
-            className={`ssis-exec-filter-btn${filter === 'info' ? ' is-active' : ''}`}
-            onClick={() => setFilter('info')}
-          >
-            Info ({infoEventCount})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={filter === 'rows'}
-            className={`ssis-exec-filter-btn${filter === 'rows' ? ' is-active' : ''}`}
-            onClick={() => setFilter('rows')}
-          >
-            Row Counts ({rowEventCount})
-          </button>
-        </div>
+      <div className="ssis-bar-spacer" />
 
-        <div className="ssis-bar-spacer" />
-
-        {ssisHostPid !== undefined && <span className="ssis-exec-meta-pid">
-          Host PID {ssisHostPid}{scriptProxyPid !== undefined ? ` · Proxy PID ${scriptProxyPid}` : ''}
-        </span>}
-
-        <div className="ssis-exec-search-box">
-          <Icon name="filter" />
-          <input
-            type="search"
-            aria-label="Filter execution output"
-            placeholder="Filter events…"
-            value={search}
-            onChange={event => setSearch(event.target.value)}
-          />
-        </div>
-
-        <button
-          type="button"
-          className="ui-button icon-button"
-          title="Clear execution output"
-          aria-label="Clear execution output"
-          disabled={entries.length === 0}
-          onClick={onClear}
-        >
-          <Icon name="clear-all" />
-        </button>
-      </>}
-
-      {(currentTab === 'problems' || currentTab === 'timeline') && <div className="ssis-bar-spacer" />}
+      {currentTab === 'output' && ssisHostPid !== undefined && <span className="ssis-exec-meta-pid">
+        Host PID {ssisHostPid}{scriptProxyPid !== undefined ? ` · Proxy PID ${scriptProxyPid}` : ''}
+      </span>}
 
       <button
         type="button"
@@ -598,30 +509,21 @@ export function ExecutionOutputDock({
       onValidatePackage={onValidatePackage ?? (() => {})}
       onClearValidation={onClearValidation}
       onJumpToDiagnostic={onJumpToDiagnostic ?? (() => {})}
-    /> : <div className="ssis-exec-output-body" role="log" aria-live="polite">
-      {droppedCount > 0 && <div className="ssis-exec-log-row is-warning">
-        <span className="ssis-exec-log-ts">--:--:--</span>
-        <span className="ssis-exec-log-lvl">WARN</span>
-        <span className="ssis-exec-log-src">Varia.SsisHost</span>
-        <span className="ssis-exec-log-msg">Bounded event queue throttled {droppedCount.toLocaleString()} burst info/progress events.</span>
-      </div>}
-
-      {filtered.length === 0 ? <div className="ssis-exec-output-empty">
-        {entries.length === 0
-          ? (summary || (status === 'idle' ? 'Run the package or selected tasks to stream live IDTSEvents and Data Flow row counts here.' : 'Waiting for execution events…'))
-          : 'No execution events match the active filter.'}
-      </div> : filtered.map(entry => <div
-        key={`${entry.seq}:${entry.timestamp}`}
-        className={`ssis-exec-log-row is-${entry.level}`}
-      >
-        <span className="ssis-exec-log-ts">{formatLogTime(entry.timestamp)}</span>
-        <span className="ssis-exec-log-lvl">{entry.level.toUpperCase()}</span>
-        <span className="ssis-exec-log-src" title={entry.source}>{entry.source}</span>
-        <span className="ssis-exec-log-msg">
-          {entry.message}
-          {entry.rows !== undefined && <span className="ssis-exec-log-rows">{entry.rows.toLocaleString()} rows</span>}
-        </span>
-      </div>)}
-    </div>}
+    /> : <ExecutionOutputLog
+      status={status}
+      packageName={packageName}
+      entries={entries}
+      errorCount={errorCount}
+      warningCount={warningCount}
+      droppedCount={droppedCount}
+      summary={summary}
+      nodeStatuses={nodeStatuses}
+      perfSnapshot={perfSnapshot}
+      knownNodes={knownNodes}
+      defaultViewMode={defaultOutputViewMode}
+      onJumpToNode={jumpToOutputNode}
+      onCopyText={onCopyOutputText}
+      onClear={onClear}
+    />}
   </section>
 }
