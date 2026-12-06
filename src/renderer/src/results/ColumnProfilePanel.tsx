@@ -173,8 +173,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
   // Moving to the other side moves the panel's element or the grids' (React keeps one in place), and the page drops the
   // focus and scroll offsets of what it moved: they are read before the move and put back after it, the grids' included.
   const side = useRef(docksLeft), restore = useRef<{ focus: HTMLElement | null; scrolls: [Element, number, number][] } | undefined>(undefined)
-  if (side.current !== docksLeft) {
-    side.current = docksLeft
+  if (side.current !== docksLeft && !restore.current) {
     const host = panel.current?.parentElement
     if (host) {
       const active = host.ownerDocument.activeElement
@@ -185,6 +184,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     }
   }
   useLayoutEffect(() => {
+    side.current = docksLeft
     const saved = restore.current
     restore.current = undefined
     if (!saved) return
@@ -222,16 +222,21 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
   // What a request reads through, read when one starts: a sort alone changes the view but not the rows, so starts none.
   const reading = useRef({ base, handle, view, key: entry?.key, filters, settled })
   reading.current = { base, handle, view, key: entry?.key, filters, settled }
+  const needProfile = !diffColumns || statistics
   // A profile that failed is asked again when the grid shows another view of the same rows (a sort after closing other
   // results, say), as a new view always did before sorts kept the profile. Other rows start a request anyway.
   const [retry, setRetry] = useState(0)
   useEffect(() => {
+    if (!needProfile) return
     const last = latest.current
     if (last?.error && last.failed !== handle && last.base === base && last.of.filters === filters && last.of.settled === settled) setRetry(count => count + 1)
-  }, [handle])
+  }, [handle, needProfile])
   useEffect(() => {
     const { handle, view, key } = reading.current
-    if (!base || !handle || !held || key === undefined) return
+    if (!base || !handle || !held || key === undefined || !needProfile) return
+    const wanted = columnKey ? columnKey.split(',').map(Number) : []
+    const existing = latest.current
+    if (existing && existing.base === base && existing.of.filters === filters && existing.of.settled === settled && !existing.loading && !existing.error && existing.columns.size === wanted.length) return
     const abort = new AbortController()
     const of: ProfiledRows = { filters, settled }
     // The same filters over more rows (the set completed): the cards stay until their new figures arrive.
@@ -242,7 +247,6 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     let reader = handle
     let release = view ? results.holdView(tabId, key, view) : undefined
     const done = () => { release?.(); release = undefined }
-    const wanted = columnKey ? columnKey.split(',').map(Number) : []
     // The toolbar's strip and the grid's bar show it; their Cancel (or Escape in the grid) stops it, keeping the cards it has.
     let cancelled = false, outcome: 'done' | 'dropped' = 'dropped'
     const ticket = results.operations.begin(tabId, { kind: 'profile', target: entryTitle(entry!), entry: entry!.key, cancel: () => { cancelled = true; abort.abort() } })
@@ -279,7 +283,7 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
       } finally { done(); ticket.end(cancelled ? 'cancelled' : outcome) }
     })()
     return () => { abort.abort(); done() }
-  }, [results, tabId, base, held, filters, settled, columnKey, retry])
+  }, [results, tabId, base, held, filters, settled, columnKey, retry, needProfile])
   const shown = profiles && profiles.base === base && profiles.of.filters === filters ? profiles : undefined
   const name = entry ? entryTitle(entry) : ''
   // A comparison's name is long and is what the panel is about: it stands on its own line under the title ("Column
@@ -316,23 +320,42 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     return ref
   }
   const motionKey = `${list.only ? 1 : 0}|${strip ? 1 : 0}|${list.columns.join(',')}`
-  const last = useRef({ key: motionKey, entry: entry?.key })
-  const before = useRef<Map<number, CardPlace> | undefined>(undefined)
+  // Motion: committed card rects are captured in useLayoutEffect (never in the render body) so FLIP stays safe under
+  // StrictMode and concurrent renders; passive scroll tracking keeps pre-commit screen coordinates exact across scrolls.
+  const committed = useRef<{ readonly key: string; readonly entry: EntryKey | undefined; readonly places: Map<number, CardPlace>; readonly scrollTop: number } | undefined>(undefined)
+  const lastScrollTop = useRef(0)
   // Whether a card had the focus before the change: one that leaves the list hands it to the cards' Tab stop, not the page.
-  const focused = useRef(false)
-  if (last.current.key !== motionKey || last.current.entry !== entry?.key) {
-    before.current = last.current.entry === entry?.key && scroller.current ? measureCards(cardEls.current) : undefined
-    focused.current = !!scroller.current?.contains(scroller.current.ownerDocument.activeElement)
-    last.current = { key: motionKey, entry: entry?.key }
-  }
+  const hadFocus = useRef(false)
+  useEffect(() => {
+    const element = scroller.current
+    if (!element) return
+    const onScroll = () => { lastScrollTop.current = element.scrollTop }
+    element.addEventListener('scroll', onScroll, { passive: true })
+    return () => element.removeEventListener('scroll', onScroll)
+  }, [])
   useLayoutEffect(() => {
-    const places = before.current
-    before.current = undefined
-    if (places && scroller.current && ghosts.current) playCardMoves({ before: places, cards: cardEls.current, left: left.current, scroller: scroller.current, ghosts: ghosts.current })
+    const element = scroller.current
+    const prev = committed.current
+    if (prev && prev.entry === entry?.key && prev.key !== motionKey && element && ghosts.current) {
+      const scrollDelta = lastScrollTop.current - prev.scrollTop
+      const places = scrollDelta === 0 ? prev.places : new Map([...prev.places].map(([col, place]) => [col, { ...place, top: place.top - scrollDelta }]))
+      playCardMoves({ before: places, cards: cardEls.current, left: left.current, scroller: element, ghosts: ghosts.current })
+    }
     left.current.clear()
-    if (focused.current && scroller.current && !scroller.current.contains(scroller.current.ownerDocument.activeElement)) cardEls.current.get(tabStop ?? -1)?.focus({ preventScroll: true })
-    focused.current = false
+    if (hadFocus.current && element && !element.contains(element.ownerDocument.activeElement)) cardEls.current.get(tabStop ?? -1)?.focus({ preventScroll: true })
+    hadFocus.current = !!element?.contains(element.ownerDocument.activeElement)
+    const scrollTop = element?.scrollTop ?? 0
+    lastScrollTop.current = scrollTop
+    committed.current = { key: motionKey, entry: entry?.key, places: element ? measureCards(cardEls.current) : new Map(), scrollTop }
   }, [motionKey, entry?.key])
+  // Refresh cached card coordinates after width/side/room layout changes without triggering a FLIP animation.
+  useLayoutEffect(() => {
+    const element = scroller.current
+    if (!element || !committed.current) return
+    const scrollTop = element.scrollTop
+    lastScrollTop.current = scrollTop
+    committed.current = { ...committed.current, places: measureCards(cardEls.current), scrollTop }
+  }, [width, docksLeft, room])
   // The active cell's column's card scrolls into view as the selection moves (as little as it takes).
   useLayoutEffect(() => {
     const card = active === undefined ? undefined : cardEls.current.get(active)
@@ -406,7 +429,9 @@ export default function ColumnProfilePanel({ tabId, tab, shown: shownEntry, pivo
     {!held ? <div className="profile-note">{snapshot?.state === 'lost' ? 'These results are no longer available.' : 'These results were closed.'}</div>
       : shown?.error ? <div className="profile-note error" role="status">The profile could not be computed: {shown.error}</div>
       : list.only && list.columns.length === 0 ? <div className="profile-note">Select cells or columns in the grid to see their profiles here.</div> : null}
-    <div className="profile-cards" ref={scroller} onKeyDown={cardKeys}>
+    <div className="profile-cards" ref={scroller} onKeyDown={cardKeys}
+      onFocus={() => { hadFocus.current = true }}
+      onBlur={event => { if (!scroller.current?.contains(event.relatedTarget as Node | null)) hadFocus.current = false }}>
       <div className="profile-ghosts" ref={ghosts} aria-hidden="true" />
       {entry && held && list.columns.map(column => {
         const info = entry.descriptor.columns[column]

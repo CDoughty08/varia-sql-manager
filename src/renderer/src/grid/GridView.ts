@@ -399,10 +399,12 @@ export class GridView {
   private ariaRows = -1
   private ariaLabel = ''
   private ariaTimer: ReturnType<typeof setTimeout> | undefined
+  private orderTimer: ReturnType<typeof setTimeout> | undefined
+  private scrollSettleAt = 0
   /** Retries after a busy results port, cleared on dispose. */
   private readonly retries = new Set<ReturnType<typeof setTimeout>>()
   private resultCount: number
-  private measuring = false
+  private measuring: AbortController | undefined
   private measureAfter = 0
   /** The click count of the last press (a double-click's second press opens no second value tab). */
   private clicks = 0
@@ -823,6 +825,10 @@ export class GridView {
     const state = this.o.state
     this.fitting?.abort()
     this.fitting = undefined
+    this.measuring?.abort()
+    this.measuring = undefined
+    this.measureShort = 0
+    this.measureAfter = 0
     this.stopHandle()
     this.data.dispose()
     this.handle = handle
@@ -889,12 +895,16 @@ export class GridView {
     const alive = (GridView.alive.get(this.o.entry) ?? 1) - 1
     if (alive > 0) GridView.alive.set(this.o.entry, alive); else GridView.alive.delete(this.o.entry)
     this.fitting?.abort()
+    this.fitting = undefined
+    this.measuring?.abort()
+    this.measuring = undefined
     this.resizing = undefined
     this.cancelFrame?.()
     this.cancelFrame = undefined
     this.data.dispose()
     this.sizes?.dispose()
     if (this.ariaTimer !== undefined) clearTimeout(this.ariaTimer)
+    if (this.orderTimer !== undefined) { clearTimeout(this.orderTimer); this.orderTimer = undefined }
     for (const timer of this.retries) clearTimeout(timer)
     this.retries.clear()
     for (const dispose of this.cleanup.splice(0)) { try { dispose() } catch (error) { this.o.onError(error) } }
@@ -1701,10 +1711,11 @@ export class GridView {
     const state = this.o.state
     if (this.rotated) { this.measureShared(rows); return }
     if (state.sized || this.measuring || rows <= 0 || this.columns === 0 || performance.now() < this.measureAfter) return
-    this.measuring = true
-    this.handle.measure(0, Math.min(g.measureInitialRows, rows), 0, this.measuredEnd()).then(({ rows: measured, widths }) => {
-      this.measuring = false
-      if (this.disposed || state.sized) return
+    const abort = new AbortController()
+    this.measuring = abort
+    this.handle.measure(0, Math.min(g.measureInitialRows, rows), 0, this.measuredEnd(), abort.signal).then(({ rows: measured, widths }) => {
+      if (this.measuring === abort) this.measuring = undefined
+      if (abort.signal.aborted || this.disposed || state.sized) return
       if (measured <= 0 && this.measureShort++ < g.measureRetries) { this.measureShortly(); return }
       for (let column = 0; column < this.columns; column++) {
         if (state.userSized?.has(column)) continue
@@ -1713,8 +1724,8 @@ export class GridView {
       state.sized = true
       this.schedule()
     }, error => {
-      this.measuring = false
-      if (this.disposed) return
+      if (this.measuring === abort) this.measuring = undefined
+      if (abort.signal.aborted || this.disposed) return
       // A full results port has room again shortly.
       if (portBusy(error)) { this.measureShortly(); return }
       // The type hints stay; a released or lost result is shown as such by its shell.
@@ -1748,10 +1759,11 @@ export class GridView {
   private measureShared(rows: number): void {
     const kept = this.o.state.transposed!
     if (kept.sized || this.measuring || rows <= 0 || this.columns === 0 || performance.now() < this.measureAfter) return
-    this.measuring = true
-    this.handle.measure(0, Math.min(g.measureInitialRows, rows), 0, this.columns).then(({ rows: measured, widths }) => {
-      this.measuring = false
-      if (this.disposed || kept.sized) return
+    const abort = new AbortController()
+    this.measuring = abort
+    this.handle.measure(0, Math.min(g.measureInitialRows, rows), 0, this.columns, abort.signal).then(({ rows: measured, widths }) => {
+      if (this.measuring === abort) this.measuring = undefined
+      if (abort.signal.aborted || this.disposed || kept.sized) return
       if (measured <= 0 && this.measureShort++ < g.measureRetries) { this.measureShortly(); return }
       let chars = 0
       for (let index = 0; index < widths.length; index++) chars = Math.max(chars, widths[index])
@@ -1759,8 +1771,8 @@ export class GridView {
       kept.sized = true
       this.schedule()
     }, error => {
-      this.measuring = false
-      if (this.disposed) return
+      if (this.measuring === abort) this.measuring = undefined
+      if (abort.signal.aborted || this.disposed) return
       if (portBusy(error)) { this.measureShortly(); return }
       kept.sized = true
       if ((error as Error)?.name !== 'AbortError') this.schedule()
@@ -1823,22 +1835,32 @@ export class GridView {
     // What is drawn: the rows and columns themselves, or turned. A transposed grid's columns grow as rows arrive.
     const drawnRows = this.drawnRows(rows), drawnColumns = this.drawnColumns(rows)
     if (this.uniform && this.uniform.count !== drawnColumns) this.uniform.setCount(drawnColumns)
-    // Reads first: the scroller's offsets.
+    // Reads first: the scroller's offsets and (when outer-scrolled) the outer & scroller rects before any DOM writes.
     const scrollTop = this.scroller.scrollTop, scrollLeft = this.scroller.scrollLeft
+    let outerBox: { readonly top: number; readonly bottom: number; readonly height: number } | undefined
+    let scrollerRect: DOMRect | undefined
+    if (this.o.outerScroll && !this.rotated) {
+      if (!this.outerScroller || !this.outerScroller.isConnected) this.bindOuterScroller()
+      outerBox = this.outerClientBox()
+      if (outerBox && outerBox.height > 0) scrollerRect = this.scroller.getBoundingClientRect()
+    }
     const previous = this.model
     // A scroller that lost its offsets shows the saved ones again, as a grid built afresh does.
-    const restore = !previous || offsetsDropped({ scrolled: this.scrolled, scrollTop, scrollLeft, lastTop: this.lastTop, lastLeft: this.lastLeft })
+    const wasScrolled = this.scrolled
+    const restore = !previous || offsetsDropped({ scrolled: wasScrolled, scrollTop, scrollLeft, lastTop: this.lastTop, lastLeft: this.lastLeft })
+    const userScrolledUp = wasScrolled && !!previous && scrollTop < this.lastTop - 0.5
     this.scrolled = false
     this.moved = false
     const model = scrollModel(drawnRows, height, this.cap)
     let virtualTop: number
     if (this.pendingTop !== undefined) virtualTop = this.pendingTop
-    // Follow tail: a log opens at its newest rows, and a view at the end as rows arrive stays at the end.
-    else if (this.o.followTail && this.atEnd && (!previous || rows !== previous.rows)) virtualTop = Number.MAX_SAFE_INTEGER
+    // Follow tail: a log opens at its newest rows, and a view at the end as rows arrive stays at the end, unless the user scrolled up.
+    else if (this.o.followTail && this.atEnd && !userScrolledUp && (!previous || rows !== previous.rows)) virtualTop = Number.MAX_SAFE_INTEGER
     else if (restore) virtualTop = this.offsets.virtualTop
     else virtualTop = onNativeScroll(previous, scrollTop, this.offsets.virtualTop, this.written)
     const mapped = remap(model, virtualTop)
     virtualTop = mapped.virtualTop
+    const scrollMoved = wasScrolled || virtualTop !== this.offsets.virtualTop
     this.pendingTop = undefined
     this.measureColumns(rows)
 
@@ -1906,14 +1928,12 @@ export class GridView {
     let bodyRows = Math.ceil(Math.max(0, height - g.headerHeight) / g.rowHeight)
     let overscan: { rows: number; columns: number } = { rows: g.overscanRows, columns: g.overscanColumns }
     if (this.o.outerScroll && !this.rotated) {
-      if (!this.outerScroller || !this.outerScroller.isConnected) this.bindOuterScroller()
-      const outer = this.outerClientBox()
+      const outer = outerBox
       // Small natural-height lists (<= 20 rows) paint all rows directly even while offscreen; larger lists slice to the outer client box.
       const anchorRows = Math.min(drawnRows, 12)
       if (outer) {
-        if (outer.height > 0) {
+        if (outer.height > 0 && scrollerRect) {
           this.outerViewportHeight = outer.height
-          const scrollerRect = this.scroller.getBoundingClientRect()
           const bodyHeight = Math.max(0, height - g.headerHeight)
           const bodyTop = scrollerRect.top + g.headerHeight
           const visTop = Math.max(0, outer.top - bodyTop)
@@ -1967,7 +1987,7 @@ export class GridView {
     if (tileError !== this.status.tileError || expired !== this.status.expired) this.setStatus({ ...this.status, tileError, expired })
     const visibleColumns = headerRange.lastColumn - headerRange.firstColumn + 1
     if (this.pools(bodyRows + 1 + 2 * overscan.rows, Math.max(1, visibleColumns))) columnsMoved = true
-    this.paint(range, headerRange, drawnRows, drawnColumns, rebased, columnsMoved)
+    this.paint(range, headerRange, drawnRows, drawnColumns, rebased, columnsMoved, scrollMoved)
     if (this.rotated) this.paintBands(headerRange, Math.max(0, Math.min(height - g.headerHeight, drawnRows * g.rowHeight - virtualTop)))
     this.aria(snapshot.state, rows)
     this.report(model, this.o.outerScroll && !this.rotated ? viewport.top : virtualTop, drawnRows, this.o.outerScroll && !this.rotated ? viewport.height : height)
@@ -1999,7 +2019,7 @@ export class GridView {
 
   /** `rows` and `columns`, the ranges, the selection and the active cell here are as drawn; `tile` and the marks take the
    *  result's own rows and columns (paintCell is where a cell's place becomes the result's). */
-  private paint(range: VisibleRange, headerRange: VisibleRange, rows: number, columns: number, rebased: boolean, columnsMoved: boolean): void {
+  private paint(range: VisibleRange, headerRange: VisibleRange, rows: number, columns: number, rebased: boolean, columnsMoved: boolean, scrollMoved: boolean): void {
     const selection = this.selection()
     const window: CellRange = { top: range.firstRow, bottom: range.lastRow, left: range.firstColumn, right: range.lastColumn }
     const ranges = selection ? windowRanges(selection, rows, columns, window) : []
@@ -2015,7 +2035,7 @@ export class GridView {
     const count = this.rowSlots.length
     const used = new Set<RowSlot>()
     let activeCell: CellSlot | undefined
-    if (range.lastRow >= range.firstRow) this.orderRows(range.firstRow)
+    if (range.lastRow >= range.firstRow) this.orderRows(range.firstRow, scrollMoved)
     const ring = this.ring
     if (ring) {
       for (let row = range.firstRow; row <= range.lastRow; row++) {
@@ -2091,18 +2111,28 @@ export class GridView {
 
   /**
    * Keeps the slots of the rows shown in row order in the DOM, as browse-mode screen readers read them (ring.ts). A row
-   * moved in the DOM is styled and laid out again, so while the rows scroll only the ring moves; the DOM catches up in
-   * the first frame after they stop.
+   * moved in the DOM is styled and laid out again, so while the rows scroll (including smooth sub-row trackpad motion)
+   * only the ring moves; the DOM catches up once scrolling settles.
    */
-  private orderRows(firstRow: number): void {
+  private orderRows(firstRow: number, scrollMoved: boolean): void {
     const count = this.rowSlots.length
     if (count === 0) return
-    const moving = firstRow !== this.shownFirst
+    const moving = firstRow !== this.shownFirst || scrollMoved
     this.shownFirst = firstRow
+    if (moving) this.scrollSettleAt = performance.now() + 80
     if (!this.ring) { this.ring = freshRing(firstRow); this.domStart = this.ring.start; return }
     this.ring = ringStep(this.ring, firstRow, count).ring
     if (this.ring.start === this.domStart) return
-    if (moving) { this.schedule(); return }
+    const remaining = this.scrollSettleAt - performance.now()
+    if (moving || remaining > 0) {
+      if (this.orderTimer === undefined) {
+        this.orderTimer = setTimeout(() => {
+          this.orderTimer = undefined
+          if (!this.disposed) this.schedule()
+        }, Math.max(16, Math.ceil(remaining)))
+      }
+      return
+    }
     const step = rotation(this.domStart, this.ring.start, count)
     const end = this.pinFirst ? null : this.pinSlot.el
     for (const index of step.toEnd) this.rowsEl.insertBefore(this.rowSlots[index].el, end)

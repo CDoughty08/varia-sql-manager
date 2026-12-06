@@ -1,0 +1,541 @@
+// @vitest-environment happy-dom
+import { act, createElement, StrictMode } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import { GridView, type GridViewOptions } from '../src/renderer/src/grid/GridView'
+import ResultsTabs from '../src/renderer/src/grid/ResultsTabs'
+import ResultsToolbar from '../src/renderer/src/results/ResultsToolbar'
+import OutputPane from '../src/renderer/src/results/OutputPane'
+import ColumnProfilePanel from '../src/renderer/src/results/ColumnProfilePanel'
+import * as profileMotionModule from '../src/renderer/src/results/profile-motion'
+import * as resultsServiceModule from '../src/renderer/src/results/ResultsService'
+import type { GridViewState, ResultSetEntry, TabResults } from '../src/renderer/src/results/ResultsService'
+import type { ResultHandle, ResultSnapshot, RowWindow, WindowShape } from '../src/renderer/src/results/ResultClient'
+import SearchFilters from '../src/renderer/src/search/SearchFilters'
+import ObjectSearch from '../src/renderer/src/search/ObjectSearch'
+import ExplorerPane from '../src/renderer/src/explorer/ExplorerPane'
+import ActivityMonitor from '../src/renderer/src/activity/ActivityMonitor'
+import * as tilesModule from '../src/renderer/src/activity/tiles'
+import * as statusBarAppearanceModule from '../src/renderer/src/status-bar-appearance'
+import QueryPopoutWindow from '../src/renderer/src/editor-groups/QueryPopoutWindow'
+import type { EditorAreaController, QueryPopoutRecord } from '../src/renderer/src/editor-groups/EditorArea'
+import { EditorStatusService } from '../src/renderer/src/services/editor-status'
+import { descriptor, summaryOf } from './fixtures/results'
+import { connectionInfo, workbenchFixture } from './fixtures/workbench'
+
+vi.mock('../src/renderer/src/editor-groups/EditorArea', () => ({
+  EditorAreaPane: () => null
+}))
+vi.mock('../src/renderer/src/EditorStatus', () => ({ default: () => null }))
+vi.mock('../src/renderer/src/QueryStatusBar', () => ({ default: () => null }))
+vi.mock('../src/renderer/src/explorer/ExplorerTree', () => ({ default: () => null }))
+vi.mock('../src/renderer/src/explorer/PeekCard', () => ({ default: () => null }))
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+function makeGridHandle(rows: number, columns: number, onMeasure?: (signal?: AbortSignal) => Promise<{ rows: number; widths: Uint16Array }>) {
+  let snap: ResultSnapshot = { rowsRead: rows, rowsStored: rows, rowsAvailable: rows, bytesStored: 0, truncatedCells: 0, state: 'complete', incomplete: false }
+  const listeners = new Set<() => void>()
+  const makeWindow = (first: number, count: number, s?: WindowShape): RowWindow => {
+    const colStart = s?.colStart ?? 0, colEnd = s?.colEnd ?? columns
+    const total = count * (colEnd - colStart)
+    return { first, count, colStart, colEnd, text: Array.from({ length: total }, (_, i) => `v${i}`), flags: new Uint8Array(total) }
+  }
+  const handle = {
+    columns: Array.from({ length: columns }, (_, i) => ({ name: `c${i}`, dataType: 'nvarchar', wire: 'text' as const, nullable: true })),
+    getSnapshot: () => snap,
+    subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn) } },
+    peekWindow: (first: number, count: number, s?: WindowShape) => makeWindow(first, count, s),
+    getWindow: async (first: number, count: number, s?: WindowShape) => makeWindow(first, count, s),
+    measure: (first: number, count: number, colStart: number, colEnd: number, signal?: AbortSignal) =>
+      onMeasure ? onMeasure(signal) : Promise.resolve({ rows: Math.min(count, Math.max(0, snap.rowsAvailable - first)), widths: new Uint16Array(colEnd - colStart).fill(8) }),
+    getCellFull: async () => 'v',
+    prefetch: () => {},
+    distinct: async () => ({ values: [], total: 0, nulls: 0, complete: true })
+  } as unknown as ResultHandle
+  const setRows = (nextRows: number, state: ResultSnapshot['state'] = 'open') => {
+    snap = { ...snap, rowsRead: nextRows, rowsStored: nextRows, rowsAvailable: nextRows, state }
+    for (const fn of listeners) fn()
+  }
+  return { handle, setRows }
+}
+
+function baseGridOptions(o: Partial<GridViewOptions> & Pick<GridViewOptions, 'root' | 'scroller' | 'handle' | 'descriptor' | 'state'>): GridViewOptions {
+  return {
+    client: { windowsInFlight: 0 },
+    entry: 'e1',
+    resultNumber: 1,
+    resultCount: 1,
+    platform: 'win32',
+    onSelection: () => {},
+    onCopy: () => {},
+    onEscape: () => false,
+    onStatus: () => {},
+    onError: error => { throw error },
+    onOpenValue: () => {},
+    onSort: () => {},
+    onFilter: () => {},
+    ...o
+  }
+}
+
+describe('Wave 3-4 grid, profile, search, activity, output & popout perf regressions', () => {
+  const cleanups: (() => void)[] = []
+
+  afterEach(() => {
+    for (const fn of cleanups.splice(0).reverse()) fn()
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    document.body.replaceChildren()
+  })
+
+  it('H24 ResultsToolbar: folds without a read-after-write trial loop and ignores aria-pressed toggles', async () => {
+    let roCreates = 0, roObserves = 0, roCallback: (() => void) | undefined
+    const OrigRO = globalThis.ResizeObserver
+    class CountingRO {
+      constructor(cb: ResizeObserverCallback) { roCreates++; roCallback = () => cb([], this as unknown as ResizeObserver) }
+      observe() { roObserves++ }
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.ResizeObserver = CountingRO as unknown as typeof ResizeObserver
+    cleanups.push(() => { globalThis.ResizeObserver = OrigRO })
+
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    const tab = f.documents.create('q.sql', 'SELECT 1', 'master', 'c1')
+    const set = descriptor(1, { rowsRead: 5, rowsStored: 5, rowsAvailable: 5 })
+    f.results.begin(tab.id, 'q1')
+    f.resultClient.emit('q1', { type: 'resultSet.opened', descriptor: set })
+    await f.results.finish(tab.id, 'q1', { summary: summaryOf([set]) })
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => act(() => root.unmount()))
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: f as unknown as Workbench,
+        children: createElement('div', { className: 'output-toolbar' }, createElement(ResultsToolbar, { tabId: tab.id }))
+      }))
+    })
+    const toolbar = host.querySelector<HTMLDivElement>('.results-toolbar')!
+    const head = toolbar.parentElement!
+    let scrollReads = 0, foldWrites = 0
+    const origSetAttr = toolbar.setAttribute.bind(toolbar)
+    vi.spyOn(toolbar, 'setAttribute').mockImplementation((name, value) => {
+      if (name === 'data-fold') foldWrites++
+      return origSetAttr(name, value)
+    })
+    Object.defineProperty(head, 'clientWidth', { configurable: true, get: () => 300 })
+    Object.defineProperty(toolbar, 'clientWidth', { configurable: true, get: () => 300 })
+    Object.defineProperty(toolbar, 'scrollWidth', { configurable: true, get: () => { scrollReads++; return 600 } })
+
+    // First narrow resize calibrates normal + tight regimes once (<= 2 scrollWidth reads, not a 6-7x trial loop).
+    roCallback?.()
+    expect(scrollReads).toBeLessThanOrEqual(2)
+    expect(foldWrites).toBeLessThanOrEqual(2)
+
+    // Subsequent container resizes reuse cached fold thresholds (0 scrollWidth reads).
+    scrollReads = 0
+    Object.defineProperty(head, 'clientWidth', { configurable: true, get: () => 350 })
+    Object.defineProperty(toolbar, 'clientWidth', { configurable: true, get: () => 350 })
+    roCallback?.()
+    expect(scrollReads).toBe(0)
+
+    // Toggling aria-pressed does not tear down ResizeObserver or trigger layout reads.
+    const createsBefore = roCreates, observesBefore = roObserves
+    const profileBtn = toolbar.querySelector<HTMLButtonElement>('button[aria-label="Profile"]')!
+    for (let i = 0; i < 6; i++) {
+      profileBtn.setAttribute('aria-pressed', i % 2 === 0 ? 'true' : 'false')
+      await new Promise(r => setTimeout(r, 0))
+    }
+    expect(roCreates - createsBefore).toBe(0)
+    expect(roObserves - observesBefore).toBe(0)
+    expect(scrollReads).toBe(0)
+  })
+
+  it('H24 ResultsTabs: rAF-throttles scroll measurement and batches geometry reads before data-clip-* writes', async () => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    const tab = f.documents.create('q.sql', 'SELECT 1', 'master', 'c1')
+    const sets = Array.from({ length: 12 }, (_, i) => descriptor(i + 1, { rowsRead: 5, rowsStored: 5, rowsAvailable: 5 }))
+    f.results.begin(tab.id, 'q1')
+    for (const s of sets) f.resultClient.emit('q1', { type: 'resultSet.opened', descriptor: s })
+    await f.results.finish(tab.id, 'q1', { summary: summaryOf(sets) })
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => act(() => root.unmount()))
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: f as unknown as Workbench,
+        children: createElement(ResultsTabs, { tabId: tab.id, tab: f.results.getSnapshot()[tab.id]! })
+      }))
+    })
+    const strip = host.querySelector<HTMLDivElement>('.rt-strip')!
+    const row = strip.parentElement!
+    let offsetReads = 0, wroteClip = false, writeBeforeRead = 0
+    const origToggle = row.toggleAttribute.bind(row)
+    vi.spyOn(row, 'toggleAttribute').mockImplementation((name, force) => {
+      if (name === 'data-clip-start' || name === 'data-clip-end') wroteClip = true
+      return origToggle(name, force)
+    })
+    for (const tabEl of strip.querySelectorAll<HTMLElement>('.rt-tab')) {
+      Object.defineProperty(tabEl, 'offsetLeft', { configurable: true, get: () => { offsetReads++; if (wroteClip) writeBeforeRead++; return 0 } })
+      Object.defineProperty(tabEl, 'offsetWidth', { configurable: true, get: () => { offsetReads++; if (wroteClip) writeBeforeRead++; return 80 } })
+    }
+    const pendingRafs: FrameRequestCallback[] = []
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => { pendingRafs.push(cb); return pendingRafs.length })
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+
+    offsetReads = 0; wroteClip = false; writeBeforeRead = 0
+    for (let i = 0; i < 20; i++) {
+      strip.scrollLeft = i * 5
+      strip.dispatchEvent(new Event('scroll'))
+    }
+    // 20 raw scroll events coalesce to 1 rAF and perform 0 synchronous offset reads.
+    expect(offsetReads).toBe(0)
+    expect(pendingRafs).toHaveLength(1)
+
+    await act(async () => { pendingRafs.shift()!(16) })
+    expect(offsetReads).toBe(24) // 12 tabs * (offsetLeft + offsetWidth), once
+    expect(writeBeforeRead).toBe(0) // all reads finished before data-clip-* writes
+  })
+
+  it('H24 GridView: reads outerClientBox and scroller rect before DOM/style writes in outerScroll render', async () => {
+    const outer = document.createElement('div')
+    outer.style.overflowY = 'auto'
+    const root = document.createElement('div')
+    const scroller = document.createElement('div')
+    root.append(scroller); outer.append(root); document.body.append(outer)
+    Object.defineProperty(outer, 'clientHeight', { configurable: true, value: 300 })
+    Object.defineProperty(outer, 'clientTop', { configurable: true, value: 0 })
+    Object.defineProperty(scroller, 'clientWidth', { configurable: true, value: 800 })
+    Object.defineProperty(scroller, 'offsetWidth', { configurable: true, value: 800 })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 1200 })
+
+    const order: ('read' | 'write')[] = []
+    outer.getBoundingClientRect = () => {
+      order.push('read')
+      return { top: 0, bottom: 300, left: 0, right: 800, width: 800, height: 300, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+    }
+    scroller.getBoundingClientRect = () => {
+      order.push('read')
+      return { top: 0, bottom: 1200, left: 0, right: 800, width: 800, height: 1200, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+    }
+    const origSetProp = root.style.setProperty.bind(root.style)
+    vi.spyOn(root.style, 'setProperty').mockImplementation((prop, val, prio) => {
+      order.push('write')
+      return origSetProp(prop, val, prio)
+    })
+
+    const { handle } = makeGridHandle(50, 2)
+    const state: GridViewState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true }
+    const view = new GridView(baseGridOptions({ root, scroller, handle, descriptor: descriptor(1), state, outerScroll: true }))
+    cleanups.push(() => view.dispose())
+    // Capture the first scheduled animation frame only (before any subsequent frame starts).
+    order.length = 0
+    await new Promise(r => requestAnimationFrame(() => r(undefined)))
+    const firstWrite = order.indexOf('write')
+    expect(order.filter(item => item === 'read').length).toBeGreaterThanOrEqual(2)
+    if (firstWrite >= 0) expect(order.slice(firstWrite + 1)).not.toContain('read')
+  })
+
+  it('H29 GridView: followTail preserves upward user scroll when new rows arrive in the same frame', async () => {
+    const root = document.createElement('div')
+    const scroller = document.createElement('div')
+    root.append(scroller); document.body.append(root)
+    Object.defineProperty(scroller, 'clientWidth', { configurable: true, value: 800 })
+    Object.defineProperty(scroller, 'offsetWidth', { configurable: true, value: 800 })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 240 })
+
+    const { handle, setRows } = makeGridHandle(100, 2)
+    const state: GridViewState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: true, following: true }
+    const view = new GridView(baseGridOptions({ root, scroller, handle, descriptor: descriptor(1), state, followTail: true }))
+    cleanups.push(() => view.dispose())
+
+    const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+    await frame()
+    const tailTop = scroller.scrollTop
+    expect(tailTop).toBeGreaterThan(1000)
+    expect(state.following).toBe(true)
+
+    // User scrolls upward AND new rows arrive before the next animation frame.
+    scroller.scrollTop = tailTop - 200
+    scroller.dispatchEvent(new Event('scroll'))
+    setRows(105, 'open')
+    await frame()
+
+    expect(scroller.scrollTop).toBe(tailTop - 200)
+    expect(state.following).toBe(false)
+  })
+
+  it('M19 GridView: defers orderRows DOM rotation during smooth sub-row scroll and aborts in-flight measureColumns on swap()', async () => {
+    const root = document.createElement('div')
+    const scroller = document.createElement('div')
+    root.append(scroller); document.body.append(root)
+    Object.defineProperty(scroller, 'clientWidth', { configurable: true, value: 800 })
+    Object.defineProperty(scroller, 'offsetWidth', { configurable: true, value: 800 })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 240 })
+
+    let abortedFirst = false
+    let resolveFirst!: (v: { rows: number; widths: Uint16Array }) => void
+    const first = makeGridHandle(100, 2, signal => new Promise(resolve => {
+      signal?.addEventListener('abort', () => { abortedFirst = true })
+      resolveFirst = resolve
+    }))
+    let secondMeasured = false
+    const second = makeGridHandle(100, 2, async () => {
+      secondMeasured = true
+      return { rows: 100, widths: Uint16Array.of(12, 14) }
+    })
+
+    const state: GridViewState = { topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false }
+    const view = new GridView(baseGridOptions({ root, scroller, handle: first.handle, descriptor: descriptor(1), state }))
+    cleanups.push(() => view.dispose())
+    const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+    await frame()
+
+    // Swap while first handle's measureColumns is still in flight: first measure aborts and second handle measures cleanly.
+    view.swap(second.handle, descriptor(1), r => r)
+    expect(abortedFirst).toBe(true)
+    resolveFirst({ rows: 100, widths: Uint16Array.of(99, 99) })
+    await Promise.resolve()
+    await frame()
+    expect(secondMeasured).toBe(true)
+
+    // Smooth sub-row scrolling past overscanRows (4): advance firstRow, then move sub-row pixels inside the same firstRow.
+    const rowsEl = scroller.querySelector<HTMLElement>('.rg-rows')!
+    const insertSpy = vi.spyOn(rowsEl, 'insertBefore')
+    scroller.scrollTop = 200 // crosses past overscanRows so ring.start advances
+    scroller.dispatchEvent(new Event('scroll'))
+    await frame()
+    scroller.scrollTop = 206 // sub-row scroll, same firstRow
+    scroller.dispatchEvent(new Event('scroll'))
+    await frame()
+    expect(insertSpy).not.toHaveBeenCalled()
+
+    // Once scrolling settles (> 80 ms quiet), DOM rotation catches up cleanly.
+    await new Promise(r => setTimeout(r, 120))
+    await frame()
+    expect(insertSpy).toHaveBeenCalled()
+  })
+
+  it('M20 ColumnProfilePanel: performs zero getBoundingClientRect calls in render body under StrictMode', async () => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    const set = descriptor(1, { rowsRead: 10, rowsStored: 10, rowsAvailable: 10 })
+    const tabDoc = f.documents.create('q.sql', 'SELECT 1', 'master', 'c1')
+    f.results.begin(tabDoc.id, 'q1')
+    f.resultClient.emit('q1', { type: 'resultSet.opened', descriptor: set })
+    await f.results.finish(tabDoc.id, 'q1', { summary: summaryOf([set]) })
+    const tabResults = f.results.getSnapshot()[tabDoc.id]! as TabResults
+    const entry = tabResults.sets[0] as ResultSetEntry
+
+    const measureSpy = vi.spyOn(profileMotionModule, 'measureCards')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => act(() => root.unmount()))
+    const wb = {
+      ...f,
+      profilePeek: { subscribe: () => () => {}, getSnapshot: () => undefined, pointer: () => {}, leave: () => {} }
+    }
+    await act(async () => {
+      root.render(createElement(StrictMode, null, createElement(WorkbenchProvider, {
+        workbench: wb as unknown as Workbench,
+        children: createElement(ColumnProfilePanel, { tabId: tabDoc.id, tab: tabResults, shown: entry.key })
+      })))
+    })
+    measureSpy.mockClear()
+    await act(async () => { await f.settings.choose('queryResults.grid.columnProfileSelectedOnly', true) })
+    // StrictMode runs render twice and layout effects once per commit (not per render pass).
+    expect(measureSpy.mock.calls.length).toBeLessThanOrEqual(2)
+  })
+
+  it('H36 SearchFilters, ObjectSearch & ExplorerPane: avoids ResizeObserver/reflow churn on fresh JSX options and narrows store selectors', async () => {
+    let roCreates = 0, rectReads = 0
+    const OrigRO = globalThis.ResizeObserver
+    class CountingRO {
+      constructor() { roCreates++ }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.ResizeObserver = CountingRO as unknown as typeof ResizeObserver
+    cleanups.push(() => { globalThis.ResizeObserver = OrigRO })
+    const origRect = HTMLElement.prototype.getBoundingClientRect
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      rectReads++
+      return origRect.call(this)
+    })
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => act(() => root.unmount()))
+    const providers = new Set<'sqlserver'>(['sqlserver'])
+    const noop = () => {}
+    await act(async () => {
+      root.render(createElement(SearchFilters, { id: 's', scope: 'all', types: [], onScope: noop, onTypes: noop, providers, options: createElement('div', null, 'Server 1') }))
+    })
+    roCreates = 0; rectReads = 0
+    for (let i = 0; i < 20; i++) {
+      await act(async () => {
+        root.render(createElement(SearchFilters, { id: 's', scope: 'all', types: [], onScope: noop, onTypes: noop, providers, options: createElement('div', null, `Server 1 (${i})`) }))
+      })
+    }
+    expect(roCreates).toBe(0)
+    expect(rectReads).toBe(0)
+
+    // ObjectSearch and ExplorerPane mount cleanly with narrowed selectors.
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    f.connect(connectionInfo('c1'))
+    const docId = f.objectSearch.open('c1')!
+    const host2 = document.createElement('div')
+    document.body.append(host2)
+    const root2 = createRoot(host2)
+    cleanups.push(() => act(() => root2.unmount()))
+    const emptyTheme = { active: { colors: {} } }
+    const emptyDetails = { hidden: true, size: 0.4, loading: false }
+    const wb2 = {
+      ...f,
+      theme: { getSnapshot: () => emptyTheme, subscribe: () => () => {}, accent: () => undefined },
+      searchDetails: { getSnapshot: () => emptyDetails, subscribe: () => () => {}, clear: () => {}, follow: () => {}, show: () => {}, hide: () => {}, toggle: () => {}, setSize: () => {} }
+    }
+    await act(async () => {
+      root2.render(createElement(WorkbenchProvider, {
+        workbench: wb2 as unknown as Workbench,
+        children: [createElement(ObjectSearch, { key: 'os', documentId: docId }), createElement(ExplorerPane, { key: 'ep' })]
+      }))
+    })
+    expect(host2.querySelector(`[data-object-search="${docId}"]`)).not.toBeNull()
+    expect(host2.querySelector('.explorer-footer')).not.toBeNull()
+  })
+
+  it('H38 ActivityMonitor: 1 s clock ticks in ActivityStateBadge leaf without re-rendering ActivityMonitor or charts while paused', async () => {
+    vi.useFakeTimers()
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    f.connect(connectionInfo('c1'))
+    const docId = f.activity.open('c1')
+    f.activity.togglePause(docId)
+
+    const tileSpy = vi.spyOn(tilesModule, 'tileReadings')
+    const stringifySpy = vi.spyOn(JSON, 'stringify')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => act(() => root.unmount()))
+    const wb = { ...f, theme: { getSnapshot: () => ({ active: { colors: {} } }), subscribe: () => () => {}, accent: () => undefined } }
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: wb as unknown as Workbench,
+        children: createElement(ActivityMonitor, { documentId: docId })
+      }))
+    })
+    tileSpy.mockClear()
+    stringifySpy.mockClear()
+    for (let i = 0; i < 5; i++) await act(async () => { vi.advanceTimersByTime(1000) })
+    expect(tileSpy).not.toHaveBeenCalled()
+    expect(stringifySpy).not.toHaveBeenCalled()
+    expect(host.querySelector('.stale-badge')).not.toBeNull()
+  })
+
+  it('M30 OutputPane: 1 s elapsed ticker runs inside RunSummaryView without re-rendering OutputPane root while running', async () => {
+    vi.useFakeTimers()
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    f.connect(connectionInfo('c1'))
+    const tab = f.documents.create('q.sql', 'SELECT 1', 'master', 'c1')
+    f.panes.set({ editor: true, explorer: true, results: true, messages: false, plan: false, statistics: false })
+    f.results.begin(tab.id, 'q1')
+
+    const summarySpy = vi.spyOn(resultsServiceModule, 'isSummaryActive')
+    const emptyRetained = { entries: [] }, emptyPlans = {}
+    const wb = {
+      ...f,
+      retainedPlans: { subscribe: () => () => {}, getSnapshot: () => emptyRetained },
+      queryPlans: { subscribe: () => () => {}, getSnapshot: () => emptyPlans }
+    }
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => act(() => root.unmount()))
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: wb as unknown as Workbench,
+        children: createElement(OutputPane, { pane: 'results', tabId: tab.id, query: true, connected: true })
+      }))
+    })
+    summarySpy.mockClear()
+    for (let i = 0; i < 5; i++) await act(async () => { vi.advanceTimersByTime(1000) })
+    expect(summarySpy).not.toHaveBeenCalled()
+    expect(host.querySelector('.output-status')?.textContent).toContain('00:00:05')
+  })
+
+  it('M35 QueryPopoutWindow: ignores unrelated document, query, and connection changes outside this popout\'s active tab', async () => {
+    const f = workbenchFixture()
+    cleanups.push(f.dispose)
+    f.connect(connectionInfo('c1'))
+    f.connect(connectionInfo('c2'))
+    const mainTab = f.documents.create('Main.sql', 'SELECT 1', 'master', 'c1')
+    const popoutTab = f.documents.create('Popout.sql', 'SELECT 2', 'master', 'c2')
+    f.editorGroups.update({
+      activeGroup: 'g-main',
+      groups: [
+        { id: 'g-main', documents: [mainTab.id], active: mainTab.id },
+        { id: 'g-pop', windowId: 'pop-1', activeInWindow: true, documents: [popoutTab.id], active: popoutTab.id }
+      ]
+    })
+
+    const status = new EditorStatusService()
+    const titleSpy = vi.fn()
+    const record: QueryPopoutRecord = {
+      id: 'pop-1',
+      name: 'pop-1',
+      window,
+      root: document.body,
+      status,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      title: titleSpy,
+      dispose: () => {}
+    }
+    const controller = {
+      activateWindow: vi.fn(),
+      moveWindowToMain: vi.fn(),
+      clearExternalDragGuides: vi.fn()
+    } as unknown as EditorAreaController
+
+    const appearanceSpy = vi.spyOn(statusBarAppearanceModule, 'statusBarAppearance')
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.push(() => act(() => root.unmount()))
+    const emptyTheme = { active: { colors: {} } }
+    const wbPop = { ...f, theme: { getSnapshot: () => emptyTheme, subscribe: () => () => {}, accent: () => undefined } }
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: wbPop as unknown as Workbench,
+        children: createElement(QueryPopoutWindow, { record, controller })
+      }))
+    })
+    expect(host.querySelector('.query-popout-title')?.textContent).toBe('Popout.sql')
+    appearanceSpy.mockClear()
+
+    // Unrelated updates on mainTab / c3 must NOT re-render QueryPopoutWindow.
+    await act(async () => { f.documents.rename(mainTab.id, 'MainRenamed.sql') })
+    await act(async () => { f.connect(connectionInfo('c3')) })
+    expect(appearanceSpy).not.toHaveBeenCalled()
+
+    // Updating the popout's own tab DOES update the popout title reactively.
+    await act(async () => { f.documents.rename(popoutTab.id, 'PopoutRenamed.sql') })
+    expect(appearanceSpy).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('.query-popout-title')?.textContent).toBe('PopoutRenamed.sql')
+  })
+})

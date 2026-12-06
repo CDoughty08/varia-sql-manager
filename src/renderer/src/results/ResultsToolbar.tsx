@@ -127,41 +127,110 @@ export function resolveMoreTabIndex(toolbar: HTMLElement, fold: number): 0 | -1 
   return 0
 }
 
+/** Sums visible widths plus their flex container's column gap for every element matching `selector`. */
+function widthWithGap(element: HTMLElement, view: Window | null, selector: string): number {
+  let sum = 0
+  for (const node of element.querySelectorAll<HTMLElement>(selector)) {
+    const width = node.getBoundingClientRect().width
+    if (width <= 0) continue
+    const gap = node.parentElement ? parseFloat(view?.getComputedStyle(node.parentElement).columnGap ?? '') || 0 : 0
+    sum += width + gap
+  }
+  return sum
+}
+
 /**
- * Folds the toolbar to its width (`fitFold`) whenever it, one of its groups, its head or what shares the head changes size: the pane resized,
- * the status line or a job strip came or went, a font arrived, Headers appeared. Written to the element, not React state, so
- * a fold never renders the toolbar again; laying it out folded and unfolded settles on the same answer, so the observers
- * it triggers change nothing more.
+ * Folds the toolbar to its width (`fitFold`) whenever its container or toolbar content changes: the pane resized,
+ * the status line or a job strip came or went, a font arrived, Headers appeared. Thresholds for normal (`fold < 2`)
+ * and tight (`fold >= 2`) regimes are measured once per content change and cached across container resizes, observing
+ * only the container (`head` and its direct children) to avoid `ResizeObserver` feedback loops and `aria-pressed` churn.
  */
 function useToolbarFold(): (element: HTMLDivElement | null) => void {
   const toolbar = useRef<HTMLDivElement | null>(null)
   useLayoutEffect(() => {
     const element = toolbar.current, head = element?.parentElement
     if (!element || !head) return
-    const fit = () => {
-      const fold = fitFold(trial => { element.dataset.fold = foldWords(trial); return element.scrollWidth > element.clientWidth + 0.5 })
-      element.dataset.fold = foldWords(fold)
-      // Whenever White space folds away or is disabled (e.g. Summary active / pure-DDL run), ⋯ takes the roving Tab stop.
-      // React never sets the button's tabIndex again (its prop does not change), so this stays until the next fold or disable toggle.
+    const view = head.ownerDocument.defaultView
+    let normalNeeds: readonly [number, number] | undefined
+    let normalOverflowing = false
+    let tightNeeds: readonly [number, number, number, number] | undefined
+    let tightOverflowing = false
+    let tightGain = 0
+    let lastFold = -1
+    const updateMoreStop = (fold: number) => {
       const more = element.querySelector<HTMLButtonElement>('.results-more')
       if (more) more.tabIndex = resolveMoreTabIndex(element, fold)
     }
-    fit()
+    const fit = (remeasure = false) => {
+      const prevFold = lastFold
+      if (remeasure) {
+        normalNeeds = undefined
+        normalOverflowing = false
+        tightNeeds = undefined
+        tightOverflowing = false
+        tightGain = 0
+      }
+      let avail = element.clientWidth
+      let availNormal = lastFold >= 2 ? avail - tightGain : avail
+      if (!normalNeeds || (normalNeeds[0] <= 0 && avail > 0) || (!normalOverflowing && availNormal < normalNeeds[0] - 0.5)) {
+        if (element.dataset.fold) element.dataset.fold = ''
+        availNormal = element.clientWidth
+        const need0 = element.scrollWidth
+        const need1 = Math.max(0, need0 - widthWithGap(element, view, '.results-layout'))
+        normalNeeds = [need0, need1]
+        normalOverflowing = need0 > availNormal + 0.5
+        avail = availNormal
+        lastFold = 0
+      }
+      let fold: number
+      if (normalNeeds[0] <= availNormal + 0.5) {
+        fold = 0
+      } else if (normalNeeds[1] <= availNormal + 0.5) {
+        fold = 1
+      } else {
+        let availTight = lastFold >= 2 ? avail : availNormal + tightGain
+        if (!tightNeeds || (!tightOverflowing && availTight < tightNeeds[0] - 0.5)) {
+          const tightWords = foldWords(2)
+          if (element.dataset.fold !== tightWords) element.dataset.fold = tightWords
+          availTight = element.clientWidth
+          tightGain = Math.max(0, availTight - availNormal)
+          const need2 = element.scrollWidth
+          const need3 = Math.max(0, need2 - widthWithGap(element, view, '.results-transpose, .results-compare'))
+          const need4 = Math.max(0, need3 - widthWithGap(element, view, '.results-sort'))
+          const need5 = Math.max(0, need4 - widthWithGap(element, view, '.results-space'))
+          tightNeeds = [need2, need3, need4, need5]
+          tightOverflowing = need2 > availTight + 0.5
+          lastFold = 2
+        }
+        fold = fitFold(index => tightNeeds![index] > availTight + 0.5, tightNeeds.length) + 2
+      }
+      const words = foldWords(fold)
+      if (element.dataset.fold !== words) element.dataset.fold = words
+      if (fold !== prevFold || remeasure) updateMoreStop(fold)
+      lastFold = fold
+    }
+    fit(true)
     let watched: { dispose(): void } | undefined
     const watch = () => {
       watched?.dispose()
-      // The toolbar's own groups too: once it is as wide as its pane, a group growing inside it (Headers, a choice turning
-      // bold, the search count) changes no size outside it.
-      watched = observeResize([head, ...head.children, ...element.children], fit)
+      // Observe only the head and its direct children (including the toolbar container), never foldable children inside it.
+      watched = observeResize([head, ...head.children], () => fit(false))
     }
     watch()
-    const view = head.ownerDocument.defaultView
-    const added = view ? new view.MutationObserver(() => { watch(); fit() }) : undefined
-    added?.observe(head, { childList: true })
-    // A tool coming or going, becoming disabled (e.g. switching between grid and Summary without resizing), or a choice
-    // pressed/expanded, anywhere in the toolbar. fit writes only data-fold and tabIndex, never these.
-    added?.observe(element, { childList: true, subtree: true, attributeFilter: ['aria-pressed', 'data-active', 'disabled'] })
-    return () => { added?.disconnect(); watched?.dispose() }
+    const headObserver = view ? new view.MutationObserver(() => { watch(); fit(true) }) : undefined
+    headObserver?.observe(head, { childList: true })
+    // Toolbar content changes (Headers appearing, choice chip activating, search count changing, disabled toggling)
+    // never tear down ResizeObserver and ignore `aria-pressed` toggles that cannot change layout width.
+    const toolbarObserver = view ? new view.MutationObserver(records => {
+      const disabledOnly = records.every(record => record.type === 'attributes' && record.attributeName === 'disabled')
+      if (disabledOnly) { updateMoreStop(Math.max(0, lastFold)); return }
+      fit(true)
+    }) : undefined
+    toolbarObserver?.observe(element, { childList: true, subtree: true, characterData: true, attributeFilter: ['data-active', 'disabled'] })
+    const fonts = head.ownerDocument.fonts
+    const onFonts = () => fit(true)
+    fonts?.addEventListener?.('loadingdone', onFonts)
+    return () => { fonts?.removeEventListener?.('loadingdone', onFonts); headObserver?.disconnect(); toolbarObserver?.disconnect(); watched?.dispose() }
   }, [])
   return useCallback((element: HTMLDivElement | null) => { toolbar.current = element }, [])
 }

@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { searchTypes, type SearchScope, type SearchType } from '../../../shared/explorer/search.ts'
 import type { ProviderId } from '../../../shared/providers.ts'
+import { observeResize } from '../core/windows'
 import Icon from '../Icon'
 import { Chip, ChipGroup } from '../kit/Chip'
 import Segmented from '../kit/Segmented'
@@ -56,26 +57,26 @@ export default function SearchFilters({ id, scope, types, onScope, onTypes, opti
   const [expanded, setExpanded] = useState(false)
   const shown = shownSearchTypes(providers, types)
   const engines = [...providers].sort().join()
+  const typeKey = types.join(',')
+  const hasOptions = Boolean(options)
 
   useLayoutEffect(() => {
     const element = row.current, copy = measure.current
     if (!element || !copy) return
+    const view = element.ownerDocument.defaultView ?? window
     const fit = () => {
       const width = (selector: string) => [...copy.querySelectorAll<HTMLElement>(selector)].map(item => item.getBoundingClientRect().width)
       const group = copy.querySelector<HTMLElement>('.chip-group')
-      const gap = group ? parseFloat(getComputedStyle(group).columnGap) || 0 : 0
-      const options = extra.current ? extra.current.getBoundingClientRect().width + (parseFloat(getComputedStyle(element.firstElementChild!).columnGap) || 0) : 0
-      const next = layoutFilters({ available: element.clientWidth, options, scope: width('.segmented')[0] ?? 0, chips: width('.chip-group > .chip'), more: width('[data-measure-more]')[0] ?? 0, gap })
+      const gap = group ? parseFloat(view.getComputedStyle(group).columnGap) || 0 : 0
+      const optionsWidth = extra.current ? extra.current.getBoundingClientRect().width + (parseFloat(view.getComputedStyle(element.firstElementChild!).columnGap) || 0) : 0
+      const next = layoutFilters({ available: element.clientWidth, options: optionsWidth, scope: width('.segmented')[0] ?? 0, chips: width('.chip-group > .chip'), more: width('[data-measure-more]')[0] ?? 0, gap })
       setLayout(current => current.collapsed === next.collapsed && current.shown === next.shown ? current : next)
     }
     fit()
-    if (typeof ResizeObserver !== 'function') return
-    const observer = new ResizeObserver(fit)
-    observer.observe(element)
-    observer.observe(copy)
-    if (extra.current) observer.observe(extra.current)
-    return () => observer.disconnect()
-  }, [scope, types, options, engines])
+    const targets: Element[] = [element, copy, ...extra.current ? [extra.current] : []]
+    const watch = observeResize(targets, fit)
+    return () => watch.dispose()
+  }, [scope, typeKey, hasOptions, engines])
 
   const chips = [
     <Chip key="all" label={allTypes} pressed={!types.length} title="Search every kind of object" onToggle={() => { if (types.length) onTypes([]) }} />,

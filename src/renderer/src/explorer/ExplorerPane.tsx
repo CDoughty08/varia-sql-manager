@@ -1,6 +1,6 @@
-import { useCallback, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import { displayText } from '../../../shared/explorer/refs.ts'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { useCommandEnabled, useCommandsEnabled, useKeybindingLabel } from '../core/useCommand'
 import type { CommandArgs, CommandId } from '../core/types'
 import type { IconId } from '../../../shared/icons'
@@ -112,7 +112,7 @@ function ExplorerMenuButton() {
  */
 function ExplorerSearch({ connectionId, inlineTools }: { readonly connectionId: string | undefined; readonly inlineTools: ReactNode }) {
   const { objectSearch } = useWorkbench()
-  const { paneFocus } = useServiceSnapshot(objectSearch)
+  const paneFocus = useServiceSelector(objectSearch, snapshot => snapshot.paneFocus)
   const input = useRef<HTMLInputElement>(null)
   useLayoutEffect(() => objectSearch.followExplorer(connectionId), [objectSearch, connectionId])
   // Search in Object Explorer asks for focus, perhaps before this pane was shown.
@@ -126,7 +126,12 @@ function ExplorerSearch({ connectionId, inlineTools }: { readonly connectionId: 
  */
 function ExplorerFooter({ servers, live }: { readonly servers: number; readonly live: number }) {
   const { explorer, live: liveData } = useWorkbench()
-  const { selected } = useServiceSnapshot(explorer)
+  const selected = useServiceSelector(explorer, snapshot => snapshot.selected)
+  useServiceSelector(explorer, snapshot => {
+    const fresh = explorer.listingFreshness(snapshot.selected)
+    const firstRoot = explorer.rootIds[0]
+    return `${fresh?.label ?? ''}|${fresh?.updatedAt ?? ''}|${fresh?.staleSince ?? ''}|${firstRoot ?? ''}`
+  })
   const fresh = explorer.listingFreshness(selected)
   // The selected row's server, else the first: Object Explorer's live views there are slowed or waiting (docs/object-explorer.md).
   let root = selected === undefined ? undefined : explorer.node(rowOwner(selected))
@@ -158,34 +163,46 @@ export default function ExplorerPane({ error, activeConnectionId, activeQueryId,
   readonly error?: string; readonly activeConnectionId?: string; readonly activeQueryId?: string; readonly onNewMultiServerQuery?: () => void
 }) {
   const { explorer, connections, commands } = useWorkbench()
-  const { selected, multiSelected, multiSelectProvider: multiProvider } = useServiceSnapshot(explorer)
-  const { explorerSelectionFiltered: filtered, explorerGroupBySchema: grouped } = useServiceSnapshot(explorer.context)
-  const servers = useServiceSnapshot(connections).filter(connection => connection.inExplorer !== false)
+  const selectedServer = useServiceSelector(explorer, snapshot => explorer.menuNode(snapshot.selected)?.connectionId)
+  const multiCount = useServiceSelector(explorer, snapshot => snapshot.multiSelected.length)
+  const multiProvider = useServiceSelector(explorer, snapshot => snapshot.multiSelectProvider)
+  const filtered = useServiceSelector(explorer.context, snapshot => snapshot.explorerSelectionFiltered)
+  const grouped = useServiceSelector(explorer.context, snapshot => snapshot.explorerGroupBySchema)
+  const serverCounts = useServiceSelector(connections, list => {
+    let total = 0, liveCount = 0
+    for (const connection of list) {
+      if (connection.inExplorer === false) continue
+      total++
+      if (isLiveConnection(connection)) liveCount++
+    }
+    return `${total}:${liveCount}`
+  })
+  const [serverCount, live] = serverCounts.split(':').map(Number)
   const connect = useCommandEnabled('connection.connect')
   const canReconnectAll = useCommandEnabled('connection.reconnectAll')
   const canNewMultiQuery = useCommandEnabled('explorer.newMultiServerQuery')
-  const selectedServer = explorer.menuNode(selected)?.connectionId
-  const inMultiBar = multiSelected.length >= 2
+  const inMultiBar = multiCount >= 2
   const multiSelectionLabel = multiProvider === 'bigquery'
-    ? `${multiSelected.length} BigQuery Projects selected`
-    : `${multiSelected.length} SQL Servers selected`
+    ? `${multiCount} BigQuery Projects selected`
+    : `${multiCount} SQL Servers selected`
   // The empty area below the servers: Connect… and Refresh. Rows register their own menus.
   const background = useMenuTarget<HTMLDivElement>(() => ({ kind: 'explorer' }))
-  const live = servers.filter(isLiveConnection).length
-  const headerTools: Tool[] = [
+  const headerTools = useMemo<Tool[]>(() => [
     { id: 'connection.connect', icon: 'plug', label: 'Connect Object Explorer' },
     ...canReconnectAll ? [{ id: 'connection.reconnectAll' as const, icon: 'debug-restart' as const, label: 'Reconnect All', hint: 'Reconnect all disconnected or lost servers with resume intent.' }] : [],
     { id: 'explorer.refresh', icon: 'refresh', label: 'Refresh' },
     { id: 'explorer.collapseAll', icon: 'collapse-all', label: 'Collapse All' }
-  ]
-  const filterTools: Tool[] = [
-    { id: 'explorer.filter', icon: filtered ? 'filter-filled' : 'filter', label: 'Filter Settings', hint: 'Filter the selected folder\'s contents. Select a folder such as Tables, Views, Databases, or Logins.' },
-    { id: 'explorer.groupBySchema', icon: 'symbol-namespace', label: 'Group by Schema', pressed: grouped }
-  ]
-  const inlineToolbar = <ExplorerToolbar tools={filterTools} ariaLabel="Object Explorer filter and view toolbar" className="explorer-toolbar explorer-inline-toolbar" />
+  ], [canReconnectAll])
+  const inlineToolbar = useMemo(() => {
+    const filterTools: Tool[] = [
+      { id: 'explorer.filter', icon: filtered ? 'filter-filled' : 'filter', label: 'Filter Settings', hint: 'Filter the selected folder\'s contents. Select a folder such as Tables, Views, Databases, or Logins.' },
+      { id: 'explorer.groupBySchema', icon: 'symbol-namespace', label: 'Group by Schema', pressed: grouped }
+    ]
+    return <ExplorerToolbar tools={filterTools} ariaLabel="Object Explorer filter and view toolbar" className="explorer-toolbar explorer-inline-toolbar" />
+  }, [filtered, grouped])
   // When the last server goes, focus the tree held moves to the empty state's Connect button rather than the page; when
   // the first one comes, focus the Connect button or its dialog held moves to the tree, as SSMS focuses Object Explorer.
-  const empty = !servers.length, connectButton = useRef<HTMLButtonElement>(null), wasEmpty = useRef(empty)
+  const empty = !serverCount, connectButton = useRef<HTMLButtonElement>(null), wasEmpty = useRef(empty)
   const header = useRef<HTMLDivElement>(null)
   const paneDocument = () => header.current?.ownerDocument ?? document
   useLayoutEffect(() => {
@@ -229,11 +246,11 @@ export default function ExplorerPane({ error, activeConnectionId, activeQueryId,
       </button>
     </div>}
     <div className="explorer-body" ref={background}>
-      {servers.length ? <ExplorerErrorBoundary onReload={() => explorer.reset()} onReloaded={() => focusTree(header.current)}>
+      {serverCount ? <ExplorerErrorBoundary onReload={() => explorer.reset()} onReloaded={() => focusTree(header.current)}>
         <FaultProbe /><ExplorerTree activeConnectionId={activeConnectionId} activeQueryId={activeQueryId} /><PeekCard /></ExplorerErrorBoundary>
         : <EmptyState className="explorer-empty" icon="server" detail="Connect to SQL Server to browse databases and objects." actions={[{ label: 'Connect to server', run: () => void commands.execute('connection.connect', undefined, 'toolbar'), disabled: !connect, buttonRef: connectButton, primary: true }]} />}
       {error && <p className="explorer-error" role="alert">{error}</p>}
     </div>
-    <ExplorerFooter servers={servers.length} live={live} />
+    <ExplorerFooter servers={serverCount} live={live} />
   </>
 }
