@@ -218,7 +218,7 @@ export default function ProblemsPanel({
         <span>{validating ? 'Validating...' : 'Validate'}</span>
       </button>
 
-      {validationDiagnostics.length > 0 && onClearValidation && <button
+      {(validationDiagnostics.length > 0 || !!validationSummary) && onClearValidation && <button
         type="button"
         className="ui-button icon-button"
         title="Clear live validation results"
@@ -236,7 +236,7 @@ export default function ProblemsPanel({
       </div>}
       {validationSummary && <div className={`ssis-problem-banner is-${validationStatus === 'failed' ? 'error' : validationStatus === 'succeeded' ? 'ok' : 'info'}`} role="status">
         <Icon name={validationStatus === 'failed' ? 'error' : validationStatus === 'succeeded' ? 'pass' : 'info'} />
-        <span>
+        <span title={validationSummary}>
           {validationSummary}
           {validationMode && validationElapsedMs !== undefined ? ` (${validationMode} mode, ${validationElapsedMs} ms)` : ''}
         </span>
@@ -277,7 +277,7 @@ export default function ProblemsPanel({
           <span className="ssis-problem-target" title={targetLabel}>
             {targetLabel}
           </span>
-          <span className="ssis-problem-msg">
+          <span className="ssis-problem-msg" title={diag.message}>
             {diag.message}
           </span>
           {jumpable && <span className="ssis-problem-jump" aria-hidden="true">

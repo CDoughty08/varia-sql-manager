@@ -9,6 +9,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using Varia.SsisHost;
+using Varia.SsisHost.Execution;
 using Varia.SsisHost.Handlers;
 using Varia.SsisHost.Protocol;
 using Varia.SsisHost.Runtime;
@@ -39,6 +40,12 @@ internal static class ValidateHandlerChecks
         CheckArchiveCumulativeUncompressedCap(check);
         CheckNonDroppableCollectorBoundsAndSecretScrubbing(check);
         CheckCancellationStopsValidation(check);
+        CheckDtsLoadErrorFormatterHelpers(check);
+        CheckLoadFromXmlInterpolatedOnErrorEliminatesRawPlaceholders(check);
+        CheckProjectLoadPackageInterpolatedOnErrorEliminatesRawPlaceholders(check);
+        CheckRawLoadExceptionWithoutOnErrorReturnsCleanHResultFallback(check);
+        CheckNormalLoadExceptionPassesThroughWithSecretScrubbing(check);
+        CheckExecutionHandlerLoadErrorEliminatesRawPlaceholders(check);
     }
 
     private static void CheckDispatcherRegistration(Action<bool, string> check)
@@ -284,6 +291,263 @@ internal static class ValidateHandlerChecks
         check(SyntheticValidateRuntime.ObservedQueryCancelTrue, "OnQueryCancel returned true when RequestContext was cancelled");
     }
 
+    private static void CheckDtsLoadErrorFormatterHelpers(Action<bool, string> check)
+    {
+        check(DtsLoadErrorFormatter.ContainsUninterpolatedComPlaceholders("The object \"%1\" references ID \"%2\", but no object in the package has this ID."),
+            "ContainsUninterpolatedComPlaceholders detects %1/%2 Win32 templates");
+        check(DtsLoadErrorFormatter.ContainsUninterpolatedComPlaceholders("Error %1!s! loading %2!d!"),
+            "ContainsUninterpolatedComPlaceholders detects %1!s! format specifiers");
+        check(!DtsLoadErrorFormatter.ContainsUninterpolatedComPlaceholders("The object \"Src Orders\" references ID \"{99999999-9999-4999-8999-999999999999}\"."),
+            "ContainsUninterpolatedComPlaceholders ignores interpolated messages");
+        check(!DtsLoadErrorFormatter.ContainsUninterpolatedComPlaceholders("100% complete at https://host/my%20file%2Fname WHERE x LIKE '%1%' (%%1)"),
+            "ContainsUninterpolatedComPlaceholders ignores percentages, URL escapes, SQL LIKE wildcards, and escaped %%1");
+
+        var rawEx = new SyntheticDtsRuntimeException(
+            "The package failed to load due to error 0xC001001C \"The object \"%1\" references ID \"%2\", but no object in the package has this ID.\".",
+            unchecked((int)0xC001001C));
+        var hresult = DtsLoadErrorFormatter.TryExtractHResultHex(rawEx);
+        check(hresult == "0xC001001C", $"TryExtractHResultHex extracts DtsException.ErrorCode (got '{hresult}')");
+
+        // Bare-GUID ephemeral Package.Name (before LoadFromXML completes) should not leak into objectName.
+        var guidCollector = new ValidationEventsCollector(() => false);
+        guidCollector.Invoke("OnError", new object?[] { "{4A3F0EE0-1582-412B-8FAE-3B44702C8010}", unchecked((int)0xC001001C), "", "The object \"Constraint\" references ID \"Package\\Missing\".", "", 0, "" });
+        var guidSnap = guidCollector.Snapshot();
+        check(guidSnap.Items.Count == 1 && guidSnap.Items[0].ObjectName is null,
+            $"Ephemeral bare-GUID Package.Name is omitted from objectName (got '{guidSnap.Items[0].ObjectName}')");
+
+        var twoErrors = new[]
+        {
+            new ValidationEventsCollector.CollectedDiagnostic("0xC001001C", "error", "The object \"Src Orders\" references ID \"{AAAA}\".", null, null, "Package", null, unchecked((int)0xC001001C)),
+            new ValidationEventsCollector.CollectedDiagnostic("0xC001000E", "error", "The connection \"{BBBB}\" is not found.", null, null, "Package", null, unchecked((int)0xC001000E))
+        };
+        var multiSummary = DtsLoadErrorFormatter.FormatLoadFailureSummary(rawEx, twoErrors);
+        check(multiSummary.Contains("Src Orders") && multiSummary.Contains("+1 more error") && !multiSummary.Contains("%1") && !multiSummary.Contains("%2"),
+            $"FormatLoadFailureSummary elevates first interpolated error with count (got '{multiSummary}')");
+    }
+
+    private static void CheckLoadFromXmlInterpolatedOnErrorEliminatesRawPlaceholders(Action<bool, string> check)
+    {
+        SyntheticValidateRuntime.Reset();
+        const string interpolatedMsg = "The object \"Src Orders\" references ID \"{99999999-9999-4999-8999-999999999999}\", but no object in the package has this ID.";
+        const string rawTemplateMsg = "The package failed to load due to error 0xC001001C \"The object \"%1\" references ID \"%2\", but no object in the package has this ID.\". This occurs when CPackage::LoadFromXML fails.";
+
+        SyntheticValidateRuntime.LoadFromXmlHook = (_, events) =>
+        {
+            if (events is not null)
+            {
+                var iface = events.GetType().GetInterfaces().FirstOrDefault(i => i.Name == "IDTSEvents") ?? events.GetType();
+                // Fire real interpolated OnError followed by a duplicate raw %1/%2 wrapper error.
+                iface.GetMethod("OnError")?.Invoke(events, new object?[] { "Package", unchecked((int)0xC001001C), "Src Orders", interpolatedMsg, "", 0, "" });
+                iface.GetMethod("OnError")?.Invoke(events, new object?[] { "Package", unchecked((int)0xC001001C), "Package", rawTemplateMsg, "", 0, "" });
+            }
+            throw new SyntheticDtsRuntimeException(rawTemplateMsg, unchecked((int)0xC001001C));
+        };
+
+        var syntheticDts = SyntheticValidateDtsBuilder.BuildAssembly();
+        var loader = new RuntimeAssemblyLoader(new MockValidateDtsLocator(syntheticDts));
+        var emitter = new DynamicAdapterEmitter("Varia.SsisHost.Tests.ValInterpAdapters");
+        using var store = new StageStore();
+        var handler = new ValidateHandler(store, loader, emitter);
+
+        using var ctx = new RequestContext(41, ValidateHandler.MethodName, 60_000);
+        var res = (Dictionary<string, object?>)handler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["trusted"] = true,
+            ["kind"] = "package",
+            ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(CleanPackageXml)),
+            ["targetBand"] = "16.0"
+        }, ctx).GetAwaiter().GetResult();
+
+        var summary = (string?)res["message"] ?? string.Empty;
+        var diags = ((List<object?>)res["diagnostics"]!).OfType<Dictionary<string, object?>>().ToList();
+
+        check((bool?)res["ok"] == false && (string?)res["status"] == "failed", "Interpolated LoadFromXml failure returns status='failed'");
+        check(summary.Contains("Src Orders") && summary.Contains("{99999999-9999-4999-8999-999999999999}"),
+            $"Interpolated LoadFromXml summary surfaces real object name and GUID (got '{summary}')");
+        check(!summary.Contains("%1") && !summary.Contains("%2"),
+            $"Interpolated LoadFromXml summary contains zero %1/%2 placeholders (got '{summary}')");
+        check(diags.Count == 1 && (long?)res["errorCount"] == 1,
+            $"Duplicate raw %1/%2 wrapper OnError is suppressed leaving 1 interpolated diagnostic (got count={diags.Count}, errorCount={res["errorCount"]})");
+        check(diags.All(d =>
+        {
+            var m = (string?)d["message"] ?? string.Empty;
+            return !m.Contains("%1") && !m.Contains("%2");
+        }), "All returned diagnostics contain zero %1/%2 placeholders");
+        check(((string?)diags[0]["message"] ?? string.Empty).Contains("Src Orders"),
+            "Returned diagnostic carries the interpolated OnError message");
+    }
+
+    private static void CheckProjectLoadPackageInterpolatedOnErrorEliminatesRawPlaceholders(Action<bool, string> check)
+    {
+        SyntheticValidateRuntime.Reset();
+        const string interpolatedMsg = "The object \"Dst FactSales\" references ID \"{88888888-8888-4888-8888-888888888888}\", but no object in the package has this ID.";
+        const string rawTemplateMsg = "The package failed to load due to error 0xC001001C \"The object \"%1\" references ID \"%2\", but no object in the package has this ID.\".";
+
+        SyntheticValidateRuntime.LoadPackageHook = events =>
+        {
+            if (events is not null)
+            {
+                var iface = events.GetType().GetInterfaces().FirstOrDefault(i => i.Name == "IDTSEvents") ?? events.GetType();
+                iface.GetMethod("OnError")?.Invoke(events, new object?[] { "Main", unchecked((int)0xC001001C), "Dst FactSales", interpolatedMsg, "", 0, "" });
+            }
+            throw new SyntheticDtsRuntimeException(rawTemplateMsg, unchecked((int)0xC001001C));
+        };
+
+        var syntheticDts = SyntheticValidateDtsBuilder.BuildAssembly();
+        var loader = new RuntimeAssemblyLoader(new MockValidateDtsLocator(syntheticDts));
+        var emitter = new DynamicAdapterEmitter("Varia.SsisHost.Tests.ValProjInterpAdapters");
+        using var store = new StageStore();
+        var handler = new ValidateHandler(store, loader, emitter);
+
+        var ispacBytes = BuildTestIspac("ServerStorage", "Main.dtsx", CleanPackageXml);
+        var stageId = StageBytes(store, ispacBytes, "project");
+
+        using var ctx = new RequestContext(42, ValidateHandler.MethodName, 60_000);
+        var res = (Dictionary<string, object?>)handler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["trusted"] = true,
+            ["kind"] = "project",
+            ["stageId"] = stageId,
+            ["packageEntryName"] = "Main.dtsx",
+            ["targetBand"] = "16.0"
+        }, ctx).GetAwaiter().GetResult();
+
+        var summary = (string?)res["message"] ?? string.Empty;
+        var diags = ((List<object?>)res["diagnostics"]!).OfType<Dictionary<string, object?>>().ToList();
+
+        check(SyntheticValidateRuntime.LoadPackageCalledWithEvents, "Project validation called PackageItem.LoadPackage(IDTSEvents)");
+        check((bool?)res["ok"] == false && (string?)res["status"] == "failed", "Project LoadPackage failure returns status='failed'");
+        check(summary.Contains("Dst FactSales") && !summary.Contains("%1") && !summary.Contains("%2"),
+            $"Project LoadPackage summary surfaces interpolated message with zero %1/%2 (got '{summary}')");
+        check(diags.Count == 1 && (((string?)diags[0]["message"]) ?? string.Empty).Contains("Dst FactSales"),
+            "Project LoadPackage captured interpolated OnError diagnostic");
+    }
+
+    private static void CheckRawLoadExceptionWithoutOnErrorReturnsCleanHResultFallback(Action<bool, string> check)
+    {
+        SyntheticValidateRuntime.Reset();
+        const string rawTemplateMsg = "The package failed to load due to error 0xC001001C \"The object \"%1\" references ID \"%2\", but no object in the package has this ID.\".";
+
+        SyntheticValidateRuntime.LoadFromXmlHook = (_, _) =>
+        {
+            throw new SyntheticDtsRuntimeException(rawTemplateMsg, unchecked((int)0xC001001C));
+        };
+
+        var syntheticDts = SyntheticValidateDtsBuilder.BuildAssembly();
+        var loader = new RuntimeAssemblyLoader(new MockValidateDtsLocator(syntheticDts));
+        var emitter = new DynamicAdapterEmitter("Varia.SsisHost.Tests.ValFallbackAdapters");
+        using var store = new StageStore();
+        var handler = new ValidateHandler(store, loader, emitter);
+
+        using var ctx = new RequestContext(43, ValidateHandler.MethodName, 60_000);
+        var res = (Dictionary<string, object?>)handler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["trusted"] = true,
+            ["kind"] = "package",
+            ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(CleanPackageXml)),
+            ["targetBand"] = "16.0"
+        }, ctx).GetAwaiter().GetResult();
+
+        var summary = (string?)res["message"] ?? string.Empty;
+        check((bool?)res["ok"] == false && (string?)res["status"] == "failed", "Zero-OnError raw load exception returns status='failed'");
+        check(summary.Contains("0xC001001C"), $"Fallback load summary preserves HRESULT 0xC001001C (got '{summary}')");
+        check(!summary.Contains("%1") && !summary.Contains("%2"),
+            $"Fallback load summary contains zero %1/%2 placeholders (got '{summary}')");
+        check(((List<object?>)res["diagnostics"]!).Count == 0, "Zero-OnError fallback does not fabricate duplicate diagnostic rows");
+    }
+
+    private static void CheckNormalLoadExceptionPassesThroughWithSecretScrubbing(Action<bool, string> check)
+    {
+        SyntheticValidateRuntime.Reset();
+        const string secret = "TopSecretPkgPass#2026";
+
+        SyntheticValidateRuntime.LoadFromXmlHook = (_, _) =>
+        {
+            throw new InvalidOperationException($"Unable to initialize XML reader for secret {secret} on package root.");
+        };
+
+        var syntheticDts = SyntheticValidateDtsBuilder.BuildAssembly();
+        var loader = new RuntimeAssemblyLoader(new MockValidateDtsLocator(syntheticDts));
+        var emitter = new DynamicAdapterEmitter("Varia.SsisHost.Tests.ValNormalExAdapters");
+        using var store = new StageStore();
+        var handler = new ValidateHandler(store, loader, emitter);
+
+        using var ctx = new RequestContext(44, ValidateHandler.MethodName, 60_000);
+        var res = (Dictionary<string, object?>)handler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["trusted"] = true,
+            ["kind"] = "package",
+            ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(CleanPackageXml)),
+            ["packagePassword"] = secret,
+            ["targetBand"] = "16.0"
+        }, ctx).GetAwaiter().GetResult();
+
+        var summary = (string?)res["message"] ?? string.Empty;
+        check((bool?)res["ok"] == false && (string?)res["status"] == "failed", "Normal load exception returns status='failed'");
+        check(summary.Contains("Unable to initialize XML reader"), $"Normal load exception passes through cleanly (got '{summary}')");
+        check(summary.IndexOf(secret, StringComparison.Ordinal) < 0, "Normal load exception scrubs sensitive password secrets");
+    }
+
+    private static void CheckExecutionHandlerLoadErrorEliminatesRawPlaceholders(Action<bool, string> check)
+    {
+        SyntheticValidateRuntime.Reset();
+        const string interpolatedMsg = "The object \"Load FactOrders\" references ID \"{77777777-7777-4777-8777-777777777777}\", but no object in the package has this ID.";
+        const string rawTemplateMsg = "The package failed to load due to error 0xC001001C \"The object \"%1\" references ID \"%2\", but no object in the package has this ID.\".";
+
+        SyntheticValidateRuntime.LoadFromXmlHook = (_, events) =>
+        {
+            if (events is not null)
+            {
+                var iface = events.GetType().GetInterfaces().FirstOrDefault(i => i.Name == "IDTSEvents") ?? events.GetType();
+                iface.GetMethod("OnError")?.Invoke(events, new object?[] { "Package", unchecked((int)0xC001001C), "Load FactOrders", interpolatedMsg, "", 0, "" });
+            }
+            throw new SyntheticDtsRuntimeException(rawTemplateMsg, unchecked((int)0xC001001C));
+        };
+
+        var syntheticDts = SyntheticValidateDtsBuilder.BuildAssembly();
+        var loader = new RuntimeAssemblyLoader(new MockValidateDtsLocator(syntheticDts));
+        var emitter = new DynamicAdapterEmitter("Varia.SsisHost.Tests.ExecLoadErrAdapters");
+        using var store = new StageStore();
+        var registry = new ExecutionRegistry();
+        var handler = new ExecutionRunHandler(store, loader, emitter, registry);
+
+        using var ctx = new RequestContext(45, ExecutionRunHandler.MethodName, 60_000);
+        var res = (Dictionary<string, object?>)handler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["trusted"] = true,
+            ["kind"] = "package",
+            ["scope"] = "package",
+            ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(CleanPackageXml)),
+            ["targetBand"] = "16.0"
+        }, ctx).GetAwaiter().GetResult();
+
+        var summary = (string?)res["message"] ?? string.Empty;
+        check((bool?)res["ok"] == false && (string?)res["status"] == "failed", "ExecutionRunHandler load failure returns status='failed'");
+        check(summary.Contains("Load FactOrders") && !summary.Contains("%1") && !summary.Contains("%2"),
+            $"ExecutionRunHandler elevates interpolated OnError and eliminates %1/%2 (got '{summary}')");
+
+        // Zero-OnError raw template in ExecutionRunHandler -> clean HRESULT fallback.
+        SyntheticValidateRuntime.Reset();
+        SyntheticValidateRuntime.LoadFromXmlHook = (_, _) =>
+        {
+            throw new SyntheticDtsRuntimeException(rawTemplateMsg, unchecked((int)0xC001001C));
+        };
+
+        using var ctx2 = new RequestContext(46, ExecutionRunHandler.MethodName, 60_000);
+        var res2 = (Dictionary<string, object?>)handler.HandleAsync(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["trusted"] = true,
+            ["kind"] = "package",
+            ["scope"] = "package",
+            ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(CleanPackageXml)),
+            ["targetBand"] = "16.0"
+        }, ctx2).GetAwaiter().GetResult();
+
+        var summary2 = (string?)res2["message"] ?? string.Empty;
+        check(summary2.Contains("0xC001001C") && !summary2.Contains("%1") && !summary2.Contains("%2"),
+            $"ExecutionRunHandler zero-OnError fallback preserves HRESULT with zero %1/%2 (got '{summary2}')");
+    }
+
     private static void CheckArchiveCumulativeUncompressedCap(Action<bool, string> check)
     {
         using var ms = new MemoryStream();
@@ -432,30 +696,47 @@ public enum SyntheticValidateAccessMode
     ReadWrite = 1
 }
 
+public sealed class SyntheticDtsRuntimeException : Exception
+{
+    public SyntheticDtsRuntimeException(string message, long errorCode) : base(message)
+    {
+        ErrorCode = errorCode;
+    }
+
+    public long ErrorCode { get; }
+}
+
 public static class SyntheticValidateRuntime
 {
     public static bool OpenProjectCalled;
     public static int OpenProjectAccessMode = -1;
+    public static bool LoadPackageCalledWithEvents;
     public static bool ValidateCalled;
     public static bool ExecuteCalled;
     public static bool SimulateErrorOnValidate;
     public static bool SimulateCancelDuringValidate;
     public static bool ObservedQueryCancelTrue;
     public static Action? OnValidateHook;
+    public static Func<string, object?, object>? LoadFromXmlHook;
+    public static Func<object?, object>? LoadPackageHook;
 
     public static void Reset()
     {
         OpenProjectCalled = false;
         OpenProjectAccessMode = -1;
+        LoadPackageCalledWithEvents = false;
         ValidateCalled = false;
         ExecuteCalled = false;
         SimulateErrorOnValidate = false;
         SimulateCancelDuringValidate = false;
         ObservedQueryCancelTrue = false;
         OnValidateHook = null;
+        LoadFromXmlHook = null;
+        LoadPackageHook = null;
     }
 
-    public static object LoadFromXml(string xml, object? events) => new SyntheticValidatePackage();
+    public static object LoadFromXml(string xml, object? events) =>
+        LoadFromXmlHook is not null ? LoadFromXmlHook(xml, events) : new SyntheticValidatePackage();
 
     public static object OpenProject(Stream stream, SyntheticValidateAccessMode accessMode, string? password, object? events)
     {
@@ -526,6 +807,14 @@ public sealed class SyntheticValidatePackageItem
     public string StreamName { get; } = "Main.dtsx";
     public string Name { get; } = "Main.dtsx";
     public object Package { get; } = new SyntheticValidatePackage();
+
+    public object LoadPackage(object? events)
+    {
+        SyntheticValidateRuntime.LoadPackageCalledWithEvents = events is not null;
+        return SyntheticValidateRuntime.LoadPackageHook is not null
+            ? SyntheticValidateRuntime.LoadPackageHook(events)
+            : Package;
+    }
 }
 
 public sealed class SyntheticValidateProject : IDisposable
