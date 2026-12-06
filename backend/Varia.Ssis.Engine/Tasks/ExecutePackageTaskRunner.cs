@@ -1,13 +1,12 @@
 using System.Xml.Linq;
 using Varia.Ssis.Core;
-using Varia.Ssis.Core.Crypto;
 using Varia.Ssis.Engine.ControlFlow;
 
 namespace Varia.Ssis.Engine.Tasks;
 
 /// <summary>
 /// Executes <c>Microsoft.ExecutePackageTask</c> for both project references and external <c>.dtsx</c> file references,
-/// evaluating parameter bindings and enforcing recursion depth limits.
+/// evaluating property overrides and parameter bindings, enforcing <c>BaseDirectory</c> path containment and recursion depth limits.
 /// </summary>
 public sealed class ExecutePackageTaskRunner : ISsisTaskRunner
 {
@@ -38,12 +37,17 @@ public sealed class ExecutePackageTaskRunner : ISsisTaskRunner
         }
 
         var useProjectRef = TaskXmlHelper.ParseBool(
-            epEl.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("UseProjectReference", StringComparison.OrdinalIgnoreCase))?.Value
+            GetPropertyOverride(context, "UseProjectReference")
+            ?? epEl.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("UseProjectReference", StringComparison.OrdinalIgnoreCase))?.Value
             ?? TaskXmlHelper.GetAttr(epEl, "UseProjectReference"));
-        var packageName = epEl.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("PackageName", StringComparison.OrdinalIgnoreCase))?.Value
-            ?? TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, epEl, "PackageName");
-        var connectionRef = epEl.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("Connection", StringComparison.OrdinalIgnoreCase))?.Value
-            ?? TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, epEl, "Connection");
+
+        // PropertyExpressions (PropertyOverrides) take precedence over static XML values.
+        var packageName = GetPropertyOverride(context, "PackageName")
+            ?? epEl.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("PackageName", StringComparison.OrdinalIgnoreCase))?.Value
+            ?? TaskXmlHelper.GetAttr(epEl, "PackageName");
+        var connectionRef = GetPropertyOverride(context, "Connection")
+            ?? epEl.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("Connection", StringComparison.OrdinalIgnoreCase))?.Value
+            ?? TaskXmlHelper.GetAttr(epEl, "Connection");
 
         var childParamOverrides = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         if (context.RuntimeState.Options.ParameterOverrides is not null)
@@ -78,11 +82,11 @@ public sealed class ExecutePackageTaskRunner : ISsisTaskRunner
                 return SsisTaskExecutionOutcome.Failure(
                     $"Execute Package Task '{context.Executable.ObjectName}' uses ProjectReference but PackageName is empty.");
             }
-            childPackage = ResolveProjectPackage(context, packageName.Trim());
+            childPackage = await ResolveProjectPackageAsync(context, packageName.Trim(), cancellationToken).ConfigureAwait(false);
         }
         else
         {
-            childPackage = ResolveFilePackage(context, connectionRef, packageName);
+            childPackage = await ResolveFilePackageAsync(context, connectionRef, packageName, cancellationToken).ConfigureAwait(false);
         }
 
         var parentOpts = context.RuntimeState.Options;
@@ -114,7 +118,15 @@ public sealed class ExecutePackageTaskRunner : ISsisTaskRunner
             : SsisTaskExecutionOutcome.Failure($"Child package '{childPackage.ObjectName}' failed: {childResult.Message}");
     }
 
-    private static DtsxPackage ResolveProjectPackage(SsisTaskExecutionContext context, string packageName)
+    private static string? GetPropertyOverride(SsisTaskExecutionContext context, string propertyName) =>
+        context.PropertyOverrides.TryGetValue(propertyName, out var ov) && !ov.IsNull
+            ? ov.FormatDisplay()
+            : null;
+
+    private static async Task<DtsxPackage> ResolveProjectPackageAsync(
+        SsisTaskExecutionContext context,
+        string packageName,
+        CancellationToken cancellationToken)
     {
         var projectPackages = context.RuntimeState.Options.ProjectPackages;
         if (projectPackages is not null)
@@ -127,10 +139,10 @@ public sealed class ExecutePackageTaskRunner : ISsisTaskRunner
 
         if (!string.IsNullOrWhiteSpace(context.RuntimeState.Options.BaseDirectory))
         {
-            var candidate = Path.Combine(context.RuntimeState.Options.BaseDirectory, packageName);
+            var candidate = ResolveContainedUnderBaseDirectory(context.RuntimeState.Options.BaseDirectory, packageName);
             if (File.Exists(candidate))
             {
-                return LoadPackageFile(candidate, context.RuntimeState.Options.PackagePassword);
+                return await LoadPackageFileAsync(candidate, context.RuntimeState.Options.PackagePassword, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -139,9 +151,13 @@ public sealed class ExecutePackageTaskRunner : ISsisTaskRunner
             $"Referenced project package '{packageName}' was not found.");
     }
 
-    private static DtsxPackage ResolveFilePackage(SsisTaskExecutionContext context, string? connectionRef, string? packageName)
+    private static async Task<DtsxPackage> ResolveFilePackageAsync(
+        SsisTaskExecutionContext context,
+        string? connectionRef,
+        string? packageName,
+        CancellationToken cancellationToken)
     {
-        string? filePath = null;
+        string? rawPath = null;
         if (!string.IsNullOrWhiteSpace(connectionRef))
         {
             var connDef = context.RuntimeState.Connections.FindDefinition(connectionRef);
@@ -150,45 +166,58 @@ public sealed class ExecutePackageTaskRunner : ISsisTaskRunner
                 var resolved = context.RuntimeState.Connections.ResolveDocument(
                     connDef,
                     expr => context.RuntimeState.EvaluateStringExpression(expr, context.Scope));
-                filePath = resolved.ConnectionString;
+                rawPath = resolved.ConnectionString;
             }
             else
             {
-                filePath = connectionRef;
+                rawPath = connectionRef;
             }
         }
         else if (!string.IsNullOrWhiteSpace(packageName))
         {
-            filePath = Path.IsPathRooted(packageName) || string.IsNullOrWhiteSpace(context.RuntimeState.Options.BaseDirectory)
-                ? packageName
-                : Path.Combine(context.RuntimeState.Options.BaseDirectory, packageName);
+            rawPath = packageName;
         }
 
-        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+        if (string.IsNullOrWhiteSpace(rawPath))
         {
             throw new SsisEngineException(
                 SsisEngineErrorCodes.InvalidPackage,
-                $"External child package file '{filePath ?? "(empty)"}' was not found.");
+                "External child package path is empty.");
         }
 
-        return LoadPackageFile(filePath, context.RuntimeState.Options.PackagePassword);
+        var filePath = !string.IsNullOrWhiteSpace(context.RuntimeState.Options.BaseDirectory)
+            ? ResolveContainedUnderBaseDirectory(context.RuntimeState.Options.BaseDirectory, rawPath)
+            : Path.GetFullPath(rawPath);
+
+        if (!File.Exists(filePath))
+        {
+            throw new SsisEngineException(
+                SsisEngineErrorCodes.InvalidPackage,
+                $"External child package file '{filePath}' was not found.");
+        }
+
+        return await LoadPackageFileAsync(filePath, context.RuntimeState.Options.PackagePassword, cancellationToken).ConfigureAwait(false);
     }
 
-    private static DtsxPackage LoadPackageFile(string filePath, string? password)
+    private static string ResolveContainedUnderBaseDirectory(string baseDirectory, string candidatePath)
     {
-        var xml = File.ReadAllText(filePath);
-        if (!string.IsNullOrEmpty(password))
+        try
         {
-            var doc = SsisXml.Parse(xml);
-            var root = doc.Root;
-            var protAttr = root?.Attribute(SsisNamespaces.Dts + "ProtectionLevel")?.Value;
-            if (root?.Name.LocalName == "EncryptedData"
-                || (SsisEnumParsing.TryParseProtectionLevel(protAttr, out var prot)
-                    && prot is SsisProtectionLevel.EncryptSensitiveWithPassword or SsisProtectionLevel.EncryptAllWithPassword))
-            {
-                xml = SsisPasswordCryptoProvider.LargePackageInstance.DecryptPackageXml(xml, password);
-            }
+            return SsisPathGuard.ResolveContainedPath(baseDirectory, candidatePath);
         }
-        return DtsxSerializer.Parse(xml);
+        catch (SsisCoreException ex)
+        {
+            throw new SsisEngineException(
+                SsisEngineErrorCodes.PathSecurityError,
+                $"Child package path '{candidatePath}' violates BaseDirectory containment: {ex.Message}",
+                ex);
+        }
+    }
+
+    private static async Task<DtsxPackage> LoadPackageFileAsync(string filePath, string? password, CancellationToken cancellationToken)
+    {
+        var xml = await File.ReadAllTextAsync(filePath, cancellationToken).ConfigureAwait(false);
+        var preparedXml = SsisEngineExecutor.PreparePackageXml(xml, password);
+        return DtsxSerializer.Parse(preparedXml);
     }
 }

@@ -62,14 +62,19 @@ public static class SsisOleDbToSqlClientTranslator
             return null;
         }
 
+        string? lastProvider = null;
         foreach (var (key, value) in ParseKeyValuePairs(connectionString))
         {
             if (key.Equals("Provider", StringComparison.OrdinalIgnoreCase))
             {
-                return value.Trim();
+                var unquoted = UnquoteValue(value.Trim());
+                if (!string.IsNullOrWhiteSpace(unquoted))
+                {
+                    lastProvider = unquoted;
+                }
             }
         }
-        return null;
+        return lastProvider;
     }
 
     /// <summary>
@@ -87,18 +92,21 @@ public static class SsisOleDbToSqlClientTranslator
         {
             if (k.Equals("Provider", StringComparison.OrdinalIgnoreCase))
             {
-                provider = v.Trim();
-                break;
+                var candidate = UnquoteValue(v.Trim());
+                if (!string.IsNullOrWhiteSpace(candidate))
+                {
+                    if (!IsSqlServerOleDbProvider(candidate))
+                    {
+                        throw new SsisEngineException(
+                            SsisEngineErrorCodes.UnsupportedProvider,
+                            $"OLE DB provider '{candidate}' is not a SQL Server provider and cannot be translated to Microsoft.Data.SqlClient. Use a Windows execution target for this connection.");
+                    }
+                    provider = candidate;
+                }
             }
         }
 
         var isOleDb = !string.IsNullOrWhiteSpace(provider);
-        if (isOleDb && !IsSqlServerOleDbProvider(provider))
-        {
-            throw new SsisEngineException(
-                SsisEngineErrorCodes.UnsupportedProvider,
-                $"OLE DB provider '{provider}' is not a SQL Server provider and cannot be translated to Microsoft.Data.SqlClient. Use a Windows execution target for this connection.");
-        }
 
         var builder = new SqlConnectionStringBuilder();
         var stripped = new List<string>();
@@ -286,8 +294,7 @@ public static class SsisOleDbToSqlClientTranslator
             }
         }
 
-        // Preserve backwards compatibility with legacy SQLOLEDB/SQLNCLI defaults where Encrypt wasn't explicitly set
-        // unless MSOLEDBSQL19 (which defaults to Encrypt=Mandatory).
+        // Explicitly set Encrypt=Mandatory for MSOLEDBSQL19* when Encrypt is omitted; other providers inherit SqlClient defaults.
         if (isOleDb
             && !pairs.Any(p => p.Key.Equals("Encrypt", StringComparison.OrdinalIgnoreCase)
                 || p.Key.Equals("Use Encryption for Data", StringComparison.OrdinalIgnoreCase)))
@@ -351,7 +358,7 @@ public static class SsisOleDbToSqlClientTranslator
         return false;
     }
 
-    private static string UnquoteValue(string value)
+    internal static string UnquoteValue(string value)
     {
         if (value.Length >= 2)
         {
@@ -367,16 +374,32 @@ public static class SsisOleDbToSqlClientTranslator
         return value;
     }
 
+    internal static string QuoteValueIfNeeded(string value)
+    {
+        if (value.Length == 0) return value;
+        var needsQuote = value.Contains(';')
+            || value.Contains('"')
+            || value.Contains('\'')
+            || char.IsWhiteSpace(value[0])
+            || char.IsWhiteSpace(value[^1]);
+        if (!needsQuote) return value;
+        return "\"" + value.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+    }
+
     internal static List<(string Key, string Value)> ParseKeyValuePairs(string input)
     {
         var pairs = new List<(string Key, string Value)>();
         var current = new StringBuilder(input.Length);
         char? quote = null;
+        var seenEquals = false;
+        var atValueStart = false;
 
         void FlushSegment()
         {
             var seg = current.ToString().Trim();
             current.Clear();
+            seenEquals = false;
+            atValueStart = false;
             if (seg.Length == 0) return;
             var eq = seg.IndexOf('=');
             if (eq > 0)
@@ -403,17 +426,29 @@ public static class SsisOleDbToSqlClientTranslator
                     }
                 }
             }
-            else if (ch is '"' or '\'')
-            {
-                quote = ch;
-                current.Append(ch);
-            }
             else if (ch == ';')
             {
                 FlushSegment();
             }
+            else if (!seenEquals && ch == '=')
+            {
+                seenEquals = true;
+                atValueStart = true;
+                current.Append(ch);
+            }
+            else if (atValueStart && char.IsWhiteSpace(ch))
+            {
+                current.Append(ch);
+            }
+            else if (atValueStart && ch is '"' or '\'')
+            {
+                quote = ch;
+                atValueStart = false;
+                current.Append(ch);
+            }
             else
             {
+                if (seenEquals) atValueStart = false;
                 current.Append(ch);
             }
         }

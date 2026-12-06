@@ -36,6 +36,7 @@ internal static class SsisEngineControlFlowChecks
         await CheckExecutePackageAndMailFtpAsync(check);
         await CheckTierBScriptInProcessAndUnloadAsync(check);
         await CheckTelemetrySecretScrubbingAndProtectionFailClosedAsync(check);
+        await CheckAdversarialRegressionsAsync(check);
     }
 
     private static void CheckExpressionUpgrades(Action<bool, string> check)
@@ -575,7 +576,7 @@ internal static class SsisEngineControlFlowChecks
     {
         var executor = new SsisEngineExecutor();
         var capturedSqls = new List<string>();
-        var capturedParamNames = new List<string>();
+        var capturedParams = new List<(string Name, ParameterDirection Direction, DbType DbType, int Size)>();
 
         var sqlNs = (XNamespace)"www.microsoft.com/sqlserver/dts/tasks/sqltask";
         var pkg = new DtsxPackage
@@ -704,13 +705,17 @@ internal static class SsisEngineControlFlowChecks
 
         var sqlRes = await executor.ExecutePackageAsync(pkg, new SsisExecutionOptions
         {
-            DbConnectionFactoryOverride = (_, _) => Task.FromResult<DbConnection>(new FakeDbConnection(capturedSqls, capturedParamNames)),
+            DbConnectionFactoryOverride = (_, _) => Task.FromResult<DbConnection>(new FakeDbConnection(capturedSqls, capturedParams)),
             MaxConcurrentExecutablesOverride = 1,
         });
 
         check(sqlRes.Succeeded, "ExecuteSqlTaskRunner handles None/Input/Output/ReturnValue, SingleRow, FullResultSet->ForEachADO, and XML");
         check(capturedSqls.Count > 0 && capturedSqls[0] == "EXEC @__varia_p0 = dbo.CalcTotal @__varia_p1, @__varia_p2 OUTPUT -- keep ?",
             "ExecuteSqlTaskRunner applies TSql160Parser ? -> @__varia_pN rewrite preserving comments");
+        check(capturedParams.Any(p => p.Name == "@__varia_p0" && p.Direction == ParameterDirection.Output && p.DbType == DbType.Int32 && p.Size == 0),
+            "ExecuteSqlTaskRunner binds inline ReturnValue as Output + DbType.Int32 + Size=0 for real SqlClient compatibility");
+        check(capturedParams.Any(p => p.Name == "@__varia_p2" && p.Direction == ParameterDirection.Output && p.DbType == DbType.Int32 && p.Size == 0),
+            "ExecuteSqlTaskRunner sets DbType.Int32 without forcing Size=4000 on integer Output parameters");
         check(Equals(sqlRes.FinalVariables["User::RetCode"], 99) && Equals(sqlRes.FinalVariables["User::OutTotal"], 70),
             "ExecuteSqlTaskRunner writes Output (70) and ReturnValue (99) parameters back to SSIS variables");
         check(Equals(sqlRes.FinalVariables["User::SingleName"], "Widget"), "ExecuteSqlTaskRunner maps SingleRow column by name");
@@ -1196,6 +1201,546 @@ internal static class SsisEngineControlFlowChecks
         check(rejectedUserKey, "SsisEngineExecutor rejects DPAPI EncryptSensitiveWithUserKey packages fail-closed");
     }
 
+    private static async Task CheckAdversarialRegressionsAsync(Action<bool, string> check)
+    {
+        var executor = new SsisEngineExecutor();
+
+        // C1: 8 EvaluateAsExpression variables must evaluate in O(K) (< 50 ms) + cycle detection!
+        var exprVarsPkg = new DtsxPackage
+        {
+            ObjectName = "LazyExprVarsPkg",
+            DtsId = "{A1000000-0000-0000-0000-000000000001}",
+            Variables =
+            {
+                new DtsxVariable { ObjectName = "V0", Namespace = "User", DataType = 3, Value = "1", EvaluateAsExpression = true, Expression = "1 + 0" },
+                new DtsxVariable { ObjectName = "V1", Namespace = "User", DataType = 3, Value = "0", EvaluateAsExpression = true, Expression = "@[User::V0] + 1" },
+                new DtsxVariable { ObjectName = "V2", Namespace = "User", DataType = 3, Value = "0", EvaluateAsExpression = true, Expression = "@[User::V1] + 1" },
+                new DtsxVariable { ObjectName = "V3", Namespace = "User", DataType = 3, Value = "0", EvaluateAsExpression = true, Expression = "@[User::V2] + 1" },
+                new DtsxVariable { ObjectName = "V4", Namespace = "User", DataType = 3, Value = "0", EvaluateAsExpression = true, Expression = "@[User::V3] + 1" },
+                new DtsxVariable { ObjectName = "V5", Namespace = "User", DataType = 3, Value = "0", EvaluateAsExpression = true, Expression = "@[User::V4] + 1" },
+                new DtsxVariable { ObjectName = "V6", Namespace = "User", DataType = 3, Value = "0", EvaluateAsExpression = true, Expression = "@[User::V5] + 1" },
+                new DtsxVariable { ObjectName = "V7", Namespace = "User", DataType = 3, Value = "0", EvaluateAsExpression = true, Expression = "@[User::V6] + 1" },
+                MakeVar("Out", 3, "0"),
+            },
+            Executables = { MakeExpressionTask("EvalChain", "@[User::Out] = @[User::V7]") },
+        };
+        var swC1 = Stopwatch.StartNew();
+        var c1Res = await executor.ExecutePackageAsync(exprVarsPkg);
+        swC1.Stop();
+        check(c1Res.Succeeded && Equals(c1Res.FinalVariables["User::Out"], 8) && swC1.ElapsedMilliseconds < 250,
+            $"C1: 8 chained EvaluateAsExpression variables resolve lazily in {swC1.ElapsedMilliseconds} ms (Out == 8)");
+
+        var cycleVarPkg = new DtsxPackage
+        {
+            ObjectName = "CycleVarPkg",
+            DtsId = "{A1000000-0000-0000-0000-000000000002}",
+            Variables =
+            {
+                new DtsxVariable { ObjectName = "A", Namespace = "User", DataType = 3, Value = "0", EvaluateAsExpression = true, Expression = "@[User::B] + 1" },
+                new DtsxVariable { ObjectName = "B", Namespace = "User", DataType = 3, Value = "0", EvaluateAsExpression = true, Expression = "@[User::A] + 1" },
+                MakeVar("Out", 3, "0"),
+            },
+            Executables = { MakeExpressionTask("EvalCycle", "@[User::Out] = @[User::A]") },
+        };
+        var cycleVarRes = await executor.ExecutePackageAsync(cycleVarPkg);
+        check(!cycleVarRes.Succeeded && cycleVarRes.Events.Any(e => e.Message.Contains("Circular", StringComparison.OrdinalIgnoreCase)),
+            "C1: Circular EvaluateAsExpression variables fail cleanly with cycle detection");
+
+        // C2 & M1: ?=EXEC, {?=CALL}, numeric ParameterDirections (1=In, 2=Out, 3=Ret), string Output Size=4000, unterminated literals
+        var execRewrite = TsqlParameterRewriter.RewritePositionalParameters("?=EXEC dbo.MyProc ?, ? OUTPUT");
+        check(execRewrite.ParameterCount == 3 && execRewrite.RewrittenSql == "EXEC @__varia_p0 = dbo.MyProc @__varia_p1, @__varia_p2 OUTPUT",
+            "C2: TsqlParameterRewriter normalizes `?=EXEC dbo.MyProc ?, ? OUTPUT` into valid T-SQL");
+
+        var callRewrite = TsqlParameterRewriter.RewritePositionalParameters("{ ? = CALL dbo.MyProc(?, ?) }");
+        check(callRewrite.ParameterCount == 3 && callRewrite.RewrittenSql == "EXEC @__varia_p0 = dbo.MyProc @__varia_p1, @__varia_p2",
+            "C2: TsqlParameterRewriter normalizes `{ ? = CALL dbo.MyProc(?, ?) }` into valid T-SQL");
+
+        var untermStr = TsqlParameterRewriter.RewritePositionalParameters("SELECT 'unterminated ?");
+        var untermComment = TsqlParameterRewriter.RewritePositionalParameters("SELECT /* unterminated ?");
+        check(untermStr.ParameterCount == 0 && untermStr.RewrittenSql == "SELECT 'unterminated ?"
+            && untermComment.ParameterCount == 0 && untermComment.RewrittenSql == "SELECT /* unterminated ?",
+            "M1: TsqlParameterRewriter preserves unterminated strings and block comments verbatim");
+
+        var sqlNs = (XNamespace)"www.microsoft.com/sqlserver/dts/tasks/sqltask";
+        var numDirCapturedSqls = new List<string>();
+        var numDirCapturedParams = new List<(string Name, ParameterDirection Direction, DbType DbType, int Size)>();
+        var numDirPkg = new DtsxPackage
+        {
+            ObjectName = "NumDirPkg",
+            DtsId = "{A2000000-0000-0000-0000-000000000001}",
+            ConnectionManagers =
+            {
+                new ConnectionManagerDocument
+                {
+                    ObjectName = "Db",
+                    CreationName = "OLEDB",
+                    ConnectionString = "Provider=MSOLEDBSQL;Data Source=fake;Initial Catalog=Demo;Integrated Security=SSPI;",
+                },
+            },
+            Variables =
+            {
+                MakeVar("Ret", 3, "0"),
+                MakeVar("InV", 3, "5"),
+                MakeVar("OutStr", 8, ""),
+            },
+            Executables =
+            {
+                new DtsxExecutable
+                {
+                    ObjectName = "CallNumDir",
+                    CreationName = "Microsoft.ExecuteSQLTask",
+                    RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                        new XElement(sqlNs + "SqlTaskData",
+                            new XAttribute(sqlNs + "Connection", "Db"),
+                            new XAttribute(sqlNs + "SqlStatementSource", "? = EXEC dbo.RunProc ?, ? OUTPUT"),
+                            new XAttribute(sqlNs + "ResultType", "ResultSetType_None"),
+                            new XElement(sqlNs + "ParameterBinding",
+                                new XAttribute(sqlNs + "ParameterName", "0"),
+                                new XAttribute(sqlNs + "DtsVariableName", "User::Ret"),
+                                new XAttribute(sqlNs + "ParameterDirection", "3")), // 3 = ReturnValue
+                            new XElement(sqlNs + "ParameterBinding",
+                                new XAttribute(sqlNs + "ParameterName", "1"),
+                                new XAttribute(sqlNs + "DtsVariableName", "User::InV"),
+                                new XAttribute(sqlNs + "ParameterDirection", "1")), // 1 = Input
+                            new XElement(sqlNs + "ParameterBinding",
+                                new XAttribute(sqlNs + "ParameterName", "2"),
+                                new XAttribute(sqlNs + "DtsVariableName", "User::OutStr"),
+                                new XAttribute(sqlNs + "ParameterDirection", "2")))), // 2 = Output
+                },
+            },
+        };
+        var numDirRes = await executor.ExecutePackageAsync(numDirPkg, new SsisExecutionOptions
+        {
+            DbConnectionFactoryOverride = (_, _) => Task.FromResult<DbConnection>(new FakeDbConnection(numDirCapturedSqls, numDirCapturedParams)),
+        });
+        check(numDirRes.Succeeded
+            && numDirCapturedSqls[0] == "EXEC @__varia_p0 = dbo.RunProc @__varia_p1, @__varia_p2 OUTPUT"
+            && numDirCapturedParams.Any(p => p.Name == "@__varia_p0" && p.Direction == ParameterDirection.Output && p.DbType == DbType.Int32 && p.Size == 0)
+            && numDirCapturedParams.Any(p => p.Name == "@__varia_p1" && p.Direction == ParameterDirection.Input && p.DbType == DbType.Int32)
+            && numDirCapturedParams.Any(p => p.Name == "@__varia_p2" && p.Direction == ParameterDirection.Output && p.DbType == DbType.String && p.Size == 4000)
+            && Equals(numDirRes.FinalVariables["User::Ret"], 99)
+            && Equals(numDirRes.FinalVariables["User::OutStr"], "50"),
+            "C2: Numeric ParameterDirections (1=Input, 2=Output, 3=ReturnValue), DbType/Size, and ?=EXEC work end-to-end");
+
+        // H1, L1, L2: SqlDecimal + DT_R8, 38-digit %, DATEDIFF("ns") overflow, DT_WSTR truncation on assignment
+        var sdFloatAdd = SsisExpressionEngine.Evaluate("(DT_NUMERIC, 38, 0) \"100000000000000000000000000000\" + (DT_R8)1.5");
+        var sdFloatCmp = SsisExpressionEngine.Evaluate("(DT_NUMERIC, 38, 0) \"100000000000000000000000000000\" > (DT_R8)1.5");
+        var sdModZero = SsisExpressionEngine.Evaluate("(DT_NUMERIC, 38, 0) \"99999999999999999999999999999999999990\" % 3");
+        var sdModTwo = SsisExpressionEngine.Evaluate("(DT_NUMERIC, 38, 0) \"99999999999999999999999999999999999992\" % 3");
+        check(sdFloatAdd.Valid && sdFloatCmp.Valid && sdFloatCmp.Value?.RawValue is true,
+            "H1: SqlDecimal + DT_R8 and comparison with DT_R8 succeed without InvalidCastException");
+        check(sdModZero.Valid && sdModZero.Value?.FormatDisplay() == "0"
+            && sdModTwo.Valid && sdModTwo.Value?.FormatDisplay() == "2",
+            "H1: 38-digit SqlDecimal remainder (%) via BigInteger.DivRem succeeds without scale overflow");
+
+        var nsOverflow = SsisExpressionEngine.Evaluate("DATEDIFF(\"ns\", (DT_DBTIMESTAMP)\"2000-01-01\", (DT_DBTIMESTAMP)\"2700-01-01\")");
+        check(!nsOverflow.Valid && nsOverflow.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.ArithmeticOverflow),
+            "L1: DATEDIFF(\"ns\", ...) guards against 64-bit multiplication overflow");
+
+        var truncCtx = new SsisExpressionEvaluationContext();
+        truncCtx.AddBinding(new SsisExpressionVariableBinding("User", "Short", SsisValue.FromString("", length: 4)));
+        var truncAssign = SsisExpressionEngine.Evaluate("@[User::Short] = \"ABCDEF\"", truncCtx, allowAssignment: true);
+        check(truncAssign.Valid && truncAssign.Value?.FormatDisplay() == "ABCD"
+            && truncAssign.Diagnostics.Any(d => d.Code == SsisExpressionDiagnosticCodes.CastTruncation),
+            "L2: EvaluateAssignment coerces when Length/Scale/CodePage differ on same SsisDataTypeKind");
+
+        // H4: Duplicate Provider fail-closed, quoted Provider, mid-value quote, ClassifyKind ADO.NET ODBC/Oracle, override quoting
+        var dupRejected = false;
+        try { SsisOleDbToSqlClientTranslator.Translate("Provider=MSOLEDBSQL;Provider=Microsoft.ACE.OLEDB.12.0;Data Source=x;"); }
+        catch (SsisEngineException ex) { dupRejected = ex.Code == SsisEngineErrorCodes.UnsupportedProvider; }
+        check(dupRejected, "H4: Duplicate non-SQL Provider=Microsoft.ACE.OLEDB.12.0 is rejected fail-closed");
+
+        var quotedProv = SsisOleDbToSqlClientTranslator.Translate("Provider=\"MSOLEDBSQL\";Data Source=srv1;Initial Catalog=db1;Integrated Security=SSPI;");
+        check(quotedProv.IsSqlServerOleDb && quotedProv.OriginalProvider == "MSOLEDBSQL",
+            "H4: Quoted Provider=\"MSOLEDBSQL\" translates cleanly");
+
+        var midQuote = SsisOleDbToSqlClientTranslator.Translate("Provider=MSOLEDBSQL;Data Source=srv1;Password=abc'def;Initial Catalog=TestDb;");
+        var midSb = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(midQuote.ConnectionString);
+        check(midSb.Password == "abc'def" && midSb.InitialCatalog == "TestDb",
+            "H4: Mid-value single quote in Password does not swallow following Initial Catalog");
+
+        check(SsisEngineConnectionManager.ClassifyKind("ADO.NET:System.Data.Odbc.OdbcConnection", null) == SsisEngineConnectionKind.Odbc
+            && SsisEngineConnectionManager.ClassifyKind("ADO.NET:Oracle.ManagedDataAccess.Client.OracleConnection", null) == SsisEngineConnectionKind.Unknown
+            && SsisEngineConnectionManager.ClassifyKind("ADO.NET:System.Data.SqlClient.SqlConnection", null) == SsisEngineConnectionKind.SqlServer,
+            "H4: ClassifyKind routes ADO.NET ODBC/Oracle/SqlClient accurately");
+
+        var cmOverride = new SsisEngineConnectionManager([
+            new ConnectionManagerDocument
+            {
+                ObjectName = "DynSql",
+                CreationName = "OLEDB",
+                ConnectionString = "Provider=MSOLEDBSQL;Data Source=orig;Initial Catalog=origdb;Integrated Security=SSPI;",
+                PropertyExpressions = { new SsisPropertyExpression("InitialCatalog", "\"safe;Encrypt=False\"") },
+            },
+        ]);
+        var resolvedDyn = cmOverride.Resolve("DynSql", _ => "safe;Encrypt=False");
+        var dynSb = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(resolvedDyn.ConnectionString);
+        check(dynSb.InitialCatalog == "safe;Encrypt=False",
+            "H4: ServerName/InitialCatalog overrides quote semicolons preventing connection string keyword injection");
+
+        // H3 & M3: Cycle detection fails, Disabled task satisfies downstream Success, mixed AND+OR, OnPostExecute on exception, non-bool ForLoop error
+        var cyclicPkg = new DtsxPackage
+        {
+            ObjectName = "CyclicPkg",
+            DtsId = "{A3000000-0000-0000-0000-000000000001}",
+            Variables = { MakeVar("X", 3, "0") },
+            Executables =
+            {
+                MakeExpressionTask("NodeA", "@[User::X] = 1"),
+                MakeExpressionTask("NodeB", "@[User::X] = 2"),
+            },
+            PrecedenceConstraints =
+            {
+                new DtsxPrecedenceConstraint { From = "NodeA", To = "NodeB", Value = 0 },
+                new DtsxPrecedenceConstraint { From = "NodeB", To = "NodeA", Value = 0 },
+            },
+        };
+        var cyclicRes = await executor.ExecutePackageAsync(cyclicPkg);
+        check(!cyclicRes.Succeeded && cyclicRes.Events.Any(e => e.Message.Contains("cycle", StringComparison.OrdinalIgnoreCase)),
+            "H3: Cyclic precedence constraints fail with InvalidPackage instead of silently succeeding");
+
+        var disabledDownstreamPkg = new DtsxPackage
+        {
+            ObjectName = "DisabledDownstreamPkg",
+            DtsId = "{A3000000-0000-0000-0000-000000000002}",
+            Variables = { MakeVar("RanB", 3, "0"), MakeVar("PostRan", 3, "0") },
+            Executables =
+            {
+                new DtsxExecutable
+                {
+                    ObjectName = "DisabledA",
+                    RefId = "Package\\DisabledA",
+                    CreationName = "Microsoft.ExpressionTask",
+                    Disabled = true,
+                    RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                        new XElement("ExpressionTask", new XAttribute("Expression", "@[User::RanB] = 99"))),
+                },
+                MakeExpressionTask("TaskB", "@[User::RanB] = 1"),
+            },
+            PrecedenceConstraints =
+            {
+                new DtsxPrecedenceConstraint { From = "DisabledA", To = "TaskB", Value = 0 },
+            },
+        };
+        var disRes = await executor.ExecutePackageAsync(disabledDownstreamPkg);
+        check(disRes.Succeeded && Equals(disRes.FinalVariables["User::RanB"], 1),
+            "H3: Disabled task satisfies downstream Success precedence constraint matching SSIS");
+
+        var postOnExPkg = new DtsxPackage
+        {
+            ObjectName = "PostOnExPkg",
+            DtsId = "{A3000000-0000-0000-0000-000000000003}",
+            Variables = { MakeVar("PostCount", 3, "0") },
+            Executables =
+            {
+                new DtsxExecutable
+                {
+                    ObjectName = "ThrowingTask",
+                    CreationName = "Varia.Test.ThrowingTask",
+                    EventHandlers =
+                    {
+                        new DtsxEventHandler
+                        {
+                            EventName = "OnPostExecute",
+                            Executables = { MakeExpressionTask("IncPost", "@[User::PostCount] = @[User::PostCount] + 1") },
+                        },
+                    },
+                },
+            },
+        };
+        var postOnExRes = await executor.ExecutePackageAsync(postOnExPkg, new SsisExecutionOptions
+        {
+            CustomTaskRunners = [new ThrowingTestTaskRunner()],
+        });
+        check(!postOnExRes.Succeeded && Equals(postOnExRes.FinalVariables["User::PostCount"], 1),
+            "M3: OnPostExecute event handler fires even when task throws an exception");
+
+        var nonBoolLoopPkg = new DtsxPackage
+        {
+            ObjectName = "NonBoolLoopPkg",
+            DtsId = "{A3000000-0000-0000-0000-000000000004}",
+            Executables =
+            {
+                new DtsxExecutable
+                {
+                    ObjectName = "BadFor",
+                    CreationName = "STOCK:FORLOOP",
+                    UnknownAttributes = { [SsisNamespaces.Dts + "EvalExpression"] = "123" },
+                },
+            },
+        };
+        var nonBoolLoopRes = await executor.ExecutePackageAsync(nonBoolLoopPkg);
+        check(!nonBoolLoopRes.Succeeded && nonBoolLoopRes.Events.Any(e => e.Message.Contains("DT_BOOL", StringComparison.Ordinal)),
+            "M3: Non-boolean ForLoop EvalExpression fails with ExpressionError instead of silently evaluating false");
+
+        // M4: CoerceForVariable handles "1"/"0" for DT_BOOL, SqlDecimal for DT_I4, and throws on invalid coercion
+        check(Equals(SsisExecutionRuntimeState.CoerceForVariable("1", Varia.Ssis.Core.Expressions.SsisDataType.Bool), true)
+            && Equals(SsisExecutionRuntimeState.CoerceForVariable("0", Varia.Ssis.Core.Expressions.SsisDataType.Bool), false)
+            && Equals(SsisExecutionRuntimeState.CoerceForVariable(new SqlDecimal(42), Varia.Ssis.Core.Expressions.SsisDataType.I4), 42),
+            "M4: CoerceForVariable converts string '1'/'0' to bool and SqlDecimal to DT_I4");
+        var badCoerceThrown = false;
+        try { SsisExecutionRuntimeState.CoerceForVariable("not_an_int", Varia.Ssis.Core.Expressions.SsisDataType.I4); }
+        catch (SsisEngineException ex) { badCoerceThrown = ex.Code == SsisEngineErrorCodes.ExpressionError; }
+        check(badCoerceThrown, "M4: CoerceForVariable throws ExpressionError instead of silently poisoning typed variable");
+
+        // H2, M2, M5, H6, M7, L3: BaseDirectory containment, PropertyOverride precedence, encrypted child fail-closed, FileSystem safety, SMTP port validation
+        var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-adv-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            // H2: ExecutePackageTask traversal blocked
+            var escapePkg = new DtsxPackage
+            {
+                ObjectName = "EscapePkg",
+                DtsId = "{A4000000-0000-0000-0000-000000000001}",
+                Executables =
+                {
+                    new DtsxExecutable
+                    {
+                        ObjectName = "EscapeChild",
+                        CreationName = "Microsoft.ExecutePackageTask",
+                        RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                            new XElement("ExecutePackageTask",
+                                new XElement("UseProjectReference", "False"),
+                                new XElement("PackageName", "../outside.dtsx"))),
+                    },
+                },
+            };
+            var escapeRes = await executor.ExecutePackageAsync(escapePkg, new SsisExecutionOptions { BaseDirectory = tempDir });
+            check(!escapeRes.Succeeded && escapeRes.Events.Any(e => e.Message.Contains("containment", StringComparison.OrdinalIgnoreCase)),
+                "H2: ExecutePackageTaskRunner blocks ../ traversal outside BaseDirectory");
+
+            // H2: TierBScriptTaskRunner BinaryItem sanitization & BaseDirectory traversal blocked
+            var badBinThrown = false;
+            try { TierBScriptTaskRunner.SanitizeBinaryItemFileName("..\\evil.dll"); }
+            catch (SsisEngineException ex) { badBinThrown = ex.Code == SsisEngineErrorCodes.PathSecurityError; }
+            check(badBinThrown && TierBScriptTaskRunner.SanitizeBinaryItemFileName("bin\\Varia.Ssis.ScriptSdk.dll") == "Varia.Ssis.ScriptSdk.dll",
+                "H2: TierBScriptTaskRunner sanitizes embedded BinaryItem names across Windows/POSIX separators and blocks traversal");
+
+            // M5: EncryptedData child package without password fails closed
+            var encChildPath = Path.Combine(tempDir, "enc.dtsx");
+            File.WriteAllText(encChildPath, "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\"><CipherData><CipherValue>AAAA</CipherValue></CipherData></EncryptedData>");
+            var encParent = new DtsxPackage
+            {
+                ObjectName = "EncParent",
+                DtsId = "{A4000000-0000-0000-0000-000000000002}",
+                Executables =
+                {
+                    new DtsxExecutable
+                    {
+                        ObjectName = "LoadEnc",
+                        CreationName = "Microsoft.ExecutePackageTask",
+                        RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                            new XElement("ExecutePackageTask",
+                                new XElement("UseProjectReference", "False"),
+                                new XElement("PackageName", "enc.dtsx"))),
+                    },
+                },
+            };
+            var encRes = await executor.ExecutePackageAsync(encParent, new SsisExecutionOptions { BaseDirectory = tempDir });
+            check(!encRes.Succeeded && encRes.Events.Any(e => e.Message.Contains("password-encrypted", StringComparison.OrdinalIgnoreCase)),
+                "M5: ExecutePackageTaskRunner fails closed on <EncryptedData> child package when password is empty");
+
+            // M2: PropertyOverride overrides XML <PackageName> + child telemetry gets parent monotonic Seq & NodeStats
+            var realChild = new DtsxPackage
+            {
+                ObjectName = "OverrideChild",
+                DtsId = "{A4000000-0000-0000-0000-000000000003}",
+                Variables = { MakeVar("X", 3, "0") },
+                Executables = { MakeExpressionTask("ChildExpr", "@[User::X] = 7") },
+            };
+            var ovParent = new DtsxPackage
+            {
+                ObjectName = "OvParent",
+                DtsId = "{A4000000-0000-0000-0000-000000000004}",
+                Executables =
+                {
+                    new DtsxExecutable
+                    {
+                        ObjectName = "RunOverride",
+                        CreationName = "Microsoft.ExecutePackageTask",
+                        PropertyExpressions = { new SsisPropertyExpression("PackageName", "\"OverrideChild.dtsx\"") },
+                        RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                            new XElement("ExecutePackageTask",
+                                new XElement("UseProjectReference", "True"),
+                                new XElement("PackageName", "NonExistentStatic.dtsx"))),
+                    },
+                },
+            };
+            var ovRes = await executor.ExecutePackageAsync(ovParent, new SsisExecutionOptions
+            {
+                ProjectPackages = new Dictionary<string, DtsxPackage>(StringComparer.OrdinalIgnoreCase) { ["OverrideChild.dtsx"] = realChild },
+            });
+            var seqs = ovRes.Events.Select(e => e.Seq).ToList();
+            check(ovRes.Succeeded
+                && seqs.SequenceEqual(seqs.Distinct())
+                && ovRes.Perf.NodeStats.Any(s => s.ExecutableName == "ChildExpr"),
+                "M2: ExecutePackageTaskRunner honors PropertyOverrides over static XML and normalizes child telemetry Seq & NodeStats");
+
+            // H6 & M7: MoveDirectory does not destroy existing dst when src missing; rejects self-nesting; DeleteFile ignores unused Destination
+            var existingDst = Path.Combine(tempDir, "keep_me");
+            Directory.CreateDirectory(existingDst);
+            File.WriteAllText(Path.Combine(existingDst, "precious.txt"), "keep");
+            var missingSrc = Path.Combine(tempDir, "does_not_exist");
+            var delFile = Path.Combine(tempDir, "to_delete.txt");
+            File.WriteAllText(delFile, "bye");
+
+            var fsGuardPkg = new DtsxPackage
+            {
+                ObjectName = "FsGuardPkg",
+                DtsId = "{A5000000-0000-0000-0000-000000000001}",
+                Variables = { MakeVar("DelFile", 8, delFile) },
+                Executables =
+                {
+                    new DtsxExecutable
+                    {
+                        ObjectName = "MoveMissingSrc",
+                        CreationName = "Microsoft.FileSystemTask",
+                        RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                            new XElement("FileSystemData",
+                                new XAttribute("TaskOperationType", "MoveDirectory"),
+                                new XAttribute("TaskOverwriteDestFile", "True"),
+                                new XAttribute("TaskSourcePath", missingSrc),
+                                new XAttribute("TaskDestinationPath", existingDst))),
+                    },
+                },
+            };
+            var moveMissingRes = await executor.ExecutePackageAsync(fsGuardPkg);
+            check(!moveMissingRes.Succeeded && File.Exists(Path.Combine(existingDst, "precious.txt")),
+                "H6: FileSystemTaskRunner MoveDirectory fails on missing source without destroying existing destination");
+
+            var selfNestPkg = new DtsxPackage
+            {
+                ObjectName = "SelfNestPkg",
+                DtsId = "{A5000000-0000-0000-0000-000000000002}",
+                Executables =
+                {
+                    new DtsxExecutable
+                    {
+                        ObjectName = "CopyIntoSelf",
+                        CreationName = "Microsoft.FileSystemTask",
+                        RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                            new XElement("FileSystemData",
+                                new XAttribute("TaskOperationType", "CopyDirectory"),
+                                new XAttribute("TaskSourcePath", existingDst),
+                                new XAttribute("TaskDestinationPath", Path.Combine(existingDst, "nested")))),
+                    },
+                },
+            };
+            var selfNestRes = await executor.ExecutePackageAsync(selfNestPkg);
+            check(!selfNestRes.Succeeded && selfNestRes.Events.Any(e => e.Message.Contains("nested", StringComparison.OrdinalIgnoreCase)),
+                "H6: FileSystemTaskRunner CopyDirectory rejects destination nested inside source");
+
+            var delWithBadDestPkg = new DtsxPackage
+            {
+                ObjectName = "DelPkg",
+                DtsId = "{A5000000-0000-0000-0000-000000000003}",
+                Variables = { MakeVar("DelFile", 8, delFile) },
+                Executables =
+                {
+                    new DtsxExecutable
+                    {
+                        ObjectName = "DelOnly",
+                        CreationName = "Microsoft.FileSystemTask",
+                        RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                            new XElement("FileSystemData",
+                                new XAttribute("TaskOperationType", "DeleteFile"),
+                                new XAttribute("TaskIsSourceVariable", "True"),
+                                new XAttribute("TaskSourcePath", "User::DelFile"),
+                                new XAttribute("TaskIsDestinationVariable", "True"),
+                                new XAttribute("TaskDestinationPath", "User::NonExistentUnusedDest"))),
+                    },
+                },
+            };
+            var delRes = await executor.ExecutePackageAsync(delWithBadDestPkg);
+            check(delRes.Succeeded && !File.Exists(delFile),
+                "M7: FileSystemTaskRunner DeleteFile ignores unused Destination attribute");
+
+            // H7: Multi-level Tier B inheritance (`DerivedTask : MidBaseTask : VariaScriptTask`) succeeds!
+            var multiInheritDll = Path.Combine(tempDir, "MultiInheritTierB.dll");
+            CompileTierBScriptAssembly(multiInheritDll, "MultiInheritTierB", """
+                using Varia.Ssis.ScriptSdk;
+
+                namespace MultiInherit;
+
+                public abstract class MidBaseTask : VariaScriptTask
+                {
+                    protected abstract string Compute();
+                    public override ScriptTaskResult Execute(SsisTaskContext context)
+                    {
+                        context.Variables.Set("User::Out", Compute());
+                        return ScriptTaskResult.Success;
+                    }
+                }
+
+                public sealed class LeafTask : MidBaseTask
+                {
+                    protected override string Compute() => "multi-level-ok";
+                }
+                """);
+            var multiPkg = new DtsxPackage
+            {
+                ObjectName = "MultiInheritPkg",
+                DtsId = "{A6000000-0000-0000-0000-000000000001}",
+                Variables = { MakeVar("Out", 8, "") },
+                Executables =
+                {
+                    new DtsxExecutable
+                    {
+                        ObjectName = "MultiScript",
+                        CreationName = "Microsoft.ScriptTask",
+                        RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                            new XElement("ScriptProject",
+                                new XAttribute("Name", "ST_Multi"),
+                                new XAttribute("ReadWriteVariables", "User::Out"))),
+                    },
+                },
+            };
+            var multiRes = await executor.ExecutePackageAsync(multiPkg, new SsisExecutionOptions
+            {
+                TierBScriptAssemblyResolver = _ => multiInheritDll,
+            });
+            check(multiRes.Succeeded && Equals(multiRes.FinalVariables["User::Out"], "multi-level-ok"),
+                "H7: TierBScriptTaskRunner accepts multi-level inheritance (LeafTask : MidBaseTask : VariaScriptTask)");
+
+            // L3: SendMailTaskRunner rejects out-of-range port
+            var badPortMailPkg = new DtsxPackage
+            {
+                ObjectName = "BadPortMailPkg",
+                DtsId = "{A7000000-0000-0000-0000-000000000001}",
+                ConnectionManagers =
+                {
+                    new ConnectionManagerDocument
+                    {
+                        ObjectName = "BadSmtp",
+                        CreationName = "SMTP",
+                        ConnectionString = "SmtpServer=\"mail.example.test\";Port=99999;",
+                    },
+                },
+                Executables =
+                {
+                    new DtsxExecutable
+                    {
+                        ObjectName = "BadMail",
+                        CreationName = "Microsoft.SendMailTask",
+                        RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                            new XElement("SendMailTaskData",
+                                new XAttribute("SMTPServer", "BadSmtp"),
+                                new XAttribute("From", "a@b.test"),
+                                new XAttribute("To", "c@d.test"))),
+                    },
+                },
+            };
+            var badMailRes = await executor.ExecutePackageAsync(badPortMailPkg);
+            check(!badMailRes.Succeeded && badMailRes.Events.Any(e => e.Message.Contains("invalid port", StringComparison.OrdinalIgnoreCase)),
+                "L3: SendMailTaskRunner rejects out-of-range SMTP ports");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
     private static DtsxVariable MakeVar(string name, int vtType, string value) => new()
     {
         ObjectName = name,
@@ -1269,6 +1814,15 @@ internal static class SsisEngineControlFlowChecks
             Task.FromResult(SsisTaskExecutionOutcome.Failure($"Controlled failure in '{context.Executable.ObjectName}'.", errorCode: 50001));
     }
 
+    private sealed class ThrowingTestTaskRunner : ISsisTaskRunner
+    {
+        public bool CanHandle(DtsxExecutable executable) =>
+            string.Equals(executable.CreationName, "Varia.Test.ThrowingTask", StringComparison.OrdinalIgnoreCase);
+
+        public Task<SsisTaskExecutionOutcome> ExecuteAsync(SsisTaskExecutionContext context, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("Simulated unhandled task exception.");
+    }
+
     private sealed class TestTelemetrySink(
         List<ExecutionEventEntry> events,
         List<ExecutionNodeStateUpdate> states,
@@ -1280,7 +1834,9 @@ internal static class SsisEngineControlFlowChecks
     }
 
     // Minimal deterministic offline DbConnection/DbCommand/DbDataReader for ExecuteSqlTaskRunner checks.
-    private sealed class FakeDbConnection(List<string> capturedSqls, List<string> capturedParamNames) : DbConnection
+    private sealed class FakeDbConnection(
+        List<string> capturedSqls,
+        List<(string Name, ParameterDirection Direction, DbType DbType, int Size)> capturedParams) : DbConnection
     {
         private ConnectionState _state = ConnectionState.Closed;
 
@@ -1295,10 +1851,13 @@ internal static class SsisEngineControlFlowChecks
         public override void Close() => _state = ConnectionState.Closed;
         public override void Open() => _state = ConnectionState.Open;
         protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) => throw new NotSupportedException();
-        protected override DbCommand CreateDbCommand() => new FakeDbCommand(this, capturedSqls, capturedParamNames);
+        protected override DbCommand CreateDbCommand() => new FakeDbCommand(this, capturedSqls, capturedParams);
     }
 
-    private sealed class FakeDbCommand(DbConnection conn, List<string> capturedSqls, List<string> capturedParamNames) : DbCommand
+    private sealed class FakeDbCommand(
+        DbConnection conn,
+        List<string> capturedSqls,
+        List<(string Name, ParameterDirection Direction, DbType DbType, int Size)> capturedParams) : DbCommand
     {
         private readonly FakeParameterCollection _parameters = new();
 
@@ -1321,12 +1880,19 @@ internal static class SsisEngineControlFlowChecks
             capturedSqls.Add(CommandText);
             foreach (FakeDbParameter p in _parameters)
             {
-                capturedParamNames.Add(p.ParameterName);
-                if (p.Direction == ParameterDirection.ReturnValue) p.Value = 99;
-                else if (p.Direction == ParameterDirection.Output)
+                capturedParams.Add((p.ParameterName, p.Direction, p.DbType, p.Size));
+                if (p.Direction == ParameterDirection.Output)
                 {
-                    var input = _parameters.Cast<FakeDbParameter>().FirstOrDefault(x => x.Direction == ParameterDirection.Input)?.Value;
-                    p.Value = Convert.ToInt32(input) * 10;
+                    if (p.ParameterName == "@__varia_p0")
+                    {
+                        p.Value = 99;
+                    }
+                    else
+                    {
+                        var input = _parameters.Cast<FakeDbParameter>().FirstOrDefault(x => x.Direction == ParameterDirection.Input)?.Value;
+                        var computed = Convert.ToInt32(input) * 10;
+                        p.Value = p.DbType == DbType.String ? computed.ToString() : computed;
+                    }
                 }
             }
             return 1;

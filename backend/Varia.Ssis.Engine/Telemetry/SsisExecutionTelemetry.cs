@@ -390,13 +390,39 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
 
     void ISsisExecutionTelemetrySink.OnEvent(ExecutionEventEntry entry)
     {
-        lock (_gate) _events.Add(entry);
-        _downstream?.OnEvent(entry);
+        ExecutionEventEntry normalized;
+        lock (_gate)
+        {
+            if (entry.Level == "error") _errorCount++;
+            else if (entry.Level == "warning") _warningCount++;
+
+            normalized = entry with
+            {
+                Seq = ++_nextSeq,
+                Source = Clip(ScrubLocked(entry.Source), MaxSourceChars),
+                Message = Clip(ScrubLocked(entry.Message), MaxMessageChars),
+            };
+            _events.Add(normalized);
+        }
+        _downstream?.OnEvent(normalized);
     }
 
     void ISsisExecutionTelemetrySink.OnNodeState(ExecutionNodeStateUpdate update)
     {
-        lock (_gate) _nodeStates.Add(update);
+        var key = !string.IsNullOrWhiteSpace(update.ExecutableId)
+            ? update.ExecutableId!.Trim()
+            : !string.IsNullOrWhiteSpace(update.RefId)
+                ? update.RefId!.Trim()
+                : (update.Name ?? string.Empty).Trim();
+
+        lock (_gate)
+        {
+            _nodeStates.Add(update);
+            if (key.Length > 0)
+            {
+                _latestNodeStates[key] = update;
+            }
+        }
         _downstream?.OnNodeState(update);
     }
 
@@ -407,6 +433,39 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
             _totalSpanCount++;
             if (_spans.Count < MaxSpans) _spans.Add(span);
             else _spansTruncated = true;
+
+            if (_nodeStats.TryGetValue(span.NodeId, out var stat))
+            {
+                stat.MinStartMs = Math.Min(stat.MinStartMs, span.StartedAtMs);
+                stat.MaxEndMs = Math.Max(stat.MaxEndMs, span.EndedAtMs);
+                stat.TotalDurationMs += span.DurationMs;
+                stat.ExecutionCount++;
+                stat.Status = CombineStatus(stat.Status, span.Status);
+                if (span.RowsProcessed.HasValue)
+                {
+                    stat.RowsProcessed += span.RowsProcessed.Value;
+                    stat.HasRows = true;
+                }
+            }
+            else if (_nodeStats.Count < MaxNodeStats)
+            {
+                _nodeStats[span.NodeId] = new MutableNodeStat
+                {
+                    NodeId = span.NodeId,
+                    ParentNodeId = span.ParentNodeId,
+                    ExecutableId = span.ExecutableId,
+                    ExecutableName = span.ExecutableName,
+                    ExecutablePath = span.ExecutablePath,
+                    Kind = span.Kind,
+                    Status = span.Status,
+                    MinStartMs = span.StartedAtMs,
+                    MaxEndMs = span.EndedAtMs,
+                    TotalDurationMs = span.DurationMs,
+                    ExecutionCount = 1,
+                    RowsProcessed = span.RowsProcessed ?? 0,
+                    HasRows = span.RowsProcessed.HasValue,
+                };
+            }
         }
         _downstream?.OnPerfSpan(span);
     }

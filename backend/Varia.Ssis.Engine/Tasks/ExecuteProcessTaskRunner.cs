@@ -85,17 +85,29 @@ public sealed class ExecuteProcessTaskRunner : ISsisTaskRunner
         // Register immediate entire-process-tree kill on cancellation or timeout so child processes never leak!
         using var killRegistration = effectiveToken.Register(() => TryKillProcessTree(process));
 
+        // Start draining stdout and stderr BEFORE writing stdin to eliminate pipe buffer deadlocks.
+        var stdOutTask = process.StandardOutput.ReadToEndAsync(effectiveToken);
+        var stdErrTask = process.StandardError.ReadToEndAsync(effectiveToken);
+
         try
         {
             if (psi.RedirectStandardInput && !string.IsNullOrWhiteSpace(stdInVar))
             {
                 var inputVal = context.RuntimeState.GetVariableValue(context.Scope, stdInVar)?.ToString() ?? string.Empty;
-                await process.StandardInput.WriteAsync(inputVal).ConfigureAwait(false);
-                process.StandardInput.Close();
+                try
+                {
+                    await process.StandardInput.WriteAsync(inputVal.AsMemory(), effectiveToken).ConfigureAwait(false);
+                    await process.StandardInput.FlushAsync(effectiveToken).ConfigureAwait(false);
+                }
+                catch (IOException)
+                {
+                    // Child process may close stdin or exit before reading the entire input buffer.
+                }
+                finally
+                {
+                    try { process.StandardInput.Close(); } catch { }
+                }
             }
-
-            var stdOutTask = process.StandardOutput.ReadToEndAsync(effectiveToken);
-            var stdErrTask = process.StandardError.ReadToEndAsync(effectiveToken);
 
             await process.WaitForExitAsync(effectiveToken).ConfigureAwait(false);
 
@@ -123,6 +135,8 @@ public sealed class ExecuteProcessTaskRunner : ISsisTaskRunner
         catch (OperationCanceledException)
         {
             TryKillProcessTree(process);
+            // Observe stdout/stderr tasks after killing the process tree so no unobserved task faults occur.
+            try { await Task.WhenAll(stdOutTask, stdErrTask).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch { }
             if (cancellationToken.IsCancellationRequested)
             {
                 throw;

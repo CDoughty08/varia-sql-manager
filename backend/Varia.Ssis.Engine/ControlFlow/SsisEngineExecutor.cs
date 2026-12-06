@@ -317,102 +317,113 @@ public sealed class SsisEngineExecutor
         using var concurrencyGate = new SemaphoreSlim(effectiveParallelism, effectiveParallelism);
         var runningTasks = new Dictionary<int, Task<ExecutableOutcome>>();
 
-        while (true)
+        try
         {
-            if (cancellationToken.IsCancellationRequested)
+            while (true)
             {
-                if (runningTasks.Count > 0)
+                if (cancellationToken.IsCancellationRequested)
                 {
-                    try { await Task.WhenAll(runningTasks.Values).ConfigureAwait(false); } catch { }
-                }
-                return new ContainerOutcome(SsisExecutionStatus.Cancelled, containerErrors, "Execution cancelled.");
-            }
-
-            // Launch any executable whose incoming constraints are resolved and satisfied.
-            var launchedAny = false;
-            for (var i = 0; i < executables.Count; i++)
-            {
-                if (started[i]) continue;
-
-                var readiness = EvaluateIncomingReadiness(i, incoming[i], incomingSourceIdx[i], nodeOutcomes, scope, state);
-                if (readiness == NodeReadiness.Waiting)
-                {
-                    continue;
+                    return new ContainerOutcome(SsisExecutionStatus.Cancelled, containerErrors, "Execution cancelled.");
                 }
 
-                started[i] = true;
-                if (readiness == NodeReadiness.Unsatisfied)
+                // Launch any executable whose incoming constraints are resolved and satisfied.
+                var launchedAny = false;
+                for (var i = 0; i < executables.Count; i++)
                 {
-                    var skippedExec = executables[i];
-                    nodeOutcomes[i] = new ExecutableOutcome(SsisExecutionStatus.Succeeded, Skipped: true, FailedWithoutError: false, ErrorMessage: null);
-                    state.Telemetry.RecordNodeState(skippedExec.DtsId, skippedExec.RefId, skippedExec.ObjectName, "skipped");
-                    launchedAny = true;
-                    continue;
-                }
+                    if (started[i]) continue;
 
-                // Readiness == Ready
-                var execIndex = i;
-                var exec = executables[i];
-                launchedAny = true;
-                runningTasks[execIndex] = RunWithSemaphoreAsync(
-                    concurrencyGate,
-                    () => ExecuteNodeAsync(exec, containerNodeId, scope, ancestors, state, runners, cancellationToken),
-                    cancellationToken);
-            }
-
-            if (runningTasks.Count == 0)
-            {
-                if (!launchedAny)
-                {
-                    // Check if any nodes remain unstarted (either unreachable or cyclic).
-                    var remaining = 0;
-                    for (var i = 0; i < executables.Count; i++)
+                    var readiness = EvaluateIncomingReadiness(i, incoming[i], incomingSourceIdx[i], nodeOutcomes, scope, state);
+                    if (readiness == NodeReadiness.Waiting)
                     {
-                        if (!started[i])
+                        continue;
+                    }
+
+                    started[i] = true;
+                    if (readiness == NodeReadiness.Unsatisfied)
+                    {
+                        var skippedExec = executables[i];
+                        nodeOutcomes[i] = new ExecutableOutcome(SsisExecutionStatus.Succeeded, Skipped: true, Disabled: false, FailParentOnFailure: false, FailPackageOnFailure: false, ErrorMessage: null);
+                        state.Telemetry.RecordNodeState(skippedExec.DtsId, skippedExec.RefId, skippedExec.ObjectName, "skipped");
+                        launchedAny = true;
+                        continue;
+                    }
+
+                    // Readiness == Ready
+                    var execIndex = i;
+                    var exec = executables[i];
+                    launchedAny = true;
+                    runningTasks[execIndex] = RunWithSemaphoreAsync(
+                        concurrencyGate,
+                        () => ExecuteNodeAsync(exec, containerNodeId, scope, ancestors, state, runners, cancellationToken),
+                        cancellationToken);
+                }
+
+                if (runningTasks.Count == 0)
+                {
+                    if (!launchedAny)
+                    {
+                        // Detect precedence constraint cycles: any remaining unstarted nodes cannot be scheduled.
+                        var remaining = 0;
+                        for (var i = 0; i < executables.Count; i++)
                         {
-                            remaining++;
-                            var skippedExec = executables[i];
-                            state.Telemetry.RecordNodeState(skippedExec.DtsId, skippedExec.RefId, skippedExec.ObjectName, "skipped");
+                            if (!started[i])
+                            {
+                                remaining++;
+                                var blockedExec = executables[i];
+                                state.Telemetry.RecordNodeState(blockedExec.DtsId, blockedExec.RefId, blockedExec.ObjectName, "failed");
+                            }
+                        }
+                        if (remaining > 0)
+                        {
+                            throw new SsisEngineException(
+                                SsisEngineErrorCodes.InvalidPackage,
+                                $"Precedence constraint cycle detected in container '{containerName}' ({remaining} executable(s) could not be scheduled).");
+                        }
+                        break;
+                    }
+                    continue;
+                }
+
+                var completedTask = await Task.WhenAny(runningTasks.Values).ConfigureAwait(false);
+                var completedIdx = -1;
+                foreach (var pair in runningTasks)
+                {
+                    if (ReferenceEquals(pair.Value, completedTask))
+                    {
+                        completedIdx = pair.Key;
+                        break;
+                    }
+                }
+                if (completedIdx >= 0)
+                {
+                    runningTasks.Remove(completedIdx);
+                }
+
+                var outcome = await completedTask.ConfigureAwait(false);
+                if (completedIdx >= 0)
+                {
+                    nodeOutcomes[completedIdx] = outcome;
+                    if (outcome.Status == SsisExecutionStatus.Failed)
+                    {
+                        containerErrors++;
+                        firstError ??= outcome.ErrorMessage;
+                        if (outcome.FailParentOnFailure)
+                        {
+                            failParentTriggered = true;
+                        }
+                        if (outcome.FailPackageOnFailure)
+                        {
+                            state.MarkPackageFailed();
                         }
                     }
-                    break;
-                }
-                continue;
-            }
-
-            var completedTask = await Task.WhenAny(runningTasks.Values).ConfigureAwait(false);
-            var completedIdx = -1;
-            foreach (var pair in runningTasks)
-            {
-                if (ReferenceEquals(pair.Value, completedTask))
-                {
-                    completedIdx = pair.Key;
-                    break;
                 }
             }
-            if (completedIdx >= 0)
+        }
+        finally
+        {
+            if (runningTasks.Count > 0)
             {
-                runningTasks.Remove(completedIdx);
-            }
-
-            var outcome = await completedTask.ConfigureAwait(false);
-            if (completedIdx >= 0)
-            {
-                nodeOutcomes[completedIdx] = outcome;
-                var completedExec = executables[completedIdx];
-                if (outcome.Status == SsisExecutionStatus.Failed)
-                {
-                    containerErrors++;
-                    firstError ??= outcome.ErrorMessage;
-                    if (ReadBoolProperty(null, completedExec.UnknownAttributes, "FailParentOnFailure", defaultValue: false))
-                    {
-                        failParentTriggered = true;
-                    }
-                    if (ReadBoolProperty(null, completedExec.UnknownAttributes, "FailPackageOnFailure", defaultValue: false))
-                    {
-                        state.MarkPackageFailed();
-                    }
-                }
+                try { await Task.WhenAll(runningTasks.Values).ConfigureAwait(false); } catch { }
             }
         }
 
@@ -444,7 +455,8 @@ public sealed class SsisEngineExecutor
         if (exec.Disabled)
         {
             state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "skipped");
-            return new ExecutableOutcome(SsisExecutionStatus.Succeeded, Skipped: true, FailedWithoutError: false, ErrorMessage: null);
+            // In SSIS, a Disabled executable returns Success without running, satisfying downstream Success/Completion constraints.
+            return new ExecutableOutcome(SsisExecutionStatus.Succeeded, Skipped: false, Disabled: true, FailParentOnFailure: false, FailPackageOnFailure: false, ErrorMessage: null);
         }
 
         // Evaluate property expressions dynamically before executing this node.
@@ -456,18 +468,23 @@ public sealed class SsisEngineExecutor
         }
         catch (Exception ex)
         {
+            var failParentFallback = ReadBoolProperty(null, exec.UnknownAttributes, "FailParentOnFailure", defaultValue: false);
+            var failPkgFallback = ReadBoolProperty(null, exec.UnknownAttributes, "FailPackageOnFailure", defaultValue: false);
             state.IncrementPackageErrors();
             state.Telemetry.EmitLog("error", exec.ObjectName, ex.Message);
             state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "failed");
-            return new ExecutableOutcome(SsisExecutionStatus.Failed, false, false, ex.Message);
+            return new ExecutableOutcome(SsisExecutionStatus.Failed, Skipped: false, Disabled: false, FailParentOnFailure: failParentFallback, FailPackageOnFailure: failPkgFallback, ErrorMessage: ex.Message);
         }
+
+        var failParentOnFailure = ReadBoolProperty(propOverrides, exec.UnknownAttributes, "FailParentOnFailure", defaultValue: false);
+        var failPackageOnFailure = ReadBoolProperty(propOverrides, exec.UnknownAttributes, "FailPackageOnFailure", defaultValue: false);
 
         // Check dynamic Disabled property expression!
         if (ReadBoolProperty(propOverrides, exec.UnknownAttributes, "Disable", defaultValue: false)
             || ReadBoolProperty(propOverrides, exec.UnknownAttributes, "Disabled", defaultValue: false))
         {
             state.Telemetry.RecordNodeState(exec.DtsId, exec.RefId, exec.ObjectName, "skipped");
-            return new ExecutableOutcome(SsisExecutionStatus.Succeeded, Skipped: true, FailedWithoutError: false, ErrorMessage: null);
+            return new ExecutableOutcome(SsisExecutionStatus.Succeeded, Skipped: false, Disabled: true, FailParentOnFailure: false, FailPackageOnFailure: false, ErrorMessage: null);
         }
 
         var startedAtMs = state.Telemetry.ElapsedMs;
@@ -498,12 +515,14 @@ public sealed class SsisEngineExecutor
         SsisExecutionStatus status;
         string? errorMessage = null;
         long? rowsProcessed = null;
+        var preExecuteFired = false;
 
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
 
             await FireEventHandlersAsync("OnPreExecute", exec.ObjectName, exec.DtsId, 0, string.Empty, childAncestors, state, runners, cancellationToken).ConfigureAwait(false);
+            preExecuteFired = true;
 
             var maxErrors = ReadIntProperty(propOverrides, exec.UnknownAttributes, "MaximumErrorCount", defaultValue: 1);
             var maxConcurrent = ReadIntProperty(propOverrides, exec.UnknownAttributes, "MaxConcurrentExecutables", defaultValue: -1);
@@ -591,12 +610,10 @@ public sealed class SsisEngineExecutor
                 }
             }
 
-            // Honor ForceExecutionResult if configured (0=None, 1=Success, 2=Failure, 3=Completion).
+            // Honor ForceExecutionResult if configured (-1=None, 0=Success, 1=Failure, 2=Completion).
             var forceResult = ReadIntProperty(propOverrides, exec.UnknownAttributes, "ForceExecutionResult", defaultValue: -1);
             if (forceResult == 0) status = SsisExecutionStatus.Succeeded;
             else if (forceResult == 1) status = SsisExecutionStatus.Failed;
-
-            await FireEventHandlersAsync("OnPostExecute", exec.ObjectName, exec.DtsId, 0, string.Empty, childAncestors, state, runners, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -610,6 +627,20 @@ public sealed class SsisEngineExecutor
             state.IncrementPackageErrors();
             state.Telemetry.EmitLog("error", exec.ObjectName, ex.Message);
             await TryFireErrorHandlersSafeAsync(exec.ObjectName, exec.DtsId, -1, ex.Message, childAncestors, state, runners).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (preExecuteFired && !cancellationToken.IsCancellationRequested)
+            {
+                try
+                {
+                    await FireEventHandlersAsync("OnPostExecute", exec.ObjectName, exec.DtsId, 0, string.Empty, childAncestors, state, runners, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    state.Telemetry.EmitLog("error", exec.ObjectName, $"OnPostExecute event handler failed: {ex.Message}");
+                }
+            }
         }
 
         var endedAtMs = state.Telemetry.ElapsedMs;
@@ -634,7 +665,7 @@ public sealed class SsisEngineExecutor
             endedAtMs: endedAtMs,
             rowsProcessed: rowsProcessed);
 
-        return new ExecutableOutcome(status, Skipped: false, FailedWithoutError: false, ErrorMessage: errorMessage);
+        return new ExecutableOutcome(status, Skipped: false, Disabled: false, FailParentOnFailure: failParentOnFailure, FailPackageOnFailure: failPackageOnFailure, ErrorMessage: errorMessage);
     }
 
     private async Task<ContainerOutcome> ExecuteForLoopAsync(
@@ -684,6 +715,12 @@ public sealed class SsisEngineExecutor
                 throw new SsisEngineException(SsisEngineErrorCodes.ExpressionError, $"For Loop '{exec.ObjectName}' EvalExpression error: {err}");
             }
 
+            if (!evalRes.Value.Value.DataType.IsBoolean)
+            {
+                throw new SsisEngineException(
+                    SsisEngineErrorCodes.ExpressionError,
+                    $"For Loop '{exec.ObjectName}' EvalExpression must evaluate to DT_BOOL (got {evalRes.Value.Value.DataType.ToSsisString()}).");
+            }
             var shouldContinue = evalRes.Value.Value.RawValue is bool b && b;
             if (!shouldContinue)
             {
@@ -1228,55 +1265,50 @@ public sealed class SsisEngineExecutor
             return NodeReadiness.Ready;
         }
 
-        // Determine AND vs OR join semantics (SSIS LogicalAnd defaults to true; if any incoming constraint
-        // has LogicalAnd == false, OR semantics apply across those OR-grouped constraints).
-        var isLogicalAnd = incomingConstraints.All(c => c.LogicalAnd ?? true);
-
-        var anySatisfied = false;
-        var anyWaiting = false;
+        // Separate AND constraints (LogicalAnd != false) and OR constraints (LogicalAnd == false).
+        // All AND constraints must be satisfied; if any OR constraints exist, at least one must be satisfied.
+        var hasOrGroup = false;
+        var andWaiting = false;
+        var orSatisfied = false;
+        var orWaiting = false;
 
         for (var i = 0; i < incomingConstraints.Count; i++)
         {
             var c = incomingConstraints[i];
+            var isAnd = c.LogicalAnd ?? true;
+            if (!isAnd) hasOrGroup = true;
+
             var srcIdx = sourceIndices[i];
             if (!outcomes.TryGetValue(srcIdx, out var srcOutcome))
             {
-                anyWaiting = true;
+                if (isAnd) andWaiting = true;
+                else orWaiting = true;
                 continue;
             }
 
-            if (srcOutcome.Skipped)
+            var satisfied = !srcOutcome.Skipped && EvaluateConstraint(c, srcOutcome, scope, state);
+            if (isAnd)
             {
-                // Upstream node did not execute because its own predecessor constraint wasn't met.
-                if (isLogicalAnd)
+                if (!satisfied)
                 {
                     return NodeReadiness.Unsatisfied;
                 }
-                continue;
             }
-
-            var satisfied = EvaluateConstraint(c, srcOutcome, scope, state);
-            if (satisfied)
+            else if (satisfied)
             {
-                anySatisfied = true;
-                if (!isLogicalAnd)
-                {
-                    return NodeReadiness.Ready;
-                }
-            }
-            else if (isLogicalAnd)
-            {
-                return NodeReadiness.Unsatisfied;
+                orSatisfied = true;
             }
         }
 
-        if (isLogicalAnd)
+        if (hasOrGroup && !orSatisfied && !orWaiting)
         {
-            return anyWaiting ? NodeReadiness.Waiting : NodeReadiness.Ready;
+            return NodeReadiness.Unsatisfied;
         }
-
-        if (anySatisfied) return NodeReadiness.Ready;
-        return anyWaiting ? NodeReadiness.Waiting : NodeReadiness.Unsatisfied;
+        if (andWaiting || (hasOrGroup && !orSatisfied))
+        {
+            return NodeReadiness.Waiting;
+        }
+        return NodeReadiness.Ready;
     }
 
     private static bool EvaluateConstraint(
@@ -1313,6 +1345,12 @@ public sealed class SsisEngineExecutor
                     ?? "Precedence constraint expression failed.";
                 throw new SsisEngineException(SsisEngineErrorCodes.ExpressionError, $"Precedence constraint '{constraint.ObjectName}' expression error: {err}");
             }
+            if (!eval.Value.Value.DataType.IsBoolean)
+            {
+                throw new SsisEngineException(
+                    SsisEngineErrorCodes.ExpressionError,
+                    $"Precedence constraint '{constraint.ObjectName}' expression must evaluate to DT_BOOL (got {eval.Value.Value.DataType.ToSsisString()}).");
+            }
             exprMet = eval.Value.Value.RawValue is bool b && b;
         }
 
@@ -1325,7 +1363,7 @@ public sealed class SsisEngineExecutor
         };
     }
 
-    private static string PreparePackageXml(string xml, string? password)
+    internal static string PreparePackageXml(string xml, string? password)
     {
         var doc = SsisXml.Parse(xml);
         var root = doc.Root ?? throw new SsisEngineException(SsisEngineErrorCodes.InvalidPackage, "Package XML is empty.");
@@ -1533,7 +1571,9 @@ public sealed class SsisEngineExecutor
     private sealed record ExecutableOutcome(
         SsisExecutionStatus Status,
         bool Skipped,
-        bool FailedWithoutError,
+        bool Disabled,
+        bool FailParentOnFailure,
+        bool FailPackageOnFailure,
         string? ErrorMessage);
 
     private enum NodeReadiness

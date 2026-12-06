@@ -54,13 +54,17 @@ public sealed class SendMailTaskRunner : ISsisTaskRunner
         {
             return SsisTaskExecutionOutcome.Failure($"SMTP connection '{resolvedConn.Name}' has no SmtpServer configured.");
         }
+        if (port is < 1 or > 65535)
+        {
+            return SsisTaskExecutionOutcome.Failure($"SMTP connection '{resolvedConn.Name}' has invalid port {port} (expected 1..65535).");
+        }
 
         var from = TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, mailEl, "FromLine", "From") ?? string.Empty;
         var to = TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, mailEl, "ToLine", "To") ?? string.Empty;
         var cc = TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, mailEl, "CCLine", "CC");
         var bcc = TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, mailEl, "BCCLine", "BCC");
         var subject = TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, mailEl, "Subject", "Subject") ?? string.Empty;
-        var body = ResolveMessageBody(context, mailEl);
+        var body = await ResolveMessageBodyAsync(context, mailEl, cancellationToken).ConfigureAwait(false);
         var attachmentsRaw = TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, mailEl, "FileAttachments", "FileAttachments");
         var attachments = string.IsNullOrWhiteSpace(attachmentsRaw)
             ? Array.Empty<string>()
@@ -106,7 +110,10 @@ public sealed class SendMailTaskRunner : ISsisTaskRunner
         return SsisTaskExecutionOutcome.Success();
     }
 
-    private static string ResolveMessageBody(SsisTaskExecutionContext context, System.Xml.Linq.XElement mailEl)
+    private static async Task<string> ResolveMessageBodyAsync(
+        SsisTaskExecutionContext context,
+        System.Xml.Linq.XElement mailEl,
+        CancellationToken cancellationToken)
     {
         var sourceType = TaskXmlHelper.GetAttr(mailEl, "MessageSourceType") ?? "DirectInput";
         var source = TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, mailEl, "MessageSource") ?? string.Empty;
@@ -119,7 +126,7 @@ public sealed class SendMailTaskRunner : ISsisTaskRunner
             var fileConn = context.RuntimeState.Connections.Resolve(
                 source,
                 expr => context.RuntimeState.EvaluateStringExpression(expr, context.Scope));
-            return File.ReadAllText(fileConn.ConnectionString);
+            return await File.ReadAllTextAsync(fileConn.ConnectionString, cancellationToken).ConfigureAwait(false);
         }
         return source;
     }
@@ -131,8 +138,9 @@ public sealed class SendMailTaskRunner : ISsisTaskRunner
         var enableSsl = false;
         var useWinAuth = false;
 
-        foreach (var (k, v) in SsisOleDbToSqlClientTranslator.ParseKeyValuePairs(conn.ConnectionString))
+        foreach (var (k, rawVal) in SsisOleDbToSqlClientTranslator.ParseKeyValuePairs(conn.ConnectionString))
         {
+            var v = SsisOleDbToSqlClientTranslator.UnquoteValue(rawVal.Trim());
             if (k.Equals("SmtpServer", StringComparison.OrdinalIgnoreCase)) server = v;
             else if (k.Equals("Port", StringComparison.OrdinalIgnoreCase) && int.TryParse(v, out var p)) port = p;
             else if (k.Equals("EnableSsl", StringComparison.OrdinalIgnoreCase)) enableSsl = TaskXmlHelper.ParseBool(v);

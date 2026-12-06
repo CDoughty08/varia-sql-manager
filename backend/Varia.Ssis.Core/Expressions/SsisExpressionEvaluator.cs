@@ -1,5 +1,6 @@
 using System.Data.SqlTypes;
 using System.Globalization;
+using System.Numerics;
 using System.Text;
 
 namespace Varia.Ssis.Core.Expressions;
@@ -19,6 +20,12 @@ public sealed class SsisExpressionEvaluationContext
 
     /// <summary>Variables assigned during expression evaluation when <c>allowAssignment: true</c> is enabled.</summary>
     public IReadOnlyDictionary<string, SsisValue> AssignedValues => assignedValues;
+
+    /// <summary>
+    /// Optional lazy binding resolver invoked on demand when a variable is referenced during evaluation,
+    /// avoiding eager evaluation of unreferenced <c>EvaluateAsExpression</c> variables.
+    /// </summary>
+    public Func<string, string, SsisExpressionVariableBinding?>? LazyVariableResolver { get; set; }
 
     public Func<DateTime>? UtcNowProvider { get; set; }
 
@@ -55,6 +62,16 @@ public sealed class SsisExpressionEvaluationContext
         if (!string.IsNullOrEmpty(ns))
         {
             if (byQualified.TryGetValue($"{ns}::{name}", out binding)) return true;
+            if (LazyVariableResolver is not null)
+            {
+                var lazy = LazyVariableResolver(ns, name);
+                if (lazy is not null)
+                {
+                    AddBinding(lazy);
+                    binding = lazy;
+                    return true;
+                }
+            }
             binding = null;
             return false;
         }
@@ -62,6 +79,16 @@ public sealed class SsisExpressionEvaluationContext
         // Unqualified @[Name] or @Name lookup: check User::Name first, then any unqualified match.
         if (byQualified.TryGetValue($"User::{name}", out binding)) return true;
         if (byUnqualified.TryGetValue(name, out binding)) return true;
+        if (LazyVariableResolver is not null)
+        {
+            var lazy = LazyVariableResolver(string.Empty, name);
+            if (lazy is not null)
+            {
+                AddBinding(lazy);
+                binding = lazy;
+                return true;
+            }
+        }
         binding = null;
         return false;
     }
@@ -241,7 +268,7 @@ public static class SsisExpressionEngine
 
             var assigned = rhs.Value;
             var targetType = binding.Value.DataType;
-            if (targetType.Kind != SsisDataTypeKind.Unknown && assigned.DataType.Kind != targetType.Kind)
+            if (targetType.Kind != SsisDataTypeKind.Unknown && assigned.DataType != targetType)
             {
                 var coerced = CastValue(assigned, targetType, node.Value);
                 if (coerced is null) return null;
@@ -502,8 +529,8 @@ public static class SsisExpressionEngine
             {
                 if (promoted.IsFloatingPoint)
                 {
-                    var dl = Convert.ToDouble(l.RawValue, CultureInfo.InvariantCulture);
-                    var dr = Convert.ToDouble(r.RawValue, CultureInfo.InvariantCulture);
+                    var dl = ToDouble(l);
+                    var dr = ToDouble(r);
                     if (op is "/" or "%" && dr == 0d)
                     {
                         AddError(SsisExpressionDiagnosticCodes.DivideByZero, "Division by zero.", node);
@@ -727,8 +754,7 @@ public static class SsisExpressionEngine
                 var promoted = PromoteNumeric(l.DataType, r.DataType);
                 if (promoted.IsFloatingPoint)
                 {
-                    cmp = Convert.ToDouble(l.RawValue, CultureInfo.InvariantCulture)
-                        .CompareTo(Convert.ToDouble(r.RawValue, CultureInfo.InvariantCulture));
+                    cmp = ToDouble(l).CompareTo(ToDouble(r));
                 }
                 else if (promoted.IsDecimalLike)
                 {
@@ -1147,10 +1173,57 @@ public static class SsisExpressionEngine
             }
         }
 
+        private static double ToDouble(SsisValue source) => source.RawValue is SqlDecimal sd
+            ? sd.ToDouble()
+            : Convert.ToDouble(source.RawValue, CultureInfo.InvariantCulture);
+
         private static SqlDecimal SqlDecimalRemainder(SqlDecimal left, SqlDecimal right)
         {
-            var quotient = SqlDecimal.Truncate(left / right, 0);
-            return left - (quotient * right);
+            var maxScale = Math.Max(left.Scale, right.Scale);
+            var leftInt = ToScaledBigInteger(left, maxScale);
+            var rightInt = ToScaledBigInteger(right, maxScale);
+            BigInteger.DivRem(leftInt, rightInt, out var remInt);
+            return FromScaledBigInteger(remInt, maxScale);
+        }
+
+        private static BigInteger ToScaledBigInteger(SqlDecimal value, int targetScale)
+        {
+            var data = value.Data;
+            // Construct unsigned 128-bit magnitude from SqlDecimal's 4 little-endian 32-bit words.
+            var bytes = new byte[17];
+            BitConverter.TryWriteBytes(bytes.AsSpan(0, 4), (uint)data[0]);
+            BitConverter.TryWriteBytes(bytes.AsSpan(4, 4), (uint)data[1]);
+            BitConverter.TryWriteBytes(bytes.AsSpan(8, 4), (uint)data[2]);
+            BitConverter.TryWriteBytes(bytes.AsSpan(12, 4), (uint)data[3]);
+            bytes[16] = 0; // force unsigned positive
+            var magnitude = new BigInteger(bytes);
+            var scaleDiff = targetScale - value.Scale;
+            if (scaleDiff > 0)
+            {
+                magnitude *= BigInteger.Pow(10, scaleDiff);
+            }
+            return value.IsPositive ? magnitude : -magnitude;
+        }
+
+        private static SqlDecimal FromScaledBigInteger(BigInteger value, int scale)
+        {
+            if (value.IsZero)
+            {
+                return SqlDecimal.ConvertToPrecScale(new SqlDecimal(0), (byte)Math.Max(1, scale + 1), (byte)scale);
+            }
+            var negative = value.Sign < 0;
+            var digits = BigInteger.Abs(value).ToString(CultureInfo.InvariantCulture);
+            if (scale == 0)
+            {
+                return SqlDecimal.Parse(negative ? "-" + digits : digits);
+            }
+            if (digits.Length <= scale)
+            {
+                digits = digits.PadLeft(scale + 1, '0');
+            }
+            var split = digits.Length - scale;
+            var formatted = (negative ? "-" : string.Empty) + digits[..split] + "." + digits[split..];
+            return SqlDecimal.Parse(formatted);
         }
 
         private static int CountIntegerDigits(SqlDecimal value)

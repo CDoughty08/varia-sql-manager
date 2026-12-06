@@ -225,11 +225,12 @@ public sealed class ExecuteSqlTaskRunner : ISsisTaskRunner
 
             if (string.IsNullOrWhiteSpace(varName)) continue;
 
+            // SSIS ExecuteSQLTask ParameterDirections numeric enum: 1 = Input, 2 = Output, 3 = ReturnValue.
             var dir = dirRaw.Trim().ToLowerInvariant() switch
             {
-                "output" or "1" => ParameterDirection.Output,
+                "output" or "2" => ParameterDirection.Output,
                 "inputoutput" => ParameterDirection.InputOutput,
-                "returnvalue" or "2" => ParameterDirection.ReturnValue,
+                "returnvalue" or "3" => ParameterDirection.ReturnValue,
                 _ => ParameterDirection.Input,
             };
             list.Add(new ParameterBindingDef(paramName.Trim(), varName.Trim(), dir, dataType, size));
@@ -263,7 +264,12 @@ public sealed class ExecuteSqlTaskRunner : ISsisTaskRunner
         foreach (var b in bindings)
         {
             var p = cmd.CreateParameter();
-            p.Direction = b.Direction;
+            // On CommandType.Text, Microsoft.Data.SqlClient omits ParameterDirection.ReturnValue from sp_executesql
+            // @params declarations (throwing SqlException 137 for `EXEC @__varia_p0 = dbo.Proc ...`). Bind inline
+            // text return values as Output on the SqlCommand while keeping b.Direction for SSIS write-back.
+            p.Direction = isSqlServer && cmd.CommandType == CommandType.Text && b.Direction == ParameterDirection.ReturnValue
+                ? ParameterDirection.Output
+                : b.Direction;
 
             if (isSqlServer && int.TryParse(b.ParameterName, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ordinal))
             {
@@ -280,11 +286,18 @@ public sealed class ExecuteSqlTaskRunner : ISsisTaskRunner
                 p.ParameterName = b.ParameterName;
             }
 
+            var resolvedDbType = ResolveParameterDbType(b, context);
+            if (resolvedDbType.HasValue)
+            {
+                p.DbType = resolvedDbType.Value;
+            }
+
             if (b.ParameterSize > 0)
             {
                 p.Size = b.ParameterSize;
             }
-            else if (b.Direction is ParameterDirection.Output or ParameterDirection.InputOutput)
+            else if (p.Direction is ParameterDirection.Output or ParameterDirection.InputOutput
+                && IsVariableLengthDbType(p.DbType))
             {
                 p.Size = 4000;
             }
@@ -304,6 +317,83 @@ public sealed class ExecuteSqlTaskRunner : ISsisTaskRunner
         }
         return bound;
     }
+
+    private static DbType? ResolveParameterDbType(ParameterBindingDef binding, SsisTaskExecutionContext context)
+    {
+        // Map explicit OLE DB / SSIS DataType codes when supplied.
+        var fromCode = binding.DataTypeCode switch
+        {
+            2 => DbType.Int16,
+            3 => DbType.Int32,
+            4 => DbType.Single,
+            5 => DbType.Double,
+            6 => DbType.Currency,
+            7 or 135 => DbType.DateTime2,
+            8 or 130 => DbType.String,
+            11 => DbType.Boolean,
+            14 or 131 => DbType.Decimal,
+            16 => DbType.SByte,
+            17 => DbType.Byte,
+            18 => DbType.UInt16,
+            19 => DbType.UInt32,
+            20 => DbType.Int64,
+            21 => DbType.UInt64,
+            72 => DbType.Guid,
+            128 or 204 => DbType.Binary,
+            129 or 200 => DbType.AnsiString,
+            133 => DbType.Date,
+            134 or 145 => DbType.Time,
+            _ => (DbType?)null,
+        };
+        if (fromCode.HasValue)
+        {
+            return fromCode.Value;
+        }
+
+        if (context.Scope.TryResolve(binding.VariableName, out var variable) && variable is not null)
+        {
+            var fromVar = variable.DataType.Kind switch
+            {
+                Core.Expressions.SsisDataTypeKind.Bool => DbType.Boolean,
+                Core.Expressions.SsisDataTypeKind.I1 => DbType.SByte,
+                Core.Expressions.SsisDataTypeKind.I2 => DbType.Int16,
+                Core.Expressions.SsisDataTypeKind.I4 => DbType.Int32,
+                Core.Expressions.SsisDataTypeKind.I8 => DbType.Int64,
+                Core.Expressions.SsisDataTypeKind.UI1 => DbType.Byte,
+                Core.Expressions.SsisDataTypeKind.UI2 => DbType.UInt16,
+                Core.Expressions.SsisDataTypeKind.UI4 => DbType.UInt32,
+                Core.Expressions.SsisDataTypeKind.UI8 => DbType.UInt64,
+                Core.Expressions.SsisDataTypeKind.R4 => DbType.Single,
+                Core.Expressions.SsisDataTypeKind.R8 => DbType.Double,
+                Core.Expressions.SsisDataTypeKind.Cy => DbType.Currency,
+                Core.Expressions.SsisDataTypeKind.Decimal or Core.Expressions.SsisDataTypeKind.Numeric => DbType.Decimal,
+                Core.Expressions.SsisDataTypeKind.Str or Core.Expressions.SsisDataTypeKind.Text => DbType.AnsiString,
+                Core.Expressions.SsisDataTypeKind.Wstr or Core.Expressions.SsisDataTypeKind.NText => DbType.String,
+                Core.Expressions.SsisDataTypeKind.DbDate => DbType.Date,
+                Core.Expressions.SsisDataTypeKind.DbTime or Core.Expressions.SsisDataTypeKind.DbTime2 => DbType.Time,
+                Core.Expressions.SsisDataTypeKind.Date or Core.Expressions.SsisDataTypeKind.DbTimestamp
+                    or Core.Expressions.SsisDataTypeKind.DbTimestamp2 or Core.Expressions.SsisDataTypeKind.FileTime => DbType.DateTime2,
+                Core.Expressions.SsisDataTypeKind.DbTimestampOffset => DbType.DateTimeOffset,
+                Core.Expressions.SsisDataTypeKind.Guid => DbType.Guid,
+                Core.Expressions.SsisDataTypeKind.Bytes or Core.Expressions.SsisDataTypeKind.Image => DbType.Binary,
+                _ => (DbType?)null,
+            };
+            if (fromVar.HasValue)
+            {
+                return fromVar.Value;
+            }
+        }
+
+        return binding.Direction == ParameterDirection.ReturnValue ? DbType.Int32 : null;
+    }
+
+    private static bool IsVariableLengthDbType(DbType dbType) => dbType is
+        DbType.String
+        or DbType.AnsiString
+        or DbType.StringFixedLength
+        or DbType.AnsiStringFixedLength
+        or DbType.Binary
+        or DbType.Xml;
 
     private static void MapSingleRowResults(
         DbDataReader reader,

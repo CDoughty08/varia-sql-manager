@@ -180,9 +180,14 @@ public sealed class SsisEngineConnectionManager : IAsyncDisposable
             try
             {
                 var key = !string.IsNullOrEmpty(resolved.DtsId) ? resolved.DtsId : resolved.Name;
-                if (_retainedConnections.TryGetValue(key, out var existing) && existing.State == System.Data.ConnectionState.Open)
+                if (_retainedConnections.TryGetValue(key, out var existing))
                 {
-                    return (existing, true);
+                    if (existing.State == System.Data.ConnectionState.Open)
+                    {
+                        return (existing, true);
+                    }
+                    _retainedConnections.Remove(key);
+                    try { await existing.DisposeAsync().ConfigureAwait(false); } catch { }
                 }
 
                 var opened = await OpenNewDbConnectionAsync(resolved, cancellationToken).ConfigureAwait(false);
@@ -254,7 +259,7 @@ public sealed class SsisEngineConnectionManager : IAsyncDisposable
                     }
                     throw new SsisEngineException(
                         SsisEngineErrorCodes.TaskFailed,
-                        $"ODBC connection '{resolved.Name}' failed to open: {ex.Message}",
+                        $"ODBC connection '{resolved.Name}' failed to open: {ConnectionStringSanitizer.StripSensitiveKeys(ex.Message)}",
                         ex);
                 }
                 catch
@@ -312,16 +317,22 @@ public sealed class SsisEngineConnectionManager : IAsyncDisposable
         {
             return SsisEngineConnectionKind.SqlServer;
         }
-        if (cn.StartsWith("ADO.NET", StringComparison.OrdinalIgnoreCase)
+        // Check ODBC before ADO.NET so `ADO.NET:System.Data.Odbc.OdbcConnection` routes to Odbc.
+        if (cn.Equals("ODBC", StringComparison.OrdinalIgnoreCase)
+            || cn.Contains("OdbcConnection", StringComparison.OrdinalIgnoreCase))
+        {
+            return SsisEngineConnectionKind.Odbc;
+        }
+        if (cn.Equals("ADO.NET", StringComparison.OrdinalIgnoreCase)
             || cn.Contains("SqlConnection", StringComparison.OrdinalIgnoreCase)
             || cn.Contains("SqlClient", StringComparison.OrdinalIgnoreCase))
         {
             return SsisEngineConnectionKind.SqlServer;
         }
-        if (cn.Equals("ODBC", StringComparison.OrdinalIgnoreCase)
-            || cn.Contains("OdbcConnection", StringComparison.OrdinalIgnoreCase))
+        if (cn.StartsWith("ADO.NET:", StringComparison.OrdinalIgnoreCase))
         {
-            return SsisEngineConnectionKind.Odbc;
+            // Non-SqlClient ADO.NET providers (e.g. Oracle, OleDbConnection) are not SQL Server.
+            return SsisEngineConnectionKind.Unknown;
         }
         if (cn.Equals("FLATFILE", StringComparison.OrdinalIgnoreCase))
         {
@@ -416,12 +427,12 @@ public sealed class SsisEngineConnectionManager : IAsyncDisposable
         {
             if (server is not null && (k.Equals("Data Source", StringComparison.OrdinalIgnoreCase) || k.Equals("Server", StringComparison.OrdinalIgnoreCase)))
             {
-                updated.Add($"{k}={server}");
+                updated.Add($"{k}={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(server)}");
                 replacedServer = true;
             }
             else if (catalog is not null && (k.Equals("Initial Catalog", StringComparison.OrdinalIgnoreCase) || k.Equals("Database", StringComparison.OrdinalIgnoreCase)))
             {
-                updated.Add($"{k}={catalog}");
+                updated.Add($"{k}={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(catalog)}");
                 replacedCatalog = true;
             }
             else
@@ -430,8 +441,8 @@ public sealed class SsisEngineConnectionManager : IAsyncDisposable
             }
         }
 
-        if (server is not null && !replacedServer) updated.Add($"Data Source={server}");
-        if (catalog is not null && !replacedCatalog) updated.Add($"Initial Catalog={catalog}");
+        if (server is not null && !replacedServer) updated.Add($"Data Source={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(server)}");
+        if (catalog is not null && !replacedCatalog) updated.Add($"Initial Catalog={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(catalog)}");
         return string.Join(';', updated);
     }
 

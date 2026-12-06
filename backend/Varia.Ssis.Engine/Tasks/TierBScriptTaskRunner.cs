@@ -57,7 +57,7 @@ public sealed record TierBScriptUnloadResult(
 /// Executes compiled Tier B <c>.NET</c> <see cref="VariaScriptTask"/> assemblies in-process via a collectible
 /// <see cref="TierBScriptLoadContext"/>, marshaling <see cref="SsisVariableBag"/>, <see cref="BufferedSsisEventSink"/>,
 /// and <see cref="SsisConnectionDescriptor"/>s, syncing <see cref="SsisVariableBag.ModifiedValues"/> back to runtime
-/// SSIS variables, enforcing stop-grace cancellation, and unloading the ALC cleanly.
+/// SSIS variables on completion, enforcing stop-grace cancellation, and unloading the ALC cleanly.
 /// </summary>
 public sealed class TierBScriptTaskRunner : ISsisTaskRunner
 {
@@ -105,7 +105,6 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
                 $"Compiled Tier B script assembly '{assemblyPath}' was not found.");
         }
 
-        // Build marshaled variable bag, connections, and buffered event sink on the host side.
         var initialValues = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         var readOnlyNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -123,7 +122,6 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
         foreach (var v in readOnlyVariables) BindVar(v, isReadOnly: true);
         foreach (var v in readWriteVariables) BindVar(v, isReadOnly: false);
 
-        // If neither ReadOnlyVariables nor ReadWriteVariables was declared, expose visible non-system scope variables.
         if (readOnlyVariables.Count == 0 && readWriteVariables.Count == 0)
         {
             foreach (var v in context.Scope.GetAllVisibleVariables())
@@ -141,7 +139,7 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
         var connections = context.RuntimeState.Connections.BuildScriptDescriptors(
             expr => context.RuntimeState.EvaluateStringExpression(expr, context.Scope));
 
-        var (outcome, alcWeakRef) = await InvokeInCollectibleContextAsync(
+        var (outcome, scriptCompleted, alcWeakRef) = await InvokeInCollectibleContextAsync(
             assemblyPath,
             context.Executable.ObjectName,
             variableBag,
@@ -150,22 +148,28 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
             context.RuntimeState.Options.ScriptStopGracePeriod,
             cancellationToken).ConfigureAwait(false);
 
-        // Drain script events into engine telemetry.
-        foreach (var ev in eventSink.DrainEvents())
+        // Only read eventSink / ModifiedValues when the script thread actually completed;
+        // if stop-grace expired while the script is still running, never race on non-thread-safe bags.
+        if (scriptCompleted)
         {
-            context.RuntimeState.Telemetry.EmitLog(
-                ev.Severity,
-                string.IsNullOrWhiteSpace(ev.SubComponent) ? context.Executable.ObjectName : ev.SubComponent,
-                ev.Description,
-                ev.Code);
-        }
-
-        // Synchronize ModifiedValues back into runtime SSIS variables when script did not crash before completing.
-        foreach (var (varName, newValue) in variableBag.ModifiedValues)
-        {
-            if (context.Scope.TryResolve(varName, out _))
+            foreach (var ev in eventSink.DrainEvents())
             {
-                context.RuntimeState.SetVariableValue(context.Scope, varName, newValue);
+                context.RuntimeState.Telemetry.EmitLog(
+                    ev.Severity,
+                    string.IsNullOrWhiteSpace(ev.SubComponent) ? context.Executable.ObjectName : ev.SubComponent,
+                    ev.Description,
+                    ev.Code);
+            }
+
+            if (outcome.Succeeded)
+            {
+                foreach (var (varName, newValue) in variableBag.ModifiedValues)
+                {
+                    if (context.Scope.TryResolve(varName, out _))
+                    {
+                        context.RuntimeState.SetVariableValue(context.Scope, varName, newValue);
+                    }
+                }
             }
         }
 
@@ -173,7 +177,7 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static async Task<(SsisTaskExecutionOutcome Outcome, WeakReference AlcWeakRef)> InvokeInCollectibleContextAsync(
+    private static async Task<(SsisTaskExecutionOutcome Outcome, bool ScriptCompleted, WeakReference AlcWeakRef)> InvokeInCollectibleContextAsync(
         string assemblyPath,
         string taskName,
         SsisVariableBag variableBag,
@@ -194,8 +198,9 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
                     SsisEngineErrorCodes.ScriptLoadError,
                     $"No concrete VariaScriptTask subclass was found in Tier B assembly '{Path.GetFileName(fullPath)}'.");
 
-            // Confirm Varia.Ssis.ScriptSdk identity matches AssemblyLoadContext.Default!
-            if (taskType.BaseType?.Assembly != typeof(VariaScriptTask).Assembly)
+            // Walk the full inheritance chain to confirm VariaScriptTask comes from AssemblyLoadContext.Default
+            // (supporting multi-level inheritance like MyTask : MyBaseTask : VariaScriptTask).
+            if (!InheritsDefaultSdkVariaScriptTask(taskType))
             {
                 throw new SsisEngineException(
                     SsisEngineErrorCodes.ScriptLoadError,
@@ -212,21 +217,21 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
             var taskContext = new SsisTaskContext(taskName, variableBag, eventSink, connections, cancellationToken);
             var executionTask = Task.Run(() => scriptTask.ExecuteAsync(taskContext), CancellationToken.None);
 
-            // Enforce cooperative cancellation + stop-grace timeout if a script ignores CancellationToken!
-            Task completed;
             if (cancellationToken.CanBeCanceled)
             {
                 var cancelTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 using var reg = cancellationToken.Register(() => cancelTcs.TrySetResult(true));
-                completed = await Task.WhenAny(executionTask, cancelTcs.Task).ConfigureAwait(false);
+                var completed = await Task.WhenAny(executionTask, cancelTcs.Task).ConfigureAwait(false);
                 if (ReferenceEquals(completed, cancelTcs.Task))
                 {
                     var grace = stopGracePeriod > TimeSpan.Zero ? stopGracePeriod : TimeSpan.FromMilliseconds(250);
                     var graceCompleted = await Task.WhenAny(executionTask, Task.Delay(grace)).ConfigureAwait(false);
                     if (!ReferenceEquals(graceCompleted, executionTask))
                     {
-                        return (SsisTaskExecutionOutcome.Failure(
-                            $"Tier B Script Task '{taskName}' did not stop within grace period ({grace.TotalMilliseconds:0} ms) after cancellation."),
+                        return (
+                            SsisTaskExecutionOutcome.Failure(
+                                $"Tier B Script Task '{taskName}' did not stop within grace period ({grace.TotalMilliseconds:0} ms) after cancellation."),
+                            ScriptCompleted: false,
                             alcWeakRef);
                     }
                 }
@@ -234,8 +239,8 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
 
             var scriptResult = await executionTask.ConfigureAwait(false);
             return scriptResult == ScriptTaskResult.Success
-                ? (SsisTaskExecutionOutcome.Success(), alcWeakRef)
-                : (SsisTaskExecutionOutcome.Failure($"Tier B Script Task '{taskName}' returned ScriptTaskResult.Failure."), alcWeakRef);
+                ? (SsisTaskExecutionOutcome.Success(), ScriptCompleted: true, alcWeakRef)
+                : (SsisTaskExecutionOutcome.Failure($"Tier B Script Task '{taskName}' returned ScriptTaskResult.Failure."), ScriptCompleted: true, alcWeakRef);
         }
         catch (OperationCanceledException)
         {
@@ -247,12 +252,24 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
         }
         catch (Exception ex)
         {
-            return (SsisTaskExecutionOutcome.Failure($"Tier B Script Task '{taskName}' threw {ex.GetType().Name}: {ex.Message}"), alcWeakRef);
+            return (SsisTaskExecutionOutcome.Failure($"Tier B Script Task '{taskName}' threw {ex.GetType().Name}: {ex.Message}"), ScriptCompleted: true, alcWeakRef);
         }
         finally
         {
             alc.Unload();
         }
+    }
+
+    private static bool InheritsDefaultSdkVariaScriptTask(Type type)
+    {
+        for (var cur = type.BaseType; cur is not null; cur = cur.BaseType)
+        {
+            if (cur == typeof(VariaScriptTask))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Type? FindScriptTaskType(Assembly assembly)
@@ -290,7 +307,6 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
             }
             catch
             {
-                // Fall back to direct attribute inspection if lightweight custom ScriptProject XML is used.
                 var spEl = context.Executable.RawObjectData.Elements().FirstOrDefault(e => e.Name.LocalName == "ScriptProject");
                 readOnlyVars.AddRange(ParseCsv(spEl?.Attribute("ReadOnlyVariables")?.Value));
                 readWriteVars.AddRange(ParseCsv(spEl?.Attribute("ReadWriteVariables")?.Value));
@@ -310,35 +326,99 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
             ?? TaskXmlHelper.GetAttr(context.Executable.RawObjectData, "TierBAssemblyPath");
         if (!string.IsNullOrWhiteSpace(explicitPath))
         {
-            var path = Path.IsPathRooted(explicitPath) || string.IsNullOrWhiteSpace(context.RuntimeState.Options.BaseDirectory)
-                ? explicitPath
-                : Path.Combine(context.RuntimeState.Options.BaseDirectory, explicitPath);
-            return (path, null, readOnlyVars, readWriteVars);
+            string resolvedPath;
+            if (!string.IsNullOrWhiteSpace(context.RuntimeState.Options.BaseDirectory))
+            {
+                try
+                {
+                    resolvedPath = SsisPathGuard.ResolveContainedPath(context.RuntimeState.Options.BaseDirectory, explicitPath);
+                }
+                catch (SsisCoreException ex)
+                {
+                    throw new SsisEngineException(
+                        SsisEngineErrorCodes.PathSecurityError,
+                        $"Tier B script assembly path '{explicitPath}' violates BaseDirectory containment: {ex.Message}",
+                        ex);
+                }
+            }
+            else
+            {
+                resolvedPath = Path.GetFullPath(explicitPath);
+            }
+            return (resolvedPath, null, readOnlyVars, readWriteVars);
         }
 
-        // 3. Embedded Tier B <BinaryItem> inside <ScriptProject> (e.g. "Worker.dll" or "<ProjectName>.dll").
+        // 3. Embedded Tier B <BinaryItem> inside <ScriptProject>.
         if (scriptProject is not null && scriptProject.BinaryItems.Count > 0)
         {
-            var dllBinary = scriptProject.BinaryItems.FirstOrDefault(b =>
-                b.Name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
-                && !b.Name.Equals("Varia.Ssis.ScriptSdk.dll", StringComparison.OrdinalIgnoreCase));
-            if (dllBinary is not null)
+            SsisScriptBinaryItem? dllBinary = null;
+            string? dllSafeFileName = null;
+            foreach (var item in scriptProject.BinaryItems)
+            {
+                var safeName = SanitizeBinaryItemFileName(item.Name);
+                if (safeName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+                    && !safeName.Equals("Varia.Ssis.ScriptSdk.dll", StringComparison.OrdinalIgnoreCase))
+                {
+                    dllBinary = item;
+                    dllSafeFileName = safeName;
+                    break;
+                }
+            }
+
+            if (dllBinary is not null && dllSafeFileName is not null)
             {
                 var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-tierb-" + Guid.NewGuid().ToString("N"));
-                Directory.CreateDirectory(tempDir);
+                if (!OperatingSystem.IsWindows())
+                {
+                    Directory.CreateDirectory(tempDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                }
+                else
+                {
+                    Directory.CreateDirectory(tempDir);
+                }
+
                 foreach (var item in scriptProject.BinaryItems)
                 {
-                    var fileName = Path.GetFileName(item.Name);
-                    if (string.IsNullOrWhiteSpace(fileName)) continue;
-                    File.WriteAllBytes(Path.Combine(tempDir, fileName), item.Bytes);
+                    var safeName = SanitizeBinaryItemFileName(item.Name);
+                    // Never stage a duplicate copy of Varia.Ssis.ScriptSdk.dll next to the worker DLL.
+                    if (safeName.Equals("Varia.Ssis.ScriptSdk.dll", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    File.WriteAllBytes(Path.Combine(tempDir, safeName), item.Bytes);
                 }
-                return (Path.Combine(tempDir, Path.GetFileName(dllBinary.Name)), tempDir, readOnlyVars, readWriteVars);
+                return (Path.Combine(tempDir, dllSafeFileName), tempDir, readOnlyVars, readWriteVars);
             }
         }
 
         throw new SsisEngineException(
             SsisEngineErrorCodes.ScriptLoadError,
             $"Script Task '{context.Executable.ObjectName}' has no compiled Tier B .NET assembly configured.");
+    }
+
+    public static string SanitizeBinaryItemFileName(string rawName)
+    {
+        if (string.IsNullOrWhiteSpace(rawName) || rawName.Contains('\0'))
+        {
+            throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, "Embedded script BinaryItem name is empty or contains NUL.");
+        }
+
+        var normalized = rawName.Replace('\\', '/');
+        var segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        foreach (var seg in segments)
+        {
+            if (seg == "." || seg == "..")
+            {
+                throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"Embedded script BinaryItem name '{rawName}' contains invalid path traversal.");
+            }
+        }
+
+        var fileName = segments.Length > 0 ? segments[^1] : string.Empty;
+        if (string.IsNullOrWhiteSpace(fileName) || fileName is "." or "..")
+        {
+            throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"Embedded script BinaryItem name '{rawName}' is invalid.");
+        }
+        return fileName;
     }
 
     private static IEnumerable<string> ParseCsv(string? csv) =>

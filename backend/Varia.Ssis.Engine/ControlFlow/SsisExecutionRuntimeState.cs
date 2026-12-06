@@ -8,10 +8,17 @@ namespace Varia.Ssis.Engine.ControlFlow;
 
 public sealed class SsisRuntimeVariable
 {
+    private readonly object _valueGate = new();
+    private object? _value;
+
     public required string Namespace { get; init; }
     public required string Name { get; init; }
     public SsisDataType DataType { get; set; }
-    public object? Value { get; set; }
+    public object? Value
+    {
+        get { lock (_valueGate) return _value; }
+        set { lock (_valueGate) _value = value; }
+    }
     public bool Sensitive { get; init; }
     public bool ReadOnly { get; init; }
     public bool EvaluateAsExpression { get; init; }
@@ -22,9 +29,10 @@ public sealed class SsisRuntimeVariable
 
     public SsisValue ToSsisValue()
     {
-        if (Value is null) return SsisValue.Null(DataType);
-        if (Value is SsisValue sv) return sv;
-        return new SsisValue(DataType, Value);
+        var current = Value;
+        if (current is null) return SsisValue.Null(DataType);
+        if (current is SsisValue sv) return sv;
+        return new SsisValue(DataType, current);
     }
 }
 
@@ -205,7 +213,7 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
         return child;
     }
 
-    public object? GetVariableValue(SsisVariableScope scope, string name, int evalDepth = 0)
+    public object? GetVariableValue(SsisVariableScope scope, string name)
     {
         if (!scope.TryResolve(name, out var variable) || variable is null)
         {
@@ -214,7 +222,11 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
                 $"SSIS variable or parameter '{name}' was not found in scope '{scope.ScopeName}'.");
         }
 
-        return ResolveVariableValue(scope, variable, evalDepth);
+        return ResolveVariableValue(
+            scope,
+            variable,
+            new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase),
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase));
     }
 
     public bool TryGetVariableValue(SsisVariableScope scope, string name, out object? value)
@@ -225,7 +237,11 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
             return false;
         }
 
-        value = ResolveVariableValue(scope, variable, 0);
+        value = ResolveVariableValue(
+            scope,
+            variable,
+            new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase),
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase));
         return true;
     }
 
@@ -245,40 +261,56 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
                 $"SSIS variable '{variable.QualifiedName}' is read-only.");
         }
 
-        variable.Value = CoerceForVariable(newValue, variable.DataType);
-        if (variable.Sensitive && variable.Value is string s)
+        var coerced = CoerceForVariable(newValue, variable.DataType);
+        variable.Value = coerced;
+        if (variable.Sensitive && coerced is string s)
         {
             Telemetry.RegisterSecret(s);
         }
     }
 
-    public SsisExpressionEvaluationContext BuildExpressionContext(SsisVariableScope scope, int evalDepth = 0)
+    public SsisExpressionEvaluationContext BuildExpressionContext(SsisVariableScope scope) =>
+        BuildExpressionContextCore(
+            scope,
+            new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase),
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+
+    private SsisExpressionEvaluationContext BuildExpressionContextCore(
+        SsisVariableScope scope,
+        Dictionary<string, object?> memo,
+        HashSet<string> evaluating)
     {
         var ctx = new SsisExpressionEvaluationContext
         {
             AllowSensitiveValues = true,
             UtcNowProvider = _utcNow,
+            // Resolve variables lazily on demand and memoize EvaluateAsExpression results once per pass
+            // with active-set cycle detection (O(K) instead of O(N^depth)).
+            LazyVariableResolver = (ns, name) =>
+            {
+                if (!scope.TryResolve(ns, name, out var variable) || variable is null)
+                {
+                    return null;
+                }
+
+                var resolved = ResolveVariableValue(scope, variable, memo, evaluating);
+                var ssisVal = resolved is null
+                    ? SsisValue.Null(variable.DataType)
+                    : resolved is SsisValue sv
+                        ? sv
+                        : new SsisValue(variable.DataType, resolved);
+
+                return new SsisExpressionVariableBinding(
+                    variable.Namespace,
+                    variable.Name,
+                    ssisVal,
+                    Sensitive: variable.Sensitive,
+                    IsOverride: false,
+                    IsColumn: false,
+                    InvalidDesignValueError: null,
+                    ReadOnly: variable.ReadOnly);
+            },
         };
-
-        foreach (var v in scope.GetAllVisibleVariables())
-        {
-            var resolved = ResolveVariableValue(scope, v, evalDepth);
-            var ssisVal = resolved is null
-                ? SsisValue.Null(v.DataType)
-                : resolved is SsisValue sv
-                    ? sv
-                    : new SsisValue(v.DataType, resolved);
-
-            ctx.AddBinding(new SsisExpressionVariableBinding(
-                v.Namespace,
-                v.Name,
-                ssisVal,
-                Sensitive: v.Sensitive,
-                IsOverride: false,
-                IsColumn: false,
-                InvalidDesignValueError: null,
-                ReadOnly: v.ReadOnly));
-        }
 
         return ctx;
     }
@@ -286,10 +318,22 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
     public SsisExpressionEvaluationResult EvaluateExpression(
         string expression,
         SsisVariableScope scope,
-        bool allowAssignment = false,
-        int evalDepth = 0)
+        bool allowAssignment = false) =>
+        EvaluateExpressionCore(
+            expression,
+            scope,
+            allowAssignment,
+            new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase),
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+
+    private SsisExpressionEvaluationResult EvaluateExpressionCore(
+        string expression,
+        SsisVariableScope scope,
+        bool allowAssignment,
+        Dictionary<string, object?> memo,
+        HashSet<string> evaluating)
     {
-        var ctx = BuildExpressionContext(scope, evalDepth);
+        var ctx = BuildExpressionContextCore(scope, memo, evaluating);
         var result = SsisExpressionEngine.Evaluate(expression, ctx, allowAssignment: allowAssignment);
         if (result.Valid && allowAssignment && ctx.AssignedValues.Count > 0)
         {
@@ -298,7 +342,8 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
                 if (scope.TryResolve(qualifiedName, out var target) && target is not null)
                 {
                     target.Value = assignedValue.RawValue;
-                    if (target.Sensitive && target.Value is string s)
+                    memo[target.QualifiedName] = assignedValue.RawValue;
+                    if (target.Sensitive && assignedValue.RawValue is string s)
                     {
                         Telemetry.RegisterSecret(s);
                     }
@@ -350,6 +395,8 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
     public Dictionary<string, object?> SnapshotNonSensitiveUserVariables()
     {
         var snapshot = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        var memo = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        var evaluating = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var v in RootScope.GetAllVisibleVariables())
         {
             if (!v.Namespace.Equals("User", StringComparison.OrdinalIgnoreCase) || v.Sensitive)
@@ -358,7 +405,7 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
             }
             try
             {
-                snapshot[v.QualifiedName] = ResolveVariableValue(RootScope, v, 0);
+                snapshot[v.QualifiedName] = ResolveVariableValue(RootScope, v, memo, evaluating);
             }
             catch
             {
@@ -368,19 +415,59 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
         return snapshot;
     }
 
-    private object? ResolveVariableValue(SsisVariableScope scope, SsisRuntimeVariable variable, int evalDepth)
+    private object? ResolveVariableValue(
+        SsisVariableScope scope,
+        SsisRuntimeVariable variable,
+        Dictionary<string, object?> memo,
+        HashSet<string> evaluating)
     {
-        if (variable.EvaluateAsExpression && !string.IsNullOrWhiteSpace(variable.Expression) && evalDepth < MaxExpressionEvalDepth)
+        if (!variable.EvaluateAsExpression || string.IsNullOrWhiteSpace(variable.Expression))
         {
-            var eval = EvaluateExpression(variable.Expression, scope, allowAssignment: false, evalDepth + 1);
-            if (eval.Valid && eval.Value is not null)
-            {
-                var coerced = CoerceForVariable(eval.Value.Value.RawValue, variable.DataType);
-                variable.Value = coerced;
-                return coerced;
-            }
+            return variable.Value;
         }
-        return variable.Value;
+
+        var key = variable.QualifiedName;
+        if (memo.TryGetValue(key, out var cached))
+        {
+            return cached;
+        }
+
+        if (!evaluating.Add(key))
+        {
+            throw new SsisEngineException(
+                SsisEngineErrorCodes.ExpressionError,
+                $"Circular EvaluateAsExpression dependency detected involving variable '{key}'.");
+        }
+
+        if (evaluating.Count > MaxExpressionEvalDepth)
+        {
+            evaluating.Remove(key);
+            throw new SsisEngineException(
+                SsisEngineErrorCodes.ExpressionError,
+                $"EvaluateAsExpression nesting depth exceeded maximum ({MaxExpressionEvalDepth}) while resolving '{key}'.");
+        }
+
+        try
+        {
+            var eval = EvaluateExpressionCore(variable.Expression, scope, allowAssignment: false, memo, evaluating);
+            if (!eval.Valid || eval.Value is null)
+            {
+                var err = eval.Diagnostics.FirstOrDefault(d => d.Severity == SsisExpressionDiagnosticSeverity.Error)?.Message
+                    ?? "Expression failed to evaluate.";
+                throw new SsisEngineException(
+                    SsisEngineErrorCodes.ExpressionError,
+                    $"EvaluateAsExpression for variable '{key}' failed: {err}");
+            }
+
+            var coerced = CoerceForVariable(eval.Value.Value.RawValue, variable.DataType);
+            variable.Value = coerced;
+            memo[key] = coerced;
+            return coerced;
+        }
+        finally
+        {
+            evaluating.Remove(key);
+        }
     }
 
     private void SeedSystemVariables()
@@ -586,9 +673,43 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
 
         try
         {
+            if (targetType.Kind == SsisDataTypeKind.Bool)
+            {
+                if (value is bool b) return b;
+                if (value is System.Data.SqlTypes.SqlDecimal sdBool) return sdBool.CompareTo(new System.Data.SqlTypes.SqlDecimal(0)) != 0;
+                if (value is string sBool)
+                {
+                    var trimmed = sBool.Trim();
+                    if (bool.TryParse(trimmed, out var pb)) return pb;
+                    if (trimmed == "1") return true;
+                    if (trimmed == "0") return false;
+                    throw new FormatException($"Cannot parse '{sBool}' as DT_BOOL.");
+                }
+                return Convert.ToBoolean(value, CultureInfo.InvariantCulture);
+            }
+
+            if (value is System.Data.SqlTypes.SqlDecimal sd)
+            {
+                return targetType.Kind switch
+                {
+                    SsisDataTypeKind.Cy or SsisDataTypeKind.Decimal or SsisDataTypeKind.Numeric => sd,
+                    SsisDataTypeKind.R4 => (float)sd.ToDouble(),
+                    SsisDataTypeKind.R8 => sd.ToDouble(),
+                    SsisDataTypeKind.Wstr or SsisDataTypeKind.Str or SsisDataTypeKind.NText or SsisDataTypeKind.Text => sd.ToString(),
+                    SsisDataTypeKind.I1 => Convert.ToSByte((decimal)sd, CultureInfo.InvariantCulture),
+                    SsisDataTypeKind.I2 => Convert.ToInt16((decimal)sd, CultureInfo.InvariantCulture),
+                    SsisDataTypeKind.I4 => Convert.ToInt32((decimal)sd, CultureInfo.InvariantCulture),
+                    SsisDataTypeKind.I8 => Convert.ToInt64((decimal)sd, CultureInfo.InvariantCulture),
+                    SsisDataTypeKind.UI1 => Convert.ToByte((decimal)sd, CultureInfo.InvariantCulture),
+                    SsisDataTypeKind.UI2 => Convert.ToUInt16((decimal)sd, CultureInfo.InvariantCulture),
+                    SsisDataTypeKind.UI4 => Convert.ToUInt32((decimal)sd, CultureInfo.InvariantCulture),
+                    SsisDataTypeKind.UI8 => Convert.ToUInt64((decimal)sd, CultureInfo.InvariantCulture),
+                    _ => throw new InvalidCastException($"Cannot convert SqlDecimal to {targetType.ToSsisString()}."),
+                };
+            }
+
             return targetType.Kind switch
             {
-                SsisDataTypeKind.Bool => value is bool b ? b : Convert.ToBoolean(value, CultureInfo.InvariantCulture),
                 SsisDataTypeKind.I1 => Convert.ToSByte(value, CultureInfo.InvariantCulture),
                 SsisDataTypeKind.I2 => Convert.ToInt16(value, CultureInfo.InvariantCulture),
                 SsisDataTypeKind.I4 => Convert.ToInt32(value, CultureInfo.InvariantCulture),
@@ -600,7 +721,7 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
                 SsisDataTypeKind.R4 => Convert.ToSingle(value, CultureInfo.InvariantCulture),
                 SsisDataTypeKind.R8 => Convert.ToDouble(value, CultureInfo.InvariantCulture),
                 SsisDataTypeKind.Cy or SsisDataTypeKind.Decimal or SsisDataTypeKind.Numeric =>
-                    value is System.Data.SqlTypes.SqlDecimal ? value : Convert.ToDecimal(value, CultureInfo.InvariantCulture),
+                    Convert.ToDecimal(value, CultureInfo.InvariantCulture),
                 SsisDataTypeKind.Wstr or SsisDataTypeKind.Str or SsisDataTypeKind.NText or SsisDataTypeKind.Text =>
                     Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty,
                 SsisDataTypeKind.Date or SsisDataTypeKind.DbDate or SsisDataTypeKind.DbTimestamp
@@ -610,9 +731,12 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
                 _ => value,
             };
         }
-        catch
+        catch (Exception ex) when (ex is FormatException or InvalidCastException or OverflowException or ArgumentException)
         {
-            return value;
+            throw new SsisEngineException(
+                SsisEngineErrorCodes.ExpressionError,
+                $"Cannot coerce value of type '{value.GetType().Name}' to SSIS type {targetType.ToSsisString()}: {ex.Message}",
+                ex);
         }
     }
 
