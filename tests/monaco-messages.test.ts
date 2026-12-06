@@ -8,6 +8,7 @@ import type { Workbench } from '../src/renderer/src/core/workbench'
 import { focusFacts } from '../src/renderer/src/core/contextkeys'
 import { outputTarget } from '../src/renderer/src/menus/targets'
 import MessagesView from '../src/renderer/src/results/MessagesView'
+import OutputPane from '../src/renderer/src/results/OutputPane'
 import { buildMessagesDocument, findErrorSpanAtLine, visibleErrorSpansWithLine } from '../src/renderer/src/results/messages-document'
 import { messagesEditorOf } from '../src/renderer/src/results/messages-editor-registry'
 import { summaryOf } from './fixtures/results'
@@ -391,7 +392,7 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(fake.editors[0].focused).toBe(true)
     expect(controller.selectedText()).toContain('Line one\nLine two')
     expect(controller.selectedText()).toContain('Completion time:')
-    expect(outputTarget(logEl)?.selectedText).toBe(controller.selectedText())
+    expect(outputTarget(fake.editors[0].domNode)?.selectedText).toBe(controller.selectedText())
 
     // messagesFocus is true inside Messages and false inside Monaco's Find widget so Ctrl+A selects the Find input.
     const findWidget = document.createElement('div')
@@ -507,5 +508,105 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     const compactDock = log.querySelector<HTMLElement>('.messages-job-dock')!
     expect(compactDock.hasAttribute('data-compact')).toBe(true)
     expect(compactDock.textContent).toContain('Job ID: analytics-prod:US.bquxjob_monaco_001')
+
+    // Focus inside .messages-job-dock does not set messagesFocus, and right-click outputTarget inside the dock reads DOM selection rather than Monaco selection.
+    const dockTextEl = compactDock.querySelector('pre.msg')!
+    expect(focusFacts(dockTextEl, undefined).messagesFocus).toBe(false)
+    const controller = messagesEditorOf(log)!
+    controller.selectAll()
+    expect(controller.selectedText()).toContain('(42 rows affected)')
+    const range = document.createRange()
+    range.selectNodeContents(dockTextEl)
+    const domSel = document.getSelection()!
+    domSel.removeAllRanges()
+    domSel.addRange(range)
+    expect(outputTarget(dockTextEl)?.selectedText).toContain('Job ID: analytics-prod:US.bquxjob_monaco_001')
+    expect(outputTarget(fake.editors[0].domNode)?.selectedText).toContain('(42 rows affected)')
+    domSel.removeAllRanges()
+  })
+
+  it('falls back to setValue (not applyEdits) when multi-server targetLabels disambiguate mid-run with identical entry references', () => {
+    const { f, fake, workbench } = setupMonacoWorkbench()
+    const doc = f.documents.create('multi-label.sql', 'SELECT 1', 'master')
+    const entry1: MessageEntry = { text: 'Row batch 1', kind: 'print', targetKey: 'srv-a' }
+    const entry2: MessageEntry = { text: 'Row batch 2', kind: 'print', targetKey: 'srv-a' }
+    f.results.begin(doc.id, 'q-multi', undefined, {
+      multi: { mode: 'fireAndForget', targets: [{ targetKey: 'srv-a', connectionId: 'c1', provider: 'sqlserver', label: 'Server' }] }
+    })
+    const baseTab = f.results.getSnapshot()[doc.id]
+    const tabStep1 = {
+      ...baseTab,
+      messages: [entry1],
+      multi: { ...baseTab.multi!, targets: [{ ...baseTab.multi!.targets[0], label: 'Server' }] }
+    }
+    const tabStep2 = {
+      ...baseTab,
+      messages: [entry1, entry2],
+      // Same entry1 object reference, but label disambiguated mid-run: prefix changed!
+      multi: { ...baseTab.multi!, targets: [{ ...baseTab.multi!.targets[0], label: 'Server (prod)' }] }
+    }
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const root: Root = createRoot(host)
+    cleanups.add(() => { act(() => root.unmount()); host.remove() })
+
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: doc.id, tab: tabStep1 })
+      }))
+    })
+    expect(fake.models[0].getValue()).toBe('[Server] Row batch 1')
+
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: doc.id, tab: tabStep2 })
+      }))
+    })
+    expect(fake.models[0].applyEditsCalls).toBe(0)
+    expect(fake.models[0].setValueCalls).toBe(1)
+    expect(fake.models[0].getValue()).toBe('[Server (prod)] Row batch 1\n[Server (prod)] Row batch 2')
+  })
+
+  it('forwards pane visibility to MessagesStrip in OutputPane so hiding Results disposes its Monaco editor and model', () => {
+    const { f, fake, workbench } = setupMonacoWorkbench()
+    const doc = f.documents.create('strip-vis.sql', 'SELECT 1', 'master')
+    f.results.begin(doc.id, 'q-strip')
+    void f.results.finish(doc.id, 'q-strip', {
+      summary: summaryOf([], { status: 'completedWithErrors', messages: [{ text: 'Msg 50000, Level 16, State 1, Line 1\nStrip error.', kind: 'error', line: 1 }] })
+    })
+    // Ensure Results view has a closed/discarded or multi summary surface and strip is explicitly open.
+    f.results.setStrip(doc.id, true)
+    const tabWithResults = { ...f.results.getSnapshot()[doc.id], emptied: true as const, strip: true, stripChosen: true }
+    vi.spyOn(f.results, 'getSnapshot').mockReturnValue({ [doc.id]: tabWithResults })
+
+    const host = document.body.appendChild(document.createElement('div'))
+    const root: Root = createRoot(host)
+    cleanups.add(() => { act(() => root.unmount()); host.remove() })
+
+    const emptyRetained = { entries: [] }
+    const emptyQueryPlans = {}
+    const paneWorkbench = {
+      ...workbench,
+      retainedPlans: { subscribe: () => () => {}, getSnapshot: () => emptyRetained },
+      queryPlans: { subscribe: () => () => {}, getSnapshot: () => emptyQueryPlans }
+    } as unknown as Workbench
+    f.panes.set({ ...f.panes.getSnapshot(), results: true })
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: paneWorkbench,
+        children: createElement(OutputPane, { pane: 'results', tabId: doc.id, query: true, connected: true })
+      }))
+    })
+    expect(fake.editors).toHaveLength(1)
+    expect(fake.models).toHaveLength(1)
+    expect(fake.editors[0].disposed).toBe(false)
+    expect(fake.models[0].disposed).toBe(false)
+
+    // Switching away from Results hides pane='results' -> MessagesStrip disposes its Monaco editor and model immediately.
+    act(() => { f.panes.set({ ...f.panes.getSnapshot(), results: false }) })
+    expect(fake.editors[0].disposed).toBe(true)
+    expect(fake.models[0].disposed).toBe(true)
   })
 })

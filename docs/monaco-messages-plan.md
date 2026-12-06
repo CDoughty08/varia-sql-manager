@@ -23,7 +23,7 @@ All caps remain strictly bounded in both C# (`QueryMessages`, `QueryEventSink`) 
 | `MaxEventMessages` (`limits.messages.eventCount`) | `1,000` | `1,000` | Decouples streaming `EVENT` batch size from total summary cap so each `EVENT` stays well below `256 KiB`. |
 | `MaxCharacters` (`limits.messages.characters`) | `1,000,000` | `4,000,000` | 4× total text capacity across all stored entries. |
 | `MaxEntryCharacters` (`limits.messages.entryCharacters`) | `1,000,000` | `1,000,000` | Bounds any single `MessageEntry.text` in zod and C#. |
-| `MaxWireBytes` (`limits.messages.bytes`) | — | `4 MiB` (`4,194,304` B) | Tracks estimated MessagePack wire bytes (`UTF-8(text) + UTF-8(targetKey) + 48 B` framing per entry). Guarantees multi-byte Unicode and 20,000 multi-server entries never exceed `~4 MiB` (+ `~1 MiB` worst-case for `20` late errors), leaving `>= 11 MiB` inside the `16 MiB` `RESPONSE` frame for `8 MiB` of descriptors, plans, and BigQuery job metadata. |
+| `MaxWireBytes` (`limits.messages.bytes`) | — | `4 MiB` (`4,194,304` B) | Tracks estimated MessagePack wire bytes (`UTF-8(text) + UTF-8(targetKey) + UTF-8(dialect) + 64 B` framing per entry). Guarantees multi-byte Unicode and 20,000 multi-server entries never exceed `~4 MiB` (+ `~1 MiB` worst-case for `20` late errors), leaving `>= 11 MiB` inside the `16 MiB` `RESPONSE` frame for `8 MiB` of descriptors, plans, and BigQuery job metadata. |
 | `MaxLateErrors` / `MaxLateCharacters` | `20` / `16,384` | `20` / `16,384` | Preserved unchanged: after any cap (`MaxMessages`, `MaxCharacters`, or `MaxWireBytes`) is reached, the truncation notice is inserted at the cut point and up to `20` late error entries are still retained. |
 
 ### Streaming `QueryEventSink` Safety

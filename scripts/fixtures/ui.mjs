@@ -604,7 +604,9 @@ export const executingMark = scope => scope.getByRole('img', { name: 'Executing'
 /** A tab's kind icon, drawn before its name and named by the kind: Transact-SQL, XML document, JSON document, Execution plan or Table Designer. */
 export const kindIcon = (tab, kind) => tab.getByRole('img', { name: kind, exact: true })
 export const editorTextbox = page => page.locator('.monaco-editor [role="textbox"]:not([data-messages-editor] *)')
-export const editorText = page => page.locator('.monaco-editor .view-lines:not([data-messages-editor] *)').innerText()
+export const editorViewLines = page => page.locator('.monaco-editor .view-lines:not([data-messages-editor] *)')
+export const editorFindWidget = page => page.locator('.monaco-editor .find-widget:not([data-messages-editor] *)')
+export const editorText = page => editorViewLines(page).innerText()
 /** A real Monaco editor view, excluding detached overflow widget hosts and the read-only Messages Monaco viewer. */
 export const editorSurface = scope => scope.locator('.monaco-editor[role="code"]:not([data-messages-editor] *)')
 export const editorOverflowHosts = scope => scope.locator('.editor-overflow-widgets')

@@ -646,6 +646,10 @@ if (liveGroup is null)
     }
     Check(emittedEvents.Count >= 3 && emittedEvents.All(frame => frame.Length <= Varia.Backend.Protocol.ProtocolLimits.EventBody),
         $"QueryEventSink chunks large message streams into bounded EVENT frames (<= 256 KiB; {emittedEvents.Count} frames, max {emittedEvents.Max(f => f.Length)} B)");
+    var worstCaseEntry = new MessageEntry("Msg 50000, Level 16, State 1, Line 123456\nDivide by zero error.", QueryMessages.Error, 123_456, new string('k', 64), "sqlserver");
+    var encodedWorstCase = Varia.Backend.Protocol.JsonBridge.Encode(worstCaseEntry, json).Length;
+    Check(encodedWorstCase <= QueryMessages.EstimateWireBytes(worstCaseEntry),
+        $"EstimateWireBytes ({QueryMessages.EstimateWireBytes(worstCaseEntry)} B) is a conservative upper bound for encoded multi-server error entries ({encodedWorstCase} B)");
     messages = new QueryMessages();
     messages.Add("(1 row affected)");
     messages.Add("printed", MessageKind.Print);

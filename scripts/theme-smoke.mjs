@@ -1,7 +1,7 @@
 import { electron, expect } from './fixtures/smoke.mjs'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { activeMenuItem, backendReady, dockShell, documentTabs, editorText as editorTextOf, openMenus, paneTab, part, searchBox, statusBar, themeNotice, toolbar, queryBarButton, queryDatabase, queryServer, toolbarButton, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
+import { activeMenuItem, backendReady, dockShell, documentTabs, editorFindWidget, editorText as editorTextOf, editorViewLines, openMenus, paneTab, part, searchBox, statusBar, themeNotice, toolbar, queryBarButton, queryDatabase, queryServer, toolbarButton, expectEditorShown, editorTextbox } from './fixtures/ui.mjs'
 import { glyphConditions, glyphSizes, glyphUse } from '../src/shared/theme/metrics.ts'
 
 await mkdir('artifacts', { recursive: true })
@@ -221,7 +221,7 @@ try {
   await expect(paneTab(page, 'explorer')).toBeVisible()
   expect(await dockTabFocusRing()).toEqual([true, 'rgb(143, 156, 255)'])
   // The editor's context menu is the workbench's: its border and highlighted item use the menu colors.
-  await page.locator('.monaco-editor .view-lines').click({ button: 'right' })
+  await editorViewLines(page).click({ button: 'right' })
   await expect(openMenus(page)).toBeVisible()
   expect(await contextMenuBorder()).toBe('1px solid rgb(58, 64, 77)')
   await page.keyboard.press('ArrowDown')
@@ -232,7 +232,7 @@ try {
   // The find and hover widgets take their shadow from --vscode-shadow-lg, which standalone Monaco leaves undefined too.
   await editorTextbox(page).focus()
   await page.keyboard.press('Control+F')
-  const findWidget = page.locator('.monaco-editor .find-widget')
+  const findWidget = editorFindWidget(page)
   await expect(findWidget).toHaveClass(/\bvisible\b/)
   expect(await findWidget.evaluate(element => getComputedStyle(element).boxShadow)).toBe('rgba(0, 0, 0, 0.52) 0px 0px 12px 0px')
   await page.keyboard.press('Escape')

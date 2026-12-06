@@ -288,6 +288,7 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
 
     const maxLines = state.model.getLineCount()
     for (const span of nextSpans) {
+      if (span.startLine > maxLines) continue
       const existing = widgetsRef.current.get(span.originalIndex)
       if (existing) {
         const lineChanged = existing.span.startLine !== span.startLine || existing.span.line !== span.line || existing.span.dialect !== span.dialect
@@ -318,7 +319,7 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
         }
       }
       widgetsRef.current.set(span.originalIndex, active)
-      if (span.startLine <= maxLines) instance.addContentWidget?.(active.widget)
+      instance.addContentWidget?.(active.widget)
       changed = true
     }
 
@@ -545,6 +546,7 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
         && filtered[state.entryCount - 1]?.entry === state.lastEntry
         && doc.text.length > state.text.length
         && doc.text.charCodeAt(state.text.length) === 10
+        && doc.text.startsWith(state.text)
         && typeof state.model.applyEdits === 'function'
       if (canAppend) {
         const lastLine = state.model.getLineCount()

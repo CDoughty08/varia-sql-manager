@@ -381,7 +381,8 @@ export function outputTarget(element: Element): OutputTarget | undefined {
   const bare = kind === 'grid' && view.hasAttribute('data-result-bare')
   const transposed = kind === 'grid' && view.getAttribute('data-orientation') === 'transposed'
   const inputsOpen = kind === 'grid' && view.getAttribute('data-comparison-inputs') === 'open'
-  const messagesSelected = kind === 'messages' ? messagesEditorOf(view)?.selectedText() : undefined
+  const inMessagesEditor = kind === 'messages' && !!element.closest('[data-messages-editor]')
+  const messagesSelected = inMessagesEditor ? messagesEditorOf(view)?.selectedText() : undefined
   return { kind: 'output', tabId, view: kind as OutputView, ...(kind === 'grid' ? { entry } : {}), selectedText: kind === 'grid' ? '' : (messagesSelected ?? selectedTextIn(view)), element: view,
     ...(column !== undefined ? { column } : {}), ...(row !== undefined ? { row } : {}), ...(result ? { result } : {}), ...(resultKind ? { resultKind } : {}), ...(transposed ? { transposed } : {}), ...(inputsOpen ? { inputsOpen } : {}), ...(partner ? { rowHasPartner: true } : {}), ...(bare ? { bare: true as const } : {}) }
 }
@@ -450,7 +451,7 @@ export class MenuTargetService {
     const output = outputTarget(element)
     if (!output) return undefined
     if (output.view === 'messages' && element.closest(editorChrome)) return null
-    const messagesEditor = output.view === 'messages' ? messagesEditorOf(output.element) : undefined
+    const messagesEditor = output.view === 'messages' && element.closest('[data-messages-editor]') ? messagesEditorOf(output.element) : undefined
     // Keyboard menus open below the grid's active cell, else its first cell.
     const anchor = output.view !== 'messages' ? gridAnchor(output.element) ?? output.element.querySelector('.rg-c.is-act') ?? output.element.querySelector('.rg-c') ?? undefined : undefined
     // Without a clicked column the menu is for the anchor's cell: its column, and its row with whether that row has a

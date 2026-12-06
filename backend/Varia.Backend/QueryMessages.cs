@@ -28,7 +28,7 @@ internal sealed class QueryMessages(Action<MessageEntry>? stored = null)
     /// <summary>Estimated MessagePack wire byte budget across stored entries (limits.messages.bytes in protocol.ts).
     /// Keeps messages + late errors well within the 16 MiB RESPONSE frame alongside up to 8 MiB of result descriptors.</summary>
     public const int MaxWireBytes = 4 * 1024 * 1024;
-    private const int EntryOverheadBytes = 48;
+    private const int EntryOverheadBytes = 64;
     private const int MaxLateCharacters = 16_384;
     private readonly List<MessageEntry> messages = [];
     private int characters, wireBytes, lateErrors;
@@ -39,7 +39,10 @@ internal sealed class QueryMessages(Action<MessageEntry>? stored = null)
 
     /// <summary>Conservative upper-bound MessagePack byte size for one entry, covering map keys, kind, line, dialect and UTF-8 text/targetKey.</summary>
     public static int EstimateWireBytes(MessageEntry entry) =>
-        EntryOverheadBytes + Encoding.UTF8.GetByteCount(entry.Text) + (string.IsNullOrEmpty(entry.TargetKey) ? 0 : Encoding.UTF8.GetByteCount(entry.TargetKey));
+        EntryOverheadBytes
+        + Encoding.UTF8.GetByteCount(entry.Text)
+        + (string.IsNullOrEmpty(entry.TargetKey) ? 0 : Encoding.UTF8.GetByteCount(entry.TargetKey))
+        + (string.IsNullOrEmpty(entry.Dialect) ? 0 : Encoding.UTF8.GetByteCount(entry.Dialect));
 
     /// <summary>A script location only exists for a line in a submitted batch, not inside a stored procedure.</summary>
     public static int? ScriptLine(int startLine, int batchStartLine, int errorLine, string? procedure = null)
@@ -53,7 +56,9 @@ internal sealed class QueryMessages(Action<MessageEntry>? stored = null)
     {
         lock (messages)
         {
-            var overhead = EntryOverheadBytes + (string.IsNullOrEmpty(targetKey) ? 0 : Encoding.UTF8.GetByteCount(targetKey));
+            var overhead = EntryOverheadBytes
+                + (string.IsNullOrEmpty(targetKey) ? 0 : Encoding.UTF8.GetByteCount(targetKey))
+                + (string.IsNullOrEmpty(dialect) ? 0 : Encoding.UTF8.GetByteCount(dialect));
             var noRoom = streamStopped
                 || messages.Count - lateErrors >= MaxMessages
                 || characters >= MaxCharacters
