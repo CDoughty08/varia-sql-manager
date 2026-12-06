@@ -804,4 +804,279 @@ describe('PR 7E — SemanticDiffView & MonacoDiffField UI', () => {
     act(() => { unlockBtn.click() })
     expect(unlockSpy).toHaveBeenCalledWith('proj-sec')
   })
+
+  it('renders Structured Property Diff Table for scalar options, expressions, sensitive redaction pills, and Data Flow column changes without opening Monaco Diff', () => {
+    const sampleDiff: SsisSemanticDiffResultDto = {
+      fileKind: 'dtsx',
+      fileStatus: 'modified',
+      hintsLoaded: false,
+      wasEncrypted: true,
+      locked: false,
+      lockedCode: null,
+      lockedMessage: null,
+      addedCount: 0,
+      modifiedCount: 2,
+      removedCount: 0,
+      relativePath: 'SalesEtl/LoadSales.dtsx',
+      beforeLabel: 'HEAD',
+      afterLabel: 'Working Tree',
+      items: [
+        {
+          id: 'dfcomp:df1:src',
+          category: 'dataFlowComponent',
+          name: 'Load Sales Data / Src Sales',
+          changeKind: 'modified',
+          objectType: 'OLE DB Source',
+          parentId: 'df1',
+          canvasNodeId: 'src',
+          dataFlowTaskId: 'df1',
+          summary: '5 properties changed',
+          properties: [
+            {
+              path: 'Property.CommandTimeout',
+              label: 'Property.CommandTimeout',
+              changeKind: 'modified',
+              beforeValue: '30',
+              afterValue: '120',
+              language: 'plaintext',
+              isSensitive: false,
+              isCodeLike: false
+            },
+            {
+              path: 'DelayValidation',
+              label: 'DelayValidation',
+              changeKind: 'modified',
+              beforeValue: 'False',
+              afterValue: 'True',
+              language: 'plaintext',
+              isSensitive: false,
+              isCodeLike: false
+            },
+            {
+              path: 'Expression.Description',
+              label: 'Expression.Description',
+              changeKind: 'added',
+              // Simulate .NET JsonIgnoreCondition.WhenWritingNull omitting null beforeValue on the wire
+              beforeValue: undefined as unknown as null,
+              afterValue: '"Batch: " + @[User::BatchDate]',
+              language: 'plaintext',
+              isSensitive: false,
+              isCodeLike: false
+            },
+            {
+              path: 'Property.SecretHeader',
+              label: 'Property.SecretHeader',
+              changeKind: 'modified',
+              beforeValue: '[Encrypted value changed]',
+              afterValue: '[Encrypted value changed]',
+              language: 'plaintext',
+              isSensitive: true,
+              isCodeLike: false
+            },
+            {
+              path: 'Output.OLE DB Source Output.Column.CustomerName[101]',
+              label: 'Output.OLE DB Source Output.Column.CustomerName[101]',
+              changeKind: 'modified',
+              beforeValue: 'type=wstr, len=50, lineageId=101',
+              afterValue: 'type=wstr, len=200, lineageId=101',
+              language: 'plaintext',
+              isSensitive: false,
+              isCodeLike: false
+            }
+          ]
+        }
+      ],
+      controlFlowCanvas: null,
+      dataFlowCanvases: [],
+      codeDocument: null
+    }
+
+    const container = mount(createElement(SemanticDiffView, {
+      workspace: { ...emptySsisWorkspace(), kind: 'project', name: 'SalesEtl', trusted: true },
+      initialContext: { isGitRepo: true, trusted: true, gitAvailable: true, ghAvailable: false, refs: [], remotes: [], changedFiles: [] },
+      initialResult: sampleDiff
+    }))
+
+    // Structured table renders all 5 non-code properties at a glance, with NO automatic Monaco Diff
+    const table = container.querySelector('[data-testid="ssis-diff-prop-table"]') as HTMLTableElement
+    expect(table).toBeTruthy()
+    expect(container.querySelector('[data-testid="ssis-monaco-diff-field"]')).toBeNull()
+
+    const rows = [...table.querySelectorAll('[data-testid="ssis-diff-prop-row"]')] as HTMLTableRowElement[]
+    expect(rows).toHaveLength(5)
+    expect(table.textContent).toContain('CommandTimeout')
+    expect(table.textContent).toContain('30')
+    expect(table.textContent).toContain('120')
+    expect(table.textContent).toContain('False')
+    expect(table.textContent).toContain('True')
+    expect(table.querySelector('[data-testid="ssis-diff-fx-badge"]')).toBeTruthy()
+    expect(table.textContent).toContain('(unset)')
+    expect(table.textContent).toContain('[Encrypted value changed]')
+    expect(table.textContent).toContain('len=50')
+    expect(table.textContent).toContain('len=200')
+
+    // Sensitive row shows redacted pills and MUST NOT expose an Inspect in Monaco Diff toggle
+    const secretRow = table.querySelector('[data-prop-path="Property.SecretHeader"]') as HTMLTableRowElement
+    expect(secretRow.querySelectorAll('[data-testid="ssis-diff-redacted-pill"]')).toHaveLength(2)
+    expect(secretRow.querySelector('[data-testid="ssis-diff-inspect-monaco-btn"]')).toBeNull()
+
+    // Clicking a row highlights it without opening Monaco Diff
+    const exprRow = table.querySelector('[data-prop-path="Expression.Description"]') as HTMLTableRowElement
+    act(() => { exprRow.click() })
+    expect(exprRow.getAttribute('aria-selected')).toBe('true')
+    expect(container.querySelector('[data-testid="ssis-monaco-diff-field"]')).toBeNull()
+
+    // Clicking the manual "Inspect in Monaco Diff" toggle opens Monaco Diff for that expression row
+    const inspectBtn = exprRow.querySelector('[data-testid="ssis-diff-inspect-monaco-btn"]') as HTMLButtonElement
+    expect(inspectBtn).toBeTruthy()
+    act(() => { inspectBtn.click() })
+    expect(inspectBtn.getAttribute('aria-pressed')).toBe('true')
+    const monaco = container.querySelector('[data-testid="ssis-monaco-diff-field"]') as HTMLElement
+    expect(monaco).toBeTruthy()
+    expect(monaco.textContent).toContain('Expression.Description')
+    expect(monaco.textContent).toContain('@[User::BatchDate]')
+
+    // Closing via the close button dismisses Monaco Diff cleanly
+    const closeBtn = container.querySelector('[data-testid="ssis-monaco-diff-close-btn"]') as HTMLButtonElement
+    expect(closeBtn).toBeTruthy()
+    act(() => { closeBtn.click() })
+    expect(container.querySelector('[data-testid="ssis-monaco-diff-field"]')).toBeNull()
+    expect(inspectBtn.getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('renders Structured Property Diff Table above Monaco Diff simultaneously for tasks with both scalar options and SQL/GoogleSQL changes, including code tabs', () => {
+    const sampleDiff: SsisSemanticDiffResultDto = {
+      fileKind: 'dtsx',
+      fileStatus: 'modified',
+      hintsLoaded: true,
+      wasEncrypted: false,
+      locked: false,
+      lockedCode: null,
+      lockedMessage: null,
+      addedCount: 0,
+      modifiedCount: 1,
+      removedCount: 0,
+      relativePath: 'Orders/OrdersEtl.dtsx',
+      beforeLabel: 'main',
+      afterLabel: 'PR #418 (feature/bigquery-orders)',
+      items: [
+        {
+          id: 'exec:stage',
+          category: 'executable',
+          name: 'Prepare Staging',
+          changeKind: 'modified',
+          objectType: 'ExecuteSQL',
+          parentId: null,
+          canvasNodeId: '{E1}',
+          dataFlowTaskId: null,
+          summary: '6 properties',
+          properties: [
+            {
+              path: 'SqlTaskData.TimeOut',
+              label: 'SqlTaskData.TimeOut',
+              changeKind: 'modified',
+              beforeValue: '30',
+              afterValue: '120',
+              language: 'plaintext',
+              isSensitive: false,
+              isCodeLike: false
+            },
+            {
+              path: 'SqlTaskData.ResultSetType',
+              label: 'SqlTaskData.ResultSetType',
+              changeKind: 'modified',
+              beforeValue: 'None',
+              afterValue: 'SingleRow',
+              language: 'plaintext',
+              isSensitive: false,
+              isCodeLike: false
+            },
+            {
+              path: 'SqlTaskData.BypassPrepare',
+              label: 'SqlTaskData.BypassPrepare',
+              changeKind: 'modified',
+              beforeValue: 'False',
+              afterValue: 'True',
+              language: 'plaintext',
+              isSensitive: false,
+              isCodeLike: false
+            },
+            {
+              path: 'DelayValidation',
+              label: 'DelayValidation',
+              changeKind: 'modified',
+              beforeValue: 'False',
+              afterValue: 'True',
+              language: 'plaintext',
+              isSensitive: false,
+              isCodeLike: false
+            },
+            {
+              path: 'SqlTaskData.SqlStatementSource',
+              label: 'SqlTaskData.SqlStatementSource',
+              changeKind: 'modified',
+              beforeValue: 'SELECT COUNT(*) FROM staging.Orders;',
+              afterValue: 'TRUNCATE TABLE staging.Orders;\nSELECT COUNT(*) AS ReadyRows FROM staging.Orders;',
+              language: 'sql',
+              isSensitive: false,
+              isCodeLike: true
+            },
+            {
+              path: 'BigQueryTaskData.CustomQuery',
+              label: 'BigQueryTaskData.CustomQuery',
+              changeKind: 'modified',
+              beforeValue: 'SELECT id FROM `analytics-prod.sales.orders`',
+              afterValue: 'SELECT SAFE_CAST(id AS INT64), region FROM `analytics-prod.sales.orders`',
+              language: 'googlesql',
+              isSensitive: false,
+              isCodeLike: true
+            }
+          ]
+        }
+      ],
+      controlFlowCanvas: null,
+      dataFlowCanvases: [],
+      codeDocument: null
+    }
+
+    const container = mount(createElement(SemanticDiffView, {
+      workspace: { ...emptySsisWorkspace(), kind: 'project', name: 'Orders', trusted: true },
+      initialContext: { isGitRepo: true, trusted: true, gitAvailable: true, ghAvailable: true, refs: [], remotes: [], changedFiles: [] },
+      initialResult: sampleDiff
+    }))
+
+    // Both compact Structured Property Diff Table (4 scalar options) AND Monaco Diff (SQL) render simultaneously!
+    const tableCard = container.querySelector('[data-testid="ssis-diff-prop-table-card"]') as HTMLElement
+    expect(tableCard).toBeTruthy()
+    expect(tableCard.className).toContain('is-compact')
+    expect(tableCard.querySelectorAll('[data-testid="ssis-diff-prop-row"]')).toHaveLength(4)
+
+    const codeSurface = container.querySelector('[data-testid="ssis-diff-code-surface"]') as HTMLElement
+    expect(codeSurface).toBeTruthy()
+    const codeTabs = [...codeSurface.querySelectorAll('[role="tab"]')] as HTMLButtonElement[]
+    expect(codeTabs).toHaveLength(2)
+    expect(codeTabs[0]!.getAttribute('aria-selected')).toBe('true')
+    expect(codeTabs[0]!.textContent).toContain('SqlStatementSource')
+    expect(codeTabs[1]!.textContent).toContain('CustomQuery')
+
+    const fallback = codeSurface.querySelector('[data-testid="ssis-monaco-diff-fallback"]') as HTMLElement
+    expect(fallback.getAttribute('data-language')).toBe('sql')
+
+    // Switch code property tab pill to GoogleSQL
+    act(() => { codeTabs[1]!.click() })
+    expect(codeTabs[1]!.getAttribute('aria-selected')).toBe('true')
+    expect(fallback.getAttribute('data-language')).toBe('googlesql')
+    expect(fallback.textContent).toContain('SAFE_CAST')
+
+    // Manually inspect a scalar option row in Monaco Diff, then click back to a code tab
+    const timeoutRow = tableCard.querySelector('[data-prop-path="SqlTaskData.TimeOut"]') as HTMLTableRowElement
+    const inspectBtn = timeoutRow.querySelector('[data-testid="ssis-diff-inspect-monaco-btn"]') as HTMLButtonElement
+    act(() => { inspectBtn.click() })
+    expect(codeSurface.textContent).toContain('SqlTaskData.TimeOut')
+    expect(fallback.getAttribute('data-language')).toBe('plaintext')
+
+    act(() => { codeTabs[0]!.click() })
+    expect(fallback.getAttribute('data-language')).toBe('sql')
+    expect(inspectBtn.getAttribute('aria-pressed')).toBe('false')
+  })
 })

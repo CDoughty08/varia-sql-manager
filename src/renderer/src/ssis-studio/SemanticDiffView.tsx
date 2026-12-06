@@ -371,6 +371,125 @@ function categoryLabel(cat: string): string {
   }
 }
 
+const CODE_DIFF_LINE_THRESHOLD = 120
+
+/** Classifies whether a property automatically opens in the dedicated Monaco Diff surface. */
+export function isCodeOrMultilineProperty(prop: SsisSemanticDiffPropertyDto): boolean {
+  if (prop.isSensitive) return false
+  if (prop.isCodeLike || prop.language !== 'plaintext') return true
+  const before = prop.beforeValue ?? ''
+  const after = prop.afterValue ?? ''
+  return before.includes('\n') || after.includes('\n') || before.length > CODE_DIFF_LINE_THRESHOLD || after.length > CODE_DIFF_LINE_THRESHOLD
+}
+
+function isExpressionProperty(prop: SsisSemanticDiffPropertyDto): boolean {
+  return prop.path.startsWith('Expression.')
+    || prop.path === 'Expression'
+    || prop.path.endsWith('.Expression')
+    || prop.path.endsWith('.FriendlyExpression')
+}
+
+function splitPropertyLabel(label: string): { readonly prefix: string; readonly leaf: string } {
+  const idx = label.lastIndexOf('.')
+  if (idx <= 0 || idx === label.length - 1) return { prefix: '', leaf: label }
+  return { prefix: label.slice(0, idx + 1), leaf: label.slice(idx + 1) }
+}
+
+function parseBooleanToken(value: string): 'true' | 'false' | null {
+  const lower = value.trim().toLowerCase()
+  if (lower === 'true') return 'true'
+  if (lower === 'false') return 'false'
+  return null
+}
+
+interface MetadataPair {
+  readonly key: string
+  readonly val: string
+  readonly raw: string
+}
+
+function parseMetadataPairs(value: string): readonly MetadataPair[] | null {
+  if (!value.includes('=')) return null
+  const segments = value.split(', ')
+  if (segments.length < 2) return null
+  const pairs: MetadataPair[] = []
+  for (const seg of segments) {
+    const eq = seg.indexOf('=')
+    if (eq <= 0 || eq === seg.length - 1) return null
+    const key = seg.slice(0, eq).trim()
+    const val = seg.slice(eq + 1).trim()
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(key) || !val) return null
+    pairs.push({ key, val, raw: `${key}=${val}` })
+  }
+  return pairs
+}
+
+function isEnumOrScalarToken(value: string): boolean {
+  return value.length <= 36 && !/\s/.test(value)
+}
+
+function shortLanguageLabel(lang: SsisDiffLanguage): string {
+  switch (lang) {
+    case 'googlesql': return 'GoogleSQL'
+    case 'sql': return 'T-SQL'
+    case 'csharp': return 'C#'
+    case 'powershell': return 'PowerShell'
+    case 'json': return 'JSON'
+    case 'xml': return 'XML'
+    default: return 'Text'
+  }
+}
+
+function PropertyDiffValueCell({ prop, side }: { readonly prop: SsisSemanticDiffPropertyDto; readonly side: 'before' | 'after' }) {
+  const value = side === 'before' ? prop.beforeValue : prop.afterValue
+  const other = side === 'before' ? prop.afterValue : prop.beforeValue
+  const tone = side === 'before' ? 'is-removed' : 'is-added'
+
+  if (prop.isSensitive) {
+    if (value == null || value === '') {
+      return <span className="ssis-diff-val-unset">(unset)</span>
+    }
+    return <span className="ssis-diff-val-redacted" data-testid="ssis-diff-redacted-pill" title="Sensitive value redacted">
+      <Icon name="lock" />
+      <span>{value}</span>
+    </span>
+  }
+
+  if (value == null || value === '') {
+    return <span className="ssis-diff-val-unset">(unset)</span>
+  }
+
+  const boolVal = parseBooleanToken(value)
+  if (boolVal) {
+    return <span className={`ssis-diff-val-bool is-${boolVal} ${tone}`} title={value}>
+      <Icon name={boolVal === 'true' ? 'check' : 'circle-slash'} />
+      <span>{value}</span>
+    </span>
+  }
+
+  const pairs = parseMetadataPairs(value)
+  if (pairs) {
+    const otherPairs = other ? parseMetadataPairs(other) : null
+    const otherMap = otherPairs ? new Map(otherPairs.map(p => [p.key, p.val])) : null
+    return <span className="ssis-diff-meta-group" title={value}>
+      {pairs.map(pair => {
+        const changed = !otherMap || otherMap.get(pair.key) !== pair.val
+        return <span key={pair.key} className={`ssis-diff-meta-chip${changed ? ` ${tone}` : ''}`}>{pair.raw}</span>
+      })}
+    </span>
+  }
+
+  if (isExpressionProperty(prop)) {
+    return <code className={`ssis-diff-val-expr ${tone}`} title={value}>{value}</code>
+  }
+
+  if (isEnumOrScalarToken(value)) {
+    return <span className={`ssis-diff-val-pill is-badge ${tone}`} title={value}>{value}</span>
+  }
+
+  return <span className={`ssis-diff-val-pill is-text ${tone}`} title={value}>{value}</span>
+}
+
 export default function SemanticDiffView({
   workspace,
   initialTarget,
@@ -420,7 +539,9 @@ export default function SemanticDiffView({
   // Detail inspector state
   const [changeFilter, setChangeFilter] = useState<'all' | 'added' | 'modified' | 'removed'>('all')
   const [selectedItemId, setSelectedItemId] = useState<string | null>(initialResult?.items[0]?.id ?? null)
-  const [selectedPropPath, setSelectedPropPath] = useState<string | null>(initialResult?.items[0]?.properties[0]?.path ?? null)
+  const [selectedScalarPath, setSelectedScalarPath] = useState<string | null>(null)
+  const [activeCodePropPath, setActiveCodePropPath] = useState<string | null>(null)
+  const [manualMonacoPropPath, setManualMonacoPropPath] = useState<string | null>(null)
   const [canvasSurface, setCanvasSurface] = useState<'controlFlow' | string>('controlFlow')
   const [langOverrides, setLangOverrides] = useState<Readonly<Record<string, SsisDiffLanguage>>>({})
 
@@ -551,7 +672,9 @@ export default function SemanticDiffView({
       setCanvasSurface('controlFlow')
       const firstItem = res.items[0]
       setSelectedItemId(firstItem?.id ?? null)
-      setSelectedPropPath(firstItem?.properties[0]?.path ?? null)
+      setSelectedScalarPath(null)
+      setActiveCodePropPath(null)
+      setManualMonacoPropPath(null)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Semantic diff failed.')
     } finally {
@@ -585,7 +708,9 @@ export default function SemanticDiffView({
           setDiffResult(res)
           setCanvasSurface('controlFlow')
           setSelectedItemId(res.items[0]?.id ?? null)
-          setSelectedPropPath(res.items[0]?.properties[0]?.path ?? null)
+          setSelectedScalarPath(null)
+          setActiveCodePropPath(null)
+          setManualMonacoPropPath(null)
         }).catch(err => {
           setError(err instanceof Error ? err.message : 'Semantic diff failed.')
         }).finally(() => setDiffLoading(false))
@@ -699,7 +824,9 @@ export default function SemanticDiffView({
       setDiffResult(res)
       setCanvasSurface('controlFlow')
       setSelectedItemId(res.items[0]?.id ?? null)
-      setSelectedPropPath(res.items[0]?.properties[0]?.path ?? null)
+      setSelectedScalarPath(null)
+      setActiveCodePropPath(null)
+      setManualMonacoPropPath(null)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Local file diff failed.')
     } finally {
@@ -718,13 +845,29 @@ export default function SemanticDiffView({
     [filteredItems, selectedItemId]
   )
 
-  const selectedProp = useMemo<SsisSemanticDiffPropertyDto | null>(() => {
-    if (!selectedItem || selectedItem.properties.length === 0) return null
-    return selectedItem.properties.find(p => p.path === selectedPropPath)
-      ?? selectedItem.properties.find(p => p.isCodeLike)
-      ?? selectedItem.properties[0]
-      ?? null
-  }, [selectedItem, selectedPropPath])
+  const scalarProps = useMemo<readonly SsisSemanticDiffPropertyDto[]>(
+    () => (selectedItem?.properties ?? []).filter(p => !isCodeOrMultilineProperty(p)),
+    [selectedItem]
+  )
+
+  const codeProps = useMemo<readonly SsisSemanticDiffPropertyDto[]>(
+    () => (selectedItem?.properties ?? []).filter(isCodeOrMultilineProperty),
+    [selectedItem]
+  )
+
+  const manualMonacoProp = useMemo<SsisSemanticDiffPropertyDto | null>(
+    () => (manualMonacoPropPath
+      ? scalarProps.find(p => p.path === manualMonacoPropPath && !p.isSensitive) ?? null
+      : null),
+    [manualMonacoPropPath, scalarProps]
+  )
+
+  const activeCodeProp = useMemo<SsisSemanticDiffPropertyDto | null>(
+    () => codeProps.find(p => p.path === activeCodePropPath) ?? codeProps[0] ?? null,
+    [codeProps, activeCodePropPath]
+  )
+
+  const monacoTargetProp = manualMonacoProp ?? activeCodeProp
 
   const activeDataFlowCanvas = useMemo(
     () => (canvasSurface !== 'controlFlow'
@@ -733,14 +876,25 @@ export default function SemanticDiffView({
     [canvasSurface, diffResult]
   )
 
+  const selectDiffItem = useCallback((item: SsisSemanticDiffItemDto) => {
+    setSelectedItemId(item.id)
+    setSelectedScalarPath(null)
+    setActiveCodePropPath(null)
+    setManualMonacoPropPath(null)
+    if (item.dataFlowTaskId && item.category.startsWith('dataFlow')) {
+      setCanvasSurface(item.dataFlowTaskId)
+    } else if (item.canvasNodeId && !item.category.startsWith('dataFlow')) {
+      setCanvasSurface('controlFlow')
+    }
+  }, [])
+
   const handleCanvasSelectNode = useCallback((nodeId: string) => {
     if (!diffResult) return
     const match = diffResult.items.find(item => item.canvasNodeId === nodeId)
     if (match) {
-      setSelectedItemId(match.id)
-      setSelectedPropPath(match.properties.find(p => p.isCodeLike)?.path ?? match.properties[0]?.path ?? null)
+      selectDiffItem(match)
     }
-  }, [diffResult])
+  }, [diffResult, selectDiffItem])
 
   const refOptions = useMemo(() => {
     const names = new Set<string>(['HEAD'])
@@ -748,7 +902,7 @@ export default function SemanticDiffView({
     return [...names]
   }, [context])
 
-  const propOverrideKey = selectedItem && selectedProp ? `${selectedItem.id}:${selectedProp.path}` : ''
+  const propOverrideKey = selectedItem && monacoTargetProp ? `${selectedItem.id}:${monacoTargetProp.path}` : ''
 
   return <div className="ssis-diff-view" data-testid="ssis-semantic-diff-view" aria-label="Semantic SSIS Git Diff">
     <div className="ssis-sdiff-header">
@@ -1095,15 +1249,7 @@ export default function SemanticDiffView({
                         role="treeitem"
                         aria-selected={active}
                         className={`ssis-diff-item-row is-${item.changeKind}${active ? ' is-selected' : ''}`}
-                        onClick={() => {
-                          setSelectedItemId(item.id)
-                          setSelectedPropPath(item.properties.find(p => p.isCodeLike)?.path ?? item.properties[0]?.path ?? null)
-                          if (item.dataFlowTaskId && item.category.startsWith('dataFlow')) {
-                            setCanvasSurface(item.dataFlowTaskId)
-                          } else if (item.canvasNodeId && !item.category.startsWith('dataFlow')) {
-                            setCanvasSurface('controlFlow')
-                          }
-                        }}
+                        onClick={() => selectDiffItem(item)}
                       >
                         <span className={`ssis-diff-change-badge is-${item.changeKind}`}>
                           {item.changeKind === 'added' ? '+' : item.changeKind === 'removed' ? '-' : '~'}
@@ -1129,50 +1275,136 @@ export default function SemanticDiffView({
                       {selectedItem.changeKind}
                     </span>
                     {selectedItem.objectType && <span className="ssis-pill neutral">{selectedItem.objectType}</span>}
+                    <span className="ssis-diff-detail-counts">
+                      {scalarProps.length > 0 && <span className="ssis-pill neutral">{scalarProps.length} {scalarProps.length === 1 ? 'property' : 'properties'}</span>}
+                      {codeProps.length > 0 && <span className="ssis-pill info">{codeProps.length} {codeProps.length === 1 ? 'code diff' : 'code diffs'}</span>}
+                    </span>
                   </div>
 
-                  {selectedItem.properties.length > 0 && <div className="ssis-diff-prop-list">
-                    {selectedItem.properties.map(prop => {
-                      const active = selectedProp?.path === prop.path
-                      return <button
-                        key={prop.path}
-                        type="button"
-                        className={`ssis-diff-prop-row${active ? ' is-selected' : ''}`}
-                        onClick={() => setSelectedPropPath(prop.path)}
-                      >
-                        <span className="ssis-diff-prop-path">
-                          {prop.isSensitive && <Icon name="lock" />}
-                          <span>{prop.label}</span>
-                        </span>
-                        <span className="ssis-diff-prop-lang">{prop.language}</span>
-                        <span className={`ssis-diff-prop-kind is-${prop.changeKind}`}>{prop.changeKind}</span>
-                      </button>
-                    })}
+                  {selectedItem.properties.length === 0 && <div className="ssis-diff-empty-list">No property-level differences for this item.</div>}
+
+                  {scalarProps.length > 0 && <div className={`ssis-diff-prop-table-card${monacoTargetProp ? ' is-compact' : ''}`} data-testid="ssis-diff-prop-table-card">
+                    <div className="ssis-diff-section-bar">
+                      <span className="ssis-diff-section-title">
+                        <Icon name="table" />
+                        <span>Structured Property Changes</span>
+                      </span>
+                      <span className="ssis-diff-section-hint">Click a row to highlight · Use Monaco Diff toggle for character diffing</span>
+                    </div>
+                    <div className="ssis-diff-prop-table-scroll">
+                      <table className="ssis-diff-prop-table" data-testid="ssis-diff-prop-table" aria-label={`Property changes for ${selectedItem.name}`}>
+                        <thead>
+                          <tr>
+                            <th className="col-prop">Property</th>
+                            <th className="col-before">Before</th>
+                            <th className="col-after">After</th>
+                            <th className="col-status">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {scalarProps.map(prop => {
+                            const { prefix, leaf } = splitPropertyLabel(prop.label)
+                            const isExpr = isExpressionProperty(prop)
+                            const isRowSelected = selectedScalarPath === prop.path
+                            const isInspecting = manualMonacoProp?.path === prop.path
+                            return <tr
+                              key={prop.path}
+                              data-testid="ssis-diff-prop-row"
+                              data-prop-path={prop.path}
+                              aria-selected={isRowSelected}
+                              className={`ssis-diff-prop-tr is-${prop.changeKind}${isRowSelected ? ' is-selected' : ''}${isInspecting ? ' is-inspecting' : ''}`}
+                              onClick={() => setSelectedScalarPath(prop.path)}
+                            >
+                              <td className="col-prop" title={prop.label}>
+                                <span className="ssis-diff-prop-name-cell">
+                                  {prop.isSensitive && <Icon name="lock" />}
+                                  {isExpr && <span className="ssis-diff-fx-badge" data-testid="ssis-diff-fx-badge" title="SSIS Property Expression" aria-label="Expression"><Icon name="ssis-expression" /></span>}
+                                  <span className="ssis-diff-prop-label">
+                                    {prefix && <span className="ssis-diff-prop-prefix">{prefix}</span>}
+                                    <span className="ssis-diff-prop-leaf">{leaf}</span>
+                                  </span>
+                                </span>
+                              </td>
+                              <td className="col-before">
+                                <PropertyDiffValueCell prop={prop} side="before" />
+                              </td>
+                              <td className="col-after">
+                                <PropertyDiffValueCell prop={prop} side="after" />
+                              </td>
+                              <td className="col-status">
+                                <div className="ssis-diff-status-cell">
+                                  <span className={`ssis-diff-status-pill is-${prop.changeKind}`}>{prop.changeKind}</span>
+                                  {!prop.isSensitive && <button
+                                    type="button"
+                                    className={`ssis-diff-inspect-btn${isInspecting ? ' is-active' : ''}`}
+                                    data-testid="ssis-diff-inspect-monaco-btn"
+                                    aria-label={`Inspect ${prop.label} in Monaco Diff`}
+                                    aria-pressed={isInspecting}
+                                    title={isInspecting ? 'Hide Monaco Diff for this property' : 'Inspect in Monaco Diff'}
+                                    onClick={event => {
+                                      event.stopPropagation()
+                                      setSelectedScalarPath(prop.path)
+                                      setManualMonacoPropPath(prev => (prev === prop.path ? null : prop.path))
+                                    }}
+                                  >
+                                    <Icon name="git-compare" />
+                                  </button>}
+                                </div>
+                              </td>
+                            </tr>
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>}
 
-                  {selectedProp && (selectedProp.isSensitive ? <div className="ssis-diff-redacted-box" data-testid="ssis-diff-redacted-box">
-                    <Icon name="lock" />
-                    <div>
-                      <strong>{selectedProp.label}</strong>
-                      <p>{selectedProp.afterValue ?? selectedProp.beforeValue ?? '[Encrypted value changed]'}</p>
-                    </div>
-                  </div> : <MonacoDiffField
-                    title={`${selectedItem.name} · ${selectedProp.label}`}
-                    beforeLabel={diffResult.beforeLabel}
-                    afterLabel={diffResult.afterLabel}
-                    original={selectedProp.beforeValue ?? ''}
-                    modified={selectedProp.afterValue ?? ''}
-                    detectedLanguage={selectedProp.language}
-                    languageOverride={langOverrides[propOverrideKey]}
-                    onLanguageOverrideChange={next => setLangOverrides(prev => {
-                      const copy = { ...prev }
-                      if (next) copy[propOverrideKey] = next
-                      else delete copy[propOverrideKey]
-                      return copy
-                    })}
-                    height={250}
-                    ariaLabel={`Diff for ${selectedProp.label}`}
-                  />)}
+                  {monacoTargetProp && <div className="ssis-diff-code-surface" data-testid="ssis-diff-code-surface">
+                    {(codeProps.length > 1 || (manualMonacoProp && codeProps.length > 0)) && <div className="ssis-diff-code-tabs" role="tablist" aria-label="Code property diffs">
+                      {codeProps.map(prop => {
+                        const { leaf } = splitPropertyLabel(prop.label)
+                        const isActive = !manualMonacoProp && activeCodeProp?.path === prop.path
+                        return <button
+                          key={prop.path}
+                          type="button"
+                          role="tab"
+                          aria-selected={isActive}
+                          className={`ssis-diff-code-tab${isActive ? ' is-active' : ''}`}
+                          onClick={() => {
+                            setManualMonacoPropPath(null)
+                            setActiveCodePropPath(prop.path)
+                          }}
+                        >
+                          <Icon name="code" />
+                          <span>{leaf}</span>
+                          <span className="ssis-diff-code-tab-lang">{shortLanguageLabel(prop.language)}</span>
+                        </button>
+                      })}
+                      {manualMonacoProp && <span className="ssis-diff-code-tab is-active is-manual">
+                        <Icon name="git-compare" />
+                        <span>{splitPropertyLabel(manualMonacoProp.label).leaf}</span>
+                        <span className="ssis-diff-code-tab-lang">Property</span>
+                      </span>}
+                    </div>}
+                    <MonacoDiffField
+                      title={`${selectedItem.name} · ${monacoTargetProp.label}`}
+                      beforeLabel={diffResult.beforeLabel}
+                      afterLabel={diffResult.afterLabel}
+                      original={monacoTargetProp.beforeValue ?? ''}
+                      modified={monacoTargetProp.afterValue ?? ''}
+                      detectedLanguage={monacoTargetProp.language}
+                      languageOverride={langOverrides[propOverrideKey]}
+                      onLanguageOverrideChange={next => setLangOverrides(prev => {
+                        const copy = { ...prev }
+                        if (next) copy[propOverrideKey] = next
+                        else delete copy[propOverrideKey]
+                        return copy
+                      })}
+                      height={scalarProps.length > 0 ? 240 : 300}
+                      ariaLabel={`Diff for ${monacoTargetProp.label}`}
+                      onClose={manualMonacoProp ? () => setManualMonacoPropPath(null) : undefined}
+                      closeLabel={manualMonacoProp ? (codeProps.length > 0 ? 'Return to code diff' : 'Close Monaco diff') : undefined}
+                    />
+                  </div>}
                 </>}
               </div>
             </section>

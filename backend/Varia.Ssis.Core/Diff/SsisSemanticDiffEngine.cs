@@ -2095,11 +2095,36 @@ public static class SsisSemanticDiffEngine
         string? value,
         ComponentHintsConfig? hints = null)
     {
-        // 1. Layer 4 declarative hints take highest precedence
-        var fromHints = hints?.ResolveLanguage(componentType, propertyName);
-        if (!string.IsNullOrEmpty(fromHints))
+        // 1. Layer 4 explicit propertyLanguages take highest precedence; defaultLanguage only applies to
+        //    code-like / query / multi-line values so scalar options (e.g., TimeoutSeconds, WriteDisposition,
+        //    UseLegacySql) stay PlainText in the Structured Property Diff Table.
+        string? hintDefaultLang = null;
+        if (hints is { Rules.Count: > 0 } && !string.IsNullOrWhiteSpace(componentType))
         {
-            return fromHints;
+            var trimmedProp = (propertyName ?? string.Empty).Trim();
+            foreach (var rule in hints.Rules)
+            {
+                if (!rule.MatchesComponent(componentType)) continue;
+                if (trimmedProp.Length > 0)
+                {
+                    if (rule.PropertyLanguages.TryGetValue(trimmedProp, out var exactLang))
+                    {
+                        return exactLang;
+                    }
+                    foreach (var pair in rule.PropertyLanguages)
+                    {
+                        if (pair.Key.EndsWith('*') && pair.Key.Length > 1
+                            && trimmedProp.StartsWith(pair.Key[..^1], StringComparison.OrdinalIgnoreCase))
+                        {
+                            return pair.Value;
+                        }
+                    }
+                }
+                if (hintDefaultLang is null && !string.IsNullOrEmpty(rule.DefaultLanguage))
+                {
+                    hintDefaultLang = rule.DefaultLanguage;
+                }
+            }
         }
 
         var compLower = (componentType ?? string.Empty).ToLowerInvariant();
@@ -2111,14 +2136,19 @@ public static class SsisSemanticDiffEngine
             || compLower.Contains("odbc", StringComparison.Ordinal)
             || compLower.Contains("lookup", StringComparison.Ordinal);
 
-        // 2. Property-name + component-dialect hints
-        if (SqlLikePropertyNames.Contains(propName) || propName.EndsWith("Sql", StringComparison.OrdinalIgnoreCase) || propName.EndsWith("Query", StringComparison.OrdinalIgnoreCase))
+        // 2. Property-name + component-dialect hints (skip boolean/numeric flags like UseLegacySql="False")
+        var isScalarFlagValue = !string.IsNullOrWhiteSpace(value)
+            && (value.Trim().Equals("true", StringComparison.OrdinalIgnoreCase)
+                || value.Trim().Equals("false", StringComparison.OrdinalIgnoreCase)
+                || long.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out _));
+
+        if (!isScalarFlagValue && (SqlLikePropertyNames.Contains(propName) || propName.EndsWith("Sql", StringComparison.OrdinalIgnoreCase) || propName.EndsWith("Query", StringComparison.OrdinalIgnoreCase)))
         {
-            if (isBigQueryComp || LooksLikeGoogleSql(value))
+            if (isBigQueryComp || LooksLikeGoogleSql(value) || hintDefaultLang == SemanticDiffLanguages.GoogleSql)
             {
                 return SemanticDiffLanguages.GoogleSql;
             }
-            return SemanticDiffLanguages.Sql;
+            return hintDefaultLang ?? SemanticDiffLanguages.Sql;
         }
 
         if (JsonLikePropertyNames.Contains(propName) || propName.EndsWith("Json", StringComparison.OrdinalIgnoreCase))
@@ -2167,7 +2197,9 @@ public static class SsisSemanticDiffEngine
 
                 if (LooksLikeSql(trimmed))
                 {
-                    return isBigQueryComp ? SemanticDiffLanguages.GoogleSql : SemanticDiffLanguages.Sql;
+                    return isBigQueryComp || hintDefaultLang == SemanticDiffLanguages.GoogleSql
+                        ? SemanticDiffLanguages.GoogleSql
+                        : SemanticDiffLanguages.Sql;
                 }
 
                 if (LooksLikeCSharp(trimmed))
@@ -2182,9 +2214,23 @@ public static class SsisSemanticDiffEngine
             }
         }
 
-        if (isBigQueryComp && value is { Length: > 24 } && value.Contains(' ', StringComparison.Ordinal))
+        var isScalarMetadataProp = propName.Equals("Description", StringComparison.OrdinalIgnoreCase)
+            || propName.Equals("ObjectName", StringComparison.OrdinalIgnoreCase)
+            || propName.Equals("CreationName", StringComparison.OrdinalIgnoreCase);
+
+        if (!isScalarMetadataProp
+            && value is not null
+            && (value.Contains('\n', StringComparison.Ordinal)
+                || (value.Length > 24 && value.Contains(' ', StringComparison.Ordinal))))
         {
-            return SemanticDiffLanguages.GoogleSql;
+            if (hintDefaultLang is not null)
+            {
+                return hintDefaultLang;
+            }
+            if (isBigQueryComp)
+            {
+                return SemanticDiffLanguages.GoogleSql;
+            }
         }
 
         if (isSqlComp && propName.Equals("Command", StringComparison.OrdinalIgnoreCase))
@@ -2278,7 +2324,7 @@ public static class SsisSemanticDiffEngine
     private static bool IsCodeLike(string language, string value) =>
         language != SemanticDiffLanguages.PlainText
         || value.Contains('\n', StringComparison.Ordinal)
-        || value.Length > 80;
+        || value.Length > 120;
 
     // =========================================================================
     // Sensitivity, Redaction & Helpers
