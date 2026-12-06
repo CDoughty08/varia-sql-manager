@@ -2118,8 +2118,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 @container (max-width: 239px) { .plan-minimap-control { display: none; } }
 @container (max-height: 159px) { .plan-minimap-control { display: none; } }
 .plan-operator-item .icon { display: inline-block; margin-right: 4px; vertical-align: middle; }
-.plan-outline { display: flex; flex: 0 1 220px; flex-direction: column; min-width: 120px; min-height: 0; padding: 8px 0 0; }
-.plan-outline > input { min-width: 0; width: calc(100% - 16px); margin: 0 8px 8px; box-sizing: border-box; font-size: var(--varia-size-xs); }
+.plan-outline { display: flex; flex: 0 1 220px; flex-direction: column; min-width: 120px; min-height: 0; padding: 6px 0 0; }
+.plan-outline > input { min-width: 0; width: calc(100% - 16px); margin: 0 8px 4px; box-sizing: border-box; font-size: var(--varia-size-xs); }
 .plan-warning-filter { display: flex; align-items: center; gap: 4px; padding: 0 8px; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .plan-outline-summary { padding: 8px; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
 .plan-operator-tree { position: relative; flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
