@@ -391,6 +391,25 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
       f.documents.getModel(doc.id)!.applyEdits([{ range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 }, text: '-- edit\n' }])
     })
     expect(host.querySelector<HTMLButtonElement>('button.monaco-message-source-link')!.disabled).toBe(true)
+
+    // Last-line error: Monaco's scrollHeight includes padding.bottom (10px full), so non-wrapped last line stays EXACT while wrapped last line moves BELOW.
+    const lastLineTab = {
+      ...f.results.getSnapshot()[doc.id],
+      messages: [{ text: 'Final line error on line 2', kind: 'error' as const, line: 2 }]
+    }
+    act(() => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench,
+        children: createElement(MessagesView, { tabId: doc.id, tab: lastLineTab })
+      }))
+    })
+    const lastWidget = [...editor.widgets.values()][0]
+    editor.scrollTop = 0
+    editor.scrolledPos = { top: 10, left: 760, height: 19 }
+    editor.scrollHeight = 10 + 19 + 10 // top padding + 1 line + 10px bottom padding (no wrapped line)
+    expect(lastWidget.getPosition()?.preference).toEqual([0])
+    editor.scrollHeight = 10 + 19 + 19 + 10 // top padding + 2 visual lines + 10px bottom padding (wrapped spacer line)
+    expect(lastWidget.getPosition()?.preference).toEqual([2])
   })
 
   it('wires Ctrl+A (output.selectAll), context-menu selectedText, and messagesFocus excluding Find widget', () => {
@@ -877,13 +896,15 @@ describe('Monaco MessagesView lifecycle, decorations, Go to line, selection, and
     expect(multiFacts.find(el => el.textContent === '6/7 succeeded')?.hasAttribute('data-tone')).toBe(false)
     expect(multiFacts.find(el => el.textContent?.includes('processed'))?.hasAttribute('data-tone')).toBe(false)
 
-    // Keyboard resize on the dock splitter exposes full ARIA value attrs, adjusts dock height, and resets on Home.
+    // Keyboard resize on the dock splitter exposes valid ARIA bounds (valuemin <= valuenow <= valuemax), adjusts dock height, and resets on Home.
     const splitter = dock.querySelector<HTMLElement>('.messages-job-dock-splitter')!
     expect(splitter.getAttribute('role')).toBe('separator')
     expect(splitter.getAttribute('aria-controls')).toBe(dock.querySelector('.messages-job-dock-body')?.id)
-    expect(splitter.hasAttribute('aria-valuenow')).toBe(true)
-    expect(splitter.hasAttribute('aria-valuemin')).toBe(true)
-    expect(splitter.hasAttribute('aria-valuemax')).toBe(true)
+    const ariaMin = Number(splitter.getAttribute('aria-valuemin'))
+    const ariaNow = Number(splitter.getAttribute('aria-valuenow'))
+    const ariaMax = Number(splitter.getAttribute('aria-valuemax'))
+    expect(ariaMin).toBeLessThanOrEqual(ariaNow)
+    expect(ariaNow).toBeLessThanOrEqual(ariaMax)
     const layoutsBeforeResize = fake.editors[0].layoutCalls
     act(() => { splitter.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })) })
     expect(dock.style.height).not.toBe('')

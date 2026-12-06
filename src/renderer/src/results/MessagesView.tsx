@@ -26,6 +26,8 @@ const rightOverviewRulerLane = 4 // monaco.editor.OverviewRulerLane.Right
 const minEditorHeightPx = 96
 const minDockHeightPx = 110
 const compactChildDockThreshold = 5
+const fullPaddingBottomPx = 10
+const compactPaddingBottomPx = 6
 
 /** Fallback DOM message row used only when full Monaco is unavailable (SSR and minimal unit-test doubles). */
 const Message = memo(function Message({ entry, tabId, queryId, index, targetLabel, canReveal, commands, gestures }: {
@@ -276,7 +278,8 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
     const dock = dockRef.current
     if (!dock) return
     const { minHeight, maxHeight } = dockRange()
-    const now = Math.round(dock.getBoundingClientRect().height)
+    const rawNow = Math.round(dock.getBoundingClientRect().height)
+    const now = rawNow > 0 ? Math.max(minHeight, Math.min(maxHeight, rawNow)) : minHeight
     setDockAria(current => current.now === now && current.min === minHeight && current.max === maxHeight
       ? current
       : { now, min: minHeight, max: maxHeight })
@@ -438,7 +441,8 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
                 hasWrappedLineBelow = posBottom + 1 < instance.getTopForLineNumber(lineNumber + 1)
               } else {
                 const scrollHeight = instance.getScrollHeight?.()
-                hasWrappedLineBelow = scrollHeight === undefined || posBottom + 1 < scrollHeight
+                const bottomPadding = latestRef.current.firstError ? compactPaddingBottomPx : fullPaddingBottomPx
+                hasWrappedLineBelow = scrollHeight === undefined || posBottom + 1 < scrollHeight - bottomPadding
               }
             }
             if (overflowsRight && hasWrappedLineBelow) {
@@ -536,7 +540,7 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
         quickSuggestions: false,
         parameterHints: { enabled: false },
         codeLens: false,
-        padding: { top: compact ? 4 : 10, bottom: compact ? 6 : 10 },
+        padding: { top: compact ? 4 : 10, bottom: compact ? compactPaddingBottomPx : fullPaddingBottomPx },
         scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10, alwaysConsumeMouseWheel: false }
       })
     }
@@ -619,7 +623,7 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
 
   // Sync padding when toggling compact strip vs full pane.
   useEffect(() => {
-    editorRef.current?.instance.updateOptions({ padding: { top: firstError ? 4 : 10, bottom: firstError ? 6 : 10 } })
+    editorRef.current?.instance.updateOptions({ padding: { top: firstError ? 4 : 10, bottom: firstError ? compactPaddingBottomPx : fullPaddingBottomPx } })
   }, [firstError])
 
   // Re-layout content widgets once React portals mount the button DOM inside each widget container.
