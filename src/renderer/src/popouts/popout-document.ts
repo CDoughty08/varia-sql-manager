@@ -64,7 +64,7 @@ export function preparePopoutDocument(child: Window, main: Document, title: stri
     }
     linkListeners.clear()
     pendingLinks.clear()
-    if (!child.closed && doc.documentElement.style.visibility === 'hidden') doc.documentElement.style.visibility = ''
+    if (!child.closed && doc.documentElement.style.opacity === '0') doc.documentElement.style.opacity = ''
   }
   const onLinkSettled = (link: HTMLLinkElement) => {
     pendingLinks.delete(link)
@@ -113,7 +113,8 @@ export function preparePopoutDocument(child: Window, main: Document, title: stri
       }
       if (pendingLinks.size > 0 && !disposed) {
         holdingReveal = true
-        doc.documentElement.style.visibility = 'hidden'
+        // Use opacity: 0 rather than visibility: hidden so controls inside OS dialogs remain focusable on initial mount.
+        doc.documentElement.style.opacity = '0'
         revealTimer = setTimeout(reveal, popoutStylesFallbackMs)
       }
     }
@@ -122,7 +123,7 @@ export function preparePopoutDocument(child: Window, main: Document, title: stri
     const from = main.documentElement, to = doc.documentElement
     for (const attribute of [...to.attributes]) if (!ownAttributes.has(attribute.name) && !from.hasAttribute(attribute.name)) to.removeAttribute(attribute.name)
     for (const attribute of [...from.attributes]) if (!ownAttributes.has(attribute.name) && to.getAttribute(attribute.name) !== attribute.value) to.setAttribute(attribute.name, attribute.value)
-    if (holdingReveal && !disposed) to.style.visibility = 'hidden'
+    if (holdingReveal && !disposed) to.style.opacity = '0'
   }
   syncRoot()
   syncStyles(true)

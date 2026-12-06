@@ -929,7 +929,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .shell-failure-actions [role="status"] { color: var(--varia-descriptionForeground); font-size: var(--varia-size-sm); }
 .shell-failure-details { margin: 0; padding: 12px; max-height: 50vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font: var(--varia-size-sm)/1.5 var(--varia-font-mono); background: var(--varia-panel-background); color: var(--varia-foreground); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); }
 .shell-failure-details:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 2px; }
-/* Peek (PeekCard): a non-modal card beside Object Explorer, above the workbench and toasts, below docking guides. */
+/* Peek (PeekCard): a non-modal card beside Object Explorer, above the workbench, below toasts. */
 .peek-card { position: fixed; z-index: 13000; display: flex; flex-direction: column; min-width: 0; overflow: hidden; background: var(--varia-editorWidget-background); color: var(--varia-editorWidget-foreground); border: 1px solid var(--varia-editorWidget-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font: var(--varia-size-sm)/var(--varia-line-sm) var(--varia-font-ui); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
 .peek-card:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
 .peek-head { display: flex; flex-shrink: 0; align-items: center; gap: var(--varia-space-2); height: var(--varia-bar); padding: 0 var(--varia-space-1) 0 var(--varia-space-3); border-bottom: 1px solid var(--varia-editorWidget-border); }
@@ -3889,11 +3889,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   /* The switch keeps its own colours here, so its focus ring would keep the theme's; it takes the system's. */
   .switch:focus-visible { outline-color: CanvasText; }
 }
-/* Toasts: bottom right, above the status bar and editor overflow widgets, under interactive popovers, docking guides, quick input, dialogs and menus. */
+/* Toasts: bottom right, above the status bar, editor overflow widgets, and popovers (e.g. pinned Memory), under docking guides, quick input, dialogs and menus. */
 /* Fixed, so its hidden live regions never sit in the page flow below the status bar and make it scroll. Being fixed
    makes it a stacking context, so the layer itself carries the z-index: on the stack it would rank only inside the layer,
    under the dock and the grid. */
-.toast-layer { position: fixed; right: 0; bottom: 0; z-index: 12500; }
+.toast-layer { position: fixed; right: 0; bottom: 0; z-index: 14000; }
 .toast-stack { position: fixed; right: var(--varia-space-3); bottom: calc(var(--varia-status) + var(--varia-space-3)); display: flex; flex-direction: column; align-items: flex-end; gap: var(--varia-space-2); width: min(380px, calc(100vw - 2 * var(--varia-space-3))); pointer-events: none; }
 .toast { display: flex; align-items: flex-start; gap: var(--varia-space-2); width: 100%; padding: var(--varia-space-2) var(--varia-space-2) var(--varia-space-2) var(--varia-space-3); pointer-events: auto; background: var(--varia-notifications-background); color: var(--varia-notifications-foreground); border: 1px solid var(--varia-notifications-border); border-radius: var(--varia-radius-lg); box-shadow: var(--varia-shadow-popover) var(--varia-widget-shadow); font-size: var(--varia-size-sm); line-height: var(--varia-line-sm); animation: varia-appear var(--varia-motion-base) var(--varia-motion-ease); }
 .toast:focus-visible { outline: 2px solid var(--varia-focusBorder); outline-offset: 2px; }

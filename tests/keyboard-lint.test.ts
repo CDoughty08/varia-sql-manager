@@ -40,19 +40,20 @@ describe('keyboard lint', () => {
     const zOf = (selector: string) => layers.find(([name]) => name === selector)?.[1]
     expect(layers.filter(([, value]) => value >= 30000)).toEqual([['.menu-layer', 30000]])
     expect(layers.length).toBeGreaterThan(3)
-    // M17: Monaco overflow widgets stay below toasts, interactive popovers, and docking guides; toasts never obscure bottom-right popovers.
+    // M17: Monaco overflow widgets stay below interactive popovers, toasts (which intentionally sit above pinned status
+    // popovers like Memory per updates-smoke.mjs), docking guides, quick input, modals, and menus.
     const overflow = zOf('.editor-overflow-widgets.monaco-editor')!
     const toasts = zOf('.toast-layer')!
     const guides = zOf('.docking-guides')!
     const quickInput = zOf('.quick-input')!
     const modal = zOf('.modal-backdrop')!
     const menu = zOf('.menu-layer')!
-    expect(overflow).toBeLessThan(toasts)
     for (const popover of ['.memory-details', '.intellisense-popover', '.multi-target-popover', '.column-filter', '.peek-card', '.bigquery-session-popover']) {
       const z = zOf(popover)!
-      expect(z, popover).toBeGreaterThan(toasts)
-      expect(z, popover).toBeLessThan(guides)
+      expect(overflow, popover).toBeLessThan(z)
+      expect(z, popover).toBeLessThan(toasts)
     }
+    expect(toasts).toBeLessThan(guides)
     expect(guides).toBeLessThan(quickInput)
     expect(quickInput).toBeLessThan(modal)
     expect(modal).toBeLessThan(menu)
