@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { act, createElement } from 'react'
@@ -175,7 +175,7 @@ describe('PR 5A zod schemas & deploy-handlers main orchestration', () => {
   })
 
   it('refuses UNC and non-.ispac files in registerPickedIspacFile and uses opaque handles on IPC', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'varia-pr5a-pick-'))
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'varia-pr5a-pick-')))
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
     const ispacFile = join(dir, 'Sample.ispac')
     writeFileSync(ispacFile, Buffer.from('PK\x05\x06' + '\0'.repeat(18)))
@@ -437,7 +437,7 @@ describe('DeployModal, ImportSsisdbModal & ssis.deploy LongRun', () => {
   })
 
   it('reuses matching built .ispac artifact on deployProject without double-building, and rebuilds on mismatch or missing file', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'varia-pr5a-reuse-'))
+    const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'varia-pr5a-reuse-')))
     const ispacPath = join(dir, 'RetailDW.ispac')
     writeFileSync(ispacPath, 'PK\x03\x04dummy', 'utf8')
     try {

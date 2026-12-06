@@ -51,7 +51,7 @@ import {
   type SsisStudioScriptMainMethods
 } from '../../shared/ssis-studio/scripts.ts'
 import type { ScriptLangSupervisor } from '../ssis-lang-host'
-import { resolveContainedPath, SsisPathViolationError, type SsisWorkspaceRegistry } from '../ssis-workspace-registry'
+import { canonicalizeWorkspaceRoot, nativeRealpath, resolveContainedPath, SsisPathViolationError, type SsisWorkspaceRegistry } from '../ssis-workspace-registry'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { ScriptBuildRunner } from './script-build-runner'
 
@@ -262,8 +262,10 @@ export class SsisScriptEditorHost {
       throw new SsisPathViolationError('Selected SSIS project handle is no longer registered.')
     }
 
-    const canonicalRoot = handle.canonicalRoot
-    const projectDir = handle.kind === 'project' ? dirname(handle.canonicalPath) : canonicalRoot
+    const canonicalRoot = await canonicalizeWorkspaceRoot(handle.canonicalRoot)
+    const projectDir = handle.kind === 'project'
+      ? await canonicalizeWorkspaceRoot(dirname(handle.canonicalPath))
+      : canonicalRoot
     let resolvedInputPath = await resolveContainedPath(canonicalRoot, input.sourcePath)
     let inputStat = await stat(resolvedInputPath).catch(() => null)
     if (!inputStat && projectDir !== canonicalRoot) {
@@ -691,8 +693,10 @@ export class SsisScriptEditorHost {
       }
     }
 
-    const stagingRoot = await mkdtemp(join(tmpdir(), 'varia-ssis-stage-'))
+    const rawStagingRoot = await mkdtemp(join(tmpdir(), 'varia-ssis-stage-'))
+    let stagingRoot = rawStagingRoot
     try {
+      stagingRoot = await nativeRealpath(rawStagingRoot)
       const staged = await this.deps.backend.request('ssisStudio.scripts.stageTierA', {
         rootPath: session.canonicalRoot,
         stagingRoot,
@@ -884,8 +888,10 @@ export class SsisScriptEditorHost {
       }
     }
 
-    const stagingRoot = await mkdtemp(join(tmpdir(), 'varia-ssis-stage-tierb-'))
+    const rawStagingRoot = await mkdtemp(join(tmpdir(), 'varia-ssis-stage-tierb-'))
+    let stagingRoot = rawStagingRoot
     try {
+      stagingRoot = await nativeRealpath(rawStagingRoot)
       const deliveryMode = input.proxyDeliveryMode ?? session.proxyDeliveryMode
       const runtimeDeployment = input.runtimeDeployment ?? session.runtimeDeployment
       const staged = await this.deps.backend.request('ssisStudio.scripts.stageTierB', {

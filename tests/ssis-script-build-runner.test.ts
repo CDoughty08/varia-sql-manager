@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -18,7 +18,7 @@ import { ssisScriptBuildLimits } from '../src/shared/ssis-studio/scripts'
 const tempDirs: string[] = []
 
 function makeTempStage(): { workspaceRoot: string; stagingDir: string; projectFilePath: string; nuGetConfigPath: string } {
-  const root = mkdtempSync(join(tmpdir(), 'varia-script-runner-'))
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'varia-script-runner-')))
   tempDirs.push(root)
   const stagingDir = join(root, 'stage')
   const workspaceRoot = join(root, 'workspace')

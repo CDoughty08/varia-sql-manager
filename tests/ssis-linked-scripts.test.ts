@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { act, createElement } from 'react'
@@ -38,7 +38,7 @@ afterEach(() => {
 })
 
 function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)))
   tempDirs.push(dir)
   return dir
 }
@@ -119,6 +119,140 @@ describe('PR 6A composite script build memoization & source tree hashing', () =>
     // Oversized source file (> 2 MiB) MUST fail closed before buffering into memory.
     writeFileSync(join(sharedDir, 'HugeFile.cs'), 'a'.repeat(2 * 1024 * 1024 + 64))
     await expect(hashScriptSourceTree(root, 'shared-scripts/AuditLogger')).rejects.toThrow(/hashing limit|budget/i)
+  })
+
+  it('canonicalizes symlinked or junction-aliased workspace roots without false parent-traversal violations', async () => {
+    const parent = makeTempDir('varia-pr6a-alias-')
+    const realRoot = join(parent, 'real-workspace')
+    const aliasRoot = join(parent, 'alias-workspace')
+    const projDir = join(realRoot, 'RetailDW')
+    const sharedDir = join(realRoot, 'shared-scripts', 'AuditLogger')
+    mkdirSync(projDir, { recursive: true })
+    mkdirSync(sharedDir, { recursive: true })
+    writeFileSync(join(projDir, 'RetailDW.dtproj'), '<Project />')
+    writeFileSync(join(projDir, 'LoadOrders.dtsx'), '<Executable />')
+    writeFileSync(join(sharedDir, 'AuditLogger.cs'), 'public class AuditLogger { public int V => 1; }\n')
+    writeFileSync(join(sharedDir, 'varia.script.json'), JSON.stringify({
+      schemaVersion: 1,
+      kind: 'scriptTask',
+      isShared: true,
+      tier: 'tierA'
+    }) + '\n')
+
+    symlinkSync(realRoot, aliasRoot, process.platform === 'win32' ? 'junction' : 'dir')
+
+    const canonicalHashes = await hashScriptSourceTree(realRoot, 'shared-scripts/AuditLogger')
+    const aliasedHashes = await hashScriptSourceTree(aliasRoot, 'shared-scripts/AuditLogger')
+    expect(aliasedHashes).toEqual(canonicalHashes)
+
+    const fakeRunner = {
+      runTierABuild: vi.fn(async (req: { stagingDir: string }) => {
+        const binDir = join(req.stagingDir, 'bin', 'Release', 'net472')
+        mkdirSync(binDir, { recursive: true })
+        const dllPath = join(binDir, 'ST_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.dll')
+        writeFileSync(dllPath, Buffer.from('MZ-alias'))
+        return {
+          ok: true,
+          assemblyPath: dllPath,
+          assemblyName: 'ST_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.dll',
+          diagnostics: [],
+          warnings: [],
+          elapsedMs: 5
+        }
+      })
+    } as unknown as ScriptBuildRunner
+
+    const fakeSession = {
+      resolveConnectionProject: vi.fn(() => ({
+        solutionSessionId: 'sess-alias',
+        projectId: 'proj-alias',
+        projectName: 'RetailDW',
+        projectKey: '22222222-2222-2222-2222-222222222222',
+        canonicalRoot: aliasRoot,
+        canonicalPath: join(aliasRoot, 'RetailDW', 'RetailDW.dtproj'),
+        targetServerVersion: 'SQLServer2022',
+        isStandalone: false,
+        packages: [{ id: 'pkg-1', name: 'LoadOrders.dtsx', relativePath: 'LoadOrders.dtsx' }]
+      })),
+      invokeBackend: vi.fn(async (method: string, params: Record<string, unknown>) => {
+        if (method === 'ssisStudio.scripts.inspect') {
+          return {
+            scripts: [{
+              kind: 'scriptTask',
+              targetId: '{TASK-ALIAS}',
+              displayName: 'Audit Alias',
+              vstaProjectName: 'ST_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+              language: 'CSharp',
+              externalized: true,
+              hasBinary: false,
+              isLinked: true,
+              sourcePath: 'shared-scripts/AuditLogger',
+              tier: 'tierA',
+              bindingHash: 'bind-alias',
+              readOnlyVariables: [],
+              readWriteVariables: [],
+              sharedLibraries: []
+            }]
+          }
+        }
+        if (method === 'ssisStudio.scripts.stageTierA') {
+          const stageDir = join(String(params.stagingRoot), 'ST_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
+          mkdirSync(stageDir, { recursive: true })
+          const csproj = join(stageDir, 'ST_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.csproj')
+          const nuget = join(stageDir, 'NuGet.config')
+          writeFileSync(csproj, '<Project />')
+          writeFileSync(nuget, '<configuration />')
+          return {
+            stagingDir: stageDir,
+            projectFilePath: csproj,
+            nuGetConfigPath: nuget,
+            outputDir: join(stageDir, 'bin', 'Release', 'net472'),
+            vstaProjectName: 'ST_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            targetBand: '16.0',
+            warnings: []
+          }
+        }
+        if (method === 'ssisStudio.scripts.finalizeTierA') {
+          return {
+            assemblyPath: join(String(params.outputDir), 'ST_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.dll'),
+            assemblyName: 'ST_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.dll',
+            sizeBytes: 64,
+            warnings: []
+          }
+        }
+        if (method === 'ssisStudio.buildIspac') {
+          return {
+            mode: 'ispac',
+            projectName: 'RetailDW',
+            ispacPath: join(projDir, 'bin', 'Development', 'RetailDW.ispac'),
+            stagedBinDirectory: join(projDir, 'bin', 'Development'),
+            sizeBytes: 1024,
+            sha256Hex: 'b'.repeat(64),
+            protectionLevel: 'DontSaveSensitive',
+            targetServerVersion: 'SQLServer2022',
+            packageNames: ['LoadOrders.dtsx'],
+            connectionManagerNames: [],
+            projectParameterCount: 0,
+            injectedScriptCount: 1,
+            tierBScripts: [],
+            hasProxyPathParameter: false,
+            warnings: []
+          }
+        }
+        throw new Error(`Unexpected method: ${method}`)
+      })
+    } as unknown as SsisStudioSessionService
+
+    const coord = new SsisDeployCoordinator({
+      session: fakeSession,
+      trust: { isTrusted: vi.fn().mockResolvedValue(true) },
+      buildRunner: fakeRunner,
+      providerOfConnection: () => 'sqlserver'
+    })
+
+    const built = await coord.buildIspac({ projectId: 'proj-alias' })
+    expect(built.injectedScriptCount).toBe(1)
+    expect(fakeRunner.runTierABuild).toHaveBeenCalledTimes(1)
   })
 })
 

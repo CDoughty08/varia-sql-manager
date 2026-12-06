@@ -26,7 +26,7 @@ import {
   ssisScriptUpdateBindingsSchema
 } from '../../shared/ssis-studio/scripts.ts'
 import type { SsisRecentView, SsisWorkspaceSnapshot } from '../../shared/ssis-studio/contracts.ts'
-import { resolveContainedPath, type ExternalProjectAuthorizationRequest } from '../ssis-workspace-registry'
+import { canonicalizeWorkspaceRoot, resolveContainedPath, type ExternalProjectAuthorizationRequest } from '../ssis-workspace-registry'
 import type { ScriptBuildRunner } from './script-build-runner'
 import type { SsisStudioSessionService } from './session'
 import type { ProviderId } from '../../shared/providers'
@@ -274,10 +274,11 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
     if (!pkgNode) {
       throw new Error('Selected SSIS package handle was not found in this project.')
     }
-    const projectDir = dirname(ctx.canonicalPath)
-    const relFromRoot = relative(ctx.canonicalRoot, join(projectDir, pkgNode.relativePath)).replace(/\\/g, '/')
-    const resolvedPkg = await resolveContainedPath(ctx.canonicalRoot, relFromRoot)
-    return { rootPath: ctx.canonicalRoot, packagePath: resolvedPkg, targetServerVersion: ctx.targetServerVersion }
+    const canonicalRoot = await canonicalizeWorkspaceRoot(ctx.canonicalRoot)
+    const projectDir = await canonicalizeWorkspaceRoot(dirname(ctx.canonicalPath))
+    const relFromRoot = relative(canonicalRoot, join(projectDir, pkgNode.relativePath)).replace(/\\/g, '/')
+    const resolvedPkg = await resolveContainedPath(canonicalRoot, relFromRoot)
+    return { rootPath: canonicalRoot, packagePath: resolvedPkg, targetServerVersion: ctx.targetServerVersion }
   }
 
   register('varia:ssis-studio-scripts-index-shared', async () => {

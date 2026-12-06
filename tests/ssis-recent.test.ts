@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs'
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,7 +7,7 @@ import { ssisRecentLimits, SsisRecentStore } from '../src/main/ssis-recent'
 
 const dirs: string[] = []
 async function tempDir(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), 'varia-ssis-recent-'))
+  const dir = realpathSync.native(await mkdtemp(join(tmpdir(), 'varia-ssis-recent-')))
   dirs.push(dir)
   return dir
 }
