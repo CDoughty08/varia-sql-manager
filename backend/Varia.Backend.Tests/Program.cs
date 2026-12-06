@@ -345,6 +345,12 @@ if (args is [SsisEngineParityLiveChecks.Argument])
     Console.WriteLine("Passed " + passed + " SSIS engine parity checks.");
     return;
 }
+if (args is [SsisRunnerChecks.Argument])
+{
+    await SsisRunnerChecks.RunAsync(Check);
+    Console.WriteLine("Passed " + passed + " SSIS runner checks.");
+    return;
+}
 if (args is [IndexBuildLimitChecks.Argument])
 {
     await IndexBuildLimitChecks.RunAsync(Check);
@@ -958,6 +964,7 @@ if (liveGroup is null)
         ("SsisEngineControlFlow", () => SsisEngineControlFlowChecks.RunAsync(Check)),
         ("SsisEngineDataFlow", () => SsisEngineDataFlowChecks.RunAsync(Check)),
         ("SsisEngineParity", () => SsisEngineParityLiveChecks.RunOfflineAsync(Check)),
+        ("SsisRunner", () => SsisRunnerChecks.RunAsync(Check)),
         ("Updater", Sync(() => UpdaterChecks.Run(Check))),
         ("Agent", () => AgentChecks.RunAsync(Check)),
         ("AgentActions", () => AgentActionChecks.RunAsync(Check)),

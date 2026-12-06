@@ -134,6 +134,11 @@ export {
   type LocalWindowsHostLike
 } from './local-windows-provider'
 export {
+  LOCAL_CP_REQUIRED_METHODS,
+  LocalCrossPlatformExecutionProvider,
+  type LocalCrossPlatformExecutionProviderOptions
+} from './local-cp-provider'
+export {
   SsisPortabilityService,
   SsisPortabilityUntrustedError,
   registerSsisStudioPortabilityIpc,

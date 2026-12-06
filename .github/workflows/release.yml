@@ -20,6 +20,9 @@ on:
       - backend/Directory.Build.props
       - backend/Directory.Packages.props
       - backend/Varia.Backend/Varia.Backend.csproj
+      - backend/Varia.Ssis.Core/Varia.Ssis.Core.csproj
+      - backend/Varia.Ssis.Engine/Varia.Ssis.Engine.csproj
+      - backend/Varia.Ssis.Runner/**
       - backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj
       - backend/Varia.Ssis.ScriptSdk/**
       - backend/Varia.Ssis.ScriptProxyShim/**
@@ -30,6 +33,7 @@ on:
       - src/main/app-protocol.ts
       - src/main/backend/spawn-spec.ts
       - src/main/ssis-lang-host/spawn-spec.ts
+      - src/main/ssis-runner/spawn-spec.ts
       - src/main/ssis-host/spawn-spec.ts
       - src/main/update-install.ts
       - src/main/update-staging.ts

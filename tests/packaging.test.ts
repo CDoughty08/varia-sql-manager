@@ -6,7 +6,7 @@ import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { asarProblems, bareImports, builtScripts, isReadyToRun, readAsar, readyToRunAssemblies } from '../scripts/packaged-contents.mjs'
 // @ts-expect-error The script is plain JavaScript without declarations.
-import { mergeDualApphosts } from '../scripts/package-prepare.mjs'
+import { mergeCoLocatedApphosts, mergeDualApphosts } from '../scripts/package-prepare.mjs'
 
 const { parseDirectoryBuildProps } = createRequire(import.meta.url)('../build/backend-tfm.cjs') as {
   parseDirectoryBuildProps: () => { netTfm: string; netVersion: string; netMajor: number; scriptSdkTfm: string }
@@ -118,6 +118,7 @@ describe('Packaging (issue #163)', () => {
     expect(pack).toContain('node scripts/package-prepare.mjs --rid ${{ inputs.rid }}')
     expect(prepare).toContain('dotnet publish backend/Varia.Backend/Varia.Backend.csproj -c Release -r ${rid} --self-contained true -p:RestoreLockedMode=true -o ${stagingBackendDir}')
     expect(prepare).toContain('dotnet publish backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj -c Release -r ${rid} --self-contained true -p:RestoreLockedMode=true -o ${stagingLangHostDir}')
+    expect(prepare).toContain('dotnet publish backend/Varia.Ssis.Runner/Varia.Ssis.Runner.csproj -c Release -r ${rid} --self-contained true -p:RestoreLockedMode=true -o ${stagingRunnerDir}')
     expect(readyToRunAssemblies).toContain('Varia.Backend.dll')
     // CI's Linux benchmarks publish the same way on every pull request and hand it to the node bench, which fails unless
     // those assemblies are ReadyToRun (tests/bench/backend.bench.ts).
@@ -233,6 +234,77 @@ describe('Packaging (issue #163)', () => {
     await writeFile(join(langHostDir, 'Varia.Ssis.ScriptLangHost.deps.json'), JSON.stringify(makeDeps('1.0.0', '1.0.0.0', 'Varia.Ssis.ScriptLangHost')))
     await writeFile(join(langHostDir, 'coreclr.dll'), 'MISMATCHED-NATIVE-CORECLR')
     expect(() => mergeDualApphosts({ backendDir, langHostDir, outputDir, rid: 'win-x64' })).toThrow(/Dual-apphost file collision[\s\S]*coreclr\.dll/)
+
+    // Restore coreclr.dll and test 3-apphost co-located merge (Varia.Backend + ScriptLangHost + Varia.Ssis.Runner) with pairwise checks.
+    await writeFile(join(langHostDir, 'coreclr.dll'), 'IDENTICAL-NATIVE-CORECLR')
+    const runnerDir = join(directory, 'staging-runner')
+    await mkdir(runnerDir, { recursive: true })
+    await writeFile(join(runnerDir, 'Varia.Ssis.Runner.exe'), 'runner-exe')
+    await writeFile(join(runnerDir, 'Varia.Ssis.Runner.dll'), 'runner-il')
+    await writeFile(join(runnerDir, 'Varia.Ssis.Runner.deps.json'), JSON.stringify(makeDeps('1.0.0', '1.0.0.0', 'Varia.Ssis.Runner')))
+    await writeFile(join(runnerDir, 'Shared.Pkg.dll'), 'SHARED-RUNNER-IL-ONLY')
+    await writeFile(join(runnerDir, 'coreclr.dll'), 'IDENTICAL-NATIVE-CORECLR')
+    await writeFile(join(runnerDir, 'Varia.Ssis.Engine.dll'), 'engine-il')
+
+    const triSummary = mergeCoLocatedApphosts({ backendDir, langHostDir, runnerDir, outputDir, rid: 'win-x64' })
+    expect(triSummary.runnerUniqueFiles).toBe(4)
+    expect(await readFile(join(outputDir, 'Shared.Pkg.dll'), 'utf8')).toBe('SHARED-R2R-BINARY')
+    expect(await readFile(join(outputDir, 'Varia.Ssis.Runner.exe'), 'utf8')).toBe('runner-exe')
+    expect(await readFile(join(outputDir, 'Varia.Ssis.Engine.dll'), 'utf8')).toBe('engine-il')
+
+    // Pairwise conflict between Varia.Ssis.ScriptLangHost and Varia.Ssis.Runner fails loudly.
+    const langOnlyConflictDeps = {
+      runtimeTarget: { name: '.NETCoreApp,Version=v11.0/win-x64' },
+      targets: {
+        '.NETCoreApp,Version=v11.0/win-x64': {
+          'Varia.Ssis.Runner/1.0.0': { runtime: { 'Varia.Ssis.Runner.dll': {} } },
+          'Shared.Pkg/1.0.0': { runtime: { 'lib/net11.0/Shared.Pkg.dll': { assemblyVersion: '1.0.0.0', fileVersion: '1.0.0.0' } } },
+          'Secondary.Pkg/2.0.0': { runtime: { 'lib/net11.0/Secondary.Pkg.dll': { assemblyVersion: '2.0.0.0', fileVersion: '2.0.0.0' } } }
+        }
+      },
+      libraries: {
+        'Varia.Ssis.Runner/1.0.0': { type: 'project' },
+        'Shared.Pkg/1.0.0': { type: 'package' },
+        'Secondary.Pkg/2.0.0': { type: 'package' }
+      }
+    }
+    const langWithSecondary = {
+      runtimeTarget: { name: '.NETCoreApp,Version=v11.0/win-x64' },
+      targets: {
+        '.NETCoreApp,Version=v11.0/win-x64': {
+          'Varia.Ssis.ScriptLangHost/1.0.0': { runtime: { 'Varia.Ssis.ScriptLangHost.dll': {} } },
+          'Shared.Pkg/1.0.0': { runtime: { 'lib/net11.0/Shared.Pkg.dll': { assemblyVersion: '1.0.0.0', fileVersion: '1.0.0.0' } } },
+          'Secondary.Pkg/1.0.0': { runtime: { 'lib/net11.0/Secondary.Pkg.dll': { assemblyVersion: '1.0.0.0', fileVersion: '1.0.0.0' } } }
+        }
+      },
+      libraries: {
+        'Varia.Ssis.ScriptLangHost/1.0.0': { type: 'project' },
+        'Shared.Pkg/1.0.0': { type: 'package' },
+        'Secondary.Pkg/1.0.0': { type: 'package' }
+      }
+    }
+    await writeFile(join(langHostDir, 'Varia.Ssis.ScriptLangHost.deps.json'), JSON.stringify(langWithSecondary))
+    await writeFile(join(runnerDir, 'Varia.Ssis.Runner.deps.json'), JSON.stringify(langOnlyConflictDeps))
+    expect(() => mergeCoLocatedApphosts({ backendDir, langHostDir, runnerDir, outputDir, rid: 'win-x64' })).toThrow(/Co-located apphost \.deps\.json conflict between Varia\.Ssis\.ScriptLangHost and Varia\.Ssis\.Runner[\s\S]*Secondary\.Pkg/)
+  })
+  it('configures Varia.Ssis.Runner as IL-only, zero-Roslyn, locked RID-guarded apphost in Varia.SqlManager.slnx', async () => {
+    const project = await readFile('backend/Varia.Ssis.Runner/Varia.Ssis.Runner.csproj', 'utf8')
+    const mainSlnx = await readFile('Varia.SqlManager.slnx', 'utf8')
+    expect(mainSlnx).toContain('backend/Varia.Ssis.Runner/Varia.Ssis.Runner.csproj')
+    expect(project).toContain('<TargetFramework>$(VariaNetTargetFramework)</TargetFramework>')
+    expect(project).toContain('<PublishReadyToRun>false</PublishReadyToRun>')
+    expect(project).toContain('<RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>')
+    expect(project).toContain(`<EnableRuntimePackDownload Condition="'$(RuntimeIdentifier)' == ''">false</EnableRuntimePackDownload>`)
+    expect(project).toContain(`<EnableAppHostPackDownload Condition="'$(RuntimeIdentifier)' == ''">false</EnableAppHostPackDownload>`)
+    const stripped = project.replace(/<!--[\s\S]*?-->/g, '')
+    expect(stripped).not.toMatch(/Microsoft\.CodeAnalysis/i)
+    expect(stripped).not.toContain('InternalsVisibleTo')
+    const lockText = await readFile('backend/Varia.Ssis.Runner/packages.lock.json', 'utf8')
+    expect(lockText).not.toMatch(/Microsoft\.CodeAnalysis/i)
+    const smoke = await readFile('scripts/packaged-smoke.mjs', 'utf8')
+    expect(smoke).toContain('Varia.Ssis.Runner.dll')
+    const appimage = await readFile('scripts/appimage-check.mjs', 'utf8')
+    expect(appimage).toContain('resources/backend/Varia.Ssis.Runner')
   })
   it('isolates Tier B Varia.Ssis.ScriptSdk (single-source modern .NET, zero NuGet deps) and Varia.Ssis.ScriptProxyShim (net472, zero SSIS refs) and wires offline resources/ssis-sdk packaging', async () => {
     const sdkCsproj = await readFile('backend/Varia.Ssis.ScriptSdk/Varia.Ssis.ScriptSdk.csproj', 'utf8')

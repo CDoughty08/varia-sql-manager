@@ -12,8 +12,17 @@ import { parseArgs } from 'node:util'
 
 export const stagingBackendDir = 'artifacts/staging-backend'
 export const stagingLangHostDir = 'artifacts/staging-langhost'
+export const stagingRunnerDir = 'artifacts/staging-runner'
 export const releaseBackendDir = 'artifacts/release-backend'
 export const remoteHostDir = 'artifacts/remote-host'
+
+/** Sequential step publishing Varia.Ssis.Runner AFTER Varia.Backend completes (both reference Varia.Ssis.Core). */
+export function runnerPublishStep(rid) {
+  return {
+    name: 'Publish self-contained SSIS runner',
+    command: `dotnet publish backend/Varia.Ssis.Runner/Varia.Ssis.Runner.csproj -c Release -r ${rid} --self-contained true -p:RestoreLockedMode=true -o ${stagingRunnerDir}`
+  }
+}
 
 export function packagePrepareSteps({ rid, updater = false, ssisHost = false }) {
   const steps = [
@@ -100,21 +109,21 @@ export function inspectDepsJson(deps, label) {
   return { targetName, libraries, assemblies }
 }
 
-/** Returns deterministic list of version/target conflicts between Varia.Backend.deps.json and Varia.Ssis.ScriptLangHost.deps.json. */
-export function depsCompatibilityProblems(backendDeps, langHostDeps) {
+/** Returns deterministic list of version/target conflicts between two co-located .NET apphost .deps.json objects. */
+export function depsCompatibilityProblems(leftDeps, rightDeps, leftName = 'Varia.Backend', rightName = 'Varia.Ssis.ScriptLangHost') {
   const problems = []
-  const left = inspectDepsJson(backendDeps, 'Varia.Backend.deps.json')
-  const right = inspectDepsJson(langHostDeps, 'Varia.Ssis.ScriptLangHost.deps.json')
+  const left = inspectDepsJson(leftDeps, `${leftName}.deps.json`)
+  const right = inspectDepsJson(rightDeps, `${rightName}.deps.json`)
 
   if (left.targetName !== right.targetName) {
-    problems.push(`runtimeTarget mismatch: Varia.Backend (${left.targetName}) vs Varia.Ssis.ScriptLangHost (${right.targetName})`)
+    problems.push(`runtimeTarget mismatch: ${leftName} (${left.targetName}) vs ${rightName} (${right.targetName})`)
   }
 
   for (const [key, leftLib] of left.libraries) {
     const rightLib = right.libraries.get(key)
     if (!rightLib) continue
     if (leftLib.version !== rightLib.version) {
-      problems.push(`package ${leftLib.name} version conflict: Varia.Backend=${leftLib.version} vs Varia.Ssis.ScriptLangHost=${rightLib.version}`)
+      problems.push(`package ${leftLib.name} version conflict: ${leftName}=${leftLib.version} vs ${rightName}=${rightLib.version}`)
     }
   }
 
@@ -124,8 +133,8 @@ export function depsCompatibilityProblems(backendDeps, langHostDeps) {
     if (leftAsm.libraryVersion !== rightAsm.libraryVersion || leftAsm.assemblyVersion !== rightAsm.assemblyVersion || leftAsm.fileVersion !== rightAsm.fileVersion) {
       problems.push(
         `assembly ${leftAsm.fileName} version conflict: `
-        + `Varia.Backend (${leftAsm.library}/${leftAsm.libraryVersion} asm=${leftAsm.assemblyVersion} file=${leftAsm.fileVersion}) vs `
-        + `Varia.Ssis.ScriptLangHost (${rightAsm.library}/${rightAsm.libraryVersion} asm=${rightAsm.assemblyVersion} file=${rightAsm.fileVersion})`
+        + `${leftName} (${leftAsm.library}/${leftAsm.libraryVersion} asm=${leftAsm.assemblyVersion} file=${leftAsm.fileVersion}) vs `
+        + `${rightName} (${rightAsm.library}/${rightAsm.libraryVersion} asm=${rightAsm.assemblyVersion} file=${rightAsm.fileVersion})`
       )
     }
   }
@@ -134,104 +143,130 @@ export function depsCompatibilityProblems(backendDeps, langHostDeps) {
 }
 
 /**
- * Deterministically merges separately staged Varia.Backend (ReadyToRun) and Varia.Ssis.ScriptLangHost (IL-only)
- * outputs into outputDir. Retains Varia.Backend's ReadyToRun binaries for verified identical-version managed DLL
- * overlaps and hard-fails loudly on any version mismatch or unverified binary hash collision.
+ * Deterministically merges separately staged co-located apphosts (`Varia.Backend` ReadyToRun +
+ * IL-only `Varia.Ssis.ScriptLangHost` + optional IL-only `Varia.Ssis.Runner`) into `outputDir`.
+ * Runs pairwise `.deps.json` compatibility checks across every apphost pair, retains `Varia.Backend`'s
+ * ReadyToRun binaries for verified identical-version managed DLL overlaps, and hard-fails loudly on
+ * any version mismatch or unverified binary hash collision.
  */
-export function mergeDualApphosts({ backendDir, langHostDir, outputDir, rid }) {
+export function mergeCoLocatedApphosts({ backendDir, langHostDir, runnerDir, outputDir, rid }) {
   const exeSuffix = rid?.startsWith('win-') ? '.exe' : ''
-  const backendDepsPath = join(backendDir, 'Varia.Backend.deps.json')
-  const langHostDepsPath = join(langHostDir, 'Varia.Ssis.ScriptLangHost.deps.json')
-  if (!existsSync(backendDepsPath)) throw new Error(`Missing ${backendDepsPath}; publish Varia.Backend first.`)
-  if (!existsSync(langHostDepsPath)) throw new Error(`Missing ${langHostDepsPath}; publish Varia.Ssis.ScriptLangHost first.`)
-  if (rid && !existsSync(join(backendDir, `Varia.Backend${exeSuffix}`))) {
-    throw new Error(`Missing Varia.Backend${exeSuffix} in ${backendDir}.`)
-  }
-  if (rid && !existsSync(join(langHostDir, `Varia.Ssis.ScriptLangHost${exeSuffix}`))) {
-    throw new Error(`Missing Varia.Ssis.ScriptLangHost${exeSuffix} in ${langHostDir}.`)
+  const apphosts = [
+    { name: 'Varia.Backend', dir: backendDir, primary: true },
+    { name: 'Varia.Ssis.ScriptLangHost', dir: langHostDir, primary: false },
+    ...(runnerDir ? [{ name: 'Varia.Ssis.Runner', dir: runnerDir, primary: false }] : [])
+  ]
+
+  for (const host of apphosts) {
+    const depsPath = join(host.dir, `${host.name}.deps.json`)
+    if (!existsSync(depsPath)) throw new Error(`Missing ${depsPath}; publish ${host.name} first.`)
+    if (rid && !existsSync(join(host.dir, `${host.name}${exeSuffix}`))) {
+      throw new Error(`Missing ${host.name}${exeSuffix} in ${host.dir}.`)
+    }
+    host.deps = JSON.parse(readFileSync(depsPath, 'utf8'))
+    host.info = inspectDepsJson(host.deps, `${host.name}.deps.json`)
+    host.files = walkFiles(host.dir)
   }
 
-  const backendDeps = JSON.parse(readFileSync(backendDepsPath, 'utf8'))
-  const langHostDeps = JSON.parse(readFileSync(langHostDepsPath, 'utf8'))
-  const conflicts = depsCompatibilityProblems(backendDeps, langHostDeps)
-  if (conflicts.length > 0) {
-    throw new Error(`Dual-apphost .deps.json conflict between Varia.Backend and Varia.Ssis.ScriptLangHost:\n  - ${conflicts.join('\n  - ')}`)
+  // Pairwise .deps.json compatibility across every pair of co-located apphosts.
+  for (let i = 0; i < apphosts.length; i++) {
+    for (let j = i + 1; j < apphosts.length; j++) {
+      const conflicts = depsCompatibilityProblems(apphosts[i].deps, apphosts[j].deps, apphosts[i].name, apphosts[j].name)
+      if (conflicts.length > 0) {
+        const prefix = apphosts.length === 2 ? 'Dual-apphost' : 'Co-located apphost'
+        throw new Error(`${prefix} .deps.json conflict between ${apphosts[i].name} and ${apphosts[j].name}:\n  - ${conflicts.join('\n  - ')}`)
+      }
+    }
   }
-
-  const backendInfo = inspectDepsJson(backendDeps, 'Varia.Backend.deps.json')
-  const langHostInfo = inspectDepsJson(langHostDeps, 'Varia.Ssis.ScriptLangHost.deps.json')
-
-  const backendFiles = walkFiles(backendDir)
-  const langHostFiles = walkFiles(langHostDir)
-  const backendSet = new Set(backendFiles.map(file => file.toLowerCase()))
-  const backendActualByLower = new Map(backendFiles.map(file => [file.toLowerCase(), file]))
 
   const fileConflicts = []
   const sharedVerifiedFiles = []
-  const langHostUniqueFiles = []
+  // Map of lowercase relative path -> { rel, ownerName, ownerDir, ownerInfo }
+  const mergedByLower = new Map()
+  for (const rel of apphosts[0].files) {
+    mergedByLower.set(rel.toLowerCase(), { rel, ownerName: apphosts[0].name, ownerDir: apphosts[0].dir, ownerInfo: apphosts[0].info })
+  }
 
-  for (const rel of langHostFiles) {
-    const lower = rel.toLowerCase()
-    if (!backendSet.has(lower)) {
-      langHostUniqueFiles.push(rel)
-      continue
+  const secondaryUniqueByHost = new Map()
+  for (const host of apphosts.slice(1)) {
+    const uniqueFiles = []
+    for (const rel of host.files) {
+      const lower = rel.toLowerCase()
+      const existing = mergedByLower.get(lower)
+      if (!existing) {
+        mergedByLower.set(lower, { rel, ownerName: host.name, ownerDir: host.dir, ownerInfo: host.info })
+        uniqueFiles.push(rel)
+        continue
+      }
+
+      const leftFull = join(existing.ownerDir, existing.rel)
+      const rightFull = join(host.dir, rel)
+      const leftHash = sha256File(leftFull)
+      const rightHash = sha256File(rightFull)
+      if (leftHash === rightHash) {
+        sharedVerifiedFiles.push(rel)
+        continue
+      }
+
+      // Managed DLLs compiled ReadyToRun in Varia.Backend and IL-only in ScriptLangHost / Runner have different
+      // file hashes even when identical in version. Allow retaining the primary R2R binary ONLY when BOTH
+      // .deps.json files explicitly verify identical assembly & library versions for that DLL (and its .pdb).
+      const fileName = rel.split('/').at(-1).toLowerCase()
+      const isTopLevelDll = !rel.includes('/') && fileName.endsWith('.dll')
+      const isTopLevelPdb = !rel.includes('/') && fileName.endsWith('.pdb')
+      const dllKey = isTopLevelPdb ? `${fileName.slice(0, -4)}.dll` : fileName
+      if ((isTopLevelDll || isTopLevelPdb) && existing.ownerInfo.assemblies.has(dllKey) && host.info.assemblies.has(dllKey)) {
+        sharedVerifiedFiles.push(rel)
+        continue
+      }
+
+      fileConflicts.push(
+        `overlapping file "${rel}" differs between ${existing.ownerName} and ${host.name} without verified identical-version .deps.json parity `
+        + `(${existing.ownerName} sha256=${leftHash.slice(0, 12)}, ${host.name} sha256=${rightHash.slice(0, 12)})`
+      )
     }
-
-    const backendRel = backendActualByLower.get(lower)
-    const leftFull = join(backendDir, backendRel)
-    const rightFull = join(langHostDir, rel)
-    const leftHash = sha256File(leftFull)
-    const rightHash = sha256File(rightFull)
-    if (leftHash === rightHash) {
-      sharedVerifiedFiles.push(rel)
-      continue
-    }
-
-    // Managed DLLs compiled ReadyToRun in Varia.Backend and IL-only in ScriptLangHost have different file hashes
-    // even when identical in version. Allow retaining Varia.Backend's R2R binary ONLY when BOTH .deps.json files
-    // explicitly verify identical assembly & library versions for that DLL (and its companion .pdb).
-    const fileName = rel.split('/').at(-1).toLowerCase()
-    const isTopLevelDll = !rel.includes('/') && fileName.endsWith('.dll')
-    const isTopLevelPdb = !rel.includes('/') && fileName.endsWith('.pdb')
-    const dllKey = isTopLevelPdb ? `${fileName.slice(0, -4)}.dll` : fileName
-    if ((isTopLevelDll || isTopLevelPdb) && backendInfo.assemblies.has(dllKey) && langHostInfo.assemblies.has(dllKey)) {
-      sharedVerifiedFiles.push(rel)
-      continue
-    }
-
-    fileConflicts.push(
-      `overlapping file "${rel}" differs between staging dirs without verified identical-version .deps.json parity `
-      + `(backend sha256=${leftHash.slice(0, 12)}, langhost sha256=${rightHash.slice(0, 12)})`
-    )
+    secondaryUniqueByHost.set(host.name, uniqueFiles)
   }
 
   if (fileConflicts.length > 0) {
-    throw new Error(`Dual-apphost file collision merging Varia.Backend and Varia.Ssis.ScriptLangHost:\n  - ${fileConflicts.join('\n  - ')}`)
+    const prefix = apphosts.length === 2 ? 'Dual-apphost' : 'Co-located apphost'
+    throw new Error(`${prefix} file collision merging ${apphosts.map(h => h.name).join(', ')}:\n  - ${fileConflicts.join('\n  - ')}`)
   }
 
   rmSync(outputDir, { recursive: true, force: true })
   mkdirSync(outputDir, { recursive: true })
 
-  for (const rel of backendFiles) {
-    const src = join(backendDir, rel)
+  for (const rel of apphosts[0].files) {
+    const src = join(apphosts[0].dir, rel)
     const dst = join(outputDir, rel)
     mkdirSync(dirname(dst), { recursive: true })
     copyFileSync(src, dst)
   }
 
-  for (const rel of langHostUniqueFiles) {
-    const src = join(langHostDir, rel)
-    const dst = join(outputDir, rel)
-    mkdirSync(dirname(dst), { recursive: true })
-    copyFileSync(src, dst)
+  let secondaryTotal = 0
+  for (const host of apphosts.slice(1)) {
+    const uniqueFiles = secondaryUniqueByHost.get(host.name) ?? []
+    secondaryTotal += uniqueFiles.length
+    for (const rel of uniqueFiles) {
+      const src = join(host.dir, rel)
+      const dst = join(outputDir, rel)
+      mkdirSync(dirname(dst), { recursive: true })
+      copyFileSync(src, dst)
+    }
   }
 
   return {
-    backendFiles: backendFiles.length,
-    langHostUniqueFiles: langHostUniqueFiles.length,
+    backendFiles: apphosts[0].files.length,
+    langHostUniqueFiles: (secondaryUniqueByHost.get('Varia.Ssis.ScriptLangHost') ?? []).length,
+    runnerUniqueFiles: (secondaryUniqueByHost.get('Varia.Ssis.Runner') ?? []).length,
     sharedVerifiedFiles: sharedVerifiedFiles.length,
-    totalFiles: backendFiles.length + langHostUniqueFiles.length
+    totalFiles: apphosts[0].files.length + secondaryTotal
   }
+}
+
+/** Backwards-compatible wrapper merging Varia.Backend and Varia.Ssis.ScriptLangHost. */
+export function mergeDualApphosts({ backendDir, langHostDir, outputDir, rid }) {
+  return mergeCoLocatedApphosts({ backendDir, langHostDir, outputDir, rid })
 }
 
 function runStep({ name, command }) {
@@ -264,13 +299,21 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const started = performance.now()
   rmSync(stagingBackendDir, { recursive: true, force: true })
   rmSync(stagingLangHostDir, { recursive: true, force: true })
+  rmSync(stagingRunnerDir, { recursive: true, force: true })
   const results = await Promise.all(packagePrepareSteps({ rid: values.rid, updater: values.updater, ssisHost: values['ssis-host'] }).map(runStep))
   const failed = results.filter(result => result.code !== 0)
   if (failed.length) {
     console.log(`\nPackage prepare failed in ${((performance.now() - started) / 1000).toFixed(1)} s: ` + results.map(r => `${r.name} ${r.seconds} s${r.code ? ' FAILED' : ''}`).join(', '))
     process.exitCode = 1
   } else {
-    if (values['remote-host']) {
+    // Sequenced AFTER Varia.Backend finishes so shared Varia.Ssis.Core obj/bin never races (MSB3021/CS2012).
+    const runnerResult = await runStep(runnerPublishStep(values.rid))
+    results.push(runnerResult)
+    if (runnerResult.code !== 0) {
+      console.log(`\nPackage prepare failed in ${((performance.now() - started) / 1000).toFixed(1)} s: ` + results.map(r => `${r.name} ${r.seconds} s${r.code ? ' FAILED' : ''}`).join(', '))
+      process.exitCode = 1
+    }
+    if (!process.exitCode && values['remote-host']) {
       // Sequenced after --ssis-host so artifacts/ssis-host/Varia.SsisHost.exe is copied into artifacts/remote-host/ssis-host/.
       const remoteResult = await runStep({
         name: 'Build standalone Windows SSIS remote host',
@@ -284,9 +327,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
     if (!process.exitCode) {
       const mergeStarted = performance.now()
-      const summary = mergeDualApphosts({
+      const summary = mergeCoLocatedApphosts({
         backendDir: stagingBackendDir,
         langHostDir: stagingLangHostDir,
+        runnerDir: stagingRunnerDir,
         outputDir: releaseBackendDir,
         rid: values.rid
       })
@@ -294,7 +338,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       console.log(
         `\nPackage prepare passed in ${((performance.now() - started) / 1000).toFixed(1)} s: `
         + results.map(r => `${r.name} ${r.seconds} s`).join(', ')
-        + `, Merge dual apphosts ${mergeSeconds} s (${summary.totalFiles} files: ${summary.backendFiles} backend, ${summary.langHostUniqueFiles} langhost-only, ${summary.sharedVerifiedFiles} shared-verified)`
+        + `, Merge co-located apphosts ${mergeSeconds} s (${summary.totalFiles} files: ${summary.backendFiles} backend, ${summary.langHostUniqueFiles} langhost-only, ${summary.runnerUniqueFiles} runner-only, ${summary.sharedVerifiedFiles} shared-verified)`
       )
     }
   }

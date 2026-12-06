@@ -26,6 +26,8 @@ import type { SsisHostSpawnSpec } from './spawn-spec'
 
 export interface SsisHostSupervisorDeps extends SsisHostConnectionDeps {
   platform?: NodeJS.Platform
+  /** True for cross-platform sidecars (`Varia.Ssis.Runner --rpc`) that run on Windows, macOS, and Linux. */
+  crossPlatform?: boolean
   policy?: Partial<RestartPolicy>
   unresponsiveMs?: number
   power?: PowerMonitorLike
@@ -52,7 +54,7 @@ const bandProbeSchema = z.object({
 
 const probeResultSchema = z.object({
   supported: z.literal(true),
-  arch: z.enum(['x64', 'x86']),
+  arch: z.enum(['x64', 'x86', 'arm64']),
   runtime: z.string().max(256),
   dpapiAvailable: z.boolean(),
   staReady: z.boolean(),
@@ -384,6 +386,7 @@ export class SsisHostSupervisor {
   private readonly spec: SsisHostSpawnSpec | undefined
   private readonly deps: SsisHostSupervisorDeps
   private readonly platform: NodeJS.Platform
+  private readonly crossPlatform: boolean
   private readonly clock: Clock
   private readonly policy: RestartPolicy
   private readonly unresponsiveMs: number
@@ -411,6 +414,7 @@ export class SsisHostSupervisor {
     this.spec = spec
     this.deps = deps
     this.platform = deps.platform ?? process.platform
+    this.crossPlatform = deps.crossPlatform === true
     this.clock = deps.clock ?? systemClock
     this.policy = { ...wire.restart, ...deps.policy }
     this.unresponsiveMs = deps.unresponsiveMs ?? wire.timers.unresponsiveMs
@@ -422,7 +426,7 @@ export class SsisHostSupervisor {
     deps.power?.on('resume', () => { this.suspended = false; this.windowStart = this.clock.now() })
   }
 
-  get supported(): boolean { return this.platform === 'win32' && this.spec !== undefined }
+  get supported(): boolean { return (this.crossPlatform || this.platform === 'win32') && this.spec !== undefined }
   get state(): SsisHostState { return this.snapshot }
   get current(): SsisHostConnection | undefined { return this.connection }
   get currentGeneration(): number { return this.generation }
@@ -664,7 +668,7 @@ export class SsisHostSupervisor {
       if (!this.connection || this.connection.lost || this.connection.generation !== options.generation) {
         throw new SsisHostError('HOST_LOST', ssisHostSentences.staleGeneration)
       }
-      if (options.targetBand !== undefined && this.activeBand !== options.targetBand) {
+      if (!this.crossPlatform && options.targetBand !== undefined && this.activeBand !== options.targetBand) {
         throw new SsisHostError('HOST_LOST', ssisHostSentences.staleGeneration)
       }
     }
@@ -673,9 +677,10 @@ export class SsisHostSupervisor {
       throw this.unavailable()
     }
 
-    // Switching ManagedDTS target band (including undefined -> explicit band) retires the active host cleanly,
+    // Switching ManagedDTS target band (including undefined -> explicit band) retires the active Windows host cleanly,
     // re-checking lifecycle invariants after each await so concurrent stop()/crash/band switches never orphan a process.
-    while (options.targetBand !== undefined && this.connection && !this.connection.lost && this.activeBand !== options.targetBand) {
+    // Cross-platform Varia.Ssis.Runner handles all target bands in-process without restarting.
+    while (!this.crossPlatform && options.targetBand !== undefined && this.connection && !this.connection.lost && this.activeBand !== options.targetBand) {
       await this.retireActive('bandSwitch')
       if (this.closing) throw new SsisHostError('HOST_UNAVAILABLE', ssisHostSentences.closing)
       if (this.state.status === 'failed') throw this.unavailable()

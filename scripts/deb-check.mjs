@@ -16,6 +16,7 @@ const requiredEntries = [
   './opt/Varia SQL Manager/resources/app.asar',
   './opt/Varia SQL Manager/resources/backend/Varia.Backend',
   './opt/Varia SQL Manager/resources/backend/Varia.Ssis.ScriptLangHost',
+  './opt/Varia SQL Manager/resources/backend/Varia.Ssis.Runner',
   './opt/Varia SQL Manager/resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg',
   './opt/Varia SQL Manager/resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll',
   './opt/Varia SQL Manager/resources/icons/256x256.png',

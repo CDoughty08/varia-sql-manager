@@ -65,6 +65,7 @@ describe('NuGet dependency audit', () => {
     expect(nugetProjects).toEqual([
       'backend/Varia.Backend/Varia.Backend.csproj',
       'backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj',
+      'backend/Varia.Ssis.Runner/Varia.Ssis.Runner.csproj',
       'backend/Varia.Updater/Varia.Updater.csproj',
       'backend/Varia.SsisRemoteHost/Varia.SsisRemoteHost.csproj'
     ])
@@ -160,7 +161,8 @@ describe('NuGet dependency audit', () => {
       { cmd: 'list', timeoutMs: 60_000 },
       { cmd: 'list', timeoutMs: 55_000 },
       { cmd: 'list', timeoutMs: 50_000 },
-      { cmd: 'list', timeoutMs: 45_000 }
+      { cmd: 'list', timeoutMs: 45_000 },
+      { cmd: 'list', timeoutMs: 40_000 }
     ])
 
     // When elapsed time exhausts the shared attempt budget mid-attempt, stop immediately as unavailable.

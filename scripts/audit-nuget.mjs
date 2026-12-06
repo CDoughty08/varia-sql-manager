@@ -15,6 +15,7 @@ const outagePattern = /\bNU1301\b|Unable to load the service index|HttpRequestEx
 export const nugetProjects = [
   'backend/Varia.Backend/Varia.Backend.csproj',
   'backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj',
+  'backend/Varia.Ssis.Runner/Varia.Ssis.Runner.csproj',
   'backend/Varia.Updater/Varia.Updater.csproj',
   'backend/Varia.SsisRemoteHost/Varia.SsisRemoteHost.csproj'
 ]
