@@ -182,6 +182,20 @@ public sealed class DtsxPackage
             variable.Iv = null;
             variable.RawEncryptedElement = null;
         }
+        else if (variable.RawEncryptedElement is not null)
+        {
+            if (DtsxDataFlowPipeline.IsSensitiveRootElement(variable.RawEncryptedElement))
+            {
+                variable.RawEncryptedElement = null;
+                variable.Value = string.Empty;
+            }
+            else
+            {
+                var cloned = new XElement(variable.RawEncryptedElement);
+                ConnectionManagerDocument.StripSensitiveFromElement(cloned);
+                variable.RawEncryptedElement = cloned;
+            }
+        }
         DtsxDataFlowPipeline.StripSensitiveList(variable.UnknownElements);
     }
 
@@ -933,7 +947,23 @@ public static class DtsxSerializer
             }
             else if (v.RawEncryptedElement is not null)
             {
-                valueEl.Add(new XElement(v.RawEncryptedElement));
+                var cloned = new XElement(v.RawEncryptedElement);
+                if (stripSensitive)
+                {
+                    if (!DtsxDataFlowPipeline.IsSensitiveRootElement(cloned))
+                    {
+                        ConnectionManagerDocument.StripSensitiveFromElement(cloned);
+                        valueEl.Add(cloned);
+                    }
+                    else
+                    {
+                        valueEl.Value = string.Empty;
+                    }
+                }
+                else
+                {
+                    valueEl.Add(cloned);
+                }
             }
             else
             {

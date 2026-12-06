@@ -1,4 +1,5 @@
 using System.Data;
+using System.Data.Common;
 using System.Data.SqlTypes;
 using System.Diagnostics;
 using System.Globalization;
@@ -68,6 +69,9 @@ internal static partial class SsisEngineParityLiveChecks
 
     [GeneratedRegex(@"Version\s+(\d+\.\d+(?:\.\d+)*)", RegexOptions.IgnoreCase)]
     private static partial Regex DtExecBannerLooseRegex();
+
+    [GeneratedRegex(@"(?i)(Password|Pwd|Access\s*Token|AccountKey|SharedAccessKey|Client\s*Secret|User\s*Secret)\s*=\s*(?:""(?:[^""]|"""")*""|'(?:[^']|'')*'|[^;\r\n""']+)")]
+    private static partial Regex SecretKeyValueRegex();
 
     // -------------------------------------------------------------------------
     // Public Entry Points
@@ -167,9 +171,10 @@ internal static partial class SsisEngineParityLiveChecks
     {
         var exists = fileExists ?? File.Exists;
         var overridePath = explicitOverridePath ?? Environment.GetEnvironmentVariable(DtExecOverrideEnvVar);
-        if (!string.IsNullOrWhiteSpace(overridePath) && exists(overridePath.Trim()))
+        if (!string.IsNullOrWhiteSpace(overridePath))
         {
             var resolved = overridePath.Trim();
+            ValidateDtExecOverridePath(resolved, exists);
             var banner = (bannerProber ?? ProbeDtExecBanner)(resolved);
             return ParseDtExecInfo(resolved, banner);
         }
@@ -257,6 +262,26 @@ internal static partial class SsisEngineParityLiveChecks
         return new DtExecInstallation(path, version, band, arch);
     }
 
+    private static void ValidateDtExecOverridePath(string resolved, Func<string, bool> exists)
+    {
+        if (resolved.StartsWith(@"\\", StringComparison.Ordinal) || resolved.StartsWith("//", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException($"{DtExecOverrideEnvVar} must not point to a UNC or device path: '{resolved}'.");
+        }
+        if (!Path.IsPathFullyQualified(resolved))
+        {
+            throw new InvalidOperationException($"{DtExecOverrideEnvVar} must be a fully qualified path to DTExec.exe: '{resolved}'.");
+        }
+        if (!string.Equals(Path.GetFileName(resolved), "DTExec.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"{DtExecOverrideEnvVar} must point directly to 'DTExec.exe' (got '{Path.GetFileName(resolved)}').");
+        }
+        if (!exists(resolved))
+        {
+            throw new InvalidOperationException($"{DtExecOverrideEnvVar} points to a non-existent DTExec.exe: '{resolved}'.");
+        }
+    }
+
     private static string? ProbeDtExecBanner(string dtExecPath)
     {
         try
@@ -264,17 +289,25 @@ internal static partial class SsisEngineParityLiveChecks
             var psi = new ProcessStartInfo
             {
                 FileName = dtExecPath,
-                Arguments = "/?",
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
+            psi.ArgumentList.Add("/?");
             using var proc = Process.Start(psi);
             if (proc is null) return null;
-            var stdout = proc.StandardOutput.ReadToEnd();
-            var stderr = proc.StandardError.ReadToEnd();
-            proc.WaitForExit(10_000);
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            if (!proc.WaitForExit(10_000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                try { proc.WaitForExit(2_000); } catch { }
+                return null;
+            }
+            Task.WaitAll([stdoutTask, stderrTask], millisecondsTimeout: 5_000);
+            var stdout = stdoutTask.IsCompletedSuccessfully ? stdoutTask.Result : string.Empty;
+            var stderr = stderrTask.IsCompletedSuccessfully ? stderrTask.Result : string.Empty;
             return stdout + "\n" + stderr;
         }
         catch
@@ -330,6 +363,54 @@ internal static partial class SsisEngineParityLiveChecks
 
         var none = DetectDtExec(17, explicitOverridePath: "", fileExists: _ => false, pathEnv: "", bannerProber: _ => null);
         check(none is null, "DTExec auto-detect returns null cleanly when no binary is installed");
+
+        // Fail-closed validation of VARIA_TEST_DTEXEC_PATH overrides (reject .cmd, non-DTExec.exe, UNC, relative, missing)
+        var validOverride = Path.Combine(Path.GetTempPath(), "valid-dtexec-override", "DTExec.exe");
+        var overrideHit = DetectDtExec(
+            17,
+            explicitOverridePath: validOverride,
+            fileExists: p => string.Equals(p, validOverride, StringComparison.OrdinalIgnoreCase),
+            pathEnv: "",
+            bannerProber: _ => "Version 17.0.1000.7 for 64-bit");
+        check(overrideHit is { Band: "17.0", Version: "17.0.1000.7" }
+            && string.Equals(overrideHit.Path, validOverride, StringComparison.OrdinalIgnoreCase),
+            "DTExec override accepts fully qualified local DTExec.exe path");
+
+        static bool RejectsOverride(string badPath, Func<string, bool> exists)
+        {
+            try
+            {
+                DetectDtExec(17, explicitOverridePath: badPath, fileExists: exists, pathEnv: "", bannerProber: _ => throw new Exception("must not invoke prober"));
+                return false;
+            }
+            catch (InvalidOperationException)
+            {
+                return true;
+            }
+        }
+
+        check(RejectsOverride(Path.Combine(Path.GetTempPath(), "evil.cmd"), _ => true),
+            "DTExec override rejects .cmd scripts fail-closed before executing");
+        check(RejectsOverride(Path.Combine(Path.GetTempPath(), "cmd.exe"), _ => true),
+            "DTExec override rejects non-DTExec.exe binaries fail-closed before executing");
+        check(RejectsOverride(@"\\fileserver\share\DTExec.exe", _ => true),
+            "DTExec override rejects UNC paths fail-closed before executing");
+        check(RejectsOverride("DTExec.exe", _ => true),
+            "DTExec override rejects relative paths fail-closed before executing");
+        check(RejectsOverride(Path.Combine(Path.GetTempPath(), "missing-dir", "DTExec.exe"), _ => false),
+            "DTExec override throws instead of silently falling back when missing");
+
+        // OLE DB connection string escaping & secret scrubbing checks
+        const string trickyPw = "s3;cr\"et'p=w";
+        var oleDb = BuildOleDbConnString("sql-host", "ParityDb", "etl_user", trickyPw);
+        var parsedOleDb = new DbConnectionStringBuilder { ConnectionString = oleDb };
+        check(string.Equals(Convert.ToString(parsedOleDb["Password"], CultureInfo.InvariantCulture), trickyPw, StringComparison.Ordinal),
+            "BuildOleDbConnString safely escapes semicolons and quotes via DbConnectionStringBuilder");
+        var scrubbed = ScrubSecrets($"Failed connecting with {oleDb} (raw={trickyPw}; Pwd=other-secret)", trickyPw);
+        check(!scrubbed.Contains(trickyPw, StringComparison.Ordinal)
+            && !scrubbed.Contains("other-secret", StringComparison.Ordinal)
+            && scrubbed.Contains("sql-host", StringComparison.Ordinal),
+            "ScrubSecrets removes literal passwords and Password/Pwd keys from diagnostic logs");
     }
 
     private static void CheckDifferentialComparatorOffline(Action<bool, string> check)
@@ -395,6 +476,7 @@ internal static partial class SsisEngineParityLiveChecks
             var cp1252 = Encoding.GetEncoding(1252);
             var inFile = Path.Combine(tempDir, "in_cp1252.csv");
             var outFile = Path.Combine(tempDir, "out_cp1252.csv");
+            var outEscapedFile = Path.Combine(tempDir, "out_cp1252_escaped.csv");
 
             var inputCsv =
                 "Id,TextVal,Note\r\n" +
@@ -404,23 +486,26 @@ internal static partial class SsisEngineParityLiveChecks
                 "4,\"\",\"\"\r\n";
             await File.WriteAllBytesAsync(inFile, cp1252.GetBytes(inputCsv)).ConfigureAwait(false);
 
-            var ffPkg = BuildFlatFileCp1252ParityPackage(inFile, outFile);
+            var ffPkg = BuildFlatFileCp1252ParityPackage(inFile, outFile, outEscapedFile);
             var ffXml = DtsxSerializer.Write(ffPkg);
             var executor = new SsisEngineExecutor();
             var ffRes = await executor.ExecutePackageXmlAsync(ffXml).ConfigureAwait(false);
-            check(ffRes.Succeeded && File.Exists(outFile),
+            check(ffRes.Succeeded && File.Exists(outFile) && File.Exists(outEscapedFile),
                 $"Offline Flat File CP1252 self-parity package succeeded ({ffRes.Message})");
 
             var outBytes = await File.ReadAllBytesAsync(outFile).ConfigureAwait(false);
             var outText = cp1252.GetString(outBytes);
+            var outEscBytes = await File.ReadAllBytesAsync(outEscapedFile).ConfigureAwait(false);
+            var outEscText = cp1252.GetString(outEscBytes);
             check(outBytes.Contains((byte)0xE9) && outBytes.Contains((byte)0x80) && outBytes.Contains((byte)0x97)
                 && outText.StartsWith("Id,\"TextVal\",\"Note\",\"Tag\"\r\n", StringComparison.Ordinal)
                 && outText.Contains("\"café, latte\"", StringComparison.Ordinal)
                 && outText.Contains("\"price €19.95 — special\"", StringComparison.Ordinal)
-                && outText.Contains("\"quoted \"inner\" text\"", StringComparison.Ordinal),
-                $"Offline Flat File CP1252 round-trip preserved exact Windows-1252 bytes (é=0xE9, €=0x80, —=0x97), unconditional text qualification, EscapeQualifier=false parity, and header row");
+                && outText.Contains("\"quoted \"inner\" text\"", StringComparison.Ordinal)
+                && outEscText.Contains("\"quoted \"\"inner\"\" text\"", StringComparison.Ordinal),
+                $"Offline Flat File CP1252 round-trip preserved exact Windows-1252 bytes (é=0xE9, €=0x80, —=0x97), unconditional text qualification, EscapeQualifier=false/true parity, and header row");
 
-            // Offline Sort (with forced encrypted spill) + Aggregate + Diamond Multicast -> Union All self-parity
+            // Offline Sort (with forced multi-run encrypted spill) + Aggregate + Diamond Multicast -> Union All self-parity
             var spillIn = Path.Combine(tempDir, "spill_in.csv");
             var spillSortedOut = Path.Combine(tempDir, "spill_sorted.csv");
             var spillAggOut = Path.Combine(tempDir, "spill_agg.csv");
@@ -428,26 +513,79 @@ internal static partial class SsisEngineParityLiveChecks
 
             var sb = new StringBuilder("OrderId,Dept,Amount,Tag\r\n");
             string[] depts = ["ENG", "OPS", "SALES", ""];
+            var expectedRows = new List<(int OrderId, string Dept, int? Amount, string Tag)>(160);
             for (var i = 1; i <= 160; i++)
             {
                 var dept = depts[i % depts.Length];
-                var amt = (i % 11 == 0) ? "" : ((i * 17) % 100 + 1).ToString(CultureInfo.InvariantCulture);
+                int? amtVal = (i % 11 == 0) ? null : ((i * 17) % 100 + 1);
+                var amt = amtVal?.ToString(CultureInfo.InvariantCulture) ?? "";
                 var tag = (i % 7 == 0) ? "" : $"T{i % 5}";
+                expectedRows.Add((i, dept, amtVal, tag));
                 sb.Append(i).Append(',').Append(dept).Append(',').Append(amt).Append(',').Append(tag).Append("\r\n");
             }
             await File.WriteAllBytesAsync(spillIn, cp1252.GetBytes(sb.ToString())).ConfigureAwait(false);
 
             var spillPkg = BuildOfflineSpillAndDiamondPackage(spillIn, spillSortedOut, spillAggOut, spillDiamondOut);
+            var spillXml = DtsxSerializer.Write(spillPkg);
+
+            // Prove multi-run encrypted spill is genuinely triggered by capping disk quota to 1024 bytes first.
+            var quotaProbe = await executor.ExecutePackageXmlAsync(
+                spillXml,
+                new SsisExecutionOptions { SpillMemoryBudgetBytes = 4096, SpillDiskQuotaBytes = 1024 }).ConfigureAwait(false);
+            check(!quotaProbe.Succeeded && quotaProbe.Message.Contains("spill disk quota", StringComparison.OrdinalIgnoreCase),
+                $"Offline Sort with DefaultBufferMaxRows=40 and 4 KiB budget genuinely triggered EncryptedSpillStore (msg={quotaProbe.Message})");
+
             var spillRes = await executor.ExecutePackageXmlAsync(
-                DtsxSerializer.Write(spillPkg),
+                spillXml,
                 new SsisExecutionOptions { SpillMemoryBudgetBytes = 4096 }).ConfigureAwait(false);
-            check(spillRes.Succeeded, $"Offline Sort (encrypted spill) + Aggregate + Multicast/UnionAll succeeded ({spillRes.Message})");
+            check(spillRes.Succeeded, $"Offline Sort (multi-run encrypted spill) + Aggregate + Multicast/UnionAll succeeded ({spillRes.Message})");
 
             var sortedLines = (await File.ReadAllLinesAsync(spillSortedOut, cp1252).ConfigureAwait(false)).Skip(1).ToArray();
             var aggLines = (await File.ReadAllLinesAsync(spillAggOut, cp1252).ConfigureAwait(false)).Skip(1).ToArray();
             var diamondLines = (await File.ReadAllLinesAsync(spillDiamondOut, cp1252).ConfigureAwait(false)).Skip(1).ToArray();
-            check(sortedLines.Length == 160 && aggLines.Length == 4 && diamondLines.Length == 320,
-                $"Offline spill/aggregate/diamond row counts match (sorted={sortedLines.Length}, agg={aggLines.Length}, diamond={diamondLines.Length})");
+
+            var expectedSorted = expectedRows
+                .OrderBy(r => r.Dept, StringComparer.Ordinal)
+                .ThenBy(r => r.OrderId)
+                .Select(r => $"{r.OrderId},{r.Dept},{r.Amount?.ToString(CultureInfo.InvariantCulture) ?? ""},{r.Tag}")
+                .ToArray();
+            var sortExact = sortedLines.SequenceEqual(expectedSorted);
+
+            var expectedAgg = expectedRows
+                .GroupBy(r => r.Dept)
+                .ToDictionary(
+                    g => g.Key,
+                    g => (Sum: g.Where(x => x.Amount.HasValue).Sum(x => (long)x.Amount!.Value), Cnt: g.Count()),
+                    StringComparer.Ordinal);
+            var actualAgg = new Dictionary<string, (long Sum, int Cnt)>(StringComparer.Ordinal);
+            foreach (var line in aggLines)
+            {
+                var parts = line.Split(',');
+                if (parts.Length == 3
+                    && long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var sumVal)
+                    && int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var cntVal))
+                {
+                    actualAgg[parts[0]] = (sumVal, cntVal);
+                }
+            }
+            var aggExact = actualAgg.Count == expectedAgg.Count
+                && expectedAgg.All(kv => actualAgg.TryGetValue(kv.Key, out var got) && got == kv.Value);
+
+            var leftIds = new HashSet<int>();
+            var rightIds = new HashSet<int>();
+            foreach (var line in diamondLines)
+            {
+                var parts = line.Split(',');
+                if (parts.Length == 3 && int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var oid))
+                {
+                    if (parts[2] == "L") leftIds.Add(oid);
+                    else if (parts[2] == "R") rightIds.Add(oid);
+                }
+            }
+            var diamondExact = diamondLines.Length == 320 && leftIds.Count == 160 && rightIds.Count == 160;
+
+            check(sortedLines.Length == 160 && sortExact && aggLines.Length == 4 && aggExact && diamondExact,
+                $"Offline spill/aggregate/diamond content exact (sortExact={sortExact}, aggExact={aggExact}, diamondL={leftIds.Count}, diamondR={rightIds.Count})");
         }
         finally
         {
@@ -474,6 +612,7 @@ internal static partial class SsisEngineParityLiveChecks
 
         var masterConnStr = BuildSqlClientConnString(server, "master", user, password);
         var dbCreated = false;
+        var mainSucceeded = false;
         var summaries = new List<ParityCaseSummary>();
 
         try
@@ -533,23 +672,23 @@ internal static partial class SsisEngineParityLiveChecks
 
             // Category 1: Control Flow Parity
             summaries.Add(await RunControlFlowParityCaseAsync(
-                SoftCheck, dtExec, tempRoot, dbSqlClientConnStr, oleDbConnStr).ConfigureAwait(false));
+                SoftCheck, dtExec, tempRoot, dbSqlClientConnStr, oleDbConnStr, password).ConfigureAwait(false));
 
             // Category 2: Data Flow Core & Numeric/Encoding Fidelity
             summaries.Add(await RunDataFlowCoreParityCaseAsync(
-                SoftCheck, dtExec, tempRoot, dbSqlClientConnStr, oleDbConnStr).ConfigureAwait(false));
+                SoftCheck, dtExec, tempRoot, dbSqlClientConnStr, oleDbConnStr, password).ConfigureAwait(false));
 
             // Category 3: Sort (+ Forced Encrypted Spill) + Aggregate + Merge Join + Multicast + Union All
             summaries.Add(await RunSortAggMergeJoinDiamondParityCaseAsync(
-                SoftCheck, dtExec, tempRoot, dbSqlClientConnStr, oleDbConnStr).ConfigureAwait(false));
+                SoftCheck, dtExec, tempRoot, dbSqlClientConnStr, oleDbConnStr, password).ConfigureAwait(false));
 
             // Category 4: Lookup (FullCache ordinal vs NoCache SQL collation) + Error Redirect (RD_RedirectRow)
             summaries.Add(await RunLookupAndErrorRedirectParityCaseAsync(
-                SoftCheck, dtExec, tempRoot, dbSqlClientConnStr, oleDbConnStr).ConfigureAwait(false));
+                SoftCheck, dtExec, tempRoot, dbSqlClientConnStr, oleDbConnStr, password).ConfigureAwait(false));
 
             // Category 5: Flat File Source & Destination (Codepage 1252 Exact Bytes)
             summaries.Add(await RunFlatFileCp1252ParityCaseAsync(
-                SoftCheck, dtExec, tempRoot).ConfigureAwait(false));
+                SoftCheck, dtExec, tempRoot, password).ConfigureAwait(false));
 
             // Print Parity Matrix Summary
             Console.WriteLine();
@@ -569,9 +708,12 @@ internal static partial class SsisEngineParityLiveChecks
             }
             check(passedCases == summaries.Count,
                 $"All {summaries.Count}/{summaries.Count} live differential parity categories matched DTExec exactly (got {passedCases}/{summaries.Count})");
+            mainSucceeded = true;
         }
         finally
         {
+            int? remainingDbs = null;
+            string? dropError = null;
             if (dbCreated)
             {
                 try
@@ -585,17 +727,31 @@ internal static partial class SsisEngineParityLiveChecks
 
                     await using var verifyCmd = masterConn.CreateCommand();
                     verifyCmd.CommandText = $"SELECT COUNT(*) FROM sys.databases WHERE name = N'{tempDb}';";
-                    var remaining = Convert.ToInt32(await verifyCmd.ExecuteScalarAsync().ConfigureAwait(false), CultureInfo.InvariantCulture);
-                    check(remaining == 0, $"Temp parity database '{tempDb}' dropped cleanly with zero leftovers");
+                    remainingDbs = Convert.ToInt32(await verifyCmd.ExecuteScalarAsync().ConfigureAwait(false), CultureInfo.InvariantCulture);
                 }
                 catch (Exception ex)
                 {
-                    Console.Error.WriteLine($"Warning: failed to drop temp parity database '{tempDb}': {ex.Message}");
+                    dropError = ScrubSecrets(ex.Message, password);
+                    Console.Error.WriteLine($"Warning: failed to drop temp parity database '{tempDb}': {dropError}");
                 }
             }
 
             DeleteDirectoryWithRetry(tempRoot);
-            check(!Directory.Exists(tempRoot), $"Temp parity workspace '{tempRoot}' deleted cleanly");
+            var tempDirRemoved = !Directory.Exists(tempRoot);
+            if (!tempDirRemoved)
+            {
+                Console.Error.WriteLine($"Warning: failed to remove temp parity workspace '{tempRoot}'.");
+            }
+
+            if (mainSucceeded)
+            {
+                if (dbCreated)
+                {
+                    check(dropError is null && remainingDbs == 0,
+                        $"Temp parity database '{tempDb}' dropped cleanly with zero leftovers (remaining={remainingDbs?.ToString(CultureInfo.InvariantCulture) ?? "unknown"}, error={dropError ?? "none"})");
+                }
+                check(tempDirRemoved, $"Temp parity workspace '{tempRoot}' deleted cleanly");
+            }
         }
     }
 
@@ -960,26 +1116,47 @@ internal static partial class SsisEngineParityLiveChecks
         return null;
     }
 
-    private static (int ExitCode, string Stdout, string Stderr) RunDtExecFile(string dtExecPath, string dtsxPath)
+    private static async Task<(int ExitCode, string Stdout, string Stderr)> RunDtExecFileAsync(
+        string dtExecPath,
+        string dtsxPath,
+        CancellationToken cancellationToken = default)
     {
         var psi = new ProcessStartInfo
         {
             FileName = dtExecPath,
-            Arguments = $"/FILE \"{dtsxPath}\" /REPORTING E",
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true,
         };
+        psi.ArgumentList.Add("/FILE");
+        psi.ArgumentList.Add(dtsxPath);
+        psi.ArgumentList.Add("/REPORTING");
+        psi.ArgumentList.Add("E");
+
         using var proc = Process.Start(psi) ?? throw new InvalidOperationException($"Failed to start DTExec at '{dtExecPath}'.");
         var stdoutTask = proc.StandardOutput.ReadToEndAsync();
         var stderrTask = proc.StandardError.ReadToEndAsync();
-        if (!proc.WaitForExit(120_000))
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(120));
+        try
+        {
+            await proc.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             try { proc.Kill(entireProcessTree: true); } catch { }
+            try { proc.WaitForExit(2_000); } catch { }
             throw new TimeoutException($"DTExec timed out executing '{dtsxPath}'.");
         }
-        return (proc.ExitCode, stdoutTask.GetAwaiter().GetResult(), stderrTask.GetAwaiter().GetResult());
+
+        // Bounded drain so any lingering child handle cannot hang indefinitely.
+        var allStreams = Task.WhenAll(stdoutTask, stderrTask);
+        await Task.WhenAny(allStreams, Task.Delay(TimeSpan.FromSeconds(5))).ConfigureAwait(false);
+        var stdout = stdoutTask.IsCompletedSuccessfully ? stdoutTask.Result : string.Empty;
+        var stderr = stderrTask.IsCompletedSuccessfully ? stderrTask.Result : string.Empty;
+        return (proc.ExitCode, stdout, stderr);
     }
 
     private static string BuildSqlClientConnString(string server, string database, string? user, string? password)
@@ -1009,11 +1186,24 @@ internal static partial class SsisEngineParityLiveChecks
         // Use MSOLEDBSQL.1 (standard SQL Server OLE DB Driver 18, installed with SQL 2022/2025 SSIS)
         // with Use Encryption for Data=False so both DTExec and Varia.Ssis.Engine's translator
         // connect reliably against local dev & CI Docker servers with self-signed certs.
+        var sb = new DbConnectionStringBuilder
+        {
+            ["Data Source"] = server,
+            ["Initial Catalog"] = database,
+            ["Provider"] = "MSOLEDBSQL.1",
+            ["Auto Translate"] = "False",
+            ["Use Encryption for Data"] = "False",
+        };
         if (string.IsNullOrWhiteSpace(user))
         {
-            return $"Data Source={server};Initial Catalog={database};Provider=MSOLEDBSQL.1;Integrated Security=SSPI;Auto Translate=False;Use Encryption for Data=False;";
+            sb["Integrated Security"] = "SSPI";
         }
-        return $"Data Source={server};Initial Catalog={database};Provider=MSOLEDBSQL.1;User ID={user};Password={password};Auto Translate=False;Use Encryption for Data=False;";
+        else
+        {
+            sb["User ID"] = user;
+            sb["Password"] = password ?? string.Empty;
+        }
+        return sb.ConnectionString;
     }
 
     // -------------------------------------------------------------------------
@@ -1025,36 +1215,50 @@ internal static partial class SsisEngineParityLiveChecks
         DtExecInstallation dtExec,
         string tempRoot,
         string dbConnStr,
-        string oleDbConnStr)
+        string oleDbConnStr,
+        string? password)
     {
         var pkg = BuildControlFlowParityPackage(oleDbConnStr);
         var xml = DtsxSerializer.Write(pkg);
         var dtsxPath = Path.Combine(tempRoot, "01_ControlFlowParity.dtsx");
-        await File.WriteAllTextAsync(dtsxPath, xml, new UTF8Encoding(false)).ConfigureAwait(false);
+        try
+        {
+            await File.WriteAllTextAsync(dtsxPath, xml, new UTF8Encoding(false)).ConfigureAwait(false);
 
-        await TruncateTablesAsync(dbConnStr, "dbo.Parity_CF_Results").ConfigureAwait(false);
-        var (dtExit, dtOut, dtErr) = RunDtExecFile(dtExec.Path, dtsxPath);
-        var dtOk = dtExit == 0;
-        var dtSnap = await SnapshotQueryAsync(dbConnStr, "dbo.Parity_CF_Results",
-            "SELECT Trace, LoopSum, ItemConcat, AdoConcat, SingleRowVal, SqlOutput, SqlReturn, ErrorHandled, PkgErrorHandled FROM dbo.Parity_CF_Results;").ConfigureAwait(false);
+            await TruncateTablesAsync(dbConnStr, "dbo.Parity_CF_Results").ConfigureAwait(false);
+            var (dtExit, dtOut, dtErr) = await RunDtExecFileAsync(dtExec.Path, dtsxPath).ConfigureAwait(false);
+            var dtOk = dtExit == 0;
+            var dtSnap = await SnapshotQueryAsync(dbConnStr, "dbo.Parity_CF_Results",
+                "SELECT Trace, LoopSum, ItemConcat, AdoConcat, SingleRowVal, SqlOutput, SqlReturn, ErrorHandled, PkgErrorHandled FROM dbo.Parity_CF_Results;").ConfigureAwait(false);
 
-        await TruncateTablesAsync(dbConnStr, "dbo.Parity_CF_Results").ConfigureAwait(false);
-        var executor = new SsisEngineExecutor();
-        var engRes = await executor.ExecutePackageXmlAsync(xml).ConfigureAwait(false);
-        var engOk = engRes.Succeeded;
-        var engSnap = await SnapshotQueryAsync(dbConnStr, "dbo.Parity_CF_Results",
-            "SELECT Trace, LoopSum, ItemConcat, AdoConcat, SingleRowVal, SqlOutput, SqlReturn, ErrorHandled, PkgErrorHandled FROM dbo.Parity_CF_Results;").ConfigureAwait(false);
+            await TruncateTablesAsync(dbConnStr, "dbo.Parity_CF_Results").ConfigureAwait(false);
+            var executor = new SsisEngineExecutor();
+            var engRes = await executor.ExecutePackageXmlAsync(xml).ConfigureAwait(false);
+            var engOk = engRes.Succeeded;
+            var engSnap = await SnapshotQueryAsync(dbConnStr, "dbo.Parity_CF_Results",
+                "SELECT Trace, LoopSum, ItemConcat, AdoConcat, SingleRowVal, SqlOutput, SqlReturn, ErrorHandled, PkgErrorHandled FROM dbo.Parity_CF_Results;").ConfigureAwait(false);
 
-        var diff = CompareTables(dtSnap, engSnap);
-        var matched = dtOk && engOk && diff is null && dtSnap.Rows.Count == 1;
-        check(dtOk, $"[Case 1 CF] DTExec succeeded (exit={dtExit}; out={TrimDiag(dtOut)}; err={TrimDiag(dtErr)})");
-        check(engOk, $"[Case 1 CF] Varia.Ssis.Engine succeeded ({engRes.Message})");
-        check(matched, $"[Case 1 CF] Control Flow differential parity exact match (diff={diff ?? "none"}, rows={dtSnap.Rows.Count})");
+            var diff = CompareTables(dtSnap, engSnap);
+            var sentinelsOk = engSnap.Rows.Count == 1
+                && engSnap.Rows[0][1] == "15"
+                && engSnap.Rows[0][5] == "40"
+                && engSnap.Rows[0][6] == "42"
+                && engSnap.Rows[0][7] == "1"
+                && engSnap.Rows[0][8] == "1";
+            var matched = dtOk && engOk && diff is null && sentinelsOk;
+            check(dtOk, $"[Case 1 CF] DTExec succeeded (exit={dtExit}; out={TrimDiag(dtOut, password)}; err={TrimDiag(dtErr, password)})");
+            check(engOk, $"[Case 1 CF] Varia.Ssis.Engine succeeded ({ScrubSecrets(engRes.Message, password)})");
+            check(matched, $"[Case 1 CF] Control Flow differential parity exact match & sentinels verified (diff={diff ?? "none"}, sentinelsOk={sentinelsOk}, rows={dtSnap.Rows.Count})");
 
-        var detail = matched
-            ? $"LoopSum={engSnap.Rows[0][1]}, SqlOut={engSnap.Rows[0][5]}, Ret={engSnap.Rows[0][6]}, OnErr={engSnap.Rows[0][7]}/{engSnap.Rows[0][8]}"
-            : $"dtOk={dtOk}, engOk={engOk}, diff={diff ?? "none"}";
-        return new ParityCaseSummary("1", "Control Flow (DAG/Loops/ExecSQL/OnError)", dtOk, engOk, matched, detail);
+            var detail = matched
+                ? $"LoopSum={engSnap.Rows[0][1]}, SqlOut={engSnap.Rows[0][5]}, Ret={engSnap.Rows[0][6]}, OnErr={engSnap.Rows[0][7]}/{engSnap.Rows[0][8]}"
+                : $"dtOk={dtOk}, engOk={engOk}, sentinelsOk={sentinelsOk}, diff={diff ?? "none"}";
+            return new ParityCaseSummary("1", "Control Flow (DAG/Loops/ExecSQL/OnError)", dtOk, engOk, matched, detail);
+        }
+        finally
+        {
+            DeleteFileBestEffort(dtsxPath);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1066,61 +1270,69 @@ internal static partial class SsisEngineParityLiveChecks
         DtExecInstallation dtExec,
         string tempRoot,
         string dbConnStr,
-        string oleDbConnStr)
+        string oleDbConnStr,
+        string? password)
     {
         var pkg = BuildDataFlowCoreParityPackage(oleDbConnStr);
         var xml = DtsxSerializer.Write(pkg);
         var dtsxPath = Path.Combine(tempRoot, "02_DataFlowCoreParity.dtsx");
-        await File.WriteAllTextAsync(dtsxPath, xml, new UTF8Encoding(false)).ConfigureAwait(false);
-
-        const string queryHigh = """
-            SELECT Id, CalcAmount, Cp1252Slice, CONVERT(varbinary(max), Cp1252Slice) AS Cp1252Bytes,
-                   TsMcs, SecondTok, IdStr, LabelCopy, LabelUpper, AuditPkgName, AuditTaskName
-            FROM dbo.Dst_Core_High ORDER BY Id;
-            """;
-        const string queryOther = """
-            SELECT Id, CalcAmount, Cp1252Slice, CONVERT(varbinary(max), Cp1252Slice) AS Cp1252Bytes,
-                   TsMcs, SecondTok, IdStr, LabelCopy, LabelUpper, AuditPkgName, AuditTaskName
-            FROM dbo.Dst_Core_Other ORDER BY Id;
-            """;
-        const string queryCounts = "SELECT HighCount, OtherCount FROM dbo.Dst_Core_Counts;";
-
-        await TruncateTablesAsync(dbConnStr, "dbo.Dst_Core_High", "dbo.Dst_Core_Other", "dbo.Dst_Core_Counts").ConfigureAwait(false);
-        var (dtExit, dtOut, dtErr) = RunDtExecFile(dtExec.Path, dtsxPath);
-        var dtOk = dtExit == 0;
-        var dtHigh = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Core_High", queryHigh).ConfigureAwait(false);
-        var dtOther = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Core_Other", queryOther).ConfigureAwait(false);
-        var dtCounts = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Core_Counts", queryCounts).ConfigureAwait(false);
-
-        await TruncateTablesAsync(dbConnStr, "dbo.Dst_Core_High", "dbo.Dst_Core_Other", "dbo.Dst_Core_Counts").ConfigureAwait(false);
-        var executor = new SsisEngineExecutor();
-        var engRes = await executor.ExecutePackageXmlAsync(xml).ConfigureAwait(false);
-        var engOk = engRes.Succeeded;
-        var engHigh = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Core_High", queryHigh).ConfigureAwait(false);
-        var engOther = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Core_Other", queryOther).ConfigureAwait(false);
-        var engCounts = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Core_Counts", queryCounts).ConfigureAwait(false);
-
-        var diffs = new[]
+        try
         {
-            CompareTables(dtHigh, engHigh),
-            CompareTables(dtOther, engOther),
-            CompareTables(dtCounts, engCounts),
-        }.Where(d => d is not null).ToList();
+            await File.WriteAllTextAsync(dtsxPath, xml, new UTF8Encoding(false)).ConfigureAwait(false);
 
-        // Also explicitly verify KeepNulls preserved SQL NULL on row 4 (instead of DEFAULT 'DEFAULT_SHOULD_NOT_APPEAR')
-        var row4 = engOther.Rows.FirstOrDefault(r => r[0] == "4");
-        var keepNullsVerified = row4 is not null && row4[7] is null;
-        check(keepNullsVerified, $"[Case 2 DF Core] SqlBulkCopy KeepNulls preserved NULL on column with DEFAULT (row4 LabelCopy={row4?[7] ?? "NULL"})");
+            const string queryHigh = """
+                SELECT Id, CalcAmount, Cp1252Slice, CONVERT(varbinary(max), Cp1252Slice) AS Cp1252Bytes,
+                       TsMcs, SecondTok, IdStr, LabelCopy, LabelUpper, AuditPkgName, AuditTaskName
+                FROM dbo.Dst_Core_High ORDER BY Id;
+                """;
+            const string queryOther = """
+                SELECT Id, CalcAmount, Cp1252Slice, CONVERT(varbinary(max), Cp1252Slice) AS Cp1252Bytes,
+                       TsMcs, SecondTok, IdStr, LabelCopy, LabelUpper, AuditPkgName, AuditTaskName
+                FROM dbo.Dst_Core_Other ORDER BY Id;
+                """;
+            const string queryCounts = "SELECT HighCount, OtherCount FROM dbo.Dst_Core_Counts;";
 
-        var matched = dtOk && engOk && diffs.Count == 0 && keepNullsVerified && dtHigh.Rows.Count == 2 && dtOther.Rows.Count == 3;
-        check(dtOk, $"[Case 2 DF Core] DTExec succeeded (exit={dtExit}; out={TrimDiag(dtOut)}; err={TrimDiag(dtErr)})");
-        check(engOk, $"[Case 2 DF Core] Varia.Ssis.Engine succeeded ({engRes.Message})");
-        check(matched, $"[Case 2 DF Core] Data Flow Core/Numeric(38,10)/CP1252/KeepNulls exact parity (diffs={string.Join("; ", diffs)})");
+            await TruncateTablesAsync(dbConnStr, "dbo.Dst_Core_High", "dbo.Dst_Core_Other", "dbo.Dst_Core_Counts").ConfigureAwait(false);
+            var (dtExit, dtOut, dtErr) = await RunDtExecFileAsync(dtExec.Path, dtsxPath).ConfigureAwait(false);
+            var dtOk = dtExit == 0;
+            var dtHigh = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Core_High", queryHigh).ConfigureAwait(false);
+            var dtOther = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Core_Other", queryOther).ConfigureAwait(false);
+            var dtCounts = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Core_Counts", queryCounts).ConfigureAwait(false);
 
-        var detail = matched
-            ? $"High={engHigh.Rows.Count}, Other={engOther.Rows.Count}, NUMERIC(38,10)+CP1252+KeepNulls EXACT"
-            : $"dtOk={dtOk}, engOk={engOk}, diffs={string.Join("; ", diffs)}";
-        return new ParityCaseSummary("2", "Data Flow Core + NUMERIC(38,10) + CP1252", dtOk, engOk, matched, detail);
+            await TruncateTablesAsync(dbConnStr, "dbo.Dst_Core_High", "dbo.Dst_Core_Other", "dbo.Dst_Core_Counts").ConfigureAwait(false);
+            var executor = new SsisEngineExecutor();
+            var engRes = await executor.ExecutePackageXmlAsync(xml).ConfigureAwait(false);
+            var engOk = engRes.Succeeded;
+            var engHigh = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Core_High", queryHigh).ConfigureAwait(false);
+            var engOther = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Core_Other", queryOther).ConfigureAwait(false);
+            var engCounts = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Core_Counts", queryCounts).ConfigureAwait(false);
+
+            var diffs = new[]
+            {
+                CompareTables(dtHigh, engHigh),
+                CompareTables(dtOther, engOther),
+                CompareTables(dtCounts, engCounts),
+            }.Where(d => d is not null).ToList();
+
+            // Also explicitly verify KeepNulls preserved SQL NULL on row 4 (instead of DEFAULT 'DEFAULT_SHOULD_NOT_APPEAR')
+            var row4 = engOther.Rows.FirstOrDefault(r => r[0] == "4");
+            var keepNullsVerified = row4 is not null && row4[7] is null;
+            check(keepNullsVerified, $"[Case 2 DF Core] SqlBulkCopy KeepNulls preserved NULL on column with DEFAULT (row4 LabelCopy={row4?[7] ?? "NULL"})");
+
+            var matched = dtOk && engOk && diffs.Count == 0 && keepNullsVerified && dtHigh.Rows.Count == 2 && dtOther.Rows.Count == 3;
+            check(dtOk, $"[Case 2 DF Core] DTExec succeeded (exit={dtExit}; out={TrimDiag(dtOut, password)}; err={TrimDiag(dtErr, password)})");
+            check(engOk, $"[Case 2 DF Core] Varia.Ssis.Engine succeeded ({ScrubSecrets(engRes.Message, password)})");
+            check(matched, $"[Case 2 DF Core] Data Flow Core/Numeric(38,10)/CP1252/KeepNulls exact parity (diffs={string.Join("; ", diffs)})");
+
+            var detail = matched
+                ? $"High={engHigh.Rows.Count}, Other={engOther.Rows.Count}, NUMERIC(38,10)+CP1252+KeepNulls EXACT"
+                : $"dtOk={dtOk}, engOk={engOk}, diffs={string.Join("; ", diffs)}";
+            return new ParityCaseSummary("2", "Data Flow Core + NUMERIC(38,10) + CP1252", dtOk, engOk, matched, detail);
+        }
+        finally
+        {
+            DeleteFileBestEffort(dtsxPath);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1132,67 +1344,75 @@ internal static partial class SsisEngineParityLiveChecks
         DtExecInstallation dtExec,
         string tempRoot,
         string dbConnStr,
-        string oleDbConnStr)
+        string oleDbConnStr,
+        string? password)
     {
         var pkg = BuildSortAggMergeJoinDiamondPackage(oleDbConnStr);
         var xml = DtsxSerializer.Write(pkg);
         var dtsxPath = Path.Combine(tempRoot, "03_SortAggMergeJoinDiamond.dtsx");
-        await File.WriteAllTextAsync(dtsxPath, xml, new UTF8Encoding(false)).ConfigureAwait(false);
-
-        const string qSorted = "SELECT OrderId, Dept, Amount, Tag FROM dbo.Dst_Sorted ORDER BY SeqId;";
-        const string qAgg = "SELECT Dept, SumAmt, CntTag, CntAll, CntDistTag, MinAmt, MaxAmt FROM dbo.Dst_Agg ORDER BY CASE WHEN Dept IS NULL THEN 0 ELSE 1 END, Dept;";
-        const string qDiamond = "SELECT OrderId, Dept, BranchTag FROM dbo.Dst_DiamondUnion ORDER BY OrderId, BranchTag;";
-        const string qMergeInner = "SELECT JoinKey, LeftLabel, RightLabel FROM dbo.Dst_MergeInner ORDER BY JoinKey, LeftLabel, RightLabel;";
-        const string qMergeLeft = "SELECT JoinKey, LeftLabel, RightLabel FROM dbo.Dst_MergeLeft ORDER BY JoinKey, LeftLabel, CASE WHEN RightLabel IS NULL THEN 0 ELSE 1 END, RightLabel;";
-
-        string[] tables = ["dbo.Dst_Sorted", "dbo.Dst_Agg", "dbo.Dst_DiamondUnion", "dbo.Dst_MergeInner", "dbo.Dst_MergeLeft"];
-
-        await TruncateTablesAsync(dbConnStr, tables).ConfigureAwait(false);
-        var (dtExit, dtOut, dtErr) = RunDtExecFile(dtExec.Path, dtsxPath);
-        var dtOk = dtExit == 0;
-        var dtSorted = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Sorted", qSorted).ConfigureAwait(false);
-        var dtAgg = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Agg", qAgg).ConfigureAwait(false);
-        var dtDiamond = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_DiamondUnion", qDiamond).ConfigureAwait(false);
-        var dtInner = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_MergeInner", qMergeInner).ConfigureAwait(false);
-        var dtLeft = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_MergeLeft", qMergeLeft).ConfigureAwait(false);
-
-        await TruncateTablesAsync(dbConnStr, tables).ConfigureAwait(false);
-        var executor = new SsisEngineExecutor();
-        // Force AES-256-GCM encrypted SpillBuffer on Sort AND Aggregate using a tiny 4 KiB memory budget!
-        var engRes = await executor.ExecutePackageXmlAsync(
-            xml,
-            new SsisExecutionOptions { SpillMemoryBudgetBytes = 4096 }).ConfigureAwait(false);
-        var engOk = engRes.Succeeded;
-        var engSorted = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Sorted", qSorted).ConfigureAwait(false);
-        var engAgg = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Agg", qAgg).ConfigureAwait(false);
-        var engDiamond = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_DiamondUnion", qDiamond).ConfigureAwait(false);
-        var engInner = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_MergeInner", qMergeInner).ConfigureAwait(false);
-        var engLeft = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_MergeLeft", qMergeLeft).ConfigureAwait(false);
-
-        var diffs = new[]
+        try
         {
-            CompareTables(dtSorted, engSorted),
-            CompareTables(dtAgg, engAgg),
-            CompareTables(dtDiamond, engDiamond),
-            CompareTables(dtInner, engInner),
-            CompareTables(dtLeft, engLeft),
-        }.Where(d => d is not null).ToList();
+            await File.WriteAllTextAsync(dtsxPath, xml, new UTF8Encoding(false)).ConfigureAwait(false);
 
-        var matched = dtOk && engOk && diffs.Count == 0
-            && dtSorted.Rows.Count == 240
-            && dtAgg.Rows.Count == 6
-            && dtDiamond.Rows.Count == 480
-            && dtInner.Rows.Count == 5
-            && dtLeft.Rows.Count == 7;
+            const string qSorted = "SELECT OrderId, Dept, Amount, Tag FROM dbo.Dst_Sorted ORDER BY SeqId;";
+            const string qAgg = "SELECT Dept, SumAmt, CntTag, CntAll, CntDistTag, MinAmt, MaxAmt FROM dbo.Dst_Agg ORDER BY CASE WHEN Dept IS NULL THEN 0 ELSE 1 END, Dept;";
+            const string qDiamond = "SELECT OrderId, Dept, BranchTag FROM dbo.Dst_DiamondUnion ORDER BY OrderId, BranchTag;";
+            const string qMergeInner = "SELECT JoinKey, LeftLabel, RightLabel FROM dbo.Dst_MergeInner ORDER BY JoinKey, LeftLabel, RightLabel;";
+            const string qMergeLeft = "SELECT JoinKey, LeftLabel, RightLabel FROM dbo.Dst_MergeLeft ORDER BY JoinKey, LeftLabel, CASE WHEN RightLabel IS NULL THEN 0 ELSE 1 END, RightLabel;";
 
-        check(dtOk, $"[Case 3 Sort/Agg/Join/Diamond] DTExec succeeded (exit={dtExit}; out={TrimDiag(dtOut)}; err={TrimDiag(dtErr)})");
-        check(engOk, $"[Case 3 Sort/Agg/Join/Diamond] Varia.Ssis.Engine succeeded with forced SpillBuffer ({engRes.Message})");
-        check(matched, $"[Case 3 Sort/Agg/Join/Diamond] Exact parity across Sort(spill), Aggregate, MergeJoin(Inner/LeftOuter), Multicast->UnionAll (diffs={string.Join("; ", diffs)})");
+            string[] tables = ["dbo.Dst_Sorted", "dbo.Dst_Agg", "dbo.Dst_DiamondUnion", "dbo.Dst_MergeInner", "dbo.Dst_MergeLeft"];
 
-        var detail = matched
-            ? $"Sorted={engSorted.Rows.Count}, Agg={engAgg.Rows.Count}, Inner={engInner.Rows.Count}, Left={engLeft.Rows.Count}, Diamond={engDiamond.Rows.Count}"
-            : $"dtOk={dtOk}, engOk={engOk}, diffs={string.Join("; ", diffs)}";
-        return new ParityCaseSummary("3", "Sort(Spill)+Aggregate+MergeJoin+Diamond", dtOk, engOk, matched, detail);
+            await TruncateTablesAsync(dbConnStr, tables).ConfigureAwait(false);
+            var (dtExit, dtOut, dtErr) = await RunDtExecFileAsync(dtExec.Path, dtsxPath).ConfigureAwait(false);
+            var dtOk = dtExit == 0;
+            var dtSorted = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Sorted", qSorted).ConfigureAwait(false);
+            var dtAgg = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Agg", qAgg).ConfigureAwait(false);
+            var dtDiamond = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_DiamondUnion", qDiamond).ConfigureAwait(false);
+            var dtInner = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_MergeInner", qMergeInner).ConfigureAwait(false);
+            var dtLeft = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_MergeLeft", qMergeLeft).ConfigureAwait(false);
+
+            await TruncateTablesAsync(dbConnStr, tables).ConfigureAwait(false);
+            var executor = new SsisEngineExecutor();
+            // Force multi-run AES-256-GCM encrypted SpillBuffer k-way merge (DefaultBufferMaxRows=40 + 4 KiB budget).
+            var engRes = await executor.ExecutePackageXmlAsync(
+                xml,
+                new SsisExecutionOptions { SpillMemoryBudgetBytes = 4096 }).ConfigureAwait(false);
+            var engOk = engRes.Succeeded;
+            var engSorted = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Sorted", qSorted).ConfigureAwait(false);
+            var engAgg = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Agg", qAgg).ConfigureAwait(false);
+            var engDiamond = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_DiamondUnion", qDiamond).ConfigureAwait(false);
+            var engInner = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_MergeInner", qMergeInner).ConfigureAwait(false);
+            var engLeft = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_MergeLeft", qMergeLeft).ConfigureAwait(false);
+
+            var diffs = new[]
+            {
+                CompareTables(dtSorted, engSorted),
+                CompareTables(dtAgg, engAgg),
+                CompareTables(dtDiamond, engDiamond),
+                CompareTables(dtInner, engInner),
+                CompareTables(dtLeft, engLeft),
+            }.Where(d => d is not null).ToList();
+
+            var matched = dtOk && engOk && diffs.Count == 0
+                && dtSorted.Rows.Count == 240
+                && dtAgg.Rows.Count == 6
+                && dtDiamond.Rows.Count == 480
+                && dtInner.Rows.Count == 5
+                && dtLeft.Rows.Count == 7;
+
+            check(dtOk, $"[Case 3 Sort/Agg/Join/Diamond] DTExec succeeded (exit={dtExit}; out={TrimDiag(dtOut, password)}; err={TrimDiag(dtErr, password)})");
+            check(engOk, $"[Case 3 Sort/Agg/Join/Diamond] Varia.Ssis.Engine succeeded with forced multi-run SpillBuffer ({ScrubSecrets(engRes.Message, password)})");
+            check(matched, $"[Case 3 Sort/Agg/Join/Diamond] Exact parity across Sort(spill), Aggregate, MergeJoin(Inner/LeftOuter), Multicast->UnionAll (diffs={string.Join("; ", diffs)})");
+
+            var detail = matched
+                ? $"Sorted={engSorted.Rows.Count}, Agg={engAgg.Rows.Count}, Inner={engInner.Rows.Count}, Left={engLeft.Rows.Count}, Diamond={engDiamond.Rows.Count}"
+                : $"dtOk={dtOk}, engOk={engOk}, diffs={string.Join("; ", diffs)}";
+            return new ParityCaseSummary("3", "Sort(Spill)+Aggregate+MergeJoin+Diamond", dtOk, engOk, matched, detail);
+        }
+        finally
+        {
+            DeleteFileBestEffort(dtsxPath);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1204,73 +1424,81 @@ internal static partial class SsisEngineParityLiveChecks
         DtExecInstallation dtExec,
         string tempRoot,
         string dbConnStr,
-        string oleDbConnStr)
+        string oleDbConnStr,
+        string? password)
     {
         var pkg = BuildLookupAndErrorRedirectPackage(oleDbConnStr);
         var xml = DtsxSerializer.Write(pkg);
         var dtsxPath = Path.Combine(tempRoot, "04_LookupAndErrorRedirect.dtsx");
-        await File.WriteAllTextAsync(dtsxPath, xml, new UTF8Encoding(false)).ConfigureAwait(false);
-
-        const string qFullMatch = "SELECT RowId, Code, Score FROM dbo.Dst_LkpFull_Match ORDER BY RowId;";
-        const string qFullNoMatch = "SELECT RowId, Code FROM dbo.Dst_LkpFull_NoMatch ORDER BY RowId;";
-        const string qNoCacheMatch = "SELECT RowId, Code, Score FROM dbo.Dst_LkpNoCache_Match ORDER BY RowId;";
-        const string qNoCacheErrRows = "SELECT RowId, Code, CASE WHEN ErrorCode <> 0 THEN 1 ELSE 0 END AS HasErrCode FROM dbo.Dst_LkpNoCache_Err ORDER BY RowId;";
-        const string qConvGood = "SELECT Id, ParsedNum FROM dbo.Dst_Conv_Good ORDER BY Id;";
-        const string qConvErrRows = "SELECT Id, RawNum, CASE WHEN ErrorCode <> 0 THEN 1 ELSE 0 END AS HasErrCode, CASE WHEN ErrorColumn <> 0 THEN 1 ELSE 0 END AS HasErrCol FROM dbo.Dst_Conv_Err ORDER BY Id;";
-
-        string[] tables =
-        [
-            "dbo.Dst_LkpFull_Match", "dbo.Dst_LkpFull_NoMatch",
-            "dbo.Dst_LkpNoCache_Match", "dbo.Dst_LkpNoCache_Err",
-            "dbo.Dst_Conv_Good", "dbo.Dst_Conv_Err",
-        ];
-
-        await TruncateTablesAsync(dbConnStr, tables).ConfigureAwait(false);
-        var (dtExit, dtOut, dtErr) = RunDtExecFile(dtExec.Path, dtsxPath);
-        var dtOk = dtExit == 0;
-        var dtFM = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_LkpFull_Match", qFullMatch).ConfigureAwait(false);
-        var dtFNM = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_LkpFull_NoMatch", qFullNoMatch).ConfigureAwait(false);
-        var dtNCM = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_LkpNoCache_Match", qNoCacheMatch).ConfigureAwait(false);
-        var dtNCE = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_LkpNoCache_Err", qNoCacheErrRows).ConfigureAwait(false);
-        var dtCG = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Conv_Good", qConvGood).ConfigureAwait(false);
-        var dtCE = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Conv_Err", qConvErrRows).ConfigureAwait(false);
-
-        await TruncateTablesAsync(dbConnStr, tables).ConfigureAwait(false);
-        var executor = new SsisEngineExecutor();
-        var engRes = await executor.ExecutePackageXmlAsync(xml).ConfigureAwait(false);
-        var engOk = engRes.Succeeded;
-        var engFM = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_LkpFull_Match", qFullMatch).ConfigureAwait(false);
-        var engFNM = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_LkpFull_NoMatch", qFullNoMatch).ConfigureAwait(false);
-        var engNCM = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_LkpNoCache_Match", qNoCacheMatch).ConfigureAwait(false);
-        var engNCE = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_LkpNoCache_Err", qNoCacheErrRows).ConfigureAwait(false);
-        var engCG = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Conv_Good", qConvGood).ConfigureAwait(false);
-        var engCE = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Conv_Err", qConvErrRows).ConfigureAwait(false);
-
-        var diffs = new[]
+        try
         {
-            CompareTables(dtFM, engFM),
-            CompareTables(dtFNM, engFNM),
-            CompareTables(dtNCM, engNCM),
-            CompareTables(dtNCE, engNCE),
-            CompareTables(dtCG, engCG),
-            CompareTables(dtCE, engCE),
-        }.Where(d => d is not null).ToList();
+            await File.WriteAllTextAsync(dtsxPath, xml, new UTF8Encoding(false)).ConfigureAwait(false);
 
-        // Explicit verification of FullCache (ordinal case-sensitive -> 2 matches: ABC, XYZ)
-        // vs NoCache (SQL Server CI collation -> 3 matches: ABC, abc, XYZ)
-        var collationParity = engFM.Rows.Count == 2 && engFNM.Rows.Count == 3
-            && engNCM.Rows.Count == 3 && engNCE.Rows.Count == 2
-            && engCG.Rows.Count == 3 && engCE.Rows.Count == 2;
+            const string qFullMatch = "SELECT RowId, Code, Score FROM dbo.Dst_LkpFull_Match ORDER BY RowId;";
+            const string qFullNoMatch = "SELECT RowId, Code FROM dbo.Dst_LkpFull_NoMatch ORDER BY RowId;";
+            const string qNoCacheMatch = "SELECT RowId, Code, Score FROM dbo.Dst_LkpNoCache_Match ORDER BY RowId;";
+            const string qNoCacheErrRows = "SELECT RowId, Code, CASE WHEN ErrorCode <> 0 THEN 1 ELSE 0 END AS HasErrCode FROM dbo.Dst_LkpNoCache_Err ORDER BY RowId;";
+            const string qConvGood = "SELECT Id, ParsedNum FROM dbo.Dst_Conv_Good ORDER BY Id;";
+            const string qConvErrRows = "SELECT Id, RawNum, CASE WHEN ErrorCode <> 0 THEN 1 ELSE 0 END AS HasErrCode, CASE WHEN ErrorColumn <> 0 THEN 1 ELSE 0 END AS HasErrCol FROM dbo.Dst_Conv_Err ORDER BY Id;";
 
-        var matched = dtOk && engOk && diffs.Count == 0 && collationParity;
-        check(dtOk, $"[Case 4 Lookup/Redirect] DTExec succeeded (exit={dtExit}; out={TrimDiag(dtOut)}; err={TrimDiag(dtErr)})");
-        check(engOk, $"[Case 4 Lookup/Redirect] Varia.Ssis.Engine succeeded ({engRes.Message})");
-        check(matched, $"[Case 4 Lookup/Redirect] FullCache ordinal vs NoCache SQL collation + RD_RedirectRow exact parity (diffs={string.Join("; ", diffs)})");
+            string[] tables =
+            [
+                "dbo.Dst_LkpFull_Match", "dbo.Dst_LkpFull_NoMatch",
+                "dbo.Dst_LkpNoCache_Match", "dbo.Dst_LkpNoCache_Err",
+                "dbo.Dst_Conv_Good", "dbo.Dst_Conv_Err",
+            ];
 
-        var detail = matched
-            ? $"FullCache={engFM.Rows.Count}M/{engFNM.Rows.Count}NM, NoCache={engNCM.Rows.Count}M/{engNCE.Rows.Count}Err, Conv={engCG.Rows.Count}G/{engCE.Rows.Count}Err"
-            : $"dtOk={dtOk}, engOk={engOk}, diffs={string.Join("; ", diffs)}";
-        return new ParityCaseSummary("4", "Lookup(Full/NoCache) + RD_RedirectRow", dtOk, engOk, matched, detail);
+            await TruncateTablesAsync(dbConnStr, tables).ConfigureAwait(false);
+            var (dtExit, dtOut, dtErr) = await RunDtExecFileAsync(dtExec.Path, dtsxPath).ConfigureAwait(false);
+            var dtOk = dtExit == 0;
+            var dtFM = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_LkpFull_Match", qFullMatch).ConfigureAwait(false);
+            var dtFNM = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_LkpFull_NoMatch", qFullNoMatch).ConfigureAwait(false);
+            var dtNCM = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_LkpNoCache_Match", qNoCacheMatch).ConfigureAwait(false);
+            var dtNCE = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_LkpNoCache_Err", qNoCacheErrRows).ConfigureAwait(false);
+            var dtCG = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Conv_Good", qConvGood).ConfigureAwait(false);
+            var dtCE = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Conv_Err", qConvErrRows).ConfigureAwait(false);
+
+            await TruncateTablesAsync(dbConnStr, tables).ConfigureAwait(false);
+            var executor = new SsisEngineExecutor();
+            var engRes = await executor.ExecutePackageXmlAsync(xml).ConfigureAwait(false);
+            var engOk = engRes.Succeeded;
+            var engFM = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_LkpFull_Match", qFullMatch).ConfigureAwait(false);
+            var engFNM = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_LkpFull_NoMatch", qFullNoMatch).ConfigureAwait(false);
+            var engNCM = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_LkpNoCache_Match", qNoCacheMatch).ConfigureAwait(false);
+            var engNCE = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_LkpNoCache_Err", qNoCacheErrRows).ConfigureAwait(false);
+            var engCG = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Conv_Good", qConvGood).ConfigureAwait(false);
+            var engCE = await SnapshotQueryAsync(dbConnStr, "dbo.Dst_Conv_Err", qConvErrRows).ConfigureAwait(false);
+
+            var diffs = new[]
+            {
+                CompareTables(dtFM, engFM),
+                CompareTables(dtFNM, engFNM),
+                CompareTables(dtNCM, engNCM),
+                CompareTables(dtNCE, engNCE),
+                CompareTables(dtCG, engCG),
+                CompareTables(dtCE, engCE),
+            }.Where(d => d is not null).ToList();
+
+            // Explicit verification of FullCache (ordinal case-sensitive -> 2 matches: ABC, XYZ)
+            // vs NoCache (SQL Server CI collation -> 3 matches: ABC, abc, XYZ)
+            var collationParity = engFM.Rows.Count == 2 && engFNM.Rows.Count == 3
+                && engNCM.Rows.Count == 3 && engNCE.Rows.Count == 2
+                && engCG.Rows.Count == 3 && engCE.Rows.Count == 2;
+
+            var matched = dtOk && engOk && diffs.Count == 0 && collationParity;
+            check(dtOk, $"[Case 4 Lookup/Redirect] DTExec succeeded (exit={dtExit}; out={TrimDiag(dtOut, password)}; err={TrimDiag(dtErr, password)})");
+            check(engOk, $"[Case 4 Lookup/Redirect] Varia.Ssis.Engine succeeded ({ScrubSecrets(engRes.Message, password)})");
+            check(matched, $"[Case 4 Lookup/Redirect] FullCache ordinal vs NoCache SQL collation + RD_RedirectRow exact parity (diffs={string.Join("; ", diffs)})");
+
+            var detail = matched
+                ? $"FullCache={engFM.Rows.Count}M/{engFNM.Rows.Count}NM, NoCache={engNCM.Rows.Count}M/{engNCE.Rows.Count}Err, Conv={engCG.Rows.Count}G/{engCE.Rows.Count}Err"
+                : $"dtOk={dtOk}, engOk={engOk}, diffs={string.Join("; ", diffs)}";
+            return new ParityCaseSummary("4", "Lookup(Full/NoCache) + RD_RedirectRow", dtOk, engOk, matched, detail);
+        }
+        finally
+        {
+            DeleteFileBestEffort(dtsxPath);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1280,11 +1508,13 @@ internal static partial class SsisEngineParityLiveChecks
     private static async Task<ParityCaseSummary> RunFlatFileCp1252ParityCaseAsync(
         Action<bool, string> check,
         DtExecInstallation dtExec,
-        string tempRoot)
+        string tempRoot,
+        string? password)
     {
         var cp1252 = Encoding.GetEncoding(1252);
         var inFile = Path.Combine(tempRoot, "05_in_cp1252.csv");
         var outFile = Path.Combine(tempRoot, "05_out_cp1252.csv");
+        var outEscapedFile = Path.Combine(tempRoot, "05_out_cp1252_escaped.csv");
 
         var inputCsv =
             "Id,TextVal,Note\r\n" +
@@ -1294,33 +1524,45 @@ internal static partial class SsisEngineParityLiveChecks
             "4,\"\",\"\"\r\n";
         await File.WriteAllBytesAsync(inFile, cp1252.GetBytes(inputCsv)).ConfigureAwait(false);
 
-        var pkg = BuildFlatFileCp1252ParityPackage(inFile, outFile);
+        var pkg = BuildFlatFileCp1252ParityPackage(inFile, outFile, outEscapedFile);
         var xml = DtsxSerializer.Write(pkg);
         var dtsxPath = Path.Combine(tempRoot, "05_FlatFileCp1252Parity.dtsx");
-        await File.WriteAllTextAsync(dtsxPath, xml, new UTF8Encoding(false)).ConfigureAwait(false);
+        try
+        {
+            await File.WriteAllTextAsync(dtsxPath, xml, new UTF8Encoding(false)).ConfigureAwait(false);
 
-        if (File.Exists(outFile)) File.Delete(outFile);
-        var (dtExit, dtOut, dtErr) = RunDtExecFile(dtExec.Path, dtsxPath);
-        var dtOk = dtExit == 0 && File.Exists(outFile);
-        var dtBytes = dtOk ? await File.ReadAllBytesAsync(outFile).ConfigureAwait(false) : [];
+            DeleteFileBestEffort(outFile);
+            DeleteFileBestEffort(outEscapedFile);
+            var (dtExit, dtOut, dtErr) = await RunDtExecFileAsync(dtExec.Path, dtsxPath).ConfigureAwait(false);
+            var dtOk = dtExit == 0 && File.Exists(outFile) && File.Exists(outEscapedFile);
+            var dtBytes = dtOk ? await File.ReadAllBytesAsync(outFile).ConfigureAwait(false) : [];
+            var dtEscBytes = dtOk ? await File.ReadAllBytesAsync(outEscapedFile).ConfigureAwait(false) : [];
 
-        if (File.Exists(outFile)) File.Delete(outFile);
-        var executor = new SsisEngineExecutor();
-        var engRes = await executor.ExecutePackageXmlAsync(xml).ConfigureAwait(false);
-        var engOk = engRes.Succeeded && File.Exists(outFile);
-        var engBytes = engOk ? await File.ReadAllBytesAsync(outFile).ConfigureAwait(false) : [];
+            DeleteFileBestEffort(outFile);
+            DeleteFileBestEffort(outEscapedFile);
+            var executor = new SsisEngineExecutor();
+            var engRes = await executor.ExecutePackageXmlAsync(xml).ConfigureAwait(false);
+            var engOk = engRes.Succeeded && File.Exists(outFile) && File.Exists(outEscapedFile);
+            var engBytes = engOk ? await File.ReadAllBytesAsync(outFile).ConfigureAwait(false) : [];
+            var engEscBytes = engOk ? await File.ReadAllBytesAsync(outEscapedFile).ConfigureAwait(false) : [];
 
-        var byteDiff = CompareBytes("05_out_cp1252.csv", dtBytes, engBytes);
-        var matched = dtOk && engOk && byteDiff is null && dtBytes.Length > 0;
+            var byteDiff = CompareBytes("05_out_cp1252.csv", dtBytes, engBytes);
+            var escByteDiff = CompareBytes("05_out_cp1252_escaped.csv", dtEscBytes, engEscBytes);
+            var matched = dtOk && engOk && byteDiff is null && escByteDiff is null && dtBytes.Length > 0 && dtEscBytes.Length > 0;
 
-        check(dtOk, $"[Case 5 FlatFile CP1252] DTExec succeeded (exit={dtExit}, bytes={dtBytes.Length}; out={TrimDiag(dtOut)}; err={TrimDiag(dtErr)})");
-        check(engOk, $"[Case 5 FlatFile CP1252] Varia.Ssis.Engine succeeded (bytes={engBytes.Length}; msg={engRes.Message})");
-        check(matched, $"[Case 5 FlatFile CP1252] Byte-for-byte Windows-1252 parity exact match (diff={byteDiff ?? "none"}; DTExec='{cp1252.GetString(dtBytes).Replace("\r\n", "\\r\\n")}' vs Engine='{cp1252.GetString(engBytes).Replace("\r\n", "\\r\\n")}')");
+            check(dtOk, $"[Case 5 FlatFile CP1252] DTExec succeeded (exit={dtExit}, bytes={dtBytes.Length}/{dtEscBytes.Length}; out={TrimDiag(dtOut, password)}; err={TrimDiag(dtErr, password)})");
+            check(engOk, $"[Case 5 FlatFile CP1252] Varia.Ssis.Engine succeeded (bytes={engBytes.Length}/{engEscBytes.Length}; msg={ScrubSecrets(engRes.Message, password)})");
+            check(matched, $"[Case 5 FlatFile CP1252] Byte-for-byte Windows-1252 parity exact match across EscapeQualifier=false & EscapeQualifier=true (diff={byteDiff ?? "none"}, escDiff={escByteDiff ?? "none"})");
 
-        var detail = matched
-            ? $"{engBytes.Length} bytes IDENTICAL (CP1252 é/€/—, quoted commas, headers)"
-            : $"dtOk={dtOk}, engOk={engOk}, diff={byteDiff ?? "none"}";
-        return new ParityCaseSummary("5", "Flat File Source/Dest (CP1252 Bytes)", dtOk, engOk, matched, detail);
+            var detail = matched
+                ? $"{engBytes.Length}B (esc=false) & {engEscBytes.Length}B (esc=true) IDENTICAL (CP1252 é/€/—)"
+                : $"dtOk={dtOk}, engOk={engOk}, diff={byteDiff ?? "none"}, escDiff={escByteDiff ?? "none"}";
+            return new ParityCaseSummary("5", "Flat File Source/Dest (CP1252 Bytes)", dtOk, engOk, matched, detail);
+        }
+        finally
+        {
+            DeleteFileBestEffort(dtsxPath);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1595,7 +1837,7 @@ internal static partial class SsisEngineParityLiveChecks
         var linTs = $"{srcOutRef}.Columns[EventTs]";
         var linCat = $"{srcOutRef}.Columns[Category]";
 
-        // 2. Derived Column using #{LineageId}, DT_NUMERIC(38,10), DT_STR(6,1252), DATEPART("mcs"), TOKEN
+        // 2. Derived Column using #{LineageId}, DT_NUMERIC(38,10), DT_STR(6,1252), DATEPART("ms"), TOKEN
         var dcRef = $@"{dfRef}\DeriveCols";
         var dcInRef = $"{dcRef}.Inputs[Derived Column Input]";
         var dcOutRef = $"{dcRef}.Outputs[Derived Column Output]";
@@ -1910,7 +2152,7 @@ internal static partial class SsisEngineParityLiveChecks
 
         // ---- Data Flow 1: Orders -> Multicast -> (1) Sort(spill), (2) Aggregate, (3) Diamond Multicast -> Union All ----
         const string df1Ref = @"Package\DF_SortAggDiamond";
-        var p1 = new DtsxDataFlowPipeline { Version = "1" };
+        var p1 = new DtsxDataFlowPipeline { Version = "1", DefaultBufferMaxRows = 40 };
 
         var orderCols = new[]
         {
@@ -1953,9 +2195,8 @@ internal static partial class SsisEngineParityLiveChecks
         });
 
         // Branch 2: Aggregate (GroupBy Dept, Sum Amount, Count Tag, CountAll, CountDistinct Tag, Min Amount, Max Amount)
-        // NOTE: Real SSIS AggregationType enum values (verified against Microsoft.Aggregate / DTExec):
-        //   0 = GroupBy, 1 = Average, 2 = Count, 3 = CountAll, 4 = CountDistinct, 5 = Sum, 6 = Minimum, 7 = Maximum
-        // (Wait: we use SSIS's authentic XML integer codes here so DTExec & Engine execute identical XML!)
+        // NOTE: Real SSIS AggregationType enum values (verified empirically against Microsoft.Aggregate / DTExec 17.0):
+        //   0 = GroupBy, 1 = Count, 2 = CountAll, 3 = CountDistinct, 4 = Sum, 5 = Average, 6 = Minimum, 7 = Maximum
         var aggRef = $@"{df1Ref}\AggOrders";
         var aggInRef = $"{aggRef}.Inputs[Aggregate Input 1]";
         var aggOutRef = $"{aggRef}.Outputs[Aggregate Output 1]";
@@ -2307,11 +2548,12 @@ internal static partial class SsisEngineParityLiveChecks
         return pkg;
     }
 
-    private static DtsxPackage BuildFlatFileCp1252ParityPackage(string inFilePath, string outFilePath)
+    private static DtsxPackage BuildFlatFileCp1252ParityPackage(string inFilePath, string outFilePath, string outEscapedFilePath)
     {
         var pkg = NewPackage("FlatFileCp1252Parity");
         var inConnId = NewGuid();
         var outConnId = NewGuid();
+        var outEscConnId = NewGuid();
 
         pkg.ConnectionManagers.Add(MakeFlatFileConnection(
             "InCp1252", inConnId, inFilePath, codePage: 1252, textQualifier: "\"", columnNamesInFirstRow: true,
@@ -2322,6 +2564,14 @@ internal static partial class SsisEngineParityLiveChecks
             ]));
         pkg.ConnectionManagers.Add(MakeFlatFileConnection(
             "OutCp1252", outConnId, outFilePath, codePage: 1252, textQualifier: "\"", columnNamesInFirstRow: true,
+            [
+                ("Id", 3, 0, false),
+                ("TextVal", 129, 100, true),
+                ("Note", 129, 100, true),
+                ("Tag", 129, 20, true),
+            ]));
+        pkg.ConnectionManagers.Add(MakeFlatFileConnection(
+            "OutCp1252Escaped", outEscConnId, outEscapedFilePath, codePage: 1252, textQualifier: "\"", columnNamesInFirstRow: true,
             [
                 ("Id", 3, 0, false),
                 ("TextVal", 129, 100, true),
@@ -2364,18 +2614,28 @@ internal static partial class SsisEngineParityLiveChecks
             friendlyExpr: "(DT_STR, 20, 1252) \"café€\""));
         dc.Outputs.AddRange([dcOut, MakeSyncErrorOut(dcErrRef, "Derived Column Error Output", dcInRef)]);
 
+        var mc = MakeMulticast(dfRef, "McFf", 2);
         var dst = MakeFlatFileDestination(dfRef, "FfDst", "Package.ConnectionManagers[OutCp1252]",
         [
             ("Id", lId, "i4", null, null),
             ("TextVal", lText, "str", 100, 1252),
             ("Note", lNote, "str", 100, 1252),
             ("Tag", lTag, "str", 20, 1252),
-        ]);
+        ], escapeQualifier: false);
+        var dstEscaped = MakeFlatFileDestination(dfRef, "FfDstEscaped", "Package.ConnectionManagers[OutCp1252Escaped]",
+        [
+            ("Id", lId, "i4", null, null),
+            ("TextVal", lText, "str", 100, 1252),
+            ("Note", lNote, "str", 100, 1252),
+            ("Tag", lTag, "str", 20, 1252),
+        ], escapeQualifier: true);
 
-        pipe.Components.AddRange([src, dc, dst]);
+        pipe.Components.AddRange([src, dc, mc, dst, dstEscaped]);
         pipe.Paths.AddRange([
             MakePath(dfRef, "P1", sOut, dcInRef),
-            MakePath(dfRef, "P2", dcOutRef, dst.Inputs[0].RefId),
+            MakePath(dfRef, "P2", dcOutRef, mc.Inputs[0].RefId),
+            MakePath(dfRef, "P3", mc.Outputs[0].RefId, dst.Inputs[0].RefId),
+            MakePath(dfRef, "P4", mc.Outputs[1].RefId, dstEscaped.Inputs[0].RefId),
         ]);
 
         pkg.Executables.Add(new DtsxExecutable
@@ -2403,7 +2663,7 @@ internal static partial class SsisEngineParityLiveChecks
             [("OrderId", 3, 0, false), ("Dept", 129, 20, false), ("BranchTag", 130, 10, false)]));
 
         const string dfRef = @"Package\DF_OfflineSpill";
-        var pipe = new DtsxDataFlowPipeline { Version = "1" };
+        var pipe = new DtsxDataFlowPipeline { Version = "1", DefaultBufferMaxRows = 40 };
 
         var src = MakeFlatFileSource(dfRef, "FfSrc", "Package.ConnectionManagers[InOrders]", 1252, retainNulls: true,
             [ColDef("OrderId", "i4"), ColDef("Dept", "str", length: 20, codePage: 1252), ColDef("Amount", "i4"), ColDef("Tag", "str", length: 20, codePage: 1252)]);
@@ -3086,7 +3346,8 @@ internal static partial class SsisEngineParityLiveChecks
         string dfRef,
         string name,
         string connRefId,
-        (string Name, string Lineage, string Type, int? Len, int? Cp)[] cols)
+        (string Name, string Lineage, string Type, int? Len, int? Cp)[] cols,
+        bool escapeQualifier = false)
     {
         var compRef = $@"{dfRef}\{name}";
         var inRef = $"{compRef}.Inputs[Flat File Destination Input]";
@@ -3100,7 +3361,7 @@ internal static partial class SsisEngineParityLiveChecks
         };
         comp.Properties.Add(new DtsxComponentProperty { Name = "Overwrite", DataType = "System.Boolean", Value = "true" });
         comp.Properties.Add(new DtsxComponentProperty { Name = "Header", DataType = "System.String", Value = string.Empty });
-        comp.Properties.Add(new DtsxComponentProperty { Name = "EscapeQualifier", DataType = "System.Boolean", Value = "false" });
+        comp.Properties.Add(new DtsxComponentProperty { Name = "EscapeQualifier", DataType = "System.Boolean", Value = escapeQualifier ? "true" : "false" });
         comp.Connections.Add(new DtsxComponentConnection
         {
             RefId = $"{compRef}.Connections[FlatFileConnection]",
@@ -3560,11 +3821,34 @@ internal static partial class SsisEngineParityLiveChecks
         EndId = endId,
     };
 
-    private static string TrimDiag(string? raw)
+    internal static string ScrubSecrets(string? raw, string? password)
+    {
+        if (string.IsNullOrEmpty(raw)) return string.Empty;
+        var scrubbed = SecretKeyValueRegex().Replace(raw, "$1=***");
+        if (!string.IsNullOrEmpty(password))
+        {
+            scrubbed = scrubbed.Replace(password, "***", StringComparison.Ordinal);
+        }
+        return scrubbed;
+    }
+
+    private static string TrimDiag(string? raw, string? password = null)
     {
         if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
-        var flat = raw.Replace("\r", " ").Replace("\n", " | ").Trim();
+        var flat = ScrubSecrets(raw, password).Replace("\r", " ").Replace("\n", " | ").Trim();
         return flat.Length <= 2000 ? flat : flat[..2000] + "...";
+    }
+
+    private static void DeleteFileBestEffort(string path)
+    {
+        try
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+        catch
+        {
+            // Best-effort per-case temp cleanup; directory cleanup follows in outer finally.
+        }
     }
 
     private static void DeleteDirectoryWithRetry(string path)

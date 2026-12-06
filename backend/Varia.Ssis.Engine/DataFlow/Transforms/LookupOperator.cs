@@ -102,8 +102,12 @@ public sealed class LookupOperator : IPipelineOperator
             !o.IsErrorOut && !o.Name.Contains("No Match", StringComparison.OrdinalIgnoreCase));
         var matchErrDispRaw = matchOutDef?.UnknownAttributes
             .FirstOrDefault(a => a.Key.LocalName.Equals("errorRowDisposition", StringComparison.OrdinalIgnoreCase)).Value;
-        var errDisp = PipelineTypeConverter.ParseDisposition(
-            !string.IsNullOrWhiteSpace(matchErrDispRaw) ? matchErrDispRaw : primaryInputDef?.ErrorRowDisposition);
+        var matchErrDisp = !string.IsNullOrWhiteSpace(matchErrDispRaw)
+            ? PipelineTypeConverter.ParseDisposition(matchErrDispRaw, PipelineErrorDisposition.NotUsed)
+            : PipelineErrorDisposition.NotUsed;
+        var errDisp = matchErrDisp != PipelineErrorDisposition.NotUsed
+            ? matchErrDisp
+            : PipelineTypeConverter.ParseDisposition(primaryInputDef?.ErrorRowDisposition);
 
         var (conn, isRetained, _) = await context.OpenDbConnectionAsync("OleDbConnection", cancellationToken).ConfigureAwait(false);
         try

@@ -1505,25 +1505,49 @@ public sealed class SsisEngineExecutor
         IReadOnlyDictionary<XName, string> unknownAttrs,
         int defaultValue)
     {
-        if (overrides is not null && overrides.TryGetValue("MaximumErrorCount", out var ov) && !ov.IsNull)
+        if (overrides is not null)
         {
-            if (int.TryParse(ov.FormatDisplay(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedOv))
+            if (overrides.TryGetValue("MaximumErrorCount", out var ov) && !ov.IsNull
+                && TryConvertNonNegativeInt(ov.RawValue, out var parsedOv))
             {
                 return parsedOv;
             }
-        }
-        foreach (var pair in unknownAttrs)
-        {
-            if (pair.Key.LocalName.Equals("MaxErrorCount", StringComparison.OrdinalIgnoreCase)
-                || pair.Key.LocalName.Equals("MaximumErrorCount", StringComparison.OrdinalIgnoreCase))
+            if (overrides.TryGetValue("MaxErrorCount", out var ovAlias) && !ovAlias.IsNull
+                && TryConvertNonNegativeInt(ovAlias.RawValue, out var parsedAlias))
             {
-                if (int.TryParse(pair.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedAttr))
-                {
-                    return parsedAttr;
-                }
+                return parsedAlias;
             }
         }
+        if (TryGetUnknownAttribute(unknownAttrs, "MaxErrorCount", out var rawMax)
+            && int.TryParse(rawMax, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedMax)
+            && parsedMax >= 0)
+        {
+            return parsedMax;
+        }
+        if (TryGetUnknownAttribute(unknownAttrs, "MaximumErrorCount", out var rawMaximum)
+            && int.TryParse(rawMaximum, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedMaximum)
+            && parsedMaximum >= 0)
+        {
+            return parsedMaximum;
+        }
         return defaultValue;
+    }
+
+    private static bool TryConvertNonNegativeInt(object? rawValue, out int value)
+    {
+        value = 0;
+        if (rawValue is null) return false;
+        try
+        {
+            var converted = Convert.ToInt32(rawValue, CultureInfo.InvariantCulture);
+            if (converted < 0) return false;
+            value = converted;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static int ReadIntProperty(
