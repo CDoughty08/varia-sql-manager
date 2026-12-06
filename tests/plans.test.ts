@@ -101,7 +101,7 @@ describe('execution plans', () => {
     expect(layout.edges).toHaveLength(2)
     expect(layout.edges.every(edge => edge.points.length >= 2)).toBe(true)
     expect(layout.bounds.width).toBe(2 * card.width + card.layerGap + 2 * card.padding)
-    expect(layout.bounds.height).toBeLessThan(300)
+    expect(layout.bounds.height).toBeLessThan(340)
     expect(intersects(layout.statements[0], layout.statements[1])).toBe(false)
     expect(layout.nodes.find(node => node.id === 'b')!.x).toBeGreaterThan(layout.nodes.find(node => node.id === 'a')!.x)
     for (let i = 0; i < layout.nodes.length; i++) for (let j = i + 1; j < layout.nodes.length; j++) expect(intersects(layout.nodes[i], layout.nodes[j])).toBe(false)

@@ -22,10 +22,10 @@ describe('menu model', () => {
     const windowMenu = ['window.explorer', 'window.editor', 'window.results', 'window.messages', 'window.plan', 'view.toggleResultsPane', 'window.togglePanelTabs', 'window.statistics', 'output.toggleResultsTabs', 'output.goToResult', '-', 'document.next', 'document.previous', 'file.closeAll', '-', 'editor.splitRight', 'editor.splitDown', 'editor.joinGroups', '-', 'layout.save@window', 'layout.load@window', 'layout.reset@window']
     for (const platform of ['win32', 'linux'] as const) {
       // Exit (Windows) and Quit (Linux): macOS quits from its app menu.
-      expect(outline('file', platform)).toEqual(['connection.connect', 'connection.disconnect', 'connection.reconnect', '-', 'file.new', 'file.open', 'file.save', 'file.saveAs', 'file.saveAll', '-', 'file.close', 'file.reopenClosed', '-', 'submenu:file.recent', '-', 'window.close'])
+      expect(outline('file', platform)).toEqual(['connection.connect', 'connection.disconnect', 'connection.reconnect', 'connection.reconnectAll', '-', 'file.new', 'file.open', 'file.save', 'file.saveAs', 'file.saveAll', '-', 'file.close', 'file.reopenClosed', '-', 'submenu:file.recent', '-', 'window.close'])
       expect(outline('window', platform)).toEqual(windowMenu)
     }
-    expect(outline('file', 'darwin')).toEqual(['connection.connect', 'connection.disconnect', 'connection.reconnect', '-', 'file.new', 'file.open', 'file.save', 'file.saveAs', 'file.saveAll', '-', 'file.close', 'file.reopenClosed', '-', 'submenu:file.recent'])
+    expect(outline('file', 'darwin')).toEqual(['connection.connect', 'connection.disconnect', 'connection.reconnect', 'connection.reconnectAll', '-', 'file.new', 'file.open', 'file.save', 'file.saveAs', 'file.saveAll', '-', 'file.close', 'file.reopenClosed', '-', 'submenu:file.recent'])
     expect(outline('window', 'darwin')).toEqual([...windowMenu, '-', 'role:minimize', 'role:zoom'])
     for (const platform of platforms) {
       // SSMS's Edit menu: its submenus in the Visual Studio shell's order, Advanced before Bookmarks.

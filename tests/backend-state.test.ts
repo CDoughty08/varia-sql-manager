@@ -114,6 +114,39 @@ describe('backend context keys and commands', () => {
     await commands.execute('backend.restart', undefined, 'palette')
     expect(commands.getSnapshot().error).toContain('Untrusted IPC sender.')
   })
+  it('enables Reconnect All only when lost Explorer servers keep resume intent on a ready backend', async () => {
+    const { commands, context, api, connections, startupReconnect } = fixture()
+    api.push(readyBackend(1))
+    const targetId = '00000000-0000-4000-8000-000000000001'
+    const disconnectedId = '00000000-0000-4000-8000-000000000002'
+    connections.connectionTargets.restore({
+      version: 1,
+      targets: [
+        {
+          id: targetId,
+          options: { server: 'sql-a', database: 'master', authentication: 'windows', trustServerCertificate: false },
+          details: { autoReconnect: 'off' }, inExplorer: true, resumeWanted: true,
+          expectedPrincipal: { provider: 'sqlserver', authentication: 'windows', id: 'DOMAIN\\a' }
+        },
+        {
+          id: disconnectedId,
+          options: { server: 'sql-b', database: 'master', authentication: 'windows', trustServerCertificate: false },
+          details: { autoReconnect: 'on' }, inExplorer: true, resumeWanted: false,
+          expectedPrincipal: { provider: 'sqlserver', authentication: 'windows', id: 'DOMAIN\\b' }
+        }
+      ]
+    })
+    expect(context.getState().hasReconnectableConnection).toBe(true)
+    expect(commands.isEnabled('connection.reconnectAll')).toBe(true)
+    const spy = vi.spyOn(startupReconnect, 'reconnectAll').mockReturnValue(1)
+    await commands.execute('connection.reconnectAll', undefined, 'palette')
+    expect(spy).toHaveBeenCalledWith(1)
+    spy.mockRestore()
+    // Explicit Disconnect/removal clears resume intent so Reconnect All disables.
+    connections.connectionTargets.removeFromExplorer(targetId)
+    expect(context.getState().hasReconnectableConnection).toBe(false)
+    expect(commands.isEnabled('connection.reconnectAll')).toBe(false)
+  })
   it('leave lost connections out of the server pickers', async () => {
     const { commands, api, connect, documents, quickInput } = fixture()
     api.push(readyBackend())

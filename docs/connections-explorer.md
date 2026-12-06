@@ -16,6 +16,10 @@ When you narrow Object Explorer, the panel menu stays beside the title and the t
   credentials or query text; a target a query references can stay hidden until explicitly reconnected.
 - Choose **Reconnect** to connect directly with the same account. If sign-in needs your input or the attempt fails,
   Varia opens the Connect dialog with the server details filled in.
+- Choose **Reconnect All** (command palette, Object Explorer toolbar/context menu, File menu, or the post-restart
+  banner) to reconnect every lost or disconnected Explorer server that still has resume intent and saved noninteractive
+  credentials, two at a time. Servers that were explicitly disconnected, stopped, removed, or require interactive
+  sign-in are skipped and wait for an explicit **Reconnect**.
 - A server scrolled out of view keeps its full context menu on its pinned shortcut above or below the tree, and in **More
   servers**. Commands act on the server right-clicked, not the selected row or active query. Only server roots are
   pinned, not databases.

@@ -158,7 +158,10 @@ docs/connection-ownership.md describes main's authentication, receipt, checkpoin
   ciphertext until fresh typed authentication or exact stored-secret verification; keyring, network, certificate and
   database failures keep it. The startup/reload pass starts only after session restoration, loaded settings and backend
   readiness, runs at most two attempts at once, never retries on timers, and does not rerun after an unexpected backend
-  restart in the same window. Disconnect, Stop and removal clear resume intent. Only exact query targets with attachment
+  restart in the same window. An explicit user-triggered **Reconnect All** (`connection.reconnectAll`, available in the
+  palette, Object Explorer, and post-restart banner when eligible servers exist) runs the same bounded two-at-a-time
+  noninteractive pass on demand for Explorer targets with resume intent while keeping the no-auto-rerun-after-restart
+  invariant. Disconnect, Stop and removal clear resume intent. Only exact query targets with attachment
   intent attach, never custom-document sampling. Document tasks pause admission and defer adoption/attachment without
   spending eligibility. Manual Connect preempts unaccepted work (others resume after) and supersedes its target even if
   it fails; accepted targets finish attachment unless cancelled. Every capture/checkpoint includes the target workspace

@@ -6,7 +6,13 @@ import { commandDescriptor, commandIds } from '../src/shared/commands/catalog'
 import { contextRecord } from '../src/shared/commands/context-keys'
 import { compileWhen, evaluateWhen } from '../src/shared/commands/when'
 import { designerStrings } from '../src/shared/designer/catalog'
+import { decodeKeptDesignerState, keptDesignerText } from '../src/shared/designer/kept'
 import type { TableDesignerModel } from '../src/shared/designer/schema'
+import { sessionWriteSchema } from '../src/main/session-store'
+import { recoveryWriteSchema } from '../src/main/recovery-store'
+import { keptSession, restoreSession } from '../src/renderer/src/services/session'
+import type { ConnectionAuthentication } from '../src/shared/connection-targets'
+import type { RestoredSession } from '../src/shared/contracts'
 import { CommandService } from '../src/renderer/src/core/commands'
 import { designerContribution } from '../src/renderer/src/contributions/designer'
 import { selectorPress, TableDesignerService } from '../src/renderer/src/designer/TableDesignerService'
@@ -553,6 +559,113 @@ describe('table designer', () => {
     expect(folderNode).toHaveBeenCalledWith('c1', { kind: 'database', name: 'AppData' }, 'tables')
     expect(reconcile).toHaveBeenCalledWith(42, { select: { type: 'object', object: { kind: 'table', database: 'AppData', schema: 'dbo', name: 'Orders' } } })
     expect(documents.get(id)?.dirty).toBe(false)
+  })
+  it('persists dirty drafts for hot exit and AutoRecover, reopens disconnected, and refreshes metadata on target reconnect', async () => {
+    const targetId = '00000000-0000-4000-8000-000000000077'
+    const handle1 = '00000000-0000-4000-8000-000000000101'
+    const handle2 = '00000000-0000-4000-8000-000000000102'
+    const auth: ConnectionAuthentication = { principal: { provider: 'sqlserver', authentication: 'sql', id: 'sa' } }
+    const f1 = workbenchFixture()
+    cleanups.push(() => f1.dispose())
+    f1.api.describeObject.mockImplementation(async params => ({ ok: true, value: params.dialog === 'tableDesigner' ? { tableDesigner: { ...model, database: params.target.name ?? '' }, elapsedMs: 1 } : { elapsedMs: 1 } }))
+    const attempt1 = f1.connections.beginConnect(connectionOptions, 1, targetId)!
+    expect(f1.connections.accept(connectionInfo(handle1, 1), connectionOptions, targetId, auth, attempt1).status).toBe('accepted')
+
+    const id = f1.designers.open(tables(handle1))
+    await settled()
+    // Clean designer is not kept.
+    expect(f1.documents.keepCustom(id)).toBeUndefined()
+
+    // Edit columns, primary key, identity, schema and table name.
+    f1.designers.setCell(id, 0, 'name', 'OrderId')
+    f1.designers.setCell(id, 0, 'type', 'int')
+    f1.designers.setColumnProperty(id, 0, 'isIdentity', 'Yes')
+    f1.designers.setColumnProperty(id, 0, 'identitySeed', '10')
+    f1.designers.setColumnProperty(id, 0, 'identityIncrement', '5')
+    f1.designers.select(id, 0)
+    f1.designers.setPrimaryKey(id)
+    f1.designers.setCell(id, 1, 'name', 'Total')
+    f1.designers.setCell(id, 1, 'type', 'decimal(18, 2)')
+    f1.designers.setTableProperty(id, 'tableName', 'Orders')
+    f1.designers.setTableProperty(id, 'schema', 'sales')
+
+    const keptJson = f1.documents.keepCustom(id)
+    expect(keptJson).toBeDefined()
+    const decoded = decodeKeptDesignerState(keptJson!)!
+    expect(decoded).toMatchObject({
+      version: 1, kind: 'tableDesigner', database: 'AppData', schema: 'sales', name: 'Orders',
+      primaryKey: [0],
+      rows: [
+        { name: 'OrderId', typeText: 'int', allowNulls: false, identity: { seed: '10', increment: '5' } },
+        { name: 'Total', typeText: 'decimal(18, 2)', allowNulls: true }
+      ]
+    })
+
+    // Passes both main's sessionWriteSchema and recoveryWriteSchema.
+    const workspace = f1.connectionTargets.exportWorkspace()
+    const session = keptSession(f1.documents, cid => f1.connections.get(cid)?.server, { connectionTargets: f1.connectionTargets })
+    expect(session.kept.has(id)).toBe(true)
+    expect(sessionWriteSchema.safeParse(session.session).success).toBe(true)
+    expect(recoveryWriteSchema.safeParse({
+      id: '00000000-0000-4000-8000-000000000999', name: f1.documents.get(id)!.name, kind: 'tableDesigner',
+      eol: 'lf', targetId, database: 'AppData', text: keptJson!
+    }).success).toBe(true)
+
+    // AutoRecover flush writes the dirty designer draft.
+    await f1.recovery.flush()
+    expect(f1.api.writeRecovery).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'tableDesigner', targetId, database: 'AppData', text: keptJson
+    }))
+
+    // Restore into a fresh workbench: opens disconnected, editable locally, dirty, with restore notice.
+    const f2 = workbenchFixture()
+    cleanups.push(() => f2.dispose())
+    f2.api.describeObject.mockImplementation(async params => ({ ok: true, value: params.dialog === 'tableDesigner' ? { tableDesigner: { ...model, schemas: ['dbo', 'sales', 'archive'], database: params.target.name ?? '' }, elapsedMs: 1 } : { elapsedMs: 1 } }))
+    const takeSession = vi.fn(async (): Promise<{ ok: true; value: RestoredSession }> => ({
+      ok: true,
+      value: {
+        documents: session.session.documents.map(doc => ({ ...doc, text: doc.text ?? '' })),
+        activeIndex: session.session.activeIndex,
+        workspace,
+        problems: []
+      }
+    }))
+    const opened = await restoreSession({
+      api: { hotExit: true, takeSession, finishSessionRestore: vi.fn(async () => ({ ok: true as const, value: undefined })) },
+      documents: f2.documents, files: f2.files, connectionTargets: f2.connectionTargets
+    })
+    expect(opened).toBe(1)
+    const restoredDoc = f2.documents.getSnapshot().documents[0]!
+    expect(restoredDoc).toMatchObject({ kind: 'tableDesigner', dirty: true, targetId, database: 'AppData' })
+    expect(restoredDoc.connectionId).toBeUndefined()
+    const restoredState = f2.designers.get(restoredDoc.id)!
+    expect(restoredState).toMatchObject({
+      phase: 'ready', dirty: true, restored: true, name: 'Orders', schema: 'sales', database: 'AppData',
+      notice: keptDesignerText.restored(decoded.server)
+    })
+    expect(restoredState.rows).toMatchObject([
+      { name: 'OrderId', typeText: 'int', allowNulls: false, identity: { seed: '10', increment: '5' } },
+      { name: 'Total', typeText: 'decimal(18, 2)', allowNulls: true }
+    ])
+    expect(restoredState.primaryKey).toEqual([restoredState.rows[0]!.key])
+    expect(f2.designers.canEdit(restoredDoc.id)).toBe(true)
+    expect(f2.designers.canSubmit(restoredDoc.id)).toBe(false)
+    expect(f2.designers.attachesOnReconnect(restoredDoc.id)).toBe(true)
+
+    // Reconnecting the same target reattaches the restored designer and refreshes its database model while keeping user edits.
+    const attempt2 = f2.connections.beginConnect(connectionOptions, 1, targetId)!
+    expect(f2.connections.accept(connectionInfo(handle2, 1), connectionOptions, targetId, auth, attempt2).status).toBe('accepted')
+    f2.targets.attachTarget(targetId, handle2, false)
+    await settled()
+    expect(f2.documents.get(restoredDoc.id)?.connectionId).toBe(handle2)
+    expect(f2.designers.canSubmit(restoredDoc.id)).toBe(true)
+    expect(f2.designers.get(restoredDoc.id)?.model?.schemas).toContain('archive')
+    expect(f2.designers.get(restoredDoc.id)?.rows).toHaveLength(2)
+    expect(f2.designers.get(restoredDoc.id)?.notice).toBe(keptDesignerText.reconnected)
+    expect(f2.designers.get(restoredDoc.id)?.restored).toBeUndefined()
+
+    // Corrupt kept state throws cleanly on reopenKept.
+    expect(() => f2.designers.reopenKept({ name: 'bad', state: '{"version":1,"kind":"tableDesigner","rows":"nope"}', targetId })).toThrow(/not a table design/)
   })
 })
 

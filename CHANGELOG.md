@@ -13,6 +13,19 @@
 
 - **Stop blocked SSIS Execute Package and Stop Operation requests:** Execute Package now offers a Stop button while starting, and Operations shows an inline Cancel button while a Stop Operation request is waiting on SSISDB locks.
 
+#### Execution plans
+
+- **Operator estimated cost percentages and ranking:** Execution plan operator cards now show compact optimizer-estimated cost shares (`Est. cost: n%`) with a subtle proportional accent bar, statement headings and the statement selector show each statement's share of the batch's estimated cost (`Est. n% of batch`), and the outline's ranking selector adds **Estimated cost · optimizer** alongside Hover and Properties cost share details (all explicitly labelled as optimizer estimates).
+- **Retained canvas geometry and low-zoom LOD:** Panning, zooming, hovering, and selecting in execution plans now reuse retained static card and edge geometry with a lightweight highlight overlay and switch to a simplified batched LOD layer below 15% zoom for smoother interaction on large plans.
+
+#### Connections
+
+- **Manual Reconnect All:** Added an explicit **Reconnect All** command (available in the command palette, File menu, Object Explorer toolbar and context menu, and the post-restart banner when eligible servers exist) that reconnects lost or disconnected Explorer servers with resume intent two at a time noninteractively without auto-rerunning after unexpected backend restarts.
+
+#### Table Designer
+
+- **Hot exit and AutoRecover for unsaved Table Designer drafts:** Closing or reloading Varia (or recovering after a crash via AutoRecover) now keeps unsaved Table Designer drafts alongside their server target, reopens them disconnected and editable locally, and refreshes database metadata in place when their server reconnects.
+
 ### Changes to everyday use
 
 #### Workbench

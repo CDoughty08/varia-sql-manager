@@ -120,7 +120,7 @@ export interface ContextInputs {
   readonly focus?: FocusFacts
   readonly documents: DocumentSnapshot
   readonly queries: QuerySnapshot
-  readonly connections: readonly Pick<LiveConnection, 'id' | 'lost' | 'targetId' | 'lifecycle' | 'inExplorer'>[]
+  readonly connections: readonly Pick<LiveConnection, 'id' | 'lost' | 'targetId' | 'lifecycle' | 'inExplorer' | 'reconnectable'>[]
   readonly quickInputVisible: boolean
   readonly wordWrap: boolean
   /** View White Space and line numbers in the query editor; without them, those keys are false. */
@@ -256,6 +256,7 @@ export function computeContextKeys(inputs: ContextInputs): ContextKeys {
     activeDocumentPopout: !!active && groups.some(group => !!group.windowId && group.documents.includes(active.id)),
     documentBusy: documents.busy,
     hasConnection: connections.some(connected), hasLostConnection: connections.some(connection => connection.inExplorer !== false && offline(connection)),
+    hasReconnectableConnection: connections.some(connection => connection.inExplorer !== false && offline(connection) && !!connection.reconnectable),
     activeDocumentConnected: isDocumentConnected(active), activeConnectionLost: !!rememberedConnection && offline(rememberedConnection),
     anyDocumentConnected: documents.documents.some(document => isQueryDocument(document) && isDocumentConnected(document)),
     queryRunning: !!active && !!inputs.queries[active.id]?.running, hasResults: !!active && !!inputs.results?.[active.id], hasResultSets: !!active && !!inputs.resultSets?.[active.id], multipleResults: !!active && !!inputs.resultsSteppable?.[active.id], outputPaneVisible: !!inputs.panes && outputPaneIds.some(id => inputs.panes![id]), panelTabsVisible: !!inputs.panelTabs, ...inputs.explorer,

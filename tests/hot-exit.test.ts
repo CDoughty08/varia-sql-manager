@@ -524,4 +524,63 @@ describe('hot exit byte counting, per-close cache and maxChars guard', () => {
     f.documents.setPinned(huge.id, true)
     expect(() => requireKeptPins(f.documents.getSnapshot().documents, captured.kept)).toThrow(/Huge\.sql/)
   })
+  it('keeps dirty Table Designer drafts through hot exit, skips clean ones, and reopens or reports unreadable drafts', async () => {
+    const connectionTargets = new ConnectionTargetService(), targetId = crypto.randomUUID()
+    connectionTargets.add({ id: targetId, options: { ...connectionDefaults('win32'), server: 'sql01' }, details: { autoReconnect: 'inherit' }, inExplorer: true, resumeWanted: true })
+    const f = fixture({ connectionTargets })
+    const reopenedCalls: unknown[] = []
+    let keptState = JSON.stringify({ version: 1, kind: 'tableDesigner', server: 'sql01', database: 'AppData', schema: 'dbo', name: 'Orders', nameChosen: false, rows: [{ name: 'Id', typeText: 'int', allowNulls: false }], primaryKey: [0] })
+    f.documents.registerProvider({
+      kind: 'tableDesigner', inSaveAll: true, save: async () => true, canClose: () => undefined, revision: () => 1,
+      focus: () => {}, closed: () => {}, follows: () => false,
+      keep: id => f.documents.get(id)?.dirty ? keptState : undefined,
+      reopenKept: kept => {
+        reopenedCalls.push(kept)
+        if (kept.state === 'corrupt') throw new Error('bad')
+        return f.documents.openKeptCustom('tableDesigner', kept.name, kept.database ?? 'AppData', kept.targetId)
+      }
+    })
+    const clean = f.documents.openCustom('tableDesigner', 'sql01.AppData - dbo.Table_1', undefined, 'AppData')
+    f.documents.update(clean.id, { targetId })
+    const dirty = f.documents.openCustom('tableDesigner', 'sql01.AppData - dbo.Orders', undefined, 'AppData')
+    f.documents.update(dirty.id, { targetId })
+    f.documents.setDirty(dirty.id, true)
+
+    const captured = keptSession(f.documents, () => 'sql01', { connectionTargets })
+    expect([...captured.kept]).toEqual([dirty.id])
+    expect(captured.session.documents).toHaveLength(1)
+    expect(captured.session.documents[0]).toMatchObject({ kind: 'tableDesigner', name: 'sql01.AppData - dbo.Orders', dirty: true, targetId, attachWanted: true, database: 'AppData', text: keptState })
+
+    // Restore valid and corrupt Table Designer records.
+    const f2 = fixture({ connectionTargets })
+    f2.documents.registerProvider({
+      kind: 'tableDesigner', inSaveAll: true, save: async () => true, canClose: () => undefined, revision: () => 1,
+      focus: () => {}, closed: () => {}, follows: () => false,
+      reopenKept: kept => {
+        if (kept.state === 'corrupt') throw new Error('unreadable')
+        return f2.documents.openKeptCustom('tableDesigner', kept.name, kept.database ?? 'AppData', kept.targetId)
+      }
+    })
+    const takeSession = vi.fn(async (): Promise<{ ok: true; value: RestoredSession }> => ({
+      ok: true,
+      value: {
+        documents: [
+          { name: 'sql01.AppData - dbo.Orders', kind: 'tableDesigner', eol: 'lf', dirty: true, targetId, attachWanted: true, database: 'AppData', text: keptState },
+          { name: 'sql01.AppData - dbo.Broken', kind: 'tableDesigner', eol: 'lf', dirty: true, targetId, attachWanted: true, database: 'AppData', text: 'corrupt' }
+        ],
+        activeIndex: 0,
+        problems: []
+      }
+    }))
+    const opened = await restoreSession({
+      api: { hotExit: true, takeSession, finishSessionRestore: vi.fn(async () => ({ ok: true as const, value: undefined })) },
+      documents: f2.documents,
+      files: f2.files
+    })
+    expect(opened).toBe(1)
+    expect(f2.documents.getSnapshot().documents).toHaveLength(1)
+    expect(f2.documents.getSnapshot().documents[0]).toMatchObject({ kind: 'tableDesigner', dirty: true, targetId, database: 'AppData' })
+    expect(f2.files.getSnapshot().error).toContain('Broken')
+    expect(f2.files.getSnapshot().error).toContain('not a table design this version can read')
+  })
 })

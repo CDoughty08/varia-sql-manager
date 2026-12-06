@@ -141,6 +141,7 @@ export const contextKeys = {
   hasConnection: { type: 'boolean', scope: 'state', description: 'At least one server is connected (lost connections do not count).' },
   activeDocumentConnected: { type: 'boolean', scope: 'state', description: "The active query's server is connected and its connection was not lost." },
   hasLostConnection: { type: 'boolean', scope: 'state', description: 'A remembered server is disconnected or was lost and has not been reconnected or removed.' },
+  hasReconnectableConnection: { type: 'boolean', scope: 'state', description: 'At least one disconnected or lost server in Object Explorer keeps resume intent and can reconnect without prompts.' },
   activeConnectionLost: { type: 'boolean', scope: 'state', description: "The active query's remembered server is disconnected or was lost." },
   queryRunning: { type: 'boolean', scope: 'state', description: 'The active query is running.' },
   activeTabCostPrompt: { type: 'enum', scope: 'state', values: ['', 'off', 'asks', 'skipped'], description: "How the active BigQuery query tab's cost-threshold prompt stands: 'asks', 'skipped' (Don't ask again in this tab), 'off' (turned off in Tools › Options or for every connection the tab runs on), or '' (not a connected BigQuery tab)." },

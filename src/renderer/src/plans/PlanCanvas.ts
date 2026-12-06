@@ -9,6 +9,7 @@ import { observeIntersection, observeResize, windowOf, windows } from '../core/w
 import { uiFontFamily } from '../fonts'
 import { SpatialIndex, fit, intersects, viewport, zoomAt, type Camera, type PlanLayout, type PlacedNode, type PlacedEdge, type Rect } from './geometry'
 import { LabelPool } from './labels'
+import { allOperatorCosts, batchStatementCostShares, formatCostPercent, type OperatorCostInfo } from './diagnostics'
 import { operatorIcon, rowFlow, rowFlowMetrics } from './presentation'
 
 export interface CanvasColors { background: string; card: string; text: string; muted: string; border: string; accent: string; warning: string }
@@ -21,18 +22,40 @@ export interface CanvasOptions {
 }
 const hoverDelayMs = 180
 const hoverExitMs = 160
+const lowZoomThreshold = 0.15
+const quantizeEdgeWidth = (width: number) => Math.round(width * 4) / 4
+const sameColors = (a: CanvasColors, b: CanvasColors) =>
+  a.background === b.background && a.card === b.card && a.text === b.text && a.muted === b.muted && a.border === b.border && a.accent === b.accent && a.warning === b.warning
 const iconPaths = new Map(Object.entries(svgIcons).map(([key, icon]) => [key, new GraphicsPath(icon.path)]))
 export const minimapSize = { width: 160, height: 96, margin: 12 } as const
 export class PlanCanvas {
   private readonly app = new Application()
   private readonly world = new Container()
   private readonly edges = new Graphics()
+  private readonly lodEdges = new Graphics()
   private readonly cards = new Graphics()
+  private readonly lodCards = new Graphics()
+  private readonly cardIcons = new Graphics()
+  private readonly overlay = new Graphics()
   private readonly labels = new Container()
   private readonly overview = new Graphics()
   private readonly overviewCamera = new Graphics()
   private overviewCells: { x: number; y: number }[]
   private overviewDirty = true
+  private edgesDirty = true
+  private cardsDirty = true
+  private lodEdgesDirty = true
+  private lodCardsDirty = true
+  private overlayDirty = true
+  private lastOverlayLowZoom = false
+  private edgeWidths: number[] = []
+  private edgeColors: string[] = []
+  private edgeAlphas: number[] = []
+  private cardWarnings: boolean[] = []
+  private cardCostBars: number[] = []
+  private operatorCosts: Map<string, OperatorCostInfo> = new Map()
+  private statementShares: Map<string, number> = new Map()
+  private activeNodes: PlacedNode[] = []
   private readonly pool = new LabelPool<Text>(() => {
     const sprite = new Text({ text: '', style: this.textStyle, roundPixels: true })
     this.labels.addChild(sprite)
@@ -71,6 +94,9 @@ export class PlanCanvas {
     this.placed = new Map(options.layout.nodes.map(node => [node.id, node]))
     this.edgeIndex = new SpatialIndex(options.layout.edges)
     this.overviewCells = this.buildOverview(options.layout)
+    this.operatorCosts = allOperatorCosts(options.statements)
+    this.statementShares = batchStatementCostShares(options.statements)
+    this.activeNodes = this.collectActiveNodes()
     this.camera = options.camera ?? { x: 0, y: 0, scale: 1 }
     this.cameraRequested = !!options.camera
     this.owner = windowOf(options.root)
@@ -113,7 +139,7 @@ export class PlanCanvas {
       this.app.canvas.setAttribute('aria-hidden', 'true')
       this.app.canvas.addEventListener('webglcontextlost', this.contextLost)
       this.options.root.append(this.app.canvas)
-      this.world.addChild(this.edges, this.cards, this.labels)
+      this.world.addChild(this.edges, this.lodEdges, this.cards, this.lodCards, this.cardIcons, this.overlay, this.labels)
       this.app.stage.addChild(this.world)
       this.app.stage.addChild(this.overview, this.overviewCamera)
       const gl = this.gl
@@ -190,7 +216,17 @@ export class PlanCanvas {
     const worldY = bounds.y + Math.max(0, Math.min(1, y / minimapSize.height)) * bounds.height
     this.moveCamera({ ...this.camera, x: this.width / 2 - worldX * this.camera.scale, y: this.height / 2 - worldY * this.camera.scale })
   }
-  preferences(minimap: boolean, flow: boolean, collapsed: ReadonlySet<string>): void { this.options.minimap = minimap; this.options.rowFlow = flow; this.options.collapsed = collapsed; this.invalidate() }
+  preferences(minimap: boolean, flow: boolean, collapsed: ReadonlySet<string>): void {
+    const flowChanged = Boolean(this.options.rowFlow) !== Boolean(flow)
+    this.options.minimap = minimap
+    this.options.rowFlow = flow
+    this.options.collapsed = collapsed
+    if (flowChanged) {
+      this.edgesDirty = true
+      this.edgeWidths = []
+    }
+    this.invalidate()
+  }
   fit(statement?: number): void {
     const bounds = statement === undefined ? this.options.layout.bounds : this.options.layout.statements[statement] ?? this.options.layout.bounds
     this.moveCamera(fit(bounds, this.width, this.height))
@@ -198,15 +234,66 @@ export class PlanCanvas {
   zoom(factor: number): void { this.moveCamera(zoomAt(this.camera, this.width / 2, this.height / 2, factor)) }
   actualSize(): void { this.zoom(1 / this.camera.scale) }
   select(id: string, reveal = false): void {
-    this.selected = id
+    if (this.selected !== id) {
+      this.selected = id
+      this.overlayDirty = true
+    }
     const node = this.placed.get(id)
     const area = viewport(this.camera, this.width, this.height)
     if (reveal && node && (node.x < area.x || node.y < area.y || node.x + node.width > area.x + area.width || node.y + node.height > area.y + area.height))
       this.moveCamera({ scale: this.camera.scale, x: this.width / 2 - (node.x + node.width / 2) * this.camera.scale, y: this.height / 2 - (node.y + node.height / 2) * this.camera.scale })
     this.invalidate()
   }
-  colors(colors: CanvasColors): void { this.options.colors = colors; this.overviewDirty = true; this.invalidate() }
-  update(statements: readonly PlanStatement[]): void { this.options.statements = statements; this.invalidate() }
+  colors(colors: CanvasColors): void {
+    if (sameColors(this.options.colors, colors)) return
+    this.options.colors = colors
+    this.edgesDirty = this.cardsDirty = this.lodEdgesDirty = this.lodCardsDirty = this.overlayDirty = this.overviewDirty = true
+    this.invalidate()
+  }
+  update(statements: readonly PlanStatement[]): void {
+    this.options.statements = statements
+    this.operatorCosts = allOperatorCosts(statements)
+    this.statementShares = batchStatementCostShares(statements)
+    const colors = this.options.colors
+    if (!this.edgesDirty) {
+      const edges = this.options.layout.edges
+      if (this.edgeWidths.length !== edges.length) {
+        this.edgesDirty = true
+      } else {
+        for (let i = 0; i < edges.length; i++) {
+          const edge = edges[i]
+          const style = this.edgeStyle(edge, colors)
+          if (style.width !== this.edgeWidths[i] || style.color !== this.edgeColors[i] || style.alpha !== this.edgeAlphas[i]) {
+            this.edgesDirty = true
+            break
+          }
+        }
+      }
+    }
+    if (!this.cardsDirty) {
+      const nodes = this.options.layout.nodes
+      if (this.cardWarnings.length !== nodes.length || this.cardCostBars.length !== nodes.length) {
+        this.cardsDirty = true
+      } else {
+        for (let i = 0; i < nodes.length; i++) {
+          const placed = nodes[i]
+          const node = this.options.statements[placed.statement]?.nodes[placed.index]
+          const hasWarning = (node?.warnings.length ?? 0) > 0
+          const costBar = node ? Math.round(this.operatorCosts.get(node.id)?.statementPct ?? -1) : -1
+          if (hasWarning !== this.cardWarnings[i] || costBar !== this.cardCostBars[i]) {
+            this.cardsDirty = true
+            break
+          }
+        }
+      }
+    }
+    const nextActive = this.collectActiveNodes()
+    if (nextActive.length !== this.activeNodes.length || nextActive.some((node, i) => node !== this.activeNodes[i])) {
+      this.activeNodes = nextActive
+      this.overlayDirty = true
+    }
+    this.invalidate()
+  }
   /** Swaps layout and statements in place, preserving the WebGL context, camera and selection. */
   setLayout(layout: PlanLayout, statements: readonly PlanStatement[]): void {
     this.options.layout = layout
@@ -215,7 +302,11 @@ export class PlanCanvas {
     this.placed = new Map(layout.nodes.map(node => [node.id, node]))
     this.edgeIndex = new SpatialIndex(layout.edges)
     this.overviewCells = this.buildOverview(layout)
-    this.overviewDirty = true
+    this.operatorCosts = allOperatorCosts(statements)
+    this.statementShares = batchStatementCostShares(statements)
+    this.activeNodes = this.collectActiveNodes()
+    this.edgesDirty = this.cardsDirty = this.lodEdgesDirty = this.lodCardsDirty = this.overlayDirty = this.overviewDirty = true
+    this.edgeWidths = []; this.edgeColors = []; this.edgeAlphas = []; this.cardWarnings = []; this.cardCostBars = []
     if (this.hovered) {
       const next = this.placed.get(this.hovered.id)
       if (next && next.x === this.hovered.x && next.y === this.hovered.y && next.width === this.hovered.width && next.height === this.hovered.height) this.hovered = next
@@ -294,6 +385,7 @@ export class PlanCanvas {
     if (this.hovered === node) return
     this.dismissHover()
     this.hovered = node
+    this.overlayDirty = true
     this.options.root.toggleAttribute('data-operator-hover', true)
     this.invalidate()
     this.hoverDelay = setTimeout(() => {
@@ -325,6 +417,7 @@ export class PlanCanvas {
     this.hoverDelay = undefined
     if (!this.hovered) return
     this.hovered = undefined
+    this.overlayDirty = true
     this.options.root.removeAttribute('data-operator-hover')
     this.options.hover(undefined)
     this.invalidate()
@@ -349,8 +442,114 @@ export class PlanCanvas {
     this.fittedLabels.set(key, fitted)
     return fitted
   }
+  private collectActiveNodes(): PlacedNode[] {
+    const active: PlacedNode[] = []
+    for (const placed of this.options.layout.nodes) {
+      if (this.options.statements[placed.statement]?.nodes[placed.index]?.liveActivity) active.push(placed)
+    }
+    return active
+  }
+  private edgeStyle(edge: PlacedEdge, colors: CanvasColors): { color: string; width: number; alpha: number } {
+    const node = edge.statement === undefined || edge.index === undefined ? undefined : this.options.statements[edge.statement]?.nodes[edge.index]
+    const partial = (this.options.statements[edge.statement!] as { partial?: boolean } | undefined)?.partial
+    const flow = node ? rowFlowMetrics(node, partial) : undefined
+    return {
+      color: flow?.kind === 'partial' ? colors.warning : colors.muted,
+      width: this.options.rowFlow ? quantizeEdgeWidth(flow?.width ?? 1.5) : 1.5,
+      alpha: flow?.kind === 'estimated' ? 0.65 : 1
+    }
+  }
+  private rebuildEdges(colors: CanvasColors): void {
+    this.edges.clear()
+    const edges = this.options.layout.edges
+    this.edgeWidths = new Array(edges.length)
+    this.edgeColors = new Array(edges.length)
+    this.edgeAlphas = new Array(edges.length)
+    for (let i = 0; i < edges.length; i++) {
+      const edge = edges[i], style = this.edgeStyle(edge, colors)
+      this.edgeWidths[i] = style.width
+      this.edgeColors[i] = style.color
+      this.edgeAlphas[i] = style.alpha
+      const start = edge.points[0], next = edge.points[1]
+      if (!start || !next) continue
+      this.edges.moveTo(start.x, start.y)
+      for (let p = 1; p < edge.points.length; p++) this.edges.lineTo(edge.points[p].x, edge.points[p].y)
+      this.edges.stroke({ color: style.color, width: style.width, alpha: style.alpha })
+      const angle = Math.atan2(next.y - start.y, next.x - start.x), dx = Math.cos(angle), dy = Math.sin(angle)
+      this.edges.moveTo(start.x + dx * 6 - dy * 4, start.y + dy * 6 + dx * 4).lineTo(start.x, start.y)
+        .lineTo(start.x + dx * 6 + dy * 4, start.y + dy * 6 - dx * 4).stroke({ color: style.color, width: 1.5 })
+    }
+    this.edgesDirty = false
+  }
+  private rebuildCards(colors: CanvasColors): void {
+    this.cards.clear()
+    this.cardIcons.clear()
+    for (const section of this.options.layout.statements) this.cards.rect(section.x, section.y, section.width, section.height).stroke({ color: colors.border, width: 1 })
+    const nodes = this.options.layout.nodes
+    this.cardWarnings = new Array(nodes.length)
+    this.cardCostBars = new Array(nodes.length)
+    for (let i = 0; i < nodes.length; i++) {
+      const placed = nodes[i]
+      const node = this.options.statements[placed.statement]?.nodes[placed.index]
+      if (!node) { this.cardWarnings[i] = false; this.cardCostBars[i] = -1; continue }
+      const hasWarning = node.warnings.length > 0
+      const pct = this.operatorCosts.get(node.id)?.statementPct
+      const costBar = pct !== undefined ? Math.round(pct) : -1
+      this.cardWarnings[i] = hasWarning
+      this.cardCostBars[i] = costBar
+      this.cards.roundRect(placed.x, placed.y, placed.width, placed.height, radii.sm.px).fill(colors.card).stroke({ color: hasWarning ? colors.warning : colors.border, width: 1 })
+      if (costBar > 0) {
+        const barWidth = Math.max(2, Math.round((placed.width - 8) * Math.min(100, costBar) / 100))
+        this.cards.rect(placed.x + 4, placed.y + placed.height - 3, barWidth, 2).fill({ color: colors.accent, alpha: 0.55 })
+      }
+      this.cardIcons.context.save().translate(placed.x + 8, placed.y + 7).path(iconPaths.get(operatorIcon(node.physicalOp, node.logicalOp))!).stroke({ color: colors.text, width: iconStroke }).restore()
+    }
+    this.cardsDirty = false
+  }
+  private rebuildLodEdges(colors: CanvasColors): void {
+    this.lodEdges.clear()
+    let drawn = false
+    for (const edge of this.options.layout.edges) {
+      const start = edge.points[0]
+      if (!start || edge.points.length < 2) continue
+      this.lodEdges.moveTo(start.x, start.y)
+      for (let p = 1; p < edge.points.length; p++) this.lodEdges.lineTo(edge.points[p].x, edge.points[p].y)
+      drawn = true
+    }
+    if (drawn) this.lodEdges.stroke({ color: colors.muted, width: 1.5 })
+    this.lodEdgesDirty = false
+  }
+  private rebuildLodCards(colors: CanvasColors): void {
+    this.lodCards.clear()
+    if (this.options.layout.statements.length) {
+      for (const section of this.options.layout.statements) this.lodCards.rect(section.x, section.y, section.width, section.height)
+      this.lodCards.stroke({ color: colors.border, width: 1 })
+    }
+    if (this.options.layout.nodes.length) {
+      for (const placed of this.options.layout.nodes) this.lodCards.rect(placed.x, placed.y, placed.width, placed.height)
+      this.lodCards.fill(colors.card)
+    }
+    this.lodCardsDirty = false
+  }
+  private rebuildOverlay(colors: CanvasColors, lowZoom: boolean): void {
+    this.overlay.clear()
+    const highlighted = new Set<PlacedNode>()
+    if (this.selected) {
+      const selected = this.placed.get(this.selected)
+      if (selected) highlighted.add(selected)
+    }
+    if (this.hovered) highlighted.add(this.hovered)
+    for (const node of this.activeNodes) highlighted.add(node)
+    for (const placed of highlighted) {
+      if (lowZoom) this.overlay.rect(placed.x, placed.y, placed.width, placed.height).stroke({ color: colors.accent, width: 2 })
+      else this.overlay.roundRect(placed.x, placed.y, placed.width, placed.height, radii.sm.px).stroke({ color: colors.accent, width: 2 })
+    }
+    this.overlayDirty = false
+    this.lastOverlayLowZoom = lowZoom
+  }
   private draw(): void {
     const colors = this.options.colors, area = viewport(this.camera, this.width, this.height)
+    const lowZoom = this.camera.scale < lowZoomThreshold
     // Pixi's automatic text resolution follows the renderer, not the parent transform.
     // Rasterize at the displayed size so zoom never stretches a lower-resolution label.
     const textResolution = this.app.renderer.resolution * this.camera.scale
@@ -358,7 +557,19 @@ export class PlanCanvas {
     if (this.mutedStyle.fill !== colors.muted) this.mutedStyle.fill = colors.muted
     this.world.position.set(this.camera.x, this.camera.y)
     this.world.scale.set(this.camera.scale)
-    this.edges.clear(); this.cards.clear()
+    this.edges.visible = !lowZoom
+    this.cards.visible = !lowZoom
+    this.cardIcons.visible = !lowZoom && this.camera.scale >= 0.35
+    this.lodEdges.visible = lowZoom
+    this.lodCards.visible = lowZoom
+    if (lowZoom) {
+      if (this.lodEdgesDirty) this.rebuildLodEdges(colors)
+      if (this.lodCardsDirty) this.rebuildLodCards(colors)
+    } else {
+      if (this.edgesDirty) this.rebuildEdges(colors)
+      if (this.cardsDirty) this.rebuildCards(colors)
+    }
+    if (this.overlayDirty || this.lastOverlayLowZoom !== lowZoom) this.rebuildOverlay(colors, lowZoom)
     this.pool.begin()
     const label = (key: string, text: string, x: number, y: number, muted = false) => {
       const sprite = this.pool.get(key)
@@ -368,52 +579,45 @@ export class PlanCanvas {
       if (sprite.resolution !== textResolution) sprite.resolution = textResolution
       sprite.position.set(x, y); sprite.visible = true
     }
-    for (const section of this.options.layout.statements) {
-      if (!intersects(section, area)) continue
-      this.cards.rect(section.x, section.y, section.width, section.height).stroke({ color: colors.border, width: 1 })
-      if (this.camera.scale >= 0.3) {
+    if (this.camera.scale >= 0.3) {
+      for (const section of this.options.layout.statements) {
+        if (!intersects(section, area)) continue
         const statement = this.options.statements[section.index]
         if (!statement) continue
-        const heading = `Statement ${section.index + 1} · ${statement.type} · ${statement.nodes.length} ${statement.nodes.length === 1 ? 'operator' : 'operators'}`
+        const share = this.statementShares.get(statement.id)
+        const sharePart = share !== undefined ? (section.width >= 280 ? ` · Est. ${formatCostPercent(share, true)} of batch` : ` · Est. ${formatCostPercent(share, true)}`) : ''
+        const heading = `Statement ${section.index + 1}${sharePart} · ${statement.type} · ${statement.nodes.length} ${statement.nodes.length === 1 ? 'operator' : 'operators'}`
         label('section:' + statement.id, this.fitLabel(heading, section.width - 20, this.mutedStyle), section.x + 10, section.y + 7, true)
       }
     }
-    const showFlowLabels = this.options.rowFlow && this.camera.scale >= 0.75
-    // Labels extend above the edge. Broaden only the candidate query, then cull each label itself.
-    const edgeArea = showFlowLabels ? { ...area, height: area.height + 18 } : area
-    for (const edge of this.edgeIndex.query(edgeArea)) {
-      const [start, next] = edge.points
-      if (!start || !next) continue
-      this.edges.moveTo(start.x, start.y)
-      for (const point of edge.points.slice(1)) this.edges.lineTo(point.x, point.y)
-      const node = edge.statement === undefined || edge.index === undefined ? undefined : this.options.statements[edge.statement]?.nodes[edge.index]
-      const partial = (this.options.statements[edge.statement!] as { partial?: boolean } | undefined)?.partial
-      const flow = node ? rowFlowMetrics(node, partial) : undefined
-      const color = flow?.kind === 'partial' ? colors.warning : colors.muted
-      this.edges.stroke({ color, width: this.options.rowFlow ? flow?.width ?? 1.5 : 1.5, alpha: flow?.kind === 'estimated' ? 0.65 : 1 })
-      const angle = Math.atan2(next.y - start.y, next.x - start.x), dx = Math.cos(angle), dy = Math.sin(angle)
-      this.edges.moveTo(start.x + dx * 6 - dy * 4, start.y + dy * 6 + dx * 4).lineTo(start.x, start.y)
-        .lineTo(start.x + dx * 6 + dy * 4, start.y + dy * 6 - dx * 4).stroke({ color, width: 1.5 })
-      if (showFlowLabels && node) {
-        const end = edge.points.at(-1)!
+    if (this.options.rowFlow && this.camera.scale >= 0.75) {
+      // Labels extend above the edge. Broaden only the candidate query, then cull each label itself.
+      const edgeArea = { ...area, height: area.height + 18 }
+      for (const edge of this.edgeIndex.query(edgeArea)) {
+        const node = edge.statement === undefined || edge.index === undefined ? undefined : this.options.statements[edge.statement]?.nodes[edge.index]
+        if (!node) continue
+        const partial = (this.options.statements[edge.statement!] as { partial?: boolean } | undefined)?.partial
+        const end = edge.points.at(-1)
+        if (!end) continue
         const bounds = { x: end.x - 108, y: end.y - 18, width: 106, height: typeScale.sm.line }
         if (intersects(bounds, area)) label('flow:' + edge.childId, this.fitLabel(rowFlow(node, partial).label, bounds.width, this.mutedStyle), bounds.x, bounds.y, true)
       }
     }
-    for (const placed of this.index.query(area)) {
-      const node = this.options.statements[placed.statement]?.nodes[placed.index]
-      if (!node) continue
-      const selected = placed.id === this.selected
-      const highlighted = selected || placed === this.hovered || node.liveActivity
-      const stroke = highlighted ? colors.accent : node.warnings.length ? colors.warning : colors.border
-      this.cards.roundRect(placed.x, placed.y, placed.width, placed.height, radii.sm.px).fill(colors.card).stroke({ color: stroke, width: highlighted ? 2 : 1 })
-      if (this.camera.scale < 0.35) continue
-      const labelWidth = placed.width - 38
-      this.cards.context.save().translate(placed.x + 8, placed.y + 8).path(iconPaths.get(operatorIcon(node.physicalOp, node.logicalOp))!).stroke({ color: colors.text, width: iconStroke }).restore()
-      label(placed.id + ':op', this.fitLabel(node.physicalOp, labelWidth, this.textStyle), placed.x + 30, placed.y + 8)
-      if (this.camera.scale < 0.55) continue
-      const caption = this.options.collapsed?.has(node.id) ? 'Inputs collapsed' : node.object || rowFlow(node, (this.options.statements[placed.statement] as { partial?: boolean } | undefined)?.partial).label
-      if (caption) label(placed.id + ':caption', this.fitLabel(caption, placed.width - 20, this.mutedStyle, !!node.object), placed.x + 10, placed.y + 28, true)
+    if (this.camera.scale >= 0.35) {
+      for (const placed of this.index.query(area)) {
+        const node = this.options.statements[placed.statement]?.nodes[placed.index]
+        if (!node) continue
+        const labelWidth = placed.width - 38
+        label(placed.id + ':op', this.fitLabel(node.physicalOp, labelWidth, this.textStyle), placed.x + 30, placed.y + 7)
+        if (this.camera.scale >= 0.55) {
+          const caption = this.options.collapsed?.has(node.id) ? 'Inputs collapsed' : node.object || rowFlow(node, (this.options.statements[placed.statement] as { partial?: boolean } | undefined)?.partial).label
+          if (caption) label(placed.id + ':caption', this.fitLabel(caption, placed.width - 20, this.mutedStyle, !!node.object), placed.x + 10, placed.y + 26, true)
+        }
+        if (this.camera.scale >= 0.45) {
+          const costPct = this.operatorCosts.get(node.id)?.statementPct
+          if (costPct !== undefined) label(placed.id + ':cost', this.fitLabel(`Est. cost: ${formatCostPercent(costPct, true)}`, placed.width - 20, this.mutedStyle), placed.x + 10, placed.y + 44, true)
+        }
+      }
     }
     // Text.destroy returns its managed texture to Pixi's global idle pool. Release that surplus too;
     // clear only touches idle textures, so other canvases' borrowed textures remain valid.

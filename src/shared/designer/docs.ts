@@ -77,8 +77,10 @@ export function renderTableDesignerDocs(): string {
     '  script Save would run, Yes (save it to a file) and No.',
     '- Closing a designer with unsaved changes asks to save it, like a query; Save All and closing the window include',
     '  designers; a designer whose save needs Choose Name, has a problem or fails comes forward rather than waiting unseen',
-    '  (SSMS 22\'s behaviour here is not verified). AutoRecover does not keep designers yet. While a save runs, Stop cancels it',
-    '  and SQL Server rolls it back.',
+    '  (SSMS 22\'s behaviour here is not verified). Hot exit and AutoRecover keep unsaved table designs with their server',
+    '  target (clean or already-created designers are not kept); restored drafts reopen disconnected and refresh database',
+    '  metadata in place when that server reconnects (see docs/hot-exit.md). While a save runs, Stop cancels it and SQL',
+    '  Server rolls it back.',
     '- A designer stays bound to the server it was opened on, as SSMS\'s is: after a lost connection, Reconnect moves it only',
     '  to a connection to that server (otherwise it stays disconnected and cannot save), Disconnect All Queries leaves it',
     '  connected, and the Query menu\'s commands (Change Database, Disconnect) do not act on it.',
@@ -157,7 +159,7 @@ export function renderTableDesignerDocs(): string {
     '  offers only system types and no collation, so neither can occur yet.',
     '- Tools › Options › Designers (Table and Database Designers): the transaction time-out and Auto generate change scripts.',
     '- Relationships, indexes and keys other than the primary key, check constraints, and the Database Diagram.',
-    '- Undo and Redo of grid changes, and AutoRecover for designers.',
+    '- Undo and Redo of grid changes.',
     ''
   ].join('\n')
 }

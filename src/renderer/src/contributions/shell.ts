@@ -156,7 +156,7 @@ export function windowCloseContribution(
  * Commands the React shell carries out while App is mounted (`window.close` lives in `windowCloseContribution` for the
  * workbench's full lifetime). The panel commands act on the panel whose tab menu runs them.
  */
-export function shellContribution({ commands, documents, quickInput, connections, shellOptions, longRuns, editorGroups }: Pick<Workbench, 'commands' | 'documents' | 'quickInput' | 'connections' | 'queries' | 'panes' | 'shellOptions' | 'longRuns'> & Partial<Pick<Workbench, 'files' | 'startupReconnect' | 'editorGroups'>>, host: ShellHost): Disposable {
+export function shellContribution({ commands, documents, quickInput, connections, shellOptions, longRuns, editorGroups, startupReconnect, backend }: Pick<Workbench, 'commands' | 'documents' | 'quickInput' | 'connections' | 'queries' | 'panes' | 'shellOptions' | 'longRuns'> & Partial<Pick<Workbench, 'files' | 'startupReconnect' | 'editorGroups' | 'backend'>>, host: ShellHost): Disposable {
   const located = (args: CommandArgs | undefined, location: PaneLocation) => { const pane = paneOf(args); return !!pane && host.paneLocation(pane) === location }
   const open = (args: CommandArgs | undefined) => { const pane = paneOf(args); return !!pane && host.paneLocation(pane) !== 'closed' }
   const dockAt = (side: DockSide) => ({ when: open, run: onPane(pane => host.dockPaneAt(pane, side)) })
@@ -264,6 +264,17 @@ export function shellContribution({ commands, documents, quickInput, connections
           ariaLabel: 'Reconnect', placeholder: 'Select a disconnected server to reconnect', noun: 'servers',
           items: serverItems(connections.getSnapshot().filter(connection => offline(connection) && connection.inExplorer !== false)), onDidAccept: item => host.reconnect(item.id)
         })
+      }
+    }),
+    commands.register('connection.reconnectAll', {
+      when: () => {
+        if (!startupReconnect) return true
+        const state = backend?.getSnapshot().state
+        return state?.status === 'ready' && startupReconnect.canReconnectAll()
+      },
+      run: () => {
+        const state = backend?.getSnapshot().state
+        if (state?.status === 'ready') startupReconnect?.reconnectAll(state.generation)
       }
     }),
     commands.register('connection.removeFromExplorer', remove),

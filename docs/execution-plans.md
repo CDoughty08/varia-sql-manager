@@ -14,6 +14,11 @@ the plan document.
 
 - Operator icons come from the workbench icon registry by family (seeks, scans, joins, sorts, aggregates, exchanges,
   spools and so on); unknown operators get a generic icon. Colours follow the theme.
+- Operator cards show a compact optimizer-estimated cost share (`Est. cost: n%`) and a subtle proportional accent bar
+  when cost estimates are present, and statement headings and the statement selector show each statement's share of the
+  batch's estimated cost (`Est. n% of batch`, or `Est. n%` on narrow single-operator boxes). Operator cost share is
+  derived as `max(0, operator subtree cost − sum(direct child subtree costs))` divided by the statement's estimated
+  subtree cost; these figures are optimizer estimates in every plan kind, not measured CPU or wall time.
 - Row flow labels describe the **child's output into its consuming parent**; arrows point toward the parent. Actual
   values include measured zero; estimates say `Est.` (or `rows/exec` without estimated executions); live values say
   `Live partial`, even after a stopped execution. Line width is logarithmic and capped and does not show provenance.
@@ -35,9 +40,10 @@ the plan document.
 - The virtual outline lists every operator, including inputs hidden in the graph, and supplies the row-flow wording to
   assistive technology even when edge labels are hidden at low zoom. Its rows expose selection, position and expansion
   state.
-- The outline's ranking selector ranks available CPU, elapsed time or row-estimate discrepancy, descending. Unreported
-  values are excluded, measured zeros remain, and ties keep plan order. Search and warning filters work with rankings.
-  Without a search or filter, rankings apply to the selected statement.
+- The outline's ranking selector ranks available CPU, elapsed time, row-estimate discrepancy, or optimizer-estimated
+  operator cost (**Estimated cost · optimizer**), descending. Unreported values are excluded, measured zeros remain, and
+  ties keep plan order. Outline rows also show `Est. cost: n%` when available. Search and warning filters work with
+  rankings. Without a search or filter, rankings apply to the selected statement.
 - **Copy** (Ctrl+C in the outline, ⌘C on macOS, or the context menu of a row, which selects it) copies the selected
   operator as one tab-separated line: Operator, Object (empty for an operator without one), Estimated subtree cost and
   Rows. A header line comes first when **Include column headers when copying the results** is on. The text is formatted as a
@@ -77,8 +83,10 @@ Counter scopes:
 - Discrepancy compares actual total rows with estimated total rows: larger divided by smaller, marked underestimate or
   overestimate. Both zero gives 1×; exactly one zero gives ∞×. Missing estimates or runtime rows make it unavailable.
   Live totals stay partial.
-- Costs, estimated rows/executions, estimated execution mode and missing-index impact are optimizer estimates in every
-  plan kind. Missing-index suggestions keep EQUALITY, INEQUALITY and INCLUDE groups; they are not actions.
+- Costs, operator cost percentages, statement batch cost shares, estimated rows/executions, estimated execution mode and
+  missing-index impact are optimizer estimates in every plan kind. Hover and Properties label derived operator cost
+  percentages and batch cost shares explicitly as optimizer estimates. Missing-index suggestions keep EQUALITY,
+  INEQUALITY and INCLUDE groups; they are not actions.
 - Parameters keep compiled and runtime values separately; an absent runtime value is unavailable, not the compiled one.
   Memory amounts are KiB and GrantWaitTime is milliseconds. Warning and spill attributes keep SQL Server's names and
   units, including unknown newer attributes.
@@ -399,11 +407,15 @@ a notice; runtime aggregates still use every thread entry, and the original XML 
 
 Rendering and DPI:
 
-- The canvas uses its window's full device pixel ratio with `autoDensity`. Text rasterises at `renderer.resolution ×
-  camera.scale` with `roundPixels`; panning reuses textures and zooming regenerates visible labels. DPI changes and
-  popout moves redraw. If full DPI exceeds WebGL limits or the browser allocates a smaller buffer, the highest fitting
-  resolution is used; if none matches, the viewer falls back to outline and XML. `PlanCanvas` deletes the `null`
-  text-cache entries Pixi 8 leaves for released keys after each frame.
+- The canvas uses its window's full device pixel ratio with `autoDensity`. Static edge and operator-card base geometry
+  is retained across pan, zoom, hover, and selection (rebuilding only when layout, theme colours, row-flow visibility, or
+  quantized live edge widths change); hover, selection, and active live-operator highlights render on a separate overlay
+  layer. Below `scale < 0.15`, the canvas switches to a batched low-zoom LOD layer (plain filled rectangles and
+  single-stroke edges without arrowheads). Text rasterises at `renderer.resolution × camera.scale` with `roundPixels`;
+  panning reuses textures and zooming regenerates visible labels. DPI changes and popout moves redraw. If full DPI
+  exceeds WebGL limits or the browser allocates a smaller buffer, the highest fitting resolution is used; if none
+  matches, the viewer falls back to outline and XML. `PlanCanvas` deletes the `null` text-cache entries Pixi 8 leaves for
+  released keys after each frame.
 - `npm run test:plan-text-quality -- --baseline <rev>` (default `origin/main`) (installed Chrome or `VARIA_BROWSER_EXECUTABLE`) renders the
   WebGL canvas at several zoom and DPI levels beside a baseline revision into `artifacts/plan-text-quality/`.
 
