@@ -592,7 +592,7 @@ describe('a grid transposed', () => {
     const grid = mount({ rows: 50, columns: 60, state })
     await grid.frame()
     // The widest value of the first rows is 63 characters, wider than the cap allows.
-    expect(grid.measure).toHaveBeenCalledWith(0, 50, 0, 60)
+    expect(grid.measure).toHaveBeenCalledWith(0, 50, 0, 60, expect.any(AbortSignal))
     expect([grid.state.transposed!.width, grid.state.transposed!.sized]).toEqual([gridLimits.transposedMaxWidth, true])
     expect(grid.headers().slice(0, 3).map(header => header.style.width)).toEqual(['240px', '240px', '240px'])
     // The table's own widths are another matter, and untouched.
