@@ -2784,13 +2784,17 @@ internal sealed record SsisStudioBlueprintSummaryDto(
     int NodeCount,
     int EdgeCount,
     SsisStudioBlueprintSlotsDto Slots,
-    List<SsisStudioBlueprintScriptRefDto> Scripts);
+    List<SsisStudioBlueprintScriptRefDto> Scripts,
+    string? ContentHash = null);
 internal sealed record SsisStudioBlueprintInstanceRefDto(
     string BlueprintName,
     string BlueprintVersion,
     string Kind,
     Dictionary<string, string> SlotBindings,
-    List<string> MemberIds);
+    List<string> MemberIds,
+    string? ContentHash = null,
+    string? InstanceSnapshotHash = null,
+    string? NamePrefix = null);
 internal sealed record SsisStudioBlueprintsListArgs(string RootPath);
 internal sealed record SsisStudioBlueprintsListResult(List<SsisStudioBlueprintSummaryDto> Blueprints);
 internal sealed record SsisStudioBlueprintsGetArgs(string RootPath, string Name);
@@ -2884,6 +2888,99 @@ internal sealed record SsisStudioInsertSharedScriptResult(
     string SourcePath,
     string Tier,
     string? ObjectDataXml);
+
+// PR 8D: Opt-in Blueprint Update Check, Semantic Diff Preview, and Re-Apply
+internal sealed record SsisStudioBlueprintUpdatePackageTargetDto(
+    string PackageId,
+    string PackageName,
+    string PackagePath,
+    string? ProjectId = null,
+    string? ProjectKey = null,
+    string? ProjectPath = null);
+internal sealed record SsisStudioBlueprintsCheckUpdatesArgs(
+    string RootPath,
+    List<SsisStudioBlueprintUpdatePackageTargetDto>? Packages = null,
+    string? PackagePath = null,
+    string? BlueprintName = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
+internal sealed record SsisStudioBlueprintInstanceUpdateDto(
+    string PackageId,
+    string PackageName,
+    string InstanceId,
+    string BlueprintName,
+    string Kind,
+    string Status,
+    string InstalledVersion,
+    string? LatestVersion,
+    string? InstalledContentHash,
+    string? LatestContentHash,
+    bool HasLocalEdits,
+    string? NamePrefix,
+    Dictionary<string, string> SlotBindings,
+    List<string> MemberIds,
+    SsisStudioBlueprintSlotsDto MissingRequiredSlots,
+    SsisStudioBlueprintSlotsDto? LatestSlots = null,
+    string? ProjectId = null);
+internal sealed record SsisStudioBlueprintsCheckUpdatesResult(
+    List<SsisStudioBlueprintInstanceUpdateDto> Instances);
+internal sealed record SsisStudioBlueprintsPreviewReapplyArgs(
+    string RootPath,
+    string PackagePath,
+    string InstanceId,
+    string? ProjectPath = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null,
+    string? TargetServerVersion = null,
+    string? NamePrefixOverride = null,
+    Dictionary<string, SsisStudioBlueprintConnectionBindingDto>? ConnectionBindingOverrides = null,
+    Dictionary<string, string>? ParameterBindingOverrides = null,
+    Dictionary<string, string>? VariableBindingOverrides = null,
+    Dictionary<string, SsisStudioBlueprintInputColumnBindingDto>? InputColumnBindingOverrides = null);
+internal sealed record SsisStudioBlueprintsPreviewReapplyResult(
+    string InstanceId,
+    string BlueprintName,
+    string Kind,
+    string InstalledVersion,
+    string LatestVersion,
+    bool HasLocalEdits,
+    bool CanApply,
+    List<string> Warnings,
+    SsisStudioBlueprintSlotsDto MissingRequiredSlots,
+    Dictionary<string, string> PreservedSlotBindings,
+    SsisStudioSemanticDiffResult SemanticDiff,
+    List<string> UpdatedMemberIds,
+    string UpdatedContentHash,
+    string UpdatedInstanceSnapshotHash);
+internal sealed record SsisStudioBlueprintsReapplyArgs(
+    string RootPath,
+    string PackagePath,
+    string InstanceId,
+    string? ProjectPath = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null,
+    string? TargetServerVersion = null,
+    string? NamePrefixOverride = null,
+    bool? CleanGitMode = null,
+    Dictionary<string, SsisStudioBlueprintConnectionBindingDto>? ConnectionBindingOverrides = null,
+    Dictionary<string, string>? ParameterBindingOverrides = null,
+    Dictionary<string, string>? VariableBindingOverrides = null,
+    Dictionary<string, SsisStudioBlueprintInputColumnBindingDto>? InputColumnBindingOverrides = null);
+internal sealed record SsisStudioBlueprintsReapplyResult(
+    bool Applied,
+    string InstanceId,
+    string BlueprintName,
+    string Kind,
+    string PreviousVersion,
+    string AppliedVersion,
+    bool HasLocalEdits,
+    List<string> Warnings,
+    Dictionary<string, string> SlotBindings,
+    List<string> MemberIds,
+    string ContentHash,
+    string InstanceSnapshotHash,
+    int ExecutableCount,
+    SsisStudioSemanticDiffResult SemanticDiff);
 
 // PR 7D: Live SSISDB Environment Matrix (Dev | QA | Prod vs. Project.params)
 internal sealed record SsisStudioEnvSelectionDto(

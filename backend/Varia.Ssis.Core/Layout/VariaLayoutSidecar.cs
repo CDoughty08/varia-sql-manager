@@ -50,7 +50,10 @@ public sealed record VariaBlueprintInstanceRef(
     string BlueprintVersion,
     string Kind,
     SortedDictionary<string, string>? SlotBindings = null,
-    List<string>? MemberIds = null);
+    List<string>? MemberIds = null,
+    string? ContentHash = null,
+    string? InstanceSnapshotHash = null,
+    string? NamePrefix = null);
 
 public sealed class VariaCanvasLayout
 {
@@ -272,6 +275,18 @@ public static class VariaLayoutSerializer
             if (instance.Kind is not ("controlFlow" or "dataFlow"))
             {
                 throw new SsisCoreException(SsisErrorCodes.InvalidFormat, $"Blueprint instance 'kind' must be 'controlFlow' or 'dataFlow'.");
+            }
+            if (instance.ContentHash is not null && (instance.ContentHash.Length > 128 || instance.ContentHash.Contains('\0')))
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Blueprint instance 'contentHash' is invalid.");
+            }
+            if (instance.InstanceSnapshotHash is not null && (instance.InstanceSnapshotHash.Length > 128 || instance.InstanceSnapshotHash.Contains('\0')))
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Blueprint instance 'instanceSnapshotHash' is invalid.");
+            }
+            if (instance.NamePrefix is not null && (instance.NamePrefix.Length > 64 || instance.NamePrefix.Contains('\0')))
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Blueprint instance 'namePrefix' is invalid.");
             }
             ValidateBindingMap(instance.SlotBindings, "slotBindings");
             if (instance.MemberIds is not null)

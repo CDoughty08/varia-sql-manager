@@ -77,12 +77,18 @@ import type {
   SsisSolutionSearchResult
 } from './ssis-studio/search.ts'
 import type {
+  SsisBlueprintCheckUpdatesInput,
+  SsisBlueprintCheckUpdatesResult,
   SsisBlueprintDeleteInput,
   SsisBlueprintDeleteResult,
   SsisBlueprintGetResult,
   SsisBlueprintInstantiateInput,
   SsisBlueprintInstantiateResult,
   SsisBlueprintListResult,
+  SsisBlueprintPreviewReapplyInput,
+  SsisBlueprintPreviewReapplyResult,
+  SsisBlueprintReapplyInput,
+  SsisBlueprintReapplyResult,
   SsisBlueprintSaveInput,
   SsisBlueprintSaveResult,
   SsisInsertSharedScriptInput,
@@ -1718,6 +1724,9 @@ export interface SsisStudioApi {
   instantiateBlueprint?(input: SsisBlueprintInstantiateInput): Promise<ApiResult<SsisBlueprintInstantiateResult>>
   deleteBlueprint?(input: SsisBlueprintDeleteInput): Promise<ApiResult<SsisBlueprintDeleteResult>>
   insertSharedScript?(input: SsisInsertSharedScriptInput): Promise<ApiResult<SsisInsertSharedScriptResult>>
+  checkBlueprintUpdates?(input?: SsisBlueprintCheckUpdatesInput): Promise<ApiResult<SsisBlueprintCheckUpdatesResult>>
+  previewBlueprintReapply?(input: SsisBlueprintPreviewReapplyInput): Promise<ApiResult<SsisBlueprintPreviewReapplyResult>>
+  reapplyBlueprint?(input: SsisBlueprintReapplyInput): Promise<ApiResult<SsisBlueprintReapplyResult>>
   getDiffContext?(input?: SsisDiffContextInput): Promise<ApiResult<SsisGitDiffContextResult>>
   listBranchDiffFiles?(input: SsisDiffListBranchFilesInput): Promise<ApiResult<SsisBranchDiffListResult>>
   loadPrDiff?(input: SsisDiffLoadPrInput): Promise<ApiResult<SsisPrDiffResolution>>

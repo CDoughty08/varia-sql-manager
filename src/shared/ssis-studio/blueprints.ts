@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { boundedRecord } from '../zod-bounds.ts'
 import type { SsisTargetServerVersion } from './contracts.ts'
 import { ssisStudioLimits } from './contracts.ts'
+import type { SsisSemanticDiffResultDto } from './diff.ts'
 import {
   ssisDataFlowComponentEditSchema,
   ssisDataFlowLimits,
@@ -30,6 +31,9 @@ export type SsisBlueprintKind = typeof ssisBlueprintKinds[number]
 export const ssisLibraryInsertModes = ['linked', 'copy'] as const
 export type SsisLibraryInsertMode = typeof ssisLibraryInsertModes[number]
 
+export const ssisBlueprintUpdateStatuses = ['upToDate', 'updateAvailable', 'missingBlueprint'] as const
+export type SsisBlueprintUpdateStatus = typeof ssisBlueprintUpdateStatuses[number]
+
 export const ssisBlueprintLimits = {
   maxBlueprints: 256,
   maxNameChars: 128,
@@ -39,7 +43,9 @@ export const ssisBlueprintLimits = {
   maxSlotsPerCategory: 128,
   maxBindings: 256,
   maxSelectedIds: 512,
-  maxNamePrefixChars: 64
+  maxNamePrefixChars: 64,
+  maxHashChars: 128,
+  maxInstanceIdChars: 256
 } as const
 
 export interface SsisBlueprintConnectionSlot {
@@ -107,6 +113,7 @@ export interface SsisBlueprintSummaryView {
   readonly edgeCount: number
   readonly slots: SsisBlueprintSlots
   readonly scripts: readonly SsisBlueprintScriptRef[]
+  readonly contentHash?: string | null
 }
 
 export interface SsisBlueprintInstanceRefView {
@@ -115,6 +122,9 @@ export interface SsisBlueprintInstanceRefView {
   readonly kind: SsisBlueprintKind
   readonly slotBindings: Readonly<Record<string, string>>
   readonly memberIds: readonly string[]
+  readonly contentHash?: string | null
+  readonly instanceSnapshotHash?: string | null
+  readonly namePrefix?: string | null
 }
 
 export interface SsisBlueprintListResult {
@@ -221,6 +231,87 @@ export interface SsisInsertSharedScriptResult {
   readonly sourcePath: string
   readonly tier: SsisScriptTier
   readonly objectDataXml?: string | null
+}
+
+// ============================================================================
+// Opt-in Blueprint Update Check, Semantic Diff Preview & Re-Apply (PR 8D)
+// ============================================================================
+
+export interface SsisBlueprintInstanceUpdateView {
+  readonly packageId: string
+  readonly packageName: string
+  readonly projectId?: string | null
+  readonly instanceId: string
+  readonly blueprintName: string
+  readonly kind: SsisBlueprintKind
+  readonly status: SsisBlueprintUpdateStatus
+  readonly installedVersion: string
+  readonly latestVersion?: string | null
+  readonly installedContentHash?: string | null
+  readonly latestContentHash?: string | null
+  readonly hasLocalEdits: boolean
+  readonly namePrefix?: string | null
+  readonly slotBindings: Readonly<Record<string, string>>
+  readonly memberIds: readonly string[]
+  readonly missingRequiredSlots: SsisBlueprintSlots
+  readonly latestSlots?: SsisBlueprintSlots | null
+}
+
+export interface SsisBlueprintCheckUpdatesInput {
+  readonly packageId?: string
+  readonly blueprintName?: string
+}
+
+export interface SsisBlueprintCheckUpdatesResult {
+  readonly instances: readonly SsisBlueprintInstanceUpdateView[]
+}
+
+export interface SsisBlueprintPreviewReapplyInput {
+  readonly packageId: string
+  readonly instanceId: string
+  readonly namePrefixOverride?: string
+  readonly connectionBindingOverrides?: Readonly<Record<string, SsisBlueprintConnectionBindingInput>>
+  readonly parameterBindingOverrides?: Readonly<Record<string, string>>
+  readonly variableBindingOverrides?: Readonly<Record<string, string>>
+  readonly inputColumnBindingOverrides?: Readonly<Record<string, SsisBlueprintInputColumnBindingInput>>
+}
+
+export interface SsisBlueprintPreviewReapplyResult {
+  readonly instanceId: string
+  readonly blueprintName: string
+  readonly kind: SsisBlueprintKind
+  readonly installedVersion: string
+  readonly latestVersion: string
+  readonly hasLocalEdits: boolean
+  readonly canApply: boolean
+  readonly warnings: readonly string[]
+  readonly missingRequiredSlots: SsisBlueprintSlots
+  readonly preservedSlotBindings: Readonly<Record<string, string>>
+  readonly semanticDiff: SsisSemanticDiffResultDto
+  readonly updatedMemberIds: readonly string[]
+  readonly updatedContentHash: string
+  readonly updatedInstanceSnapshotHash: string
+}
+
+export interface SsisBlueprintReapplyInput extends SsisBlueprintPreviewReapplyInput {
+  readonly cleanGitMode?: boolean
+}
+
+export interface SsisBlueprintReapplyResult {
+  readonly applied: boolean
+  readonly instanceId: string
+  readonly blueprintName: string
+  readonly kind: SsisBlueprintKind
+  readonly previousVersion: string
+  readonly appliedVersion: string
+  readonly hasLocalEdits: boolean
+  readonly warnings: readonly string[]
+  readonly slotBindings: Readonly<Record<string, string>>
+  readonly memberIds: readonly string[]
+  readonly contentHash: string
+  readonly instanceSnapshotHash: string
+  readonly executableCount: number
+  readonly semanticDiff: SsisSemanticDiffResultDto
 }
 
 // ============================================================================
@@ -356,6 +447,59 @@ export interface SsisStudioBlueprintsMainMethods {
     }
     result: SsisInsertSharedScriptResult
   }
+  'ssisStudio.blueprints.checkUpdates': {
+    params: {
+      readonly rootPath: string
+      readonly packages?: readonly {
+        readonly packageId: string
+        readonly packageName: string
+        readonly packagePath: string
+        readonly projectId?: string
+        readonly projectKey?: string
+        readonly projectPath?: string
+      }[]
+      readonly packagePath?: string
+      readonly blueprintName?: string
+      readonly solutionSessionId?: string
+      readonly projectKey?: string
+    }
+    result: SsisBlueprintCheckUpdatesResult
+  }
+  'ssisStudio.blueprints.previewReapply': {
+    params: {
+      readonly rootPath: string
+      readonly packagePath: string
+      readonly instanceId: string
+      readonly projectPath?: string
+      readonly solutionSessionId?: string
+      readonly projectKey?: string
+      readonly targetServerVersion?: SsisTargetServerVersion
+      readonly namePrefixOverride?: string
+      readonly connectionBindingOverrides?: Readonly<Record<string, SsisBlueprintConnectionBindingInput>>
+      readonly parameterBindingOverrides?: Readonly<Record<string, string>>
+      readonly variableBindingOverrides?: Readonly<Record<string, string>>
+      readonly inputColumnBindingOverrides?: Readonly<Record<string, SsisBlueprintInputColumnBindingInput>>
+    }
+    result: SsisBlueprintPreviewReapplyResult
+  }
+  'ssisStudio.blueprints.reapply': {
+    params: {
+      readonly rootPath: string
+      readonly packagePath: string
+      readonly instanceId: string
+      readonly projectPath?: string
+      readonly solutionSessionId?: string
+      readonly projectKey?: string
+      readonly targetServerVersion?: SsisTargetServerVersion
+      readonly namePrefixOverride?: string
+      readonly cleanGitMode?: boolean
+      readonly connectionBindingOverrides?: Readonly<Record<string, SsisBlueprintConnectionBindingInput>>
+      readonly parameterBindingOverrides?: Readonly<Record<string, string>>
+      readonly variableBindingOverrides?: Readonly<Record<string, string>>
+      readonly inputColumnBindingOverrides?: Readonly<Record<string, SsisBlueprintInputColumnBindingInput>>
+    }
+    result: SsisBlueprintReapplyResult
+  }
 }
 
 // ============================================================================
@@ -431,4 +575,26 @@ export const ssisInsertSharedScriptSchema = z.object({
   mode: z.enum(ssisLibraryInsertModes),
   displayName: z.string().max(ssisGraphLimits.maxNameChars).optional(),
   targetPrefix: z.string().max(ssisGraphLimits.maxRefIdChars).optional()
+}).strict()
+
+export const ssisBlueprintCheckUpdatesSchema = z.object({
+  packageId: opaqueIdSchema.optional(),
+  blueprintName: blueprintNameSchema.optional()
+}).strict()
+
+const reapplyBindingOverridesShape = {
+  packageId: opaqueIdSchema,
+  instanceId: z.string().trim().min(1).max(ssisBlueprintLimits.maxInstanceIdChars),
+  namePrefixOverride: z.string().max(ssisBlueprintLimits.maxNamePrefixChars).optional(),
+  connectionBindingOverrides: boundedRecord(z.record(z.string().min(1).max(ssisBlueprintLimits.maxSlotNameChars), connectionBindingSchema), ssisBlueprintLimits.maxBindings).optional(),
+  parameterBindingOverrides: boundedRecord(z.record(z.string().min(1).max(ssisBlueprintLimits.maxSlotNameChars), z.string().max(ssisGraphLimits.maxRefIdChars)), ssisBlueprintLimits.maxBindings).optional(),
+  variableBindingOverrides: boundedRecord(z.record(z.string().min(1).max(ssisBlueprintLimits.maxSlotNameChars), z.string().max(ssisGraphLimits.maxRefIdChars)), ssisBlueprintLimits.maxBindings).optional(),
+  inputColumnBindingOverrides: boundedRecord(z.record(z.string().min(1).max(ssisBlueprintLimits.maxSlotNameChars), inputColumnBindingSchema), ssisBlueprintLimits.maxBindings).optional()
+}
+
+export const ssisBlueprintPreviewReapplySchema = z.object(reapplyBindingOverridesShape).strict()
+
+export const ssisBlueprintReapplySchema = z.object({
+  ...reapplyBindingOverridesShape,
+  cleanGitMode: z.boolean().optional()
 }).strict()

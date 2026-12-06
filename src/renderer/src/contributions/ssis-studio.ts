@@ -277,6 +277,16 @@ export function ssisStudioContribution({ commands, ssisStudio }: { readonly comm
           ...(target.relativePath ? { relativePath: target.relativePath } : {})
         } : undefined)
       }
+    }),
+    // SSIS Studio Opt-in Blueprint Update Check & Semantic Diff Preview (PR 8D)
+    commands.register('ssisStudio.checkBlueprintUpdates', {
+      run: args => {
+        const target = ssisExplorerOf(args)
+        ssisStudio.openBlueprintUpdateModal(target ? {
+          ...(target.packageId ? { packageId: target.packageId } : {}),
+          ...(target.blueprintName ? { blueprintName: target.blueprintName } : {})
+        } : undefined)
+      }
     })
   ]
   return { dispose: () => registrations.forEach(registration => registration.dispose()) }

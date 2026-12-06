@@ -5,9 +5,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   parseBlueprintDragPayload,
   parseSharedScriptDragPayload,
+  ssisBlueprintCheckUpdatesSchema,
   ssisBlueprintInstantiateSchema,
+  ssisBlueprintPreviewReapplySchema,
+  ssisBlueprintReapplySchema,
   ssisBlueprintSaveSchema,
   ssisInsertSharedScriptSchema,
+  type SsisBlueprintInstanceUpdateView,
+  type SsisBlueprintPreviewReapplyResult,
+  type SsisBlueprintReapplyResult,
   type SsisBlueprintSummaryView
 } from '../src/shared/ssis-studio/blueprints'
 import type { SsisConnectionManagerView } from '../src/shared/ssis-studio/connections'
@@ -35,6 +41,7 @@ import DataFlowToolbox, {
 import SolutionExplorer from '../src/renderer/src/ssis-studio/SolutionExplorer'
 import SaveBlueprintModal, { validateBlueprintFolderName } from '../src/renderer/src/ssis-studio/SaveBlueprintModal'
 import BlueprintInstantiateModal, { type UpstreamColumnOption } from '../src/renderer/src/ssis-studio/BlueprintInstantiateModal'
+import BlueprintUpdateModal from '../src/renderer/src/ssis-studio/BlueprintUpdateModal'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import { workbenchFixture } from './fixtures/workbench'
@@ -606,5 +613,307 @@ describe('PR 6B UI — Solution Library Toolboxes, SolutionExplorer Blueprints &
       '$Project::BatchId': '$Project::BatchId',
       '$Package::BatchId': '$Package::BatchId'
     })
+  })
+})
+
+describe('PR 8D Opt-in Blueprint Update Check, Semantic Diff Preview & Re-apply', () => {
+  const emptySlots = { connections: [], parameters: [], variables: [], inputColumns: [] }
+
+  const outdatedWithLocalEdits: SsisBlueprintInstanceUpdateView = {
+    packageId: 'pkg-etl-1',
+    packageName: 'LoadSales.dtsx',
+    projectId: 'proj-1',
+    instanceId: 'bp_inst_audit_1',
+    blueprintName: 'AuditLogSequence',
+    kind: 'controlFlow',
+    status: 'updateAvailable',
+    installedVersion: '1.0.0',
+    latestVersion: '1.1.0',
+    installedContentHash: 'a'.repeat(64),
+    latestContentHash: 'b'.repeat(64),
+    hasLocalEdits: true,
+    namePrefix: 'Sales_',
+    slotBindings: {
+      'connection:AuditDb': 'Project.ConnectionManagers[ProdAuditDb]',
+      'parameter:BatchName': '$Project::ProdBatch'
+    },
+    memberIds: ['{10000000-0000-0000-0000-000000000001}'],
+    missingRequiredSlots: emptySlots
+  }
+
+  const upToDateInstance: SsisBlueprintInstanceUpdateView = {
+    packageId: 'pkg-etl-2',
+    packageName: 'LoadCustomers.dtsx',
+    projectId: 'proj-1',
+    instanceId: 'bp_inst_df_2',
+    blueprintName: 'CleanseCustomerFlow',
+    kind: 'dataFlow',
+    status: 'upToDate',
+    installedVersion: '2.0.0',
+    latestVersion: '2.0.0',
+    installedContentHash: 'c'.repeat(64),
+    latestContentHash: 'c'.repeat(64),
+    hasLocalEdits: false,
+    slotBindings: {},
+    memberIds: ['Package\\DFT\\Cleanse'],
+    missingRequiredSlots: emptySlots
+  }
+
+  const samplePreview: SsisBlueprintPreviewReapplyResult = {
+    instanceId: 'bp_inst_audit_1',
+    blueprintName: 'AuditLogSequence',
+    kind: 'controlFlow',
+    installedVersion: '1.0.0',
+    latestVersion: '1.1.0',
+    hasLocalEdits: true,
+    canApply: true,
+    warnings: ['Local edits detected in AuditLogSequence (LoadSales.dtsx).'],
+    missingRequiredSlots: emptySlots,
+    preservedSlotBindings: {
+      'connection:AuditDb': 'Project.ConnectionManagers[ProdAuditDb]',
+      'parameter:BatchName': '$Project::ProdBatch'
+    },
+    semanticDiff: {
+      fileKind: 'dtsx',
+      fileStatus: 'modified',
+      hintsLoaded: false,
+      wasEncrypted: false,
+      locked: false,
+      lockedCode: null,
+      lockedMessage: null,
+      addedCount: 1,
+      modifiedCount: 1,
+      removedCount: 0,
+      items: [
+        {
+          id: 'exec:log-start',
+          category: 'executable',
+          name: 'Sales_Log Start',
+          changeKind: 'modified',
+          objectType: 'ExecuteSql',
+          parentId: null,
+          canvasNodeId: '{10000000-0000-0000-0000-000000000001}',
+          dataFlowTaskId: null,
+          summary: '1 property changed',
+          properties: [{
+            path: 'ObjectData.SqlTaskData.SqlStatementSource',
+            label: 'SQL Statement',
+            changeKind: 'modified',
+            beforeValue: 'EXEC dbo.AuditStart @v = 1',
+            afterValue: 'EXEC dbo.AuditStart @v = 2, @strict = 1',
+            language: 'sql',
+            isSensitive: false,
+            isCodeLike: true
+          }]
+        },
+        {
+          id: 'exec:log-metrics',
+          category: 'executable',
+          name: 'Sales_Log Metrics',
+          changeKind: 'added',
+          objectType: 'ExecuteSql',
+          parentId: null,
+          canvasNodeId: '{10000000-0000-0000-0000-000000000002}',
+          dataFlowTaskId: null,
+          summary: 'Added ExecuteSql',
+          properties: []
+        }
+      ],
+      controlFlowCanvas: null,
+      dataFlowCanvases: [],
+      codeDocument: null
+    },
+    updatedMemberIds: ['{10000000-0000-0000-0000-000000000001}', '{10000000-0000-0000-0000-000000000002}'],
+    updatedContentHash: 'b'.repeat(64),
+    updatedInstanceSnapshotHash: 'd'.repeat(64)
+  }
+
+  it('validates checkUpdates, previewReapply, and reapply Zod schemas strictly', () => {
+    expect(ssisBlueprintCheckUpdatesSchema.safeParse({}).success).toBe(true)
+    expect(ssisBlueprintCheckUpdatesSchema.safeParse({ packageId: 'pkg-1', blueprintName: 'AuditLogSequence' }).success).toBe(true)
+    expect(ssisBlueprintCheckUpdatesSchema.safeParse({ unknownKey: 1 }).success).toBe(false)
+
+    expect(ssisBlueprintPreviewReapplySchema.safeParse({
+      packageId: 'pkg-1',
+      instanceId: 'bp_inst_1',
+      parameterBindingOverrides: { NewParam: '$Project::ProdTag' }
+    }).success).toBe(true)
+    expect(ssisBlueprintPreviewReapplySchema.safeParse({ packageId: '', instanceId: 'bp_inst_1' }).success).toBe(false)
+
+    expect(ssisBlueprintReapplySchema.safeParse({
+      packageId: 'pkg-1',
+      instanceId: 'bp_inst_1',
+      cleanGitMode: true
+    }).success).toBe(true)
+  })
+
+  it('renders BlueprintUpdateModal with status pills, local-edit warning, semantic diff preview, and explicit apply action', async () => {
+    const onCheckUpdates = vi.fn().mockResolvedValue({
+      instances: [upToDateInstance, outdatedWithLocalEdits]
+    })
+    const onPreviewReapply = vi.fn().mockResolvedValue(samplePreview)
+    const reapplyResult: SsisBlueprintReapplyResult = {
+      applied: true,
+      instanceId: 'bp_inst_audit_1',
+      blueprintName: 'AuditLogSequence',
+      kind: 'controlFlow',
+      previousVersion: '1.0.0',
+      appliedVersion: '1.1.0',
+      hasLocalEdits: true,
+      warnings: [],
+      slotBindings: outdatedWithLocalEdits.slotBindings,
+      memberIds: samplePreview.updatedMemberIds,
+      contentHash: 'b'.repeat(64),
+      instanceSnapshotHash: 'd'.repeat(64),
+      executableCount: 4,
+      semanticDiff: samplePreview.semanticDiff
+    }
+    const onReapply = vi.fn().mockResolvedValue(reapplyResult)
+    const onClose = vi.fn()
+
+    const host = mount(createElement(BlueprintUpdateModal, {
+      connectionsByProject: { 'proj-1': sampleConnections },
+      onCheckUpdates,
+      onPreviewReapply,
+      onReapply,
+      onClose
+    }))
+
+    // Flush async checkUpdates + auto previewReapply for first sorted outdated instance
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(onCheckUpdates).toHaveBeenCalledTimes(1)
+    expect(onPreviewReapply).toHaveBeenCalledWith({
+      packageId: 'pkg-etl-1',
+      instanceId: 'bp_inst_audit_1'
+    })
+    // Never auto-applies!
+    expect(onReapply).not.toHaveBeenCalled()
+
+    // Status pills, local-edits warning, preserved slot bindings, and Semantic Diff preview visible
+    expect(host.textContent).toContain('Update Available')
+    expect(host.textContent).toContain('Up to Date')
+    expect(host.textContent).toContain('Local Edits Warning')
+    expect(host.textContent).toContain('Preserved Slot Bindings')
+    expect(host.textContent).toContain('Project.ConnectionManagers[ProdAuditDb]')
+    expect(host.textContent).toContain('Sales_Log Start')
+    expect(host.textContent).toContain('Sales_Log Metrics')
+    expect(host.textContent).toContain('EXEC dbo.AuditStart @v = 2, @strict = 1')
+
+    // Explicit click on Re-apply Selected Blueprint invokes onReapply
+    const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Re-apply Selected Blueprint'))!
+    expect(applyBtn).toBeTruthy()
+    expect(applyBtn.disabled).toBe(false)
+
+    await act(async () => {
+      applyBtn.click()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(onReapply).toHaveBeenCalledWith({
+      packageId: 'pkg-etl-1',
+      instanceId: 'bp_inst_audit_1'
+    })
+
+    // Escape closes modal cleanly via React onKeyDown
+    const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!
+    act(() => {
+      dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('blocks apply and renders new required slot picker when updated blueprint adds an unbound required slot', async () => {
+    const newSlotInstance: SsisBlueprintInstanceUpdateView = {
+      ...outdatedWithLocalEdits,
+      hasLocalEdits: false,
+      missingRequiredSlots: {
+        connections: [],
+        parameters: [{ name: 'EnvironmentTag', originalRef: '$Project::EnvironmentTag', required: true }],
+        variables: [],
+        inputColumns: []
+      }
+    }
+    const blockedPreview: SsisBlueprintPreviewReapplyResult = {
+      ...samplePreview,
+      hasLocalEdits: false,
+      canApply: false,
+      missingRequiredSlots: newSlotInstance.missingRequiredSlots,
+      semanticDiff: { ...samplePreview.semanticDiff, addedCount: 0, modifiedCount: 0, items: [] }
+    }
+    const onCheckUpdates = vi.fn().mockResolvedValue({ instances: [newSlotInstance] })
+    const onPreviewReapply = vi.fn().mockResolvedValue(blockedPreview)
+    const onReapply = vi.fn()
+
+    const host = mount(createElement(BlueprintUpdateModal, {
+      onCheckUpdates,
+      onPreviewReapply,
+      onReapply,
+      onClose: vi.fn()
+    }))
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(host.textContent).toContain('Bind New Required Slots')
+    const slotInput = host.querySelector<HTMLInputElement>('input[aria-label="Bind new parameter slot EnvironmentTag"]')
+    expect(slotInput).not.toBeNull()
+    const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Re-apply Selected Blueprint'))!
+    expect(applyBtn.disabled).toBe(true)
+  })
+
+  it('exposes Check Updates action on SolutionExplorer Blueprints section', () => {
+    const fixture = workbenchFixture()
+    cleanups.push(fixture.dispose)
+    const onCheckBlueprintUpdates = vi.fn()
+    const workspace: SsisWorkspaceSnapshot = {
+      kind: 'solution',
+      solutionId: 'sol-1',
+      name: 'EnterpriseEtl.sln',
+      displayLocation: 'C:\\src\\EnterpriseEtl.sln',
+      trusted: true,
+      projects: [],
+      vaultAvailable: true,
+      hostState: { supported: true, status: 'standby' }
+    }
+
+    const host = mount(createElement(WorkbenchProvider, {
+      workbench: fixture as unknown as Workbench,
+      children: createElement(SolutionExplorer, {
+        platform: 'win32',
+        workspace,
+        recent: [],
+        vault: { available: true, entries: [] },
+        filter: '',
+        selectedNodeKey: null,
+        busy: false,
+        error: '',
+        onFilterChange: vi.fn(),
+        onSelectNode: vi.fn(),
+        onOpenSolution: vi.fn(),
+        onNewProject: vi.fn(),
+        onImportSsisdb: vi.fn(),
+        onOpenRecent: vi.fn(),
+        onCloseSolution: vi.fn(),
+        onLoadProject: vi.fn(),
+        onUnloadProject: vi.fn(),
+        onUnlockProject: vi.fn(),
+        onTrustWorkspace: vi.fn(),
+        onManageVault: vi.fn(),
+        onDismissError: vi.fn(),
+        blueprints: [sampleCfBlueprint],
+        onCheckBlueprintUpdates
+      })
+    }))
+
+    const checkBpBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Check updates for AuditLogSequence"]')!
+    expect(checkBpBtn).not.toBeNull()
+    act(() => { checkBpBtn.click() })
+    expect(onCheckBlueprintUpdates).toHaveBeenCalledWith({ blueprintName: 'AuditLogSequence' })
   })
 })

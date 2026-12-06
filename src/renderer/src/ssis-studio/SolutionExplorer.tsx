@@ -49,6 +49,7 @@ export interface SolutionExplorerProps {
   readonly blueprints?: readonly SsisBlueprintSummaryView[]
   readonly onInsertBlueprint?: (blueprint: SsisBlueprintSummaryView) => void
   readonly onDeleteBlueprint?: (name: string) => void
+  readonly onCheckBlueprintUpdates?: (filter?: { readonly packageId?: string; readonly blueprintName?: string }) => void
 }
 
 function formatSqlShort(version: string): string {
@@ -148,7 +149,8 @@ export default function SolutionExplorer({
   onOpenSharedScript,
   blueprints: blueprintsProp,
   onInsertBlueprint,
-  onDeleteBlueprint
+  onDeleteBlueprint,
+  onCheckBlueprintUpdates
 }: SolutionExplorerProps) {
   const workbench = useOptionalWorkbench()
   const storeSharedScripts = useSyncExternalStore(
@@ -195,6 +197,14 @@ export default function SolutionExplorer({
       return
     }
     void workbench?.ssisStudio?.deleteBlueprint?.({ name }).catch(() => {})
+  }
+
+  const handleCheckBlueprintUpdates = (filter?: { readonly packageId?: string; readonly blueprintName?: string }) => {
+    if (onCheckBlueprintUpdates) {
+      onCheckBlueprintUpdates(filter)
+      return
+    }
+    workbench?.ssisStudio?.openBlueprintUpdateModal?.(filter)
   }
 
   const handleOpenSharedEntry = (entry: SsisSharedScriptIndexEntry) => {
@@ -295,6 +305,7 @@ export default function SolutionExplorer({
     if (!nodeKind) return null
     const projectId = row.getAttribute('data-ssis-project-id') ?? undefined
     const packageId = row.getAttribute('data-ssis-package-id') ?? undefined
+    const blueprintName = row.getAttribute('data-ssis-blueprint-name') ?? undefined
     const relativePath = row.getAttribute('data-ssis-relative-path') ?? undefined
     const project = projectId ? workspace.projects.find(item => item.id === projectId) : undefined
     return {
@@ -303,6 +314,7 @@ export default function SolutionExplorer({
       rootId,
       ...(projectId ? { projectId } : {}),
       ...(packageId ? { packageId } : {}),
+      ...(blueprintName ? { blueprintName } : {}),
       ...(relativePath ? { relativePath } : {}),
       ...(project ? { projectState: project.state, isStartup: project.startup, trusted: project.trusted } : { trusted: workspace.trusted })
     }
@@ -506,7 +518,18 @@ export default function SolutionExplorer({
                 <Icon name="layers" />
               </span>
               <span className="ssis-tree-lbl">Blueprints</span>
-              <span className="ssis-tree-meta">{filteredBlueprints.length}</span>
+              <span className="ssis-tree-badges">
+                <span className="ssis-tree-meta">{filteredBlueprints.length}</span>
+                <button
+                  type="button"
+                  className="ssis-inline-pill is-hover-only"
+                  title="Check for Blueprint Updates…"
+                  aria-label="Check for Blueprint Updates"
+                  onClick={ev => { ev.stopPropagation(); handleCheckBlueprintUpdates() }}
+                >
+                  <span>Updates</span>
+                </button>
+              </span>
             </div>
             {bpExpanded && filteredBlueprints.map(bp => {
               const key = `blueprint:${bp.name}`
@@ -519,7 +542,8 @@ export default function SolutionExplorer({
                 className={`ssis-tree-row ssis-blueprint-row${selectedNodeKey === key ? ' is-selected' : ''}`}
                 role="treeitem"
                 aria-selected={selectedNodeKey === key}
-                data-ssis-node-kind="folder"
+                data-ssis-node-kind="blueprint"
+                data-ssis-blueprint-name={bp.name}
                 title={`${bp.name} (v${bp.version}) · ${bp.kind === 'controlFlow' ? 'Control Flow' : 'Data Flow'} · ${bp.nodeCount} ${bp.nodeCount === 1 ? 'node' : 'nodes'}${slotTotal > 0 ? ` · ${slotTotal} ${slotTotal === 1 ? 'slot' : 'slots'}` : ''}${bp.description ? ` — ${bp.description}` : ''}`}
                 onClick={() => onSelectNode(key)}
                 onDoubleClick={() => handleInsertBlueprintEntry(bp)}
@@ -534,6 +558,15 @@ export default function SolutionExplorer({
                   <span className={`ssis-tree-pill ${bp.kind === 'controlFlow' ? 'is-bp-cf' : 'is-bp-df'}`}>
                     {bp.kind === 'controlFlow' ? 'CF' : 'DF'}
                   </span>
+                  <button
+                    type="button"
+                    className="ssis-inline-pill is-hover-only"
+                    title={`Check for updates to ${bp.name}…`}
+                    aria-label={`Check updates for ${bp.name}`}
+                    onClick={ev => { ev.stopPropagation(); handleCheckBlueprintUpdates({ blueprintName: bp.name }) }}
+                  >
+                    <span>Updates</span>
+                  </button>
                   <button
                     type="button"
                     className="ssis-inline-pill is-hover-only"

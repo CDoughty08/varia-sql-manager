@@ -300,6 +300,9 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'ssisStudio.blueprints.instantiate': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
   'ssisStudio.blueprints.delete': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 15_000 },
   'ssisStudio.blueprints.insertSharedScript': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.blueprints.checkUpdates': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.blueprints.previewReapply': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
+  'ssisStudio.blueprints.reapply': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000 },
   'ssisStudio.diff.stageBegin': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 15_000 },
   'ssisStudio.diff.stageChunk': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 30_000, sensitive: true },
   'ssisStudio.diff.stageAbort': { kind: 'unary', lane: 'ssisStudio', deadlineMs: 10_000 },
@@ -334,6 +337,7 @@ export const mainOnlyMethods = ['results.copy', 'results.export', 'entra.cache.c
   'ssisStudio.envMatrix.load', 'ssisStudio.envMatrix.generateSyncScript', 'ssisStudio.envMatrix.applySync',
   'ssisStudio.blueprints.list', 'ssisStudio.blueprints.get', 'ssisStudio.blueprints.save',
   'ssisStudio.blueprints.instantiate', 'ssisStudio.blueprints.delete', 'ssisStudio.blueprints.insertSharedScript',
+  'ssisStudio.blueprints.checkUpdates', 'ssisStudio.blueprints.previewReapply', 'ssisStudio.blueprints.reapply',
   'ssisStudio.diff.stageBegin', 'ssisStudio.diff.stageChunk', 'ssisStudio.diff.stageAbort', 'ssisStudio.diff.semantic',
   'ssisStudio.perf.listRuns', 'ssisStudio.perf.loadRun'] as const satisfies readonly BackendMethod[]
 

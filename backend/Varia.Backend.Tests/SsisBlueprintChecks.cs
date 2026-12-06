@@ -37,6 +37,7 @@ static class SsisBlueprintChecks
             RunScriptBearingBlueprintChecks(check, tempRoot);
             RunReviewRegressionChecks(check, tempRoot);
             await RunBackendDispatcherRpcChecksAsync(check, tempRoot, json);
+            await RunBlueprintUpdatePreviewAndReapplyChecksAsync(check, tempRoot, json);
         }
         finally
         {
@@ -1054,6 +1055,424 @@ static class SsisBlueprintChecks
             "BlueprintInstantiator performs single-pass swapped variable rebinding (User::A <-> User::B) without cascading clobber");
         check(expr.Contains("@[$Project::GlobalBatch] + \" \" + @[$Package::LocalBatch]", StringComparison.Ordinal),
             "BlueprintInstantiator binds disambiguated $Project::BatchId and $Package::BatchId slots independently");
+    }
+
+    private static async Task RunBlueprintUpdatePreviewAndReapplyChecksAsync(
+        Action<bool, string> check,
+        string tempRoot,
+        JsonSerializerOptions json)
+    {
+        var solRoot = Path.Combine(tempRoot, "pr8d-updates");
+        Directory.CreateDirectory(solRoot);
+        var sqlNs = XNamespace.Get("www.microsoft.com/sqlserver/dts/tasks/sqltask");
+        var origConnGuid = "{88888888-1111-2222-3333-444444444444}";
+        var origConnRef = "Package.ConnectionManagers[AuditDb]";
+
+        // 1. Export v1.0.0 Control Flow blueprint and verify ContentHash + auto patch version bump on overwrite
+        var srcPkg = new DtsxPackage { ObjectName = "SrcBp", RefId = "Package" };
+        srcPkg.ConnectionManagers.Add(new ConnectionManagerDocument
+        {
+            DtsId = origConnGuid,
+            RefId = origConnRef,
+            ObjectName = "AuditDb",
+            CreationName = "OLEDB",
+        });
+        var stepA = new DtsxExecutable
+        {
+            DtsId = "{81000000-0000-0000-0000-000000000001}",
+            RefId = "Package\\Log Start",
+            ObjectName = "Log Start",
+            CreationName = "Microsoft.ExecuteSQLTask",
+            ExecutableType = "Microsoft.ExecuteSQLTask",
+            RawObjectData = new XElement(
+                SsisNamespaces.Dts + "ObjectData",
+                new XElement(sqlNs + "SqlTaskData",
+                    new XAttribute(sqlNs + "Connection", origConnGuid),
+                    new XAttribute(sqlNs + "SqlStatementSource", "EXEC dbo.AuditStart @v = 1"))),
+        };
+        stepA.PropertyExpressions.Add(new SsisPropertyExpression("Description", "@[$Project::BatchName]"));
+        srcPkg.Executables.Add(stepA);
+
+        var expV1 = BlueprintExporter.ExportControlFlow(srcPkg, [stepA.DtsId], new BlueprintExportOptions("AuditStep", "v1 audit step", "1.0.0"));
+        var savedV1 = BlueprintStore.SaveBlueprint(solRoot, expV1.Manifest, expV1.FragmentXml, expV1.Layout);
+        check(savedV1.Version == "1.0.0"
+            && !string.IsNullOrWhiteSpace(savedV1.ContentHash)
+            && savedV1.ContentHash.Length == 64,
+            "PR 8D SaveBlueprint persists deterministic 64-char SHA-256 ContentHash on v1.0.0");
+
+        // Re-saving identical content does NOT bump version
+        var expV1Dup = BlueprintExporter.ExportControlFlow(srcPkg, [stepA.DtsId], new BlueprintExportOptions("AuditStep", "v1 audit step", "1.0.0"));
+        var savedV1Dup = BlueprintStore.SaveBlueprint(solRoot, expV1Dup.Manifest, expV1Dup.FragmentXml, expV1Dup.Layout);
+        check(savedV1Dup.Version == "1.0.0" && savedV1Dup.ContentHash == savedV1.ContentHash,
+            "PR 8D SaveBlueprint preserves version and ContentHash when content is unchanged");
+
+        // 2. Instantiate v1.0.0 into TargetPkg WITH external upstream/downstream tasks + NamePrefix + slots
+        var targetPkgPath = Path.Combine(solRoot, "TargetUpdatePkg.dtsx");
+        var targetConnGuid = "{99999999-AAAA-BBBB-CCCC-DDDDDDDDDDDD}";
+        var targetConnRef = "Package.ConnectionManagers[ProdAuditDb]";
+        var targetPkg = new DtsxPackage { ObjectName = "TargetUpdatePkg", RefId = "Package" };
+        targetPkg.ConnectionManagers.Add(new ConnectionManagerDocument
+        {
+            DtsId = targetConnGuid,
+            RefId = targetConnRef,
+            ObjectName = "ProdAuditDb",
+            CreationName = "OLEDB",
+        });
+        var preTask = new DtsxExecutable
+        {
+            DtsId = "{82000000-0000-0000-0000-000000000001}",
+            RefId = "Package\\Pre Task",
+            ObjectName = "Pre Task",
+            CreationName = "Microsoft.ExecuteSQLTask",
+        };
+        var postTask = new DtsxExecutable
+        {
+            DtsId = "{82000000-0000-0000-0000-000000000002}",
+            RefId = "Package\\Post Task",
+            ObjectName = "Post Task",
+            CreationName = "Microsoft.ExecuteSQLTask",
+        };
+        targetPkg.Executables.Add(preTask);
+        targetPkg.Executables.Add(postTask);
+
+        var targetSidecar = new VariaLayoutSidecar { PackageName = "TargetUpdatePkg" };
+        var loadedV1 = BlueprintStore.LoadBlueprint(solRoot, "AuditStep");
+        var instRes = BlueprintInstantiator.InstantiateControlFlow(
+            targetPkg,
+            loadedV1,
+            new BlueprintInstantiationOptions
+            {
+                DropX = 200,
+                DropY = 120,
+                NamePrefix = "Stage1_",
+                ConnectionBindings = new Dictionary<string, BlueprintConnectionBinding>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["AuditDb"] = new BlueprintConnectionBinding(targetConnGuid, targetConnRef)
+                },
+                ParameterBindings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["BatchName"] = "$Project::ProdBatch"
+                },
+            },
+            targetSidecar,
+            solRoot);
+
+        var addedBpTask = instRes.AddedExecutables[0];
+        // Wire external incoming & outgoing precedence constraints around the blueprint instance!
+        targetPkg.PrecedenceConstraints.Add(new DtsxPrecedenceConstraint
+        {
+            DtsId = "{82000000-0000-0000-0000-000000000010}",
+            RefId = "Package.PrecedenceConstraints[PreToBp]",
+            ObjectName = "PreToBp",
+            From = preTask.RefId,
+            To = addedBpTask.RefId,
+            Value = 0,
+            EvalOp = 2,
+        });
+        targetPkg.PrecedenceConstraints.Add(new DtsxPrecedenceConstraint
+        {
+            DtsId = "{82000000-0000-0000-0000-000000000011}",
+            RefId = "Package.PrecedenceConstraints[BpToPost]",
+            ObjectName = "BpToPost",
+            From = addedBpTask.RefId,
+            To = postTask.RefId,
+            Value = 0,
+            EvalOp = 2,
+        });
+
+        // Also track a second blueprint that will be deleted to test missingBlueprint status.
+        var missingExp = BlueprintExporter.ExportControlFlow(srcPkg, [stepA.DtsId], new BlueprintExportOptions("GhostBp", "temp", "1.0.0"));
+        BlueprintStore.SaveBlueprint(solRoot, missingExp.Manifest, missingExp.FragmentXml, missingExp.Layout);
+        var loadedGhost = BlueprintStore.LoadBlueprint(solRoot, "GhostBp");
+        BlueprintInstantiator.InstantiateControlFlow(
+            targetPkg,
+            loadedGhost,
+            new BlueprintInstantiationOptions
+            {
+                NamePrefix = "Ghost_",
+                ConnectionBindings = new Dictionary<string, BlueprintConnectionBinding>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["AuditDb"] = new BlueprintConnectionBinding(targetConnGuid, targetConnRef)
+                },
+                ParameterBindings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["BatchName"] = "$Project::ProdBatch"
+                },
+            },
+            targetSidecar,
+            solRoot);
+        BlueprintStore.DeleteBlueprint(solRoot, "GhostBp");
+
+        File.WriteAllText(targetPkgPath, DtsxSerializer.Write(targetPkg, DtsxSaveMode.MixedTeam), Utf8NoBom);
+        VariaLayoutSerializer.SaveFile(solRoot, targetPkgPath, targetSidecar);
+
+        using var dispatcher = new SsisStudioDispatcher();
+
+        // CheckUpdates before blueprint changes: AuditStep is upToDate (no local edits), GhostBp is missingBlueprint
+        var check1Args = JsonSerializer.SerializeToElement(new SsisStudioBlueprintsCheckUpdatesArgs(
+            RootPath: solRoot,
+            Packages: [new SsisStudioBlueprintUpdatePackageTargetDto("pkg-1", "TargetUpdatePkg.dtsx", targetPkgPath)]), json);
+        var check1 = (SsisStudioBlueprintsCheckUpdatesResult)await dispatcher.DispatchAsync("ssisStudio.blueprints.checkUpdates", check1Args, json, CancellationToken.None);
+        var auditCheck1 = check1.Instances.FirstOrDefault(i => i.InstanceId == instRes.InstanceId);
+        var ghostCheck1 = check1.Instances.FirstOrDefault(i => i.BlueprintName == "GhostBp");
+        check(auditCheck1 is not null
+            && auditCheck1.Status == BlueprintUpdateStatuses.UpToDate
+            && !auditCheck1.HasLocalEdits
+            && auditCheck1.InstalledVersion == "1.0.0"
+            && auditCheck1.LatestVersion == "1.0.0",
+            "PR 8D checkUpdates reports upToDate with hasLocalEdits=false right after instantiation");
+        check(ghostCheck1 is not null && ghostCheck1.Status == BlueprintUpdateStatuses.MissingBlueprint,
+            "PR 8D checkUpdates reports missingBlueprint when blueprint folder is deleted");
+
+        // 3. Mutate the blueprint (update SQL + add a second task) and overwrite with default 1.0.0 -> auto-bumps to 1.0.1!
+        stepA.RawObjectData = new XElement(
+            SsisNamespaces.Dts + "ObjectData",
+            new XElement(sqlNs + "SqlTaskData",
+                new XAttribute(sqlNs + "Connection", origConnGuid),
+                new XAttribute(sqlNs + "SqlStatementSource", "EXEC dbo.AuditStart @v = 2, @mode = 'strict'")));
+        var stepB = new DtsxExecutable
+        {
+            DtsId = "{81000000-0000-0000-0000-000000000002}",
+            RefId = "Package\\Log Metrics",
+            ObjectName = "Log Metrics",
+            CreationName = "Microsoft.ExecuteSQLTask",
+            ExecutableType = "Microsoft.ExecuteSQLTask",
+            RawObjectData = new XElement(
+                SsisNamespaces.Dts + "ObjectData",
+                new XElement(sqlNs + "SqlTaskData",
+                    new XAttribute(sqlNs + "Connection", origConnGuid),
+                    new XAttribute(sqlNs + "SqlStatementSource", "EXEC dbo.AuditMetrics"))),
+        };
+        srcPkg.Executables.Add(stepB);
+        srcPkg.PrecedenceConstraints.Add(new DtsxPrecedenceConstraint
+        {
+            DtsId = "{81000000-0000-0000-0000-000000000010}",
+            RefId = "Package.PrecedenceConstraints[StartToMetrics]",
+            ObjectName = "StartToMetrics",
+            From = stepA.RefId,
+            To = stepB.RefId,
+            Value = 0,
+            EvalOp = 2,
+        });
+
+        var expV2 = BlueprintExporter.ExportControlFlow(srcPkg, [stepA.DtsId, stepB.DtsId], new BlueprintExportOptions("AuditStep", "v2 audit step", "1.0.0"));
+        var savedV2 = BlueprintStore.SaveBlueprint(solRoot, expV2.Manifest, expV2.FragmentXml, expV2.Layout);
+        check(savedV2.Version == "1.0.1" && savedV2.ContentHash != savedV1.ContentHash,
+            "PR 8D SaveBlueprint auto-bumps patch version 1.0.0 -> 1.0.1 and updates ContentHash on changed content");
+
+        // Verify manual higher version override is respected
+        var expManual = BlueprintExporter.ExportControlFlow(srcPkg, [stepA.DtsId, stepB.DtsId], new BlueprintExportOptions("AuditStep", "v2.0 manual", "2.0.0"));
+        var savedManual = BlueprintStore.SaveBlueprint(solRoot, expManual.Manifest, expManual.FragmentXml, expManual.Layout);
+        check(savedManual.Version == "2.0.0",
+            "PR 8D SaveBlueprint respects caller-specified higher version (2.0.0)");
+
+        // Restore to 2.0.1 via auto-bump after adding a small description tweak so latest is 2.0.1
+        var expV21 = BlueprintExporter.ExportControlFlow(srcPkg, [stepA.DtsId, stepB.DtsId], new BlueprintExportOptions("AuditStep", "v2.0.1 audit step", "1.0.0"));
+        var savedV21 = BlueprintStore.SaveBlueprint(solRoot, expV21.Manifest, expV21.FragmentXml, expV21.Layout);
+        check(savedV21.Version == "2.0.1",
+            "PR 8D SaveBlueprint auto-bumps 2.0.0 -> 2.0.1 when caller leaves default 1.0.0");
+
+        // 4. Locally customize the instantiated task in TargetUpdatePkg.dtsx to trigger hasLocalEdits=true!
+        var localEditedPkg = DtsxSerializer.Parse(File.ReadAllText(targetPkgPath, Encoding.UTF8));
+        var localBpTask = localEditedPkg.Executables.First(e => e.DtsId == addedBpTask.DtsId);
+        localBpTask.Description = "Locally tweaked by developer";
+        File.WriteAllText(targetPkgPath, DtsxSerializer.Write(localEditedPkg, DtsxSaveMode.MixedTeam), Utf8NoBom);
+
+        var check2 = (SsisStudioBlueprintsCheckUpdatesResult)await dispatcher.DispatchAsync("ssisStudio.blueprints.checkUpdates", check1Args, json, CancellationToken.None);
+        var auditCheck2 = check2.Instances.First(i => i.InstanceId == instRes.InstanceId);
+        check(auditCheck2.Status == BlueprintUpdateStatuses.UpdateAvailable
+            && auditCheck2.InstalledVersion == "1.0.0"
+            && auditCheck2.LatestVersion == "2.0.1"
+            && auditCheck2.HasLocalEdits,
+            "PR 8D checkUpdates detects updateAvailable (1.0.0 -> 2.0.1) AND hasLocalEdits=true after local package edit");
+
+        // 5. PreviewReapply: strictly in-memory ZERO disk writes + exact Semantic Diff!
+        var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(solRoot, targetPkgPath);
+        var pkgBytesBefore = File.ReadAllBytes(targetPkgPath);
+        var sidecarBytesBefore = File.ReadAllBytes(sidecarPath);
+        var filesBefore = Directory.GetFiles(solRoot, "*", SearchOption.AllDirectories).OrderBy(static f => f, StringComparer.Ordinal).ToList();
+
+        var previewArgs = JsonSerializer.SerializeToElement(new SsisStudioBlueprintsPreviewReapplyArgs(
+            RootPath: solRoot,
+            PackagePath: targetPkgPath,
+            InstanceId: instRes.InstanceId), json);
+        var previewRes = (SsisStudioBlueprintsPreviewReapplyResult)await dispatcher.DispatchAsync("ssisStudio.blueprints.previewReapply", previewArgs, json, CancellationToken.None);
+
+        var pkgBytesAfter = File.ReadAllBytes(targetPkgPath);
+        var sidecarBytesAfter = File.ReadAllBytes(sidecarPath);
+        var filesAfter = Directory.GetFiles(solRoot, "*", SearchOption.AllDirectories).OrderBy(static f => f, StringComparer.Ordinal).ToList();
+
+        check(pkgBytesBefore.SequenceEqual(pkgBytesAfter)
+            && sidecarBytesBefore.SequenceEqual(sidecarBytesAfter)
+            && filesBefore.SequenceEqual(filesAfter),
+            "PR 8D previewReapply performs ZERO disk writes (package, sidecar, and directory tree byte-identical)");
+        check(previewRes.CanApply
+            && previewRes.HasLocalEdits
+            && previewRes.Warnings.Any(w => w.Contains("Local edits", StringComparison.OrdinalIgnoreCase))
+            && previewRes.InstalledVersion == "1.0.0"
+            && previewRes.LatestVersion == "2.0.1",
+            "PR 8D previewReapply reports canApply=true, hasLocalEdits=true, and local-edits warning");
+        check(previewRes.SemanticDiff.ModifiedCount >= 1
+            && previewRes.SemanticDiff.AddedCount >= 1
+            && previewRes.SemanticDiff.Items.Any(i => i.ChangeKind == "modified" && i.Name == "Stage1_Log Start")
+            && previewRes.SemanticDiff.Items.Any(i => i.ChangeKind == "added" && i.Name == "Stage1_Log Metrics"),
+            "PR 8D previewReapply produces exact Semantic Diff (Modified Stage1_Log Start + Added Stage1_Log Metrics)");
+        check(previewRes.PreservedSlotBindings.TryGetValue("connection:AuditDb", out var preservedConn)
+            && preservedConn == targetConnRef
+            && previewRes.PreservedSlotBindings.TryGetValue("parameter:BatchName", out var preservedParam)
+            && preservedParam == "$Project::ProdBatch",
+            "PR 8D previewReapply preserves existing connection and parameter slot bindings");
+
+        // 6. Test Reapply atomic disk write + preserved external constraints + idempotency!
+        var reapplyArgs = JsonSerializer.SerializeToElement(new SsisStudioBlueprintsReapplyArgs(
+            RootPath: solRoot,
+            PackagePath: targetPkgPath,
+            InstanceId: instRes.InstanceId), json);
+        var reapplyRes = (SsisStudioBlueprintsReapplyResult)await dispatcher.DispatchAsync("ssisStudio.blueprints.reapply", reapplyArgs, json, CancellationToken.None);
+
+        check(reapplyRes.Applied && reapplyRes.PreviousVersion == "1.0.0" && reapplyRes.AppliedVersion == "2.0.1",
+            "PR 8D reapply applies confirmed update atomically (1.0.0 -> 2.0.1)");
+
+        var reloadedPkg = DtsxSerializer.Parse(File.ReadAllText(targetPkgPath, Encoding.UTF8));
+        var updatedLogStart = reloadedPkg.Executables.FirstOrDefault(e => e.ObjectName == "Stage1_Log Start");
+        var updatedLogMetrics = reloadedPkg.Executables.FirstOrDefault(e => e.ObjectName == "Stage1_Log Metrics");
+        check(updatedLogStart is not null
+            && updatedLogStart.RawObjectData?.ToString().Contains("@mode = 'strict'", StringComparison.Ordinal) == true
+            && updatedLogStart.RawObjectData?.ToString().Contains(targetConnGuid, StringComparison.OrdinalIgnoreCase) == true
+            && updatedLogMetrics is not null,
+            "PR 8D reapply writes updated SQL, new task, NamePrefix, and preserved connection binding to .dtsx");
+        check(reloadedPkg.PrecedenceConstraints.Any(pc => pc.From == preTask.RefId && pc.To == updatedLogStart!.RefId)
+            && reloadedPkg.PrecedenceConstraints.Any(pc => pc.From == updatedLogStart!.RefId && pc.To == postTask.RefId),
+            "PR 8D reapply preserves BOTH incoming and outgoing external precedence constraints");
+
+        // Idempotency: checkUpdates immediately after reapply reports upToDate + hasLocalEdits=false!
+        var check3 = (SsisStudioBlueprintsCheckUpdatesResult)await dispatcher.DispatchAsync("ssisStudio.blueprints.checkUpdates", check1Args, json, CancellationToken.None);
+        var auditCheck3 = check3.Instances.First(i => i.InstanceId == instRes.InstanceId);
+        check(auditCheck3.Status == BlueprintUpdateStatuses.UpToDate
+            && !auditCheck3.HasLocalEdits
+            && auditCheck3.InstalledVersion == "2.0.1"
+            && auditCheck3.MemberIds.Count == 2,
+            "PR 8D checkUpdates after reapply is idempotent (upToDate, hasLocalEdits=false, updated MemberIds)");
+
+        // 7. New required slot detection during previewReapply + override resolution!
+        stepB.PropertyExpressions.Add(new SsisPropertyExpression("Description", "@[$Project::NewRequiredTag]"));
+        var expNewSlot = BlueprintExporter.ExportControlFlow(srcPkg, [stepA.DtsId, stepB.DtsId], new BlueprintExportOptions("AuditStep", "adds required param", "1.0.0"));
+        var savedNewSlot = BlueprintStore.SaveBlueprint(solRoot, expNewSlot.Manifest, expNewSlot.FragmentXml, expNewSlot.Layout);
+        check(savedNewSlot.Version == "2.0.2", "PR 8D SaveBlueprint bumps 2.0.1 -> 2.0.2 when new required parameter slot is added");
+
+        var previewMissingSlot = (SsisStudioBlueprintsPreviewReapplyResult)await dispatcher.DispatchAsync("ssisStudio.blueprints.previewReapply", previewArgs, json, CancellationToken.None);
+        check(!previewMissingSlot.CanApply
+            && previewMissingSlot.MissingRequiredSlots.Parameters.Any(p => p.Name == "NewRequiredTag"),
+            "PR 8D previewReapply detects new required slot and blocks apply until bound (canApply=false)");
+
+        var previewWithOverrideArgs = JsonSerializer.SerializeToElement(new SsisStudioBlueprintsPreviewReapplyArgs(
+            RootPath: solRoot,
+            PackagePath: targetPkgPath,
+            InstanceId: instRes.InstanceId,
+            ParameterBindingOverrides: new Dictionary<string, string> { ["NewRequiredTag"] = "$Project::ProdTag" }), json);
+        var previewWithOverride = (SsisStudioBlueprintsPreviewReapplyResult)await dispatcher.DispatchAsync("ssisStudio.blueprints.previewReapply", previewWithOverrideArgs, json, CancellationToken.None);
+        check(previewWithOverride.CanApply
+            && previewWithOverride.MissingRequiredSlots.Parameters.Count == 0
+            && previewWithOverride.PreservedSlotBindings.TryGetValue("parameter:NewRequiredTag", out var boundTag)
+            && boundTag == "$Project::ProdTag",
+            "PR 8D previewReapply succeeds with canApply=true once new required slot override is provided");
+
+        // 8. Data Flow blueprint update preserves upstream & downstream external Data Flow paths!
+        var dfSolRoot = Path.Combine(tempRoot, "pr8d-df-updates");
+        Directory.CreateDirectory(dfSolRoot);
+        var dfSrcPkg = new DtsxPackage { ObjectName = "DfSrc", RefId = "Package" };
+        var dfComp = new DtsxPipelineComponent
+        {
+            Id = "Package\\DFT\\Cleanse",
+            RefId = "Package\\DFT\\Cleanse",
+            Name = "Cleanse",
+            ComponentClassId = "Microsoft.DerivedColumn",
+        };
+        var dfIn = new DtsxComponentInput { Id = "Package\\DFT\\Cleanse.Inputs[In]", RefId = "Package\\DFT\\Cleanse.Inputs[In]", Name = "In" };
+        dfIn.InputColumns.Add(new DtsxPipelineColumn { Id = "Package\\DFT\\Cleanse.Inputs[In].Columns[Email]", RefId = "Package\\DFT\\Cleanse.Inputs[In].Columns[Email]", Name = "Email", CachedName = "Email", LineageId = "Package\\DFT\\Src.Outputs[Out].Columns[Email]", DataType = "wstr", Length = 200 });
+        dfComp.Inputs.Add(dfIn);
+        var dfOut = new DtsxComponentOutput { Id = "Package\\DFT\\Cleanse.Outputs[Out]", RefId = "Package\\DFT\\Cleanse.Outputs[Out]", Name = "Out", SynchronousInputId = "Package\\DFT\\Cleanse.Inputs[In]" };
+        var dfOutCol = new DtsxPipelineColumn { Id = "Package\\DFT\\Cleanse.Outputs[Out].Columns[CleanEmail]", RefId = "Package\\DFT\\Cleanse.Outputs[Out].Columns[CleanEmail]", Name = "CleanEmail", LineageId = "Package\\DFT\\Cleanse.Outputs[Out].Columns[CleanEmail]", DataType = "wstr", Length = 200 };
+        dfOutCol.UnknownElements.Add(new XElement("properties", new XElement("property", new XAttribute("name", "Expression"), "LOWER(#{Package\\DFT\\Src.Outputs[Out].Columns[Email]})")));
+        dfOut.OutputColumns.Add(dfOutCol);
+        dfComp.Outputs.Add(dfOut);
+
+        var dfSrcTask = new DtsxExecutable
+        {
+            DtsId = "{83000000-0000-0000-0000-000000000001}",
+            RefId = "Package\\DFT",
+            ObjectName = "DFT",
+            CreationName = "Microsoft.Pipeline",
+            DataFlow = new DtsxDataFlowPipeline { Version = "1", Components = [dfComp] },
+        };
+        dfSrcPkg.Executables.Add(dfSrcTask);
+        var dfExpV1 = BlueprintExporter.ExportDataFlow(dfSrcPkg, dfSrcTask, [dfComp.RefId], new BlueprintExportOptions("EmailCleanse", "v1", "1.0.0"));
+        BlueprintStore.SaveBlueprint(dfSolRoot, dfExpV1.Manifest, dfExpV1.FragmentXml, dfExpV1.Layout);
+
+        // Target package with Upstream -> Cleanse (from blueprint) -> Downstream
+        var dfTargetPkg = new DtsxPackage { ObjectName = "DfTarget", RefId = "Package" };
+        var upComp = new DtsxPipelineComponent { Id = "Package\\TargetDFT\\Upstream", RefId = "Package\\TargetDFT\\Upstream", Name = "Upstream", ComponentClassId = "Microsoft.OLEDBSource" };
+        var upOut = new DtsxComponentOutput { Id = "Package\\TargetDFT\\Upstream.Outputs[Out]", RefId = "Package\\TargetDFT\\Upstream.Outputs[Out]", Name = "Out" };
+        var upLid = "Package\\TargetDFT\\Upstream.Outputs[Out].Columns[WorkEmail]";
+        upOut.OutputColumns.Add(new DtsxPipelineColumn { Id = upLid, RefId = upLid, Name = "WorkEmail", LineageId = upLid, DataType = "wstr", Length = 200 });
+        upComp.Outputs.Add(upOut);
+
+        var downComp = new DtsxPipelineComponent { Id = "Package\\TargetDFT\\Downstream", RefId = "Package\\TargetDFT\\Downstream", Name = "Downstream", ComponentClassId = "Microsoft.OLEDBDestination" };
+        var downIn = new DtsxComponentInput { Id = "Package\\TargetDFT\\Downstream.Inputs[In]", RefId = "Package\\TargetDFT\\Downstream.Inputs[In]", Name = "In" };
+        downComp.Inputs.Add(downIn);
+
+        var dfTargetTask = new DtsxExecutable
+        {
+            DtsId = "{84000000-0000-0000-0000-000000000001}",
+            RefId = "Package\\TargetDFT",
+            ObjectName = "TargetDFT",
+            CreationName = "Microsoft.Pipeline",
+            DataFlow = new DtsxDataFlowPipeline { Version = "1", Components = [upComp, downComp] },
+        };
+        dfTargetPkg.Executables.Add(dfTargetTask);
+        var dfSidecar = new VariaLayoutSidecar { PackageName = "DfTarget" };
+        var dfInst = BlueprintInstantiator.InstantiateDataFlow(
+            dfTargetPkg,
+            dfTargetTask,
+            BlueprintStore.LoadBlueprint(dfSolRoot, "EmailCleanse"),
+            new BlueprintInstantiationOptions
+            {
+                InputColumnBindings = new Dictionary<string, BlueprintInputColumnBinding>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["Email"] = new BlueprintInputColumnBinding(upComp.RefId, upOut.RefId, upLid, "WorkEmail", "wstr", 200)
+                }
+            },
+            dfSidecar,
+            dfSolRoot);
+
+        // Attach external outgoing path Cleanse -> Downstream
+        var instCleanse = dfInst.AddedComponents[0];
+        var instCleanLid = instCleanse.Outputs[0].OutputColumns[0].LineageId!;
+        downIn.InputColumns.Add(new DtsxPipelineColumn { Id = "Package\\TargetDFT\\Downstream.Inputs[In].Columns[CleanEmail]", RefId = "Package\\TargetDFT\\Downstream.Inputs[In].Columns[CleanEmail]", Name = "CleanEmail", CachedName = "CleanEmail", LineageId = instCleanLid, DataType = "wstr", Length = 200 });
+        dfTargetTask.DataFlow!.Paths.Add(new DtsxPipelinePath
+        {
+            Id = "Package\\TargetDFT.Paths[CleanseToDown]",
+            RefId = "Package\\TargetDFT.Paths[CleanseToDown]",
+            Name = "CleanseToDown",
+            StartId = instCleanse.Outputs[0].RefId,
+            EndId = downIn.RefId,
+        });
+
+        // Update Data Flow blueprint to TRIM(LOWER(...)) -> auto-bumps to 1.0.1
+        dfOutCol.UnknownElements.Clear();
+        dfOutCol.UnknownElements.Add(new XElement("properties", new XElement("property", new XAttribute("name", "Expression"), "TRIM(LOWER(#{Package\\DFT\\Src.Outputs[Out].Columns[Email]}))")));
+        var dfExpV2 = BlueprintExporter.ExportDataFlow(dfSrcPkg, dfSrcTask, [dfComp.RefId], new BlueprintExportOptions("EmailCleanse", "v2 trimmed", "1.0.0"));
+        BlueprintStore.SaveBlueprint(dfSolRoot, dfExpV2.Manifest, dfExpV2.FragmentXml, dfExpV2.Layout);
+
+        var dfApplied = BlueprintUpdater.ReapplyInMemory(dfSolRoot, dfTargetPkg, dfSidecar, dfInst.InstanceId);
+        var updatedDfTask = dfApplied.UpdatedPackage.Executables[0];
+        var updatedCleanse = updatedDfTask.DataFlow!.Components.First(c => c.Name == "Cleanse");
+        check(dfApplied.Summary.CanApply
+            && updatedDfTask.DataFlow.Paths.Any(p => p.StartId == upOut.RefId && p.EndId == updatedCleanse.Inputs[0].RefId)
+            && updatedDfTask.DataFlow.Paths.Any(p => p.StartId == updatedCleanse.Outputs[0].RefId && p.EndId == downIn.RefId),
+            "PR 8D Data Flow reapply preserves BOTH upstream incoming and downstream outgoing Data Flow paths");
+        check(updatedCleanse.Outputs[0].OutputColumns[0].UnknownElements[0].Element("property")?.Value.Contains("TRIM(LOWER(", StringComparison.Ordinal) == true,
+            "PR 8D Data Flow reapply updates Derived Column expression while keeping bound upstream lineageId");
     }
 
     private static DtsxExecutable CreateScriptTask(string dtsId, string refId, string name, string vstaName, string csCode)
