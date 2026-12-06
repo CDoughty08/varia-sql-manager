@@ -336,7 +336,7 @@ export interface ActionGroup { readonly label?: string; readonly actions: readon
  * actions for its matches, then for every value apart; Invert ticks only with no search. Each action names how many values
  * it touches, so a search never makes "untick" quietly mean "only these".
  */
-export function checklistActions(o: { selected: number; matches: number | undefined; total: number }): ActionGroup[] {
+export function checklistActions(o: { selected: number; matches: number | 'pending' | undefined; total: number }): ActionGroup[] {
   const groups: ActionGroup[] = []
   if (o.selected > 1) groups.push({
     label: `${formatCount(o.selected)} selected`,
@@ -346,14 +346,17 @@ export function checklistActions(o: { selected: number; matches: number | undefi
       { label: 'Tick only the selected', count: o.selected, action: { kind: 'selected', checked: true, only: true } }
     ]
   })
-  if (o.matches !== undefined) groups.push({
-    label: `${formatCount(o.matches)} ${o.matches === 1 ? 'match' : 'matches'}`,
-    actions: [
-      { label: 'Tick the matches', count: o.matches, action: { kind: 'matches', checked: true } },
-      { label: 'Tick only the matches', count: o.matches, action: { kind: 'matches', checked: true, only: true } },
-      { label: 'Untick the matches', count: o.matches, action: { kind: 'matches', checked: false } }
-    ]
-  })
+  if (o.matches !== undefined) {
+    const count = o.matches === 'pending' ? undefined : o.matches
+    groups.push({
+      label: count === undefined ? 'Matches' : `${formatCount(count)} ${count === 1 ? 'match' : 'matches'}`,
+      actions: [
+        { label: 'Tick the matches', ...count !== undefined ? { count } : {}, action: { kind: 'matches', checked: true } },
+        { label: 'Tick only the matches', ...count !== undefined ? { count } : {}, action: { kind: 'matches', checked: true, only: true } },
+        { label: 'Untick the matches', ...count !== undefined ? { count } : {}, action: { kind: 'matches', checked: false } }
+      ]
+    })
+  }
   groups.push({
     label: groups.length ? 'Every value' : undefined,
     actions: [

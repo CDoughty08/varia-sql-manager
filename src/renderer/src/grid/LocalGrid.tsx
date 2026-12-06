@@ -134,8 +134,9 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
   latest.current = { label, suggestedName, onActiveRow, onActivateRow, rowActions }
   const rowKind = rowActions?.kind
   const rows = shown.rows.length, columns = shown.columns.length
-  /** The keys the current source was sorted by. */
+  /** The keys and filters the current source was built with. */
   const sourceKeys = useRef(keys)
+  const sourceFilters = useRef(filters)
   const reportActiveRow = (source: LocalSource | undefined, selection: { readonly active: { readonly row: number } } | undefined) => {
     const row = source && selection && selection.active.row >= 0 && selection.active.row < source.table.rows.length
       ? tableRow(source, selection.active.row)
@@ -150,6 +151,7 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
     if (own.selection) own.selection = remapSelection(own.selection, row => row, rows, columns)
     const source = sourceRef.current = new LocalSource(shown, sortOrder(shown, keys), shown.cutCells, shown.cut)
     sourceKeys.current = keys
+    sourceFilters.current = filters
     // The card keeps the last view's width until this one reports its own on its first frame (GridView always does), so a
     // wide card does not shrink and grow back on each new table.
     const view = create({
@@ -170,15 +172,17 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
   useEffect(() => {
     const view = apiRef.current?.view(), old = sourceRef.current
     if (!view || !old || (sourceKeys.current === keys && old.table === shown)) return
-    const order = sortOrder(shown, keys), sameTable = old.table === shown
+    const order = sortOrder(shown, keys), sameTable = old.table === shown, filteredChanged = sourceFilters.current !== filters
     sourceKeys.current = keys
+    sourceFilters.current = filters
     const next = new LocalSource(shown, order, shown.cutCells, shown.cut), place = new Int32Array(rows)
     for (let row = 0; row < rows; row++) place[next.rowOf(row)] = row
     sourceRef.current = next
-    // A filter keeps the selection where it was on screen, held to the rows left (remapSelection at the next mount does the same).
-    view.swap(next, localDescriptor(shown, shown.cutCells), row => row < 0 || row >= rows ? -1 : sameTable ? place[old.rowOf(row)] : row)
+    // A filter keeps the selection where it was on screen, held to the rows left (remapSelection at the next mount does the same),
+    // and resets scroll to the top so a narrowed result is never stranded below its new height.
+    view.swap(next, localDescriptor(shown, shown.cutCells), row => row < 0 || row >= rows ? -1 : sameTable ? place[old.rowOf(row)] : row, filteredChanged ? { top: 0 } : undefined)
     reportActiveRow(next, view.currentSelection())
-  }, [shown, keys, rows])
+  }, [shown, keys, filters, rows])
   const sortBy = useCallback((column: number | undefined, descending = false, add = false) =>
     setKeys(current => column === undefined ? unsorted : sortKeysBy(current, column, descending ? 'descending' : 'ascending', add, maxSortKeys, desc => ({ column, descending: desc }))), [setKeys])
   const report = useCallback((what: string, error: unknown) => setNotice({ text: `Could not ${what}: ${error instanceof Error ? error.message : String(error)}`, error: true }), [setNotice])
@@ -261,7 +265,7 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
   // What the bounds left out is shown, as a results grid shows truncated values: rows past the first, and cut cells.
   const cut = bound.cutCells > 0 ? `${formatCount(bound.cutCells)} ${bound.cutCells === 1 ? 'value was' : 'values were'} cut to ${formatCount(localTableLimits.cellChars)} characters.` : undefined
   const dropped = bound.droppedColumns > 0 ? `Showing the first ${formatCount(columns)} ${plural(columns, 'column')}.` : undefined
-  const truncated = [bound.truncatedRows > 0 ? `Showing the first ${formatCount(rows)} ${plural(rows, 'row')}.` : undefined, dropped, cut].filter(Boolean).join(' ') || undefined
+  const truncated = [bound.truncatedRows > 0 ? `Showing the first ${formatCount(bound.rows.length)} ${plural(bound.rows.length, 'row')}.` : undefined, dropped, cut].filter(Boolean).join(' ') || undefined
   const strip = notice ? { text: notice.text, ...notice.error ? { error: true } : {} } : truncated ? { text: truncated } : undefined
   // A card (unless `fill` gives it a full-height panel) or fitted page is as tall as its header and rows, up to `maxRows`,
   // with room for the platform's scroll bar under columns wider than it and for its strip.
@@ -295,8 +299,8 @@ function LocalGridBody({ table, label, preset, empty, suggestedName, sortable = 
     }} rootRef={setRoot}
     sort={headerSort} onSort={(column, add) => setKeys(current => cycleSortKeys(current, column, add, maxSortKeys, descending => ({ column, descending })))}
     {...funnels ? { funnels } : {}}
-    // An empty table says so in the surface's words over the header, where a results grid says why its rows are gone.
-    gone={rows === 0 ? filters.size > 0 ? localGridText.noneMatch : empty ?? 'No rows.' : undefined}
+    // An empty table says so in the surface's words under the header, keeping headers, funnels and the grid's menu live.
+    empty={rows === 0 ? filters.size > 0 ? localGridText.noneMatch : empty ?? 'No rows.' : undefined}
     strip={strip} />
 }
 
