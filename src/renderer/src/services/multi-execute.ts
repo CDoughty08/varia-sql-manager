@@ -54,6 +54,8 @@ export interface MultiExecuteDialogRequest {
   readonly prices: boolean
   /** Default state for SQL Server "Stop on first batch error per server" checkbox. */
   readonly defaultStopOnError?: boolean
+  /** Effective run execution timeout in seconds (0 means unlimited; Coordinated Transaction defaults to 300 s). */
+  readonly executionTimeoutSeconds?: number
   /** Whether incomplete BigQuery dry-run estimates should display a warning. */
   readonly warnIncomplete?: boolean
   /** Optional pre-computed classification; MultiExecuteDialog computes via classifyStatements when omitted. */
@@ -191,6 +193,141 @@ export async function runBoundedPool<T, R>(
 
 const dryRunConcurrency = 4
 const maxMultiTargets = 32
+const maxTargetLabelChars = 128
+const multiControlChars = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu
+
+function stripControlChars(value: string | undefined): string {
+  return (value ?? '').replace(multiControlChars, '').trim()
+}
+
+function trimSurrogateSafe(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  if (maxChars <= 0) return ''
+  let end = maxChars
+  const code = text.charCodeAt(end - 1)
+  if (code >= 0xd800 && code <= 0xdbff) end--
+  return text.slice(0, end).trimEnd()
+}
+
+function fitDisambiguatedLabel(base: string, detail: string, maxChars = maxTargetLabelChars): string {
+  const suffix = ` (${detail})`
+  if (base.length + suffix.length <= maxChars) return `${base}${suffix}`
+  const minBase = Math.min(base.length, 24)
+  const maxDetail = maxChars - minBase - 3
+  if (maxDetail >= 4 && detail.length > maxDetail) {
+    const shortDetail = `${trimSurrogateSafe(detail, maxDetail - 1)}…`
+    const shortSuffix = ` (${shortDetail})`
+    const shortBase = trimSurrogateSafe(base, maxChars - shortSuffix.length) || 'Server'
+    return `${shortBase}${shortSuffix}`
+  }
+  const baseBudget = maxChars - suffix.length
+  if (baseBudget >= 1) {
+    const shortBase = trimSurrogateSafe(base, baseBudget)
+    if (shortBase.length > 0) return `${shortBase}${suffix}`
+  }
+  return trimSurrogateSafe(suffix.trim(), maxChars) || 'Server'
+}
+
+export interface TargetLabelInput {
+  readonly baseLabel: string
+  readonly qualifier?: string
+  readonly login?: string
+}
+
+/** Disambiguates colliding target labels within the 128-char zod limit while leaving non-colliding labels untouched. */
+export function disambiguateMultiTargetLabels(inputs: readonly TargetLabelInput[]): string[] {
+  const baseLabels = inputs.map(input => trimSurrogateSafe(stripControlChars(input.baseLabel), maxTargetLabelChars) || 'Server')
+  const labels = [...baseLabels]
+
+  const groupCollisions = (current: readonly string[]): Map<string, number[]> => {
+    const groups = new Map<string, number[]>()
+    for (let i = 0; i < current.length; i++) {
+      const key = current[i]!
+      const list = groups.get(key)
+      if (list) list.push(i)
+      else groups.set(key, [i])
+    }
+    for (const [key, list] of groups) {
+      if (list.length < 2) groups.delete(key)
+    }
+    return groups
+  }
+
+  // Tier 1: append (database || dataset) when it distinguishes colliding members.
+  const qualified = new Map<number, string>()
+  const tier1 = groupCollisions(labels)
+  if (tier1.size === 0) return labels
+  for (const indices of tier1.values()) {
+    const qualifiers = indices.map(i => stripControlChars(inputs[i]!.qualifier))
+    if (new Set(qualifiers).size < 2) continue
+    for (let k = 0; k < indices.length; k++) {
+      const idx = indices[k]!
+      const q = qualifiers[k]!
+      if (!q) continue
+      labels[idx] = fitDisambiguatedLabel(baseLabels[idx]!, q)
+      qualified.set(idx, q)
+    }
+  }
+
+  // Tier 2: append (login) (or (qualifier, login)) when logins distinguish still-colliding members.
+  const tier2 = groupCollisions(labels)
+  for (const indices of tier2.values()) {
+    const logins = indices.map(i => stripControlChars(inputs[i]!.login))
+    if (new Set(logins).size < 2) continue
+    for (let k = 0; k < indices.length; k++) {
+      const idx = indices[k]!
+      const login = logins[k]!
+      if (!login) continue
+      const existingQualifier = qualified.get(idx)
+      const detail = existingQualifier ? `${existingQualifier}, ${login}` : login
+      labels[idx] = fitDisambiguatedLabel(baseLabels[idx]!, detail)
+    }
+  }
+
+  // Tier 3: fallback (#2), (#3), ... for any remaining collisions, never re-colliding with existing labels.
+  const tier3 = groupCollisions(labels)
+  if (tier3.size > 0) {
+    const used = new Set<string>()
+    const keptFirst = new Set<string>()
+    const needsSuffix: number[] = []
+    for (let i = 0; i < labels.length; i++) {
+      const label = labels[i]!
+      if (!tier3.has(label) || !keptFirst.has(label)) {
+        keptFirst.add(label)
+        used.add(label)
+      } else {
+        needsSuffix.push(i)
+      }
+    }
+    const nextNum = new Map<string, number>()
+    for (const idx of needsSuffix) {
+      const base = labels[idx]!
+      let n = nextNum.get(base) ?? 2
+      let candidate = ''
+      do {
+        candidate = fitDisambiguatedLabel(base, `#${n}`)
+        n++
+      } while (used.has(candidate))
+      nextNum.set(base, n)
+      used.add(candidate)
+      labels[idx] = candidate
+    }
+  }
+
+  return labels
+}
+
+function effectiveMultiTimeoutSeconds(targets: readonly ResolvedTarget[], defaultTimeout: number): number {
+  let merged: number | undefined
+  for (const { connection } of targets) {
+    const own = connection.options.provider !== 'bigquery'
+      ? connection.options.advanced?.commandTimeout
+      : undefined
+    const timeout = own ?? defaultTimeout
+    merged = merged === 0 || timeout === 0 ? 0 : Math.max(merged ?? 0, timeout)
+  }
+  return merged ?? defaultTimeout
+}
 
 export interface MultiExecuteDeps {
   readonly documents: Pick<DocumentService, 'get' | 'getExecuteText' | 'getCrossEngineScripts' | 'getSnapshot'> & Partial<Pick<DocumentService, 'revision'>>
@@ -242,6 +379,21 @@ function resolveLiveTargets(
   const seenKeys = new Set<string>()
   const resolved: ResolvedTarget[] = []
 
+  const drafts: {
+    readonly connection: LiveConnection
+    readonly targetKey: string
+    readonly provider: ProviderId
+    readonly baseLabel: string
+    readonly environment: string | undefined
+    readonly database: string | undefined
+    readonly dataset: string | undefined
+    readonly cap: number | undefined
+    readonly costThresholdBytes: number | undefined
+    readonly ownThresholdGiB: number | undefined
+    readonly asks: boolean | undefined
+    readonly emulator: boolean
+  }[] = []
+
   for (const target of document.multiTargets ?? []) {
     if (!target.enabled || !target.connectionId || seenConnections.has(target.connectionId)) continue
     if (!deps.connections.isLive(target.connectionId)) continue
@@ -252,7 +404,7 @@ function resolveLiveTargets(
     let targetKey = target.targetId ?? connection.id
     if (seenKeys.has(targetKey)) targetKey = connection.id
     seenKeys.add(targetKey)
-    const label = connection.displayName || connection.server
+    const baseLabel = connection.displayName || connection.server
     const environment = connection.environment ?? connection.options.environment
     const database = provider === 'sqlserver' ? (target.database || connection.database || 'master') : undefined
     const dataset = provider === 'bigquery' && /^\w{1,1024}$/.test(target.database) ? target.database : undefined
@@ -262,6 +414,22 @@ function resolveLiveTargets(
     const costThresholdBytes = provider === 'bigquery' ? (gibibytes(ownThresholdGiB ?? globalThresholdGiB) ?? 0) : undefined
     const asks = provider === 'bigquery' ? (globalCostPrompt && deps.optOut.asks(connection)) : undefined
     const emulator = isBigQueryEmulatorConnection(connection)
+    drafts.push({ connection, targetKey, provider, baseLabel, environment, database, dataset, cap, costThresholdBytes, ownThresholdGiB, asks, emulator })
+  }
+
+  const labels = disambiguateMultiTargetLabels(drafts.map(draft => {
+    const qualifier = draft.database ?? draft.dataset
+    const login = draft.connection.login ?? (draft.connection.options.provider !== 'bigquery' ? draft.connection.options.username : undefined)
+    return {
+      baseLabel: draft.baseLabel,
+      ...qualifier ? { qualifier } : {},
+      ...login ? { login } : {}
+    }
+  }))
+
+  for (let i = 0; i < drafts.length; i++) {
+    const { connection, targetKey, provider, environment, database, dataset, cap, costThresholdBytes, ownThresholdGiB, asks, emulator } = drafts[i]!
+    const label = labels[i]!
 
     const item: MultiExecuteTargetItem = {
       targetKey,
@@ -528,6 +696,7 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
   }
 
   // >= 2 enabled live targets: open MultiExecuteDialog (which handles unified BigQuery cost estimation inline).
+  const executionTimeoutSeconds = effectiveMultiTimeoutSeconds(targets, deps.settings.get('queryExecution.executionTimeout'))
   const choice = await deps.multiExecutePrompts.ask({
     tabId,
     provider,
@@ -536,6 +705,7 @@ async function executeSameEngine(tabId: string, deps: MultiExecuteDeps, signal?:
     targets: targets.map(target => target.item),
     prices,
     defaultStopOnError: deps.settings.get('queryExecution.stopOnError'),
+    executionTimeoutSeconds,
     warnIncomplete
   }, signal, () => validateBeforeDispatch(tabId, 'same', targets, deps, { signal, expectedProvider: provider, capturedRevision, silent: true }).ok)
   if (signal?.aborted) return { status: 'cancelled' }

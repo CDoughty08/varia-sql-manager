@@ -546,6 +546,8 @@ export const ssisErrorRetryable = {
   CONFIGURATION_PENDING: false,
   /** Add Reference to an environment the project already references the same way (relative, or absolute to that folder). */
   ALREADY_REFERENCED: false,
+  /** An unexpected internal error while running an SSIS action step. */
+  BACKEND_ERROR: false,
   SQL_ERROR: true
 } as const
 export type SsisErrorCode = keyof typeof ssisErrorRetryable
