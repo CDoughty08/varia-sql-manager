@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { describe, expect, it } from 'vitest'
 import { join, resolve, sep } from 'node:path'
@@ -69,7 +69,7 @@ describe('Chromium sandbox guard', () => {
     const commandLine = (switches: Record<string, string>) => ({ hasSwitch: (name: string) => name in switches, getSwitchValue: (name: string) => switches[name] ?? '' })
     const smoke = { [packagedSmokeVariable]: '1' }
     const allowed = (options: { packaged?: boolean, env?: NodeJS.ProcessEnv, switches: Record<string, string> }) =>
-      smokeDebuggingProfile({ packaged: options.packaged ?? true, env: options.env ?? smoke, commandLine: commandLine(options.switches), defaultProfile, platform: process.platform })
+      smokeDebuggingProfile({ packaged: options.packaged ?? true, env: options.env ?? smoke, commandLine: commandLine(options.switches), defaultProfile, platform: process.platform, realpath: p => p })
     const port = { 'remote-debugging-port': '9222', 'user-data-dir': throwaway }
     expect(allowed({ switches: port })).toBe(throwaway)
     expect(packagedSmokeVariable).toBe('VARIA_PACKAGED_SMOKE')
@@ -111,6 +111,22 @@ describe('Chromium sandbox guard', () => {
       defaultProfile, platform: process.platform,
       realpath: () => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }) }
     })).toBeNull()
+    // OS-level ancestor redirects (such as macOS /home -> /System/Volumes/Data/home) return the canonicalized profile and still catch overlap.
+    const ancestorRoot = process.platform === 'win32' ? 'C:\\Users' : '/home'
+    const redirectedRoot = process.platform === 'win32' ? 'D:\\Users' : '/System/Volumes/Data/home'
+    const redirectedRealpath = (p: string) => {
+      if (p === ancestorRoot || p === redirectedRoot) return redirectedRoot
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    }
+    expect(smokeDebuggingProfile({
+      packaged: true, env: smoke, commandLine: commandLine(port),
+      defaultProfile, platform: process.platform, realpath: redirectedRealpath
+    })).toBe(throwaway.replace(ancestorRoot, redirectedRoot))
+    expect(smokeDebuggingProfile({
+      packaged: true, env: smoke,
+      commandLine: commandLine({ 'remote-debugging-port': '9222', 'user-data-dir': defaultProfile.replace(ancestorRoot, redirectedRoot) }),
+      defaultProfile, platform: process.platform, realpath: redirectedRealpath
+    })).toBeNull()
   })
 
   it('refuses a symlink or junction pointing at the user\'s default profile (or an ancestor of it)', async () => {
@@ -141,7 +157,7 @@ describe('Chromium sandbox guard', () => {
       })
       expect(checkMissing(danglingLink)).toBeNull()
       expect(checkMissing(join(danglingLink, 'nested'))).toBeNull()
-      expect(check(join(directory, 'separate-profile'))).toBeTruthy()
+      expect(check(join(directory, 'separate-profile'))).toBe(join(realpathSync.native(directory).replace(/^\\\\\?\\([A-Za-z]:[\\/])/, '$1'), 'separate-profile'))
     } finally {
       expect(directory.startsWith(resolve('artifacts') + sep)).toBe(true)
       await rm(directory, { recursive: true, force: true })
