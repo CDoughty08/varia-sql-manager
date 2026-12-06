@@ -2629,4 +2629,32 @@ describe('ExplorerService: saved server order and expansion', () => {
     expect(f.explorer.node(databasesId)?.hasChildren).toBe(false)
     expect(f.explorer.getSnapshot().announcement?.text).toBe('Databases: no items')
   })
+
+  it('M27: closes an open Filter Settings dialog when its server disconnects or is removed, while leaving dialogs on other servers open', async () => {
+    const f = fixture()
+    f.connect('server-a')
+    f.connect('server-b')
+    await settle()
+    const rootA = f.find('server-a.example')
+    const dbFolderA = f.find('Databases', rootA)
+
+    // Opening Filter Settings on server-a survives server-b being removed.
+    f.explorer.openFilter(dbFolderA)
+    expect(f.explorer.filterDialog.getSnapshot()).toBe(dbFolderA)
+    f.connections.remove(cid('server-b'))
+    expect(f.explorer.filterDialog.getSnapshot()).toBe(dbFolderA)
+
+    // Marking server-a lost synchronously closes its open Filter Settings dialog.
+    f.connections.markLostBefore(2)
+    expect(f.explorer.filterDialog.getSnapshot()).toBeUndefined()
+
+    // Connecting a new server-c and opening Filter Settings, then removing server-c, also closes the dialog synchronously.
+    f.connect('server-c', { generation: 2 })
+    await settle()
+    const dbFolderC = f.find('Databases', f.find('server-c.example'))
+    f.explorer.openFilter(dbFolderC)
+    expect(f.explorer.filterDialog.getSnapshot()).toBe(dbFolderC)
+    f.connections.remove(cid('server-c'))
+    expect(f.explorer.filterDialog.getSnapshot()).toBeUndefined()
+  })
 })

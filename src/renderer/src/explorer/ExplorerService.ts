@@ -1306,6 +1306,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     if (this.selected === undefined && roots.length) this.selected = added[0] ?? roots[0]
     if (topologyChanged && !this.multiSelected.length) this.multiSelectNotice = undefined
     this.pruneMultiSelected()
+    this.pruneFilterDialog()
     for (const id of added) if (this.nodes.get(id)?.hasChildren) this.openRoot(id)
     this.invalidate()
     // A seek on a server that went away ends now, not when a load that will never come settles.
@@ -1465,6 +1466,13 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     node.detail = facts.filter(Boolean).join(' · ') || undefined
     node.rev++
   }
+  private pruneFilterDialog(): void {
+    const filtering = this.dialogStore.getSnapshot()
+    if (filtering === undefined) return
+    const target = this.nodes.get(filtering)
+    if (!target || target.lost || !this.attached(target) || this.rootOf(target)?.lost) this.dialogStore.set(undefined)
+  }
+
   private removeRoot(connectionId: string, rootId: number): void {
     this.abortWhere(task => task.connectionId === connectionId)
     this.restoring.delete(rootId)
@@ -2436,6 +2444,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     const rows = flatten(this.nodes, this.roots, previous.rows.count + 64)
     const renaming = this.renameStore.getSnapshot(), renamed = renaming === undefined ? undefined : this.nodes.get(renaming)
     if (renaming !== undefined && (!renamed || renamed.lost || !this.attached(renamed) || this.rootOf(renamed)?.lost)) this.renameStore.set(undefined)
+    this.pruneFilterDialog()
     // A synthetic row can disappear (a load finished); its owner is selected instead.
     if (this.selected !== undefined && this.selected < 0 && rowIndex(rows, this.selected) < 0) this.selected = rowOwner(this.selected)
     if (this.selected !== undefined && !this.nodes.has(rowOwner(this.selected))) this.selected = undefined

@@ -40,6 +40,12 @@ internal sealed class FuzzyName
     private readonly char[] joined = new char[MaxWordChars];
     private readonly char[] codes = new char[2 * MaxWordChars + 2];
     private int[] previous = new int[MaxWordChars + 2], current = new int[MaxWordChars + 2], before = new int[MaxWordChars + 2];
+    // 1-entry cache of the last dotted qualifier evaluation: child scans visit many siblings under the same (db, schema, parent).
+    private bool hasCachedQualifier;
+    private string? cachedDatabase, cachedParentSchema, cachedSchema, cachedParent;
+    private bool cachedQualifierMatch;
+    private Tier cachedQualifierTier;
+    private int cachedQualifierCost;
 
     private FuzzyName(Word[] words, Word[] qualifiers, bool wholeWord, bool caseSensitive, bool multiPart)
     {
@@ -131,10 +137,31 @@ internal sealed class FuzzyName
         if (qualifiers.Length > 0)
         {
             var hasObjectQualifier = schema is { Length: > 0 } || parentSchema is { Length: > 0 } || parent is { Length: > 0 };
-            var useDatabase = (multiPart || !hasObjectQualifier) && database is { Length: > 0 };
-            var len = FillOuter(useDatabase ? database : null, parentSchema, schema, parent);
-            if (len == 0 || !PrepareOuter(outerBuffer.AsSpan(0, len), others)) return false;
-            if (!MatchAll(qualifiers, others, out tier, out cost, out _, out _)) return false;
+            var effectiveDb = (multiPart || !hasObjectQualifier) && database is { Length: > 0 } ? database : null;
+            if (hasCachedQualifier
+                && SameText(cachedDatabase, effectiveDb)
+                && SameText(cachedParentSchema, parentSchema)
+                && SameText(cachedSchema, schema)
+                && SameText(cachedParent, parent))
+            {
+                if (!cachedQualifierMatch) return false;
+                tier = cachedQualifierTier;
+                cost = cachedQualifierCost;
+            }
+            else
+            {
+                var len = FillOuter(effectiveDb, parentSchema, schema, parent);
+                var matched = len > 0 && PrepareOuter(outerBuffer.AsSpan(0, len), others) && MatchAll(qualifiers, others, out tier, out cost, out _, out _);
+                hasCachedQualifier = true;
+                cachedDatabase = effectiveDb;
+                cachedParentSchema = parentSchema;
+                cachedSchema = schema;
+                cachedParent = parent;
+                cachedQualifierMatch = matched;
+                cachedQualifierTier = tier;
+                cachedQualifierCost = cost;
+                if (!matched) return false;
+            }
         }
         if (!Prepare(name.AsSpan(), spans)) return false;
         if (!MatchAll(words, spans, out var nameTier, out var nameCost, out start, out var end))
@@ -148,6 +175,8 @@ internal sealed class FuzzyName
         length = end - start;
         return true;
     }
+
+    private static bool SameText(string? a, string? b) => ReferenceEquals(a, b) || string.Equals(a, b, StringComparison.Ordinal);
 
     private int FillOuter(string? database, string? parentSchema, string? schema, string? parent)
     {
