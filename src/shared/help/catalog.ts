@@ -77,7 +77,7 @@ export const guideCatalog = {
       { id: 'query.cancel', context: 'queryEditor' },
       { id: 'output.compare', context: 'resultsGrid' }
     ],
-    settings: ['queryExecution.bigQuery.costThreshold', 'queryResults.grid.layout'],
+    settings: ['queryExecution.executionTimeout', 'queryExecution.bigQuery.costThreshold', 'queryResults.grid.layout'],
     gestures: ['explorer.addToSelection'],
     sourceAreas: [
       'src/shared/multi-query.ts',
