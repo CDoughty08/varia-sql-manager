@@ -87,6 +87,7 @@ export const agentPropertiesText = {
     `Delete the history of every job on ${server} from before ${cutoff}${serverTime ? ' (server time)' : ''}? This runs once, now, separately from OK, and cannot be undone.`,
   purged: 'Deleted the history.',
   noRuns: `no runs in the last ${agentLimits.retentionDays} days`,
+  laterPagesNote: 'The error log is read-only here for now. Advanced, Alert System, Job System and Connection come later; configure them in a query window with msdb.dbo.sp_set_sqlagent_properties.',
   serverTighter: (max: number) => `The server limit of ${max.toLocaleString('en-US')} rows is the tighter one for some jobs: raise Maximum job history log size too, or their old rows go first, oldest across all jobs.`
 } as const
 

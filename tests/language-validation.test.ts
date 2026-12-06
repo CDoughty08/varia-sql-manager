@@ -67,6 +67,10 @@ describe('language-service IPC boundary', () => {
     expect(() => validateRequest('language.lookup', { ...lookupValid, wait: 'yes' })).toThrow('Invalid request')
     expect(languageLookupResultSchema.safeParse({ index: 'ready', answers: [{ state: 'loading', path: ['p', 'd', 't'], items: [], truncated: false }] }).success).toBe(true)
 
+    const completeValid = { ...request(), requestId: reqId }
+    expect(validateRequest('language.complete', completeValid)).toEqual(completeValid)
+    expect(() => validateRequest('language.complete', { ...completeValid, requestId: 'bad' })).toThrow('Invalid request')
+
     const hoverValid = { ...request(), requestId: reqId }
     expect(validateRequest('language.hover', hoverValid)).toEqual(hoverValid)
     expect(() => validateRequest('language.hover', { ...hoverValid, requestId: 'bad' })).toThrow('Invalid request')

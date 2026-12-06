@@ -579,7 +579,7 @@ internal sealed class ResultTextWriter
         Span<byte> pair = stackalloc byte[2];
         while (!bytes.IsEmpty)
         {
-            var span = output.GetSpan(2);
+            var span = output.GetSpan(1);
             var count = Math.Min(bytes.Length, span.Length / 2);
             if (count == 0)
             {

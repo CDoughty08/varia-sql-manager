@@ -14,7 +14,7 @@ namespace Varia.Backend.Results;
 internal enum CellCodec : byte
 {
     Bit, Byte, Int16, Int32, Int64, Decimal, SqlDecimal, Money, Real, Float, Date, Time, SmallDateTime, DateTime, DateTime2, DateTimeOffset, Guid,
-    Chars, Xml, Bytes, Timestamp, Stream, Variant, Vector, Value, LongText, Json, Unreadable
+    ShortChars, Chars, Xml, Bytes, Timestamp, Stream, Variant, Vector, Value, LongText, Json, Unreadable
 }
 
 /// <summary>The codecs for one result set, chosen once from its schema (never by catching exceptions per cell). Reads
@@ -159,7 +159,7 @@ internal sealed class ColumnPlan
             var exact = codec is CellCodec.Decimal or CellCodec.SqlDecimal;
             var scaled = codec is CellCodec.Time or CellCodec.DateTime2 or CellCodec.DateTimeOffset;
             descriptors[i] = new ResultColumn(name, type, wire == WireKind.Text ? "text" : "binary", role,
-                MaxLength: !isLong && size is > 0 and < int.MaxValue && codec is CellCodec.Chars or CellCodec.Bytes ? size : null,
+                MaxLength: !isLong && size is > 0 and < int.MaxValue && codec is CellCodec.ShortChars or CellCodec.Chars or CellCodec.Bytes ? size : null,
                 Precision: exact ? precision : null, Scale: exact || scaled ? scale : null, Nullable: nullable, Collation: collation?.Info);
         }
         return new ColumnPlan(columns, descriptors, isPlan, hasLong) { ForXml = forXml, firstText = prefetchedText };
@@ -220,7 +220,7 @@ internal sealed class ColumnPlan
             (int)SqlDbType.DateTime2 => (CellCodec.DateTime2, text, null, 0),
             (int)SqlDbType.DateTimeOffset => (CellCodec.DateTimeOffset, text, null, 0),
             (int)SqlDbType.UniqueIdentifier => (CellCodec.Guid, text, null, 0),
-            (int)SqlDbType.Char or (int)SqlDbType.VarChar or (int)SqlDbType.NChar or (int)SqlDbType.NVarChar => (CellCodec.Chars, text, null, TextCap),
+            (int)SqlDbType.Char or (int)SqlDbType.VarChar or (int)SqlDbType.NChar or (int)SqlDbType.NVarChar => (isLong ? CellCodec.Chars : CellCodec.ShortChars, text, null, TextCap),
             // GetChars on text and ntext reads the whole value at its first call; GetTextReader streams it.
             (int)SqlDbType.Text or (int)SqlDbType.NText => (CellCodec.LongText, text, null, TextCap),
             (int)SqlDbType.Xml => (CellCodec.Xml, text, "xml", DocumentCap),
@@ -238,10 +238,28 @@ internal sealed class ColumnPlan
         };
     }
 
+    /// <summary>Zero-allocation lock guard used when a concurrent timer may seal committed rows while the next row
+    /// is read from SqlDataReader.</summary>
+    private readonly ref struct OptionalLock
+    {
+        private readonly object? gate;
+        public OptionalLock(object? gate)
+        {
+            this.gate = gate;
+            if (gate is not null) Monitor.Enter(gate);
+        }
+        public void Dispose()
+        {
+            if (gate is not null) Monitor.Exit(gate);
+        }
+    }
+
     /// <summary>Appends one row's cells. A value that cannot be read becomes NULL with the read-error flag, the column switches
     /// to its fallback reader for later rows, and one message names the column. SQL Server errors propagate.
-    /// Returns the number of cells stored as truncated prefixes.</summary>
-    public int ReadRow(SqlDataReader reader, PageBuilder builder, Action<string> warn, CancellationToken token = default)
+    /// Returns the number of cells stored as truncated prefixes. When <paramref name="builderGate"/> is set, every
+    /// mutation of <paramref name="builder"/> holds it while provider reads run outside the lock, so committed rows
+    /// can be sealed on time while a slow read blocks mid-row.</summary>
+    public int ReadRow(SqlDataReader reader, PageBuilder builder, Action<string> warn, CancellationToken token = default, object? builderGate = null)
     {
         var truncated = 0;
         var prefix = firstText;
@@ -249,15 +267,18 @@ internal sealed class ColumnPlan
         for (var i = 0; i < columns.Length; i++)
         {
             var column = columns[i];
-            if (prefix is null && reader.IsDBNull(i)) { builder.AppendNull(); continue; }
+            if (prefix is null && reader.IsDBNull(i))
+            {
+                using (new OptionalLock(builderGate)) builder.AppendNull();
+                continue;
+            }
             try
             {
                 cellChars = 0;
                 cellBytes = column.Length.FixedBytes;
                 cellExact = true;
                 cellTailFailed = false;
-                if (Read(column, reader, i, builder, token, prefix)) truncated++;
-                if (cellBytes >= 0) builder.Measure(cellChars, cellBytes, column.Length.Rule == LengthRule.Recorded, cellExact);
+                if (Read(column, reader, i, builder, token, prefix, builderGate)) truncated++;
                 // The cell is stored, so it stays; only the column says that some values ended in an error.
                 if (cellTailFailed && !column.TailWarned)
                 {
@@ -269,9 +290,12 @@ internal sealed class ColumnPlan
             {
                 // A Stop can cut a value short, which may parse as malformed: that is the Stop, not a value to warn about.
                 token.ThrowIfCancellationRequested();
-                builder.AppendNull(error: true);
-                // The value was not NULL, and its bytes are unknown: the row's sum leaves them out, so it is an estimate.
-                builder.Measure(0, 0, exact: false);
+                using (new OptionalLock(builderGate))
+                {
+                    builder.AppendNull(error: true);
+                    // The value was not NULL, and its bytes are unknown: the row's sum leaves them out, so it is an estimate.
+                    builder.Measure(0, 0, exact: false);
+                }
                 if (!column.Warned)
                 {
                     column.Warned = true;
@@ -294,71 +318,175 @@ internal sealed class ColumnPlan
     private static bool IsCellFailure(Exception error) => error is InvalidCastException or OverflowException or FormatException or ArgumentException
         or NotSupportedException or SqlTypeException or FileNotFoundException or FileLoadException or TypeLoadException or InvalidDataException or XmlException;
 
-    private bool Read(Column column, SqlDataReader reader, int i, PageBuilder builder, CancellationToken token, string? prefix)
+    private void Measure(Column column, PageBuilder builder)
+    {
+        if (cellBytes >= 0) builder.Measure(cellChars, cellBytes, column.Length.Rule == LengthRule.Recorded, cellExact);
+    }
+
+    private bool Read(Column column, SqlDataReader reader, int i, PageBuilder builder, CancellationToken token, string? prefix, object? gate)
     {
         switch (column.Codec)
         {
-            case CellCodec.Bit: builder.EndFormatted(CellFormat.WriteBit(builder.BeginFormatted(), reader.GetBoolean(i))); return false;
-            case CellCodec.Byte: builder.EndFormatted(CellFormat.WriteInteger(builder.BeginFormatted(), reader.GetByte(i))); return false;
-            case CellCodec.Int16: builder.EndFormatted(CellFormat.WriteInteger(builder.BeginFormatted(), reader.GetInt16(i))); return false;
-            case CellCodec.Int32: builder.EndFormatted(CellFormat.WriteInteger(builder.BeginFormatted(), reader.GetInt32(i))); return false;
-            case CellCodec.Int64: builder.EndFormatted(CellFormat.WriteInteger(builder.BeginFormatted(), reader.GetInt64(i))); return false;
+            case CellCodec.Bit:
+            {
+                var value = reader.GetBoolean(i);
+                using (new OptionalLock(gate)) { builder.EndFormatted(CellFormat.WriteBit(builder.BeginFormatted(), value)); Measure(column, builder); }
+                return false;
+            }
+            case CellCodec.Byte:
+            {
+                var value = reader.GetByte(i);
+                using (new OptionalLock(gate)) { builder.EndFormatted(CellFormat.WriteInteger(builder.BeginFormatted(), value)); Measure(column, builder); }
+                return false;
+            }
+            case CellCodec.Int16:
+            {
+                var value = reader.GetInt16(i);
+                using (new OptionalLock(gate)) { builder.EndFormatted(CellFormat.WriteInteger(builder.BeginFormatted(), value)); Measure(column, builder); }
+                return false;
+            }
+            case CellCodec.Int32:
+            {
+                var value = reader.GetInt32(i);
+                using (new OptionalLock(gate)) { builder.EndFormatted(CellFormat.WriteInteger(builder.BeginFormatted(), value)); Measure(column, builder); }
+                return false;
+            }
+            case CellCodec.Int64:
+            {
+                var value = reader.GetInt64(i);
+                using (new OptionalLock(gate)) { builder.EndFormatted(CellFormat.WriteInteger(builder.BeginFormatted(), value)); Measure(column, builder); }
+                return false;
+            }
             case CellCodec.Decimal:
             {
-                var span = builder.BeginFormatted();
                 var value = reader.GetDecimal(i);
-                return Decimal(builder, CellFormat.WriteDecimal(span, value), ColumnLength.DecimalBytes(value));
+                using (new OptionalLock(gate))
+                {
+                    var span = builder.BeginFormatted();
+                    Decimal(builder, CellFormat.WriteDecimal(span, value), ColumnLength.DecimalBytes(value));
+                    Measure(column, builder);
+                }
+                return false;
             }
             case CellCodec.SqlDecimal:
             {
-                var span = builder.BeginFormatted();
                 var value = reader.GetSqlDecimal(i);
-                return Decimal(builder, CellFormat.WriteSqlDecimal(span, value), ColumnLength.DecimalBytes(value));
+                using (new OptionalLock(gate))
+                {
+                    var span = builder.BeginFormatted();
+                    Decimal(builder, CellFormat.WriteSqlDecimal(span, value), ColumnLength.DecimalBytes(value));
+                    Measure(column, builder);
+                }
+                return false;
             }
-            case CellCodec.Money: builder.EndFormatted(CellFormat.WriteMoney(builder.BeginFormatted(), reader.GetDecimal(i))); return false;
-            case CellCodec.Real: builder.AppendReal(reader.GetFloat(i)); return false;
-            case CellCodec.Float: builder.AppendFloat(reader.GetDouble(i)); return false;
-            case CellCodec.Date: builder.EndFormatted(CellFormat.WriteDate(builder.BeginFormatted(), reader.GetDateTime(i))); return false;
-            case CellCodec.Time: builder.EndFormatted(CellFormat.WriteTime(builder.BeginFormatted(), reader.GetTimeSpan(i), column.Scale)); return false;
-            case CellCodec.SmallDateTime: builder.EndFormatted(CellFormat.WriteSmallDateTime(builder.BeginFormatted(), reader.GetDateTime(i))); return false;
-            case CellCodec.DateTime: builder.EndFormatted(CellFormat.WriteDateTime(builder.BeginFormatted(), reader.GetDateTime(i))); return false;
-            case CellCodec.DateTime2: builder.EndFormatted(CellFormat.WriteDateTime2(builder.BeginFormatted(), reader.GetDateTime(i), column.Scale)); return false;
-            case CellCodec.DateTimeOffset: builder.EndFormatted(CellFormat.WriteDateTimeOffset(builder.BeginFormatted(), reader.GetDateTimeOffset(i), column.Scale)); return false;
-            case CellCodec.Guid: builder.EndFormatted(CellFormat.WriteGuid(builder.BeginFormatted(), reader.GetGuid(i))); return false;
-            case CellCodec.Chars: return Chars(reader, i, column, builder, token, prefix);
-            case CellCodec.Xml: return Xml(reader, i, column.Cap, builder, token);
-            case CellCodec.Bytes: return Bytes(reader, i, column.Cap, builder, token);
+            case CellCodec.Money:
+            {
+                var value = reader.GetDecimal(i);
+                using (new OptionalLock(gate)) { builder.EndFormatted(CellFormat.WriteMoney(builder.BeginFormatted(), value)); Measure(column, builder); }
+                return false;
+            }
+            case CellCodec.Real:
+            {
+                var value = reader.GetFloat(i);
+                using (new OptionalLock(gate)) { builder.AppendReal(value); Measure(column, builder); }
+                return false;
+            }
+            case CellCodec.Float:
+            {
+                var value = reader.GetDouble(i);
+                using (new OptionalLock(gate)) { builder.AppendFloat(value); Measure(column, builder); }
+                return false;
+            }
+            case CellCodec.Date:
+            {
+                var value = reader.GetDateTime(i);
+                using (new OptionalLock(gate)) { builder.EndFormatted(CellFormat.WriteDate(builder.BeginFormatted(), value)); Measure(column, builder); }
+                return false;
+            }
+            case CellCodec.Time:
+            {
+                var value = reader.GetTimeSpan(i);
+                using (new OptionalLock(gate)) { builder.EndFormatted(CellFormat.WriteTime(builder.BeginFormatted(), value, column.Scale)); Measure(column, builder); }
+                return false;
+            }
+            case CellCodec.SmallDateTime:
+            {
+                var value = reader.GetDateTime(i);
+                using (new OptionalLock(gate)) { builder.EndFormatted(CellFormat.WriteSmallDateTime(builder.BeginFormatted(), value)); Measure(column, builder); }
+                return false;
+            }
+            case CellCodec.DateTime:
+            {
+                var value = reader.GetDateTime(i);
+                using (new OptionalLock(gate)) { builder.EndFormatted(CellFormat.WriteDateTime(builder.BeginFormatted(), value)); Measure(column, builder); }
+                return false;
+            }
+            case CellCodec.DateTime2:
+            {
+                var value = reader.GetDateTime(i);
+                using (new OptionalLock(gate)) { builder.EndFormatted(CellFormat.WriteDateTime2(builder.BeginFormatted(), value, column.Scale)); Measure(column, builder); }
+                return false;
+            }
+            case CellCodec.DateTimeOffset:
+            {
+                var value = reader.GetDateTimeOffset(i);
+                using (new OptionalLock(gate)) { builder.EndFormatted(CellFormat.WriteDateTimeOffset(builder.BeginFormatted(), value, column.Scale)); Measure(column, builder); }
+                return false;
+            }
+            case CellCodec.Guid:
+            {
+                var value = reader.GetGuid(i);
+                using (new OptionalLock(gate)) { builder.EndFormatted(CellFormat.WriteGuid(builder.BeginFormatted(), value)); Measure(column, builder); }
+                return false;
+            }
+            case CellCodec.ShortChars: return Whole(column, reader.GetString(i), builder, gate);
+            case CellCodec.Chars: return Chars(reader, i, column, builder, token, prefix, gate);
+            case CellCodec.Xml: return Xml(reader, i, column, builder, token, gate);
+            case CellCodec.Bytes: return Bytes(reader, i, column, builder, token, gate);
             // SqlClient reports a NULL rowversion as not null with no bytes; a real one always has 8.
             case CellCodec.Timestamp:
                 if (reader.GetBytes(i, 0, null, 0, 0) == 0)
                 {
-                    builder.AppendNull();
+                    using (new OptionalLock(gate)) builder.AppendNull();
                     cellBytes = -1;
                     return false;
                 }
-                return Bytes(reader, i, column.Cap, builder, token);
+                return Bytes(reader, i, column, builder, token, gate);
             case CellCodec.Stream:
             {
                 using var stream = reader.GetStream(i);
-                return Binary(stream, column.Cap, builder, token);
+                return Binary(stream, column, builder, token, gate);
             }
-            case CellCodec.Variant: return Variant(reader.GetSqlValue(i), builder);
+            case CellCodec.Variant:
+            {
+                var value = reader.GetSqlValue(i);
+                using (new OptionalLock(gate))
+                {
+                    var cut = Variant(value, builder);
+                    Measure(column, builder);
+                    return cut;
+                }
+            }
             case CellCodec.Vector:
             {
                 var values = reader.GetFieldValue<SqlVector<float>>(i).Memory.Span;
                 var text = CellFormat.Vector(values, VectorCap, out var cut, out var length);
-                builder.AppendText(text, cut);
                 // A vector is stored as an 8-byte header and 4 bytes per float32 dimension.
                 cellChars = length;
                 cellBytes = 8 + 4L * values.Length;
+                using (new OptionalLock(gate))
+                {
+                    builder.AppendText(text, cut);
+                    Measure(column, builder);
+                }
                 return cut;
             }
-            case CellCodec.Value: return Whole(column, Convert.ToString(reader.GetValue(i), Invariant) ?? "", builder);
-            case CellCodec.Json: return Json(reader, i, column.Cap, builder, token);
+            case CellCodec.Value: return Whole(column, Convert.ToString(reader.GetValue(i), Invariant) ?? "", builder, gate);
+            case CellCodec.Json: return Json(reader, i, column, builder, token, gate);
             case CellCodec.LongText:
             {
                 using var text = reader.GetTextReader(i);
-                return Chars(text, column, builder, token);
+                return Chars(text, column, builder, token, gate);
             }
             default: throw new NotSupportedException("The column type cannot be read.");
         }
@@ -381,13 +509,23 @@ internal sealed class ColumnPlan
         return false;
     }
 
+    /// <summary>Appends a whole text cell, applying <see cref="TextCap"/> when a fixed-width column (<c>Cap == 0</c>)
+    /// falls back to <see cref="CellCodec.Value"/>.</summary>
+    internal static bool AppendWhole(ReadOnlySpan<char> value, int columnCap, PageBuilder builder) =>
+        Text(value, columnCap > 0 ? columnCap : TextCap, builder);
+
     /// <summary>A value read whole as text: its lengths are the text's, its bytes by the column's rule.</summary>
-    private bool Whole(Column column, ReadOnlySpan<char> value, PageBuilder builder)
+    private bool Whole(Column column, ReadOnlySpan<char> value, PageBuilder builder, object? gate)
     {
         column.Counter.Reset();
         column.Counter.Add(value);
         Counted(column, value.Length);
-        return Text(value, TextCap, builder);
+        using (new OptionalLock(gate))
+        {
+            var truncated = AppendWhole(value, column.Cap, builder);
+            Measure(column, builder);
+            return truncated;
+        }
     }
 
     /// <summary>Sets the cell's lengths once its whole text has passed through the column's counter. A column whose rule is
@@ -422,7 +560,7 @@ internal sealed class ColumnPlan
     /// <summary>Keeps at most cap + 1 characters, so a longer value is known to be truncated. The rest of a longer value is
     /// read in chunks into the buffer after the kept prefix, which stays intact (see the class summary); the other chunked
     /// readers below do the same.</summary>
-    private bool Chars(SqlDataReader reader, int i, Column column, PageBuilder builder, CancellationToken token, string? prefix)
+    private bool Chars(SqlDataReader reader, int i, Column column, PageBuilder builder, CancellationToken token, string? prefix, object? gate)
     {
         var cap = column.Cap;
         var counter = column.Counter;
@@ -451,15 +589,21 @@ internal sealed class ColumnPlan
             }
         }
         Counted(column, full);
-        return Text(chars.AsSpan(0, total), cap, builder);
+        using (new OptionalLock(gate))
+        {
+            var truncated = Text(chars.AsSpan(0, total), cap, builder);
+            Measure(column, builder);
+            return truncated;
+        }
     }
 
     /// <summary>json arrives as UTF-8, which it is decoded from here: SqlClient 7.1.1's GetChars under SequentialAccess
     /// (7.1.2 lists no fix) decodes it one byte a character (é reads as Ã©), and its GetTextReader throws when a read ends inside a multi-byte
     /// sequence. The decoder carries a sequence split between chunks. Up to cap + 1 characters (and at most one chunk's
     /// more) are kept; the rest is decoded into the buffer after them only to be counted. The bytes are the UTF-8 read.</summary>
-    private bool Json(SqlDataReader reader, int i, int cap, PageBuilder builder, CancellationToken token)
+    private bool Json(SqlDataReader reader, int i, Column column, PageBuilder builder, CancellationToken token, object? gate)
     {
+        var cap = column.Cap;
         utf8.Reset();
         var limit = cap + 1;
         var kept = 0;
@@ -479,10 +623,15 @@ internal sealed class ColumnPlan
         }
         cellChars = full;
         cellBytes = offset;
-        return Text(chars.AsSpan(0, kept), cap, builder);
+        using (new OptionalLock(gate))
+        {
+            var truncated = Text(chars.AsSpan(0, kept), cap, builder);
+            Measure(column, builder);
+            return truncated;
+        }
     }
 
-    private bool Chars(TextReader reader, Column column, PageBuilder builder, CancellationToken token)
+    private bool Chars(TextReader reader, Column column, PageBuilder builder, CancellationToken token, object? gate)
     {
         var cap = column.Cap;
         var counter = column.Counter;
@@ -506,11 +655,17 @@ internal sealed class ColumnPlan
                 counter.Add(chars.AsSpan(total, read));
             }
         Counted(column, full);
-        return Text(chars.AsSpan(0, total), cap, builder);
+        using (new OptionalLock(gate))
+        {
+            var truncated = Text(chars.AsSpan(0, total), cap, builder);
+            Measure(column, builder);
+            return truncated;
+        }
     }
 
-    private bool Bytes(SqlDataReader reader, int i, int cap, PageBuilder builder, CancellationToken token)
+    private bool Bytes(SqlDataReader reader, int i, Column column, PageBuilder builder, CancellationToken token, object? gate)
     {
+        var cap = column.Cap;
         var limit = cap + 1;
         var total = 0;
         while (total < limit)
@@ -529,12 +684,17 @@ internal sealed class ColumnPlan
             for (long read; (read = reader.GetBytes(i, full, bytes, total, Chunk)) > 0; full += read) token.ThrowIfCancellationRequested();
         }
         cellChars = cellBytes = full;
-        builder.AppendBinary(bytes.AsSpan(0, Math.Min(total, cap)), total > cap);
+        using (new OptionalLock(gate))
+        {
+            builder.AppendBinary(bytes.AsSpan(0, Math.Min(total, cap)), total > cap);
+            Measure(column, builder);
+        }
         return total > cap;
     }
 
-    private bool Binary(Stream stream, int cap, PageBuilder builder, CancellationToken token)
+    private bool Binary(Stream stream, Column column, PageBuilder builder, CancellationToken token, object? gate)
     {
+        var cap = column.Cap;
         var limit = cap + 1;
         var total = 0;
         while (total < limit)
@@ -549,7 +709,11 @@ internal sealed class ColumnPlan
         if (total == limit)
             for (int read; (read = stream.Read(Bytes(total + Chunk).Slice(total, Chunk))) > 0; full += read) token.ThrowIfCancellationRequested();
         cellChars = cellBytes = full;
-        builder.AppendBinary(bytes.AsSpan(0, Math.Min(total, cap)), total > cap);
+        using (new OptionalLock(gate))
+        {
+            builder.AppendBinary(bytes.AsSpan(0, Math.Min(total, cap)), total > cap);
+            Measure(column, builder);
+        }
         return total > cap;
     }
 
@@ -558,14 +722,15 @@ internal sealed class ColumnPlan
     /// reads the whole value (about 4 GB for a 2 GB one). Here XmlReader parses the column's stream as it arrives
     /// (<see cref="SequentialXml"/>), a text node's value is copied out in chunks, an <see cref="XmlFeed"/> cuts a node too
     /// large to hold, and once the cap is reached the rest of the value is read past as bytes, without parsing it.</summary>
-    private bool Xml(SqlDataReader reader, int i, int cap, PageBuilder builder, CancellationToken token)
+    private bool Xml(SqlDataReader reader, int i, Column column, PageBuilder builder, CancellationToken token, object? gate)
     {
+        var cap = column.Cap;
         var cells = xmlCells ??= new XmlCellWriter();
         cells.Reset(cap + 1);
         if ((XmlFallback is null ? SequentialXml.Open(reader, i) : null) is not { } stream)
         {
             using var fallback = XmlFallback?.Invoke(reader, i) ?? reader.GetXmlReader(i);
-            var truncated = StoreXml(cells, cells.Write(fallback, null, token), cap, builder);
+            var starved = cells.Write(fallback, null, token);
             // Without the column's own stream the bytes SQL Server sent are unknown: the serialised text (whole, or kept
             // up to the cap) stands in, as an estimate.
             cellChars = cells.Count;
@@ -573,18 +738,23 @@ internal sealed class ColumnPlan
             cellExact = false;
             // GetXmlReader owns its stream, so the rest is read past by parsing it.
             cellTailFailed = !ReadPastXml(fallback, chars, token);
-            return truncated;
+            using (new OptionalLock(gate))
+            {
+                var truncated = StoreXml(cells, starved, cap, builder);
+                Measure(column, builder);
+                return truncated;
+            }
         }
         using (stream)
         {
             var feed = cells.Feed;
             feed.Reset(stream);
-            bool truncated;
+            bool starved;
             long consumed;
             try
             {
                 using var xml = cells.OpenReader();
-                truncated = StoreXml(cells, cells.Write(xml, feed, token), cap, builder);
+                starved = cells.Write(xml, feed, token);
             }
             catch (XmlException)
             {
@@ -601,7 +771,12 @@ internal sealed class ColumnPlan
             // SqlClient's serialisation writes <e /> for SQL Server's <e/>).
             cellBytes = consumed + ReadPast(stream, token);
             cellChars = cellBytes / 2;
-            return truncated;
+            using (new OptionalLock(gate))
+            {
+                var truncated = StoreXml(cells, starved, cap, builder);
+                Measure(column, builder);
+                return truncated;
+            }
         }
     }
 

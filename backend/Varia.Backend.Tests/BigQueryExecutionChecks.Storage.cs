@@ -242,6 +242,8 @@ internal static partial class BigQueryExecutionChecks
         await StorageGoldenAsync(check);
         Trace("StorageSessionAsync");
         await StorageSessionAsync(check);
+        Trace("StorageAttachOrderAsync");
+        await StorageAttachOrderAsync(check);
         Trace("StorageFallbackAsync");
         await StorageFallbackAsync(check);
         Trace("StorageLimitsAsync");
@@ -490,6 +492,85 @@ internal static partial class BigQueryExecutionChecks
             var selected = wideStorage.Sessions.SingleOrDefault()?.ReadSession.ReadOptions?.SelectedFields;
             check(code == "ok" && selected?.Count == PageBuilder.MaxColumns && selected[0] == "c0" && result?.ResultSets.Single() is { RowsStored: 600 } set && set.Columns.Count == PageBuilder.MaxColumns,
                 $"a result wider than a descriptor reads only the columns it keeps: {selected?.Count}");
+        }
+    }
+
+    /// <summary>Re-attached jobs: ORDER BY and absent SQL text each open a 1-stream Storage Read session on initial ingest,
+    /// Save Results As and Load into memory (without overwriting window.Args.Sql); unordered attached SQL keeps four streams.</summary>
+    static async Task StorageAttachOrderAsync(Action<bool, string> check)
+    {
+        check(SqlService.IsOrderedSql(null) && SqlService.IsOrderedSql("") && SqlService.IsOrderedSql("   ")
+            && SqlService.IsOrderedSql("SELECT n, s FROM t ORDER BY n") && !SqlService.IsOrderedSql("SELECT n, s FROM t"),
+            "IsOrderedSql treats empty/unknown SQL and top-level ORDER BY as ordered, and plain SELECT as unordered");
+
+        static JsonObject AttachRequest(Harness harness, string jobId, string residence) => new()
+        {
+            ["connectionId"] = harness.ConnectionId, ["sessionId"] = Guid.NewGuid().ToString(), ["queryId"] = Guid.NewGuid().ToString(),
+            ["jobKey"] = Guid.NewGuid().ToString(), ["jobId"] = jobId, ["project"] = "varia-emulator", ["location"] = "US",
+            ["maxRows"] = 0, ["maxResultSets"] = 10, ["adoptSession"] = false, ["residence"] = residence
+        };
+
+        var cases = new (string Name, string? Sql, int ExpectedStreams)[]
+        {
+            ("ordered", "SELECT n, s FROM t ORDER BY n", 1),
+            ("missing SQL", null, 1),
+            ("unordered", "SELECT n, s FROM t", BigQueryService.MaxStreams)
+        };
+        foreach (var (name, sql, expectedStreams) in cases)
+        {
+            var jobId = "varia_attach_" + name.Replace(' ', '_');
+            var (jobs, storage) = Numbers(3000, 500);
+            lock (jobs.Created) jobs.Created.Add(jobId);
+            using var harness = StorageHarness(jobs, storage);
+            harness.Fake.On("GET", Base + "/jobs/" + jobId, request =>
+            {
+                var reply = jobs.Get(request);
+                var doc = JsonNode.Parse(reply.Body)!;
+                if (sql is not null) doc["configuration"]!["query"]!["query"] = sql;
+                return new(reply.Status, doc.ToJsonString());
+            });
+            await harness.ConnectAsync();
+
+            // 1. Initial ingest into memory.
+            var (memCode, memObj, memMsg) = await harness.Call("query.attach", AttachRequest(harness, jobId, "memory"));
+            var memResult = memObj as QueryResult;
+            var memSet = memResult?.ResultSets.SingleOrDefault();
+            var memRows = memSet is null ? [] : harness.Rows(memSet);
+            var memStreams = storage.Sessions.LastOrDefault()?.MaxStreamCount;
+            var memOrderedOk = expectedStreams > 1 || memRows.Select(row => row[0].Text).SequenceEqual(Enumerable.Range(0, 3000).Select(i => i.ToString(Inv)));
+            check(memCode == "ok" && memResult?.Status == "completed" && storage.Sessions.Count == 1 && memStreams == expectedStreams
+                && memSet?.RowsStored == 3000 && memOrderedOk,
+                $"attached {name} job initial ingest opens {expectedStreams} Storage Read stream(s): code={memCode} msg={memMsg} sessions={storage.Sessions.Count} streams={memStreams} rows={memSet?.RowsStored}");
+
+            // 2. Windowed attach, then Save Results As, then Load into memory; window.Args.Sql remains empty.
+            var (winCode, winObj, winMsg) = await harness.Call("query.attach", AttachRequest(harness, jobId, "windowed"));
+            var winResult = winObj as QueryResult;
+            var winId = winResult?.ResultSets.SingleOrDefault()?.ResultId ?? 0;
+            var winSet = winId == 0 ? null : harness.Service.Results.Find(winId);
+            var winSource = winSet?.Remote?.Source as SqlService.BigQueryWindow;
+            check(winCode == "ok" && winResult?.Status == "completed" && winSource is not null
+                && winSource.Args.Sql == "" && winSource.Ordered == (expectedStreams == 1) && storage.Sessions.Count == 1,
+                $"attached {name} windowed result records Ordered={expectedStreams == 1} without overwriting Args.Sql: code={winCode} msg={winMsg} sql='{winSource?.Args.Sql}' ordered={winSource?.Ordered}");
+
+            var (saveCode, saveText, saved, saveMsg) = await Save(harness, winId);
+            var saveStreams = storage.Sessions.LastOrDefault()?.MaxStreamCount;
+            var saveLines = SavedLines(saveText);
+            var saveOrderOk = expectedStreams > 1 || saveLines.Skip(1).Select((line, i) => line == i.ToString(Inv) + "\trow " + i).All(ok => ok);
+            check(saveCode == "ok" && saved?.Rows == 3000 && storage.Sessions.Count == 2 && saveStreams == expectedStreams && saveOrderOk,
+                $"attached {name} Save Results As opens {expectedStreams} Storage Read stream(s): code={saveCode} msg={saveMsg} streams={saveStreams} rows={saved?.Rows}");
+
+            var (loadCode, loadObj, loadMsg) = await harness.Call("results.remoteQuery", new JsonObject
+            {
+                ["queryId"] = Guid.NewGuid().ToString(), ["resultId"] = winId, ["kind"] = "load"
+            });
+            var loadResult = loadObj as QueryResult;
+            var loadSet = loadResult?.ResultSets.SingleOrDefault();
+            var loadRows = loadSet is null ? [] : harness.Rows(loadSet);
+            var loadStreams = storage.Sessions.LastOrDefault()?.MaxStreamCount;
+            var loadOrderOk = expectedStreams > 1 || loadRows.Select(row => row[0].Text).SequenceEqual(Enumerable.Range(0, 3000).Select(i => i.ToString(Inv)));
+            check(loadCode == "ok" && loadResult?.Status == "completed" && storage.Sessions.Count == 3 && loadStreams == expectedStreams
+                && loadSet?.RowsStored == 3000 && loadOrderOk,
+                $"attached {name} Load into memory opens {expectedStreams} Storage Read stream(s): code={loadCode} msg={loadMsg} streams={loadStreams} rows={loadSet?.RowsStored}");
         }
     }
 

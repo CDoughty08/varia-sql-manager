@@ -2,7 +2,81 @@
 
 ## [Unreleased]
 
+### New and improved
+
+#### Integration Services
+
+- **Stop blocked SSIS Execute Package and Stop Operation requests:** Execute Package now offers a Stop button while starting, and Operations shows an inline Cancel button while a Stop Operation request is waiting on SSISDB locks.
+
+#### Workbench
+
 - **Choose how Varia reaches the internet:** Tools › Options › Environment › Network sets the proxy for BigQuery, BigQuery Storage Read, Microsoft Entra sign-in and update checks: Automatic (the system's settings, PAC scripts included, now also on Linux desktops), None, or a proxy server of your own (http, https, socks4 or socks5) with a bypass list, for all of them or each on its own. A proxy that asks who you are gets your Windows or Kerberos sign-in, or a user name and password you save under Proxy sign-in, kept protected by the operating system.
+- **Results grid streaming and Copy:** Slow SQL Server queries now surface rows on the 20 ms first-page and 200 ms idle seal intervals even when rows straddle TDS packets mid-row, without per-read timer churn; Copy through a sorted or filtered view refuses selections past the separator floor immediately, builds view pages once instead of twice, stops at the 64 MiB limit, and honours cancellation.
+
+### Changes to everyday use
+
+#### Integration Services
+
+- **Unquoted sensitive placeholders in Execute Package scripts:** Execute Package scripts now emit an unquoted `<sensitive value>` placeholder with a header comment when sensitive values are present, so an unedited script fails to parse instead of passing placeholder text as a secret.
+
+#### Queries
+
+- **Coordinated Transaction default timeout and BigQuery rollback notices:** When Execution time-out is 0, the Run Mode dialog and timeout messages now explain the default 5-minute (300 s) Coordinated Transaction safety timeout, and BigQuery rollbacks log a Messages notice when ephemeral session cleanup is not confirmed immediately.
+
+#### SQL Server Agent
+
+- **Cross-platform guidance in SQL Server Agent:** Replaced Windows-only SSMS instructions across SQL Server Agent job steps, mail checks, schedules, and Agent Properties with cross-platform T-SQL and query window guidance.
+
+### Fixes
+
+#### Object Explorer
+
+- **Database and schema name quoting in permission checks:** Permission checks for databases and schemas now quote names containing dots or brackets properly so those databases are no longer skipped when scanning a login's mapped users or checking database actions.
+- **Safer Database Rename and object action error handling:** Database Rename now verifies the database's identity before closing connections or renaming, and if stopped right as SQL Server finishes the rename, restores multi-user or restricted access under the new name instead of leaving it in single-user mode. Unexpected failures during object action steps now report a clean error without exposing internal details while still recording completed steps and running cleanup steps.
+- **Credential scripting warning:** Scripting a credential with CREATE or DROP and CREATE now shows a warning that SQL Server does not store the secret in catalog views and that SECRET must be supplied before running.
+
+#### SQL Server Agent
+
+- **Faster, more reliable Log File Viewer history loading:** Log File Viewer no longer sends extra requests when a history row's message already fits in the grid, and reading full truncated messages without sysadmin now narrows the query to that step and date so older rows load reliably.
+
+#### Workbench
+
+- **Shell fault close and recovery resilience:** A renderer UI error no longer tears down the window-close, hot-exit, or AutoRecover handlers; AutoRecover flushes immediately on a fault, the failure screen accurately states when Reload keeps open queries, and pending prompts are cancelled so closing cannot hang.
+- **Options window unsaved-changes guard:** Closing the Tools › Options OS window via Alt+F4 or the macOS close button now prompts to confirm discarding unsaved settings, theme, or shortcut edits (moving over the main window with focus on the confirmation bar) instead of discarding them silently.
+- **In-window modal focus trapping:** In-window modal dialogs now mark the background workbench inert while open, keep backdrop clicks from dropping focus to the page body, and retain Escape and Shift+Tab handling across all modal dialogs.
+- **Number-input scroll wheel guard:** Scrolling the mouse wheel over a focused numeric input no longer silently steps its value in the main window or dialog windows, while keeping modal keyboard handling intact.
+
+#### Results grids
+
+- **Open Value and row highlighting follow the drawn sort order:** Open Value and row highlighting now follow the grid's currently drawn sort order while a new sort or filter view is being swapped in.
+
+#### Connections
+
+- **Contained databases and Failover Partner in Connect:** Load databases, Test Connection, and Save with Remember password now clear Failover Partner during blank-database discovery (avoiding an Initial Catalog validation error) and fall back to Database Name when the default-database sign-in fails for a contained database user or an unavailable default database (keeping Failover Partner on the retry). Passive database discovery no longer quarantines a valid remembered password on a redacted login failure, and Connect now replaces the saved-password indicator with a clear notice whenever a rejected credential is quarantined for the session.
+- **Unpooled SQL Server connection opens:** Opening unpooled SQL Server connections (query sessions, Connect, object and SSIS actions, and multi-server targets) now avoids throttling behind slow or unreachable servers while preserving immediate Stop and deadline cancellation.
+- **Request timeout reporting:** Requests whose deadline expires while cancelling now reliably report a timeout error instead of a cancellation.
+
+#### Google BigQuery
+
+- **Stop during BigQuery job submission cancels the job once it appears:** Pressing Stop while a BigQuery query is still being submitted now waits for submission to finish and retries cancelling the job until BigQuery reports it, instead of sending a single cancel before the job exists.
+- **Re-attached BigQuery ORDER BY queries keep their row order:** Re-attaching to a BigQuery query with a top-level ORDER BY (or unknown SQL text) now reads through a single Storage Read stream during initial load, Load into memory, and Save Results As instead of interleaving up to four streams.
+
+#### Queries
+
+- **Safer Coordinated Transaction commit barrier:** Coordinated Transaction now verifies every parked SQL Server session (confirming statistics output is off and an active, committable transaction is open) in a cancellable preparation step before issuing commits, and decouples the final commit step from Stop so a late cancel cannot split commits across servers.
+- **Accurate multi-server result alignment and target labels:** Multi-server Combined and Compare views now align result sets by statement order within each batch and iteration instead of arrival order, skipping auto-combine with an explicit warning when a batch errors or returns differing result-set counts across servers. Connections that share a display label are automatically disambiguated in Combined and Messages pills.
+- **Smoother execution plans and query toolbar:** Live and streaming execution plans now update their layout in place without flashing or recreating the canvas, linked plan comparisons pan and zoom smoothly together, and the query bar's elapsed timer updates in isolation (every 100 ms under a minute, every 1 s thereafter).
+
+#### Integration Services
+
+- **Clearer SSIS Execute Package and catalog action errors:** If Execute Package fails or is stopped after creating an execution, the error now names the created execution ID, and unexpected errors during SSIS action steps record failed and skipped steps and run Create Catalog cleanup cleanly.
+
+#### Query editor
+
+- **Faster, more accurate T-SQL IntelliSense:** Completion and hover now resolve CTEs, derived tables, and subquery aliases on the last statement before END, ELSE, END TRY, and END CATCH without splitting CASE ... ELSE ... END expressions; superseded completion requests cancel immediately instead of blocking later keystrokes; keyword, date-part, @@ global, and local-variable completions no longer wait while the search index finishes its initial build; large databases rank the top 500 objects without scanning the full catalog into memory; and cross-database suggestions re-query as you type more characters when capped at 50 matches.
+
+#### Search Objects
+
 - **More responsive editor lookups and Search Objects with large indexes:** Saved Search Objects index parts now load in the background so IntelliSense completion and lookups honour their wait limits instead of blocking while reading from disk. Search Objects also skips redundant memory checks while searching large or partially cached indexes, and BigQuery indexing avoids unnecessary memory scans while loading dataset details.
 
 ## [0.10.1] - 2026-12-04

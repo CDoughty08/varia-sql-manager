@@ -291,6 +291,17 @@ export class SsisExecutePackageService extends SnapshotStore<SsisExecutePackageS
     if (this.canRefresh(id)) void this.describe(id)
   }
 
+  canStop(id: string | undefined): boolean {
+    const state = this.get(id)
+    return !!state && state.executing && !this.disposed && this.execRequests.has(state.id)
+  }
+
+  /** Cancels the in-flight Execute Package request in SQL Server; the backend reports which steps completed. */
+  stop(id: string): void {
+    const requestId = this.execRequests.get(id)
+    if (requestId && this.get(id)?.executing && !this.disposed) this.cancel([requestId])
+  }
+
   /** Whether Execute can run now: loaded, connected, not executing, no missing required params, and custom logging name set when level is 100. */
   canExecute(id: string | undefined): boolean {
     const state = this.get(id)

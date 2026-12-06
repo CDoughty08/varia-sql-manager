@@ -254,6 +254,17 @@ internal static class LoginDeleteLiveChecks
             check(full is { Error: null } && Steps(full) == "done:Drop the database user, done:Drop the login" && full.Steps[0].Detail == droppedUser + " in " + users
                 && !await LoginExists(login) && await UserState(users, droppedUser) is null && await UserState(kept, ownerUser) == "orphaned",
                 "a login's Delete with its users drops those it may, each in its database, then the login, and keeps a schema owner: " + full.Error?.Message + " " + Steps(full));
+
+            // A database whose name contains '.' and ']' (which unquoted HAS_PERMS_BY_NAME misparses as 0) is still scanned for mapped users.
+            var odd = await scratch.CreateDesignerOddAsync();
+            var oddMapped = await Sql("CREATE USER [odd_u] FOR LOGIN " + Bracket(recreated) + ";", odd);
+            var oddDescribe = await Describe(info.Id, recreated);
+            var oddDbDescribe = await Call<ActionDescribeResult>("actions.describe", new ActionDescribeArgs(info.Id, Guid.NewGuid().ToString(), "deleteObject", new ObjectRefDto("database", Name: odd)));
+            check(oddMapped.Status == "completed" && oddDescribe is { Error: null, DeleteTarget.Mappings.Users: { } oddUsers }
+                && oddUsers.Contains(new MappedUserDto(odd, "odd_u", 0, 0, false, 0, 0, true))
+                && oddDbDescribe is { Error: null, DeleteTarget: not null },
+                "Delete Login scans mapped users in a dotted/bracketed database name, and database describe quotes its HAS_PERMS_BY_NAME checks: "
+                + oddMapped.Error + " " + oddDescribe.Error?.Message + " " + oddDbDescribe.Error?.Message);
         }
         finally
         {

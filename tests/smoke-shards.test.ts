@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { platformSeconds, runSuite, shardSuites, smokeSuites, suiteSeconds } from '../scripts/smoke-shards.mjs'
+import { liveSqlConfigProblem, platformSeconds, runSuite, shardSuites, smokeSuites, suiteSeconds } from '../scripts/smoke-shards.mjs'
 import { acquire } from '../scripts/machine-lock.mjs'
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } }
@@ -39,6 +39,22 @@ describe('smoke shards', () => {
     expect(statuses.filter(status => status === 0)).toHaveLength(1)
     expect(statuses.filter(status => status === 1)).toHaveLength(2)
     expect(spawnSync(process.execPath, ['scripts/smoke-shards.mjs', '--has-suite', suite, '4/3']).status).toBe(2)
+  })
+  it('fails loudly when VARIA_REQUIRE_LIVE_SQL=1 is set without a configured SQL endpoint', () => {
+    expect(liveSqlConfigProblem({})).toBeNull()
+    expect(liveSqlConfigProblem({ VARIA_REQUIRE_LIVE_SQL: '0' })).toBeNull()
+    expect(liveSqlConfigProblem({ VARIA_REQUIRE_LIVE_SQL: '1' })).toMatch(/VARIA_TEST_SQL_SERVER/)
+    expect(liveSqlConfigProblem({ VARIA_REQUIRE_LIVE_SQL: '1', VARIA_TEST_SQL_SERVER: '   ' })).toMatch(/VARIA_TEST_SQL_SERVER/)
+    expect(liveSqlConfigProblem({ VARIA_REQUIRE_LIVE_SQL: '1', VARIA_TEST_SQL_SERVER: 'localhost' })).toBeNull()
+    expect(liveSqlConfigProblem({ VARIA_REQUIRE_LIVE_SQL: '1', VARIA_TEST_SQL_SERVER: 'localhost', VARIA_TEST_SQL_USER: 'sa' })).toMatch(/VARIA_TEST_SQL_PASSWORD/)
+    expect(liveSqlConfigProblem({ VARIA_REQUIRE_LIVE_SQL: '1', VARIA_TEST_SQL_SERVER: 'localhost', VARIA_TEST_SQL_USER: 'sa', VARIA_TEST_SQL_PASSWORD: 'pw' })).toBeNull()
+    const env = { ...process.env, VARIA_REQUIRE_LIVE_SQL: '1', VARIA_TEST_SQL_SERVER: '' }
+    const missing = spawnSync(process.execPath, ['scripts/smoke-shards.mjs', '1/3'], { env, encoding: 'utf8' })
+    expect(missing.status).toBe(1)
+    expect(missing.stderr).toContain('VARIA_TEST_SQL_SERVER')
+    // --has-suite is a pure shard lookup and works without a SQL endpoint.
+    const query = spawnSync(process.execPath, ['scripts/smoke-shards.mjs', '--has-suite', 'scripts/connections-smoke.mjs', '1/3'], { env, encoding: 'utf8' })
+    expect([0, 1]).toContain(query.status)
   })
   // Runs the hung suite, stopped by `stop`, and waits for its grandchild to have gone. On POSIX the grandchild leads its own
   // process group and the suite ignores SIGINT and SIGTERM, as Playwright's Electron and a suite whose close hangs do.

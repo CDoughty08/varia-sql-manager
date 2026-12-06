@@ -328,14 +328,14 @@ export function mailCheck(facts: OverviewFacts): OverviewCheck {
     checked: true, sysadmin: true, ...facts.mailXps !== undefined ? { xps: facts.mailXps === 1 } : {}, ...facts.mailProfiles !== undefined ? { profiles: facts.mailProfiles } : {},
     ...facts.useDatabaseMail !== undefined ? { useDatabaseMail: facts.useDatabaseMail === 1 } : {}, ...facts.agentProfile ? { agentProfile: facts.agentProfile } : {}
   }, platform) ?? (facts.agentProfileFound === 0 ? `SQL Server Agent's mail profile ${facts.agentProfile} is not a Database Mail profile any more.` : undefined)
-  if (!problem && agentUnread) return { id: 'mail', severity: 'ok', title: 'Database Mail is set up', detail: `Database Mail is on with ${count(facts.mailProfiles ?? 0, 'profile', 'profiles')}. Varia could not read which profile SQL Server Agent uses: Agent Properties › Alert System in SSMS shows it.`, objects: [] }
+  if (!problem && agentUnread) return { id: 'mail', severity: 'ok', title: 'Database Mail is set up', detail: `Database Mail is on with ${count(facts.mailProfiles ?? 0, 'profile', 'profiles')}. Varia could not read which profile SQL Server Agent uses; check it in a query window with msdb.dbo.sp_get_sqlagent_properties.`, objects: [] }
   if (!problem) return { id: 'mail', severity: 'ok', title: 'Agent mail is set up', detail: facts.agentProfile ? `Database Mail profile ${facts.agentProfile}.` : 'Database Mail is on.', objects: [] }
   // Unread jobs or alerts may notify by e-mail: a problem then stays a warning (alerts a platform lacks notify no one).
   const usageUnknown = !readOk(facts, 'jobs') || (!readOk(facts, 'alerts') && facts.reads.alerts?.state !== 'platform')
   const used = usageUnknown || facts.jobs.some(job => job.enabled && job.notifyEmail > 0) || facts.alerts.some(alert => alert.notifies)
   return {
     id: 'mail', severity: used ? 'warning' : 'info', title: 'Agent mail is not set up',
-    detail: `${problem} Varia does not set up Database Mail yet: use Database Mail Configuration, then Agent Properties › Alert System, in SSMS.`, objects: []
+    detail: `${problem} Varia does not set up Database Mail yet; configure Database Mail and SQL Server Agent's mail profile in a query window with T-SQL (msdb.dbo.sysmail_add_profile_sp and msdb.dbo.sp_set_sqlagent_properties).`, objects: []
   }
 }
 
