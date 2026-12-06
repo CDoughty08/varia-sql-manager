@@ -1,4 +1,6 @@
+using System.Data.SqlTypes;
 using System.Globalization;
+using System.Numerics;
 using System.Text;
 
 namespace Varia.Ssis.Core.Expressions;
@@ -8,6 +10,22 @@ public sealed class SsisExpressionEvaluationContext
     private readonly Dictionary<string, SsisExpressionVariableBinding> byQualified = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, SsisExpressionVariableBinding> byUnqualified = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, SsisExpressionVariableBinding> byColumn = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, SsisValue> assignedValues = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Opt-in runtime flag allowing sensitive variables/parameters to resolve to their real in-memory values
+    /// without <c>[SENSITIVE]</c> masking. Defaults to <see langword="false"/> so design-time previews never expose secrets.
+    /// </summary>
+    public bool AllowSensitiveValues { get; set; }
+
+    /// <summary>Variables assigned during expression evaluation when <c>allowAssignment: true</c> is enabled.</summary>
+    public IReadOnlyDictionary<string, SsisValue> AssignedValues => assignedValues;
+
+    /// <summary>
+    /// Optional lazy binding resolver invoked on demand when a variable is referenced during evaluation,
+    /// avoiding eager evaluation of unreferenced <c>EvaluateAsExpression</c> variables.
+    /// </summary>
+    public Func<string, string, SsisExpressionVariableBinding?>? LazyVariableResolver { get; set; }
 
     public Func<DateTime>? UtcNowProvider { get; set; }
 
@@ -44,6 +62,16 @@ public sealed class SsisExpressionEvaluationContext
         if (!string.IsNullOrEmpty(ns))
         {
             if (byQualified.TryGetValue($"{ns}::{name}", out binding)) return true;
+            if (LazyVariableResolver is not null)
+            {
+                var lazy = LazyVariableResolver(ns, name);
+                if (lazy is not null)
+                {
+                    AddBinding(lazy);
+                    binding = lazy;
+                    return true;
+                }
+            }
             binding = null;
             return false;
         }
@@ -51,23 +79,49 @@ public sealed class SsisExpressionEvaluationContext
         // Unqualified @[Name] or @Name lookup: check User::Name first, then any unqualified match.
         if (byQualified.TryGetValue($"User::{name}", out binding)) return true;
         if (byUnqualified.TryGetValue(name, out binding)) return true;
+        if (LazyVariableResolver is not null)
+        {
+            var lazy = LazyVariableResolver(string.Empty, name);
+            if (lazy is not null)
+            {
+                AddBinding(lazy);
+                binding = lazy;
+                return true;
+            }
+        }
         binding = null;
         return false;
+    }
+
+    internal void ApplyAssignment(SsisExpressionVariableBinding existing, SsisValue value)
+    {
+        var updated = existing with { Value = value };
+        var qualified = string.IsNullOrEmpty(updated.Namespace)
+            ? updated.Name
+            : $"{updated.Namespace}::{updated.Name}";
+        byQualified[qualified] = updated;
+        if (byUnqualified.TryGetValue(updated.Name, out var unq)
+            && string.Equals(unq.Namespace, updated.Namespace, StringComparison.OrdinalIgnoreCase))
+        {
+            byUnqualified[updated.Name] = updated;
+        }
+        assignedValues[qualified] = value;
     }
 }
 
 public static class SsisExpressionEngine
 {
-    public static SsisExpressionParseResult Parse(string? expression, SsisExpressionLimits? limits = null) =>
-        SsisExpressionParser.Parse(expression, limits);
+    public static SsisExpressionParseResult Parse(string? expression, SsisExpressionLimits? limits = null, bool allowAssignment = false) =>
+        SsisExpressionParser.Parse(expression, limits, allowAssignment);
 
     public static SsisExpressionEvaluationResult Evaluate(
         string? expression,
         SsisExpressionEvaluationContext? context = null,
-        SsisExpressionLimits? limits = null)
+        SsisExpressionLimits? limits = null,
+        bool allowAssignment = false)
     {
         var effectiveLimits = limits ?? SsisExpressionLimits.Default;
-        var parse = SsisExpressionParser.Parse(expression, effectiveLimits);
+        var parse = SsisExpressionParser.Parse(expression, effectiveLimits, allowAssignment);
         var diagnostics = new List<SsisExpressionDiagnostic>(parse.Diagnostics);
 
         if (parse.Root is null || parse.HasErrors)
@@ -144,6 +198,7 @@ public static class SsisExpressionEngine
                 SsisCastNode cast => EvaluateCast(cast),
                 SsisBinaryNode bin => EvaluateBinary(bin),
                 SsisConditionalNode cond => EvaluateConditional(cond),
+                SsisAssignmentNode assign => EvaluateAssignment(assign),
                 SsisFunctionCallNode call => SsisExpressionFunctions.Invoke(call, this),
                 SsisErrorNode => null,
                 _ => null
@@ -163,7 +218,7 @@ public static class SsisExpressionEngine
                 return null;
             }
 
-            if (binding.Sensitive && !binding.IsOverride)
+            if (binding.Sensitive && !binding.IsOverride && !context.AllowSensitiveValues)
             {
                 AddWarning(
                     SsisExpressionDiagnosticCodes.SensitiveReferenceMasked,
@@ -184,6 +239,44 @@ public static class SsisExpressionEngine
             }
 
             return binding.Value;
+        }
+
+        private SsisValue? EvaluateAssignment(SsisAssignmentNode node)
+        {
+            if (!context.TryResolve(node.Target.Namespace, node.Target.Name, isColumn: false, out var binding) || binding is null)
+            {
+                AddError(
+                    SsisExpressionDiagnosticCodes.UnresolvedReference,
+                    $"Assignment target variable '{node.Target.RawToken}' was not found in the current scope.",
+                    node.Target);
+                return null;
+            }
+
+            if (binding.ReadOnly
+                || binding.Namespace.Equals("$Project", StringComparison.OrdinalIgnoreCase)
+                || binding.Namespace.Equals("$Package", StringComparison.OrdinalIgnoreCase))
+            {
+                AddError(
+                    SsisExpressionDiagnosticCodes.TypeMismatch,
+                    $"Target '{node.Target.RawToken}' is read-only and cannot be assigned.",
+                    node.Target);
+                return null;
+            }
+
+            var rhs = Evaluate(node.Value);
+            if (rhs is null) return null;
+
+            var assigned = rhs.Value;
+            var targetType = binding.Value.DataType;
+            if (targetType.Kind != SsisDataTypeKind.Unknown && assigned.DataType != targetType)
+            {
+                var coerced = CastValue(assigned, targetType, node.Value);
+                if (coerced is null) return null;
+                assigned = coerced.Value;
+            }
+
+            context.ApplyAssignment(binding, assigned);
+            return assigned;
         }
 
         private SsisValue? EvaluateUnary(SsisUnaryNode node)
@@ -249,6 +342,7 @@ public static class SsisExpressionEngine
                         float v => new SsisValue(SsisDataType.R4, -v),
                         double v => SsisValue.FromR8(-v),
                         decimal v => new SsisValue(val.DataType, -v),
+                        SqlDecimal v => new SsisValue(val.DataType, -v),
                         _ => null
                     };
                 }
@@ -435,8 +529,8 @@ public static class SsisExpressionEngine
             {
                 if (promoted.IsFloatingPoint)
                 {
-                    var dl = Convert.ToDouble(l.RawValue, CultureInfo.InvariantCulture);
-                    var dr = Convert.ToDouble(r.RawValue, CultureInfo.InvariantCulture);
+                    var dl = ToDouble(l);
+                    var dr = ToDouble(r);
                     if (op is "/" or "%" && dr == 0d)
                     {
                         AddError(SsisExpressionDiagnosticCodes.DivideByZero, "Division by zero.", node);
@@ -461,23 +555,70 @@ public static class SsisExpressionEngine
 
                 if (promoted.IsDecimalLike)
                 {
-                    var ml = Convert.ToDecimal(l.RawValue, CultureInfo.InvariantCulture);
-                    var mr = Convert.ToDecimal(r.RawValue, CultureInfo.InvariantCulture);
-                    if (op is "/" or "%" && mr == 0m)
+                    var useHighPrecision = l.RawValue is SqlDecimal || r.RawValue is SqlDecimal || (promoted.Precision ?? 18) > 28;
+                    if (useHighPrecision)
                     {
-                        AddError(SsisExpressionDiagnosticCodes.DivideByZero, "Division by zero.", node);
-                        return null;
+                        var sl = ToSqlDecimal(l);
+                        var sr = ToSqlDecimal(r);
+                        if (op is "/" or "%" && sr == 0)
+                        {
+                            AddError(SsisExpressionDiagnosticCodes.DivideByZero, "Division by zero.", node);
+                            return null;
+                        }
+                        var sres = op switch
+                        {
+                            "+" => sl + sr,
+                            "-" => sl - sr,
+                            "*" => sl * sr,
+                            "/" => sl / sr,
+                            "%" => SqlDecimalRemainder(sl, sr),
+                            _ => new SqlDecimal(0)
+                        };
+                        var resultType = SsisDataType.Numeric(sres.Precision, sres.Scale);
+                        return new SsisValue(resultType, sres);
                     }
-                    var res = op switch
+
+                    try
                     {
-                        "+" => ml + mr,
-                        "-" => ml - mr,
-                        "*" => ml * mr,
-                        "/" => ml / mr,
-                        "%" => ml % mr,
-                        _ => 0m
-                    };
-                    return new SsisValue(promoted, res);
+                        var ml = Convert.ToDecimal(l.RawValue, CultureInfo.InvariantCulture);
+                        var mr = Convert.ToDecimal(r.RawValue, CultureInfo.InvariantCulture);
+                        if (op is "/" or "%" && mr == 0m)
+                        {
+                            AddError(SsisExpressionDiagnosticCodes.DivideByZero, "Division by zero.", node);
+                            return null;
+                        }
+                        var res = op switch
+                        {
+                            "+" => ml + mr,
+                            "-" => ml - mr,
+                            "*" => ml * mr,
+                            "/" => ml / mr,
+                            "%" => ml % mr,
+                            _ => 0m
+                        };
+                        return new SsisValue(promoted, res);
+                    }
+                    catch (OverflowException)
+                    {
+                        // Promote seamlessly to 38-digit SqlDecimal before declaring overflow.
+                        var sl = ToSqlDecimal(l);
+                        var sr = ToSqlDecimal(r);
+                        if (op is "/" or "%" && sr == 0)
+                        {
+                            AddError(SsisExpressionDiagnosticCodes.DivideByZero, "Division by zero.", node);
+                            return null;
+                        }
+                        var sres = op switch
+                        {
+                            "+" => sl + sr,
+                            "-" => sl - sr,
+                            "*" => sl * sr,
+                            "/" => sl / sr,
+                            "%" => SqlDecimalRemainder(sl, sr),
+                            _ => new SqlDecimal(0)
+                        };
+                        return new SsisValue(SsisDataType.Numeric(sres.Precision, sres.Scale), sres);
+                    }
                 }
 
                 if (promoted.Kind == SsisDataTypeKind.UI8)
@@ -529,7 +670,7 @@ public static class SsisExpressionEngine
                 }
                 return SsisValue.FromI8(ires);
             }
-            catch (OverflowException)
+            catch (Exception ex) when (ex is OverflowException or SqlTypeException)
             {
                 AddError(SsisExpressionDiagnosticCodes.ArithmeticOverflow, $"Arithmetic overflow in '{op}' operation.", node);
                 return null;
@@ -613,13 +754,11 @@ public static class SsisExpressionEngine
                 var promoted = PromoteNumeric(l.DataType, r.DataType);
                 if (promoted.IsFloatingPoint)
                 {
-                    cmp = Convert.ToDouble(l.RawValue, CultureInfo.InvariantCulture)
-                        .CompareTo(Convert.ToDouble(r.RawValue, CultureInfo.InvariantCulture));
+                    cmp = ToDouble(l).CompareTo(ToDouble(r));
                 }
                 else if (promoted.IsDecimalLike)
                 {
-                    cmp = Convert.ToDecimal(l.RawValue, CultureInfo.InvariantCulture)
-                        .CompareTo(Convert.ToDecimal(r.RawValue, CultureInfo.InvariantCulture));
+                    cmp = ToSqlDecimal(l).CompareTo(ToSqlDecimal(r));
                 }
                 else if (promoted.Kind == SsisDataTypeKind.UI8)
                 {
@@ -692,14 +831,22 @@ public static class SsisExpressionEngine
                     case SsisDataTypeKind.Str:
                     {
                         var str = source.FormatDisplay();
-                        var maxLen = target.Length ?? 255;
-                        if (str.Length > maxLen)
+                        var maxBytes = target.Length ?? 255;
+                        var codePage = target.CodePage ?? 1252;
+                        if (!SsisCodePages.TryGetEncoding(codePage, out var encoding))
+                        {
+                            AddError(SsisExpressionDiagnosticCodes.InvalidCastSpec,
+                                $"Unsupported code page '{codePage}' in {target.ToSsisString()}.", node);
+                            return null;
+                        }
+
+                        var (truncatedStr, originalBytes, _, wasTruncated) = SsisCodePages.TruncateToCodePageBytes(str, encoding, maxBytes);
+                        if (wasTruncated)
                         {
                             AddWarning(SsisExpressionDiagnosticCodes.CastTruncation,
-                                $"Cast to {target.ToSsisString()} truncated string from {str.Length} to {maxLen} characters.", node);
-                            str = str[..maxLen];
+                                $"Cast to {target.ToSsisString()} truncated string from {originalBytes} to {maxBytes} bytes in code page {codePage}.", node);
                         }
-                        return new SsisValue(target, str);
+                        return new SsisValue(target, truncatedStr);
                     }
 
                     case SsisDataTypeKind.NText or SsisDataTypeKind.Text:
@@ -708,6 +855,7 @@ public static class SsisExpressionEngine
                     case SsisDataTypeKind.Bool:
                     {
                         if (source.RawValue is bool b) return SsisValue.FromBool(b);
+                        if (source.RawValue is SqlDecimal sdBool) return SsisValue.FromBool(sdBool.CompareTo(new SqlDecimal(0)) != 0);
                         if (source.DataType.IsNumeric) return SsisValue.FromBool(Convert.ToDecimal(source.RawValue, CultureInfo.InvariantCulture) != 0m);
                         if (source.RawValue is string s)
                         {
@@ -739,9 +887,12 @@ public static class SsisExpressionEngine
 
                     case SsisDataTypeKind.R4:
                     {
-                        var f = source.RawValue is string s
-                            ? float.Parse(s.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture)
-                            : Convert.ToSingle(source.RawValue, CultureInfo.InvariantCulture);
+                        var f = source.RawValue switch
+                        {
+                            string s => float.Parse(s.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture),
+                            SqlDecimal sd => (float)sd.ToDouble(),
+                            _ => Convert.ToSingle(source.RawValue, CultureInfo.InvariantCulture)
+                        };
                         if (!float.IsFinite(f))
                         {
                             AddError(SsisExpressionDiagnosticCodes.CastOverflow, $"Value overflows {target.ToSsisString()}.", node);
@@ -752,9 +903,12 @@ public static class SsisExpressionEngine
 
                     case SsisDataTypeKind.R8:
                     {
-                        var d = source.RawValue is string s
-                            ? double.Parse(s.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture)
-                            : Convert.ToDouble(source.RawValue, CultureInfo.InvariantCulture);
+                        var d = source.RawValue switch
+                        {
+                            string s => double.Parse(s.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture),
+                            SqlDecimal sd => sd.ToDouble(),
+                            _ => Convert.ToDouble(source.RawValue, CultureInfo.InvariantCulture)
+                        };
                         if (!double.IsFinite(d))
                         {
                             AddError(SsisExpressionDiagnosticCodes.CastOverflow, $"Value overflows {target.ToSsisString()}.", node);
@@ -786,23 +940,36 @@ public static class SsisExpressionEngine
                     case SsisDataTypeKind.Decimal:
                     {
                         var scale = target.Scale ?? 4;
-                        var m = ToDecimalForCast(source);
-                        var rounded = Math.Round(m, scale, MidpointRounding.AwayFromZero);
-                        if (rounded != m)
+                        var sd = ToSqlDecimalForCast(source);
+                        var rounded = SqlDecimal.Round(sd, scale);
+                        if (rounded != sd)
                         {
                             AddWarning(SsisExpressionDiagnosticCodes.CastTruncation,
                                 $"Cast to {target.ToSsisString()} truncated/rounded fractional digits beyond scale {scale}.", node);
                         }
-                        return new SsisValue(target, rounded);
+                        var intDigits = CountIntegerDigits(rounded);
+                        var maxIntDigits = 29 - scale;
+                        if (intDigits > maxIntDigits)
+                        {
+                            AddError(SsisExpressionDiagnosticCodes.CastOverflow,
+                                $"Value '{rounded}' overflows {target.ToSsisString()} (max {maxIntDigits} integer digits).", node);
+                            return null;
+                        }
+                        var scaled = SqlDecimal.ConvertToPrecScale(rounded, 29, (byte)scale);
+                        if (source.RawValue is not SqlDecimal && TryToDecimal(scaled, out var decVal))
+                        {
+                            return new SsisValue(target, decVal);
+                        }
+                        return new SsisValue(target, scaled);
                     }
 
                     case SsisDataTypeKind.Numeric:
                     {
                         var precision = target.Precision ?? 18;
                         var scale = target.Scale ?? 2;
-                        var m = ToDecimalForCast(source);
-                        var rounded = Math.Round(m, scale, MidpointRounding.AwayFromZero);
-                        if (rounded != m)
+                        var sd = ToSqlDecimalForCast(source);
+                        var rounded = SqlDecimal.Round(sd, scale);
+                        if (rounded != sd)
                         {
                             AddWarning(SsisExpressionDiagnosticCodes.CastTruncation,
                                 $"Cast to {target.ToSsisString()} truncated/rounded fractional digits beyond scale {scale}.", node);
@@ -812,10 +979,15 @@ public static class SsisExpressionEngine
                         if (intDigits > maxIntDigits)
                         {
                             AddError(SsisExpressionDiagnosticCodes.CastOverflow,
-                                $"Value '{rounded.ToString(CultureInfo.InvariantCulture)}' overflows {target.ToSsisString()} (max {maxIntDigits} integer digits).", node);
+                                $"Value '{rounded}' overflows {target.ToSsisString()} (max {maxIntDigits} integer digits).", node);
                             return null;
                         }
-                        return new SsisValue(target, rounded);
+                        var scaled = SqlDecimal.ConvertToPrecScale(rounded, (byte)precision, (byte)scale);
+                        if (precision <= 28 && source.RawValue is not SqlDecimal && TryToDecimal(scaled, out var decVal))
+                        {
+                            return new SsisValue(target, decVal);
+                        }
+                        return new SsisValue(target, scaled);
                     }
 
                     case SsisDataTypeKind.Date or SsisDataTypeKind.DbDate or SsisDataTypeKind.DbTimestamp
@@ -894,7 +1066,7 @@ public static class SsisExpressionEngine
                         return new SsisValue(target, source.RawValue);
                 }
             }
-            catch (OverflowException)
+            catch (Exception ex) when (ex is OverflowException or SqlTypeException)
             {
                 AddError(SsisExpressionDiagnosticCodes.CastOverflow, $"Value '{source.FormatDisplay()}' overflows {target.ToSsisString()}.", node);
                 return null;
@@ -922,6 +1094,10 @@ public static class SsisExpressionEngine
             else if (source.RawValue is string s)
             {
                 d = decimal.Parse(s.Trim(), NumberStyles.Number, CultureInfo.InvariantCulture);
+            }
+            else if (source.RawValue is SqlDecimal sdInt)
+            {
+                d = (decimal)sdInt;
             }
             else if (source.DataType.IsNumeric)
             {
@@ -954,20 +1130,112 @@ public static class SsisExpressionEngine
         {
             bool b => b ? 1m : 0m,
             string s => decimal.Parse(s.Trim(), NumberStyles.Number, CultureInfo.InvariantCulture),
+            SqlDecimal sd => (decimal)sd,
             _ => Convert.ToDecimal(source.RawValue, CultureInfo.InvariantCulture)
         };
 
-        private static int CountIntegerDigits(decimal value)
+        internal static SqlDecimal ToSqlDecimal(SsisValue source) => source.RawValue switch
         {
-            var whole = Math.Truncate(Math.Abs(value));
-            if (whole == 0m) return 0;
-            var digits = 0;
-            while (whole >= 1m)
+            SqlDecimal sd => sd,
+            decimal m => new SqlDecimal(m),
+            sbyte v => new SqlDecimal(v),
+            short v => new SqlDecimal(v),
+            int v => new SqlDecimal(v),
+            long v => new SqlDecimal(v),
+            byte v => new SqlDecimal(v),
+            ushort v => new SqlDecimal(v),
+            uint v => new SqlDecimal(v),
+            ulong v => SqlDecimal.Parse(v.ToString(CultureInfo.InvariantCulture)),
+            float v => new SqlDecimal(v),
+            double v => new SqlDecimal(v),
+            _ => new SqlDecimal(Convert.ToDecimal(source.RawValue, CultureInfo.InvariantCulture))
+        };
+
+        private static SqlDecimal ToSqlDecimalForCast(SsisValue source) => source.RawValue switch
+        {
+            bool b => new SqlDecimal(b ? 1 : 0),
+            string s => SqlDecimal.Parse(s.Trim()),
+            SqlDecimal sd => sd,
+            _ => ToSqlDecimal(source)
+        };
+
+        private static bool TryToDecimal(SqlDecimal value, out decimal result)
+        {
+            try
             {
-                whole = Math.Truncate(whole / 10m);
-                digits++;
+                result = (decimal)value;
+                return true;
             }
-            return digits;
+            catch (OverflowException)
+            {
+                result = 0m;
+                return false;
+            }
+        }
+
+        private static double ToDouble(SsisValue source) => source.RawValue is SqlDecimal sd
+            ? sd.ToDouble()
+            : Convert.ToDouble(source.RawValue, CultureInfo.InvariantCulture);
+
+        private static SqlDecimal SqlDecimalRemainder(SqlDecimal left, SqlDecimal right)
+        {
+            var maxScale = Math.Max(left.Scale, right.Scale);
+            var leftInt = ToScaledBigInteger(left, maxScale);
+            var rightInt = ToScaledBigInteger(right, maxScale);
+            BigInteger.DivRem(leftInt, rightInt, out var remInt);
+            return FromScaledBigInteger(remInt, maxScale);
+        }
+
+        private static BigInteger ToScaledBigInteger(SqlDecimal value, int targetScale)
+        {
+            var data = value.Data;
+            // Construct unsigned 128-bit magnitude from SqlDecimal's 4 little-endian 32-bit words.
+            var bytes = new byte[17];
+            BitConverter.TryWriteBytes(bytes.AsSpan(0, 4), (uint)data[0]);
+            BitConverter.TryWriteBytes(bytes.AsSpan(4, 4), (uint)data[1]);
+            BitConverter.TryWriteBytes(bytes.AsSpan(8, 4), (uint)data[2]);
+            BitConverter.TryWriteBytes(bytes.AsSpan(12, 4), (uint)data[3]);
+            bytes[16] = 0; // force unsigned positive
+            var magnitude = new BigInteger(bytes);
+            var scaleDiff = targetScale - value.Scale;
+            if (scaleDiff > 0)
+            {
+                magnitude *= BigInteger.Pow(10, scaleDiff);
+            }
+            return value.IsPositive ? magnitude : -magnitude;
+        }
+
+        private static SqlDecimal FromScaledBigInteger(BigInteger value, int scale)
+        {
+            if (value.IsZero)
+            {
+                return SqlDecimal.ConvertToPrecScale(new SqlDecimal(0), (byte)Math.Clamp(scale + 1, 1, 38), (byte)scale);
+            }
+            var negative = value.Sign < 0;
+            var digits = BigInteger.Abs(value).ToString(CultureInfo.InvariantCulture);
+            if (scale == 0)
+            {
+                return SqlDecimal.Parse(negative ? "-" + digits : digits);
+            }
+            if (digits.Length <= scale)
+            {
+                digits = digits.PadLeft(scale + 1, '0');
+            }
+            var split = digits.Length - scale;
+            var formatted = (negative ? "-" : string.Empty) + digits[..split] + "." + digits[split..];
+            return SqlDecimal.Parse(formatted);
+        }
+
+        private static int CountIntegerDigits(SqlDecimal value)
+        {
+            var abs = SqlDecimal.Abs(value);
+            var truncated = SqlDecimal.Truncate(abs, 0);
+            if (truncated == 0) return 0;
+            var str = truncated.ToString();
+            var dot = str.IndexOf('.');
+            var intPart = dot >= 0 ? str[..dot] : str;
+            intPart = intPart.TrimStart('0');
+            return intPart.Length;
         }
 
         private static bool AreComparable(SsisDataType l, SsisDataType r)
@@ -994,7 +1262,8 @@ public static class SsisExpressionEngine
             {
                 var p = Math.Max(l.Precision ?? 18, r.Precision ?? 18);
                 var s = Math.Max(l.Scale ?? 2, r.Scale ?? 2);
-                return SsisDataType.Numeric(Math.Clamp(p, Math.Max(1, s), 38), Math.Clamp(s, 0, 28));
+                var clampedP = Math.Clamp(p, Math.Max(1, s), 38);
+                return SsisDataType.Numeric(clampedP, Math.Clamp(s, 0, clampedP));
             }
             if (l.Kind == SsisDataTypeKind.UI8 || r.Kind == SsisDataTypeKind.UI8)
             {

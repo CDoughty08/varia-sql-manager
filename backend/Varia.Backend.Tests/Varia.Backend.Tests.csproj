@@ -9,6 +9,7 @@
   <ItemGroup>
     <ProjectReference Include="../Varia.Backend/Varia.Backend.csproj" />
     <ProjectReference Include="../Varia.Ssis.Core/Varia.Ssis.Core.csproj" />
+    <ProjectReference Include="../Varia.Ssis.Engine/Varia.Ssis.Engine.csproj" />
     <ProjectReference Include="../Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj" />
     <ProjectReference Include="../Varia.Ssis.ScriptSdk/Varia.Ssis.ScriptSdk.csproj" />
     <!-- The Windows update helper's file work, which is the same on every platform. -->

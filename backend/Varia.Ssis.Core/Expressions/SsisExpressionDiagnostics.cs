@@ -65,7 +65,8 @@ public sealed record SsisExpressionVariableBinding(
     bool Sensitive = false,
     bool IsOverride = false,
     bool IsColumn = false,
-    string? InvalidDesignValueError = null);
+    string? InvalidDesignValueError = null,
+    bool ReadOnly = false);
 
 public sealed record SsisExpressionEvaluationResult(
     bool Valid,

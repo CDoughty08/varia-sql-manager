@@ -335,6 +335,11 @@
     "license": "MIT"
   },
   {
+    "id": "System.Data.Odbc",
+    "version": "11.0.0",
+    "license": "MIT"
+  },
+  {
     "id": "System.Data.OleDb",
     "version": "8.0.0",
     "license": "MIT"

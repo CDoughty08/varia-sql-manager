@@ -68,6 +68,7 @@ describe('Single-source-of-truth .NET TFM wiring (backend/Directory.Build.props)
     const modernNetProjects = [
       'backend/Varia.Backend/Varia.Backend.csproj',
       'backend/Varia.Ssis.Core/Varia.Ssis.Core.csproj',
+      'backend/Varia.Ssis.Engine/Varia.Ssis.Engine.csproj',
       'backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj',
       'backend/Varia.SsisRemoteHost/Varia.SsisRemoteHost.csproj',
       'backend/Varia.SsisRemoteHost.Tests/Varia.SsisRemoteHost.Tests.csproj',
