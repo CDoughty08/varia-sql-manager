@@ -36,9 +36,9 @@ export const guideCatalog = {
   },
   'run-query': {
     title: 'Run your first query', summary: 'Create a query, choose its database and understand what Execute runs.',
-    keywords: ['SQL', 'selection', 'execute', 'editor', 'font', 'zoom', 'messages', 'cancel', 'name', '#Name'],
+    keywords: ['SQL', 'selection', 'execute', 'parse', 'editor', 'font', 'zoom', 'messages', 'cancel', 'name', '#Name'],
     sections: [{ id: 'new', title: 'Open a query' }, { id: 'execute', title: 'Choose what runs' }, { id: 'read', title: 'Read the outcome' }],
-    related: ['connect', 'results', 'multi-server-query'], commands: [{ id: 'file.new', context: 'workbench' }, { id: 'query.execute', context: 'queryEditor' }], settings: [], gestures: ['editor.wheelZoom'],
+    related: ['connect', 'results', 'multi-server-query'], commands: [{ id: 'file.new', context: 'workbench' }, { id: 'query.execute', context: 'queryEditor' }, { id: 'query.parse', context: 'queryEditor' }], settings: [], gestures: ['editor.wheelZoom'],
     sourceAreas: ['src/renderer/src/contributions/query.ts', 'src/renderer/src/services/queries.ts', 'src/renderer/src/services/documents.ts', 'src/renderer/src/services/targets.ts', 'src/renderer/src/services/session.ts', 'src/renderer/src/editor/create-editor.ts']
   },
   results: {

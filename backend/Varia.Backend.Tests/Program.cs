@@ -786,6 +786,7 @@ if (liveGroup is null)
         ("SessionDisconnect", Sync(() => SessionChecks.DisconnectDuringSessionOpen(Check))),
         ("Plan", Sync(() => { PlanChecks.Run(Check); ActualPlanRecoveryChecks.Run(Check); })),
         ("EstimatedPlan", Sync(() => EstimatedPlanChecks.Run(Check))),
+        ("QueryParse", () => QueryParseChecks.RunOfflineAsync(Check)),
         ("ResultName", () => ResultNameChecks.RunAsync(Check)),
         ("ClientStatistics", Sync(() => ClientStatisticsChecks.Run(Check))),
         ("Entra", () => EntraChecks.RunAsync(Check)),
@@ -1433,6 +1434,7 @@ try
         await EstimatedPlanChecks.RunAsync(Check, service, info, json);
         await SessionEstimatedPlanChecks.RunAsync(Check, service, info, json);
     });
+    await Suite("QueryParse", () => QueryParseChecks.RunLiveAsync(Check, service, info, json));
     await Suite("Transaction", () => TransactionLiveChecks.RunAsync(Check, service, info, json));
     await Suite("MultiQuery", () => MultiQuerySqlChecks.RunLiveAsync(Check, service, info, Live, json));
     await Suite("LiveResult", () => LiveResultChecks.RunAsync(Check, service, info, Live("master"), json));

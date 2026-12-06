@@ -115,6 +115,8 @@ export const methodPolicies: { readonly [M in BackendMethod]: MethodPolicy<M> } 
   'query.execute': { kind: 'unary', lane: 'query', deadlineMs: 0, backstopMs: params => params.timeoutSeconds === 0 ? 0 : (params.timeoutSeconds + 30) * 1000, ...both },
   // Multi-server and cross-engine execution: coordinated barrier + rollback takes up to 30 s more margin than single-server.
   'query.executeMulti': { kind: 'unary', lane: 'query', deadlineMs: 0, backstopMs: params => params.timeoutSeconds === 0 ? 0 : (params.timeoutSeconds + 60) * 1000, ...both },
+  // ParseCapture: SQL Server SET PARSEONLY ON on an isolated connection; 30 s parse budget inside this 35 s deadline.
+  'query.parse': { kind: 'unary', lane: 'query', deadlineMs: 35_000 },
   'query.cancel': { ...control, ...both },
   // A re-attached BigQuery job runs like a query, as long as BigQuery takes; Stop is query.cancel.
   'query.attach': { kind: 'unary', lane: 'query', deadlineMs: 0, backstopMs: () => 0, providers: ['bigquery'] },

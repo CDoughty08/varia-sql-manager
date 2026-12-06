@@ -320,35 +320,42 @@ export const commandCatalog = {
     keybindings: [{ win: 'alt+pause', linux: 'alt+pause' }],
     menus: [{ menu: 'query', group: '1_execute', order: 2, mnemonic: 'c' }, { menu: 'editor.context', group: '2_execute', order: 2, mnemonic: 'n' }]
   },
+  'query.parse': {
+    title: 'Parse', category: 'Query', icon: 'check', keywords: ['syntax', 'validate', 'parseonly', 'check'], methods: ['query.parse'],
+    precondition: 'activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer',
+    unavailableHint: 'Connect an idle SQL Server query to parse its T-SQL syntax.',
+    keybindings: [{ key: 'mod+f5', when: 'editorFocus || queryBarFocus' }],
+    menus: [{ menu: 'query', group: '1_execute', order: 3, mnemonic: 'p' }, { menu: 'editor.context', group: '2_execute', order: 3, mnemonic: 'r' }]
+  },
   'query.includeActualPlan': {
     title: 'Include Actual Execution Plan', category: 'Query', icon: 'execution-plan', keywords: ['statistics', 'xml', 'showplan', 'capture'],
     precondition: 'activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer', toggled: 'includeActualPlan',
     keybindings: [{ win: 'ctrl+m', linux: 'ctrl+m', when: 'editorFocus || queryBarFocus' }],
-    menus: [{ menu: 'query', group: '1_execute', order: 3, mnemonic: 'i' }]
+    menus: [{ menu: 'query', group: '1_execute', order: 4, mnemonic: 'i' }]
   },
   'query.includeLivePlan': {
     title: 'Include Live Execution Plan', category: 'Query', icon: 'execution-plan', keywords: ['profiling', 'statistics', 'progress'],
     precondition: 'activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer', toggled: 'includeLivePlan',
-    menus: [{ menu: 'query', group: '1_execute', order: 4, mnemonic: 'l' }]
+    menus: [{ menu: 'query', group: '1_execute', order: 5, mnemonic: 'l' }]
   },
   'query.estimatePlan': {
     title: 'Display Estimated Execution Plan', category: 'Query', icon: 'execution-plan', keywords: ['compile', 'xml', 'showplan'], methods: ['plans.estimate'],
     precondition: 'activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer',
     unavailableHint: 'Connect an idle query to a server to estimate its execution plan.',
     keybindings: [{ key: 'mod+l', when: 'editorFocus || queryBarFocus' }],
-    menus: [{ menu: 'query', group: '1_execute', order: 5, mnemonic: 'e' }, { menu: 'editor.context', group: '2_execute', order: 3, mnemonic: 'd' }]
+    menus: [{ menu: 'query', group: '1_execute', order: 6, mnemonic: 'e' }, { menu: 'editor.context', group: '2_execute', order: 4, mnemonic: 'd' }]
   },
   'query.estimateSessionPlan': {
     title: 'Display Estimated Plan in Query Session', category: 'Query', icon: 'execution-plan', keywords: ['compile', 'showplan', 'temporary', 'session'],
     precondition: 'activeDocumentIsQuery && activeDocumentConnected && !queryRunning && !documentBusy && !activeDocumentIsMultiServer',
     unavailableHint: 'Connect an idle query to estimate using its SQL session. Capture resets @@ROWCOUNT and @@ERROR.',
-    menus: [{ menu: 'query', group: '1_execute', order: 6 }, { menu: 'editor.context', group: '2_execute', order: 4 }]
+    menus: [{ menu: 'query', group: '1_execute', order: 7 }, { menu: 'editor.context', group: '2_execute', order: 5 }]
   },
   'query.includeClientStatistics': {
     title: 'Include Client Statistics', category: 'Query', icon: 'graph', keywords: ['bytes', 'roundtrips', 'timing'],
     precondition: 'activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer', toggled: 'includeClientStatistics',
     keybindings: [{ win: 'alt+shift+s', linux: 'alt+shift+s', when: 'editorFocus || queryBarFocus' }],
-    menus: [{ menu: 'query', group: '1_execute', order: 7, mnemonic: 's' }]
+    menus: [{ menu: 'query', group: '1_execute', order: 8, mnemonic: 's' }]
   },
   // The Session chip's mode switch (docs/bigquery.md, Session defaults): Fresh each run ends the tab's session first.
   'query.toggleBigQuerySessionMode': {
@@ -364,7 +371,7 @@ export const commandCatalog = {
   },
   'query.resetClientStatistics': {
     title: 'Reset Client Statistics', category: 'Query', icon: 'clear-all', precondition: 'activeDocumentIsQuery && !queryRunning && !documentBusy && !activeDocumentIsMultiServer',
-    menus: [{ menu: 'query', group: '1_execute', order: 8, mnemonic: 'r' }]
+    menus: [{ menu: 'query', group: '1_execute', order: 9, mnemonic: 'r' }]
   },
   // A BigQuery tab's own "Don't ask again" for the cost-threshold prompt (docs/bigquery.md, Cost): ticked while it asks.
   'query.askBeforeCostlyQueries': {

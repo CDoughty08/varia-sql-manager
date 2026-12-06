@@ -313,6 +313,7 @@ export function workbenchFixture(options: { platform?: Platform; modal?: () => b
     acceptConnectionRequest: vi.fn<VariaApi['acceptConnectionRequest']>(async () => ({ ok: true, value: { accepted: true, retained: true } })),
     pruneConnectionTargets: vi.fn<VariaApi['pruneConnectionTargets']>(async ids => ({ ok: true, value: { pruned: ids.length } })),
     execute: vi.fn<QueryApi['execute']>(async () => ({ ok: true, value: queryOutput })),
+    parseQuery: vi.fn<VariaApi['parseQuery']>(async () => ({ ok: true, value: { status: 'completed', messages: [{ text: 'Commands completed successfully.', kind: 'info' }], messagesTruncated: false, completedBatches: 1, totalBatches: 1, elapsedMs: 1, completedAt: '2026-01-01T00:00:00.0000000+00:00', database: 'master' } })),
     estimatePlan: vi.fn<VariaApi['estimatePlan']>(async () => ({ ok: true, value: { plans: [], database: 'master' } })),
     copyResults: vi.fn<VariaApi['copyResults']>(async () => ({ ok: true, value: { rows: 0, bytes: 0, truncatedCells: 0, partial: false, capped: 0 } })),
     saveResults: vi.fn<VariaApi['saveResults']>(async () => ({ ok: true, value: null })),

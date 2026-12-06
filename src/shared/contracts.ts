@@ -2,6 +2,7 @@ import type { NetworkConfigureParams, ProxySignInState } from './network'
 import type { LayoutLoad, LayoutState, WorkspaceLayout } from './layouts'
 import type { InspectorVitalsLoad, InspectorVitalsPrefs } from './inspector-vitals'
 import type { EstimatedPlanRequest, EstimatedPlanResult } from './estimated-plans'
+import type { QueryParseRequest, QueryParseResult } from './query-parse'
 import type { ConnectContext, ConnectionEnvironmentInput, ConnectionLibraryView, ConnectionProfileInput, ConnectionSaveView, SecretStorageState } from './connections'
 import type { ConnectionAuthentication, ConnectionFailureReason } from './connection-targets'
 import type { ConnectionBindingsChanged } from './connection-bindings'
@@ -1076,6 +1077,8 @@ export interface RpcMethods {
   'tables.columns': { params: { connectionId: string; database: string; schema: string; name: string }; result: TableColumns }
   'query.execute': { params: QueryOptions; result: QueryResult }
   'query.executeMulti': { params: MultiQueryOptions; result: QueryMultiResult }
+  /** SQL Server syntax-only parse (`SET PARSEONLY ON`) on an isolated connection; cancel with query.cancel(requestId). */
+  'query.parse': { params: QueryParseRequest; result: QueryParseResult }
   /** `detach` (BigQuery): Leave it running, so the request answers `detached` and its job holds the tab's session. */
   'query.cancel': { params: { queryId: string; detach?: true }; result: { cancelled: boolean } }
   /** Re-attaches a tab to a BigQuery job by its reference; its EVENTs and summary are a query's (docs/ipc.md). */
@@ -1494,6 +1497,8 @@ export interface VariaApi {
   shortcuts: ShortcutsApi
   execute(options: QueryOptions): Promise<ApiResult<QueryResult>>
   executeMulti(options: MultiQueryOptions): Promise<ApiResult<QueryMultiResult>>
+  /** Syntax-only T-SQL parse (`SET PARSEONLY ON`) on an isolated SQL Server connection; cancel with cancel(requestId). */
+  parseQuery(params: QueryParseRequest): Promise<ApiResult<QueryParseResult>>
   /** `detach` (BigQuery): Leave it running instead of cancelling, so the job carries on and holds the tab's session. */
   cancel(queryId: string, options?: { detach?: true }): Promise<ApiResult<{ cancelled: boolean }>>
   /** query.attach: re-attaches a tab to a BigQuery job (docs/bigquery.md, Re-attaching to jobs); `cancel(queryId)` stops it. */

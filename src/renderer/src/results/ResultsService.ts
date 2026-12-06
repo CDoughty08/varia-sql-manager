@@ -370,6 +370,8 @@ export interface TabResults {
   readonly multi?: MultiRunState
   /** Authoritative multi-server completion summary once the run settles. */
   readonly multiSummary?: QueryMultiResult
+  /** Elapsed duration and completion timestamp for a `query.parse` run (no result sets). */
+  readonly parseSummary?: { readonly elapsedMs: number; readonly completedAt: string }
   /** True when a multi-server run's virtual Summary tab is active. */
   readonly activeSummary?: true
   /** Combined result entries whose underlying server results changed (e.g. closed, loaded into memory, or re-run) and can be rebuilt or closed. */
@@ -507,6 +509,7 @@ interface Run {
   /** Multi-server / cross-engine run state. */
   multi?: MultiRunState
   multiSummary?: QueryMultiResult
+  parseSummary?: { readonly elapsedMs: number; readonly completedAt: string }
   /** True when a multi-server run's virtual Summary view is active. */
   activeSummary: boolean
   /** `rolledBackPreview` flags received via `resultSet.meta`, keyed by `setKey`, so out-of-order arrivals still apply. */
@@ -848,7 +851,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
     if (!run || run.queryId !== queryId || run.status !== 'running') return
     run.subscription?.dispose()
     run.subscription = undefined
-    const { summary, multiSummary } = end
+    const { summary, multiSummary, parse } = end
     // Switches the summary carried, and those whose own announcement the run's end now replaces, said with the run's end
     // (one announcement replaces another).
     let switchNotes: string[] = this.unheardSwitches.get(tabId) ?? []
@@ -959,6 +962,13 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       run.totalBatches = summary.totalBatches
       run.summary = summary
       run.status = runStatus(summary)
+    } else if (parse) {
+      run.messages = parse.messages.slice(0, resultLimits.messages)
+      run.messagesTruncated = parse.messagesTruncated
+      run.completedBatches = parse.completedBatches
+      run.totalBatches = parse.totalBatches
+      run.parseSummary = { elapsedMs: parse.elapsedMs, completedAt: parse.completedAt }
+      run.status = parse.status
     } else {
       run.status = end.code === 'BACKEND_LOST' ? 'lost' : 'failed'
       run.error = end.error ?? 'The query failed.'
@@ -3310,6 +3320,7 @@ export class ResultsService extends SnapshotStore<Readonly<Record<string, TabRes
       jobNotice: run.jobNotice, sorts: run.sorts, numbered: run.numbered, ...run.emptied ? { emptied: true as const } : {}, ...run.discard ? { discard: true as const } : {},
       ...run.messagesOnly ? { messagesOnly: true as const } : {}, ...run.loads.size ? { loads: run.loads } : {},
       ...run.multi ? { multi: run.multi } : {}, ...run.multiSummary ? { multiSummary: run.multiSummary } : {},
+      ...run.parseSummary ? { parseSummary: run.parseSummary } : {},
       ...run.activeSummary && hasMultiSummary(run) ? { activeSummary: true as const } : {},
       ...run.staleCombined.size ? { staleCombined: run.staleCombined } : {},
       ...run.combineWarnings.size ? { combineWarnings: run.combineWarnings } : {},

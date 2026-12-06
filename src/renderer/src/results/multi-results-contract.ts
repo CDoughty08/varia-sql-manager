@@ -10,6 +10,7 @@ import type {
   QueryResult
 } from '../../../shared/contracts'
 import type { ErrorCode } from '../../../shared/ipc/wire/protocol'
+import type { QueryParseResult } from '../../../shared/query-parse'
 import type { ProviderId } from '../../../shared/providers'
 import type { PlanExecutionContext } from '../plans/RetainedPlansService'
 
@@ -72,6 +73,7 @@ export interface BeginRunOptions {
 export interface MultiRunEnd {
   readonly summary?: QueryResult
   readonly multiSummary?: QueryMultiResult
+  readonly parse?: QueryParseResult
   readonly error?: string
   readonly code?: ErrorCode
   readonly notice?: string

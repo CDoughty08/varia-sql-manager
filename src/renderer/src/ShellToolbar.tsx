@@ -6,7 +6,7 @@ import Icon from './Icon'
 import MultiTargetPopover from './MultiTargetPopover'
 import ClientStatisticsToggle from './statistics/ClientStatisticsToggle'
 import BigQueryCostChip from './BigQueryCostChip'
-import { ActualPlanToggle, EstimatedPlanButton, QueryPickers, useExecutionScope, useQueryContext } from './QueryBar'
+import { ActualPlanToggle, EstimatedPlanButton, ParseButton, QueryPickers, useExecutionScope, useQueryContext } from './QueryBar'
 import { lostHint, withKey } from './query-context'
 
 /**
@@ -70,6 +70,7 @@ export default function StandardToolbar({ variant }: { variant: 'header' | 'clas
       <span className="query-scope" title={scope.tooltip}>{scope.detail}</span>
       {isCross && <span className="query-readonly-pill" title="Cross-Engine queries are read-only (SELECT / WITH only)."><Icon name="lock" /><span className="query-readonly-label">SELECT-only</span></span>}
       <button type="button" className="ui-button" disabled={!enabled.cancel} onClick={() => run('query.cancel')}><Icon name="debug-stop" />Cancel</button>
+      <ParseButton classic />
       <BigQueryCostChip tabId={tab?.id} />
       <ActualPlanToggle classic />
       <ActualPlanToggle classic live />

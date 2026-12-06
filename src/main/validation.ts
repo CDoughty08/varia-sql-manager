@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { planParseSchema, planDocumentSchema } from '../shared/plans'
 import { estimatedPlanRequestSchema, estimatedPlanResultSchema } from '../shared/estimated-plans'
+import { queryParseRequestSchema, queryParseResultSchema, tooLargeParseScript } from '../shared/query-parse'
 import { indexChangedMaxItems, indexStoreConfigureModes, type RpcMethod } from '../shared/contracts'
 import { bigQueryDryRunRequestSchema, bigQueryDryRunResultSchema } from '../shared/bigquery/dry-run'
 import { resultsRemoteQuerySchema } from '../shared/bigquery/remote-view'
@@ -132,6 +133,7 @@ export const requestSchemas = {
     noSession: z.literal(true).optional()
   }).strict().refine(params => !(params.dataset !== undefined && params.noDefaultDataset), 'A query cannot name both a dataset and no default dataset.'),
   'query.executeMulti': queryExecuteMultiSchema,
+  'query.parse': queryParseRequestSchema,
   'query.cancel': z.object({ queryId: z.uuid(), detach: z.literal(true).optional() }).strict(),
   // A BigQuery job by its reference (docs/bigquery.md, Re-attaching to jobs); C# checks the bounds again.
   'query.attach': queryAttachParamsSchema.refine(params => params.maxRows <= limits.maxRows && params.maxResultSets >= limits.maxResultSets.min && params.maxResultSets <= limits.maxResultSets.max, 'Row limits are out of range.'),
@@ -209,6 +211,7 @@ export const resultSchemas: Partial<Record<RpcMethod, z.ZodType>> = {
   'language.definition': languageDefinitionSchema,
   'plans.parse': planDocumentSchema,
   'plans.estimate': estimatedPlanResultSchema,
+  'query.parse': queryParseResultSchema,
   'connections.identity': z.object({ principal: principal.optional() }).strict(),
   'connections.disconnect': z.object({ disconnected: z.boolean(), failedAborts: z.number().int().min(0).max(2 ** 31 - 1).optional() }).strict(),
   'query.session.state': z.object({ transactionCount: z.number().int().min(0).max(2 ** 31 - 1), checked: z.boolean(), job: z.enum(['running', 'none']).optional() }).strict(),
@@ -234,7 +237,10 @@ export function validateResult(method: RpcMethod, value: unknown): unknown {
 export function validateRequest(method: string, params: unknown): unknown {
   if (typeof method !== 'string' || !Object.hasOwn(requestSchemas, method)) throw new Error('Unsupported backend method.')
   const parsed = requestSchemas[method as RpcMethod].safeParse(params)
-  if (!parsed.success) throw new Error(parsed.error.issues.some(issue => issue.message === tooLargeScript) ? tooLargeScript : 'Invalid request. Check the connection or query settings.')
+  if (!parsed.success) {
+    const tooLarge = parsed.error.issues.find(issue => issue.message === tooLargeScript || issue.message === tooLargeParseScript)?.message
+    throw new Error(tooLarge ?? 'Invalid request. Check the connection or query settings.')
+  }
   return parsed.data
 }
 

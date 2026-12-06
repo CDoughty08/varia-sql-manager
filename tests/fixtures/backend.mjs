@@ -2805,6 +2805,35 @@ async function workbench(id, method, params, credit) {
         range: { start: { line: params.position.line, character: start }, end: { line: params.position.line, character: word.index + word[0].length } } })
     }
     case 'plans.estimate': return respond(id, { plans: [{ xml: fixturePlanXml, batchNumber: 1, iteration: 1 }], database: params.database })
+    case 'query.parse': {
+      const startLine = params.startLine ?? 1
+      const lines = params.sql.split(/\r\n|\r|\n/)
+      const badIndex = lines.findIndex(line => /\bSYNTAX_ERROR\b/i.test(line))
+      const completedAt = new Date().toISOString()
+      if (badIndex >= 0) {
+        const line = startLine + badIndex
+        return respond(id, {
+          status: 'completedWithErrors',
+          messages: [{ text: `Msg 102, Level 15, State 1, Line ${line}\nIncorrect syntax near 'SYNTAX_ERROR'.`, kind: 'error', line }],
+          messagesTruncated: false,
+          completedBatches: 1,
+          totalBatches: 1,
+          elapsedMs: 1,
+          completedAt,
+          database: params.database
+        })
+      }
+      return respond(id, {
+        status: 'completed',
+        messages: [{ text: 'Commands completed successfully.', kind: 'info' }],
+        messagesTruncated: false,
+        completedBatches: 1,
+        totalBatches: 1,
+        elapsedMs: 1,
+        completedAt,
+        database: params.database
+      })
+    }
     case 'plans.parse': {
       const xml = gunzipSync(Buffer.from(params.xml, 'base64'), { maxOutputLength: 32 * 1024 * 1024 }).toString('utf8')
       if (xml.includes('<unavailable-plan')) return fail(id, 'INVALID_PARAMS', 'The plan XML could not be graphed.')

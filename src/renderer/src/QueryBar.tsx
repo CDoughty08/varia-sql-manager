@@ -133,6 +133,16 @@ export function ActualPlanToggle({ classic = false, live = false, args, onBefore
   </button>
 }
 
+export function ParseButton({ classic = false, args, onBeforeExecute }: { classic?: boolean; args?: CommandArgs; onBeforeExecute?: () => void }) {
+  const { commands } = useWorkbench()
+  const id = 'query.parse', enabled = useCommandEnabled(id, args), key = useKeybindingLabel(id)
+  return <button type="button" className={classic ? 'ui-button' : 'ui-button query-bar-action parse-button'} aria-label="Parse"
+    aria-keyshortcuts={key?.aria} disabled={!enabled} title={withKey('Parse T-SQL syntax without executing', key)}
+    onPointerDown={keepFocus} onClick={() => { onBeforeExecute?.(); void commands.execute(id, args, 'toolbar') }}>
+    <Icon name="check" /><span className="query-bar-label">Parse</span>
+  </button>
+}
+
 export function EstimatedPlanButton({ classic = false, args, onBeforeExecute }: { classic?: boolean; args?: CommandArgs; onBeforeExecute?: () => void }) {
   const { commands } = useWorkbench()
   const id = 'query.estimatePlan', enabled = useCommandEnabled(id, args), key = useKeybindingLabel(id)
@@ -465,6 +475,7 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
       <BigQuerySessionChip tabId={tab?.id} />
       {!isMulti && <>
         <span className="query-bar-sep" aria-hidden="true" />
+        <ParseButton args={commandArgs} onBeforeExecute={beforeButtonExecute} />
         <PlanMenuButton args={commandArgs} onBeforeExecute={beforeButtonExecute} />
         <ClientStatisticsToggle args={commandArgs} onBeforeExecute={beforeButtonExecute} />
       </>}

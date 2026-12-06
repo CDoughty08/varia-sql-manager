@@ -246,8 +246,10 @@ describe('unified Plan menu & morphing Execute/Cancel', () => {
       expect(primary1.querySelector('.query-elapsed')).toBeNull()
       expect(document.activeElement).toBe(primary1)
 
-      // Roving focus moves across Execute -> Plan -> Client Statistics -> Query server -> Query database.
+      // Roving focus moves across Execute -> Parse -> Plan -> Client Statistics -> Query server -> Query database.
       await act(async () => { primary1.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })) })
+      expect(document.activeElement).toBe(bars[0].querySelector('button.parse-button'))
+      await act(async () => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })) })
       expect(document.activeElement).toBe(bars[0].querySelector('button.plan-menu-trigger'))
 
       // When focused Execute turns disabled (e.g. backend restarting/lost), focus rescues to the nearest enabled control.

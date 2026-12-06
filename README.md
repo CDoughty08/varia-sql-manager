@@ -81,9 +81,11 @@ self-signed certificate. Windows authentication on Linux and macOS needs the sys
 
 ## Not yet available
 
-SQLCMD mode, Results to Text and Results to File (grid results can be exported), IntelliSense for Entra connections,
-backup, and database user and role dialogs (logins are supported). A few SQL Server Agent pages, such as
-multi-server targets and job categories, are still to come ([parity with SSMS](docs/sql-server-agent.md#parity-with-ssms)).
+SQLCMD mode, Results to Text and Results to File (grid results can be exported to CSV, tab-delimited text or JSON; native
+`.xlsx` export is not yet supported), table data editing (Edit Top 200 Rows), Import/Export Data, the Generate Scripts
+wizard, IntelliSense for Entra connections, backup, and database user and role dialogs (logins are supported). A few SQL
+Server Agent pages, such as multi-server targets and job categories, are still to come
+([parity with SSMS](docs/sql-server-agent.md#parity-with-ssms)).
 
 ## Build from source
 

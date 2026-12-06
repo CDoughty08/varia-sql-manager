@@ -1190,7 +1190,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .query-connection select.ui-field:focus-visible { position: relative; z-index: 1; }
 @container (max-width: 960px) {
   .query-bar-action.execute kbd { display: none; }
-  .query-bar-action.actual-plan-toggle .query-bar-label, .query-bar-action.estimated-plan-button .query-bar-label { display: none; }
+  .query-bar-action.actual-plan-toggle .query-bar-label, .query-bar-action.estimated-plan-button .query-bar-label, .query-bar-action.parse-button .query-bar-label { display: none; }
 }
 @container (max-width: 500px) {
   .query-bar-label { display: none; }

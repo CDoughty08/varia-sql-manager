@@ -46,8 +46,9 @@ internal static class ProviderChecks
         var closeBigQuery = await Code(() => service.DispatchAsync("results.close", Parse("""{"resultIds":[4242]}"""), wire));
         var health = await Code(() => service.DispatchAsync("system.health", Parse("{}"), wire));
         var planBigQuery = await Code(() => service.DispatchAsync("plans.estimate", Parse("{}"), wire));
-        check(closeBigQuery != "UNSUPPORTED_PROVIDER" && health == "ok" && planBigQuery == "UNSUPPORTED_PROVIDER",
-            $"a method declared for both engines passes the check for a BigQuery request, and a SQL Server-only one does not: {closeBigQuery} {health} {planBigQuery}");
+        var parseBigQuery = await Code(() => service.DispatchAsync("query.parse", Parse("{}"), wire));
+        check(closeBigQuery != "UNSUPPORTED_PROVIDER" && health == "ok" && planBigQuery == "UNSUPPORTED_PROVIDER" && parseBigQuery == "UNSUPPORTED_PROVIDER",
+            $"a method declared for both engines passes the check for a BigQuery request, and a SQL Server-only one does not: {closeBigQuery} {health} {planBigQuery} {parseBigQuery}");
 
         check(Providers.Of("results.read").SequenceEqual([Providers.SqlServer, Providers.BigQuery]) && Providers.Of("connections.connect").SequenceEqual([Providers.SqlServer, Providers.BigQuery])
             && Providers.Of("bigquery.projects").SequenceEqual([Providers.BigQuery]) && Providers.Of("bigquery.connectionProjects").SequenceEqual([Providers.BigQuery])

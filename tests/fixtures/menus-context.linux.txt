@@ -18,6 +18,7 @@ editor.context, for the query editor
   ---
   E&xecute  F5  ++--
   Ca&ncel Executing Query  Alt+Pause  --+-
+  Pa&rse  Ctrl+F5  -+--
   &Display Estimated Execution Plan  Ctrl+L  -+--
   Display &Estimated Plan in Query Session  -+--
   ---
