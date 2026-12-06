@@ -899,7 +899,10 @@ describe('PR 8B-3 — Approved UX Surfaces (RemoteExtensionEditorModal & RemoteW
       mode: 'rdp-remoteapp'
     })).rejects.toThrow(/xfreerdp3/)
     expect(aborted).toBe(true)
-    await new Promise(r => setTimeout(r, 40))
+    const deadline = Date.now() + 1000
+    while (existsSync(writtenRdpPath) && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 15))
+    }
     expect(existsSync(writtenRdpPath)).toBe(false)
     await client.cleanupAll()
   })

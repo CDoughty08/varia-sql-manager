@@ -1277,7 +1277,7 @@ app.whenReady().then(async () => {
   ssisExecutionRouter.register(new LocalWindowsExecutionProvider(ssisHost))
   // Cross-platform .NET SSIS runner (Varia.Ssis.Runner --rpc): 0 MB Standby until the user runs/validates on Local (.NET).
   ssisRunner = new LocalCrossPlatformExecutionProvider(
-    ssisRunnerSpawnSpec({ packaged: app.isPackaged, root, resourcesPath: process.resourcesPath, platform: process.platform, smokeTest: process.env.VARIA_SMOKE_TEST === '1', env: process.env }),
+    ssisRunnerSpawnSpec({ packaged: app.isPackaged, root, resourcesPath: process.resourcesPath, platform: process.platform, smokeTest: testSeams, env: process.env }),
     {
       appVersion: app.getVersion(),
       platform: process.platform,
