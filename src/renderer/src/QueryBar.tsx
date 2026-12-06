@@ -4,7 +4,7 @@ import { documentKind, documentProvider, type QueryTab } from './documents'
 import { useConnectionAccent, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import type { CommandArgs, CommandId } from './core/types'
 import { useCommandEnabled, useCommandsToggled, useKeybindingLabel } from './core/useCommand'
-import { useTicker } from './core/useTicker'
+import { browserTimers } from './core/timers'
 import { modalOpen } from './core/modal'
 import { isElement } from './core/focus'
 import { watchModals, windows } from './core/windows'
@@ -329,6 +329,28 @@ function PlanMenuButton({ args, onBeforeExecute }: { args?: CommandArgs; onBefor
   </>
 }
 
+/** Live elapsed duration for the morphing Cancel button: ticks at 100 ms under 60 s (tenths) and 1 s thereafter. */
+export function QueryElapsed({ startedAt }: { startedAt: number }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    let handle: unknown
+    const schedule = (current: number) => {
+      const elapsed = current - startedAt
+      const delay = elapsed < 60_000 ? Math.max(1, Math.min(100, 60_000 - Math.max(0, elapsed))) : 1000
+      handle = browserTimers.setTimeout(() => {
+        const next = Date.now()
+        setNow(next)
+        schedule(next)
+      }, delay)
+    }
+    const current = Date.now()
+    setNow(current)
+    schedule(current)
+    return () => browserTimers.clearTimeout(handle)
+  }, [startedAt])
+  return <span className="query-elapsed" aria-hidden="true">{formatElapsed(now - startedAt)}</span>
+}
+
 /**
  * A query document's own bar holds Execute (morphing to Cancel with live elapsed time while running), the anchored
  * Execution Scope pill, the unified Plan ▾ menu, Client Statistics and the connection pickers, mounted inside the SQL
@@ -341,8 +363,6 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
   const { commands, documents } = useWorkbench()
   const { tab, model, running, startedAt } = useQueryContext(tabId)
   const scope = useExecutionScope(tabId, status)
-  const now = useTicker(running, 100)
-  const elapsed = running && startedAt !== undefined ? formatElapsed(now - startedAt) : undefined
   const isMulti = !!tab?.multiMode
   const isCross = tab?.multiMode === 'cross'
   const commandArgs: CommandArgs | undefined = tabId && tab ? {
@@ -434,7 +454,7 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
         onPointerDown={keepFocus}
         onClick={() => { beforeButtonExecute(); void commands.execute(running ? 'query.cancel' : 'query.execute', commandArgs, 'toolbar') }}>
         {running
-          ? <><Icon name="debug-stop" /><span className="query-bar-label">Cancel</span>{elapsed && <span className="query-elapsed" aria-hidden="true">{elapsed}</span>}</>
+          ? <><Icon name="debug-stop" /><span className="query-bar-label">Cancel</span>{startedAt !== undefined && <QueryElapsed startedAt={startedAt} />}</>
           : <><Icon name="play" /><span className="query-bar-label">{scope.label}</span>{keys.execute && <kbd aria-hidden="true">{keys.execute.text}</kbd>}</>}
       </button>
       <span className="query-scope" data-selection={scope.selected ? '' : undefined} data-cross-scope={isCross ? '' : undefined} title={scope.tooltip ?? (scope.selected ? `Execution scope: ${scope.detail}` : 'Execution scope: Entire query')}>{scope.pill}</span>

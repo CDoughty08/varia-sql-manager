@@ -17,6 +17,7 @@ on:
       - build/**
       - package-lock.json
       - global.json
+      - backend/Directory.Build.props
       - backend/Varia.Backend/Varia.Backend.csproj
       - backend/Varia.Updater/**
       - src/main/app-protocol.ts
@@ -31,6 +32,7 @@ on:
       - scripts/appimage-check.mjs
       - scripts/windows-installer-smoke.ps1
       - scripts/update-manifest.mjs
+      - scripts/release-gate.mjs
   push:
     branches: [main]
     tags: ['v*']
@@ -85,6 +87,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      checks: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -92,6 +95,14 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+      # Fail closed unless the tagged commit passed CI (and, for stable tags, is an ancestor of main).
+      - name: Verify tagged commit passed CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: node scripts/release-gate.mjs
       - uses: actions/download-artifact@v8
         with:
           pattern: release-*

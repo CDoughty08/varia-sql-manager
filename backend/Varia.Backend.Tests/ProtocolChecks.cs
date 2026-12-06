@@ -133,6 +133,52 @@ internal static class ProtocolChecks
             && !summary.TryGetProperty("error", out _) && summary.GetProperty("database").GetString() == "master",
             "results serialized by System.Text.Json round-trip through MessagePack, with integers beyond 2^53 as float64");
 
+        // Direct frame encoding (pooled scratch buffers, zero intermediate byte[] copies) must match canonical bytes byte-for-byte.
+        List<string> frameEncodingMismatches = [];
+        foreach (var vector in controls.Where(v => !v.TryGetProperty("error", out _)))
+        {
+            var name = vector.GetProperty("name").GetString()!;
+            var value = vector.GetProperty("value");
+            var expectedBody = Convert.FromHexString(vector.TryGetProperty("reencoded", out var reencoded) ? reencoded.GetString()! : vector.GetProperty("hex").GetString()!);
+            var expectedFrame = Frames.Encode(FrameKind.Event, 7, 0, expectedBody);
+            var directFrame = JsonBridge.EncodeFrame(FrameKind.Event, 7, 0, value, json, ProtocolLimits.ResponseBody, out var bodyLength);
+            if (directFrame is null || bodyLength != expectedBody.Length || !directFrame.AsSpan().SequenceEqual(expectedFrame))
+                frameEncodingMismatches.Add(name + " (event)");
+            byte[]? wrappedExpectedBody = null;
+            var expectedTooDeep = false;
+            try { wrappedExpectedBody = Encode(w => { w.WriteMapHeader(1); w.WriteString("result"); JsonBridge.FromJson(value, w, depth: 1); }); }
+            catch (InvalidOperationException) { expectedTooDeep = true; }
+            if (expectedTooDeep)
+            {
+                if (!Throws<InvalidOperationException>(() => JsonBridge.EncodeFrame(FrameKind.Response, 11, 0, value, json, ProtocolLimits.ResponseBody, out _, wrapperKey: "result")))
+                    frameEncodingMismatches.Add(name + " (result depth)");
+            }
+            else
+            {
+                var wrappedExpectedFrame = Frames.Encode(FrameKind.Response, 11, 0, wrappedExpectedBody!);
+                var wrappedDirect = JsonBridge.EncodeFrame(FrameKind.Response, 11, 0, value, json, ProtocolLimits.ResponseBody, out var wrappedLength, wrapperKey: "result");
+                if (wrappedDirect is null || wrappedLength != wrappedExpectedBody!.Length || !wrappedDirect.AsSpan().SequenceEqual(wrappedExpectedFrame))
+                    frameEncodingMismatches.Add(name + " (result)");
+            }
+        }
+        check(frameEncodingMismatches.Count == 0, Listed("JsonBridge.EncodeFrame produces byte-for-byte identical canonical frames across all control vectors", frameEncodingMismatches));
+
+        var exactPayload = new { text = new string('a', 64) };
+        var baselineBody = JsonBridge.Encode(exactPayload, json);
+        var fitsExact = JsonBridge.EncodeFrame(FrameKind.Event, 1, 0, exactPayload, json, baselineBody.Length, out var exactLen);
+        var tooBig = JsonBridge.EncodeFrame(FrameKind.Event, 1, 0, exactPayload, json, baselineBody.Length - 1, out var tooBigLen);
+        // Oversized (> MaxRetainedScratchBytes) followed by small payload must encode cleanly without corrupting thread-static scratch.
+        var hugePayload = new { data = new string('z', Frames.MaxRetainedScratchBytes + 1024) };
+        var hugeFrame = JsonBridge.EncodeFrame(FrameKind.Response, 2, 0, hugePayload, json, ProtocolLimits.ResponseBody, out var hugeLen, wrapperKey: "result");
+        var smallAfterHuge = JsonBridge.EncodeFrame(FrameKind.Response, 3, 0, exactPayload, json, ProtocolLimits.ResponseBody, out var smallLen, wrapperKey: "result");
+        var builtByAction = Frames.Encode(FrameKind.Response, 9, 0, w => { w.WriteMapHeader(1); w.WriteString("ok"); w.WriteBoolean(true); });
+        var builtBySpan = Frames.Encode(FrameKind.Response, 9, 0, Encode(w => { w.WriteMapHeader(1); w.WriteString("ok"); w.WriteBoolean(true); }));
+        check(fitsExact is not null && exactLen == baselineBody.Length && tooBig is null && tooBigLen == baselineBody.Length
+            && hugeFrame is not null && hugeLen > Frames.MaxRetainedScratchBytes
+            && smallAfterHuge is not null && smallLen == baselineBody.Length + 8
+            && builtByAction.AsSpan().SequenceEqual(builtBySpan),
+            "JsonBridge.EncodeFrame and Frames.Encode(Action) enforce exact limits, handle payloads above scratch retention, and match canonical bytes");
+
         var oversize = new MemoryStream([.. Frames.Encode(FrameKind.Request, 7, 0, new byte[ProtocolLimits.RequestBody + 1]), .. Frames.Encode(FrameKind.Ping, 0, 42, [])]);
         var reader = new FrameReader(oversize, FrameDirection.ToBackend, ProtocolLimits.RequestBody);
         var skipped = reader.Read();

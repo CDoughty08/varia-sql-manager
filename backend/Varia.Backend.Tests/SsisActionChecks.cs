@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Microsoft.Data.SqlClient;
 using Varia.Backend.Explorer;
 using Varia.Backend.Protocol;
 using Varia.Backend.Ssis;
@@ -28,6 +29,7 @@ internal static class SsisActionChecks
         await RefusedFirstAsync(check);
         await GatesAsync(check);
         ExecutePackageOffline(check);
+        await StepHardeningAsync(check);
     }
 
     private static SsisExecuteArgs Stop(long? operationId = 42, string? connectionId = null, string? revision = null) =>
@@ -473,6 +475,15 @@ internal static class SsisActionChecks
         tsqlParser.Parse(scriptReader, out var parseErrors);
         check(parseErrors.Count == 0, "Execute Package T-SQL pattern parses cleanly with TSql180Parser: " + string.Join("; ", parseErrors.Select(e => e.Message)));
 
+        // Unquoted <sensitive value> placeholder must fail to parse under TSql180Parser so an unedited script never runs.
+        using var sensitiveScriptReader = new StringReader(
+            "/* Varia leaves sensitive values out of scripts. Replace <sensitive value> with the value before running this script. */\n"
+            + "DECLARE @execution_id bigint;\n"
+            + "EXEC [SSISDB].[catalog].[set_execution_parameter_value] @execution_id, @object_type = 30, @parameter_name = N'ApiKey', @parameter_value = <sensitive value>;\n"
+            + "EXEC [SSISDB].[catalog].[start_execution] @execution_id;");
+        tsqlParser.Parse(sensitiveScriptReader, out var sensitiveParseErrors);
+        check(sensitiveParseErrors.Count > 0, "Execute Package T-SQL with unquoted <sensitive value> fails to parse under TSql180Parser");
+
         // Sensitive fields are redacted in PrintMembers (never leaked in ToString/logs).
         var secretParam = new SsisExecuteParameterDto(30, "ApiKey", "String", "super-secret-token", true);
         var secretProp = new SsisPropertyOverrideDto("\\Package.Variables[Secret]", "top-secret", true);
@@ -482,5 +493,133 @@ internal static class SsisActionChecks
             && !execAction.ToString().Contains("super-secret-token", StringComparison.Ordinal)
             && !execAction.ToString().Contains("top-secret", StringComparison.Ordinal),
             "sensitive executePackage parameter and property override values are redacted in ToString");
+    }
+
+    /// <summary>Offline checks for Execute Package created-execution outcome reporting and unexpected-exception hardening
+    /// in RunStepsAsync, RunEnableClrAsync, and RunCreateStepsAsync.</summary>
+    private static async Task StepHardeningAsync(Action<bool, string> check)
+    {
+        var host = new SsisChecks.FakeHost();
+        using var reads = new SsisService(host);
+        using var service = new SsisActionService(host, reads);
+
+        // 1. RunStepsAsync catches unexpected non-SqlException, records failed/skipped steps, never leaks exception message, and preserves cancellation.
+        long createdId = 0;
+        var unexpectedPlan = new List<(string Title, Func<Task> Run)>
+        {
+            ("Create the execution", () => { createdId = 42; return Task.CompletedTask; }),
+            ("Set parameter values", () => throw new InvalidOperationException("secret-internal-detail")),
+            ("Start the execution", () => Task.CompletedTask)
+        };
+        var unexpectedRaw = await service.RunStepsAsync(null, unexpectedPlan, _ => Task.FromResult<SsisError?>(null), "execute the package", "", CancellationToken.None);
+        var unexpected = service.FinalizeExecutePackageResult(unexpectedRaw, createdId);
+        check(unexpected.ExecutionId == 42
+            && unexpected.Steps.Select(s => s.Status).SequenceEqual(["done", "failed", "skipped"])
+            && unexpected.Error is { Code: "BACKEND_ERROR" }
+            && unexpected.Error.Message.Contains("Completed before the failure: Create the execution.", StringComparison.Ordinal)
+            && unexpected.Error.Message.Contains("Execution 42 was created in the catalog but was not started.", StringComparison.Ordinal)
+            && !unexpected.Error.Message.Contains(SsisActionService.StoppedCreateNote, StringComparison.Ordinal)
+            && !unexpected.Error.Message.Contains("secret-internal-detail", StringComparison.Ordinal)
+            && unexpected.Steps[1].Message is { } stepMsg && !stepMsg.Contains("secret-internal-detail", StringComparison.Ordinal),
+            "RunStepsAsync catches unexpected exceptions with neutral BACKEND_ERROR, skips remaining steps, and FinalizeExecutePackageResult names the created execution ID: "
+            + JsonSerializer.Serialize(unexpected, Json));
+
+        // 2. FinalizeExecutePackageResult: generic note only when cancelled with executionId == 0; none on failure with executionId == 0; specific ID on cancel with executionId > 0.
+        using (var cts = new CancellationTokenSource())
+        {
+            var cancelBeforeCreate = service.FinalizeExecutePackageResult(await service.RunStepsAsync(null,
+            [
+                ("Create the execution", () => { cts.Cancel(); throw new OperationCanceledException(cts.Token); }),
+                ("Start the execution", () => Task.CompletedTask)
+            ], _ => Task.FromResult<SsisError?>(null), "execute the package", "", cts.Token), executionId: 0);
+            check(cancelBeforeCreate.ExecutionId is null
+                && cancelBeforeCreate.Steps.Select(s => s.Status).SequenceEqual(["cancelled", "skipped"])
+                && cancelBeforeCreate.Error is { Code: "CANCELLED" }
+                && cancelBeforeCreate.Error.Message.Contains(SsisActionService.StoppedCreateNote, StringComparison.Ordinal),
+                "Execute Package cancelled before executionId is known keeps the generic Created execution note: " + cancelBeforeCreate.Error?.Message);
+        }
+        using (var cts = new CancellationTokenSource())
+        {
+            var cancelAfterCreate = service.FinalizeExecutePackageResult(await service.RunStepsAsync(null,
+            [
+                ("Create the execution", () => Task.CompletedTask),
+                ("Start the execution", () => { cts.Cancel(); throw new OperationCanceledException(cts.Token); })
+            ], _ => Task.FromResult<SsisError?>(null), "execute the package", "", cts.Token), executionId: 77);
+            check(cancelAfterCreate.ExecutionId == 77
+                && cancelAfterCreate.Steps.Select(s => s.Status).SequenceEqual(["done", "cancelled"])
+                && cancelAfterCreate.Error is { Code: "CANCELLED" }
+                && cancelAfterCreate.Error.Message.Contains("Execution 77 was created in the catalog but was not started.", StringComparison.Ordinal)
+                && !cancelAfterCreate.Error.Message.Contains(SsisActionService.StoppedCreateNote, StringComparison.Ordinal),
+                "Execute Package cancelled after create_execution reports the specific execution ID instead of the generic note: " + cancelAfterCreate.Error?.Message);
+        }
+        var failedBeforeCreate = service.FinalizeExecutePackageResult(await service.RunStepsAsync(null,
+        [
+            ("Create the execution", () => throw new InvalidOperationException("boom")),
+            ("Start the execution", () => Task.CompletedTask)
+        ], _ => Task.FromResult<SsisError?>(null), "execute the package", "", CancellationToken.None), executionId: 0);
+        check(failedBeforeCreate.ExecutionId is null
+            && failedBeforeCreate.Error is { Code: "BACKEND_ERROR" }
+            && !failedBeforeCreate.Error.Message.Contains("was created in the catalog", StringComparison.Ordinal)
+            && !failedBeforeCreate.Error.Message.Contains(SsisActionService.StoppedCreateNote, StringComparison.Ordinal),
+            "Execute Package failing before create_execution omits any created-execution note");
+
+        // 3. RunEnableClrAsync catches unexpected exceptions with neutral BACKEND_ERROR and skips remaining steps; preserves cancellation.
+        var titles = SsisCatalog.Current.Action("createCatalog")!.Steps;
+        var clrSteps = new List<ActionStepDto>();
+        var clrFailed = await service.RunEnableClrAsync(titles[0], titles.Skip(1), clrSteps,
+            () => throw new InvalidOperationException("clr-secret-detail"),
+            _ => SsisErrors.Create(SsisCatalog.Current, "SQL_ERROR", "sql"), CancellationToken.None);
+        check(clrFailed is { Error.Code: "BACKEND_ERROR" }
+            && clrFailed.Steps.Select(s => s.Status).SequenceEqual(["failed", "skipped", "skipped", "skipped", "skipped"])
+            && !clrFailed.Error.Message.Contains("clr-secret-detail", StringComparison.Ordinal),
+            "RunEnableClrAsync catches unexpected exceptions with neutral BACKEND_ERROR and marks remaining steps skipped");
+
+        // 4. RunCreateStepsAsync catches unexpected exceptions: invokes RemoveAsync + CleanupStep + Outcome when Restored, and skips RemoveAsync when not Restored.
+        await using var closed = new SqlConnection();
+        var afterRestoreCreated = new CreatedObjects();
+        var afterRestoreSteps = new List<ActionStepDto> { new("done", titles[0]) };
+        var afterRestore = await service.RunCreateStepsAsync(closed, "SSISDB", "17.0.1000.7", clrEnabled: true, afterRestoreSteps,
+        [
+            (titles[1], () => { afterRestoreCreated.Restored = true; afterRestoreCreated.Recovered = true; return Task.CompletedTask; }),
+            (titles[2], () => throw new InvalidOperationException("master-key-secret")),
+            (titles[3], () => Task.CompletedTask)
+        ], afterRestoreCreated, (_, _, _, _) => SsisErrors.Create(SsisCatalog.Current, "SQL_ERROR", "sql"), CancellationToken.None);
+        check(afterRestore.Error is { Code: "BACKEND_ERROR" }
+            && afterRestore.Steps.Select(s => s.Status).SequenceEqual(["done", "done", "failed", "skipped", "failed"])
+            && afterRestore.Steps[^1] is { Title: "Remove the incomplete catalog", Compensates: true }
+            && afterRestore.Error.Message.Contains("SSISDB", StringComparison.Ordinal)
+            && afterRestore.Error.Message.Contains("CLR integration stays enabled.", StringComparison.Ordinal)
+            && !afterRestore.Error.Message.Contains("master-key-secret", StringComparison.Ordinal),
+            "RunCreateStepsAsync invokes RemoveAsync and appends cleanup step/outcome on unexpected exception after restore: " + afterRestore.Error?.Message);
+
+        var beforeRestoreCreated = new CreatedObjects();
+        var beforeRestoreSteps = new List<ActionStepDto> { new("done", titles[0]) };
+        var beforeRestore = await service.RunCreateStepsAsync(closed, "SSISDB", "17.0.1000.7", clrEnabled: true, beforeRestoreSteps,
+        [
+            (titles[1], () => throw new InvalidOperationException("pre-restore-secret")),
+            (titles[2], () => Task.CompletedTask)
+        ], beforeRestoreCreated, (_, _, _, _) => SsisErrors.Create(SsisCatalog.Current, "SQL_ERROR", "sql"), CancellationToken.None);
+        check(beforeRestore.Error is { Code: "BACKEND_ERROR" }
+            && beforeRestore.Steps.Select(s => s.Status).SequenceEqual(["done", "failed", "skipped"])
+            && !beforeRestore.Steps.Any(s => s.Compensates == true)
+            && beforeRestore.Error.Message.Contains("CLR integration stays enabled.", StringComparison.Ordinal)
+            && !beforeRestore.Error.Message.Contains("pre-restore-secret", StringComparison.Ordinal),
+            "RunCreateStepsAsync omits cleanup step when unexpected exception occurs before restore starts");
+
+        using (var cts = new CancellationTokenSource())
+        {
+            var cancelCreated = new CreatedObjects();
+            var cancelSteps = new List<ActionStepDto>();
+            var cancelledCreate = await service.RunCreateStepsAsync(closed, "SSISDB", "17.0.1000.7", clrEnabled: false, cancelSteps,
+            [
+                (titles[1], () => { cancelCreated.Restored = true; cancelCreated.Recovered = true; return Task.CompletedTask; }),
+                (titles[2], () => { cts.Cancel(); throw new OperationCanceledException(cts.Token); }),
+                (titles[3], () => Task.CompletedTask)
+            ], cancelCreated, (_, _, _, _) => SsisErrors.Create(SsisCatalog.Current, "SQL_ERROR", "sql"), cts.Token);
+            check(cancelledCreate.Error is { Code: "CANCELLED" }
+                && cancelledCreate.Steps.Select(s => s.Status).SequenceEqual(["done", "cancelled", "skipped", "failed"])
+                && cancelledCreate.Steps[^1] is { Title: "Remove the incomplete catalog", Compensates: true },
+                "RunCreateStepsAsync preserves OperationCanceledException cancellation and cleanup semantics");
+        }
     }
 }
