@@ -5,5 +5,7 @@
   <Project Path="backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj" />
   <Project Path="backend/Varia.Ssis.ScriptProxyShim/Varia.Ssis.ScriptProxyShim.csproj" />
   <Project Path="backend/Varia.Ssis.ScriptSdk/Varia.Ssis.ScriptSdk.csproj" />
+  <Project Path="backend/Varia.SsisRemoteHost/Varia.SsisRemoteHost.csproj" />
+  <Project Path="backend/Varia.SsisRemoteHost.Tests/Varia.SsisRemoteHost.Tests.csproj" />
   <Project Path="backend/Varia.Updater/Varia.Updater.csproj" />
 </Solution>

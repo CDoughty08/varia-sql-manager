@@ -13,6 +13,7 @@ import { parseArgs } from 'node:util'
 export const stagingBackendDir = 'artifacts/staging-backend'
 export const stagingLangHostDir = 'artifacts/staging-langhost'
 export const releaseBackendDir = 'artifacts/release-backend'
+export const remoteHostDir = 'artifacts/remote-host'
 
 export function packagePrepareSteps({ rid, updater = false, ssisHost = false }) {
   const steps = [
@@ -248,9 +249,16 @@ function runStep({ name, command }) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { values } = parseArgs({ options: { rid: { type: 'string' }, updater: { type: 'boolean', default: false }, 'ssis-host': { type: 'boolean', default: false } } })
+  const { values } = parseArgs({
+    options: {
+      rid: { type: 'string' },
+      updater: { type: 'boolean', default: false },
+      'ssis-host': { type: 'boolean', default: false },
+      'remote-host': { type: 'boolean', default: false }
+    }
+  })
   if (!values.rid) {
-    console.error('Usage: node scripts/package-prepare.mjs --rid <rid> [--updater] [--ssis-host]')
+    console.error('Usage: node scripts/package-prepare.mjs --rid <rid> [--updater] [--ssis-host] [--remote-host]')
     process.exit(2)
   }
   const started = performance.now()
@@ -262,18 +270,32 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(`\nPackage prepare failed in ${((performance.now() - started) / 1000).toFixed(1)} s: ` + results.map(r => `${r.name} ${r.seconds} s${r.code ? ' FAILED' : ''}`).join(', '))
     process.exitCode = 1
   } else {
-    const mergeStarted = performance.now()
-    const summary = mergeDualApphosts({
-      backendDir: stagingBackendDir,
-      langHostDir: stagingLangHostDir,
-      outputDir: releaseBackendDir,
-      rid: values.rid
-    })
-    const mergeSeconds = ((performance.now() - mergeStarted) / 1000).toFixed(1)
-    console.log(
-      `\nPackage prepare passed in ${((performance.now() - started) / 1000).toFixed(1)} s: `
-      + results.map(r => `${r.name} ${r.seconds} s`).join(', ')
-      + `, Merge dual apphosts ${mergeSeconds} s (${summary.totalFiles} files: ${summary.backendFiles} backend, ${summary.langHostUniqueFiles} langhost-only, ${summary.sharedVerifiedFiles} shared-verified)`
-    )
+    if (values['remote-host']) {
+      // Sequenced after --ssis-host so artifacts/ssis-host/Varia.SsisHost.exe is copied into artifacts/remote-host/ssis-host/.
+      const remoteResult = await runStep({
+        name: 'Build standalone Windows SSIS remote host',
+        command: `node scripts/build-ssis-remote-host.mjs --configuration Release --rid ${values.rid} --locked-mode --output ${remoteHostDir}`
+      })
+      results.push(remoteResult)
+      if (remoteResult.code !== 0) {
+        console.log(`\nPackage prepare failed in ${((performance.now() - started) / 1000).toFixed(1)} s: ` + results.map(r => `${r.name} ${r.seconds} s${r.code ? ' FAILED' : ''}`).join(', '))
+        process.exitCode = 1
+      }
+    }
+    if (!process.exitCode) {
+      const mergeStarted = performance.now()
+      const summary = mergeDualApphosts({
+        backendDir: stagingBackendDir,
+        langHostDir: stagingLangHostDir,
+        outputDir: releaseBackendDir,
+        rid: values.rid
+      })
+      const mergeSeconds = ((performance.now() - mergeStarted) / 1000).toFixed(1)
+      console.log(
+        `\nPackage prepare passed in ${((performance.now() - started) / 1000).toFixed(1)} s: `
+        + results.map(r => `${r.name} ${r.seconds} s`).join(', ')
+        + `, Merge dual apphosts ${mergeSeconds} s (${summary.totalFiles} files: ${summary.backendFiles} backend, ${summary.langHostUniqueFiles} langhost-only, ${summary.sharedVerifiedFiles} shared-verified)`
+      )
+    }
   }
 }

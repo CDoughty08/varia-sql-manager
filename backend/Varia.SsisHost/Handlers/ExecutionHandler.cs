@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Reflection;
 using System.Text;
 using System.Threading;
@@ -36,19 +37,22 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
     private readonly DynamicAdapterEmitter adapterEmitter;
     private readonly ExecutionRegistry registry;
     private readonly Func<int?>? scriptProxyPidProbe;
+    private readonly RemoteHostPolicyOptions? remotePolicy;
 
     public ExecutionRunHandler(
         StageStore stageStore,
         RuntimeAssemblyLoader runtimeLoader,
         DynamicAdapterEmitter adapterEmitter,
         ExecutionRegistry registry,
-        Func<int?>? scriptProxyPidProbe = null)
+        Func<int?>? scriptProxyPidProbe = null,
+        RemoteHostPolicyOptions? remotePolicy = null)
     {
         this.stageStore = stageStore ?? throw new ArgumentNullException(nameof(stageStore));
         this.runtimeLoader = runtimeLoader ?? throw new ArgumentNullException(nameof(runtimeLoader));
         this.adapterEmitter = adapterEmitter ?? throw new ArgumentNullException(nameof(adapterEmitter));
         this.registry = registry ?? throw new ArgumentNullException(nameof(registry));
         this.scriptProxyPidProbe = scriptProxyPidProbe;
+        this.remotePolicy = remotePolicy;
     }
 
     public string Method => MethodName;
@@ -160,6 +164,8 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
                 ownedLength = ownedBytes.Length;
             }
 
+            var effectivePolicy = remotePolicy ?? RemoteHostPolicyOptions.FromEnvironment();
+
             if (kind == "package")
             {
                 var packageXml = Encoding.UTF8.GetString(ownedBytes, 0, ownedLength);
@@ -168,6 +174,9 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
 
                 // Fail closed on UserKey or locked password-protected packages.
                 MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(packageXml, packagePassword);
+
+                // Enforce remote-host AllowedRoots and ExecuteProcessTask policy before loading ManagedDTS.
+                RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(packageXml, effectivePolicy);
 
                 if (scope == "subset")
                 {
@@ -184,6 +193,11 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
             {
                 // Defense-in-depth: reuse PR 7G's fail-closed DPAPI UserKey (1/4) validation on .ispac entries.
                 ValidateHandler.ValidateProjectArchiveEncryptionFailClosed(ownedBytes, ownedLength, packageEntryName!, packagePassword);
+
+                if (effectivePolicy.RemoteHostPolicyActive)
+                {
+                    ValidateProjectArchiveEntryForPolicy(ownedBytes, ownedLength, packageEntryName!, effectivePolicy);
+                }
             }
 
             // 2. Load ManagedDTS runtime assembly for targetBand (zero compile-time Microsoft.SqlServer.* refs).
@@ -945,6 +959,29 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
         if (scriptProxyPid.HasValue) dict["scriptProxyPid"] = (long)scriptProxyPid.Value;
         if (!string.IsNullOrEmpty(code)) dict["code"] = code;
         return dict;
+    }
+
+    private static void ValidateProjectArchiveEntryForPolicy(
+        byte[] archiveBytes,
+        int archiveLength,
+        string packageEntryName,
+        RemoteHostPolicyOptions policy)
+    {
+        if (policy.AllowedRoots.Count == 0 && policy.AllowExecuteProcess) return;
+        using var ms = new MemoryStream(archiveBytes, 0, archiveLength, writable: false);
+        using var zip = new ZipArchive(ms, ZipArchiveMode.Read, leaveOpen: true);
+        foreach (var entry in zip.Entries)
+        {
+            var isTargetPackage = string.Equals(entry.FullName, packageEntryName, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(entry.Name, packageEntryName, StringComparison.OrdinalIgnoreCase);
+            var isProjectConnMgr = entry.FullName.EndsWith(".conmgr", StringComparison.OrdinalIgnoreCase);
+            if (!isTargetPackage && !isProjectConnMgr) continue;
+
+            using var stream = entry.Open();
+            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            var xml = reader.ReadToEnd();
+            RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(xml, policy);
+        }
     }
 }
 

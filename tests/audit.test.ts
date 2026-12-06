@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { readAudit, retryAfterSeconds } from '../scripts/audit.mjs'
-import { attemptBudgetSeconds, classifyRestoreFailure, combineNugetReports, nugetProjects, readNugetAudit, retryAfterSeconds as nugetRetryAfterSeconds, runNugetAuditAttempt } from '../scripts/audit-nuget.mjs'
+import { attemptBudgetSeconds, classifyRestoreFailure, combineNugetReports, nugetProjects, nugetRestoreTargets, readNugetAudit, retryAfterSeconds as nugetRetryAfterSeconds, runNugetAuditAttempt } from '../scripts/audit-nuget.mjs'
 
 // scripts/audit.mjs tells an advisory from an advisory endpoint that gave no report: a bare `npm audit` exits non-zero for
 // both, which failed every pull request on an npm outage (#310).
@@ -61,11 +61,16 @@ const nugetReport = (frameworks?: unknown[], problems?: unknown[], projectProble
 })
 
 describe('NuGet dependency audit', () => {
-  it('audits all three backend projects', () => {
+  it('audits all shipped modern .NET projects including standalone Varia.SsisRemoteHost', () => {
     expect(nugetProjects).toEqual([
       'backend/Varia.Backend/Varia.Backend.csproj',
       'backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj',
-      'backend/Varia.Updater/Varia.Updater.csproj'
+      'backend/Varia.Updater/Varia.Updater.csproj',
+      'backend/Varia.SsisRemoteHost/Varia.SsisRemoteHost.csproj'
+    ])
+    expect(nugetRestoreTargets).toEqual([
+      'backend/Varia.Backend.Tests/Varia.Backend.Tests.csproj',
+      'backend/Varia.SsisRemoteHost/Varia.SsisRemoteHost.csproj'
     ])
   })
   it('fails on high or critical top-level and transitive advisories and deduplicates across projects', () => {
@@ -119,7 +124,7 @@ describe('NuGet dependency audit', () => {
     expect(attemptBudgetSeconds).toBeGreaterThan(0)
     expect(nugetRetryAfterSeconds.reduce((sum: number, seconds: number) => sum + seconds, 0) + attemptBudgetSeconds * (nugetRetryAfterSeconds.length + 1)).toBeLessThan(300)
 
-    // First attempt: restore succeeds, first project list hits an outage; second attempt skips restore.
+    // First attempt: both restores succeed, first project list hits an outage; second attempt skips restore.
     const state = { restored: false }, calls: { cmd: string; timeoutMs: number }[] = []
     let clock = 1000
     const first = runNugetAuditAttempt(state, {
@@ -127,13 +132,17 @@ describe('NuGet dependency audit', () => {
       budgetMs: 60_000,
       execDotnet: (args, timeoutMs) => {
         calls.push({ cmd: args[0], timeoutMs })
-        if (args[0] === 'restore') { clock += 15_000; return { status: 0, stdout: '', stderr: '' } }
+        if (args[0] === 'restore') { clock += 5_000; return { status: 0, stdout: '', stderr: '' } }
         return { status: 1, stdout: '', stderr: 'Unable to load the service index for source https://api.nuget.org/v3/index.json.' }
       }
     })
     expect(first).toMatchObject({ kind: 'unavailable' })
     expect(state.restored).toBe(true)
-    expect(calls).toEqual([{ cmd: 'restore', timeoutMs: 60_000 }, { cmd: 'list', timeoutMs: 45_000 }])
+    expect(calls).toEqual([
+      { cmd: 'restore', timeoutMs: 60_000 },
+      { cmd: 'restore', timeoutMs: 55_000 },
+      { cmd: 'list', timeoutMs: 50_000 }
+    ])
 
     calls.length = 0
     clock = 1000
@@ -150,7 +159,8 @@ describe('NuGet dependency audit', () => {
     expect(calls).toEqual([
       { cmd: 'list', timeoutMs: 60_000 },
       { cmd: 'list', timeoutMs: 55_000 },
-      { cmd: 'list', timeoutMs: 50_000 }
+      { cmd: 'list', timeoutMs: 50_000 },
+      { cmd: 'list', timeoutMs: 45_000 }
     ])
 
     // When elapsed time exhausts the shared attempt budget mid-attempt, stop immediately as unavailable.

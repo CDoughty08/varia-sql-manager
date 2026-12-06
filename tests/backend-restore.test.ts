@@ -14,6 +14,7 @@ const { parseDirectoryBuildProps } = createRequire(import.meta.url)('../build/ba
 
 const backendProject = 'backend/Varia.Backend/Varia.Backend.csproj'
 const langHostProject = 'backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj'
+const remoteHostProject = 'backend/Varia.SsisRemoteHost/Varia.SsisRemoteHost.csproj'
 const runtimePack = /^Microsoft\.(NETCore|AspNetCore|WindowsDesktop)\.App\.(Runtime|Host|Crossgen2)\./
 
 /** The packages a restore would download besides the lock file's: NuGet writes these to project.assets.json's downloadDependencies. */
@@ -24,9 +25,10 @@ function packageDownloads(project: string, ...properties: string[]): string[] {
 }
 
 describe('backend restore', () => {
-  it('downloads no runtime or apphost packs for a plain restore of Varia.Backend or Varia.Ssis.ScriptLangHost', () => {
+  it('downloads no runtime or apphost packs for a plain restore of Varia.Backend, Varia.Ssis.ScriptLangHost, or Varia.SsisRemoteHost', () => {
     expect(packageDownloads(backendProject).filter(name => runtimePack.test(name))).toEqual([])
     expect(packageDownloads(langHostProject).filter(name => runtimePack.test(name))).toEqual([])
+    expect(packageDownloads(remoteHostProject).filter(name => runtimePack.test(name))).toEqual([])
   }, 120_000)
   it('still downloads the target runtime and ReadyToRun compiler for Varia.Backend, and runtime (no Crossgen2) for IL-only ScriptLangHost', () => {
     const backendDownloads = packageDownloads(backendProject, '-p:RuntimeIdentifier=linux-x64', '-p:SelfContained=true')

@@ -4,6 +4,7 @@ using System.Data.OleDb;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
@@ -102,14 +103,22 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
 
     private readonly RuntimeAssemblyLoader? runtimeLoader;
     private readonly Func<HostConnectionTestRequest, CancellationToken, Task<HostConnectionTestOutcome>> executor;
+    private readonly RemoteHostPolicyOptions? remotePolicy;
+    private readonly Func<string, Task<IPAddress[]>>? dnsResolver;
 
     public ConnectionTestHandler(
         RuntimeAssemblyLoader? runtimeLoader = null,
-        Func<HostConnectionTestRequest, CancellationToken, Task<HostConnectionTestOutcome>>? executor = null)
+        Func<HostConnectionTestRequest, CancellationToken, Task<HostConnectionTestOutcome>>? executor = null,
+        RemoteHostPolicyOptions? remotePolicy = null,
+        Func<string, Task<IPAddress[]>>? dnsResolver = null)
     {
         this.runtimeLoader = runtimeLoader;
         this.executor = executor ?? ExecuteDefaultAsync;
+        this.remotePolicy = remotePolicy;
+        this.dnsResolver = dnsResolver;
     }
+
+    private RemoteHostPolicyOptions EffectivePolicy => remotePolicy ?? RemoteHostPolicyOptions.FromEnvironment();
 
     public string Method => MethodName;
     public bool IsSensitiveRequest => true;
@@ -231,17 +240,17 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
         if (upper == "FLATFILE" || upper.StartsWith("FLATFILE:", StringComparison.Ordinal)
             || upper == "FILE" || upper == "MULTIFILE" || upper.StartsWith("FILE:", StringComparison.Ordinal))
         {
-            return TestFileConnection(request, sw);
+            return TestFileConnection(request, sw, EffectivePolicy);
         }
 
         if (upper == "HTTP" || upper.StartsWith("HTTP:", StringComparison.Ordinal))
         {
-            return await TestHttpConnectionAsync(request, sw, token).ConfigureAwait(false);
+            return await TestHttpConnectionAsync(request, sw, EffectivePolicy, dnsResolver, token).ConfigureAwait(false);
         }
 
         if (upper == "SMTP" || upper.StartsWith("SMTP:", StringComparison.Ordinal))
         {
-            return await TestSmtpConnectionAsync(request, sw, token).ConfigureAwait(false);
+            return await TestSmtpConnectionAsync(request, sw, EffectivePolicy, dnsResolver, token).ConfigureAwait(false);
         }
 
         if (upper == "OLEDB" || upper.StartsWith("OLEDB:", StringComparison.Ordinal)
@@ -253,7 +262,7 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
         return await TestCustomManagedDtsConnectionAsync(request, sw, token).ConfigureAwait(false);
     }
 
-    private static HostConnectionTestOutcome TestFileConnection(HostConnectionTestRequest request, Stopwatch sw)
+    private static HostConnectionTestOutcome TestFileConnection(HostConnectionTestRequest request, Stopwatch sw, RemoteHostPolicyOptions policy)
     {
         var rawPath = request.ConnectionString.Trim();
         if (rawPath.Length == 0)
@@ -279,6 +288,20 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
         catch (Exception ex)
         {
             return new HostConnectionTestOutcome(false, "failed", sw.ElapsedMilliseconds, "File path is invalid.", ex.Message, "INVALID_CONNECTION");
+        }
+
+        if (policy.RemoteHostPolicyActive && policy.AllowedRoots.Count > 0)
+        {
+            if (!RemoteHostPolicyGuard.TryValidateContainedPath(resolvedPath, policy.AllowedRoots, out var canonicalPath, out var denialReason))
+            {
+                return new HostConnectionTestOutcome(
+                    false,
+                    "failed",
+                    sw.ElapsedMilliseconds,
+                    denialReason ?? "Target path is outside configured allowedRoots.",
+                    Code: "POLICY_PATH_DENIED");
+            }
+            resolvedPath = canonicalPath;
         }
 
         if (File.Exists(resolvedPath))
@@ -308,7 +331,12 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
         return new HostConnectionTestOutcome(false, "failed", sw.ElapsedMilliseconds, "Target file or directory does not exist.", Path.GetFileName(resolvedPath), "FILE_NOT_FOUND");
     }
 
-    private static async Task<HostConnectionTestOutcome> TestHttpConnectionAsync(HostConnectionTestRequest request, Stopwatch sw, CancellationToken token)
+    private static async Task<HostConnectionTestOutcome> TestHttpConnectionAsync(
+        HostConnectionTestRequest request,
+        Stopwatch sw,
+        RemoteHostPolicyOptions policy,
+        Func<string, Task<IPAddress[]>>? dnsResolver,
+        CancellationToken token)
     {
         var urlText = ExtractKey(request.ConnectionString, "ServerURL") ?? request.ConnectionString.Trim();
         if (!Uri.TryCreate(urlText, UriKind.Absolute, out var uri)
@@ -316,6 +344,11 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
                 && !string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase)))
         {
             return new HostConnectionTestOutcome(false, "failed", sw.ElapsedMilliseconds, "HTTP connection manager requires a valid http:// or https:// URL.", Code: "INVALID_CONNECTION");
+        }
+
+        if (policy.RemoteHostPolicyActive)
+        {
+            return await TestHttpDirectValidatedIpAsync(uri, sw, policy, dnsResolver, token).ConfigureAwait(false);
         }
 
         var req = (HttpWebRequest)WebRequest.Create(uri);
@@ -354,6 +387,119 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
         }
     }
 
+    /// <summary>
+    /// TOCTOU-free HTTP/HTTPS HEAD probe under remote-host policy: resolves DNS once, validates
+    /// every returned IP against SSRF rules (unwrapping IPv4-mapped IPv6), and connects directly to
+    /// the validated IPAddress via TcpClient (+ SslStream SNI/hostname verification for HTTPS).
+    /// </summary>
+    private static async Task<HostConnectionTestOutcome> TestHttpDirectValidatedIpAsync(
+        Uri uri,
+        Stopwatch sw,
+        RemoteHostPolicyOptions policy,
+        Func<string, Task<IPAddress[]>>? dnsResolver,
+        CancellationToken token)
+    {
+        var pathAndQuery = string.IsNullOrEmpty(uri.PathAndQuery) ? "/" : uri.PathAndQuery;
+        var hostHeader = uri.IsDefaultPort ? uri.Host : $"{uri.Host}:{uri.Port}";
+        if (ContainsHeaderControlChars(pathAndQuery) || ContainsHeaderControlChars(hostHeader))
+        {
+            return new HostConnectionTestOutcome(false, "failed", sw.ElapsedMilliseconds, "HTTP URL contains forbidden control characters.", Code: "INVALID_CONNECTION");
+        }
+
+        var resolution = await RemoteHostPolicyGuard.ResolveAndValidateTargetAsync(uri.DnsSafeHost, policy, dnsResolver, token).ConfigureAwait(false);
+        if (!resolution.Allowed || resolution.ResolvedAddress is null)
+        {
+            return new HostConnectionTestOutcome(
+                false,
+                "failed",
+                sw.ElapsedMilliseconds,
+                resolution.ErrorMessage ?? "HTTP target blocked by remote host SSRF policy.",
+                Code: resolution.ErrorCode ?? "SSRF_BLOCKED");
+        }
+
+        var validatedIp = resolution.ResolvedAddress;
+        using var tcp = new TcpClient(validatedIp.AddressFamily);
+        using var reg = token.Register(() => { try { tcp.Dispose(); } catch { } });
+        await tcp.ConnectAsync(validatedIp, uri.Port).ConfigureAwait(false);
+
+        Stream transport = tcp.GetStream();
+        SslStream? ssl = null;
+        try
+        {
+            if (string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+            {
+                ssl = new SslStream(transport, leaveInnerStreamOpen: false);
+                await ssl.AuthenticateAsClientAsync(uri.DnsSafeHost).ConfigureAwait(false);
+                transport = ssl;
+            }
+
+            var reqText = $"HEAD {pathAndQuery} HTTP/1.1\r\nHost: {hostHeader}\r\nUser-Agent: Varia-SsisHost\r\nConnection: close\r\n\r\n";
+            var reqBytes = Encoding.ASCII.GetBytes(reqText);
+            await transport.WriteAsync(reqBytes, 0, reqBytes.Length, token).ConfigureAwait(false);
+            await transport.FlushAsync(token).ConfigureAwait(false);
+
+            var statusLine = await ReadBoundedAsciiLineAsync(transport, 1024, token).ConfigureAwait(false);
+            if (string.IsNullOrEmpty(statusLine) || !TryParseHttpStatusLine(statusLine!, out var code, out var reasonPhrase))
+            {
+                return new HostConnectionTestOutcome(false, "failed", sw.ElapsedMilliseconds, "HTTP endpoint returned an invalid status line.", Code: "HTTP_ERROR");
+            }
+
+            var ok = (code >= 200 && code < 400) || code == 405;
+            return new HostConnectionTestOutcome(
+                ok,
+                ok ? "succeeded" : "failed",
+                sw.ElapsedMilliseconds,
+                code == 405
+                    ? $"HTTP endpoint reachable (HEAD returned {code})."
+                    : $"HTTP endpoint responded with {code} {reasonPhrase}.",
+                $"{uri.Scheme}://{uri.Host}{(uri.IsDefaultPort ? string.Empty : ":" + uri.Port)}",
+                ok ? null : "HTTP_ERROR");
+        }
+        finally
+        {
+            ssl?.Dispose();
+        }
+    }
+
+    private static bool ContainsHeaderControlChars(string value)
+    {
+        for (var i = 0; i < value.Length; i++)
+        {
+            var c = value[i];
+            if (c == '\r' || c == '\n' || c == '\0' || char.IsControl(c))
+                return true;
+        }
+        return false;
+    }
+
+    private static async Task<string?> ReadBoundedAsciiLineAsync(Stream stream, int maxBytes, CancellationToken token)
+    {
+        var buf = new byte[1];
+        var sb = new StringBuilder(64);
+        for (var i = 0; i < maxBytes; i++)
+        {
+            var n = await stream.ReadAsync(buf, 0, 1, token).ConfigureAwait(false);
+            if (n == 0) break;
+            var ch = (char)buf[0];
+            if (ch == '\n') break;
+            if (ch != '\r') sb.Append(ch);
+        }
+        return sb.Length > 0 ? sb.ToString() : null;
+    }
+
+    private static bool TryParseHttpStatusLine(string line, out int statusCode, out string reason)
+    {
+        statusCode = 0;
+        reason = string.Empty;
+        if (!line.StartsWith("HTTP/", StringComparison.OrdinalIgnoreCase)) return false;
+        var firstSpace = line.IndexOf(' ');
+        if (firstSpace < 0 || firstSpace + 4 > line.Length) return false;
+        var codeText = line.Substring(firstSpace + 1, 3);
+        if (!int.TryParse(codeText, out statusCode) || statusCode < 100 || statusCode > 599) return false;
+        reason = line.Length > firstSpace + 5 ? line.Substring(firstSpace + 5).Trim() : string.Empty;
+        return true;
+    }
+
     internal static (string Host, int Port) ParseSmtpHostPort(string rawHost, int defaultPort)
     {
         var trimmed = rawHost.Trim();
@@ -387,7 +533,12 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
         return (trimmed, defaultPort);
     }
 
-    private static async Task<HostConnectionTestOutcome> TestSmtpConnectionAsync(HostConnectionTestRequest request, Stopwatch sw, CancellationToken token)
+    private static async Task<HostConnectionTestOutcome> TestSmtpConnectionAsync(
+        HostConnectionTestRequest request,
+        Stopwatch sw,
+        RemoteHostPolicyOptions policy,
+        Func<string, Task<IPAddress[]>>? dnsResolver,
+        CancellationToken token)
     {
         var rawHost = ExtractKey(request.ConnectionString, "SmtpServer") ?? request.ConnectionString.Trim();
         if (string.IsNullOrWhiteSpace(rawHost))
@@ -397,6 +548,31 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
         var parsed = ParseSmtpHostPort(rawHost, defaultPort);
         var host = parsed.Host;
         var port = parsed.Port;
+
+        if (policy.RemoteHostPolicyActive)
+        {
+            var resolution = await RemoteHostPolicyGuard.ResolveAndValidateTargetAsync(host, policy, dnsResolver, token).ConfigureAwait(false);
+            if (!resolution.Allowed || resolution.ResolvedAddress is null)
+            {
+                return new HostConnectionTestOutcome(
+                    false,
+                    "failed",
+                    sw.ElapsedMilliseconds,
+                    resolution.ErrorMessage ?? "SMTP target blocked by remote host SSRF policy.",
+                    Code: resolution.ErrorCode ?? "SSRF_BLOCKED");
+            }
+
+            var validatedIp = resolution.ResolvedAddress;
+            using var validatedClient = new TcpClient(validatedIp.AddressFamily);
+            using var validatedReg = token.Register(() => { try { validatedClient.Dispose(); } catch { } });
+            await validatedClient.ConnectAsync(validatedIp, port).ConfigureAwait(false);
+            return new HostConnectionTestOutcome(
+                true,
+                "succeeded",
+                sw.ElapsedMilliseconds,
+                $"SMTP server {host}:{port} accepted TCP connection.",
+                $"{host}:{port}");
+        }
 
         using var client = new TcpClient();
         using var reg = token.Register(() => { try { client.Dispose(); } catch { } });

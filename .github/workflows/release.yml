@@ -25,6 +25,7 @@ on:
       - backend/Varia.Ssis.ScriptProxyShim/**
       - backend/Varia.Updater/**
       - backend/Varia.SsisHost/**
+      - backend/Varia.SsisRemoteHost/**
       - src/shared/backend-tfm.ts
       - src/main/app-protocol.ts
       - src/main/backend/spawn-spec.ts
@@ -37,6 +38,7 @@ on:
       - scripts/package-prepare.mjs
       - scripts/build-ssis-sdk.mjs
       - scripts/build-ssis-host.mjs
+      - scripts/build-ssis-remote-host.mjs
       - scripts/prepare-electron.mjs
       - scripts/portable-smoke.mjs
       - scripts/appimage-check.mjs

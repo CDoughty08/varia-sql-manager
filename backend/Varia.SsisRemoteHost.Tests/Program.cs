@@ -1,0 +1,1050 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.IO.Pipelines;
+using System.Net;
+using System.Net.Http.Json;
+using System.Net.Security;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+using Varia.SsisRemoteHost;
+
+namespace Varia.SsisRemoteHost.Tests;
+
+public static class Program
+{
+    private static int passed;
+    private static int failed;
+
+    public static async Task<int> Main()
+    {
+        await RunSuiteAsync("RemotePolicyConfig validation, AllowedRoots, symlink escape & SYSTEM refusal", CheckPolicyAndRootsAsync);
+        await RunSuiteAsync("PairingService PKI ACLs, expiry, constant-time token, 5-attempt lockout & CSR extension stripping", CheckPairingLifecycleAsync);
+        await RunSuiteAsync("Kestrel TLS 1.3 + HTTP/2 mTLS per-connection allowlist, fail-closed middleware & instant revocation without restart", CheckKestrelMtlsAndRevocationAsync);
+        await RunSuiteAsync("RemoteSessionBridge frame-aware Protocol v2 proxy, 4 MiB cap, MaxConcurrentRuns, AllowedRoots, sensitive zeroing & idle timeout", CheckSessionBridgeAsync);
+        await RunSuiteAsync("CapabilityProber Session 0 vs interactive user-session & RDS RemoteApp reporting", CheckCapabilityProberAsync);
+        await RunSuiteAsync("ServiceInstaller opt-in commands & NT AUTHORITY\\SYSTEM hard-refusal", CheckServiceInstallerAsync);
+        await RunSuiteAsync("RemoteAuditLogger structured JSONL & strict zero-secret verification", CheckAuditLoggerAsync);
+        await RunSuiteAsync("CLI Program (--pair, --status, --revoke-client, --serve SYSTEM refusal)", CheckCliEntrypointAsync);
+        if (OperatingSystem.IsWindows())
+        {
+            await RunSuiteAsync("SessionJobObject 1-session-to-1-Job-Object child process teardown on disconnect", CheckWindowsJobObjectTeardownAsync);
+        }
+
+        Console.WriteLine($"Varia.SsisRemoteHost.Tests: {passed} passed, {failed} failed.");
+        return failed == 0 ? 0 : 1;
+    }
+
+    private static async Task RunSuiteAsync(string name, Func<Task> body)
+    {
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            await body();
+            Console.WriteLine($"  PASS {name} ({sw.ElapsedMilliseconds} ms)");
+        }
+        catch (Exception ex)
+        {
+            failed++;
+            Console.Error.WriteLine($"  FAIL {name}: {ex}");
+        }
+    }
+
+    private static void Check(bool condition, string description)
+    {
+        if (condition)
+        {
+            Interlocked.Increment(ref passed);
+            return;
+        }
+        Interlocked.Increment(ref failed);
+        throw new InvalidOperationException("Check failed: " + description);
+    }
+
+    private static void CheckThrows<TException>(Action action, string description) where TException : Exception
+    {
+        try
+        {
+            action();
+        }
+        catch (TException)
+        {
+            Interlocked.Increment(ref passed);
+            return;
+        }
+        Interlocked.Increment(ref failed);
+        throw new InvalidOperationException($"Expected {typeof(TException).Name} for: {description}");
+    }
+
+    private static string CreateTempDir(string prefix)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"varia-remotehost-test-{prefix}-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    private static void CleanupDir(string dir)
+    {
+        try { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); } catch { }
+    }
+
+    private static Task CheckPolicyAndRootsAsync()
+    {
+        var temp = CreateTempDir("policy");
+        try
+        {
+            var allowed = Path.Combine(temp, "Allowed");
+            var sibling = Path.Combine(temp, "AllowedEvil");
+            var outside = Path.Combine(temp, "Outside");
+            Directory.CreateDirectory(allowed);
+            Directory.CreateDirectory(sibling);
+            Directory.CreateDirectory(outside);
+
+            var allowedFile = Path.Combine(allowed, "pkg.dtsx");
+            var siblingFile = Path.Combine(sibling, "evil.dtsx");
+            var outsideFile = Path.Combine(outside, "secret.dtsx");
+            File.WriteAllText(allowedFile, "<DTS:Executable />");
+            File.WriteAllText(siblingFile, "<DTS:Executable />");
+            File.WriteAllText(outsideFile, "<DTS:Executable />");
+
+            // 1. Loopback default validates cleanly.
+            var defaultPolicy = new RemotePolicyConfig { DataDirectory = temp, AllowedRoots = [allowed] }.Validate();
+            Check(IPAddress.IsLoopback(defaultPolicy.BindAddress), "Default bindAddress is loopback");
+            Check(defaultPolicy.MaxConcurrentRuns == RemotePolicyConfig.DefaultMaxConcurrentRuns, "Default maxConcurrentRuns is 4");
+            Check(!defaultPolicy.AllowLanBind, "Default allowLanBind is false");
+            Check(!defaultPolicy.AllowRemoteWinForms, "Default allowRemoteWinForms is false");
+
+            // 2. Non-loopback bind refused unless allowLanBind=true.
+            CheckThrows<PolicyValidationException>(
+                () => new RemotePolicyConfig { BindAddress = "0.0.0.0", AllowLanBind = false }.Validate(),
+                "Refuse non-loopback 0.0.0.0 when allowLanBind=false");
+            CheckThrows<PolicyValidationException>(
+                () => new RemotePolicyConfig { BindAddress = "192.168.1.50", AllowLanBind = false }.Validate(),
+                "Refuse LAN IP when allowLanBind=false");
+            var lanPolicy = new RemotePolicyConfig { BindAddress = "0.0.0.0", AllowLanBind = true, DataDirectory = temp }.Validate();
+            Check(lanPolicy.BindAddress.Equals(IPAddress.Any), "Accept non-loopback when allowLanBind=true");
+
+            // 3. MaxConcurrentRuns bounds & invalid mode rejected.
+            CheckThrows<PolicyValidationException>(() => new RemotePolicyConfig { MaxConcurrentRuns = 0 }.Validate(), "Reject maxConcurrentRuns=0");
+            CheckThrows<PolicyValidationException>(() => new RemotePolicyConfig { MaxConcurrentRuns = 99 }.Validate(), "Reject maxConcurrentRuns > 16");
+            CheckThrows<PolicyValidationException>(() => new RemotePolicyConfig { Mode = "root" }.Validate(), "Reject unknown mode");
+
+            // 4. AllowedRoots containment: inside allowed vs sibling prefix vs traversal vs device path vs ADS.
+            Check(defaultPolicy.IsPathAllowed(allowedFile), "File inside AllowedRoots is permitted");
+            Check(defaultPolicy.IsPathAllowed(Path.Combine(allowed, "sub", "future.csv")), "Non-existent file inside AllowedRoots is permitted");
+            Check(!defaultPolicy.IsPathAllowed(siblingFile), "Sibling prefix AllowedEvil is denied");
+            Check(!defaultPolicy.IsPathAllowed(outsideFile), "Outside directory file is denied");
+            Check(!defaultPolicy.IsPathAllowed(Path.Combine(allowed, "..", "Outside", "secret.dtsx")), "Dot-dot traversal outside AllowedRoots is denied");
+            Check(!defaultPolicy.IsPathAllowed(@"\\.\PhysicalDrive0"), "NT device path is denied");
+            if (OperatingSystem.IsWindows())
+            {
+                Check(!defaultPolicy.IsPathAllowed(allowedFile + ":hiddenstream"), "NTFS ADS path is denied");
+
+                // Real NTFS directory junction inside Allowed pointing to Outside must be denied!
+                var junctionPath = Path.Combine(allowed, "escape_junction");
+                using var mklink = Process.Start(new ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = $"/c mklink /J \"{junctionPath}\" \"{outside}\"",
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true
+                })!;
+                mklink.WaitForExit(10_000);
+                Check(mklink.ExitCode == 0 && Directory.Exists(junctionPath), "Created test NTFS junction");
+                Check(!defaultPolicy.IsPathAllowed(Path.Combine(junctionPath, "secret.dtsx")), "NTFS junction escaping AllowedRoots is denied");
+                Check(!defaultPolicy.IsPathAllowed(Path.Combine(junctionPath, "nonexistent.dtsx")), "Non-existent leaf through escaping NTFS junction is denied");
+                Directory.Delete(junctionPath);
+            }
+
+            // 5. Confined ephemeral file sync relative path validation.
+            Check(ValidatedRemotePolicy.ValidateConfinedRelativePath("inputs/sales.csv", out var normRel, out _) && normRel == "inputs/sales.csv", "Valid relative sync path accepted");
+            Check(!ValidatedRemotePolicy.ValidateConfinedRelativePath("../escape.csv", out _, out _), "Traversal relative path denied");
+            Check(!ValidatedRemotePolicy.ValidateConfinedRelativePath(@"C:\abs\file.csv", out _, out _), "Drive-letter relative path denied");
+            Check(!ValidatedRemotePolicy.ValidateConfinedRelativePath(@"\\server\share\a.csv", out _, out _), "UNC relative path denied");
+            Check(!ValidatedRemotePolicy.ValidateConfinedRelativePath("data.csv:ads", out _, out _), "ADS colon in relative path denied");
+            Check(!ValidatedRemotePolicy.ValidateConfinedRelativePath("/etc/passwd", out _, out _), "POSIX rooted relative path denied");
+
+            // 6. NT AUTHORITY\SYSTEM hard-refusal.
+            CheckThrows<InvalidOperationException>(
+                () => RemotePolicyConfig.EnsureNotRunningAsLocalSystem(() => true),
+                "Hard-refuse startup when running as NT AUTHORITY\\SYSTEM");
+            RemotePolicyConfig.EnsureNotRunningAsLocalSystem(() => false);
+            Check(true, "Allow startup for non-SYSTEM identity");
+        }
+        finally
+        {
+            CleanupDir(temp);
+        }
+        return Task.CompletedTask;
+    }
+
+    private static Task CheckPairingLifecycleAsync()
+    {
+        var temp = CreateTempDir("pairing");
+        try
+        {
+            var fakeTime = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
+            var policy = new RemotePolicyConfig { DataDirectory = temp, Port = 47921 }.Validate();
+            var auditLines = new ConcurrentQueue<string>();
+            using var audit = new RemoteAuditLogger(Path.Combine(temp, "audit.jsonl"), line => auditLines.Enqueue(line), fakeTime);
+            using var pairing = new PairingService(policy, audit, fakeTime);
+
+            // 1. Generated ECDSA P-256 CA + Server cert with strict OS ACLs.
+            Check(pairing.ServerFingerprintSha256.Length == 64, "Server fingerprint is 64-char SHA-256 hex");
+            Check(File.Exists(pairing.CaKeyFilePath) && File.Exists(pairing.ServerKeyFilePath), "CA and server key files persisted");
+            if (OperatingSystem.IsWindows())
+            {
+                var acl = new FileInfo(pairing.ServerKeyFilePath).GetAccessControl();
+                Check(acl.AreAccessRulesProtected, "Server private key has protected owner-only DACL on Windows");
+            }
+            else if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+            {
+                var mode = File.GetUnixFileMode(pairing.ServerKeyFilePath);
+                Check(mode == (UnixFileMode.UserRead | UnixFileMode.UserWrite), $"Server private key mode is 0600 (got {mode})");
+            }
+
+            // 2. Disarmed by default; refuses null cert at TLS handshake.
+            Check(!pairing.IsArmed, "Pairing starts disarmed");
+            Check(!pairing.ValidateTlsClientCertificate(null, SslPolicyErrors.None), "TLS rejects null cert when disarmed");
+
+            // 3. Pairing token expiry (15-minute TTL enforced deterministically with FakeTimeProvider).
+            var expiring = pairing.ArmPairing(TimeSpan.FromMinutes(15));
+            Check(pairing.IsArmed, "Pairing armed after ArmPairing");
+            Check(expiring.PairingUri.StartsWith("varia-pair://127.0.0.1:47921?fp=", StringComparison.Ordinal), "Pairing URI formatted properly");
+            Check(pairing.ValidateTlsClientCertificate(null, SslPolicyErrors.None), "TLS allows null cert while pairing is armed (for /v2/pair only)");
+
+            fakeTime.Advance(TimeSpan.FromMinutes(15).Add(TimeSpan.FromSeconds(1)));
+            Check(!pairing.IsArmed, "Pairing automatically disarms after 15-minute expiry");
+            var expiredOutcome = pairing.EnrollClient(expiring.Token, "ignored", "expired-client", "127.0.0.1");
+            Check(!expiredOutcome.Succeeded && expiredOutcome.HttpStatusCode == 404 && expiredOutcome.ErrorCode == "PAIRING_EXPIRED", "Expired pairing token rejected with 404 PAIRING_EXPIRED");
+
+            // 4. Brute-force lockout after 5 failed attempts auto-burns the challenge!
+            var lockoutChallenge = pairing.ArmPairing(TimeSpan.FromMinutes(15));
+            for (var i = 1; i <= 4; i++)
+            {
+                var wrong = pairing.EnrollClient("wrong-token-" + i, "ignored", "attacker", "10.0.0.1");
+                Check(!wrong.Succeeded && wrong.HttpStatusCode == 401, $"Failed attempt #{i} returned 401");
+                Check(pairing.IsArmed, $"Pairing stays armed after {i} failed attempts");
+            }
+            var fifth = pairing.EnrollClient("wrong-token-5", "ignored", "attacker", "10.0.0.1");
+            Check(!fifth.Succeeded && fifth.HttpStatusCode == 429 && fifth.ErrorCode == "PAIRING_LOCKED_OUT", "5th failed attempt returns 429 PAIRING_LOCKED_OUT");
+            Check(!pairing.IsArmed, "5th failed attempt auto-burns pairing challenge");
+            var afterBurn = pairing.EnrollClient(lockoutChallenge.Token, "ignored", "legit", "10.0.0.2");
+            Check(!afterBurn.Succeeded && afterBurn.HttpStatusCode == 404, "Even valid token fails after brute-force auto-burn");
+
+            // 5. CSR extension stripping: client submits malicious CSR requesting CA=true + custom OID + 9999 days!
+            var validChallenge = pairing.ArmPairing(TimeSpan.FromMinutes(15));
+            using var clientKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var maliciousCsr = new CertificateRequest(
+                new X500DistinguishedName("CN=evil-admin, O=Attacker"),
+                clientKey,
+                HashAlgorithmName.SHA256);
+            maliciousCsr.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, true, 5, critical: true));
+            maliciousCsr.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
+                new OidCollection { new Oid("1.3.6.1.5.5.7.3.1") }, critical: false)); // serverAuth!
+            var csrPem = maliciousCsr.CreateSigningRequestPem();
+
+            var enrolled = pairing.EnrollClient(validChallenge.Token, csrPem, "macbook-pro", "127.0.0.1", validityDays: 9999);
+            Check(enrolled.Succeeded && enrolled.HttpStatusCode == 200, "Valid pairing enrollment succeeded");
+            Check(!pairing.IsArmed, "Single-use pairing token burned immediately after enrollment");
+            var replay = pairing.EnrollClient(validChallenge.Token, csrPem, "replay", "127.0.0.1");
+            Check(!replay.Succeeded && replay.HttpStatusCode == 404, "Replaying single-use pairing token is rejected");
+
+            using var issuedCert = X509Certificate2.CreateFromPem(enrolled.ClientCertPem!);
+            var bc = issuedCert.Extensions.OfType<X509BasicConstraintsExtension>().Single();
+            var eku = issuedCert.Extensions.OfType<X509EnhancedKeyUsageExtension>().Single();
+            Check(!bc.CertificateAuthority, "Server stripped malicious CA=true from CSR (forced CA=false)");
+            Check(eku.EnhancedKeyUsages.Count == 1 && eku.EnhancedKeyUsages[0].Value == "1.3.6.1.5.5.7.3.2", "Server stripped malicious serverAuth EKU and forced clientAuth only");
+            var validitySpan = issuedCert.NotAfter.ToUniversalTime() - fakeTime.GetUtcNow().UtcDateTime;
+            Check(validitySpan <= TimeSpan.FromDays(PairingService.MaxClientValidityDays + 1), $"Client cert validity bounded <= 180 days ({validitySpan.TotalDays:F1} d)");
+            Check(pairing.IsAuthorizedClient(issuedCert, out _), "Issued client cert is authorized");
+
+            // 6. Audit log must NEVER contain the pairing token!
+            var allAudit = string.Join('\n', auditLines);
+            Check(!allAudit.Contains(validChallenge.Token, StringComparison.Ordinal), "Audit log does not leak pairing token");
+            Check(!allAudit.Contains(lockoutChallenge.Token, StringComparison.Ordinal), "Audit log does not leak burned pairing token");
+        }
+        finally
+        {
+            CleanupDir(temp);
+        }
+        return Task.CompletedTask;
+    }
+
+    private static async Task CheckKestrelMtlsAndRevocationAsync()
+    {
+        var temp = CreateTempDir("kestrel");
+        try
+        {
+            var policy = new RemotePolicyConfig
+            {
+                BindAddress = "127.0.0.1",
+                Port = 0, // Ephemeral port
+                DataDirectory = temp,
+                AllowRemoteWinForms = false
+            }.Validate();
+
+            var auditLines = new ConcurrentQueue<string>();
+            using var audit = new RemoteAuditLogger(Path.Combine(temp, "audit.jsonl"), line => auditLines.Enqueue(line));
+            using var pairing = new PairingService(policy, audit);
+            var bridge = new RemoteSessionBridge(policy, audit, new EchoSessionBackendFactory());
+            await using var server = new MtlsHostServer(policy, pairing, bridge, audit);
+            await server.StartAsync();
+
+            var baseUri = server.BoundUri!;
+            Check(baseUri is not null && baseUri.Port > 0, $"Kestrel bound to ephemeral port ({baseUri})");
+
+            // 1. While disarmed, TLS handshake with cert == null MUST fail at TLS layer!
+            using (var unauthClient = CreateHttp2Client(pairing.ServerFingerprintSha256, clientCert: null))
+            {
+                var handshakeFailed = false;
+                try
+                {
+                    using var req = new HttpRequestMessage(HttpMethod.Get, new Uri(baseUri!, "/v2/health"))
+                    {
+                        Version = HttpVersion.Version20,
+                        VersionPolicy = HttpVersionPolicy.RequestVersionExact
+                    };
+                    using var resp = await unauthClient.SendAsync(req);
+                    // On some platforms TLS 1.3 post-handshake client-cert rejection surfaces as HttpRequestException or 401/403.
+                    handshakeFailed = resp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden;
+                }
+                catch (HttpRequestException)
+                {
+                    handshakeFailed = true;
+                }
+                catch (AuthenticationException)
+                {
+                    handshakeFailed = true;
+                }
+                Check(handshakeFailed, "Disarmed Kestrel rejects client with cert == null");
+            }
+
+            // 2. Arm pairing, open unauthenticated HTTP/2 client, verify fail-closed middleware blocks /v2/health EVEN while armed!
+            var challenge = pairing.ArmPairing(TimeSpan.FromMinutes(15), baseUri!.Port);
+            using (var pairingClient = CreateHttp2Client(pairing.ServerFingerprintSha256, clientCert: null))
+            {
+                // Fail-closed middleware MUST reject /v2/health on an unauthenticated HTTP/2 connection opened while armed!
+                using var healthReq = new HttpRequestMessage(HttpMethod.Get, new Uri(baseUri, "/v2/health"))
+                {
+                    Version = HttpVersion.Version20,
+                    VersionPolicy = HttpVersionPolicy.RequestVersionExact
+                };
+                using var healthResp = await pairingClient.SendAsync(healthReq);
+                Check(healthResp.StatusCode == HttpStatusCode.Unauthorized, $"Fail-closed middleware rejected unauthenticated HTTP/2 /v2/health while armed (got {(int)healthResp.StatusCode})");
+
+                // Now enroll via POST /v2/pair over TLS 1.3 + HTTP/2!
+                using var clientKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                var csr = new CertificateRequest(new X500DistinguishedName("CN=desktop-1"), clientKey, HashAlgorithmName.SHA256);
+                var pairReq = new HttpRequestMessage(HttpMethod.Post, new Uri(baseUri, "/v2/pair"))
+                {
+                    Version = HttpVersion.Version20,
+                    VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                    Content = JsonContent.Create(new { token = challenge.Token, csrPem = csr.CreateSigningRequestPem(), label = "test-desktop" })
+                };
+                using var pairResp = await pairingClient.SendAsync(pairReq);
+                Check(pairResp.IsSuccessStatusCode, $"POST /v2/pair succeeded (got {(int)pairResp.StatusCode})");
+                Check(pairResp.Version == HttpVersion.Version20, "Negotiated HTTP/2 over TLS 1.3");
+                var pairJson = await pairResp.Content.ReadFromJsonAsync<JsonElement>();
+                var clientCertPem = pairJson.GetProperty("clientCertPem").GetString()!;
+                var enrolledThumb = pairJson.GetProperty("thumbprintSha256").GetString()!;
+
+                // Disarmed immediately after single-use pairing -> /v2/pair returns 404 (or TLS rejection).
+                using var pairAgainReq = new HttpRequestMessage(HttpMethod.Post, new Uri(baseUri, "/v2/pair"))
+                {
+                    Version = HttpVersion.Version20,
+                    VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                    Content = JsonContent.Create(new { token = challenge.Token, csrPem = csr.CreateSigningRequestPem(), label = "again" })
+                };
+                using var pairAgainResp = await pairingClient.SendAsync(pairAgainReq);
+                Check(pairAgainResp.StatusCode == HttpStatusCode.NotFound, $"/v2/pair returns 404 when disarmed (got {(int)pairAgainResp.StatusCode})");
+
+                // 3. Build mTLS client with the newly enrolled cert (NO Kestrel restart!) and call /v2/health & /v2/capabilities!
+                using var rawCert = X509Certificate2.CreateFromPem(clientCertPem);
+                using var certWithKey = rawCert.CopyWithPrivateKey(clientKey);
+                var pfxBytes = certWithKey.Export(X509ContentType.Pkcs12);
+                var flags = OperatingSystem.IsWindows()
+                    ? X509KeyStorageFlags.UserKeySet | X509KeyStorageFlags.Exportable
+                    : X509KeyStorageFlags.Exportable;
+                using var clientCert = X509CertificateLoader.LoadPkcs12(pfxBytes, password: null, flags);
+
+                using var mtlsClient = CreateHttp2Client(pairing.ServerFingerprintSha256, clientCert, out var observedProtocol);
+                using var authedHealth = await mtlsClient.SendAsync(new HttpRequestMessage(HttpMethod.Get, new Uri(baseUri, "/v2/health"))
+                {
+                    Version = HttpVersion.Version20,
+                    VersionPolicy = HttpVersionPolicy.RequestVersionExact
+                });
+                Check(authedHealth.IsSuccessStatusCode, $"Enrolled mTLS client accessed /v2/health without restarting Kestrel (got {(int)authedHealth.StatusCode})");
+                Check(observedProtocol() == SslProtocols.Tls13, $"Connection negotiated TLS 1.3 (got {observedProtocol()})");
+
+                using var capsResp = await mtlsClient.SendAsync(new HttpRequestMessage(HttpMethod.Get, new Uri(baseUri, "/v2/capabilities"))
+                {
+                    Version = HttpVersion.Version20,
+                    VersionPolicy = HttpVersionPolicy.RequestVersionExact
+                });
+                Check(capsResp.IsSuccessStatusCode, "mTLS client accessed /v2/capabilities");
+
+                // 3b. Full-duplex HTTP/2 streaming Protocol v2 PING -> PONG over real TLS 1.3 mTLS /v2/rpc!
+                {
+                    var reqPipe = new Pipe();
+                    var duplexContent = new DuplexPipeHttpContent(reqPipe.Reader);
+                    var rpcReq = new HttpRequestMessage(HttpMethod.Post, new Uri(baseUri, "/v2/rpc"))
+                    {
+                        Version = HttpVersion.Version20,
+                        VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                        Content = duplexContent
+                    };
+
+                    var sendTask = mtlsClient.SendAsync(rpcReq, HttpCompletionOption.ResponseHeadersRead);
+                    var pingFrame = RemoteProtocolV2.EncodeFrame(RemoteFrameKind.Ping, 0, 4242, []);
+                    await reqPipe.Writer.WriteAsync(pingFrame);
+                    await reqPipe.Writer.FlushAsync();
+
+                    using var rpcResp = await sendTask;
+                    Check(rpcResp.IsSuccessStatusCode && rpcResp.Version == HttpVersion.Version20, "Full-duplex HTTP/2 /v2/rpc stream opened over TLS 1.3 mTLS");
+                    await using var respStream = await rpcResp.Content.ReadAsStreamAsync();
+                    var pongFrame = await RemoteProtocolV2.ReadFrameAsync(respStream, RemoteFrameDirection.ToClient, RemoteProtocolV2.MaxResponseBodyBytes, CancellationToken.None);
+                    Check(pongFrame.HasValue && pongFrame.Value.Header.Kind == RemoteFrameKind.Pong && pongFrame.Value.Header.Arg == 4242, "Received Protocol v2 PONG (arg=4242) over live TLS 1.3 HTTP/2 /v2/rpc stream");
+                    await reqPipe.Writer.CompleteAsync();
+                }
+
+                // 4. Authenticated /v2/renew issues a fresh leaf cert.
+                using var renewKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                var renewCsr = new CertificateRequest(new X500DistinguishedName("CN=desktop-1-renew"), renewKey, HashAlgorithmName.SHA256);
+                using var renewResp = await mtlsClient.SendAsync(new HttpRequestMessage(HttpMethod.Post, new Uri(baseUri, "/v2/renew"))
+                {
+                    Version = HttpVersion.Version20,
+                    VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                    Content = JsonContent.Create(new { csrPem = renewCsr.CreateSigningRequestPem(), validityDays = 30 })
+                });
+                Check(renewResp.IsSuccessStatusCode, $"POST /v2/renew succeeded (got {(int)renewResp.StatusCode})");
+
+                // 5. INSTANT REVOCATION WITHOUT RESTARTING KESTREL:
+                // Revoke enrolledThumb while Kestrel is running and verify BOTH the existing pooled HTTP/2 connection
+                // AND a brand-new mTLS connection are immediately rejected!
+                Check(pairing.RevokeClient(enrolledThumb), "Revoked enrolled client thumbprint");
+
+                using var revokedPooledResp = await mtlsClient.SendAsync(new HttpRequestMessage(HttpMethod.Get, new Uri(baseUri, "/v2/health"))
+                {
+                    Version = HttpVersion.Version20,
+                    VersionPolicy = HttpVersionPolicy.RequestVersionExact
+                });
+                Check(revokedPooledResp.StatusCode == HttpStatusCode.Forbidden, $"Revoked client rejected IMMEDIATELY on existing pooled HTTP/2 connection (got {(int)revokedPooledResp.StatusCode})");
+
+                using var freshRevokedClient = CreateHttp2Client(pairing.ServerFingerprintSha256, clientCert);
+                var newConnRejected = false;
+                try
+                {
+                    using var resp = await freshRevokedClient.SendAsync(new HttpRequestMessage(HttpMethod.Get, new Uri(baseUri, "/v2/health"))
+                    {
+                        Version = HttpVersion.Version20,
+                        VersionPolicy = HttpVersionPolicy.RequestVersionExact
+                    });
+                    newConnRejected = resp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden;
+                }
+                catch (HttpRequestException) { newConnRejected = true; }
+                catch (AuthenticationException) { newConnRejected = true; }
+                Check(newConnRejected, "Revoked client rejected IMMEDIATELY on fresh TLS handshake without restarting Kestrel");
+            }
+        }
+        finally
+        {
+            CleanupDir(temp);
+        }
+    }
+
+    private static async Task CheckSessionBridgeAsync()
+    {
+        var temp = CreateTempDir("bridge");
+        try
+        {
+            var allowed = Path.Combine(temp, "Allowed");
+            var outside = Path.Combine(temp, "Outside");
+            Directory.CreateDirectory(allowed);
+            Directory.CreateDirectory(outside);
+
+            var policy = new RemotePolicyConfig
+            {
+                BindAddress = "127.0.0.1",
+                Port = 0,
+                DataDirectory = temp,
+                AllowedRoots = [allowed],
+                MaxConcurrentRuns = 1,
+                IdleTimeoutSeconds = 60,
+                AllowRemoteWinForms = false
+            }.Validate();
+
+            var auditLines = new ConcurrentQueue<string>();
+            using var audit = new RemoteAuditLogger(Path.Combine(temp, "audit.jsonl"), line => auditLines.Enqueue(line));
+            var mockFactory = new ScriptedBackendFactory();
+            var bridge = new RemoteSessionBridge(policy, audit, mockFactory);
+
+            var zeroedBuffers = new ConcurrentQueue<byte[]>();
+            bridge.OnSensitiveFrameZeroed = buf => zeroedBuffers.Enqueue(buf);
+
+            // Open two concurrent streams via duplex Pipes.
+            var clientToBridge = new Pipe();
+            var bridgeToClient = new Pipe();
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var bridgeTask = bridge.BridgeAsync(
+                clientToBridge.Reader.AsStream(),
+                bridgeToClient.Writer.AsStream(),
+                new string('a', 64),
+                "CN=test-client",
+                "127.0.0.1",
+                "16.0",
+                cts.Token);
+
+            var cOut = clientToBridge.Writer.AsStream();
+            var cIn = bridgeToClient.Reader.AsStream();
+
+            // 1. PING -> PONG round-trip passes cleanly through bridge.
+            var pingBytes = RemoteProtocolV2.EncodeFrame(RemoteFrameKind.Ping, 0, 777, []);
+            await cOut.WriteAsync(pingBytes, cts.Token);
+            await cOut.FlushAsync(cts.Token);
+            var pong = await RemoteProtocolV2.ReadFrameAsync(cIn, RemoteFrameDirection.ToClient, RemoteProtocolV2.MaxResponseBodyBytes, cts.Token);
+            Check(pong.HasValue && pong.Value.Header.Kind == RemoteFrameKind.Pong && pong.Value.Header.Arg == 777, "PING/PONG bridged cleanly");
+
+            // 2. AllowedRoots denial on exec.run, validate, winforms.open, stage.upload BEFORE forwarding to child!
+            var deniedMethods = new (uint Id, string Method, Dictionary<string, object?> Params, string ExpectedCode)[]
+            {
+                (10, "exec.run", new() { ["workspaceRoot"] = outside, ["packagePath"] = Path.Combine(outside, "p.dtsx") }, "POLICY_PATH_DENIED"),
+                (11, "validate", new() { ["packagePath"] = Path.Combine(outside, "p.dtsx") }, "POLICY_PATH_DENIED"),
+                (12, "winforms.open", new() { ["workspaceRoot"] = allowed }, "POLICY_WINFORMS_DISABLED"),
+                (13, "stage.upload", new() { ["relativePath"] = "../escape.dtsx", ["totalBytes"] = 100L }, "POLICY_PATH_DENIED"),
+                (14, "ssisHost.connection.test", new() { ["creationName"] = "FLATFILE", ["connectionString"] = Path.Combine(outside, "secret.csv") }, "POLICY_PATH_DENIED")
+            };
+
+            foreach (var (id, method, p, expectedCode) in deniedMethods)
+            {
+                var reqPayload = RemoteProtocolV2.EncodeMap(new Dictionary<string, object?> { ["method"] = method, ["params"] = p });
+                var reqFrame = RemoteProtocolV2.EncodeFrame(RemoteFrameKind.Request, id, 5000, reqPayload);
+                await cOut.WriteAsync(reqFrame, cts.Token);
+                await cOut.FlushAsync(cts.Token);
+
+                var resp = await RemoteProtocolV2.ReadFrameAsync(cIn, RemoteFrameDirection.ToClient, RemoteProtocolV2.MaxResponseBodyBytes, cts.Token);
+                Check(resp.HasValue && resp.Value.Header.Kind == RemoteFrameKind.Response && resp.Value.Header.Id == id, $"Denied method {method} returned Protocol v2 Response");
+                var respMap = RemoteProtocolV2.TryDecodeControlMap(resp!.Value.Body);
+                var errMap = respMap?["error"] as Dictionary<string, object?>;
+                Check((string?)errMap?["code"] == expectedCode, $"Denied method {method} returned {expectedCode} (got {errMap?["code"]})");
+            }
+            Check(mockFactory.ForwardedRequestCount == 0, $"None of the 5 policy-denied requests reached Varia.SsisHost child (forwarded={mockFactory.ForwardedRequestCount})");
+
+            // 3. Oversized > 4 MiB request frame rejected cleanly with TOO_LARGE and stream stays in sync!
+            var oversizeHeader = new byte[RemoteFrameHeader.Size];
+            new RemoteFrameHeader(RemoteFrameKind.Request, (uint)(RemoteProtocolV2.MaxRequestBodyBytes + 16), 15, 5000).Write(oversizeHeader);
+            await cOut.WriteAsync(oversizeHeader, cts.Token);
+            var zeros = new byte[64 * 1024];
+            var rem = RemoteProtocolV2.MaxRequestBodyBytes + 16;
+            while (rem > 0)
+            {
+                var n = Math.Min(zeros.Length, rem);
+                await cOut.WriteAsync(zeros.AsMemory(0, n), cts.Token);
+                rem -= n;
+            }
+            await cOut.FlushAsync(cts.Token);
+            var oversizeResp = await RemoteProtocolV2.ReadFrameAsync(cIn, RemoteFrameDirection.ToClient, RemoteProtocolV2.MaxResponseBodyBytes, cts.Token);
+            var oversizeErr = RemoteProtocolV2.TryDecodeControlMap(oversizeResp!.Value.Body)?["error"] as Dictionary<string, object?>;
+            Check((string?)oversizeErr?["code"] == "TOO_LARGE", "Request frame > 4 MiB rejected with TOO_LARGE");
+
+            // 4. MaxConcurrentRuns = 1: first exec.run holds slot; second concurrent exec.run is denied with CONCURRENCY_LIMIT!
+            mockFactory.HoldNextExecRun = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var run1Payload = RemoteProtocolV2.EncodeMap(new Dictionary<string, object?>
+            {
+                ["method"] = "ssisHost.exec.run",
+                ["params"] = new Dictionary<string, object?>
+                {
+                    ["workspaceRoot"] = allowed,
+                    ["packageEntryName"] = "ETL.dtsx",
+                    ["packagePassword"] = "SuperSecretPkgPwd99!"
+                }
+            });
+            await cOut.WriteAsync(RemoteProtocolV2.EncodeFrame(RemoteFrameKind.Request, 20, 5000, run1Payload), cts.Token);
+            await cOut.FlushAsync(cts.Token);
+
+            // Wait until backend received run1 so slot is definitely acquired.
+            await mockFactory.ExecRunEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Check(bridge.ActiveRuns == 1, "ActiveRuns incremented to 1");
+
+            // Sensitive frame body for run1 must already be zeroed!
+            Check(zeroedBuffers.TryPeek(out _), "Sensitive frame zeroing hook fired");
+            Check(zeroedBuffers.All(buf => buf.All(b => b == 0)), "Every captured sensitive frame buffer is 100% zeroed");
+
+            // Second concurrent exec.run MUST fail immediately with CONCURRENCY_LIMIT!
+            var run2Payload = RemoteProtocolV2.EncodeMap(new Dictionary<string, object?>
+            {
+                ["method"] = "ssisHost.exec.run",
+                ["params"] = new Dictionary<string, object?> { ["workspaceRoot"] = allowed, ["packageEntryName"] = "ETL2.dtsx" }
+            });
+            await cOut.WriteAsync(RemoteProtocolV2.EncodeFrame(RemoteFrameKind.Request, 21, 5000, run2Payload), cts.Token);
+            await cOut.FlushAsync(cts.Token);
+
+            var run2Resp = await RemoteProtocolV2.ReadFrameAsync(cIn, RemoteFrameDirection.ToClient, RemoteProtocolV2.MaxResponseBodyBytes, cts.Token);
+            var run2Err = RemoteProtocolV2.TryDecodeControlMap(run2Resp!.Value.Body)?["error"] as Dictionary<string, object?>;
+            Check(run2Resp.Value.Header.Id == 21 && (string?)run2Err?["code"] == "CONCURRENCY_LIMIT", "Second concurrent exec.run rejected with CONCURRENCY_LIMIT");
+
+            // Release run1 -> slot returns to 0!
+            mockFactory.HoldNextExecRun.TrySetResult();
+            var run1Resp = await RemoteProtocolV2.ReadFrameAsync(cIn, RemoteFrameDirection.ToClient, RemoteProtocolV2.MaxResponseBodyBytes, cts.Token);
+            Check(run1Resp.HasValue && run1Resp.Value.Header.Id == 20, "First exec.run completed cleanly");
+            Check(bridge.ActiveRuns == 0, "ActiveRuns returned to 0 after completion");
+
+            // Close stream -> bridge completes cleanly.
+            await clientToBridge.Writer.CompleteAsync();
+            await bridgeTask.WaitAsync(TimeSpan.FromSeconds(5));
+            Check(bridge.ActiveSessions == 0, "ActiveSessions returned to 0 after close");
+
+            // Audit log must NEVER leak packagePassword!
+            var allAudit = string.Join('\n', auditLines);
+            Check(!allAudit.Contains("SuperSecretPkgPwd99!", StringComparison.Ordinal), "Bridge audit log does not leak packagePassword");
+            Check(allAudit.Contains("\"rpc.exec.start\"", StringComparison.Ordinal) && allAudit.Contains("\"rpc.exec.end\"", StringComparison.Ordinal), "Bridge audited exec start and end");
+
+            // 5. Idle timeout teardown: configure IdleTimeoutSeconds = 1 and verify bridge closes automatically!
+            var idlePolicy = new RemotePolicyConfig
+            {
+                BindAddress = "127.0.0.1",
+                Port = 0,
+                DataDirectory = temp,
+                IdleTimeoutSeconds = 1
+            }.Validate();
+            var idleBridge = new RemoteSessionBridge(idlePolicy, audit, new EchoSessionBackendFactory());
+            var idleIn = new Pipe();
+            var idleOut = new Pipe();
+            var idleTask = idleBridge.BridgeAsync(
+                idleIn.Reader.AsStream(),
+                idleOut.Writer.AsStream(),
+                new string('b', 64),
+                "CN=idle-client",
+                "127.0.0.1",
+                null,
+                CancellationToken.None);
+            await idleTask.WaitAsync(TimeSpan.FromSeconds(5));
+            Check(idleBridge.ActiveSessions == 0, "Idle timeout tore down inactive session automatically");
+        }
+        finally
+        {
+            CleanupDir(temp);
+        }
+    }
+
+    private static Task CheckCapabilityProberAsync()
+    {
+        var temp = CreateTempDir("caps");
+        try
+        {
+            var policyWinFormsEnabled = new RemotePolicyConfig
+            {
+                DataDirectory = temp,
+                Allow32BitRuntime = true,
+                AllowRemoteWinForms = true
+            }.Validate();
+
+            // 1. Session 0 Windows Service without RDS -> remoteWinFormsModes MUST be empty!
+            var session0Probe = new FakeEnvironmentProbe(
+                new SessionEnvironmentInfo(SessionId: 0, IsSession0: true, IsInteractiveUserSession: false, IsWindowsServer: false, IsRdsRemoteAppSupported: false));
+            var s0Caps = CapabilityProber.Probe(policyWinFormsEnabled, session0Probe);
+            Check(s0Caps.IsSession0 && !s0Caps.IsInteractiveUserSession, "Session 0 reported accurately");
+            Check(s0Caps.RemoteWinFormsModes.Count == 0, "Session 0 reports zero remoteWinFormsModes");
+            Check(s0Caps.HighestSsisBand == "17.0" && s0Caps.Supports64BitRuntime && s0Caps.Supports32BitRuntime, "SSIS bands and 64/32-bit runtime reported");
+            Check(s0Caps.InstalledOleDbProviders.Contains("MSOLEDBSQL19") && s0Caps.MsdtcAvailable, "OLE DB providers and MSDTC reported");
+
+            // 2. Interactive User-Session -> advertises embedded-stream!
+            var userSessionProbe = new FakeEnvironmentProbe(
+                new SessionEnvironmentInfo(SessionId: 2, IsSession0: false, IsInteractiveUserSession: true, IsWindowsServer: false, IsRdsRemoteAppSupported: false));
+            var userCaps = CapabilityProber.Probe(policyWinFormsEnabled, userSessionProbe);
+            Check(!userCaps.IsSession0 && userCaps.IsInteractiveUserSession, "Interactive user session reported accurately");
+            Check(userCaps.RemoteWinFormsModes.SequenceEqual(["embedded-stream"]), "Interactive user session advertises embedded-stream");
+
+            // 3. Windows Server with verified RDS RemoteApp -> advertises rdp-remoteapp even from Session 0!
+            var rdsProbe = new FakeEnvironmentProbe(
+                new SessionEnvironmentInfo(SessionId: 0, IsSession0: true, IsInteractiveUserSession: false, IsWindowsServer: true, IsRdsRemoteAppSupported: true));
+            var rdsCaps = CapabilityProber.Probe(policyWinFormsEnabled, rdsProbe);
+            Check(rdsCaps.RdsRemoteAppSupported && rdsCaps.RemoteWinFormsModes.SequenceEqual(["rdp-remoteapp"]), "Verified RDS RemoteApp server advertises rdp-remoteapp");
+
+            // 4. Policy allowRemoteWinForms=false suppresses all remoteWinFormsModes even in interactive user session!
+            var policyWinFormsDisabled = new RemotePolicyConfig { DataDirectory = temp, AllowRemoteWinForms = false }.Validate();
+            var disabledCaps = CapabilityProber.Probe(policyWinFormsDisabled, userSessionProbe);
+            Check(disabledCaps.RemoteWinFormsModes.Count == 0, "allowRemoteWinForms=false suppresses remoteWinFormsModes");
+        }
+        finally
+        {
+            CleanupDir(temp);
+        }
+        return Task.CompletedTask;
+    }
+
+    private static Task CheckServiceInstallerAsync()
+    {
+        // Hard-refuse SYSTEM accounts!
+        foreach (var bad in new[] { "", "LocalSystem", @"NT AUTHORITY\SYSTEM", "SYSTEM", @".\LocalSystem", @"NT AUTHORITY\LocalSystem" })
+        {
+            CheckThrows<Exception>(
+                () => ServiceInstaller.BuildInstallWindowsServiceCommand(@"C:\Varia\Varia.SsisRemoteHost.exe", null, bad),
+                $"ServiceInstaller refuses forbidden account '{bad}'");
+        }
+
+        // Valid service account produces clean sc.exe ArgumentList.
+        var svcCmd = ServiceInstaller.BuildInstallWindowsServiceCommand(
+            @"C:\Varia\Varia.SsisRemoteHost.exe",
+            @"C:\Varia\remote-host.policy.json",
+            @"CORP\svc-ssis$");
+        Check(svcCmd.FileName == "sc.exe", "Service install uses sc.exe");
+        Check(svcCmd.Arguments.Contains("start= demand"), "Service install uses opt-in demand start");
+        Check(svcCmd.Arguments.Contains(@"obj= CORP\svc-ssis$"), "Service install sets explicit non-SYSTEM account");
+
+        var userCmd = ServiceInstaller.BuildInstallUserSessionCommand(@"C:\Varia\Varia.SsisRemoteHost.exe", null);
+        Check(userCmd.FileName == "schtasks.exe" && userCmd.Arguments.Contains("LIMITED"), "User-Session install uses schtasks /RL LIMITED (zero admin)");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task CheckAuditLoggerAsync()
+    {
+        var temp = CreateTempDir("audit");
+        try
+        {
+            var auditFile = Path.Combine(temp, "audit.jsonl");
+            using (var logger = new RemoteAuditLogger(auditFile))
+            {
+                logger.Record(
+                    "policy.denied",
+                    "denied",
+                    clientThumbprint: new string('f', 64),
+                    remoteIp: "127.0.0.1",
+                    method: "ssisHost.connection.test",
+                    reason: "Failed Data Source=prod-sql;User ID=etl;Password=TopSecret123!;AccessToken=BearerXYZ");
+                logger.Record(
+                    "pairing.failed",
+                    "denied",
+                    remoteIp: "127.0.0.1",
+                    reason: "Rejected uri=varia-pair://host:47921?fp=abc&token=SecretPairingTok999");
+            }
+
+            var lines = File.ReadAllLines(auditFile);
+            Check(lines.Length == 2, "Audit file wrote 2 JSONL lines");
+            var combined = string.Join('\n', lines);
+            Check(!combined.Contains("TopSecret123!", StringComparison.Ordinal), "Audit log scrubbed Password");
+            Check(!combined.Contains("BearerXYZ", StringComparison.Ordinal), "Audit log scrubbed AccessToken");
+            Check(!combined.Contains("SecretPairingTok999", StringComparison.Ordinal), "Audit log scrubbed pairing token");
+            Check(!combined.Contains("prod-sql", StringComparison.Ordinal), "Audit log scrubbed connection string");
+            Check(lines[0].Contains("[REDACTED_CONNECTION_STRING]", StringComparison.Ordinal), "Audit log redacted connection string");
+            Check(lines[1].Contains("[REDACTED]", StringComparison.Ordinal), "Audit log redacted pairing token");
+            using var doc = JsonDocument.Parse(lines[0]);
+            Check(doc.RootElement.GetProperty("eventType").GetString() == "policy.denied", "Audit JSONL parses cleanly");
+        }
+        finally
+        {
+            CleanupDir(temp);
+        }
+        return Task.CompletedTask;
+    }
+
+    private static async Task CheckCliEntrypointAsync()
+    {
+        var temp = CreateTempDir("cli");
+        try
+        {
+            var policyPath = Path.Combine(temp, "policy.json");
+            File.WriteAllText(policyPath, JsonSerializer.Serialize(new RemotePolicyConfig
+            {
+                BindAddress = "127.0.0.1",
+                Port = 47921,
+                DataDirectory = temp
+            }));
+
+            // 1. --pair outputs JSON with pairingUri + serverFingerprintSha256.
+            var pairOut = new StringWriter();
+            var pairErr = new StringWriter();
+            var pairRc = await Varia.SsisRemoteHost.Program.RunCliAsync(["--pair", "--policy", policyPath], pairOut, pairErr);
+            Check(pairRc == 0, $"--pair succeeded (rc={pairRc}, err={pairErr})");
+            using var pairDoc = JsonDocument.Parse(pairOut.ToString());
+            Check(pairDoc.RootElement.GetProperty("pairingUri").GetString()!.StartsWith("varia-pair://", StringComparison.Ordinal), "--pair printed varia-pair:// URI");
+
+            // 2. --status reports armed pairing and fingerprint.
+            var statusOut = new StringWriter();
+            var statusRc = await Varia.SsisRemoteHost.Program.RunCliAsync(["--status", "--policy", policyPath], statusOut, new StringWriter());
+            Check(statusRc == 0, "--status succeeded");
+            using var statusDoc = JsonDocument.Parse(statusOut.ToString());
+            Check(statusDoc.RootElement.GetProperty("pairingArmed").GetBoolean(), "--status reports pairingArmed=true");
+
+            // 3. --revoke-client persists revocation.
+            var revokeOut = new StringWriter();
+            var revokeRc = await Varia.SsisRemoteHost.Program.RunCliAsync(["--revoke-client", new string('c', 64), "--policy", policyPath], revokeOut, new StringWriter());
+            Check(revokeRc == 0 && revokeOut.ToString().Contains("Revoked client", StringComparison.Ordinal), "--revoke-client succeeded");
+
+            // 4. --serve refuses NT AUTHORITY\SYSTEM with exit code 3.
+            var serveErr = new StringWriter();
+            var serveRc = await Varia.SsisRemoteHost.Program.RunCliAsync(
+                ["--serve", "--policy", policyPath],
+                new StringWriter(),
+                serveErr,
+                isLocalSystemProbe: () => true);
+            Check(serveRc == 3 && serveErr.ToString().Contains("SYSTEM", StringComparison.Ordinal), "--serve refused NT AUTHORITY\\SYSTEM");
+
+            // 5. --install-service invokes installer runner and refuses SYSTEM.
+            ProcessCommandSpec? capturedSpec = null;
+            var instRc = await Varia.SsisRemoteHost.Program.RunCliAsync(
+                ["--install-service", "--policy", policyPath, "--account", @"CORP\svc-ssis$"],
+                new StringWriter(),
+                new StringWriter(),
+                installerRunner: spec => { capturedSpec = spec; return new ServiceInstallOutcome(true, 0, "ok", ""); });
+            Check(instRc == 0 && capturedSpec?.FileName == "sc.exe", "--install-service dispatched sc.exe cleanly");
+        }
+        finally
+        {
+            CleanupDir(temp);
+        }
+    }
+
+    private static Task CheckWindowsJobObjectTeardownAsync()
+    {
+        if (!OperatingSystem.IsWindows()) return Task.CompletedTask;
+
+        using var proc = Process.Start(new ProcessStartInfo
+        {
+            FileName = "cmd.exe",
+            Arguments = "/c ping -n 30 127.0.0.1 >nul",
+            UseShellExecute = false,
+            CreateNoWindow = true
+        })!;
+
+        using (var job = new SessionJobObject())
+        {
+            job.AssignProcess(proc);
+            Check(!proc.HasExited, "Child process alive while Job Object is open");
+        }
+
+        var exited = proc.WaitForExit(5000);
+        Check(exited, "Disposing SessionJobObject immediately killed child process (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)");
+        return Task.CompletedTask;
+    }
+
+    private static HttpClient CreateHttp2Client(string expectedServerFp, X509Certificate2? clientCert) =>
+        CreateHttp2Client(expectedServerFp, clientCert, out _);
+
+    private static HttpClient CreateHttp2Client(
+        string expectedServerFp,
+        X509Certificate2? clientCert,
+        out Func<SslProtocols> getNegotiatedProtocol)
+    {
+        var protocol = SslProtocols.None;
+        getNegotiatedProtocol = () => protocol;
+
+        var handler = new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            SslOptions = new SslClientAuthenticationOptions
+            {
+                EnabledSslProtocols = SslProtocols.Tls13,
+                ApplicationProtocols = [SslApplicationProtocol.Http2],
+                RemoteCertificateValidationCallback = (sender, cert, _, _) =>
+                {
+                    if (sender is SslStream ssl)
+                        protocol = ssl.SslProtocol;
+                    if (cert is null) return false;
+                    using var c2 = X509CertificateLoader.LoadCertificate(cert.GetRawCertData());
+                    return string.Equals(PairingService.GetSha256Thumbprint(c2), expectedServerFp, StringComparison.OrdinalIgnoreCase);
+                }
+            }
+        };
+
+        if (clientCert is not null)
+        {
+            handler.SslOptions.ClientCertificates = new X509CertificateCollection { clientCert };
+        }
+
+        return new HttpClient(handler)
+        {
+            DefaultRequestVersion = HttpVersion.Version20,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact
+        };
+    }
+
+    private sealed class FakeTimeProvider : TimeProvider
+    {
+        private DateTimeOffset current;
+        public FakeTimeProvider(DateTimeOffset start) => current = start;
+        public override DateTimeOffset GetUtcNow() => current;
+        public void Advance(TimeSpan delta) => current = current.Add(delta);
+    }
+
+    private sealed class FakeEnvironmentProbe(SessionEnvironmentInfo session) : IHostEnvironmentProbe
+    {
+        public IReadOnlyList<SsisBandCapability> ProbeSsisBands() =>
+        [
+            new("16.0", "SQL Server 2022", true, @"C:\Program Files\Microsoft SQL Server\160\DTS"),
+            new("17.0", "SQL Server 2025", true, @"C:\Program Files\Microsoft SQL Server\170\DTS")
+        ];
+        public bool Probe32BitRuntimeAvailable() => true;
+        public IReadOnlyList<string> ProbeOleDbProviders() => ["MSOLEDBSQL19", "Microsoft.ACE.OLEDB.16.0"];
+        public IReadOnlyList<string> ProbeInstalledExtensions(IReadOnlyList<SsisBandCapability> bands) => ["Tasks/SampleCustomTask"];
+        public bool ProbeMsdtcAvailable() => true;
+        public SessionEnvironmentInfo ProbeSessionEnvironment() => session;
+    }
+
+    private sealed class EchoSessionBackendFactory : ISessionBackendFactory
+    {
+        public ISessionBackend CreateSessionBackend(ValidatedRemotePolicy policy, string? targetBand) => new EchoBackend();
+    }
+
+    private sealed class ScriptedBackendFactory : ISessionBackendFactory
+    {
+        public int ForwardedRequestCount;
+        public TaskCompletionSource ExecRunEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource? HoldNextExecRun { get; set; }
+
+        public ISessionBackend CreateSessionBackend(ValidatedRemotePolicy policy, string? targetBand) => new ScriptedBackend(this);
+
+        private sealed class ScriptedBackend : ISessionBackend
+        {
+            private readonly Pipe inPipe = new();
+            private readonly Pipe outPipe = new();
+            private readonly CancellationTokenSource cts = new();
+            private readonly Task pump;
+
+            public ScriptedBackend(ScriptedBackendFactory owner)
+            {
+                pump = Task.Run(async () =>
+                {
+                    var reader = inPipe.Reader.AsStream();
+                    var writer = outPipe.Writer.AsStream();
+                    try
+                    {
+                        while (!cts.IsCancellationRequested)
+                        {
+                            var frame = await RemoteProtocolV2.ReadFrameAsync(reader, RemoteFrameDirection.ToHost, RemoteProtocolV2.MaxRequestBodyBytes, cts.Token);
+                            if (!frame.HasValue) break;
+                            var f = frame.Value;
+                            if (f.Header.Kind == RemoteFrameKind.Ping)
+                            {
+                                var pong = RemoteProtocolV2.EncodeFrame(RemoteFrameKind.Pong, 0, f.Header.Arg, []);
+                                await writer.WriteAsync(pong, cts.Token);
+                                await writer.FlushAsync(cts.Token);
+                            }
+                            else if (f.Header.Kind == RemoteFrameKind.Request)
+                            {
+                                Interlocked.Increment(ref owner.ForwardedRequestCount);
+                                var map = RemoteProtocolV2.TryDecodeControlMap(f.Body);
+                                var method = map?["method"] as string;
+                                if (method is "ssisHost.exec.run" or "exec.run")
+                                {
+                                    owner.ExecRunEntered.TrySetResult();
+                                    if (owner.HoldNextExecRun is not null)
+                                        await owner.HoldNextExecRun.Task.WaitAsync(cts.Token);
+                                }
+                                var okBody = RemoteProtocolV2.EncodeMap(new Dictionary<string, object?>
+                                {
+                                    ["result"] = new Dictionary<string, object?> { ["ok"] = true }
+                                });
+                                var resp = RemoteProtocolV2.EncodeFrame(RemoteFrameKind.Response, f.Header.Id, 0, okBody);
+                                await writer.WriteAsync(resp, cts.Token);
+                                await writer.FlushAsync(cts.Token);
+                            }
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        await outPipe.Writer.CompleteAsync();
+                    }
+                });
+            }
+
+            public Stream Input => inPipe.Writer.AsStream();
+            public Stream Output => outPipe.Reader.AsStream();
+            public int? ProcessId => null;
+
+            public async ValueTask DisposeAsync()
+            {
+                cts.Cancel();
+                await inPipe.Writer.CompleteAsync();
+                try { await pump; } catch { }
+                cts.Dispose();
+            }
+        }
+    }
+
+    private sealed class EchoBackend : ISessionBackend
+    {
+        private readonly Pipe inPipe = new();
+        private readonly Pipe outPipe = new();
+        private readonly CancellationTokenSource cts = new();
+        private readonly Task pump;
+
+        public EchoBackend()
+        {
+            pump = Task.Run(async () =>
+            {
+                var reader = inPipe.Reader.AsStream();
+                var writer = outPipe.Writer.AsStream();
+                try
+                {
+                    while (!cts.IsCancellationRequested)
+                    {
+                        var frame = await RemoteProtocolV2.ReadFrameAsync(reader, RemoteFrameDirection.ToHost, RemoteProtocolV2.MaxRequestBodyBytes, cts.Token);
+                        if (!frame.HasValue) break;
+                        if (frame.Value.Header.Kind == RemoteFrameKind.Ping)
+                        {
+                            var pong = RemoteProtocolV2.EncodeFrame(RemoteFrameKind.Pong, 0, frame.Value.Header.Arg, []);
+                            await writer.WriteAsync(pong, cts.Token);
+                            await writer.FlushAsync(cts.Token);
+                        }
+                    }
+                }
+                catch { }
+                finally
+                {
+                    await outPipe.Writer.CompleteAsync();
+                }
+            });
+        }
+
+        public Stream Input => inPipe.Writer.AsStream();
+        public Stream Output => outPipe.Reader.AsStream();
+        public int? ProcessId => null;
+
+        public async ValueTask DisposeAsync()
+        {
+            cts.Cancel();
+            await inPipe.Writer.CompleteAsync();
+            try { await pump; } catch { }
+            cts.Dispose();
+        }
+    }
+
+    private sealed class DuplexPipeHttpContent : HttpContent
+    {
+        private readonly PipeReader reader;
+
+        public DuplexPipeHttpContent(PipeReader reader)
+        {
+            this.reader = reader;
+            Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/x-varia-protocol-v2");
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = -1;
+            return false;
+        }
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+        {
+            while (true)
+            {
+                var result = await reader.ReadAsync().ConfigureAwait(false);
+                var buffer = result.Buffer;
+                foreach (var segment in buffer)
+                    await stream.WriteAsync(segment).ConfigureAwait(false);
+                await stream.FlushAsync().ConfigureAwait(false);
+                reader.AdvanceTo(buffer.End);
+                if (result.IsCompleted) break;
+            }
+        }
+    }
+}
