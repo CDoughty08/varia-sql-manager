@@ -2,7 +2,7 @@ export { SsisHostConnection, ssisHostConnectionLimits, type SsisHostConnectionDe
 export { SsisHostError, ssisHostFailureMessage, ssisHostSentences } from './errors'
 export { runWillQuitShutdown, type WillQuitShutdownDeps } from './shutdown'
 export { ssisHostSpawnSpec, type SsisHostSpawnSpec } from './spawn-spec'
-export { SsisHostSupervisor, type SsisHostRequestOptions, type SsisHostSupervisorDeps } from './supervisor'
+export { SsisHostSupervisor, execRunResultSchema, type SsisHostRequestOptions, type SsisHostSupervisorDeps } from './supervisor'
 export {
   WinFormsModalCoordinator,
   type SsisHostWinFormsClient,

@@ -15,6 +15,7 @@ import {
   type SsisHostTargetBand
 } from '../../shared/ssis-host/methods'
 import { ssisExtensionIconDataUrlSchema } from '../../shared/ssis-studio/extensions'
+import { ssisExecutionLimits, ssisExecutionSpanSchema, ssisNodePerfStatSchema } from '../../shared/ssis-studio/execution'
 import { systemClock, type Clock } from '../backend/connection'
 import type { PowerMonitorLike, RestartPolicy } from '../backend/supervisor'
 import { SsisHostConnection, type SsisHostConnectionDeps, type SsisHostHello, type SsisHostLoss } from './connection'
@@ -136,7 +137,7 @@ const metadataRefreshResultSchema = z.object({
   code: z.string().max(64).optional()
 }).strict()
 
-const execRunResultSchema = z.object({
+export const execRunResultSchema = z.object({
   ok: z.boolean(),
   status: z.enum(['succeeded', 'failed', 'cancelled', 'unsupported']),
   elapsedMs: z.number().int().min(0),
@@ -147,7 +148,11 @@ const execRunResultSchema = z.object({
   droppedEvents: z.number().int().min(0),
   skippedExecutableIds: z.array(z.string().max(1024)).max(2048),
   message: z.string().max(4096),
-  code: z.string().max(64).optional()
+  code: z.string().max(64).optional(),
+  spans: z.array(ssisExecutionSpanSchema).max(ssisExecutionLimits.maxSpans).optional(),
+  nodeStats: z.array(ssisNodePerfStatSchema).max(ssisExecutionLimits.maxNodeStats).optional(),
+  spansTruncated: z.boolean().optional(),
+  totalSpanCount: z.number().int().min(0).optional()
 }).strict()
 
 const execResumeResultSchema = z.object({

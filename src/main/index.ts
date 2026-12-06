@@ -13,7 +13,7 @@ import { SsisRecentStore } from './ssis-recent'
 import { SsisWorkspaceRegistry } from './ssis-workspace-registry'
 import { SsisWorkspaceTrustStore } from './ssis-workspace-trust'
 import { SsisProjectVault } from './ssis-project-vault'
-import { GitDiffRunner, ScriptBuildRunner, SsisConnectionsService, SsisDiagnosticsService, SsisDiffService, SsisExecutionService, SsisExtensionsService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc } from './ssis-studio'
+import { GitDiffRunner, LocalCrossPlatformPreviewProvider, LocalWindowsExecutionProvider, ScriptBuildRunner, SsisConnectionsService, SsisDiagnosticsService, SsisDiffService, SsisExecutionRouter, SsisExecutionService, SsisExtensionsService, SsisPortabilityService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc } from './ssis-studio'
 import { ResultMemoryLimit } from './backend/result-memory'
 import { IndexMemoryLimit, stampIndexMemoryLimit } from './backend/index-memory'
 import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings } from './backend/index-store'
@@ -1277,6 +1277,18 @@ app.whenReady().then(async () => {
     gitRunner: gitDiffRunner,
     getWindow: () => mainWindow
   })
+  const ssisExecutionRouter = new SsisExecutionRouter({
+    onTargetsChanged: snapshot => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-execution-targets-changed', snapshot)
+    }
+  })
+  ssisExecutionRouter.register(new LocalWindowsExecutionProvider(ssisHost))
+  ssisExecutionRouter.register(new LocalCrossPlatformPreviewProvider())
+  const ssisPortability = new SsisPortabilityService({
+    session: ssisStudioSession,
+    router: ssisExecutionRouter,
+    scriptLang
+  })
   registerSsisStudioIpc({
     ipcMain,
     trusted,
@@ -1288,6 +1300,7 @@ app.whenReady().then(async () => {
     extensions: ssisExtensions,
     diagnostics: ssisDiagnostics,
     diff: ssisDiff,
+    portability: ssisPortability,
     trust: ssisTrust,
     buildRunner: ssisScriptBuildRunner,
     bundledSdkDir: ssisBundledSdkDir,

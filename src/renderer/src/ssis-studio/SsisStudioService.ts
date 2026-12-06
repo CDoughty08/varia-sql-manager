@@ -178,6 +178,14 @@ import {
   buildSsisDbPerfSnapshot,
   ssisPerfLimits
 } from '../../../shared/ssis-studio/perf'
+import type {
+  SsisExecutionTargetsSnapshot,
+  SsisPortabilityReport,
+  SsisTierBMigrationApplyInput,
+  SsisTierBMigrationApplyResult,
+  SsisTierBMigrationPreview,
+  SsisTierBMigrationPreviewInput
+} from '../../../shared/ssis-studio/portability'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore, WorkbenchEvent } from '../core/types'
 import type { SsisDirtyCloseGuard, SsisDirtyDocument } from '../services/files'
@@ -241,6 +249,13 @@ export interface SsisPackageDiagnosticsState {
   readonly validateRanAt?: string
 }
 
+export interface SsisPackagePortabilityState {
+  readonly packageId: string
+  readonly report: SsisPortabilityReport | null
+  readonly loading: boolean
+  readonly error?: string
+}
+
 export interface SsisStudioSnapshot {
   readonly workspace: SsisWorkspaceSnapshot
   readonly recent: readonly SsisRecentView[]
@@ -278,6 +293,8 @@ export interface SsisStudioSnapshot {
   readonly attachedViewersByPackage: Readonly<Record<string, readonly SsisDataViewerAttachSpec[]>>
   readonly liveViewersByPackage: Readonly<Record<string, Readonly<Record<string, SsisLiveDataViewerState>>>>
   readonly diagnosticsByPackage: Readonly<Record<string, SsisPackageDiagnosticsState>>
+  readonly executionTargets: SsisExecutionTargetsSnapshot | null
+  readonly portabilityByPackage: Readonly<Record<string, SsisPackagePortabilityState>>
   readonly deployModalOpen: boolean
   readonly deployModalProjectId: string | null
   readonly importModalOpen: boolean
@@ -466,6 +483,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   private openingScriptKey: string | null = null
   private readonly lintGenByPackage = new Map<string, number>()
   private readonly validateGenByPackage = new Map<string, number>()
+  private readonly portabilityGenByPackage = new Map<string, number>()
   private readonly packageNodeMetaByPackage = new Map<string, ReadonlyMap<string, LiveNodeMeta>>()
   private readonly livePerfRunsByPackage = new Map<string, LivePerfRunTracker>()
   private readonly unsubscribers: (() => void)[] = []
@@ -534,6 +552,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       attachedViewersByPackage: {},
       liveViewersByPackage: {},
       diagnosticsByPackage: {},
+      executionTargets: null,
+      portabilityByPackage: {},
       deployModalOpen: false,
       deployModalProjectId: null,
       importModalOpen: false,
@@ -587,7 +607,14 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
           this.applyExecutionEvent(event)
         }))
       }
+      if (ssis.onExecutionTargetsChanged) {
+        this.unsubscribers.push(ssis.onExecutionTargetsChanged(executionTargets => {
+          if (this.disposed) return
+          this.patch({ executionTargets })
+        }))
+      }
       void this.hydrate()
+      void this.refreshExecutionTargets()
     }
   }
 
@@ -708,6 +735,27 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         if (diagnosticsChanged) nextDiagnostics = prunedDiag
       }
     }
+    let nextPortability = current.portabilityByPackage
+    let portabilityChanged = false
+    if (workspaceCleared) {
+      this.portabilityGenByPackage.clear()
+      if (Object.keys(current.portabilityByPackage).length > 0) {
+        nextPortability = {}
+        portabilityChanged = true
+      }
+    } else {
+      for (const pkgId of [...this.portabilityGenByPackage.keys()]) {
+        if (!validPackageIds.has(pkgId)) this.portabilityGenByPackage.delete(pkgId)
+      }
+      if (Object.keys(current.portabilityByPackage).length > 0) {
+        const prunedPort: Record<string, SsisPackagePortabilityState> = {}
+        for (const [pkgId, entry] of Object.entries(current.portabilityByPackage)) {
+          if (validPackageIds.has(pkgId)) prunedPort[pkgId] = entry
+          else portabilityChanged = true
+        }
+        if (portabilityChanged) nextPortability = prunedPort
+      }
+    }
     let nextPerf = current.perfByPackage
     let perfChanged = false
     let nextHeatMap = current.heatMapEnabledByPackage
@@ -761,6 +809,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       ...(nextAttachedViewers !== current.attachedViewersByPackage ? { attachedViewersByPackage: nextAttachedViewers } : {}),
       ...(nextLiveViewers !== current.liveViewersByPackage ? { liveViewersByPackage: nextLiveViewers } : {}),
       ...(diagnosticsChanged ? { diagnosticsByPackage: nextDiagnostics } : {}),
+      ...(portabilityChanged ? { portabilityByPackage: nextPortability } : {}),
       ...(workspaceCleared ? {
         activeTab: 'overview',
         connectionsByProject: {},
@@ -3085,6 +3134,105 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       perfByPackage: nextPerf,
       heatMapEnabledByPackage: nextHeat
     })
+  }
+
+  async refreshExecutionTargets(forceRefresh = false): Promise<SsisExecutionTargetsSnapshot | null> {
+    const fn = this.api.ssisStudio?.listExecutionTargets
+    if (!fn || this.disposed) return null
+    try {
+      const res = await fn({ forceRefresh })
+      if (this.disposed || !res.ok) return null
+      this.patch({ executionTargets: res.value })
+      return res.value
+    } catch {
+      return null
+    }
+  }
+
+  async selectExecutionTarget(targetId: string): Promise<SsisExecutionTargetsSnapshot | null> {
+    const fn = this.api.ssisStudio?.selectExecutionTarget
+    if (!fn || this.disposed) return null
+    const snapshot = unwrap(await fn({ targetId }))
+    if (this.disposed) return snapshot
+    this.patch({ executionTargets: snapshot })
+    return snapshot
+  }
+
+  async analyzePortability(packageId: string, targetId?: string): Promise<SsisPortabilityReport | null> {
+    const fn = this.api.ssisStudio?.analyzePortability
+    if (!fn || this.disposed) return null
+    const gen = (this.portabilityGenByPackage.get(packageId) ?? 0) + 1
+    this.portabilityGenByPackage.set(packageId, gen)
+    const cur = this.getSnapshot()
+    const prev = cur.portabilityByPackage[packageId]
+    this.patch({
+      portabilityByPackage: {
+        ...cur.portabilityByPackage,
+        [packageId]: {
+          packageId,
+          report: prev?.report ?? null,
+          loading: true
+        }
+      }
+    })
+    try {
+      const res = await fn({ packageId, ...(targetId ? { targetId } : {}) })
+      if (this.disposed || this.portabilityGenByPackage.get(packageId) !== gen) return null
+      if (!res.ok) {
+        const latest = this.getSnapshot()
+        this.patch({
+          portabilityByPackage: {
+            ...latest.portabilityByPackage,
+            [packageId]: {
+              packageId,
+              report: latest.portabilityByPackage[packageId]?.report ?? null,
+              loading: false,
+              error: res.error
+            }
+          }
+        })
+        return null
+      }
+      const latest = this.getSnapshot()
+      this.patch({
+        portabilityByPackage: {
+          ...latest.portabilityByPackage,
+          [packageId]: {
+            packageId,
+            report: res.value,
+            loading: false
+          }
+        }
+      })
+      return res.value
+    } catch (error) {
+      if (this.disposed || this.portabilityGenByPackage.get(packageId) !== gen) return null
+      const latest = this.getSnapshot()
+      this.patch({
+        portabilityByPackage: {
+          ...latest.portabilityByPackage,
+          [packageId]: {
+            packageId,
+            report: latest.portabilityByPackage[packageId]?.report ?? null,
+            loading: false,
+            error: error instanceof Error ? error.message : 'Could not analyze package portability.'
+          }
+        }
+      })
+      return null
+    }
+  }
+
+  async previewTierBMigration(input: SsisTierBMigrationPreviewInput): Promise<SsisTierBMigrationPreview> {
+    const fn = this.api.ssisStudio?.previewTierBMigration
+    if (!fn) throw new Error('Tier A -> Tier B migration preview bridge is unavailable.')
+    return unwrap(await fn(input))
+  }
+
+  async applyTierBMigration(input: SsisTierBMigrationApplyInput): Promise<SsisTierBMigrationApplyResult> {
+    const fn = this.api.ssisStudio?.applyTierBMigration
+    if (!fn) throw new Error('Tier A -> Tier B migration apply bridge is unavailable.')
+    return unwrap(await fn(input))
   }
 
   private async refreshSideLists(): Promise<void> {

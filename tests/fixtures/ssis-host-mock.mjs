@@ -308,7 +308,69 @@ function handleRequest(id, envelope) {
             warningCount: 0,
             droppedEvents: 0,
             skippedExecutableIds: skipped,
-            message: 'Local SSIS execution succeeded.'
+            message: 'Local SSIS execution succeeded.',
+            ...(mode === 'exec-with-perf' ? {
+              spans: [
+                {
+                  spanId: `span-${runId}-1`,
+                  nodeId: leafTasks[0]?.dtsId ?? first,
+                  executableId: leafTasks[0]?.dtsId ?? first,
+                  executableName: first,
+                  executablePath: `Package\\${first}`,
+                  kind: 'ExecuteSql',
+                  status: 'succeeded',
+                  startedAtMs: 0,
+                  endedAtMs: 84,
+                  durationMs: 84,
+                  iterationIndex: 1
+                },
+                {
+                  spanId: `span-${runId}-2`,
+                  nodeId: leafTasks[1]?.dtsId ?? second,
+                  executableId: leafTasks[1]?.dtsId ?? second,
+                  executableName: second,
+                  executablePath: `Package\\${second}`,
+                  kind: 'DataFlow',
+                  status: 'succeeded',
+                  startedAtMs: 85,
+                  endedAtMs: 160,
+                  durationMs: 75,
+                  iterationIndex: 1,
+                  rowsProcessed: 142800,
+                  rowsPerSec: 1904000
+                }
+              ],
+              nodeStats: [
+                {
+                  nodeId: leafTasks[0]?.dtsId ?? first,
+                  executableId: leafTasks[0]?.dtsId ?? first,
+                  executableName: first,
+                  executablePath: `Package\\${first}`,
+                  kind: 'ExecuteSql',
+                  status: 'succeeded',
+                  minStartMs: 0,
+                  maxEndMs: 84,
+                  totalDurationMs: 84,
+                  executionCount: 1
+                },
+                {
+                  nodeId: leafTasks[1]?.dtsId ?? second,
+                  executableId: leafTasks[1]?.dtsId ?? second,
+                  executableName: second,
+                  executablePath: `Package\\${second}`,
+                  kind: 'DataFlow',
+                  status: 'succeeded',
+                  minStartMs: 85,
+                  maxEndMs: 160,
+                  totalDurationMs: 75,
+                  executionCount: 1,
+                  rowsProcessed: 142800,
+                  rowsPerSec: 1904000
+                }
+              ],
+              spansTruncated: false,
+              totalSpanCount: 2
+            } : {})
           })
         }, mode === 'exec-slow' ? 500 : 15)
       }
