@@ -8,6 +8,7 @@
 
 - **Choose how Varia reaches the internet:** Tools › Options › Environment › Network sets the proxy for BigQuery, BigQuery Storage Read, Microsoft Entra sign-in and update checks: Automatic (the system's settings, PAC scripts included, now also on Linux desktops), None, or a proxy server of your own (http, https, socks4 or socks5) with a bypass list, for all of them or each on its own. A proxy that asks who you are gets your Windows or Kerberos sign-in, or a user name and password you save under Proxy sign-in, kept protected by the operating system.
 - **Application icons and .sql / .sqlplan file associations:** Packaged builds now ship Varia's operating-system application icon on Windows, macOS, and Linux (including Linux main and popout windows) and register `.sql` and `.sqlplan` file associations.
+- **Linux `.deb` package with AppArmor sandbox profile:** Linux releases now include a Debian/Ubuntu `.deb` package alongside the AppImage, installing Varia's desktop entry, icon, `.sql`/`.sqlplan` MIME associations, and `/etc/apparmor.d/varia-sql-manager` (`userns`) so Chromium's sandbox works out of the box on stock Ubuntu 23.10+/24.04+ without a setuid-root helper.
 
 #### SSIS Studio
 
@@ -38,6 +39,7 @@
 #### Workbench
 
 - **Linux keyring and AppArmor guidance:** Keyring notices and docs now explain starting Varia with `--password-store=gnome-libsecret` or `--password-store=kwallet6` on Linux window managers that Chromium does not auto-detect, and the Linux sandbox refusal now points to AppArmor user-namespace install notes instead of a nonexistent setuid package.
+- **In-place Linux AppImage self-updates:** Updating a Linux AppImage now replaces the running AppImage file in place at `$APPIMAGE` (matching Windows Portable) instead of renaming it to the new version, keeping `.desktop` entries, dock favorites, symlinks, and AppImage launchers working across updates.
 
 #### Connections
 

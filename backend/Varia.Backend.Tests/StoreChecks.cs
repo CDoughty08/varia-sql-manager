@@ -1478,5 +1478,22 @@ internal static class StoreChecks
         check(closed.GetProperty("closed").GetInt32() == 1 && closed.GetProperty("usedBytes").GetInt64() == 0 && Code(8, "results.read", new { resultId = id, firstRow = 0, maxRows = 10 }, 65_536) == "RESULT_RELEASED",
             "results.close returns the memory, and later reads answer RESULT_RELEASED");
         check(Code(9, "results.close", new { resultIds = Array.Empty<uint>() }) == "INVALID_PARAMS", "results.close needs 1 to 1024 ids");
+
+        // Analysis scaling bench: option parsing, sort/diff measurements, and clean TOO_LARGE reporting without leaking budget.
+        var parsed = AnalysisScalingBench.ParseOptions(["--analysis-scaling-bench", "--rows", "100,200", "--budget-gib", "0.5", "--pack", "--only", "sort,diff"]);
+        check(parsed.RowCounts.SequenceEqual([100L, 200L]) && Math.Abs(parsed.BudgetGiB - 0.5) < 1e-9 && parsed.Pack && parsed.Only is ["sort", "diff"],
+            "AnalysisScalingBench parses --rows, --budget-gib, --pack and --only");
+        var scaleStore = new ResultStore(16L << 20, 16L << 20);
+        var scaleBudget = scaleStore.BeginQuery("scale-ok");
+        var sortOk = JsonSerializer.Serialize(AnalysisScalingBench.MeasureSort(scaleStore, scaleBudget, 200, "sort-decimal", 1, 16L << 20, AnalysisScalingBench.SortColumns(200)));
+        var diffOk = JsonSerializer.Serialize(AnalysisScalingBench.MeasureDiff(scaleStore, scaleBudget, 200, "diff-key", true, 16L << 20));
+        check(sortOk.Contains("\"outcome\":\"ok\"") && sortOk.Contains("\"vsDeadline120s\":") && diffOk.Contains("\"outcome\":\"ok\"") && scaleStore.UsedBytes == 0,
+            "AnalysisScalingBench measures sort and diff cleanly and releases its budget");
+        var tinyStore = new ResultStore(64L << 10, 64L << 10);
+        var tinyBudget = tinyStore.BeginQuery("scale-tiny");
+        var sortTooLarge = JsonSerializer.Serialize(AnalysisScalingBench.MeasureSort(tinyStore, tinyBudget, 10_000, "sort-decimal", 1, 64L << 10, AnalysisScalingBench.SortColumns(10_000)));
+        var diffTooLarge = JsonSerializer.Serialize(AnalysisScalingBench.MeasureDiff(tinyStore, tinyBudget, 10_000, "diff-key", true, 64L << 10));
+        check(sortTooLarge.Contains("\"outcome\":\"TOO_LARGE\"") && diffTooLarge.Contains("\"outcome\":\"TOO_LARGE\"") && tinyStore.UsedBytes == 0,
+            "AnalysisScalingBench reports working-memory TOO_LARGE refusals cleanly without leaking budget");
     }
 }

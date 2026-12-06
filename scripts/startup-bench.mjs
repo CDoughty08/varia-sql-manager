@@ -147,9 +147,12 @@ async function launch() {
   }
   if (marks.editor === undefined || marks.backend === undefined) throw new Error(`The workbench did not become ready: ${JSON.stringify(marks)} at ${page.url()}.`)
   await backendReady(page).waitFor({ timeout: 60000 })
-  // A mark the observer found already there when it attached was not timed.
+  // A mark the observer found already there when it attached was not timed individually; if both were already mounted,
+  // attached - created is a tight upper bound for readyMs so enforced runs never drop the metric as "not measured".
   const timed = at => at !== undefined && at > marks.attached + 1 ? at - created : undefined
-  return { editor: timed(marks.editor), backend: timed(marks.backend) }
+  const editor = timed(marks.editor), backend = timed(marks.backend)
+  const ready = Math.max(editor ?? 0, backend ?? 0) || Math.max(0, marks.attached - created)
+  return { editor, backend, ready }
 }
 
 async function close() {
@@ -176,7 +179,7 @@ try {
   const editor = column('editor'), backend = column('backend')
   if (editor.length === launches) record('startup.editorMs', median(editor), 'ms', spread(editor))
   if (backend.length === launches) record('startup.backendReadyMs', median(backend), 'ms', spread(backend))
-  const ready = runs.map(run => Math.max(run.editor ?? 0, run.backend ?? 0)).filter(value => value > 0)
+  const ready = runs.map(run => run.ready).filter(value => value > 0)
   if (ready.length === launches) record('startup.readyMs', median(ready), 'ms', spread(ready))
 
   // The last launch stays open for the memory figures.

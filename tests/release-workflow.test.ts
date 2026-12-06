@@ -8,6 +8,7 @@ import { scriptLangSpawnSpec } from '../src/main/ssis-lang-host/spawn-spec'
 import { ssisHostSpawnSpec } from '../src/main/ssis-host/spawn-spec'
 import { windowIconPath } from '../src/main/window-icon'
 import { appIconProblems, packagedIconProblems } from '../scripts/packaged-contents.mjs'
+import { debDesktopProblems, debListingProblems, debMaintainerScriptProblems, debMimeProblems } from '../scripts/deb-check.mjs'
 import { hasPassingCiResult, isAncestorCompareStatus, isPrerelease, parseCheckRuns, parseCompareStatus, verifyReleaseGate } from '../scripts/release-gate.mjs'
 
 // Pull request runs compete for GitHub's 20 concurrent jobs (5 macOS) across every open pull request, so the queue, not the
@@ -40,7 +41,7 @@ describe('Release builds', () => {
     expect(triggers(release)).toMatch(/\n {2}push:\n {4}branches: \[main\]\n {4}tags: \['v\*'\]\n {2}workflow_dispatch:/)
     // Everything electron-builder, the fuses and the packaged smoke tests read, and nothing every pull request touches:
     // the smoke selectors (scripts/fixtures/ui.mjs) and main's index changed in a third of recent pull requests.
-    for (const path of ['.github/workflows/release.yml', '.github/workflows/package.yml', 'electron-builder.yml', 'build/**', 'package-lock.json', 'backend/Directory.Build.props', 'backend/Directory.Packages.props', 'backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj', 'backend/Varia.Ssis.ScriptSdk/**', 'backend/Varia.Ssis.ScriptProxyShim/**', 'scripts/packaged-smoke.mjs', 'scripts/packaged-contents.mjs', 'scripts/package-prepare.mjs', 'scripts/build-ssis-sdk.mjs', 'scripts/build-ssis-host.mjs', 'scripts/portable-smoke.mjs', 'scripts/windows-installer-smoke.ps1', 'scripts/update-manifest.mjs', 'scripts/release-gate.mjs', 'src/shared/backend-tfm.ts', 'src/main/app-protocol.ts', 'src/main/backend/spawn-spec.ts', 'src/main/ssis-lang-host/spawn-spec.ts', 'src/main/ssis-host/spawn-spec.ts', 'src/main/update-install.ts', 'src/main/update-staging.ts', 'backend/Varia.Updater/**', 'backend/Varia.SsisHost/**', 'scripts/appimage-check.mjs']) expect(releasePaths).toContain(path)
+    for (const path of ['.github/workflows/release.yml', '.github/workflows/package.yml', 'electron-builder.yml', 'build/**', 'package-lock.json', 'backend/Directory.Build.props', 'backend/Directory.Packages.props', 'backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj', 'backend/Varia.Ssis.ScriptSdk/**', 'backend/Varia.Ssis.ScriptProxyShim/**', 'scripts/packaged-smoke.mjs', 'scripts/packaged-contents.mjs', 'scripts/package-prepare.mjs', 'scripts/build-ssis-sdk.mjs', 'scripts/build-ssis-host.mjs', 'scripts/portable-smoke.mjs', 'scripts/windows-installer-smoke.ps1', 'scripts/update-manifest.mjs', 'scripts/release-gate.mjs', 'src/shared/backend-tfm.ts', 'src/main/app-protocol.ts', 'src/main/backend/spawn-spec.ts', 'src/main/ssis-lang-host/spawn-spec.ts', 'src/main/ssis-host/spawn-spec.ts', 'src/main/update-install.ts', 'src/main/update-staging.ts', 'backend/Varia.Updater/**', 'backend/Varia.SsisHost/**', 'scripts/appimage-check.mjs', 'scripts/deb-check.mjs', 'scripts/macos-ui-smoke.mjs']) expect(releasePaths).toContain(path)
     expect(releasePaths).toContain('scripts/prepare-electron.mjs')
     expect(releasePaths).not.toContain('src/main/backend/sqltools-runtime.ts')
     expect(releasePaths).not.toContain('scripts/prepare-sqltools-service.mjs')
@@ -149,7 +150,7 @@ describe('Release builds', () => {
   it('keeps the packaged checks, caches NuGet, and skips only unused non-tag archive compression and macOS DMG/ZIP', () => {
     // Each packaged check runs on every packaging run: a condition on the ref or the event would quietly drop it before tags.
     const steps = pack.slice(pack.indexOf('\n    steps:\n')).split(/\n {6}- /).slice(1)
-    for (const marker of ['scripts/packaged-smoke.mjs', 'scripts/portable-smoke.mjs', 'windows-installer-smoke.ps1', 'Check release assets', 'Package application', 'scripts/package-prepare.mjs']) {
+    for (const marker of ['scripts/packaged-smoke.mjs', 'scripts/portable-smoke.mjs', 'scripts/deb-check.mjs', 'scripts/macos-ui-smoke.mjs', 'windows-installer-smoke.ps1', 'Check release assets', 'Package application', 'scripts/package-prepare.mjs']) {
       const step = steps.find(candidate => candidate.includes(marker))
       expect(step, marker).toBeDefined()
       expect(/\n {8}if: (.*)/.exec(step!)?.[1] ?? '', marker).not.toMatch(/github\.ref|github\.event_name/)
@@ -385,5 +386,66 @@ describe('Release builds', () => {
   it('registers .sql and .sqlplan file associations in electron-builder.yml', () => {
     const builder = readFileSync('electron-builder.yml', 'utf8')
     expect(builder).toMatch(/^fileAssociations:\n {2}- ext: sql\n {4}name: SQL Query\n {4}mimeType: application\/sql\n {4}role: Editor\n {2}- ext: sqlplan\n {4}name: SQL Server Execution Plan\n {4}mimeType: application\/xml\n {4}role: Viewer$/m)
+  })
+
+  it('packages and verifies the Linux .deb target alongside AppImage with a non-setuid AppArmor userns profile', () => {
+    const builder = readFileSync('electron-builder.yml', 'utf8')
+    expect(builder).toMatch(/^linux:\n {2}target: \[AppImage, deb\]$/m)
+    expect(builder).toMatch(/^deb:\n {2}packageName: varia-sql-manager\n {2}afterInstall: build\/linux-after-install\.sh\n {2}afterRemove: build\/linux-after-remove\.sh$/m)
+    const linuxMatrix = release.slice(release.indexOf('rid: linux-x64'), release.indexOf('- runner: macos'))
+    expect(linuxMatrix).toContain('target: --linux AppImage deb --x64')
+    expect(linuxMatrix).toMatch(/asset: \|\n {14}dist\/\*\.AppImage\n {14}dist\/\*\.deb\n/)
+    expect(pack).toContain('"dist/Varia-SQL-Manager-$version-linux-amd64.deb"')
+    expect(pack).toContain('node scripts/deb-check.mjs inspect')
+    expect(pack).toContain('test -f /etc/apparmor.d/varia-sql-manager')
+    expect(pack).toContain('test ! -u "/opt/Varia SQL Manager/chrome-sandbox"')
+    expect(pack).toContain('VARIA_PACKAGED_EXECUTABLE="/opt/Varia SQL Manager/varia-sql-manager"')
+    expect(pack).toContain('sudo dpkg -r varia-sql-manager')
+    expect(pack).toContain('test ! -e /etc/apparmor.d/varia-sql-manager')
+
+    // Maintainer scripts must keep LF line endings, expand cleanly with FpmTarget's macro set, and never setuid chrome-sandbox.
+    const rawPostinst = readFileSync('build/linux-after-install.sh', 'utf8')
+    const rawPostrm = readFileSync('build/linux-after-remove.sh', 'utf8')
+    expect(rawPostinst).not.toContain('\r')
+    expect(rawPostrm).not.toContain('\r')
+    const expand = (script: string) => script.replace(/\$\{([a-zA-Z]+)\}/g, (_match, key: string) => {
+      if (key === 'executable') return 'varia-sql-manager'
+      if (key === 'sanitizedProductName') return 'Varia SQL Manager'
+      throw new Error(`Unexpected FpmTarget macro: ${key}`)
+    })
+    const postinst = expand(rawPostinst), postrm = expand(rawPostrm)
+    expect(debMaintainerScriptProblems(postinst, postrm)).toEqual([])
+    expect(debMaintainerScriptProblems(postinst.replace('chmod 0755', 'chmod 4755'), postrm)).toEqual(expect.arrayContaining([expect.stringMatching(/setuid\/setgid/)]))
+
+    const sampleListing = [
+      '-rwxr-xr-x root/root 100 2026-12-05 00:00 ./opt/Varia SQL Manager/varia-sql-manager',
+      '-rwxr-xr-x root/root 100 2026-12-05 00:00 ./opt/Varia SQL Manager/chrome-sandbox',
+      '-rw-r--r-- root/root 100 2026-12-05 00:00 ./opt/Varia SQL Manager/resources/app.asar',
+      '-rwxr-xr-x root/root 100 2026-12-05 00:00 ./opt/Varia SQL Manager/resources/backend/Varia.Backend',
+      '-rwxr-xr-x root/root 100 2026-12-05 00:00 ./opt/Varia SQL Manager/resources/backend/Varia.Ssis.ScriptLangHost',
+      '-rw-r--r-- root/root 100 2026-12-05 00:00 ./opt/Varia SQL Manager/resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg',
+      '-rw-r--r-- root/root 100 2026-12-05 00:00 ./opt/Varia SQL Manager/resources/ssis-sdk/Varia.Ssis.ScriptProxyShim.dll',
+      '-rw-r--r-- root/root 100 2026-12-05 00:00 ./opt/Varia SQL Manager/resources/icons/256x256.png',
+      '-rw-r--r-- root/root 100 2026-12-05 00:00 ./usr/share/applications/varia-sql-manager.desktop',
+      '-rw-r--r-- root/root 100 2026-12-05 00:00 ./usr/share/mime/packages/varia-sql-manager.xml',
+      '-rw-r--r-- root/root 100 2026-12-05 00:00 ./usr/share/icons/hicolor/256x256/apps/varia-sql-manager.png'
+    ].join('\n')
+    expect(debListingProblems(sampleListing)).toEqual([])
+    expect(debListingProblems(sampleListing.replace('-rwxr-xr-x root/root 100 2026-12-05 00:00 ./opt/Varia SQL Manager/chrome-sandbox', '-rwsr-xr-x root/root 100 2026-12-05 00:00 ./opt/Varia SQL Manager/chrome-sandbox'))).toEqual([expect.stringMatching(/setuid/)])
+    expect(debDesktopProblems('[Desktop Entry]\nName=Varia SQL Manager\nExec="/opt/Varia SQL Manager/varia-sql-manager" %U\nIcon=varia-sql-manager\nMimeType=application/sql;application/xml;\n')).toEqual([])
+    expect(debDesktopProblems('[Desktop Entry]\nExec="/opt/Varia SQL Manager/varia-sql-manager" --no-sandbox %U\n')).toEqual(expect.arrayContaining([expect.stringMatching(/--no-sandbox/)]))
+    expect(debMimeProblems('<mime-info><mime-type type="application/sql"><glob pattern="*.sql"/></mime-type><mime-type type="application/xml"><glob pattern="*.sqlplan"/></mime-type></mime-info>')).toEqual([])
+  })
+
+  it('runs the compact macOS UI smoke check inside macOS packaging builds without adding a PR job', () => {
+    const steps = pack.slice(pack.indexOf('\n    steps:\n')).split(/\n {6}- /).slice(1)
+    const macUi = steps.find(candidate => candidate.includes('scripts/macos-ui-smoke.mjs'))
+    expect(macUi).toBeDefined()
+    expect(/\n {8}if: (.*)/.exec(macUi!)?.[1]).toBe("runner.os == 'macOS'")
+    const script = readFileSync('scripts/macos-ui-smoke.mjs', 'utf8')
+    expect(script).toContain('Menu.getApplicationMenu()')
+    expect(script).toContain("page.keyboard.press('Meta+n')")
+    expect(script).toContain("page.keyboard.press('Meta+Shift+p')")
+    expect(script).toContain('-- varia-fake: sets=W1*5')
   })
 })
