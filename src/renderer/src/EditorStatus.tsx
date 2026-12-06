@@ -9,7 +9,7 @@ import type { EditorStatusService } from './services/editor-status'
 import { useCommandEnabled, useKeybindingLabel } from './core/useCommand'
 import IntelliSensePopover from './languages/IntelliSensePopover'
 import { withKey } from './query-context'
-import { querySizeWarning } from './editor/size-warning'
+import { useQuerySizeWarning } from './QuerySizeWarning'
 
 export interface SqlStatusItem { readonly label: string; readonly detail: string }
 export interface SqlStatusChip {
@@ -78,6 +78,7 @@ export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab;
   const popoverId = useId()
   const active = tab ?? list.find(document => document.id === activeId)
   const canGoToLine = tab ? isTextDocument(tab) : canGoToLineGlobal
+  const sizeWarning = useQuerySizeWarning(active && isQueryDocument(active) ? active.id : undefined, status, caret?.documentLength)
 
   const closePopover = useCallback((restoreFocus = false) => {
     setPopoverOpen(false)
@@ -102,9 +103,6 @@ export default function EditorStatus({ tab, status }: { readonly tab?: QueryTab;
   const isCrossFile = active.multiMode === 'cross' && active.crossView === 'file'
   const isBigQuery = !!bigQueryLanguage || (!!bigQueryIssues && !isCrossFile)
   const sqlSetting = isBigQuery ? 'textEditor.googleSql.dryRunDiagnostics' : 'textEditor.sql.errorChecking'
-  const sizeWarning = isQueryDocument(active) && caret.documentLength !== undefined
-    ? querySizeWarning({ documentChars: caret.documentLength, selectionChars: caret.selection?.length, crossEngine: active.multiMode === 'cross' })
-    : undefined
   return <span className="editor-status">
     <span className="editor-status-group editor-status-caret">
       <button type="button" className="editor-status-position editor-status-action" disabled={!canGoToLine} title={withKey('Go to line', goToLineKey)} aria-label={`Line ${caret.line}, column ${caret.column}, character ${caret.character}`}

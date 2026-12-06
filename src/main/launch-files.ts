@@ -23,11 +23,17 @@ export interface DroppedPathPolicy {
 
 const dropRefusals = {
   notAbsolute: 'The path is not absolute.',
+  localPath: 'Only files on a local drive (without alternate data streams) can be opened by drag and drop. Use File > Open instead.',
   dotfile: 'Hidden files (names starting with ".") cannot be opened by drag and drop. Use File > Open instead.',
   extension: 'Only .sql, .sqlplan, .xml, .txt, .ddl, and .tsql files can be opened by drag and drop. Use File > Open instead.',
   protectedFolder: 'Files inside protected application or credential folders cannot be opened by drag and drop.',
   unverifiable: 'The dropped file could not be verified.'
 } as const
+
+/** On Windows, require a plain local drive path (`C:\...` or `C:/...`) without UNC, device/NT prefixes, drive-relative paths, or NTFS ADS. */
+function isValidWindowsLocalPath(value: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(value) && !value.slice(2).includes(':')
+}
 
 /** Protected roots whose files drag-and-drop always refuses: Varia's userData and standard credential folders. */
 export function droppedRefusedRoots(policy: DroppedPathPolicy): string[] {
@@ -45,7 +51,11 @@ export function droppedRefusedRoots(policy: DroppedPathPolicy): string[] {
   if (policy.home && pathApi.isAbsolute(policy.home)) {
     for (const folder of ['.ssh', '.aws', '.azure', '.gnupg']) add(pathApi.join(policy.home, folder))
     add(pathApi.join(policy.home, '.config', 'gcloud'))
-    if (platform === 'win32') add(pathApi.join(policy.env?.APPDATA || pathApi.join(policy.home, 'AppData', 'Roaming'), 'gcloud'))
+    if (platform === 'win32') {
+      const appData = policy.env?.APPDATA || pathApi.join(policy.home, 'AppData', 'Roaming')
+      add(pathApi.join(appData, 'gcloud'))
+      add(pathApi.join(appData, 'gnupg'))
+    }
   }
   add(policy.env?.CLOUDSDK_CONFIG)
   return roots
@@ -56,8 +66,15 @@ function isInsideRoot(candidate: string, root: string, platform: NodeJS.Platform
   const normalize = (value: string) => {
     const resolved = pathApi.resolve(value)
     const rootPrefix = pathApi.parse(resolved).root
-    const trimmed = resolved.length > rootPrefix.length ? resolved.replace(/[\\/]+$/, '') : resolved
-    return platform === 'win32' || platform === 'darwin' ? trimmed.toLowerCase() : trimmed
+    let body = resolved.slice(rootPrefix.length)
+    if (platform === 'win32') {
+      // Win32 strips trailing dots and spaces on path segments, so `.ssh.` and `.ssh ` alias `.ssh`.
+      body = body.split(/[\\/]+/).filter(Boolean).map(segment => segment.replace(/[. ]+$/, '')).join(pathApi.sep)
+    } else if (body.length > 0) {
+      body = body.replace(/\/+$/, '')
+    }
+    const rebuilt = body ? rootPrefix + body : rootPrefix
+    return platform === 'win32' || platform === 'darwin' ? rebuilt.toLowerCase() : rebuilt
   }
   const target = normalize(candidate), base = normalize(root)
   if (target === base) return true
@@ -73,15 +90,17 @@ function checkDroppedName(filePath: string, pathApi: typeof posix | typeof win32
 }
 
 /**
- * Validates a drag-and-dropped file path before main reads it: enforces the extension allowlist and dotfile refusal on
- * both the dropped name and its canonical realpath, and refuses canonical paths inside Varia's userData or standard
- * credential folders. Returns the verified canonical path, or throws a clean user-facing refusal without leaking targets.
+ * Validates a drag-and-dropped file path before main reads it: on Windows requires a local drive path (no UNC, device/NT
+ * prefixes, drive-relative paths, or NTFS ADS), enforces the extension allowlist and dotfile refusal on both the dropped
+ * name and its canonical realpath, and refuses canonical paths inside Varia's userData or standard credential folders.
+ * Returns the verified canonical path, or throws a clean user-facing refusal without leaking targets.
  */
 export async function validateDroppedPath(rawPath: string, policy: DroppedPathPolicy): Promise<string> {
   const platform = policy.platform ?? process.platform
   const pathApi = platform === 'win32' ? win32 : posix
   const resolveReal = policy.realpath ?? realpath
   if (!rawPath || rawPath.includes('\0') || !pathApi.isAbsolute(rawPath)) throw new Error(dropRefusals.notAbsolute)
+  if (platform === 'win32' && !isValidWindowsLocalPath(rawPath)) throw new Error(dropRefusals.localPath)
   checkDroppedName(rawPath, pathApi)
   const roots = droppedRefusedRoots(policy)
   if (roots.some(root => isInsideRoot(rawPath, root, platform))) throw new Error(dropRefusals.protectedFolder)
@@ -92,6 +111,8 @@ export async function validateDroppedPath(rawPath: string, policy: DroppedPathPo
     if (code === 'ENOENT' || code === 'EACCES' || code === 'EPERM' || code === 'ENOTDIR') throw error
     throw new Error(dropRefusals.unverifiable)
   }
+  if (!canonical || canonical.includes('\0') || !pathApi.isAbsolute(canonical)) throw new Error(dropRefusals.unverifiable)
+  if (platform === 'win32' && !isValidWindowsLocalPath(canonical)) throw new Error(dropRefusals.localPath)
   checkDroppedName(canonical, pathApi)
   const rootSpellings: string[] = [...roots]
   for (const root of roots) {

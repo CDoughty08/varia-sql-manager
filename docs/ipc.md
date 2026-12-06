@@ -2807,10 +2807,12 @@ and reports that block skipped.
   instance, macOS open-file, Recent Files and its own stored records, and the page uses opaque file ids. A drop is read
   in the preload's isolated world from trusted events only and sent on `varia:files-dropped` (not on `window.varia`);
   main accepts at most 32 absolute paths to regular files, restricts dropped files (not File › Open or command-line
-  arguments) to `.sql`, `.sqlplan`, `.xml`, `.txt`, `.ddl` and `.tsql` (case-insensitive), refuses dotfiles on both the
-  dropped name and its canonical `realpath`, and refuses canonical paths inside `userData` or standard credential
-  folders (`.ssh`, `.aws`, `.azure`, `.config/gcloud`, `.gnupg`, `CLOUDSDK_CONFIG`, `%APPDATA%\gcloud`), then reads
-  allowed files as Open does (5 MB). Main also reopens paths it stored
+  arguments) on Windows to local drive paths (refusing UNC shares, device/NT paths, drive-relative paths and NTFS
+  alternate data streams), restricts extensions to `.sql`, `.sqlplan`, `.xml`, `.txt`, `.ddl` and `.tsql`
+  (case-insensitive), refuses dotfiles on both the dropped name and its canonical `realpath`, and refuses canonical
+  paths inside `userData` or standard credential folders (`.ssh`, `.aws`, `.azure`, `.config/gcloud`, `.gnupg`,
+  `CLOUDSDK_CONFIG`, `%APPDATA%\gcloud`, `%APPDATA%\gnupg`), then reads allowed files as Open does (5 MB). Main also
+  reopens paths it stored
   in its profile (hot exit's session, an AutoRecover record's file, Recent Files). A packaged smoke run that keeps its
   debugging port (`VARIA_PACKAGED_SMOKE=1`) opens only paths its own dialogs returned in that run, refusing handed-in
   files (`launchFilesRefused`) and profile paths (`profilePathsRefused`): the session and AutoRecover stores hand out

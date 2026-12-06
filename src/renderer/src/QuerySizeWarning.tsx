@@ -2,46 +2,27 @@ import { useEffect, useState } from 'react'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import { documentUri } from './services/documents'
 import type { EditorStatusService } from './services/editor-status'
-import { querySizeWarning } from './editor/size-warning'
+import { measureQueryLengths, querySizeWarning, type QueryLengths, type QuerySizeWarningModel } from './editor/size-warning'
 import Icon from './Icon'
 
-// Serialized Cross-Engine split files add two `-- #Dialect: ...` header lines (~48 chars).
-const crossHeaderOverhead = 48
-
-interface LengthSnapshot {
-  readonly documentChars: number
-  readonly executeChars: number
-}
-
 /**
- * Non-intrusive inline warning strip inside a SQL query tab when the document or active selection exceeds the
- * 1,000,000-character execute limit or approaches/exceeds the 5,000,000-character save limit. Reads Monaco's O(1)
- * `getValueLength()` on animation frames so typing in large scripts stays fast.
+ * Shared reactive size-warning hook for both the query tab strip and the editor status bar, so Cross-Engine split
+ * mode (summing primary + secondary panes for the save cap and taking the max pane for the execute cap) always agrees.
  */
-export default function QuerySizeWarning({ tabId, status }: { readonly tabId: string; readonly status?: EditorStatusService }) {
+export function useQuerySizeWarning(tabId: string | undefined, status?: EditorStatusService, fallbackLength?: number): QuerySizeWarningModel | undefined {
   const { documents, editorStatus } = useWorkbench()
-  const multiMode = useServiceSelector(documents, snapshot => snapshot.documents.find(document => document.id === tabId)?.multiMode)
-  const crossView = useServiceSelector(documents, snapshot => snapshot.documents.find(document => document.id === tabId)?.crossView)
+  const multiMode = useServiceSelector(documents, snapshot => tabId ? snapshot.documents.find(document => document.id === tabId)?.multiMode : undefined)
+  const crossView = useServiceSelector(documents, snapshot => tabId ? snapshot.documents.find(document => document.id === tabId)?.crossView : undefined)
   const caret = useServiceSnapshot(status ?? editorStatus)
   const isCross = multiMode === 'cross'
   const isCrossSplit = isCross && crossView !== 'file'
 
-  const measure = (): LengthSnapshot => {
-    const primary = documents.getModel(tabId)
-    const primaryLen = primary && typeof primary.getValueLength === 'function' ? primary.getValueLength() : 0
-    if (!isCrossSplit) return { documentChars: primaryLen, executeChars: primaryLen }
-    const secondary = documents.getSecondaryModel(tabId)
-    const secondaryLen = secondary && typeof secondary.getValueLength === 'function' ? secondary.getValueLength() : 0
-    return {
-      documentChars: primaryLen + secondaryLen + (secondary ? crossHeaderOverhead : 0),
-      executeChars: Math.max(primaryLen, secondaryLen)
-    }
-  }
-
-  const [lengths, setLengths] = useState<LengthSnapshot>(measure)
+  const read = (): QueryLengths | undefined => tabId ? measureQueryLengths(documents, tabId, isCrossSplit, fallbackLength) : undefined
+  const [lengths, setLengths] = useState<QueryLengths | undefined>(read)
 
   useEffect(() => {
-    setLengths(measure())
+    setLengths(read())
+    if (!tabId || typeof documents.onDidChangeContent !== 'function') return
     let scheduled = false
     let frameId: number | undefined
     const subscription = documents.onDidChangeContent(tabId, () => {
@@ -50,8 +31,8 @@ export default function QuerySizeWarning({ tabId, status }: { readonly tabId: st
       const id = requestAnimationFrame(() => {
         scheduled = false
         frameId = undefined
-        const next = measure()
-        setLengths(current => current.documentChars === next.documentChars && current.executeChars === next.executeChars ? current : next)
+        const next = read()
+        setLengths(current => current?.documentChars === next?.documentChars && current?.executeChars === next?.executeChars ? current : next)
       })
       if (scheduled) frameId = id
     })
@@ -60,14 +41,27 @@ export default function QuerySizeWarning({ tabId, status }: { readonly tabId: st
       scheduled = false
       if (frameId !== undefined) cancelAnimationFrame(frameId)
     }
-  }, [documents, tabId, isCrossSplit])
+  }, [documents, tabId, isCrossSplit, fallbackLength])
 
+  if (!tabId || !lengths) return undefined
   const selectionChars = !isCross && caret?.selection?.uri === documentUri(tabId) ? caret.selection.length : undefined
-  const warning = querySizeWarning({ documentChars: lengths.documentChars, executeChars: lengths.executeChars, selectionChars, crossEngine: isCross })
+  return querySizeWarning({ documentChars: lengths.documentChars, executeChars: lengths.executeChars, selectionChars, crossEngine: isCross })
+}
+
+/**
+ * Non-intrusive inline warning strip inside a SQL query tab when the document or active selection exceeds the
+ * 1,000,000-character execute limit or approaches/exceeds the 5,000,000-character save limit. Screen readers receive
+ * only state-level announcements (`warning.announcement`) so typing does not spam per-keystroke character counts.
+ */
+export default function QuerySizeWarning({ tabId, status }: { readonly tabId: string; readonly status?: EditorStatusService }) {
+  const warning = useQuerySizeWarning(tabId, status)
   if (!warning) return null
 
-  return <div className="query-size-warning" role="status" aria-live="polite" data-tone={warning.tone} data-kind={warning.kind}>
-    <Icon name={warning.tone === 'error' ? 'error' : 'warning'} />
-    <span className="query-size-warning-text">{warning.message}</span>
-  </div>
+  return <>
+    <div className="query-size-warning" data-tone={warning.tone} data-kind={warning.kind}>
+      <Icon name={warning.tone === 'error' ? 'error' : 'warning'} />
+      <span className="query-size-warning-text">{warning.message}</span>
+    </div>
+    <span className="visually-hidden" role="status" aria-live="polite">{warning.announcement}</span>
+  </>
 }

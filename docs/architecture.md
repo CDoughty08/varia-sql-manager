@@ -30,7 +30,6 @@ only when a summary line stops being true.
   names, values, credentials or connection strings. Passwords never reach disk in clear: not `mssql-connections.json`, process arguments, the
   environment, logs, traces or previews.
   - **In-memory diagnostics.** Main keeps a bounded in-memory ring (`MainDiagnostics`, `src/main/diagnostics.ts`, 64 entries) of fixed-format `unhandledRejection` (sanitized error name/code/stack only, never messages), `render-process-gone` and unexpected backend-loss events; the renderer keeps a matching 64-entry ring of `onUnexpectedError` error names and sanitized stack frames (`src/renderer/src/core/errors.ts`, `src/shared/diagnostics.ts`). Nothing is written to disk, and **Help › Copy Diagnostics** copies a bounded plain-text summary (alongside backend status and stderr) through `varia:diagnostics-get` and `writeClipboardText`.
-- **Drag-and-drop boundary.** Preload reads dropped paths from trusted drop events (`varia:files-dropped`, never on `window.varia`), and main validates each dropped path (`validateDroppedPath`, `src/main/launch-files.ts`) before opening: only `.sql`, `.sqlplan`, `.xml`, `.txt`, `.ddl`, and `.tsql` (case-insensitive) are accepted, dotfiles are refused on both the dropped name and its canonical `realpath`, and canonical paths inside `userData` or standard credential folders (`.ssh`, `.aws`, `.azure`, `.config/gcloud`, `.gnupg`, `CLOUDSDK_CONFIG`, `%APPDATA%\gcloud`) are refused with a clean error naming only the rule. File › Open and command-line launch remain unrestricted.
   - A remembered password is only Electron `safeStorage` ciphertext (async API only, `src/main/secret-cipher.ts`) in
     `mssql-saved-passwords.json` (atomic, 0600, quarantined if unreadable), keyed by its history entry's id and bound to its
     server, login and TLS settings by a hash beside it and a check inside the ciphertext. Only main reads or decrypts it;
@@ -84,6 +83,14 @@ only when a summary line stops being true.
   - New Login's password lives only in `ObjectDialogService`'s secret slot (`setSecret`, never the snapshot), travels
     only in the sensitive `actions.execute`, reaches SQL only as one parameter in a constant batch, and is scrubbed from
     replies; Script writes `<password>`.
+- **Drag-and-drop boundary.** Preload reads dropped paths from trusted drop events (`varia:files-dropped`, never on
+  `window.varia`), and main validates each dropped path (`validateDroppedPath`, `src/main/launch-files.ts`) before
+  opening: on Windows only local drive paths without UNC, device/NT prefixes, drive-relative paths or NTFS alternate
+  data streams are accepted; only `.sql`, `.sqlplan`, `.xml`, `.txt`, `.ddl`, and `.tsql` (case-insensitive) are
+  accepted; dotfiles are refused on both the dropped name and its canonical `realpath`; and canonical paths inside
+  `userData` or standard credential folders (`.ssh`, `.aws`, `.azure`, `.config/gcloud`, `.gnupg`, `CLOUDSDK_CONFIG`,
+  `%APPDATA%\gcloud`, `%APPDATA%\gnupg`) are refused with a clean error naming only the rule. File › Open and
+  command-line launch remain unrestricted.
 - **Clipboard and permissions.** The page reads the clipboard only through the Paste role, which main runs only within
   1 s of a click, key press or tap in the focused window (`UserActivation`, `src/main/window-roles.ts`); main cannot tell
   which input chose Paste, so a page script can read it while the user types or clicks. The session's only granted permission is a sanitized clipboard write from the main window's

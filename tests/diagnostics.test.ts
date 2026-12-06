@@ -35,10 +35,15 @@ describe('in-memory diagnostics ring and sanitization', () => {
       code: 'BACKEND_LOST',
       stack: [
         `TypeError: Failed running "${secretSql}" on ${connStr} Bearer ${jwt}`,
+        '    at SELECT secret_ssn FROM dbo.Payroll WHERE id = 42',
+        '    at line 5 near dbo.Secret (prod-sql.corp)',
+        '    at SELECT a FROM dbo.Secret:1:2',
         '    at runQuery (C:\\Users\\AliceSecret\\Projects\\varia\\src\\renderer\\src\\services\\queries.ts:42:13)',
         '    at handlePasswordToken (file:///Users/BobPrivate/varia/out/renderer/assets/index-abc.js?token=secret123:10:5)',
         '    at Object.exec (/home/carol/work/custom-helper.js:99:1)',
-        '    at app://varia/assets/main.js#secret=abc:1:20'
+        '    at boot (/Users/alice/src/private-client/out/main/index.js:10:2)',
+        '    at async app://varia/assets/main.js#secret=abc:1:20',
+        '    at Array.forEach (<anonymous>)'
       ].join('\n')
     })
 
@@ -46,13 +51,15 @@ describe('in-memory diagnostics ring and sanitization', () => {
     expect(sanitized.name).toBe('TypeError')
     expect(sanitized.code).toBe('BACKEND_LOST')
     expect(sanitized.stack).toEqual([
-      'at runQuery (src/renderer/src/services/queries.ts:42:13)',
+      'at runQuery (src/services/queries.ts:42:13)',
       'at <redacted> (out/renderer/assets/index-abc.js:10:5)',
       'at Object.exec (custom-helper.js:99:1)',
-      'at assets/main.js:1:20'
+      'at boot (out/main/index.js:10:2)',
+      'at async assets/main.js:1:20',
+      'at Array.forEach (<anonymous>)'
     ])
     const serialized = JSON.stringify(sanitized)
-    for (const forbidden of ['SELECT', 'PayrollSecrets', '999999', 'prod-sql', 'SuperSecretPassword123', jwt, 'AliceSecret', 'BobPrivate', 'carol', 'secret123']) {
+    for (const forbidden of ['SELECT', 'PayrollSecrets', 'Payroll', 'Secret', '999999', 'prod-sql', 'SuperSecretPassword123', jwt, 'AliceSecret', 'BobPrivate', 'carol', 'secret123', 'private-client']) {
       expect(serialized).not.toContain(forbidden)
     }
 

@@ -424,6 +424,19 @@ describe('BackendSupervisor restarts', () => {
     expect(value.diagnostics()).toContain('Status: ready')
     expect(value.diagnostics()).toContain('  varia-backend: single crash diagnostic line')
   })
+  it('diagnostics() reports live runtime, OS, uptime, and stderr on a healthy session before any crash', async () => {
+    const { value, advance, last } = simulated()
+    await value.request('system.health', {})
+    last().stderr.write('varia-backend: healthy startup diagnostic\n')
+    await advance(2500)
+    const report = value.diagnostics()
+    expect(report).toContain('Status: ready')
+    expect(report).toContain('Last loss: none')
+    expect(report).toContain('Runtime: .NET fake')
+    expect(report).toContain('OS: fake OS')
+    expect(report).toContain('Uptime: 2.5 s')
+    expect(report).toContain('  varia-backend: healthy startup diagnostic')
+  })
 })
 
 describe('BackendSupervisor providers', () => {

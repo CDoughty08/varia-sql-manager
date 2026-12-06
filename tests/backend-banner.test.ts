@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import BackendBanner from '../src/renderer/src/BackendBanner'
-import QuerySizeWarning from '../src/renderer/src/QuerySizeWarning'
+import QuerySizeWarning, { useQuerySizeWarning } from '../src/renderer/src/QuerySizeWarning'
+import { measureQueryLengths } from '../src/renderer/src/editor/size-warning'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import { BackendStateService } from '../src/renderer/src/services/backend'
@@ -112,12 +113,21 @@ describe('QuerySizeWarning component', () => {
     await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(QuerySizeWarning, { tabId: 'tab-1' }) })) })
     expect(host.querySelector('.query-size-warning')).toBeNull()
 
-    // Exceed execute limit (1M chars).
+    // Exceed execute limit (1M chars): visible text carries the live count, while the aria-live status stays stable across keystrokes.
     docLength = 1_200_000
     await act(async () => { contentListeners.forEach(fn => fn()) })
     let banner = host.querySelector('.query-size-warning')
+    const liveStatus = () => host.querySelector('[role="status"][aria-live="polite"]')?.textContent
+    expect(banner?.getAttribute('role')).toBeNull()
     expect(banner?.getAttribute('data-tone')).toBe('warning')
-    expect(banner?.textContent).toContain('1,000,000-character execute limit')
+    expect(banner?.textContent).toContain('1,200,000 characters')
+    const announcementBefore = liveStatus()
+    expect(announcementBefore).toContain('1,000,000-character execute limit')
+    expect(announcementBefore).not.toContain('1,200,000')
+    docLength = 1_200_001
+    await act(async () => { contentListeners.forEach(fn => fn()) })
+    expect(host.querySelector('.query-size-warning')?.textContent).toContain('1,200,001 characters')
+    expect(liveStatus()).toBe(announcementBefore)
 
     // Non-empty selection exceeding 1M chars.
     selLength = 1_050_000
@@ -125,6 +135,7 @@ describe('QuerySizeWarning component', () => {
     banner = host.querySelector('.query-size-warning')
     expect(banner?.getAttribute('data-kind')).toBe('selection-execute-exceeded')
     expect(banner?.textContent).toContain('selected text')
+    expect(liveStatus()).not.toBe(announcementBefore)
 
     // Exceed 5M save cap.
     docLength = 5_000_001
@@ -137,5 +148,49 @@ describe('QuerySizeWarning component', () => {
     expect(banner?.getAttribute('data-tone')).toBe('error')
     expect(banner?.getAttribute('data-kind')).toBe('save-exceeded')
     expect(banner?.textContent).toContain('5,000,000-character save limit')
+    expect(liveStatus()).toContain('5,000,000-character save limit')
+    expect(liveStatus()).not.toContain('5,000,001')
+  })
+
+  it('agrees between QuerySizeWarning and useQuerySizeWarning (EditorStatus) in Cross-Engine split mode', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    let primaryLen = 100
+    let secondaryLen = 1_100_000
+    const contentListeners = new Set<() => void>()
+    const documents = {
+      getSnapshot: () => ({ documents: [{ id: 'cross-1', name: 'Cross.sql', dirty: true, savedVersionId: 1, database: 'master', multiMode: 'cross' as const, crossView: 'split' as const }], activeId: 'cross-1', busy: false }),
+      subscribe: () => () => {},
+      getModel: (id: string) => id === 'cross-1' ? { getValueLength: () => primaryLen } : undefined,
+      getSecondaryModel: (id: string) => id === 'cross-1' ? { getValueLength: () => secondaryLen } : undefined,
+      onDidChangeContent: (_id: string, fn: () => void) => { contentListeners.add(fn); return { dispose: () => { contentListeners.delete(fn) } } }
+    }
+    expect(measureQueryLengths(documents, 'cross-1', true)).toEqual({ documentChars: 1_100_148, executeChars: 1_100_000 })
+    const editorStatus = new EditorStatusService(cb => cb())
+    const raf = vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation(cb => { cb(0); return 1 })
+    const workbench = { documents, editorStatus } as unknown as Workbench
+    let statusHookLabel: string | undefined
+    function Harness() {
+      const warning = useQuerySizeWarning('cross-1', editorStatus, primaryLen)
+      statusHookLabel = warning?.label
+      return createElement(QuerySizeWarning, { tabId: 'cross-1', status: editorStatus })
+    }
+    const root = createRoot(host)
+    cleanups.push(() => {
+      act(() => { root.unmount() })
+      editorStatus.dispose(); raf.mockRestore(); host.remove()
+    })
+
+    await act(async () => { root.render(createElement(WorkbenchProvider, { workbench, children: createElement(Harness) })) })
+    // Unfocused secondary pane exceeds 1M -> both QuerySizeWarning and EditorStatus hook report execute-exceeded.
+    expect(host.querySelector('.query-size-warning')?.getAttribute('data-kind')).toBe('execute-exceeded')
+    expect(statusHookLabel).toBe('Exceeds execute limit')
+
+    // Combined panes exceed 5M save cap (3M + 2.5M) -> both report save-exceeded.
+    primaryLen = 3_000_000
+    secondaryLen = 2_500_000
+    await act(async () => { contentListeners.forEach(fn => fn()) })
+    expect(host.querySelector('.query-size-warning')?.getAttribute('data-kind')).toBe('save-exceeded')
+    expect(statusHookLabel).toBe('Exceeds 5 MB save limit')
   })
 })

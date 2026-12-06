@@ -86,19 +86,36 @@ export function sanitizeReasonToken(reason: unknown): string | undefined {
   return safeReasonPattern.test(trimmed) ? trimmed : undefined
 }
 
+const v8FunctionPattern = /^(?:(?:async|new)\s+)?[A-Za-z0-9_$<>.[\]]+(?:\s+\[as\s+[A-Za-z0-9_$<>.[\]]+\])?$/
+const v8LocationEndPattern = /^(.+)(:\d+(?::\d+)?)$/
+
+function isValidStackLocation(raw: string): boolean {
+  if (raw === '<anonymous>' || raw === 'native') return true
+  const match = v8LocationEndPattern.exec(raw)
+  if (!match) return false
+  const pathPart = match[1]
+  if (!pathPart) return false
+  if (/^(?:app:\/\/varia\/|https?:\/\/|file:\/\/\/|node:)/i.test(pathPart)) return !/\s/.test(pathPart)
+  if (/^(?:[A-Za-z]:[\\/]|\/)/.test(pathPart)) return true
+  // Bare relative module/filename with no whitespace (never multi-word prose/SQL).
+  return !/\s/.test(pathPart) && /[/.]/.test(pathPart)
+}
+
 /** Strips absolute OS paths, URL origins, query strings, and usernames from a stack location, keeping only app-relative or basename:line:col. */
 function sanitizeLocation(raw: string): string {
+  if (raw === '<anonymous>' || raw === 'native') return raw
   // Preserve trailing :line or :line:col before stripping query strings or fragments.
   const lineCol = /:\d+(?::\d+)?$/.exec(raw)?.[0] ?? ''
   const pathOnly = lineCol ? raw.slice(0, -lineCol.length) : raw
   let cleaned = pathOnly.replace(/[?#][^\s)]*/g, '')
+  if (/^node:/i.test(cleaned)) return cleaned + lineCol
   // Strip protocol origins (app://varia/, http://localhost:5173/, file:///).
   const fromAppOrigin = /^app:\/\/varia\//i.test(cleaned)
   cleaned = cleaned.replace(/^(?:app:\/\/varia\/|https?:\/\/[^/\s)]+\/|file:\/\/\/)/i, '')
   const normalized = cleaned.replaceAll('\\', '/')
   if (fromAppOrigin && normalized) return normalized + lineCol
-  // Keep repo/bundle-relative subpath if present, never user home directories.
-  const relativeMatch = /(?:^|\/)((?:src|out|node_modules)\/[^\s)]+)$/i.exec(normalized)
+  // Anchor to the LAST src/, out/, or node_modules/ segment so an ancestor directory like /Users/alice/src/private-client/ never leaks.
+  const relativeMatch = /(?:^|.*\/)((?:src|out|node_modules)\/[^\s)]+)$/i.exec(normalized)
   if (relativeMatch) return relativeMatch[1] + lineCol
   // Strip any remaining absolute drive/root/UNC path to just the file basename + :line:col.
   if (/^(?:[A-Za-z]:\/|\/\/|\/)/.test(normalized) || normalized.includes('/')) {
@@ -109,8 +126,9 @@ function sanitizeLocation(raw: string): string {
 }
 
 /**
- * Extracts and sanitizes only `at ...` stack frames from an Error. Line 0 (`ErrorName: <message>`) and any message
- * text are dropped unconditionally so SQL, object names, credentials, and connection strings can never appear.
+ * Extracts and sanitizes only strict V8 `at ...` stack frames from an Error. Line 0 (`ErrorName: <message>`) and any
+ * multiline message lines (even ones starting with `at `) are dropped unconditionally so SQL, object names, credentials,
+ * hostnames, and connection strings can never appear.
  */
 export function sanitizeErrorStack(error: unknown): string[] {
   if (error === null || typeof error !== 'object') return []
@@ -122,15 +140,20 @@ export function sanitizeErrorStack(error: unknown): string[] {
     if (!trimmed.startsWith('at ')) continue
     let body = trimmed.slice(3).trim()
     if (!body) continue
-    // Format: `fnName (location)` or bare `location`.
-    const paren = /^(.+?)\s+\((.+)\)$/.exec(body)
+    // Format: `fnName (location)` or bare `[async ]location`.
+    const paren = /^(.+?)\s+\(([^()]+)\)$/.exec(body)
     if (paren) {
       const fn = paren[1].trim()
-      const loc = sanitizeLocation(paren[2].trim())
+      const rawLoc = paren[2].trim()
+      if (!v8FunctionPattern.test(fn) || !isValidStackLocation(rawLoc)) continue
+      const loc = sanitizeLocation(rawLoc)
       const safeFn = sensitiveFramePattern.test(fn) || fn.includes('=') ? '<redacted>' : fn.slice(0, 64)
       body = `${safeFn} (${loc})`
     } else {
-      body = sanitizeLocation(body)
+      const asyncPrefix = body.startsWith('async ') ? 'async ' : ''
+      const rawLoc = asyncPrefix ? body.slice(6).trim() : body
+      if (!isValidStackLocation(rawLoc)) continue
+      body = `${asyncPrefix}${sanitizeLocation(rawLoc)}`
     }
     if (sensitiveFramePattern.test(body)) body = '<redacted>'
     frames.push(`at ${body}`.slice(0, diagnosticsLimits.maxFrameChars))

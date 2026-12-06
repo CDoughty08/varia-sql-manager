@@ -188,7 +188,7 @@ describe('drag-and-drop path validation', () => {
 
   it('refuses disallowed extensions, extensionless files, and dotfiles (including dotfile.sql)', async () => {
     const { work, policy } = await sandbox()
-    for (const name of ['script.sh', 'app.exe', 'config.json', 'README', 'query.sql.bak', 'query.sql:stream']) {
+    for (const name of ['script.sh', 'app.exe', 'config.json', 'README', 'query.sql.bak']) {
       const file = join(work, name)
       await expect(validateDroppedPath(file, policy)).rejects.toThrow(/Only \.sql, \.sqlplan, \.xml, \.txt, \.ddl, and \.tsql/)
     }
@@ -273,10 +273,34 @@ describe('drag-and-drop path validation', () => {
     }
     expect(droppedRefusedRoots(winPolicy)).toContain('D:\\CloudSdk')
     expect(droppedRefusedRoots(winPolicy)).toContain('C:\\Users\\Alice\\AppData\\Roaming\\gcloud')
+    expect(droppedRefusedRoots(winPolicy)).toContain('C:\\Users\\Alice\\AppData\\Roaming\\gnupg')
     await expect(validateDroppedPath('C:\\Users\\ALICE\\.SSH\\key.sql', winPolicy)).rejects.toThrow(/protected application or credential folders/)
+    await expect(validateDroppedPath('C:\\Users\\Alice\\.ssh.\\key.sql', winPolicy)).rejects.toThrow(/protected application or credential folders/)
+    await expect(validateDroppedPath('C:\\Users\\Alice\\.ssh \\key.sql', winPolicy)).rejects.toThrow(/protected application or credential folders/)
+    await expect(validateDroppedPath('C:\\Users\\Alice\\AppData\\Roaming\\gnupg\\pub.txt', winPolicy)).rejects.toThrow(/protected application or credential folders/)
     await expect(validateDroppedPath('c:\\users\\alice\\appdata\\roaming\\varia\\q.sql', winPolicy)).rejects.toThrow(/protected application or credential folders/)
     await expect(validateDroppedPath('d:\\cloudsdk\\creds.txt', winPolicy)).rejects.toThrow(/protected application or credential folders/)
     expect(await validateDroppedPath('C:\\Work\\QUERY.TSQL', winPolicy)).toBe('C:\\Work\\QUERY.TSQL')
+
+    // Windows UNC/admin shares, device/NT paths, drive-relative paths, and NTFS ADS are refused on both raw and canonical paths.
+    for (const blocked of [
+      '\\\\127.0.0.1\\c$\\Users\\Alice\\.ssh\\a.sql',
+      '\\\\localhost\\c$\\Users\\Alice\\a.sql',
+      '//server/share/a.sql',
+      '\\\\?\\C:\\Users\\Alice\\.ssh\\a.sql',
+      '\\\\.\\C:\\Work\\a.sql',
+      '//?/C:/Work/a.sql',
+      '\\\\?\\Volume{12345678-1234-1234-1234-1234567890ab}\\Work\\a.sql',
+      '/foo.sql',
+      '\\foo.sql',
+      'C:\\Work\\secret.json:a.sql'
+    ]) {
+      await expect(validateDroppedPath(blocked, winPolicy), blocked).rejects.toThrow(/local drive/)
+    }
+    const viaUnc = { ...winPolicy, realpath: async () => '\\\\127.0.0.1\\c$\\Users\\Alice\\.ssh\\a.sql' }
+    await expect(validateDroppedPath('C:\\Work\\link.sql', viaUnc)).rejects.toThrow(/local drive/)
+    const viaVolume = { ...winPolicy, realpath: async () => '\\\\?\\Volume{12345678-1234-1234-1234-1234567890ab}\\a.sql' }
+    await expect(validateDroppedPath('C:\\Work\\link.sql', viaVolume)).rejects.toThrow(/local drive/)
 
     const macPolicy = {
       userData: '/Users/Alice/Library/Application Support/Varia',
