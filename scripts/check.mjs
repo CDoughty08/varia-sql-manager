@@ -48,6 +48,7 @@ export const steps = {
   'Release build (SSIS remote host)': `dotnet build backend/Varia.SsisRemoteHost.Tests/Varia.SsisRemoteHost.Tests.csproj --configuration Release --nologo -v q${sharedCompilation()}`,
   'Offline SSIS remote host checks': 'dotnet run --no-build --project backend/Varia.SsisRemoteHost.Tests/Varia.SsisRemoteHost.Tests.csproj --configuration Release',
   'Release backend': 'dotnet build backend/Varia.Backend/Varia.Backend.csproj --configuration Release --nologo -v q',
+  'Release SSIS runner': 'dotnet build backend/Varia.Ssis.Runner/Varia.Ssis.Runner.csproj --configuration Release --nologo -v q',
   'Release script lang host': 'dotnet build backend/Varia.Ssis.ScriptLangHost/Varia.Ssis.ScriptLangHost.csproj --configuration Release --nologo -v q',
   'Release SSIS SDK': 'node scripts/build-ssis-sdk.mjs --configuration Release --output artifacts/ssis-sdk',
   'Release SSIS host': 'dotnet build backend/Varia.SsisHost/Varia.SsisHost.csproj --configuration Release --nologo -v q',
@@ -59,7 +60,7 @@ export const steps = {
  * outcome, so one failure hides nothing) or `{ gate, then }` (`then` only if `gate` passed: nothing runs on a failed build).
  */
 export function plan({ cpus, build = false, skip = [], platform = process.platform }) {
-  if (build) return { all: ['Release backend', 'Release script lang host', 'Release SSIS SDK', 'electron-vite build', 'Prepare Electron', ...(platform === 'win32' ? ['Release SSIS host'] : [])] }
+  if (build) return { all: [{ chain: ['Release backend', 'Release SSIS runner'] }, 'Release script lang host', 'Release SSIS SDK', 'electron-vite build', 'Prepare Electron', ...(platform === 'win32' ? ['Release SSIS host'] : [])] }
   const wide = cpus >= 8
   const typecheck = skip.includes('typecheck') ? [] : ['Type check']
   const viteBuild = skip.includes('build') ? [] : ['electron-vite build']

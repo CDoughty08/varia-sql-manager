@@ -206,8 +206,10 @@ describe('idle waits', () => {
     // Two chains: the build moved behind the .NET lanes balances them (vitest is the longest lane).
     expect(plan({ cpus: 4, platform: 'linux' })).toEqual({ all: [{ chain: ['Type check', 'vitest'] }, { chain: [{ gate: 'Release build (.NET)', then: { chain: ['Offline .NET checks', 'vitest (Release backend)'] } }, { gate: 'Release build (SSIS remote host)', then: 'Offline SSIS remote host checks' }, 'electron-vite build'] }] })
     expect(plan({ cpus: 4, platform: 'win32' })).toEqual({ all: [{ chain: ['Type check', 'vitest'] }, { chain: [{ gate: 'Release build (.NET)', then: { chain: ['Offline .NET checks', 'vitest (Release backend)'] } }, { gate: 'Release build (SSIS remote host)', then: 'Offline SSIS remote host checks' }, { gate: 'Release build (SSIS host)', then: 'Offline SSIS host checks' }, 'electron-vite build'] }] })
-    expect(order(plan({ cpus: 4, build: true, platform: 'linux' }) as Node).sort()).toEqual(['Prepare Electron', 'Release SSIS SDK', 'Release backend', 'Release script lang host', 'electron-vite build'])
-    expect(order(plan({ cpus: 4, build: true, platform: 'win32' }) as Node).sort()).toEqual(['Prepare Electron', 'Release SSIS SDK', 'Release SSIS host', 'Release backend', 'Release script lang host', 'electron-vite build'])
+    expect(order(plan({ cpus: 4, build: true, platform: 'linux' }) as Node).sort()).toEqual(['Prepare Electron', 'Release SSIS SDK', 'Release SSIS runner', 'Release backend', 'Release script lang host', 'electron-vite build'])
+    expect(order(plan({ cpus: 4, build: true, platform: 'win32' }) as Node).sort()).toEqual(['Prepare Electron', 'Release SSIS SDK', 'Release SSIS host', 'Release SSIS runner', 'Release backend', 'Release script lang host', 'electron-vite build'])
+    // Varia.Backend and Varia.Ssis.Runner share Varia.Ssis.Core and must stay sequenced inside build:smoke.
+    expect((plan({ cpus: 4, build: true, platform: 'linux' }) as { all: Node[] }).all).toContainEqual({ chain: ['Release backend', 'Release SSIS runner'] })
   })
   // GitHub's Windows runner starts the job below normal priority and the C# compiler server at normal priority: it took the
   // runner's four vCPUs during the build and starved vitest's workers past the 20 s test timeout.

@@ -39,7 +39,7 @@ export interface SsisHostBandProbe {
 
 export interface SsisHostSupportedProbe {
   readonly supported: true
-  readonly arch: 'x64' | 'x86'
+  readonly arch: 'x64' | 'x86' | 'arm64'
   readonly runtime: string
   readonly dpapiAvailable: boolean
   readonly staReady: boolean

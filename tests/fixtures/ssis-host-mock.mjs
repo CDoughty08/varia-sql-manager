@@ -835,6 +835,22 @@ function handleRequest(id, envelope) {
       })
       return
     }
+    case 'ssisHost.exec.viewerControl': {
+      const action = params?.action ?? 'pause'
+      const state = action === 'pause' ? 'paused'
+        : action === 'resume' ? 'streaming'
+          : action === 'stepBuffer' ? 'stepping'
+            : 'detached'
+      respondOk(id, {
+        runId: params?.runId ?? '',
+        viewerId: params?.viewerId ?? '',
+        action,
+        applied: true,
+        found: true,
+        state
+      })
+      return
+    }
     default:
       respondErr(id, 'METHOD_NOT_FOUND', `Unknown method ${method}`)
   }

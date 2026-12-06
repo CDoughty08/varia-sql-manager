@@ -113,9 +113,19 @@ function backendProblem(rid, projectDir) {
   const langHost = checkApphost({ name: 'Varia.Ssis.ScriptLangHost', label: 'C# script language host', rid, tfm, dir, where, fix })
   if (langHost.error) return langHost.error
 
-  const conflicts = depsVersionConflicts(backend.deps, langHost.deps)
-  if (conflicts.length > 0) {
-    return `The published dual apphosts in ${where} have incompatible dependency versions (${conflicts.join(', ')}). ${fix}`
+  const runner = checkApphost({ name: 'Varia.Ssis.Runner', label: 'cross-platform SSIS runner', rid, tfm, dir, where, fix })
+  if (runner.error) return runner.error
+
+  const pairs = [
+    ['Varia.Backend', backend.deps, 'Varia.Ssis.ScriptLangHost', langHost.deps],
+    ['Varia.Backend', backend.deps, 'Varia.Ssis.Runner', runner.deps],
+    ['Varia.Ssis.ScriptLangHost', langHost.deps, 'Varia.Ssis.Runner', runner.deps]
+  ]
+  for (const [leftName, leftDeps, rightName, rightDeps] of pairs) {
+    const conflicts = depsVersionConflicts(leftDeps, rightDeps)
+    if (conflicts.length > 0) {
+      return `The published co-located apphosts (${leftName} vs ${rightName}) in ${where} have incompatible dependency versions (${conflicts.join(', ')}). ${fix}`
+    }
   }
 
   // The saved index's SQLite: a RID publish copies the one native for its RID to the publish root, not runtimes/<rid>/native/.
@@ -129,6 +139,7 @@ function backendProblem(rid, projectDir) {
   if (rid === 'osx-arm64' && !machOSigned(join(dir, native))) return `The published SQL backend's ${native} in ${where} carries no code signature, which Apple silicon refuses to load. ${fix}`
   if (rid === 'osx-arm64' && !machOSigned(join(dir, backend.executable))) return `The published SQL backend (${backend.executable}) in ${where} carries no code signature, which Apple silicon refuses to load. ${fix}`
   if (rid === 'osx-arm64' && !machOSigned(join(dir, langHost.executable))) return `The published C# script language host (${langHost.executable}) in ${where} carries no code signature, which Apple silicon refuses to load. ${fix}`
+  if (rid === 'osx-arm64' && !machOSigned(join(dir, runner.executable))) return `The published cross-platform SSIS runner (${runner.executable}) in ${where} carries no code signature, which Apple silicon refuses to load. ${fix}`
   // Linux's floor for the saved index is glibc glibcFloor (the bundled build needs it; older systems run store-less).
   // A package update that raises it again must be a decision, not a surprise.
   if (rid.startsWith('linux-')) {

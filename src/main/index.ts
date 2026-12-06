@@ -9,12 +9,13 @@ import { MainDiagnostics } from './diagnostics'
 import { BackendError, sentences } from './backend/errors'
 import { backendSpawnSpec, resultMemoryEnvironment } from './backend/spawn-spec'
 import { SsisHostExecutionClient, SsisHostExtensionsClient, SsisHostMetadataClient, SsisHostSupervisor, SsisHostValidateClient, WinFormsModalCoordinator, runWillQuitShutdown, ssisHostSpawnSpec } from './ssis-host'
+import { ssisRunnerSpawnSpec } from './ssis-runner'
 import { ScriptLangSupervisor, scriptLangSpawnSpec } from './ssis-lang-host'
 import { SsisRecentStore } from './ssis-recent'
 import { SsisWorkspaceRegistry } from './ssis-workspace-registry'
 import { SsisWorkspaceTrustStore } from './ssis-workspace-trust'
 import { SsisProjectVault } from './ssis-project-vault'
-import { GitDiffRunner, LocalCrossPlatformPreviewProvider, LocalWindowsExecutionProvider, LocalWindowsRemoteHostManager, RemoteHostRegistry, RemoteWinFormsClient, ScriptBuildRunner, SsisConnectionsService, SsisDiagnosticsService, SsisDiffService, SsisExecutionRouter, SsisExecutionService, SsisExtensionsService, SsisPortabilityService, SsisRemoteExtensionEditorService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, createRoutedSsisHostTransport, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc, syncRemoteHostsToRouter } from './ssis-studio'
+import { GitDiffRunner, LocalCrossPlatformExecutionProvider, LocalWindowsExecutionProvider, LocalWindowsRemoteHostManager, RemoteHostRegistry, RemoteWinFormsClient, ScriptBuildRunner, SsisConnectionsService, SsisDiagnosticsService, SsisDiffService, SsisExecutionRouter, SsisExecutionService, SsisExtensionsService, SsisPortabilityService, SsisRemoteExtensionEditorService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, createRoutedSsisHostTransport, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc, syncRemoteHostsToRouter } from './ssis-studio'
 import { ResultMemoryLimit } from './backend/result-memory'
 import { IndexMemoryLimit, stampIndexMemoryLimit } from './backend/index-memory'
 import { IndexStoreConfig, indexStoreFolder, indexStoreSettingKeys, indexStoreSettings, legacyIndexStoreFolder } from './backend/index-store'
@@ -139,6 +140,7 @@ protocol.registerSchemesAsPrivileged([{ scheme: appScheme, privileges: appScheme
 let mainWindow: BrowserWindow | null = null
 let backend: BackendSupervisor
 let ssisHost: SsisHostSupervisor | undefined
+let ssisRunner: LocalCrossPlatformExecutionProvider | undefined
 let scriptLang: ScriptLangSupervisor | undefined
 let ssisScriptEditorHost: SsisScriptEditorHost | undefined
 let ssisStudioSession: SsisStudioSessionService | undefined
@@ -225,6 +227,7 @@ let closeIntent: CloseIntent | undefined
 let quitting = false
 let backendStopped = false
 let ssisHostStopped = false
+let ssisRunnerStopped = false
 let scriptLangStopped = false
 let scriptBuildsStopped = false
 let remoteHostsStopped = false
@@ -515,6 +518,7 @@ function resetRendererState({ relaunch = true, replacePage = false } = {}): void
   void ssisWinForms?.reset()
   void ssisExecution?.reset()
   void (relaunch ? ssisHost?.reset() : ssisHost?.stop())
+  void (relaunch ? ssisRunner?.reset() : ssisRunner?.stop())
   void (relaunch ? scriptLang?.reset() : scriptLang?.stop())
   ssisScriptEditorHost?.reset()
   void ssisScriptBuildRunner?.killAll(!relaunch)
@@ -1257,7 +1261,18 @@ app.whenReady().then(async () => {
   })
   ssisExecutionRouterRef = ssisExecutionRouter
   ssisExecutionRouter.register(new LocalWindowsExecutionProvider(ssisHost))
-  ssisExecutionRouter.register(new LocalCrossPlatformPreviewProvider())
+  // Cross-platform .NET SSIS runner (Varia.Ssis.Runner --rpc): 0 MB Standby until the user runs/validates on Local (.NET).
+  ssisRunner = new LocalCrossPlatformExecutionProvider(
+    ssisRunnerSpawnSpec({ packaged: app.isPackaged, root, resourcesPath: process.resourcesPath, platform: process.platform, smokeTest: process.env.VARIA_SMOKE_TEST === '1', env: process.env }),
+    {
+      appVersion: app.getVersion(),
+      platform: process.platform,
+      arch: process.arch,
+      trace: !app.isPackaged && process.env.VARIA_IPC_TRACE === '1' ? line => console.error(line) : undefined,
+      power: powerMonitor
+    }
+  )
+  ssisExecutionRouter.register(ssisRunner)
   const remoteHostRegistry = new RemoteHostRegistry({
     filePath: join(app.getPath('userData'), 'ssis-remote-hosts.json'),
     cipher: secretCipher,
@@ -2241,10 +2256,11 @@ app.on('before-quit', event => {
 app.on('will-quit', event => {
   if (quitShutdown) { event.preventDefault(); return }
   ssisStudioSession?.dispose()
-  // Stop Varia.SsisHost, Varia.Ssis.ScriptLangHost and any active ScriptBuildRunner child trees unconditionally (even when backendStopped || !backend) before Varia.Updater swaps files.
+  // Stop Varia.SsisHost, Varia.Ssis.Runner, Varia.Ssis.ScriptLangHost and any active ScriptBuildRunner child trees unconditionally (even when backendStopped || !backend) before Varia.Updater swaps files.
   quitShutdown = runWillQuitShutdown({
     stopBackend: !backendStopped && backend ? () => backend.stop().then(() => jobRecords.flush()) : undefined,
     stopSsisHost: !ssisHostStopped && ssisHost ? () => ssisHost!.stop() : undefined,
+    stopSsisRunner: !ssisRunnerStopped && ssisRunner ? () => ssisRunner!.stop() : undefined,
     stopScriptLang: !scriptLangStopped && scriptLang ? () => scriptLang!.stop() : undefined,
     stopScriptBuilds: !scriptBuildsStopped && (ssisScriptBuildRunner || gitDiffRunner)
       ? () => Promise.allSettled([ssisScriptBuildRunner?.killAll(true), gitDiffRunner?.killAll()]).then(() => {})
@@ -2261,7 +2277,7 @@ app.on('will-quit', event => {
     preventDefault: () => event.preventDefault(),
     releaseSingleInstanceLock: () => app.releaseSingleInstanceLock(),
     flushWindowTracker: () => windowTracker.flush(),
-    markStopped: () => { backendStopped = true; ssisHostStopped = true; scriptLangStopped = true; scriptBuildsStopped = true; remoteHostsStopped = true },
+    markStopped: () => { backendStopped = true; ssisHostStopped = true; ssisRunnerStopped = true; scriptLangStopped = true; scriptBuildsStopped = true; remoteHostsStopped = true },
     installArmedUpdate,
     exit: code => app.exit(code)
   })

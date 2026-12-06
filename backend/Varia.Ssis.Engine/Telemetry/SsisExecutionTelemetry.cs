@@ -294,12 +294,14 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
         ExecutionPerfSpan span;
         lock (_gate)
         {
-            _iterationCounts.TryGetValue(nodeId, out var iter);
-            _iterationCounts[nodeId] = iter + 1;
+            _iterationCounts.TryGetValue(nodeId, out var prevIter);
+            var iter = prevIter + 1;
+            _iterationCounts[nodeId] = iter;
             _totalSpanCount++;
 
+            var spanIdBase = nodeId.Length <= MaxSourceChars ? nodeId : nodeId[..MaxSourceChars];
             span = new ExecutionPerfSpan(
-                SpanId: $"{nodeId}#{iter}",
+                SpanId: $"{spanIdBase}#{iter}",
                 NodeId: nodeId,
                 ParentNodeId: parentNodeId,
                 ExecutableId: executableId,
