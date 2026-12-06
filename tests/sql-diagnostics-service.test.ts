@@ -96,7 +96,7 @@ describe('versioned SQL diagnostics markers', () => {
     expect(f.language.diagnostics).toHaveBeenCalledTimes(2)
     expect(f.markers(tab.id)).toHaveLength(2)
   })
-  it('preserves valid markers through foreground scheduling but clears them on edits while busy', async () => {
+  it('preserves valid markers through foreground scheduling and edits while busy until recheck completes', async () => {
     const f = fixture(), tab = f.documents.create('foreground.sql', 'SELECT Missing', 'master')
     await f.tick()
     const markers = f.markers(tab.id), writes = f.setModelMarkers.mock.calls.length
@@ -113,12 +113,14 @@ describe('versioned SQL diagnostics markers', () => {
     expect(f.service.status(tab.id)?.label).toBe('SQL: 1 error, 1 warning')
     f.setForeground(tab.id, true)
     f.model(tab.id).edit('SELECT Corrected')
-    expect(f.markers(tab.id)).toEqual([])
+    // H27: markers stay visible (no blank squiggle flicker) until the post-foreground check returns new results.
+    expect(f.markers(tab.id)).toBe(markers)
     await f.tick()
     expect(f.language.diagnostics).toHaveBeenCalledOnce()
     f.language.diagnostics.mockResolvedValueOnce({ version: 2, items: [], isIncomplete: false })
     f.setForeground(tab.id, false)
     await f.tick()
+    expect(f.markers(tab.id)).toEqual([])
     expect(f.service.status(tab.id)?.label).toBe('SQL: no issues')
   })
   it('debounces edits and maps severities, UTF-16 ranges and literal messages into its own marker owner', async () => {
@@ -135,18 +137,45 @@ describe('versioned SQL diagnostics markers', () => {
     expect(f.setModelMarkers.mock.calls.every(call => call[1] === sqlDiagnosticOwner)).toBe(true)
     expect(f.service.status(tab.id)?.label).toBe('SQL: 1 error, 1 warning')
   })
-  it('clears markers immediately on edit and never applies an older response', async () => {
-    const f = fixture(), tab = f.documents.create('query.sql', 'SELECT Missing', 'master'), old = deferred<LanguageDiagnosticResult | undefined>()
-    f.language.diagnostics.mockReturnValueOnce(old.promise)
+  it('H27: preserves markers and ready status during typing debounce, ignores older responses, and does not reset debounce on transient foreground activity', async () => {
+    const f = fixture(), tab = f.documents.create('query.sql', 'SELECT Missing', 'master')
     await f.tick()
-    f.model(tab.id).edit('SELECT Corrected')
+    const initialMarkers = f.markers(tab.id)
+    expect(initialMarkers).toHaveLength(2)
+    expect(f.service.status(tab.id)?.label).toBe('SQL: 1 error, 1 warning')
+
+    // Keystrokes keep existing squiggles and status badge intact during debounce without flickering blank or "Checking SQL".
+    const writesBeforeEdit = f.setModelMarkers.mock.calls.length
+    f.model(tab.id).edit('SELECT Missing2')
+    expect(f.markers(tab.id)).toBe(initialMarkers)
+    expect(f.setModelMarkers).toHaveBeenCalledTimes(writesBeforeEdit)
+    expect(f.service.status(tab.id)?.label).toBe('SQL: 1 error, 1 warning')
+
+    // Transient hover/completion starting and finishing mid-debounce must NOT reset the 500ms edit debounce timer.
+    await vi.advanceTimersByTimeAsync(sqlDiagnosticDebounceMs - 100)
+    f.setForeground(tab.id, true)
+    await vi.advanceTimersByTimeAsync(50)
+    f.setForeground(tab.id, false)
+    f.language.diagnostics.mockResolvedValueOnce({ version: 2, items: [], isIncomplete: false })
+    await vi.advanceTimersByTimeAsync(50)
+    expect(f.language.diagnostics).toHaveBeenCalledTimes(2)
     expect(f.markers(tab.id)).toEqual([])
-    old.resolve({ version: 1, items: [error], isIncomplete: false })
+    expect(f.service.status(tab.id)?.label).toBe('SQL: no issues')
+
+    // Editing to blank clears markers immediately, and stale responses from an earlier version are never applied.
+    f.model(tab.id).edit('SELECT Missing3')
+    await f.tick()
+    expect(f.markers(tab.id)).toHaveLength(2)
+    const old = deferred<LanguageDiagnosticResult | undefined>()
+    f.language.diagnostics.mockReturnValueOnce(old.promise)
+    f.model(tab.id).edit('SELECT Missing4')
+    await f.tick()
+    f.model(tab.id).edit('   ')
+    expect(f.markers(tab.id)).toEqual([])
+    expect(f.service.status(tab.id)?.label).toBe('SQL: no issues')
+    old.resolve({ version: 4, items: [error], isIncomplete: false })
     await vi.advanceTimersByTimeAsync(0)
     expect(f.markers(tab.id)).toEqual([])
-    f.language.diagnostics.mockResolvedValueOnce({ version: 2, items: [], isIncomplete: false })
-    await f.tick()
-    expect(f.service.status(tab.id)?.label).toBe('SQL: no issues')
   })
   it('rejects wrong-version diagnostics and invalid ranges instead of drawing stale or out-of-document markers', async () => {
     const f = fixture(), tab = f.documents.create('query.sql', 'SELECT Missing', 'master')

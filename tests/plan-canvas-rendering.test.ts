@@ -535,3 +535,82 @@ it('renders compact Est. cost: n% labels on operator cards and batch share on st
     expect(rendering.pool.active.get('section:s2')?.text).toContain('Est. 75%')
   } finally { canvas.dispose(); frames.mockRestore() }
 })
+
+it('H26: quantizes label textResolution during interactive wheel zoom and re-rasterizes at exact resolution after zoom settles', async () => {
+  vi.useFakeTimers()
+  const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+  const root = document.createElement('div'), input = largePlan(2), layout = layoutPlans([input]), statement = seeks(input)
+  Object.defineProperty(root, 'clientWidth', { value: 1200 }); Object.defineProperty(root, 'clientHeight', { value: 800 })
+  root.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1200, bottom: 800, width: 1200, height: 800, x: 0, y: 0, toJSON: () => ({}) })
+  const canvas = new PlanCanvas({
+    root, statements: [statement], layout, camera: { x: 0, y: 0, scale: 1 }, colors,
+    select() {}, cameraChanged() {}, hover() {}, failed: () => { throw new Error('Canvas initialization failed') }
+  })
+  const rendering = canvas as unknown as {
+    draw(): void
+    pool: { active: Map<string, { resolution: number }> }
+  }
+  try {
+    await Promise.resolve()
+    rendering.draw()
+    const opKey = layout.nodes[0].id + ':op'
+    expect(rendering.pool.active.get(opKey)?.resolution).toBe(1)
+
+    // Ten tiny ctrl-wheel zoom ticks stay inside the 1.0 bucket instead of changing label resolution on every tick.
+    const seenResolutions = new Set<number>()
+    for (let i = 0; i < 10; i++) {
+      const ev = Object.assign(new Event('wheel', { cancelable: true }), { deltaY: -2, deltaX: 0, deltaMode: 0, ctrlKey: true, metaKey: false, shiftKey: false, clientX: 600, clientY: 400 })
+      root.dispatchEvent(ev)
+      rendering.draw()
+      seenResolutions.add(rendering.pool.active.get(opKey)!.resolution)
+    }
+    const settledScale = canvas.getCamera().scale
+    expect(settledScale).toBeGreaterThan(1.05)
+    expect(settledScale).toBeLessThan(1.25)
+    // Bucket stays at 1.0 during active zoom.
+    expect([...seenResolutions]).toEqual([1])
+
+    // Once zoom settles (150ms), label resolution snaps cleanly to the exact displayed resolution.
+    vi.advanceTimersByTime(150)
+    rendering.draw()
+    expect(rendering.pool.active.get(opKey)?.resolution).toBeCloseTo(settledScale)
+  } finally {
+    canvas.dispose()
+    frames.mockRestore()
+    vi.useRealTimers()
+  }
+})
+
+it('M1: dims non-matching operator labels and highlights matching operators when setFilter is active, and restores on clear', async () => {
+  const frames = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
+  const root = document.createElement('div'), input = largePlan(2), layout = layoutPlans([input]), statement = seeks(input)
+  Object.defineProperty(root, 'clientWidth', { value: 1200 }); Object.defineProperty(root, 'clientHeight', { value: 800 })
+  const canvas = new PlanCanvas({
+    root, statements: [statement], layout, camera: { x: 0, y: 0, scale: 1 }, colors,
+    select() {}, cameraChanged() {}, hover() {}, failed: () => { throw new Error('Canvas initialization failed') }
+  })
+  const rendering = canvas as unknown as {
+    draw(): void
+    pool: { active: Map<string, { alpha: number }> }
+  }
+  try {
+    await Promise.resolve()
+    rendering.draw()
+    const [first, second] = layout.nodes
+    expect(rendering.pool.active.get(first.id + ':op')?.alpha).toBe(1)
+    expect(rendering.pool.active.get(second.id + ':op')?.alpha).toBe(1)
+
+    canvas.setFilter(new Set([first.id]))
+    rendering.draw()
+    expect(rendering.pool.active.get(first.id + ':op')?.alpha).toBe(1)
+    expect(rendering.pool.active.get(second.id + ':op')?.alpha).toBeLessThan(0.5)
+
+    canvas.setFilter(undefined)
+    rendering.draw()
+    expect(rendering.pool.active.get(first.id + ':op')?.alpha).toBe(1)
+    expect(rendering.pool.active.get(second.id + ':op')?.alpha).toBe(1)
+  } finally {
+    canvas.dispose()
+    frames.mockRestore()
+  }
+})

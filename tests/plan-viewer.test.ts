@@ -13,12 +13,12 @@ import { resolveBuiltin } from '../src/shared/theme/resolve'
 import { defaultSettings, type BooleanSettingKey } from '../src/shared/settings/catalog'
 import type { PlanDocument } from '../src/shared/plans'
 
-const mocks = vi.hoisted(() => ({ canvas: vi.fn(), setLayout: vi.fn(), update: vi.fn(), dispose: vi.fn(), worker: vi.fn(), restore: vi.fn(),
+const mocks = vi.hoisted(() => ({ canvas: vi.fn(), setLayout: vi.fn(), setFilter: vi.fn(), update: vi.fn(), dispose: vi.fn(), worker: vi.fn(), workerTerminate: vi.fn(), restore: vi.fn(),
   viewerVisibility: undefined as ((visible: boolean) => void) | undefined, canvasVisibility: undefined as ((visible: boolean) => void) | undefined,
   observe: undefined as ((visible: boolean, canvasVisible?: boolean) => void) | undefined }))
 vi.mock('../src/renderer/src/plans/PlanCanvas', () => ({ PlanCanvas: class {
   constructor(options: unknown) { mocks.canvas(options) }
-  select() {} preferences() {} setLayout = mocks.setLayout; update = mocks.update; colors() {} dispose = mocks.dispose; restoreCamera = mocks.restore
+  select() {} preferences() {} setFilter = mocks.setFilter; setLayout = mocks.setLayout; update = mocks.update; colors() {} dispose = mocks.dispose; restoreCamera = mocks.restore
 } }))
 vi.mock('../src/renderer/src/core/windows', () => ({
   observeIntersection: (element: Element, callback: (entries: { isIntersecting: boolean }[]) => void) => {
@@ -46,11 +46,16 @@ const model: PlanDocument = { version: '', build: '', notices: [], statements: [
 ] }] }
 const parse = vi.fn(async () => ({ ok: true, value: model }))
 Object.assign(window, { varia: { parsePlan: parse } })
+const unpackWorker = (data: LayoutStatement[] | { id: number; statements: LayoutStatement[] }) =>
+  Array.isArray(data) ? { id: undefined, statements: data } : data
 vi.stubGlobal('Worker', class {
   onmessage?: (event: { data: unknown }) => void
   constructor() { mocks.worker() }
-  postMessage(statements: LayoutStatement[]) { queueMicrotask(() => this.onmessage?.({ data: { ok: true, layout: layoutPlans(statements) } })) }
-  terminate() {}
+  postMessage(data: LayoutStatement[] | { id: number; statements: LayoutStatement[] }) {
+    const { id, statements } = unpackWorker(data)
+    queueMicrotask(() => this.onmessage?.({ data: id === undefined ? { ok: true, layout: layoutPlans(statements) } : { id, ok: true, layout: layoutPlans(statements) } }))
+  }
+  terminate() { mocks.workerTerminate() }
 })
 const input: PlanSource = { key: 'document', revision: 1, label: 'Plan', read: vi.fn(async () => '<ShowPlanXML/>') }
 const controller = createRef<PlanViewerHandle>()
@@ -222,13 +227,17 @@ it('preserves the WebGL canvas and avoids placeholder flash when live plans add 
   document.body.append(localHost)
   const localRoot = createRoot(localHost)
   const localWorkbench = { ...workbench, planPreparation: localCache } as unknown as Workbench
-  const pendingWorkers: { statements: LayoutStatement[]; complete(): void }[] = []
+  const pendingWorkers: { id?: number; statements: LayoutStatement[]; complete(): void }[] = []
+  let createdWorkers = 0
+  let terminatedWorkers = 0
   vi.stubGlobal('Worker', class {
     onmessage?: (event: { data: unknown }) => void
-    postMessage(statements: LayoutStatement[]) {
-      pendingWorkers.push({ statements, complete: () => this.onmessage?.({ data: { ok: true, layout: layoutPlans(statements) } }) })
+    constructor() { createdWorkers++ }
+    postMessage(data: LayoutStatement[] | { id: number; statements: LayoutStatement[] }) {
+      const { id, statements } = unpackWorker(data)
+      pendingWorkers.push({ id, statements, complete: () => this.onmessage?.({ data: id === undefined ? { ok: true, layout: layoutPlans(statements) } : { id, ok: true, layout: layoutPlans(statements) } }) })
     }
-    terminate() {}
+    terminate() { terminatedWorkers++ }
   })
   mocks.canvas.mockClear(); mocks.setLayout.mockClear(); mocks.update.mockClear(); mocks.dispose.mockClear()
   const stmt1 = { ...model.statements[0], id: 'live:s1', sourceKey: 'live', nodes: [{ ...model.statements[0].nodes[0], id: 'live:s1:n0' }] }
@@ -270,6 +279,9 @@ it('preserves the WebGL canvas and avoids placeholder flash when live plans add 
     const live3: QueryPlanState = { queryId: 'q-live', running: true, note: '', model: { revision: 3, batch: 1, iteration: 1, counterIds: new Map(), statements: [stmt1, stmt2, stmt3] } }
     await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: localWorkbench, children: createElement(PlanViewer, { sources: [], identity: 'live-doc', scope: 'live-doc', visible: true, live: live3 }) })))
     expect(pendingWorkers).toHaveLength(3)
+    // H25: persistent layout worker is reused across all 3 live topology changes without terminating until unmount.
+    expect(createdWorkers).toBe(1)
+    expect(terminatedWorkers).toBe(0)
     await act(async () => pendingWorkers[2].complete())
     expect(mocks.canvas).toHaveBeenCalledTimes(1)
     expect(localHost.querySelector('.plan-canvas-state')?.textContent).toContain('GPU rendering is unavailable')
@@ -280,6 +292,7 @@ it('preserves the WebGL canvas and avoids placeholder flash when live plans add 
     expect(localHost.querySelector('.plan-canvas-state')).toBeNull()
   } finally {
     await act(async () => localRoot.unmount())
+    expect(terminatedWorkers).toBe(1)
     localCache.dispose()
     localHost.remove()
   }
@@ -293,7 +306,10 @@ it('exposes estimated cost ranking, outline cost percentages, statement batch sh
   const localWorkbench = { ...workbench, planPreparation: localCache } as unknown as Workbench
   vi.stubGlobal('Worker', class {
     onmessage?: (event: { data: unknown }) => void
-    postMessage(statements: LayoutStatement[]) { queueMicrotask(() => this.onmessage?.({ data: { ok: true, layout: layoutPlans(statements) } })) }
+    postMessage(data: LayoutStatement[] | { id: number; statements: LayoutStatement[] }) {
+      const { id, statements } = unpackWorker(data)
+      queueMicrotask(() => this.onmessage?.({ data: id === undefined ? { ok: true, layout: layoutPlans(statements) } : { id, ok: true, layout: layoutPlans(statements) } }))
+    }
     terminate() {}
   })
   const prepared = {
@@ -356,6 +372,132 @@ it('exposes estimated cost ranking, outline cost percentages, statement batch sh
     await act(async () => mocks.canvas.mock.lastCall?.[0].hover(undefined))
   } finally {
     await act(async () => localRoot.unmount())
+    localCache.dispose()
+    localHost.remove()
+  }
+})
+
+it('H25/H26/M1: reuses layout worker across collapse/expand, isolates zoom label updates from PlanViewer re-renders, and highlights/clears filtered operators when outline collapses', async () => {
+  const localCache = new PlanPreparationCache()
+  const localHost = document.createElement('div')
+  document.body.append(localHost)
+  const localRoot = createRoot(localHost)
+  let localSettings = { values: { ...defaultSettings, 'queryResults.plan.outline': true } }
+  const localSettingListeners = new Set<() => void>()
+  const localWorkbench = {
+    ...workbench,
+    planPreparation: localCache,
+    settings: {
+      getSnapshot: () => localSettings,
+      subscribe: (listener: () => void) => { localSettingListeners.add(listener); return () => localSettingListeners.delete(listener) },
+      toggle: (key: BooleanSettingKey) => {
+        localSettings = { values: { ...localSettings.values, [key]: !localSettings.values[key] } }
+        for (const listener of localSettingListeners) listener()
+      }
+    }
+  } as unknown as Workbench
+
+  let createdWorkers = 0
+  let terminatedWorkers = 0
+  const posted: { id: number; statements: LayoutStatement[]; complete(): void }[] = []
+  vi.stubGlobal('Worker', class {
+    onmessage?: (event: { data: unknown }) => void
+    constructor() { createdWorkers++ }
+    postMessage(data: LayoutStatement[] | { id: number; statements: LayoutStatement[] }) {
+      const { id = 0, statements } = unpackWorker(data)
+      posted.push({ id, statements, complete: () => this.onmessage?.({ data: { id, ok: true, layout: layoutPlans(statements) } }) })
+    }
+    terminate() { terminatedWorkers++ }
+  })
+
+  const prepared = {
+    notices: [],
+    statements: [{
+      id: 's1', sourceKey: 'doc', text: 'SELECT * FROM dbo.Orders', type: 'SELECT', estimatedCost: 1.0, warnings: [],
+      nodes: [
+        { id: 's1:0', parentId: null, nodeId: '0', physicalOp: 'Nested Loops', logicalOp: 'Inner Join', object: '', estimatedRows: 100, estimatedCost: 1.0, actualRows: null, elapsedMs: null, cpuMs: null, executions: null, warnings: [], properties: [] },
+        { id: 's1:1', parentId: 's1:0', nodeId: '1', physicalOp: 'Index Seek', logicalOp: 'Index Seek', object: 'dbo.Orders', estimatedRows: 50, estimatedCost: 0.5, actualRows: null, elapsedMs: null, cpuMs: null, executions: null, warnings: ['Implicit conversion'], properties: [] },
+        { id: 's1:2', parentId: 's1:0', nodeId: '2', physicalOp: 'Table Scan', logicalOp: 'Table Scan', object: 'dbo.Items', estimatedRows: 50, estimatedCost: 0.5, actualRows: null, elapsedMs: null, cpuMs: null, executions: null, warnings: [], properties: [] }
+      ]
+    }]
+  }
+
+  mocks.canvas.mockClear(); mocks.setFilter.mockClear(); mocks.setLayout.mockClear()
+  let viewerRenders = 0
+  const CountedViewer = (props: PlanViewerProps) => {
+    viewerRenders++
+    return createElement(PlanViewer, props)
+  }
+  const localController = createRef<PlanViewerHandle>()
+
+  try {
+    await act(async () => localRoot.render(createElement(WorkbenchProvider, { workbench: localWorkbench, children: createElement(CountedViewer, { sources: [], identity: 'w3c-doc', scope: 'w3c-doc', visible: true, prepared, controllerRef: localController }) })))
+    await act(async () => mocks.observe?.(true))
+    expect(createdWorkers).toBe(1)
+    expect(posted).toHaveLength(1)
+    await act(async () => posted[0].complete())
+    expect(mocks.canvas).toHaveBeenCalledTimes(1)
+
+    // H26: rapid camera zoom ticks update the zoom button without re-rendering PlanViewer.
+    const rendersBeforeZoom = viewerRenders
+    const cameraChanged = mocks.canvas.mock.lastCall?.[0].cameraChanged as (camera: { x: number; y: number; scale: number }) => void
+    const zoomButton = () => localHost.querySelector<HTMLButtonElement>('button[aria-label="Reset plan zoom to 100%"]')!
+    await act(async () => {
+      cameraChanged({ x: 10, y: 20, scale: 1.25 })
+      cameraChanged({ x: 12, y: 24, scale: 1.5 })
+      cameraChanged({ x: 15, y: 30, scale: 2 })
+    })
+    expect(zoomButton().textContent).toBe('200%')
+    expect(viewerRenders).toBe(rendersBeforeZoom)
+    // Linked restoreCamera also updates the zoom button without re-rendering PlanViewer.
+    await act(async () => localController.current?.restoreCamera({ x: 0, y: 0, scale: 0.75 }))
+    expect(zoomButton().textContent).toBe('75%')
+    expect(viewerRenders).toBe(rendersBeforeZoom)
+
+    // M1: typing a search query passes matchedIds to PlanCanvas.setFilter.
+    const searchInput = localHost.querySelector<HTMLInputElement>('input[aria-label="Find plan operators"]')!
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(searchInput, 'Seek')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+      searchInput.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    const lastFilter = mocks.setFilter.mock.lastCall?.[0] as ReadonlySet<string> | undefined
+    expect(lastFilter).toBeDefined()
+    expect([...lastFilter!]).toEqual(['s1:1'])
+    // While Outline is open, the collapsed-outline filter pill is hidden.
+    expect(localHost.querySelector('.plan-filter-pill')).toBeNull()
+
+    // Collapsing Outline keeps graph filtering active and surfaces the compact filter pill + Clear control.
+    const outlineBtn = Array.from(localHost.querySelectorAll('button')).find(btn => btn.textContent === 'Outline')!
+    await act(async () => outlineBtn.click())
+    const pill = localHost.querySelector('.plan-filter-pill')!
+    expect(pill).not.toBeNull()
+    expect(pill.textContent).toContain('Filter: 1 match')
+    expect([...(mocks.setFilter.mock.lastCall?.[0] as ReadonlySet<string>)]).toEqual(['s1:1'])
+
+    // Clicking Clear plan filter clears the query, hides the pill, and passes undefined to setFilter.
+    const clearBtn = localHost.querySelector<HTMLButtonElement>('button[aria-label="Clear plan filter"]')!
+    await act(async () => clearBtn.click())
+    expect(localHost.querySelector('.plan-filter-pill')).toBeNull()
+    expect(mocks.setFilter.mock.lastCall?.[0]).toBeUndefined()
+
+    // H25: collapsing a branch reuses the SAME worker and ignores stale out-of-order replies.
+    await act(async () => localController.current?.selectOperator('s1:0'))
+    const collapseBtn = Array.from(localHost.querySelectorAll('button')).find(btn => btn.textContent === 'Collapse inputs')!
+    await act(async () => collapseBtn.click())
+    expect(createdWorkers).toBe(1)
+    expect(terminatedWorkers).toBe(0)
+    expect(posted).toHaveLength(2)
+    // Expand before the collapse reply arrives: stale request #2 reply must be ignored.
+    const expandAllBtn = Array.from(localHost.querySelectorAll('button')).find(btn => btn.textContent === 'Expand all')!
+    await act(async () => expandAllBtn.click())
+    const setLayoutsBeforeStale = mocks.setLayout.mock.calls.length
+    await act(async () => posted[1].complete())
+    expect(mocks.setLayout).toHaveBeenCalledTimes(setLayoutsBeforeStale)
+  } finally {
+    await act(async () => localRoot.unmount())
+    expect(terminatedWorkers).toBe(1)
     localCache.dispose()
     localHost.remove()
   }

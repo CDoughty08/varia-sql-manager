@@ -215,4 +215,64 @@ describe('the Timeline view', () => {
     expect(scaledTicks[scaledTicks.length - 2].textContent).toBe('')
     expect(scaledTicks[scaledTicks.length - 3].textContent).toBe('10:00')
   })
+
+  it('H28: batches layout reads before writes in draw() so rendering many lanes triggers at most one tick reflow pass', () => {
+    let dirty = false
+    let forcedReflows = 0
+    const width = 1200
+    const every15 = timing({ freqSubdayType: subday.minutes, freqSubdayInterval: 15, activeStartTime: 0 })
+    const jobs = Array.from({ length: 20 }, (_, i) => ({
+      id: `j-${i}`, name: `Job ${i}`, enabled: true, usualSeconds: 30,
+      schedules: [{ id: i + 1, name: `Sched ${i}`, enabled: true, timing: every15 }]
+    }))
+    const model = timelineModel({ now: { date: 20261122, time: 143000 }, seconds: 86_400, jobs })
+
+    const makeEl = () => {
+      const el = document.createElement('div')
+      Object.defineProperty(el, 'clientWidth', {
+        configurable: true,
+        get: () => { if (dirty) { forcedReflows++; dirty = false }; return width }
+      })
+      document.body.appendChild(el)
+      return el
+    }
+    const offsetSpy = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      if (dirty) { forcedReflows++; dirty = false }
+      return this.classList?.contains('agent-timeline-tick') && this.textContent ? 40 : 0
+    })
+    const origNodeVal = Object.getOwnPropertyDescriptor(CharacterData.prototype, 'nodeValue')!
+    Object.defineProperty(CharacterData.prototype, 'nodeValue', {
+      configurable: true,
+      get() { return origNodeVal.get!.call(this) },
+      set(v) { dirty = true; origNodeVal.set!.call(this, v) }
+    })
+    const origSetProp = CSSStyleDeclaration.prototype.setProperty
+    CSSStyleDeclaration.prototype.setProperty = function (...args: Parameters<typeof origSetProp>) {
+      dirty = true
+      return origSetProp.apply(this, args)
+    }
+
+    try {
+      const axis = makeEl(), root = makeEl()
+      const lanes = model.rows.map(() => makeEl())
+      const timeline = new TimelineView({ axis, root, open: () => {}, requestFrame: () => 1, cancelFrame: () => {} })
+      cleanups.push(() => timeline.dispose())
+      timeline.setModel(model)
+      timeline.setLanes(lanes)
+      timeline.setViewport({ start: 0, seconds: 86_400 })
+      timeline.draw() // warm element pools
+
+      dirty = false
+      forcedReflows = 0
+      timeline.setViewport({ start: 600, seconds: 43_200 })
+      timeline.draw()
+      // All 20 lane clientWidths + axis clientWidth are read before any write (0 reflows),
+      // and all visible tick offsetWidths are read in one batched pass (1 reflow total, not O(ticks + lanes)).
+      expect(forcedReflows).toBeLessThanOrEqual(1)
+    } finally {
+      offsetSpy.mockRestore()
+      Object.defineProperty(CharacterData.prototype, 'nodeValue', origNodeVal)
+      CSSStyleDeclaration.prototype.setProperty = origSetProp
+    }
+  })
 })

@@ -4,6 +4,7 @@ import { escapeMarkdown, sqlLoadingMarkdown, sqlObjectMarkdown } from '../../../
 import { LookupCache, type LookupAskOptions } from '../../../shared/completion/lookup-cache'
 import { languageLimits, type DatabaseProviderId, type LanguageContext, type LanguageRange, type LanguageRequest, type LanguageStatus, type LanguageDiagnosticResult, type LanguageDefinition, type LanguageCompletionItem } from '../../../shared/language-service'
 import { languageLookupLimits, type LanguageLookupPath } from '../../../shared/language-lookup'
+import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
 import type { Disposable } from '../core/types'
 import { isQueryDocument } from '../documents'
@@ -94,6 +95,7 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
   private closeRequests = 0
   private readonly refreshing = new Map<string, RefreshWork>()
   private readonly foreground = new Map<string, number>()
+  private readonly foregroundListeners = new Set<(documentId: string, busy: boolean) => void>()
   private readonly peekModels = new Map<string, { readonly model: Monaco.editor.ITextModel; readonly disposal: Disposable }>()
   private readonly activities = new Map<symbol, { capture: Capture; token: Monaco.CancellationToken; phase: ActivityPhase; visible: boolean }>()
   private disposed = false
@@ -487,18 +489,31 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
     return this.backendEpoch + (this.epochs.get(documentId) ?? 0) + (key ? this.diagnosticContextEpochs.get(key) ?? 0 : 0)
   }
   isForegroundBusy(documentId: string): boolean { return this.foreground.has(documentId) }
+  /** Scoped foreground busyness notifications for diagnostics scheduling without cloning the store snapshot. */
+  onForegroundChange(listener: (documentId: string, busy: boolean) => void): () => void {
+    this.foregroundListeners.add(listener)
+    return () => { this.foregroundListeners.delete(listener) }
+  }
+  private notifyForeground(documentId: string, busy: boolean): void {
+    for (const listener of [...this.foregroundListeners]) {
+      try { listener(documentId, busy) } catch (error) { onUnexpectedError(error) }
+    }
+    // Re-publish the exact same snapshot reference so React useSyncExternalStore consumers do not re-render,
+    // while non-React subscribers that poll isForegroundBusy() on subscribe() still observe the transition.
+    this.publish(this.getSnapshot())
+  }
   /** Background analysis yields immediately, including while a canceled foreground IPC still owns backend work. */
   private beginForeground(documentId: string): Disposable {
     const previous = this.foreground.get(documentId) ?? 0
     this.foreground.set(documentId, previous + 1)
-    if (!previous) this.publish({ ...this.getSnapshot() })
+    if (!previous) this.notifyForeground(documentId, true)
     let ended = false
     return { dispose: () => {
       if (ended) return
       ended = true
       const remaining = (this.foreground.get(documentId) ?? 1) - 1
       if (remaining) this.foreground.set(documentId, remaining)
-      else if (this.foreground.delete(documentId) && !this.disposed) this.publish({ ...this.getSnapshot() })
+      else if (this.foreground.delete(documentId) && !this.disposed) this.notifyForeground(documentId, false)
     } }
   }
   /** A small status-bar label with an actionable explanation in its tooltip. */
@@ -777,7 +792,7 @@ export class SqlLanguageService extends SnapshotStore<Snapshot> implements Dispo
     this.statusRequest = undefined
     for (const refresh of this.refreshing.values()) refresh.cancel()
     for (const cancel of this.waiters) cancel()
-    this.refreshing.clear(); this.activities.clear(); this.foreground.clear()
+    this.refreshing.clear(); this.activities.clear(); this.foreground.clear(); this.foregroundListeners.clear()
     this.pending.clear()
     this.indexStateBinding?.dispose()
     this.indexStateBinding = undefined

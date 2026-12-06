@@ -5,8 +5,12 @@ import type { BigQueryProperties } from '../src/shared/bigquery/objects'
 import type { ApiResult } from '../src/shared/contracts'
 import type { ObjectSearchHit } from '../src/shared/explorer/search'
 import type { ScriptingOptions } from '../src/shared/scripting/options'
+import { resolveBuiltin } from '../src/shared/theme/resolve'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { Workbench } from '../src/renderer/src/core/workbench'
 import { PeekService } from '../src/renderer/src/explorer/PeekService'
-import { bigQueryColumnsTable, bigQueryFacts, hitProperties, Properties } from '../src/renderer/src/search/SearchDetails'
+import { googleSqlLanguageId } from '../src/renderer/src/languages/googlesql'
+import SearchDetails, { bigQueryColumnsTable, bigQueryFacts, hitProperties, Properties } from '../src/renderer/src/search/SearchDetails'
 import { bigQueryDetailKind, columnsOf, SearchDetailsService } from '../src/renderer/src/search/SearchDetailsService'
 
 const ok = <T>(value: T): ApiResult<T> => ({ ok: true, value })
@@ -208,5 +212,32 @@ describe('Search Objects details pane for BigQuery', () => {
     pending.properties[0]!({ ok: false, error: 'Table varia-alpha.sales.orders no longer exists.', code: 'NOT_FOUND' })
     await flush()
     expect(service.getSnapshot().documents.tab).toMatchObject({ bigQuery: { status: 'error', message: 'Table varia-alpha.sales.orders no longer exists.' }, definition: { status: 'billed' } })
+  })
+
+  it('M26: tokenizes BigQuery definitions with the GoogleSQL language id instead of T-SQL', async () => {
+    const { service, show, pending } = setup()
+    show(view)
+    pending.properties[0]!(ok({ name: 'daily', type: 'view', elapsedMs: 1, groups: [], definition: 'SELECT SAFE_DIVIDE(a, b) FROM `varia-alpha.sales.orders`' }))
+    await flush()
+
+    const tokenize = vi.fn(() => [[{ offset: 0, type: 'keyword.sql' }, { offset: 6, type: 'source.sql' }]])
+    const colorize = vi.fn(async () => '')
+    const theme = { active: resolveBuiltin('dark') }
+    const wb = {
+      searchDetails: service,
+      explorer: { objectNode: () => ({ id: 1, connectionId, kind: 'bqView', label: view.label, lost: false, ref: { type: 'object', object: view.object } }) },
+      monaco: { editor: { tokenize, colorize } },
+      theme: { getSnapshot: () => theme, subscribe: () => () => {} },
+      commands: { execute: vi.fn(), reportError: vi.fn(), isEnabled: () => true },
+      menuTargets: { register: () => () => {} },
+      menus: { registerTarget: () => ({ dispose: () => {} }) }
+    } as unknown as Workbench
+
+    const html = renderToStaticMarkup(createElement(WorkbenchProvider, {
+      workbench: wb,
+      children: createElement(SearchDetails, { searchId: 'tab' })
+    }))
+    expect(tokenize).toHaveBeenCalledWith('SELECT SAFE_DIVIDE(a, b) FROM `varia-alpha.sales.orders`', googleSqlLanguageId)
+    expect(html).toContain('SAFE_DIVIDE')
   })
 })

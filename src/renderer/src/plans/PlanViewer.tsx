@@ -1,4 +1,4 @@
-import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type Ref } from 'react'
+import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type Ref } from 'react'
 import { type PlanNode, type PlanStatement } from '../../../shared/plans'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { observeIntersection, observeResize, windows } from '../core/windows'
@@ -38,6 +38,18 @@ export interface PlanNavigation {
   select?(id: string): void; selectStatement?(id: string): void; cameraChanged?(camera: Camera): void
 }
 const message = (error: unknown) => error instanceof Error ? error.message : 'The execution plan could not be opened.'
+const formatZoomPercent = (scale: number) => `${(scale * 100).toLocaleString(undefined, { maximumFractionDigits: scale < 0.01 ? 3 : 0 })}%`
+
+function PlanZoomResetButton({ initial, subscribe, disabled, onReset }: {
+  readonly initial: number
+  readonly subscribe: (listener: (scale: number) => void) => () => void
+  readonly disabled: boolean
+  readonly onReset: () => void
+}) {
+  const [scale, setScale] = useState(initial)
+  useEffect(() => subscribe(next => setScale(current => current === next ? current : next)), [subscribe])
+  return <button type="button" aria-label="Reset plan zoom to 100%" onClick={onReset} disabled={disabled}>{formatZoomPercent(scale)}</button>
+}
 
 export function findOperators(statements: readonly PlanStatement[], query: string, warningsOnly: boolean): { node: PlanNode; statement: number }[] {
   const needle = query.trim().toLocaleLowerCase()
@@ -112,7 +124,18 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   useEffect(() => setPropertiesWidth(preferences['queryResults.plan.propertiesWidth']), [preferences['queryResults.plan.propertiesWidth']])
   const [gpuFailed, setGpuFailed] = useState(false)
   const [retry, setRetry] = useState(0)
-  const [zoom, setZoom] = useState(saved?.camera?.scale ?? 1)
+  const zoomScale = useRef(saved?.camera?.scale ?? 1)
+  const zoomListeners = useRef(new Set<(scale: number) => void>())
+  const notifyZoom = (scale: number) => {
+    if (zoomScale.current === scale) return
+    zoomScale.current = scale
+    for (const listener of zoomListeners.current) listener(scale)
+  }
+  const subscribeZoom = useCallback((listener: (scale: number) => void) => {
+    zoomListeners.current.add(listener)
+    listener(zoomScale.current)
+    return () => { zoomListeners.current.delete(listener) }
+  }, [])
   const [hovered, setHovered] = useState<HoveredOperator>()
   const [showSql, setShowSql] = useState(false)
   const returnToGraph = useRef(false)
@@ -167,7 +190,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
       if (![value.x, value.y, value.scale].every(Number.isFinite) || value.scale <= 0) return
       const clamped = { ...value, scale: Math.max(0.00001, Math.min(3, value.scale)) }
       camera.current = clamped
-      setZoom(current => current === clamped.scale ? current : clamped.scale)
+      notifyZoom(clamped.scale)
       canvas.current?.restoreCamera(clamped)
     },
     selectOperator: id => { if (id) selection.current(id); else clearSelection() } }), [])
@@ -193,53 +216,78 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
       error => { if (!stop.signal.aborted) setParsed({ statements: [], notices: [], error: message(error) }) })
     return () => stop.abort()
   }, [identity, scope, sourceKey, retry, active, generation, planPreparation, prepared])
+  const layoutWorker = useRef<Worker | undefined>(undefined)
+  const layoutRequest = useRef(0)
+  useEffect(() => () => {
+    layoutRequest.current++
+    layoutWorker.current?.terminate()
+    layoutWorker.current = undefined
+  }, [])
   useEffect(() => {
-    if (!graphActive) return
+    if (!graphActive) {
+      layoutRequest.current++
+      return
+    }
     const cached = planPreparation.layout(scope, topology)
     if (cached) {
+      layoutRequest.current++
       setLayoutState({ scope, identity, topology, layout: cached, statements: statementsRef.current })
       return
     }
     if (!statementsRef.current.length) {
+      layoutRequest.current++
       setLayoutState({})
       return
     }
     // Keep the previous layout on screen while the worker lays out the new topology within the same viewer context.
     setLayoutState(previous => previous.scope === scope && previous.identity === identity && previous.layout && !previous.error ? previous : {})
     const epoch = planPreparation.epoch
-    let worker: Worker
-    try { worker = new Worker(new URL('./layout.worker.ts', import.meta.url), { type: 'module' }) }
-    catch {
-      setLayoutState({ scope, identity, topology, error: 'The plan layout worker could not be started. Its operator outline and XML source are available.' })
-      return
+    let worker = layoutWorker.current
+    if (!worker) {
+      try { worker = new Worker(new URL('./layout.worker.ts', import.meta.url), { type: 'module' }) }
+      catch {
+        setLayoutState({ scope, identity, topology, error: 'The plan layout worker could not be started. Its operator outline and XML source are available.' })
+        return
+      }
+      layoutWorker.current = worker
     }
+    const requestId = ++layoutRequest.current
     let stopped = false
+    const discardWorker = () => {
+      if (layoutWorker.current === worker) layoutWorker.current = undefined
+      worker.terminate()
+    }
     const failed = () => {
-      if (stopped) return
-      stopped = true; clearTimeout(timer); worker.terminate()
+      clearTimeout(timer)
+      discardWorker()
+      if (stopped || layoutRequest.current !== requestId) return
+      stopped = true
       setLayoutState({ scope, identity, topology, error: 'The plan could not be laid out within 20 seconds. Its operator outline and XML source are available.' })
     }
     const timer = setTimeout(failed, 20_000)
     worker.onerror = failed
     worker.onmessageerror = failed
-    worker.onmessage = (event: MessageEvent<{ ok: boolean; layout: PlanLayout; error?: string }>) => {
+    worker.onmessage = (event: MessageEvent<{ id?: number; ok: boolean; layout: PlanLayout; error?: string }>) => {
+      if (event.data.id !== undefined && event.data.id !== requestId) return
       clearTimeout(timer)
-      worker.terminate()
-      if (!stopped) {
+      if (!stopped && layoutRequest.current === requestId) {
         if (event.data.ok) planPreparation.rememberLayout(scope, topology, event.data.layout, sourceRef.current, epoch)
         setLayoutState(event.data.ok ? { scope, identity, topology, layout: event.data.layout, statements: statementsRef.current } : { scope, identity, topology, error: event.data.error })
       }
     }
-    worker.postMessage(projection)
-    return () => { stopped = true; clearTimeout(timer); worker.terminate() }
+    worker.postMessage({ id: requestId, statements: projection })
+    return () => { stopped = true; clearTimeout(timer) }
   }, [identity, scope, topology, retry, graphActive, planPreparation])
+  const matches = useMemo(() => findOperators(content.statements, query, warningsOnly), [content.statements, query, warningsOnly])
+  const filterActive = Boolean(query.trim() || warningsOnly)
+  const matchedIds = useMemo(() => filterActive ? new Set(matches.map(match => match.node.id)) : undefined, [filterActive, matches])
   const palette: CanvasColors = useMemo(() => ({ background: colors['panel.background'], card: colors['input.background'], text: colors.foreground,
     muted: colors.descriptionForeground, border: colors['panel.border'], accent: colors.focusBorder, warning: colors.warningForeground }), [colors])
   const paletteRef = useRef(palette)
   paletteRef.current = palette
   // The canvas is created after an asynchronous import, so it reads the preferences current at that moment.
-  const canvasPreferences = useRef({ minimap, flow, collapsed })
-  canvasPreferences.current = { minimap, flow, collapsed }
+  const canvasPreferences = useRef({ minimap, flow, collapsed, matchedIds })
+  canvasPreferences.current = { minimap, flow, collapsed, matchedIds }
   useEffect(() => {
     setGpuFailed(false)
     const element = root.current
@@ -249,8 +297,8 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
       if (disposed || !layoutRef.current.layout) return
       canvas.current = new PlanCanvas({ root: element, statements: layoutRef.current.statements, layout: layoutRef.current.layout, colors: paletteRef.current, camera: camera.current,
         select: id => selection.current(id), hover: setHovered,
-        minimap: canvasPreferences.current.minimap, rowFlow: canvasPreferences.current.flow, collapsed: canvasPreferences.current.collapsed,
-        cameraChanged: value => { camera.current = value; setZoom(current => current === value.scale ? current : value.scale); events.current.onCameraChanged?.(value); navigationRef.current?.cameraChanged?.(value) }, failed: () => setGpuFailed(true) })
+        minimap: canvasPreferences.current.minimap, rowFlow: canvasPreferences.current.flow, collapsed: canvasPreferences.current.collapsed, matchedIds: canvasPreferences.current.matchedIds,
+        cameraChanged: value => { camera.current = value; notifyZoom(value.scale); events.current.onCameraChanged?.(value); navigationRef.current?.cameraChanged?.(value) }, failed: () => setGpuFailed(true) })
       canvas.current.select(latest.current.selected, revealPending.current)
       revealPending.current = false
     }).catch(() => { if (!disposed) setGpuFailed(true) })
@@ -267,6 +315,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   useEffect(() => { if (exactLayout) canvas.current?.update(content.statements) }, [content.statements, exactLayout])
   useEffect(() => { canvas.current?.colors(palette) }, [palette])
   useEffect(() => { canvas.current?.preferences(minimap, flow, collapsed) }, [minimap, flow, collapsed])
+  useEffect(() => { canvas.current?.setFilter?.(matchedIds) }, [matchedIds])
   useEffect(() => { canvas.current?.select(selected, true) }, [selected])
   useEffect(() => {
     const id = navigation?.selected
@@ -285,7 +334,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
   useEffect(() => {
     const value = navigation?.camera
     if (!value) return
-    camera.current = value; setZoom(value.scale); canvas.current?.restoreCamera(value)
+    camera.current = value; notifyZoom(value.scale); canvas.current?.restoreCamera(value)
   }, [navigation?.camera, content.layout])
   useLayoutEffect(() => {
     const element = tree.current
@@ -301,7 +350,6 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     const observer = observeResize(element, restore)
     return () => observer.dispose()
   }, [outline, topology])
-  const matches = useMemo(() => findOperators(content.statements, query, warningsOnly), [content.statements, query, warningsOnly])
   const operatorCosts = useMemo(() => allOperatorCosts(content.statements), [content.statements])
   const statementShares = useMemo(() => batchStatementCostShares(content.statements), [content.statements])
   const allNodes = useMemo(() => new Map(content.statements.flatMap((entry, s) => entry.nodes.map(node => [node.id, { node, statement: s }] as const))), [content.statements])
@@ -420,6 +468,12 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     if (tree.current) tree.current.scrollTop = 0
     canvas.current?.fit(index)
   }
+  const clearFilter = () => {
+    setQuery('')
+    setWarningsOnly(false)
+    setScroll(0)
+    if (tree.current) tree.current.scrollTop = 0
+  }
   const preferredSource = xmlSource ?? current?.sourceKey ?? statement?.sourceKey ?? sources[0]?.key
   const selectedSource = sources.find(source => source.key === preferredSource)
   const xmlTarget: PlanXmlTarget | undefined = current?.sourceStatementIndex === undefined || !sources.some(source => source.key === current.sourceKey) ? undefined
@@ -460,8 +514,16 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
       <button type="button" onClick={() => canvas.current?.fit(activeStatement)} disabled={!content.layout}>Fit statement</button>
       <button type="button" onClick={() => canvas.current?.fit()} disabled={!content.layout}>Fit batch</button>
       <button type="button" aria-label="Zoom out plan" onClick={() => canvas.current?.zoom(1 / 1.2)} disabled={!content.layout}>Zoom out</button>
-      <button type="button" aria-label="Reset plan zoom to 100%" onClick={() => canvas.current?.actualSize()} disabled={!content.layout}>{(zoom * 100).toLocaleString(undefined, { maximumFractionDigits: zoom < 0.01 ? 3 : 0 })}%</button>
+      <PlanZoomResetButton initial={zoomScale.current} subscribe={subscribeZoom} disabled={!content.layout} onReset={() => canvas.current?.actualSize()} />
       <button type="button" aria-label="Zoom in plan" onClick={() => canvas.current?.zoom(1.2)} disabled={!content.layout}>Zoom in</button>
+      {!outline && filterActive && <span className="plan-filter-pill" role="status">
+        <button type="button" className="plan-filter-pill-open" onClick={() => void settings.toggle('queryResults.plan.outline')} title="Show plan outline to edit filter">
+          {`Filter: ${matches.length} ${matches.length === 1 ? 'match' : 'matches'}`}
+        </button>
+        <button type="button" className="plan-filter-pill-clear" aria-label="Clear plan filter" onClick={clearFilter}>
+          <Icon name="close" />
+        </button>
+      </span>}
       <span className="plan-tools-fact">{content.statements.length} statements · {allNodes.size} operators</span>
     </div>
     {content.notices.map((notice, index) => <div className="plan-notice" role="status" key={index}>{notice}</div>)}

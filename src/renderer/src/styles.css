@@ -2159,6 +2159,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .plan-tools label { display: flex; align-items: center; gap: 4px; }
 .plan-tools select { min-width: 80px; max-width: 180px; font-size: var(--varia-size-xs); }
 .plan-tools-fact { margin-left: auto; color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); }
+.plan-filter-pill { display: inline-flex; align-items: center; border-radius: var(--varia-radius-pill); background: var(--varia-badge-background); color: var(--varia-badge-foreground); border: 1px solid var(--varia-focusBorder); overflow: hidden; }
+.plan-tools .plan-filter-pill-open { padding: 2px 6px 2px 8px; border: 0; border-radius: 0; background: transparent; color: inherit; font-size: var(--varia-size-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
+.plan-tools .plan-filter-pill-clear { display: inline-flex; align-items: center; justify-content: center; padding: 2px 6px 2px 4px; border: 0; border-left: 1px solid var(--varia-panel-border); border-radius: 0; background: transparent; color: inherit; }
+.plan-tools .plan-filter-pill-open:hover, .plan-tools .plan-filter-pill-clear:hover { background: var(--varia-list-hoverBackground); }
 .plan-document-tools button[aria-pressed="true"], .plan-tools button[aria-pressed="true"] { background: var(--varia-list-activeSelectionBackground); color: var(--varia-list-activeSelectionForeground); transition: none; }
 .plan-body { display: flex; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
 .plan-body > [hidden] { display: none; }
@@ -2225,6 +2229,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .plan-inspector { flex-direction: column; border-left: 1px solid CanvasText; }
   .plan-pane-sizer { display: none; }
   .plan-operator-item[aria-selected="true"] { outline-color: Highlight; }
+  .plan-filter-pill { border-color: Highlight; }
 }
 @media (forced-colors: active) {
   /* The selected view's fill is dropped; an outline inside marks it, and focus a ring outside it in another colour. */

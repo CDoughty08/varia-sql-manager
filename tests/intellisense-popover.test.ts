@@ -37,6 +37,7 @@ interface PopoverHarnessOptions {
   readonly language?: { readonly label: string; readonly detail: string }
   readonly issues?: { readonly label: string; readonly detail: string }
   readonly lookupAnswers?: readonly LanguageLookupAnswer[]
+  readonly lookupPromise?: Promise<readonly LanguageLookupAnswer[]>
   readonly setStarredResult?: { readonly ok: true } | { readonly ok: false; readonly error: string }
 }
 
@@ -82,7 +83,7 @@ function mountEditorStatus(options: PopoverHarnessOptions) {
   const setStarred = vi.fn(async () => options.setStarredResult ?? { ok: true as const })
   const bigQueryStarred = Object.assign(starredStore, { setStarred })
   const reportError = vi.fn()
-  const lookupDocument = vi.fn(async () => options.lookupAnswers ?? [])
+  const lookupDocument = vi.fn(() => options.lookupPromise ?? Promise.resolve(options.lookupAnswers ?? []))
 
   const fixture = workbenchFixture()
   cleanups.push(fixture.dispose)
@@ -286,5 +287,26 @@ describe('IntelliSensePopover accessibility, badges, Star action, and memory bar
     await act(async () => { starBtnOk.click() })
     expect(ok.reportError).not.toHaveBeenCalled()
     expect(ok.refreshBigQuery).toHaveBeenCalledWith('bq-1', { scope: { project: 'other-proj' } })
+  })
+
+  it('M22: shows Loading and suppresses the Star action while BigQuery lookupDocument is in flight, then updates on resolve', async () => {
+    let resolveLookup!: (answers: readonly LanguageLookupAnswer[]) => void
+    const lookupPromise = new Promise<readonly LanguageLookupAnswer[]>(resolve => { resolveLookup = resolve })
+    const mounted = mountEditorStatus({
+      isBigQuery: true,
+      sqlText: 'SELECT * FROM `other-proj.web.sessions` s',
+      lookupPromise
+    })
+    await act(async () => { mounted.trigger.click() })
+    const pills = () => [...document.body.querySelectorAll('.intellisense-popover-sources .intellisense-popover-pill')].map(el => ({ text: el.textContent, tone: el.getAttribute('data-tone') }))
+    expect(pills()).toEqual([{ text: 'Loading', tone: 'running' }])
+    expect(document.body.querySelector('.intellisense-popover-sources .intellisense-popover-inline-action')).toBeNull()
+
+    await act(async () => {
+      resolveLookup([{ state: 'ready', path: ['other-proj', 'web', 'sessions'], object: { name: 'sessions', kind: 'bqTable', detailed: true }, items: [{ name: 'id', kind: 'bqColumn' }], truncated: false }])
+      await Promise.resolve()
+    })
+    expect(pills()).toEqual([{ text: 'Indexed', tone: 'success' }])
+    expect(document.body.querySelector('.intellisense-popover-sources .intellisense-popover-inline-action')).toBeNull()
   })
 })

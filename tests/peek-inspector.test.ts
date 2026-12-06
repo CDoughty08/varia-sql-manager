@@ -846,4 +846,58 @@ describe('Unified PeekCard and PeekTab rendering on ObjectInspectorFrame', () =>
       fixture.dispose()
     }
   })
+
+  it('M24: repositions PeekCard when the Object Explorer tree container resizes', async () => {
+    const callbacks = new Map<Element, ResizeObserverCallback>()
+    const OriginalResizeObserver = globalThis.ResizeObserver
+    globalThis.ResizeObserver = class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(target: Element) { callbacks.set(target, this.callback) }
+      unobserve(target: Element) { callbacks.delete(target) }
+      disconnect() { callbacks.clear() }
+    } as unknown as typeof ResizeObserver
+
+    const tree = document.createElement('div')
+    tree.setAttribute('data-explorer-tree', '')
+    let treeWidth = 280
+    tree.getBoundingClientRect = () => ({ left: 0, top: 40, right: treeWidth, bottom: 700, width: treeWidth, height: 660, x: 0, y: 40, toJSON: () => ({}) })
+    const row = document.createElement('div')
+    row.id = 'oe-1'
+    row.getBoundingClientRect = () => ({ left: 0, top: 120, right: treeWidth, bottom: 142, width: treeWidth, height: 22, x: 0, y: 120, toJSON: () => ({}) })
+    tree.appendChild(row)
+    document.body.appendChild(tree)
+
+    const origInnerWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth')
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1600 })
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => { cb(0); return 1 })
+    const { workbench, fixture, peek, finishPeek } = setupWorkbench({ schema: 'dbo' })
+    try {
+      const tableNode: ExplorerMenuNode = {
+        id: 1, connectionId, kind: 'table', label: 'Orders', lost: false,
+        ref: { type: 'object', object: { kind: 'table', database: 'Sales', schema: 'dbo', name: 'Orders' } }
+      }
+      peek.peek(tableNode, 'keyboard')
+      finishPeek()
+      await Promise.resolve()
+
+      mount(createElement(WorkbenchProvider, { workbench, children: createElement(PeekCard) }))
+      const card = () => document.body.querySelector<HTMLElement>('[data-peek-card]')!
+      const beforeLeft = parseFloat(card().style.left)
+      expect(callbacks.has(tree)).toBe(true)
+
+      treeWidth = 420
+      act(() => {
+        callbacks.get(tree)?.([], {} as ResizeObserver)
+      })
+      const afterLeft = parseFloat(card().style.left)
+      expect(afterLeft).toBeGreaterThan(beforeLeft + 100)
+    } finally {
+      raf.mockRestore()
+      if (origInnerWidth) Object.defineProperty(window, 'innerWidth', origInnerWidth)
+      globalThis.ResizeObserver = OriginalResizeObserver
+      tree.remove()
+      act(() => { peek.dispose() })
+      fixture.dispose()
+    }
+  })
 })

@@ -15,6 +15,7 @@ export function deferred<T>() {
 export class TestModel {
   disposed = false
   private listeners = new Set<() => void>()
+  private disposeListeners = new Set<() => void>()
   private history: { value: string; alternative: number }[]
   readonly options: Record<string, unknown> = {}
   eol: '\n' | '\r\n' = '\n'
@@ -58,6 +59,7 @@ export class TestModel {
     this.emit()
   }
   onDidChangeContent(listener: () => void) { this.listeners.add(listener); return { dispose: () => { this.listeners.delete(listener) } } }
+  onWillDispose(listener: () => void) { this.disposeListeners.add(listener); return { dispose: () => { this.disposeListeners.delete(listener) } } }
   pushStackElement(): void { this.open = false }
   /** Monaco's pushEOL: an undoable change of every line ending. */
   pushEOL(sequence: 0 | 1): void {
@@ -102,7 +104,12 @@ export class TestModel {
   undo(): void { if (this.index) { this.index--; this.version++; this.emit() } }
   redo(): void { if (this.index < this.history.length - 1) { this.index++; this.version++; this.emit() } }
   private emit(): void { this.listeners.forEach(listener => listener()) }
-  dispose(): void { this.disposed = true; this.listeners.clear() }
+  dispose(): void {
+    for (const listener of [...this.disposeListeners]) listener()
+    this.disposeListeners.clear()
+    this.disposed = true
+    this.listeners.clear()
+  }
   isDisposed(): boolean { return this.disposed }
   asModel(): editor.ITextModel { return this as unknown as editor.ITextModel }
 }
