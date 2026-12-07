@@ -90,25 +90,96 @@ export interface CrossEngineEditorProps {
   readonly onOpenInSingleEngine?: (dialect: ProviderId, sql: string) => void
 }
 
+/** Moves a persistent Monaco slot element without detaching it when Chromium's atomic `moveBefore` is available. */
+function moveSlotElement(target: HTMLElement, slot: HTMLElement): void {
+  if (slot.parentElement === target && target.lastElementChild === slot) return
+  const move = (target as HTMLElement & { moveBefore?: (node: Node, child: Node | null) => void }).moveBefore
+  if (typeof move === 'function' && slot.isConnected && target.isConnected && slot.ownerDocument === target.ownerDocument) {
+    try { move.call(target, slot, null); return } catch { /* Fall back to append when moveBefore cannot cross a boundary. */ }
+  }
+  target.append(slot)
+}
+
 /**
  * Dual-Dialect Split (`Transact-SQL` | `GoogleSQL`) and canonical `-- #Dialect` File editor for Cross-Engine SELECT
- * tabs. Hidden tabs render only the parked primary slot (disposing the secondary Monaco editor while `documents` retains
- * its view state) and hold zero store subscriptions; visible tabs subscribe via narrow selectors, manage the secondary
- * Monaco editor lifecycle, auto-stack (`<= 680 px`), and run the debounced 150 ms live read-only guard.
+ * tabs. Keeps one stable primary Monaco slot DOM element across visibility and Split/File transitions so tab switches
+ * never detach the group's primary Monaco instance, while hidden tabs unmount the body (disposing the secondary Monaco
+ * editor and holding zero store subscriptions).
  */
 export default function CrossEngineEditor(props: CrossEngineEditorProps) {
   const [manualStacked, setManualStacked] = useState<boolean | undefined>(undefined)
-  if (!props.visible) {
-    return <div className="cross-engine-editor" data-tab-id={props.tabId} hidden>
-      <div className="editor-container cross-engine-editor-slot" ref={props.primarySlotRef} data-document-id={props.tabId} />
-    </div>
-  }
-  return <CrossEngineEditorBody {...props} manualStacked={manualStacked} setManualStacked={setManualStacked} />
+  const rootRef = useRef<HTMLDivElement>(null)
+  const parkRef = useRef<HTMLDivElement>(null)
+  const stableSlotRef = useRef<HTMLDivElement | null>(null)
+
+  const ensureSlot = useCallback((doc: Document): HTMLDivElement => {
+    let node = stableSlotRef.current
+    if (!node || node.ownerDocument !== doc) {
+      node = doc.createElement('div')
+      node.className = 'editor-container cross-engine-editor-slot'
+      stableSlotRef.current = node
+    }
+    node.dataset.documentId = props.tabId
+    return node
+  }, [props.tabId])
+
+  const parkSlot = useCallback(() => {
+    const park = parkRef.current, slot = stableSlotRef.current
+    if (park && slot && slot.parentElement !== park) {
+      delete slot.dataset.crossDialect
+      moveSlotElement(park, slot)
+    }
+  }, [])
+
+  // Create and park the persistent primary slot once on mount so `primarySlotRef.current` stays stable across renders.
+  useLayoutEffect(() => {
+    const park = parkRef.current
+    if (!park) return
+    const slot = ensureSlot(park.ownerDocument)
+    props.primarySlotRef.current = slot
+    if (!slot.parentElement) park.append(slot)
+    return () => {
+      if (props.primarySlotRef.current === slot) props.primarySlotRef.current = null
+      slot.remove()
+      if (stableSlotRef.current === slot) stableSlotRef.current = null
+    }
+    // `tabId` updates `dataset.documentId` in the effect below without recreating the slot DOM node.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.primarySlotRef])
+
+  useLayoutEffect(() => {
+    if (stableSlotRef.current) stableSlotRef.current.dataset.documentId = props.tabId
+  }, [props.tabId])
+
+  useLayoutEffect(() => {
+    if (!props.visible) {
+      parkSlot()
+      if (rootRef.current) delete rootRef.current.dataset.crossView
+    }
+  }, [props.visible, parkSlot])
+
+  return <div className="cross-engine-editor" ref={rootRef} data-tab-id={props.tabId} hidden={!props.visible}>
+    <div ref={parkRef} hidden />
+    {props.visible && <CrossEngineEditorBody
+      {...props}
+      rootRef={rootRef}
+      ensureSlot={ensureSlot}
+      parkSlot={parkSlot}
+      manualStacked={manualStacked}
+      setManualStacked={setManualStacked}
+    />}
+  </div>
 }
 
 function CrossEngineEditorBody({
-  tabId, visible, primarySlotRef, onActivate, onOpenInSingleEngine, manualStacked, setManualStacked
-}: CrossEngineEditorProps & { readonly manualStacked: boolean | undefined; readonly setManualStacked: (value: boolean | undefined) => void }) {
+  tabId, visible, primarySlotRef, rootRef, ensureSlot, parkSlot, onActivate, onOpenInSingleEngine, manualStacked, setManualStacked
+}: CrossEngineEditorProps & {
+  readonly rootRef: RefObject<HTMLDivElement | null>
+  readonly ensureSlot: (doc: Document) => HTMLDivElement
+  readonly parkSlot: () => void
+  readonly manualStacked: boolean | undefined
+  readonly setManualStacked: (value: boolean | undefined) => void
+}) {
   const area = useContext(AreaContext)
   const areaRef = useRef(area)
   areaRef.current = area
@@ -143,7 +214,9 @@ function CrossEngineEditorBody({
   const activePane: 'primary' | 'secondary' = tab?.activePane === 'secondary' ? 'secondary' : 'primary'
   const locked = running || busy
 
-  const rootRef = useRef<HTMLDivElement>(null)
+  const barRef = useRef<HTMLDivElement>(null)
+  const primaryPaneRef = useRef<HTMLDivElement>(null)
+  const fileWrapRef = useRef<HTMLDivElement>(null)
   const secondarySlotRef = useRef<HTMLDivElement>(null)
   const secondaryEditorRef = useRef<QueryEditorInstance | null>(null)
   const [containerWidth, setContainerWidth] = useState(0)
@@ -154,9 +227,29 @@ function CrossEngineEditorBody({
   const autoStacked = containerWidth > 0 && containerWidth <= crossEngineStackBreakpointPx
   const stacked = manualStacked ?? autoStacked
 
+  const hasTab = !!tab
+  useLayoutEffect(() => {
+    const node = rootRef.current ?? barRef.current?.parentElement ?? null
+    if (node) node.dataset.crossView = crossView
+  }, [crossView, rootRef])
+
+  // Move the persistent primary slot element into the active Split or File container without recreating or detaching it.
+  useLayoutEffect(() => {
+    if (!hasTab) return
+    const target = crossView === 'split' ? primaryPaneRef.current : fileWrapRef.current
+    if (!target) return
+    const slot = ensureSlot(target.ownerDocument)
+    primarySlotRef.current = slot
+    if (crossView === 'split') slot.dataset.crossDialect = 'sqlserver'
+    else delete slot.dataset.crossDialect
+    moveSlotElement(target, slot)
+    documents.editorOf(tabId, 'primary')?.layout?.()
+    return () => { parkSlot() }
+  }, [crossView, tabId, hasTab, ensureSlot, parkSlot, primarySlotRef, documents])
+
   // Observe container width for responsive auto-stacking <= 680 px.
   useLayoutEffect(() => {
-    const node = rootRef.current
+    const node = rootRef.current ?? barRef.current?.parentElement ?? null
     if (!node) return
     const update = () => {
       const width = node.clientWidth
@@ -165,7 +258,7 @@ function CrossEngineEditorBody({
     update()
     const resize = observeResize(node, update)
     return () => resize.dispose()
-  }, [])
+  }, [rootRef, hasTab])
 
   // Mount, bind, and dispose the secondary Monaco editor in Split mode while this tab is visible.
   useLayoutEffect(() => {
@@ -403,8 +496,8 @@ function CrossEngineEditorBody({
     : []
   const firstFileDialect: ProviderId = fileViolations[0]?.dialect ?? 'sqlserver'
 
-  return <div className="cross-engine-editor" ref={rootRef} data-cross-view={crossView} data-tab-id={tabId}>
-    <div className="cross-engine-bar" role="toolbar" aria-label="Cross-Engine editor layout">
+  return <>
+    <div ref={barRef} className="cross-engine-bar" role="toolbar" aria-label="Cross-Engine editor layout">
       <div className="cross-engine-view-toggle" role="group" aria-label="Cross-Engine editor view">
         <button
           type="button"
@@ -447,6 +540,7 @@ function CrossEngineEditorBody({
     {crossView === 'split' ? (
       <div className="cross-engine-panes" data-layout={stacked ? 'vertical' : 'horizontal'}>
         <div
+          ref={primaryPaneRef}
           className={activePane === 'primary' ? 'cross-engine-pane is-active' : 'cross-engine-pane'}
           data-cross-dialect="sqlserver"
           data-document-id={tabId}
@@ -456,7 +550,6 @@ function CrossEngineEditorBody({
             <span className="cross-engine-dialect-tag">Transact-SQL</span>
           </div>
           {renderGuardStrip('sqlserver', guard.sqlViolations, 'sqlserver')}
-          <div className="editor-container cross-engine-editor-slot" ref={primarySlotRef} data-document-id={tabId} data-cross-dialect="sqlserver" />
         </div>
 
         <div
@@ -473,7 +566,7 @@ function CrossEngineEditorBody({
         </div>
       </div>
     ) : (
-      <div className="cross-engine-file-wrap" data-document-id={tabId}>
+      <div ref={fileWrapRef} className="cross-engine-file-wrap" data-document-id={tabId}>
         <div className="cross-engine-info-strip" role="status">
           <Icon name="info" />
           <span>Switch to Split view for per-dialect IntelliSense and syntax checking.</span>
@@ -484,8 +577,7 @@ function CrossEngineEditorBody({
           <span>{guard.parseError}</span>
         </div>}
         {renderGuardStrip('file', fileViolations, firstFileDialect)}
-        <div className="editor-container cross-engine-editor-slot" ref={primarySlotRef} data-document-id={tabId} />
       </div>
     )}
-  </div>
+  </>
 }

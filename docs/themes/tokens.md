@@ -132,7 +132,7 @@ key that uses it. Keys marked (VS Code) mean the same as the VS Code key of that
 | `toolbar.border` | Varia | `@titleBar.border` | `#262a31` | `#e3e6eb` | Line below the main toolbar. |
 | `toolbar.hoverBackground` | VS Code | `$text/12` | `#d9dce31f` | `#1c1f261f` | Icon actions when hovered, such as the close button of dock tabs. Translucent, so it shows on every tab color. |
 | `toolbar.separatorBackground` | Varia | `$separator` | `#30343c` | `#dcdfe5` | Dividers between toolbar groups. |
-| `toolbar.labelForeground` | Varia | `$textTertiary` | `#a3a9b5` | `#4d5461` | Labels of the toolbar server and database fields. |
+| `toolbar.labelForeground` | Varia | `$textTertiary` | `#a3a9b5` | `#4d5461` | Not drawn (formerly classic toolbar field labels). Still accepted from themes. |
 | `keybindingLabel.foreground` | VS Code | `$textMuted` | `#9298a4` | `#5c6370` | Keyboard shortcut hints. |
 | `keybindingLabel.border` | VS Code | `$separator` | `#30343c` | `#dcdfe5` | Outline of keyboard shortcut hints. |
 

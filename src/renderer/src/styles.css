@@ -111,13 +111,9 @@ button.primary:hover:not(:disabled) { background: var(--varia-button-hoverBackgr
 /* Forced colours would paint the dot Canvas on Canvas, and the X it stands in for is hidden. */
 @media (forced-colors: active) { .dirty-dot { background: CanvasText; forced-color-adjust: none; } }
 .status-dot.online { background: var(--varia-statusBar-onlineIndicator); }
-.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-height: 44px; padding: 7px 12px; background: var(--varia-toolbar-background); border-bottom: 1px solid var(--varia-toolbar-border); flex-shrink: 0; }
-.toolbar-actions { display: flex; align-items: center; gap: 4px; }
 .toolbar-divider { height: 20px; width: 1px; background: var(--varia-toolbar-separatorBackground); margin: 0 5px; }
 .execute:not(.primary) { color: var(--varia-successForeground); }
 kbd { padding: 0 4px; color: var(--varia-keybindingLabel-foreground); font: var(--varia-size-xs)/14px var(--varia-font-ui); border: 1px solid var(--varia-keybindingLabel-border); border-radius: var(--varia-radius-sm); }
-.toolbar-context { display: grid; grid-template-columns: auto minmax(120px, 170px) auto minmax(100px, 150px); align-items: center; gap: 8px; margin-left: auto; }
-.context-field { color: var(--varia-toolbar-labelForeground); font-size: var(--varia-size-xs); line-height: 16px; white-space: nowrap; }
 select, input { background: var(--varia-input-background); border: 1px solid var(--varia-input-border); border-radius: var(--varia-radius-sm); color: var(--varia-input-foreground); padding: 7px 9px; font-size: var(--varia-size-sm); line-height: 16px; }
 select:hover:not(:disabled, :focus-visible), input:hover:not(:disabled, :focus-visible) { border-color: var(--varia-descriptionForeground); }
 input::placeholder, textarea::placeholder { color: var(--varia-input-placeholderForeground); }
@@ -180,7 +176,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .ui-field:focus-visible, .ui-button:focus-visible { outline-color: Highlight; }
   .ui-field:disabled, .ui-button:disabled { color: GrayText; opacity: 1; }
 }
-.toolbar-context select { width: 100%; }
 .workbench { flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
 /* Dockview puts its theme class on the shell; two classes outrank its theme rules. */
 .varia-dock.dockview-theme-dark, .varia-dock.dockview-theme-light {
@@ -2721,7 +2716,6 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .quick-input-group { color: var(--varia-pickerGroup-foreground); font-size: var(--varia-size-xs); }
 .quick-input-empty { height: 24px; padding: 4px 10px; margin-bottom: 4px; line-height: 16px; color: var(--varia-descriptionForeground); }
 .quick-input-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-@media (max-width: 1150px) { .toolbar { gap: 8px; padding: 7px 8px; } .toolbar-actions { gap: 2px; } .toolbar-actions button { padding: 0 6px; } .toolbar-context { grid-template-columns: auto 140px auto 130px; gap: 6px; } }
 
 /* Object dialogs (Delete Object) and Object Explorer's inline Rename box. */
 .explorer-rename { min-width: 120px; flex: 1 1 auto; height: 20px; padding: 0 4px; font-size: var(--varia-size-sm); line-height: 16px; color: var(--varia-input-foreground); background: var(--varia-input-background); border: 1px solid var(--varia-focusBorder); border-radius: var(--varia-radius-sm); }
@@ -3424,7 +3418,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-step-name { grid-area: name; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-step-tags { grid-area: tags; display: inline-flex; gap: var(--varia-space-1); }
 .agent-step-flow { grid-area: flow; display: flex; flex-wrap: wrap; gap: var(--varia-space-0) var(--varia-space-2); font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
-.agent-step-ok { color: var(--varia-testing-iconPassed, var(--varia-descriptionForeground)); }
+.agent-step-ok { color: var(--varia-successForeground); }
 .agent-step-bad { color: var(--varia-errorForeground); }
 .agent-step-tag { padding: 0 var(--varia-space-1); font-size: var(--varia-size-xs); border: 1px solid var(--varia-widget-border); border-radius: var(--varia-radius-sm); white-space: nowrap; margin-left: var(--varia-space-1); }
 .agent-step-tag[data-tone="accent"] { border-color: var(--varia-focusBorder); }
@@ -3477,7 +3471,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .agent-ssis-field input { flex: 1; min-width: 0; height: 24px; padding: 0; background: transparent; border: 0; outline: 0; color: var(--varia-input-foreground); }
 .agent-ssis-field input[data-path] { font-family: var(--varia-font-mono); font-size: var(--varia-size-sm); }
 .agent-ssis-status { display: inline-flex; align-items: center; gap: var(--varia-space-0); font-size: var(--varia-size-xs); white-space: nowrap; }
-.agent-ssis-status[data-tone="ok"] { color: var(--varia-testing-iconPassed, var(--varia-successForeground)); }
+.agent-ssis-status[data-tone="ok"] { color: var(--varia-successForeground); }
 .agent-ssis-status[data-tone="warning"] { color: var(--varia-warningForeground); }
 .agent-ssis-refresh { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 20px; padding: 0; background: transparent; border-color: transparent; }
 .agent-ssis-browse { height: 20px; padding: 0 var(--varia-space-2); font-size: var(--varia-size-xs); }
@@ -3503,7 +3497,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .agent-ssis-option mark { color: inherit; text-decoration: underline; }
 }
 .agent-step-ssis tr[data-default] th, .agent-step-ssis tr[data-default] td { color: var(--varia-descriptionForeground); }
-.agent-step-ssis tr[data-missing] { background: var(--varia-inputValidation-warningBackground, transparent); }
+.agent-step-ssis tr[data-missing] { background: var(--varia-banner-warningBackground); }
 /* Steps › List | Flow (docs/sql-server-agent.md › Steps › Flow; mocks rx-flow*): the switch, the graph's toolbar, the canvas with its hidden
    tree of steps over the nodes, and the side panel (the selected step's summary, the flow checks and the key, or the docked editor). */
 .agent-step-list-head { display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); color: var(--varia-descriptionForeground); font-size: var(--varia-size-xs); text-transform: uppercase; letter-spacing: .04em; }
@@ -5735,7 +5729,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .agent-job-steps-fill .varia-split-main .agent-step-foot { flex: none; display: flex; flex-direction: column; gap: var(--varia-space-2); padding-top: var(--varia-space-2); border-top: 1px solid var(--varia-panel-border); }
 .agent-job-steps-fill .varia-split-main .agent-step-foot-targets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--varia-space-3); }
 .agent-job-steps-fill .varia-split-main .agent-step-foot-targets .agent-step-row { grid-template-columns: max-content minmax(0, 1fr); }
-.agent-job-steps-fill .varia-split-main .agent-step-foot-ok { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-testing-iconPassed, var(--varia-successForeground)); font-weight: 600; }
+.agent-job-steps-fill .varia-split-main .agent-step-foot-ok { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-successForeground); font-weight: 600; }
 .agent-job-steps-fill .varia-split-main .agent-step-foot-bad { display: inline-flex; align-items: center; gap: var(--varia-space-1); color: var(--varia-errorForeground); font-weight: 600; }
 @container step-edit (max-width: 440px) {
   .agent-job-steps-fill .varia-split-main .agent-step-type-pick > .segmented > .segmented-option { flex-basis: calc(50% - 1px); }

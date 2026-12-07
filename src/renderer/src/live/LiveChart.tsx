@@ -9,6 +9,7 @@ import type { LocalTableData } from '../../../shared/results/local-table'
 import type { ChartSurface } from '../../../shared/theme/charts'
 import { cssVariable } from '../../../shared/theme/registry'
 import { onUnexpectedError } from '../core/errors'
+import { observeResize } from '../core/windows'
 import { useWorkbench } from '../core/WorkbenchContext'
 import { gridLimits } from '../grid/constants'
 import { LocalGrid } from '../grid/LocalGrid'
@@ -124,11 +125,11 @@ export function LiveChart(props: LiveChartProps) {
   const [room, setRoom] = useState<HTMLDivElement | null>(null)
   const [roomHeight, setRoomHeight] = useState<number>()
   useLayoutEffect(() => {
-    if (!room) return
-    if (typeof ResizeObserver !== 'function') { setRoomHeight(room.clientHeight); return }
-    const observer = new ResizeObserver(() => setRoomHeight(room.clientHeight))
-    observer.observe(room)
-    return () => observer.disconnect()
+    if (!room) { setRoomHeight(undefined); return }
+    const measure = () => setRoomHeight(room.clientHeight)
+    measure()
+    const observer = observeResize(room, measure)
+    return () => observer.dispose()
   }, [room])
   const maxRows = roomHeight ? Math.max(1, Math.floor((roomHeight - gridLimits.headerHeight - 2 - scrollbarSize()) / gridLimits.rowHeight)) : undefined
   const keyDown = (event: KeyboardEvent<HTMLCanvasElement>) => {
@@ -150,7 +151,7 @@ export function LiveChart(props: LiveChartProps) {
     {tableOn && <div className="live-chart-table-wrap">
       <p className="live-chart-table-caption">{table.total === 0 ? `${title}: no samples yet` : `${title}: ${table.shown < table.total ? `${table.shown} of ${table.total}` : table.total} samples, newest first`}</p>
       <div ref={setRoom} className="live-chart-table-room">
-        {(roomHeight !== undefined || typeof ResizeObserver !== 'function') && <LocalGrid table={table.data} label={`${title} table`} preset="card" sortable={false} maxRows={maxRows} state={gridState} empty="No samples yet." />}
+        {roomHeight !== undefined && <LocalGrid table={table.data} label={`${title} table`} preset="card" sortable={false} maxRows={maxRows} state={gridState} empty="No samples yet." />}
       </div>
     </div>}
     {chart && tableToggle && <button type="button" className="live-chart-toggle" aria-pressed={tableShown} onClick={toggleTable}>View as table</button>}

@@ -691,7 +691,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
         defaultRenderer="always" disableFloatingGroups dndStrategy="pointer" proportionalLayout={false} onReady={onReady} /></div>
       {popouts.map(record => createPortal(<PopoutFrame view={record} hosts={paneHosts.hosts} parking={parking.current} commands={popoutCommands} />, record.root, record.id))}
     </RestoredContext.Provider></PaneCommandContext.Provider></PaneContext.Provider>
-    {showManager && <div className="modal-backdrop">
+    {showManager && createPortal(<div className="modal-backdrop">
       <section ref={dialog} className="layout-dialog" role="dialog" aria-modal="true" aria-labelledby="layout-title" tabIndex={-1} onKeyDown={event => {
         trapFocus(event)
         if (event.key === 'Escape' && !busy) { event.preventDefault(); event.stopPropagation(); setShowManager(false) }
@@ -722,7 +722,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
         {notice && <p className="layout-notice" role="status">{notice}</p>}
         <div className="dialog-actions"><button disabled={busy} onClick={() => setShowManager(false)}>Done</button></div>
       </section>
-    </div>}
+    </div>, document.body)}
   </>
 })
 export default memo(DockWorkspace)

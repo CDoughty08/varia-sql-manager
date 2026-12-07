@@ -61,7 +61,6 @@ Includes Color theme mode cards (Dark, Light, Follow System) and the active pale
 
 | Setting key | Label | Type and bounds | Default | SSMS default | Platforms | Applies | What it changes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `environment.layout.classicToolbar` | Show the classic toolbar | Boolean | False |  | All | At once | Shows the text toolbar of earlier versions below the header: Connect, New query, Open, Save, Save All, Execute, Cancel and Layouts, with the active query's Server and Database boxes. The header then keeps only the menus and the search box, and query tabs show no query bar of their own. This option will be removed in a later release. Not in SSMS. |
 | `environment.reduceMotionWithSystem` | Reduce motion when the system asks | Boolean | False |  | All | At once | Follows the operating system's reduced-motion preference: while the system asks for reduced motion, menus, dialogs and hover fills appear at once, and spinners and the live dot stop. Off, every animation plays whatever the system asks. Not in SSMS. |
 | `environment.layout.panelTabs` | Show panel tabs | Boolean | False |  | All | At once | Window › Panel Tabs: a panel that is alone in its dock group shows its tab, which can be dragged to dock the panel elsewhere. Without it such a panel shows no tab and moves through its ⋯ menu. Panels that share a group always show their tabs. Not in SSMS. Not shown in Options. |
 | `environment.statusBar.memoryNerdMetrics` | Show nerd metrics in the Memory panel | Boolean | False |  | All | At once | Whether the status bar's Memory panel opens its Nerd metrics section: what results hold as read and in memory, the largest results, the page codec's counters, the managed heap and what the Search Objects index holds. The section's heading opens and closes it, and Varia remembers the choice. Not in SSMS. Not shown in Options. |
@@ -502,4 +501,4 @@ _No settings yet._
 | `searchChars` | 256 | Characters in the Options search box |
 | `warningLabels` | 3 | Setting labels a salvage warning names before "and N more" |
 
-A patch holds at most one entry per setting (212 today).
+A patch holds at most one entry per setting (211 today).

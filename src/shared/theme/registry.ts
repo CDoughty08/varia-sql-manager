@@ -64,7 +64,7 @@ const groups = {
     'toolbar.border': ['X', '@titleBar.border', 'Line below the main toolbar.', 'css'],
     'toolbar.hoverBackground': ['V', '$text/12', 'Icon actions when hovered, such as the close button of dock tabs. Translucent, so it shows on every tab color.', 'css monaco'],
     'toolbar.separatorBackground': ['X', '$separator', 'Dividers between toolbar groups.', 'css'],
-    'toolbar.labelForeground': ['X', '$textTertiary', 'Labels of the toolbar server and database fields.', 'css'],
+    'toolbar.labelForeground': ['X', '$textTertiary', 'Not drawn (formerly classic toolbar field labels). Still accepted from themes.', ''],
     'keybindingLabel.foreground': ['V', '$textMuted', 'Keyboard shortcut hints.', 'css monaco'],
     'keybindingLabel.border': ['V', '$separator', 'Outline of keyboard shortcut hints.', 'css monaco']
   },

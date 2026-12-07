@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import type { AdvancedConnectionOptions, ApiResult, BigQueryConnectionOptions, ConnectionInfo, ConnectionOptions, DatabaseInfo, DiscoveredServer, ErrorDetails, ProviderConnectionOptions } from '../../shared/contracts'
 import type { ErrorCode } from '../../shared/ipc/wire/protocol'
@@ -33,6 +33,7 @@ import { useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import { IntegratedIdentityLookup } from './services/integrated-identity'
 import { authenticationCatalog, authenticationModes, requiresUser, showsIdentity, usesPassword, type AuthenticationMode } from '../../shared/auth'
 import { focusToReturn, returnFocusBeside } from './core/focus'
+import { observeResize } from './core/windows'
 import SubDialog from './dialogs/SubDialog'
 import { useKeepFocus } from './dialogs/keep-focus'
 import { applySavedDetails } from './services/saved-connection-details'
@@ -548,17 +549,16 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   }, [formElement, isBigQuery, changePasswordPrompt, loaded])
   useEffect(() => () => returnFocusBeside(returnFocus, '[data-connect-dialog]', () => documents.focusActive()), [returnFocus, documents])
 
-  // Track dialog width for safe rail clamping and responsive stacking inside resized OS window.
-  useEffect(() => {
+  // Track dialog width before first paint for safe rail clamping and responsive stacking inside resized OS window.
+  useLayoutEffect(() => {
     if (!formElement) return
     const updateWidth = () => {
       const next = formElement.clientWidth
       if (next > 0) setDialogWidth(next)
     }
     updateWidth()
-    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateWidth) : undefined
-    observer?.observe(formElement)
-    return () => observer?.disconnect()
+    const observer = observeResize(formElement, updateWidth)
+    return () => observer.dispose()
   }, [formElement])
 
   function applyIncomingRequest(request: ConnectIncomingRequest) {

@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type PointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { documentKind, documentProvider, type QueryTab } from './documents'
-import { useConnectionAccent, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
+import { useConnectionAccent, useServiceSelector, useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
 import type { CommandArgs, CommandId } from './core/types'
 import { useCommandEnabled, useCommandsToggled, useKeybindingLabel } from './core/useCommand'
 import { browserTimers } from './core/timers'
@@ -26,10 +26,16 @@ const purplePresetColor = connectionPresets.find(preset => preset.name === 'purp
 /** Selection metadata only: the execution service remains the source of the SQL that actually runs. */
 export function useExecutionScope(tabId?: string, statusService?: EditorStatusService): { readonly selected: boolean; readonly title: string; readonly label: string; readonly detail: string; readonly pill: string; readonly tooltip?: string } {
   const { documents, editorStatus } = useWorkbench()
-  const { documents: tabs, activeId } = useServiceSnapshot(documents), status = useServiceSnapshot(statusService ?? editorStatus)
-  const targetId = tabId ?? activeId
-  const tab = tabs.find(value => value.id === targetId)
-  if (tab?.multiMode === 'cross') {
+  const targetId = useServiceSelector(documents, snapshot => tabId ?? snapshot.activeId)
+  const isCross = useServiceSelector(documents, snapshot => snapshot.documents.find(value => value.id === targetId)?.multiMode === 'cross')
+  const uri = targetId ? documentUri(targetId) : ''
+  const rangeKey = useServiceSelector(statusService ?? editorStatus, status => {
+    if (isCross || !uri) return ''
+    const selection = status?.selection
+    if (!selection || selection.uri !== uri) return ''
+    return `${selection.startLine}:${selection.endLine}`
+  })
+  if (isCross) {
     return {
       selected: false,
       title: 'Execute',
@@ -39,13 +45,14 @@ export function useExecutionScope(tabId?: string, statusService?: EditorStatusSe
       tooltip: 'Cross-Engine always executes both full Transact-SQL and GoogleSQL panes.'
     }
   }
-  const selection = targetId && status?.selection?.uri === documentUri(targetId) ? status.selection : undefined
-  if (!selection) return { selected: false, title: 'Execute', label: 'Execute', detail: 'Entire query', pill: 'All' }
-  const range = selection.startLine === selection.endLine ? `Line ${selection.startLine}` : `Lines ${selection.startLine}–${selection.endLine}`
+  if (!rangeKey) return { selected: false, title: 'Execute', label: 'Execute', detail: 'Entire query', pill: 'All' }
+  const sep = rangeKey.indexOf(':')
+  const startLine = Number(rangeKey.slice(0, sep)), endLine = Number(rangeKey.slice(sep + 1))
+  const range = startLine === endLine ? `Line ${startLine}` : `Lines ${startLine}–${endLine}`
   return { selected: true, title: 'Execute selection', label: 'Run Selection', detail: range, pill: range }
 }
 
-/** A query document's server and database lists, scoped to `tabId` (or the active document for the classic toolbar). */
+/** A query document's server and database lists, scoped to `tabId` (or the active document when omitted). */
 export function useQueryContext(tabId?: string): { readonly tab: QueryTab | undefined; readonly model: QueryContextModel; readonly running: boolean; readonly startedAt: number | undefined } {
   const workbench = useWorkbench()
   const { documents: tabs, activeId, busy } = useServiceSnapshot(workbench.documents)
@@ -79,33 +86,31 @@ export function useQueryContext(tabId?: string): { readonly tab: QueryTab | unde
 }
 
 /**
- * The server and database lists. In the query bar they sit in the connection pill; in the classic toolbar each has its
- * visible label. Either way a choice goes through the document's targets, which end its session first. The server list
- * describes the server's environment ("Production environment"), which the bar's tag shows but no control names. Each
- * database is its option's value: an option without one takes its text with spaces collapsed, another database's name.
+ * The server and database lists inside the query bar's connection pill. A choice goes through the document's targets,
+ * which end its session first. The server list describes the server's environment ("Production environment"), which the
+ * bar's tag shows but no control names. Each database is its option's value: an option without one takes its text with
+ * spaces collapsed, another database's name.
  */
-export function QueryPickers({ variant, tabId, onActivate }: { variant: 'bar' | 'classic'; tabId?: string; onActivate?: () => void }) {
+export function QueryPickers({ tabId, onActivate }: { tabId?: string; onActivate?: () => void }) {
   const { targets } = useWorkbench()
   const { tab, model } = useQueryContext(tabId)
-  const classic = variant === 'classic'
   const environment = environmentTag(model.environment)
-  const serverId = classic || !tabId ? 'query-server' : `query-server-${tabId}`
-  const databaseId = classic || !tabId ? 'query-database' : `query-database-${tabId}`
+  const serverId = !tabId ? 'query-server' : `query-server-${tabId}`
+  const databaseId = !tabId ? 'query-database' : `query-database-${tabId}`
   // While the tab's BigQuery session sets its own default project or dataset, the box shows that instead (docs/bigquery.md,
   // Session defaults): choosing a dataset would not apply until Reset.
   const override = useDatasetOverride(tab?.id)
   return <>
-    {classic && <label className="context-field" htmlFor={serverId}>Server</label>}
-    <select id={serverId} className="ui-field" aria-label="Query server" aria-description={environment?.description} title={classic ? undefined : model.serverName ? `Server: ${model.serverName}` : 'This query is not connected'} disabled={!tab || model.serverDisabled}
+    <select id={serverId} className="ui-field" aria-label="Query server" aria-description={environment?.description} title={model.serverName ? `Server: ${model.serverName}` : 'This query is not connected'} disabled={!tab || model.serverDisabled}
       value={model.serverValue} onChange={event => { if (tab) { onActivate?.(); void targets.changeConnection(tab.id, event.target.value || undefined) } }}>
       {model.servers.map(server => {
-        const text = !classic && server.id === model.serverValue ? server.shortLabel : server.label
+        const text = server.id === model.serverValue ? server.shortLabel : server.label
         return <option key={server.id} value={server.id} disabled={server.disabled} title={text !== server.label ? server.label : undefined}>{text}</option>
       })}
     </select>
-    {classic ? override ? <span className="context-field">Dataset</span> : <label className="context-field" htmlFor={databaseId}>{model.datasets ? 'Dataset' : 'Database'}</label> : <><span className="query-connection-divider" aria-hidden="true" /><Icon name="database" className="query-connection-icon" /></>}
+    <span className="query-connection-divider" aria-hidden="true" /><Icon name="database" className="query-connection-icon" />
     {/* A BigQuery query's box lists the project's datasets (its default dataset), with none as a choice. */}
-    {override ? <DatasetOverridePill tabId={tab?.id} /> : <select id={databaseId} className="ui-field" aria-label={model.datasets ? 'Query dataset' : 'Query database'} title={classic ? undefined : model.datasets ? `Default dataset: ${model.database || 'none'}` : `Database: ${model.database}`} disabled={model.databaseDisabled} value={model.database}
+    {override ? <DatasetOverridePill tabId={tab?.id} /> : <select id={databaseId} className="ui-field" aria-label={model.datasets ? 'Query dataset' : 'Query database'} title={model.datasets ? `Default dataset: ${model.database || 'none'}` : `Database: ${model.database}`} disabled={model.databaseDisabled} value={model.database}
       onChange={event => { if (tab) { onActivate?.(); targets.changeDatabase(tab.id, event.target.value) } }}>
       {model.databases.map(name => <option key={name} value={name}>{name || (model.datasets ? '<no default dataset>' : name)}</option>)}
     </select>}
@@ -121,35 +126,13 @@ const keepFocus = (event: PointerEvent<HTMLButtonElement>) => { if (event.button
 type Control = HTMLButtonElement | HTMLSelectElement
 const isControl = (target: EventTarget | null): target is Control => isElement(target) && (target.tagName === 'BUTTON' || target.tagName === 'SELECT')
 
-export function ActualPlanToggle({ classic = false, live = false, args, onBeforeExecute }: { classic?: boolean; live?: boolean; args?: CommandArgs; onBeforeExecute?: () => void }) {
-  const { commands } = useWorkbench()
-  const id = live ? 'query.includeLivePlan' : 'query.includeActualPlan'
-  const title = live ? 'Include Live Execution Plan' : 'Include Actual Execution Plan'
-  const enabled = useCommandEnabled(id, args), [pressed] = useCommandsToggled([id], args), key = useKeybindingLabel(id)
-  return <button type="button" className={classic ? 'ui-button actual-plan-toggle' : 'ui-button query-bar-action actual-plan-toggle'}
-    aria-label={title} aria-keyshortcuts={key?.aria} aria-pressed={pressed} disabled={!enabled}
-    title={withKey(title, key)} onPointerDown={keepFocus} onClick={() => { onBeforeExecute?.(); void commands.execute(id, args, 'toolbar') }}>
-    <Icon name={live ? 'execution-plan-live' : 'execution-plan-actual'} /><span className="query-bar-label">{live ? 'Live Plan' : 'Actual Plan'}</span>
-  </button>
-}
-
-export function ParseButton({ classic = false, args, onBeforeExecute }: { classic?: boolean; args?: CommandArgs; onBeforeExecute?: () => void }) {
+export function ParseButton({ args, onBeforeExecute }: { args?: CommandArgs; onBeforeExecute?: () => void }) {
   const { commands } = useWorkbench()
   const id = 'query.parse', enabled = useCommandEnabled(id, args), key = useKeybindingLabel(id)
-  return <button type="button" className={classic ? 'ui-button' : 'ui-button query-bar-action parse-button'} aria-label="Parse"
+  return <button type="button" className="ui-button query-bar-action parse-button" aria-label="Parse"
     aria-keyshortcuts={key?.aria} disabled={!enabled} title={withKey('Parse T-SQL syntax without executing', key)}
     onPointerDown={keepFocus} onClick={() => { onBeforeExecute?.(); void commands.execute(id, args, 'toolbar') }}>
     <Icon name="check" /><span className="query-bar-label">Parse</span>
-  </button>
-}
-
-export function EstimatedPlanButton({ classic = false, args, onBeforeExecute }: { classic?: boolean; args?: CommandArgs; onBeforeExecute?: () => void }) {
-  const { commands } = useWorkbench()
-  const id = 'query.estimatePlan', enabled = useCommandEnabled(id, args), key = useKeybindingLabel(id)
-  return <button type="button" className={classic ? 'ui-button' : 'ui-button query-bar-action estimated-plan-button'} aria-label="Display Estimated Execution Plan"
-    aria-keyshortcuts={key?.aria} disabled={!enabled} title={withKey('Display Estimated Execution Plan', key)}
-    onPointerDown={keepFocus} onClick={() => { onBeforeExecute?.(); void commands.execute(id, args, 'toolbar') }}>
-    <Icon name="execution-plan-estimated" /><span className="query-bar-label">Estimated Plan</span>
   </button>
 }
 
@@ -366,8 +349,7 @@ export function QueryElapsed({ startedAt }: { startedAt: number }) {
  * Execution Scope pill, the unified Plan ▾ menu, Client Statistics and the connection pickers, mounted inside the SQL
  * document below its editor group's tab strip. One tab stop enters the toolbar, then the arrow keys, Home and End move
  * between enabled controls. Pickers keep Up and Down and open with Alt+Down. When a control becomes disabled, focus
- * moves to its nearest enabled neighbor. F5 runs the query from the bar or editor. With the classic toolbar enabled,
- * it hosts these controls instead.
+ * moves to its nearest enabled neighbor. F5 runs the query from the bar or editor.
  */
 export default function QueryBar({ tabId, onActivate, status }: { tabId?: string; onActivate?: () => void; status?: EditorStatusService }) {
   const { commands, documents } = useWorkbench()
@@ -375,6 +357,7 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
   const scope = useExecutionScope(tabId, status)
   const isMulti = !!tab?.multiMode
   const isCross = tab?.multiMode === 'cross'
+  const isBigQuery = !!tab && documentProvider(tab) === 'bigquery' && !isMulti
   const commandArgs: CommandArgs | undefined = tabId && tab ? {
     tabId,
     state: {
@@ -474,8 +457,8 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
       {isCross && <span className="query-readonly-pill" title="Cross-Engine queries are read-only (SELECT / WITH only).">
         <Icon name="lock" /><span className="query-readonly-label">SELECT-only</span>
       </span>}
-      <BigQueryCostChip tabId={tab?.id} />
-      <BigQuerySessionChip tabId={tab?.id} />
+      {isBigQuery && <BigQueryCostChip tabId={tab.id} />}
+      {isBigQuery && <BigQuerySessionChip tabId={tab.id} />}
       {!isMulti && <>
         <span className="query-bar-sep" aria-hidden="true" />
         <ParseButton args={commandArgs} onBeforeExecute={beforeButtonExecute} />
@@ -484,10 +467,10 @@ export default function QueryBar({ tabId, onActivate, status }: { tabId?: string
       </>}
     </div>
     <div className="query-connection" role="group" aria-label={isMulti ? 'Targets' : 'Connection'} data-multi-server={isMulti ? '' : undefined} data-lost={!isMulti && model.connection?.lost || undefined} data-connection-accent={accent ? '' : undefined} style={accentStyle}>
-      {isMulti && tab ? <MultiTargetPopover tabId={tab.id} variant="bar" onActivate={() => activate(false)} /> : <>
+      {isMulti && tab ? <MultiTargetPopover tabId={tab.id} onActivate={() => activate(false)} /> : <>
         {accent && <span className="connection-swatch" style={{ background: accent }} aria-hidden="true" />}
         {tag && <span className="query-bar-environment"><span className="visually-hidden">Environment: </span><EnvironmentTag environment={environment} place="query" about={model.serverName} /></span>}
-        <QueryPickers variant="bar" tabId={tabId} onActivate={() => activate(false)} />
+        <QueryPickers tabId={tabId} onActivate={() => activate(false)} />
       </>}
     </div>
   </div>

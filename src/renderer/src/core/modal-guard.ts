@@ -100,19 +100,39 @@ export function guardModals(doc: Document, options?: WatchModalsOptions): ModalG
     if (topModal) {
       const app = doc.querySelector('.app')
       const root = isElement(app) ? app : doc.body
+      const modalLayer = topModal.closest<HTMLElement>('.modal-backdrop') ?? topModal
+      const keepInteractive = (element: HTMLElement) =>
+        element === topModal
+        || element === modalLayer
+        || element.contains(topModal)
+        || element.matches('.menu-layer')
+        || !!element.querySelector('.menu-layer')
       if (root) {
-        for (const child of Array.from(root.children)) {
-          if (!isElement(child)) continue
-          if (child === topModal || child.contains(topModal)) continue
-          if (child.matches('.menu-layer') || child.querySelector('.menu-layer')) continue
-          wanted.add(child)
+        // Inline modal nested inside `root` (e.g. inside `.app` or a dialog window): walk up ancestor siblings so
+        // siblings at every nesting level behind the modal stay inert while `.menu-layer` and the modal stay interactive.
+        if (root.contains(modalLayer) && modalLayer !== root) {
+          let current: HTMLElement | null = modalLayer
+          while (current && current !== root) {
+            const parent: HTMLElement | null = current.parentElement
+            if (!parent) break
+            for (const sibling of Array.from(parent.children)) {
+              if (!isElement(sibling) || sibling === current || keepInteractive(sibling)) continue
+              wanted.add(sibling)
+            }
+            current = parent
+          }
+        } else if (modalLayer !== root) {
+          for (const child of Array.from(root.children)) {
+            if (!isElement(child) || keepInteractive(child)) continue
+            wanted.add(child)
+          }
         }
       }
       // Stacked portals in document.body (e.g. a SubDialog over another SubDialog): keep only the topmost active.
       if (root !== doc.body && doc.body) {
         for (const child of Array.from(doc.body.children)) {
           if (!isElement(child) || !child.matches('.modal-backdrop')) continue
-          if (child === topModal || child.contains(topModal)) continue
+          if (keepInteractive(child)) continue
           wanted.add(child)
         }
       }

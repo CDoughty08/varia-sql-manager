@@ -7,6 +7,7 @@ import { displayText } from '../../../shared/explorer/refs.ts'
 import { durationText, statusLabel } from '../../../shared/ssis/execution.ts'
 import type { SsisPackageRun } from '../../../shared/ssis/schema.ts'
 import Tile from '../kit/Tile'
+import { observeResize } from '../core/windows'
 import { formatSpanShort } from '../live/chart-format'
 import { ssisTime } from './properties-view'
 import { deltaText, runHistory, shareText, trendMinimum, trendRuns, type RunBar, type RunHistory as RunHistoryModel } from './run-page'
@@ -116,7 +117,10 @@ export function RunHistoryChart({ history, height, label, selected, onOpen }: {
   useEffect(() => {
     const page = carded ? plot.current?.closest('.ssis-page') : undefined
     if (!page) return
-    const close = () => { if (!plot.current?.contains(document.activeElement)) setShown(undefined) }
+    const close = () => {
+      const node = plot.current
+      if (!node?.contains(node.ownerDocument.activeElement)) setShown(undefined)
+    }
     page.addEventListener('scroll', close, { passive: true })
     return () => page.removeEventListener('scroll', close)
   }, [carded])
@@ -132,10 +136,9 @@ export function RunHistoryChart({ history, height, label, selected, onOpen }: {
     const element = plot.current
     if (!element) return
     let width = element.clientWidth
-    const observer = new ResizeObserver(() => { if (element.clientWidth !== width) { width = element.clientWidth; setShown(undefined); measure() } })
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [drawn])
+    const observer = observeResize(element, () => { if (element.clientWidth !== width) { width = element.clientWidth; setShown(undefined); measure() } })
+    return () => observer.dispose()
+  }, [drawn, measure])
   const current = bars.findIndex(bar => bar.current)
   const focused = focus === undefined ? -1 : bars.findIndex(bar => bar.id === focus)
   // The tab stop: the bar last moved to, else this run, else the newest.
