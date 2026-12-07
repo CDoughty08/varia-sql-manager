@@ -255,7 +255,8 @@ export function ForEachLoopEditor({
     setConfig(prev => ({
       ...prev,
       enumeratorKind: kind,
-      creationName: defaultForEachCreationName(kind)
+      creationName: kind === 'Custom' ? prev.creationName : defaultForEachCreationName(kind),
+      ...(prev.enumeratorKind !== kind ? { preservedEnumeratorObjectData: undefined } : {})
     }))
   }
 
@@ -356,6 +357,9 @@ export function ForEachLoopEditor({
               onChange={event => handleKindChange(event.target.value as ForEachEnumeratorKind)}
             >
               {forEachEnumeratorKinds.map(k => <option key={k} value={k}>Foreach {k} Enumerator</option>)}
+              {config.enumeratorKind === 'Custom' && (
+                <option value="Custom">{config.creationName || 'Custom'} (Preserved)</option>
+              )}
             </select>
           </label>
         </div>
@@ -522,6 +526,13 @@ export function ForEachLoopEditor({
           <p className="ssis-ed-hint">Existing Item Enumerator XML definitions are preserved losslessly on save. Use Variable Mappings to bind columns by index.</p>
         </div>}
 
+        {config.enumeratorKind === 'Custom' && <div className="ssis-ed-card">
+          <div className="ssis-ed-card-title">Custom / Non-Standard Enumerator</div>
+          <p className="ssis-ed-hint">
+            Enumerator <code>{config.creationName || 'Custom'}</code> and its XML configuration are preserved losslessly on save. Switch the Enumerator selector above only if you intend to replace it with a standard enumerator.
+          </p>
+        </div>}
+
         <div className="ssis-ed-options-strip" role="group" aria-label="Container options">
           <span className="ssis-ed-options-label">Options</span>
           <label className="ssis-ed-check">
@@ -596,7 +607,9 @@ export function ForEachLoopEditor({
                       const trimmed = (indexDrafts[row.id] ?? '').trim()
                       const parsed = trimmed === '' ? 0 : Number.parseInt(trimmed, 10)
                       const next = Number.isFinite(parsed) && parsed >= 0 ? Math.min(512, parsed) : row.valueIndex
-                      updateMapping(row.id, { valueIndex: next })
+                      if (next !== row.valueIndex) {
+                        updateMapping(row.id, { valueIndex: next })
+                      }
                       setIndexDrafts(prev => ({ ...prev, [row.id]: String(next) }))
                     }}
                   />

@@ -377,13 +377,17 @@ export default function EnvMatrixTab({
   const [scripting, setScripting] = useState(false)
   const [applyModalOpen, setApplyModalOpen] = useState(false)
   const [applying, setApplying] = useState(false)
+  const [applyModalError, setApplyModalError] = useState('')
   const [applyResultsByConn, setApplyResultsByConn] = useState<Readonly<Record<string, SsisEnvApplySyncView>>>({})
   const [sensitiveDrafts, setSensitiveDrafts] = useState<Readonly<Record<string, string>>>({})
-  const loadSeqRef = useRef(0)
+  const loadGenRef = useRef(0)
+  const groupLoadSeqRef = useRef<Map<string, number>>(new Map())
+  const activeLoadsRef = useRef(0)
   const pickerSeqRef = useRef(0)
   const mountedRef = useRef(true)
   const prevProjectIdRef = useRef(projectId)
   const draftOverridesRef = useRef<Map<string, string>>(new Map())
+  const connIdentityRef = useRef<Map<string, { readonly targetId?: string; readonly server: string; readonly serverLabel: string }>>(new Map())
   const applyModalRef = useRef<HTMLDivElement | null>(null)
   const applyReturnFocusRef = useRef<HTMLElement | null>(null)
   const onLoadMatrixRef = useRef(onLoadMatrix)
@@ -407,6 +411,17 @@ export default function EnvMatrixTab({
     }
   }, [applyModalOpen])
 
+  // Record live connection identities so reconnected sessions (new connectionId, same targetId/server) can be rebound cleanly.
+  useEffect(() => {
+    for (const conn of sqlConnections) {
+      connIdentityRef.current.set(conn.id, {
+        targetId: conn.targetId,
+        server: conn.server.trim().toLowerCase(),
+        serverLabel: serverLabelOf(conn).trim().toLowerCase()
+      })
+    }
+  }, [sqlConnections])
+
   useEffect(() => {
     if (!pickerConnId && sqlConnections.length > 0) {
       setPickerConnId(sqlConnections[0]!.id)
@@ -424,15 +439,27 @@ export default function EnvMatrixTab({
     }
   ) => {
     if (specs.length === 0) return
-    const seq = ++loadSeqRef.current
+    const allGroups = groupServerColumnSpecs(specs)
+    const groups = options?.onlyGroupKeys
+      ? allGroups.filter(g => options.onlyGroupKeys!.has(g.groupKey))
+      : allGroups
+    if (groups.length === 0) return
+
+    // Full reloads bump the generation so stale partial loads cannot overwrite them;
+    // partial group loads (e.g. rapid concurrent column adds) track per-group seqs so they never cancel sibling groups.
+    const isPartial = Boolean(options?.onlyGroupKeys)
+    const gen = isPartial ? loadGenRef.current : ++loadGenRef.current
+    const perGroupSeq = new Map<string, number>()
+    for (const group of groups) {
+      const nextSeq = (groupLoadSeqRef.current.get(group.groupKey) ?? 0) + 1
+      groupLoadSeqRef.current.set(group.groupKey, nextSeq)
+      perGroupSeq.set(group.groupKey, nextSeq)
+    }
+
+    activeLoadsRef.current += 1
     setLoading(true)
     setError('')
     try {
-      const allGroups = groupServerColumnSpecs(specs)
-      const groups = options?.onlyGroupKeys
-        ? allGroups.filter(g => options.onlyGroupKeys!.has(g.groupKey))
-        : allGroups
-      if (groups.length === 0) return
       const groupErrors: string[] = []
       const entries = await Promise.all(groups.map(async group => {
         try {
@@ -452,19 +479,22 @@ export default function EnvMatrixTab({
           return [group.groupKey, group.connectionId, makeUnavailableEnvMatrixView(group.projectName, group.projectFolderName, msg)] as const
         }
       }))
-      if (!mountedRef.current || loadSeqRef.current !== seq) return
+      if (!mountedRef.current || loadGenRef.current !== gen) return
+      const freshEntries = entries.filter(([groupKey]) => groupLoadSeqRef.current.get(groupKey) === perGroupSeq.get(groupKey))
+      if (freshEntries.length === 0) return
+
       const fetchedResults: Record<string, SsisEnvMatrixLoadView> = {}
-      for (const [groupKey, , res] of entries) {
+      for (const [groupKey, , res] of freshEntries) {
         fetchedResults[groupKey] = res
       }
-      if (options?.onlyGroupKeys) {
+      if (isPartial) {
         setResultsByGroup(prev => ({ ...prev, ...fetchedResults }))
       } else {
         setResultsByGroup(fetchedResults)
       }
       setCatalogByConn(prev => {
         const nextCatalog: Record<string, SsisEnvMatrixLoadView> = { ...prev }
-        for (const [, connId, res] of entries) {
+        for (const [, connId, res] of freshEntries) {
           if (res.catalogAvailable || !nextCatalog[connId]) {
             nextCatalog[connId] = res
           }
@@ -476,12 +506,27 @@ export default function EnvMatrixTab({
         draftOverridesRef.current.clear()
         setQueuedMap({})
         setApplyResultsByConn({})
+      } else if (!includePkg) {
+        setQueuedMap(prev => {
+          const next: Record<string, QueuedCellSync> = {}
+          let changed = false
+          for (const [k, v] of Object.entries(prev)) {
+            if (v.row.objectType === 30) {
+              draftOverridesRef.current.delete(k)
+              changed = true
+            } else {
+              next[k] = v
+            }
+          }
+          return changed ? next : prev
+        })
       }
     } catch (err) {
-      if (!mountedRef.current || loadSeqRef.current !== seq) return
+      if (!mountedRef.current || loadGenRef.current !== gen) return
       setError(err instanceof Error ? err.message : 'Failed to load SSISDB Environment Matrix.')
     } finally {
-      if (mountedRef.current && loadSeqRef.current === seq) setLoading(false)
+      activeLoadsRef.current = Math.max(0, activeLoadsRef.current - 1)
+      if (mountedRef.current && activeLoadsRef.current === 0) setLoading(false)
     }
   }, [projectId])
 
@@ -492,11 +537,123 @@ export default function EnvMatrixTab({
   const sqlConnectionsRef = useRef(sqlConnections)
   sqlConnectionsRef.current = sqlConnections
 
+  // Rebind stale columnSpecs when a SQL Server connection reconnects with a new connectionId.
+  useEffect(() => {
+    if (columnSpecs.length === 0 || sqlConnections.length === 0) return
+    const liveById = new Set(sqlConnections.map(c => c.id))
+    const staleSpecs = columnSpecs.filter(s => !liveById.has(s.connectionId))
+    if (staleSpecs.length === 0) return
+
+    const rebindMap = new Map<string, LiveConnection>()
+    for (const spec of staleSpecs) {
+      if (rebindMap.has(spec.connectionId)) continue
+      const prevIdentity = connIdentityRef.current.get(spec.connectionId)
+      const byTarget = prevIdentity?.targetId
+        ? sqlConnections.find(c => c.targetId && c.targetId === prevIdentity.targetId)
+        : undefined
+      const byServer = byTarget
+        ?? (prevIdentity?.server
+          ? sqlConnections.find(c => c.server.trim().toLowerCase() === prevIdentity.server)
+          : undefined)
+        ?? sqlConnections.find(c => serverLabelOf(c).trim().toLowerCase() === spec.serverLabel.trim().toLowerCase())
+      if (byServer) {
+        rebindMap.set(spec.connectionId, byServer)
+      }
+    }
+    if (rebindMap.size === 0) return
+
+    const colKeyRemap = new Map<string, { readonly nextKey: string; readonly conn: LiveConnection }>()
+    const groupKeyRemap = new Map<string, string>()
+    const nextSpecs: SsisEnvServerColumnSpec[] = []
+    const seenKeys = new Set<string>()
+    for (const spec of columnSpecs) {
+      const replacement = rebindMap.get(spec.connectionId)
+      if (!replacement) {
+        if (!seenKeys.has(spec.key)) {
+          seenKeys.add(spec.key)
+          nextSpecs.push(spec)
+        }
+        continue
+      }
+      const projFolder = spec.projectFolderName || spec.folderName
+      const nextKey = makeServerColumnKey(replacement.id, spec.folderName, spec.environmentName, projFolder, spec.projectName)
+      colKeyRemap.set(spec.key, { nextKey, conn: replacement })
+      groupKeyRemap.set(
+        makeLoadGroupKey(spec.connectionId, projFolder, spec.projectName),
+        makeLoadGroupKey(replacement.id, projFolder, spec.projectName)
+      )
+      if (!seenKeys.has(nextKey)) {
+        seenKeys.add(nextKey)
+        nextSpecs.push({
+          ...spec,
+          key: nextKey,
+          connectionId: replacement.id,
+          serverLabel: serverLabelOf(replacement),
+          serverEnvironment: serverEnvOf(replacement),
+          serverColor: replacement.color
+        })
+      }
+    }
+
+    setColumnSpecs(nextSpecs)
+    setResultsByGroup(prev => {
+      const next: Record<string, SsisEnvMatrixLoadView> = {}
+      for (const [gk, val] of Object.entries(prev)) {
+        const mappedGk = groupKeyRemap.get(gk) ?? gk
+        next[mappedGk] = val
+      }
+      return next
+    })
+    setCatalogByConn(prev => {
+      const next: Record<string, SsisEnvMatrixLoadView> = { ...prev }
+      for (const [oldId, conn] of rebindMap.entries()) {
+        if (prev[oldId] && !next[conn.id]) next[conn.id] = prev[oldId]!
+      }
+      return next
+    })
+    setQueuedMap(prev => {
+      const next: Record<string, QueuedCellSync> = {}
+      for (const [k, item] of Object.entries(prev)) {
+        const remapped = colKeyRemap.get(item.cell.columnKey)
+        if (!remapped) {
+          next[k] = item
+          continue
+        }
+        const nextCellKey = cellSyncKey(item.row.rowId, remapped.nextKey)
+        const liveDraft = draftOverridesRef.current.get(k)
+        if (liveDraft !== undefined) {
+          draftOverridesRef.current.delete(k)
+          draftOverridesRef.current.set(nextCellKey, liveDraft)
+        }
+        next[nextCellKey] = {
+          ...item,
+          key: nextCellKey,
+          cell: {
+            ...item.cell,
+            columnKey: remapped.nextKey,
+            connectionId: remapped.conn.id,
+            serverLabel: serverLabelOf(remapped.conn)
+          }
+        }
+      }
+      return next
+    })
+    const reboundGroupKeys = new Set(groupKeyRemap.values())
+    if (reboundGroupKeys.size > 0) {
+      void loadColumns(nextSpecs, includePackageParams, {
+        onlyGroupKeys: reboundGroupKeys,
+        preserveQueued: true
+      })
+    }
+  }, [columnSpecs, includePackageParams, loadColumns, sqlConnections])
+
   // Reset all project-scoped matrix state when switching to a different projectId.
   useEffect(() => {
     if (prevProjectIdRef.current === projectId) return
     prevProjectIdRef.current = projectId
-    loadSeqRef.current++
+    loadGenRef.current++
+    groupLoadSeqRef.current.clear()
+    activeLoadsRef.current = 0
     pickerSeqRef.current++
     autoDiscoveredKeyRef.current = ''
     autoPinnedRef.current = null
@@ -508,7 +665,9 @@ export default function EnvMatrixTab({
     setApplyResultsByConn({})
     setSensitiveDrafts({})
     setApplyModalOpen(false)
+    setApplyModalError('')
     setPickerOpen(false)
+    setPickerLoading(false)
     setPickerFolder('')
     setPickerProject(projectName)
     setPickerEnv('')
@@ -526,7 +685,8 @@ export default function EnvMatrixTab({
     autoDiscoveredKeyRef.current = sqlConnKey
 
     const discover = async () => {
-      const seq = ++loadSeqRef.current
+      const gen = ++loadGenRef.current
+      activeLoadsRef.current += 1
       setLoading(true)
       setError('')
       try {
@@ -549,7 +709,7 @@ export default function EnvMatrixTab({
             return { conn, res: makeUnavailableEnvMatrixView(projectName, '', msg) }
           }
         }))
-        if (!mountedRef.current || loadSeqRef.current !== seq) return
+        if (!mountedRef.current || loadGenRef.current !== gen) return
 
         const nextSpecs: SsisEnvServerColumnSpec[] = []
         const nextResults: Record<string, SsisEnvMatrixLoadView> = {}
@@ -594,11 +754,12 @@ export default function EnvMatrixTab({
         setColumnSpecs(nextSpecs)
         if (probeErrors.length > 0) setError(probeErrors.join(' · '))
       } catch (err) {
-        if (mountedRef.current && loadSeqRef.current === seq) {
+        if (mountedRef.current && loadGenRef.current === gen) {
           setError(err instanceof Error ? err.message : 'Failed to inspect SSISDB environments.')
         }
       } finally {
-        if (mountedRef.current && loadSeqRef.current === seq) setLoading(false)
+        activeLoadsRef.current = Math.max(0, activeLoadsRef.current - 1)
+        if (mountedRef.current && activeLoadsRef.current === 0) setLoading(false)
       }
     }
     void discover()
@@ -609,18 +770,18 @@ export default function EnvMatrixTab({
     return mergeMultiServerEnvMatrices(columnSpecs, resultsByGroup)
   }, [columnSpecs, resultsByGroup])
 
-  // Auto-publish the first valid column preview to Project.params when none is pinned yet.
+  // Auto-publish the pinned/first valid column preview to Project.params whenever matrix data refreshes.
   useEffect(() => {
     if (!mergedMatrix || mergedMatrix.columns.length === 0) return
     const currentKey = activePreviewColumnKey && mergedMatrix.columns.some(c => c.key === activePreviewColumnKey)
       ? activePreviewColumnKey
       : mergedMatrix.columns[0]!.key
-    if (autoPinnedRef.current === `${currentKey}:${mergedMatrix.rows.length}`) return
     const preview = buildProjectEnvPreview(mergedMatrix, currentKey)
-    if (preview) {
-      autoPinnedRef.current = `${currentKey}:${mergedMatrix.rows.length}`
-      onPinEnvPreviewRef.current(projectId, preview)
-    }
+    if (!preview) return
+    const signature = JSON.stringify(preview)
+    if (autoPinnedRef.current === signature) return
+    autoPinnedRef.current = signature
+    onPinEnvPreviewRef.current(projectId, preview)
   }, [activePreviewColumnKey, mergedMatrix, projectId])
 
   const inspectPickerConnection = useCallback(async (connId: string) => {
@@ -708,7 +869,6 @@ export default function EnvMatrixTab({
   }
 
   const removeColumn = (columnKey: string) => {
-    if (columnSpecs.length <= 1) return
     const nextSpecs = columnSpecs.filter(c => c.key !== columnKey)
     setColumnSpecs(nextSpecs)
     setQueuedMap(prev => {
@@ -765,26 +925,29 @@ export default function EnvMatrixTab({
 
   const selectAllSyncableIssues = () => {
     if (!mergedMatrix) return
-    draftOverridesRef.current.clear()
-    const next: Record<string, QueuedCellSync> = {}
-    for (const row of mergedMatrix.rows) {
-      if (row.rowKind !== 'parameter' || !row.isSupportedType) continue
-      for (const cell of row.cells) {
-        if (cell.unavailableReason) continue
-        if (cell.status !== 'MissingRequired' && cell.status !== 'UnreferencedLocalParam' && !cell.needsBinding) continue
-        const actionKind = defaultActionForCell(row, cell)
-        if (!actionKind) continue
-        const key = cellSyncKey(row.rowId, cell.columnKey)
-        next[key] = {
-          key,
-          row,
-          cell,
-          actionKind,
-          draftValue: row.sensitive ? '' : (row.localDisplayValue ?? cell.displayValue ?? '')
+    setQueuedMap(prev => {
+      const next: Record<string, QueuedCellSync> = { ...prev }
+      for (const row of filteredRows) {
+        if (row.rowKind !== 'parameter' || !row.isSupportedType) continue
+        for (const cell of row.cells) {
+          if (cell.unavailableReason) continue
+          if (cell.status !== 'MissingRequired' && cell.status !== 'UnreferencedLocalParam' && !cell.needsBinding) continue
+          const actionKind = defaultActionForCell(row, cell)
+          if (!actionKind) continue
+          const key = cellSyncKey(row.rowId, cell.columnKey)
+          // Preserve existing queued entries & custom draft overrides instead of wiping them.
+          if (next[key]) continue
+          next[key] = {
+            key,
+            row,
+            cell,
+            actionKind,
+            draftValue: row.sensitive ? '' : (row.localDisplayValue ?? cell.displayValue ?? '')
+          }
         }
       }
-    }
-    setQueuedMap(next)
+      return next
+    })
   }
 
   const queuedList = useMemo(() => Object.values(queuedMap), [queuedMap])
@@ -813,28 +976,57 @@ export default function EnvMatrixTab({
     setError('')
     setNotice('')
     try {
+      // Generate all scripts before invoking onOpenSqlScript (which switches workspace to 'sql'),
+      // so refusals or errors on server 2..N remain visible in SSIS Studio instead of rendering behind a hidden layer.
+      const generated: {
+        readonly script: string
+        readonly title: string
+        readonly connectionId: string
+        readonly catalogDatabase: string
+        readonly operationCount: number
+        readonly sensitivePlaceholderCount: number
+      }[] = []
+      const scriptErrors: string[] = []
+      for (const plan of plans) {
+        if (!mountedRef.current) return
+        try {
+          const result = await onGenerateSyncScript({
+            operations: plan.operations,
+            catalogDatabase: plan.catalogDatabase
+          })
+          if (!mountedRef.current) return
+          if (result.refusals.length > 0 && result.operationCount === 0) {
+            scriptErrors.push(`${plan.serverLabel}: ${result.refusals.map(r => r.message).join(' ')}`)
+            continue
+          }
+          const safeServer = plan.serverLabel.replace(/[^A-Za-z0-9._-]+/g, '_')
+          const title = `Sync_${projectName}_${safeServer}.sql`
+          generated.push({
+            script: result.script,
+            title,
+            connectionId: plan.connectionId,
+            catalogDatabase: result.catalogDatabase,
+            operationCount: result.operationCount,
+            sensitivePlaceholderCount: result.sensitivePlaceholderCount
+          })
+        } catch (err) {
+          scriptErrors.push(`${plan.serverLabel}: ${err instanceof Error ? err.message : 'Failed to generate sync T-SQL script.'}`)
+        }
+      }
+      if (!mountedRef.current) return
+      if (scriptErrors.length > 0) {
+        setError(scriptErrors.join(' · '))
+        return
+      }
       const openedTitles: string[] = []
       let totalOps = 0
       let totalPlaceholders = 0
-      for (const plan of plans) {
-        if (!mountedRef.current) return
-        const result = await onGenerateSyncScript({
-          operations: plan.operations,
-          catalogDatabase: plan.catalogDatabase
-        })
-        if (!mountedRef.current) return
-        if (result.refusals.length > 0 && result.operationCount === 0) {
-          setError(`${plan.serverLabel}: ${result.refusals.map(r => r.message).join(' ')}`)
-          return
-        }
-        const safeServer = plan.serverLabel.replace(/[^A-Za-z0-9._-]+/g, '_')
-        const title = `Sync_${projectName}_${safeServer}.sql`
-        onOpenSqlScript(result.script, title, plan.connectionId, result.catalogDatabase)
-        openedTitles.push(title)
-        totalOps += result.operationCount
-        totalPlaceholders += result.sensitivePlaceholderCount
+      for (const item of generated) {
+        onOpenSqlScript(item.script, item.title, item.connectionId, item.catalogDatabase)
+        openedTitles.push(item.title)
+        totalOps += item.operationCount
+        totalPlaceholders += item.sensitivePlaceholderCount
       }
-      if (!mountedRef.current) return
       const placeholderNote = totalPlaceholders > 0
         ? ` — ${totalPlaceholders} sensitive TODO placeholder(s) included`
         : ''
@@ -850,6 +1042,7 @@ export default function EnvMatrixTab({
 
   const closeApplyModal = () => {
     setApplyModalOpen(false)
+    setApplyModalError('')
     // Clear write-only sensitive drafts immediately so secrets never linger in React state.
     setSensitiveDrafts({})
   }
@@ -876,7 +1069,7 @@ export default function EnvMatrixTab({
     )
     const missingSensitive = neededSensitive.filter(item => !(sensitiveDrafts[item.key]?.length))
     if (missingSensitive.length > 0) {
-      setError(`Supply write-only secret values for ${missingSensitive.map(i => `${i.cell.serverLabel}/${i.row.parameterName}`).join(', ')} before applying.`)
+      setApplyModalError(`Supply write-only secret values for ${missingSensitive.map(i => `${i.cell.serverLabel}/${i.row.parameterName}`).join(', ')} before applying.`)
       return
     }
 
@@ -895,11 +1088,13 @@ export default function EnvMatrixTab({
       return next
     })
     setApplying(true)
+    setApplyModalError('')
     setError('')
 
     const nextResults: Record<string, SsisEnvApplySyncView> = { ...applyResultsByConn }
     let appliedTotal = 0
     let allSucceeded = true
+    const applyErrors: string[] = []
     const succeededKeys = new Set<string>()
     const appliedConnIds = new Set<string>()
 
@@ -925,12 +1120,12 @@ export default function EnvMatrixTab({
             for (const item of plan.queuedItems) succeededKeys.add(item.key)
           } else {
             allSucceeded = false
-            setError(`${plan.serverLabel}: ${res.errorMessage || 'SSISDB environment sync failed.'}`)
+            applyErrors.push(`${plan.serverLabel}: ${res.errorMessage || 'SSISDB environment sync failed.'}`)
           }
         } catch (err) {
           allSucceeded = false
           if (mountedRef.current) {
-            setError(`${plan.serverLabel}: ${err instanceof Error ? err.message : 'Failed to apply sync.'}`)
+            applyErrors.push(`${plan.serverLabel}: ${err instanceof Error ? err.message : 'Failed to apply sync.'}`)
           }
         } finally {
           runHandle?.dispose()
@@ -939,6 +1134,9 @@ export default function EnvMatrixTab({
 
       if (!mountedRef.current) return
       setApplyResultsByConn(nextResults)
+      if (applyErrors.length > 0) {
+        setApplyModalError(applyErrors.join(' · '))
+      }
       if (succeededKeys.size > 0) {
         for (const k of succeededKeys) draftOverridesRef.current.delete(k)
         setQueuedMap(prev => {
@@ -955,6 +1153,7 @@ export default function EnvMatrixTab({
           setNotice(`Applied ${appliedTotal} SSISDB environment sync ${appliedTotal === 1 ? 'operation' : 'operations'} across ${hydratedPlans.length} ${hydratedPlans.length === 1 ? 'server' : 'servers'}.`)
           if (!onlyConnectionId || targetSyncPlans.length === 1) {
             setApplyModalOpen(false)
+            setApplyModalError('')
           }
         }
         const refreshGroupKeys = new Set(
@@ -1074,7 +1273,7 @@ export default function EnvMatrixTab({
           onChange={event => {
             const next = event.target.checked
             setIncludePackageParams(next)
-            void loadColumns(columnSpecs, next)
+            void loadColumns(columnSpecs, next, { preserveQueued: true })
           }}
         />
         <span>Package Params</span>
@@ -1088,7 +1287,7 @@ export default function EnvMatrixTab({
         disabled={loading || columnSpecs.length === 0}
         onClick={() => { void loadColumns(columnSpecs, includePackageParams) }}
       >
-        <Icon name="refresh" />
+        <Icon name={loading ? 'loading' : 'refresh'} spin={loading} />
       </button>
 
       {mergedMatrix && <button type="button" className="ui-button ssis-mini-btn" data-control-variant="secondary" onClick={selectAllSyncableIssues}>
@@ -1115,9 +1314,9 @@ export default function EnvMatrixTab({
         type="button"
         className="ui-button primary"
         disabled={totalQueuedOperations === 0 || !mergedMatrix}
-        onClick={() => { setApplyResultsByConn({}); setApplyModalOpen(true) }}
+        onClick={() => { setApplyResultsByConn({}); setApplyModalError(''); setApplyModalOpen(true) }}
       >
-        <Icon name="sync" />
+        <Icon name={applying ? 'loading' : 'sync'} spin={applying} />
         <span>Apply Sync{queuedList.length > 0 ? ` (${queuedList.length})` : ''}…</span>
       </button>
     </div>
@@ -1160,6 +1359,14 @@ export default function EnvMatrixTab({
             const firstEnv = pickerCatalog?.environments.find(e => e.folderName.toLowerCase() === nextFolder.toLowerCase())
               ?? pickerCatalog?.environments[0]
             setPickerEnv(firstEnv ? `${firstEnv.folderName}/${firstEnv.environmentName}` : '')
+            const nextFolderObj = pickerCatalog?.folders.find(f => f.name.toLowerCase() === nextFolder.toLowerCase())
+            const nextProjects = nextFolderObj?.projects ?? []
+            const projectStillValid = pickerProject.toLowerCase() === projectName.toLowerCase()
+              || nextProjects.some(p => p.name.toLowerCase() === pickerProject.toLowerCase())
+            if (!projectStillValid) {
+              const matchedLocal = nextProjects.find(p => p.name.toLowerCase() === projectName.toLowerCase())
+              setPickerProject(matchedLocal?.name ?? projectName)
+            }
           }}
         >
           {(pickerCatalog?.folders ?? []).length === 0
@@ -1332,7 +1539,7 @@ export default function EnvMatrixTab({
                       >
                         <Icon name={isPinned ? 'pinned' : 'pin'} />
                       </button>
-                      {columnSpecs.length > 1 && <button
+                      <button
                         type="button"
                         className="ui-button icon-button ssis-env-pin-btn"
                         title={`Remove ${col.serverLabel} · ${col.folderName}/${col.environmentName}`}
@@ -1340,7 +1547,7 @@ export default function EnvMatrixTab({
                         onClick={() => removeColumn(col.key)}
                       >
                         <Icon name="close" />
-                      </button>}
+                      </button>
                     </div>
                   </div>
                   <div className="ssis-env-col-subtitle">
@@ -1461,11 +1668,11 @@ export default function EnvMatrixTab({
       <span>Sensitive values never leave backend in clear</span>
     </footer>
 
-    {applyModalOpen && mergedMatrix && <div className="dialog-backdrop" role="presentation" onClick={event => { if (event.target === event.currentTarget && !applying) closeApplyModal() }}>
+    {applyModalOpen && mergedMatrix && <div className="modal-backdrop" role="presentation" onClick={event => { if (event.target === event.currentTarget && !applying) closeApplyModal() }}>
       <div
         ref={applyModalRef}
         tabIndex={-1}
-        className="dialog ssis-modal ssis-env-apply-modal"
+        className="connection-modal ssis-modal ssis-env-apply-modal"
         role="dialog"
         aria-modal="true"
         aria-label="Apply SSISDB Environment Sync"
@@ -1480,12 +1687,20 @@ export default function EnvMatrixTab({
             <Icon name="close" />
           </button>
         </div>
-        <div className="ssis-modal-body">
+        <div className="connection-scroll ssis-modal-body">
           {!trusted && <TrustBanner
             folderLabel={projectName}
             busy={applying}
             onTrust={() => onTrustWorkspace(projectId)}
           />}
+
+          {applyModalError && <div className="ssis-inline-banner is-error" role="alert">
+            <Icon name="error" />
+            <span>{applyModalError}</span>
+            <button type="button" className="ui-button icon-button" aria-label="Dismiss apply error" onClick={() => setApplyModalError('')}>
+              <Icon name="close" />
+            </button>
+          </div>}
 
           <p className="ssis-env-apply-intro">
             Review {totalQueuedOperations} planned catalog {totalQueuedOperations === 1 ? 'operation' : 'operations'} across {targetSyncPlans.length} target {targetSyncPlans.length === 1 ? 'server' : 'servers'}:
@@ -1556,12 +1771,15 @@ export default function EnvMatrixTab({
                 placeholder="Write-only secret…"
                 disabled={applying}
                 value={sensitiveDrafts[item.key] ?? ''}
-                onChange={event => setSensitiveDrafts(prev => ({ ...prev, [item.key]: event.target.value }))}
+                onChange={event => {
+                  setSensitiveDrafts(prev => ({ ...prev, [item.key]: event.target.value }))
+                  if (applyModalError) setApplyModalError('')
+                }}
               />
             </label>)}
           </div>}
         </div>
-        <div className="dialog-footer">
+        <div className="connection-footer dialog-footer">
           <button
             type="button"
             className="ui-button"
@@ -1582,7 +1800,7 @@ export default function EnvMatrixTab({
             disabled={applying || !trusted || readyPlansCount === 0}
             onClick={() => { void handleApplyPlans() }}
           >
-            <Icon name="sync" />
+            <Icon name={applying ? 'loading' : 'sync'} spin={applying} />
             <span>{applying ? 'Applying…' : `Apply Ready (${readyPlansCount} ${readyPlansCount === 1 ? 'Server' : 'Servers'})`}</span>
           </button>
         </div>

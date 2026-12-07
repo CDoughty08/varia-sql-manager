@@ -99,6 +99,8 @@ export default function ConnectionManagerEditor({
   const [retainSameConnection, setRetainSameConnection] = useState<boolean>(initialConnection?.retainSameConnection ?? false)
 
   // Structured non-secret fields
+  // In edit mode, preserve omitted TLS/timeout keywords as undefined instead of injecting SQL-Server-specific defaults.
+  const isEdit = mode === 'edit' && Boolean(initialConnection)
   const [server, setServer] = useState<string>(initialFields.server ?? '')
   const [database, setDatabase] = useState<string>(initialFields.database ?? '')
   const [provider, setProvider] = useState<string>(initialFields.provider ?? (initialKind === 'excel' ? 'Microsoft.ACE.OLEDB.12.0' : 'MSOLEDBSQL.1'))
@@ -106,14 +108,18 @@ export default function ConnectionManagerEditor({
     initialFields.integratedSecurity ?? (initialKind === 'oledb' || initialKind === 'adonet' ? !initialFields.userId : false)
   )
   const [userId, setUserId] = useState<string>(initialFields.userId ?? '')
-  const [encrypt, setEncrypt] = useState<boolean>(initialFields.encrypt ?? true)
-  const [trustServerCertificate, setTrustServerCertificate] = useState<boolean>(initialFields.trustServerCertificate ?? false)
+  const [encrypt, setEncrypt] = useState<boolean | undefined>(isEdit ? initialFields.encrypt : (initialFields.encrypt ?? true))
+  const [trustServerCertificate, setTrustServerCertificate] = useState<boolean | undefined>(
+    isEdit ? initialFields.trustServerCertificate : (initialFields.trustServerCertificate ?? false)
+  )
   const [filePath, setFilePath] = useState<string>(initialFields.filePath ?? '')
   const [url, setUrl] = useState<string>(initialFields.url ?? '')
   const [smtpServer, setSmtpServer] = useState<string>(initialFields.smtpServer ?? '')
   const [useWindowsAuth, setUseWindowsAuth] = useState<boolean>(initialFields.useWindowsAuth ?? true)
   const [enableSsl, setEnableSsl] = useState<boolean>(initialFields.enableSsl ?? true)
-  const [timeoutSeconds, setTimeoutSeconds] = useState<string>(initialFields.timeoutSeconds ? String(initialFields.timeoutSeconds) : '15')
+  const [timeoutSeconds, setTimeoutSeconds] = useState<string>(
+    initialFields.timeoutSeconds ? String(initialFields.timeoutSeconds) : (isEdit ? '' : '15')
+  )
   const [rawOverride, setRawOverride] = useState<string>(
     initialKind === 'custom' ? (initialConnection?.sanitizedConnectionString ?? '') : ''
   )
@@ -136,6 +142,7 @@ export default function ConnectionManagerEditor({
   const [testResult, setTestResult] = useState<SsisTestConnectionResult | null>(null)
   const [saving, setSaving] = useState<boolean>(false)
   const [error, setError] = useState<string>('')
+  const [confirmDiscard, setConfirmDiscard] = useState<boolean>(false)
 
   const workbench = useOptionalWorkbench()
   const platform = workbench?.platform ?? 'win32'
@@ -203,14 +210,85 @@ export default function ConnectionManagerEditor({
     preservedBaseConnectionString
   ])
 
+  const [initialSnapshot] = useState(() => JSON.stringify({
+    scope: isStandalone ? 'package' : (initialConnection?.scope ?? initialScope ?? 'project'),
+    packageId: initialConnection?.packageId ?? packages[0]?.id ?? '',
+    kind: initialKind,
+    customCreationName: initialConnection?.creationName ?? defaultCreationNameForKind(initialKind),
+    name: initialConnection?.name ?? '',
+    description: initialConnection?.description ?? '',
+    delayValidation: initialConnection?.delayValidation ?? false,
+    retainSameConnection: initialConnection?.retainSameConnection ?? false,
+    server: initialFields.server ?? '',
+    database: initialFields.database ?? '',
+    provider: initialFields.provider ?? (initialKind === 'excel' ? 'Microsoft.ACE.OLEDB.12.0' : 'MSOLEDBSQL.1'),
+    integratedSecurity: initialFields.integratedSecurity ?? (initialKind === 'oledb' || initialKind === 'adonet' ? !initialFields.userId : false),
+    userId: initialFields.userId ?? '',
+    encrypt: isEdit ? initialFields.encrypt : (initialFields.encrypt ?? true),
+    trustServerCertificate: isEdit ? initialFields.trustServerCertificate : (initialFields.trustServerCertificate ?? false),
+    filePath: initialFields.filePath ?? '',
+    url: initialFields.url ?? '',
+    smtpServer: initialFields.smtpServer ?? '',
+    useWindowsAuth: initialFields.useWindowsAuth ?? true,
+    enableSsl: initialFields.enableSsl ?? true,
+    timeoutSeconds: initialFields.timeoutSeconds ? String(initialFields.timeoutSeconds) : (isEdit ? '' : '15'),
+    rawOverride: initialKind === 'custom' ? (initialConnection?.sanitizedConnectionString ?? '') : '',
+    expressions: initialConnection?.propertyExpressions ?? []
+  }))
+
+  const isDirty = useMemo(() => {
+    if (passwordInput.length > 0 || clearPassword) return true
+    const currentSnapshot = JSON.stringify({
+      scope,
+      packageId,
+      kind,
+      customCreationName,
+      name,
+      description,
+      delayValidation,
+      retainSameConnection,
+      server,
+      database,
+      provider,
+      integratedSecurity,
+      userId,
+      encrypt,
+      trustServerCertificate,
+      filePath,
+      url,
+      smtpServer,
+      useWindowsAuth,
+      enableSsl,
+      timeoutSeconds,
+      rawOverride,
+      expressions
+    })
+    return currentSnapshot !== initialSnapshot
+  }, [
+    initialSnapshot, scope, packageId, kind, customCreationName, name, description, delayValidation,
+    retainSameConnection, server, database, provider, integratedSecurity, userId, encrypt,
+    trustServerCertificate, filePath, url, smtpServer, useWindowsAuth, enableSsl, timeoutSeconds,
+    rawOverride, expressions, passwordInput, clearPassword
+  ])
+
   const close = () => {
     if (stagedDraftSecretRef.current) {
       stagedDraftSecretRef.current = false
       onDiscardDraftSecret?.(project.id, draftSlotId)
     }
     setPasswordInput('')
+    setConfirmDiscard(false)
     onClose()
     returnFocusTo(returnFocus)
+  }
+
+  const requestClose = () => {
+    if (saving) return
+    if (isDirty) {
+      setConfirmDiscard(true)
+      return
+    }
+    close()
   }
 
   const handleKindChange = (nextKind: SsisConnectionKind) => {
@@ -354,11 +432,15 @@ export default function ConnectionManagerEditor({
     if ((event.key === 'Escape' || closesDialogWindow(event, platform)) && !saving) {
       event.preventDefault()
       event.stopPropagation()
+      if (event.key === 'Escape' && confirmDiscard) {
+        setConfirmDiscard(false)
+        return
+      }
       if (event.key === 'Escape' && addingExpr) {
         setAddingExpr(false)
         return
       }
-      close()
+      requestClose()
     }
   }
 
@@ -370,7 +452,7 @@ export default function ConnectionManagerEditor({
 
   const headingTitle = mode === 'create' ? 'New Connection Manager' : `Edit Connection Manager — ${initialConnection?.name ?? ''}`
 
-  return <DialogWindow kind="ssisConnection" title={headingTitle} onClose={() => { if (!saving) close() }}>
+  return <DialogWindow kind="ssisConnection" title={headingTitle} onClose={requestClose}>
     <form
       className="connection-modal ssis-modal ssis-cm-editor-modal"
       role="dialog"
@@ -384,13 +466,28 @@ export default function ConnectionManagerEditor({
         id="ssis-cm-editor-title"
         title={headingTitle}
         icon="plug"
-        badges={<span className={`ssis-pill ${scope === 'project' ? 'accent' : 'neutral'}`}>
-          {scope === 'project' ? 'Project' : 'Package'}
-        </span>}
+        badges={<>
+          <span className={`ssis-pill ${scope === 'project' ? 'accent' : 'neutral'}`}>
+            {scope === 'project' ? 'Project' : 'Package'}
+          </span>
+          {isDirty && <span className="ssis-pill warn">Unsaved</span>}
+        </>}
         closeLabel="Close Connection Manager Editor"
         disabled={saving}
-        onClose={close}
+        onClose={requestClose}
       />
+
+      {confirmDiscard && <div className="ssis-ed-banner warn" role="alertdialog" aria-label="Unsaved connection manager changes">
+        <Icon name="warning" />
+        <span>You have unsaved changes. Closing this editor will discard them.</span>
+        <div className="ssis-ed-spacer" />
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setConfirmDiscard(false)}>
+          Keep Editing
+        </button>
+        <button type="button" className="ui-button primary" onClick={close}>
+          Discard &amp; Close
+        </button>
+      </div>}
 
       <div className="connection-scroll ssis-modal-body ssis-cm-editor-body">
         <div className="ssis-cm-form-grid">
@@ -517,21 +614,44 @@ export default function ConnectionManagerEditor({
                 type="number"
                 min={1}
                 max={60}
+                placeholder="Provider default"
                 value={timeoutSeconds}
                 disabled={saving}
                 onChange={event => setTimeoutSeconds(event.target.value)}
               />
             </div>
-          </div>
-          <div className="ssis-cm-checks-row">
-            <label className="ssis-checkbox-row">
-              <input type="checkbox" checked={encrypt} disabled={saving} onChange={event => setEncrypt(event.target.checked)} />
-              <span>Encrypt connection (TLS)</span>
-            </label>
-            <label className="ssis-checkbox-row">
-              <input type="checkbox" checked={trustServerCertificate} disabled={saving} onChange={event => setTrustServerCertificate(event.target.checked)} />
-              <span>Trust Server Certificate</span>
-            </label>
+            <div className="ssis-form-field">
+              <label htmlFor="ssis-cm-encrypt">Encrypt connection (TLS)</label>
+              <select
+                id="ssis-cm-encrypt"
+                value={encrypt === undefined ? '' : encrypt ? 'true' : 'false'}
+                disabled={saving}
+                onChange={event => {
+                  const v = event.target.value
+                  setEncrypt(v === '' ? undefined : v === 'true')
+                }}
+              >
+                <option value="">(Provider default — omit)</option>
+                <option value="true">True (Encrypt)</option>
+                <option value="false">False (Unencrypted)</option>
+              </select>
+            </div>
+            <div className="ssis-form-field">
+              <label htmlFor="ssis-cm-trust-cert">Trust Server Certificate</label>
+              <select
+                id="ssis-cm-trust-cert"
+                value={trustServerCertificate === undefined ? '' : trustServerCertificate ? 'true' : 'false'}
+                disabled={saving}
+                onChange={event => {
+                  const v = event.target.value
+                  setTrustServerCertificate(v === '' ? undefined : v === 'true')
+                }}
+              >
+                <option value="">(Provider default — omit)</option>
+                <option value="true">True</option>
+                <option value="false">False</option>
+              </select>
+            </div>
           </div>
         </div>}
 
@@ -861,11 +981,11 @@ export default function ConnectionManagerEditor({
           title={trusted ? 'Test connection using current editor fields' : 'Workspace Trust required to test connections'}
           onClick={() => void handleTest()}
         >
-          <Icon name={testing ? 'loading' : trusted ? 'beaker' : 'lock'} />
+          <Icon name={testing ? 'loading' : trusted ? 'beaker' : 'lock'} spin={testing} />
           <span>{testing ? 'Testing…' : 'Test Connection'}</span>
         </button>}
         trailing={<>
-          <button type="button" className="ui-button" data-control-variant="secondary" disabled={saving} onClick={close}>Cancel</button>
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={saving} onClick={requestClose}>Cancel</button>
           <button className="ui-button primary" type="submit" disabled={saving || !name.trim()}>
             {saving ? 'Saving…' : mode === 'create' ? 'Create Connection' : 'Save Changes'}
           </button>

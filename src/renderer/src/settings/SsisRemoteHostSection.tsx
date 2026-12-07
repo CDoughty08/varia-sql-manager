@@ -27,7 +27,10 @@ function formatIsoShort(iso: string): string {
 export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) {
   const [status, setStatus] = useState<SsisLocalRemoteHostStatus | null>(null)
   const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [confirmRevokeThumbprint, setConfirmRevokeThumbprint] = useState<string | null>(null)
+  const statusLoadedRef = useRef(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [pairingCode, setPairingCode] = useState<SsisLocalRemoteHostPairingCode | null>(null)
@@ -65,6 +68,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
   }, [])
 
   const hydrateFromStatus = useCallback((next: SsisLocalRemoteHostStatus) => {
+    statusLoadedRef.current = true
     setStatus(next)
     setEnabled(next.enabled)
     setMode(next.policy.mode)
@@ -80,14 +84,17 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
     setExecutablePath(next.executablePath ?? '')
   }, [])
 
-  const loadStatus = useCallback(async () => {
+  const loadStatus = useCallback(async (opts?: { readonly preserveDrafts?: boolean }) => {
     const seq = ++requestSeqRef.current
-    setLoading(true)
+    const isInitial = !statusLoadedRef.current
+    if (isInitial) setLoading(true)
+    else setRefreshing(true)
     setError('')
     try {
       const fn = window.varia?.ssisStudio?.getLocalRemoteHostStatus
       if (!fn) {
         if (!mountedRef.current || requestSeqRef.current !== seq) return
+        statusLoadedRef.current = true
         setStatus({
           supported: platform === 'win32',
           reason: platform === 'win32' ? 'binary-missing' : 'windows-only',
@@ -119,6 +126,8 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
       if (!mountedRef.current || requestSeqRef.current !== seq) return
       if (!res.ok) {
         setError(res.error)
+      } else if (opts?.preserveDrafts && !isInitial) {
+        setStatus(res.value)
       } else {
         hydrateFromStatus(res.value)
       }
@@ -128,6 +137,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
     } finally {
       if (mountedRef.current && requestSeqRef.current === seq) {
         setLoading(false)
+        setRefreshing(false)
       }
     }
   }, [hydrateFromStatus, platform])
@@ -243,7 +253,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
       } else {
         setPairingCode(res.value)
         setNotice('Single-use pairing code armed for 10 minutes (auto-burns after 1 pairing or 5 failed attempts).')
-        await loadStatus()
+        await loadStatus({ preserveDrafts: true })
       }
     } catch (err) {
       if (!mountedRef.current || requestSeqRef.current !== seq) return
@@ -259,6 +269,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
     const fn = window.varia?.ssisStudio?.revokeLocalRemoteHostClient
     if (!fn) return
     const seq = ++requestSeqRef.current
+    setConfirmRevokeThumbprint(null)
     setBusy(true)
     setError('')
     setNotice('')
@@ -268,7 +279,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
       if (!res.ok) {
         setError(res.error)
       } else {
-        hydrateFromStatus(res.value)
+        setStatus(res.value)
         setNotice(`Revoked client certificate ${thumbprint.slice(0, 12).toUpperCase()} immediately.`)
       }
     } catch (err) {
@@ -544,7 +555,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         {allowedRoots.length > 0 && <ul className="ssis-rhost-root-list">
           {allowedRoots.map(root => <li key={root}>
             <code>{root}</code>
-            <button type="button" className="ui-button icon-button" aria-label={`Remove allowed root ${root}`} onClick={() => setAllowedRoots(prev => prev.filter(r => r !== root))}>
+            <button type="button" className="ui-button icon-button" disabled={busy} aria-label={`Remove allowed root ${root}`} onClick={() => setAllowedRoots(prev => prev.filter(r => r !== root))}>
               <Icon name="close" />
             </button>
           </li>)}
@@ -552,12 +563,12 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
       </div>
 
       <div className="ssis-rhost-actions-row">
-        <button type="button" className="ui-button primary" disabled={busy} onClick={() => void handleSavePolicy()}>
+        <button type="button" className="ui-button primary" disabled={busy || refreshing} onClick={() => void handleSavePolicy()}>
           <Icon name="save" />
           <span>Save Policy</span>
         </button>
-        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={() => void loadStatus()}>
-          <Icon name="refresh" />
+        <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy || refreshing} onClick={() => void loadStatus()}>
+          <Icon name={refreshing ? 'loading' : 'refresh'} spin={refreshing} />
           <span>Refresh Status</span>
         </button>
       </div>
@@ -628,17 +639,40 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
               <span>Expires {formatIsoShort(client.expiresAtUtc)}</span>
             </span>
           </div>
-          <button
+          {confirmRevokeThumbprint === client.thumbprintSha256 ? <div className="ssis-rhost-actions-row">
+            <button
+              type="button"
+              className="ui-button primary"
+              data-control-size="dense"
+              disabled={busy}
+              data-testid={`ssis-rhost-confirm-revoke-${client.thumbprintSha256}`}
+              onClick={() => void handleRevokeClient(client.thumbprintSha256)}
+            >
+              <Icon name="circle-slash" />
+              <span>Confirm Revoke</span>
+            </button>
+            <button
+              type="button"
+              className="ui-button"
+              data-control-variant="secondary"
+              data-control-size="dense"
+              disabled={busy}
+              onClick={() => setConfirmRevokeThumbprint(null)}
+            >
+              Cancel
+            </button>
+          </div> : <button
             type="button"
             className="ui-button"
             data-control-variant="secondary"
             data-control-size="dense"
             disabled={busy}
-            onClick={() => void handleRevokeClient(client.thumbprintSha256)}
+            data-testid={`ssis-rhost-revoke-${client.thumbprintSha256}`}
+            onClick={() => setConfirmRevokeThumbprint(client.thumbprintSha256)}
           >
             <Icon name="circle-slash" />
             <span>Revoke</span>
-          </button>
+          </button>}
         </div>)}
       </div>}
     </section>

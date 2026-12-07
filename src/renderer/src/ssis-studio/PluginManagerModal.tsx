@@ -99,7 +99,8 @@ export default function PluginManagerModal({
   const workbench = useOptionalWorkbench()
   const platform = workbench?.platform ?? 'win32'
   const [returnFocus] = useState(focusToReturn)
-  const [activeKey, setActiveKey] = useState<string | null>(null)
+  const [activeAction, setActiveAction] = useState<{ readonly key: string; readonly op: 'pin' | 'probe' | 'remove' } | null>(null)
+  const [confirmRemoveKey, setConfirmRemoveKey] = useState<string | null>(null)
   const [installing, setInstalling] = useState(false)
   const [probingAll, setProbingAll] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
@@ -118,10 +119,11 @@ export default function PluginManagerModal({
     closeBtnEl?.focus()
   }, [closeBtnEl])
 
-  const isBusy = busy || installing || probingAll || refreshing || activeKey !== null
+  const isBusy = busy || installing || probingAll || refreshing || activeAction !== null
 
   const close = () => {
     if (isBusy) return
+    setConfirmRemoveKey(null)
     onClose()
     returnFocusTo(returnFocus)
   }
@@ -186,10 +188,11 @@ export default function PluginManagerModal({
     }
   }
 
-  const runPluginAction = async (key: string, fn: () => Promise<void>) => {
+  const runPluginAction = async (key: string, op: 'pin' | 'probe' | 'remove', fn: () => Promise<void>) => {
     setLocalError('')
     setLocalNotice('')
-    setActiveKey(key)
+    setConfirmRemoveKey(null)
+    setActiveAction({ key, op })
     try {
       await fn()
     } catch (err) {
@@ -197,7 +200,7 @@ export default function PluginManagerModal({
         setLocalError(err instanceof Error ? err.message : 'Plugin operation failed.')
       }
     } finally {
-      if (mountedRef.current) setActiveKey(null)
+      if (mountedRef.current) setActiveAction(null)
     }
   }
 
@@ -317,7 +320,10 @@ export default function PluginManagerModal({
         </div> : <div className="ssis-plugins-list" role="list" aria-label="Installed SSIS plugins">
           {snapshot.plugins.map(plugin => {
             const key = `${plugin.id}@${plugin.version}`
-            const rowBusy = activeKey === key
+            const pinning = activeAction?.key === key && activeAction.op === 'pin'
+            const probing = activeAction?.key === key && activeAction.op === 'probe'
+            const removing = activeAction?.key === key && activeAction.op === 'remove'
+            const confirmingRemove = confirmRemoveKey === key
             const pinMeta = pinBadgeMeta(plugin.pinStatus)
             const sigMeta = signatureBadgeMeta(plugin.signatureStatus, plugin.publisher)
             const ilMeta = ilVerdictMeta(plugin)
@@ -358,12 +364,12 @@ export default function PluginManagerModal({
                     data-control-variant="secondary"
                     disabled={isBusy}
                     data-testid={`ssis-plugin-pin-btn-${plugin.id}`}
-                    onClick={() => void runPluginAction(key, async () => {
+                    onClick={() => void runPluginAction(key, 'pin', async () => {
                       await onPin({ id: plugin.id, version: plugin.version })
                       if (mountedRef.current) setLocalNotice(`Pinned ${key} to workspace .varia/plugins.lock.json.`)
                     })}
                   >
-                    <Icon name={rowBusy ? 'loading' : 'pin'} spin={rowBusy} />
+                    <Icon name={pinning ? 'loading' : 'pin'} spin={pinning} />
                     <span>Pin</span>
                   </button>}
                   {plugin.externalTools.length > 0 && <button
@@ -372,28 +378,48 @@ export default function PluginManagerModal({
                     data-control-variant="secondary"
                     disabled={isBusy || !canProbe}
                     title={!snapshot.workspaceTrusted ? 'Trust workspace to probe external tools' : !pluginVerified ? 'Cannot probe tools for tampered or invalid-signature plugin' : 'Probe external tools for this plugin'}
-                    onClick={() => void runPluginAction(key, async () => {
+                    onClick={() => void runPluginAction(key, 'probe', async () => {
                       await onProbeTools({ id: plugin.id, version: plugin.version })
                       if (mountedRef.current) setLocalNotice(`Probed external tools for ${key}.`)
                     })}
                   >
-                    <Icon name={rowBusy ? 'loading' : 'tools'} spin={rowBusy} />
+                    <Icon name={probing ? 'loading' : 'tools'} spin={probing} />
                     <span>Probe</span>
                   </button>}
-                  <button
+                  {confirmingRemove ? <>
+                    <button
+                      type="button"
+                      className="ui-button primary"
+                      disabled={isBusy}
+                      data-testid={`ssis-plugin-confirm-remove-btn-${plugin.id}`}
+                      onClick={() => void runPluginAction(key, 'remove', async () => {
+                        await onRemove({ id: plugin.id, version: plugin.version })
+                        if (mountedRef.current) setLocalNotice(`Removed plugin ${key}.`)
+                      })}
+                    >
+                      <Icon name={removing ? 'loading' : 'trash'} spin={removing} />
+                      <span>Confirm Remove</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ui-button"
+                      data-control-variant="secondary"
+                      disabled={isBusy}
+                      onClick={() => setConfirmRemoveKey(null)}
+                    >
+                      Cancel
+                    </button>
+                  </> : <button
                     type="button"
                     className="ui-button"
                     data-control-variant="secondary"
                     disabled={isBusy}
                     data-testid={`ssis-plugin-remove-btn-${plugin.id}`}
-                    onClick={() => void runPluginAction(key, async () => {
-                      await onRemove({ id: plugin.id, version: plugin.version })
-                      if (mountedRef.current) setLocalNotice(`Removed plugin ${key}.`)
-                    })}
+                    onClick={() => setConfirmRemoveKey(key)}
                   >
-                    <Icon name="trash" />
+                    <Icon name={removing ? 'loading' : 'trash'} spin={removing} />
                     <span>Remove</span>
-                  </button>
+                  </button>}
                 </div>
               </div>
 
