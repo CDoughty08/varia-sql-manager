@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { pageById, pagePath, settingPages, visibleSettings, type SettingDef, type SettingKey } from '../../../shared/settings/catalog'
 import { defaultThemePreference } from '../../../shared/theme/format'
 import { builtinThemes } from '../../../shared/theme/palette'
@@ -19,6 +19,7 @@ import {
   settingGridRow, settingRow, themePatchFrom, themePreferenceChanged, treeRows, unsavedSettings, validateDraft, type OptionsDraft, type RowGroup, type SettingRow
 } from './options-form'
 import PropertyGrid, { controlId } from './PropertyGrid'
+import { propertyGridAttribute } from './grid-rows'
 import MonacoAdvancedPreview from './MonacoAdvancedPreview'
 import { indexStorageNote } from './index-storage-note'
 import { ProxySignInSection } from './ProxySignInSection'
@@ -31,7 +32,7 @@ import { useShortcuts, useShortcutsSnapshot } from '../core/ShortcutsContext'
 import type { ShortcutFile } from '../../../shared/commands/shortcut-schema'
 import type { CaptureSource } from './shortcuts/CaptureField'
 import ShortcutsPage from './shortcuts/ShortcutsPage'
-import { followStored, gestureClash, saveRevision, shortcutsToSave, stagedChanges, startShortcutEdit, type ShortcutEdit } from './shortcuts/shortcut-draft'
+import { followStored, gestureClash, sameShortcuts, saveRevision, shortcutsToSave, stagedChanges, startShortcutEdit, type ShortcutEdit } from './shortcuts/shortcut-draft'
 
 const shortcutsPage = 'environment.shortcuts'
 const noopSubscribe = () => () => {}
@@ -61,19 +62,32 @@ function descriptionExcerpt(text: string, query: string): string {
   return start > 0 ? `…${text.slice(start)}` : text
 }
 
+function highlightText(label: string, query: string): ReactNode {
+  return query ? highlightParts(label, query).map((part, index) => part.match ? <mark key={index}>{part.text}</mark> : part.text) : label
+}
+
+function descriptionSnippetFor(def: SettingDef, query: string): ReactNode {
+  if (!query) return undefined
+  if (highlightParts(def.label, query).some(part => part.match)) return undefined
+  const parts = highlightParts(descriptionExcerpt(def.description, query), query)
+  if (!parts.some(part => part.match)) return undefined
+  return parts.map((part, index) => part.match ? <mark key={index}>{part.text}</mark> : part.text)
+}
+
 interface RowProps {
   row: SettingRow
   error?: string
   focused: boolean
-  label: ReactNode
-  descriptionSnippet?: ReactNode
-  onFocus(): void
-  onHover?(): void
-  onLeave?(): void
-  onChange(text: string): void
-  onReset?(): void
-  /** In the Modified view every row is an unsaved edit: its button puts back the saved value, not the default. */
-  onRevert?(): void
+  searchQuery: string
+  showDescriptionSnippet?: boolean
+  /** In the Modified view every unsaved row's button puts back the saved value, not the default. */
+  canRevert?: boolean
+  onFocusKey(key: SettingKey): void
+  onHoverKey(key: SettingKey): void
+  onLeaveKey(key: SettingKey): void
+  onChangeKey(key: SettingKey, text: string): void
+  onResetKey(key: SettingKey): void
+  onRevertKey?(key: SettingKey): void
 }
 
 /** What follows a control in the hint column: an integer's unit, then the setting's hint ("GiB · 0 = automatic"). */
@@ -81,14 +95,18 @@ export const rowHint = (row: SettingRow): string => [row.def.type === 'integer' 
 
 /**
  * A compact single-line form row: label + badges on the left, optional search description snippet only when
- * matching in the description rather than the label, and aligned control + per-row reset on the right.
+ * matching in the description rather than the label, and aligned control + reserved per-row reset slot on the right.
  */
-function FormRow({ row, error, focused, label, descriptionSnippet, onFocus, onHover, onLeave, onChange, onReset, onRevert }: RowProps) {
-  const { def } = row, id = controlId(row.key), hint = rowHint(row), isSegmented = def.type === 'enum' && def.presentation === 'radio'
-  const common = { id, disabled: row.disabled, 'data-setting': row.key, 'aria-description': [def.description, hint].filter(Boolean).join(' ') || undefined, onFocus }
+const FormRow = memo(function FormRow({ row, error, focused, searchQuery, showDescriptionSnippet, canRevert, onFocusKey, onHoverKey, onLeaveKey, onChangeKey, onResetKey, onRevertKey }: RowProps) {
+  const { def, key } = row, id = controlId(key), hint = rowHint(row), isSegmented = def.type === 'enum' && def.presentation === 'radio'
+  const onFocus = () => onFocusKey(key)
+  const onChange = (text: string) => onChangeKey(key, text)
+  const label = highlightText(def.label, searchQuery)
+  const descriptionSnippet = showDescriptionSnippet ? descriptionSnippetFor(def, searchQuery) : undefined
+  const common = { id, disabled: row.disabled, 'data-setting': key, 'aria-description': [def.description, hint].filter(Boolean).join(' ') || undefined, onFocus }
   let control: ReactNode
   if (def.type === 'boolean') {
-    control = <Switch id={id} checked={row.value === 'true'} disabled={row.disabled} changed={row.changed} data-setting={row.key} aria-description={[def.description, hint].filter(Boolean).join(' ') || undefined} onFocus={onFocus} onChange={checked => onChange(String(checked))} />
+    control = <Switch id={id} checked={row.value === 'true'} disabled={row.disabled} changed={row.changed} data-setting={key} aria-description={[def.description, hint].filter(Boolean).join(' ') || undefined} onFocus={onFocus} onChange={checked => onChange(String(checked))} />
   } else if (def.type === 'integer') {
     control = <div className="options-number-wrap">
       <input {...common} className="ui-field options-control options-number" type="number" step={1} min={def.min} max={def.max} value={row.value} aria-invalid={error ? true : undefined} aria-errormessage={error ? id + '-error' : undefined}
@@ -99,14 +117,19 @@ function FormRow({ row, error, focused, label, descriptionSnippet, onFocus, onHo
     control = <input {...common} className="ui-field options-control options-text" type="text" spellCheck={false} autoComplete="off" maxLength={def.maxLength} placeholder={def.placeholder} value={row.value}
       aria-invalid={error ? true : undefined} aria-errormessage={error ? id + '-error' : undefined} onChange={event => onChange(event.target.value)} />
   } else if (isSegmented) {
-    control = <Segmented id={id} labelledBy={id + '-label'} segments={def.values} value={row.value} disabled={row.disabled} changed={row.changed} onFocus={onFocus} dataSetting={row.key} onChange={onChange} />
+    control = <Segmented id={id} labelledBy={id + '-label'} segments={def.values} value={row.value} disabled={row.disabled} changed={row.changed} onFocus={onFocus} dataSetting={key} onChange={onChange} />
   } else {
     control = <><select {...common} className="ui-field options-control" value={row.value} onChange={event => onChange(event.target.value)}>
       {def.values.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}</select>
       {hint && <span className="options-hint">{hint}</span>}</>
   }
   const appliesBadge = def.applies === 'nextExecution' ? 'Next execution' : def.applies === 'newConnections' ? 'New connections' : undefined
-  return <div className="options-form-row" data-focused={focused || undefined} data-changed={row.changed || undefined} data-disabled={row.disabled || undefined} onPointerDown={onFocus} onPointerEnter={onHover} onPointerLeave={onLeave}>
+  const resetAction = canRevert && onRevertKey
+    ? <button type="button" className="ui-button icon-button options-row-reset" aria-label={`Revert ${def.label}`} title={`Revert ${def.label} to its saved value`} onClick={event => { event.stopPropagation(); onRevertKey(key) }}><Icon name="discard" /></button>
+    : row.changed
+      ? <button type="button" className="ui-button icon-button options-row-reset" aria-label={`Reset ${def.label}`} title={`Reset ${def.label} to default`} onClick={event => { event.stopPropagation(); onResetKey(key) }}><Icon name="discard" /></button>
+      : <span className="options-row-reset-slot" aria-hidden="true" />
+  return <div className="options-form-row" data-focused={focused || undefined} data-changed={row.changed || undefined} data-disabled={row.disabled || undefined} onPointerDown={onFocus} onPointerEnter={() => onHoverKey(key)} onPointerLeave={() => onLeaveKey(key)}>
     <div className="options-row-meta">
       <div className="options-row-title">
         {row.changed && <span className="options-row-dot" aria-hidden="true" title="Customized from default" />}
@@ -120,13 +143,28 @@ function FormRow({ row, error, focused, label, descriptionSnippet, onFocus, onHo
       {error && <span className="options-field-error" id={id + '-error'}>{error}</span>}
     </div>
     <div className="options-row-controls">
-      {onRevert
-        ? <button type="button" className="ui-button icon-button options-row-reset" aria-label={`Revert ${def.label}`} title={`Revert ${def.label} to its saved value`} tabIndex={-1} onClick={event => { event.stopPropagation(); onRevert() }}><Icon name="discard" /></button>
-        : row.changed && onReset && <button type="button" className="ui-button icon-button options-row-reset" aria-label={`Reset ${def.label}`} title={`Reset ${def.label} to default`} tabIndex={-1} onClick={event => { event.stopPropagation(); onReset() }}><Icon name="discard" /></button>}
       {control}
+      {resetAction}
     </div>
   </div>
-}
+}, (prev, next) =>
+  prev.row.key === next.row.key
+  && prev.row.def === next.row.def
+  && prev.row.value === next.row.value
+  && prev.row.changed === next.row.changed
+  && prev.row.disabled === next.row.disabled
+  && prev.error === next.error
+  && prev.focused === next.focused
+  && prev.searchQuery === next.searchQuery
+  && prev.showDescriptionSnippet === next.showDescriptionSnippet
+  && prev.canRevert === next.canRevert
+  && prev.onFocusKey === next.onFocusKey
+  && prev.onHoverKey === next.onHoverKey
+  && prev.onLeaveKey === next.onLeaveKey
+  && prev.onChangeKey === next.onChangeKey
+  && prev.onResetKey === next.onResetKey
+  && prev.onRevertKey === next.onRevertKey
+)
 
 interface ThemeSectionProps {
   readonly preference: ThemePreference
@@ -365,15 +403,20 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     return shown
   }, [searchResult, modifiedOnly, pageCounts])
 
-  const rows = treeRows(expanded, shownTree)
+  const rows = useMemo(() => treeRows(expanded, shownTree), [expanded, shownTree])
   const focusId = rows.some(row => row.page.id === treeFocus) ? treeFocus : rows.find(row => row.page.id === page)?.page.id ?? rows[0]?.page.id
-  const form = pageForm(page, draft, platform)
+  const form = useMemo(() => pageForm(page, draft, platform), [page, draft, platform])
   const indexStorageText = indexStorageNote(indexStorage, draft['objectExplorer.search.saveIndex'] === true, draft['objectExplorer.search.saveUnencrypted'] === true)
-  const shownRows = form.groups.flatMap(group => group.rows)
-  const visibleGroups = form.page.id === 'textEditor.monacoAdvanced' && monacoSection !== 'all'
-    ? form.groups.filter(group => group.label === monacoSection)
-    : form.groups
-  const visibleRows = visibleGroups.flatMap(group => group.rows)
+  const shownRows = useMemo(() => form.groups.flatMap(group => group.rows), [form])
+  const visibleGroups = useMemo(
+    () => form.page.id === 'textEditor.monacoAdvanced' && monacoSection !== 'all' ? form.groups.filter(group => group.label === monacoSection) : form.groups,
+    [form, monacoSection]
+  )
+  const visibleRows = useMemo(() => visibleGroups.flatMap(group => group.rows), [visibleGroups])
+  const propertyGridGroups = useMemo(
+    () => form.page.layout === 'propertyGrid' ? form.groups.map(group => ({ ...group, rows: group.rows.map(settingGridRow) })) : [],
+    [form]
+  )
   const showingUnified = browseScope === 'all' && (!!searchResult || modifiedOnly)
 
   // The Modified view keeps the row being edited even once it matches the saved value again, so typing or toggling it
@@ -409,7 +452,7 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     return items
   }, [showingUnified, searchResult, modifiedOnly, unsavedSet, unsavedTheme, stagedShortcuts, draft, focused, platform])
 
-  const pendingSettings = pendingSettingsCount(values, draft)
+  const pendingSettings = useMemo(() => pendingSettingsCount(values, draft), [values, draft])
   const themePatch = themeState ? themePatchFrom(storedTheme, themeDraft) : undefined
   const totalPending = pendingSettings + (themePatch ? 1 : 0) + stagedShortcuts
 
@@ -499,22 +542,32 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       if (seq === previewSeq.current && result.ok && result.value) theme?.preview(result.value)
     }, () => {})
   }
-  const change = (key: SettingKey, text: string) => {
+  const storedRef = useRef(stored)
+  storedRef.current = stored
+  const focusRow = useCallback((key: SettingKey) => setFocused(key), [])
+  const hoverRow = useCallback((key: SettingKey) => hoverStore.set(key), [hoverStore])
+  const leaveRow = useCallback((key: SettingKey) => hoverStore.clear(key), [hoverStore])
+  const focusGridRow = useCallback((key: string) => setFocused(key), [])
+  const hoverGridRow = useCallback((key: string | undefined) => hoverStore.set(key), [hoverStore])
+  const change = useCallback((key: SettingKey, text: string) => {
     setDraft(current => setDraftValue(current, key, text))
     setErrors(current => { if (!current.has(key)) return current; const next = new Map(current); next.delete(key); return next })
     setError(''); setAppliedNotice(false); setConfirmClose(false)
-  }
-  const revertOneSetting = (key: SettingKey) => {
-    setDraft(current => current[key] === stored[key] ? current : { ...current, [key]: stored[key] })
+  }, [])
+  const revertOneSetting = useCallback((key: SettingKey) => {
+    const savedValue = storedRef.current[key]
+    setDraft(current => current[key] === savedValue ? current : { ...current, [key]: savedValue })
     setErrors(current => { if (!current.has(key)) return current; const next = new Map(current); next.delete(key); return next })
     setFocused(current => current === key ? undefined : current)
     setError(''); setAppliedNotice(false); setConfirmClose(false)
-  }
-  const resetOneSetting = (key: SettingKey) => {
+  }, [])
+  const resetOneSetting = useCallback((key: SettingKey) => {
     setDraft(current => resetSetting(current, key))
     setErrors(current => { if (!current.has(key)) return current; const next = new Map(current); next.delete(key); return next })
     setError(''); setAppliedNotice(false); setConfirmClose(false)
-  }
+  }, [])
+  const changeGridRow = useCallback((key: string, text: string) => change(key as SettingKey, text), [change])
+  const resetGridRow = useCallback((key: string) => resetOneSetting(key as SettingKey), [resetOneSetting])
 
   const commit = async (keepOpen: boolean) => {
     if (saving) return
@@ -566,8 +619,14 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
     if (keepOpen) {
       const committedValues = { ...base.current, ...patch } as OptionsDraft
       base.current = committedValues
-      baseTheme.current = themeDraft
-      if (shortcutFile) setShortcutEdit(startShortcutEdit({ file: shortcutDraft, revision: shortcuts.getSnapshot().revision }))
+      baseTheme.current = activeThemePatch ? { ...baseTheme.current, ...activeThemePatch } : baseTheme.current
+      if (shortcutFile) {
+        const savedRevision = shortcuts.getSnapshot().revision
+        setShortcutEdit(current => ({
+          base: { file: shortcutFile, revision: savedRevision },
+          draft: sameShortcuts(current.draft, shortcutFile) ? shortcutFile : current.draft
+        }))
+      }
       setSaving(false)
       setAppliedNotice(true)
       return
@@ -611,28 +670,22 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
       event.preventDefault()
       tree.current?.querySelector<HTMLElement>(`[data-page="${focusId}"]`)?.focus()
     } else if (event.key === 'Enter' && !(isElement(target) && (target.tagName === 'SELECT' || target.tagName === 'BUTTON'))) {
-      event.preventDefault(); void commit(false)
+      event.preventDefault()
+      if (!(isElement(target) && target.closest(`[${propertyGridAttribute}]`))) void commit(false)
     }
   }
 
-  const highlight = (label: string): ReactNode => searchResult ? highlightParts(label, query).map((part, index) => part.match ? <mark key={index}>{part.text}</mark> : part.text) : label
+  const searchQuery = searchResult ? query : ''
+  const highlight = (label: string): ReactNode => highlightText(label, searchQuery)
+  const renderGridLabel = useMemo(() => searchQuery ? (label: string) => highlightText(label, searchQuery) : undefined, [searchQuery])
   const unifiedRows = useMemo(() => unifiedEntries.flatMap(entry => entry.settings), [unifiedEntries])
   const showDescription = (showingUnified && unifiedEntries.length > 0) || (!showingUnified && form.page.layout !== 'shortcuts')
-
-  const snippetFor = (row: SettingRow): ReactNode => {
-    if (!searchResult) return undefined
-    if (highlightParts(row.def.label, query).some(part => part.match)) return undefined
-    const parts = highlightParts(descriptionExcerpt(row.def.description, query), query)
-    if (!parts.some(part => part.match)) return undefined
-    return parts.map((part, index) => part.match ? <mark key={index}>{part.text}</mark> : part.text)
-  }
 
   const groups = (list: readonly RowGroup[]) => list.map((group, index) => <section key={group.label ?? index} className="options-group" role="group" aria-label={group.label} aria-description={group.description}>
     {group.label && <div className="options-section-head"><h4 className="options-category">{highlight(groupHeading(form.page.id, group.label))}</h4>{group.description && <p className="options-section-description">{group.description}</p>}</div>}
     <div className="options-grid">
-      {group.rows.map(row => <FormRow key={row.key} row={row} error={errors.get(row.key)} focused={row.key === focused} label={highlight(row.def.label)}
-        onFocus={() => setFocused(row.key)} onHover={() => hoverStore.set(row.key)} onLeave={() => hoverStore.clear(row.key)}
-        onChange={text => change(row.key, text)} onReset={() => resetOneSetting(row.key)} />)}
+      {group.rows.map(row => <FormRow key={row.key} row={row} error={errors.get(row.key)} focused={row.key === focused} searchQuery={searchQuery}
+        onFocusKey={focusRow} onHoverKey={hoverRow} onLeaveKey={leaveRow} onChangeKey={change} onResetKey={resetOneSetting} />)}
     </div>
   </section>)
 
@@ -703,10 +756,9 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
                 <button type="button" className="options-search-crumb" onClick={() => showPage(entry.pageId)}>{entry.path} ›</button>
                 {entry.showTheme && themeState && <ThemeSection preference={themeDraft} themes={themeState.themes} activeType={effectiveTypeFor(themeDraft, themeState.active.type)} highlight={highlight} onChange={previewThemePreference} onCommand={runThemeCommand} />}
                 {entry.settings.length > 0 && <div className="options-grid">
-                  {entry.settings.map(row => <FormRow key={row.key} row={row} error={errors.get(row.key)} focused={row.key === focused} label={highlight(row.def.label)} descriptionSnippet={snippetFor(row)}
-                    onFocus={() => setFocused(row.key)} onHover={() => hoverStore.set(row.key)} onLeave={() => hoverStore.clear(row.key)}
-                    onChange={text => change(row.key, text)} onReset={() => resetOneSetting(row.key)}
-                    onRevert={modifiedOnly && unsavedSet.has(row.key) ? () => revertOneSetting(row.key) : undefined} />)}
+                  {entry.settings.map(row => <FormRow key={row.key} row={row} error={errors.get(row.key)} focused={row.key === focused} searchQuery={searchQuery} showDescriptionSnippet={!!searchResult}
+                    onFocusKey={focusRow} onHoverKey={hoverRow} onLeaveKey={leaveRow} onChangeKey={change} onResetKey={resetOneSetting}
+                    canRevert={modifiedOnly && unsavedSet.has(row.key)} onRevertKey={revertOneSetting} />)}
                 </div>}
                 {entry.showShortcuts && <div className="options-shortcut-hit">
                   <span>Keyboard and mouse shortcuts ({stagedShortcuts ? `${stagedShortcuts} staged` : 'Open page to search or assign keys'})</span>
@@ -725,8 +777,8 @@ export default function OptionsDialog({ page: requested, setting }: { page?: str
             ? <ShortcutsPage draft={shortcutDraft} stored={shortcutEdit.base.file} platform={platform} files={shortcuts} capture={capture} linked={linked} onOpenPage={showPage}
               salvaged={shortcutsState.salvaged ? shortcutsState.notice ?? '' : undefined} onChange={next => { setShortcutDraft(next); setError(''); setAppliedNotice(false); setConfirmClose(false) }} />
             : form.page.layout === 'propertyGrid'
-              ? <PropertyGrid label={form.page.title} groups={form.groups.map(group => ({ ...group, rows: group.rows.map(settingGridRow) }))} idPrefix="setting-" fieldSize="dense" focused={focused} errors={errors}
-                onFocusRow={key => setFocused(key)} onHoverRow={key => hoverStore.set(key)} onChange={(key, text) => change(key as SettingKey, text)} onResetRow={key => resetOneSetting(key as SettingKey)} renderLabel={highlight} />
+              ? <PropertyGrid label={form.page.title} groups={propertyGridGroups} idPrefix="setting-" fieldSize="dense" focused={focused} errors={errors}
+                onFocusRow={focusGridRow} onHoverRow={hoverGridRow} onChange={changeGridRow} onResetRow={resetGridRow} renderLabel={renderGridLabel} />
               : <div className="options-form">
                 {form.provider === 'theme' && (themeState
                   ? <ThemeSection preference={themeDraft} themes={themeState.themes} activeType={effectiveTypeFor(themeDraft, themeState.active.type)} highlight={highlight} onChange={previewThemePreference} onCommand={runThemeCommand} />
