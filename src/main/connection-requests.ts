@@ -35,8 +35,11 @@ const rejectedSecret = (password: string) => createHmac('sha256', rejectionKey).
 const rejected = new WeakMap<object, Map<string, { binding: string; secret?: string }>>()
 const pending = new WeakMap<object, number>()
 const attempts = new WeakMap<object, number>()
+const sqlAttempts = new WeakMap<object, number>()
 /** Includes cancelled callers whose authenticated storage settlement is still draining under its owned lease. */
 export const hasPendingCredentialRequests = (store: object): boolean => (attempts.get(store) ?? 0) > 0
+/** SQL Server credential/connect attempts only (used by SQL Server binding-mutation fencing so BigQuery is exempt). */
+export const hasPendingSqlCredentialRequests = (store: object): boolean => (sqlAttempts.get(store) ?? 0) > 0
 export function rejectCredentialReference(store: object, reference: ConnectionCredentialReference, options: ConnectionOptions): void {
   let revisions = rejected.get(store)
   if (!revisions) { revisions = new Map(); rejected.set(store, revisions) }
@@ -208,6 +211,7 @@ export async function prepare(method: string, validated: unknown, value: unknown
   const count = attempts.get(deps.savedPasswords) ?? 0
   if (count >= 8) throw new BackendError('TOO_MANY_REQUESTS', 'Too many pending connection attempts.')
   attempts.set(deps.savedPasswords, count + 1)
+  sqlAttempts.set(deps.savedPasswords, (sqlAttempts.get(deps.savedPasswords) ?? 0) + 1)
   const leases: (() => void)[] = []
   let released = false
   prepared.release = () => {
@@ -215,11 +219,17 @@ export async function prepare(method: string, validated: unknown, value: unknown
     released = true
     for (const release of leases.splice(0).reverse()) release()
     attempts.set(deps.savedPasswords, (attempts.get(deps.savedPasswords) ?? 1) - 1)
+    sqlAttempts.set(deps.savedPasswords, (sqlAttempts.get(deps.savedPasswords) ?? 1) - 1)
   }
+  const holdBindingAcrossNetwork = method !== 'connections.databases'
+  let releaseBinding: (() => void) | undefined
   try {
     // A first binding is serialized too: its account reservation and later credential write are one owned operation.
+    // connections.databases holds the binding gate only across its vault read (and re-acquires on vault erase in settle),
+    // so slow database discovery never blocks concurrent connections.connect on the same server/login.
     leases.push(await acquire(deps.savedPasswords, `target:${context!.targetId}`, signal))
-    leases.push(await acquire(deps.savedPasswords, `binding:${credentialBinding(options)}`, signal))
+    releaseBinding = await acquire(deps.savedPasswords, `binding:${credentialBinding(options)}`, signal)
+    if (holdBindingAcrossNetwork) { leases.push(releaseBinding); releaseBinding = undefined }
     requireNotCancelled(signal)
     context = deps.authentication.prepare(options, context)
     prepared.context = context
@@ -266,6 +276,7 @@ export async function prepare(method: string, validated: unknown, value: unknown
     }
     return { ...prepared, params: { ...prepared.params as ConnectionOptions, password }, injected: true, injectedCredential }
   } catch (error) { prepared.release?.(); throw error }
+  finally { releaseBinding?.() }
 }
 
 /**
@@ -284,6 +295,7 @@ async function prepareChangePassword(
   const count = attempts.get(deps.savedPasswords) ?? 0
   if (count >= 8) throw new BackendError('TOO_MANY_REQUESTS', 'Too many pending connection attempts.')
   attempts.set(deps.savedPasswords, count + 1)
+  sqlAttempts.set(deps.savedPasswords, (sqlAttempts.get(deps.savedPasswords) ?? 0) + 1)
   const leases: (() => void)[] = []
   let released = false
   const prepared: PreparedRequest = {
@@ -297,6 +309,7 @@ async function prepareChangePassword(
       released = true
       for (const release of leases.splice(0).reverse()) release()
       attempts.set(deps.savedPasswords, (attempts.get(deps.savedPasswords) ?? 1) - 1)
+      sqlAttempts.set(deps.savedPasswords, (sqlAttempts.get(deps.savedPasswords) ?? 1) - 1)
     }
   }
   try {
@@ -353,7 +366,7 @@ async function prepareBigQuery(prepared: PreparedRequest, options: BigQueryConne
   }
   try {
     leases.push(await acquire(deps.savedPasswords, `target:${context!.targetId}`, signal))
-    leases.push(await acquire(deps.savedPasswords, `binding:${credentialBinding(options, { keyPath: options.keyFile })}`, signal))
+    if (prepared.method !== 'connections.databases') leases.push(await acquire(deps.savedPasswords, `binding:${credentialBinding(options, { keyPath: options.keyFile })}`, signal))
     requireNotCancelled(signal)
     context = deps.authentication.prepare(options, context)
     prepared.context = context
@@ -505,20 +518,26 @@ async function settleRequest(prepared: PreparedRequest, outcome: Settled, deps: 
     // Redacted 18456 during database discovery (e.g. a contained database user before Database Name is entered)
     // must not quarantine a valid remembered password for subsequent Connect attempts.
     if (!erase && prepared.method === 'connections.databases') return outcome
-    if (prepared.injectedCredential) {
-      rejectCredentialReference(deps.savedPasswords, prepared.injectedCredential, params)
-    }
-    // SQL Server redacts 18456 states on the wire: keep ciphertext intact and persist a nonsecret rejection flag to stop
-    // startup auto-reconnect replays across restarts until fresh typed authentication or password rotation proves it.
-    if (!erase) {
-      if (prepared.injectedCredential) await deps.savedPasswords.markRejected?.(prepared.injectedCredential, params).catch(() => {})
-      return { ...outcome, credentialRejected: true }
-    }
+    // connections.databases released its binding lease before the network call; re-acquire it around vault erasure.
+    const releaseBinding = prepared.method === 'connections.databases'
+      ? await acquire(deps.savedPasswords, `binding:${credentialBinding(params)}`).catch(() => undefined)
+      : undefined
     try {
-      if (prepared.injectedCredential) await deps.savedPasswords.forgetRejected(prepared.injectedCredential, params)
-      else { await deps.savedPasswords.forget(profileId); await deps.savedPasswords.forgetCredentials(params) }
-      return { ...outcome, passwordForgotten: true, credentialRejected: true }
-    } catch { return { ...outcome, credentialRejected: true } }
+      if (prepared.injectedCredential) {
+        rejectCredentialReference(deps.savedPasswords, prepared.injectedCredential, params)
+      }
+      // SQL Server redacts 18456 states on the wire: keep ciphertext intact and persist a nonsecret rejection flag to stop
+      // startup auto-reconnect replays across restarts until fresh typed authentication or password rotation proves it.
+      if (!erase) {
+        if (prepared.injectedCredential) await deps.savedPasswords.markRejected?.(prepared.injectedCredential, params).catch(() => {})
+        return { ...outcome, credentialRejected: true }
+      }
+      try {
+        if (prepared.injectedCredential) await deps.savedPasswords.forgetRejected(prepared.injectedCredential, params)
+        else { await deps.savedPasswords.forget(profileId); await deps.savedPasswords.forgetCredentials(params) }
+        return { ...outcome, passwordForgotten: true, credentialRejected: true }
+      } catch { return { ...outcome, credentialRejected: true } }
+    } finally { releaseBinding?.() }
   }
   if (prepared.method !== 'connections.connect') {
     // Save checking a typed password it is to remember (Test Connection sends no `remember`): Save may now remember it.

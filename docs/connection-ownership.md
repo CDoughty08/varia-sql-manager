@@ -48,11 +48,14 @@ Retry comparison material is bounded, process-local HMAC data and never leaves m
 ## Administrative binding changes
 
 Login password and initial-database changes preserve the existing runtime sessions, so their comparison evidence must
-change too. Potential binding-mutating actions use serialized main admission, fenced against connection settlement,
-unacknowledged receipts and disconnect cleanup. Backend `actions.execute` returns at most 256 authoritative
-`bindingChanges` with per-handle monotonic revisions and `bindingChangesComplete`, including confirmed partial success.
-An initial Connect result must still have binding revision zero; a registration mutated before delivery cannot prove
-that its requested settings remain current.
+change too. SQL Server password-mutating actions (`loginProperties`) use serialized main admission fenced against SQL
+Server connection settlement, unacknowledged receipts and disconnect cleanup; BigQuery connections are exempt because
+SQL Server actions cannot mutate them. Database-mutating actions (`rename`, `delete`, `detach`, `restore`,
+`restoreFiles`) run without holding a global fence during SQL Server execution and reconcile their `bindingChanges`
+post-hoc in `finishBindingMutation`, invalidating unproven reuse bindings when `bindingChangesComplete` is not true.
+Backend `actions.execute` returns at most 256 authoritative `bindingChanges` with per-handle monotonic revisions and
+`bindingChangesComplete`, including confirmed partial success. An initial Connect result must still have binding
+revision zero; a registration mutated before delivery cannot prove that its requested settings remain current.
 
 Main rekeys database changes using a process-local opaque credential component rather than retaining a raw password.
 Confirmed password changes use the validated sensitive action input, which never appears in the receipt. Existing
