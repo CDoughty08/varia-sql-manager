@@ -201,10 +201,10 @@ export function jobHistoryStatusParts(status: JobHistoryStatus, time: (ms: numbe
   return parts
 }
 
-/** How many filters Clear Filters resets: the range (from its default), states, types, statements, Varia only and pinned jobs. */
-export const jobHistoryActiveFilters = (filters: JobHistoryFilters): number =>
+/** How many filters Clear Filters resets: the range (from its default), states, types, statements, Varia only, pinned jobs, and search text. */
+export const jobHistoryActiveFilters = (filters: JobHistoryFilters, text = ''): number =>
   (filters.custom || (filters.hours ?? jobHistoryDefaultHours) !== jobHistoryDefaultHours ? 1 : 0) + (filters.states.length ? 1 : 0) + (filters.types.length ? 1 : 0)
-  + (filters.statements.length ? 1 : 0) + (filters.varia ? 1 : 0) + (filters.jobs?.length ? 1 : 0)
+  + (filters.statements.length ? 1 : 0) + (filters.varia ? 1 : 0) + (filters.jobs?.length ? 1 : 0) + (text.trim() ? 1 : 0)
 
 /** A grid row as the document's actions read it (the probe's identity columns). */
 export interface JobHistoryRow {

@@ -42,9 +42,9 @@ export function facetList(column: number, facet: LiveFacet | undefined, filter: 
   const on = (text: string) => empty(filter) || !!filter!.nonBlanks || (filter!.exclude ? !filter!.values?.includes(text) : !!filter!.values?.includes(text))
   const checked = new Set<number>(texts.flatMap((text, group) => on(text) ? [group] : []))
   let nullsChecked = empty(filter) || !!filter!.blanks
-  // (Blanks) is offered when the column has blank cells or the filter names them; otherwise blanks are neither asked for
-  // nor left out, so a value filter never lets in blank rows that arrive later.
-  const offered = nulls > 0 || !!filter?.blanks
+  // (Blanks) is offered when the column has blank cells or the filter names blanks/nonBlanks; otherwise blanks are neither
+  // asked for nor left out, so a value filter never lets in blank rows that arrive later.
+  const offered = nulls > 0 || !!filter?.blanks || !!filter?.nonBlanks
   const values = (): DistinctValue[] => texts.map((text, group) => ({ group, row: group, text, count: counts.get(text) ?? 0, checked: checked.has(group) }))
   const matching = (search: string | undefined) => { const needle = search?.toLocaleLowerCase(); return needle ? values().filter(value => value.text.toLocaleLowerCase().includes(needle)) : values() }
   const summary: ResultsDistinctResult = {

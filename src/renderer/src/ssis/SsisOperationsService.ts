@@ -9,17 +9,17 @@ import { CustomDocumentTargets, type CustomDocumentTargetOptions } from '../serv
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import { liveProbes } from '../../../shared/live/catalog'
 import type { SettingsValues } from '../../../shared/settings/catalog'
-import { operationKinds, operationStatuses, operationTiles, ssisLimits, type OperationKind, type OperationTile } from '../../../shared/ssis/catalog'
+import { messageTypeOf, openStatuses, operationKinds, operationStatuses, operationTiles, ssisLimits, type OperationKind, type OperationTile } from '../../../shared/ssis/catalog'
 import {
   operationStatusByLabel, operationStoppable, operationsPresetSpecs, operationsTabName, operationTypeByLabel, type OperationsPreset
 } from '../../../shared/ssis/operations'
-import type { SsisExecuteResult, SsisExecutionDataFlow, SsisExecutionModel, SsisExecutionTask, SsisOperationsArgs } from '../../../shared/ssis/schema'
+import type { SsisExecuteResult, SsisExecutionDataFlow, SsisExecutionMessage, SsisExecutionModel, SsisExecutionTask, SsisOperationsArgs } from '../../../shared/ssis/schema'
 import { executionOperationType, executionRunning, executionText, isExecutionId } from '../../../shared/ssis/execution'
 import { readRows } from '../explorer/ExplorerStatusService'
 import {
   canGoBack, canGoForward, currentPlace, keptKeys, pushPlace, startTrail, stepTrail, updatePlace, type SsisPlace, type SsisPlaceTarget, type SsisTrail
 } from '../../../shared/ssis/navigation'
-import type { SsisPlacesService } from './SsisPlacesService'
+import type { SsisPlacesService, SsisRunState } from './SsisPlacesService'
 import type { SsisOperationsContextState, SsisOperationsKeys } from '../core/contextkeys'
 import { onUnexpectedError } from '../core/errors'
 import { SnapshotStore } from '../core/store'
@@ -186,6 +186,46 @@ export function withText(filters: SsisOperationsFilters, field: TextFilter, valu
 export const filtered = (filters: SsisOperationsFilters): boolean =>
   !!(filters.kinds?.length || filters.statuses?.length || filters.folder || filters.project || filters.package || filters.caller)
 
+const openOperationStatuses = new Set<number>(openStatuses)
+
+/** Whether every operation matching `next` is guaranteed to be held in an untruncated window fetched under `fetched`. */
+export function operationsFiltersCovered(fetched: SsisOperationsFilters, next: SsisOperationsFilters): boolean {
+  if (next.windowHours > fetched.windowHours) return false
+  if (fetched.kinds?.length) {
+    if (!next.kinds?.length || !next.kinds.every(kind => fetched.kinds!.includes(kind))) return false
+  }
+  if (fetched.statuses?.length) {
+    if (!next.statuses?.length || !next.statuses.every(status => fetched.statuses!.includes(status) || openOperationStatuses.has(status))) return false
+  }
+  const text = (value?: string) => value && value.length > 0 ? value : undefined
+  const fetchedPrefix = !!fetched.prefix && !!(text(fetched.folder) || text(fetched.project) || text(fetched.package))
+  const nextPrefix = !!next.prefix && !!(text(next.folder) || text(next.project) || text(next.package))
+  return text(fetched.folder) === text(next.folder)
+    && text(fetched.project) === text(next.project)
+    && text(fetched.package) === text(next.package)
+    && text(fetched.caller) === text(next.caller)
+    && fetchedPrefix === nextPrefix
+}
+
+/** Whether a finished run's message filter can be satisfied purely from the untruncated messages already in memory. */
+export function canFilterRunLocally(run: SsisRunState | undefined, types: readonly number[] | undefined, source: string | undefined): boolean {
+  if (!run?.model || run.loading || run.model.truncated || executionRunning(run.model.overview.status)) return false
+  const typesCovered = run.fetchedTypes === undefined || (types !== undefined && types.every(type => run.fetchedTypes!.includes(type)))
+  const sourceCovered = run.fetchedSource === undefined || (source !== undefined && source.toLowerCase() === run.fetchedSource.toLowerCase())
+  return typesCovered && sourceCovered
+}
+
+/** Filters an untruncated finished run's messages in memory using the same event-type and source semantics as SSISDB SQL. */
+export function filterRunMessages(messages: readonly SsisExecutionMessage[], types: readonly number[] | undefined, source: string | undefined): readonly SsisExecutionMessage[] {
+  if (!types?.length && !source) return messages
+  const allowed = types?.length ? new Set(types) : undefined
+  const needle = source?.toLowerCase()
+  return messages.filter(message =>
+    (!allowed || allowed.has(messageTypeOf(message.type)))
+    && (!needle || message.source?.toLowerCase() === needle)
+  )
+}
+
 /** Why an empty window may be empty: names match whole unless Names start with is on, which a partial name typed without it
  *  would otherwise look like a filter that found nothing; and the catalog's row-level security. */
 export function emptyDetail(filters: SsisOperationsFilters): string {
@@ -225,7 +265,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   private readonly stopFollowing: () => void
   private readonly stopPlaces: () => void
   private readonly handles = new Map<string, LiveHandle>()
-  private readonly execViews = new Map<string, { readonly executionId: number; readonly placeKey: string; readonly handle: LiveHandle; readonly stop: () => void; tickSeq: number; tasksSeq: number; flowsSeq: number; countsSeq: number; tasksDirty: boolean; flowsDirty: boolean; countsDirty: boolean; settledTriggered: boolean }>()
+  private readonly fetchedFilters = new Map<string, SsisOperationsFilters>()
+  private readonly execViews = new Map<string, { readonly executionId: number; readonly placeKey: string; readonly handle: LiveHandle; readonly stop: () => void; fetchedTypes?: readonly number[]; fetchedSource?: string; tickSeq: number; tasksSeq: number; flowsSeq: number; countsSeq: number; tasksDirty: boolean; flowsDirty: boolean; countsDirty: boolean; settledTriggered: boolean }>()
   private readonly pendingLastRuns = new Map<string, () => void>()
   private readonly execGridStates = new Map<string, LiveGridState>()
   private readonly gridStates = new Map<string, LiveGridState>()
@@ -404,6 +445,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       stopping: [], trail: startTrail(this.newId()), executionIntervalMs: liveProbes[executionLiveProbe].intervalMs.default
     }
     this.put(state)
+    this.fetchedFilters.set(document.id, state.filters)
     this.subscribeLive(state)
     return document.id
   }
@@ -428,7 +470,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const trail = state && stepTrail(state.trail, delta)
     if (trail) this.moved(id, trail)
   }
-  /** The run page's event chips or task changed: the shown step remembers them, and the page reads again under them. */
+  /** The run page's event chips or task changed: the shown step remembers them, filtering in memory when untruncated or rereading otherwise. */
   setRunFilters(id: string, change: { readonly types?: readonly number[] | null; readonly source?: string | null }): void {
     const state = this.get(id), place = state && currentPlace(state.trail)
     if (!state || place?.kind !== 'execution') return
@@ -436,16 +478,26 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const types = change.types === undefined ? place.types : change.types ?? undefined
     const source = change.source === undefined ? place.source : change.source ?? undefined
     const next: SsisPlace = { kind: 'execution', key: place.key, executionId: place.executionId, ...types ? { types } : {}, ...source ? { source } : {}, ...place.view ? { view: place.view } : {} }
-    this.patch(id, { trail: updatePlace(state.trail, () => next) })
     const execView = this.execViews.get(id)
     const execHandle = execView && !execView.settledTriggered ? this.executionHandle(id) : undefined
-    if (execHandle) {
+    if (execHandle && execView) {
+      this.patch(id, { trail: updatePlace(state.trail, () => next) })
       const snap = execHandle.getSnapshot()
       if (snap.status !== 'ended') {
         const dormant = snap.status === 'dormant'
-        execHandle.setArgs(executionLiveArgs(next.executionId, next.types, next.source), dormant ? undefined : { refresh: true })
+        const liveExec = state.liveExecution?.executionId === place.executionId ? state.liveExecution : undefined
+        const typesCovered = execView.fetchedTypes === undefined || (next.types !== undefined && next.types.every(type => execView.fetchedTypes!.includes(type)))
+        const sourceCovered = execView.fetchedSource === undefined || (next.source !== undefined && next.source.toLowerCase() === execView.fetchedSource.toLowerCase())
+        const canRecompute = !dormant && !!liveExec && !liveExec.truncated && typesCovered && sourceCovered
+        if (!canRecompute) {
+          execView.fetchedTypes = next.types ? [...next.types] : undefined
+          execView.fetchedSource = next.source
+        }
+        execHandle.setArgs(executionLiveArgs(next.executionId, next.types, next.source), dormant || canRecompute ? undefined : { refresh: true })
         if (dormant) execHandle.refresh()
       } else if (snap.ended?.ended === 'failed') {
+        execView.fetchedTypes = next.types ? [...next.types] : undefined
+        execView.fetchedSource = next.source
         execHandle.setArgs(executionLiveArgs(next.executionId, next.types, next.source))
         execHandle.refresh()
       } else if (this.live(id)) {
@@ -453,7 +505,13 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
         this.patch(id, { liveExecution: undefined })
         this.options.places.refresh(place.key, next.types, next.source)
       }
-    } else if (this.live(id)) {
+      return
+    }
+    const runRead = this.options.places.run(place.key)
+    const local = canFilterRunLocally(runRead, next.types, next.source)
+    if (!local && !this.live(id)) return
+    this.patch(id, { trail: updatePlace(state.trail, () => next) })
+    if (!local && this.live(id)) {
       this.options.places.refresh(place.key, next.types, next.source)
     }
   }
@@ -536,6 +594,14 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const ticks = handle.onTick(({ tick }) => {
       const sample = tick.samples.find(item => item.probe === operationsProbe)
       if (sample?.metrics) this.patch(state.id, { counts: [...sample.metrics] })
+      if (sample && !sample.resorted) {
+        const table = handle.table(operationsProbe, 0)
+        const current = this.get(state.id)
+        const fetched = this.fetchedFilters.get(state.id)
+        if (table && current && (table.descriptor.truncated || table.descriptor.rowsAvailable >= (fetched?.limit ?? current.filters.limit))) {
+          this.fetchedFilters.set(state.id, current.filters)
+        }
+      }
     })
     this.watches.set(state.id, () => { stopWatch(); ticks.dispose() })
     this.publishContext()
@@ -587,6 +653,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       placeKey: place.key,
       handle,
       stop: () => {},
+      fetchedTypes: place.types ? [...place.types] : undefined,
+      fetchedSource: place.source,
       tickSeq: 0,
       tasksSeq: 0,
       flowsSeq: 0,
@@ -736,6 +804,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       if (connectionId !== state.connectionId) {
         this.closeLiveExecution(state.id)
         this.stopRequests.delete(state.id)
+        this.fetchedFilters.set(state.id, state.filters)
         this.patch(state.id, { connectionId, selected: undefined, confirm: undefined, stopping: [], liveExecution: undefined })
         // A Reconnect: the shown page reads again on the new connection (its kept read was the old one's).
         this.show(state.id)
@@ -782,16 +851,24 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
 
   // --- Filters ---------------------------------------------------------------------------------------------------------
 
-  /** New filters: the backend reads the window again under them. */
+  /** New filters: narrows held untruncated operations in memory when possible, else reads the window again under them. */
   setFilters(id: string, filters: SsisOperationsFilters, preset?: OperationsPreset): void {
     const state = this.get(id)
     if (!state) return
     this.patch(id, { filters, ...preset ? { preset } : {} })
     const handle = this.handles.get(id)
-    if (!handle || !this.live(id)) return
+    if (!handle || !this.live(id)) {
+      this.fetchedFilters.set(id, filters)
+      return
+    }
     const status = handle.getSnapshot().status
     const needsResubscribe = status === 'ended' || status === 'dormant'
-    handle.setArgs(operationsArgs(filters), needsResubscribe ? undefined : { refresh: true })
+    const fetched = this.fetchedFilters.get(id)
+    const table = handle.table(operationsProbe, 0)
+    const hasUntruncatedData = table !== undefined && !table.descriptor.truncated && table.descriptor.rowsAvailable < (fetched?.limit ?? state.filters.limit)
+    const canRecompute = !needsResubscribe && !!fetched && hasUntruncatedData && operationsFiltersCovered(fetched, filters)
+    if (!canRecompute) this.fetchedFilters.set(id, filters)
+    handle.setArgs(operationsArgs(filters), !needsResubscribe && !canRecompute ? { refresh: true } : undefined)
     // A view that failed or went dormant reads nothing: new filters subscribe again with them.
     if (needsResubscribe) handle.refresh()
   }
@@ -1000,6 +1077,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     this.watches.delete(id)
     this.handles.get(id)?.dispose()
     this.handles.delete(id)
+    this.fetchedFilters.delete(id)
     this.gridStates.delete(id)
     this.publish({ documents: Object.fromEntries(Object.entries(this.getSnapshot().documents).filter(([key]) => key !== id)) })
     this.publishContext()

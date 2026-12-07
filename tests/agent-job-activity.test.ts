@@ -889,5 +889,28 @@ describe('JobActivityMonitor UI (AP-3)', () => {
     expect(input.value).toBe('')
     expect(fixture.jobActivity.get(id)?.text).toBe('')
     expect(clearBtn.disabled).toBe(true)
+
+    // M1: clearing FilterBox to empty applies immediately without waiting 300 ms.
+    await act(async () => {
+      fixture.jobActivity.setText(id, 'nightly')
+    })
+    expect(input.value).toBe('nightly')
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(input, '')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(fixture.jobActivity.get(id)?.text).toBe('')
+
+    // M9: status filter with blanks or nonBlanks is never treated as the status tile being pressed.
+    fixture.jobActivity.setColumnFilter(id, 'status', { values: ['Between retries'], blanks: true })
+    expect(fixture.jobActivity.tilePressed(id, { status: 'Between retries' })).toBe(false)
+    fixture.jobActivity.applyTile(id, { status: 'Between retries' })
+    expect(fixture.jobActivity.get(id)?.columnFilters).toEqual([{ column: 'status', values: ['Between retries'] }])
+    expect(fixture.jobActivity.tilePressed(id, { status: 'Between retries' })).toBe(true)
+    fixture.jobActivity.setColumnFilter(id, 'status', { values: ['Between retries'], nonBlanks: true })
+    expect(fixture.jobActivity.tilePressed(id, { status: 'Between retries' })).toBe(false)
+    fixture.jobActivity.applyTile(id, { status: 'Between retries' })
+    expect(fixture.jobActivity.get(id)?.columnFilters).toEqual([{ column: 'status', values: ['Between retries'] }])
   })
 })

@@ -117,11 +117,11 @@ export const schedulesText = {
 
 const sameGuard = (a: AgentScheduleRecord, b: AgentScheduleRecord) => a.version === b.version && a.modified === b.modified
 const fallback = (code: ActionError['code'], message: string): ActionError => ({ code, message, retryable: code !== 'STALE' && code !== 'NOT_FOUND' })
-/** The schedules a view and filter show, in the read's order. */
-export function visibleSchedules(model: AgentSchedulesModel | undefined, view: SchedulesView, filter: string): readonly AgentScheduleRecord[] {
+/** The schedules a view and filter show, in the read's order (including loaded non-sysadmin "Used by" job names). */
+export function visibleSchedules(model: AgentSchedulesModel | undefined, view: SchedulesView, filter: string, scheduleJobs?: SchedulesState['scheduleJobs']): readonly AgentScheduleRecord[] {
   const rows = (model?.schedules ?? []).filter(record => view === 'all' || (view === 'unused' ? record.jobCount === 0 : !record.enabled))
   if (!filter.trim()) return rows
-  const jobNames = jobNamesBySchedule(model)
+  const jobNames = scheduleJobNames(model, scheduleJobs)
   const words = filter.trim().toLowerCase()
   return rows.filter(record => scheduleMatches(record, filter) || (jobNames.get(record.id) ?? []).some(name => name.toLowerCase().includes(words)))
 }

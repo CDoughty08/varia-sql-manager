@@ -68,11 +68,11 @@ describe('Resource Waits and Data File I/O panes', () => {
     expect(filesStatus(files({ view: 'log' }), facts({ rows: 2, rated: false }))).toBe('2 files · Log only · warning at 20 ms, error at 50 ms · latencies and tones from the next sample')
     expect(waitsStatus(waits(), facts({ rows: 4, rated: false }))).toBe('4 wait categories · benign waits hidden · rates from the next sample')
   })
-  it('say a new filter applies from the next sample while the rows shown predate it, counting them without the view\'s words', () => {
-    expect(filesStatus(files({ view: 'log' }), facts({ rows: 5, pending: true }))).toBe('5 files · Log only · warning at 20 ms, error at 50 ms from the next sample')
-    expect(filesStatus(files({ view: 'overThreshold', warningMs: 70 }), facts({ rows: 0, pending: true }))).toBe('No files · Over threshold only · warning at 70 ms, error at 70 ms from the next sample')
-    expect(waitsStatus(waits({ hideBenign: false }), facts({ rows: 4, pending: true }))).toBe('4 wait categories · benign waits shown from the next sample')
-    expect(waitsStatus(waits(), facts({ rows: 0, pending: true }))).toBe('No waits in the interval · benign waits hidden from the next sample')
+  it('say a filter is updating while the rows shown predate it, counting them without the view\'s words', () => {
+    expect(filesStatus(files({ view: 'log' }), facts({ rows: 5, pending: true }))).toBe('5 files · Log only · warning at 20 ms, error at 50 ms · updating…')
+    expect(filesStatus(files({ view: 'overThreshold', warningMs: 70 }), facts({ rows: 0, pending: true }))).toBe('No files · Over threshold only · warning at 70 ms, error at 70 ms · updating…')
+    expect(waitsStatus(waits({ hideBenign: false }), facts({ rows: 4, pending: true }))).toBe('4 wait categories · benign waits shown · updating…')
+    expect(waitsStatus(waits(), facts({ rows: 0, pending: true }))).toBe('No waits in the interval · benign waits hidden · updating…')
   })
   it('read whether the latest sample had rates from its wait.signal value', () => {
     const series = liveProbes['activity.resources'].series ?? []
