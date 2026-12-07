@@ -10,6 +10,7 @@ import type {
 } from '../../../shared/ssis-studio/deploy'
 import { focusToReturn, returnFocusTo } from '../core/focus'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
+import { isLiveConnection } from '../services/connection-availability'
 import type { LiveConnection } from '../services/connections'
 import Icon from '../Icon'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
@@ -55,7 +56,7 @@ export default function ImportSsisdbModal({
   onClose
 }: ImportSsisdbModalProps) {
   const sqlConnections = useMemo(
-    () => connections.filter(c => !c.lost && c.options.provider !== 'bigquery'),
+    () => connections.filter(c => isLiveConnection(c) && c.options.provider !== 'bigquery'),
     [connections]
   )
 
@@ -64,6 +65,7 @@ export default function ImportSsisdbModal({
   const selectedConnection = sqlConnections.find(c => c.id === connectionId) ?? sqlConnections[0]
 
   const [catalogState, setCatalogState] = useState<SsisDiffDeployView | null>(null)
+  const [catalogSearch, setCatalogSearch] = useState('')
   const [selectedFolder, setSelectedFolder] = useState('')
   const [selectedProject, setSelectedProject] = useState('')
 
@@ -121,6 +123,7 @@ export default function ImportSsisdbModal({
     const reqId = crypto.randomUUID()
     activeCatalogReqRef.current = reqId
     setCatalogState(null)
+    setCatalogSearch('')
     setSelectedFolder('')
     setSelectedProject('')
     setActiveRequestId(reqId)
@@ -161,6 +164,7 @@ export default function ImportSsisdbModal({
       catalogSeqRef.current++
       cancelPendingCatalogLoad()
       setCatalogState(null)
+      setCatalogSearch('')
       setSelectedFolder('')
       setSelectedProject('')
       setPhase(current => (current === 'catalog' ? 'idle' : current))
@@ -176,6 +180,7 @@ export default function ImportSsisdbModal({
   }, [source, selectedConnection?.id, loadCatalog, cancelPendingCatalogLoad])
 
   const busy = phase !== 'idle'
+  const importing = phase === 'importing'
   const localSqlAuth = selectedConnection ? authBadgeOf(selectedConnection).isSqlAuth : false
   const windowsAuthBlocked = source === 'ssisdb' && (catalogState?.windowsAuthBlocked ?? localSqlAuth)
   const windowsAuthMessage = catalogState?.windowsAuthMessage
@@ -201,14 +206,26 @@ export default function ImportSsisdbModal({
     return rows
   }, [catalogState])
 
+  const filteredCatalogEntries = useMemo(() => {
+    const q = catalogSearch.trim().toLowerCase()
+    if (!q) return catalogEntries
+    return catalogEntries.filter(entry =>
+      entry.folderName.toLowerCase().includes(q)
+      || entry.projectName.toLowerCase().includes(q)
+      || `/ssisdb/${entry.folderName}/${entry.projectName}`.toLowerCase().includes(q)
+    )
+  }, [catalogEntries, catalogSearch])
+
   const close = useCallback(() => {
+    catalogSeqRef.current++
+    cancelPendingCatalogLoad()
     setPassword('')
     onClose()
     returnFocusTo(returnFocus)
-  }, [onClose, returnFocus])
+  }, [cancelPendingCatalogLoad, onClose, returnFocus])
 
   const pickFile = async () => {
-    if (busy) return
+    if (importing) return
     setError('')
     try {
       const file = await onPickIspacFile()
@@ -219,7 +236,7 @@ export default function ImportSsisdbModal({
   }
 
   const pickDestFolder = async () => {
-    if (busy) return
+    if (importing) return
     setError('')
     try {
       const folder = await onPickFolder()
@@ -231,8 +248,14 @@ export default function ImportSsisdbModal({
 
   const cancelActive = async () => {
     if (!activeRequestId) return
-    setStatusMessage('Cancelling import...')
-    await onCancelRequest(activeRequestId)
+    setStatusMessage(phase === 'catalog' ? 'Cancelling catalog load...' : 'Cancelling import...')
+    try {
+      await onCancelRequest(activeRequestId)
+    } catch (err) {
+      if (aliveRef.current) {
+        setError(err instanceof Error ? err.message : 'Could not cancel active operation.')
+      }
+    }
   }
 
   const submit = async () => {
@@ -286,7 +309,7 @@ export default function ImportSsisdbModal({
 
   const onKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
     trapFocus(event)
-    if ((event.key === 'Escape' || closesDialogWindow(event, platform)) && !busy) {
+    if ((event.key === 'Escape' || closesDialogWindow(event, platform)) && !importing) {
       event.preventDefault()
       event.stopPropagation()
       close()
@@ -301,7 +324,7 @@ export default function ImportSsisdbModal({
 
   const headingTitle = 'Import SSIS Project from SSISDB or .ispac'
 
-  return <DialogWindow kind="ssisImport" title={headingTitle} onClose={() => { if (!busy) close() }}>
+  return <DialogWindow kind="ssisImport" title={headingTitle} onClose={() => { if (!importing) close() }}>
     <form
       ref={setFormEl}
       className="connection-modal ssis-modal ssis-import-modal"
@@ -320,7 +343,7 @@ export default function ImportSsisdbModal({
         icon="ssis-import"
         badges={<span className="ssis-pill info">Reverse-Engineer to Clean Git</span>}
         closeLabel="Close Import SSIS Project"
-        disabled={busy}
+        disabled={importing}
         onClose={close}
       />
 
@@ -335,7 +358,7 @@ export default function ImportSsisdbModal({
             role="radio"
             aria-checked={source === 'ssisdb'}
             className={`ssis-mode-tab${source === 'ssisdb' ? ' is-active' : ''}`}
-            disabled={busy}
+            disabled={importing}
             onClick={() => { setSource('ssisdb'); setError('') }}
           >
             <Icon name="database" />
@@ -346,7 +369,7 @@ export default function ImportSsisdbModal({
             role="radio"
             aria-checked={source === 'localIspac'}
             className={`ssis-mode-tab${source === 'localIspac' ? ' is-active' : ''}`}
-            disabled={busy}
+            disabled={importing}
             onClick={() => { setSource('localIspac'); setError('') }}
           >
             <Icon name="package" />
@@ -392,14 +415,37 @@ export default function ImportSsisdbModal({
             </div>
           </div>}
 
+          {catalogEntries.length > 0 && <div className="ssis-deploy-catalog-head">
+            <div className="ssis-deploy-catalog-search">
+              <Icon name="search" />
+              <input
+                type="search"
+                aria-label="Filter SSISDB folders and projects"
+                placeholder="Filter SSISDB folders and projects…"
+                value={catalogSearch}
+                disabled={importing}
+                autoComplete="off"
+                spellCheck={false}
+                onChange={event => setCatalogSearch(event.target.value)}
+              />
+            </div>
+            <span className="ssis-deploy-catalog-meta">
+              {catalogSearch.trim()
+                ? `${filteredCatalogEntries.length} of ${catalogEntries.length} ${catalogEntries.length === 1 ? 'project' : 'projects'}`
+                : `${catalogEntries.length} ${catalogEntries.length === 1 ? 'project' : 'projects'}`}
+            </span>
+          </div>}
+
           <div className="ssis-import-catalog-list" role="listbox" aria-label="Deployed SSISDB projects">
-            {catalogEntries.length === 0 ? <div className="ssis-diff-placeholder">
+            {filteredCatalogEntries.length === 0 ? <div className="ssis-diff-placeholder">
               {phase === 'catalog'
                 ? 'Reading SSISDB catalog...'
-                : sqlConnections.length === 0
-                  ? 'Connect to a SQL Server in SQL Workbench or switch to Local .ispac File.'
-                  : 'No deployed projects found in SSISDB for this connection.'}
-            </div> : catalogEntries.map(entry => {
+                : catalogEntries.length > 0 && catalogSearch.trim()
+                  ? `No deployed projects match "${catalogSearch.trim()}".`
+                  : sqlConnections.length === 0
+                    ? 'Connect to a SQL Server in SQL Workbench or switch to Local .ispac File.'
+                    : 'No deployed projects found in SSISDB for this connection.'}
+            </div> : filteredCatalogEntries.map(entry => {
               const active = entry.folderName === selectedFolder && entry.projectName === selectedProject
               return <button
                 key={`${entry.folderName}/${entry.projectName}`}
@@ -547,7 +593,7 @@ export default function ImportSsisdbModal({
       <div className="ssis-deploy-footer">
         <div className="ssis-deploy-footer-left" />
         <div className="ssis-deploy-footer-right">
-          <button type="button" className="ui-button" data-control-variant="secondary" disabled={busy} onClick={close}>
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={importing} onClick={close}>
             Cancel
           </button>
           <button type="submit" className="ui-button primary" disabled={!canImport}>

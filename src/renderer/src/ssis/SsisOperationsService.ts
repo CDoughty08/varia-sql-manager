@@ -225,7 +225,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   private readonly stopFollowing: () => void
   private readonly stopPlaces: () => void
   private readonly handles = new Map<string, LiveHandle>()
-  private readonly execViews = new Map<string, { readonly executionId: number; readonly placeKey: string; readonly handle: LiveHandle; readonly stop: () => void; tasksSeq: number; flowsSeq: number; countsSeq: number; tasksDirty: boolean; flowsDirty: boolean; countsDirty: boolean; settledTriggered: boolean }>()
+  private readonly execViews = new Map<string, { readonly executionId: number; readonly placeKey: string; readonly handle: LiveHandle; readonly stop: () => void; tickSeq: number; tasksSeq: number; flowsSeq: number; countsSeq: number; tasksDirty: boolean; flowsDirty: boolean; countsDirty: boolean; settledTriggered: boolean }>()
+  private readonly pendingLastRuns = new Map<string, () => void>()
   private readonly execGridStates = new Map<string, LiveGridState>()
   private readonly gridStates = new Map<string, LiveGridState>()
   private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; reading?: Promise<void> }>()
@@ -338,22 +339,46 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     this.options.documents.activate(id)
     return id
   }
+  private clearPendingLastRun(id: string): void {
+    const stop = this.pendingLastRuns.get(id)
+    if (!stop) return
+    this.pendingLastRuns.delete(id)
+    stop()
+  }
+
   /** A package's newest run: its runs show at once, and its newest run's page follows when they arrive (still shown, with runs). */
   openLastRun(connectionId: string, folder: string, project: string, name: string): string {
     const id = this.openPackage(connectionId, folder, project, name)
+    this.clearPendingLastRun(id)
+    const state = this.get(id)
     const place = this.place(id)
-    if (place?.kind !== 'package') return id
+    if (!state?.connectionId || place?.kind !== 'package') return id
+    if (this.live(id) && !this.options.places.package(place.key)?.loading) {
+      this.options.places.showPackage(place.key, state.connectionId, place.folder, place.project, place.package, { forceRefresh: true })
+    }
+    let active = true
+    let unsubscribe = () => {}
+    const cancel = () => {
+      if (!active) return
+      active = false
+      if (this.pendingLastRuns.get(id) === cancel) this.pendingLastRuns.delete(id)
+      unsubscribe()
+    }
     const settle = () => {
+      if (!active) return true
+      if (this.place(id)?.key !== place.key) { cancel(); return true }
       const read = this.options.places.package(place.key)
-      if (read?.loading !== false) return false
-      stop()
+      if (!read) { cancel(); return true }
+      if (read.loading !== false) return false
+      cancel()
       if (this.place(id)?.key !== place.key) return true
       const newest = read.model?.runs[0]
       if (newest) this.go(id, { kind: 'execution', executionId: newest.id })
       else if (read.model) this.patch(id, { notice: { tone: 'info', text: operationsText.noRuns(name) } })
       return true
     }
-    const stop = this.options.places.subscribe(() => { try { settle() } catch (failure) { onUnexpectedError(failure) } })
+    unsubscribe = this.options.places.subscribe(() => { try { settle() } catch (failure) { onUnexpectedError(failure) } })
+    this.pendingLastRuns.set(id, cancel)
     settle()
     return id
   }
@@ -417,7 +442,9 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     if (execHandle) {
       const snap = execHandle.getSnapshot()
       if (snap.status !== 'ended') {
-        execHandle.setArgs(executionLiveArgs(next.executionId, next.types, next.source))
+        const dormant = snap.status === 'dormant'
+        execHandle.setArgs(executionLiveArgs(next.executionId, next.types, next.source), dormant ? undefined : { refresh: true })
+        if (dormant) execHandle.refresh()
       } else if (snap.ended?.ended === 'failed') {
         execHandle.setArgs(executionLiveArgs(next.executionId, next.types, next.source))
         execHandle.refresh()
@@ -441,6 +468,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   private moved(id: string, trail: SsisTrail): void {
     const state = this.get(id)
     if (!state) return
+    this.clearPendingLastRun(id)
     const before = state.trail.places.map(place => place.key)
     this.patch(id, { trail, notice: undefined, confirm: undefined, liveExecution: undefined })
     // Places far from the shown one, or no longer in the history, give up what they read.
@@ -559,6 +587,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
       placeKey: place.key,
       handle,
       stop: () => {},
+      tickSeq: 0,
       tasksSeq: 0,
       flowsSeq: 0,
       countsSeq: 0,
@@ -609,50 +638,69 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
         ...prev?.dataFlows ? { dataFlows: prev.dataFlows } : {},
         ...prev?.counts ? { counts: prev.counts } : {}
       }
-      this.patch(id, { liveExecution: overlay })
       const tasksTable = handle.table(executionLiveProbe, 1)
       const dataFlowsTable = handle.table(executionLiveProbe, 2)
       const countsTable = handle.table(executionLiveProbe, 3)
-      const tasksChanged = entry.tasksDirty || sample.tables?.some(t => t.table === 1 && (!t.diff || t.diff.added + t.diff.removed + t.diff.changed > 0)) || !overlay.tasks
-      const flowsChanged = entry.flowsDirty || sample.tables?.some(t => t.table === 2 && (!t.diff || t.diff.added + t.diff.removed + t.diff.changed > 0)) || !overlay.dataFlows
-      const countsChanged = entry.countsDirty || sample.tables?.some(t => t.table === 3 && (!t.diff || t.diff.added + t.diff.removed + t.diff.changed > 0)) || !overlay.counts
-      if (tasksTable && tasksChanged) {
-        entry.tasksDirty = true
-        const seq = ++entry.tasksSeq
-        void readRows(tasksTable, ssisLimits.executionTasks).then(r => {
-          if (this.execViews.get(id) !== entry || entry.tasksSeq !== seq) return
-          entry.tasksDirty = false
-          const current = this.get(id)?.liveExecution
-          if (!current || current.executionId !== place.executionId) return
-          this.patch(id, { liveExecution: { ...current, tasks: parseTasksRows(r.rows) } })
-        }, () => {
-          if (this.execViews.get(id) === entry && entry.tasksSeq === seq) entry.tasksDirty = true
-        })
-      }
-      if (dataFlowsTable && flowsChanged) {
-        entry.flowsDirty = true
-        const seq = ++entry.flowsSeq
-        void readRows(dataFlowsTable, ssisLimits.executionDataFlows).then(r => {
-          if (this.execViews.get(id) !== entry || entry.flowsSeq !== seq) return
-          entry.flowsDirty = false
-          const current = this.get(id)?.liveExecution
-          if (!current || current.executionId !== place.executionId) return
-          this.patch(id, { liveExecution: { ...current, dataFlows: parseDataFlowRows(r.rows) } })
-        }, () => {
-          if (this.execViews.get(id) === entry && entry.flowsSeq === seq) entry.flowsDirty = true
-        })
-      }
-      if (countsTable && countsChanged) {
-        entry.countsDirty = true
-        const seq = ++entry.countsSeq
-        void readRows(countsTable, 64).then(r => {
-          if (this.execViews.get(id) !== entry || entry.countsSeq !== seq) return
-          entry.countsDirty = false
-          const current = this.get(id)?.liveExecution
-          if (!current || current.executionId !== place.executionId) return
-          this.patch(id, { liveExecution: { ...current, counts: parseCountRows(r.rows) } })
-        }, () => {
-          if (this.execViews.get(id) === entry && entry.countsSeq === seq) entry.countsDirty = true
+      const tasksChanged = Boolean(tasksTable) && (entry.tasksDirty || sample.tables?.some(t => t.table === 1 && (!t.diff || t.diff.added + t.diff.removed + t.diff.changed > 0)) || !overlay.tasks)
+      const flowsChanged = Boolean(dataFlowsTable) && (entry.flowsDirty || sample.tables?.some(t => t.table === 2 && (!t.diff || t.diff.added + t.diff.removed + t.diff.changed > 0)) || !overlay.dataFlows)
+      const countsChanged = Boolean(countsTable) && (entry.countsDirty || sample.tables?.some(t => t.table === 3 && (!t.diff || t.diff.added + t.diff.removed + t.diff.changed > 0)) || !overlay.counts)
+      if (!tasksChanged && !flowsChanged && !countsChanged) {
+        // Advance tickSeq so any in-flight async table read from an earlier tick merges onto this newer status overlay rather than overwriting it.
+        ++entry.tickSeq
+        this.patch(id, { liveExecution: overlay })
+      } else {
+        const tickSeq = ++entry.tickSeq
+        const tasksSeq = tasksChanged ? ++entry.tasksSeq : 0
+        const flowsSeq = flowsChanged ? ++entry.flowsSeq : 0
+        const countsSeq = countsChanged ? ++entry.countsSeq : 0
+        if (tasksChanged) entry.tasksDirty = true
+        if (flowsChanged) entry.flowsDirty = true
+        if (countsChanged) entry.countsDirty = true
+        const tasksRead = tasksChanged
+          ? readRows(tasksTable!, ssisLimits.executionTasks).then(
+              r => ({ ok: true as const, rows: parseTasksRows(r.rows) }),
+              () => ({ ok: false as const })
+            )
+          : Promise.resolve(undefined)
+        const flowsRead = flowsChanged
+          ? readRows(dataFlowsTable!, ssisLimits.executionDataFlows).then(
+              r => ({ ok: true as const, rows: parseDataFlowRows(r.rows) }),
+              () => ({ ok: false as const })
+            )
+          : Promise.resolve(undefined)
+        const countsRead = countsChanged
+          ? readRows(countsTable!, 64).then(
+              r => ({ ok: true as const, rows: parseCountRows(r.rows) }),
+              () => ({ ok: false as const })
+            )
+          : Promise.resolve(undefined)
+        void Promise.all([tasksRead, flowsRead, countsRead]).then(([tasksRes, flowsRes, countsRes]) => {
+          if (this.execViews.get(id) !== entry) return
+          const base = tickSeq === entry.tickSeq ? overlay : (this.get(id)?.liveExecution ?? overlay)
+          if (base.executionId !== place.executionId) return
+          let tasks = base.tasks
+          let dataFlows = base.dataFlows
+          let counts = base.counts
+          if (tasksRes && entry.tasksSeq === tasksSeq) {
+            if (tasksRes.ok) { entry.tasksDirty = false; tasks = tasksRes.rows }
+            else entry.tasksDirty = true
+          }
+          if (flowsRes && entry.flowsSeq === flowsSeq) {
+            if (flowsRes.ok) { entry.flowsDirty = false; dataFlows = flowsRes.rows }
+            else entry.flowsDirty = true
+          }
+          if (countsRes && entry.countsSeq === countsSeq) {
+            if (countsRes.ok) { entry.countsDirty = false; counts = countsRes.rows }
+            else entry.countsDirty = true
+          }
+          this.patch(id, {
+            liveExecution: {
+              ...base,
+              ...tasks ? { tasks } : {},
+              ...dataFlows ? { dataFlows } : {},
+              ...counts ? { counts } : {}
+            }
+          })
         })
       }
       if (settled && !entry.settledTriggered) {
@@ -741,9 +789,11 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     this.patch(id, { filters, ...preset ? { preset } : {} })
     const handle = this.handles.get(id)
     if (!handle || !this.live(id)) return
-    handle.setArgs(operationsArgs(filters))
-    // A view that failed reads nothing: new filters (or the document opened again) subscribe again with them.
-    if (handle.getSnapshot().status === 'ended') handle.refresh()
+    const status = handle.getSnapshot().status
+    const needsResubscribe = status === 'ended' || status === 'dormant'
+    handle.setArgs(operationsArgs(filters), needsResubscribe ? undefined : { refresh: true })
+    // A view that failed or went dormant reads nothing: new filters subscribe again with them.
+    if (needsResubscribe) handle.refresh()
   }
   /** Filters changed by a chip, tile or field; nothing is sent when the args stay the same. */
   update(id: string, change: (filters: SsisOperationsFilters) => SsisOperationsFilters): void {
@@ -938,6 +988,7 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
   coalesceTarget(id: string, fromTargetId: string, toTargetId: string): boolean { return this.targetBindings.coalesceTarget(id, fromTargetId, toTargetId) }
   /** A Stop Operation the user confirmed still goes through when its document closes: only its answer is dropped. */
   closed(id: string): void {
+    this.clearPendingLastRun(id)
     const keys = this.get(id)?.trail.places.map(place => place.key) ?? []
     this.options.places.keepOnly(new Set(), keys)
     this.targetBindings.forget(id)
@@ -960,6 +1011,8 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const requests = [...this.stopRequests.values()].flatMap(map => [...map.values()])
     if (requests.length) this.cancel(requests)
     for (const id of Object.keys(this.getSnapshot().documents)) this.closed(id)
+    for (const stop of [...this.pendingLastRuns.values()]) stop()
+    this.pendingLastRuns.clear()
     this.disposed = true
     this.targetBindings.clear()
     this.registration.dispose()

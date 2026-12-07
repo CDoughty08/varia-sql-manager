@@ -331,7 +331,14 @@ export class ChartView implements Disposable {
   /** Something the chart shows may have changed (a tick arrived): it redraws on the next frame if it did. */
   invalidate(): void {
     if (this.disposed) return
-    if (this.frameHandle !== undefined || !this.visible()) return
+    if (!this.visible()) {
+      if (this.frameHandle !== undefined) {
+        this.env.cancelFrame(this.frameHandle)
+        this.frameHandle = undefined
+      }
+      return
+    }
+    if (this.frameHandle !== undefined) return
     this.frameHandle = this.env.requestFrame(() => { this.frameHandle = undefined; this.frame() })
   }
 
@@ -452,7 +459,17 @@ export class ChartView implements Disposable {
 
   private notify(): void { for (const listener of [...this.listeners]) listener() }
 
-  private visible(): boolean { return this.onScreen && !(this.o.page?.hidden() ?? false) }
+  private workspaceHidden(): boolean {
+    if (typeof this.canvas.closest === 'function') {
+      if (this.canvas.closest('[data-workspace-hidden="true"]')) return true
+      if (this.canvas.closest('[data-workspace="ssis"]')) return false
+    }
+    if (!this.o.page?.workspaceHidden?.()) return false
+    // Docked in the main window (not a popout window): pause while SQL Workbench is hidden behind SSIS Studio.
+    return typeof document === 'undefined' || this.canvas.ownerDocument === document
+  }
+
+  private visible(): boolean { return this.onScreen && !(this.o.page?.hidden() ?? false) && !this.workspaceHidden() }
 
   private frame(): void {
     this.stats.frames++

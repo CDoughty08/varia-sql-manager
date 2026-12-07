@@ -80,14 +80,39 @@ function compareCells(a: string | null, b: string | null, numeric: boolean): num
   return collator.compare(a, b)
 }
 
-function cellPassesFilter(cell: string | null, filter: LiveValueFilter): boolean {
-  if (cell === null || cell === '') return !!filter.blanks
-  return filter.exclude ? !filter.values?.includes(cell) : !!filter.nonBlanks || !!filter.values?.includes(cell)
+interface CompiledDataViewerFilter {
+  readonly column: number
+  readonly filter: LiveValueFilter
+  readonly valueSet: ReadonlySet<string> | undefined
 }
 
-function rowPassesFilters(row: DataViewerRow, filters: DataViewerFilters, except?: number): boolean {
+function compileFilters(filters: DataViewerFilters): readonly CompiledDataViewerFilter[] {
+  const compiled: CompiledDataViewerFilter[] = []
   for (const [column, filter] of filters) {
-    if (column !== except && !cellPassesFilter(row[column] ?? null, filter)) return false
+    compiled.push({
+      column,
+      filter,
+      valueSet: filter.values && filter.values.length > 0 ? new Set(filter.values) : undefined
+    })
+  }
+  return compiled
+}
+
+function cellPassesCompiledFilter(cell: string | null, compiled: CompiledDataViewerFilter): boolean {
+  if (cell === null || cell === '') return !!compiled.filter.blanks
+  return compiled.filter.exclude
+    ? !compiled.valueSet?.has(cell)
+    : !!compiled.filter.nonBlanks || !!compiled.valueSet?.has(cell)
+}
+
+function rowPassesCompiledFilters(
+  row: DataViewerRow,
+  compiled: readonly CompiledDataViewerFilter[],
+  except?: number
+): boolean {
+  for (let i = 0; i < compiled.length; i++) {
+    const entry = compiled[i]!
+    if (entry.column !== except && !cellPassesCompiledFilter(row[entry.column] ?? null, entry)) return false
   }
   return true
 }
@@ -100,9 +125,10 @@ export function computeViewerDisplayOrder(
 ): number[] | undefined {
   let indices: number[] | undefined
   if (filters.size > 0) {
+    const compiled = compileFilters(filters)
     indices = []
     for (let i = 0; i < rows.length; i++) {
-      if (rowPassesFilters(rows[i]!, filters)) indices.push(i)
+      if (rowPassesCompiledFilters(rows[i]!, compiled)) indices.push(i)
     }
   }
   if (keys.length === 0) return indices
@@ -116,6 +142,33 @@ export function computeViewerDisplayOrder(
     }
     return x - y
   })
+}
+
+export function createDataViewerRowMap(
+  prev: DataViewerSource,
+  next: DataViewerSource
+): (oldRow: number) => number {
+  if (!prev.order && !next.order) {
+    return oldRow => (oldRow >= 0 && oldRow < next.rowCount ? oldRow : -1)
+  }
+  if (next.order) {
+    const maxSource = Math.max(prev.allRows.length, next.allRows.length)
+    const sourceToNextDisplay = new Int32Array(maxSource).fill(-1)
+    for (let d = 0; d < next.order.length; d++) {
+      const src = next.order[d]!
+      if (src >= 0 && src < maxSource) sourceToNextDisplay[src] = d
+    }
+    return oldRow => {
+      if (oldRow < 0 || oldRow >= prev.rowCount) return -1
+      const src = prev.sourceRowOf(oldRow)
+      return src >= 0 && src < maxSource ? sourceToNextDisplay[src]! : -1
+    }
+  }
+  return oldRow => {
+    if (oldRow < 0 || oldRow >= prev.rowCount) return -1
+    const src = prev.sourceRowOf(oldRow)
+    return src >= 0 && src < next.rowCount ? src : -1
+  }
 }
 
 export function dataViewerDescriptor(
@@ -278,18 +331,17 @@ export class DataViewerSource implements GridSource {
 }
 
 /**
- * Computes native GridMarks (matched cells + active cell) for in-grid Find over a DataViewerSource.
- * Uses GridMarks.handle widened to GridSource in src/renderer/src/grid/marks.ts.
+ * Discovers all matching cells for in-grid Find over a DataViewerSource.
+ * Separated from cursor positioning so stepping Next/Prev Match is O(1).
  */
-export function buildDataViewerMarks(
+export function findDataViewerMatches(
   source: DataViewerSource,
   rawQuery: string,
-  activeIndex: number,
   caseSensitive = false
-): { readonly marks: GridMarks | undefined; readonly matches: readonly DataViewerMatch[] } {
+): { readonly matches: readonly DataViewerMatch[]; readonly cells: ReadonlySet<number> } {
   const query = rawQuery.trim()
   if (!query || source.columns.length === 0 || source.rowCount === 0) {
-    return { marks: undefined, matches: [] }
+    return { matches: [], cells: new Set<number>() }
   }
   const needle = caseSensitive ? query : query.toLowerCase()
   const matches: DataViewerMatch[] = []
@@ -310,19 +362,42 @@ export function buildDataViewerMarks(
     if (matches.length >= maxMatches) break
   }
 
-  if (matches.length === 0) {
-    return { marks: undefined, matches: [] }
-  }
+  return { matches, cells }
+}
 
+/**
+ * O(1) cursor wrapper turning precomputed matches into native GridMarks.
+ */
+export function buildDataViewerMarksFromMatches(
+  source: DataViewerSource,
+  matches: readonly DataViewerMatch[],
+  cells: ReadonlySet<number>,
+  activeIndex: number
+): GridMarks | undefined {
+  if (matches.length === 0) return undefined
   const clamped = ((activeIndex % matches.length) + matches.length) % matches.length
   const current = matches[clamped]!
   return {
+    handle: source,
+    cells,
+    current
+  }
+}
+
+/**
+ * Computes native GridMarks (matched cells + active cell) for in-grid Find over a DataViewerSource.
+ * Uses GridMarks.handle widened to GridSource in src/renderer/src/grid/marks.ts.
+ */
+export function buildDataViewerMarks(
+  source: DataViewerSource,
+  rawQuery: string,
+  activeIndex: number,
+  caseSensitive = false
+): { readonly marks: GridMarks | undefined; readonly matches: readonly DataViewerMatch[] } {
+  const { matches, cells } = findDataViewerMatches(source, rawQuery, caseSensitive)
+  return {
     matches,
-    marks: {
-      handle: source,
-      cells,
-      current
-    }
+    marks: buildDataViewerMarksFromMatches(source, matches, cells, activeIndex)
   }
 }
 
@@ -367,9 +442,10 @@ function viewerFacet(
   filters: DataViewerFilters
 ): LiveFacet {
   const counts = new Map<string, number>()
+  const compiled = filters.size > 0 ? compileFilters(filters) : undefined
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]!
-    if (!rowPassesFilters(row, filters, column)) continue
+    if (compiled && !rowPassesCompiledFilters(row, compiled, column)) continue
     const text = row[column] ?? ''
     counts.set(text, (counts.get(text) ?? 0) + 1)
   }
@@ -424,9 +500,6 @@ function DataViewerGridBody({
     colsKey,
     keys: unsortedKeys
   })
-  if (sortState.colsKey !== colsKey && sortState.keys !== unsortedKeys) {
-    setSortState({ colsKey, keys: unsortedKeys })
-  }
   const sortKeys = sortState.colsKey === colsKey ? sortState.keys : unsortedKeys
   const setSortKeys = useCallback(
     (updater: (cur: readonly DataViewerSortKey[]) => readonly DataViewerSortKey[]) => {
@@ -442,9 +515,6 @@ function DataViewerGridBody({
     colsKey,
     filters: emptyFilters
   })
-  if (filterState.colsKey !== colsKey && filterState.filters !== emptyFilters) {
-    setFilterState({ colsKey, filters: emptyFilters })
-  }
   const filters = filterState.colsKey === colsKey ? filterState.filters : emptyFilters
   const setFilter = useCallback((column: number | undefined, filter?: LiveValueFilter) => {
     setFilterState(cur => {
@@ -455,6 +525,11 @@ function DataViewerGridBody({
       else next.delete(column)
       return { colsKey, filters: next }
     })
+  }, [colsKey])
+
+  useEffect(() => {
+    setSortState(cur => (cur.colsKey === colsKey ? cur : { colsKey, keys: unsortedKeys }))
+    setFilterState(cur => (cur.colsKey === colsKey ? cur : { colsKey, filters: emptyFilters }))
   }, [colsKey])
 
   const [copyNotice, setCopyNotice] = useState<{ readonly text: string; readonly error?: boolean } | undefined>()
@@ -478,9 +553,24 @@ function DataViewerGridBody({
     [columns, source.rowCount, truncatedCells]
   )
 
-  const { marks, matches } = useMemo(
-    () => buildDataViewerMarks(source, findQuery, findMatchIndex, findCaseSensitive),
-    [source, findQuery, findMatchIndex, findCaseSensitive]
+  const [debouncedFindQuery, setDebouncedFindQuery] = useState(findQuery)
+  useEffect(() => {
+    if (!findQuery.trim()) {
+      setDebouncedFindQuery('')
+      return
+    }
+    const timer = window.setTimeout(() => setDebouncedFindQuery(findQuery), 120)
+    return () => window.clearTimeout(timer)
+  }, [findQuery])
+
+  const { matches, cells: matchCells } = useMemo(
+    () => findDataViewerMatches(source, debouncedFindQuery, findCaseSensitive),
+    [source, debouncedFindQuery, findCaseSensitive]
+  )
+
+  const marks = useMemo(
+    () => buildDataViewerMarksFromMatches(source, matches, matchCells, findMatchIndex),
+    [source, matches, matchCells, findMatchIndex]
   )
 
   useEffect(() => {
@@ -491,23 +581,48 @@ function DataViewerGridBody({
   const viewStateRef = useRef<GridViewState>({ topRow: 0, virtualTop: 0, scrollLeft: 0, sized: false })
   const apiRef = useRef<GridShellApi | undefined>(undefined)
   const mountedSourceRef = useRef<DataViewerSource | undefined>(undefined)
-  const latestRef = useRef({ source, descriptor, label, marks, transposed, headerColumn, onRequestFind, onRequestExport })
+  const findDisposerRef = useRef<(() => void) | undefined>(undefined)
+  const latestRef = useRef<{
+    readonly source: DataViewerSource
+    readonly descriptor: ResultDescriptor
+    readonly label: string
+    readonly marks: GridMarks | undefined
+    readonly transposed: boolean
+    readonly headerColumn: number | undefined
+    readonly onRequestFind: (() => void) | undefined
+    readonly onRequestExport: ((order: readonly number[] | undefined) => void) | undefined
+  } | undefined>({ source, descriptor, label, marks, transposed, headerColumn, onRequestFind, onRequestExport })
   latestRef.current = { source, descriptor, label, marks, transposed, headerColumn, onRequestFind, onRequestExport }
 
-  // Register Ctrl+F Find handler for KeybindingService (`ssisDataViewer.find` with `when: 'outputGridFocus'`).
-  const handleFocusIn = useCallback(() => {
-    if (latestRef.current.onRequestFind) {
-      registerSsisDataViewerFindHandler(() => latestRef.current.onRequestFind?.())
+  // Register Ctrl+F Find handler with a single ref-backed disposer so focus re-entry never leaks closures.
+  const registerFindHandler = useCallback(() => {
+    findDisposerRef.current?.()
+    findDisposerRef.current = undefined
+    if (latestRef.current?.onRequestFind) {
+      findDisposerRef.current = registerSsisDataViewerFindHandler(() => latestRef.current?.onRequestFind?.())
     }
   }, [])
 
+  const handleFocusIn = useCallback(() => {
+    registerFindHandler()
+  }, [registerFindHandler])
+
   useEffect(() => {
-    if (!onRequestFind) return
-    return registerSsisDataViewerFindHandler(() => latestRef.current.onRequestFind?.())
-  }, [viewerId, onRequestFind])
+    if (!onRequestFind) {
+      findDisposerRef.current?.()
+      findDisposerRef.current = undefined
+      return
+    }
+    registerFindHandler()
+    return () => {
+      findDisposerRef.current?.()
+      findDisposerRef.current = undefined
+    }
+  }, [viewerId, onRequestFind, registerFindHandler])
 
   const mount = useCallback((create: (spec: GridSpec) => GridView) => {
     const cur = latestRef.current
+    if (!cur) return () => {}
     const state = viewStateRef.current
     if (state.selection) {
       state.selection = remapSelection(state.selection, row => row, cur.source.rowCount, cur.source.columns.length)
@@ -545,7 +660,7 @@ function DataViewerGridBody({
     const prev = mountedSourceRef.current
     if (!view || !prev || prev === source) return
     mountedSourceRef.current = source
-    view.swap(source, descriptor, row => (row >= 0 && row < source.rowCount ? row : -1))
+    view.swap(source, descriptor, createDataViewerRowMap(prev, source))
   }, [source, descriptor])
 
   // Apply native GridMarks highlighting and reveal active match whenever Find query/match changes.
@@ -648,10 +763,10 @@ function DataViewerGridBody({
       fitColumn: column => view()?.fitColumn(column),
       filterColumn: column => apiRef.current?.openFunnel(column),
       clearFilters: () => setFilter(undefined),
-      canSave: () => hasRows() && !!latestRef.current.onRequestExport,
-      save: () => { latestRef.current.onRequestExport?.(mountedSourceRef.current?.order) },
-      canFind: () => !!latestRef.current.onRequestFind,
-      find: () => { latestRef.current.onRequestFind?.() }
+      canSave: () => hasRows() && !!latestRef.current?.onRequestExport,
+      save: () => { latestRef.current?.onRequestExport?.(mountedSourceRef.current?.order) },
+      canFind: () => !!latestRef.current?.onRequestFind,
+      find: () => { latestRef.current?.onRequestFind?.() }
     }
   }, [source, columns, sortKeys, filters, platform, settings, transposed, headerColumn, sortBy, setFilter])
 
@@ -665,6 +780,14 @@ function DataViewerGridBody({
 
   const filterSourceState = useRef({ columns, rows, filters })
   filterSourceState.current = { columns, rows, filters }
+
+  useEffect(() => () => {
+    findDisposerRef.current?.()
+    findDisposerRef.current = undefined
+    latestRef.current = undefined
+    mountedSourceRef.current = undefined
+    filterSourceState.current = { columns: [], rows: [], filters: emptyFilters }
+  }, [])
 
   const funnels = useMemo<GridFunnels | undefined>(() => {
     if (columns.length === 0) return undefined
@@ -695,11 +818,10 @@ function DataViewerGridBody({
       ? { text: stripText, quiet: true }
       : undefined
 
-  const goneMessage = columns.length === 0
-    ? emptyMessage
-    : source.rowCount === 0
-      ? (filters.size > 0 ? 'No buffered rows match the active column filters.' : emptyMessage)
-      : undefined
+  const goneMessage = columns.length === 0 ? emptyMessage : undefined
+  const emptyOverlay = columns.length > 0 && source.rowCount === 0
+    ? (filters.size > 0 ? 'No buffered rows match the active column filters.' : emptyMessage)
+    : undefined
 
   return <GridShell
     mountKey={mountKey}
@@ -719,6 +841,7 @@ function DataViewerGridBody({
     {...(funnels ? { funnels } : {})}
     update={{ resultCount: 1, showTypes: true, headerColumn: transposed ? (headerColumn ?? null) : null }}
     gone={goneMessage}
+    empty={emptyOverlay}
     strip={effectiveStrip}
   />
 }

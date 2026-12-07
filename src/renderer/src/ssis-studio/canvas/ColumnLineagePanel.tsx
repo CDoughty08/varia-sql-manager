@@ -64,6 +64,8 @@ export default function ColumnLineagePanel({
 
   const activeTrace = activeLineageId ? tracesByLineageId[activeLineageId] ?? null : null
 
+  const totalTraceCount = useMemo(() => Object.keys(tracesByLineageId).length, [tracesByLineageId])
+
   const allTraces = useMemo(() => {
     const q = filter.trim().toLowerCase()
     const list = Object.values(tracesByLineageId)
@@ -73,6 +75,12 @@ export default function ColumnLineagePanel({
           || tr.originComponentName.toLowerCase().includes(q)
           || tr.formattedType.toLowerCase().includes(q)
           || tr.lineageId.toLowerCase().includes(q)
+          || tr.hops.some(h =>
+            h.columnName.toLowerCase().includes(q)
+            || (h.previousColumnName?.toLowerCase().includes(q) ?? false)
+            || h.componentName.toLowerCase().includes(q)
+            || h.dataType.toLowerCase().includes(q)
+          )
         )
       : list
     // Sort: active first, then broken diagnostics, then highest hop count, then alphabetical
@@ -259,15 +267,19 @@ export default function ColumnLineagePanel({
             return <button
               key={`${selectedComp.id}:${col.lineageId}`}
               type="button"
+              disabled={!trace}
+              title={trace ? `Trace lineage for ${col.name}` : `No lineage trace available for ${col.name}`}
               className={`ssis-lineage-item${isActive ? ' is-active' : ''}${col.hasBrokenLineage ? ' is-broken' : ''}`}
-              onClick={() => onSelectLineage(isActive ? null : col.lineageId)}
+              onClick={() => { if (trace) onSelectLineage(isActive ? null : col.lineageId) }}
             >
               <code className="ssis-lineage-col-name">{col.name}</code>
               <span className="ssis-lineage-col-type">{col.formattedType}</span>
               {col.hasBrokenLineage && <span className="ssis-pill err">Broken</span>}
               {col.isErrorColumn && <span className="ssis-pill err">Error</span>}
               {col.isRenamed && <span className="ssis-pill warn">Alias</span>}
-              {trace && <span className="ssis-lineage-hops-count">{trace.highlightedComponentIds.length} hops</span>}
+              {trace
+                ? <span className="ssis-lineage-hops-count">{trace.highlightedComponentIds.length} hops</span>
+                : <span className="ssis-pill neutral">Untraced</span>}
             </button>
           })}
         </div>}
@@ -306,9 +318,14 @@ export default function ColumnLineagePanel({
           </div>
         </div>
         <div className="ssis-lineage-list">
-          {allTraces.length === 0 ? <div className="ssis-lineage-empty">
+          {allTraces.length === 0 ? (totalTraceCount > 0 && filter.trim() ? <div className="ssis-lineage-empty">
+            <span>No columns match &ldquo;{filter.trim()}&rdquo;.</span>
+            <button type="button" className="ssis-lineage-clear-link" onClick={() => setFilter('')}>
+              Clear search
+            </button>
+          </div> : <div className="ssis-lineage-empty">
             No columns in this Data Flow yet. Add a Source or run Metadata Refresh in a Trusted Workspace.
-          </div> : allTraces.map(trace => {
+          </div>) : allTraces.map(trace => {
             const isActive = activeLineageId === trace.lineageId
             const hasErr = trace.diagnostics.some(d => d.severity === 'error')
             return <button
@@ -351,7 +368,10 @@ export default function ColumnLineagePanel({
           type="button"
           className={`ssis-lineage-diag-card sev-${diag.severity}`}
           onClick={() => {
-            if (diag.lineageId && tracesByLineageId[diag.lineageId]) onSelectLineage(diag.lineageId)
+            if (diag.lineageId && tracesByLineageId[diag.lineageId]) {
+              onSelectLineage(diag.lineageId)
+              setPanelTab('lineage')
+            }
             if (diag.componentId) onFocusComponent(diag.componentId)
           }}
         >

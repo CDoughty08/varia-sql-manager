@@ -1,3 +1,4 @@
+export { materializeProjectStream, type ProjectStreamMetadata } from './project-stream'
 export { SsisStudioSessionService, type SsisBackendClient, type SsisHostLifecycleClient, type SsisStudioSessionDeps } from './session'
 export { promptExternalProjectAuthorization, registerSsisStudioIpc, type SsisStudioIpcDeps } from './ipc'
 export {
@@ -124,6 +125,7 @@ export {
 export {
   LocalCrossPlatformPreviewProvider,
   SsisExecutionRouter,
+  createPinnedExecutionTransport,
   createRoutedSsisHostTransport,
   type ISsisExecutionProvider,
   type SsisExecutionRouterOptions

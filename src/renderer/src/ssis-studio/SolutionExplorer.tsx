@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react'
 import type {
   SsisHostStatusView,
   SsisProjectSummary,
@@ -119,6 +119,12 @@ function isLinkedScriptPath(relativePath: string): boolean {
   return norm.startsWith('shared-scripts/') || norm.startsWith('scripts/_shared/')
 }
 
+function projectParamsRelativePath(projectRelativePath: string): string {
+  const normalized = projectRelativePath.replace(/\\/g, '/')
+  const idx = normalized.lastIndexOf('/')
+  return idx >= 0 ? `${normalized.slice(0, idx)}/Project.params` : 'Project.params'
+}
+
 export default function SolutionExplorer({
   platform,
   workspace,
@@ -153,15 +159,28 @@ export default function SolutionExplorer({
   onCheckBlueprintUpdates
 }: SolutionExplorerProps) {
   const workbench = useOptionalWorkbench()
+  const ssisStudio = workbench?.ssisStudio
+  const subscribeStudio = useCallback(
+    (cb: () => void) => (ssisStudio?.subscribe ? ssisStudio.subscribe(cb) : noopSubscribe()),
+    [ssisStudio]
+  )
+  const getSharedScriptsSnapshot = useCallback(
+    () => ssisStudio?.getSnapshot?.().sharedScripts ?? emptySharedScripts,
+    [ssisStudio]
+  )
+  const getBlueprintsSnapshot = useCallback(
+    () => ssisStudio?.getSnapshot?.().blueprints ?? emptyBlueprints,
+    [ssisStudio]
+  )
   const storeSharedScripts = useSyncExternalStore(
-    workbench?.ssisStudio?.subscribe ? cb => workbench.ssisStudio.subscribe(cb) : noopSubscribe,
-    () => workbench?.ssisStudio?.getSnapshot?.().sharedScripts ?? emptySharedScripts,
-    () => workbench?.ssisStudio?.getSnapshot?.().sharedScripts ?? emptySharedScripts
+    subscribeStudio,
+    getSharedScriptsSnapshot,
+    getSharedScriptsSnapshot
   )
   const storeBlueprints = useSyncExternalStore(
-    workbench?.ssisStudio?.subscribe ? cb => workbench.ssisStudio.subscribe(cb) : noopSubscribe,
-    () => workbench?.ssisStudio?.getSnapshot?.().blueprints ?? emptyBlueprints,
-    () => workbench?.ssisStudio?.getSnapshot?.().blueprints ?? emptyBlueprints
+    subscribeStudio,
+    getBlueprintsSnapshot,
+    getBlueprintsSnapshot
   )
   const sharedScripts = sharedScriptsProp ?? storeSharedScripts
   const blueprints = blueprintsProp ?? storeBlueprints
@@ -169,6 +188,8 @@ export default function SolutionExplorer({
     'folder:shared-scripts': true,
     'folder:blueprints': true
   })
+  const [focusedNodeKey, setFocusedNodeKey] = useState<string | null>(null)
+  const prevSolutionIdRef = useRef<string | undefined>(workspace.solutionId)
   const query = filter.trim().toLowerCase()
   const hasWorkspace = workspace.kind !== 'none'
 
@@ -181,6 +202,38 @@ export default function SolutionExplorer({
     () => blueprints.filter(bp => matchesQuery(query, bp.name, bp.description, bp.kind, bp.version)),
     [blueprints, query]
   )
+
+  const standaloneMatches = useMemo(() => {
+    if (workspace.kind !== 'standalone' || !workspace.standalonePackage) return false
+    return matchesQuery(query, workspace.standalonePackage.name, workspace.standalonePackage.relativePath)
+  }, [workspace.kind, workspace.standalonePackage, query])
+
+  const filteredProjects = useMemo(() => {
+    return workspace.projects.map(project => {
+      const filteredPackages = project.packages.filter(pkg => matchesQuery(query, project.name, pkg.name, pkg.relativePath))
+      const filteredConns = project.connectionManagers.filter(conn => matchesQuery(query, project.name, conn.name, conn.creationName))
+      const filteredScripts = project.externalScripts.filter(script => matchesQuery(query, project.name, script.name, script.taskName, script.packageName))
+      const filteredLayouts = project.variaLayouts.filter(layout => matchesQuery(query, project.name, layout.name))
+      const paramsMatches = project.hasProjectParams && matchesQuery(query, project.name, 'Project.params')
+      const projectMatches = matchesQuery(query, project.name, project.relativePath)
+      const hasChildMatch = paramsMatches || filteredPackages.length > 0 || filteredConns.length > 0 || filteredScripts.length > 0 || filteredLayouts.length > 0
+      return {
+        project,
+        filteredPackages,
+        filteredConns,
+        filteredScripts,
+        filteredLayouts,
+        paramsMatches,
+        visible: !query || projectMatches || hasChildMatch
+      }
+    }).filter(entry => entry.visible)
+  }, [workspace.projects, query])
+
+  const hasAnyVisibleRow = filteredSharedScripts.length > 0
+    || filteredBlueprints.length > 0
+    || (!query && blueprints.length > 0)
+    || standaloneMatches
+    || filteredProjects.length > 0
 
   const handleInsertBlueprintEntry = (bp: SsisBlueprintSummaryView) => {
     if (onInsertBlueprint) {
@@ -227,10 +280,18 @@ export default function SolutionExplorer({
   }
 
   useEffect(() => {
-    if (!hasWorkspace) { setExpanded({}); return }
+    if (!hasWorkspace) {
+      prevSolutionIdRef.current = undefined
+      setExpanded({})
+      return
+    }
+    const solutionSwitched = prevSolutionIdRef.current !== undefined && prevSolutionIdRef.current !== workspace.solutionId
+    prevSolutionIdRef.current = workspace.solutionId
     setExpanded(prev => {
-      const next: Record<string, boolean> = { ...prev }
-      let changed = false
+      const next: Record<string, boolean> = solutionSwitched
+        ? { 'folder:shared-scripts': true, 'folder:blueprints': true }
+        : { ...prev }
+      let changed = solutionSwitched
       for (const project of workspace.projects) {
         const projKey = `project:${project.id}`
         if (project.state === 'loaded' && next[projKey] === undefined) {
@@ -248,12 +309,131 @@ export default function SolutionExplorer({
   }, [hasWorkspace, workspace.solutionId, workspace.projects])
 
   const toggleNode = (key: string) => {
-    setExpanded(prev => ({ ...prev, [key]: !prev[key] }))
+    setExpanded(prev => ({ ...prev, [key]: !(prev[key] ?? (key === 'folder:shared-scripts' || key === 'folder:blueprints')) }))
   }
 
   const collapseAll = () => {
-    setExpanded({})
+    setExpanded({
+      'folder:shared-scripts': false,
+      'folder:blueprints': false
+    })
   }
+
+  const visibleRowKeys = useMemo(() => {
+    const keys: string[] = []
+    if (filteredSharedScripts.length > 0) {
+      const sharedFolderKey = 'folder:shared-scripts'
+      keys.push(sharedFolderKey)
+      if (query ? true : (expanded[sharedFolderKey] ?? true)) {
+        for (const entry of filteredSharedScripts) keys.push(`shared-script:${entry.sourcePath}`)
+      }
+    }
+    if (filteredBlueprints.length > 0 || (!query && blueprints.length > 0)) {
+      const bpFolderKey = 'folder:blueprints'
+      keys.push(bpFolderKey)
+      if (query ? true : (expanded[bpFolderKey] ?? true)) {
+        for (const bp of filteredBlueprints) keys.push(`blueprint:${bp.name}`)
+      }
+    }
+    if (standaloneMatches && workspace.standalonePackage) {
+      keys.push(`pkg:${workspace.standalonePackage.id}`)
+    }
+    for (const { project, filteredPackages, filteredConns, filteredScripts, filteredLayouts, paramsMatches } of filteredProjects) {
+      const projKey = `project:${project.id}`
+      keys.push(projKey)
+      const projExpanded = project.state === 'loaded' && (query ? true : !!expanded[projKey])
+      if (projExpanded) {
+        if (paramsMatches) keys.push(`params:${project.id}`)
+        if (!query || filteredConns.length > 0) {
+          const connKey = `folder:${project.id}:connections`
+          keys.push(connKey)
+          if (query ? filteredConns.length > 0 : !!expanded[connKey]) {
+            for (const conn of filteredConns) keys.push(`conn:${project.id}:${conn.id}`)
+          }
+        }
+        if (!query || filteredPackages.length > 0) {
+          const pkgKey = `folder:${project.id}:packages`
+          keys.push(pkgKey)
+          if (query ? filteredPackages.length > 0 : !!expanded[pkgKey]) {
+            for (const pkg of filteredPackages) keys.push(`pkg:${project.id}:${pkg.id}`)
+          }
+        }
+        if (filteredScripts.length > 0) {
+          const scrKey = `folder:${project.id}:scripts`
+          keys.push(scrKey)
+          if (query ? true : !!expanded[scrKey]) {
+            for (const script of filteredScripts) keys.push(`script:${project.id}:${script.id}`)
+          }
+        }
+        if (filteredLayouts.length > 0) {
+          const layKey = `folder:${project.id}:layouts`
+          keys.push(layKey)
+          if (query ? true : !!expanded[layKey]) {
+            for (const layout of filteredLayouts) keys.push(`layout:${project.id}:${layout.id}`)
+          }
+        }
+      }
+    }
+    return new Set(keys)
+  }, [filteredSharedScripts, filteredBlueprints, blueprints.length, standaloneMatches, workspace.standalonePackage, filteredProjects, expanded, query])
+
+  const activeTabStopKey = useMemo(() => {
+    if (focusedNodeKey && visibleRowKeys.has(focusedNodeKey)) return focusedNodeKey
+    if (selectedNodeKey && visibleRowKeys.has(selectedNodeKey)) return selectedNodeKey
+    return visibleRowKeys.values().next().value ?? null
+  }, [focusedNodeKey, selectedNodeKey, visibleRowKeys])
+
+  const handleTreeKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    const target = event.target instanceof HTMLElement ? event.target : null
+    if (!target) return
+    const currentRow = target.closest<HTMLElement>('[role="treeitem"]')
+    if (!currentRow || target !== currentRow) return
+    const tree = event.currentTarget
+    const rows = Array.from(tree.querySelectorAll<HTMLElement>('[role="treeitem"]'))
+    if (rows.length === 0) return
+    const idx = rows.indexOf(currentRow)
+    if (idx < 0) return
+    const focusRow = (nextIndex: number) => {
+      const clamped = Math.max(0, Math.min(rows.length - 1, nextIndex))
+      const nextRow = rows[clamped]
+      if (!nextRow) return
+      const key = nextRow.getAttribute('data-ssis-node-key')
+      if (key) setFocusedNodeKey(key)
+      nextRow.focus()
+    }
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      focusRow(idx + 1)
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      focusRow(idx - 1)
+    } else if (event.key === 'Home') {
+      event.preventDefault()
+      focusRow(0)
+    } else if (event.key === 'End') {
+      event.preventDefault()
+      focusRow(rows.length - 1)
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault()
+      const isExpandedAttr = currentRow.getAttribute('aria-expanded')
+      if (isExpandedAttr === 'false') {
+        currentRow.click()
+      } else if (idx + 1 < rows.length) {
+        focusRow(idx + 1)
+      }
+    } else if (event.key === 'ArrowLeft') {
+      event.preventDefault()
+      const isExpandedAttr = currentRow.getAttribute('aria-expanded')
+      if (isExpandedAttr === 'true') {
+        currentRow.click()
+      } else if (idx > 0) {
+        focusRow(idx - 1)
+      }
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      currentRow.click()
+    }
+  }, [])
 
   const lockedProjects = useMemo(
     () => workspace.projects.filter(project => project.state === 'locked'),
@@ -322,7 +502,7 @@ export default function SolutionExplorer({
 
   const footer = hostFooterText(platform, workspace.hostState)
 
-  return <aside className="ssis-explorer" aria-label="Solution Explorer">
+  return <aside className="ssis-explorer" aria-label="Solution Explorer" data-ssis-solution-explorer="">
     <div className="ssis-pane-header">
       <span className="ssis-pane-title">Solution Explorer</span>
       <div className="ssis-pane-actions">
@@ -440,7 +620,31 @@ export default function SolutionExplorer({
         </button>
       </div>}
 
-      <div ref={treeMenuRef} className="ssis-tree-scroll" role="tree" aria-label="Solution Explorer tree">
+      <div
+        ref={treeMenuRef}
+        className="ssis-tree-scroll"
+        role="tree"
+        aria-label="Solution Explorer tree"
+        onKeyDown={handleTreeKeyDown}
+        onFocus={event => {
+          const row = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>('[role="treeitem"]') : null
+          const key = row?.getAttribute('data-ssis-node-key')
+          if (key) setFocusedNodeKey(key)
+        }}
+      >
+        {(() => {
+          let assignedTabStop = false
+          const tabIndexFor = (key: string): number => {
+            if (activeTabStopKey === key) { assignedTabStop = true; return 0 }
+            if (!activeTabStopKey && !assignedTabStop) { assignedTabStop = true; return 0 }
+            return -1
+          }
+          if (query && !hasAnyVisibleRow) {
+            return <div className="ssis-tree-empty" role="status">
+              No items match &ldquo;{filter.trim()}&rdquo;.
+            </div>
+          }
+          return <>
         {filteredSharedScripts.length > 0 && (() => {
           const sharedFolderKey = 'folder:shared-scripts'
           const sharedExpanded = query ? true : (expanded[sharedFolderKey] ?? true)
@@ -448,6 +652,8 @@ export default function SolutionExplorer({
             <div
               className={`ssis-tree-row ssis-shared-scripts-header${selectedNodeKey === sharedFolderKey ? ' is-selected' : ''}`}
               role="treeitem"
+              tabIndex={tabIndexFor(sharedFolderKey)}
+              data-ssis-node-key={sharedFolderKey}
               aria-expanded={sharedExpanded}
               aria-selected={selectedNodeKey === sharedFolderKey}
               data-ssis-node-kind="folder"
@@ -469,8 +675,11 @@ export default function SolutionExplorer({
                 key={key}
                 className={`ssis-tree-row ssis-shared-script-row${selectedNodeKey === key ? ' is-selected' : ''}`}
                 role="treeitem"
+                tabIndex={tabIndexFor(key)}
+                data-ssis-node-key={key}
                 aria-selected={selectedNodeKey === key}
                 data-ssis-node-kind="script"
+                data-ssis-relative-path={entry.sourcePath}
                 title={`${entry.sourcePath} · ${entry.tier === 'tierB' ? 'Tier B' : 'Tier A'} (${entry.usageSummary})`}
                 onClick={() => onSelectNode(key)}
                 onDoubleClick={() => handleOpenSharedEntry(entry)}
@@ -505,6 +714,8 @@ export default function SolutionExplorer({
             <div
               className={`ssis-tree-row ssis-blueprints-header${selectedNodeKey === bpFolderKey ? ' is-selected' : ''}`}
               role="treeitem"
+              tabIndex={tabIndexFor(bpFolderKey)}
+              data-ssis-node-key={bpFolderKey}
               aria-expanded={bpExpanded}
               aria-selected={selectedNodeKey === bpFolderKey}
               data-ssis-node-kind="folder"
@@ -541,6 +752,8 @@ export default function SolutionExplorer({
                 key={key}
                 className={`ssis-tree-row ssis-blueprint-row${selectedNodeKey === key ? ' is-selected' : ''}`}
                 role="treeitem"
+                tabIndex={tabIndexFor(key)}
+                data-ssis-node-key={key}
                 aria-selected={selectedNodeKey === key}
                 data-ssis-node-kind="blueprint"
                 data-ssis-blueprint-name={bp.name}
@@ -590,9 +803,11 @@ export default function SolutionExplorer({
           </div>
         })()}
 
-        {workspace.kind === 'standalone' && workspace.standalonePackage && <div
+        {standaloneMatches && workspace.standalonePackage && <div
           className={`ssis-tree-row${selectedNodeKey === `pkg:${workspace.standalonePackage.id}` ? ' is-selected' : ''}`}
           role="treeitem"
+          tabIndex={tabIndexFor(`pkg:${workspace.standalonePackage.id}`)}
+          data-ssis-node-key={`pkg:${workspace.standalonePackage.id}`}
           aria-selected={selectedNodeKey === `pkg:${workspace.standalonePackage.id}`}
           data-ssis-node-kind="package"
           data-ssis-package-id={workspace.standalonePackage.id}
@@ -606,18 +821,11 @@ export default function SolutionExplorer({
           {workspace.standalonePackage.hasLayoutSidecar && <span className="ssis-tree-tag">.varia</span>}
         </div>}
 
-        {workspace.projects.map(project => {
+        {filteredProjects.map(({ project, filteredPackages, filteredConns, filteredScripts, filteredLayouts, paramsMatches }) => {
           const projKey = `project:${project.id}`
           const isLoaded = project.state === 'loaded'
           const isLocked = project.state === 'locked'
           const isUnloaded = project.state === 'unloaded'
-          const filteredPackages = project.packages.filter(pkg => matchesQuery(query, project.name, pkg.name, pkg.relativePath))
-          const filteredConns = project.connectionManagers.filter(conn => matchesQuery(query, project.name, conn.name, conn.creationName))
-          const filteredScripts = project.externalScripts.filter(script => matchesQuery(query, project.name, script.name, script.taskName, script.packageName))
-          const filteredLayouts = project.variaLayouts.filter(layout => matchesQuery(query, project.name, layout.name))
-          const projectMatches = matchesQuery(query, project.name, project.relativePath)
-          const hasChildMatch = filteredPackages.length > 0 || filteredConns.length > 0 || filteredScripts.length > 0 || filteredLayouts.length > 0
-          if (query && !projectMatches && !hasChildMatch) return null
 
           const isExpanded = isLoaded && (query ? true : !!expanded[projKey])
           const connFolderKey = `folder:${project.id}:connections`
@@ -633,6 +841,8 @@ export default function SolutionExplorer({
             <div
               className={`ssis-tree-row ssis-project-row${project.startup ? ' is-startup' : ''}${isUnloaded ? ' is-unloaded' : ''}${isLocked ? ' is-locked' : ''}${project.state === 'error' ? ' is-error' : ''}${selectedNodeKey === projKey ? ' is-selected' : ''}`}
               role="treeitem"
+              tabIndex={tabIndexFor(projKey)}
+              data-ssis-node-key={projKey}
               aria-expanded={isLoaded ? isExpanded : undefined}
               aria-selected={selectedNodeKey === projKey}
               data-ssis-node-kind="project"
@@ -698,12 +908,15 @@ export default function SolutionExplorer({
             </div>
 
             {isExpanded && <>
-              {project.hasProjectParams && matchesQuery(query, project.name, 'Project.params') && <div
+              {paramsMatches && <div
                 className={`ssis-tree-row${selectedNodeKey === `params:${project.id}` ? ' is-selected' : ''}`}
                 role="treeitem"
+                tabIndex={tabIndexFor(`params:${project.id}`)}
+                data-ssis-node-key={`params:${project.id}`}
                 aria-selected={selectedNodeKey === `params:${project.id}`}
                 data-ssis-node-kind="param"
                 data-ssis-project-id={project.id}
+                data-ssis-relative-path={projectParamsRelativePath(project.relativePath)}
                 onClick={() => onSelectNode(`params:${project.id}`)}
               >
                 <TreeIndent depth={1} />
@@ -720,6 +933,8 @@ export default function SolutionExplorer({
                 <div
                   className={`ssis-tree-row${selectedNodeKey === connFolderKey ? ' is-selected' : ''}`}
                   role="treeitem"
+                  tabIndex={tabIndexFor(connFolderKey)}
+                  data-ssis-node-key={connFolderKey}
                   aria-expanded={connExpanded}
                   aria-selected={selectedNodeKey === connFolderKey}
                   data-ssis-node-kind="folder"
@@ -742,6 +957,8 @@ export default function SolutionExplorer({
                     key={key}
                     className={`ssis-tree-row${selectedNodeKey === key ? ' is-selected' : ''}`}
                     role="treeitem"
+                    tabIndex={tabIndexFor(key)}
+                    data-ssis-node-key={key}
                     aria-selected={selectedNodeKey === key}
                     data-ssis-node-kind="connection"
                     data-ssis-project-id={project.id}
@@ -761,6 +978,8 @@ export default function SolutionExplorer({
                 <div
                   className={`ssis-tree-row${selectedNodeKey === pkgFolderKey ? ' is-selected' : ''}`}
                   role="treeitem"
+                  tabIndex={tabIndexFor(pkgFolderKey)}
+                  data-ssis-node-key={pkgFolderKey}
                   aria-expanded={pkgExpanded}
                   aria-selected={selectedNodeKey === pkgFolderKey}
                   data-ssis-node-kind="folder"
@@ -783,10 +1002,13 @@ export default function SolutionExplorer({
                     key={key}
                     className={`ssis-tree-row${selectedNodeKey === key ? ' is-selected' : ''}`}
                     role="treeitem"
+                    tabIndex={tabIndexFor(key)}
+                    data-ssis-node-key={key}
                     aria-selected={selectedNodeKey === key}
                     data-ssis-node-kind="package"
                     data-ssis-project-id={project.id}
                     data-ssis-package-id={pkg.id}
+                    data-ssis-relative-path={pkg.relativePath}
                     title={`${pkg.relativePath} (${pkg.executableCount} executables)`}
                     onClick={() => onSelectNode(key)}
                     onDoubleClick={() => onOpenPackage?.({ id: pkg.id, name: pkg.name, projectId: project.id })}
@@ -805,6 +1027,8 @@ export default function SolutionExplorer({
                 <div
                   className={`ssis-tree-row${selectedNodeKey === scriptFolderKey ? ' is-selected' : ''}`}
                   role="treeitem"
+                  tabIndex={tabIndexFor(scriptFolderKey)}
+                  data-ssis-node-key={scriptFolderKey}
                   aria-expanded={scriptExpanded}
                   aria-selected={selectedNodeKey === scriptFolderKey}
                   data-ssis-node-kind="folder"
@@ -827,9 +1051,12 @@ export default function SolutionExplorer({
                     key={key}
                     className={`ssis-tree-row${selectedNodeKey === key ? ' is-selected' : ''}`}
                     role="treeitem"
+                    tabIndex={tabIndexFor(key)}
+                    data-ssis-node-key={key}
                     aria-selected={selectedNodeKey === key}
                     data-ssis-node-kind="script"
                     data-ssis-project-id={project.id}
+                    data-ssis-relative-path={script.relativePath}
                     title={`${script.relativePath} (${script.packageName} · ${script.taskName})`}
                     onClick={() => onSelectNode(key)}
                     onDoubleClick={() => onOpenScript?.(project.id, script)}
@@ -854,6 +1081,8 @@ export default function SolutionExplorer({
                 <div
                   className={`ssis-tree-row${selectedNodeKey === layoutFolderKey ? ' is-selected' : ''}`}
                   role="treeitem"
+                  tabIndex={tabIndexFor(layoutFolderKey)}
+                  data-ssis-node-key={layoutFolderKey}
                   aria-expanded={layoutExpanded}
                   aria-selected={selectedNodeKey === layoutFolderKey}
                   data-ssis-node-kind="folder"
@@ -876,9 +1105,12 @@ export default function SolutionExplorer({
                     key={key}
                     className={`ssis-tree-row${selectedNodeKey === key ? ' is-selected' : ''}`}
                     role="treeitem"
+                    tabIndex={tabIndexFor(key)}
+                    data-ssis-node-key={key}
                     aria-selected={selectedNodeKey === key}
                     data-ssis-node-kind="sidecar"
                     data-ssis-project-id={project.id}
+                    data-ssis-relative-path={layout.relativePath}
                     title={layout.relativePath}
                     onClick={() => onSelectNode(key)}
                   >
@@ -892,6 +1124,8 @@ export default function SolutionExplorer({
             </>}
           </div>
         })}
+          </>
+        })()}
       </div>
     </> : <div className="ssis-explorer-body">
       <div className="ssis-empty-card">

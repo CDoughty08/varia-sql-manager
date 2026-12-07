@@ -74,6 +74,14 @@ export function decodeBase64TileBytes(base64: string): Uint8Array<ArrayBuffer> {
   return bytes
 }
 
+async function decodeTileBitmap(tile: SsisRemoteWinFormsTile): Promise<ImageBitmap | null> {
+  if (typeof createImageBitmap !== 'function') return null
+  const bytes = decodeBase64TileBytes(tile.dataBase64)
+  const mime = tile.format === 'jpeg' ? 'image/jpeg' : 'image/png'
+  const blob = new Blob([bytes], { type: mime })
+  return createImageBitmap(blob)
+}
+
 /**
  * Renders one PNG/JPEG tile onto a 2D `<canvas>` strictly via `createImageBitmap(new Blob(...))`,
  * complying with Varia's Electron CSP without `blob:` or `data:` `<img>` URLs.
@@ -82,11 +90,8 @@ export async function drawTileToCanvas(
   ctx: CanvasRenderingContext2D,
   tile: SsisRemoteWinFormsTile
 ): Promise<boolean> {
-  const bytes = decodeBase64TileBytes(tile.dataBase64)
-  const mime = tile.format === 'jpeg' ? 'image/jpeg' : 'image/png'
-  const blob = new Blob([bytes], { type: mime })
-  if (typeof createImageBitmap !== 'function') return false
-  const bitmap = await createImageBitmap(blob)
+  const bitmap = await decodeTileBitmap(tile)
+  if (!bitmap) return false
   try {
     ctx.drawImage(bitmap, tile.x, tile.y, tile.width, tile.height)
     return true
@@ -98,8 +103,9 @@ export async function drawTileToCanvas(
 const MAX_QUEUED_TILE_BATCHES = 128
 
 /**
- * Drains a sequence of FIFO tile batches onto a `<canvas>` in exact order without cancelling mid-frame,
- * resizing the canvas cleanly on full-frame dimension changes before painting that batch's tiles.
+ * Drains a sequence of FIFO tile batches onto a `<canvas>` in exact order without cancelling mid-frame.
+ * On `fullFrame` batches using `createImageBitmap`, decodes all tiles BEFORE resizing backing canvas dimensions
+ * so the canvas never flashes blank while async decoding is in flight.
  */
 export async function drainTileBatchesToCanvas(
   canvas: HTMLCanvasElement,
@@ -112,6 +118,32 @@ export async function drainTileBatchesToCanvas(
   let drawnCount = 0
   for (const batch of batches) {
     if (isCancelled()) return drawnCount
+    if (batch.fullFrame && drawTile === drawTileToCanvas) {
+      const decoded: { tile: SsisRemoteWinFormsTile; bitmap: ImageBitmap }[] = []
+      try {
+        for (const tile of batch.tiles) {
+          if (isCancelled()) return drawnCount
+          try {
+            const bitmap = await decodeTileBitmap(tile)
+            if (bitmap) decoded.push({ tile, bitmap })
+          } catch {
+            // Ignore transient decode failure on partial/cancelled frames.
+          }
+        }
+        if (isCancelled()) return drawnCount
+        if (canvas.width !== batch.width || canvas.height !== batch.height) {
+          canvas.width = batch.width
+          canvas.height = batch.height
+        }
+        for (const entry of decoded) {
+          ctx.drawImage(entry.bitmap, entry.tile.x, entry.tile.y, entry.tile.width, entry.tile.height)
+          drawnCount++
+        }
+      } finally {
+        for (const entry of decoded) entry.bitmap.close()
+      }
+      continue
+    }
     if (batch.fullFrame && (canvas.width !== batch.width || canvas.height !== batch.height)) {
       canvas.width = batch.width
       canvas.height = batch.height
@@ -213,6 +245,14 @@ function mouseButtonName(button: number): 'left' | 'right' | 'middle' {
   return 'left'
 }
 
+function isPrintableTextKey(event: KeyboardEvent<HTMLCanvasElement>, platform: string): boolean {
+  if (event.key.length !== 1 || event.metaKey) return false
+  const isAltGraph = Boolean(event.getModifierState?.('AltGraph')) || (event.ctrlKey && event.altKey)
+  if (isAltGraph) return true
+  if (platform === 'darwin' && event.altKey && !event.ctrlKey) return true
+  return !event.ctrlKey && !event.altKey
+}
+
 /**
  * Tier 2 Remote WinForms Escape Hatch Modal (`RemoteWinFormsModal`):
  * - Tier 2A (`embedded-stream`): CSP-compliant `createImageBitmap(new Blob(...))` `<canvas>` player,
@@ -241,6 +281,15 @@ export default function RemoteWinFormsModal({
   const lastEnqueuedRevisionRef = useRef(0)
   const paintChainRef = useRef<Promise<void>>(Promise.resolve())
   const activePaintEpochRef = useRef(0)
+  const cancelledByUserRef = useRef(false)
+  const activeMouseButtonsRef = useRef<Set<'left' | 'right' | 'middle'>>(new Set())
+  const sessionSizeRef = useRef({ width: session.width, height: session.height })
+  sessionSizeRef.current = { width: session.width, height: session.height }
+  const onResizeRef = useRef(onResize)
+  onResizeRef.current = onResize
+  const onSendInputRef = useRef(onSendInput)
+  onSendInputRef.current = onSendInput
+  const lastRequestedSizeRef = useRef<{ width: number; height: number } | null>(null)
 
   const [clipboardDraft, setClipboardDraft] = useState('')
   const [clipboardStatus, setClipboardStatus] = useState('')
@@ -251,11 +300,13 @@ export default function RemoteWinFormsModal({
   const unmountCancelRef = useRef({ isActive, onCancel })
   unmountCancelRef.current = { isActive, onCancel }
 
-  // M7: Cancel any active remote session if the modal unmounts unexpectedly.
+  // M7: Cancel any active remote session if the modal unmounts unexpectedly (guarded against double cancel).
   useEffect(() => {
     return () => {
       activePaintEpochRef.current += 1
-      if (unmountCancelRef.current.isActive) {
+      activeMouseButtonsRef.current.clear()
+      if (unmountCancelRef.current.isActive && !cancelledByUserRef.current) {
+        cancelledByUserRef.current = true
         void unmountCancelRef.current.onCancel().catch(() => {})
       }
     }
@@ -266,6 +317,9 @@ export default function RemoteWinFormsModal({
     activePaintEpochRef.current += 1
     lastEnqueuedRevisionRef.current = 0
     paintChainRef.current = Promise.resolve()
+    cancelledByUserRef.current = false
+    lastRequestedSizeRef.current = null
+    activeMouseButtonsRef.current.clear()
     setClipboardDraft('')
     setClipboardStatus('')
   }, [session.sessionId])
@@ -317,7 +371,7 @@ export default function RemoteWinFormsModal({
     })
   }, [session.mode, session.sessionId, session.tilesRevision, session.tileQueue, session.pendingTiles, session.width, session.height])
 
-  // Debounced ResizeObserver sync for Tier 2A viewport resizing.
+  // Debounced ResizeObserver sync for Tier 2A viewport resizing (stabilized via refs to avoid resize loops).
   useEffect(() => {
     if (session.mode !== 'embedded-stream' || session.status !== 'streaming') return
     const container = viewportRef.current
@@ -328,10 +382,14 @@ export default function RemoteWinFormsModal({
       if (!rect) return
       const nextW = Math.max(320, Math.min(3840, Math.round(rect.width)))
       const nextH = Math.max(240, Math.min(2160, Math.round(rect.height)))
-      if (Math.abs(nextW - session.width) < 16 && Math.abs(nextH - session.height) < 16) return
+      const cur = sessionSizeRef.current
+      if (Math.abs(nextW - cur.width) < 16 && Math.abs(nextH - cur.height) < 16) return
+      const prevReq = lastRequestedSizeRef.current
+      if (prevReq && prevReq.width === nextW && prevReq.height === nextH) return
       if (timer) clearTimeout(timer)
       timer = setTimeout(() => {
-        void onResize({ sessionId: session.sessionId, width: nextW, height: nextH }).catch(() => {})
+        lastRequestedSizeRef.current = { width: nextW, height: nextH }
+        void onResizeRef.current({ sessionId: session.sessionId, width: nextW, height: nextH }).catch(() => {})
       }, 180)
     })
     observer.observe(container)
@@ -339,7 +397,7 @@ export default function RemoteWinFormsModal({
       if (timer) clearTimeout(timer)
       observer.disconnect()
     }
-  }, [session.mode, session.status, session.sessionId, session.width, session.height, onResize])
+  }, [session.mode, session.status, session.sessionId])
 
   const close = useCallback(() => {
     setClipboardDraft('')
@@ -349,7 +407,8 @@ export default function RemoteWinFormsModal({
   }, [onClose, returnFocus])
 
   const handleCancelAndClose = useCallback(async () => {
-    if (cancelling) return
+    if (cancelling || cancelledByUserRef.current) return
+    cancelledByUserRef.current = true
     setCancelling(true)
     try {
       if (session.status === 'connecting' || session.status === 'streaming' || session.status === 'remoteapp-waiting') {
@@ -370,17 +429,50 @@ export default function RemoteWinFormsModal({
     }
   }
 
-  const canvasCoords = (event: MouseEvent<HTMLCanvasElement>): { x: number; y: number } => {
+  const canvasCoordsFromClient = useCallback((clientX: number, clientY: number): { x: number; y: number } => {
     const canvas = canvasRef.current
     if (!canvas) return { x: 0, y: 0 }
+    const { width, height } = sessionSizeRef.current
     const rect = canvas.getBoundingClientRect()
-    const scaleX = rect.width > 0 ? session.width / rect.width : 1
-    const scaleY = rect.height > 0 ? session.height / rect.height : 1
+    const scaleX = rect.width > 0 ? width / rect.width : 1
+    const scaleY = rect.height > 0 ? height / rect.height : 1
     return {
-      x: Math.max(0, Math.min(session.width, (event.clientX - rect.left) * scaleX)),
-      y: Math.max(0, Math.min(session.height, (event.clientY - rect.top) * scaleY))
+      x: Math.max(0, Math.min(width, (clientX - rect.left) * scaleX)),
+      y: Math.max(0, Math.min(height, (clientY - rect.top) * scaleY))
     }
-  }
+  }, [])
+
+  const canvasCoords = (event: MouseEvent<HTMLCanvasElement>): { x: number; y: number } =>
+    canvasCoordsFromClient(event.clientX, event.clientY)
+
+  // Release any held mouse button if mouseup happens outside the canvas (prevents stuck drag).
+  useEffect(() => {
+    if (session.mode !== 'embedded-stream' || session.status !== 'streaming') {
+      activeMouseButtonsRef.current.clear()
+      return
+    }
+    const win = canvasRef.current?.ownerDocument.defaultView ?? window
+    const onWindowMouseUp = (event: globalThis.MouseEvent) => {
+      if (event.target === canvasRef.current) return
+      const button = mouseButtonName(event.button)
+      if (!activeMouseButtonsRef.current.delete(button)) return
+      const { x, y } = canvasCoordsFromClient(event.clientX, event.clientY)
+      void onSendInputRef.current({
+        sessionId: session.sessionId,
+        kind: 'mouseUp',
+        x,
+        y,
+        button,
+        ctrl: event.ctrlKey,
+        alt: event.altKey,
+        shift: event.shiftKey
+      }).catch(() => {})
+    }
+    win.addEventListener('mouseup', onWindowMouseUp, true)
+    return () => {
+      win.removeEventListener('mouseup', onWindowMouseUp, true)
+    }
+  }, [session.mode, session.status, session.sessionId, canvasCoordsFromClient])
 
   const handleCanvasMouseMove = (event: MouseEvent<HTMLCanvasElement>) => {
     if (session.status !== 'streaming') return
@@ -402,13 +494,15 @@ export default function RemoteWinFormsModal({
   const handleCanvasMouseDown = (event: MouseEvent<HTMLCanvasElement>) => {
     if (session.status !== 'streaming') return
     canvasRef.current?.focus()
+    const button = mouseButtonName(event.button)
+    activeMouseButtonsRef.current.add(button)
     const { x, y } = canvasCoords(event)
     void onSendInput({
       sessionId: session.sessionId,
       kind: 'mouseDown',
       x,
       y,
-      button: mouseButtonName(event.button),
+      button,
       ctrl: event.ctrlKey,
       alt: event.altKey,
       shift: event.shiftKey
@@ -417,13 +511,15 @@ export default function RemoteWinFormsModal({
 
   const handleCanvasMouseUp = (event: MouseEvent<HTMLCanvasElement>) => {
     if (session.status !== 'streaming') return
+    const button = mouseButtonName(event.button)
+    activeMouseButtonsRef.current.delete(button)
     const { x, y } = canvasCoords(event)
     void onSendInput({
       sessionId: session.sessionId,
       kind: 'mouseUp',
       x,
       y,
-      button: mouseButtonName(event.button),
+      button,
       ctrl: event.ctrlKey,
       alt: event.altKey,
       shift: event.shiftKey
@@ -432,6 +528,7 @@ export default function RemoteWinFormsModal({
 
   const handleCanvasWheel = (event: WheelEvent<HTMLCanvasElement>) => {
     if (session.status !== 'streaming') return
+    if (event.deltaY === 0) return
     event.preventDefault()
     const { x, y } = canvasCoords(event)
     const deltaY = event.deltaY < 0 ? 120 : -120
@@ -449,10 +546,9 @@ export default function RemoteWinFormsModal({
 
   const handleCanvasKeyDown = (event: KeyboardEvent<HTMLCanvasElement>) => {
     if (session.status !== 'streaming') return
-    if (event.key === 'Tab') return
     event.preventDefault()
     event.stopPropagation()
-    if (event.key.length === 1 && !event.ctrlKey && !event.altKey && !event.metaKey) {
+    if (isPrintableTextKey(event, platform)) {
       void onSendInput({
         sessionId: session.sessionId,
         kind: 'textInput',
@@ -466,7 +562,7 @@ export default function RemoteWinFormsModal({
     void onSendInput({
       sessionId: session.sessionId,
       kind: 'keyDown',
-      keyCode: event.keyCode || event.which || 0,
+      keyCode: event.keyCode || event.which || (event.key === 'Tab' ? 9 : 0),
       ctrl: event.ctrlKey,
       alt: event.altKey,
       shift: event.shiftKey
@@ -475,15 +571,14 @@ export default function RemoteWinFormsModal({
 
   const handleCanvasKeyUp = (event: KeyboardEvent<HTMLCanvasElement>) => {
     if (session.status !== 'streaming') return
-    if (event.key === 'Tab') return
     event.preventDefault()
     event.stopPropagation()
     // M3: Printable keys were dispatched via `textInput` (WM_CHAR) on keyDown; suppress unmatched keyUp.
-    if (event.key.length === 1 && !event.ctrlKey && !event.altKey && !event.metaKey) return
+    if (isPrintableTextKey(event, platform)) return
     void onSendInput({
       sessionId: session.sessionId,
       kind: 'keyUp',
-      keyCode: event.keyCode || event.which || 0,
+      keyCode: event.keyCode || event.which || (event.key === 'Tab' ? 9 : 0),
       ctrl: event.ctrlKey,
       alt: event.altKey,
       shift: event.shiftKey
@@ -644,8 +739,6 @@ export default function RemoteWinFormsModal({
           <canvas
             ref={canvasRef}
             className="ssis-rwf-canvas"
-            width={session.width}
-            height={session.height}
             tabIndex={0}
             aria-label={`Remote WinForms surface for ${session.targetName}`}
             data-testid="ssis-rwf-canvas"

@@ -22,6 +22,7 @@ import {
 } from '../../../shared/ssis-studio/scripts'
 import { focusToReturn, returnFocusTo } from '../core/focus'
 import { useOptionalWorkbench } from '../core/WorkbenchContext'
+import { isLiveConnection } from '../services/connection-availability'
 import type { LiveConnection } from '../services/connections'
 import Icon from '../Icon'
 import DialogWindow, { closesDialogWindow, DialogHeading } from '../popouts/DialogWindow'
@@ -125,7 +126,7 @@ export default function DeployModal({
     [projects]
   )
   const sqlConnections = useMemo(
-    () => connections.filter(c => !c.lost && c.options.provider !== 'bigquery'),
+    () => connections.filter(c => isLiveConnection(c) && c.options.provider !== 'bigquery'),
     [connections]
   )
 
@@ -146,6 +147,7 @@ export default function DeployModal({
   const [browseCatalogOpen, setBrowseCatalogOpen] = useState(false)
   const [catalogSearch, setCatalogSearch] = useState('')
   const [collapsedCatalogFolders, setCollapsedCatalogFolders] = useState<ReadonlySet<number>>(() => new Set())
+  const [searchCollapsedFolders, setSearchCollapsedFolders] = useState<ReadonlySet<number>>(() => new Set())
   const [pendingFocus, setPendingFocus] = useState<'newFolder' | 'newProject' | null>(null)
   const [createFolderIfMissing, setCreateFolderIfMissing] = useState(true)
   const [configuration, setConfiguration] = useState('Development')
@@ -208,6 +210,8 @@ export default function DeployModal({
   onListCatalogRef.current = onListCatalog
   const onCancelRequestRef = useRef(onCancelRequest)
   onCancelRequestRef.current = onCancelRequest
+  const selectedConnectionIdRef = useRef(selectedConnection?.id)
+  selectedConnectionIdRef.current = selectedConnection?.id
 
   // Load SSISDB folders & auth preflight whenever target SQL connection changes.
   useEffect(() => {
@@ -341,6 +345,10 @@ export default function DeployModal({
     () => catalogFolders.reduce((sum, f) => sum + f.projects.length, 0),
     [catalogFolders]
   )
+  const filteredCatalogProjects = useMemo(
+    () => filteredCatalogFolders.reduce((sum, f) => sum + f.projects.length, 0),
+    [filteredCatalogFolders]
+  )
 
   const folderSelectValue = creatingNewFolder || !matchedCatalogFolder
     ? CREATE_NEW_FOLDER_SENTINEL
@@ -379,13 +387,18 @@ export default function DeployModal({
   }, [catalogFolders, targetProjectName])
 
   const toggleCatalogFolderExpanded = useCallback((folderId: number) => {
-    setCollapsedCatalogFolders(prev => {
+    const updater = (prev: ReadonlySet<number>) => {
       const next = new Set(prev)
       if (next.has(folderId)) next.delete(folderId)
       else next.add(folderId)
       return next
-    })
-  }, [])
+    }
+    if (catalogSearch.trim()) {
+      setSearchCollapsedFolders(updater)
+    } else {
+      setCollapsedCatalogFolders(updater)
+    }
+  }, [catalogSearch])
 
   const close = useCallback(() => {
     setPassword('')
@@ -396,7 +409,13 @@ export default function DeployModal({
   const cancelActive = useCallback(async () => {
     if (!activeRequestId) return
     setStatusMessage('Cancelling active operation...')
-    await onCancelRequest(activeRequestId)
+    try {
+      await onCancelRequest(activeRequestId)
+    } catch (err) {
+      if (aliveRef.current) {
+        setError(err instanceof Error ? err.message : 'Could not cancel active operation.')
+      }
+    }
   }, [activeRequestId, onCancelRequest])
 
   const runBuild = async (mode: 'ispac' | 'packageDeployment') => {
@@ -540,9 +559,25 @@ export default function DeployModal({
         + (result.operationId ? ` (Operation #${result.operationId})` : '')
         + ` in ${result.elapsedMs} ms.`
       )
+      setPassword('')
+      setShowPassword(false)
       if (watchAfter && onWatchOperations) {
         close()
         onWatchOperations(selectedConnection.id)
+      } else {
+        setCreatingNewFolder(false)
+        setCustomProjectMode(false)
+        setCatalogState(prev => (prev ? { ...prev, diff: null } : null))
+        const deployedConnId = selectedConnection.id
+        const refreshReqId = crypto.randomUUID()
+        try {
+          const refreshed = await onListCatalogRef.current({ connectionId: deployedConnId, requestId: refreshReqId })
+          if (aliveRef.current && selectedConnectionIdRef.current === deployedConnId) {
+            setCatalogState(refreshed)
+          }
+        } catch {
+          // Keep the deploy success state visible even if post-deploy catalog refresh fails.
+        }
       }
     } catch (err) {
       if (!aliveRef.current) return
@@ -917,18 +952,25 @@ export default function DeployModal({
                   value={catalogSearch}
                   autoComplete="off"
                   spellCheck={false}
-                  onChange={event => setCatalogSearch(event.target.value)}
+                  onChange={event => {
+                    setCatalogSearch(event.target.value)
+                    setSearchCollapsedFolders(new Set())
+                  }}
                 />
               </div>
               <span className="ssis-deploy-catalog-meta">
-                {`${catalogFolders.length} ${catalogFolders.length === 1 ? 'folder' : 'folders'} · ${formatProjectCount(totalCatalogProjects)}`}
+                {catalogSearch.trim()
+                  ? `${filteredCatalogFolders.length} of ${catalogFolders.length} ${catalogFolders.length === 1 ? 'folder' : 'folders'} · ${filteredCatalogProjects} of ${formatProjectCount(totalCatalogProjects)}`
+                  : `${catalogFolders.length} ${catalogFolders.length === 1 ? 'folder' : 'folders'} · ${formatProjectCount(totalCatalogProjects)}`}
               </span>
             </div>
             <div className="ssis-deploy-catalog-tree" role="list" aria-label="SSISDB folders and projects">
               {filteredCatalogFolders.length === 0 ? <div className="ssis-deploy-catalog-empty">
                 No SSISDB folder or project matches &ldquo;{catalogSearch.trim()}&rdquo;.
               </div> : filteredCatalogFolders.map(folder => {
-                const isCollapsed = !catalogSearch.trim() && collapsedCatalogFolders.has(folder.folderId)
+                const isCollapsed = catalogSearch.trim()
+                  ? searchCollapsedFolders.has(folder.folderId)
+                  : collapsedCatalogFolders.has(folder.folderId)
                 const isSelectedFolder = !showNewFolderInput && folder.name.trim().toLowerCase() === folderName.trim().toLowerCase()
                 return <div key={folder.folderId} role="listitem" className="ssis-deploy-catalog-group">
                   <div className={`ssis-deploy-catalog-folder${isSelectedFolder ? ' is-selected' : ''}`}>

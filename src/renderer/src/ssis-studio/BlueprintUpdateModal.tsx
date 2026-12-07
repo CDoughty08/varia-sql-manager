@@ -15,6 +15,7 @@ import type {
 } from '../../../shared/ssis-studio/blueprints'
 import type { SsisConnectionManagerView } from '../../../shared/ssis-studio/connections'
 import type { SsisSemanticDiffItemDto, SsisSemanticDiffPropertyDto } from '../../../shared/ssis-studio/diff'
+import { formatDfConnectionManagerId } from '../../../shared/ssis-studio/editor-codecs'
 import { focusToReturn, returnFocusTo } from '../core/focus'
 import Icon from '../Icon'
 import { trapFocus } from '../trap-focus'
@@ -30,6 +31,7 @@ export interface BlueprintUpdateModalProps {
 }
 
 const emptyConnectionsMap: Readonly<Record<string, readonly SsisConnectionManagerView[]>> = {}
+const PREVIEW_DEBOUNCE_MS = 250
 
 function instanceKey(inst: Pick<SsisBlueprintInstanceUpdateView, 'packageId' | 'instanceId'>): string {
   return `${inst.packageId}::${inst.instanceId}`
@@ -164,6 +166,7 @@ export default function BlueprintUpdateModal({
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const [preview, setPreview] = useState<SsisBlueprintPreviewReapplyResult | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
+  const [previewPending, setPreviewPending] = useState(false)
   const [previewError, setPreviewError] = useState('')
   const [busyApply, setBusyApply] = useState(false)
   const [error, setError] = useState('')
@@ -174,24 +177,32 @@ export default function BlueprintUpdateModal({
   const [paramOverrides, setParamOverrides] = useState<Readonly<Record<string, string>>>({})
   const [varOverrides, setVarOverrides] = useState<Readonly<Record<string, string>>>({})
   const [colOverrides, setColOverrides] = useState<Readonly<Record<string, SsisBlueprintInputColumnBindingInput>>>({})
+  const [overridesForKey, setOverridesForKey] = useState<string | null>(null)
 
   const [returnFocus] = useState(focusToReturn)
   const dialogRef = useRef<HTMLDivElement | null>(null)
   const aliveRef = useRef(true)
+  const loadSeqRef = useRef(0)
   const previewSeqRef = useRef(0)
+  const lastPreviewedKeyRef = useRef<string | null>(null)
 
   useEffect(() => {
     aliveRef.current = true
     dialogRef.current?.focus()
-    return () => { aliveRef.current = false }
+    return () => {
+      aliveRef.current = false
+      loadSeqRef.current++
+      previewSeqRef.current++
+    }
   }, [])
 
   const loadInstances = useCallback(async (activeFilter?: SsisBlueprintCheckUpdatesInput, preserveSelectedKey?: string | null) => {
+    const seq = ++loadSeqRef.current
     setLoadingList(true)
     setError('')
     try {
       const res = await onCheckUpdates(activeFilter)
-      if (!aliveRef.current) return
+      if (!aliveRef.current || seq !== loadSeqRef.current) return
       const sorted = sortInstances(res.instances)
       setInstances(sorted)
       setSelectedKey(prev => {
@@ -200,12 +211,12 @@ export default function BlueprintUpdateModal({
         return sorted[0] ? instanceKey(sorted[0]) : null
       })
     } catch (err) {
-      if (!aliveRef.current) return
+      if (!aliveRef.current || seq !== loadSeqRef.current) return
       setError(err instanceof Error ? err.message : 'Could not check for blueprint updates.')
       setInstances([])
       setSelectedKey(null)
     } finally {
-      if (aliveRef.current) setLoadingList(false)
+      if (aliveRef.current && seq === loadSeqRef.current) setLoadingList(false)
     }
   }, [onCheckUpdates])
 
@@ -220,12 +231,15 @@ export default function BlueprintUpdateModal({
 
   // Reset slot override inputs whenever the selected instance changes.
   useEffect(() => {
-    setConnOverrides({})
-    setParamOverrides({})
-    setVarOverrides({})
-    setColOverrides({})
+    setConnOverrides(prev => (Object.keys(prev).length === 0 ? prev : {}))
+    setParamOverrides(prev => (Object.keys(prev).length === 0 ? prev : {}))
+    setVarOverrides(prev => (Object.keys(prev).length === 0 ? prev : {}))
+    setColOverrides(prev => (Object.keys(prev).length === 0 ? prev : {}))
+    setOverridesForKey(selectedKey)
     setPreview(null)
     setPreviewError('')
+    setPreviewPending(false)
+    lastPreviewedKeyRef.current = null
   }, [selectedKey])
 
   const availableConnections = useMemo<readonly SsisConnectionManagerView[]>(() => {
@@ -243,6 +257,8 @@ export default function BlueprintUpdateModal({
     [availableConnections]
   )
 
+  const selectedKind = selectedInstance?.kind
+
   const buildOverridePayload = useCallback((): Pick<
     SsisBlueprintPreviewReapplyInput,
     'connectionBindingOverrides' | 'parameterBindingOverrides' | 'variableBindingOverrides' | 'inputColumnBindingOverrides'
@@ -252,7 +268,9 @@ export default function BlueprintUpdateModal({
       const conn = connById.get(connId)
       if (conn) {
         connectionBindingOverrides[slot] = {
-          connectionManagerId: conn.dtsId || conn.id,
+          connectionManagerId: selectedKind === 'dataFlow'
+            ? formatDfConnectionManagerId(conn)
+            : (conn.dtsId || conn.id),
           connectionManagerRefId: buildConnectionRefId(conn)
         }
       }
@@ -276,35 +294,66 @@ export default function BlueprintUpdateModal({
       ...(Object.keys(variableBindingOverrides).length > 0 ? { variableBindingOverrides } : {}),
       ...(Object.keys(inputColumnBindingOverrides).length > 0 ? { inputColumnBindingOverrides } : {})
     }
-  }, [colOverrides, connById, connOverrides, paramOverrides, varOverrides])
+  }, [colOverrides, connById, connOverrides, paramOverrides, selectedKind, varOverrides])
 
-  // Load live in-memory Semantic Diff preview whenever an updateAvailable instance or its slot overrides change.
+  const overridePayload = useMemo(() => buildOverridePayload(), [buildOverridePayload])
+  const overridePayloadKey = useMemo(() => JSON.stringify(overridePayload), [overridePayload])
+  const overridePayloadRef = useRef(overridePayload)
+  overridePayloadRef.current = overridePayload
+  const onPreviewReapplyRef = useRef(onPreviewReapply)
+  onPreviewReapplyRef.current = onPreviewReapply
+
+  // Load live in-memory Semantic Diff preview on selection (immediately) and on override edits (debounced ~250ms).
   useEffect(() => {
     if (!selectedInstance || selectedInstance.status !== 'updateAvailable') {
+      previewSeqRef.current++
+      lastPreviewedKeyRef.current = null
       setPreview(null)
       setPreviewLoading(false)
+      setPreviewPending(false)
       setPreviewError('')
       return
     }
-    const seq = ++previewSeqRef.current
-    setPreviewLoading(true)
-    setPreviewError('')
-    const overrides = buildOverridePayload()
-    void onPreviewReapply({
-      packageId: selectedInstance.packageId,
-      instanceId: selectedInstance.instanceId,
-      ...overrides
-    }).then(res => {
-      if (!aliveRef.current || seq !== previewSeqRef.current) return
-      setPreview(res)
-      setPreviewLoading(false)
-    }).catch(err => {
-      if (!aliveRef.current || seq !== previewSeqRef.current) return
-      setPreview(null)
-      setPreviewError(err instanceof Error ? err.message : 'Could not generate semantic diff preview.')
-      setPreviewLoading(false)
-    })
-  }, [buildOverridePayload, onPreviewReapply, selectedInstance])
+    const instKey = instanceKey(selectedInstance)
+    // Wait for Effect 1 to reset previous instance's overrides before previewing the newly selected instance.
+    if (overridesForKey !== instKey) return
+    const isInitialForInstance = lastPreviewedKeyRef.current !== instKey
+    lastPreviewedKeyRef.current = instKey
+
+    const runPreview = () => {
+      const seq = ++previewSeqRef.current
+      setPreviewPending(false)
+      setPreviewLoading(true)
+      setPreviewError('')
+      void onPreviewReapplyRef.current({
+        packageId: selectedInstance.packageId,
+        instanceId: selectedInstance.instanceId,
+        ...overridePayloadRef.current
+      }).then(res => {
+        if (!aliveRef.current || seq !== previewSeqRef.current) return
+        setPreview(res)
+        setPreviewLoading(false)
+      }).catch(err => {
+        if (!aliveRef.current || seq !== previewSeqRef.current) return
+        setPreviewError(err instanceof Error ? err.message : 'Could not generate semantic diff preview.')
+        setPreviewLoading(false)
+      })
+    }
+
+    if (isInitialForInstance) {
+      runPreview()
+      return () => {
+        previewSeqRef.current++
+      }
+    }
+
+    setPreviewPending(true)
+    const timer = setTimeout(runPreview, PREVIEW_DEBOUNCE_MS)
+    return () => {
+      clearTimeout(timer)
+      previewSeqRef.current++
+    }
+  }, [overridePayloadKey, overridesForKey, selectedInstance?.instanceId, selectedInstance?.packageId, selectedInstance?.status])
 
   const outdatedInstances = useMemo(
     () => instances.filter(i => i.status === 'updateAvailable'),
@@ -361,14 +410,17 @@ export default function BlueprintUpdateModal({
     let appliedCount = 0
     const failed: string[] = []
     for (const inst of readyOutdatedInstances) {
+      if (!aliveRef.current) return
       try {
         const res = await onReapply({
           packageId: inst.packageId,
           instanceId: inst.instanceId
         })
+        if (!aliveRef.current) return
         appliedCount++
         onApplied?.(res, inst.packageId)
       } catch (err) {
+        if (!aliveRef.current) return
         const msg = err instanceof Error ? err.message : 'failed'
         failed.push(`${inst.blueprintName} (${inst.packageName}): ${msg}`)
       }
@@ -790,22 +842,35 @@ export default function BlueprintUpdateModal({
                       This instance matches <strong>{selectedInstance.blueprintName}</strong> v{selectedInstance.installedVersion}. No re-apply needed.
                     </span>
                   </div>
-                ) : previewLoading ? (
+                ) : !preview && previewLoading ? (
                   <div className="ssis-bp-update-empty is-card">
                     <Icon name="loading" spin />
                     <span>Computing in-memory Semantic Diff preview (zero disk writes)…</span>
                   </div>
-                ) : previewError ? (
+                ) : !preview && previewError ? (
                   <div className="ssis-bp-error" role="alert">
                     <Icon name="warning" />
                     <span>{previewError}</span>
                   </div>
                 ) : preview ? (
-                  <section className="ssis-bp-update-diff" aria-label="Semantic Diff Preview Results">
+                  <section
+                    className={`ssis-bp-update-diff${previewLoading || previewPending ? ' is-refreshing' : ''}`}
+                    aria-label="Semantic Diff Preview Results"
+                    aria-busy={previewLoading || previewPending}
+                  >
+                    {previewError && (
+                      <div className="ssis-bp-error" role="alert">
+                        <Icon name="warning" />
+                        <span>{previewError}</span>
+                      </div>
+                    )}
                     <div className="ssis-bp-update-diff-bar">
                       <span className="ssis-bp-update-diff-heading">
-                        <Icon name="git-compare" />
+                        <Icon name={previewLoading ? 'loading' : 'git-compare'} spin={previewLoading} />
                         <span>Semantic Diff Preview</span>
+                        {(previewLoading || previewPending) && (
+                          <span className="ssis-bp-meta-pill" role="status">Refreshing…</span>
+                        )}
                       </span>
                       <div className="ssis-bp-update-diff-counts">
                         <span className="ssis-bp-update-count is-added">+{preview.semanticDiff.addedCount} added</span>
@@ -868,6 +933,7 @@ export default function BlueprintUpdateModal({
               disabled={
                 busyApply
                 || previewLoading
+                || previewPending
                 || !selectedInstance
                 || selectedInstance.status !== 'updateAvailable'
                 || !preview?.canApply

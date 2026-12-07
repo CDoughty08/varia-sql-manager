@@ -8,7 +8,31 @@ function projectIdFrom(args: CommandArgs | undefined, ssisStudio: SsisStudioServ
   const target = ssisExplorerOf(args)
   if (target?.projectId) return target.projectId
   const selected = ssisStudio.getSnapshot().selectedNodeKey
-  if (selected?.startsWith('project:')) return selected.slice('project:'.length)
+  if (!selected) return undefined
+  if (selected.startsWith('project:')) {
+    const rest = selected.slice('project:'.length)
+    const sep = rest.indexOf(':')
+    return sep >= 0 ? rest.slice(0, sep) : rest
+  }
+  if (selected.startsWith('params:')) return selected.slice('params:'.length)
+  if (selected.startsWith('folder:')) {
+    const rest = selected.slice('folder:'.length)
+    const sep = rest.indexOf(':')
+    if (sep > 0) {
+      const candidate = rest.slice(0, sep)
+      if (ssisStudio.projectById(candidate)) return candidate
+    }
+    return undefined
+  }
+  if (selected.startsWith('conn:')) {
+    const rest = selected.slice('conn:'.length)
+    const sep = rest.indexOf(':')
+    return sep > 0 ? rest.slice(0, sep) : undefined
+  }
+  if (selected.startsWith('pkg:')) {
+    const pkgId = selected.slice('pkg:'.length)
+    return ssisStudio.getSnapshot().workspace.projects.find(p => p.packages.some(pkg => pkg.id === pkgId))?.id
+  }
   return undefined
 }
 

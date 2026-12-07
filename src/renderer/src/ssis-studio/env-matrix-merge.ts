@@ -85,9 +85,18 @@ export interface SsisProjectEnvPreview {
   readonly statuses: Readonly<Record<string, { readonly status: string; readonly detail: string }>>
 }
 
-/** Strict unique key for a multi-server environment column: (connectionId, folderName, environmentName). */
-export function makeServerColumnKey(connectionId: string, folderName: string, environmentName: string): string {
-  return `${connectionId}::${folderName.trim().toLowerCase()}/${environmentName.trim().toLowerCase()}`
+/** Strict unique key for a multi-server environment column: (connectionId, projectFolderName, projectName, folderName, environmentName). */
+export function makeServerColumnKey(
+  connectionId: string,
+  folderName: string,
+  environmentName: string,
+  projectFolderName?: string,
+  projectName?: string
+): string {
+  const envPart = `${folderName.trim().toLowerCase()}/${environmentName.trim().toLowerCase()}`
+  const projFolder = (projectFolderName?.trim() || folderName.trim()).toLowerCase()
+  const projName = (projectName?.trim() || '').toLowerCase()
+  return `${connectionId}::${projFolder}::${projName}::${envPart}`
 }
 
 /** Synthesizes a fallback `catalogAvailable: false` payload so a single failing server does not blank healthy servers. */
@@ -212,6 +221,10 @@ export function mergeMultiServerEnvMatrices(
         )
       : undefined
 
+    const missingEnvironmentError = view?.catalogAvailable && (!matchedCol || !matchedCol.existsInCatalog)
+      ? `Environment ${spec.folderName}/${spec.environmentName} was not found in ${spec.serverLabel}.`
+      : null
+
     const colView: SsisMultiServerColumnView = {
       key: spec.key,
       connectionId: spec.connectionId,
@@ -230,11 +243,13 @@ export function mergeMultiServerEnvMatrices(
       projectDeployed: view?.projectDeployed ?? false,
       windowsAuthBlocked: view?.windowsAuthBlocked ?? false,
       windowsAuthMessage: view?.windowsAuthMessage ?? null,
-      catalogError: view && !view.catalogAvailable ? (view.catalogError || 'SSIS Catalog unavailable.') : null
+      catalogError: view && !view.catalogAvailable
+        ? (view.catalogError || 'SSIS Catalog unavailable.')
+        : missingEnvironmentError
     }
     columns.push(colView)
 
-    if (!view?.catalogAvailable || !matchedCol) continue
+    if (!view?.catalogAvailable || !matchedCol || !matchedCol.existsInCatalog) continue
 
     for (const row of view.rows) {
       if (!rowMetaById.has(row.rowId)) {
@@ -336,11 +351,41 @@ export function mergeMultiServerEnvMatrices(
         }
       }
 
-      const fallbackStatus = meta.required ? 'MissingRequired' : 'UnreferencedLocalParam'
-      if (!col.catalogError) {
-        if (fallbackStatus === 'MissingRequired') missingRequiredCells++
-        else unreferencedLocalParamCells++
+      const unavailableReason = col.catalogError
+        ?? (!col.existsInCatalog
+          ? `Environment ${col.folderName}/${col.environmentName} is not available in ${col.serverLabel}.`
+          : null)
+
+      if (unavailableReason) {
+        return {
+          columnId: `${col.folderName}/${col.environmentName}`,
+          columnKey: col.key,
+          connectionId: col.connectionId,
+          serverLabel: col.serverLabel,
+          projectFolderName: col.projectFolderName,
+          projectName: col.projectName,
+          catalogDatabase: col.catalogDatabase,
+          projectDeployed: col.projectDeployed,
+          windowsAuthBlocked: col.windowsAuthBlocked,
+          windowsAuthMessage: col.windowsAuthMessage,
+          folderName: col.folderName,
+          environmentName: col.environmentName,
+          status: 'UnreferencedLocalParam',
+          variableName: null,
+          variableDataType: null,
+          variableSensitive: null,
+          displayValue: null,
+          isBoundReference: false,
+          hasVariable: false,
+          needsBinding: false,
+          detail: unavailableReason,
+          unavailableReason
+        }
       }
+
+      const fallbackStatus = meta.required ? 'MissingRequired' : 'UnreferencedLocalParam'
+      if (fallbackStatus === 'MissingRequired') missingRequiredCells++
+      else unreferencedLocalParamCells++
       return {
         columnId: `${col.folderName}/${col.environmentName}`,
         columnKey: col.key,
@@ -362,8 +407,8 @@ export function mergeMultiServerEnvMatrices(
         isBoundReference: false,
         hasVariable: false,
         needsBinding: true,
-        detail: col.catalogError || `Not defined in ${col.serverLabel} (${col.folderName}/${col.environmentName}).`,
-        unavailableReason: col.catalogError
+        detail: `Not defined in ${col.serverLabel} (${col.folderName}/${col.environmentName}).`,
+        unavailableReason: null
       }
     })
 

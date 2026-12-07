@@ -1,4 +1,7 @@
+// @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -24,6 +27,9 @@ import {
 } from '../src/shared/ssis-studio/portability'
 import type { SsisStudioApi } from '../src/shared/contracts'
 import { SsisStudioService, emptySsisWorkspace } from '../src/renderer/src/ssis-studio/SsisStudioService'
+import PortabilityDrawer from '../src/renderer/src/ssis-studio/PortabilityDrawer'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const mockHostScript = resolve('tests/fixtures/ssis-host-mock.mjs')
 
@@ -39,8 +45,11 @@ function mockHostSpec(mode = 'ok'): SsisHostSpawnSpec {
 const supervisors: SsisHostSupervisor[] = []
 const tempDirs: string[] = []
 const services: SsisStudioService[] = []
+const domCleanups: (() => void)[] = []
 
 afterEach(async () => {
+  for (const fn of domCleanups.splice(0)) fn()
+  document.body.innerHTML = ''
   await Promise.all(supervisors.splice(0).map(s => s.stop()))
   for (const svc of services.splice(0)) svc.dispose()
   await Promise.all(tempDirs.splice(0).map(d => rm(d, { recursive: true, force: true })))
@@ -786,5 +795,146 @@ describe('Portability UI helpers & SsisStudioService stale-result guard', () => 
     await p1
     expect(svc.getSnapshot().portabilityByPackage['pkg-1']?.report?.resolvedTargetId).toBe(SSIS_TARGET_LOCAL_CP_ID)
     expect(svc.getSnapshot().portabilityByPackage['pkg-1']?.report?.summary.windowsRequiredCount).toBe(2)
+  })
+
+  it('PortabilityDrawer resets removed categoryFilter, searches surface names/labels, and traps focus in the migration modal', async () => {
+    const reportA: SsisPortabilityReport = {
+      packageId: 'pkg-1',
+      packageName: 'Sales',
+      protectionLevel: 'DontSaveSensitive',
+      overallTier: 'windowsRequired',
+      summary: {
+        overallTier: 'windowsRequired',
+        nativeCount: 1,
+        translatedCount: 0,
+        windowsRequiredCount: 2,
+        missingDependencyCount: 0,
+        hybridEligible: true,
+        hybridBlockedReasons: []
+      },
+      findings: [
+        {
+          id: 'f-script',
+          ruleCode: 'PORT007',
+          tier: 'windowsRequired',
+          category: 'script',
+          surface: 'controlFlow',
+          nodeId: '{1}',
+          nodeName: 'LegacyScript',
+          title: 'Tier A Script Task',
+          message: 'Requires Windows.',
+          remediation: { kind: 'migrateTierB', label: 'Migrate to Tier B', scriptSourcePath: 'scripts/LegacyScript' }
+        },
+        {
+          id: 'f-conn',
+          ruleCode: 'PORT005',
+          tier: 'windowsRequired',
+          category: 'connection',
+          surface: 'dataFlow',
+          nodeId: '{2}',
+          nodeName: 'ExcelDst',
+          title: 'Excel Destination',
+          message: 'ACE provider required.'
+        }
+      ],
+      nodeTiers: {},
+      truncated: false,
+      elapsedMs: 10,
+      selectedTargetId: SSIS_TARGET_LOCAL_CP_ID,
+      resolvedTargetId: SSIS_TARGET_LOCAL_CP_ID,
+      analyzedAt: new Date().toISOString()
+    }
+
+    const reportB: SsisPortabilityReport = {
+      ...reportA,
+      findings: [reportA.findings[1]!]
+    }
+
+    const onPreviewTierBMigration = vi.fn().mockResolvedValue({
+      projectId: 'proj-1',
+      sourcePath: 'scripts/LegacyScript',
+      kind: 'scriptTask',
+      canMigrate: true,
+      previewToken: 'tok-1',
+      blockers: [],
+      warnings: [],
+      changes: ['Converted ScriptMain'],
+      files: [{ relativePath: 'ScriptMain.cs', originalContent: 'class A {}', migratedContent: 'class B {}', changed: true }]
+    })
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    domCleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+
+    const renderDrawer = (report: SsisPortabilityReport) => {
+      act(() => {
+        root.render(createElement(PortabilityDrawer, {
+          open: true,
+          report,
+          loading: false,
+          projectId: 'proj-1',
+          packageId: 'pkg-1',
+          workspaceTrusted: true,
+          onReanalyze: vi.fn(),
+          onJumpToNode: vi.fn(),
+          onPreviewTierBMigration,
+          onApplyTierBMigration: vi.fn(),
+          onClose: vi.fn()
+        }))
+      })
+    }
+
+    renderDrawer(reportA)
+
+    // Select 'script' category, then update report so 'script' category disappears -> resets to 'all' so remaining finding is visible!
+    const catSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Filter by portability category"]')!
+    act(() => {
+      catSelect.value = 'script'
+      catSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(host.querySelectorAll('[role="listitem"]')).toHaveLength(1)
+
+    renderDrawer(reportB)
+    expect(catSelect.value).toBe('all')
+    expect(host.querySelectorAll('[role="listitem"]')).toHaveLength(1)
+    expect(host.textContent).toContain('ExcelDst')
+
+    // Search matches surface label ('Data Flow') and raw surface ('dataFlow')
+    renderDrawer(reportA)
+    const searchInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter portability findings"]')!
+    const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    act(() => {
+      setVal.call(searchInput, 'Data Flow')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(host.querySelectorAll('[role="listitem"]')).toHaveLength(1)
+    expect(host.textContent).toContain('ExcelDst')
+
+    // Clear search, open migration preview modal -> Tab wraps focus inside modal (trapFocus) & Escape closes it
+    act(() => {
+      setVal.call(searchInput, '')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const migrateBtn = host.querySelector<HTMLButtonElement>('[data-testid="ssis-port-migrate-tierb-btn"]')!
+    await act(async () => {
+      migrateBtn.click()
+      await Promise.resolve()
+    })
+    const modal = host.querySelector<HTMLElement>('[data-testid="ssis-tierb-migration-modal"]')!
+    expect(modal).toBeTruthy()
+    const buttons = [...modal.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
+    expect(buttons.length).toBeGreaterThanOrEqual(2)
+    const lastBtn = buttons[buttons.length - 1]!
+    lastBtn.focus()
+    const tabEv = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    act(() => { modal.dispatchEvent(tabEv) })
+    expect(tabEv.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(buttons[0])
+
+    act(() => {
+      modal.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(host.querySelector('[data-testid="ssis-tierb-migration-modal"]')).toBeNull()
   })
 })

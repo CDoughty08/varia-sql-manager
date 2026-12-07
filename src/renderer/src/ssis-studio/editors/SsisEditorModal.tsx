@@ -1,7 +1,7 @@
 // Unified Calm Pro modal host & Inspector Router for all PR 3C-1 Control Flow & Data Flow native editors.
 // Hosted in a resizable/maximizable OS DialogWindow (`ssisEditor`) with automatic in-page fallback (z-index 800,
 // below ExpressionEditorModal 900 and MenuService 30000).
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import type { SsisExecutableDto, SsisPrecedenceConstraintDto } from '../../../../shared/ssis-studio/graph'
@@ -71,14 +71,28 @@ export default function SsisEditorModal({
   const workbench = useOptionalWorkbench()
   const platform = workbench?.platform ?? 'win32'
   const [returnFocus] = useState(focusToReturn)
+  const targetKey = target.kind === 'executable'
+    ? `exec:${target.executable.id || target.executable.refId}`
+    : target.kind === 'constraint'
+      ? `pc:${target.constraint.id || target.constraint.refId}`
+      : `comp:${target.component.id || target.component.refId}`
+
   const [showPropertyGrid, setShowPropertyGrid] = useState(
     (target.kind === 'executable' || target.kind === 'component') ? !!target.forceGeneric : false
   )
+  const [dirty, setDirty] = useState(false)
+  const [pendingAction, setPendingAction] = useState<'close' | 'toggleView' | null>(null)
   const [dialogEl, setDialogEl] = useState<HTMLDivElement | null>(null)
 
   useEffect(() => {
     setShowPropertyGrid((target.kind === 'executable' || target.kind === 'component') ? !!target.forceGeneric : false)
-  }, [target])
+    setDirty(false)
+    setPendingAction(null)
+  }, [targetKey, target.kind === 'executable' || target.kind === 'component' ? target.forceGeneric : false])
+
+  const markDirty = useCallback((isDirty: boolean) => {
+    setDirty(prev => prev || isDirty)
+  }, [])
 
   useEffect(() => {
     if (!dialogEl) return
@@ -87,11 +101,41 @@ export default function SsisEditorModal({
       ?? dialogEl.querySelector<HTMLElement>('input:not(:disabled), select:not(:disabled), textarea:not(:disabled)')
       ?? dialogEl.querySelector<HTMLElement>('button:not(:disabled)')
     ;(firstInput ?? dialogEl).focus()
-  }, [dialogEl])
+  }, [dialogEl, targetKey, showPropertyGrid])
 
-  const close = () => {
+  const forceClose = () => {
+    setDirty(false)
+    setPendingAction(null)
     onClose()
     returnFocusTo(returnFocus)
+  }
+
+  const requestClose = () => {
+    if (dirty) {
+      setPendingAction('close')
+      return
+    }
+    forceClose()
+  }
+
+  const requestToggleView = () => {
+    if (dirty) {
+      setPendingAction('toggleView')
+      return
+    }
+    setShowPropertyGrid(v => !v)
+  }
+
+  const confirmPendingAction = () => {
+    const action = pendingAction
+    setPendingAction(null)
+    setDirty(false)
+    if (action === 'toggleView') {
+      setShowPropertyGrid(v => !v)
+    } else if (action === 'close') {
+      onClose()
+      returnFocusTo(returnFocus)
+    }
   }
 
   const route = target.kind === 'executable'
@@ -111,8 +155,8 @@ export default function SsisEditorModal({
     kind="ssisEditor"
     title={headingTitle}
     backdropClassName="ssis-editor-backdrop"
-    onBackdropMouseDown={close}
-    onClose={close}
+    onBackdropMouseDown={requestClose}
+    onClose={requestClose}
   >
     <div
       ref={setDialogEl}
@@ -121,12 +165,27 @@ export default function SsisEditorModal({
       aria-modal="true"
       aria-labelledby="ssis-editor-modal-title"
       tabIndex={-1}
+      onInputCapture={event => {
+        const targetEl = event.target as HTMLInputElement | null
+        if (targetEl?.type === 'search' || targetEl?.dataset?.ssisNonDirty === 'true') return
+        setDirty(true)
+      }}
+      onChangeCapture={event => {
+        const targetEl = event.target as HTMLInputElement | null
+        if (targetEl?.type === 'search' || targetEl?.dataset?.ssisNonDirty === 'true') return
+        setDirty(true)
+      }}
       onKeyDown={event => {
         trapFocus(event)
+        if (event.defaultPrevented) return
         if (event.key === 'Escape' || closesDialogWindow(event, platform)) {
           event.preventDefault()
           event.stopPropagation()
-          close()
+          if (pendingAction) {
+            setPendingAction(null)
+          } else {
+            requestClose()
+          }
         }
       }}
     >
@@ -138,101 +197,140 @@ export default function SsisEditorModal({
         badges={<>
           <span className="ssis-pill neutral">{route.subtitle}</span>
           {route.isNativeEditor && !showPropertyGrid && <span className="ssis-pill accent">Native Editor</span>}
+          {dirty && <span className="ssis-pill warn">Unsaved</span>}
         </>}
         actions={canToggleGeneric ? <button
           type="button"
           className="ui-button"
           data-control-variant="secondary"
           title={showPropertyGrid ? 'Return to dedicated Calm Pro editor' : 'Switch to universal Property Grid'}
-          onClick={() => setShowPropertyGrid(v => !v)}
+          onClick={requestToggleView}
         >
           <Icon name={showPropertyGrid ? route.icon : 'list-flat'} />
           <span>{showPropertyGrid ? 'Native View' : 'Properties Grid'}</span>
         </button> : undefined}
         closeLabel="Close Editor"
-        onClose={close}
+        onClose={requestClose}
       />
 
+      {pendingAction && <div className="ssis-ed-banner warn" role="alertdialog" aria-label="Unsaved editor changes">
+        <Icon name="warning" />
+        <span>
+          {pendingAction === 'toggleView'
+            ? 'You have unsaved changes. Switching views will discard them.'
+            : 'You have unsaved changes. Closing this editor will discard them.'}
+        </span>
+        <div className="ssis-ed-spacer" />
+        <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setPendingAction(null)}>
+          Keep Editing
+        </button>
+        <button type="button" className="ui-button primary" onClick={confirmPendingAction}>
+          {pendingAction === 'toggleView' ? 'Discard & Switch' : 'Discard & Close'}
+        </button>
+      </div>}
+
       {target.kind === 'constraint' && <ConstraintEditor
+        key={targetKey}
         constraint={target.constraint}
         fromLabel={target.fromLabel}
         toLabel={target.toLabel}
         projectId={projectId}
         packageId={packageId}
-        onApply={updated => { target.onApply(updated); close() }}
-        onCancel={close}
+        onDirtyChange={markDirty}
+        onApply={updated => { target.onApply(updated); forceClose() }}
+        onCancel={requestClose}
       />}
 
       {target.kind === 'executable' && (showPropertyGrid || route.editor === 'genericPropertyGrid' ? <GenericPropertyGrid
+        key={`${targetKey}:grid`}
         mode="executable"
         executable={target.executable}
         projectId={projectId}
         packageId={packageId}
-        onApply={updated => { target.onApply(updated); close() }}
-        onCancel={close}
-        onOpenWinForms={onOpenWinForms ? () => { close(); onOpenWinForms() } : undefined}
+        onDirtyChange={markDirty}
+        onApply={updated => { target.onApply(updated); forceClose() }}
+        onCancel={requestClose}
+        onOpenWinForms={onOpenWinForms ? () => { forceClose(); onOpenWinForms() } : undefined}
         winFormsDisabledReason={winFormsDisabledReason}
       /> : route.editor === 'executeSql' ? <ExecuteSqlEditor
+        key={targetKey}
         executable={target.executable}
         projectId={projectId}
         packageId={packageId}
         connections={connections}
-        onApply={updated => { target.onApply(updated); close() }}
-        onCancel={close}
+        onDirtyChange={markDirty}
+        onApply={updated => { target.onApply(updated); forceClose() }}
+        onCancel={requestClose}
         onOpenInSqlWorkbench={onOpenInSqlWorkbench}
-        onOpenWinForms={onOpenWinForms ? () => { close(); onOpenWinForms() } : undefined}
+        onOpenWinForms={onOpenWinForms ? () => { forceClose(); onOpenWinForms() } : undefined}
         winFormsDisabledReason={winFormsDisabledReason}
       /> : route.editor === 'forLoop' ? <ForLoopEditor
+        key={targetKey}
         executable={target.executable}
         projectId={projectId}
         packageId={packageId}
-        onApply={updated => { target.onApply(updated); close() }}
-        onCancel={close}
+        onDirtyChange={markDirty}
+        onApply={updated => { target.onApply(updated); forceClose() }}
+        onCancel={requestClose}
       /> : <ForEachLoopEditor
+        key={targetKey}
         executable={target.executable}
         projectId={projectId}
         packageId={packageId}
-        onApply={updated => { target.onApply(updated); close() }}
-        onCancel={close}
+        onDirtyChange={markDirty}
+        onApply={updated => { target.onApply(updated); forceClose() }}
+        onCancel={requestClose}
       />)}
 
       {target.kind === 'component' && (showPropertyGrid || route.editor === 'genericPropertyGrid' ? <GenericPropertyGrid
+        key={`${targetKey}:grid`}
         mode="component"
         component={target.component}
-        onApply={updated => { target.onApply(updated); close() }}
-        onCancel={close}
+        onDirtyChange={markDirty}
+        onApply={updated => { target.onApply(updated); forceClose() }}
+        onCancel={requestClose}
       /> : route.editor === 'derivedColumn' ? <DerivedColumnEditor
+        key={targetKey}
         component={target.component}
         upstreamColumns={target.upstreamColumns}
         projectId={projectId}
         packageId={packageId}
-        onApply={updated => { target.onApply(updated); close() }}
-        onCancel={close}
+        onDirtyChange={markDirty}
+        onApply={updated => { target.onApply(updated); forceClose() }}
+        onCancel={requestClose}
       /> : route.editor === 'lookup' ? <LookupEditor
+        key={targetKey}
         component={target.component}
         upstreamColumns={target.upstreamColumns}
         connections={connections}
-        onApply={updated => { target.onApply(updated); close() }}
-        onCancel={close}
+        onDirtyChange={markDirty}
+        onApply={updated => { target.onApply(updated); forceClose() }}
+        onCancel={requestClose}
       /> : route.editor === 'conditionalSplit' ? <ConditionalSplitEditor
+        key={targetKey}
         component={target.component}
         upstreamColumns={target.upstreamColumns}
         projectId={projectId}
         packageId={packageId}
-        onApply={updated => { target.onApply(updated); close() }}
-        onCancel={close}
+        onDirtyChange={markDirty}
+        onApply={updated => { target.onApply(updated); forceClose() }}
+        onCancel={requestClose}
       /> : (route.editor === 'oleDbSource' || route.editor === 'oleDbDestination') ? <OleDbEditor
+        key={targetKey}
         component={target.component}
         upstreamColumns={target.upstreamColumns}
         connections={connections}
-        onApply={updated => { target.onApply(updated); close() }}
-        onCancel={close}
+        onDirtyChange={markDirty}
+        onApply={updated => { target.onApply(updated); forceClose() }}
+        onCancel={requestClose}
       /> : <FlatFileEditor
+        key={targetKey}
         component={target.component}
         upstreamColumns={target.upstreamColumns}
         connections={connections}
-        onApply={updated => { target.onApply(updated); close() }}
-        onCancel={close}
+        onDirtyChange={markDirty}
+        onApply={updated => { target.onApply(updated); forceClose() }}
+        onCancel={requestClose}
       />)}
     </div>
   </DialogWindow>

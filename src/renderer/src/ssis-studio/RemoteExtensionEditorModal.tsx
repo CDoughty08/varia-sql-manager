@@ -78,6 +78,10 @@ function MonacoExtensionCodePane({
     const container = hostRef.current
     if (!container || !monacoApi?.editor || typeof monacoApi.editor.create !== 'function') return
 
+    const overflow = container.ownerDocument.createElement('div')
+    overflow.className = 'monaco-editor editor-overflow-widgets'
+    container.ownerDocument.body.appendChild(overflow)
+
     const uri = monacoApi.Uri.parse(`varia-ext://property/${encodeURIComponent(property.name)}/${crypto.randomUUID()}`)
     const monacoLang = latestLanguage.current === 'expression' ? 'plaintext' : latestLanguage.current
     const model = monacoApi.editor.createModel(latestValue.current, monacoLang, uri)
@@ -91,6 +95,8 @@ function MonacoExtensionCodePane({
       ...baseOpts,
       model,
       theme: 'varia',
+      overflowWidgetsDomNode: overflow,
+      fixedOverflowWidgets: true,
       fontFamily: editorFontFamily,
       readOnly: property.readOnly,
       automaticLayout: true,
@@ -103,15 +109,42 @@ function MonacoExtensionCodePane({
     })
     editorRef.current = editor
 
+    const unsubscribeOptions = editorOptionsService?.subscribe
+      ? editorOptionsService.subscribe(() => {
+          editor.updateOptions({
+            ...editorOptionsService.monacoOptions(),
+            fontFamily: editorFontFamily,
+            readOnly: property.readOnly,
+            minimap: { enabled: false },
+            scrollBeyondLastLine: false,
+            wordWrap: 'on',
+            lineNumbers: 'on',
+            renderLineHighlight: 'line',
+            contextmenu: false
+          })
+        })
+      : undefined
+
+    const ownerWin = container.ownerDocument.defaultView
+    const ResizeObs = ownerWin?.ResizeObserver ?? globalThis.ResizeObserver
+    let resizeObserver: ResizeObserver | undefined
+    if (typeof ResizeObs === 'function') {
+      resizeObserver = new ResizeObs(() => { editor.layout() })
+      resizeObserver.observe(container)
+    }
+
     const sub = model.onDidChangeContent(() => {
       if (applyingExternal.current) return
       latestOnChange.current(model.getValue())
     })
 
     return () => {
+      unsubscribeOptions?.()
+      resizeObserver?.disconnect()
       sub.dispose()
       editor.dispose()
       model.dispose()
+      overflow.remove()
       editorRef.current = null
       modelRef.current = null
     }
@@ -221,20 +254,60 @@ export default function RemoteExtensionEditorModal({
   const [saving, setSaving] = useState(false)
 
   const dialogRef = useRef<HTMLDivElement>(null)
-  const [saveBtnEl, setSaveBtnEl] = useState<HTMLButtonElement | null>(null)
+  const mountedRef = useRef(true)
+  const dataRef = useRef(data)
+  const [filterInputEl, setFilterInputEl] = useState<HTMLInputElement | null>(null)
 
   useEffect(() => {
-    saveBtnEl?.focus()
-  }, [saveBtnEl])
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  // Focus safe filter input rather than destructive Save & Validate button.
+  useEffect(() => {
+    filterInputEl?.focus()
+  }, [filterInputEl])
+
+  // Resync drafts, tabs, and status whenever `data` changes (retarget or refresh).
+  useEffect(() => {
+    if (dataRef.current === data) return
+    dataRef.current = data
+    const nextDrafts: Record<string, string | number | boolean | undefined> = {}
+    for (const p of data.inspect.properties) nextDrafts[p.name] = p.value
+    setDraftValues(nextDrafts)
+    setDirtyNames(new Set())
+    setLangOverrides({})
+    setDiagnostics([])
+    setStatusMessage('')
+    setStatusTone(null)
+    setFilterText('')
+    setActiveTab(tabs[0] ?? 'Properties')
+    setActiveCodePropName(codeProps[0]?.name ?? '')
+  }, [data, tabs, codeProps])
+
+  const scrubSensitiveDrafts = () => {
+    setDraftValues(prev => {
+      let changed = false
+      const next = { ...prev }
+      for (const p of inspect.properties) {
+        if (p.isSensitive && next[p.name]) {
+          next[p.name] = ''
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }
 
   const close = () => {
+    scrubSensitiveDrafts()
     onClose()
     returnFocusTo(returnFocus)
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     trapFocus(event)
-    if ((event.key === 'Escape' || closesDialogWindow(event, platform)) && !busy && !saving) {
+    if ((event.key === 'Escape' || closesDialogWindow(event, platform)) && !event.defaultPrevented && !busy && !saving) {
       event.preventDefault()
       event.stopPropagation()
       close()
@@ -281,33 +354,47 @@ export default function RemoteExtensionEditorModal({
     setStatusTone(null)
     try {
       const res = await onApply(updates)
+      if (!mountedRef.current) return
       setDiagnostics(res.diagnostics)
       setStatusMessage(res.message)
       setStatusTone(res.ok ? 'ok' : 'error')
       if (res.ok) {
         setDirtyNames(new Set())
+        scrubSensitiveDrafts()
       }
     } catch (err) {
+      if (!mountedRef.current) return
       setStatusMessage(err instanceof Error ? err.message : 'Failed to apply extension property updates.')
       setStatusTone('error')
     } finally {
-      setSaving(false)
+      if (mountedRef.current) setSaving(false)
     }
   }
 
-  const activeCodeProp = codeProps.find(p => p.name === activeCodePropName) ?? codeProps[0]
   const normalizedFilter = filterText.trim().toLowerCase()
-
-  const visibleTabProperties = useMemo(() => {
-    const base = activeTab === 'Query & Script'
-      ? nonCodeProps.filter(p => p.category === 'Query & Script' || p.layoutHint?.tab === 'Query & Script')
-      : nonCodeProps.filter(p => (p.layoutHint?.tab || p.category || 'Properties') === activeTab)
-    if (!normalizedFilter) return base
-    return base.filter(p =>
-      p.name.toLowerCase().includes(normalizedFilter)
+  const matchesFilter = (p: SsisExtensionPropertyDescriptor) => {
+    if (!normalizedFilter) return true
+    return p.name.toLowerCase().includes(normalizedFilter)
       || p.displayName.toLowerCase().includes(normalizedFilter)
       || (p.description?.toLowerCase().includes(normalizedFilter) ?? false)
-    )
+      || (p.category?.toLowerCase().includes(normalizedFilter) ?? false)
+      || (p.layoutHint?.tab?.toLowerCase().includes(normalizedFilter) ?? false)
+  }
+
+  const filteredCodeProps = useMemo(() => {
+    if (!normalizedFilter) return activeTab === 'Query & Script' ? codeProps : []
+    return codeProps.filter(matchesFilter)
+  }, [activeTab, codeProps, normalizedFilter])
+
+  const activeCodeProp = filteredCodeProps.find(p => p.name === activeCodePropName) ?? filteredCodeProps[0]
+
+  const visibleTabProperties = useMemo(() => {
+    if (normalizedFilter) {
+      return nonCodeProps.filter(matchesFilter)
+    }
+    return activeTab === 'Query & Script'
+      ? nonCodeProps.filter(p => p.category === 'Query & Script' || p.layoutHint?.tab === 'Query & Script')
+      : nonCodeProps.filter(p => (p.layoutHint?.tab || p.category || 'Properties') === activeTab)
   }, [activeTab, nonCodeProps, normalizedFilter])
 
   // Group visible properties by category/section.
@@ -365,6 +452,7 @@ export default function RemoteExtensionEditorModal({
         <div className="ssis-ext-banner-search">
           <Icon name="search" />
           <input
+            ref={setFilterInputEl}
             type="search"
             className="ui-field"
             placeholder="Filter properties..."
@@ -410,9 +498,9 @@ export default function RemoteExtensionEditorModal({
             <span>{statusMessage}</span>
           </div>)}
 
-        {activeTab === 'Query & Script' && activeCodeProp && <div className="ssis-ext-code-section">
-          {codeProps.length > 1 && <div className="ssis-ext-code-selector" role="group" aria-label="Code properties">
-            {codeProps.map(cp => <button
+        {activeCodeProp && <div className="ssis-ext-code-section">
+          {filteredCodeProps.length > 1 && <div className="ssis-ext-code-selector" role="group" aria-label="Code properties">
+            {filteredCodeProps.map(cp => <button
               key={cp.name}
               type="button"
               className="chip"
@@ -430,6 +518,14 @@ export default function RemoteExtensionEditorModal({
             onChange={next => setPropValue(activeCodeProp.name, next)}
             onLanguageChange={lang => setLangOverrides(prev => ({ ...prev, [activeCodeProp.name]: lang }))}
           />
+        </div>}
+
+        {normalizedFilter && !activeCodeProp && groupedProps.length === 0 && <div className="ssis-ext-empty-filter" data-testid="ssis-ext-empty-filter" role="status">
+          <Icon name="search" />
+          <span>No properties match &ldquo;{filterText.trim()}&rdquo;.</span>
+          <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setFilterText('')}>
+            Clear filter
+          </button>
         </div>}
 
         {groupedProps.map(([section, props]) => <section key={section} className="ssis-ext-section" role="group" aria-label={section}>
@@ -541,7 +637,6 @@ export default function RemoteExtensionEditorModal({
         status={dirtyNames.size > 0 ? <span className="options-staged">{dirtyNames.size} unsaved {dirtyNames.size === 1 ? 'change' : 'changes'}</span> : undefined}
         trailing={<>
           <button
-            ref={setSaveBtnEl}
             type="button"
             className="ui-button primary"
             disabled={isBusy}

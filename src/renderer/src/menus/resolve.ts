@@ -1,4 +1,4 @@
-import { commandDescriptor, commandProviders, type CommandId } from '../../../shared/commands/catalog'
+import { commandAllowsWorkspace, commandDescriptor, commandProviders, type CommandId } from '../../../shared/commands/catalog'
 import { providerAllows, providersOf } from '../../../shared/providers'
 import type { IconId } from '../../../shared/icons'
 import { contextRecord, type ContextKeys, type TargetKeys } from '../../../shared/commands/context-keys'
@@ -93,7 +93,8 @@ export function resolveMenu(menu: MenuId, options: ResolveOptions): readonly Res
   // `explorerProvider`, and '' hides nothing.
   const forEngine = (entry: MenuEntry) => entry.kind === 'command' ? providerAllows(commandProviders(entry.id), keys.explorerProvider)
     : entry.kind === 'submenu' ? providerAllows(providersOf(submenus[entry.id]), keys.explorerProvider) : true
-  const keep = (entry: MenuEntry) => entry.kind !== 'role' && (entry.kind === 'separator' || ((!entry.when || evaluateWhen(entry.when, keys)) && forEngine(entry)))
+  const forWorkspace = (entry: MenuEntry) => entry.kind === 'command' ? commandAllowsWorkspace(entry.id, keys.activeWorkspace) : true
+  const keep = (entry: MenuEntry) => entry.kind !== 'role' && (entry.kind === 'separator' || ((!entry.when || evaluateWhen(entry.when, keys)) && forEngine(entry) && forWorkspace(entry)))
   const children = (id: SubmenuId) => model(id)
   let separators = 0
 

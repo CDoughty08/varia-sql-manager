@@ -3,7 +3,7 @@ import { DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewRe
 import type { SsisRecentView, SsisScriptNode, SsisWorkspaceSnapshot } from '../../../shared/ssis-studio/contracts'
 import { registerExpressionEditorHook, type SsisExpressionEditorRequest, type SsisExpressionEditorResult } from '../../../shared/ssis-studio/expression-hook'
 import type { ThemeType } from '../../../shared/theme/types'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { isLiveConnection } from '../services/connection-availability'
 import Icon from '../Icon'
 import ConnectionManagerEditor from './ConnectionManagerEditor'
@@ -98,30 +98,27 @@ function formatTargetVersion(version: string): string {
 function SsisExplorerPanel(_props: IDockviewPanelProps) {
   const shell = useContext(SsisShellContext)!
   const { ssisStudio } = useWorkbench()
-  const state = useServiceSnapshot(ssisStudio)
+  const workspace = useServiceSelector(ssisStudio, s => s.workspace)
+  const vault = useServiceSelector(ssisStudio, s => s.vault)
+  const filter = useServiceSelector(ssisStudio, s => s.filter)
+  const selectedNodeKey = useServiceSelector(ssisStudio, s => s.selectedNodeKey)
+  const busy = useServiceSelector(ssisStudio, s => s.busy)
+  const error = useServiceSelector(ssisStudio, s => s.error)
+  const handleFilterChange = useCallback((value: string) => ssisStudio.setFilter(value), [ssisStudio])
+  const handleSelectNode = useCallback((key: string) => ssisStudio.selectNode(key), [ssisStudio])
+  const handleDismissError = useCallback(() => ssisStudio.clearError(), [ssisStudio])
+  const handleCheckBlueprintUpdates = useCallback((f?: Parameters<typeof ssisStudio.openBlueprintUpdateModal>[0]) => ssisStudio.openBlueprintUpdateModal(f), [ssisStudio])
   return <SolutionExplorer
     platform={shell.platform}
-    workspace={state.workspace}
+    workspace={workspace}
     recent={shell.recent}
-    vault={state.vault}
-    filter={state.filter}
-    selectedNodeKey={state.selectedNodeKey}
-    busy={state.busy}
-    error={state.error}
-    onFilterChange={value => ssisStudio.setFilter(value)}
-    onSelectNode={key => {
-      ssisStudio.selectNode(key)
-      if (key.startsWith('script:') && key === state.selectedNodeKey) {
-        const rest = key.slice('script:'.length)
-        const sep = rest.indexOf(':')
-        if (sep > 0) {
-          const projectId = rest.slice(0, sep)
-          const scriptId = rest.slice(sep + 1)
-          const script = state.workspace.projects.find(p => p.id === projectId)?.externalScripts.find(s => s.id === scriptId)
-          if (script) shell.openScript(projectId, script)
-        }
-      }
-    }}
+    vault={vault}
+    filter={filter}
+    selectedNodeKey={selectedNodeKey}
+    busy={busy}
+    error={error}
+    onFilterChange={handleFilterChange}
+    onSelectNode={handleSelectNode}
     onOpenSolution={shell.openSolution}
     onNewProject={shell.newProject}
     onImportSsisdb={shell.importSsisdb}
@@ -132,20 +129,21 @@ function SsisExplorerPanel(_props: IDockviewPanelProps) {
     onUnlockProject={shell.openUnlockModal}
     onTrustWorkspace={shell.trustWorkspace}
     onManageVault={shell.manageVault}
-    onDismissError={() => ssisStudio.clearError()}
+    onDismissError={handleDismissError}
     onOpenPackage={shell.openPackage}
     onOpenScript={shell.openScript}
     onDeploy={shell.openDeployModal}
     onCompareGitDiff={shell.openSemanticDiff}
-    onCheckBlueprintUpdates={filter => ssisStudio.openBlueprintUpdateModal(filter)}
+    onCheckBlueprintUpdates={handleCheckBlueprintUpdates}
   />
 }
 
 function SsisWorkspaceOverview() {
   const shell = useContext(SsisShellContext)!
   const { ssisStudio } = useWorkbench()
-  const state = useServiceSnapshot(ssisStudio)
-  const { workspace } = state
+  const workspace = useServiceSelector(ssisStudio, s => s.workspace)
+  const busy = useServiceSelector(ssisStudio, s => s.busy)
+  const state = { workspace, busy }
   const lockedCount = workspace.projects.filter(p => p.state === 'locked').length
   const loadedCount = workspace.projects.filter(p => p.state === 'loaded').length
   const vaultedCount = workspace.projects.filter(p => p.vaultUnlocked).length
@@ -351,13 +349,34 @@ function SsisWorkspaceOverview() {
 function SsisCenterSurface() {
   const shell = useContext(SsisShellContext)!
   const { ssisStudio } = useWorkbench()
-  const state = useServiceSnapshot(ssisStudio)
-  const { workspace } = state
+  const workspace = useServiceSelector(ssisStudio, s => s.workspace)
+  const activeTab = useServiceSelector(ssisStudio, s => s.activeTab)
+  const selectedNodeKey = useServiceSelector(ssisStudio, s => s.selectedNodeKey)
+  const connectionsByProject = useServiceSelector(ssisStudio, s => s.connectionsByProject)
+  const connectionsLoading = useServiceSelector(ssisStudio, s => s.connectionsLoading)
+  const testResults = useServiceSelector(ssisStudio, s => s.testResults)
+  const testingConnectionIds = useServiceSelector(ssisStudio, s => s.testingConnectionIds)
+  const extensions = useServiceSelector(ssisStudio, s => s.extensions)
+  const extensionsTargetKey = useServiceSelector(ssisStudio, s => s.extensionsTargetKey)
+  const error = useServiceSelector(ssisStudio, s => s.error)
+  const state = {
+    workspace,
+    activeTab,
+    selectedNodeKey,
+    connectionsByProject,
+    connectionsLoading,
+    testResults,
+    testingConnectionIds,
+    extensions,
+    extensionsTargetKey,
+    error
+  }
   const activeProjId = ssisStudio.activeProjectId()
   const activeProject = workspace.projects.find(p => p.id === activeProjId)
     ?? workspace.projects.find(p => p.state === 'loaded')
     ?? workspace.projects[0]
   const isStandalone = workspace.kind === 'standalone'
+  const showActiveProjectLabel = !isStandalone && workspace.projects.length > 1 ? activeProject?.name : undefined
   const connectionProjectId = isStandalone
     ? (workspace.standalonePackage?.id ?? workspace.solutionId ?? '')
     : (activeProject?.id ?? '')
@@ -466,7 +485,7 @@ function SsisCenterSurface() {
             scope: conn.scope,
             ...(conn.packageId ? { packageId: conn.packageId } : {}),
             connectionManagerId: conn.id
-          })
+          }).catch(() => {})
         }}
         onTestAll={visible => { void ssisStudio.testAllConnections(connectionProjectId || undefined, visible) }}
         onOpenExpression={(conn, prop, expr) => { void ssisStudio.editConnectionExpression(conn, prop, expr) }}
@@ -482,6 +501,7 @@ function SsisCenterSurface() {
     </div>
 
     <ConnectionManagersTray
+      projectName={showActiveProjectLabel}
       connections={connections}
       extensions={state.extensions}
       testResults={state.testResults}
@@ -505,7 +525,7 @@ function SsisCenterSurface() {
           scope: conn.scope,
           ...(conn.packageId ? { packageId: conn.packageId } : {}),
           connectionManagerId: conn.id
-        })
+        }).catch(() => {})
       }}
       onTestAll={() => { void ssisStudio.testAllConnections(connectionProjectId || undefined) }}
       onOpenExpression={(conn, prop, expr) => { void ssisStudio.editConnectionExpression(conn, prop, expr) }}
@@ -544,32 +564,39 @@ function SsisStartPanel(_props: IDockviewPanelProps) {
 function SsisProjectParamsPanel(props: IDockviewPanelProps<{ readonly projectId: string; readonly projectName: string }>) {
   const shell = useContext(SsisShellContext)!
   const { ssisStudio } = useWorkbench()
-  const state = useServiceSnapshot(ssisStudio)
+  const projectId = props.params.projectId
+  const projectName = props.params.projectName
+  const livePreviewFromPin = useServiceSelector(ssisStudio, s => s.envPreviewByProject[projectId])
+  const liveMatrix = useServiceSelector(ssisStudio, s => s.envMatrixByProject[projectId])
+  const previewColumnId = useServiceSelector(ssisStudio, s => s.envPreviewColumnByProject[projectId])
   const dirtyDisposerRef = useRef<{ dispose(): void } | null>(null)
   const revisionRef = useRef(0)
 
   const handleDirtyChange = useCallback((dirty: boolean, save: () => Promise<boolean>, revision?: number) => {
     dirtyDisposerRef.current?.dispose()
     dirtyDisposerRef.current = null
-    const docId = `ssis-params:${props.params.projectId}`
+    const docId = `ssis-params:${projectId}`
     if (dirty) {
       revisionRef.current = Math.max(revisionRef.current + 1, revision ?? 1)
       dirtyDisposerRef.current = ssisStudio.registerDirtyDocument({
         id: docId,
-        name: `${props.params.projectName} — Project.params`,
-        projectId: props.params.projectId,
+        name: `${projectName} — Project.params`,
+        projectId,
         revision: revisionRef.current
       }, save)
     } else {
       ssisStudio.markDocumentClean(docId)
     }
-  }, [props.params.projectId, props.params.projectName, ssisStudio])
+  }, [projectId, projectName, ssisStudio])
 
   useEffect(() => () => { dirtyDisposerRef.current?.dispose() }, [])
 
-  const livePreviewFromPin = state.envPreviewByProject[props.params.projectId]
-  const liveMatrix = state.envMatrixByProject[props.params.projectId]
-  const previewColumnId = state.envPreviewColumnByProject[props.params.projectId]
+  const loadParams = useCallback((id: string) => ssisStudio.getProjectParams(id), [ssisStudio])
+  const saveParams = useCallback((input: Parameters<typeof ssisStudio.saveProjectParams>[0]) => ssisStudio.saveProjectParams(input), [ssisStudio])
+  const setSecret = useCallback((input: Parameters<typeof ssisStudio.setSecret>[0]) => ssisStudio.setSecret(input), [ssisStudio])
+  const confirmDirtyReload = useCallback(() => ssisStudio.confirmDirtyDocument(`ssis-params:${projectId}`), [projectId, ssisStudio])
+  const handleOpenEnvMatrix = useCallback(() => shell.openEnvMatrix(projectId), [projectId, shell])
+
   const livePreview = useMemo(() => {
     if (livePreviewFromPin) {
       return {
@@ -598,26 +625,54 @@ function SsisProjectParamsPanel(props: IDockviewPanelProps<{ readonly projectId:
   }, [liveMatrix, livePreviewFromPin, previewColumnId])
 
   return <ProjectParamsTab
-    projectId={props.params.projectId}
-    projectName={props.params.projectName}
-    loadParams={id => ssisStudio.getProjectParams(id)}
-    saveParams={input => ssisStudio.saveProjectParams(input)}
-    setSecret={input => ssisStudio.setSecret(input)}
+    projectId={projectId}
+    projectName={projectName}
+    loadParams={loadParams}
+    saveParams={saveParams}
+    setSecret={setSecret}
     onDirtyChange={handleDirtyChange}
+    onConfirmDirtyReload={confirmDirtyReload}
     ssisdbEnvName={livePreview?.envName}
     ssisdbOverrides={livePreview?.overrides}
     ssisdbOverrideStatuses={livePreview?.statuses}
-    onOpenEnvMatrix={() => shell.openEnvMatrix(props.params.projectId)}
+    onOpenEnvMatrix={handleOpenEnvMatrix}
   />
+}
+
+function SsisProjectParamsTab({ api, params }: IDockviewPanelHeaderProps<{ readonly projectId: string; readonly projectName: string }>) {
+  const { ssisStudio } = useWorkbench()
+  const docId = `ssis-params:${params.projectId}`
+  const dirty = useServiceSelector(ssisStudio, s => s.dirtyDocuments.some(doc => doc.id === docId))
+  const title = api.title ?? `Project.params — ${params.projectName}`
+  return <div className="ssis-pkg-tab">
+    <span className="ssis-pkg-tab-title">{title}</span>
+    {dirty && <span className="ssis-tab-dirty-dot" title="Unsaved Project.params changes" aria-label="Unsaved changes" />}
+    <button
+      type="button"
+      className="ssis-pkg-tab-close"
+      aria-label={`Close ${title}`}
+      title={`Close ${title}`}
+      onPointerDown={event => event.stopPropagation()}
+      onClick={event => {
+        event.stopPropagation()
+        void ssisStudio.confirmDirtyDocument(docId).then(ok => {
+          if (ok) api.close()
+        })
+      }}
+    >
+      <Icon name="close" />
+    </button>
+  </div>
 }
 
 function SsisEnvMatrixPanel(props: IDockviewPanelProps<{ readonly projectId: string; readonly projectName: string }>) {
   const shell = useContext(SsisShellContext)!
   const { connections, documents, longRuns, ssisStudio, workspace: workbenchWorkspace } = useWorkbench()
   const liveConnections = useServiceSnapshot(connections)
-  const state = useServiceSnapshot(ssisStudio)
-  const project = state.workspace.projects.find(p => p.id === props.params.projectId)
-  const projectTrusted = project?.trusted ?? state.workspace.trusted
+  const projectId = props.params.projectId
+  const projectTrusted = useServiceSelector(ssisStudio, s => s.workspace.projects.find(p => p.id === projectId)?.trusted ?? s.workspace.trusted)
+  const cachedMatrix = useServiceSelector(ssisStudio, s => s.envMatrixByProject[projectId])
+  const activePreviewColumnKey = useServiceSelector(ssisStudio, s => s.envPreviewColumnByProject[projectId])
 
   const handleLoadMatrix = useCallback(
     (input: Parameters<typeof ssisStudio.loadEnvMatrix>[0]) => ssisStudio.loadEnvMatrix(input),
@@ -639,12 +694,12 @@ function SsisEnvMatrixPanel(props: IDockviewPanelProps<{ readonly projectId: str
     [documents, workbenchWorkspace]
   )
   const handleTrustWorkspace = useCallback(
-    (projectId: string) => shell.trustWorkspace(projectId),
+    (id: string) => shell.trustWorkspace(id),
     [shell]
   )
   const handlePinEnvPreview = useCallback(
-    (projectId: string, preview: Parameters<typeof ssisStudio.setProjectEnvPreview>[1]) =>
-      ssisStudio.setProjectEnvPreview(projectId, preview),
+    (id: string, preview: Parameters<typeof ssisStudio.setProjectEnvPreview>[1]) =>
+      ssisStudio.setProjectEnvPreview(id, preview),
     [ssisStudio]
   )
   const handleBeginLongRun = useCallback(
@@ -659,12 +714,12 @@ function SsisEnvMatrixPanel(props: IDockviewPanelProps<{ readonly projectId: str
   )
 
   return <EnvMatrixTab
-    projectId={props.params.projectId}
+    projectId={projectId}
     projectName={props.params.projectName}
     trusted={projectTrusted}
     connections={liveConnections}
-    cachedMatrix={state.envMatrixByProject[props.params.projectId]}
-    activePreviewColumnKey={state.envPreviewColumnByProject[props.params.projectId]}
+    cachedMatrix={cachedMatrix}
+    activePreviewColumnKey={activePreviewColumnKey}
     onLoadMatrix={handleLoadMatrix}
     onGenerateSyncScript={handleGenerateSyncScript}
     onApplySync={handleApplySync}
@@ -677,56 +732,111 @@ function SsisEnvMatrixPanel(props: IDockviewPanelProps<{ readonly projectId: str
 
 function SsisVariablesPanel(props: IDockviewPanelProps<{ readonly projectId?: string; readonly packageId: string; readonly packageName: string }>) {
   const { ssisStudio } = useWorkbench()
+  const { projectId, packageId, packageName } = props.params
   const dirtyDisposerRef = useRef<{ dispose(): void } | null>(null)
   const revisionRef = useRef(0)
 
   const handleDirtyChange = useCallback((dirty: boolean, save: () => Promise<boolean>, revision?: number) => {
     dirtyDisposerRef.current?.dispose()
     dirtyDisposerRef.current = null
-    const docId = `ssis-vars:${props.params.packageId}`
+    const docId = `ssis-vars:${packageId}`
     if (dirty) {
       revisionRef.current = Math.max(revisionRef.current + 1, revision ?? 1)
       dirtyDisposerRef.current = ssisStudio.registerDirtyDocument({
         id: docId,
-        name: `${props.params.packageName} — Variables`,
-        ...(props.params.projectId ? { projectId: props.params.projectId } : {}),
+        name: `${packageName} — Variables`,
+        ...(projectId ? { projectId } : {}),
         revision: revisionRef.current
       }, save)
     } else {
       ssisStudio.markDocumentClean(docId)
     }
-  }, [props.params.packageId, props.params.packageName, props.params.projectId, ssisStudio])
+  }, [packageId, packageName, projectId, ssisStudio])
 
   useEffect(() => () => { dirtyDisposerRef.current?.dispose() }, [])
 
+  const loadVariables = useCallback((projId: string | undefined, pkgId: string) => ssisStudio.getPackageVariables(projId, pkgId), [ssisStudio])
+  const saveVariables = useCallback((input: Parameters<typeof ssisStudio.savePackageVariables>[0]) => ssisStudio.savePackageVariables(input), [ssisStudio])
+  const evaluateExpression = useCallback((input: Parameters<typeof ssisStudio.evaluateExpression>[0]) => ssisStudio.evaluateExpression(input), [ssisStudio])
+  const confirmDirtyReload = useCallback(() => ssisStudio.confirmDirtyDocument(`ssis-vars:${packageId}`), [packageId, ssisStudio])
+  const handleClose = useCallback(() => {
+    void ssisStudio.confirmDirtyDocument(`ssis-vars:${packageId}`).then(ok => {
+      if (ok) props.api.close()
+    })
+  }, [packageId, props.api, ssisStudio])
+
   return <VariablesDock
-    projectId={props.params.projectId}
-    packageId={props.params.packageId}
-    packageName={props.params.packageName}
-    loadVariables={(projId, pkgId) => ssisStudio.getPackageVariables(projId, pkgId)}
-    saveVariables={input => ssisStudio.savePackageVariables(input)}
-    evaluateExpression={input => ssisStudio.evaluateExpression(input)}
+    projectId={projectId}
+    packageId={packageId}
+    packageName={packageName}
+    loadVariables={loadVariables}
+    saveVariables={saveVariables}
+    evaluateExpression={evaluateExpression}
     onDirtyChange={handleDirtyChange}
+    onConfirmDirtyReload={confirmDirtyReload}
+    onClose={handleClose}
   />
+}
+
+function SsisVariablesTab({ api, params }: IDockviewPanelHeaderProps<{ readonly packageId: string; readonly packageName: string }>) {
+  const { ssisStudio } = useWorkbench()
+  const docId = `ssis-vars:${params.packageId}`
+  const dirty = useServiceSelector(ssisStudio, s => s.dirtyDocuments.some(doc => doc.id === docId))
+  const title = api.title ?? `Variables — ${params.packageName}`
+  return <div className="ssis-pkg-tab">
+    <span className="ssis-pkg-tab-title">{title}</span>
+    {dirty && <span className="ssis-tab-dirty-dot" title="Unsaved variable changes" aria-label="Unsaved changes" />}
+    <button
+      type="button"
+      className="ssis-pkg-tab-close"
+      aria-label={`Close ${title}`}
+      title={`Close ${title}`}
+      onPointerDown={event => event.stopPropagation()}
+      onClick={event => {
+        event.stopPropagation()
+        void ssisStudio.confirmDirtyDocument(docId).then(ok => {
+          if (ok) api.close()
+        })
+      }}
+    >
+      <Icon name="close" />
+    </button>
+  </div>
 }
 
 function SsisSearchPanel(_props: IDockviewPanelProps) {
   const { ssisStudio } = useWorkbench()
-  const state = useServiceSnapshot(ssisStudio)
+  const searchMode = useServiceSelector(ssisStudio, s => s.searchMode)
+  const searchQuery = useServiceSelector(ssisStudio, s => s.searchQuery)
+  const searchCategories = useServiceSelector(ssisStudio, s => s.searchCategories)
+  const searchProjectId = useServiceSelector(ssisStudio, s => s.searchProjectId)
+  const projects = useServiceSelector(ssisStudio, s => s.workspace.projects)
+  const searchCaseSensitive = useServiceSelector(ssisStudio, s => s.searchCaseSensitive)
+  const searchWholeWord = useServiceSelector(ssisStudio, s => s.searchWholeWord)
+  const searchUseRegex = useServiceSelector(ssisStudio, s => s.searchUseRegex)
+  const searchSymbolKind = useServiceSelector(ssisStudio, s => s.searchSymbolKind)
+  const searchLoading = useServiceSelector(ssisStudio, s => s.searchLoading)
+  const searchError = useServiceSelector(ssisStudio, s => s.searchError)
+  const searchResult = useServiceSelector(ssisStudio, s => s.searchResult)
+  const searchExecutedQuery = useServiceSelector(ssisStudio, s => s.searchExecutedQuery)
+  const searchExecutedMode = useServiceSelector(ssisStudio, s => s.searchExecutedMode)
+  const searchFocusToken = useServiceSelector(ssisStudio, s => s.searchFocusToken)
   return <SsisSearchDock
-    mode={state.searchMode}
-    query={state.searchQuery}
-    categories={state.searchCategories}
-    projectId={state.searchProjectId}
-    projects={state.workspace.projects}
-    caseSensitive={state.searchCaseSensitive}
-    wholeWord={state.searchWholeWord}
-    useRegex={state.searchUseRegex}
-    symbolKind={state.searchSymbolKind}
-    loading={state.searchLoading}
-    error={state.searchError}
-    result={state.searchResult}
-    focusToken={state.searchFocusToken}
+    mode={searchMode}
+    query={searchQuery}
+    categories={searchCategories}
+    projectId={searchProjectId}
+    projects={projects}
+    caseSensitive={searchCaseSensitive}
+    wholeWord={searchWholeWord}
+    useRegex={searchUseRegex}
+    symbolKind={searchSymbolKind}
+    loading={searchLoading}
+    error={searchError}
+    result={searchResult}
+    executedQuery={searchExecutedQuery}
+    executedMode={searchExecutedMode}
+    focusToken={searchFocusToken}
     onOptionsChange={patch => ssisStudio.setSearchOptions(patch)}
     onRunSearch={options => { void ssisStudio.runSolutionSearch(options) }}
     onNavigate={match => ssisStudio.navigateToSearchTarget(match.target, match)}
@@ -747,8 +857,8 @@ function SsisPackagePanel({ params }: IDockviewPanelProps<{ readonly packageId: 
 
 function SsisPackageTab({ api, params }: IDockviewPanelHeaderProps<{ readonly packageId: string; readonly packageName: string }>) {
   const { ssisStudio } = useWorkbench()
-  const state = useServiceSnapshot(ssisStudio)
-  const dirty = state.dirtyDocuments.some(doc => doc.id === `pkg:${params.packageId}`)
+  const pkgPrefix = `df:${params.packageId}:`
+  const dirty = useServiceSelector(ssisStudio, s => s.dirtyDocuments.some(doc => doc.id === `pkg:${params.packageId}` || doc.id.startsWith(pkgPrefix)))
   return <div className="ssis-pkg-tab">
     <span className="ssis-pkg-tab-title">{api.title ?? params.packageName}</span>
     {dirty && <span className="ssis-tab-dirty-dot" title="Unsaved logical .dtsx changes" aria-label="Unsaved changes" />}
@@ -771,14 +881,16 @@ function SsisPackageTab({ api, params }: IDockviewPanelHeaderProps<{ readonly pa
 function SsisScriptPanel(_props: IDockviewPanelProps) {
   const shell = useContext(SsisShellContext)!
   const { ssisStudio } = useWorkbench()
-  const state = useServiceSnapshot(ssisStudio)
-  if (!state.activeScriptSession) return null
+  const activeScriptSession = useServiceSelector(ssisStudio, s => s.activeScriptSession)
+  const activeScriptDiagnostics = useServiceSelector(ssisStudio, s => s.activeScriptDiagnostics)
+  const activeScriptBuildOutcome = useServiceSelector(ssisStudio, s => s.activeScriptBuildOutcome)
+  if (!activeScriptSession) return null
   return <ScriptEditorTab
-    key={state.activeScriptSession.sessionId}
-    session={state.activeScriptSession}
-    initialDiagnostics={state.activeScriptDiagnostics}
-    initialBuildOutcome={state.activeScriptBuildOutcome}
-    onTrustWorkspace={() => shell.trustWorkspace(state.activeScriptSession!.projectId)}
+    key={activeScriptSession.sessionId}
+    session={activeScriptSession}
+    initialDiagnostics={activeScriptDiagnostics}
+    initialBuildOutcome={activeScriptBuildOutcome}
+    onTrustWorkspace={() => shell.trustWorkspace(activeScriptSession.projectId)}
     onClose={shell.closeScript}
   />
 }
@@ -786,10 +898,9 @@ function SsisScriptPanel(_props: IDockviewPanelProps) {
 function SsisScriptTab({ api }: IDockviewPanelHeaderProps) {
   const shell = useContext(SsisShellContext)!
   const { ssisStudio } = useWorkbench()
-  const state = useServiceSnapshot(ssisStudio)
-  const session = state.activeScriptSession
+  const session = useServiceSelector(ssisStudio, s => s.activeScriptSession)
   const prefix = session ? `ssis-script:${session.sessionId}:` : ''
-  const dirty = !!prefix && state.dirtyDocuments.some(doc => doc.id.startsWith(prefix))
+  const dirty = useServiceSelector(ssisStudio, s => !!prefix && s.dirtyDocuments.some(doc => doc.id.startsWith(prefix)))
   const title = api.title ?? session?.scriptName ?? 'Script'
   return <div className="ssis-pkg-tab">
     <span className="ssis-pkg-tab-title">{title}</span>
@@ -813,11 +924,13 @@ function SsisScriptTab({ api }: IDockviewPanelHeaderProps) {
 function SsisSemanticDiffPanel(_props: IDockviewPanelProps) {
   const shell = useContext(SsisShellContext)!
   const { ssisStudio } = useWorkbench()
-  const state = useServiceSnapshot(ssisStudio)
+  const workspace = useServiceSelector(ssisStudio, s => s.workspace)
+  const semanticDiffSeq = useServiceSelector(ssisStudio, s => s.semanticDiffSeq)
+  const semanticDiffTarget = useServiceSelector(ssisStudio, s => s.semanticDiffTarget)
   return <SemanticDiffView
-    key={state.semanticDiffSeq}
-    workspace={state.workspace}
-    initialTarget={state.semanticDiffTarget ?? undefined}
+    key={semanticDiffSeq}
+    workspace={workspace}
+    initialTarget={semanticDiffTarget ?? undefined}
     onGetContext={input => ssisStudio.getDiffContext(input)}
     onListBranchFiles={input => ssisStudio.listBranchDiffFiles(input)}
     onLoadPr={input => ssisStudio.loadPrDiff(input)}
@@ -842,17 +955,255 @@ const components = {
 
 const tabComponents = {
   ssisPackageTab: SsisPackageTab,
-  ssisScriptTab: SsisScriptTab
+  ssisScriptTab: SsisScriptTab,
+  ssisProjectParamsTab: SsisProjectParamsTab,
+  ssisVariablesTab: SsisVariablesTab
 }
 
 function syncSinglePanelHeaders(api: DockviewApi): void {
   for (const group of api.groups) {
-    const hide = group.panels.length <= 1
+    // Keep bottom tool dock headers (Variables / Search) visible so dirty dots and close buttons remain accessible (P1-08).
+    const isBottomToolGroup = group.panels.some(p => p.id === 'ssis-variables-dock' || p.id === 'ssis-search-dock')
+    const hide = group.panels.length <= 1 && !isBottomToolGroup
     if (group.header.hidden !== hide) {
       group.header.hidden = hide
       group.relayout()
     }
   }
+}
+
+function SsisStudioModals({ liveConnections }: { readonly liveConnections: ReturnType<typeof useWorkbench>['connections'] extends { getSnapshot(): infer R } ? R : never }) {
+  const { ssisStudio, workspace: workbenchWorkspace, operations, longRuns } = useWorkbench()
+  const workspace = useServiceSelector(ssisStudio, s => s.workspace)
+  const busy = useServiceSelector(ssisStudio, s => s.busy)
+  const unlockModalProjectId = useServiceSelector(ssisStudio, s => s.unlockModalProjectId)
+  const vaultModalOpen = useServiceSelector(ssisStudio, s => s.vaultModalOpen)
+  const vault = useServiceSelector(ssisStudio, s => s.vault)
+  const newProjectModalOpen = useServiceSelector(ssisStudio, s => s.newProjectModalOpen)
+  const newProjectMode = useServiceSelector(ssisStudio, s => s.newProjectMode)
+  const connectionEditor = useServiceSelector(ssisStudio, s => s.connectionEditor)
+  const winFormsSession = useServiceSelector(ssisStudio, s => s.winFormsSession)
+  const deployModalOpen = useServiceSelector(ssisStudio, s => s.deployModalOpen)
+  const deployModalProjectId = useServiceSelector(ssisStudio, s => s.deployModalProjectId)
+  const importModalOpen = useServiceSelector(ssisStudio, s => s.importModalOpen)
+  const blueprintUpdateModalOpen = useServiceSelector(ssisStudio, s => s.blueprintUpdateModalOpen)
+  const blueprintUpdateFilter = useServiceSelector(ssisStudio, s => s.blueprintUpdateFilter)
+  const connectionsByProject = useServiceSelector(ssisStudio, s => s.connectionsByProject)
+  const remoteHostsModalOpen = useServiceSelector(ssisStudio, s => s.remoteHostsModalOpen)
+  const remoteHosts = useServiceSelector(ssisStudio, s => s.remoteHosts)
+  const pluginsModalOpen = useServiceSelector(ssisStudio, s => s.pluginsModalOpen)
+  const plugins = useServiceSelector(ssisStudio, s => s.plugins)
+  const remoteExtensionEditor = useServiceSelector(ssisStudio, s => s.remoteExtensionEditor)
+  const remoteWinFormsSession = useServiceSelector(ssisStudio, s => s.remoteWinFormsSession)
+  const [exprModalState, setExprModalState] = useState<{
+    readonly request: SsisExpressionEditorRequest
+    readonly resolve: (result: SsisExpressionEditorResult) => void
+  } | null>(null)
+  const exprModalStateRef = useRef(exprModalState)
+  exprModalStateRef.current = exprModalState
+
+  // Wire PR 2A's pluggable Expression Editor hook seam so VariablesDock, PR 2C, and PR 3C-1 open our modal cleanly.
+  useEffect(() => {
+    const disposeHook = registerExpressionEditorHook(request => new Promise<SsisExpressionEditorResult>(resolve => {
+      setExprModalState(prev => {
+        prev?.resolve({ accepted: false, expression: prev.request.initialExpression })
+        return { request, resolve }
+      })
+    }))
+    return () => {
+      disposeHook()
+      const pending = exprModalStateRef.current
+      if (pending) {
+        exprModalStateRef.current = null
+        pending.resolve({ accepted: false, expression: pending.request.initialExpression })
+      }
+    }
+  }, [])
+
+  const unlockProject = unlockModalProjectId
+    ? workspace.projects.find(project => project.id === unlockModalProjectId)
+    : undefined
+  const otherLockedCount = unlockProject
+    ? workspace.projects.filter(project => project.id !== unlockProject.id && project.state === 'locked').length
+    : 0
+
+  return <>
+    {unlockProject && <UnlockModal
+      key={unlockProject.id}
+      project={unlockProject}
+      otherLockedCount={otherLockedCount}
+      vaultAvailable={workspace.vaultAvailable}
+      vaultReason={workspace.vaultReason}
+      onUnlock={async (password, rememberInVault, tryOtherLocked) => {
+        await ssisStudio.unlockProject({
+          projectId: unlockProject.id,
+          password,
+          rememberInVault,
+          tryOtherLocked
+        })
+      }}
+      onUnloadInstead={() => ssisStudio.unloadProject(unlockProject.id)}
+      onClose={() => ssisStudio.closeUnlockModal()}
+    />}
+    {vaultModalOpen && <VaultModal
+      vault={vault}
+      busy={busy}
+      onForget={entryId => ssisStudio.forgetProjectPassword(entryId)}
+      onForgetAll={() => ssisStudio.clearVault()}
+      onClose={() => ssisStudio.closeVaultModal()}
+    />}
+    {newProjectModalOpen && <NewProjectModal
+      initialMode={newProjectMode}
+      canAddToSolution={workspace.kind === 'solution'}
+      openSolutionName={workspace.kind === 'solution' ? workspace.name : undefined}
+      vaultAvailable={workspace.vaultAvailable}
+      onPickFolder={() => ssisStudio.pickProjectFolder()}
+      onCreate={async input => { await ssisStudio.createProject(input) }}
+      onClose={() => ssisStudio.closeNewProjectModal()}
+    />}
+    {connectionEditor && (() => {
+      const editor = connectionEditor
+      const isStandalone = workspace.kind === 'standalone'
+      const editorProject = workspace.projects.find(p => p.id === editor.projectId) ?? {
+        id: editor.projectId,
+        name: workspace.name,
+        projectKey: editor.projectId,
+        relativePath: workspace.standalonePackage?.relativePath ?? '',
+        isExternal: false,
+        trusted: workspace.trusted,
+        state: 'loaded' as const,
+        vaultUnlocked: false,
+        startup: true,
+        deploymentModel: 'Package' as const,
+        targetServerVersion: 'SQLServer2022' as const,
+        protectionLevel: workspace.standalonePackage?.protectionLevel ?? 'DontSaveSensitive',
+        requiresPassword: false,
+        hasProjectParams: false,
+        projectParamCount: 0,
+        sensitiveParamCount: 0,
+        packages: workspace.standalonePackage ? [workspace.standalonePackage] : [],
+        connectionManagers: [],
+        externalScripts: [],
+        variaLayouts: []
+      }
+      const editorKey = `${editor.mode}:${editor.projectId}:${editor.connection?.id ?? 'new'}:${editor.initialScope ?? ''}`
+      return <ConnectionManagerEditor
+        key={editorKey}
+        mode={editor.mode}
+        project={editorProject}
+        isStandalone={isStandalone}
+        standalonePackage={workspace.standalonePackage}
+        initialScope={editor.initialScope}
+        initialConnection={editor.connection}
+        trusted={isStandalone ? workspace.trusted : editorProject.trusted}
+        onSave={(input, pendingPassword) => ssisStudio.saveConnection(input, pendingPassword).then(() => {})}
+        onTest={(input, pendingPassword) => ssisStudio.testConnection(input, pendingPassword)}
+        onDiscardDraftSecret={(projectId, ownerId) => { void ssisStudio.discardDraftConnectionSecret(projectId, ownerId) }}
+        onTrustWorkspace={projectId => ssisStudio.trustWorkspace(projectId)}
+        onClose={() => ssisStudio.closeConnectionEditor()}
+      />
+    })()}
+    {exprModalState && <ExpressionEditorModal
+      request={exprModalState.request}
+      evaluate={input => ssisStudio.evaluateExpression(input)}
+      onApply={nextExpression => {
+        const current = exprModalState
+        setExprModalState(null)
+        current.resolve({ accepted: true, expression: nextExpression })
+      }}
+      onCancel={() => {
+        const current = exprModalState
+        setExprModalState(null)
+        current.resolve({ accepted: false, expression: current.request.initialExpression })
+      }}
+    />}
+    {winFormsSession && <WinFormsOverlay
+      session={winFormsSession}
+      onBringToFront={() => ssisStudio.bringWinFormsToFront()}
+      onForceClose={() => ssisStudio.forceCloseWinFormsHost()}
+    />}
+    {deployModalOpen && <DeployModal
+      projects={workspace.projects}
+      initialProjectId={deployModalProjectId ?? undefined}
+      connections={liveConnections}
+      onTrustWorkspace={projectId => ssisStudio.trustWorkspace(projectId)}
+      onBuild={input => ssisStudio.buildIspac(input)}
+      onListCatalog={input => ssisStudio.listCatalog(input)}
+      onDiff={input => ssisStudio.diffDeploy(input)}
+      onDeploy={input => ssisStudio.deployProject(input)}
+      onCancelRequest={reqId => ssisStudio.cancelRequest(reqId)}
+      onBeginLongRun={(connectionId, server, onRefused) => longRuns.begin({
+        kind: 'ssis.deploy',
+        connectionId,
+        server,
+        scope: 'server',
+        refused: onRefused
+      })}
+      onWatchOperations={connectionId => {
+        workbenchWorkspace.switchTo('sql')
+        try { operations.open(connectionId, 'operations') } catch { /* connection closed */ }
+      }}
+      onClose={() => ssisStudio.closeDeployModal()}
+    />}
+    {importModalOpen && <ImportSsisdbModal
+      connections={liveConnections}
+      onListCatalog={input => ssisStudio.listCatalog(input)}
+      onPickIspacFile={() => ssisStudio.pickIspacFile()}
+      onPickFolder={() => ssisStudio.pickProjectFolder()}
+      onImport={input => ssisStudio.importProject(input)}
+      onCancelRequest={reqId => ssisStudio.cancelRequest(reqId)}
+      onClose={() => ssisStudio.closeImportModal()}
+    />}
+    {blueprintUpdateModalOpen && <BlueprintUpdateModal
+      initialFilter={blueprintUpdateFilter ?? undefined}
+      connectionsByProject={connectionsByProject}
+      onCheckUpdates={input => ssisStudio.checkBlueprintUpdates(input)}
+      onPreviewReapply={input => ssisStudio.previewBlueprintReapply(input)}
+      onReapply={input => ssisStudio.reapplyBlueprint(input)}
+      onClose={() => ssisStudio.closeBlueprintUpdateModal()}
+    />}
+    {remoteHostsModalOpen && <RemoteHostsModal
+      snapshot={remoteHosts}
+      busy={busy}
+      onRefresh={() => ssisStudio.refreshRemoteHosts().then(() => {})}
+      onPair={input => ssisStudio.pairRemoteHost(input)}
+      onTest={hostId => ssisStudio.testRemoteHost(hostId)}
+      onProbe={hostId => ssisStudio.probeRemoteHost(hostId)}
+      onRenew={hostId => ssisStudio.renewRemoteHostCert(hostId)}
+      onRemove={hostId => ssisStudio.removeRemoteHost(hostId)}
+      onClose={() => ssisStudio.closeRemoteHostsModal()}
+    />}
+    {pluginsModalOpen && <PluginManagerModal
+      snapshot={plugins}
+      busy={busy}
+      onRefresh={() => ssisStudio.refreshPlugins({ throwOnError: true }).then(() => {})}
+      onInstall={input => ssisStudio.installPlugin(input)}
+      onPin={input => ssisStudio.pinPlugin(input)}
+      onRemove={input => ssisStudio.removePlugin(input)}
+      onProbeTools={input => ssisStudio.probePluginTools(input)}
+      onTrustWorkspace={() => {
+        void ssisStudio.trustWorkspace().then(() => ssisStudio.refreshPlugins())
+      }}
+      onClose={() => ssisStudio.closePluginsModal()}
+    />}
+    {remoteExtensionEditor && <RemoteExtensionEditorModal
+      key={`${remoteExtensionEditor.data.targetId}:${remoteExtensionEditor.data.inspect.targetKind}:${remoteExtensionEditor.data.inspect.targetName}`}
+      data={remoteExtensionEditor.data}
+      busy={busy}
+      onApply={updates => ssisStudio.applyRemoteExtensionUpdates(updates)}
+      onOpenNativeWinForms={mode => { void ssisStudio.openRemoteWinFormsFromExtension(mode) }}
+      onClose={() => ssisStudio.closeRemoteExtensionEditor()}
+    />}
+    {remoteWinFormsSession && <RemoteWinFormsModal
+      session={remoteWinFormsSession}
+      onSendInput={cmd => ssisStudio.sendRemoteWinFormsInput(cmd)}
+      onClipboard={input => ssisStudio.remoteWinFormsClipboard(input)}
+      onResize={input => ssisStudio.resizeRemoteWinForms(input)}
+      onSwitchMode={mode => { void ssisStudio.switchRemoteWinFormsMode(mode) }}
+      onCancel={() => ssisStudio.cancelRemoteWinFormsSession()}
+      onClose={() => ssisStudio.closeRemoteWinFormsModal()}
+    />}
+  </>
 }
 
 /**
@@ -870,23 +1221,33 @@ export default function SsisStudioShell({
   onManageVault,
   onActiveLayoutChange
 }: SsisStudioShellProps) {
-  const { theme, connections, platform, ssisStudio, workspace: workbenchWorkspace, operations, longRuns } = useWorkbench()
-  const themeType = useServiceSnapshot(theme).active.type
+  const { theme, connections, platform, ssisStudio } = useWorkbench()
+  const themeType = useServiceSelector(theme, s => s.active.type)
   const liveConnections = useServiceSnapshot(connections)
   const liveConnectionCount = liveConnections.filter(isLiveConnection).length
-  const studioState = useServiceSnapshot(ssisStudio)
+  const workspace = useServiceSelector(ssisStudio, s => s.workspace)
+  const recent = useServiceSelector(ssisStudio, s => s.recent)
+  const notice = useServiceSelector(ssisStudio, s => s.notice)
+  const selectedNodeKey = useServiceSelector(ssisStudio, s => s.selectedNodeKey)
+  const nodeActivationSeq = useServiceSelector(ssisStudio, s => s.nodeActivationSeq)
+  const openPackages = useServiceSelector(ssisStudio, s => s.openPackages)
+  const activePackageId = useServiceSelector(ssisStudio, s => s.activePackageId)
+  const packageActivationSeq = useServiceSelector(ssisStudio, s => s.packageActivationSeq)
+  const activeScriptSession = useServiceSelector(ssisStudio, s => s.activeScriptSession)
+  const semanticDiffOpen = useServiceSelector(ssisStudio, s => s.semanticDiffOpen)
+  const semanticDiffSeq = useServiceSelector(ssisStudio, s => s.semanticDiffSeq)
+  const searchDockOpen = useServiceSelector(ssisStudio, s => s.searchDockOpen)
+  const searchMode = useServiceSelector(ssisStudio, s => s.searchMode)
+  const pendingNavigationTarget = useServiceSelector(ssisStudio, s => s.pendingNavigationTarget)
   const [localNotice, setLocalNotice] = useState('')
   const [dockReady, setDockReady] = useState(false)
-  const [exprModalState, setExprModalState] = useState<{
-    readonly request: SsisExpressionEditorRequest
-    readonly resolve: (result: SsisExpressionEditorResult) => void
-  } | null>(null)
   const dockApiRef = useRef<DockviewApi | null>(null)
   const activeRef = useRef(active)
   activeRef.current = active
   const onLayoutRef = useRef(onActiveLayoutChange)
   onLayoutRef.current = onActiveLayoutChange
   const subscriptionRef = useRef<{ dispose(): void } | null>(null)
+  const prevSolutionKeyRef = useRef<string>('')
 
   const recentViews = useMemo<readonly SsisRecentView[]>(() => {
     if (recentEntries && recentEntries.length > 0) {
@@ -901,12 +1262,12 @@ export default function SsisStudioShell({
         ...(entry.projectCount !== undefined ? { projectCount: entry.projectCount } : {})
       }))
     }
-    return studioState.recent
-  }, [recentEntries, studioState.recent])
+    return recent
+  }, [recentEntries, recent])
 
   const recentStartEntries = useMemo<readonly SsisStartRecentEntry[]>(() => {
     if (recentEntries && recentEntries.length > 0) return recentEntries
-    return studioState.recent.map(entry => ({
+    return recent.map(entry => ({
       id: entry.id,
       name: entry.name,
       path: entry.displayPath,
@@ -915,9 +1276,9 @@ export default function SsisStudioShell({
       ...(entry.targetSqlVersion ? { targetSqlVersion: entry.targetSqlVersion } : {}),
       ...(entry.projectCount !== undefined ? { projectCount: entry.projectCount } : {})
     }))
-  }, [recentEntries, studioState.recent])
+  }, [recentEntries, recent])
 
-  const statusNotice = studioState.notice || localNotice
+  const statusNotice = notice || localNotice
   const dismissNotice = useCallback(() => {
     setLocalNotice('')
     ssisStudio.clearNotice()
@@ -928,8 +1289,8 @@ export default function SsisStudioShell({
     ssisStudio.openImportModal()
   }, [onImportSsisdb, ssisStudio])
 
-  const workspaceRef = useRef(studioState.workspace)
-  workspaceRef.current = studioState.workspace
+  const workspaceRef = useRef(workspace)
+  workspaceRef.current = workspace
 
   const openProjectParams = useCallback((projectId: string) => {
     const api = dockApiRef.current
@@ -946,6 +1307,7 @@ export default function SsisStudioShell({
       id: panelId,
       title: `Project.params — ${project.name}`,
       component: 'ssisProjectParams',
+      tabComponent: 'ssisProjectParamsTab',
       renderer: 'always',
       params: { projectId: project.id, projectName: project.name },
       ...(startPanel ? { position: { referencePanel: startPanel, direction: 'within' } } : {})
@@ -1004,6 +1366,7 @@ export default function SsisStudioShell({
       id: panelId,
       title: `Variables — ${packageName}`,
       component: 'ssisVariables',
+      tabComponent: 'ssisVariablesTab',
       renderer: 'always',
       minimumHeight: 160,
       initialHeight: 230,
@@ -1013,26 +1376,19 @@ export default function SsisStudioShell({
     syncSinglePanelHeaders(api)
   }, [ssisStudio])
 
-  // Wire PR 2A's pluggable Expression Editor hook seam so VariablesDock, PR 2C, and PR 3C-1 open our modal cleanly.
-  useEffect(() => registerExpressionEditorHook(request => new Promise<SsisExpressionEditorResult>(resolve => {
-    setExprModalState(prev => {
-      prev?.resolve({ accepted: false, expression: prev.request.initialExpression })
-      return { request, resolve }
-    })
-  })), [])
-
-  // React to Solution Explorer node selection ONLY when selectedNodeKey changes, so workspace refreshes
-  // (e.g. saving Project.params or trusting a folder) never re-open or steal focus back to panels.
-  const lastHandledNodeKeyRef = useRef<string | null>(null)
+  // React to Solution Explorer node activation via incrementing activation sequence so re-clicking already-open
+  // items (Project.params, Connection Managers, packages, scripts) always focuses their panel (P1-09), while
+  // unrelated workspace refreshes never steal focus. Also stop auto-force-opening VariablesDock on package click (P1-08).
+  const lastHandledActivationSeqRef = useRef(0)
 
   useEffect(() => {
-    const key = studioState.selectedNodeKey
+    const key = selectedNodeKey
     if (!key) {
-      lastHandledNodeKeyRef.current = null
+      lastHandledActivationSeqRef.current = nodeActivationSeq
       return
     }
-    if (key === lastHandledNodeKeyRef.current) return
-    lastHandledNodeKeyRef.current = key
+    if (nodeActivationSeq === lastHandledActivationSeqRef.current) return
+    lastHandledActivationSeqRef.current = nodeActivationSeq
     const ws = workspaceRef.current
     if (key.startsWith('params:')) {
       const projectId = key.slice('params:'.length)
@@ -1049,11 +1405,9 @@ export default function SsisStudioShell({
         const pkg = project?.packages.find(p => p.id === pkgId)
         if (pkg) {
           ssisStudio.openPackage({ id: pkg.id, name: pkg.name, projectId })
-          openPackageVariables(projectId, pkg.id, pkg.name)
         }
       } else if (ws.standalonePackage?.id === rest) {
         ssisStudio.openPackage({ id: rest, name: ws.standalonePackage.name })
-        openPackageVariables(undefined, rest, ws.standalonePackage.name)
       }
     } else if (key.startsWith('script:')) {
       const rest = key.slice('script:'.length)
@@ -1075,26 +1429,65 @@ export default function SsisStudioShell({
         }
       }
     }
-  }, [openPackageVariables, openProjectParams, ssisStudio, studioState.selectedNodeKey])
+  }, [openProjectParams, ssisStudio, selectedNodeKey, nodeActivationSeq])
 
-  // Remove stale project params, variables & script panels when the solution closes.
+  // Prune stale Dockview panels on close, direct Solution A -> Solution B switch, or single-project unload/lock (P1-17).
   useEffect(() => {
     const api = dockApiRef.current
     if (!api) return
-    if (studioState.workspace.kind === 'none') {
-      lastHandledNodeKeyRef.current = null
-      for (const panel of [...api.panels]) {
-        if (panel.id.startsWith('ssis-params-') || panel.id.startsWith('ssis-env-matrix-') || panel.id === 'ssis-variables-dock' || panel.id === 'ssis-search-dock' || panel.id === 'ssis-script' || panel.id === 'ssis-semantic-diff') {
+    const nextSolutionKey = workspace.kind === 'none' ? '' : `${workspace.kind}:${workspace.solutionId ?? ''}`
+    const solutionSwitched = workspace.kind === 'none'
+      || (prevSolutionKeyRef.current !== '' && prevSolutionKeyRef.current !== nextSolutionKey)
+    prevSolutionKeyRef.current = nextSolutionKey
+    const loadedProjectIds = new Set(workspace.projects.filter(p => p.state === 'loaded').map(p => p.id))
+    const validPackageIds = new Set<string>()
+    if (workspace.standalonePackage) validPackageIds.add(workspace.standalonePackage.id)
+    for (const p of workspace.projects) {
+      if (p.state === 'loaded') {
+        for (const pkg of p.packages) validPackageIds.add(pkg.id)
+      }
+    }
+
+    let removedAny = false
+    for (const panel of [...api.panels]) {
+      if (solutionSwitched) {
+        if (
+          panel.id.startsWith('ssis-params-')
+          || panel.id.startsWith('ssis-env-matrix-')
+          || panel.id === 'ssis-variables-dock'
+          || panel.id === 'ssis-search-dock'
+          || panel.id === 'ssis-script'
+          || panel.id === 'ssis-semantic-diff'
+        ) {
           api.removePanel(panel)
+          removedAny = true
+        }
+      } else if (panel.id.startsWith('ssis-params-')) {
+        const projId = panel.id.slice('ssis-params-'.length)
+        if (!loadedProjectIds.has(projId)) {
+          api.removePanel(panel)
+          removedAny = true
+        }
+      } else if (panel.id.startsWith('ssis-env-matrix-')) {
+        const projId = panel.id.slice('ssis-env-matrix-'.length)
+        if (!loadedProjectIds.has(projId)) {
+          api.removePanel(panel)
+          removedAny = true
+        }
+      } else if (panel.id === 'ssis-variables-dock') {
+        const params = panel.params as { readonly packageId?: string } | undefined
+        if (params?.packageId && !validPackageIds.has(params.packageId)) {
+          api.removePanel(panel)
+          removedAny = true
         }
       }
-      syncSinglePanelHeaders(api)
     }
-  }, [studioState.workspace.kind])
+    if (removedAny) syncSinglePanelHeaders(api)
+  }, [workspace])
 
   const contextValue = useMemo<SsisShellState>(() => ({
     platform,
-    workspace: studioState.workspace,
+    workspace,
     recent: recentViews,
     recentStartEntries,
     liveConnectionCount,
@@ -1133,7 +1526,7 @@ export default function SsisStudioShell({
     openSemanticDiff: target => { ssisStudio.openSemanticDiff(target) }
   }), [
     platform,
-    studioState.workspace,
+    workspace,
     recentViews,
     recentStartEntries,
     liveConnectionCount,
@@ -1151,10 +1544,11 @@ export default function SsisStudioShell({
     ssisStudio
   ])
 
+  const lastHandledPackageActivationRef = useRef(0)
   useEffect(() => {
     const api = dockApiRef.current
     if (!api) return
-    const desiredIds = new Set(studioState.openPackages.map(pkg => `ssis-pkg-${pkg.id}`))
+    const desiredIds = new Set(openPackages.map(pkg => `ssis-pkg-${pkg.id}`))
     // Close panels whose package is no longer open
     for (const panel of [...api.panels]) {
       if (panel.id.startsWith('ssis-pkg-') && !desiredIds.has(panel.id)) {
@@ -1162,7 +1556,8 @@ export default function SsisStudioShell({
       }
     }
     // Open panels for newly opened packages
-    for (const pkg of studioState.openPackages) {
+    let added = false
+    for (const pkg of openPackages) {
       const panelId = `ssis-pkg-${pkg.id}`
       if (!api.getPanel(panelId)) {
         const ref = api.getPanel('ssis-start')
@@ -1175,18 +1570,20 @@ export default function SsisStudioShell({
           params: { packageId: pkg.id, packageName: pkg.name, projectId: pkg.projectId },
           ...(ref ? { position: { referencePanel: ref.id, direction: 'within' } } : {})
         })
+        added = true
       }
     }
-    if (studioState.activePackageId) {
-      api.getPanel(`ssis-pkg-${studioState.activePackageId}`)?.api.setActive()
+    if (activePackageId && (added || packageActivationSeq !== lastHandledPackageActivationRef.current)) {
+      lastHandledPackageActivationRef.current = packageActivationSeq
+      api.getPanel(`ssis-pkg-${activePackageId}`)?.api.setActive()
     }
     syncSinglePanelHeaders(api)
-  }, [dockReady, studioState.openPackages, studioState.activePackageId])
+  }, [dockReady, openPackages, activePackageId, packageActivationSeq])
 
   useEffect(() => {
     const api = dockApiRef.current
     if (!api) return
-    const session = studioState.activeScriptSession
+    const session = activeScriptSession
     const existing = api.getPanel('ssis-script')
     if (!session) {
       if (existing) existing.api.close()
@@ -1208,13 +1605,13 @@ export default function SsisStudioShell({
       })
     }
     syncSinglePanelHeaders(api)
-  }, [dockReady, studioState.activeScriptSession])
+  }, [dockReady, activeScriptSession])
 
   useEffect(() => {
     const api = dockApiRef.current
     if (!api) return
     const existing = api.getPanel('ssis-semantic-diff')
-    if (!studioState.semanticDiffOpen) {
+    if (!semanticDiffOpen) {
       if (existing) existing.api.close()
       syncSinglePanelHeaders(api)
       return
@@ -1232,18 +1629,18 @@ export default function SsisStudioShell({
       })
     }
     syncSinglePanelHeaders(api)
-  }, [dockReady, studioState.semanticDiffOpen, studioState.semanticDiffSeq])
+  }, [dockReady, semanticDiffOpen, semanticDiffSeq])
 
   useEffect(() => {
     const api = dockApiRef.current
     if (!api) return
     const existing = api.getPanel('ssis-search-dock')
-    if (!studioState.searchDockOpen) {
+    if (!searchDockOpen) {
       if (existing) existing.api.close()
       syncSinglePanelHeaders(api)
       return
     }
-    const title = studioState.searchMode === 'references' ? 'Find All References' : 'Find in Solution'
+    const title = searchMode === 'references' ? 'Find All References' : 'Find in Solution'
     if (existing) {
       existing.api.setTitle(title)
       existing.api.setActive()
@@ -1265,12 +1662,12 @@ export default function SsisStudioShell({
       })
     }
     syncSinglePanelHeaders(api)
-  }, [dockReady, studioState.searchDockOpen, studioState.searchMode])
+  }, [dockReady, searchDockOpen, searchMode])
 
   // Jump-to-target navigation triggered from SsisSearchDock or Ctrl+Q workbench.search (PR 7C).
   const lastNavSeqRef = useRef(0)
   useEffect(() => {
-    const nav = studioState.pendingNavigationTarget
+    const nav = pendingNavigationTarget
     if (!nav || nav.seq === lastNavSeqRef.current) return
     lastNavSeqRef.current = nav.seq
     const api = dockApiRef.current
@@ -1289,7 +1686,7 @@ export default function SsisStudioShell({
         const matchedConn = symbolNorm
           ? proj?.connectionManagers.find(c => c.name.replace(/\.conmgr$/i, '').toLowerCase() === symbolNorm)
           : undefined
-        ssisStudio.selectNode(matchedConn ? `conn:${target.projectId}:${matchedConn.id}` : `project:${target.projectId}:connections`)
+        ssisStudio.selectNode(matchedConn ? `conn:${target.projectId}:${matchedConn.id}` : `folder:${target.projectId}:connections`)
       }
       ssisStudio.openConnectionsTab()
       api?.getPanel('ssis-start')?.api.setActive()
@@ -1362,7 +1759,7 @@ export default function SsisStudioShell({
         }
       }
     }
-  }, [openPackageVariables, openProjectParams, ssisStudio, studioState.pendingNavigationTarget])
+  }, [openPackageVariables, openProjectParams, ssisStudio, pendingNavigationTarget])
 
   useEffect(() => () => { subscriptionRef.current?.dispose() }, [])
 
@@ -1382,11 +1779,34 @@ export default function SsisStudioShell({
       position: { referencePanel: 'ssis-start', direction: 'left' }
     })
     syncSinglePanelHeaders(api)
+    const activeChanged = api.onDidActivePanelChange(activeEvent => {
+      const panel = activeEvent.panel
+      if (!panel) return
+      if (panel.id.startsWith('ssis-pkg-')) {
+        ssisStudio.syncActivePackageFromDock(panel.id.slice('ssis-pkg-'.length))
+      }
+    })
     const removed = api.onDidRemovePanel(panel => {
       if (panel.id.startsWith('ssis-pkg-')) {
         ssisStudio.closePackage(panel.id.slice('ssis-pkg-'.length))
       } else if (panel.id === 'ssis-script' && ssisStudio.getSnapshot().activeScriptSession) {
-        void ssisStudio.closeScript()
+        void ssisStudio.closeScript().then(closed => {
+          if (closed) return
+          // User cancelled closing a dirty script removed via Dockview API: restore panel so session is never orphaned (P0-03).
+          const session = ssisStudio.getSnapshot().activeScriptSession
+          const dockNow = dockApiRef.current
+          if (!session || !dockNow || dockNow.getPanel('ssis-script')) return
+          const ref = dockNow.getPanel('ssis-start')
+          dockNow.addPanel({
+            id: 'ssis-script',
+            title: session.scriptName,
+            component: 'ssisScript',
+            tabComponent: 'ssisScriptTab',
+            renderer: 'always',
+            ...(ref ? { position: { referencePanel: ref.id, direction: 'within' } } : {})
+          })
+          syncSinglePanelHeaders(dockNow)
+        })
       } else if (panel.id === 'ssis-search-dock' && ssisStudio.getSnapshot().searchDockOpen) {
         ssisStudio.closeSearchDock()
       } else if (panel.id === 'ssis-semantic-diff' && ssisStudio.getSnapshot().semanticDiffOpen) {
@@ -1398,16 +1818,9 @@ export default function SsisStudioShell({
       syncSinglePanelHeaders(api)
       onLayoutRef.current?.()
     })
-    subscriptionRef.current = { dispose: () => { removed.dispose(); layout.dispose() } }
+    subscriptionRef.current = { dispose: () => { activeChanged.dispose(); removed.dispose(); layout.dispose() } }
     setDockReady(true)
   }, [ssisStudio])
-
-  const unlockProject = studioState.unlockModalProjectId
-    ? studioState.workspace.projects.find(project => project.id === studioState.unlockModalProjectId)
-    : undefined
-  const otherLockedCount = unlockProject
-    ? studioState.workspace.projects.filter(project => project.id !== unlockProject.id && project.state === 'locked').length
-    : 0
 
   return <SsisShellContext.Provider value={contextValue}>
     <div className="ssis-studio-shell">
@@ -1422,178 +1835,7 @@ export default function SsisStudioShell({
         proportionalLayout={false}
         onReady={onReady}
       />
-      {unlockProject && <UnlockModal
-        project={unlockProject}
-        otherLockedCount={otherLockedCount}
-        vaultAvailable={studioState.workspace.vaultAvailable}
-        vaultReason={studioState.workspace.vaultReason}
-        onUnlock={async (password, rememberInVault, tryOtherLocked) => {
-          await ssisStudio.unlockProject({
-            projectId: unlockProject.id,
-            password,
-            rememberInVault,
-            tryOtherLocked
-          })
-        }}
-        onUnloadInstead={() => ssisStudio.unloadProject(unlockProject.id)}
-        onClose={() => ssisStudio.closeUnlockModal()}
-      />}
-      {studioState.vaultModalOpen && <VaultModal
-        vault={studioState.vault}
-        busy={studioState.busy}
-        onForget={entryId => ssisStudio.forgetProjectPassword(entryId)}
-        onForgetAll={() => ssisStudio.clearVault()}
-        onClose={() => ssisStudio.closeVaultModal()}
-      />}
-      {studioState.newProjectModalOpen && <NewProjectModal
-        initialMode={studioState.newProjectMode}
-        canAddToSolution={studioState.workspace.kind === 'solution'}
-        openSolutionName={studioState.workspace.kind === 'solution' ? studioState.workspace.name : undefined}
-        vaultAvailable={studioState.workspace.vaultAvailable}
-        onPickFolder={() => ssisStudio.pickProjectFolder()}
-        onCreate={async input => { await ssisStudio.createProject(input) }}
-        onClose={() => ssisStudio.closeNewProjectModal()}
-      />}
-      {studioState.connectionEditor && (() => {
-        const editor = studioState.connectionEditor
-        const isStandalone = studioState.workspace.kind === 'standalone'
-        const editorProject = studioState.workspace.projects.find(p => p.id === editor.projectId) ?? {
-          id: editor.projectId,
-          name: studioState.workspace.name,
-          projectKey: editor.projectId,
-          relativePath: studioState.workspace.standalonePackage?.relativePath ?? '',
-          isExternal: false,
-          trusted: studioState.workspace.trusted,
-          state: 'loaded' as const,
-          vaultUnlocked: false,
-          startup: true,
-          deploymentModel: 'Package' as const,
-          targetServerVersion: 'SQLServer2022' as const,
-          protectionLevel: studioState.workspace.standalonePackage?.protectionLevel ?? 'DontSaveSensitive',
-          requiresPassword: false,
-          hasProjectParams: false,
-          projectParamCount: 0,
-          sensitiveParamCount: 0,
-          packages: studioState.workspace.standalonePackage ? [studioState.workspace.standalonePackage] : [],
-          connectionManagers: [],
-          externalScripts: [],
-          variaLayouts: []
-        }
-        return <ConnectionManagerEditor
-          mode={editor.mode}
-          project={editorProject}
-          isStandalone={isStandalone}
-          standalonePackage={studioState.workspace.standalonePackage}
-          initialScope={editor.initialScope}
-          initialConnection={editor.connection}
-          trusted={isStandalone ? studioState.workspace.trusted : editorProject.trusted}
-          onSave={(input, pendingPassword) => ssisStudio.saveConnection(input, pendingPassword).then(() => {})}
-          onTest={(input, pendingPassword) => ssisStudio.testConnection(input, pendingPassword)}
-          onDiscardDraftSecret={(projectId, ownerId) => { void ssisStudio.discardDraftConnectionSecret(projectId, ownerId) }}
-          onTrustWorkspace={projectId => ssisStudio.trustWorkspace(projectId)}
-          onClose={() => ssisStudio.closeConnectionEditor()}
-        />
-      })()}
-      {exprModalState && <ExpressionEditorModal
-        request={exprModalState.request}
-        evaluate={input => ssisStudio.evaluateExpression(input)}
-        onApply={nextExpression => {
-          const current = exprModalState
-          setExprModalState(null)
-          current.resolve({ accepted: true, expression: nextExpression })
-        }}
-        onCancel={() => {
-          const current = exprModalState
-          setExprModalState(null)
-          current.resolve({ accepted: false, expression: current.request.initialExpression })
-        }}
-      />}
-      {studioState.winFormsSession && <WinFormsOverlay
-        session={studioState.winFormsSession}
-        onBringToFront={() => ssisStudio.bringWinFormsToFront()}
-        onForceClose={() => ssisStudio.forceCloseWinFormsHost()}
-      />}
-      {studioState.deployModalOpen && <DeployModal
-        projects={studioState.workspace.projects}
-        initialProjectId={studioState.deployModalProjectId ?? undefined}
-        connections={liveConnections}
-        onTrustWorkspace={projectId => ssisStudio.trustWorkspace(projectId)}
-        onBuild={input => ssisStudio.buildIspac(input)}
-        onListCatalog={input => ssisStudio.listCatalog(input)}
-        onDiff={input => ssisStudio.diffDeploy(input)}
-        onDeploy={input => ssisStudio.deployProject(input)}
-        onCancelRequest={reqId => ssisStudio.cancelRequest(reqId)}
-        onBeginLongRun={(connectionId, server, onRefused) => longRuns.begin({
-          kind: 'ssis.deploy',
-          connectionId,
-          server,
-          scope: 'server',
-          refused: onRefused
-        })}
-        onWatchOperations={connectionId => {
-          workbenchWorkspace.switchTo('sql')
-          try { operations.open(connectionId, 'operations') } catch { /* connection closed */ }
-        }}
-        onClose={() => ssisStudio.closeDeployModal()}
-      />}
-      {studioState.importModalOpen && <ImportSsisdbModal
-        connections={liveConnections}
-        onListCatalog={input => ssisStudio.listCatalog(input)}
-        onPickIspacFile={() => ssisStudio.pickIspacFile()}
-        onPickFolder={() => ssisStudio.pickProjectFolder()}
-        onImport={input => ssisStudio.importProject(input)}
-        onCancelRequest={reqId => ssisStudio.cancelRequest(reqId)}
-        onClose={() => ssisStudio.closeImportModal()}
-      />}
-      {studioState.blueprintUpdateModalOpen && <BlueprintUpdateModal
-        initialFilter={studioState.blueprintUpdateFilter ?? undefined}
-        connectionsByProject={studioState.connectionsByProject}
-        onCheckUpdates={input => ssisStudio.checkBlueprintUpdates(input)}
-        onPreviewReapply={input => ssisStudio.previewBlueprintReapply(input)}
-        onReapply={input => ssisStudio.reapplyBlueprint(input)}
-        onClose={() => ssisStudio.closeBlueprintUpdateModal()}
-      />}
-      {studioState.remoteHostsModalOpen && <RemoteHostsModal
-        snapshot={studioState.remoteHosts}
-        busy={studioState.busy}
-        onRefresh={() => ssisStudio.refreshRemoteHosts().then(() => {})}
-        onPair={input => ssisStudio.pairRemoteHost(input)}
-        onTest={hostId => ssisStudio.testRemoteHost(hostId)}
-        onProbe={hostId => ssisStudio.probeRemoteHost(hostId)}
-        onRenew={hostId => ssisStudio.renewRemoteHostCert(hostId)}
-        onRemove={hostId => ssisStudio.removeRemoteHost(hostId)}
-        onClose={() => ssisStudio.closeRemoteHostsModal()}
-      />}
-      {studioState.pluginsModalOpen && <PluginManagerModal
-        snapshot={studioState.plugins}
-        busy={studioState.busy}
-        onRefresh={() => ssisStudio.refreshPlugins({ throwOnError: true }).then(() => {})}
-        onInstall={input => ssisStudio.installPlugin(input)}
-        onPin={input => ssisStudio.pinPlugin(input)}
-        onRemove={input => ssisStudio.removePlugin(input)}
-        onProbeTools={input => ssisStudio.probePluginTools(input)}
-        onTrustWorkspace={() => {
-          void ssisStudio.trustWorkspace().then(() => ssisStudio.refreshPlugins())
-        }}
-        onClose={() => ssisStudio.closePluginsModal()}
-      />}
-      {studioState.remoteExtensionEditor && <RemoteExtensionEditorModal
-        key={`${studioState.remoteExtensionEditor.data.targetId}:${studioState.remoteExtensionEditor.data.inspect.targetKind}:${studioState.remoteExtensionEditor.data.inspect.targetName}`}
-        data={studioState.remoteExtensionEditor.data}
-        busy={studioState.busy}
-        onApply={updates => ssisStudio.applyRemoteExtensionUpdates(updates)}
-        onOpenNativeWinForms={mode => { void ssisStudio.openRemoteWinFormsFromExtension(mode) }}
-        onClose={() => ssisStudio.closeRemoteExtensionEditor()}
-      />}
-      {studioState.remoteWinFormsSession && <RemoteWinFormsModal
-        session={studioState.remoteWinFormsSession}
-        onSendInput={cmd => ssisStudio.sendRemoteWinFormsInput(cmd)}
-        onClipboard={input => ssisStudio.remoteWinFormsClipboard(input)}
-        onResize={input => ssisStudio.resizeRemoteWinForms(input)}
-        onSwitchMode={mode => { void ssisStudio.switchRemoteWinFormsMode(mode) }}
-        onCancel={() => ssisStudio.cancelRemoteWinFormsSession()}
-        onClose={() => ssisStudio.closeRemoteWinFormsModal()}
-      />}
+      <SsisStudioModals liveConnections={liveConnections} />
     </div>
   </SsisShellContext.Provider>
 }

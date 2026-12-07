@@ -13,6 +13,7 @@ import {
 } from '../../shared/ssis-lang-host/methods'
 import type { SsisTargetServerVersion } from '../../shared/ssis-studio/contracts.ts'
 import {
+  ssisScriptBuildCancelSchema,
   ssisScriptBuildTierASchema,
   ssisScriptBuildTierBSchema,
   ssisScriptCloseSchema,
@@ -22,6 +23,7 @@ import {
   ssisScriptSaveFileSchema,
   ssisScriptSetTierSchema,
   ssisScriptUpdateSchema,
+  type SsisScriptBuildCancelInput,
   type SsisScriptBuildTierAInput,
   type SsisScriptBuildTierBInput,
   type SsisScriptCloseInput,
@@ -51,7 +53,7 @@ import {
   type SsisStudioScriptMainMethods
 } from '../../shared/ssis-studio/scripts.ts'
 import type { ScriptLangSupervisor } from '../ssis-lang-host'
-import { canonicalizeWorkspaceRoot, nativeRealpath, resolveContainedPath, SsisPathViolationError, type SsisWorkspaceRegistry } from '../ssis-workspace-registry'
+import { canonicalizeWorkspaceRoot, nativeRealpath, resolveContainedChild, resolveContainedPath, SsisPathViolationError, type SsisWorkspaceRegistry } from '../ssis-workspace-registry'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { ScriptBuildRunner } from './script-build-runner'
 
@@ -66,7 +68,7 @@ export interface SsisScriptEditorHostDeps {
   readonly scriptLang: Pick<ScriptLangSupervisor, 'request' | 'state'>
   readonly registry: Pick<SsisWorkspaceRegistry, 'get'>
   readonly trust: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
-  readonly buildRunner?: Pick<ScriptBuildRunner, 'runTierABuild'> & Partial<Pick<ScriptBuildRunner, 'runTierBBuild'>>
+  readonly buildRunner?: Pick<ScriptBuildRunner, 'runTierABuild'> & Partial<Pick<ScriptBuildRunner, 'runTierBBuild' | 'cancel'>>
   readonly backend?: SsisScriptBackendClient
   readonly bundledSdkDir?: string
 }
@@ -167,12 +169,21 @@ function isSharedScriptSourcePath(normalizedPath: string): boolean {
 }
 
 const maxEnumerateDepth = 16
+const maxVisitedDirs = 512
 const maxCSharpFileBytes = scriptLangLimits.maxFileChars * 4
 const skippedFolders = new Set(['.git', 'bin', 'obj', 'node_modules'])
 
+function normalizeVisitedDirKey(absPath: string): string {
+  return process.platform === 'linux' ? absPath : absPath.toLowerCase()
+}
+
+function isParentRelative(rel: string): boolean {
+  return rel === '..' || rel.startsWith('../') || rel.startsWith('..\\')
+}
+
 function isStrictlyInside(parentDir: string, candidatePath: string): boolean {
   const rel = relative(parentDir, candidatePath)
-  return rel !== '' && !rel.startsWith('..') && !rel.includes(':') && !rel.startsWith('/') && !rel.startsWith('\\')
+  return rel !== '' && !isParentRelative(rel) && !rel.includes(':') && !rel.startsWith('/') && !rel.startsWith('\\')
 }
 
 function isGeneratedReadOnlyFile(relativePath: string): boolean {
@@ -201,32 +212,36 @@ async function enumerateCSharpFiles(
   currentDir: string,
   depth: number,
   maxTotalFiles: number,
-  out: EnumeratedSourceFile[]
+  out: EnumeratedSourceFile[],
+  visitedDirs: Set<string> = new Set<string>()
 ): Promise<void> {
   if (depth > maxEnumerateDepth) {
     throw new SsisPathViolationError(`Directory depth exceeds maximum of ${maxEnumerateDepth}.`)
   }
+  const dirKey = normalizeVisitedDirKey(currentDir)
+  if (visitedDirs.has(dirKey) || visitedDirs.size >= maxVisitedDirs) return
+  visitedDirs.add(dirKey)
+
   const entries = await readdir(currentDir, { withFileTypes: true })
   entries.sort((a, b) => a.name.localeCompare(b.name, 'en'))
   for (const entry of entries) {
+    if (visitedDirs.size >= maxVisitedDirs) break
     if (skippedFolders.has(entry.name.toLowerCase())) continue
-    const candidateRel = relative(canonicalRoot, join(currentDir, entry.name))
-    const resolved = await resolveContainedPath(canonicalRoot, candidateRel)
-    if (!isStrictlyInside(baseDir, resolved)) {
+    const child = await resolveContainedChild(canonicalRoot, currentDir, entry.name)
+    if (!isStrictlyInside(baseDir, child.canonicalPath)) {
       throw new SsisPathViolationError(`Path '${entry.name}' escapes its containing script or shared library directory.`)
     }
-    const info = await stat(resolved)
-    if (info.isDirectory()) {
-      await enumerateCSharpFiles(canonicalRoot, baseDir, resolved, depth + 1, maxTotalFiles, out)
-    } else if (info.isFile() && extname(entry.name).toLowerCase() === '.cs') {
+    if (child.isDirectory) {
+      await enumerateCSharpFiles(canonicalRoot, baseDir, child.canonicalPath, depth + 1, maxTotalFiles, out, visitedDirs)
+    } else if (child.isFile && extname(entry.name).toLowerCase() === '.cs') {
       if (out.length >= maxTotalFiles) {
         throw new Error(`Script exceeds maximum of ${scriptLangLimits.maxFilesPerSession} source files.`)
       }
-      if (info.size > maxCSharpFileBytes) {
+      if (child.size > maxCSharpFileBytes) {
         throw new Error(`File '${entry.name}' exceeds maximum size limit (${maxCSharpFileBytes} bytes).`)
       }
-      const relFromBase = relative(baseDir, resolved).replace(/\\/g, '/')
-      out.push({ relativePath: relFromBase, canonicalPath: resolved, size: info.size })
+      const relFromBase = relative(baseDir, child.canonicalPath).replace(/\\/g, '/')
+      out.push({ relativePath: relFromBase, canonicalPath: child.canonicalPath, size: child.size })
     }
   }
 }
@@ -246,10 +261,27 @@ async function writeUtf8Atomic(path: string, content: string): Promise<void> {
  * Main-process coordinator bridging opaque SSIS Studio script editor sessions to the lazy-spawned
  * `Varia.Ssis.ScriptLangHost` sidecar and Trust-gated `ScriptBuildRunner`.
  */
+const MAX_PRE_CANCELLED_EDITOR_BUILDS = 512
+
 export class SsisScriptEditorHost {
   private readonly sessions = new Map<string, TrackedScriptSession>()
+  private readonly inFlightBuilds = new Set<string>()
+  private readonly cancelledBuildIds = new Set<string>()
 
   constructor(private readonly deps: SsisScriptEditorHostDeps) {}
+
+  private rememberCancelledBuild(buildId: string): void {
+    this.cancelledBuildIds.delete(buildId)
+    this.cancelledBuildIds.add(buildId)
+    if (this.cancelledBuildIds.size > MAX_PRE_CANCELLED_EDITOR_BUILDS) {
+      const oldest = this.cancelledBuildIds.keys().next().value
+      if (oldest !== undefined) this.cancelledBuildIds.delete(oldest)
+    }
+  }
+
+  private consumeCancelledBuild(buildId: string): boolean {
+    return this.cancelledBuildIds.delete(buildId)
+  }
 
   getLangHostState(): ScriptLangState {
     return this.deps.scriptLang.state
@@ -397,8 +429,8 @@ export class SsisScriptEditorHost {
       const relScriptToLib = relative(scriptDir, libDir)
       const overlapsScriptDir =
         relLibToScript === ''
-        || (!relLibToScript.startsWith('..') && !relLibToScript.includes(':'))
-        || (!relScriptToLib.startsWith('..') && !relScriptToLib.includes(':'))
+        || (!isParentRelative(relLibToScript) && !relLibToScript.includes(':'))
+        || (!isParentRelative(relScriptToLib) && !relScriptToLib.includes(':'))
       if (overlapsScriptDir) continue
       const libNameRaw = targetStat.isDirectory() ? basename(libDir) : basename(resolvedTarget, extname(resolvedTarget))
       const libName = sanitizeIdentifier(libNameRaw, 'SharedLib')
@@ -662,111 +694,136 @@ export class SsisScriptEditorHost {
     const buildId = input.buildId ?? randomUUID()
     const startedAt = Date.now()
 
-    const trusted = await this.deps.trust.isTrusted(session.canonicalRoot)
-    if (!trusted) {
-      return {
-        ok: false,
-        buildId,
-        code: 'WORKSPACE_UNTRUSTED',
-        error: 'Cannot build SSIS scripts in Restricted (Untrusted) Mode. Trust this workspace folder first.',
-        durationMs: Date.now() - startedAt,
-        stdout: '',
-        stderr: '',
-        outputTruncated: false,
-        diagnostics: [],
-        warnings: []
-      }
-    }
+    const cancelledOutcome = (): SsisScriptTierABuildOutcome => ({
+      ok: false,
+      buildId,
+      code: 'BUILD_CANCELLED',
+      error: 'SSIS script build was cancelled.',
+      durationMs: Date.now() - startedAt,
+      stdout: '',
+      stderr: '',
+      outputTruncated: false,
+      diagnostics: [],
+      warnings: []
+    })
 
-    if (!this.deps.backend || !this.deps.buildRunner) {
-      return {
-        ok: false,
-        buildId,
-        code: 'BUILD_FAILED',
-        error: 'Tier A script build services are not available in this session.',
-        durationMs: Date.now() - startedAt,
-        stdout: '',
-        stderr: '',
-        outputTruncated: false,
-        diagnostics: [],
-        warnings: []
-      }
-    }
+    if (this.consumeCancelledBuild(buildId)) return cancelledOutcome()
 
-    const rawStagingRoot = await mkdtemp(join(tmpdir(), 'varia-ssis-stage-'))
-    let stagingRoot = rawStagingRoot
+    this.inFlightBuilds.add(buildId)
     try {
-      stagingRoot = await nativeRealpath(rawStagingRoot)
-      const staged = await this.deps.backend.request('ssisStudio.scripts.stageTierA', {
-        rootPath: session.canonicalRoot,
-        stagingRoot,
-        sourcePath: session.sourcePath,
-        targetServerVersion: session.targetServerVersion,
-        ...(session.isLinked ? { vstaProjectNameOverride: session.vstaProjectName } : {})
-      })
-
-      const buildResult = await this.deps.buildRunner.runTierABuild({
-        buildId,
-        workspaceRoot: session.canonicalRoot,
-        stagingDir: staged.stagingDir,
-        projectFilePath: staged.projectFilePath,
-        nuGetConfigPath: staged.nuGetConfigPath,
-        targetServerVersion: session.targetServerVersion
-      })
-
-      if (!buildResult.ok) {
+      const trusted = await this.deps.trust.isTrusted(session.canonicalRoot)
+      if (!trusted) {
         return {
           ok: false,
           buildId,
-          code: buildResult.code ?? 'BUILD_FAILED',
-          error: buildResult.error,
+          code: 'WORKSPACE_UNTRUSTED',
+          error: 'Cannot build SSIS scripts in Restricted (Untrusted) Mode. Trust this workspace folder first.',
+          durationMs: Date.now() - startedAt,
+          stdout: '',
+          stderr: '',
+          outputTruncated: false,
+          diagnostics: [],
+          warnings: []
+        }
+      }
+      if (this.consumeCancelledBuild(buildId)) return cancelledOutcome()
+
+      if (!this.deps.backend || !this.deps.buildRunner) {
+        return {
+          ok: false,
+          buildId,
+          code: 'BUILD_FAILED',
+          error: 'Tier A script build services are not available in this session.',
+          durationMs: Date.now() - startedAt,
+          stdout: '',
+          stderr: '',
+          outputTruncated: false,
+          diagnostics: [],
+          warnings: []
+        }
+      }
+
+      const rawStagingRoot = await mkdtemp(join(tmpdir(), 'varia-ssis-stage-'))
+      let stagingRoot = rawStagingRoot
+      try {
+        stagingRoot = await nativeRealpath(rawStagingRoot)
+        const staged = await this.deps.backend.request('ssisStudio.scripts.stageTierA', {
+          rootPath: session.canonicalRoot,
+          stagingRoot,
+          sourcePath: session.sourcePath,
+          targetServerVersion: session.targetServerVersion,
+          ...(session.isLinked ? { vstaProjectNameOverride: session.vstaProjectName } : {})
+        })
+
+        if (this.consumeCancelledBuild(buildId)) return cancelledOutcome()
+
+        const buildResult = await this.deps.buildRunner.runTierABuild({
+          buildId,
+          workspaceRoot: session.canonicalRoot,
+          stagingDir: staged.stagingDir,
+          projectFilePath: staged.projectFilePath,
+          nuGetConfigPath: staged.nuGetConfigPath,
+          targetServerVersion: session.targetServerVersion
+        })
+
+        if (!buildResult.ok) {
+          return {
+            ok: false,
+            buildId,
+            code: buildResult.code ?? 'BUILD_FAILED',
+            error: buildResult.error,
+            durationMs: Date.now() - startedAt,
+            stdout: buildResult.stdout,
+            stderr: buildResult.stderr,
+            outputTruncated: buildResult.outputTruncated,
+            diagnostics: buildResult.diagnostics,
+            warnings: [],
+            missingReferences: staged.missingReferences
+          }
+        }
+
+        if (this.consumeCancelledBuild(buildId)) return cancelledOutcome()
+
+        const finalized = await this.deps.backend.request('ssisStudio.scripts.finalizeTierA', {
+          rootPath: session.canonicalRoot,
+          stagingRoot,
+          outputDir: staged.outputDir,
+          sourcePath: session.sourcePath,
+          vstaProjectName: staged.vstaProjectName
+        })
+
+        return {
+          ok: true,
+          buildId,
           durationMs: Date.now() - startedAt,
           stdout: buildResult.stdout,
           stderr: buildResult.stderr,
           outputTruncated: buildResult.outputTruncated,
           diagnostics: buildResult.diagnostics,
-          warnings: [],
+          warnings: finalized.warnings,
+          assemblyName: finalized.assemblyName,
+          assemblyByteLength: finalized.assemblyByteLength,
+          embeddedDependencies: finalized.embeddedDependencies,
           missingReferences: staged.missingReferences
         }
-      }
-
-      const finalized = await this.deps.backend.request('ssisStudio.scripts.finalizeTierA', {
-        rootPath: session.canonicalRoot,
-        stagingRoot,
-        outputDir: staged.outputDir,
-        sourcePath: session.sourcePath,
-        vstaProjectName: staged.vstaProjectName
-      })
-
-      return {
-        ok: true,
-        buildId,
-        durationMs: Date.now() - startedAt,
-        stdout: buildResult.stdout,
-        stderr: buildResult.stderr,
-        outputTruncated: buildResult.outputTruncated,
-        diagnostics: buildResult.diagnostics,
-        warnings: finalized.warnings,
-        assemblyName: finalized.assemblyName,
-        assemblyByteLength: finalized.assemblyByteLength,
-        embeddedDependencies: finalized.embeddedDependencies,
-        missingReferences: staged.missingReferences
-      }
-    } catch (error) {
-      return {
-        ok: false,
-        buildId,
-        code: 'STAGE_FAILED',
-        error: error instanceof Error ? error.message : 'Tier A script staging or finalization failed.',
-        durationMs: Date.now() - startedAt,
-        stdout: '',
-        stderr: '',
-        outputTruncated: false,
-        diagnostics: [],
-        warnings: []
+      } catch (error) {
+        return {
+          ok: false,
+          buildId,
+          code: 'STAGE_FAILED',
+          error: error instanceof Error ? error.message : 'Tier A script staging or finalization failed.',
+          durationMs: Date.now() - startedAt,
+          stdout: '',
+          stderr: '',
+          outputTruncated: false,
+          diagnostics: [],
+          warnings: []
+        }
+      } finally {
+        await rm(stagingRoot, { recursive: true, force: true }).catch(() => {})
       }
     } finally {
-      await rm(stagingRoot, { recursive: true, force: true }).catch(() => {})
+      this.inFlightBuilds.delete(buildId)
     }
   }
 
@@ -855,137 +912,174 @@ export class SsisScriptEditorHost {
     const buildId = input.buildId ?? randomUUID()
     const startedAt = Date.now()
 
-    const trusted = await this.deps.trust.isTrusted(session.canonicalRoot)
-    if (!trusted) {
-      return {
-        ok: false,
-        buildId,
-        code: 'WORKSPACE_UNTRUSTED',
-        error: 'Cannot build Tier B SSIS scripts in Restricted (Untrusted) Mode. Trust this workspace folder first.',
-        durationMs: Date.now() - startedAt,
-        stdout: '',
-        stderr: '',
-        outputTruncated: false,
-        diagnostics: [],
-        warnings: [],
-        tier: 'tierB'
-      }
-    }
+    const cancelledOutcome = (): SsisScriptTierABuildOutcome => ({
+      ok: false,
+      buildId,
+      code: 'BUILD_CANCELLED',
+      error: 'SSIS script build was cancelled.',
+      durationMs: Date.now() - startedAt,
+      stdout: '',
+      stderr: '',
+      outputTruncated: false,
+      diagnostics: [],
+      warnings: [],
+      tier: 'tierB'
+    })
 
-    if (!this.deps.backend || !this.deps.buildRunner?.runTierBBuild || !this.deps.bundledSdkDir) {
-      return {
-        ok: false,
-        buildId,
-        code: 'BUILD_FAILED',
-        error: 'Tier B script build services or bundled SDK directory are not available in this session.',
-        durationMs: Date.now() - startedAt,
-        stdout: '',
-        stderr: '',
-        outputTruncated: false,
-        diagnostics: [],
-        warnings: [],
-        tier: 'tierB'
-      }
-    }
+    if (this.consumeCancelledBuild(buildId)) return cancelledOutcome()
 
-    const rawStagingRoot = await mkdtemp(join(tmpdir(), 'varia-ssis-stage-tierb-'))
-    let stagingRoot = rawStagingRoot
+    this.inFlightBuilds.add(buildId)
     try {
-      stagingRoot = await nativeRealpath(rawStagingRoot)
-      const deliveryMode = input.proxyDeliveryMode ?? session.proxyDeliveryMode
-      const runtimeDeployment = input.runtimeDeployment ?? session.runtimeDeployment
-      const staged = await this.deps.backend.request('ssisStudio.scripts.stageTierB', {
-        rootPath: session.canonicalRoot,
-        stagingRoot,
-        sourcePath: session.sourcePath,
-        bundledSdkDir: this.deps.bundledSdkDir,
-        targetServerVersion: session.targetServerVersion,
-        proxyDeliveryMode: deliveryMode,
-        runtimeDeployment,
-        ...(session.isLinked ? { vstaProjectNameOverride: session.vstaProjectName } : {})
-      })
-
-      const effectiveRuntimeDeployment: SsisRuntimeDeploymentMode = staged.runtimeDeployment ?? runtimeDeployment
-      const buildShim = staged.missingReferences.length === 0
-      const buildResult = await this.deps.buildRunner.runTierBBuild({
-        buildId,
-        workspaceRoot: session.canonicalRoot,
-        stagingDir: staged.stagingDir,
-        workerProjectFilePath: staged.workerProjectFilePath,
-        shimProjectFilePath: staged.shimProjectFilePath,
-        nuGetConfigPath: staged.nuGetConfigPath,
-        buildShim,
-        runtimeDeployment: effectiveRuntimeDeployment,
-        targetServerVersion: session.targetServerVersion
-      })
-
-      if (!buildResult.ok) {
+      const trusted = await this.deps.trust.isTrusted(session.canonicalRoot)
+      if (!trusted) {
         return {
           ok: false,
           buildId,
-          code: buildResult.code ?? 'BUILD_FAILED',
-          error: buildResult.error,
+          code: 'WORKSPACE_UNTRUSTED',
+          error: 'Cannot build Tier B SSIS scripts in Restricted (Untrusted) Mode. Trust this workspace folder first.',
+          durationMs: Date.now() - startedAt,
+          stdout: '',
+          stderr: '',
+          outputTruncated: false,
+          diagnostics: [],
+          warnings: [],
+          tier: 'tierB'
+        }
+      }
+      if (this.consumeCancelledBuild(buildId)) return cancelledOutcome()
+
+      if (!this.deps.backend || !this.deps.buildRunner?.runTierBBuild || !this.deps.bundledSdkDir) {
+        return {
+          ok: false,
+          buildId,
+          code: 'BUILD_FAILED',
+          error: 'Tier B script build services or bundled SDK directory are not available in this session.',
+          durationMs: Date.now() - startedAt,
+          stdout: '',
+          stderr: '',
+          outputTruncated: false,
+          diagnostics: [],
+          warnings: [],
+          tier: 'tierB'
+        }
+      }
+
+      const rawStagingRoot = await mkdtemp(join(tmpdir(), 'varia-ssis-stage-tierb-'))
+      let stagingRoot = rawStagingRoot
+      try {
+        stagingRoot = await nativeRealpath(rawStagingRoot)
+        const deliveryMode = input.proxyDeliveryMode ?? session.proxyDeliveryMode
+        const runtimeDeployment = input.runtimeDeployment ?? session.runtimeDeployment
+        const staged = await this.deps.backend.request('ssisStudio.scripts.stageTierB', {
+          rootPath: session.canonicalRoot,
+          stagingRoot,
+          sourcePath: session.sourcePath,
+          bundledSdkDir: this.deps.bundledSdkDir,
+          targetServerVersion: session.targetServerVersion,
+          proxyDeliveryMode: deliveryMode,
+          runtimeDeployment,
+          ...(session.isLinked ? { vstaProjectNameOverride: session.vstaProjectName } : {})
+        })
+
+        if (this.consumeCancelledBuild(buildId)) return cancelledOutcome()
+
+        const effectiveRuntimeDeployment: SsisRuntimeDeploymentMode = staged.runtimeDeployment ?? runtimeDeployment
+        const buildShim = staged.missingReferences.length === 0
+        const buildResult = await this.deps.buildRunner.runTierBBuild({
+          buildId,
+          workspaceRoot: session.canonicalRoot,
+          stagingDir: staged.stagingDir,
+          workerProjectFilePath: staged.workerProjectFilePath,
+          shimProjectFilePath: staged.shimProjectFilePath,
+          nuGetConfigPath: staged.nuGetConfigPath,
+          buildShim,
+          runtimeDeployment: effectiveRuntimeDeployment,
+          targetServerVersion: session.targetServerVersion
+        })
+
+        if (!buildResult.ok) {
+          return {
+            ok: false,
+            buildId,
+            code: buildResult.code ?? 'BUILD_FAILED',
+            error: buildResult.error,
+            durationMs: Date.now() - startedAt,
+            stdout: buildResult.stdout,
+            stderr: buildResult.stderr,
+            outputTruncated: buildResult.outputTruncated,
+            diagnostics: buildResult.diagnostics,
+            warnings: [],
+            missingReferences: staged.missingReferences,
+            tier: 'tierB',
+            deliveryMode: staged.deliveryMode,
+            runtimeDeployment: effectiveRuntimeDeployment
+          }
+        }
+
+        if (this.consumeCancelledBuild(buildId)) return cancelledOutcome()
+
+        const finalized = await this.deps.backend.request('ssisStudio.scripts.finalizeTierB', {
+          stagingRoot,
+          workerOutputDir: staged.workerOutputDir,
+          vstaProjectName: staged.vstaProjectName,
+          runtimeDeployment: effectiveRuntimeDeployment,
+          ...(buildShim ? { shimOutputDir: staged.shimOutputDir } : {})
+        })
+
+        return {
+          ok: true,
+          buildId,
           durationMs: Date.now() - startedAt,
           stdout: buildResult.stdout,
           stderr: buildResult.stderr,
           outputTruncated: buildResult.outputTruncated,
           diagnostics: buildResult.diagnostics,
-          warnings: [],
+          warnings: finalized.warnings,
+          assemblyName: finalized.workerAssemblyName,
+          assemblyByteLength: finalized.workerAssemblyByteLength,
           missingReferences: staged.missingReferences,
           tier: 'tierB',
+          workerSha256Hex: finalized.workerSha256Hex,
           deliveryMode: staged.deliveryMode,
-          runtimeDeployment: effectiveRuntimeDeployment
+          runtimeDeployment: effectiveRuntimeDeployment,
+          shimCompiled: finalized.shimCompiled,
+          companionFileCount: finalized.companionFileCount
         }
-      }
-
-      const finalized = await this.deps.backend.request('ssisStudio.scripts.finalizeTierB', {
-        stagingRoot,
-        workerOutputDir: staged.workerOutputDir,
-        vstaProjectName: staged.vstaProjectName,
-        runtimeDeployment: effectiveRuntimeDeployment,
-        ...(buildShim ? { shimOutputDir: staged.shimOutputDir } : {})
-      })
-
-      return {
-        ok: true,
-        buildId,
-        durationMs: Date.now() - startedAt,
-        stdout: buildResult.stdout,
-        stderr: buildResult.stderr,
-        outputTruncated: buildResult.outputTruncated,
-        diagnostics: buildResult.diagnostics,
-        warnings: finalized.warnings,
-        assemblyName: finalized.workerAssemblyName,
-        assemblyByteLength: finalized.workerAssemblyByteLength,
-        missingReferences: staged.missingReferences,
-        tier: 'tierB',
-        workerSha256Hex: finalized.workerSha256Hex,
-        deliveryMode: staged.deliveryMode,
-        runtimeDeployment: effectiveRuntimeDeployment,
-        shimCompiled: finalized.shimCompiled,
-        companionFileCount: finalized.companionFileCount
-      }
-    } catch (error) {
-      return {
-        ok: false,
-        buildId,
-        code: 'STAGE_FAILED',
-        error: error instanceof Error ? error.message : 'Tier B script staging or finalization failed.',
-        durationMs: Date.now() - startedAt,
-        stdout: '',
-        stderr: '',
-        outputTruncated: false,
-        diagnostics: [],
-        warnings: [],
-        tier: 'tierB'
+      } catch (error) {
+        return {
+          ok: false,
+          buildId,
+          code: 'STAGE_FAILED',
+          error: error instanceof Error ? error.message : 'Tier B script staging or finalization failed.',
+          durationMs: Date.now() - startedAt,
+          stdout: '',
+          stderr: '',
+          outputTruncated: false,
+          diagnostics: [],
+          warnings: [],
+          tier: 'tierB'
+        }
+      } finally {
+        await rm(stagingRoot, { recursive: true, force: true }).catch(() => {})
       }
     } finally {
-      await rm(stagingRoot, { recursive: true, force: true }).catch(() => {})
+      this.inFlightBuilds.delete(buildId)
     }
+  }
+
+  async cancelBuild(rawInput: SsisScriptBuildCancelInput): Promise<{ readonly buildId: string; readonly cancelled: boolean }> {
+    const input = ssisScriptBuildCancelSchema.parse(rawInput)
+    const wasInFlight = this.inFlightBuilds.has(input.buildId)
+    this.rememberCancelledBuild(input.buildId)
+    const runnerCancelled = this.deps.buildRunner?.cancel
+      ? await this.deps.buildRunner.cancel(input.buildId)
+      : false
+    return { buildId: input.buildId, cancelled: runnerCancelled || wasInFlight }
   }
 
   reset(): void {
     this.sessions.clear()
+    this.cancelledBuildIds.clear()
   }
 
   private requireSession(sessionId: string): TrackedScriptSession {
@@ -1040,5 +1134,6 @@ export function registerSsisScriptLangIpc(deps: SsisScriptLangIpcDeps): void {
   register('varia:ssis-studio-script-close', arg => host.closeSession(arg as SsisScriptCloseInput), 'Could not close C# script session.')
   register('varia:ssis-studio-script-build-tiera', arg => host.buildTierA(arg as SsisScriptBuildTierAInput), 'Could not build Tier A C# script.')
   register('varia:ssis-studio-script-build-tierb', arg => host.buildTierB(arg as SsisScriptBuildTierBInput), `Could not build Tier B (${defaultTierBDisplayName} Proxy) C# script.`)
+  register('varia:ssis-studio-script-build-cancel', arg => host.cancelBuild(arg as SsisScriptBuildCancelInput), 'Could not cancel C# script build.')
   register('varia:ssis-studio-script-set-tier', arg => host.setScriptTier(arg as SsisScriptSetTierInput), 'Could not switch script execution tier.')
 }

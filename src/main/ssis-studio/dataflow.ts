@@ -33,6 +33,7 @@ export interface SsisStudioDataFlowIpcDeps {
   readonly session: SsisStudioSessionService
   readonly trust?: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
   readonly hostMetadata?: Pick<SsisHostMetadataClient, 'supported' | 'refreshMetadata'>
+    & Partial<Pick<SsisHostMetadataClient, 'supportsMetadataRefresh'>>
   readonly providerOfConnection?: (connectionId: string) => ProviderId | undefined
 }
 
@@ -204,7 +205,10 @@ export async function refreshSsisMetadata(
     readonly codePage?: number
   }[] | undefined
 
-  const shouldTryHost = deps.hostMetadata?.supported === true
+  const hostCanRefresh = deps.hostMetadata
+    ? (deps.hostMetadata.supportsMetadataRefresh ?? deps.hostMetadata.supported) === true
+    : false
+  const shouldTryHost = hostCanRefresh
     && input.preferHost !== false
     && !input.connectionId
     && !input.flatFilePath

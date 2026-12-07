@@ -190,6 +190,11 @@ export const ssisScriptBuildTierBSchema = z.object({
 }).strict()
 export type SsisScriptBuildTierBInput = z.infer<typeof ssisScriptBuildTierBSchema>
 
+export const ssisScriptBuildCancelSchema = z.object({
+  buildId: z.uuid()
+}).strict()
+export type SsisScriptBuildCancelInput = z.infer<typeof ssisScriptBuildCancelSchema>
+
 export const ssisScriptSetTierSchema = z.object({
   sessionId: safeIdSchema,
   tier: z.enum(['tierA', 'tierB']),

@@ -841,7 +841,7 @@ export function addExtensionTaskFromToolbox(
   }
 }
 
-/** Pure layout-only move: updates node coordinates (and rigidly moves descendants of moved containers) without touching logical XML! */
+/** Pure layout-only move: updates node coordinates (and rigidly moves descendants of moved containers, including hidden descendants of collapsed containers) without touching logical XML! */
 export function moveNodesLayoutOnly(
   executables: readonly SsisExecutableDto[],
   constraints: readonly SsisPrecedenceConstraintDto[],
@@ -862,9 +862,11 @@ export function moveNodesLayoutOnly(
   }
 
   const nextNodes: Record<string, SsisNodeGeometryDto> = { ...layout.nodes }
+  const movedVisibleIds = new Set<string>()
   for (const node of scene.nodes) {
     const key = layoutKeyOf(node.executable)
     if (!effectiveIds.has(node.id)) continue
+    movedVisibleIds.add(node.id)
     const existing = findGeometry(node.executable, nextNodes)
     const baseW = node.collapsed ? (existing?.width ?? CONTAINER_MIN_WIDTH) : node.width
     const baseH = node.collapsed ? (existing?.height ?? CONTAINER_MIN_HEIGHT) : node.height
@@ -877,7 +879,422 @@ export function moveNodesLayoutOnly(
     }
   }
 
+  // Translate hidden descendants of collapsed containers so expanding later never stretches geometry back to old coordinates (P1-12).
+  const translateHidden = (list: readonly SsisExecutableDto[]) => {
+    for (const exec of list) {
+      if (effectiveIds.has(exec.id) && !movedVisibleIds.has(exec.id)) {
+        const existing = findGeometry(exec, nextNodes)
+        if (existing) {
+          const key = layoutKeyOf(exec)
+          nextNodes[key] = {
+            ...existing,
+            x: Math.round(existing.x + dx),
+            y: Math.round(existing.y + dy)
+          }
+        }
+      }
+      if (exec.executables.length > 0) translateHidden(exec.executables)
+    }
+  }
+  translateHidden(executables)
+
   return { ...layout, nodes: nextNodes }
+}
+
+export interface DragReparentTarget {
+  readonly reparent: true
+  readonly targetContainerId: string | null
+  readonly targetContainer?: PlacedControlFlowNode
+  readonly leavingContainer?: PlacedControlFlowNode
+}
+
+function isAncestorInScene(scene: ControlFlowScene, ancestorId: string, nodeId: string | null): boolean {
+  let curId = nodeId
+  let guard = 0
+  while (curId && guard++ < 64) {
+    if (curId === ancestorId) return true
+    curId = scene.nodeById.get(curId)?.parentId ?? null
+  }
+  return false
+}
+
+function rectsDisjoint(a: Rect, b: Rect): boolean {
+  return a.x + a.width < b.x || a.x > b.x + b.width || a.y + a.height < b.y || a.y > b.y + b.height
+}
+
+/**
+ * Resolves Visual Studio SSDT drag-to-reparent target during a Control Flow node drag (P1-13):
+ * - Dropping onto a different expanded container reparents into it (with cycle guard).
+ * - Dragging a child completely outside its parent container reparents to the enclosing container or package root.
+ * - Nudging inside the same container returns `undefined` (pure layout-only move, Clean Git preserved).
+ */
+export function resolveDropTargetContainer(
+  scene: ControlFlowScene,
+  draggedIds: ReadonlySet<string>,
+  dx: number,
+  dy: number,
+  primaryNodeId?: string
+): DragReparentTarget | undefined {
+  if (draggedIds.size === 0 || (dx === 0 && dy === 0)) return undefined
+
+  const placedDragged: PlacedControlFlowNode[] = []
+  for (const id of draggedIds) {
+    const placed = scene.nodeById.get(id)
+    if (placed) placedDragged.push(placed)
+  }
+  if (placedDragged.length === 0) return undefined
+
+  // Keep only top-most dragged ancestors (descendants move automatically with their container)
+  const topDragged = placedDragged.filter(node => {
+    let p = node.parentId
+    let guard = 0
+    while (p && guard++ < 64) {
+      if (draggedIds.has(p)) return false
+      p = scene.nodeById.get(p)?.parentId ?? null
+    }
+    return true
+  })
+  if (topDragged.length === 0) return undefined
+
+  // Guard against cycles: cannot drop any container into itself or its own descendants
+  const forbidden = new Set<string>()
+  for (const node of topDragged) {
+    forbidden.add(node.id)
+    collectDescendantIds(node.executable, forbidden)
+  }
+
+  // Drop probe point: primary dragged node center (if in topDragged) else bounding-box center
+  const primary = primaryNodeId ? topDragged.find(n => n.id === primaryNodeId) : undefined
+  let dropX: number
+  let dropY: number
+  if (primary) {
+    dropX = primary.x + dx + primary.width / 2
+    dropY = primary.y + dy + primary.height / 2
+  } else {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+    for (const n of topDragged) {
+      minX = Math.min(minX, n.x + dx)
+      minY = Math.min(minY, n.y + dy)
+      maxX = Math.max(maxX, n.x + dx + n.width)
+      maxY = Math.max(maxY, n.y + dy + n.height)
+    }
+    dropX = (minX + maxX) / 2
+    dropY = (minY + maxY) / 2
+  }
+
+  const deepestHit = findContainerAtPoint(scene, dropX, dropY, forbidden)
+
+  // Case 1: Dragging into a different expanded container (excluding ancestors of a child that still overlaps its current parent)
+  if (deepestHit) {
+    const wouldChangeParent = topDragged.some(n => n.parentId !== deepestHit.id)
+    const isJustAncestorOfPartiallyOverlappingChild = topDragged.some(n => {
+      if (!n.parentId || n.parentId === deepestHit.id) return false
+      if (!isAncestorInScene(scene, deepestHit.id, n.parentId)) return false
+      const curParent = scene.nodeById.get(n.parentId)
+      if (!curParent) return false
+      const movedRect: Rect = { x: n.x + dx, y: n.y + dy, width: n.width, height: n.height }
+      return !rectsDisjoint(movedRect, curParent)
+    })
+    if (wouldChangeParent && !isJustAncestorOfPartiallyOverlappingChild) {
+      return {
+        reparent: true,
+        targetContainerId: deepestHit.id,
+        targetContainer: deepestHit
+      }
+    }
+  }
+
+  // Case 2: Dragging child node(s) completely outside their current parent container -> reparent to enclosing container or package root
+  const childNodesWithParent = topDragged.filter(n => n.parentId !== null)
+  if (childNodesWithParent.length > 0 && childNodesWithParent.length === topDragged.length) {
+    const sharedParentId = childNodesWithParent[0]!.parentId!
+    if (childNodesWithParent.every(n => n.parentId === sharedParentId)) {
+      const parentNode = scene.nodeById.get(sharedParentId)
+      if (parentNode) {
+        const allOutsideParent = childNodesWithParent.every(n =>
+          rectsDisjoint({ x: n.x + dx, y: n.y + dy, width: n.width, height: n.height }, parentNode)
+        )
+        if (allOutsideParent) {
+          const exclude = new Set<string>(forbidden)
+          exclude.add(parentNode.id)
+          const enclosing = findContainerAtPoint(scene, dropX, dropY, exclude)
+          return {
+            reparent: true,
+            targetContainerId: enclosing?.id ?? null,
+            ...(enclosing ? { targetContainer: enclosing } : {}),
+            leavingContainer: parentNode
+          }
+        }
+      }
+    }
+  }
+
+  return undefined
+}
+
+export interface ReparentResult {
+  readonly state: GraphScopeState
+  readonly reparentedIds: readonly string[]
+  readonly refIdChanges: readonly { readonly oldRefId: string; readonly newRefId: string }[]
+}
+
+/**
+ * Logically reparents selected executable(s) into `targetContainerId` (or package root when `null`) as a single
+ * undoable operation: preserves drop world coordinates, ensures unique sibling names, cascades `refId`s across
+ * descendants/constraints/eventHandlers/layout keys, preserves intra-selection constraints, and prunes invalid
+ * cross-scope precedence constraints (P1-13).
+ */
+export function reparentExecutables(
+  state: GraphScopeState,
+  selectedIds: ReadonlySet<string>,
+  targetContainerId: string | null,
+  dx: number,
+  dy: number,
+  rootScopeRefId = 'Package'
+): ReparentResult {
+  if (selectedIds.size === 0) return { state, reparentedIds: [], refIdChanges: [] }
+
+  // Index parentId and executable by id across the tree
+  const parentById = new Map<string, string | null>()
+  const execById = new Map<string, SsisExecutableDto>()
+  const indexTree = (list: readonly SsisExecutableDto[], parentId: string | null) => {
+    for (const exec of list) {
+      parentById.set(exec.id, parentId)
+      execById.set(exec.id, exec)
+      if (exec.executables.length > 0) indexTree(exec.executables, exec.id)
+    }
+  }
+  indexTree(state.executables, null)
+
+  // Keep only top-most selected ancestors
+  const topSelected: SsisExecutableDto[] = []
+  for (const id of selectedIds) {
+    const exec = execById.get(id)
+    if (!exec) continue
+    let p = parentById.get(id) ?? null
+    let ancestorSelected = false
+    let guard = 0
+    while (p && guard++ < 64) {
+      if (selectedIds.has(p)) { ancestorSelected = true; break }
+      p = parentById.get(p) ?? null
+    }
+    if (!ancestorSelected) topSelected.push(exec)
+  }
+  if (topSelected.length === 0) return { state, reparentedIds: [], refIdChanges: [] }
+
+  // Cycle & target container validity guard
+  const forbidden = new Set<string>()
+  for (const exec of topSelected) {
+    forbidden.add(exec.id)
+    collectDescendantIds(exec, forbidden)
+  }
+  let targetContainer: SsisExecutableDto | undefined
+  if (targetContainerId !== null) {
+    if (forbidden.has(targetContainerId)) return { state, reparentedIds: [], refIdChanges: [] }
+    targetContainer = execById.get(targetContainerId)
+    if (!targetContainer || !(targetContainer.isContainer || isContainerKind(targetContainer.kind))) {
+      return { state, reparentedIds: [], refIdChanges: [] }
+    }
+  }
+
+  // Only reparent nodes whose parent actually changes
+  const movingNodes = topSelected.filter(exec => (parentById.get(exec.id) ?? null) !== targetContainerId)
+  if (movingNodes.length === 0) return { state, reparentedIds: [], refIdChanges: [] }
+
+  const movingIdSet = new Set(movingNodes.map(n => n.id))
+  const oldParentIds = new Set<string>()
+  for (const n of movingNodes) {
+    const p = parentById.get(n.id)
+    if (p) oldParentIds.add(p)
+  }
+
+  // Step 1: Translate coordinates for all selected nodes (and their descendants) first so drop coordinates are exact
+  const movedLayout = moveNodesLayoutOnly(
+    state.executables,
+    state.precedenceConstraints,
+    state.layout,
+    selectedIds,
+    dx,
+    dy,
+    rootScopeRefId
+  )
+
+  // Step 2: Compute destination sibling names and cascaded RefIds for every moving node
+  const destSiblings = (targetContainer ? targetContainer.executables : state.executables)
+    .filter(e => !movingIdSet.has(e.id))
+  const destNames = collectSiblingNames(destSiblings)
+  const targetParentRefId = targetContainer ? (targetContainer.refId || targetContainer.id) : rootScopeRefId
+
+  const refIdChanges: { readonly oldRefId: string; readonly newRefId: string }[] = []
+  const movedOldToNewRef = new Map<string, string>()
+
+  const cascadeExec = (exec: SsisExecutableDto, oldPrefix: string, newPrefix: string): SsisExecutableDto => {
+    const rewrite = (ref: string): string => {
+      if (!oldPrefix || !newPrefix) return ref
+      if (ref === oldPrefix) return newPrefix
+      if (ref.startsWith(`${oldPrefix}\\`)) return `${newPrefix}${ref.slice(oldPrefix.length)}`
+      if (ref.startsWith(`${oldPrefix}.`)) return `${newPrefix}${ref.slice(oldPrefix.length)}`
+      return ref
+    }
+    const rewriteConstraints = (list: readonly SsisPrecedenceConstraintDto[]): readonly SsisPrecedenceConstraintDto[] =>
+      list.map(pc => ({
+        ...pc,
+        refId: rewrite(pc.refId),
+        fromRefId: rewrite(pc.fromRefId),
+        toRefId: rewrite(pc.toRefId)
+      }))
+    const walk = (node: SsisExecutableDto): SsisExecutableDto => ({
+      ...node,
+      refId: rewrite(node.refId),
+      executables: node.executables.map(walk),
+      precedenceConstraints: rewriteConstraints(node.precedenceConstraints),
+      eventHandlers: node.eventHandlers.map(eh => ({
+        ...eh,
+        refId: rewrite(eh.refId),
+        executables: eh.executables.map(walk),
+        precedenceConstraints: rewriteConstraints(eh.precedenceConstraints)
+      }))
+    })
+    return walk(exec)
+  }
+
+  const transformedMoving: SsisExecutableDto[] = movingNodes.map(node => {
+    const nextName = uniqueName(node.objectName, destNames)
+    destNames.add(nextName.toLowerCase())
+    const oldRef = node.refId || node.id
+    const newRef = `${targetParentRefId}\\${nextName}`
+    if (oldRef !== newRef) {
+      refIdChanges.push({ oldRefId: oldRef, newRefId: newRef })
+    }
+    movedOldToNewRef.set(oldRef, newRef)
+    movedOldToNewRef.set(node.id, newRef)
+    return cascadeExec({ ...node, objectName: nextName, refId: oldRef }, oldRef, newRef)
+  })
+
+  // Step 3: Extract moving nodes from their source scopes, collecting intra-selection constraints and pruning cross-scope ones
+  const transferredConstraints: SsisPrecedenceConstraintDto[] = []
+  const isMovedEndpoint = (ref: string): boolean => movedOldToNewRef.has(ref)
+
+  const partitionConstraints = (
+    list: readonly SsisPrecedenceConstraintDto[],
+    scopeParentId: string | null
+  ): readonly SsisPrecedenceConstraintDto[] => {
+    if (scopeParentId === targetContainerId) return list
+    const kept: SsisPrecedenceConstraintDto[] = []
+    for (const pc of list) {
+      const fromMoved = isMovedEndpoint(pc.fromRefId)
+      const toMoved = isMovedEndpoint(pc.toRefId)
+      if (fromMoved && toMoved) {
+        transferredConstraints.push(pc)
+      } else if (!fromMoved && !toMoved) {
+        kept.push(pc)
+      }
+      // Cross-scope (only one endpoint moved): intentionally pruned!
+    }
+    return kept
+  }
+
+  const removeFromTree = (
+    list: readonly SsisExecutableDto[]
+  ): readonly SsisExecutableDto[] =>
+    list
+      .filter(exec => !movingIdSet.has(exec.id))
+      .map(exec => {
+        const nextChildren = exec.executables.length > 0 ? removeFromTree(exec.executables) : exec.executables
+        const nextConstraints = partitionConstraints(exec.precedenceConstraints, exec.id)
+        if (nextChildren !== exec.executables || nextConstraints !== exec.precedenceConstraints) {
+          return { ...exec, executables: nextChildren, precedenceConstraints: nextConstraints }
+        }
+        return exec
+      })
+
+  const rootConstraintsAfterRemove = partitionConstraints(state.precedenceConstraints, null)
+  const execsAfterRemove = removeFromTree(state.executables)
+
+  // Step 4: Re-key transferred intra-selection constraints for the destination scope
+  const existingDestConstraints = targetContainer ? targetContainer.precedenceConstraints : rootConstraintsAfterRemove
+  const destConstraintNames = new Set(existingDestConstraints.map(c => c.objectName.toLowerCase()))
+  const rekeyedTransferred: SsisPrecedenceConstraintDto[] = transferredConstraints.map(pc => {
+    const nextName = uniqueName(pc.objectName || 'Constraint', destConstraintNames)
+    destConstraintNames.add(nextName.toLowerCase())
+    return {
+      ...pc,
+      objectName: nextName,
+      refId: `${targetParentRefId}.PrecedenceConstraints[${nextName}]`,
+      fromRefId: movedOldToNewRef.get(pc.fromRefId) ?? pc.fromRefId,
+      toRefId: movedOldToNewRef.get(pc.toRefId) ?? pc.toRefId
+    }
+  })
+
+  // Step 5: Insert transformed moving nodes & transferred constraints into destination scope
+  let nextExecutables: readonly SsisExecutableDto[]
+  let nextRootConstraints = rootConstraintsAfterRemove
+  if (targetContainerId === null) {
+    nextExecutables = [...execsAfterRemove, ...transformedMoving]
+    nextRootConstraints = [...rootConstraintsAfterRemove, ...rekeyedTransferred]
+  } else {
+    const insertInto = (list: readonly SsisExecutableDto[]): readonly SsisExecutableDto[] =>
+      list.map(exec => {
+        if (exec.id === targetContainerId) {
+          return {
+            ...exec,
+            executables: [...exec.executables, ...transformedMoving],
+            precedenceConstraints: [...exec.precedenceConstraints, ...rekeyedTransferred]
+          }
+        }
+        if (exec.executables.length > 0) {
+          const nextChildren = insertInto(exec.executables)
+          if (nextChildren !== exec.executables) return { ...exec, executables: nextChildren }
+        }
+        return exec
+      })
+    nextExecutables = insertInto(execsAfterRemove)
+  }
+
+  // Step 6: Re-key layout.nodes for all cascaded RefId changes and relax old parent container saved bounds so they shrink snugly
+  const rewriteLayoutKey = (key: string): string => {
+    for (const { oldRefId, newRefId } of refIdChanges) {
+      if (key === oldRefId) return newRefId
+      if (key.startsWith(`${oldRefId}\\`)) return `${newRefId}${key.slice(oldRefId.length)}`
+      if (key.startsWith(`${oldRefId}.`)) return `${newRefId}${key.slice(oldRefId.length)}`
+    }
+    return key
+  }
+
+  const nextLayoutNodes: Record<string, SsisNodeGeometryDto> = {}
+  for (const [k, geom] of Object.entries(movedLayout.nodes)) {
+    nextLayoutNodes[rewriteLayoutKey(k)] = geom
+  }
+  const shrunkAncestors = new Set<string>()
+  for (const oldParentId of oldParentIds) {
+    let curId: string | null = oldParentId
+    while (curId && !shrunkAncestors.has(curId)) {
+      shrunkAncestors.add(curId)
+      const ancestor = execById.get(curId)
+      if (ancestor) {
+        const key = rewriteLayoutKey(layoutKeyOf(ancestor))
+        const existing = nextLayoutNodes[key]
+        if (existing && !existing.collapsed) {
+          nextLayoutNodes[key] = {
+            ...existing,
+            width: CONTAINER_MIN_WIDTH,
+            height: CONTAINER_MIN_HEIGHT
+          }
+        }
+      }
+      curId = parentById.get(curId) ?? null
+    }
+  }
+
+  return {
+    state: {
+      executables: nextExecutables,
+      precedenceConstraints: nextRootConstraints,
+      layout: { ...movedLayout, nodes: nextLayoutNodes }
+    },
+    reparentedIds: movingNodes.map(n => n.id),
+    refIdChanges
+  }
 }
 
 /** Pure layout-only container collapse toggle: writes strictly to `.varia.json` without dirtying `.dtsx`! */
@@ -1456,12 +1873,12 @@ export class ControlFlowHistory {
     return this.current
   }
 
-  markLogicalSaved(): void {
-    this.savedLogicalRev = this.stack[this.index]!.logicalRevision
+  markLogicalSaved(revision?: number): void {
+    this.savedLogicalRev = revision ?? this.stack[this.index]!.logicalRevision
   }
 
-  markLayoutSaved(): void {
-    this.savedLayoutRev = this.stack[this.index]!.layoutRevision
+  markLayoutSaved(revision?: number): void {
+    this.savedLayoutRev = revision ?? this.stack[this.index]!.layoutRevision
   }
 
   private append(entry: HistoryEntry): void {
