@@ -1395,7 +1395,7 @@ export class SsisStudioSessionService {
     requestId?: string,
     internalOptions?: { readonly bypassRehydrateWait?: boolean }
   ): Promise<SsisStudioMainMethods[M]['result']> {
-    if (!internalOptions?.bypassRehydrateWait && this.rehydratePromise) {
+    while (!internalOptions?.bypassRehydrateWait && this.rehydratePromise) {
       await this.rehydratePromise
     }
     const key = requestId ?? randomUUID()

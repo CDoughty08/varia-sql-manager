@@ -1772,6 +1772,110 @@ describe('Wave 5 — Main Process IPC, Sidecar Security, Hybrid Router, Shutdown
         'variable:scope-other-pkg:OtherPkgVar',
         'variable:scope-pkg1:KeptVar'
       ])
+
+      // Back-to-back backend restarts (gen 2 -> gen 3 while gen 2 rehydrate is still in-flight):
+      // a caller suspended on gen 2's rehydratePromise MUST also wait for gen 3's chained rehydratePromise before dispatching.
+      const unlockGates: Array<() => void> = []
+      const unlockStartedSignals: Array<() => void> = []
+      const nextUnlockStarted = (): Promise<void> => new Promise<void>(resolve => { unlockStartedSignals.push(resolve) })
+      const b2bOrder: string[] = []
+      const b2bListeners: Array<(state: { status: 'ready'; generation: number; pid: number }) => void> = []
+      let b2bUnlockCount = 0
+      const b2bSession = new SsisStudioSessionService({
+        backend: {
+          request: vi.fn(async (method: string) => {
+            b2bOrder.push(method)
+            if (method === 'ssisStudio.openProject') {
+              return {
+                solutionSessionId: 'sol-b2b',
+                name: 'App',
+                deploymentModel: 'Project',
+                targetServerVersion: 'SQLServer2022',
+                protectionLevel: 'EncryptSensitiveWithPassword',
+                requiresPassword: true,
+                locked: true,
+                hasProjectParams: false,
+                projectParamCount: 0,
+                sensitiveParamCount: 0,
+                packages: [],
+                connectionManagers: [],
+                externalScripts: [],
+                variaLayouts: []
+              }
+            }
+            if (method === 'ssisStudio.unlockProject') {
+              b2bUnlockCount++
+              if (b2bUnlockCount >= 2) {
+                const sig = unlockStartedSignals.shift()
+                sig?.()
+                await new Promise<void>(resolve => { unlockGates.push(resolve) })
+              }
+              return {
+                name: 'App',
+                deploymentModel: 'Project',
+                targetServerVersion: 'SQLServer2022',
+                protectionLevel: 'EncryptSensitiveWithPassword',
+                requiresPassword: true,
+                locked: false,
+                hasProjectParams: false,
+                projectParamCount: 0,
+                sensitiveParamCount: 0,
+                packages: [],
+                connectionManagers: [],
+                externalScripts: [],
+                variaLayouts: []
+              }
+            }
+            if (method === 'ssisStudio.getProjectParams') {
+              return { projectKey: 'k', protectionLevel: 'DontSaveSensitive', requiresPassword: false, locked: false, parameters: [] }
+            }
+            return { stored: true }
+          }) as never,
+          onState: listener => {
+            b2bListeners.push(listener as never)
+            return () => {}
+          }
+        },
+        registry: new SsisWorkspaceRegistry(),
+        trust: { isTrusted: async () => true, trust: async () => {}, revoke: async () => {} } as never,
+        vault: new SsisProjectVault(join(dir, 'vault-b2b.json'), testCipher()),
+        recent: {
+          load: async () => {},
+          list: () => [],
+          add: async () => ({ id: 'r', kind: 'project', name: 'App', path: '', openedAt: '', pinned: false }),
+          pathOf: () => undefined,
+          setPinned: async () => {},
+          remove: async () => {},
+          onDidChange: () => () => {}
+        } as never,
+        authorizeExternalProject: async () => false
+      })
+      for (const l of b2bListeners) l({ status: 'ready', generation: 1, pid: 1 })
+      const b2bWs = await b2bSession.openFromDialogPath(projPath)
+      const b2bProjId = b2bWs.projects[0]!.id
+      await b2bSession.unlockProject({ projectId: b2bProjId, password: 'Pw1!', rememberInVault: false, tryOtherLocked: false })
+
+      b2bOrder.length = 0
+      const gen2UnlockStarted = nextUnlockStarted()
+      for (const l of b2bListeners) l({ status: 'ready', generation: 2, pid: 2 })
+      await gen2UnlockStarted
+
+      // Caller suspends while gen 2 rehydrate is running
+      const b2bCall = b2bSession.getProjectParams(b2bProjId)
+      // Back-to-back gen 3 restart chains behind gen 2
+      const gen3UnlockStarted = nextUnlockStarted()
+      for (const l of b2bListeners) l({ status: 'ready', generation: 3, pid: 3 })
+
+      // Release gen 2 -> gen 3 starts; getProjectParams MUST STILL NOT dispatch yet!
+      unlockGates.shift()!()
+      await gen3UnlockStarted
+      await new Promise(r => setTimeout(r, 10))
+      expect(b2bOrder).toEqual(['ssisStudio.unlockProject', 'ssisStudio.unlockProject'])
+
+      // Release gen 3 -> NOW getProjectParams dispatches
+      unlockGates.shift()!()
+      await b2bCall
+      expect(b2bOrder).toEqual(['ssisStudio.unlockProject', 'ssisStudio.unlockProject', 'ssisStudio.getProjectParams'])
     })
   })
 
