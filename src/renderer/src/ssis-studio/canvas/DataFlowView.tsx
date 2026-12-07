@@ -594,6 +594,12 @@ export default function DataFlowView({
           }
           if (oldTaskRefId && nextTaskRefId && oldTaskRefId !== nextTaskRefId) {
             sess.history.rekeyTaskRefIdInPlace(oldTaskRefId, nextTaskRefId)
+            if (sess.history.current.tracesByLineageId) {
+              sess.tracesByLineageId = sess.history.current.tracesByLineageId
+            }
+            if (sess.history.current.diagnostics) {
+              sess.diagnostics = sess.history.current.diagnostics
+            }
             sess.selectedComponents = new Set([...sess.selectedComponents].map(id => remapTaskRef(id, oldTaskRefId, nextTaskRefId)))
             sess.selectedPaths = new Set([...sess.selectedPaths].map(id => remapTaskRef(id, oldTaskRefId, nextTaskRefId)))
             if (sess.activeLineageId) {
@@ -604,6 +610,8 @@ export default function DataFlowView({
             setTaskMeta(sess.taskMeta)
             if (oldTaskRefId && nextTaskRefId && oldTaskRefId !== nextTaskRefId) {
               setModel(sess.history.current)
+              setTracesByLineageId(sess.tracesByLineageId)
+              setDiagnostics(sess.diagnostics)
               setSelectedComponents(new Set(sess.selectedComponents))
               setSelectedPaths(new Set(sess.selectedPaths))
               setActiveLineageId(sess.activeLineageId)

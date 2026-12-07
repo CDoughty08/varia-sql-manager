@@ -216,9 +216,20 @@ internal static class SsisWave3AuditChecks
                 new("p1", @"Package\DFT.Paths[P1]", "P1", @"Package\DFT\A.Outputs[Out]", @"Package\DFT\Sink.Inputs[In1]"),
                 new("p2", @"Package\DFT.Paths[P2]", "P2", @"Package\DFT\B.Outputs[Out]", @"Package\DFT\Sink.Inputs[In2]"),
             ]);
-        var sink = chainTask.DataFlow!.Components.First(c => c.Id == "3");
+        var chainDf = chainTask.DataFlow!;
+        var comp1 = chainDf.Components.First(c => c.Id == "1");
+        var comp2 = chainDf.Components.First(c => c.Id == "2");
+        var sink = chainDf.Components.First(c => c.Id == "3");
+        var cp1 = chainDf.Paths.First(p => p.Id == "p1");
+        var cp2 = chainDf.Paths.First(p => p.Id == "p2");
+        check(comp1.Outputs[0].OutputColumns[0].LineageId == @"Package\DFT\B.Outputs[Out].Columns[CA]", "C-08: chained rename A->B, B->C rewrites comp1 own OutputColumn LineageId once to B (not C)");
+        check(comp2.Outputs[0].OutputColumns[0].LineageId == @"Package\DFT\C.Outputs[Out].Columns[CB]", "C-08: chained rename A->B, B->C rewrites comp2 own OutputColumn LineageId cleanly to C");
         check(sink.Inputs[0].InputColumns[0].LineageId == @"Package\DFT\B.Outputs[Out].Columns[CA]", "C-08: chained rename A->B, B->C rewrites A's downstream lineageId once to B (not C)");
         check(sink.Inputs[1].InputColumns[0].LineageId == @"Package\DFT\C.Outputs[Out].Columns[CB]", "C-08: chained rename A->B, B->C rewrites B's downstream lineageId cleanly to C");
+        check(cp1.StartId == @"Package\DFT\B.Outputs[Out]", "C-08: chained rename A->B, B->C remaps existing path p1 StartId to B");
+        check(cp2.StartId == @"Package\DFT\C.Outputs[Out]", "C-08: chained rename A->B, B->C remaps existing path p2 StartId to C (not skipped by liveEndpoints)");
+        var chainAnalysis = DataFlowLineageEngine.Analyze(chainDf);
+        check(chainAnalysis.Diagnostics.Count == 0, $"C-08: chained rename A->B, B->C produces zero lineage diagnostics (got {chainAnalysis.Diagnostics.Count})");
 
         // Round 2 BE-2: Omitted RefId on a new component colliding with an explicit RefId must be rejected by effective RefId uniqueness check
         var threwDuplicate = false;
