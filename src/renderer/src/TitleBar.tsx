@@ -14,15 +14,18 @@ const point = (event: ReactPointerEvent) => ({ x: event.clientX, y: event.client
  * while they own the keyboard, and focus follows the menus' state.
  */
 export default function TitleBar({ title, switcher, center, actions }: { title: string; switcher?: ReactNode; center?: ReactNode; actions?: ReactNode }) {
-  const { menus, platform } = useWorkbench()
+  const { menus, platform, workspace } = useWorkbench()
   const view = useServiceSnapshot(menus.controller)
   const { altHeld } = useServiceSnapshot(menus.access)
+  const activeWorkspace = useServiceSnapshot(workspace).active
+  const visibleMenus = activeWorkspace === 'ssis' ? applicationMenus.filter(menu => menu.id !== 'query') : applicationMenus
   const [overlayVisible, setOverlayVisible] = useState(false)
   const { focused, open } = view.menubar
   const dropdown = view.source === 'menubar' ? view.levels[0] : undefined
   // Tab enters the menubar at File. A button that keeps focus after the menus let go (Tab on its way out) stays the tab
   // stop, so the browser moves on from it, not from File.
   const [holdsFocus, setHoldsFocus] = useState<MenubarId | null>(null)
+  const effectiveFocus = holdsFocus && visibleMenus.some(menu => menu.id === holdsFocus) ? holdsFocus : null
 
   // The focused menubar button holds keyboard focus while no menu is open (F10, Alt, or Escape from a menu).
   useLayoutEffect(() => {
@@ -38,7 +41,7 @@ export default function TitleBar({ title, switcher, center, actions }: { title: 
   }, [])
 
   const button = (id: MenubarId, label: string, mnemonic: string) => <button key={id} id={'menubar-' + id} data-menu={id} role="menuitem" aria-haspopup="menu"
-    aria-expanded={open === id} aria-controls={open === id ? dropdown?.id : undefined} tabIndex={(focused ?? holdsFocus ?? 'file') === id ? 0 : -1} className={open === id ? 'active' : ''}
+    aria-expanded={open === id} aria-controls={open === id ? dropdown?.id : undefined} tabIndex={(focused ?? effectiveFocus ?? 'file') === id ? 0 : -1} className={open === id ? 'active' : ''}
     onFocus={() => setHoldsFocus(id)} onBlur={() => setHoldsFocus(current => current === id ? null : current)}
     // Pressing a menubar button never moves focus: Cut or Undo in its menu acts on the editor or field focused before.
     onPointerDown={event => { event.preventDefault(); if (event.button === 0) menus.controller.menubarPointerDown(id, point(event)) }}
@@ -53,7 +56,7 @@ export default function TitleBar({ title, switcher, center, actions }: { title: 
       <div className="title-bar-left" data-has-switcher={switcher ? 'true' : undefined}>
         <span className="title-bar-brand" title="Varia SQL Manager"><Icon name="varia" /></span>
         {platform !== 'darwin' && <nav className="title-bar-menus" role="menubar" aria-label="Application menu" data-mnemonics={altHeld || (view.mnemonics && focused) ? 'visible' : 'hidden'}>
-          {applicationMenus.map(menu => button(menu.id, menu.label, menu.mnemonic))}
+          {visibleMenus.map(menu => button(menu.id, menu.label, menu.mnemonic))}
         </nav>}
         {platform === 'darwin' && <span className="title-bar-caption" title={title}>{title}</span>}
         {switcher && <>

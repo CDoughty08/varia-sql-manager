@@ -5,6 +5,7 @@ import { applicationMenus, buildMenuModel, menuMayShowChords, pruneMenu, type Me
 import { themeMenuModel, type ThemeMenuItem } from '../shared/theme/menu'
 import { recentFilesMenuModel, type RecentMenuItem } from '../shared/files/recent'
 import type { ThemePreferencePatch, ThemeState } from '../shared/theme/types'
+import type { WorkspaceId } from '../shared/workspace'
 
 /** A macOS app can remain open after its last workbench window closes. About must still answer there. */
 export function dispatchApplicationCommand(id: CommandId, window: { readonly webContents: { send(channel: string, id: CommandId): void } } | null, showAbout: () => void): void {
@@ -20,6 +21,8 @@ export interface ApplicationMenuModel {
   recentFiles?: readonly RecentMenuItem[]
   /** The effective rules (`effectiveRules(platform, file).rules`, from main's own ShortcutStore); the catalogue's when left out. */
   rules?: readonly ResolvedRule[]
+  /** Active workbench workspace; SSIS Studio omits the SQL-only Query top-level menu. */
+  workspace?: WorkspaceId
 }
 export interface ApplicationMenuActions {
   command(id: CommandId): void
@@ -108,7 +111,10 @@ function menuItems(menu: MenuId, model: ApplicationMenuModel, actions: Applicati
   return pruneMenu(entries(menu), () => true, entries).flatMap((entry): MenuItemConstructorOptions[] => {
     if (entry.kind === 'separator') return [{ type: 'separator' }]
     if (entry.kind === 'role') return [{ role: entry.role }]
-    if (entry.kind === 'command') return commandItems(entry, actions, platform, model.title?.(entry.id, entry.title) ?? entry.title, rules)
+    if (entry.kind === 'command') {
+      const workspaceTitle = model.workspace === 'ssis' && entry.id === 'file.close' ? 'Close Tab' : entry.title
+      return commandItems(entry, actions, platform, model.title?.(entry.id, workspaceTitle) ?? workspaceTitle, rules)
+    }
     const commands = menuItems(entry.id, model, actions, platform)
     const dynamic = entry.dynamic === 'theme' ? themeItems(themeMenuModel(model.theme), actions, platform) : entry.dynamic === 'recentFiles' ? recentItems(model.recentFiles ?? recentFilesMenuModel([], platform), actions, platform) : []
     return [{ id: entry.nativeId, label: entry.title, submenu: [...commands, ...(commands.length && dynamic.length ? [{ type: 'separator' as const }] : []), ...dynamic] }]
@@ -120,9 +126,11 @@ function menuItems(menu: MenuId, model: ApplicationMenuModel, actions: Applicati
  * popups; on macOS it is the menu bar, after the app menu. Labels are catalogue constants or sanitized theme names.
  */
 export function applicationMenuTemplate(model: ApplicationMenuModel, actions: ApplicationMenuActions, platform: NodeJS.Platform): MenuItemConstructorOptions[] {
-  const menus = applicationMenus.map((menu): MenuItemConstructorOptions => ({
-    id: 'menu.' + menu.id, label: menu.label, ...(platform === 'darwin' && menu.id === 'window' ? { role: 'window' as const } : {}), submenu: menuItems(menu.id, model, actions, platform)
-  }))
+  const menus = applicationMenus
+    .filter(menu => !(model.workspace === 'ssis' && menu.id === 'query'))
+    .map((menu): MenuItemConstructorOptions => ({
+      id: 'menu.' + menu.id, label: menu.label, ...(platform === 'darwin' && menu.id === 'window' ? { role: 'window' as const } : {}), submenu: menuItems(menu.id, model, actions, platform)
+    }))
   if (platform !== 'darwin') return menus
   // Keep the standard system actions, but send the app menu's About item to Varia's own dialog too.
   const about = menuItems('help', model, actions, platform).find(item => item.id === 'help.about')!

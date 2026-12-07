@@ -115,12 +115,12 @@ export default function SchedulesTimeline({ documentId, model: read, span, onSpa
   // A focused lane whose row a Refresh took away leaves focus nowhere: it moves to the lane now in that place, so the keyboard stays in.
   const focused = useRef<{ key: string; index: number }>(undefined)
   useEffect(() => {
-    const was = focused.current, document = body.current?.ownerDocument
-    if (!was || !document) return
+    const was = focused.current, ownerDoc = body.current?.ownerDocument
+    if (!was || !ownerDoc) return
     // Still there (perhaps re-sorted): remember where it is now, for when a later Refresh takes it away.
     const now = rows.findIndex(row => row.key === was.key)
     if (now >= 0) { focused.current = { key: was.key, index: now }; return }
-    if (document.activeElement && document.activeElement !== document.body) { focused.current = undefined; return }
+    if (ownerDoc.activeElement && ownerDoc.activeElement !== ownerDoc.body) { focused.current = undefined; return }
     const index = Math.min(was.index, rows.length - 1)
     if (index >= 0) lanes.current[index]?.focus()
     else focused.current = undefined

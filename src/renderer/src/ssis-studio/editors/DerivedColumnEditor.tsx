@@ -5,8 +5,10 @@ import { useMemo, useState } from 'react'
 import type { SsisDataFlowColumnDto, SsisDataFlowComponentDto } from '../../../../shared/ssis-studio/dataflow'
 import {
   applyDerivedColumnConfig,
+  formatSsisDataTypeOptionLabel,
   normalizeDerivedColumnFacets,
   parseDerivedColumnConfig,
+  ssisDataTypeFacetMeta,
   ssisDataTypes,
   ssisErrorDispositions,
   type DerivedColumnConfig,
@@ -153,8 +155,14 @@ export default function DerivedColumnEditor({
   }
 
   const handleActionChange = (row: DerivedColumnEntry, rawValue: string) => {
+    clearRowFacetDrafts(row.id)
     if (rawValue === '__add__') {
-      updateEntry(row.id, { action: 'add', replaceColumnLineageId: undefined, replaceColumnName: undefined })
+      updateEntry(row.id, {
+        action: 'add',
+        replaceColumnLineageId: undefined,
+        replaceColumnName: undefined,
+        lineageId: undefined
+      })
       return
     }
     const target = upstreamColumns.find(c => c.lineageId === rawValue || c.name === rawValue)
@@ -169,6 +177,7 @@ export default function DerivedColumnEditor({
       action: 'replace',
       replaceColumnLineageId: target?.lineageId ?? rawValue,
       replaceColumnName: target?.name ?? rawValue,
+      lineageId: target?.lineageId ?? rawValue,
       name: target?.name ?? rawValue,
       dataType: nextType,
       length: facets.length,
@@ -262,7 +271,9 @@ export default function DerivedColumnEditor({
               {config.entries.length === 0 ? <tr>
                 <td colSpan={7} className="ssis-ed-empty-cell">No derived columns defined yet. Click Add Derived Column to create one.</td>
               </tr> : config.entries.map(row => {
-                const dtMeta = ssisDataTypes.find(d => d.code === row.dataType)
+                const dtMeta = ssisDataTypeFacetMeta(row.dataType)
+                const hasKnownType = ssisDataTypes.some(d => d.code === row.dataType)
+                const maxLen = dtMeta.maxLength ?? 4000
                 const actionVal = row.action === 'add' ? '__add__' : (row.replaceColumnLineageId || row.replaceColumnName || '__add__')
                 return <tr key={row.id}>
                   <td>
@@ -320,10 +331,14 @@ export default function DerivedColumnEditor({
                       onChange={event => {
                         const nextType = event.target.value
                         clearRowFacetDrafts(row.id)
+                        const nextMeta = ssisDataTypeFacetMeta(nextType)
                         const facets = normalizeDerivedColumnFacets(nextType, row, true)
+                        const clampedLength = facets.length !== undefined && nextMeta.maxLength !== undefined
+                          ? Math.min(nextMeta.maxLength, facets.length)
+                          : facets.length
                         updateEntry(row.id, {
                           dataType: nextType,
-                          length: facets.length,
+                          length: clampedLength,
                           precision: facets.precision,
                           scale: facets.scale,
                           codePage: facets.codePage
@@ -331,22 +346,23 @@ export default function DerivedColumnEditor({
                       }}
                     >
                       {ssisDataTypes.map(dt => <option key={dt.code} value={dt.code}>{dt.label}</option>)}
+                      {!hasKnownType && row.dataType && <option value={row.dataType}>{formatSsisDataTypeOptionLabel(row.dataType)}</option>}
                     </select>
                   </td>
                   <td>
                     <div className="ssis-ed-type-nums">
-                      {dtMeta?.hasLength && <input
+                      {dtMeta.hasLength && <input
                         type="text"
                         inputMode="numeric"
                         className="ui-field ssis-ed-num-sm"
                         aria-label="Column length"
-                        title="Length"
+                        title={`Length (0-${maxLen})`}
                         placeholder="Len"
                         value={getFacetText(row, 'length')}
-                        onChange={e => handleFacetChange(row, 'length', e.target.value, 0, 4000)}
-                        onBlur={() => handleFacetBlur(row, 'length', 0, 4000)}
+                        onChange={e => handleFacetChange(row, 'length', e.target.value, 0, maxLen)}
+                        onBlur={() => handleFacetBlur(row, 'length', 0, maxLen)}
                       />}
-                      {dtMeta?.hasPrecision && <input
+                      {dtMeta.hasPrecision && <input
                         type="text"
                         inputMode="numeric"
                         className="ui-field ssis-ed-num-sm"
@@ -357,7 +373,7 @@ export default function DerivedColumnEditor({
                         onChange={e => handleFacetChange(row, 'precision', e.target.value, 1, 38)}
                         onBlur={() => handleFacetBlur(row, 'precision', 1, 38)}
                       />}
-                      {dtMeta?.hasScale && <input
+                      {dtMeta.hasScale && <input
                         type="text"
                         inputMode="numeric"
                         className="ui-field ssis-ed-num-sm"
@@ -368,7 +384,7 @@ export default function DerivedColumnEditor({
                         onChange={e => handleFacetChange(row, 'scale', e.target.value, 0, 38)}
                         onBlur={() => handleFacetBlur(row, 'scale', 0, 38)}
                       />}
-                      {dtMeta?.hasCodePage && <input
+                      {dtMeta.hasCodePage && <input
                         type="text"
                         inputMode="numeric"
                         className="ui-field ssis-ed-num-sm"
@@ -379,7 +395,7 @@ export default function DerivedColumnEditor({
                         onChange={e => handleFacetChange(row, 'codePage', e.target.value, 0, 65001)}
                         onBlur={() => handleFacetBlur(row, 'codePage', 0, 65001, 1252)}
                       />}
-                      {!dtMeta?.hasLength && !dtMeta?.hasPrecision && !dtMeta?.hasScale && !dtMeta?.hasCodePage && (
+                      {!dtMeta.hasLength && !dtMeta.hasPrecision && !dtMeta.hasScale && !dtMeta.hasCodePage && (
                         <span className="ssis-ed-muted">—</span>
                       )}
                     </div>

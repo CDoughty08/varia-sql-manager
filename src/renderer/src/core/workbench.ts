@@ -56,7 +56,7 @@ import { searchContribution } from '../contributions/search'
 import ResultsWorker from '../results/results.worker.ts?worker'
 import { GridStats } from '../grid/stats'
 import { PaneService } from '../services/panes'
-import { WorkspaceService } from '../services/workspace'
+import { WorkspaceService, withSqlWorkspace } from '../services/workspace'
 import { workspaceContribution } from '../contributions/workspace'
 import { SsisStudioService } from '../ssis-studio/SsisStudioService'
 import { ssisStudioContribution } from '../contributions/ssis-studio'
@@ -165,7 +165,7 @@ import { NotificationService } from './notifications'
 import { ContextKeyService } from './contextkeys'
 import { onUnexpectedError } from './errors'
 import { EventBus } from './events'
-import { domFocusAdapter, isNode } from './focus'
+import { domFocusAdapter, findInWindows, isNode } from './focus'
 import { InputModeService } from './input-mode'
 import { KeybindingService } from './keybindings'
 import { ProfilePeekService } from '../results/ProfilePeekService'
@@ -532,6 +532,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const files = new FileService(documents, queries, api, {
     autoReload: () => settings.getSnapshot().values['environment.documents.autoReload'],
     ssisDirty: ssisStudio.dirtyCloseGuard,
+    onSsisLaunchFiles: launched => ssisStudio.openLaunchFiles(launched),
     // The strict workspace keeps target identity and intent, never passwords or runtime transport/session handles.
     hotExit: (final = true, cache) => {
       if (!api.hotExit) return
@@ -608,34 +609,34 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const designers = new TableDesignerService({
     api, documents, files, connections, explorer, targetIdOf,
     canPrompt: () => !shellFaulted,
-    focus: id => focusLater(() => document.querySelector<HTMLElement>(`[data-designer="${CSS.escape(id)}"] [data-designer-focus]`)?.focus())
+    focus: id => focusLater(() => findInWindows(`[data-designer="${CSS.escape(id)}"] [data-designer-focus]`)?.focus())
   })
   // Focus goes to the document's current section in its list, else to its first button (Refresh), once its first read
   // has drawn them.
   const ssisFocus = ssisFocuser({ get: id => ssisProperties.get(id), subscribe: listener => ssisProperties.subscribe(listener) }, {
-    root: id => document.querySelector<HTMLElement>(`[data-ssis-document="${CSS.escape(id)}"]`), activeElement: () => document.activeElement, body: () => document.body,
+    root: id => findInWindows(`[data-ssis-document="${CSS.escape(id)}"]`), activeElement: () => windows.activeElement(), body: () => windows.activeDocument()?.body ?? document.body,
     focusHeld, frame
   })
   const ssisProperties = new SsisPropertiesService({ api, documents, connections, targetIdOf, focus: id => ssisFocus.focus(id) })
   const ssisCatalogProperties = new CatalogPropertiesService({
     api, documents, files, connections, targetIdOf, focusEditor: () => focusLater(() => documents.focusActive()),
-    focus: id => focusLater(() => document.querySelector<HTMLElement>(`[data-ssis-catalog="${CSS.escape(id)}"] .document-nav-item[tabindex="0"], [data-ssis-catalog="${CSS.escape(id)}"] .document-actions button:not(:disabled)`)?.focus())
+    focus: id => focusLater(() => findInWindows(`[data-ssis-catalog="${CSS.escape(id)}"] .document-nav-item[tabindex="0"], [data-ssis-catalog="${CSS.escape(id)}"] .document-actions button:not(:disabled)`)?.focus())
   })
   const properties = new DatabasePropertiesService({
     api, documents, files, connections, explorer, targetIdOf, focusEditor: () => focusLater(() => documents.focusActive()), close: id => { void files.close(id) },
     // The current section's item in the list: one tab stop, from which the keys move through the sections.
-    focus: id => focusLater(() => document.querySelector<HTMLElement>(`[data-properties="${CSS.escape(id)}"] .document-nav-item[tabindex="0"]`)?.focus())
+    focus: id => focusLater(() => findInWindows(`[data-properties="${CSS.escape(id)}"] .document-nav-item[tabindex="0"]`)?.focus())
   })
   const tableProperties = new TablePropertiesService({
     api, documents, files, connections, targetIdOf, scriptingOptions, results,
     focusEditor: () => focusLater(() => documents.focusActive()),
-    focus: id => focusLater(() => document.querySelector<HTMLElement>(`[data-table-properties="${CSS.escape(id)}"] [role="tablist"][aria-label="Object sections"] [role="tab"][tabindex="0"]`)?.focus())
+    focus: id => focusLater(() => findInWindows(`[data-table-properties="${CSS.escape(id)}"] [role="tablist"][aria-label="Object sections"] [role="tab"][tabindex="0"]`)?.focus())
   })
   const newDatabase = new NewDatabaseService({
     api, documents, files, connections, explorer, longRuns, serverFiles, targetIdOf, focusEditor: () => focusLater(() => documents.focusActive()),
     // The database name, once the first read has drawn it; until then the document's first section in its list.
     focus: id => focusLater(() => {
-      const root = document.querySelector<HTMLElement>(`[data-new-database="${CSS.escape(id)}"]`)
+      const root = findInWindows(`[data-new-database="${CSS.escape(id)}"]`)
       const name = root?.querySelector<HTMLElement>('[data-new-database-focus]:not(:disabled)')
       ;(name ?? root?.querySelector<HTMLElement>('.document-nav-item[tabindex="0"]'))?.focus()
     })
@@ -644,7 +645,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const actionProgress = new ActionProgressService(api)
   const restore = new RestoreService({
     api, documents, files, connections, longRuns, progress: actionProgress, explorer, transactions: queries, targetIdOf, focusEditor: () => focusLater(() => documents.focusActive()),
-    focus: id => focusLater(() => document.querySelector<HTMLElement>(`[data-restore="${CSS.escape(id)}"] .document-nav-item[tabindex="0"]`)?.focus())
+    focus: id => focusLater(() => findInWindows(`[data-restore="${CSS.escape(id)}"] .document-nav-item[tabindex="0"]`)?.focus())
   })
   // A database Delete or Detach removed: its Properties documents turn orphan and a toast counts the query windows left on it
   // (D3 §8); a detached one's toast offers Copy paths for its files.
@@ -654,25 +655,25 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const activity = new ActivityMonitorService({
     api, documents, connections, live, targetIdOf, owner: id => documentOwner(id, documents, panes, editorGroups), settings: () => settings.getSnapshot().values,
-    focus: id => focusLater(() => document.querySelector<HTMLElement>(`[data-activity-monitor="${CSS.escape(id)}"] [data-activity-focus]`)?.focus()),
+    focus: id => focusLater(() => findInWindows(`[data-activity-monitor="${CSS.escape(id)}"] [data-activity-focus]`)?.focus()),
     // AG-16: a session's Agent job link opens the job's document at its History (created below; called only later).
     openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name, 'history') }
   })
   const ssisPlaces = new SsisPlacesService({ api })
   const operations = new SsisOperationsService({
     api, documents, panes, groups: editorGroups, live, places: ssisPlaces, connections, settings, targetIdOf,
-    focus: id => focusLater(() => document.querySelector<HTMLElement>(`[data-ssis-operations="${CSS.escape(id)}"] [role="grid"]`)?.focus())
+    focus: id => focusLater(() => findInWindows(`[data-ssis-operations="${CSS.escape(id)}"] [role="grid"]`)?.focus())
   })
   const ssisWatched = new SsisWatchedService({ api, live, connections })
   const ssisExecute = new SsisExecutePackageService({
     api, documents, files, connections, targetIdOf,
     onStarted: started => { ssisWatched.watch(started); ssisExplorer.refresh(started.connectionId) },
     onOpenMonitor: (connectionId, executionId) => { operations.openExecution(connectionId, executionId); documents.focusActive() },
-    focus: id => focusLater(() => document.querySelector<HTMLElement>(`[data-ssis-execute="${CSS.escape(id)}"] button, [data-ssis-execute="${CSS.escape(id)}"] input`)?.focus())
+    focus: id => focusLater(() => findInWindows(`[data-ssis-execute="${CSS.escape(id)}"] button, [data-ssis-execute="${CSS.escape(id)}"] input`)?.focus())
   })
   const jobHistory = new JobHistoryService({
     api, documents, panes, groups: editorGroups, live, connections, settings, queries, targetIdOf,
-    focus: id => focusLater(() => document.querySelector<HTMLElement>(`[data-bq-jobs="${CSS.escape(id)}"] [role="grid"]`)?.focus())
+    focus: id => focusLater(() => findInWindows(`[data-bq-jobs="${CSS.escape(id)}"] [role="grid"]`)?.focus())
   })
   const agentJobs = new AgentJobStatusService({ api, live, connections })
   // The SQL Server Agent job document (AG-6a): its first section's item in the list once loaded, or New Job's start panel.
@@ -681,13 +682,13 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     openQuery: (sql, name, connectionId, database) => { documents.newQuery(sql, name, connectionId, database) },
     openSsisExecution: (connectionId, executionId) => { operations.openExecution(connectionId, executionId); documents.focusActive() },
     focus: id => focusLater(() => {
-      const root = document.querySelector<HTMLElement>(`[data-agent-job="${CSS.escape(id)}"]`)
+      const root = findInWindows(`[data-agent-job="${CSS.escape(id)}"]`)
       ;(root?.querySelector<HTMLElement>('[data-agent-job-focus]') ?? root?.querySelector<HTMLElement>('.document-nav-item[tabindex="0"], .inspector-tab[tabindex="0"]'))?.focus()
     })
   })
   // The alert and operator documents and the grid (AG-7): the first field of a new one, otherwise the section list.
   const agentObjectFocus = (attribute: string) => (id: string) => focusLater(() => {
-    const root = document.querySelector<HTMLElement>(`[${attribute}="${CSS.escape(id)}"]`)
+    const root = findInWindows(`[${attribute}="${CSS.escape(id)}"]`)
     ;(root?.querySelector<HTMLElement>('[data-agent-object-focus]') ?? root?.querySelector<HTMLElement>('.document-nav-item[tabindex="0"], .inspector-tab[tabindex="0"]'))?.focus()
   })
   const alertDocuments = new AlertOperatorDocumentService(alertSpec, { api, documents, files, connections, targetIdOf, focus: agentObjectFocus('data-agent-alert') })
@@ -696,11 +697,11 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   // The Schedules document (AG-6c): Manage Schedules, and New › Schedule… with a new schedule in its editor.
   const schedules = new SchedulesService({
     api, documents, connections, targetIdOf, openJob: (connectionId, name) => { jobDocuments.openJob(connectionId, name) },
-    focus: (id, target) => focusLater(() => document.querySelector<HTMLElement>(`[data-agent-schedules="${CSS.escape(id)}"] ${target === 'name' ? '[data-schedule-name]' : target === 'selected' ? 'button[aria-current]' : '[data-agent-schedules-focus]'}`)?.focus())
+    focus: (id, target) => focusLater(() => findInWindows(`[data-agent-schedules="${CSS.escape(id)}"] ${target === 'name' ? '[data-schedule-name]' : target === 'selected' ? 'button[aria-current]' : '[data-agent-schedules-focus]'}`)?.focus())
   })
   // The proxy and Credential documents (AG-8b): New's name field, else the first section's item in the list.
   const focusAgentObject = (attribute: string, field: string) => (id: string) => focusLater(() => {
-    const root = document.querySelector<HTMLElement>(`[${attribute}="${CSS.escape(id)}"]`)
+    const root = findInWindows(`[${attribute}="${CSS.escape(id)}"]`)
     ;(root?.querySelector<HTMLElement>(`[${field}]:not(:disabled)`) ?? root?.querySelector<HTMLElement>('.document-nav-item[tabindex="0"], .inspector-tab[tabindex="0"]'))?.focus()
   })
   const proxyDocuments = new ProxyDocumentService({ api, documents, files, connections, targetIdOf, focus: focusAgentObject('data-agent-proxy', 'data-agent-proxy-focus') })
@@ -708,13 +709,13 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const jobActivity = new JobActivityService({
     api, documents, panes, groups: editorGroups, live, connections, targetIdOf, explorer, longRuns,
     started: (connectionId, job, sentAt) => agentJobs.watch(connectionId, job, sentAt),
-    focus: id => focusLater(() => document.querySelector<HTMLElement>(`[data-agent-jobs="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
+    focus: id => focusLater(() => findInWindows(`[data-agent-jobs="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
     categoriesChanged: connectionId => categoriesChanged(explorer, jobCategories, connectionId)
   })
   const agentFixes = createAgentOverviewFixes({ jobActivity, jobDocuments, dialogs, operatorsDocuments, schedules, explorer, commands: () => commands })
   const logViewer = new LogViewerService({
     api, documents, panes, groups: editorGroups, live, connections, targetIdOf,
-    focus: id => focusLater(() => document.querySelector<HTMLElement>(`[data-lfv="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
+    focus: id => focusLater(() => findInWindows(`[data-lfv="${CSS.escape(id)}"] [role="grid"]`)?.focus()),
     // A Recycle renames every Agent error log: Object Explorer's Error Logs folder of that server, if listed, reloads.
     recycled: connectionId => { const folder = explorer.folderNode(connectionId, { kind: 'agent' }, 'agentErrorLogs'); if (folder !== undefined) explorer.reconcile(folder) },
     // Removed last runs point at Agent's history limits: SQL Server Agent Properties on History, as the overview's fix opens it.
@@ -734,7 +735,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       return principal ? bigQueryStarred.starredFor(principal) : []
     },
     billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal),
-    focus: id => focusLater(() => document.querySelector<HTMLElement>(`[data-object-search="${CSS.escape(id)}"] [data-object-search-focus]`)?.focus())
+    focus: id => focusLater(() => findInWindows(`[data-object-search="${CSS.escape(id)}"] [data-object-search-focus]`)?.focus())
   })
   onBigQueryStarredLoaded = () => {
     for (const connection of connections.liveBigQuery()) objectSearch.syncBigQueryStarred(connection.id)
@@ -765,13 +766,13 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     api, documents, connections, results, scriptingOptions,
     billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal),
     focus: id => focusLater(() => {
-      const root = document.querySelector<HTMLElement>(`[data-bigquery-properties="${CSS.escape(id)}"]`)
+      const root = findInWindows(`[data-bigquery-properties="${CSS.escape(id)}"]`)
       ;(root?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ?? root?.querySelector<HTMLElement>('button'))?.focus()
     })
   })
   const peekTabs = new PeekTabService({
     peek, documents, connections, targetIdOf, tableProperties, bigQueryProperties,
-    focus: id => focusLater(() => document.querySelector<HTMLElement>(`[data-peek-tab="${CSS.escape(id)}"] [role="tab"][aria-selected="true"]`)?.focus())
+    focus: id => focusLater(() => findInWindows(`[data-peek-tab="${CSS.escape(id)}"] [role="tab"][aria-selected="true"]`)?.focus())
   })
   const inspector = new InspectorService({ api, platform })
   const editorPeek = new EditorPeekService({
@@ -786,16 +787,18 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   })
   const releaseNotes = new ReleaseNotesService(documents, () => updates.getSnapshot().currentVersion,
     id => focusLater(() => {
-      const target = document.querySelector<HTMLElement>(`[data-release-notes="${CSS.escape(id)}"] [aria-label="Release version"]`)
+      const target = findInWindows(`[data-release-notes="${CSS.escape(id)}"] [aria-label="Release version"]`)
       if (!target) return
-      if (windows.active() !== window) window.focus()
+      const view = target.ownerDocument.defaultView
+      if (view && windows.active() !== view) view.focus()
       target.focus()
     }))
   const help = new HelpService(documents, id => focusLater(() => {
-    const root = document.querySelector<HTMLElement>(`[data-help-document="${CSS.escape(id)}"]`)
+    const root = findInWindows(`[data-help-document="${CSS.escape(id)}"]`)
     const target = root?.querySelector<HTMLElement>('[data-help-focus]') ?? root?.querySelector<HTMLElement>('button')
     if (!target || documents.getSnapshot().activeId !== id) return
-    if (windows.active() !== window) window.focus()
+    const view = target.ownerDocument.defaultView
+    if (view && windows.active() !== view) view.focus()
     target.focus()
   }))
   const searchDetails = new SearchDetailsService({ api, peek, connections, searches: objectSearch, scriptingOptions, billedGate: (connectionId, estimate, signal) => bigQueryCost.beforeScript(connectionId, estimate, signal) })
@@ -845,7 +848,11 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     startupReconnect: startup.scheduler,
     editors: () => documents.activeEditors()
   })
-  const commands = new CommandService({ state: () => context.getState(), modalOpen })
+  const commands = new CommandService({
+    state: () => context.getState(),
+    modalOpen,
+    workspace: () => windows.active() !== window ? 'sql' : workspace.active
+  })
   const stopConnectionBindings = api.onConnectionBindingsChanged(update => { if (connections.bindingsChanged(update) && update.warning) commands.reportWarning(update.warning) })
   const menuTargets = new MenuTargetService({ editor: element => {
     const hit = element ? documents.editorContaining(element) : undefined
@@ -1198,8 +1205,14 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     paletteContribution(workbench),
     themeContribution(workbench, api),
     backendContribution(workbench),
-    helpContribution(workbench, api),
-    updatesContribution(workbench, api),
+    helpContribution({
+      commands, events, notifications,
+      help: { open: withSqlWorkspace(workspace, guideId => help.open(guideId)) }
+    }, api),
+    updatesContribution({
+      commands, notifications, updates,
+      releaseNotes: { open: withSqlWorkspace(workspace, version => releaseNotes.open(version)) } as typeof releaseNotes
+    }, api),
     scriptingContribution(workbench),
     actionsContribution(workbench),
     designerContribution(workbench),
@@ -1219,7 +1232,23 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   // Main hands over files from the command line and drops once the page subscribes to commands, so onFilesOpened comes
   // first; both stay subscribed for the workbench's lifetime so a React render fault never drops rendererReady or window.close.
   // Capture on window runs before Monaco's own listeners and React's handlers.
+  let wasInPopout = windows.active() !== window
+  const popoutWorkspaceListener = windows.onDidChangeActive(() => {
+    const inPopout = windows.active() !== window
+    if (inPopout === wasInPopout) return
+    wasInPopout = inPopout
+    commands.notifyWorkspaceChanged()
+  })
+  const menubarWorkspaceListener: Disposable = {
+    dispose: workspace.subscribe(() => {
+      if (workspace.active !== 'ssis') return
+      const bar = menus.controller.view.menubar
+      if (bar.open === 'query' || bar.focused === 'query') menus.close('command')
+    })
+  }
   const listeners = [
+    popoutWorkspaceListener,
+    menubarWorkspaceListener,
     bindMainChannel(api, { commands, files }, () => shellFaulted),
     menuState.start(),
     keybindings.attach(window),

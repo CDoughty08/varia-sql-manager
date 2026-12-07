@@ -6,6 +6,7 @@ import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, 
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { durationText, statusLabel } from '../../../shared/ssis/execution.ts'
 import type { SsisPackageRun } from '../../../shared/ssis/schema.ts'
+import { observeResize } from '../core/windows'
 import Tile from '../kit/Tile'
 import { formatSpanShort } from '../live/chart-format'
 import { ssisTime } from './properties-view'
@@ -116,7 +117,7 @@ export function RunHistoryChart({ history, height, label, selected, onOpen }: {
   useEffect(() => {
     const page = carded ? plot.current?.closest('.ssis-page') : undefined
     if (!page) return
-    const close = () => { if (!plot.current?.contains(document.activeElement)) setShown(undefined) }
+    const close = () => { if (!plot.current?.contains(plot.current.ownerDocument.activeElement)) setShown(undefined) }
     page.addEventListener('scroll', close, { passive: true })
     return () => page.removeEventListener('scroll', close)
   }, [carded])
@@ -132,9 +133,8 @@ export function RunHistoryChart({ history, height, label, selected, onOpen }: {
     const element = plot.current
     if (!element) return
     let width = element.clientWidth
-    const observer = new ResizeObserver(() => { if (element.clientWidth !== width) { width = element.clientWidth; setShown(undefined); measure() } })
-    observer.observe(element)
-    return () => observer.disconnect()
+    const watcher = observeResize(element, () => { if (element.clientWidth !== width) { width = element.clientWidth; setShown(undefined); measure() } })
+    return () => watcher.dispose()
   }, [drawn])
   const current = bars.findIndex(bar => bar.current)
   const focused = focus === undefined ? -1 : bars.findIndex(bar => bar.id === focus)

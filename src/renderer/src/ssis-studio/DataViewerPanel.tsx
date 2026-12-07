@@ -111,12 +111,13 @@ export default function DataViewerPanel({
   const [findMatchCount, setFindMatchCount] = useState(0)
   const [findCaseSensitive, setFindCaseSensitive] = useState(false)
   const [exportFormat, setExportFormat] = useState<SsisDataViewerExportFormat>('csv')
-  const [exportConfirmOpen, setExportConfirmOpen] = useState(false)
+  const [exportConfirmViewerId, setExportConfirmViewerId] = useState<string | null>(null)
   const [exportBusy, setExportBusy] = useState(false)
   const [controlBusy, setControlBusy] = useState(false)
   const [bannerNotice, setBannerNotice] = useState<{ readonly kind: 'ok' | 'err' | 'info'; readonly text: string } | null>(null)
 
   const currentOrderRef = useRef<readonly number[] | undefined>(undefined)
+  const activeViewerIdRef = useRef<string | undefined>(undefined)
   const findInputRef = useRef<HTMLInputElement>(null)
 
   const activeEntry = useMemo(() => {
@@ -127,6 +128,9 @@ export default function DataViewerPanel({
     return viewerEntries[0]
   }, [viewerEntries, selectedViewerId])
 
+  activeViewerIdRef.current = activeEntry?.viewerId
+  const exportConfirmOpen = Boolean(activeEntry && exportConfirmViewerId === activeEntry.viewerId)
+
   useEffect(() => {
     if (activeEntry && activeEntry.viewerId !== selectedViewerId) {
       setSelectedViewerId(activeEntry.viewerId)
@@ -135,6 +139,8 @@ export default function DataViewerPanel({
 
   useEffect(() => {
     currentOrderRef.current = undefined
+    setExportConfirmViewerId(null)
+    setBannerNotice(null)
   }, [activeEntry?.viewerId])
 
   useEffect(() => {
@@ -157,35 +163,39 @@ export default function DataViewerPanel({
 
   const handleControlAction = useCallback(async (action: SsisDataViewerAction) => {
     if (!effectiveRunId || !activeEntry) return
+    const targetViewerId = activeEntry.viewerId
     setControlBusy(true)
     setBannerNotice(null)
     try {
-      await onControl(effectiveRunId, activeEntry.viewerId, action)
+      await onControl(effectiveRunId, targetViewerId, action)
     } catch (error) {
-      setBannerNotice({
-        kind: 'err',
-        text: error instanceof Error ? error.message : `Could not ${action} Data Viewer.`
-      })
+      if (activeViewerIdRef.current === targetViewerId) {
+        setBannerNotice({
+          kind: 'err',
+          text: error instanceof Error ? error.message : `Could not ${action} Data Viewer.`
+        })
+      }
     } finally {
       setControlBusy(false)
     }
   }, [effectiveRunId, activeEntry, onControl])
 
   const handleConfirmExport = useCallback(async () => {
-    if (!effectiveRunId || !activeEntry || !hasBufferedData) return
+    if (!effectiveRunId || !activeEntry || !hasBufferedData || exportConfirmViewerId !== activeEntry.viewerId) return
+    const targetViewerId = activeEntry.viewerId
     setExportBusy(true)
-    setExportConfirmOpen(false)
+    setExportConfirmViewerId(null)
     setBannerNotice(null)
     try {
       const result = await onExport({
         runId: effectiveRunId,
-        viewerId: activeEntry.viewerId,
+        viewerId: targetViewerId,
         format: exportFormat,
         transposed,
         suggestedName: `${packageName}_${activeEntry.pathName}`,
         ...(currentOrderRef.current ? { rowOrder: currentOrderRef.current } : {})
       })
-      if (result) {
+      if (result && activeViewerIdRef.current === targetViewerId) {
         const capNote = result.capped > 0 ? ` (${result.capped.toLocaleString()} transposed rows beyond cap omitted)` : ''
         setBannerNotice({
           kind: 'ok',
@@ -193,18 +203,20 @@ export default function DataViewerPanel({
         })
       }
     } catch (error) {
-      setBannerNotice({
-        kind: 'err',
-        text: error instanceof Error ? error.message : 'Could not export Data Viewer buffer.'
-      })
+      if (activeViewerIdRef.current === targetViewerId) {
+        setBannerNotice({
+          kind: 'err',
+          text: error instanceof Error ? error.message : 'Could not export Data Viewer buffer.'
+        })
+      }
     } finally {
       setExportBusy(false)
     }
-  }, [effectiveRunId, activeEntry, hasBufferedData, exportFormat, transposed, packageName, onExport])
+  }, [effectiveRunId, activeEntry, hasBufferedData, exportConfirmViewerId, exportFormat, transposed, packageName, onExport])
 
   const handleGridExportRequest = useCallback((order: readonly number[] | undefined) => {
     currentOrderRef.current = order
-    setExportConfirmOpen(true)
+    setExportConfirmViewerId(activeViewerIdRef.current ?? null)
   }, [])
 
   const handleOrderChange = useCallback((order: readonly number[] | undefined) => {
@@ -363,7 +375,7 @@ export default function DataViewerPanel({
             data-control-variant="secondary"
             disabled={!hasBufferedData || exportBusy}
             title="Export buffered Data Viewer rows via dedicated Main IPC (supports up to 512 cols / 50,000 rows)"
-            onClick={() => setExportConfirmOpen(v => !v)}
+            onClick={() => setExportConfirmViewerId(prev => prev === activeEntry.viewerId ? null : activeEntry.viewerId)}
           >
             <Icon name={exportBusy ? 'loading' : 'export'} spin={exportBusy} />
             <span>{exportBusy ? 'Exporting...' : 'Export'}</span>
@@ -394,7 +406,7 @@ export default function DataViewerPanel({
         <Icon name="export" />
         <span>Choose File &amp; Export</span>
       </button>
-      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setExportConfirmOpen(false)}>
+      <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setExportConfirmViewerId(null)}>
         <span>Cancel</span>
       </button>
     </div>}

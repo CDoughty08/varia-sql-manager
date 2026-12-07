@@ -7,34 +7,42 @@ import { connectionPresets } from '../../shared/theme/connection-colors'
 import type { ProviderId } from '../../shared/providers'
 import { bigQueryDefaults } from './bigquery-connect-form'
 
+/** Initial SQL and target database handed over by an SSIS Studio -> SQL Workbench bridge request. */
+export interface PendingBridgeSql {
+  readonly sql: string
+  readonly database?: string
+}
+
 /**
- * A request sent to an already-open modeless Connect window (Reconnect, F5 on a query tab, or Activity Monitor).
+ * A request sent to an already-open modeless Connect window (Reconnect, F5 on a query tab, Activity Monitor, or SSIS bridge).
  * App commits the request's pending state only when ConnectDialog accepts it via `onAcceptRequest`, so a busy connect
  * never runs another tab's query against the wrong server and unsaved edits are never dropped without asking.
  */
 export interface ConnectIncomingRequest {
   readonly seq: number
-  readonly kind: 'reconnect' | 'execute' | 'monitor'
+  readonly kind: 'reconnect' | 'execute' | 'monitor' | 'bridge'
   readonly reconnecting?: string
   readonly targetId?: string
   readonly options?: ProviderConnectionOptions
   readonly autoReconnect?: ConnectionDetails['autoReconnect']
   readonly pendingExecute?: string
   readonly pendingMonitor?: boolean
+  readonly pendingBridgeSql?: PendingBridgeSql
 }
 export interface ConnectRequestTrigger {
-  readonly kind: 'open' | 'reconnect' | 'execute' | 'monitor'
+  readonly kind: 'open' | 'reconnect' | 'execute' | 'monitor' | 'bridge'
   readonly reconnecting?: string
   readonly targetId?: string
   readonly options?: ProviderConnectionOptions
   readonly autoReconnect?: ConnectionDetails['autoReconnect']
   readonly pendingExecute?: string
+  readonly pendingBridgeSql?: PendingBridgeSql
   /** The engine a request without server details is for (F5 on a query tab, Activity Monitor): a closed dialog opens a
    *  new connection of that type, not the type History used last. An open dialog keeps its form. */
   readonly engine?: ProviderId
 }
 export type ConnectRequestPlan =
-  | { readonly action: 'open'; readonly reconnecting?: string; readonly options: ProviderConnectionOptions; readonly engine?: ProviderId; readonly pendingExecute?: string; readonly pendingMonitor: boolean }
+  | { readonly action: 'open'; readonly reconnecting?: string; readonly options: ProviderConnectionOptions; readonly engine?: ProviderId; readonly pendingExecute?: string; readonly pendingMonitor: boolean; readonly pendingBridgeSql?: PendingBridgeSql }
   | { readonly action: 'raise'; readonly ignoredKind?: ConnectIncomingRequest['kind'] }
   | { readonly action: 'incoming'; readonly request: ConnectIncomingRequest }
 
@@ -44,6 +52,7 @@ export function busyRequestNotice(kind: ConnectIncomingRequest['kind']): string 
     case 'execute': return 'Connect is busy. Finish or stop the current action, then run the query again.'
     case 'monitor': return 'Connect is busy. Finish or stop the current action, then open Activity Monitor again.'
     case 'reconnect': return 'Connect is busy. Finish or stop the current action, then select Reconnect again.'
+    case 'bridge': return 'Connect is busy. Finish or stop the current action, then open the connection in SQL Workbench again.'
   }
 }
 
@@ -71,7 +80,8 @@ export function planConnectRequest(open: boolean, reviewOpen: boolean, seq: numb
       options: trigger.options ?? (trigger.engine === 'bigquery' ? bigQueryDefaults() : blank),
       ...!trigger.options && trigger.engine ? { engine: trigger.engine } : {},
       pendingExecute: trigger.pendingExecute,
-      pendingMonitor: trigger.kind === 'monitor'
+      pendingMonitor: trigger.kind === 'monitor',
+      ...(trigger.pendingBridgeSql ? { pendingBridgeSql: trigger.pendingBridgeSql } : {})
     }
   }
   if (trigger.kind === 'open') return { action: 'raise' }
@@ -86,7 +96,8 @@ export function planConnectRequest(open: boolean, reviewOpen: boolean, seq: numb
       options: trigger.options,
       autoReconnect: trigger.autoReconnect,
       pendingExecute: trigger.pendingExecute,
-      pendingMonitor: trigger.kind === 'monitor'
+      pendingMonitor: trigger.kind === 'monitor',
+      ...(trigger.pendingBridgeSql ? { pendingBridgeSql: trigger.pendingBridgeSql } : {})
     }
   }
 }

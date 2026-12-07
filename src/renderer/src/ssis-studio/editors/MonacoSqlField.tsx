@@ -247,7 +247,7 @@ export default function MonacoSqlField({
     const ownerDoc = container.ownerDocument
     const ownerWin = ownerDoc.defaultView
     const overflow = ownerDoc.createElement('div')
-    overflow.className = 'monaco-editor editor-overflow-widgets'
+    overflow.className = 'monaco-editor editor-overflow-widgets ssis-modal-overflow-widgets'
     ownerDoc.body.appendChild(overflow)
 
     const documentId = docIdRef.current
@@ -291,7 +291,7 @@ export default function MonacoSqlField({
     // Keep overflow widgets (suggest, hover, parameter hints, find) styled with the editor's active theme/HC classes.
     const MutationObs = ownerWin?.MutationObserver ?? globalThis.MutationObserver
     const syncOverflowClasses = () => {
-      overflow.className = `${instance.getDomNode()?.className ?? 'monaco-editor'} editor-overflow-widgets`
+      overflow.className = `${instance.getDomNode()?.className ?? 'monaco-editor'} editor-overflow-widgets ssis-modal-overflow-widgets`
     }
     let classObserver: MutationObserver | undefined
     if (typeof MutationObs === 'function') {

@@ -79,7 +79,7 @@ function MonacoExtensionCodePane({
     if (!container || !monacoApi?.editor || typeof monacoApi.editor.create !== 'function') return
 
     const overflow = container.ownerDocument.createElement('div')
-    overflow.className = 'monaco-editor editor-overflow-widgets'
+    overflow.className = 'monaco-editor editor-overflow-widgets ssis-modal-overflow-widgets'
     container.ownerDocument.body.appendChild(overflow)
 
     const uri = monacoApi.Uri.parse(`varia-ext://property/${encodeURIComponent(property.name)}/${crypto.randomUUID()}`)
@@ -126,6 +126,18 @@ function MonacoExtensionCodePane({
       : undefined
 
     const ownerWin = container.ownerDocument.defaultView
+    const MutationObs = ownerWin?.MutationObserver ?? globalThis.MutationObserver
+    const syncOverflowClasses = () => {
+      overflow.className = `${editor.getDomNode?.()?.className ?? 'monaco-editor'} editor-overflow-widgets ssis-modal-overflow-widgets`
+    }
+    let classObserver: MutationObserver | undefined
+    if (typeof MutationObs === 'function') {
+      classObserver = new MutationObs(syncOverflowClasses)
+      const view = editor.getDomNode?.()
+      if (view) classObserver.observe(view, { attributes: true, attributeFilter: ['class'] })
+    }
+    syncOverflowClasses()
+
     const ResizeObs = ownerWin?.ResizeObserver ?? globalThis.ResizeObserver
     let resizeObserver: ResizeObserver | undefined
     if (typeof ResizeObs === 'function') {
@@ -140,6 +152,7 @@ function MonacoExtensionCodePane({
 
     return () => {
       unsubscribeOptions?.()
+      classObserver?.disconnect()
       resizeObserver?.disconnect()
       sub.dispose()
       editor.dispose()
@@ -252,6 +265,7 @@ export default function RemoteExtensionEditorModal({
   const [statusMessage, setStatusMessage] = useState('')
   const [statusTone, setStatusTone] = useState<'ok' | 'error' | null>(null)
   const [saving, setSaving] = useState(false)
+  const [pendingAction, setPendingAction] = useState<null | 'close' | 'winforms'>(null)
 
   const dialogRef = useRef<HTMLDivElement>(null)
   const mountedRef = useRef(true)
@@ -281,6 +295,7 @@ export default function RemoteExtensionEditorModal({
     setStatusMessage('')
     setStatusTone(null)
     setFilterText('')
+    setPendingAction(null)
     setActiveTab(tabs[0] ?? 'Properties')
     setActiveCodePropName(codeProps[0]?.name ?? '')
   }, [data, tabs, codeProps])
@@ -299,10 +314,40 @@ export default function RemoteExtensionEditorModal({
     })
   }
 
-  const close = () => {
+  const closeImmediate = () => {
+    setPendingAction(null)
     scrubSensitiveDrafts()
     onClose()
     returnFocusTo(returnFocus)
+  }
+
+  const requestClose = () => {
+    if (dirtyNames.size > 0) {
+      setPendingAction('close')
+      return
+    }
+    closeImmediate()
+  }
+
+  const requestOpenWinForms = () => {
+    if (!preferredWinFormsMode || !onOpenNativeWinForms) return
+    if (dirtyNames.size > 0) {
+      setPendingAction('winforms')
+      return
+    }
+    onOpenNativeWinForms(preferredWinFormsMode)
+  }
+
+  const confirmPendingAction = () => {
+    const action = pendingAction
+    setPendingAction(null)
+    if (action === 'winforms' && preferredWinFormsMode && onOpenNativeWinForms) {
+      scrubSensitiveDrafts()
+      setDirtyNames(new Set())
+      onOpenNativeWinForms(preferredWinFormsMode)
+      return
+    }
+    closeImmediate()
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -310,7 +355,11 @@ export default function RemoteExtensionEditorModal({
     if ((event.key === 'Escape' || closesDialogWindow(event, platform)) && !event.defaultPrevented && !busy && !saving) {
       event.preventDefault()
       event.stopPropagation()
-      close()
+      if (pendingAction) {
+        setPendingAction(null)
+        return
+      }
+      requestClose()
     }
   }
 
@@ -344,7 +393,7 @@ export default function RemoteExtensionEditorModal({
       .filter((x): x is NonNullable<typeof x> => x !== null)
 
     if (updates.length === 0) {
-      close()
+      closeImmediate()
       return
     }
 
@@ -360,6 +409,7 @@ export default function RemoteExtensionEditorModal({
       setStatusTone(res.ok ? 'ok' : 'error')
       if (res.ok) {
         setDirtyNames(new Set())
+        setPendingAction(null)
         scrubSensitiveDrafts()
       }
     } catch (err) {
@@ -423,7 +473,7 @@ export default function RemoteExtensionEditorModal({
 
   const isBusy = busy || saving
 
-  return <DialogWindow kind="ssisRemoteExtEditor" title={`Edit Extension: ${inspect.targetName}`} onClose={() => { if (!isBusy) close() }}>
+  return <DialogWindow kind="ssisRemoteExtEditor" title={`Edit Extension: ${inspect.targetName}`} onClose={() => { if (!isBusy) requestClose() }}>
     <div
       ref={dialogRef}
       className="connection-modal ssis-modal ssis-ext-modal"
@@ -439,7 +489,7 @@ export default function RemoteExtensionEditorModal({
         icon="ssis-host"
         closeLabel="Close Custom Extension Editor"
         disabled={isBusy}
-        onClose={close}
+        onClose={requestClose}
       />
 
       <div className="ssis-ext-banner">
@@ -464,20 +514,45 @@ export default function RemoteExtensionEditorModal({
       </div>
 
       <div className="ssis-rhosts-tabs" role="tablist" aria-label="Extension property tabs">
-        {tabs.map(tab => <button
-          key={tab}
-          type="button"
-          role="tab"
-          aria-selected={activeTab === tab}
-          className={`ssis-rhosts-tab${activeTab === tab ? ' is-active' : ''}`}
-          onClick={() => setActiveTab(tab)}
-        >
-          <Icon name={tab === 'Query & Script' ? 'code' : tab === 'Security' ? 'shield' : 'settings-gear'} />
-          <span>{tab}</span>
-        </button>)}
+        {tabs.map(tab => {
+          const isSelected = !normalizedFilter && activeTab === tab
+          return <button
+            key={tab}
+            type="button"
+            role="tab"
+            aria-selected={isSelected}
+            className={`ssis-rhosts-tab${isSelected ? ' is-active' : ''}`}
+            title={normalizedFilter ? `Clear filter and switch to ${tab}` : tab}
+            onClick={() => {
+              if (normalizedFilter) setFilterText('')
+              setActiveTab(tab)
+            }}
+          >
+            <Icon name={tab === 'Query & Script' ? 'code' : tab === 'Security' ? 'shield' : 'settings-gear'} />
+            <span>{tab}</span>
+          </button>
+        })}
+        {normalizedFilter && <span className="ssis-rhost-pill is-info" data-testid="ssis-ext-cross-tab-badge">
+          Filtering all tabs
+        </span>}
       </div>
 
       <div className="connection-scroll ssis-modal-body ssis-ext-body">
+        {pendingAction && <div className="ssis-ed-banner warn" role="alertdialog" aria-label="Unsaved extension property changes">
+          <Icon name="warning" />
+          <span>
+            {pendingAction === 'winforms'
+              ? `You have ${dirtyNames.size} unsaved ${dirtyNames.size === 1 ? 'change' : 'changes'}. Discard them and open Native WinForms Editor?`
+              : `You have ${dirtyNames.size} unsaved ${dirtyNames.size === 1 ? 'change' : 'changes'}. Discard changes and close?`}
+          </span>
+          <div className="ssis-ed-spacer" />
+          <button type="button" className="ui-button" data-control-variant="secondary" onClick={() => setPendingAction(null)}>
+            Keep Editing
+          </button>
+          <button type="button" className="ui-button primary" onClick={confirmPendingAction}>
+            {pendingAction === 'winforms' ? 'Discard & Open WinForms' : 'Discard & Close'}
+          </button>
+        </div>}
         {inspect.warnings && inspect.warnings.length > 0 && <div className="ssis-rhost-banner is-info" role="note">
           <Icon name="info" />
           <span>{inspect.warnings.join(' ')}</span>
@@ -554,17 +629,20 @@ export default function RemoteExtensionEditorModal({
                       disabled={isBusy || prop.readOnly}
                       onChange={checked => setPropValue(prop.name, checked)}
                     />
-                  ) : prop.editorKind === 'enum' && prop.standardValues ? (
-                    <select
+                  ) : prop.editorKind === 'enum' && prop.standardValues ? (() => {
+                    const strVal = String(val ?? '')
+                    const hasExactOpt = prop.standardValues.includes(strVal)
+                    return <select
                       id={fieldId}
                       className="ui-field"
-                      value={String(val ?? '')}
+                      value={strVal}
                       disabled={isBusy || prop.readOnly}
                       onChange={e => setPropValue(prop.name, e.target.value)}
                     >
+                      {!hasExactOpt && <option value={strVal}>{strVal ? `${strVal} (custom)` : '(Unset)'}</option>}
                       {prop.standardValues.map(opt => <option key={opt} value={opt}>{opt}</option>)}
                     </select>
-                  ) : prop.editorKind === 'number' ? (
+                  })() : prop.editorKind === 'number' ? (
                     <input
                       id={fieldId}
                       type="number"
@@ -627,7 +705,7 @@ export default function RemoteExtensionEditorModal({
             aria-disabled={!canOpenTier2WinForms || isBusy ? 'true' : undefined}
             title={tier2WinFormsTooltip}
             data-testid="ssis-ext-tier2-winforms-btn"
-            onClick={() => { if (preferredWinFormsMode && onOpenNativeWinForms) onOpenNativeWinForms(preferredWinFormsMode) }}
+            onClick={requestOpenWinForms}
           >
             <Icon name="window" />
             <span>Open Native WinForms Editor…</span>
@@ -646,7 +724,7 @@ export default function RemoteExtensionEditorModal({
             <Icon name={saving ? 'loading' : 'save'} spin={saving} />
             <span>{saving ? 'Validating...' : 'Save & Validate'}</span>
           </button>
-          <button type="button" className="ui-button" data-control-variant="secondary" disabled={isBusy} onClick={close}>Close</button>
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={isBusy} onClick={requestClose}>Close</button>
         </>}
       />
     </div>
