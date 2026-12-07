@@ -30,6 +30,7 @@ export default function VaultModal({ vault, busy, onForget, onForgetAll, onClose
   const platform = workbench?.platform ?? 'win32'
   const [returnFocus] = useState(focusToReturn)
   const [localError, setLocalError] = useState('')
+  const [confirmForgetAll, setConfirmForgetAll] = useState(false)
   const dialogRef = useRef<HTMLDivElement>(null)
   const [closeBtnEl, setCloseBtnEl] = useState<HTMLButtonElement | null>(null)
 
@@ -129,12 +130,31 @@ export default function VaultModal({ vault, busy, onForget, onForgetAll, onClose
       </div>
 
       <DialogFooter
-        leading={<button
+        leading={confirmForgetAll ? <div className="ssis-vault-confirm-all" role="group" aria-label="Confirm forget all saved passwords">
+          <span className="ssis-vault-confirm-label">Forget all {vault.entries.length} saved passwords?</span>
+          <button
+            type="button"
+            className="ui-button ssis-cm-danger-btn"
+            disabled={busy}
+            onClick={() => { setConfirmForgetAll(false); void runAction(onForgetAll) }}
+          >
+            Confirm Forget All
+          </button>
+          <button
+            type="button"
+            className="ui-button"
+            data-control-variant="secondary"
+            disabled={busy}
+            onClick={() => setConfirmForgetAll(false)}
+          >
+            Cancel
+          </button>
+        </div> : <button
           type="button"
           className="ui-button"
           data-control-variant="secondary"
           disabled={busy || vault.entries.length === 0}
-          onClick={() => void runAction(onForgetAll)}
+          onClick={() => setConfirmForgetAll(true)}
         >
           Forget All
         </button>}

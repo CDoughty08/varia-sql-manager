@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   connectionKindLabel,
   ssisConnectionKinds,
@@ -103,6 +103,11 @@ export default function ConnectionManagersTab({
   const [demotePickerId, setDemotePickerId] = useState<string | null>(null)
   const iconIndex = useMemo(() => buildExtensionIconIndex(extensions), [extensions])
 
+  // Reset scopeFilter from 'project' when entering standalone mode where Project scope is hidden (P1-25).
+  useEffect(() => {
+    if (isStandalone && scopeFilter === 'project') setScopeFilter('all')
+  }, [isStandalone, scopeFilter])
+
   const packages = useMemo<readonly SsisPackageNode[]>(
     () => (isStandalone && standalonePackage ? [standalonePackage] : project?.packages ?? []),
     [isStandalone, standalonePackage, project]
@@ -127,6 +132,10 @@ export default function ConnectionManagersTab({
 
   return <section className="ssis-cm-tab" aria-label="Connection Managers Studio">
     <div className="ssis-cm-toolbar" role="toolbar" aria-label="Connection Managers actions">
+      {!isStandalone && project && <span className="ssis-pill info" title={`Active project: ${project.name}`}>
+        <Icon name="ssis-package" />
+        <span>{project.name}</span>
+      </span>}
       <button type="button" className="ui-button primary" onClick={onNewConnection}>
         <Icon name="add" />
         <span>New Connection Manager</span>
@@ -135,7 +144,7 @@ export default function ConnectionManagersTab({
         type="button"
         className="ui-button"
         data-control-variant="secondary"
-        disabled={filtered.length === 0 || testingIds.size > 0}
+        disabled={!trusted || filtered.length === 0 || testingIds.size > 0}
         title={trusted ? 'Test all visible connection managers' : 'Trust workspace folder to test connections'}
         onClick={() => onTestAll(filtered)}
       >
@@ -208,7 +217,7 @@ export default function ConnectionManagersTab({
 
     <div className="ssis-cm-scroll">
       {loading && connections.length === 0 ? <div className="ssis-cm-empty">
-        <Icon name="loading" />
+        <Icon name="loading" spin />
         <strong>Loading connection managers…</strong>
       </div> : filtered.length === 0 ? <div className="ssis-cm-empty">
         <Icon name="plug" />
@@ -315,11 +324,11 @@ export default function ConnectionManagersTab({
                 type="button"
                 className="ui-button ssis-cm-action-btn"
                 data-control-variant="secondary"
-                disabled={testing}
+                disabled={!trusted || testing}
                 title={trusted ? 'Test connection' : 'Trust workspace to test connection'}
                 onClick={() => onTestConnection(conn)}
               >
-                <Icon name={testing ? 'loading' : trusted ? 'beaker' : 'lock'} />
+                <Icon name={testing ? 'loading' : trusted ? 'beaker' : 'lock'} spin={testing} />
                 <span>{testing ? 'Testing…' : 'Test'}</span>
               </button>
 

@@ -57,7 +57,7 @@ export interface LiveOwner {
   closed?(): boolean
 }
 /** Whether the window can be seen: minimized and hidden windows on every platform, occluded ones on macOS. */
-export interface PageVisibility { hidden(): boolean; subscribe(listener: () => void): () => void }
+export interface PageVisibility { hidden(): boolean; subscribe(listener: () => void): () => void; workspaceHidden?(): boolean }
 export interface LiveSettingsSource { getSnapshot(): { readonly values: SettingsValues }; subscribe(listener: () => void): () => void }
 export interface LiveCatalog {
   readonly sources: Readonly<Record<string, LiveSourceSpec>>
@@ -297,6 +297,7 @@ export class LiveService extends SnapshotStore<LiveServiceSnapshot> implements D
   /** The window's visibility as live views see it, test mode's override included: charts stop drawing while it is hidden. */
   readonly page: PageVisibility = {
     hidden: () => this.pageHidden(),
+    workspaceHidden: () => this.workspaceHidden(),
     subscribe: listener => { this.pageListeners.add(listener); return () => { this.pageListeners.delete(listener) } }
   }
   private flushing = false
@@ -506,6 +507,9 @@ export class LiveService extends SnapshotStore<LiveServiceSnapshot> implements D
 
   private workspaceChanged(): void {
     for (const handle of [...this.handles.values()]) handle.visibilityChanged()
+    for (const listener of [...this.pageListeners]) {
+      try { listener() } catch (error) { onUnexpectedError(error) }
+    }
   }
 
   dispose(): void {

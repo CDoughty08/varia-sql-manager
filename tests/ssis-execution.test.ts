@@ -368,10 +368,12 @@ describe('The Integration Services document', () => {
     await settled()
     expect(place(tab)).toMatchObject({ kind: 'execution', executionId: 900 })
     expect(requests().at(-1)?.executionId).toBe(900)
-    // The package step was kept: Back shows it without asking the catalog again.
+    // openLastRun forces a fresh package-runs read (P1-16) so a newer execution is never missed; Back shows the kept step without asking again.
+    const callsBeforeBack = api.packageRunsSsis.mock.calls.length
+    expect(callsBeforeBack).toBe(2)
     operations.step(tab, -1)
     expect(place(tab).kind).toBe('package')
-    expect(api.packageRunsSsis).toHaveBeenCalledTimes(1)
+    expect(api.packageRunsSsis).toHaveBeenCalledTimes(callsBeforeBack)
     api.packageRunsSsis.mockResolvedValueOnce(packageAnswer({ model: { folder: 'Finance', project: 'Loads', package: 'Empty.dtsx', runs: [], truncated: false, now: at(0) }, elapsedMs: 1 }))
     operations.openLastRun('c1', 'Finance', 'Loads', 'Empty.dtsx')
     await settled()

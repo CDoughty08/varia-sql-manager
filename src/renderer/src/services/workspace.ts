@@ -22,6 +22,9 @@ export interface WorkspaceServiceOptions {
 export class WorkspaceService extends SnapshotStore<WorkspaceSnapshot> implements Disposable {
   private readonly stopSettings?: () => void
   private readonly sqlHiddenListeners = new Set<() => void>()
+  private ssisDeactivateGuard?: () => Promise<boolean>
+  private disableSeq = 0
+  private disposed = false
   /** Whether the main window's SQL Workbench root is currently hidden behind SSIS Studio. */
   readonly sqlHidden: PageVisibility = {
     hidden: () => this.getSnapshot().active !== 'sql',
@@ -39,11 +42,34 @@ export class WorkspaceService extends SnapshotStore<WorkspaceSnapshot> implement
       const enabled = options.settings!.getSnapshot().values['ssisStudio.enabled']
       const current = this.getSnapshot()
       if (enabled === current.ssisEnabled) return
+      if (!enabled && this.ssisDeactivateGuard) {
+        const seq = ++this.disableSeq
+        const guard = this.ssisDeactivateGuard
+        void guard().then(allowed => {
+          if (this.disposed || seq !== this.disableSeq) return
+          if (!allowed) return
+          if (options.settings!.getSnapshot().values['ssisStudio.enabled']) return
+          const latest = this.getSnapshot()
+          if (!latest.ssisEnabled) return
+          const nextActive: WorkspaceId = latest.active === 'ssis' ? 'sql' : latest.active
+          const activeChanged = nextActive !== latest.active
+          this.publish({ active: nextActive, ssisEnabled: false })
+          if (activeChanged) this.notifySqlHidden()
+        }, () => {})
+        return
+      }
+      this.disableSeq++
       const nextActive: WorkspaceId = !enabled && current.active === 'ssis' ? 'sql' : current.active
       const activeChanged = nextActive !== current.active
       this.publish({ active: nextActive, ssisEnabled: enabled })
       if (activeChanged) this.notifySqlHidden()
     })
+  }
+
+  /** Registers an async guard invoked before disabling SSIS Studio so unsaved edits can be confirmed and sessions reset. */
+  setSsisDeactivateGuard(guard: (() => Promise<boolean>) | undefined): () => void {
+    this.ssisDeactivateGuard = guard
+    return () => { if (this.ssisDeactivateGuard === guard) this.ssisDeactivateGuard = undefined }
   }
 
   get active(): WorkspaceId { return this.getSnapshot().active }
@@ -71,6 +97,9 @@ export class WorkspaceService extends SnapshotStore<WorkspaceSnapshot> implement
   }
 
   dispose(): void {
+    this.disposed = true
+    this.disableSeq++
+    this.ssisDeactivateGuard = undefined
     this.stopSettings?.()
     this.sqlHiddenListeners.clear()
     this.clearListeners()

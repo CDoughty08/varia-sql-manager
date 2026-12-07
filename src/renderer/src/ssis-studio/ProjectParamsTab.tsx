@@ -25,6 +25,7 @@ export interface ProjectParamsTabProps {
     readonly value: string
   }) => Promise<boolean>
   readonly onDirtyChange?: (dirty: boolean, save: () => Promise<boolean>, revision?: number) => void
+  readonly onConfirmDirtyReload?: () => Promise<boolean>
   readonly ssisdbEnvName?: string
   readonly ssisdbOverrides?: Readonly<Record<string, string>>
   readonly ssisdbOverrideStatuses?: Readonly<Record<string, { readonly status: string; readonly detail: string }>>
@@ -87,6 +88,7 @@ export default function ProjectParamsTab({
   saveParams,
   setSecret,
   onDirtyChange,
+  onConfirmDirtyReload,
   ssisdbEnvName,
   ssisdbOverrides,
   ssisdbOverrideStatuses,
@@ -116,6 +118,42 @@ export default function ProjectParamsTab({
   const [secretDraft, setSecretDraft] = useState('')
   const [secretBusy, setSecretBusy] = useState(false)
   const counterRef = useRef(1)
+  const loadSeqRef = useRef(0)
+  const loadParamsRef = useRef(loadParams)
+  loadParamsRef.current = loadParams
+  const saveParamsRef = useRef(saveParams)
+  saveParamsRef.current = saveParams
+  const setSecretRef = useRef(setSecret)
+  setSecretRef.current = setSecret
+  const onDirtyChangeRef = useRef(onDirtyChange)
+  onDirtyChangeRef.current = onDirtyChange
+  const rowsRef = useRef(rows)
+  rowsRef.current = rows
+  const dirtyRef = useRef(dirty)
+  dirtyRef.current = dirty
+  const projectIdRef = useRef(projectId)
+  projectIdRef.current = projectId
+
+  const discardStagedSecrets = useCallback((targetProjectId: string, list: readonly EditableParamRow[]) => {
+    for (const row of list) {
+      if (row.secretStaged && row.stagedSecretName) {
+        void setSecretRef.current({
+          projectId: targetProjectId,
+          slotKind: 'projectParam',
+          ownerId: 'Project.params',
+          secretName: row.stagedSecretName,
+          value: ''
+        }).catch(() => {})
+      }
+    }
+  }, [])
+
+  // Discard any unsaved staged secrets if the tab unmounts while dirty (P2-29).
+  useEffect(() => () => {
+    if (dirtyRef.current) {
+      discardStagedSecrets(projectIdRef.current, rowsRef.current)
+    }
+  }, [discardStagedSecrets])
 
   const markDirty = useCallback(() => {
     setDirty(true)
@@ -123,10 +161,12 @@ export default function ProjectParamsTab({
   }, [])
 
   const refresh = useCallback(async () => {
+    const seq = ++loadSeqRef.current
     setLoading(true)
     setError('')
     try {
-      const loaded = await loadParams(projectId)
+      const loaded = await loadParamsRef.current(projectId)
+      if (seq !== loadSeqRef.current) return
       setSnapshot(loaded)
       setProtectionLevel(loaded.protectionLevel)
       setRows(loaded.parameters.map(toEditableRow))
@@ -135,15 +175,31 @@ export default function ProjectParamsTab({
       setEditingSecretKey(null)
       setSecretDraft('')
     } catch (err) {
+      if (seq !== loadSeqRef.current) return
       setError(err instanceof Error ? err.message : 'Failed to load Project.params.')
     } finally {
-      setLoading(false)
+      if (seq === loadSeqRef.current) setLoading(false)
     }
-  }, [loadParams, projectId])
+  }, [projectId])
 
   useEffect(() => {
     void refresh()
   }, [refresh])
+
+  const handleReloadClick = useCallback(async () => {
+    if (dirtyRef.current) {
+      if (onConfirmDirtyReload) {
+        const ok = await onConfirmDirtyReload()
+        if (!ok) return
+      }
+      // Only discard staged secrets on the Discard path; if the user chose Save in onConfirmDirtyReload,
+      // handleSave already persisted them and cleared dirtyRef.current synchronously.
+      if (dirtyRef.current) {
+        discardStagedSecrets(projectId, rowsRef.current)
+      }
+    }
+    await refresh()
+  }, [discardStagedSecrets, onConfirmDirtyReload, projectId, refresh])
 
   const handleSave = useCallback(async (): Promise<boolean> => {
     setSaving(true)
@@ -168,14 +224,18 @@ export default function ProjectParamsTab({
           description: row.description
         }
       })
-      const saved = await saveParams({
+      const saved = await saveParamsRef.current({
         projectId,
         protectionLevel,
         parameters: payload
       })
+      const savedRows = saved.parameters.map(toEditableRow)
+      // Synchronously update refs before React commits so immediate reload or tab-close unmount never discards just-saved secrets.
+      dirtyRef.current = false
+      rowsRef.current = savedRows
       setSnapshot(saved)
       setProtectionLevel(saved.protectionLevel)
-      setRows(saved.parameters.map(toEditableRow))
+      setRows(savedRows)
       setDirty(false)
       setDirtyRevision(0)
       setNotice(`Saved ${saved.parameters.length} ${saved.parameters.length === 1 ? 'parameter' : 'parameters'} to Project.params.`)
@@ -186,14 +246,14 @@ export default function ProjectParamsTab({
     } finally {
       setSaving(false)
     }
-  }, [projectId, protectionLevel, rows, saveParams])
+  }, [projectId, protectionLevel, rows])
 
   const handleSaveRef = useRef(handleSave)
   handleSaveRef.current = handleSave
 
   useEffect(() => {
-    onDirtyChange?.(dirty, () => handleSaveRef.current(), dirtyRevision)
-  }, [dirty, dirtyRevision, onDirtyChange])
+    onDirtyChangeRef.current?.(dirty, () => handleSaveRef.current(), dirtyRevision)
+  }, [dirty, dirtyRevision])
 
   const updateRow = (localKey: string, patch: Partial<EditableParamRow>) => {
     setRows(prev => prev.map(row => row.localKey === localKey ? { ...row, ...patch } : row))
@@ -242,7 +302,7 @@ export default function ProjectParamsTab({
     setSecretBusy(true)
     setError('')
     try {
-      await setSecret({
+      await setSecretRef.current({
         projectId,
         slotKind: 'projectParam',
         ownerId: 'Project.params',
@@ -290,11 +350,13 @@ export default function ProjectParamsTab({
   const filteredRows = useMemo(() => {
     const q = filter.trim().toLowerCase()
     if (!q) return rows
-    return rows.filter(r =>
-      r.name.toLowerCase().includes(q)
-      || r.description.toLowerCase().includes(q)
-      || (r.value && r.value.toLowerCase().includes(q))
-    )
+    return rows.filter(r => {
+      const qualified = `$project::${r.name.toLowerCase()}`
+      return r.name.toLowerCase().includes(q)
+        || qualified.includes(q)
+        || r.description.toLowerCase().includes(q)
+        || (r.value && r.value.toLowerCase().includes(q))
+    })
   }, [filter, rows])
 
   const sensitiveCount = rows.filter(r => r.sensitive).length
@@ -317,7 +379,7 @@ export default function ProjectParamsTab({
         <Icon name="save" />
         <span>{saving ? 'Saving…' : dirty ? 'Save Changes' : 'Saved'}</span>
       </button>
-      <button type="button" className="ui-button icon-button" title="Reload Project.params" aria-label="Reload Project.params" disabled={loading || saving} onClick={() => { void refresh() }}>
+      <button type="button" className="ui-button icon-button" title="Reload Project.params" aria-label="Reload Project.params" disabled={loading || saving} onClick={() => { void handleReloadClick() }}>
         <Icon name="refresh" />
       </button>
 
