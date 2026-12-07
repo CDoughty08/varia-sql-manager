@@ -12,7 +12,7 @@ import {
   type SsisGitRemoteInfo,
   type SsisPrDiffResolution
 } from '../../shared/ssis-studio/diff.ts'
-import { nativeRealpath } from '../ssis-workspace-registry'
+import { nativeRealpath, SsisPathViolationError, verifyNoUnsafeSymlinksBeforeRealpath } from '../ssis-workspace-registry'
 import { killProcessTree } from './script-build-runner'
 
 export const GIT_DIFF_MAX_STDOUT_BYTES = ssisDiffLimits.maxBlobBytes // 32 MiB
@@ -146,6 +146,9 @@ export function isUncOrNtDevicePath(candidate: string): boolean {
   return trimmed.startsWith('\\\\')
     || trimmed.startsWith('//')
     || trimmed.startsWith('\\??\\')
+    || trimmed.startsWith('/??/')
+    || trimmed.startsWith('\\/')
+    || trimmed.startsWith('/\\')
     || /^\\\\[?.]\\/.test(trimmed)
 }
 
@@ -183,6 +186,7 @@ export async function resolveExternalExecutable(
       if (isUncOrNtDevicePath(full)) continue
       try {
         await fsAccess(full, platform === 'win32' ? fsConstants.F_OK : fsConstants.X_OK)
+        await verifyNoUnsafeSymlinksBeforeRealpath(full, { platform })
         const real = await nativeRealpath(full)
         if (isUncOrNtDevicePath(real)) continue
         const info = await fsLstat(real)
@@ -213,6 +217,17 @@ export async function validateWorkspaceGitEntry(
 ): Promise<{ readonly isGitRepo: boolean; readonly gitDir?: string }> {
   const platform = options.platform ?? process.platform
   const allowExternalWorktree = options.allowExternalWorktreeGitDir ?? true
+  if (isUncOrNtDevicePath(canonicalRoot)) {
+    throw new SsisGitSecurityError('Refused workspace root on a UNC or NT device path.')
+  }
+  try {
+    await verifyNoUnsafeSymlinksBeforeRealpath(canonicalRoot, { platform })
+  } catch (error) {
+    if (error instanceof SsisPathViolationError) {
+      throw new SsisGitSecurityError(error.message)
+    }
+    throw error
+  }
   const rootReal = await nativeRealpath(canonicalRoot)
   const dotGitPath = join(rootReal, '.git')
 
@@ -228,6 +243,14 @@ export async function validateWorkspaceGitEntry(
   }
 
   if (stats.isSymbolicLink()) {
+    try {
+      await verifyNoUnsafeSymlinksBeforeRealpath(dotGitPath, { platform })
+    } catch (error) {
+      if (error instanceof SsisPathViolationError) {
+        throw new SsisGitSecurityError('Refused .git symlink pointing to a UNC, device, or unreadable target.')
+      }
+      throw error
+    }
     const realTarget = await nativeRealpath(dotGitPath)
     if (isUncOrNtDevicePath(realTarget)) {
       throw new SsisGitSecurityError('Refused .git symlink pointing to a UNC or NT device path.')
@@ -276,6 +299,15 @@ export async function validateWorkspaceGitEntry(
     const resolvedGitDir = isAbsolute(rawGitDir) ? resolve(rawGitDir) : resolve(rootReal, rawGitDir)
     if (isUncOrNtDevicePath(resolvedGitDir)) {
       throw new SsisGitSecurityError('Refused .git gitdir resolving to a UNC or NT device path.')
+    }
+
+    try {
+      await verifyNoUnsafeSymlinksBeforeRealpath(resolvedGitDir, { platform })
+    } catch (error) {
+      if (error instanceof SsisPathViolationError) {
+        throw new SsisGitSecurityError('Refused .git gitdir symlink pointing to a UNC, device, or unreadable target.')
+      }
+      throw error
     }
 
     let realGitDir: string
@@ -342,6 +374,14 @@ export async function validateWorkspaceGitEntry(
         const resolvedBack = isAbsolute(backRaw) ? resolve(backRaw) : resolve(realGitDir, backRaw)
         if (isUncOrNtDevicePath(resolvedBack)) {
           throw new SsisGitSecurityError('Refused external worktree back-pointer resolving to a UNC/device path.')
+        }
+        try {
+          await verifyNoUnsafeSymlinksBeforeRealpath(resolvedBack, { platform })
+        } catch (error) {
+          if (error instanceof SsisPathViolationError) {
+            throw new SsisGitSecurityError('Refused external worktree back-pointer symlink pointing to a UNC/device target.')
+          }
+          throw error
         }
         let realBack: string
         try {
@@ -676,7 +716,7 @@ export class GitDiffRunner {
   private readonly timeoutMs: number
   private readonly fetchTimeoutMs: number
   private readonly allowExternalWorktreeGitDir: boolean
-  private readonly activeChildren = new Set<ChildProcess>()
+  private readonly activeChildren = new Map<ChildProcess, () => Promise<void>>()
 
   constructor(private readonly options: GitDiffRunnerOptions) {
     this.platform = options.platform ?? process.platform
@@ -719,10 +759,11 @@ export class GitDiffRunner {
         env: spec.env,
         shell: false,
         windowsHide: true,
+        // On POSIX, spawn in its own process group so killProcessTree(-pid) terminates git-remote-https/ssh grandchildren.
+        detached: this.platform !== 'win32',
         stdio: ['ignore', 'pipe', 'pipe']
       })
 
-      this.activeChildren.add(child)
       const stdoutChunks: Buffer[] = []
       let stdoutLen = 0
       const stderrChunks: Buffer[] = []
@@ -730,6 +771,7 @@ export class GitDiffRunner {
       let timedOut = false
       let overflowed = false
       let settled = false
+      let killPromise: Promise<void> | undefined
 
       const finish = (err: Error | null, result?: GitCommandResult) => {
         if (settled) return
@@ -740,17 +782,40 @@ export class GitDiffRunner {
         else resolvePromise(result!)
       }
 
+      const terminateAndForceSettle = (reason: 'timeout' | 'overflow' | 'kill'): Promise<void> => {
+        if (reason === 'timeout') timedOut = true
+        if (reason === 'overflow') overflowed = true
+        killPromise ??= killProcessTree(child, this.platform).catch(() => {})
+        return killPromise.finally(() => {
+          // If a killed descendant still holds stdio open, destroy streams and force-settle so the Diff UI never hangs.
+          try { child.stdout?.destroy() } catch { /* ignore */ }
+          try { child.stderr?.destroy() } catch { /* ignore */ }
+          if (overflowed) {
+            finish(new Error(`Git command output exceeded the ${spec.maxStdoutBytes} byte limit.`))
+            return
+          }
+          finish(null, {
+            exitCode: child.exitCode ?? (timedOut ? 124 : 1),
+            stdout: Buffer.concat(stdoutChunks, stdoutLen),
+            stderr: Buffer.concat(stderrChunks, stderrLen).toString('utf8').trim(),
+            timedOut
+          })
+        })
+      }
+
+      this.activeChildren.set(child, () => terminateAndForceSettle('kill'))
+
       const timer = setTimeout(() => {
-        timedOut = true
-        void killProcessTree(child, this.platform)
+        if (settled) return
+        void terminateAndForceSettle('timeout')
       }, spec.timeoutMs)
+      timer.unref?.()
 
       child.stdout?.on('data', (chunk: Buffer) => {
         if (overflowed) return
         stdoutLen += chunk.length
         if (stdoutLen > spec.maxStdoutBytes) {
-          overflowed = true
-          void killProcessTree(child, this.platform)
+          void terminateAndForceSettle('overflow')
           return
         }
         stdoutChunks.push(chunk)
@@ -1183,9 +1248,9 @@ export class GitDiffRunner {
 
   /** Terminates all running git/gh child processes cleanly (called in BOTH `resetRendererState` and `will-quit`). */
   async killAll(): Promise<void> {
-    const children = [...this.activeChildren]
+    const terminators = [...this.activeChildren.values()]
     this.activeChildren.clear()
-    await Promise.all(children.map(child => killProcessTree(child, this.platform).catch(() => {})))
+    await Promise.allSettled(terminators.map(terminate => terminate()))
   }
 }
 

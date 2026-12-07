@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { basename } from 'node:path'
 import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
@@ -6,7 +5,6 @@ import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import type { SsisHostTargetBand } from '../../shared/ssis-host/methods'
 import type { SsisTargetServerVersion } from '../../shared/ssis-studio/contracts.ts'
 import {
-  ssisDiagnosticsLimits,
   ssisLintPackageSchema,
   ssisValidatePackageSchema,
   type SsisLintPackageInput,
@@ -17,6 +15,7 @@ import {
 import type { SsisHostValidateClient } from '../ssis-host/validate-client'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { SsisExecutionRouter } from './execution-router'
+import { materializeProjectStream } from './project-stream'
 import type { SsisStudioSessionService } from './session'
 
 export class SsisDiagnosticsUntrustedError extends Error {
@@ -148,7 +147,11 @@ export class SsisDiagnosticsService {
 
         let ispacBytes: Buffer | undefined
         try {
-          ispacBytes = await this.materializeProjectStream(streamMeta, input.requestId)
+          ispacBytes = await materializeProjectStream(
+            (method, params, reqId) => this.deps.session.invokeBackend(method, params, reqId),
+            streamMeta,
+            input.requestId
+          )
           const packageName = basename(streamMeta.packageEntryName, '.dtsx') || streamMeta.packageEntryName
           return await client.validateProject({
             trusted: true,
@@ -179,70 +182,6 @@ export class SsisDiagnosticsService {
       targetBand,
       packageXml: readRes.packageXml
     })
-  }
-
-  private async materializeProjectStream(
-    meta: {
-      readonly totalBytes: number
-      readonly sha256: string
-      readonly chunked: boolean
-      readonly ispacBase64?: string | null
-      readonly streamId?: string | null
-      readonly chunkCount?: number | null
-    },
-    requestId?: string
-  ): Promise<Buffer> {
-    if (meta.totalBytes <= 0 || meta.totalBytes > ssisDiagnosticsLimits.maxStreamBytes) {
-      throw new Error('In-memory validation project stream exceeds the 64 MiB limit.')
-    }
-
-    let assembled: Buffer
-    if (!meta.chunked) {
-      if (!meta.ispacBase64) throw new Error('Validation project stream response was empty.')
-      assembled = Buffer.from(meta.ispacBase64, 'base64')
-    } else {
-      const streamId = meta.streamId
-      const chunkCount = meta.chunkCount ?? 0
-      if (!streamId || chunkCount <= 0) {
-        throw new Error('Chunked validation project stream metadata was incomplete.')
-      }
-
-      const chunks: Buffer[] = []
-      let collected = 0
-      try {
-        for (let i = 0; i < chunkCount; i++) {
-          const chunk = await this.deps.session.invokeBackend('ssisStudio.diagnostics.readValidationProjectStreamChunk', {
-            streamId,
-            chunkIndex: i
-          }, requestId)
-          const buf = Buffer.from(chunk.dataBase64, 'base64')
-          collected += buf.byteLength
-          if (collected > ssisDiagnosticsLimits.maxStreamBytes) {
-            buf.fill(0)
-            throw new Error('Chunked validation project stream exceeded the 64 MiB limit.')
-          }
-          chunks.push(buf)
-        }
-        assembled = Buffer.concat(chunks, collected)
-      } catch (error) {
-        // Best-effort abort so backend immediately zeroes the remaining buffered stream.
-        await this.deps.session.invokeBackend('ssisStudio.diagnostics.readValidationProjectStreamChunk', {
-          streamId,
-          chunkIndex: 0,
-          abort: true
-        }).catch(() => {})
-        throw error
-      } finally {
-        for (const buf of chunks) buf.fill(0)
-      }
-    }
-
-    const digest = createHash('sha256').update(assembled).digest('hex')
-    if (assembled.byteLength !== meta.totalBytes || digest !== meta.sha256.toLowerCase()) {
-      assembled.fill(0)
-      throw new Error('In-memory validation project stream integrity verification failed.')
-    }
-    return assembled
   }
 }
 
