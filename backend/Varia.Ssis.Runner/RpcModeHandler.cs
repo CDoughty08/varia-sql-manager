@@ -409,7 +409,7 @@ public sealed class RpcModeHandler : IDisposable
             {
                 RunnerSubsetMutator.ValidateIspacEncryptionFailClosed(ownedBytes, packageEntryName, packagePassword);
                 using var ms = new MemoryStream(ownedBytes, writable: false);
-                var decrypted = SsisPasswordCryptoProvider.LargePackageInstance.DecryptIspac(ms, packagePassword ?? string.Empty);
+                var decrypted = SsisEngineExecutor.DecryptOrReadIspac(ms, packagePassword);
 
                 projectParams = !string.IsNullOrEmpty(decrypted.ProjectParamsXml)
                     ? ProjectParamsSerializer.Parse(decrypted.ProjectParamsXml)
@@ -1001,7 +1001,7 @@ public sealed class RpcModeHandler : IDisposable
             {
                 RunnerSubsetMutator.ValidateIspacEncryptionFailClosed(ownedBytes, packageEntryName, packagePassword);
                 using var ms = new MemoryStream(ownedBytes, writable: false);
-                var decrypted = SsisPasswordCryptoProvider.LargePackageInstance.DecryptIspac(ms, packagePassword ?? string.Empty);
+                var decrypted = SsisEngineExecutor.DecryptOrReadIspac(ms, packagePassword);
 
                 var conns = new List<ConnectionManagerDocument>();
                 foreach (var (_, conmgrXml) in decrypted.ConnectionManagers)

@@ -785,6 +785,99 @@ internal static class SsisEngineAuditSecurityChecks
             "P1-55: ApplyParameterOverrides refuses EvaluateAsExpression variables");
         check(Equals(state.GetVariableValue(state.RootScope, "User::WritableVar"), "orig"),
             "P1-55: ApplyParameterOverrides refuses non-parameter User:: namespace overrides");
+
+        // Unencrypted .ispac (DontSaveSensitive / ServerStorage) executes cleanly with null/empty password,
+        // while encrypted .ispac entries (<EncryptedData> / Salt / IV / UserKey) still fail closed!
+        var manifestXml = """
+            <?xml version="1.0"?>
+            <SSIS:Project xmlns:SSIS="www.microsoft.com/SqlServer/SSIS">
+              <SSIS:Properties>
+                <SSIS:Property SSIS:Name="ProtectionLevel">DontSaveSensitive</SSIS:Property>
+              </SSIS:Properties>
+            </SSIS:Project>
+            """;
+        var plainPkgXml = """
+            <?xml version="1.0"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts"
+                            DTS:ObjectName="UnencIspacPkg"
+                            DTS:DTSID="{C1550001-0000-0000-0000-000000000001}"
+                            DTS:ProtectionLevel="0">
+              <DTS:Variables>
+                <DTS:Variable DTS:Namespace="User" DTS:ObjectName="OutVal" DTS:DTSID="{C1550001-0000-0000-0000-000000000002}">
+                  <DTS:VariableValue DTS:DataType="3">0</DTS:VariableValue>
+                </DTS:Variable>
+              </DTS:Variables>
+              <DTS:Executables>
+                <DTS:Executable DTS:ObjectName="SetVal" DTS:CreationName="Microsoft.ExpressionTask" DTS:DTSID="{C1550001-0000-0000-0000-000000000003}">
+                  <DTS:ObjectData>
+                    <ExpressionTask Expression="@[User::OutVal] = 42" />
+                  </DTS:ObjectData>
+                </DTS:Executable>
+              </DTS:Executables>
+            </DTS:Executable>
+            """;
+
+        static byte[] BuildTestIspac(string manifest, string pkgName, string pkgXml)
+        {
+            using var ms = new MemoryStream();
+            using (var zip = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+            {
+                void AddEntry(string name, string text)
+                {
+                    var entry = zip.CreateEntry(name);
+                    using var w = new StreamWriter(entry.Open(), new UTF8Encoding(false));
+                    w.Write(text);
+                }
+                AddEntry("@Project.manifest", manifest);
+                AddEntry(pkgName, pkgXml);
+            }
+            return ms.ToArray();
+        }
+
+        var unencIspac = BuildTestIspac(manifestXml, "CrossPlatformDemo.dtsx", plainPkgXml);
+        using (var msNull = new MemoryStream(unencIspac, writable: false))
+        {
+            var execRes = await new SsisEngineExecutor().ExecuteIspacAsync(msNull, "CrossPlatformDemo.dtsx", new SsisExecutionOptions { PackagePassword = null });
+            check(execRes.Succeeded && Equals(execRes.FinalVariables["User::OutVal"], 42),
+                "Unencrypted .ispac executes cleanly with null PackagePassword via SsisEngineExecutor.ExecuteIspacAsync");
+        }
+
+        // Encrypted .ispac with empty password MUST fail closed!
+        var encPkgXml = """
+            <?xml version="1.0"?>
+            <EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#"
+                           xmlns:SSIS="www.microsoft.com/SqlServer/SSIS"
+                           SSIS:Salt="AAAA" SSIS:IV="BBBB">
+              <CipherData><CipherValue>CCCC</CipherValue></CipherData>
+            </EncryptedData>
+            """;
+        var encIspac = BuildTestIspac(manifestXml, "Secret.dtsx", encPkgXml);
+        var encBlocked = false;
+        try
+        {
+            using var msEnc = new MemoryStream(encIspac, writable: false);
+            _ = SsisEngineExecutor.DecryptOrReadIspac(msEnc, null);
+        }
+        catch (SsisEngineException ex) when (ex.Code == SsisEngineErrorCodes.UnsupportedProtectionLevel)
+        {
+            encBlocked = true;
+        }
+        check(encBlocked, "Encrypted .ispac (<EncryptedData>/Salt/IV) fails closed when password is null/empty");
+
+        // UserKey .ispac with empty password MUST fail closed!
+        var userKeyManifest = manifestXml.Replace("DontSaveSensitive", "EncryptSensitiveWithUserKey", StringComparison.Ordinal);
+        var ukIspac = BuildTestIspac(userKeyManifest, "CrossPlatformDemo.dtsx", plainPkgXml);
+        var ukBlocked = false;
+        try
+        {
+            using var msUk = new MemoryStream(ukIspac, writable: false);
+            _ = SsisEngineExecutor.DecryptOrReadIspac(msUk, string.Empty);
+        }
+        catch (SsisEngineException ex) when (ex.Code == SsisEngineErrorCodes.UnsupportedProtectionLevel)
+        {
+            ukBlocked = true;
+        }
+        check(ukBlocked, "DPAPI UserKey .ispac fails closed when password is null/empty");
     }
 
     private static async Task CheckP218AndP228CancellationAndLineageIdsAsync(Action<bool, string> check)

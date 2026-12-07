@@ -2,6 +2,8 @@ using System.Collections;
 using System.Collections.Concurrent;
 using System.Data;
 using System.Globalization;
+using System.IO.Compression;
+using System.Text;
 using System.Xml.Linq;
 using Varia.Ssis.Core;
 using Varia.Ssis.Core.Crypto;
@@ -56,9 +58,7 @@ public sealed class SsisEngineExecutor
         ArgumentException.ThrowIfNullOrWhiteSpace(packageEntryName);
 
         var effectiveOptions = options ?? new SsisExecutionOptions();
-        var decrypted = SsisPasswordCryptoProvider.LargePackageInstance.DecryptIspac(
-            ispacStream,
-            effectiveOptions.PackagePassword ?? string.Empty);
+        var decrypted = DecryptOrReadIspac(ispacStream, effectiveOptions.PackagePassword);
 
         var projectParams = !string.IsNullOrEmpty(decrypted.ProjectParamsXml)
             ? ProjectParamsSerializer.Parse(decrypted.ProjectParamsXml)
@@ -1529,6 +1529,205 @@ public sealed class SsisEngineExecutor
         }
 
         return xml;
+    }
+
+    /// <summary>
+    /// Decrypts a password-protected <c>.ispac</c> archive or reads an unencrypted (<c>DontSaveSensitive</c> /
+    /// <c>ServerStorage</c>) <c>.ispac</c> archive when <paramref name="password"/> is null or empty.
+    /// Fails closed if <paramref name="password"/> is empty and any archive entry contains
+    /// <c>&lt;EncryptedData&gt;</c>, <c>SSIS:Salt</c>, <c>SSIS:IV</c>, or DPAPI UserKey protection markers.
+    /// </summary>
+    public static SsisDecryptedIspac DecryptOrReadIspac(Stream ispacStream, string? password)
+    {
+        ArgumentNullException.ThrowIfNull(ispacStream);
+        if (!string.IsNullOrEmpty(password))
+        {
+            return SsisPasswordCryptoProvider.LargePackageInstance.DecryptIspac(ispacStream, password);
+        }
+
+        const int maxEntries = 512;
+        const long maxEntryBytes = 64L * 1024 * 1024;
+        const long maxTotalBytes = 128L * 1024 * 1024;
+
+        try
+        {
+            using var archive = new ZipArchive(ispacStream, ZipArchiveMode.Read, leaveOpen: true);
+            if (archive.Entries.Count > maxEntries)
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, $"SSIS .ispac archive exceeds the maximum allowed entry count ({maxEntries}).");
+            }
+
+            string? manifestXml = null;
+            string? projectParamsXml = null;
+            var conmgrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var packages = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            long totalReadAcrossArchive = 0;
+
+            foreach (var entry in archive.Entries)
+            {
+                var rawNormalized = entry.FullName.Replace('\\', '/');
+                if (rawNormalized.EndsWith('/')) continue;
+
+                var name = ValidateAndNormalizeUnencryptedIspacEntryName(entry.FullName);
+                if (name.Equals("[Content_Types].xml", StringComparison.OrdinalIgnoreCase)
+                    || name.StartsWith("_rels/", StringComparison.OrdinalIgnoreCase)
+                    || name.StartsWith("docProps/", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var isManifest = name.Equals("@Project.manifest", StringComparison.OrdinalIgnoreCase);
+                var isParams = name.Equals("Project.params", StringComparison.OrdinalIgnoreCase);
+                var isConmgr = name.EndsWith(".conmgr", StringComparison.OrdinalIgnoreCase);
+                var isPackage = name.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase);
+                if (!isManifest && !isParams && !isConmgr && !isPackage)
+                {
+                    continue;
+                }
+
+                var content = ReadBoundedIspacEntryText(entry, maxEntryBytes, maxTotalBytes, ref totalReadAcrossArchive);
+                EnsureUnencryptedIspacEntryFailClosed(content, name);
+
+                if (isManifest)
+                {
+                    if (manifestXml is not null)
+                        throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive contains duplicate @Project.manifest entries.");
+                    manifestXml = content;
+                }
+                else if (isParams)
+                {
+                    if (projectParamsXml is not null)
+                        throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive contains duplicate Project.params entries.");
+                    projectParamsXml = content;
+                }
+                else if (isConmgr)
+                {
+                    if (!conmgrs.TryAdd(name, content))
+                        throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive contains duplicate connection manager entries.");
+                }
+                else if (isPackage)
+                {
+                    if (!packages.TryAdd(name, content))
+                        throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive contains duplicate package entries.");
+                }
+            }
+
+            if (manifestXml is null)
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive is missing @Project.manifest.");
+            }
+
+            return new SsisDecryptedIspac(manifestXml, projectParamsXml, conmgrs, packages);
+        }
+        catch (InvalidDataException)
+        {
+            throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive is not a valid ZIP package.");
+        }
+    }
+
+    private static string ValidateAndNormalizeUnencryptedIspacEntryName(string rawName)
+    {
+        if (string.IsNullOrWhiteSpace(rawName) || rawName.Length > 260)
+            throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive contains an invalid entry name.");
+
+        var normalized = rawName.Replace('\\', '/');
+        if (normalized.Contains('\0') || normalized.StartsWith('/') || normalized.Contains(':'))
+            throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive contains an unsafe entry path.");
+
+        var segments = normalized.Split('/');
+        foreach (var seg in segments)
+        {
+            if (seg == "..")
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive contains a path traversal segment.");
+        }
+
+        return normalized;
+    }
+
+    private static string ReadBoundedIspacEntryText(
+        ZipArchiveEntry entry,
+        long maxEntryBytes,
+        long maxTotalBytes,
+        ref long totalRead)
+    {
+        using var stream = entry.Open();
+        using var ms = new MemoryStream();
+        var buf = new byte[16 * 1024];
+        long entryRead = 0;
+        int n;
+        while ((n = stream.Read(buf, 0, buf.Length)) > 0)
+        {
+            entryRead += n;
+            totalRead += n;
+            if (entryRead > maxEntryBytes || totalRead > maxTotalBytes)
+            {
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "SSIS .ispac archive exceeds the maximum uncompressed size limit.");
+            }
+            ms.Write(buf, 0, n);
+        }
+
+        var text = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+        if (text.Length > 0 && text[0] == '\uFEFF') text = text[1..];
+        return text;
+    }
+
+    private static void EnsureUnencryptedIspacEntryFailClosed(string xml, string entryName)
+    {
+        if (string.IsNullOrWhiteSpace(xml)) return;
+
+        var doc = SsisXml.Parse(xml);
+        var root = doc.Root;
+        if (root is null) return;
+
+        var protAttr = root.Attributes().FirstOrDefault(a =>
+            a.Name.LocalName.Equals("ProtectionLevel", StringComparison.OrdinalIgnoreCase))?.Value;
+        if (SsisEnumParsing.TryParseProtectionLevel(protAttr, out var prot)
+            && prot is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
+        {
+            throw new SsisEngineException(
+                SsisEngineErrorCodes.UnsupportedProtectionLevel,
+                $"SSIS .ispac entry '{entryName}' uses ProtectionLevel '{prot}' (DPAPI UserKey), which is unsupported.");
+        }
+
+        foreach (var el in doc.Descendants())
+        {
+            if (el.Name.LocalName.Equals("Property", StringComparison.OrdinalIgnoreCase))
+            {
+                var propName = el.Attributes().FirstOrDefault(a =>
+                    a.Name.LocalName.Equals("Name", StringComparison.OrdinalIgnoreCase))?.Value;
+                if (string.Equals(propName, "ProtectionLevel", StringComparison.OrdinalIgnoreCase)
+                    && SsisEnumParsing.TryParseProtectionLevel(el.Value.Trim(), out var elemProt)
+                    && elemProt is SsisProtectionLevel.EncryptSensitiveWithUserKey or SsisProtectionLevel.EncryptAllWithUserKey)
+                {
+                    throw new SsisEngineException(
+                        SsisEngineErrorCodes.UnsupportedProtectionLevel,
+                        $"SSIS .ispac entry '{entryName}' uses ProtectionLevel '{elemProt}' (DPAPI UserKey), which is unsupported.");
+                }
+            }
+
+            var hasSalt = el.Attributes().Any(a => a.Name.LocalName.Equals("Salt", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(a.Value));
+            var hasIv = el.Attributes().Any(a => a.Name.LocalName.Equals("IV", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(a.Value));
+
+            if (el.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!hasSalt && !hasIv && prot is not (SsisProtectionLevel.EncryptSensitiveWithPassword or SsisProtectionLevel.EncryptAllWithPassword))
+                {
+                    throw new SsisEngineException(
+                        SsisEngineErrorCodes.UnsupportedProtectionLevel,
+                        $"SSIS .ispac entry '{entryName}' contains DPAPI UserKey encrypted elements, which are unsupported.");
+                }
+                throw new SsisEngineException(
+                    SsisEngineErrorCodes.UnsupportedProtectionLevel,
+                    $"SSIS .ispac entry '{entryName}' is encrypted and requires a password.");
+            }
+
+            if (hasSalt || hasIv)
+            {
+                throw new SsisEngineException(
+                    SsisEngineErrorCodes.UnsupportedProtectionLevel,
+                    $"SSIS .ispac entry '{entryName}' contains encrypted metadata (Salt/IV) and requires a password.");
+            }
+        }
     }
 
     private static List<ISsisTaskRunner> BuildTaskRunners(SsisExecutionOptions options)
