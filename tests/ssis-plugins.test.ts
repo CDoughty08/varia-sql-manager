@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createElement } from 'react'
 import {
@@ -109,76 +111,83 @@ describe('SSIS Cross-Platform Plugins (Phase 8E)', () => {
       throw new Error(`Unexpected method ${method}`)
     })
 
-    const pickArchivePath = vi.fn(async () => '/tmp/acme-bq-cli-1.2.0.varia-ssis-pkg.zip')
-    const service = new SsisPluginsService({
-      session: {
-        invokeBackend: invokeBackend as never,
-        getActiveWorkspaceRoot: () => '/workspaces/etl'
-      },
-      trust: { isTrusted: async () => trustedWorkspace },
-      pickArchivePath
-    })
+    const tempDir = mkdtempSync(join(tmpdir(), 'varia-plugin-test-'))
+    const archiveFile = join(tempDir, 'acme-bq-cli-1.2.0.varia-ssis-pkg.zip')
+    writeFileSync(archiveFile, 'PK\x03\x04mock')
+    try {
+      const pickArchivePath = vi.fn(async () => archiveFile)
+      const service = new SsisPluginsService({
+        session: {
+          invokeBackend: invokeBackend as never,
+          getActiveWorkspaceRoot: () => '/workspaces/etl'
+        },
+        trust: { isTrusted: async () => trustedWorkspace },
+        pickArchivePath
+      })
 
-    // Register IPC handlers and verify trusted() sender check + Workspace Trust gate.
-    const handlers = new Map<string, (event: unknown, arg: unknown) => Promise<unknown>>()
-    registerSsisStudioPluginsIpc({
-      ipcMain: { handle: (ch, fn) => { handlers.set(ch, fn as never) } },
-      trusted: event => (event as unknown) === 'TRUSTED_SENDER',
-      plugins: service
-    })
+      // Register IPC handlers and verify trusted() sender check + Workspace Trust gate.
+      const handlers = new Map<string, (event: unknown, arg: unknown) => Promise<unknown>>()
+      registerSsisStudioPluginsIpc({
+        ipcMain: { handle: (ch, fn) => { handlers.set(ch, fn as never) } },
+        trusted: event => (event as unknown) === 'TRUSTED_SENDER',
+        plugins: service
+      })
 
-    // Untrusted IPC sender is refused on every channel.
-    for (const ch of handlers.keys()) {
-      const res = await handlers.get(ch)!('UNTRUSTED_SENDER', {}) as { ok: boolean; error?: string }
-      expect(res.ok, ch).toBe(false)
-      expect(res.error).toContain('Untrusted IPC sender')
+      // Untrusted IPC sender is refused on every channel.
+      for (const ch of handlers.keys()) {
+        const res = await handlers.get(ch)!('UNTRUSTED_SENDER', {}) as { ok: boolean; error?: string }
+        expect(res.ok, ch).toBe(false)
+        expect(res.error).toContain('Untrusted IPC sender')
+      }
+
+      // Read-only list succeeds even when workspace is in Restricted Mode.
+      const listUntrusted = await handlers.get('varia:ssis-studio-plugins-list')!('TRUSTED_SENDER', {}) as { ok: boolean; value: SsisPluginsSnapshot }
+      expect(listUntrusted.ok).toBe(true)
+      expect(listUntrusted.value.workspaceTrusted).toBe(false)
+      expect(listUntrusted.value.plugins).toHaveLength(1)
+
+      // Install, pin, and probeTools fail closed in Restricted Mode (without opening file picker or calling backend).
+      const installUntrusted = await handlers.get('varia:ssis-studio-plugins-install')!('TRUSTED_SENDER', { pinToWorkspace: true }) as { ok: boolean; code?: string }
+      expect(installUntrusted.ok).toBe(false)
+      expect(installUntrusted.code).toBe('SSIS_UNTRUSTED_WORKSPACE')
+      expect(pickArchivePath).not.toHaveBeenCalled()
+
+      const pinUntrusted = await handlers.get('varia:ssis-studio-plugins-pin')!('TRUSTED_SENDER', { id: 'acme-bq-cli', version: '1.2.0' }) as { ok: boolean; code?: string }
+      expect(pinUntrusted.ok).toBe(false)
+      expect(pinUntrusted.code).toBe('SSIS_UNTRUSTED_WORKSPACE')
+
+      const probeUntrusted = await handlers.get('varia:ssis-studio-plugins-probe-tools')!('TRUSTED_SENDER', {}) as { ok: boolean; code?: string }
+      expect(probeUntrusted.ok).toBe(false)
+      expect(probeUntrusted.code).toBe('SSIS_UNTRUSTED_WORKSPACE')
+
+      // Remove in Restricted Mode must NOT pass workspaceRoot or workspaceTrusted:true to backend (never mutates untrusted lockfile).
+      const removeUntrusted = await handlers.get('varia:ssis-studio-plugins-remove')!('TRUSTED_SENDER', { id: 'acme-bq-cli', version: '1.2.0' }) as { ok: boolean; value: { removed: boolean } }
+      expect(removeUntrusted.ok).toBe(true)
+      expect(invokeBackend).toHaveBeenLastCalledWith('ssisStudio.plugins.remove', {
+        id: 'acme-bq-cli',
+        version: '1.2.0',
+        workspaceTrusted: false
+      })
+
+      // Once workspace is trusted, install, pin, probeTools, and remove all succeed via Varia.Backend RPC.
+      trustedWorkspace = true
+      const installTrusted = await handlers.get('varia:ssis-studio-plugins-install')!('TRUSTED_SENDER', { pinToWorkspace: true }) as { ok: boolean; value: { plugin: SsisPluginEntry } }
+      expect(installTrusted.ok).toBe(true)
+      expect(pickArchivePath).toHaveBeenCalledTimes(1)
+      expect(installTrusted.value.plugin.id).toBe('acme-bq-cli')
+
+      const pinTrusted = await handlers.get('varia:ssis-studio-plugins-pin')!('TRUSTED_SENDER', { id: 'acme-bq-cli', version: '1.2.0' }) as { ok: boolean }
+      expect(pinTrusted.ok).toBe(true)
+
+      const probeTrusted = await handlers.get('varia:ssis-studio-plugins-probe-tools')!('TRUSTED_SENDER', { id: 'acme-bq-cli', version: '1.2.0' }) as { ok: boolean }
+      expect(probeTrusted.ok).toBe(true)
+
+      const removeTrusted = await handlers.get('varia:ssis-studio-plugins-remove')!('TRUSTED_SENDER', { id: 'acme-bq-cli', version: '1.2.0' }) as { ok: boolean; value: { removed: boolean } }
+      expect(removeTrusted.ok).toBe(true)
+      expect(removeTrusted.value.removed).toBe(true)
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true })
     }
-
-    // Read-only list succeeds even when workspace is in Restricted Mode.
-    const listUntrusted = await handlers.get('varia:ssis-studio-plugins-list')!('TRUSTED_SENDER', {}) as { ok: boolean; value: SsisPluginsSnapshot }
-    expect(listUntrusted.ok).toBe(true)
-    expect(listUntrusted.value.workspaceTrusted).toBe(false)
-    expect(listUntrusted.value.plugins).toHaveLength(1)
-
-    // Install, pin, and probeTools fail closed in Restricted Mode (without opening file picker or calling backend).
-    const installUntrusted = await handlers.get('varia:ssis-studio-plugins-install')!('TRUSTED_SENDER', { pinToWorkspace: true }) as { ok: boolean; code?: string }
-    expect(installUntrusted.ok).toBe(false)
-    expect(installUntrusted.code).toBe('SSIS_UNTRUSTED_WORKSPACE')
-    expect(pickArchivePath).not.toHaveBeenCalled()
-
-    const pinUntrusted = await handlers.get('varia:ssis-studio-plugins-pin')!('TRUSTED_SENDER', { id: 'acme-bq-cli', version: '1.2.0' }) as { ok: boolean; code?: string }
-    expect(pinUntrusted.ok).toBe(false)
-    expect(pinUntrusted.code).toBe('SSIS_UNTRUSTED_WORKSPACE')
-
-    const probeUntrusted = await handlers.get('varia:ssis-studio-plugins-probe-tools')!('TRUSTED_SENDER', {}) as { ok: boolean; code?: string }
-    expect(probeUntrusted.ok).toBe(false)
-    expect(probeUntrusted.code).toBe('SSIS_UNTRUSTED_WORKSPACE')
-
-    // Remove in Restricted Mode must NOT pass workspaceRoot or workspaceTrusted:true to backend (never mutates untrusted lockfile).
-    const removeUntrusted = await handlers.get('varia:ssis-studio-plugins-remove')!('TRUSTED_SENDER', { id: 'acme-bq-cli', version: '1.2.0' }) as { ok: boolean; value: { removed: boolean } }
-    expect(removeUntrusted.ok).toBe(true)
-    expect(invokeBackend).toHaveBeenLastCalledWith('ssisStudio.plugins.remove', {
-      id: 'acme-bq-cli',
-      version: '1.2.0',
-      workspaceTrusted: false
-    })
-
-    // Once workspace is trusted, install, pin, probeTools, and remove all succeed via Varia.Backend RPC.
-    trustedWorkspace = true
-    const installTrusted = await handlers.get('varia:ssis-studio-plugins-install')!('TRUSTED_SENDER', { pinToWorkspace: true }) as { ok: boolean; value: { plugin: SsisPluginEntry } }
-    expect(installTrusted.ok).toBe(true)
-    expect(pickArchivePath).toHaveBeenCalledTimes(1)
-    expect(installTrusted.value.plugin.id).toBe('acme-bq-cli')
-
-    const pinTrusted = await handlers.get('varia:ssis-studio-plugins-pin')!('TRUSTED_SENDER', { id: 'acme-bq-cli', version: '1.2.0' }) as { ok: boolean }
-    expect(pinTrusted.ok).toBe(true)
-
-    const probeTrusted = await handlers.get('varia:ssis-studio-plugins-probe-tools')!('TRUSTED_SENDER', { id: 'acme-bq-cli', version: '1.2.0' }) as { ok: boolean }
-    expect(probeTrusted.ok).toBe(true)
-
-    const removeTrusted = await handlers.get('varia:ssis-studio-plugins-remove')!('TRUSTED_SENDER', { id: 'acme-bq-cli', version: '1.2.0' }) as { ok: boolean; value: { removed: boolean } }
-    expect(removeTrusted.ok).toBe(true)
-    expect(removeTrusted.value.removed).toBe(true)
   })
 
   it('renders PluginManagerModal cleanly in both Trusted and Restricted Mode using zero raw hex/rgb/hsl colors', () => {

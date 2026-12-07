@@ -416,7 +416,7 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deplo
     registerSsisStudioPluginsIpc({ ipcMain, trusted, plugins: deps.plugins })
   }
   if (deps.remoteHosts) {
-    registerSsisStudioRemoteHostsIpc({ ipcMain, trusted, ...deps.remoteHosts })
+    registerSsisStudioRemoteHostsIpc({ ipcMain, trusted, getWindow, ...deps.remoteHosts })
   }
 
   return { deployCoordinator }

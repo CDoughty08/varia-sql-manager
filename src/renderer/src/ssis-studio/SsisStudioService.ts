@@ -2009,6 +2009,43 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     })
   }
 
+  /** Reopens the previously open SSIS solution/project/package from a Hot-Exit opaque token validated by Main. */
+  async restoreSessionWorkspace(token: string): Promise<void> {
+    const ssis = this.api.ssisStudio
+    if (!ssis || this.disposed || !token) return
+    const discard = () => {
+      if (ssis.discardSessionRestore) void ssis.discardSessionRestore(token).catch(() => {})
+    }
+    if (this.workspace && this.workspace.ssisEnabled === false) {
+      discard()
+      return
+    }
+    if (this.getSnapshot().workspace.kind !== 'none') {
+      discard()
+      return
+    }
+    if (!ssis.restoreSessionWorkspace) {
+      discard()
+      return
+    }
+    try {
+      const res = await ssis.restoreSessionWorkspace(token)
+      if (this.disposed) return
+      if (!res.ok) {
+        this.patch({ error: res.error })
+        return
+      }
+      if (res.value) {
+        this.dirtyMap.clear()
+        this.syncDirtyList()
+        this.applyWorkspace(res.value)
+        await this.refreshSideLists()
+      }
+    } catch {
+      // Lightweight Hot-Exit restore failures degrade cleanly without blocking startup.
+    }
+  }
+
   async pinRecent(id: string, pinned: boolean): Promise<void> {
     const ssis = this.api.ssisStudio
     if (!ssis) return

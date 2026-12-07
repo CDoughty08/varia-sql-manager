@@ -719,7 +719,7 @@ describe('PR 8B-2 — Workspace Trust Gate, Non-Windows Guard & Strict Zod Schem
     expect(ssisLocalRemoteHostPolicyUpdateSchema.safeParse({ port: 99999 }).success).toBe(false)
     expect(ssisLocalRemoteHostPolicyUpdateSchema.safeParse({ executablePath: 'C:\\Windows\\System32\\cmd.exe' }).success).toBe(false)
     expect(ssisLocalRemoteHostPolicyUpdateSchema.safeParse({ executablePath: '\\\\attacker\\share\\Varia.SsisRemoteHost.exe' }).success).toBe(false)
-    expect(ssisLocalRemoteHostPolicyUpdateSchema.safeParse({ executablePath: 'C:\\Program Files\\Varia\\Varia.SsisRemoteHost.exe' }).success).toBe(true)
+    expect(ssisLocalRemoteHostPolicyUpdateSchema.safeParse({ executablePath: 'C:\\Program Files\\Varia\\Varia.SsisRemoteHost.exe' }).success).toBe(false)
     expect(ssisLocalRemoteHostInstallSchema.safeParse({ mode: 'windowsService', account: '--policy' }).success).toBe(false)
     expect(ssisLocalRemoteHostInstallSchema.safeParse({ mode: 'windowsService', account: 'NT AUTHORITY\\SYSTEM' }).success).toBe(false)
     expect(ssisLocalRemoteHostInstallSchema.safeParse({ mode: 'windowsService', account: 'CORP\\svc-ssis$' }).success).toBe(true)
@@ -822,8 +822,8 @@ describe('PR 8B-2 — Workspace Trust Gate, Non-Windows Guard & Strict Zod Schem
     expect(initial.enabled).toBe(false)
     expect(initial.running).toBe(false)
 
-    // C1: Reject arbitrary binary & non-existent paths in updatePolicy
-    await expect(winMgr.updatePolicy({ executablePath: 'C:\\Windows\\System32\\cmd.exe' })).rejects.toThrow()
+    // C1 / H-33: Reject raw executablePath over IPC in updatePolicy
+    await expect(winMgr.updatePolicy({ executablePath: 'C:\\Windows\\System32\\cmd.exe' } as never)).rejects.toThrow()
     // H2: Reject non-loopback bind without allowLanBind
     await expect(winMgr.updatePolicy({ bindAddress: '10.0.0.5', allowLanBind: false })).rejects.toThrow(/Allow LAN/i)
     // H2: Reject invalid allowedRoots

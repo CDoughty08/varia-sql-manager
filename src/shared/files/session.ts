@@ -6,6 +6,11 @@ import type { RestoredJob } from '../bigquery/jobs'
 import { keptAgentKinds, keptAgentLimits } from '../agent/kept'
 import { keptDesignerLimits } from '../designer/kept'
 import { planLimits } from '../plans'
+import type { WorkspaceId } from '../workspace'
+
+/** Kinds of SSIS Studio workspaces persisted by lightweight Hot Exit restore. */
+export const ssisSessionKinds = ['solution', 'project', 'standalone'] as const
+export type SsisSessionKind = typeof ssisSessionKinds[number]
 
 /** Custom document kinds kept by hot exit and AutoRecover (SQL Server Agent documents and Table Designer drafts). */
 export const keptCustomKinds = [...keptAgentKinds, 'tableDesigner'] as const
@@ -102,6 +107,7 @@ export interface SessionWrite {
   readonly activeIndex: number
   readonly groups?: EditorGroupsLayout
   readonly workspace?: ConnectionWorkspace
+  readonly activeWorkspace?: WorkspaceId
 }
 
 /** A one-use Reload Window snapshot and each eligible tab's AutoRecover id, in the same order as the tabs. */
@@ -138,6 +144,9 @@ export interface RestoredSession {
   /** The editor groups as they were, by the restored documents' places. */
   readonly groups?: EditorGroupsLayout
   readonly workspace?: ConnectionWorkspace
+  readonly activeWorkspace?: WorkspaceId
+  /** Opaque one-time handle minted by Main after safely validating the previously open SSIS solution/project/package. */
+  readonly ssisRestoreToken?: string
   readonly problems: readonly string[]
   /** The checkpoint is released once this page has reopened its tabs. */
   readonly restoreGeneration?: number

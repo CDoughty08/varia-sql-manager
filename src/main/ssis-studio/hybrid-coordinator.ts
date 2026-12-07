@@ -224,6 +224,7 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
   private readonly remoteStopTimeoutMs: number
   private readonly stagedPayloads = new Map<string, StagedHybridPayload>()
   private readonly activeRuns = new Map<string, ActiveHybridRun>()
+  private readonly activeRemoteRequests = new Set<string>()
   private stagingEpoch = 0
 
   constructor(
@@ -618,7 +619,11 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
     params: SsisHostMethods['ssisHost.exec.validate']['params'],
     options?: SsisHostRequestOptions
   ): Promise<SsisHostMethods['ssisHost.exec.validate']['result']> {
-    return this.remoteProvider.validatePackage(params, options)
+    return this.withRemoteStagedPayload(
+      params,
+      options,
+      (remoteParams, remoteOptions) => this.remoteProvider.validatePackage(remoteParams, remoteOptions)
+    )
   }
 
   refreshMetadata(
@@ -628,7 +633,11 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
     if (!this.remoteProvider.refreshMetadata) {
       throw new Error(`${this.remoteProvider.label} does not support metadata refresh.`)
     }
-    return this.remoteProvider.refreshMetadata(params, options)
+    return this.withRemoteStagedPayload(
+      params,
+      options,
+      (remoteParams, remoteOptions) => this.remoteProvider.refreshMetadata!(remoteParams, remoteOptions)
+    )
   }
 
   testConnection(
@@ -636,7 +645,7 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
     options?: SsisHostRequestOptions
   ): Promise<SsisHostMethods['ssisHost.connection.test']['result']> {
     if (this.remoteProvider.testConnection) {
-      return this.remoteProvider.testConnection(params, options)
+      return this.trackRemoteRequest(options, trackedOptions => this.remoteProvider.testConnection!(params, trackedOptions))
     }
     if (this.localProvider.testConnection) {
       return this.localProvider.testConnection(params, options)
@@ -651,10 +660,87 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
     if (!this.remoteProvider.listExtensions) {
       throw new Error(`${this.remoteProvider.label} does not support extension discovery.`)
     }
-    return this.remoteProvider.listExtensions(params, options)
+    return this.trackRemoteRequest(options, trackedOptions => this.remoteProvider.listExtensions!(params, trackedOptions))
+  }
+
+  inspectExtension(
+    params: SsisHostMethods['ssisHost.extensions.inspect']['params'],
+    options?: SsisHostRequestOptions
+  ): Promise<SsisHostMethods['ssisHost.extensions.inspect']['result']> {
+    if (!this.remoteProvider.inspectExtension) {
+      throw new Error(`${this.remoteProvider.label} does not support extension reflection.`)
+    }
+    return this.withRemoteStagedPayload(
+      params,
+      options,
+      (remoteParams, remoteOptions) => this.remoteProvider.inspectExtension!(remoteParams, remoteOptions)
+    )
+  }
+
+  applyExtensionProperties(
+    params: SsisHostMethods['ssisHost.extensions.applyAndValidate']['params'],
+    options?: SsisHostRequestOptions
+  ): Promise<SsisHostMethods['ssisHost.extensions.applyAndValidate']['result']> {
+    if (!this.remoteProvider.applyExtensionProperties) {
+      throw new Error(`${this.remoteProvider.label} does not support extension property updates.`)
+    }
+    return this.withRemoteStagedPayload(
+      params,
+      options,
+      (remoteParams, remoteOptions) => this.remoteProvider.applyExtensionProperties!(remoteParams, remoteOptions)
+    )
+  }
+
+  openWinForms(
+    params: SsisHostMethods['ssisHost.winforms.open']['params'],
+    options?: SsisHostRequestOptions
+  ): Promise<SsisHostMethods['ssisHost.winforms.open']['result']> {
+    if (!this.remoteProvider.openWinForms) {
+      throw new Error(`${this.remoteProvider.label} does not support embedded WinForms streaming.`)
+    }
+    return this.withRemoteStagedPayload(
+      params,
+      options,
+      (remoteParams, remoteOptions) => this.remoteProvider.openWinForms!(remoteParams, remoteOptions)
+    )
+  }
+
+  sendWinFormsInput(
+    params: SsisHostMethods['ssisHost.winforms.input']['params'],
+    options?: SsisHostRequestOptions
+  ): Promise<SsisHostMethods['ssisHost.winforms.input']['result']> {
+    if (!this.remoteProvider.sendWinFormsInput) {
+      return Promise.resolve({ accepted: false, active: false })
+    }
+    return this.trackRemoteRequest(options, trackedOptions => this.remoteProvider.sendWinFormsInput!(params, trackedOptions))
+  }
+
+  winFormsClipboard(
+    params: SsisHostMethods['ssisHost.winforms.clipboard']['params'],
+    options?: SsisHostRequestOptions
+  ): Promise<SsisHostMethods['ssisHost.winforms.clipboard']['result']> {
+    if (!this.remoteProvider.winFormsClipboard) {
+      return Promise.resolve({ ok: false, active: false, action: params.action })
+    }
+    return this.trackRemoteRequest(options, trackedOptions => this.remoteProvider.winFormsClipboard!(params, trackedOptions))
+  }
+
+  resizeWinForms(
+    params: SsisHostMethods['ssisHost.winforms.resize']['params'],
+    options?: SsisHostRequestOptions
+  ): Promise<SsisHostMethods['ssisHost.winforms.resize']['result']> {
+    if (!this.remoteProvider.resizeWinForms) {
+      return Promise.resolve({ resized: false, active: false, width: params.width, height: params.height })
+    }
+    return this.trackRemoteRequest(options, trackedOptions => this.remoteProvider.resizeWinForms!(params, trackedOptions))
   }
 
   cancel(generation: number, id: number, reason: CancelReason): void {
+    const remoteKey = `${generation}:${id}`
+    if (this.activeRemoteRequests.has(remoteKey)) {
+      this.remoteProvider.cancel?.(generation, id, reason)
+      return
+    }
     // Cancel any active remote leaves for the matching hybrid run as well as the local runner request.
     for (const run of this.activeRuns.values()) {
       if (run.localGeneration === generation && run.localRequestId === id) {
@@ -717,6 +803,88 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
     await Promise.allSettled([
       this.remoteProvider.stop?.()
     ])
+  }
+
+  private async trackRemoteRequest<R>(
+    options: SsisHostRequestOptions | undefined,
+    invoke: (trackedOptions: SsisHostRequestOptions) => Promise<R>
+  ): Promise<R> {
+    const trackedKeys = new Set<string>()
+    try {
+      return await invoke({
+        ...options,
+        onSent: (id, gen) => {
+          const key = `${gen}:${id}`
+          trackedKeys.add(key)
+          this.activeRemoteRequests.add(key)
+          options?.onSent?.(id, gen)
+        }
+      })
+    } finally {
+      for (const key of trackedKeys) {
+        this.activeRemoteRequests.delete(key)
+      }
+    }
+  }
+
+  private async withRemoteStagedPayload<
+    P extends { readonly stageId?: string; readonly targetBand?: SsisHostTargetBand },
+    R
+  >(
+    params: P,
+    options: SsisHostRequestOptions | undefined,
+    invoke: (remoteParams: P, remoteOptions: SsisHostRequestOptions | undefined) => Promise<R>
+  ): Promise<R> {
+    const localStageId = params.stageId
+    if (!localStageId) {
+      return this.trackRemoteRequest(options, trackedOptions => invoke(params, trackedOptions))
+    }
+
+    const stagedEntry = this.stagedPayloads.get(localStageId)
+    if (stagedEntry) {
+      clearTimeout(stagedEntry.timer)
+      this.stagedPayloads.delete(localStageId)
+    }
+
+    let remoteStageId: string | undefined
+    let remoteStageGeneration: number | undefined
+    const targetBand = params.targetBand ?? options?.targetBand
+    const localAbortOptions = options?.generation !== undefined ? { generation: options.generation } : undefined
+
+    try {
+      if (!stagedEntry) {
+        throw new Error('Staged snapshot is no longer cached for Hybrid Split remote delegation.')
+      }
+      if (!this.remoteProvider.stageSnapshot) {
+        throw new Error(`${this.remoteProvider.label} does not support chunked staging.`)
+      }
+      const remoteStaged = await this.remoteProvider.stageSnapshot(stagedEntry.bytes, {
+        kind: stagedEntry.kind,
+        ...(targetBand ? { targetBand } : {})
+      })
+      remoteStageId = remoteStaged.stageId
+      remoteStageGeneration = remoteStaged.generation
+
+      const remoteParams: P = {
+        ...params,
+        stageId: remoteStaged.stageId
+      }
+      const remoteOptions: SsisHostRequestOptions = {
+        ...options,
+        generation: remoteStaged.generation,
+        ...(targetBand ? { targetBand } : {})
+      }
+      return await this.trackRemoteRequest(remoteOptions, trackedOptions => invoke(remoteParams, trackedOptions))
+    } finally {
+      if (remoteStageId) {
+        await this.remoteProvider.abortStage?.(
+          remoteStageId,
+          remoteStageGeneration !== undefined ? { generation: remoteStageGeneration } : undefined
+        ).catch(() => {})
+      }
+      await this.localProvider.abortStage?.(localStageId, localAbortOptions).catch(() => {})
+      stagedEntry?.bytes.fill(0)
+    }
   }
 
   private async cancelAndDrainRemoteLeaves(activeRun: ActiveHybridRun, reason: CancelReason): Promise<void> {
@@ -939,6 +1107,12 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
         errorMessage: message
       }, { generation: activeRun.localGeneration }).catch(() => {})
     } finally {
+      if (remoteStageId) {
+        await this.remoteProvider.abortStage?.(
+          remoteStageId,
+          remoteStageGeneration !== undefined ? { generation: remoteStageGeneration } : {}
+        ).catch(() => {})
+      }
       activeRun.activeRemoteLeaves.delete(req.proxyCallId)
       for (const viewerId of leafState.viewerIds) {
         const cur = activeRun.viewerOwner.get(viewerId)

@@ -1,1 +1,1 @@
-export { ssisRunnerSpawnSpec, type SsisRunnerSpawnSpec } from './spawn-spec'
+export { scrubSsisRunnerEnv, ssisRunnerSpawnSpec, type SsisRunnerSpawnSpec } from './spawn-spec'

@@ -3,6 +3,7 @@ import { documentMaxChars, isKeptCustomKind, keptCustomMaxChars, sessionLimits, 
 import { withExplorerExpansion } from '../../../shared/connection-targets'
 import { keptAgentText } from '../../../shared/agent/kept'
 import { keptDesignerText } from '../../../shared/designer/kept'
+import type { WorkspaceId } from '../../../shared/workspace'
 import { isCustomKind, type QueryDocument } from '../documents'
 import type { DocumentService } from './documents'
 import type { FileService } from './files'
@@ -79,13 +80,15 @@ const associations = (documents: readonly QueryDocument[]) => JSON.stringify(doc
  * With editor groups, the documents are in group order, and the groups they are in are kept by each one's place.
  */
 export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'getModel' | 'isFilling'> & Partial<Pick<DocumentService, 'getText' | 'keepCustom' | 'closeRefusal' | 'editRevision'>>, server: (connectionId: string) => string | undefined,
-  { budget = sessionLimits.totalBytes - sessionLimits.slackBytes, pinnedOnly = false, groups, connectionTargets, explorerExpansion, assertConnectionsReady, cache }: {
+  { budget = sessionLimits.totalBytes - sessionLimits.slackBytes, pinnedOnly = false, groups, connectionTargets, explorerExpansion, assertConnectionsReady, cache, activeWorkspace }: {
     budget?: number; pinnedOnly?: boolean; groups?: Pick<EditorGroupService, 'capture'>; connectionTargets?: Pick<ConnectionTargetService, 'exportWorkspace'>
     /** Object Explorer's expanded nodes per target (`ExplorerService.savedExpansion`), kept with the workspace for the next start. */
     explorerExpansion?: () => ReadonlyMap<string, readonly string[] | null>
     assertConnectionsReady?: () => void
     /** Optional per-close entry cache shared from the first look (`hotExit(false)`) to the final capture (`hotExit(true)`). */
     cache?: KeptSessionCache
+    /** Active main-window workspace (`'sql' | 'ssis'`) kept for lightweight Hot Exit restore. */
+    activeWorkspace?: WorkspaceId
   } = {}): KeptSession {
   assertConnectionsReady?.()
   const { documents: tabs, activeId } = documents.getSnapshot(), written: SessionDocumentWrite[] = [], kept = new Set<string>()
@@ -217,19 +220,29 @@ export function keptSession(documents: Pick<DocumentService, 'getSnapshot' | 'ge
     try { assertConnectionsReady?.(); return associations(documents.getSnapshot().documents) === capturedAssociations && JSON.stringify(connectionTargets?.exportWorkspace()) === capturedWorkspace }
     catch { return false }
   }
-  return { session: { documents: written, activeIndex, ...layout ? { groups: layout } : {}, ...workspace ? { workspace } : {} }, kept, checkpointCurrent }
+  return {
+    session: {
+      documents: written,
+      activeIndex,
+      ...layout ? { groups: layout } : {},
+      ...workspace ? { workspace } : {},
+      ...activeWorkspace ? { activeWorkspace } : {}
+    },
+    kept,
+    checkpointCurrent
+  }
 }
 
 /** Reload uses the same eligibility as hot exit and takes its last checkpoint as the old page unloads. */
 export function reloadSession(documents: Pick<DocumentService, 'getSnapshot' | 'getModel' | 'isFilling'> & Partial<Pick<DocumentService, 'getText' | 'keepCustom' | 'closeRefusal'>>, server: (connectionId: string) => string | undefined,
-  { restoreQueries, recoveryId, ...options }: Parameters<typeof keptSession>[2] & {
-    restoreQueries: boolean; recoveryId: (tabId: string) => string | undefined
+  { restoreQueries, recoveryId, hasSsisWorkspace, ...options }: Parameters<typeof keptSession>[2] & {
+    restoreQueries: boolean; recoveryId: (tabId: string) => string | undefined; hasSsisWorkspace?: boolean
   }): ReloadPins | undefined {
   const { documents: tabs, busy } = documents.getSnapshot()
   if (busy) throw new Error('Wait for the current document operation to finish before reloading.')
   const kept = keptSession(documents, server, { ...options, pinnedOnly: !restoreQueries })
   requireKeptPins(tabs, kept.kept)
-  if (!kept.session.documents.length && !kept.session.workspace?.targets.length) return
+  if (!kept.session.documents.length && !kept.session.workspace?.targets.length && kept.session.activeWorkspace !== 'ssis' && !hasSsisWorkspace) return
   return { session: kept.session, recoveryIds: [...kept.kept].map(id => recoveryId(id) ?? null) }
 }
 
@@ -243,6 +256,10 @@ export interface SessionRestoreOptions {
   readonly resumeRecovery?: (tabId: string, recoveryId: string) => void
   /** A reopened BigQuery tab's jobs, to re-attach to once it connects (QueryService.restoreJobs). */
   readonly restoredJobs?: (tabId: string, jobs: NonNullable<RestoredSession['documents'][number]['jobs']>) => void
+  /** Restores the previously active main-window workspace (`'sql' | 'ssis'`). */
+  readonly restoreWorkspace?: (workspace: WorkspaceId) => void
+  /** Restores the previously open SSIS Studio solution/project/package via its opaque main-validated token. */
+  readonly restoreSsisWorkspace?: (token: string) => void | Promise<void>
   /** Runs inside the restore's own file task when it reopened nothing (also when it failed): the welcome query, which
    *  must come before a file the command line hands over meanwhile, since that open waits for this task. */
   readonly otherwise?: () => void
@@ -253,7 +270,7 @@ export interface SessionRestoreOptions {
  * goes to the file banner, and files that are gone are named there as a warning.
  */
 /** How many tabs the restore reopened, or -1 when it failed. */
-export async function restoreSession({ api, documents, files, groups, connectionTargets, resumeRecovery, restoredJobs, otherwise }: SessionRestoreOptions): Promise<number> {
+export async function restoreSession({ api, documents, files, groups, connectionTargets, resumeRecovery, restoredJobs, restoreWorkspace, restoreSsisWorkspace, otherwise }: SessionRestoreOptions): Promise<number> {
   if (!api.hotExit) return 0
   let opened = 0, failed = false
   await files.later(async () => {
@@ -295,6 +312,8 @@ export async function restoreSession({ api, documents, files, groups, connection
       // The groups first, then the active tab, which also makes its group the active one.
       if (restored.groups && groups) groups.restore(restored.groups, place => ids[place])
       if (active) documents.activate(active)
+      if (restored.activeWorkspace) restoreWorkspace?.(restored.activeWorkspace)
+      if (restored.ssisRestoreToken) void Promise.resolve(restoreSsisWorkspace?.(restored.ssisRestoreToken)).catch(() => {})
       if (restored.restoreGeneration !== undefined) unwrap(await api.finishSessionRestore(restored.restoreGeneration))
     } finally { await files.release(registered) }
     if (problems.length) files.reportError(problems.join(' '), 'warning')

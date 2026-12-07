@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { access, copyFile, mkdir, rm, stat } from 'node:fs/promises'
-import { basename, dirname, extname, join, relative } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, relative } from 'node:path'
 import { dialog, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
 import type { SsisWorkspaceSnapshot } from '../../shared/ssis-studio/contracts.ts'
@@ -26,7 +26,17 @@ import {
   type SsisStudioCompiledScriptRef
 } from '../../shared/ssis-studio/deploy.ts'
 import type { SsisRuntimeDeploymentMode } from '../../shared/ssis-studio/scripts.ts'
-import { canonicalizeWorkspaceRoot, displayLocationOf, nativeRealpath, resolveContainedPath, SsisPathViolationError } from '../ssis-workspace-registry'
+import {
+  canonicalizeWorkspaceRoot,
+  displayLocationOf,
+  isRootedSyntax,
+  nativeRealpath,
+  resolveContainedPath,
+  SsisPathViolationError,
+  validateRawPathSyntax,
+  verifyNoUnsafeSymlinksBeforeRealpath,
+  type SsisPathGuardDeps
+} from '../ssis-workspace-registry'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import { computeScriptBuildMemoKey, hashScriptSourceTree, type ScriptBuildRunner } from './script-build-runner'
 import type { SsisStudioSessionService } from './session'
@@ -67,6 +77,7 @@ export interface SsisStudioDeployIpcDeps {
   readonly buildRunner?: Pick<ScriptBuildRunner, 'runTierABuild'> & Partial<Pick<ScriptBuildRunner, 'runTierBBuild' | 'cancel'>>
   readonly bundledSdkDir?: string
   readonly providerOfConnection?: (connectionId: string) => ProviderId | undefined
+  readonly pathGuardDeps?: SsisPathGuardDeps
 }
 
 function asFailure(error: unknown, fallback: string): ApiResult<never> {
@@ -125,7 +136,7 @@ export class SsisDeployCoordinator {
   private readonly scriptBuildCache = new Map<string, MemoizedScriptBuildArtifact>()
 
   constructor(
-    private readonly deps: Pick<SsisStudioDeployIpcDeps, 'session' | 'trust' | 'buildRunner' | 'bundledSdkDir' | 'providerOfConnection'>
+    private readonly deps: Pick<SsisStudioDeployIpcDeps, 'session' | 'trust' | 'buildRunner' | 'bundledSdkDir' | 'providerOfConnection' | 'pathGuardDeps'>
   ) {}
 
   clear(): void {
@@ -135,21 +146,36 @@ export class SsisDeployCoordinator {
   }
 
   async registerPickedIspacFile(rawPath: string): Promise<SsisPickedIspacFile> {
-    if (!rawPath || rawPath.startsWith('\\\\') || rawPath.startsWith('//') || rawPath.includes('\0')) {
-      throw new SsisPathViolationError('Selected .ispac path is not a valid local file.')
+    const pathDeps = this.deps.pathGuardDeps ?? {}
+    const platform = pathDeps.platform ?? process.platform
+    const rp = pathDeps.realpath ?? nativeRealpath
+    const st = pathDeps.stat ?? (p => stat(p))
+
+    validateRawPathSyntax(rawPath, true, platform)
+    if (!isRootedSyntax(rawPath, platform) && !isAbsolute(rawPath)) {
+      throw new SsisPathViolationError('Selected .ispac path must be an absolute local file path.')
     }
     if (extname(rawPath).toLowerCase() !== '.ispac') {
       throw new SsisPathViolationError('Selected file must have a .ispac extension.')
     }
-    const canonicalPath = await nativeRealpath(rawPath)
+    await verifyNoUnsafeSymlinksBeforeRealpath(rawPath, pathDeps)
+
+    const canonicalPath = await rp(rawPath)
+    validateRawPathSyntax(canonicalPath, true, platform)
     if (canonicalPath.startsWith('\\\\') || canonicalPath.startsWith('//')) {
       throw new SsisPathViolationError('Network/UNC .ispac paths are prohibited.')
     }
-    const info = await stat(canonicalPath)
+    if (extname(canonicalPath).toLowerCase() !== '.ispac') {
+      throw new SsisPathViolationError('Resolved .ispac target must have a .ispac extension.')
+    }
+    const info = await st(canonicalPath)
     if (!info.isFile()) {
       throw new SsisPathViolationError('Selected .ispac path is not a regular file.')
     }
-    if (info.size > MAX_ISPAC_PICK_BYTES) {
+    const sizeBytes = 'size' in info && typeof (info as { size?: unknown }).size === 'number'
+      ? (info as { size: number }).size
+      : 0
+    if (sizeBytes > MAX_ISPAC_PICK_BYTES) {
       throw makeCodedError('SSIS_ARCHIVE_TOO_LARGE', 'Selected .ispac archive exceeds the 256 MiB maximum limit.')
     }
 
@@ -158,7 +184,7 @@ export class SsisDeployCoordinator {
       fileId,
       canonicalPath,
       displayName: basename(canonicalPath),
-      sizeBytes: info.size
+      sizeBytes
     }
     this.rememberEntry(this.pickedFiles, fileId, record)
     return {

@@ -7,7 +7,12 @@ export {
   type ProtocolTransportCloseInfo
 } from './transport'
 export { SsisHostError, ssisHostFailureMessage, ssisHostSentences } from './errors'
-export { runWillQuitShutdown, type WillQuitShutdownDeps } from './shutdown'
+export {
+  runWillQuitShutdown,
+  shutdownRemoteSsisResources,
+  type RemoteSsisShutdownDeps,
+  type WillQuitShutdownDeps
+} from './shutdown'
 export { ssisHostSpawnSpec, type SsisHostSpawnSpec } from './spawn-spec'
 export {
   SsisHostSupervisor,

@@ -180,8 +180,7 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
         allowExecuteProcess,
         maxConcurrentRuns: parsedRuns,
         maxRunDurationSeconds: parsedDuration,
-        allowedRoots,
-        ...(executablePath.trim() ? { executablePath: executablePath.trim() } : {})
+        allowedRoots
       })
       if (!mountedRef.current || requestSeqRef.current !== seq) return
       if (!res.ok) {
@@ -193,6 +192,32 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
     } catch (err) {
       if (!mountedRef.current || requestSeqRef.current !== seq) return
       setError(err instanceof Error ? err.message : 'Could not update policy.')
+    } finally {
+      if (mountedRef.current && requestSeqRef.current === seq) {
+        setBusy(false)
+      }
+    }
+  }
+
+  const handlePickExecutable = async () => {
+    const fn = window.varia?.ssisStudio?.pickLocalRemoteHostExecutable
+    if (!fn) return
+    const seq = ++requestSeqRef.current
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const res = await fn()
+      if (!mountedRef.current || requestSeqRef.current !== seq) return
+      if (!res.ok) {
+        setError(res.error)
+      } else if (res.value) {
+        hydrateFromStatus(res.value)
+        setNotice('Configured Varia.SsisRemoteHost.exe cleanly.')
+      }
+    } catch (err) {
+      if (!mountedRef.current || requestSeqRef.current !== seq) return
+      setError(err instanceof Error ? err.message : 'Could not select Varia.SsisRemoteHost.exe.')
     } finally {
       if (mountedRef.current && requestSeqRef.current === seq) {
         setBusy(false)
@@ -426,18 +451,29 @@ export function SsisRemoteHostSection({ platform }: SsisRemoteHostSectionProps) 
       <div className="options-form-row">
         <div className="options-row-meta">
           <label className="options-label" htmlFor="ssis-rhost-exe">Varia.SsisRemoteHost.exe path</label>
-          <p className="options-row-desc">Standalone Windows release bundle (varia-remote-host-win-x64.zip).</p>
+          <p className="options-row-desc">Standalone Windows release bundle (varia-remote-host-win-x64.zip). Select via OS file picker.</p>
         </div>
         <div className="options-row-controls">
           <input
             id="ssis-rhost-exe"
             type="text"
+            readOnly
             className="ui-field ssis-rhost-path-input"
             placeholder="%LOCALAPPDATA%\Varia\RemoteHost\Varia.SsisRemoteHost.exe"
             value={executablePath}
-            disabled={busy}
-            onChange={e => setExecutablePath(e.target.value)}
+            aria-readonly="true"
           />
+          <button
+            type="button"
+            className="ui-button"
+            data-control-variant="secondary"
+            disabled={busy}
+            data-testid="ssis-rhost-pick-exe-btn"
+            onClick={() => void handlePickExecutable()}
+          >
+            <Icon name="folder-opened" />
+            <span>Browse…</span>
+          </button>
         </div>
       </div>
     </section>

@@ -200,8 +200,10 @@ function targetBandFor(version: SsisTargetServerVersion | undefined): SsisHostTa
   return '16.0'
 }
 
-function extractHostIdFromTargetId(targetId: string): string | null {
-  return targetId.startsWith('remote:') ? targetId.slice('remote:'.length) : null
+export function extractHostIdFromTargetId(targetId: string): string | null {
+  if (targetId.startsWith('remote:')) return targetId.slice('remote:'.length) || null
+  if (targetId.startsWith('hybrid:remote:')) return targetId.slice('hybrid:remote:'.length) || null
+  return null
 }
 
 function parseRawTiles(raw: unknown): readonly SsisRemoteWinFormsTile[] {
@@ -263,7 +265,7 @@ export class RemoteWinFormsClient {
 
     const caps = await this.deps.router.getProviderCapabilities(provider)
     const supportedModes = caps.remoteWinFormsModes ?? (provider.kind === 'localWindows' ? ['embedded-stream'] : [])
-    if (provider.kind === 'remoteWindows' && !supportedModes.includes(input.mode)) {
+    if ((provider.kind === 'remoteWindows' || provider.kind === 'hybridSplit') && !supportedModes.includes(input.mode)) {
       const msg = input.mode === 'rdp-remoteapp'
         ? 'This remote host does not advertise verified Windows Server RDS RemoteApp support.'
         : 'Remote WinForms streaming requires User-Session mode or Windows Server RDS RemoteApp (Session 0 Windows Services cannot stream interactive desktops).'
