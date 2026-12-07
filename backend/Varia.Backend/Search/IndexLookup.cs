@@ -214,6 +214,8 @@ internal sealed class TableLookup
 /// <summary>Case-insensitive equality as Turkish and Azeri collations have it: i and İ are one letter, ı and I another.</summary>
 internal static class TurkishCase
 {
+    public static readonly IEqualityComparer<string> Comparer = new TurkishComparer();
+
     private static char Fold(char letter) => letter switch { 'i' => 'İ', 'ı' => 'I', _ => char.ToUpperInvariant(letter) };
 
     public static bool Same(string left, string right)
@@ -222,6 +224,17 @@ internal static class TurkishCase
         for (var at = 0; at < left.Length; at++)
             if (Fold(left[at]) != Fold(right[at])) return false;
         return true;
+    }
+
+    private sealed class TurkishComparer : IEqualityComparer<string>
+    {
+        public bool Equals(string? x, string? y) => ReferenceEquals(x, y) || (x is not null && y is not null && Same(x, y));
+        public int GetHashCode(string obj)
+        {
+            var hash = new HashCode();
+            for (var at = 0; at < obj.Length; at++) hash.Add(Fold(obj[at]));
+            return hash.ToHashCode();
+        }
     }
 }
 
@@ -515,7 +528,9 @@ internal sealed class IndexLookup
     public IReadOnlyList<string> Schemas(string database)
     {
         var known = Database(database);
-        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var comparer = known.CaseSensitive == true ? StringComparer.Ordinal
+            : known.DottedI ? TurkishCase.Comparer : StringComparer.OrdinalIgnoreCase;
+        var set = new HashSet<string>(comparer);
         void Collect(ObjectTable table)
         {
             for (var at = 0; at < table.NamesCount; at++)

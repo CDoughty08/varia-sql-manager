@@ -338,40 +338,128 @@ internal sealed partial class ExplorerService : IDisposable
         var first = key is null;
         var statics = nodes.Count + after.Count;
         return await RunAsync(request.ConnectionId, query.Database ?? request.Database, Subject(request), profile, query.Scope, query.Render(render),
-            Parameters(request, key, first) with { SsisCatalog = host.SsisCatalog }, async (command, reader) =>
+            Parameters(request, key, first) with { SsisCatalog = host.SsisCatalog }, async (command, firstReader) =>
         {
-            if ((query.ChildFolder || query.OwnerLookup is not null) && !await ParentExistsAsync(reader, token)) return new(nodes, 0, Error: NotFound(target));
+            if ((query.ChildFolder || query.OwnerLookup is not null) && !await ParentExistsAsync(firstReader, token)) return new(nodes, 0, Error: NotFound(target));
             var context = new RowContext(catalog, profile, request.Database, target);
-            if (query.ReadPrelude is not null) context = context with { Prelude = await query.ReadPrelude(reader, token) };
+            if (query.ReadPrelude is not null) context = context with { Prelude = await query.ReadPrelude(firstReader, token) };
             int? total = null;
             if (first)
             {
-                if (await reader.ReadAsync(token)) total = (int)Math.Min(int.MaxValue - statics - 1, reader.GetInt64(0)) + statics + (query.Tail is null ? 0 : 1);
-                await reader.NextResultAsync(token);
+                if (await firstReader.ReadAsync(token)) total = (int)Math.Min(int.MaxValue - statics - 1, firstReader.GetInt64(0)) + statics + (query.Tail is null ? 0 : 1);
+                await firstReader.NextResultAsync(token);
             }
-            var row = new Row(reader, context, query.Keys.Length);
-            long estimate = 0;
-            var count = 0;
-            var more = false;
-            CursorKey last = default;
-            while (await reader.ReadAsync(token))
+            var currentReader = firstReader;
+            var ownsReader = false;
+            try
             {
-                if (count == request.PageSize || estimate > Options.SizeCut) { more = true; break; }
-                last = query.KeyOf(row);
-                count++;
-                // A candidate the folder does not list still moves the cursor on.
-                if (query.Candidates is not null && !row.Listed) continue;
-                var node = query.Map(row);
-                nodes.Add(node);
-                estimate += Estimate(node);
+                var paged = await ReadPagedAsync(
+                    request.PageSize,
+                    Options.SizeCut,
+                    query.Candidates is not null,
+                    async (batchKey, batchTake, ct) =>
+                    {
+                        if (batchKey is not null)
+                        {
+                            await currentReader.DisposeAsync();
+                            ownsReader = false;
+                            UpdateCandidateParameters(command, batchKey.Value, batchTake);
+                            currentReader = await command.ExecuteReaderAsync(ct);
+                            ownsReader = true;
+                        }
+                        var row = new Row(currentReader, context, query.Keys.Length);
+                        return new SqlBatchReader(currentReader, row, query, command);
+                    },
+                    Estimate,
+                    token);
+                nodes.AddRange(paged.Nodes);
+                if (!paged.More && first && paged.Nodes.Count == 0 && query.WhenEmpty?.Invoke(context) is { } empty) return new(nodes, 0, Error: empty);
+                if (!paged.More && query.Tail?.Invoke(context) is { } tail) nodes.Add(tail);
+                if (!paged.More) nodes.AddRange(after);
+                return new(nodes, 0, paged.More ? ExplorerCursor.Encode(query.Id, paged.Last) : null, total);
             }
-            // Rows past the page are not drained: attention stops the statement.
-            if (more) TryCancel(command);
-            else if (first && count == 0 && query.WhenEmpty?.Invoke(context) is { } empty) return new(nodes, 0, Error: empty);
-            else if (query.Tail?.Invoke(context) is { } tail) nodes.Add(tail);
-            if (!more) nodes.AddRange(after);
-            return new(nodes, 0, more ? ExplorerCursor.Encode(query.Id, last) : null, total);
+            finally
+            {
+                if (ownsReader) await currentReader.DisposeAsync();
+            }
         }, error => new ExplorerChildrenResult(nodes, 0, Error: error), token);
+    }
+
+    internal interface IPageBatchReader
+    {
+        Task<bool> ReadAsync(CancellationToken token);
+        bool Listed { get; }
+        CursorKey Key { get; }
+        ExplorerNode Map();
+        void Cancel();
+    }
+
+    private sealed class SqlBatchReader(SqlDataReader reader, Row row, ExplorerQuery query, SqlCommand command) : IPageBatchReader
+    {
+        public Task<bool> ReadAsync(CancellationToken token) => reader.ReadAsync(token);
+        public bool Listed => query.Candidates is null || row.Listed;
+        public CursorKey Key => query.KeyOf(row);
+        public ExplorerNode Map() => query.Map(row);
+        public void Cancel() => TryCancel(command);
+    }
+
+    internal readonly record struct PagedReadResult(List<ExplorerNode> Nodes, bool More, CursorKey Last);
+
+    internal static async Task<PagedReadResult> ReadPagedAsync(int pageSize, long sizeCut, bool hasCandidates,
+        Func<CursorKey?, int, CancellationToken, Task<IPageBatchReader>> openBatch, Func<ExplorerNode, long> estimateNode, CancellationToken token)
+    {
+        var emitted = new List<ExplorerNode>();
+        long estimate = 0;
+        var more = false;
+        CursorKey last = default;
+        CursorKey? nextKey = null;
+        var batchTake = pageSize + 1;
+        var maxCandidateTake = Math.Max(pageSize + 1, 2000);
+
+        while (true)
+        {
+            var batch = await openBatch(nextKey, batchTake, token);
+            var batchRaw = 0;
+            var brokeEarly = false;
+            CursorKey candidateLast = default;
+            while (await batch.ReadAsync(token))
+            {
+                batchRaw++;
+                if (hasCandidates && !batch.Listed)
+                {
+                    candidateLast = batch.Key;
+                    last = candidateLast;
+                    continue;
+                }
+                if (emitted.Count == pageSize || estimate > sizeCut)
+                {
+                    more = true;
+                    // Only cancel when unread rows remain past this one (SizeCut or oversized candidate batch),
+                    // never after reading the final (PageSize + 1)-th row of TOP (@take).
+                    brokeEarly = batchRaw < batchTake;
+                    break;
+                }
+                candidateLast = batch.Key;
+                last = candidateLast;
+                var node = batch.Map();
+                emitted.Add(node);
+                estimate += estimateNode(node);
+            }
+            if (brokeEarly) batch.Cancel();
+            if (more || !hasCandidates || batchRaw < batchTake) break;
+            nextKey = candidateLast;
+            batchTake = Math.Min(batchTake * 2, maxCandidateTake);
+        }
+
+        return new PagedReadResult(emitted, more, last);
+    }
+
+    private static void UpdateCandidateParameters(SqlCommand command, CursorKey key, int take)
+    {
+        command.Parameters["@k1"].Value = (object?)key.K1 ?? DBNull.Value;
+        command.Parameters["@k2"].Value = (object?)key.K2 ?? DBNull.Value;
+        command.Parameters["@first"].Value = false;
+        command.Parameters["@take"].Value = take;
     }
 
     private async Task<ExplorerError?> DatabaseProblemAsync(ExplorerRequest request, ExplorerProfile profile, CancellationToken token)

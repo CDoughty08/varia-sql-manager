@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text;
 using Varia.Backend.Protocol;
 using Varia.Backend.Search;
@@ -26,6 +27,7 @@ internal static class ColdSearchChecks
         await EndToEndColdSearchAsync(check);
         await EquivalenceAndSpecialCasesAsync(check);
         await MultiSliceStubNamesAndScopeScanAsync(check);
+        await SsisAgentAndOversizedNamesColdChecksAsync(check);
         await LifecycleCapIdleCloseAndClearAsync(check);
     }
 
@@ -649,6 +651,342 @@ internal static class ColdSearchChecks
         check(service.ColdSearches.ActiveCountFor(connId) == 1, "T-5: live cold search registered before disconnect");
         service.Forget(connId);
         check(service.ColdSearches.ActiveCountFor(connId) == 0, "T-5: disconnect (Forget) closes all live cold scans for that connection");
+    }
+
+    // ---- 8. C3 / H17 / H18 / M12b / P9a regression checks ----
+
+    private static async Task SsisAgentAndOversizedNamesColdChecksAsync(Action<bool, string> check)
+    {
+        // H18 + C3 unit checks on BuildLabel and BuildHit (agentJobStep & schemaless parent guard, ssis* refs).
+        check(ColdSearchSession.BuildLabel("Step1", null, null, "Job1") == "Job1.Step1"
+            && ColdSearchSession.BuildLabel("Step1", "Job1", null, null) == "Job1.Step1"
+            && ColdSearchSession.BuildLabel("ApiSecret", "LoadSales.dtsx", "Finance", "BillingETL") == "Finance.BillingETL.LoadSales.dtsx.ApiSecret"
+            && ColdSearchSession.BuildLabel("Orders", "dbo", null, null) == "dbo.Orders"
+            && ColdSearchSession.BuildLabel("Col1", null, "dbo", "Orders") == "dbo.Orders.Col1",
+            "H18: ColdSearchSession.BuildLabel matches IndexedObject.Label for agentJobStep (no leading dot) and ssisParameter (Folder.Project.Package.Param)");
+
+        var schemalessChildHit = ColdSearchSession.BuildHit(false, null, IndexFileUnit.Shape("agentJobStep", "agentJobs", "TSQL"),
+            "Step1", null, "agentJob", null, "Job1", "agentJobs", "Job1.Step1", [5, 5], null, null, null, false, null, null, null, false);
+        check(schemalessChildHit.Object.Parent is null,
+            "C3: BuildHit never passes null into non-nullable ParentRefDto.Schema when a parent has no schema");
+
+        // End-to-end cold vs hot SSIS parity (C3, H17, H18) across all 6 SSIS kinds + duplicate names across folders/projects.
+        using (var dir = new TempFolder("t5-ssis"))
+        {
+            using var service = new ObjectSearchService(new FreshnessChecks.ProfileHost());
+            service.EvictionEnabled = true;
+            service.Store.Configure(new IndexStoreConfigureArgs("encrypted", dir.StorePath, 64, KeyBase64));
+            await service.Store.WaitAsync(CancellationToken.None);
+
+            var connId = Guid.NewGuid().ToString();
+            var scope = IndexStoreScope.SqlServer("srv-ssis", "sa", ownDatabase: false)!;
+            var conn = service.IndexForChecks(connId, scope);
+
+            var ssisUnit = BuildSqlUnit(service.Budget, service.Pool, "SSISDB", b =>
+            {
+                AddObj(b, "ssisFolder", "", null, "AlphaFolder", "Alpha folder desc");
+                var projA = AddObj(b, "ssisProject", "ssisProjects", "AlphaFolder", "SharedProj", "Alpha project desc");
+                var pkgA = AddObj(b, "ssisPackage", "ssisPackages", null, "SharedPkg.dtsx", "Shared package Alpha");
+                b.Attach(pkgA, projA, false);
+                var paramA = AddObj(b, "ssisParameter", "ssisProjects", "SharedPkg.dtsx", "SharedParam", "Alpha param def");
+                b.Attach(paramA, projA, false);
+                var envA = AddObj(b, "ssisEnvironment", "ssisEnvironments", "AlphaFolder", "SharedEnv", "Alpha env desc");
+                var varA = AddObj(b, "ssisEnvironmentVariable", "ssisEnvironments", null, "SharedVar", "Alpha var def");
+                b.Attach(varA, envA, false);
+
+                AddObj(b, "ssisFolder", "", null, "BetaFolder", "Beta folder desc");
+                var projB = AddObj(b, "ssisProject", "ssisProjects", "BetaFolder", "SharedProj", "Beta project desc");
+                var pkgB = AddObj(b, "ssisPackage", "ssisPackages", null, "SharedPkg.dtsx", "Shared package Beta");
+                b.Attach(pkgB, projB, false);
+                var paramB = AddObj(b, "ssisParameter", "ssisProjects", "SharedPkg.dtsx", "SharedParam", "Beta param def");
+                b.Attach(paramB, projB, false);
+                var envB = AddObj(b, "ssisEnvironment", "ssisEnvironments", "BetaFolder", "SharedEnv", "Beta env desc");
+                var varB = AddObj(b, "ssisEnvironmentVariable", "ssisEnvironments", null, "SharedVar", "Beta var def");
+                b.Attach(varB, envB, false);
+            }, modules: 12);
+            ssisUnit.Number = service.Store.ReadNumber();
+            conn.PutSsis(ssisUnit);
+            await service.Store.Idle();
+
+            // Capture hot hits before eviction for exact comparison.
+            var hotAll = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "Shared", In: "names", Surface: "tab:hot-ssis"), CancellationToken.None).Hits;
+            var hotDotted = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "AlphaFolder.SharedProj.SharedPkg.dtsx.SharedParam", In: "names", Surface: "tab:hot-ssis-dot"), CancellationToken.None).Hits;
+
+            // Evict SSIS unit to stub-only (both Names and Definitions cold on disk).
+            conn.Evict(ssisUnit, IndexLedgerTier.Definitions);
+            conn.Evict(ssisUnit, IndexLedgerTier.Names);
+            check(ssisUnit.StubOnly, "C3: SSIS unit evicted to stub-only");
+
+            // Cold name search for "Shared": must return BOTH AlphaFolder and BetaFolder objects (H17) with exact SSIS refs (C3).
+            var coldSharedStart = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "Shared", In: "names", Surface: "tab:cold-ssis"), CancellationToken.None);
+            var (coldShared, _, _, coldSharedPartial) = await DrainColdAsync(service, connId, coldSharedStart.Cold!.SearchId);
+            check(!coldSharedPartial && coldShared.Count == 10 && hotAll.Count == 10,
+                $"H17: cold and hot search both return all 10 same-named SSIS objects across folders/projects without deduplicating (hot={hotAll.Count}, cold={coldShared.Count}, partial={coldSharedPartial})");
+
+            var hotKeys = hotAll.Select(IndexSearch.HitIdentityKey).Order(StringComparer.Ordinal).ToList();
+            var coldKeys = coldShared.Select(IndexSearch.HitIdentityKey).Order(StringComparer.Ordinal).ToList();
+            check(hotKeys.Distinct(StringComparer.Ordinal).Count() == 10 && hotKeys.SequenceEqual(coldKeys),
+                "C3+H17: every cold SSIS hit matches its hot ObjectRefDto identity key and SsisFolder/SsisProject fields");
+
+            var coldParam = coldShared.FirstOrDefault(h => h.Object is { Kind: "ssisParameter", SsisFolder: "AlphaFolder", SsisProject: "SharedProj", Schema: "SharedPkg.dtsx", Name: "SharedParam", Database: null, Parent: null });
+            var coldPkg = coldShared.FirstOrDefault(h => h.Object is { Kind: "ssisPackage", SsisFolder: "BetaFolder", SsisProject: "SharedProj", Name: "SharedPkg.dtsx", Database: null, Parent: null });
+            var coldEnvVar = coldShared.FirstOrDefault(h => h.Object is { Kind: "ssisEnvironmentVariable", SsisFolder: "BetaFolder", Schema: "SharedEnv", Name: "SharedVar", Database: null, Parent: null });
+            check(coldParam is { Label: "AlphaFolder.SharedProj.SharedPkg.dtsx.SharedParam" } && coldPkg is not null && coldEnvVar is not null,
+                $"C3+H18: cold SSIS hits populate SsisFolder/SsisProject with null Database/Parent and full Folder.Project.Package.Param label (paramLabel={coldParam?.Label})");
+
+            // Cold dotted & regex search on Folder.Project.Package.Param finds cold ssisParameter!
+            var coldDottedStart = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "AlphaFolder.SharedProj.SharedPkg.dtsx.SharedParam", In: "names", Surface: "tab:cold-ssis-dot"), CancellationToken.None);
+            var (coldDotted, _, _, coldDotPartial) = await DrainColdAsync(service, connId, coldDottedStart.Cold!.SearchId);
+            var coldRegexStart = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), @"BetaFolder\.SharedProj\.SharedPkg\.dtsx\.SharedParam", Regex: true, In: "names", Surface: "tab:cold-ssis-rx"), CancellationToken.None);
+            var (coldRegex, _, _, coldRxPartial) = await DrainColdAsync(service, connId, coldRegexStart.Cold!.SearchId);
+            check(!coldDotPartial && coldDotted.Count == 1 && hotDotted.Count == 1 && coldDotted[0].Object == hotDotted[0].Object
+                && !coldRxPartial && coldRegex.Count == 1 && coldRegex[0].Object is { Kind: "ssisParameter", SsisFolder: "BetaFolder", SsisProject: "SharedProj", Schema: "SharedPkg.dtsx", Name: "SharedParam" },
+                $"H18: cold dotted and regex SSIS searches find package parameters under Folder.Project.Package.Param (dot={coldDotted.Count}, rx={coldRegex.Count})");
+
+            // Cold definitions search on stub-only SSIS unit also emits exact SSIS refs (C3).
+            var coldDefStart = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "Beta param def", In: "definitions", Surface: "tab:cold-ssis-def"), CancellationToken.None);
+            var (coldDef, _, _, coldDefPartial) = await DrainColdAsync(service, connId, coldDefStart.Cold!.SearchId);
+            check(!coldDefPartial && coldDef.Count == 1
+                && coldDef[0].Object is { Kind: "ssisParameter", SsisFolder: "BetaFolder", SsisProject: "SharedProj", Schema: "SharedPkg.dtsx", Name: "SharedParam", Database: null, Parent: null }
+                && coldDef[0].Label == "BetaFolder.SharedProj.SharedPkg.dtsx.SharedParam",
+                $"C3: cold SSIS definition hit preserves SsisFolder/SsisProject and full label (count={coldDef.Count}, label={coldDef.FirstOrDefault()?.Label})");
+        }
+
+        // M12b: Stub-only unit whose raw Names section exceeds InSlotNamesFullCapacity (> 7.5 MiB) streams via StubNamesScanFilter + StubNamesStreamer
+        // without marking partial or pooling into StringPool.
+        using (var dir = new TempFolder("t5-large-names"))
+        {
+            var limits = new ObjectIndexLimits { MemoryBytes = 256L * 1024 * 1024 };
+            using var service = new ObjectSearchService(new FreshnessChecks.ProfileHost(), limits);
+            service.EvictionEnabled = true;
+            service.Store.Configure(new IndexStoreConfigureArgs("encrypted", dir.StorePath, 128, KeyBase64));
+            await service.Store.WaitAsync(CancellationToken.None);
+
+            var connId = Guid.NewGuid().ToString();
+            var scope = IndexStoreScope.SqlServer("srv-large-names", "sa", ownDatabase: false)!;
+            var conn = service.IndexForChecks(connId, scope);
+
+            // ~85,000 distinct 76-char names + 23 bytes/entry overhead -> ~8.9 MiB raw Names (> 7.5 MiB InSlotNamesFullCapacity).
+            var suffix = new string('x', 60);
+            var hugeUnit = BuildSqlUnit(service.Budget, service.Pool, "HugeNamesDb", b =>
+            {
+                for (var i = 0; i < 85_000; i++)
+                    AddObj(b, "table", "tables", "dbo", $"Tbl_{i:D6}_{suffix}");
+                var parent = AddObj(b, "table", "tables", "sales", "OversizedNeedleParent");
+                AddChild(b, parent, "trigger", "triggers", "tr_OversizedNeedleChild");
+            }, modules: 0);
+            hugeUnit.Number = service.Store.ReadNumber();
+            conn.Put(hugeUnit);
+            await service.Store.Idle();
+            conn.Evict(hugeUnit, IndexLedgerTier.Names);
+            check(hugeUnit.StubOnly, "M12b: > 7.5 MiB Names unit evicted to stub-only");
+
+            // 1. Selective cold Names search (exercises Pass 0 pre-filter -> Pass 1 owners -> StubNamesStreamer).
+            var selHot = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "OversizedNeedle", In: "names", Database: "HugeNamesDb", Surface: "tab:huge-1"), CancellationToken.None);
+            var (selCold, _, selTotal, selPartial) = await DrainColdAsync(service, connId, selHot.Cold!.SearchId);
+            check(!selPartial && selTotal == 2
+                && selCold.Any(h => h.Object is { Kind: "table", Schema: "sales", Name: "OversizedNeedleParent" })
+                && selCold.Any(h => h.Object is { Kind: "trigger", Name: "tr_OversizedNeedleChild", Parent: { Kind: "table", Schema: "sales", Name: "OversizedNeedleParent" } })
+                && hugeUnit.StubOnly,
+                $"M12b: > 7.5 MiB stub-only Names unit streams cleanly without partial or pooling (hits={selCold.Count}, total={selTotal}, partial={selPartial})");
+
+            // 2. Selective miss (exercises Pass 0 zero-match early exit without Pass 1 or StubNamesStreamer).
+            var missHot = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "NoSuchHugeNeedleZZ99", In: "names", Database: "HugeNamesDb", Surface: "tab:huge-2"), CancellationToken.None);
+            var (missCold, _, missTotal, missPartial) = await DrainColdAsync(service, connId, missHot.Cold!.SearchId);
+            check(!missPartial && missCold.Count == 0 && missTotal == 0 && hugeUnit.StubOnly,
+                $"M12b: > 7.5 MiB stub-only Names miss completes without partial (hits={missCold.Count}, partial={missPartial})");
+
+            // 3. Kind-filtered + pre-filter-bypassed search (short query "tr" targeting triggers only -> exercises !usePreFilter path).
+            var kindHot = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "tr", In: "names", Kinds: ["trigger"], Database: "HugeNamesDb", Surface: "tab:huge-3"), CancellationToken.None);
+            var (kindCold, _, kindTotal, kindPartial) = await DrainColdAsync(service, connId, kindHot.Cold!.SearchId);
+            check(!kindPartial && kindTotal == 1 && kindCold.Count == 1 && kindCold[0].Object.Name == "tr_OversizedNeedleChild" && hugeUnit.StubOnly,
+                $"M12b: > 7.5 MiB stub-only Names pre-filter-bypassed kind-filtered search succeeds without partial (hits={kindCold.Count}, partial={kindPartial})");
+        }
+
+        // M12b (block-boundary split): StubNamesScanFilter keeps reading shapes and SectionCounts/keptShapes across block boundaries,
+        // and rejects mismatched shapeCount on Pass 1.
+        {
+            var budget = new IndexBudget(16 * 1024 * 1024);
+            var pool = new StringPool(budget);
+            var splitUnit = BuildSqlUnit(budget, pool, "SplitShapesDb", b =>
+            {
+                AddObj(b, "table", "tables", "dbo", "v_TableNeedle");
+                AddObj(b, "view", "views", "dbo", "v_ViewNeedle");
+                AddObj(b, "procedure", "storedProcedures", "dbo", "v_ProcNeedle");
+            }, modules: 0);
+            var rawNames = EncodeRawNames(IndexUnit.Of(splitUnit, IndexUnitKind.Database), out var splitSummary);
+
+            // Feed rawNames in 11-byte blocks (splits mid-Shapes, before SectionCounts, mid-SectionCounts, mid-entries).
+            static bool FeedChunked(StubNamesScanFilter filter, byte[] data, int chunkSize)
+            {
+                for (var off = 0; off < data.Length && !filter.Finished; off += chunkSize)
+                {
+                    var len = Math.Min(chunkSize, data.Length - off);
+                    if (!filter.FeedBlock(data.AsSpan(off, len), off + len >= data.Length)) return false;
+                }
+                return true;
+            }
+
+            // (a) Pre-filter ON (Pass 0 + Pass 1) with kind filter ["view"] across 11-byte chunks:
+            var viewOnly = new HashSet<string>(StringComparer.Ordinal) { "view" };
+            var qPre = new SearchQuery("Needle", CaseSensitive: false, WholeWord: false, Regex: false, Names: true, Definitions: false, Kinds: viewOnly, Database: null, Limit: 100);
+            var (pfPre, _) = ColdSearchPreFilter.Create(qPre);
+            var fPre = new StubNamesScanFilter(splitSummary, pfPre, dbNameMatchesPreFilter: false, qPre, hotScannedEntries: 0);
+            var pass0Ok = FeedChunked(fPre, rawNames, 11) && !fPre.Finished;
+            var pass1Ok = FeedChunked(fPre, rawNames, 11) && fPre.Finished;
+            var preBatch = new List<int>();
+            var preCur = 0;
+            fPre.CollectNextBatch(ref preCur, preBatch, 16);
+            check(pfPre.Active && pass0Ok && pass1Ok
+                && fPre.Shapes.Length == 3 && fPre.Shapes.All(s => s.Kind is not null && s.Folder is not null)
+                && preBatch.Count == 1 && preBatch[0] == 1,
+                $"M12b: StubNamesScanFilter handles Shapes/SectionCounts split across blocks with pre-filter ON (p0={pass0Ok}, p1={pass1Ok}, shapes={fPre.Shapes.Length}, cands={preBatch.Count})");
+
+            // (b) Pre-filter OFF (short query "v_") with kind filter ["view"] across 11-byte chunks:
+            var qNoPre = new SearchQuery("v_", CaseSensitive: false, WholeWord: false, Regex: false, Names: true, Definitions: false, Kinds: viewOnly, Database: null, Limit: 100);
+            var (pfNoPre, _) = ColdSearchPreFilter.Create(qNoPre);
+            var fNoPre = new StubNamesScanFilter(splitSummary, pfNoPre, dbNameMatchesPreFilter: false, qNoPre, hotScannedEntries: 0);
+            var noPreOk = FeedChunked(fNoPre, rawNames, 11) && fNoPre.Finished;
+            var noPreBatch = new List<int>();
+            var noPreCur = 0;
+            fNoPre.CollectNextBatch(ref noPreCur, noPreBatch, 16);
+            check(!pfNoPre.Active && noPreOk
+                && fNoPre.Shapes.Length == 3 && fNoPre.Shapes.All(s => s.Kind is not null && s.Folder is not null)
+                && noPreBatch.Count == 1 && noPreBatch[0] == 1,
+                $"M12b: StubNamesScanFilter preserves keptShapes across block splits with pre-filter OFF (ok={noPreOk}, shapes={fNoPre.Shapes.Length}, cands={noPreBatch.Count})");
+
+            // (c) Pass 1 rejects tampered shapeCount != shapes.Length:
+            var fTamper = new StubNamesScanFilter(splitSummary, pfPre, dbNameMatchesPreFilter: false, qPre, hotScannedEntries: 0);
+            var tPass0 = FeedChunked(fTamper, rawNames, 11) && !fTamper.Finished;
+            var tampered = (byte[])rawNames.Clone();
+            // Header layout for Database: u16 unitFlags(2) + text("SplitShapesDb": 1+4+13=18) + headerCounts(12) -> shapeCount at offset 32.
+            var shapeCountOffset = 2 + 1 + 4 + Encoding.UTF8.GetByteCount("SplitShapesDb") + 12;
+            BinaryPrimitives.WriteInt32LittleEndian(tampered.AsSpan(shapeCountOffset, 4), 2);
+            var tPass1Rejected = !FeedChunked(fTamper, tampered, 11);
+            check(tPass0 && tPass1Rejected,
+                $"M12b: StubNamesScanFilter rejects mismatched shapeCount on Pass 1 (p0={tPass0}, rejected={tPass1Rejected})");
+        }
+
+        // P9a: Streaming SqliteBlob read safely rejects non-blob, zero-length, oversized, and length-mismatched blocks without throwing.
+        using (var dir = new TempFolder("t5-blob-damage"))
+        {
+            using var service = new ObjectSearchService(new FreshnessChecks.ProfileHost());
+            service.EvictionEnabled = true;
+            service.Store.Configure(new IndexStoreConfigureArgs("encrypted", dir.StorePath, 64, KeyBase64));
+            await service.Store.WaitAsync(CancellationToken.None);
+
+            var connId = Guid.NewGuid().ToString();
+            var scope = IndexStoreScope.SqlServer("srv-blob-dmg", "sa", ownDatabase: false)!;
+            var conn = service.IndexForChecks(connId, scope);
+            var dmgTextUnit = BuildSqlUnit(service.Budget, service.Pool, "DmgTextDb", b =>
+                AddObj(b, "procedure", "storedProcedures", "dbo", "DmgTextProc", "CREATE PROC dbo.DmgTextProc AS SELECT 'DmgTextNeedle';"), modules: 1);
+            var dmgZeroUnit = BuildSqlUnit(service.Budget, service.Pool, "DmgZeroDb", b =>
+                AddObj(b, "procedure", "storedProcedures", "dbo", "DmgZeroProc", "CREATE PROC dbo.DmgZeroProc AS SELECT 'DmgZeroNeedle';"), modules: 1);
+            var dmgOverUnit = BuildSqlUnit(service.Budget, service.Pool, "DmgOverDb", b =>
+                AddObj(b, "procedure", "storedProcedures", "dbo", "DmgOverProc", "CREATE PROC dbo.DmgOverProc AS SELECT 'DmgOverNeedle';"), modules: 1);
+            var validBlobUnit = BuildSqlUnit(service.Budget, service.Pool, "ValidBlobDb", b =>
+                AddObj(b, "procedure", "storedProcedures", "dbo", "ValidBlobProc", "CREATE PROC dbo.ValidBlobProc AS SELECT 'ValidBlobNeedle';"), modules: 1);
+            foreach (var u in new[] { dmgTextUnit, dmgZeroUnit, dmgOverUnit, validBlobUnit })
+            {
+                u.Number = service.Store.ReadNumber();
+                conn.Put(u);
+                await service.Store.Idle();
+            }
+            foreach (var u in new[] { dmgTextUnit, dmgZeroUnit, dmgOverUnit, validBlobUnit })
+                conn.Evict(u, IndexLedgerTier.Definitions);
+
+            // Corrupt 3 separate units directly in SQLite (non-blob TEXT, ZEROBLOB(0), ZEROBLOB(> MostSealedBlock)) and exercise IndexDbSlice.ReadBlob directly on the 4th.
+            var dbFile = Directory.GetFiles(dir.StorePath, "index-*.db").Single();
+            await service.Store.WaitAsync(CancellationToken.None);
+            long validRowId = -1;
+            int validLen = -1;
+            using (var rawConn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={dbFile};Pooling=False"))
+            {
+                rawConn.Open();
+                var unitRows = new List<(long RowId, int Len)>();
+                using (var q = rawConn.CreateCommand())
+                {
+                    q.CommandText = "SELECT rowid, octet_length(block) FROM parts WHERE section = @sec ORDER BY rowid";
+                    q.Parameters.AddWithValue("@sec", (long)IndexSection.Definitions);
+                    using var r = q.ExecuteReader();
+                    while (r.Read()) unitRows.Add((r.GetInt64(0), (int)r.GetInt64(1)));
+                }
+                check(unitRows.Count == 4, $"P9a setup: found 4 Definitions part rows (got {unitRows.Count})");
+
+                // Direct IndexDbSlice.ReadBlob boundary checks on the valid row before any corruption:
+                validRowId = unitRows[3].RowId;
+                validLen = unitRows[3].Len;
+                var slice = new IndexDb.IndexDbSlice(rawConn, 0);
+                var buf = new byte[validLen + 16];
+                var okRead = slice.ReadBlob("parts", "block", validRowId, validLen, buf);
+                var zeroExpected = slice.ReadBlob("parts", "block", validRowId, 0, buf);
+                var negExpected = slice.ReadBlob("parts", "block", validRowId, -1, buf);
+                var smallDest = slice.ReadBlob("parts", "block", validRowId, validLen, buf.AsSpan(0, Math.Max(0, validLen - 1)));
+                var wrongShort = slice.ReadBlob("parts", "block", validRowId, validLen - 1, buf);
+                var wrongLong = slice.ReadBlob("parts", "block", validRowId, validLen + 1, buf);
+                var missingRow = slice.ReadBlob("parts", "block", 999_999_999L, validLen, buf);
+                check(okRead == validLen && zeroExpected == -1 && negExpected == -1 && smallDest == -1 && wrongShort == -1 && wrongLong == -1 && missingRow == -1,
+                    $"P9a: IndexDbSlice.ReadBlob reads exact length and returns -1 on invalid expectedLength/destination/rowid (ok={okRead}/{validLen})");
+
+                using (var cmd = rawConn.CreateCommand())
+                {
+                    cmd.CommandText = "UPDATE parts SET block = 'not-a-blob' WHERE rowid = @r";
+                    cmd.Parameters.AddWithValue("@r", unitRows[0].RowId);
+                    cmd.ExecuteNonQuery();
+                }
+                using (var cmd = rawConn.CreateCommand())
+                {
+                    cmd.CommandText = "UPDATE parts SET block = ZEROBLOB(0) WHERE rowid = @r";
+                    cmd.Parameters.AddWithValue("@r", unitRows[1].RowId);
+                    cmd.ExecuteNonQuery();
+                }
+                using (var cmd = rawConn.CreateCommand())
+                {
+                    cmd.CommandText = $"UPDATE parts SET block = ZEROBLOB({IndexStore.MostSealedBlock + 8}) WHERE rowid = @r";
+                    cmd.Parameters.AddWithValue("@r", unitRows[2].RowId);
+                    cmd.ExecuteNonQuery();
+                }
+            }
+
+            var textHot = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "DmgTextNeedle", In: "definitions", Database: "DmgTextDb", Surface: "tab:dmg-text"), CancellationToken.None);
+            var (textCold, _, _, textPartial) = await DrainColdAsync(service, connId, textHot.Cold!.SearchId);
+            var zeroHot = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "DmgZeroNeedle", In: "definitions", Database: "DmgZeroDb", Surface: "tab:dmg-zero"), CancellationToken.None);
+            var (zeroCold, _, _, zeroPartial) = await DrainColdAsync(service, connId, zeroHot.Cold!.SearchId);
+            var overHot = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "DmgOverNeedle", In: "definitions", Database: "DmgOverDb", Surface: "tab:dmg-over"), CancellationToken.None);
+            var (overCold, _, _, overPartial) = await DrainColdAsync(service, connId, overHot.Cold!.SearchId);
+            var validHot = service.Search(new ObjectSearchArgs(connId, Guid.NewGuid().ToString(), "ValidBlobNeedle", In: "definitions", Database: "ValidBlobDb", Surface: "tab:dmg-ok"), CancellationToken.None);
+            var (validCold, _, _, validPartial) = await DrainColdAsync(service, connId, validHot.Cold!.SearchId);
+            check(textPartial && textCold.Count == 0
+                && zeroPartial && zeroCold.Count == 0
+                && overPartial && overCold.Count == 0
+                && !validPartial && validCold.Count == 1,
+                $"P9a: ReadBlobIntoScratch rejects TEXT, ZEROBLOB(0), and oversized blobs as partial without throwing while valid unit succeeds (text={textPartial}, zero={zeroPartial}, over={overPartial}, valid={validCold.Count})");
+        }
+    }
+
+    private static byte[] EncodeRawNames(IndexUnit unit, out IndexUnitSummary summary)
+    {
+        var plan = IndexUnitCodec.Prepare(unit, listingBytes: 0);
+        var sink = new RawNamesCollector();
+        summary = IndexUnitCodec.Encode(unit, plan, ReadOnlySpan<byte>.Empty, sink, CancellationToken.None);
+        return sink.ToArray();
+    }
+
+    private sealed class RawNamesCollector : IIndexBlockSink
+    {
+        private readonly MemoryStream raw = new();
+        private readonly byte[] scratch = new byte[IndexUnitCodec.NamesBlockBytes + 1024];
+
+        public void Block(IndexSection section, int number, ReadOnlySpan<byte> payload)
+        {
+            if (section != IndexSection.Names) return;
+            if (!IndexUnitCodec.TryUnframeInto(payload, scratch, out var rawLen, out var inPlace))
+                throw new InvalidOperationException("Failed to unframe Names block in test.");
+            if (inPlace) raw.Write(payload.Slice(5, rawLen));
+            else raw.Write(scratch, 0, rawLen);
+        }
+
+        public byte[] ToArray() => raw.ToArray();
     }
 
     // ---- Helpers ----

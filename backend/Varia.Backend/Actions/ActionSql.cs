@@ -591,6 +591,24 @@ internal static partial class ActionSql
     /// <summary>Runs <see cref="MappedUser"/> (@stmt) in a database, which reaches T-SQL only through QUOTENAME.</summary>
     public const string MappedUserCall = "DECLARE @module nvarchar(300) = QUOTENAME(@db) + N'.sys.sp_executesql';\n"
         + "EXEC @module @stmt, N'@sid varbinary(85), @take int', @sid = @sid, @take = @take;";
+    /// <summary>Runs <see cref="MappedUser"/> or <see cref="LoginSql.PropertiesMappedUser"/> (@stmt) across a JSON array of
+    /// database names (@dbs) in one round-trip, isolating each database in TRY/CATCH and tagging each outcome with its index.</summary>
+    public const string MappedUserBatchCall = "DECLARE @i int = 0, @db sysname, @module nvarchar(300);\n"
+        + "DECLARE dbs CURSOR LOCAL FAST_FORWARD FOR SELECT CONVERT(sysname, j.[value]) FROM OPENJSON(@dbs) AS j ORDER BY CONVERT(int, j.[key]);\n"
+        + "OPEN dbs;\n"
+        + "FETCH NEXT FROM dbs INTO @db;\n"
+        + "WHILE @@FETCH_STATUS = 0\nBEGIN\n"
+        + "BEGIN TRY\n"
+        + "SET @module = QUOTENAME(@db) + N'.sys.sp_executesql';\n"
+        + "EXEC @module @stmt, N'@sid varbinary(85), @take int', @sid = @sid, @take = @take;\n"
+        + "SELECT @i AS db_index, CONVERT(bit, 1) AS ok;\n"
+        + "END TRY\nBEGIN CATCH\n"
+        + "SELECT @i AS db_index, CONVERT(bit, 0) AS ok;\n"
+        + "END CATCH;\n"
+        + "SET @i = @i + 1;\n"
+        + "FETCH NEXT FROM dbs INTO @db;\n"
+        + "END;\n"
+        + "CLOSE dbs; DEALLOCATE dbs;";
 
     /// <summary>The SQL Server Agent jobs a login owns (DROP LOGIN fails on them, 15170). A login that cannot read msdb's job table
     /// gets no answer, never a failed describe.</summary>
@@ -878,6 +896,7 @@ internal static partial class ActionSql
         yield return ("login databases", LintCatalog(LoginDatabases, ExplorerCatalog.MaxBand, database: false));
         yield return ("mapped user", LintCatalog(MappedUser, ExplorerCatalog.MaxBand, database: true));
         yield return ("mapped user call", LintCatalog(MappedUserCall, ExplorerCatalog.MaxBand, database: false));
+        yield return ("mapped user batch call", LintCatalog(MappedUserBatchCall, ExplorerCatalog.MaxBand, database: false));
         yield return ("login binding", LintCatalog(LoginBinding, ExplorerCatalog.MaxBand, database: false));
         yield return ("user binding call", LintCatalog(UserBindingCall, ExplorerCatalog.MaxBand, database: false));
         yield return ("login jobs", LintCatalog(LoginJobs, ExplorerCatalog.MaxBand, database: false));

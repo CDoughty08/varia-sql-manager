@@ -2708,16 +2708,13 @@ export default function PackageDesignerTab({
       connections={availableConnections}
       onClose={() => setEditorTarget(null)}
       onOpenInSqlWorkbench={async (conn, initialSql?: string) => {
-        const openFn = ssisStudio.openInSqlWorkbench as (
-          input: Parameters<typeof ssisStudio.openInSqlWorkbench>[0],
-          extraSql?: string
-        ) => ReturnType<typeof ssisStudio.openInSqlWorkbench>
-        const plan = await openFn({
+        const plan = await ssisStudio.openInSqlWorkbench({
           projectId: conn.projectId,
           scope: conn.scope,
           ...(conn.packageId ? { packageId: conn.packageId } : {}),
-          connectionManagerId: conn.id
-        }, initialSql)
+          connectionManagerId: conn.id,
+          ...(initialSql !== undefined ? { initialSql } : {})
+        })
         if (mountedRef.current && plan) {
           setEditorTarget(null)
         }

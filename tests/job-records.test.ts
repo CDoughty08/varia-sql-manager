@@ -202,8 +202,8 @@ describe('BigQuery job records (WorkbenchSession/jobs.json)', () => {
     expect(source).toContain("if (result.status === 'detached') { jobRecords.markDetached(jobKey, seen); return }")
     // A summary after a reload or crash replaced the page never reached a tab: nothing is dropped for it.
     expect(source).toContain("if (result.status === 'superseded' || generation !== rendererGeneration) return")
-    // Read after SessionStore's purge, which deletes interrupted writes in the same folder.
-    expect(source).toContain('void openSession.purge(retentionDays(settings)).catch(() => {}).then(() => jobRecords.load())')
+    // Read after SessionStore's purge, which deletes interrupted writes older than startupTime in the same folder.
+    expect(source).toMatch(/openSession\.purge\(Promise\.resolve\(days\), \{ tempBeforeMs: startupTime \}\)\s*\)\.catch\(\(\) => \{\}\)\.then\(\(\) => jobRecords\.load\(\)\)/)
     // A quit waits for the records written while the stop ends idle sessions.
     // A run Varia timed out had its job cancelled, as Stop does: its record goes.
     // A job Stop cancelled goes even if Leave it running marked it before (a later detached re-attach, or a detach that came too late).

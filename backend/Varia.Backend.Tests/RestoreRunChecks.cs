@@ -107,6 +107,20 @@ internal static partial class RestoreRunChecks
         };
         check(mutations.All(text => text != executable && ActionSql.LintExecutable(text, ActionTemplate.DropRestoring).Count > 0),
             "the lint catches the cleanup's name or id outside their two forms, and an unlisted literal");
+
+        // M26: WrittenProblemAsync identifies destination-owned files by SQL Server's resolved database_id (matching server collation),
+        // so restoring a new database `App` (or overwriting existing `App`) on a _CS_ server cannot bypass collision checks against `app`.
+        var newAppOnCs = new ActionService.RestoreFacts(Exists: false, Id: 0, UserAccess: 0, new HashSet<int> { 5 });
+        var existingAppOnCs = new ActionService.RestoreFacts(Exists: true, Id: 6, UserAccess: 0, new HashSet<int> { 5, 6 });
+        var existingAppOnCi = new ActionService.RestoreFacts(Exists: true, Id: 5, UserAccess: 0, new HashSet<int> { 5 });
+        check(RestoreSql.ServerFiles.Contains("d.database_id AS database_id", StringComparison.Ordinal)
+            && !ActionService.IsOwnDatabaseFile(newAppOnCs, 5, "app", "App")
+            && !ActionService.IsOwnDatabaseFile(existingAppOnCs, 5, "app", "App")
+            && ActionService.IsOwnDatabaseFile(existingAppOnCs, 6, "App", "App")
+            && ActionService.IsOwnDatabaseFile(existingAppOnCi, 5, "app", "App")
+            && !ActionService.IsOwnDatabaseFile(existingAppOnCs, null, "app", "App")
+            && ActionService.IsOwnDatabaseFile(existingAppOnCs, null, "App", "App"),
+            "M26: Restore file-collision ownership checks use database_id (collation-exact) so restoring App never treats app's files as its own on _CS_ instances");
     }
 
     /// <summary>Nothing runs: the step plan is built, never executed.</summary>

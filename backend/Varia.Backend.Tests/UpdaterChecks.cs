@@ -377,5 +377,86 @@ internal static class UpdaterChecks
         UpdateFiles.WriteMarker(UpdateFiles.FailedMarker(root), "1.2.0");
         using var failure = JsonDocument.Parse(File.ReadAllText(UpdateFiles.FailedMarker(root)));
         check(failure.RootElement.GetProperty("version").GetString() == "1.2.0" && failure.RootElement.EnumerateObject().Count() == 1, "a failed swap's marker names only the version");
+
+        // C1: ClearStaged, ClearFailed, HasOwnApp, and PrepareSwapHelper enforce IsOwnRoot and preserve logs/journals.
+        var cleanInstall = Installation(Path.Combine(temp, "clean", "Varia SQL Manager"), "1.0.0");
+        var cleanRoot = UpdateFiles.StagingRootFor(cleanInstall)!;
+        var cleanArchive = Path.Combine(temp, "clean", "release.zip");
+        var cleanSha = Archive(cleanArchive, (Exe, "1.1.0"), ("resources/app.asar", "1.1.0"));
+        UpdateFiles.Stage(cleanArchive, cleanSha, cleanRoot, cleanInstall, Exe, "1.1.0");
+        UpdateFiles.WriteMarker(UpdateFiles.FailedMarker(cleanRoot), "1.1.0");
+        UpdateFiles.WriteJournal(cleanRoot, new UpdateFiles.SwapJournal(cleanInstall, Exe, "1.1.0", "1.0.0"));
+        UpdateFiles.Log(cleanRoot, "kept-log");
+        Directory.CreateDirectory(Path.Combine(cleanRoot, "app.tmp"));
+        Directory.CreateDirectory(UpdateFiles.OldDir(cleanRoot));
+        var fakeHelperSrc = Path.Combine(cleanInstall, "resources", "Varia.Updater.exe");
+        File.WriteAllText(fakeHelperSrc, "helper-binary");
+        check(UpdateFiles.HasOwnApp(cleanRoot, Exe) && UpdateFiles.IsStaged(cleanRoot, Exe, "1.1.0", cleanSha),
+            "HasOwnApp and IsStaged accept a staged application matching version and sha512 inside an owned staging root");
+        // Missing or mismatched staged.json (e.g. partial clear or swapped version) fails IsStaged even while app\<exe> stays present.
+        var wrongSha = Convert.ToBase64String(SHA512.HashData("wrong-archive"u8));
+        check(!UpdateFiles.IsStaged(cleanRoot, Exe, "1.2.0", cleanSha) && !UpdateFiles.IsStaged(cleanRoot, Exe, "1.1.0", wrongSha),
+            "IsStaged refuses mismatched version or sha512");
+        var copiedHelper = UpdateFiles.PrepareSwapHelper(cleanRoot, fakeHelperSrc);
+        check(File.Exists(copiedHelper) && File.ReadAllText(copiedHelper) == "helper-binary", "PrepareSwapHelper atomically copies the helper into an owned staging root");
+        check(UpdateFiles.ClearStaged(cleanRoot)
+            && !File.Exists(UpdateFiles.StagedMarker(cleanRoot))
+            && !Directory.Exists(UpdateFiles.AppDir(cleanRoot))
+            && !Directory.Exists(Path.Combine(cleanRoot, "app.tmp"))
+            && !Directory.Exists(UpdateFiles.OldDir(cleanRoot))
+            && !File.Exists(copiedHelper)
+            && File.Exists(UpdateFiles.FailedMarker(cleanRoot))
+            && File.Exists(UpdateFiles.Journal(cleanRoot))
+            && File.Exists(Path.Combine(cleanRoot, "update.log")),
+            "ClearStaged removes only staged payload and helper copy while preserving failure record, journal, and log");
+        check(!UpdateFiles.IsStaged(cleanRoot, Exe, "1.1.0", cleanSha), "IsStaged returns false once staged.json is removed");
+        check(UpdateFiles.ClearFailed(cleanRoot) && !File.Exists(UpdateFiles.FailedMarker(cleanRoot)), "ClearFailed removes failed.json inside an owned staging root");
+        if (OperatingSystem.IsWindows())
+        {
+            var foreignInstall = Installation(Path.Combine(temp, "foreign-c1", "Varia SQL Manager"), "1.0.0");
+            var foreignRoot = UpdateFiles.StagingRootFor(foreignInstall)!;
+            Directory.CreateDirectory(Path.Combine(foreignRoot, "app"));
+            File.WriteAllText(Path.Combine(foreignRoot, "app", Exe), "planted");
+            UpdateFiles.WriteMarker(UpdateFiles.StagedMarker(foreignRoot), "1.1.0", cleanSha);
+            UpdateFiles.WriteMarker(UpdateFiles.FailedMarker(foreignRoot), "1.1.0");
+            check(!UpdateFiles.ClearStaged(foreignRoot) && File.Exists(UpdateFiles.StagedMarker(foreignRoot)) && File.Exists(Path.Combine(foreignRoot, "app", Exe)),
+                "ClearStaged refuses a foreign staging root and deletes nothing");
+            check(!UpdateFiles.ClearFailed(foreignRoot) && File.Exists(UpdateFiles.FailedMarker(foreignRoot)),
+                "ClearFailed refuses a foreign staging root and deletes nothing");
+            check(!UpdateFiles.HasOwnApp(foreignRoot, Exe) && Throws<UpdateFiles.ForeignRootException>(() => UpdateFiles.PrepareSwapHelper(foreignRoot, fakeHelperSrc)) && !File.Exists(Path.Combine(foreignRoot, "Varia.Updater.exe")),
+                "HasOwnApp and PrepareSwapHelper refuse a foreign staging root without copying the helper");
+
+            // Windows NTFS junction (reparse point) at staging root must be refused by every operation without touching the target.
+            var junctionParent = Path.Combine(temp, "junction-c1");
+            var junctionInstall = Installation(Path.Combine(junctionParent, "Varia SQL Manager"), "1.0.0");
+            var junctionRoot = UpdateFiles.StagingRootFor(junctionInstall)!;
+            var victim = Path.Combine(temp, "junction-victim");
+            Directory.CreateDirectory(Path.Combine(victim, "app"));
+            File.WriteAllText(Path.Combine(victim, "app", Exe), "victim-exe");
+            File.WriteAllText(Path.Combine(victim, "keep.txt"), "precious");
+            UpdateFiles.WriteMarker(UpdateFiles.StagedMarker(victim), "1.1.0", cleanSha);
+            UpdateFiles.WriteMarker(UpdateFiles.FailedMarker(victim), "1.1.0");
+            var mklink = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{junctionRoot}\" \"{victim}\"") { UseShellExecute = false, CreateNoWindow = true });
+            mklink?.WaitForExit(10_000);
+            if (mklink?.ExitCode == 0 && Directory.Exists(junctionRoot))
+            {
+                try
+                {
+                    check(!UpdateFiles.IsOwnRoot(junctionRoot)
+                        && !UpdateFiles.ClearStaged(junctionRoot)
+                        && !UpdateFiles.ClearFailed(junctionRoot)
+                        && !UpdateFiles.RemoveStaging(junctionInstall)
+                        && !UpdateFiles.HasOwnApp(junctionRoot, Exe)
+                        && Throws<UpdateFiles.ForeignRootException>(() => UpdateFiles.PrepareSwapHelper(junctionRoot, fakeHelperSrc))
+                        && File.Exists(Path.Combine(victim, "keep.txt"))
+                        && File.Exists(Path.Combine(victim, "staged.json"))
+                        && File.Exists(Path.Combine(victim, "failed.json"))
+                        && File.Exists(Path.Combine(victim, "app", Exe))
+                        && !File.Exists(Path.Combine(victim, "Varia.Updater.exe")),
+                        "NTFS junction at staging root is refused across all cleanup and apply helpers without touching victim target");
+                }
+                finally { Directory.Delete(junctionRoot, recursive: false); }
+            }
+        }
     }
 }

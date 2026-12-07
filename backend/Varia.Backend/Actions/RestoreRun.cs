@@ -232,7 +232,8 @@ internal sealed partial class ActionService
                 if (reader.IsDBNull(1) || ServerPath.Key(reader.GetString(1), linux) is not { } key) continue;
                 var name = reader.GetString(0);
                 var logical = reader.FieldCount > 2 && !reader.IsDBNull(2) ? reader.GetString(2) : null;
-                if (string.Equals(name, database, StringComparison.OrdinalIgnoreCase))
+                var dbId = reader.FieldCount > 3 && !reader.IsDBNull(3) ? reader.GetInt32(3) : (int?)null;
+                if (IsOwnDatabaseFile(facts, dbId, name, database))
                 {
                     own.Add(key);
                     if (restoredNames is not null && (logical is null || !restoredNames.Contains(logical)))
@@ -271,6 +272,12 @@ internal sealed partial class ActionService
             return Error("NAME_IN_USE", "The file " + Path(unknown[existing[0]]) + " is already on the server and is not a file of " + Path(database) + ": restoring would overwrite it. Choose another path on the " + page + ", or delete the file.");
         return null;
     }
+
+    /// <summary>Whether a <see cref="RestoreSql.ServerFiles"/> row belongs to the destination database rather than another database:
+    /// matches by <c>database_id</c> resolved by SQL Server under the instance's actual collation (so restoring <c>App</c> on a
+    /// case-sensitive instance never treats <c>app</c>'s files as its own).</summary>
+    internal static bool IsOwnDatabaseFile(RestoreFacts facts, int? fileDatabaseId, string fileDatabaseName, string targetDatabase) =>
+        facts.Exists && (fileDatabaseId is { } id ? id == facts.Id : string.Equals(fileDatabaseName, targetDatabase, StringComparison.Ordinal));
 
     private static bool DatabaseFile(string key) => key.EndsWith(".MDF", StringComparison.OrdinalIgnoreCase) || key.EndsWith(".NDF", StringComparison.OrdinalIgnoreCase) || key.EndsWith(".LDF", StringComparison.OrdinalIgnoreCase);
 

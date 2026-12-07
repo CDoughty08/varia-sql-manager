@@ -295,11 +295,11 @@ export class RecoveryStore {
    * for), by when they were last written. It waits for the setting, and deletes nothing when settings could not be read.
    * Temporary files are always leftovers: no write runs alongside this.
    */
-  purge(keepDays: Promise<number>): Promise<void> {
+  async purge(keepDays: Promise<number>): Promise<void> {
+    let days: number
+    try { days = await keepDays } catch { return }
+    if (!Number.isSafeInteger(days) || days < 1) return
     return this.serial(async () => {
-      let days: number
-      try { days = await keepDays } catch { return }
-      if (!Number.isSafeInteger(days) || days < 1) return
       let names: string[]
       try { names = await readdir(this.dir) } catch { return }
       const cutoff = this.now().getTime() - days * dayMs
@@ -312,9 +312,11 @@ export class RecoveryStore {
       await mapBounded(candidates, 16, async ({ file, id, temporary }) => {
         try {
           const info = await stat(join(this.dir, file))
-          if (info.isFile() && (temporary || info.mtimeMs < cutoff)) await rm(join(this.dir, file), { force: true })
+          if (info.isFile() && (temporary || info.mtimeMs < cutoff)) {
+            await rm(join(this.dir, file), { force: true })
+            if (id && file === id + '.json') { this.listed.delete(id); this.offered.delete(id) }
+          }
         } catch { /* Removed meanwhile, or locked: the next start tries again. */ }
-        if (id) { this.listed.delete(id); this.offered.delete(id) }
       })
     })
   }
