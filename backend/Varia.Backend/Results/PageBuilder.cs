@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using System.Text.Unicode;
 using Varia.Backend.Protocol;
 
@@ -30,16 +31,20 @@ internal sealed class PageBuilder
         // Allocated on first use; bit 1 marks a NULL (inverted into the validity bitmap at seal), truncated or failed cell.
         public byte[]? Nulls, Truncated, Errors;
 
-        public void Ensure(int bytes)
+        public long Ensure(int bytes)
         {
-            if (Length + bytes <= Data.Length) return;
+            if (Length + bytes <= Data.Length) return 0;
+            var before = Data.Length;
             Array.Resize(ref Data, (int)Math.Min(Array.MaxLength, Math.Max((long)Length + bytes, Data.Length * 2L)));
+            return (long)Data.Length - before;
         }
     }
 
     private static readonly byte[] Zeros = new byte[8];
     private readonly Column[] columns;
+    private readonly (int Offset, int Length)[] regions;
     private readonly ArrayBufferWriter<byte> header = new(256);
+    private long columnWorkingBytes;
     private int rows;
     private int next = -1;
     private long rowBytes;
@@ -68,6 +73,8 @@ internal sealed class PageBuilder
         ResultId = resultId;
         FirstRow = firstRow;
         columns = [.. wires.Select(wire => new Column(wire))];
+        regions = new (int Offset, int Length)[columns.Length * 5];
+        columnWorkingBytes = columns.Length * (64L + 4L * (FirstPageRows + 1));
     }
 
     public uint ResultId { get; }
@@ -85,20 +92,12 @@ internal sealed class PageBuilder
     /// <summary>What the open row adds to the lengths sidecar: its uint32 and its sparse entries (and a large row's entry).</summary>
     public long OpenRowLengthBytes => next < 0 ? 0 : 4L + (long)PageLengths.CellBytes * openCells + (long)PageLengths.ExactBytes * openExacts + (rowData >= uint.MaxValue ? PageLengths.LargeBytes : 0);
     /// <summary>Bytes held by the builder's buffers, for memory accounting.</summary>
-    public long WorkingBytes
-    {
-        get
-        {
-            // Every committed row reads it (ResultSetBuffer.TryCommitRow), so it sums in a plain loop: no enumerator or closure a row.
-            var total = 4L * rowLengths.Length + (long)PageLengths.CellBytes * cells.Capacity + (long)PageLengths.LargeBytes * large.Capacity + (long)PageLengths.ExactBytes * exacts.Capacity;
-            for (var i = 0; i < columns.Length; i++)
-            {
-                var column = columns[i];
-                total += (long)column.Data.Length + 4L * column.Offsets.Length + (column.Nulls?.Length ?? 0) + (column.Truncated?.Length ?? 0) + (column.Errors?.Length ?? 0);
-            }
-            return total;
-        }
-    }
+    public long WorkingBytes =>
+        4L * rowLengths.Length
+        + (long)PageLengths.CellBytes * cells.Capacity
+        + (long)PageLengths.LargeBytes * large.Capacity
+        + (long)PageLengths.ExactBytes * exacts.Capacity
+        + columnWorkingBytes;
 
     public void BeginRow()
     {
@@ -124,7 +123,12 @@ internal sealed class PageBuilder
     private void EndCell(Column column, bool truncated)
     {
         if (truncated) Set(ref column.Truncated, rows);
-        if (rows + 2 > column.Offsets.Length) Array.Resize(ref column.Offsets, Math.Min(MaxRows + 1, column.Offsets.Length * 2));
+        if (rows + 2 > column.Offsets.Length)
+        {
+            var before = column.Offsets.Length;
+            Array.Resize(ref column.Offsets, Math.Min(MaxRows + 1, column.Offsets.Length * 2));
+            columnWorkingBytes += 4L * (column.Offsets.Length - before);
+        }
         column.Offsets[rows + 1] = (uint)column.Length;
         lastCell = next;
         lastTruncated = truncated;
@@ -151,9 +155,13 @@ internal sealed class PageBuilder
         lastCell = -1;
     }
 
-    private static void Set(ref byte[]? bitmap, int row)
+    private void Set(ref byte[]? bitmap, int row)
     {
-        bitmap ??= new byte[MaxRows / 8];
+        if (bitmap is null)
+        {
+            bitmap = new byte[MaxRows / 8];
+            columnWorkingBytes += bitmap.Length;
+        }
         bitmap[row >> 3] |= (byte)(1 << (row & 7));
     }
 
@@ -186,7 +194,7 @@ internal sealed class PageBuilder
     {
         var column = Text();
         var room = (int)Math.Min(RowBudget, 3L * text.Length);
-        column.Ensure(room);
+        columnWorkingBytes += column.Ensure(room);
         var status = Utf8.FromUtf16(text, column.Data.AsSpan(column.Length, room), out _, out var written, replaceInvalidSequences: true);
         Commit(column, written, truncated || status == OperationStatus.DestinationTooSmall);
     }
@@ -201,7 +209,7 @@ internal sealed class PageBuilder
             while (length > 0 && (utf8[length] & 0xc0) == 0x80) length--;
             truncated = true;
         }
-        column.Ensure(length);
+        columnWorkingBytes += column.Ensure(length);
         utf8[..length].CopyTo(column.Data.AsSpan(column.Length));
         Commit(column, length, truncated);
     }
@@ -210,7 +218,7 @@ internal sealed class PageBuilder
     public Span<byte> BeginFormatted()
     {
         var column = Text();
-        column.Ensure(CellFormat.MaxFixedBytes);
+        columnWorkingBytes += column.Ensure(CellFormat.MaxFixedBytes);
         return column.Data.AsSpan(column.Length, CellFormat.MaxFixedBytes);
     }
 
@@ -259,7 +267,7 @@ internal sealed class PageBuilder
         var column = Cell();
         if (column.Wire != WireKind.Binary) throw new InvalidOperationException("This column holds text.");
         var length = Math.Min(bytes.Length, RowBudget);
-        column.Ensure(length);
+        columnWorkingBytes += column.Ensure(length);
         bytes[..length].CopyTo(column.Data.AsSpan(column.Length));
         Commit(column, length, truncated || length < bytes.Length);
     }
@@ -339,17 +347,17 @@ internal sealed class PageBuilder
         var bitmapBytes = (rows + 7) / 8;
         var tailMask = rows % 8 != 0 ? (byte)((1 << (rows % 8)) - 1) : (byte)0xFF;
         // Per column: validity, offsets, data, truncated, errors; each present region starts 8-aligned in the blob.
-        var regions = new (int Offset, int Length)[columns.Length, 5];
         var position = 0;
         for (var c = 0; c < columns.Length; c++)
         {
             var column = columns[c];
             var committedLength = (int)column.Offsets[rows];
-            regions[c, 0] = Place(ref position, Any(column.Nulls, rows) ? bitmapBytes : -1);
-            regions[c, 1] = Place(ref position, 4 * (rows + 1));
-            regions[c, 2] = Place(ref position, committedLength);
-            regions[c, 3] = Place(ref position, Any(column.Truncated, rows) ? bitmapBytes : -1);
-            regions[c, 4] = Place(ref position, Any(column.Errors, rows) ? bitmapBytes : -1);
+            var baseIndex = c * 5;
+            regions[baseIndex] = Place(ref position, Any(column.Nulls, rows) ? bitmapBytes : -1);
+            regions[baseIndex + 1] = Place(ref position, 4 * (rows + 1));
+            regions[baseIndex + 2] = Place(ref position, committedLength);
+            regions[baseIndex + 3] = Place(ref position, Any(column.Truncated, rows) ? bitmapBytes : -1);
+            regions[baseIndex + 4] = Place(ref position, Any(column.Errors, rows) ? bitmapBytes : -1);
         }
         header.ResetWrittenCount();
         var writer = new MsgPackWriter(header);
@@ -363,10 +371,11 @@ internal sealed class PageBuilder
         {
             writer.WriteArrayHeader(11);
             writer.WriteInt64((long)columns[c].Wire);
+            var baseIndex = c * 5;
             for (var r = 0; r < 5; r++)
             {
-                writer.WriteInt64(regions[c, r].Offset);
-                writer.WriteInt64(regions[c, r].Length);
+                writer.WriteInt64(regions[baseIndex + r].Offset);
+                writer.WriteInt64(regions[baseIndex + r].Length);
             }
         }
         // bin8 pad header (2 bytes) + pad + bin32 header (5 bytes) end 8-aligned, so the blob's u32 offsets can be
@@ -382,9 +391,10 @@ internal sealed class PageBuilder
         for (var c = 0; c < columns.Length; c++)
         {
             var column = columns[c];
+            var baseIndex = c * 5;
             for (var r = 0; r < 5; r++)
             {
-                var (offset, length) = regions[c, r];
+                var (offset, length) = regions[baseIndex + r];
                 if (r != 1 && r != 2 && length == 0) continue;
                 blob[end..offset].Clear();
                 var region = blob.Slice(offset, length);
@@ -397,8 +407,16 @@ internal sealed class PageBuilder
                         region[^1] &= tailMask;
                         break;
                     case 1:
-                        BinaryPrimitives.WriteUInt32LittleEndian(region, 0);
-                        for (var row = 1; row <= rows; row++) BinaryPrimitives.WriteUInt32LittleEndian(region[(4 * row)..], column.Offsets[row]);
+                        if (BitConverter.IsLittleEndian)
+                        {
+                            column.Offsets[0] = 0;
+                            MemoryMarshal.AsBytes(column.Offsets.AsSpan(0, rows + 1)).CopyTo(region);
+                        }
+                        else
+                        {
+                            BinaryPrimitives.WriteUInt32LittleEndian(region, 0);
+                            for (var row = 1; row <= rows; row++) BinaryPrimitives.WriteUInt32LittleEndian(region[(4 * row)..], column.Offsets[row]);
+                        }
                         break;
                     case 2: column.Data.AsSpan(0, length).CopyTo(region); break;
                     case 3:

@@ -121,6 +121,8 @@ internal sealed class ResultSetBuffer
     private int sealQueued;
     /// <summary>A worker is packing <see cref="sealQueue"/> (<see cref="PackSealed"/>): at most one a set.</summary>
     private bool sealRunning;
+    /// <summary>Whether this set is registered in <see cref="QueryBudget"/>'s sealing list (under <see cref="gate"/>).</summary>
+    private bool inSealing;
     /// <summary>A diff's change index (<see cref="Results.DiffIndex"/>), its bytes counted in <see cref="charged"/>.</summary>
     private DiffIndex? diffIndex;
     /// <summary>The allowance the replace that wrote this set holds (<see cref="ResultStore.Allow"/>), let go when it is freed.</summary>
@@ -373,15 +375,21 @@ internal sealed class ResultSetBuffer
 
     /// <summary>The builder for the next row, or null when this set stores nothing more: released, its query stopped, or,
     /// for a derived set, a row the budget refused or a page sealed under low system memory.</summary>
-    public PageBuilder? BeginRow(bool synchronized = false)
+    public PageBuilder? BeginRow(bool synchronized = false) => BeginRow(synchronized, out _);
+
+    /// <summary>Starts the next row and reports whether the caller must synchronize builder writes under <see cref="SyncRoot"/>
+    /// (true only when <paramref name="synchronized"/> was requested and committed rows are waiting to be auto-sealed).</summary>
+    public PageBuilder? BeginRow(bool synchronized, out bool lockBuilder)
     {
         lock (gate)
         {
+            lockBuilder = false;
             if (builder is null || state != 0) return null;
             if (Budget.Stopped is var stopped and not TruncationReason.None) { Skip(stopped); return null; }
             if (refused != TruncationReason.None) { Skip(refused); return null; }
             builder.BeginRow();
-            openRowSynchronized = synchronized;
+            openRowSynchronized = synchronized && builder.HasRows;
+            lockBuilder = openRowSynchronized;
             return builder;
         }
     }
@@ -1065,7 +1073,11 @@ internal sealed class ResultSetBuffer
         }
         if (queued == 0) return;
         Budget.SealQueued(queued);
-        Budget.Sealing(this);
+        if (!inSealing)
+        {
+            inSealing = true;
+            Budget.Sealing(this);
+        }
         StartSealedLocked();
     }
 
@@ -1081,9 +1093,16 @@ internal sealed class ResultSetBuffer
 
     private void DropSealQueueLocked()
     {
-        if (sealQueue.Count == 0) return;
-        Budget.SealQueued(-sealQueue.Count);
-        sealQueue.Clear();
+        if (sealQueue.Count > 0)
+        {
+            Budget.SealQueued(-sealQueue.Count);
+            sealQueue.Clear();
+        }
+        if (inSealing)
+        {
+            inSealing = false;
+            Budget.Unsealing(this);
+        }
     }
 
     /// <summary>Whether pages are queued for packing at seal that will pack without a lease ending first: a pin (a read)
@@ -1126,6 +1145,11 @@ internal sealed class ResultSetBuffer
                 {
                     sealQueue.Dequeue();
                     Budget.SealQueued(-1);
+                    if (sealQueue.Count == 0 && inSealing)
+                    {
+                        inSealing = false;
+                        Budget.Unsealing(this);
+                    }
                     if (raw is not null && packed is { } done) saved = ReplaceLocked(page, raw, done);
                 }
             }
@@ -1187,20 +1211,32 @@ internal sealed class ResultSetBuffer
         StoredPage[] packed;
         bool wasDone;
         int generation;
+        int rev;
         lock (gate)
         {
             if (pins == 0) throw new InvalidOperationException("A result is unpacked only while pinned.");
-            packed = [.. pages.Where(page => page.Stored is PackedPage)];
-            wasDone = packDone;
-            generation = unpacks + 1;
-            // Nothing packed (a comparison unpacks every side once one is packed): nothing changes, and it is no use that
-            // lengthens the policy's wait for this result.
-            if (packed.Length > 0)
+            if (gone || state == 2 || remote is not null)
             {
-                // Whatever happens next, the policy may pack the result again once the operation's pin ends.
-                packDone = false;
-                unpacks++;
-                notifyIdle = true;
+                packed = [];
+                wasDone = false;
+                generation = 0;
+                rev = revision;
+            }
+            else
+            {
+                packed = [.. pages.Where(page => page.Stored is PackedPage)];
+                wasDone = packDone;
+                generation = unpacks + 1;
+                rev = revision;
+                // Nothing packed (a comparison unpacks every side once one is packed): nothing changes, and it is no use that
+                // lengthens the policy's wait for this result.
+                if (packed.Length > 0)
+                {
+                    // Whatever happens next, the policy may pack the result again once the operation's pin ends.
+                    packDone = false;
+                    unpacks++;
+                    notifyIdle = true;
+                }
             }
         }
         if (packed.Length == 0)
@@ -1226,33 +1262,41 @@ internal sealed class ResultSetBuffer
         {
             Volatile.Write(ref unpackTotal, 0);
             // Nothing was unpacked: a whole pass still holds (the Memory panel says packed, not partly), unless another
-            // operation's unpack came since. The cancelled operation still counts as a use.
+            // operation's unpack, a release, or a switch to windowed came since. The cancelled operation still counts as a use.
             lock (gate)
-                if (unpacks == generation) packDone = wasDone;
+                if (unpacks == generation && !gone && state != 2 && remote is null && revision == rev) packDone = wasDone;
             store.Return(Budget, reserved);
             throw;
         }
         Volatile.Write(ref unpackTotal, 0);
         store.Unpacked(System.Diagnostics.Stopwatch.GetTimestamp() - started);
+        var discarded = false;
         lock (gate)
         {
-            charged += reserved;
-            long added = 0;
-            for (var i = 0; i < packed.Length; i++)
+            // A release or Demote (possibly followed by Promote) may have cleared pages and zeroed packedBytes while
+            // workers were unpacking; discard the unpacked bodies and return the reservation untouched.
+            if (gone || state == 2 || remote is not null || revision != rev) discarded = true;
+            else
             {
-                if (packed[i].Stored is not PackedPage bytes || bodies[i] is null) continue;
-                var at = cache.FindIndex(item => item.Page == packed[i]);
-                if (at >= 0) DropCachedLocked(at);
-                packed[i].Stored = bodies[i];
-                added += packed[i].Length - bytes.Charged;
-                packedBytes -= bytes.Charged;
-                packedLogical -= packed[i].Length;
-                store.Held(-bytes.Charged, -packed[i].Length, 0);
+                charged += reserved;
+                long added = 0;
+                for (var i = 0; i < packed.Length; i++)
+                {
+                    if (packed[i].Stored is not PackedPage bytes || bodies[i] is null) continue;
+                    var at = cache.FindIndex(item => item.Page == packed[i]);
+                    if (at >= 0) DropCachedLocked(at);
+                    packed[i].Stored = bodies[i];
+                    added += packed[i].Length - bytes.Charged;
+                    packedBytes -= bytes.Charged;
+                    packedLogical -= packed[i].Length;
+                    store.Held(-bytes.Charged, -packed[i].Length, 0);
+                }
+                // Pages another operation unpacked meanwhile give their share back.
+                if (added > reserved) Charge(added - reserved);
+                else ReturnLocked(reserved - added);
             }
-            // Pages another operation unpacked meanwhile give their share back.
-            if (added > reserved) Charge(added - reserved);
-            else ReturnLocked(reserved - added);
         }
+        if (discarded) store.Return(Budget, reserved);
     }
 
     private byte[]? Cached(StoredPage page)

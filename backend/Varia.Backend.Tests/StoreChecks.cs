@@ -1499,5 +1499,48 @@ internal static class StoreChecks
         var diffTooLarge = JsonSerializer.Serialize(AnalysisScalingBench.MeasureDiff(tinyStore, tinyBudget, 10_000, "diff-key", true, 64L << 10));
         check(sortTooLarge.Contains("\"outcome\":\"TOO_LARGE\"") && diffTooLarge.Contains("\"outcome\":\"TOO_LARGE\"") && tinyStore.UsedBytes == 0,
             "AnalysisScalingBench reports working-memory TOO_LARGE refusals cleanly without leaking budget");
+
+        // Incremental PageBuilder.WorkingBytes accounting and conditional BeginRow synchronization.
+        var wb = new PageBuilder(1, [WireKind.Text, WireKind.Binary]);
+        var initialWorking = wb.WorkingBytes;
+        wb.BeginRow();
+        wb.AppendText(new string('x', 500));
+        wb.AppendBinary(new byte[300], truncated: true);
+        wb.CommitRow();
+        var afterGrowth = wb.WorkingBytes;
+        wb.BeginRow();
+        wb.AppendNull(error: true);
+        wb.AppendNull();
+        wb.AbortRow();
+        var afterBitmaps = wb.WorkingBytes;
+        for (var r = 0; r < 100; r++)
+        {
+            wb.BeginRow();
+            wb.AppendText("row-" + r);
+            wb.AppendBinary([1, 2, 3, 4]);
+            wb.CommitRow();
+        }
+        var afterOffsetsResize = wb.WorkingBytes;
+        var sealedPage = wb.Seal();
+        var decodedSealed = PageReader.Read(sealedPage, [WireKind.Text, WireKind.Binary]);
+        check(initialWorking > 0 && afterGrowth > initialWorking && afterBitmaps == afterGrowth + 3L * (PageBuilder.MaxRows / 8)
+            && afterOffsetsResize > afterBitmaps && wb.WorkingBytes == afterOffsetsResize && decodedSealed.Rows.Length == 101
+            && decodedSealed.Rows[0][0].Text == new string('x', 500) && decodedSealed.Rows[100][0].Text == "row-99",
+            $"PageBuilder incremental WorkingBytes tracks Data/Offsets/bitmap growth accurately and little-endian Seal decodes identically: {initialWorking} -> {afterGrowth} -> {afterBitmaps} -> {afterOffsetsResize}");
+
+        var syncStore = new ResultStore(16L << 20, 8L << 20);
+        var syncSet = syncStore.Open(syncStore.BeginQuery("sync-begin"), 0, 1, 1, "rows", [new ResultColumn("a", "int", "text")], [WireKind.Text])!;
+        var b0 = syncSet.BeginRow(synchronized: true, out var lockFirst);
+        b0!.AppendText("1");
+        syncSet.TryCommitRow();
+        var b1 = syncSet.BeginRow(synchronized: false, out var lockUnsync);
+        b1!.AppendText("2");
+        syncSet.TryCommitRow();
+        var b2 = syncSet.BeginRow(synchronized: true, out var lockPending);
+        b2!.AppendText("3");
+        syncSet.TryCommitRow();
+        syncSet.Complete();
+        check(!lockFirst && !lockUnsync && lockPending && syncSet.RowsAvailable == 3,
+            $"ResultSetBuffer.BeginRow only requires builder locking when synchronized and committed rows are pending: first={lockFirst} unsync={lockUnsync} pending={lockPending}");
     }
 }

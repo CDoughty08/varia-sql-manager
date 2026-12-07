@@ -142,6 +142,7 @@ internal sealed class RemoteResult : IDisposable
     private readonly LinkedList<Block> lru = new();
     private readonly Dictionary<uint, Viewer> viewers = [];
     private readonly CancellationTokenSource disposed = new();
+    private volatile bool isDisposed;
     private long held;
     private long fetches, evictions;
     private bool expired;
@@ -236,7 +237,7 @@ internal sealed class RemoteResult : IDisposable
     /// <summary>The measured bytes a row costs in pages (from the first page): Load into memory's projection.</summary>
     public double RowCost => rowBytes;
     /// <summary>The cache was disposed: the result was released or loaded into memory, and its reads answer short.</summary>
-    public bool Disposed => disposed.IsCancellationRequested;
+    public bool Disposed => isDisposed;
     public long CachedBytes => Interlocked.Read(ref held);
 
     /// <summary>Checks only: the most the cache has held at once.</summary>
@@ -309,7 +310,7 @@ internal sealed class RemoteResult : IDisposable
         var targets = new List<Block>();
         lock (gate)
         {
-            if (disposed.IsCancellationRequested) return firstRow;
+            if (isDisposed) return firstRow;
             for (var index = first; index <= last; index++)
             {
                 var block = BlockLocked(index);
@@ -351,7 +352,7 @@ internal sealed class RemoteResult : IDisposable
                         gone = expired;
                         // Released, or replaced by Load into memory: the rows sent so far are the answer (the caller tells a
                         // release apart), and the grid reads again under the new revision.
-                        if (!gone && disposed.IsCancellationRequested) return next;
+                        if (!gone && isDisposed) return next;
                         if (!gone) fetching = block.Fetching ?? own;
                         own = null;
                     }
@@ -480,7 +481,7 @@ internal sealed class RemoteResult : IDisposable
         lock (gate)
         {
             // A block evicted since it was looked up is no longer the cache's: a fetch for it would charge bytes nothing frees.
-            if (disposed.IsCancellationRequested || expired || block.Filled >= need || block.Node is null) return block.Fetching;
+            if (isDisposed || expired || block.Filled >= need || block.Node is null) return block.Fetching;
             if (block.Fetching is { } running)
             {
                 // A read now needs a block its viewer's read-ahead is fetching: it is the read's own from here.
@@ -600,7 +601,7 @@ internal sealed class RemoteResult : IDisposable
                 }
                 lock (gate)
                 {
-                    if (disposed.IsCancellationRequested || !blocks.TryGetValue(block.Index, out var cached) || cached != block)
+                    if (isDisposed || !blocks.TryGetValue(block.Index, out var cached) || cached != block)
                     {
                         store.ReturnCache(ref held, cost);
                         return;
@@ -627,13 +628,16 @@ internal sealed class RemoteResult : IDisposable
         {
             if (Reserve(bytes, keep)) return;
             Task[] others;
+            List<CancellationTokenSource>? toCancel = null;
             lock (gate)
             {
                 keep.Settling = true;
                 var holding = blocks.Values.Where(block => block != keep && block.Holding && !block.Settling && block.Fetching is not null).ToList();
-                foreach (var block in holding) if (block.Waiters == 0 && block.AheadOf != 0) block.Stop?.Cancel();
+                foreach (var block in holding)
+                    if (block.Waiters == 0 && block.AheadOf != 0 && block.Stop is { } stop) (toCancel ??= []).Add(stop);
                 others = [.. holding.Select(block => block.Fetching!)];
             }
+            CancelAll(toCancel);
             if (others.Length == 0 || round > 0)
             {
                 // A block only read ahead stops where the cache is full: only blocks reads wait for pass its limit.
@@ -747,6 +751,7 @@ internal sealed class RemoteResult : IDisposable
         // A read that names no viewer reads ahead as one viewer of its own; 0 marks a read's own fetch.
         var key = id == 0 ? uint.MaxValue : id;
         var ahead = new List<Block>();
+        List<CancellationTokenSource>? toCancel = null;
         lock (gate)
         {
             if (!viewers.TryGetValue(id, out var viewer))
@@ -756,7 +761,7 @@ internal sealed class RemoteResult : IDisposable
                 viewers[id] = viewer = new Viewer();
             }
             // Nothing more can be fetched once the table is gone or the cache disposed: no blocks are listed for it.
-            if (expired || disposed.IsCancellationRequested) return;
+            if (expired || isDisposed) return;
             var jump = viewer.First >= 0 && (first > viewer.Last + 2 || last < viewer.First - 2);
             if (viewer.First >= 0) viewer.Direction = first > viewer.First ? 1 : first < viewer.First ? -1 : viewer.Direction;
             viewer.First = first;
@@ -772,9 +777,11 @@ internal sealed class RemoteResult : IDisposable
             // A jump stops the earlier read-ahead, except blocks the new one wants: a cancelled fetch still running would be
             // joined by the new read-ahead and never fetch its block.
             if (jump)
-                foreach (var block in blocks.Values.Where(block => block.AheadOf == key && block.Waiters == 0 && block.Fetching is not null && !chosen.Contains(block.Index))) block.Stop?.Cancel();
+                foreach (var block in blocks.Values.Where(block => block.AheadOf == key && block.Waiters == 0 && block.Fetching is not null && !chosen.Contains(block.Index)))
+                    if (block.Stop is { } stop) (toCancel ??= []).Add(stop);
             foreach (var index in chosen) ahead.Add(BlockLocked(index));
         }
+        CancelAll(toCancel);
         foreach (var block in ahead)
         {
             AheadChosen?.Invoke(block.Index);
@@ -787,11 +794,14 @@ internal sealed class RemoteResult : IDisposable
     public void Forget(uint viewer)
     {
         if (viewer == 0) return;
+        List<CancellationTokenSource>? toCancel = null;
         lock (gate)
         {
             viewers.Remove(viewer);
-            foreach (var block in blocks.Values.Where(block => block.AheadOf == viewer && block.Waiters == 0 && block.Fetching is not null)) block.Stop?.Cancel();
+            foreach (var block in blocks.Values.Where(block => block.AheadOf == viewer && block.Waiters == 0 && block.Fetching is not null))
+                if (block.Stop is { } stop) (toCancel ??= []).Add(stop);
         }
+        CancelAll(toCancel);
     }
 
     /// <summary>Checks only: how many viewers' read-ahead state is remembered.</summary>
@@ -822,10 +832,21 @@ internal sealed class RemoteResult : IDisposable
     {
         lock (gate)
         {
-            if (disposed.IsCancellationRequested) return;
-            disposed.Cancel();
+            if (isDisposed) return;
+            isDisposed = true;
             foreach (var block in blocks.Values.ToList()) EvictLocked(block);
             viewers.Clear();
+        }
+        disposed.Cancel();
+    }
+
+    private static void CancelAll(List<CancellationTokenSource>? sources)
+    {
+        if (sources is null) return;
+        foreach (var source in sources)
+        {
+            try { source.Cancel(); }
+            catch (ObjectDisposedException) { }
         }
     }
 }

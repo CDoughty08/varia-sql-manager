@@ -137,7 +137,7 @@ describe('result page access', () => {
       .filter(signature => /\bResultSetBuffer\b/.test(signature)).map(signature => signature.match(/(\w+)\s*(?:\(|\{|=>|;)/)?.[1])
     expect(members('    internal bool TryGet(uint resultId,\n        out ResultSetBuffer? set)\n    {')).toEqual(['TryGet'])
     expect(members('    internal Dictionary<uint, ResultSetBuffer> All { get; }')).toEqual(['All'])
-    expect(storeFiles.flatMap(file => members(readFileSync(file, 'utf8'))).sort()).toEqual(['AddView', 'Allow', 'ChargeOf', 'Demote', 'Find', 'Open', 'SealCompressed', 'Sealing', 'Sets'])
+    expect(storeFiles.flatMap(file => members(readFileSync(file, 'utf8'))).sort()).toEqual(['AddView', 'Allow', 'ChargeOf', 'Demote', 'Find', 'Open', 'SealCompressed', 'Sealing', 'Sets', 'Unsealing'])
     // Any other receiver of a .Find call is one of these collections, never a store reached another way (an alias, a
     // parenthesised or indexed store, a lambda's parameter).
     const receivers = new Set<string>()
