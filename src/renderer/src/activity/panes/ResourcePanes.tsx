@@ -85,26 +85,30 @@ export function resourceEmptyNote(pane: WaitsFilter['table'] | 'fileIo', facts: 
 /** True while the rows shown predate the filter `key` names: correlates against live.update args sequencing when available
  *  so an unrelated in-flight periodic tick cannot clear pending prematurely, falling back to resultId when a fake handle has no argsState. */
 export function usePendingFilter(key: string, resultId: number | undefined, args?: { readonly seq: number; readonly appliedSeq: number }): boolean {
-  const [seen, setSeen] = useState<{ readonly key: string; readonly appliedKey: string; readonly resultId: number | undefined; readonly targetSeq: number | undefined }>({
-    key, appliedKey: key, resultId: undefined, targetSeq: undefined
-  })
+  const [seen, setSeen] = useState<{
+    readonly key: string; readonly appliedKey: string; readonly appliedResultId: number | undefined
+    readonly resultId: number | undefined; readonly targetSeq: number | undefined
+  }>({ key, appliedKey: key, appliedResultId: resultId, resultId: undefined, targetSeq: undefined })
   const isPending = (state: typeof seen): boolean => {
     if (resultId === undefined) return false
     if (state.targetSeq !== undefined && args !== undefined) return args.appliedSeq < state.targetSeq
     return state.resultId === resultId
   }
   if (seen.key !== key) {
-    if (key === seen.appliedKey && resultId !== undefined) {
-      setSeen({ key, appliedKey: key, resultId: undefined, targetSeq: undefined })
+    // Only clear immediately on A -> B -> A when the table on screen is still A's own resultId (not B's landed table).
+    if (key === seen.appliedKey && resultId !== undefined && resultId === seen.appliedResultId) {
+      setSeen({ key, appliedKey: key, appliedResultId: resultId, resultId: undefined, targetSeq: undefined })
       return false
     }
     const targetSeq = args !== undefined && args.seq > args.appliedSeq ? args.seq : undefined
-    const next = { key, appliedKey: seen.appliedKey, resultId, targetSeq }
+    const next = { key, appliedKey: seen.appliedKey, appliedResultId: seen.appliedResultId, resultId, targetSeq }
     setSeen(next)
     return resultId !== undefined && (args === undefined || targetSeq !== undefined)
   }
   const pending = isPending(seen)
-  if (!pending && seen.appliedKey !== key) setSeen({ key, appliedKey: key, resultId: undefined, targetSeq: undefined })
+  if (!pending && (seen.appliedKey !== key || seen.appliedResultId !== resultId)) {
+    setSeen({ key, appliedKey: key, appliedResultId: resultId, resultId: undefined, targetSeq: undefined })
+  }
   return pending
 }
 

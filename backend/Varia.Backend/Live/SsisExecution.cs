@@ -297,6 +297,43 @@ internal sealed partial class SsisExecutionReader(SsisCatalog catalog, SsisExecu
         }
     }
 
+    /// <summary>Takes the current filter as ReadAsync does (offline checks only, for mid-flight ApplyArgs race tests).</summary>
+    internal SsisExecutionLiveArgs TakeForTest()
+    {
+        lock (gate)
+        {
+            if (changed) window.Reset(refilter: true);
+            changed = false;
+            return current;
+        }
+    }
+
+    /// <summary>Completes a read taken by <see cref="TakeForTest"/> (offline checks only).</summary>
+    internal LiveReaderTable CompleteReadForTest(SsisExecutionLiveArgs filter, IReadOnlyList<SsisLiveMessage> read, long nowMs, bool more = false)
+    {
+        lock (gate) return FinishReadLocked(filter, read, nowMs, more, out _);
+    }
+
+    private LiveReaderTable FinishReadLocked(SsisExecutionLiveArgs filter, IReadOnlyList<SsisLiveMessage> readMessages, long nowMs, bool moreMessages, out bool truncated)
+    {
+        window.Merge(readMessages, nowMs, moreMessages);
+        fetched = filter;
+        truncated = window.Truncated;
+        // If a non-recomputable ApplyArgs arrived mid-flight (changed == true), keep hasRead = false and do not project
+        // the old execution's messages through the new incompatible display filter.
+        hasRead = !changed;
+        // If the window truncated while displaying a narrower in-memory filter, schedule SQL to narrow on the next tick.
+        if (!changed && truncated && !ReferenceEquals(display, fetched))
+        {
+            current = display;
+            changed = true;
+            hasRead = false;
+        }
+        return !changed && !ReferenceEquals(display, fetched) && Covers(fetched, display)
+            ? window.ToTable(row => Matches(row, display, catalog))
+            : window.ToTable();
+    }
+
     public async Task<LiveReaderSample> ReadAsync(SqlConnection connection, string scopePrologue, LiveDue item, Func<string, string, string>? testText, CancellationToken token)
     {
         SsisExecutionLiveArgs filter;
@@ -421,21 +458,7 @@ internal sealed partial class SsisExecutionReader(SsisCatalog catalog, SsisExecu
         bool truncated;
         lock (gate)
         {
-            window.Merge(readMessages, now(), moreMessages);
-            fetched = filter;
-            hasRead = true;
-            truncated = window.Truncated;
-            // If the window truncated while displaying a narrower in-memory filter, schedule SQL to narrow on the next tick.
-            if (truncated && !ReferenceEquals(display, fetched))
-            {
-                current = display;
-                changed = true;
-                hasRead = false;
-            }
-            var active = display;
-            messagesTable = ReferenceEquals(active, fetched)
-                ? window.ToTable()
-                : window.ToTable(row => Matches(row, active, catalog));
+            messagesTable = FinishReadLocked(filter, readMessages, now(), moreMessages, out truncated);
         }
 
         var openRun = catalog.OpenStatuses.Contains(status);

@@ -594,6 +594,14 @@ export class SsisOperationsService extends SnapshotStore<SsisOperationsSnapshot>
     const ticks = handle.onTick(({ tick }) => {
       const sample = tick.samples.find(item => item.probe === operationsProbe)
       if (sample?.metrics) this.patch(state.id, { counts: [...sample.metrics] })
+      if (sample && !sample.resorted) {
+        const table = handle.table(operationsProbe, 0)
+        const current = this.get(state.id)
+        const fetched = this.fetchedFilters.get(state.id)
+        if (table && current && (table.descriptor.truncated || table.descriptor.rowsAvailable >= (fetched?.limit ?? current.filters.limit))) {
+          this.fetchedFilters.set(state.id, current.filters)
+        }
+      }
     })
     this.watches.set(state.id, () => { stopWatch(); ticks.dispose() })
     this.publishContext()

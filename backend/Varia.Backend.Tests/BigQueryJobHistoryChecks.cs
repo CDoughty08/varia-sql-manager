@@ -920,6 +920,24 @@ internal static class BigQueryJobHistoryChecks
             && scopePlan.Recomputes.Count == 0 && scopePlan.Rereads?.Contains(BigQueryJobsSampler.Probe) == true
             && expandPlan.Recomputes.Count == 0 && expandPlan.Rereads?.Contains(BigQueryJobsSampler.Probe) == true,
             "range, scope and newly expanded script changes classify as REST rereads rather than in-memory recomputes");
+
+        // Cancelling an in-flight refresh on an ALREADY-LOADED range with a filter-only ApplyArgs must NOT leave loading=1 or hurry=true.
+        using var loadedCancel = new Harness();
+        await loadedCancel.ConnectAsync(key);
+        var cancelBusy = new Busy(loadedCancel.Now, 40, 60_000L);
+        loadedCancel.Fake.On("GET", Jobs, cancelBusy.Answer);
+        using var cancelSampler = loadedCancel.Sampler(new("mine", Hours: 24));
+        var loadedFirst = await SampleAsync(cancelSampler);
+        check(Status(loadedFirst, "loading") is 0 && Status(loadedFirst, "held") is 40, "loadedCancel initial sample finished cleanly");
+        loadedCancel.Fake.Delay = _ => 1500;
+        var beforeCancel = loadedCancel.Listings().Count;
+        var inFlight = cancelSampler.SampleAsync([Due(30_000)], CancellationToken.None);
+        while (loadedCancel.Listings().Count == beforeCancel && !inFlight.IsCompleted) await Task.Delay(1);
+        var cancelFilterPlan = cancelSampler.ApplyArgs(new BigQueryJobHistoryArgs("mine", Hours: 24, States: ["failed"]));
+        var cancelled = await inFlight;
+        check(cancelFilterPlan.Recomputes.SequenceEqual([BigQueryJobsSampler.Probe])
+            && cancelled.Errors.Count == 0 && Status(cancelled, "loading") is 0 && Rows(cancelled) == 4 && !cancelSampler.Hurry(BigQueryJobsSampler.Probe),
+            $"filter-only ApplyArgs cancelling an in-flight refresh on a loaded range reports loading=0 and hurry=false (loading={Status(cancelled, "loading")}, rows={Rows(cancelled)}, hurry={cancelSampler.Hurry(BigQueryJobsSampler.Probe)})");
         _ = initial;
     }
 

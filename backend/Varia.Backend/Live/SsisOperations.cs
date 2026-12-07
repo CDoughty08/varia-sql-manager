@@ -605,7 +605,6 @@ internal sealed class SsisOperationsReader(SsisCatalog catalog, SsisOperationsLi
             }
         }
         var capped = baseline ? firstReadCount >= window.Take || openReadCount >= window.Take : firstReadCount >= window.Take;
-        SsisOperationsFilter active;
         List<LiveRow> tableRows;
         long newest;
         bool refiltered;
@@ -613,26 +612,7 @@ internal sealed class SsisOperationsReader(SsisCatalog catalog, SsisOperationsLi
         {
             if (baseline) window.Baseline(read, serverNow, at, highWater, capped);
             else window.Merge(read, open, updates, serverNow, at, highWater, capped);
-            fetched = window.Filter;
-            canCache = window.HasData && !window.Truncated;
-            // If the cache grew past the limit while showing a narrower in-memory filter, schedule SQL to narrow on the next tick.
-            if (!canCache && !ReferenceEquals(display, window.Filter))
-            {
-                pending = display;
-                changed = true;
-            }
-            active = display;
-            refiltered = refiltering;
-            refiltering = false;
-            if (ReferenceEquals(active, window.Filter))
-            {
-                tableRows = window.Rows();
-                newest = window.Newest;
-            }
-            else
-            {
-                tableRows = window.RowsFor(active, serverNow, out newest);
-            }
+            (tableRows, newest, refiltered) = FinishReadLocked(serverNow);
         }
         if (count) watermarks.Counted(lowestRecent, window.SettledId, at);
         // A clock gone back reaches 24-hour rows below the watermark: the next sample counts them all again.
@@ -641,6 +621,29 @@ internal sealed class SsisOperationsReader(SsisCatalog catalog, SsisOperationsLi
         for (var i = 0; i < tiles.Count; i++) if (tiles[i].LastHours is not null) values[i] = i < counts.Length ? counts[i] : null;
         var raw = new LiveRawSample(null, null, values, new double?[values.Length]);
         return new(raw, [new LiveReaderTable(0, tableRows, Refiltered: refiltered)], [], Status: [new LiveStatus("newest", newest)]);
+    }
+
+    private (List<LiveRow> Rows, long Newest, bool Refiltered) FinishReadLocked(DateTimeOffset serverNow)
+    {
+        fetched = window.Filter;
+        // If a non-recomputable ApplyArgs arrived mid-flight (changed == true), do not re-enable cache or project
+        // through the new incompatible display filter; return the completed read's own rows until the queued reread runs.
+        var cacheable = !changed && window.HasData && !window.Truncated;
+        canCache = cacheable;
+        // If the cache grew past the limit while showing a narrower in-memory filter, schedule SQL to narrow on the next tick.
+        if (!changed && !cacheable && !ReferenceEquals(display, window.Filter))
+        {
+            pending = display;
+            changed = true;
+        }
+        var refiltered = refiltering;
+        refiltering = false;
+        if (!changed && !ReferenceEquals(display, window.Filter) && fetched.Covers(display, catalog))
+        {
+            var projected = window.RowsFor(display, serverNow, out var newestId);
+            return (projected, newestId, refiltered);
+        }
+        return (window.Rows(), window.Newest, refiltered);
     }
 
     /// <summary>Seeds the reader's cached window state (offline checks only).</summary>
@@ -652,6 +655,17 @@ internal sealed class SsisOperationsReader(SsisCatalog catalog, SsisOperationsLi
             window.Baseline(read, serverNow, nowMs, capped: capped);
             fetched = filter;
             canCache = window.HasData && !window.Truncated;
+        }
+    }
+
+    /// <summary>Simulates ReadAsync completing after Take() (offline checks only, for mid-flight ApplyArgs race tests).</summary>
+    internal LiveReaderTable CompleteReadForTest(IReadOnlyList<SsisOperation> read, DateTimeOffset serverNow, long nowMs, bool capped = false)
+    {
+        lock (gate)
+        {
+            window.Baseline(read, serverNow, nowMs, capped: capped);
+            var (tableRows, _, refiltered) = FinishReadLocked(serverNow);
+            return new(0, tableRows, Refiltered: refiltered);
         }
     }
 

@@ -436,6 +436,22 @@ describe('Integration Services Operations documents', () => {
     h.deliver({ type: 'live.tick', seq: 2, sampledAt: 2000, samples: [{ probe: 'ssis.operations.list', costMs: 1, effectiveIntervalMs: 2000 }] })
     service.update(id, current => ({ ...current, statuses: [4] }))
     expect(setArgs).toHaveBeenLastCalledWith({ statuses: [4], folder: 'Finance', windowHours: 168, limit: 1000 }, { refresh: true })
+    // When an untruncated narrowed window later hits the row limit on a non-resorted tick (backend switched SQL to narrowed filters),
+    // fetchedFilters updates to the narrowed filters so widening back passes { refresh: true }.
+    service.clearFilters(id)
+    service.update(id, current => ({ ...current, windowHours: 24 }))
+    h.tables.set('ssis.operations.list:0', { descriptor: { rowsAvailable: 5, truncated: false, columns: [] } } as never)
+    h.deliver({ type: 'live.tick', seq: 3, sampledAt: 3000, samples: [{ probe: 'ssis.operations.list', costMs: 1, effectiveIntervalMs: 2000 }] })
+    service.update(id, current => ({ ...current, statuses: [4] }))
+    expect(setArgs).toHaveBeenLastCalledWith({ statuses: [4], windowHours: 24, limit: 1000 }, undefined)
+    // Now the table hits the limit (1000 rows), then a subsequent untruncated narrowed SQL tick arrives with 100 rows.
+    h.tables.set('ssis.operations.list:0', { descriptor: { rowsAvailable: 1000, truncated: false, columns: [] } } as never)
+    h.deliver({ type: 'live.tick', seq: 4, sampledAt: 4000, samples: [{ probe: 'ssis.operations.list', costMs: 1, effectiveIntervalMs: 2000 }] })
+    h.tables.set('ssis.operations.list:0', { descriptor: { rowsAvailable: 100, truncated: false, columns: [] } } as never)
+    h.deliver({ type: 'live.tick', seq: 5, sampledAt: 5000, samples: [{ probe: 'ssis.operations.list', costMs: 1, effectiveIntervalMs: 2000 }] })
+    // Widening back via Clear filters MUST pass { refresh: true } because fetchedFilters is now { statuses: [4] }.
+    service.clearFilters(id)
+    expect(setArgs).toHaveBeenLastCalledWith({ windowHours: 24, limit: 1000 }, { refresh: true })
   })
 })
 

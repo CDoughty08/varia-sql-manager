@@ -190,5 +190,15 @@ internal static class SsisExecutionChecks
         check(truncatedPlan.Recomputes.Count == 0 && truncatedPlan.Rereads?.SequenceEqual([LiveSql.ExecutionLiveProbe]) == true
             && differentExec.Recomputes.Count == 0 && differentExec.Rereads?.SequenceEqual([LiveSql.ExecutionLiveProbe]) == true,
             "truncated Execution window or a different executionId falls back to SQL reread");
+
+        // Concurrent non-recomputable ApplyArgs arriving mid-flight during ReadAsync must NOT re-enable hasRead or project through the incompatible display filter.
+        var raceReader = new SsisExecutionReader(catalog, new SsisExecutionLiveArgs(48213, null, null), () => "SSISDB");
+        var taken = raceReader.TakeForTest();
+        var midFlightPlan = raceReader.ApplyArgs(new SsisExecutionLiveArgs(48214, [120], null));
+        var completed = raceReader.CompleteReadForTest(taken, messages, 1000, more: false);
+        var completedIds = completed.Rows.Select(row => row.Cells[7].Text).ToList();
+        check(midFlightPlan.Recomputes.Count == 0 && midFlightPlan.Rereads?.SequenceEqual([LiveSql.ExecutionLiveProbe]) == true
+            && completedIds.SequenceEqual(["3", "2", "1"]) && raceReader.Recompute(due) is null,
+            $"mid-flight non-recomputable ApplyArgs leaves hasRead=false and returns completed read rows without mis-projecting: [{string.Join(",", completedIds)}]");
     }
 }

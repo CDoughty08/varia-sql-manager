@@ -83,41 +83,40 @@ const emptyDrafts = (filters: SsisOperationsFilters): Record<TextFilter, string>
   folder: filters.folder ?? '', project: filters.project ?? '', package: filters.package ?? '', caller: filters.caller ?? ''
 })
 
+const preventBlur = (event: { preventDefault(): void }) => event.preventDefault()
+
 /** The filter bar: kinds and statuses as chips (statuses in the tiles' order, open ones first), the names, the window and Clear filters. */
-function Filters({ state, clearSeq, onChange, onClear }: {
-  readonly state: SsisOperationsState; readonly clearSeq: number
-  readonly onChange: (change: (filters: SsisOperationsFilters) => SsisOperationsFilters) => void; readonly onClear: () => void
+function Filters({ state, drafts, onDraft, onChange, onChangeWithDrafts, onClear }: {
+  readonly state: SsisOperationsState; readonly drafts: Record<TextFilter, string>
+  readonly onDraft: (field: TextFilter, text: string) => void
+  readonly onChange: (change: (filters: SsisOperationsFilters) => SsisOperationsFilters) => void
+  readonly onChangeWithDrafts: (change: (filters: SsisOperationsFilters) => SsisOperationsFilters) => void
+  readonly onClear: () => void
 }) {
   const { filters, id } = state
-  const [drafts, setDrafts] = useState<Record<TextFilter, string>>(() => emptyDrafts(filters))
-  useEffect(() => { setDrafts(emptyDrafts(filters)) }, [filters.folder, filters.project, filters.package, filters.caller, clearSeq])
   const hasDraft = textFields.some(({ field }) => drafts[field] !== (filters[field] ?? ''))
-  const applyDrafts = (current: SsisOperationsFilters): SsisOperationsFilters =>
-    textFields.reduce((next, { field }) => drafts[field] !== (filters[field] ?? '') ? withText(next, field, drafts[field]) : next, current)
-  const changeWithDrafts = (change: (current: SsisOperationsFilters) => SsisOperationsFilters) => onChange(current => change(applyDrafts(current)))
-  const preventBlur = (event: { preventDefault(): void }) => event.preventDefault()
   const windowId = windowFieldId(id)
   const windows = operationsWindows.some(choice => choice.hours === filters.windowHours) ? operationsWindows : [...operationsWindows, { hours: filters.windowHours, label: windowLabel(filters.windowHours) }].sort((a, b) => a.hours - b.hours)
   return <div className="ssis-filters" role="group" aria-label="Filters">
     <ChipRow label="Kind" onMouseDown={preventBlur}>
-      {operationKinds.map(kind => <Chip key={kind} label={operationKindSpecs[kind].label} pressed={!!filters.kinds?.includes(kind)} onToggle={() => changeWithDrafts(current => toggleKind(current, kind))} />)}
+      {operationKinds.map(kind => <Chip key={kind} label={operationKindSpecs[kind].label} pressed={!!filters.kinds?.includes(kind)} onToggle={() => onChangeWithDrafts(current => toggleKind(current, kind))} />)}
     </ChipRow>
     <ChipRow label="Status" onMouseDown={preventBlur}>
-      {statusChips.map(status => <Chip key={status.code} label={status.label} pressed={!!filters.statuses?.includes(status.code)} onToggle={() => changeWithDrafts(current => toggleStatus(current, status.code))} />)}
+      {statusChips.map(status => <Chip key={status.code} label={status.label} pressed={!!filters.statuses?.includes(status.code)} onToggle={() => onChangeWithDrafts(current => toggleStatus(current, status.code))} />)}
     </ChipRow>
     <div className="ssis-filter-fields">
       {textFields.map(({ field, label }) => <TextField key={field} id={id} field={field} label={label} value={filters[field] ?? ''} draft={drafts[field]}
-        onDraft={text => setDrafts(prev => prev[field] === text ? prev : { ...prev, [field]: text })}
+        onDraft={text => onDraft(field, text)}
         onCommit={text => onChange(current => withText(current, field, text))} />)}
-      <label className="checkbox-label ssis-filter-prefix"><input type="checkbox" checked={!!filters.prefix} onChange={event => { const prefix = event.target.checked; changeWithDrafts(current => ({ ...current, prefix })) }} />Names start with</label>
+      <label className="checkbox-label ssis-filter-prefix"><input type="checkbox" checked={!!filters.prefix} onChange={event => { const prefix = event.target.checked; onChangeWithDrafts(current => ({ ...current, prefix })) }} />Names start with</label>
       <span className="ssis-filter-field">
         <label htmlFor={windowId}>Window</label>
-        <select id={windowId} value={filters.windowHours} onChange={event => { const hours = Number(event.target.value); changeWithDrafts(current => ({ ...current, windowHours: hours })) }}>
+        <select id={windowId} value={filters.windowHours} onChange={event => { const hours = Number(event.target.value); onChangeWithDrafts(current => ({ ...current, windowHours: hours })) }}>
           {windows.map(choice => <option key={choice.hours} value={choice.hours}>{choice.label}</option>)}
         </select>
       </span>
       <button type="button" className="ssis-filter-clear" disabled={!filtered(filters) && !hasDraft} onMouseDown={preventBlur}
-        onClick={() => { setDrafts({ folder: '', project: '', package: '', caller: '' }); onClear() }}><Icon name="clear-all" />Clear filters</button>
+        onClick={onClear}><Icon name="clear-all" />Clear filters</button>
     </div>
   </div>
 }
@@ -168,7 +167,12 @@ function ListPage({ documentId, state }: { readonly documentId: string; readonly
   const service = workbench.operations
   const handle = service.handle(documentId)
   const [clearSeq, setClearSeq] = useState(0)
-  const clearAll = () => { setClearSeq(seq => seq + 1); service.clearFilters(documentId) }
+  const [drafts, setDrafts] = useState<Record<TextFilter, string>>(() => emptyDrafts(state.filters))
+  useEffect(() => { setDrafts(emptyDrafts(state.filters)) }, [state.filters.folder, state.filters.project, state.filters.package, state.filters.caller, clearSeq])
+  const applyDrafts = (current: SsisOperationsFilters): SsisOperationsFilters =>
+    textFields.reduce((next, { field }) => drafts[field] !== (state.filters[field] ?? '') ? withText(next, field, drafts[field]) : next, current)
+  const updateWithDrafts = (change: (current: SsisOperationsFilters) => SsisOperationsFilters) => service.update(documentId, current => change(applyDrafts(current)))
+  const clearAll = () => { setDrafts({ folder: '', project: '', package: '', caller: '' }); setClearSeq(seq => seq + 1); service.clearFilters(documentId) }
   const live = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noLiveSnapshot, handle?.getSnapshot ?? noLiveSnapshot)
   const menuTarget = useMenuTarget<HTMLDivElement>(() => ({ kind: 'ssisOperations', tabId: documentId }))
   if (!handle) return <EmptyState className="workspace-empty" icon="pulse" title={operationsTitle} detail="This document has closed." />
@@ -205,12 +209,14 @@ function ListPage({ documentId, state }: { readonly documentId: string; readonly
             const context = tile.lastHours ? `Last ${tile.lastHours} hours` : 'Now'
             const pressed = tilePressed(state.filters, tile)
             return <button key={tile.series} type="button" className="ssis-tile" aria-pressed={pressed} aria-label={tileName({ caption: tile.label, value, context })}
-              title={pressed ? `Show every status` : `Show only ${tile.label.toLowerCase()} operations`} onClick={() => service.update(documentId, filters => toggleTile(filters, tile))}>
+              title={pressed ? `Show every status` : `Show only ${tile.label.toLowerCase()} operations`} onMouseDown={preventBlur}
+              onClick={() => updateWithDrafts(filters => toggleTile(filters, tile))}>
               <Tile caption={tile.label} value={value} context={context} />
             </button>
           })}
         </div>
-        <Filters state={state} clearSeq={clearSeq} onChange={change => service.update(documentId, change)} onClear={clearAll} />
+        <Filters state={state} drafts={drafts} onDraft={(field, text) => setDrafts(prev => prev[field] === text ? prev : { ...prev, [field]: text })}
+          onChange={change => service.update(documentId, change)} onChangeWithDrafts={updateWithDrafts} onClear={clearAll} />
         <div className="ssis-operations-grid" ref={menuTarget} onDoubleClick={event => {
           // An execution's row opens its run page; only a row (GridView's own hit test, through its pointer layer), not a header or the area below.
           const root = (event.target as Element).closest('[role="grid"]')

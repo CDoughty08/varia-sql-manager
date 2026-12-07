@@ -458,5 +458,28 @@ describe("the History section's service on its own", () => {
     expect(live.handles[0].refreshes).toBe(refreshesBefore)
     expect(history.get('d1')).toMatchObject({ pinned: false, selected: { job, instance: 22 } })
     expect(live.handles[0].args.at(-1)).toEqual({ jobs: [job], usual: true, run: { job, instance: 22 } })
+
+    // When held runs are all Succeeded AND more runs exist in msdb, switching to Failed marks filtering: true until settled.
+    const moreRows = Array.from({ length: 51 }, (_, index) => runRow(100 - index))
+    await deliver({ 0: table(0, moreRows), 1: table(1, [stepRow(100, 0)]), 3: table(3, []) })
+    expect(history.get('d1')?.more).toBe(true)
+    history.setFailedOnly('d1', true)
+    expect(history.get('d1')).toMatchObject({ failedOnly: true, runs: [], filtering: true })
+    await deliver({ 0: table(0, [failed(30)]), 1: table(1, [stepRow(30, 0)]) })
+    expect(history.get('d1')).toMatchObject({ failedOnly: true, filtering: undefined })
+    expect(history.get('d1')?.runs.map(item => item.key.instance)).toEqual([30])
+
+    // followNewest when pinned with empty runs clears stale selected and sends updated args.
+    history.setFailedOnly('d1', false)
+    await deliver({ 0: table(0, [runRow(100)]), 1: table(1, [stepRow(100, 0)]) })
+    history.selectRun('d1', { job, instance: 100 })
+    await deliver({ 0: table(0, []), 1: table(1, []) })
+    // Simulate a pinned stale selected while runs is empty (e.g., race before settle).
+    history.selectRun('d1', { job, instance: 100 })
+    const argsCountBeforeFollow = live.handles[0].args.length
+    history.followNewest('d1')
+    expect(history.get('d1')).toMatchObject({ pinned: false, selected: undefined })
+    expect(live.handles[0].args).toHaveLength(argsCountBeforeFollow + 1)
+    expect(live.handles[0].args.at(-1)).toEqual({ jobs: [job], usual: true })
   })
 })

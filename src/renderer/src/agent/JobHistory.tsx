@@ -325,7 +325,7 @@ export default function JobHistory({ state, model, service }: { readonly state: 
         label="Resize history runs list"
         railLabel="Runs"
         rail={<>
-          {view.runs.length === 0 ? !ended && <p className="field-note agent-job-history-empty">{view.failedOnly ? jobHistoryCopy.noneFailed : jobHistoryCopy.none}</p>
+          {view.runs.length === 0 ? !ended && (view.filtering ? <Skeleton rows={3} label="Reading failed runs" /> : <p className="field-note agent-job-history-empty">{view.failedOnly ? jobHistoryCopy.noneFailed : jobHistoryCopy.none}</p>)
             : <ul className="agent-job-history-runs" aria-label="Runs">{view.runs.map(run => {
               const by = invokedBy(run.message), last = lastStepOf(run.message)
               return <li key={historyRunKeyText(run.key)}>
@@ -337,7 +337,7 @@ export default function JobHistory({ state, model, service }: { readonly state: 
                 </button>
               </li>
             })}</ul>}
-          {view.more && <p className="field-note agent-job-history-more">Showing the newest {view.runs.length} runs.</p>}
+          {view.more && !view.filtering && view.runs.length > 0 && <p className="field-note agent-job-history-more">Showing the newest {view.runs.length} runs.</p>}
         </>}
       >
         {selected ? <RunDetail state={state} model={model} run={selected} service={service} /> : <p className="field-note agent-job-history-empty">Choose a run to inspect its steps and message.</p>}

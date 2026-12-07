@@ -180,6 +180,22 @@ describe('Live filter recompute & UI interaction regressions', () => {
     expect(chipMouseDown.defaultPrevented).toBe(true)
     expect(updateSpy).toHaveBeenCalledTimes(1)
     expect(fixture.operations.get(id)?.filters).toMatchObject({ folder: 'Finance', statuses: [4] })
+
+    // Clicking a KPI tile with an uncommitted Folder draft prevents blur and merges draft + tile into ONE update call.
+    updateSpy.mockClear()
+    await act(async () => {
+      folder.focus()
+      setInputValue(folder, 'Payroll')
+    })
+    const failedTile = [...host.querySelectorAll<HTMLButtonElement>('button.ssis-tile')].find(btn => btn.getAttribute('aria-label')?.startsWith('Failed'))!
+    const tileMouseDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    await act(async () => {
+      failedTile.dispatchEvent(tileMouseDown)
+      failedTile.click()
+    })
+    expect(tileMouseDown.defaultPrevented).toBe(true)
+    expect(updateSpy).toHaveBeenCalledTimes(1)
+    expect(fixture.operations.get(id)?.filters).toMatchObject({ folder: 'Payroll' })
   })
 
   it('H8: finished untruncated SSIS execution keeps message chips enabled offline and filters messages in memory', async () => {
@@ -278,10 +294,19 @@ describe('Live filter recompute & UI interaction regressions', () => {
     // Backend recompute / post-ack tick advances appliedSeq to 1: clears pending!
     act(() => { root.render(createElement(Probe, { filterKey: 'log', resultId: 12, args: { seq: 1, appliedSeq: 1 } })) })
     expect(latest).toBe(false)
-    // Toggling to 'rows' then immediately back to already-applied 'log' while still pending clears pending immediately.
+    // Toggling to 'rows' then immediately back to already-applied 'log' while still pending clears pending immediately ONLY if table hasn't changed.
     act(() => { root.render(createElement(Probe, { filterKey: 'rows', resultId: 12, args: { seq: 2, appliedSeq: 1 } })) })
     expect(latest).toBe(true)
     act(() => { root.render(createElement(Probe, { filterKey: 'log', resultId: 12, args: { seq: 3, appliedSeq: 1 } })) })
+    expect(latest).toBe(false)
+    // If B's table (resultId 13) ALREADY landed before toggling back to A (seq 5), pending stays true until appliedSeq catches up.
+    act(() => { root.render(createElement(Probe, { filterKey: 'rows', resultId: 12, args: { seq: 4, appliedSeq: 3 } })) })
+    expect(latest).toBe(true)
+    act(() => { root.render(createElement(Probe, { filterKey: 'rows', resultId: 13, args: { seq: 4, appliedSeq: 4 } })) })
+    expect(latest).toBe(false)
+    act(() => { root.render(createElement(Probe, { filterKey: 'log', resultId: 13, args: { seq: 5, appliedSeq: 4 } })) })
+    expect(latest).toBe(true)
+    act(() => { root.render(createElement(Probe, { filterKey: 'log', resultId: 14, args: { seq: 5, appliedSeq: 5 } })) })
     expect(latest).toBe(false)
   })
 

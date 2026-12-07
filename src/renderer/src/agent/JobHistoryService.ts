@@ -31,6 +31,8 @@ export interface JobHistoryState {
   readonly spark: readonly JobHistoryRun[]
   /** A sample has arrived. */
   readonly loaded: boolean
+  /** Waiting for the backend to return older failed runs when none of the locally held runs failed and more exist. */
+  readonly filtering?: boolean
   readonly selected?: HistoryRunKey
   /** The person picked the selected run, so it no longer follows the newest. */
   readonly pinned: boolean
@@ -131,8 +133,10 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const nextRuns = failedOnly ? state.runs.filter(run => run.tone === 'error') : state.spark
     const nextSelected = nextRuns[0]?.key
     const keepSteps = sameRun(nextSelected, state.selected)
+    const filtering = failedOnly && nextRuns.length === 0 && state.more ? true : undefined
     this.patch(id, {
       failedOnly,
+      filtering,
       pinned: false,
       runs: nextRuns,
       selected: nextSelected,
@@ -173,12 +177,8 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     if (!state.pinned) return
     const newest = state.runs[0]?.key
     if (sameRun(newest, state.selected)) { this.patch(id, { pinned: false }); return }
-    if (newest) {
-      this.patch(id, { pinned: false, selected: newest, steps: [], stepsFor: undefined, stepsCut: undefined, step: undefined, message: undefined, notice: undefined })
-      this.sendArgs(id)
-      return
-    }
-    this.patch(id, { pinned: false })
+    this.patch(id, { pinned: false, selected: newest, steps: [], stepsFor: undefined, stepsCut: undefined, step: undefined, message: undefined, notice: undefined })
+    this.sendArgs(id)
   }
   /** Shows a row's whole message in the detail. */
   selectStep(id: string, instance: number): void {
@@ -287,7 +287,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     // The rows are the selected run's only when they hold its key row: a sample taken before a change of run lists the run before.
     const ownRows = !changed && !!state.selected && steps.some(step => step.instance === state.selected!.instance)
     const next: Partial<JobHistoryState> = {
-      runs, more: runCells.total > runs.length, loaded: true, usual, pinned: keep,
+      runs, more: runCells.total > runs.length, loaded: true, filtering: undefined, usual, pinned: keep,
       ...sparkReady ? { spark: runs } : {},
       ...changed ? { selected, steps: [], stepsFor: undefined, stepsCut: undefined, step: undefined, message: undefined, notice: undefined } : ownRows ? { steps, stepsFor, stepsCut: stepCells.total > steps.length } : {}
     }

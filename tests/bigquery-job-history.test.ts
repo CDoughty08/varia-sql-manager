@@ -625,5 +625,34 @@ describe('Job History documents', () => {
     expect(service.get(id)?.filters.types).toEqual([])
     expect(service.get(id)?.filters.statements).toEqual([])
     expect(service.get(id)?.filters.varia).toBe(false)
+
+    // H9: resorted recompute ticks derive held/open accurately from the last full sample's base status.
+    const emitResorted = (rows: number) => h.deliver({
+      type: 'live.tick', seq: 10, sampledAt: 2000,
+      samples: [{ probe: 'bigquery.jobs.list', costMs: 0, effectiveIntervalMs: 5000, resorted: true, tables: [{ table: 0, revision: 1, descriptor: { rowsAvailable: rows } as never }] }]
+    })
+    h.deliver({
+      type: 'live.tick', seq: 9, sampledAt: 1000,
+      samples: [{ probe: 'bigquery.jobs.list', costMs: 1, effectiveIntervalMs: 5000, status: [{ id: 'held', value: 10 }, { id: 'open', value: 2 }, { id: 'more', value: 0 }, { id: 'loading', value: 0 }, { id: 'unreachable', value: '' }, { id: 'progress', value: 100 }, { id: 'reached', value: 0 }] }]
+    })
+    expect(service.get(id)?.status).toMatchObject({ held: 10, open: 2 })
+    // Failed filter (0 rows): open becomes 0.
+    service.update(id, current => ({ ...current, states: ['failed'] }))
+    emitResorted(0)
+    expect(service.get(id)?.status).toMatchObject({ held: 0, open: 0 })
+    // Done filter (8 rows): never claims running jobs.
+    service.update(id, current => ({ ...current, states: ['done'] }))
+    emitResorted(8)
+    expect(service.get(id)?.status).toMatchObject({ held: 8, open: 0 })
+    // Running filter (2 rows): open matches visible running rows.
+    service.update(id, current => ({ ...current, states: ['running'] }))
+    emitResorted(2)
+    expect(service.get(id)?.status).toMatchObject({ held: 2, open: 2 })
+    // Clearing back to unfiltered restores base.open (2) rather than staying stuck at 0.
+    service.update(id, current => ({ ...current, states: ['failed'] }))
+    emitResorted(0)
+    service.clearFilters(id)
+    emitResorted(10)
+    expect(service.get(id)?.status).toMatchObject({ held: 10, open: 2 })
   })
 })

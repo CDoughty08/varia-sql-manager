@@ -366,6 +366,7 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
                 {
                     lock (gate) { args = pending; filterOnlyCancel = cancelForFilterOnly; }
                     Retarget(args, now);
+                    if (filterOnlyCancel) loading = !view.Loaded;
                 }
                 lock (gate) { activeArgs = view.Args; landed = view.Landed; lastFailed = false; }
                 var rows = Rows(view, now);

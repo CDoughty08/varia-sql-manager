@@ -172,6 +172,8 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
   private readonly gridStates = new Map<string, LiveGridState>()
   private readonly grids = new Map<string, { readonly grid: LiveGrid; readonly stop: () => void; read: number; reading?: Promise<void> }>()
   private readonly watches = new Map<string, () => void>()
+  /** Last full sample's status (used to derive held/open accurately on resorted in-memory recompute ticks). */
+  private readonly baseStatuses = new Map<string, JobHistoryStatus>()
   /** What BigQuery refused, per connection (docs/bigquery.md: remembered for the connection). */
   private readonly refusals = new Map<string, JobHistoryRefusals>()
   /** Requests whose answers a document still waits for: a details read or a cancel, dropped when it closes. */
@@ -269,11 +271,22 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     const ticks = handle.onTick(({ tick }) => {
       const sample = tick.samples.find(item => item.probe === jobHistoryProbe)
       if (sample?.status) { this.sampled(state.id, sample.status); return }
-      // Resorted in-memory recompute carries tables only (no status per live.tick schema): keep the displayed count current.
+      // Resorted in-memory recompute carries tables only (no status per live.tick schema): keep held/open counts current.
       const rows = sample?.resorted ? sample.tables?.find(table => table.table === 0)?.descriptor.rowsAvailable : undefined
       const current = rows !== undefined ? this.get(state.id) : undefined
-      if (current?.status && current.expanded.length === 0 && rows !== undefined && current.status.held !== rows) {
-        this.patch(state.id, { status: { ...current.status, held: rows, open: Math.min(current.status.open, rows) } })
+      if (current?.status && current.expanded.length === 0 && rows !== undefined) {
+        const base = this.baseStatuses.get(state.id) ?? current.status
+        const unfiltered = current.filters.states.length === 0
+          && current.filters.types.length === 0
+          && current.filters.statements.length === 0
+          && !current.filters.varia
+          && !current.text.trim()
+        const onlyOpenStates = current.filters.states.length > 0
+          && current.filters.states.every(item => item === 'running' || item === 'pending')
+        const open = unfiltered ? Math.min(base.open, rows) : onlyOpenStates ? rows : 0
+        if (current.status.held !== rows || current.status.open !== open) {
+          this.patch(state.id, { status: { ...current.status, held: rows, open } })
+        }
       }
     })
     this.watches.set(state.id, () => { stopWatch(); ticks.dispose() })
@@ -290,6 +303,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     }
     const state = this.get(id)
     if (!state) return
+    this.baseStatuses.set(id, status)
     if (value('allUsersDenied') === 1 && state.filters.scope === 'all' && state.connectionId) {
       this.refuse(state.connectionId, { all: jobHistoryText.allUsersRefused })
       // As a manual switch to My jobs does: another user's expanded script or open details go with All users.
@@ -681,6 +695,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     this.attachGrid(id, undefined)
     this.watches.get(id)?.()
     this.watches.delete(id)
+    this.baseStatuses.delete(id)
     this.handles.get(id)?.dispose()
     this.handles.delete(id)
     this.pressed.delete(id)

@@ -488,5 +488,15 @@ internal static class SsisOperationsChecks
         var cappedPlan = cappedReader.ApplyArgs(new SsisOperationsLiveArgs(Statuses: [4], WindowHours: 24, Limit: 100));
         check(cappedPlan.Recomputes.Count == 0 && cappedPlan.Rereads?.SequenceEqual([LiveSql.OperationsProbe]) == true,
             "a truncated Operations window falls back to SQL reread even when narrowing");
+
+        // Concurrent non-recomputable ApplyArgs arriving mid-flight during ReadAsync must NOT re-enable canCache or project through the incompatible display filter.
+        var raceReader = new SsisOperationsReader(catalog, new SsisOperationsLiveArgs(WindowHours: 24, Limit: 100), () => "SSISDB");
+        raceReader.Take();
+        var midFlightPlan = raceReader.ApplyArgs(new SsisOperationsLiveArgs(Folder: "Finance", WindowHours: 24, Limit: 100));
+        var completed = raceReader.CompleteReadForTest(seeded, Now, 1000, capped: false);
+        var completedIds = completed.Rows.Select(row => row.Cells[0].Text).ToList();
+        check(midFlightPlan.Recomputes.Count == 0 && midFlightPlan.Rereads?.SequenceEqual([LiveSql.OperationsProbe]) == true
+            && completedIds.SequenceEqual(["10", "9", "8"]) && raceReader.Recompute(due) is null,
+            $"mid-flight non-recomputable ApplyArgs leaves canCache=false and returns completed read rows without mis-projecting: [{string.Join(",", completedIds)}]");
     }
 }
