@@ -1915,14 +1915,16 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                     }
                     catch (Exception error) when (error is SqlException or RequestException or InvalidOperationException or OperationCanceledException or IOException)
                     {
+                        string? closeNotice = null;
                         if (capture is not null)
                         {
                             using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                            await capture.CloseAsync(cleanup.Token);
+                            closeNotice = await capture.CloseAsync(cleanup.Token);
                             capture = null;
                         }
                         token.ThrowIfCancellationRequested();
                         messages.Add(ActualPlanCapture.StartFailedMessage);
+                        if (closeNotice is not null) messages.Add(closeNotice);
                     }
                 }
             }

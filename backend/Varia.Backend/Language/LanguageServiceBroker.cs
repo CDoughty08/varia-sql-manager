@@ -116,39 +116,17 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
     internal Task<LanguageRefreshResult> RefreshAsync(LanguageRefreshRequest request, CancellationToken token)
     {
         ValidateId(request.DocumentId);
-        if (request.Context is null || !providers.TryGetValue(request.Context.ProviderId, out var provider) || !provider.Status().Refresh)
+        if (request.Context is null || request.Context.ProviderId is null || !providers.TryGetValue(request.Context.ProviderId, out var provider) || !provider.Status().Refresh)
             throw new RequestException("INVALID_PARAMS", "This database language provider does not support cache refresh.");
         var fingerprint = TextFingerprint(request.Text);
-        List<CancellationTokenSource>? toCancel = null;
-        Task<LanguageRefreshResult> task;
-        try
-        {
-            lock (gate)
-            {
-                if (documents.TryGetValue(request.DocumentId, out var binding) && !binding.Closing)
-                {
-                    if (binding.Context is not null && binding.Context != request.Context)
-                        throw new RequestException("STALE", "The language refresh refers to an older connection context.");
-                    if (request.Version < binding.Version || request.Version == binding.Version && binding.TextFingerprint is not null && fingerprint != binding.TextFingerprint)
-                        throw new RequestException("STALE", "The language refresh refers to an older document version.");
-                    binding.Epoch++;
-                    CollectBindingCancelsLocked(binding, ref toCancel);
-                }
-                // Queue under the gate: subsequent completion/hover requests cannot overtake the refresh. Requests
-                // already queued before the epoch changed are discarded when they reach their document gate.
-                var document = new LanguageRequest(request.DocumentId, request.Version, request.Text, request.Context, new(0, 0));
-                toCancel ??= [];
-                task = RequestAsync(document, token, (provider, _, fp, refreshToken) => provider.RefreshAsync(request, refreshToken, fp),
-                    precomputedFingerprint: fingerprint, deferInitialCancel: toCancel);
-            }
-        }
-        finally { CancelAll(toCancel); }
-        return task;
+        var document = new LanguageRequest(request.DocumentId, request.Version, request.Text, request.Context, new(0, 0));
+        return RequestAsync(document, token, (p, _, fp, refreshToken) => p.RefreshAsync(request, refreshToken, fp),
+            precomputedFingerprint: fingerprint, isRefresh: true);
     }
 
     private async Task<T> RequestAsync<T>(LanguageRequest request, CancellationToken token, Func<ILanguageServiceProvider, IDisposable?, string?, CancellationToken, Task<T>> run,
         bool background = false, LanguagePrepassKind? prepassKind = null, TimeSpan? remainingDeadline = null, string? precomputedFingerprint = null,
-        List<CancellationTokenSource>? deferInitialCancel = null)
+        bool isRefresh = false)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(25));
@@ -169,12 +147,11 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
         long resetBefore = 0;
         try
         {
-            var deferred = deferInitialCancel;
             while (true)
             {
                 Task? closing;
                 Task? reclaimed = null;
-                List<CancellationTokenSource>? toCancel = deferred;
+                List<CancellationTokenSource>? toCancel = null;
                 lock (gate)
                 {
                     ObjectDisposedException.ThrowIf(disposed, this);
@@ -212,6 +189,17 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
                     if (closing is null)
                     {
                         bound = binding;
+                        if (isRefresh)
+                        {
+                            if (binding.Context is not null && binding.Context != request.Context)
+                                throw new RequestException("STALE", "The language refresh refers to an older connection context.");
+                            if (request.Version < binding.Version || request.Version == binding.Version && binding.TextFingerprint is not null && fingerprint != binding.TextFingerprint)
+                                throw new RequestException("STALE", "The language refresh refers to an older document version.");
+                            // Bump epoch and admit foreground atomically under gate so later requests cannot overtake
+                            // this refresh and earlier queued requests are discarded when they reach Serial.
+                            binding.Epoch++;
+                            CollectBindingCancelsLocked(binding, ref toCancel);
+                        }
                         epoch = binding.Epoch;
                         resetBefore = resetCount;
                         binding.LastUsed = ++uses;
@@ -252,8 +240,7 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
                         }
                     }
                 }
-                if (deferred is null) CancelAll(toCancel);
-                else deferred = null;
+                CancelAll(toCancel);
                 if (closing is null) break;
                 if (reclaimed is not null)
                 {

@@ -340,8 +340,26 @@ internal static class SqlLanguageChecks
                 await cancelBroker.CloseAsync(closeDoc, default);
                 try { await inflight; } catch (RequestException) { }
                 var closeUnlocked = callbackProvider.CallbackSucceeded;
-                check(preemptUnlocked && closeUnlocked,
-                    $"LanguageServiceBroker cancels tokens outside lock(gate): preempt={preemptUnlocked} close={closeUnlocked}");
+
+                // RefreshAsync cancelling an active request AND invoking provider.RefreshAsync on an uncontended Serial path
+                // must both run completely outside broker.gate.
+                callbackProvider.ResetProbe();
+                var refreshProviderUnlocked = false;
+                callbackProvider.OnRefresh = () => Volatile.Write(ref refreshProviderUnlocked, ProbeOffThread(() => cancelBroker.ActiveDatabases(fpConn)));
+                var refreshDoc = Guid.NewGuid().ToString();
+                var refreshTarget = cancelBroker.DiagnosticsAsync(new LanguageDiagnosticsRequest(refreshDoc, 1, "SELECT 1", ctx), default);
+                await callbackProvider.Started.Task.WaitAsync(CheckWait);
+                await cancelBroker.RefreshAsync(new LanguageRefreshRequest(refreshDoc, 1, "SELECT 1", ctx), default);
+                try { await refreshTarget; } catch (RequestException) { }
+                var refreshCancelUnlocked = callbackProvider.CallbackSucceeded;
+                var refreshRunAfterCancelUnlocked = Volatile.Read(ref refreshProviderUnlocked);
+
+                Volatile.Write(ref refreshProviderUnlocked, false);
+                var uncontendedDoc = Guid.NewGuid().ToString();
+                await cancelBroker.RefreshAsync(new LanguageRefreshRequest(uncontendedDoc, 1, "SELECT 1", ctx), default);
+                var refreshUncontendedUnlocked = Volatile.Read(ref refreshProviderUnlocked);
+                check(preemptUnlocked && closeUnlocked && refreshCancelUnlocked && refreshRunAfterCancelUnlocked && refreshUncontendedUnlocked,
+                    $"LanguageServiceBroker cancels tokens and runs RefreshAsync outside lock(gate): preempt={preemptUnlocked} close={closeUnlocked} refreshCancel={refreshCancelUnlocked} refreshRun={refreshRunAfterCancelUnlocked} refreshUncontended={refreshUncontendedUnlocked}");
             }
 
             var svcStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -382,6 +400,7 @@ internal static class SqlLanguageChecks
         public string Id { get; } = id;
         public TaskCompletionSource Started { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Func<bool>? OnCancel { get; set; }
+        public Action? OnRefresh { get; set; }
         private bool callbackSucceeded;
         public bool CallbackSucceeded => Volatile.Read(ref callbackSucceeded);
         public void ResetProbe() { Started = new(TaskCreationOptions.RunContinuationsAsynchronously); Volatile.Write(ref callbackSucceeded, false); }
@@ -401,7 +420,11 @@ internal static class SqlLanguageChecks
             token.ThrowIfCancellationRequested();
             return new(request.Version, []);
         }
-        public Task<LanguageRefreshResult> RefreshAsync(LanguageRefreshRequest request, CancellationToken token) => Task.FromResult(new LanguageRefreshResult(true));
+        public Task<LanguageRefreshResult> RefreshAsync(LanguageRefreshRequest request, CancellationToken token)
+        {
+            OnRefresh?.Invoke();
+            return Task.FromResult(new LanguageRefreshResult(true));
+        }
         public Task<LanguageCloseResult> CloseAsync(string documentId, CancellationToken token) => Task.FromResult(new LanguageCloseResult(true));
         public Task ForgetConnectionAsync(string id) => Task.CompletedTask;
         public void Reset() { }

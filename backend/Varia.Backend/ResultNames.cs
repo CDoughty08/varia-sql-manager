@@ -177,13 +177,12 @@ internal static class ResultNames
 
         public Task<T> InvokeAsync<T>(Func<T> work, CancellationToken token)
         {
+            if (token.IsCancellationRequested) return Task.FromCanceled<T>(token);
             if (Environment.CurrentManagedThreadId == threadId)
             {
-                token.ThrowIfCancellationRequested();
                 try { return Task.FromResult(work()); }
                 catch (Exception error) { return Task.FromException<T>(error); }
             }
-            if (token.IsCancellationRequested) return Task.FromCanceled<T>(token);
             var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
             queue.Add(() =>
             {
