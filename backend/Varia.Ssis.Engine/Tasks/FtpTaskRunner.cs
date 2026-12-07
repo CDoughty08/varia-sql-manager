@@ -111,7 +111,7 @@ public sealed class FtpTaskRunner : ISsisTaskRunner
             // Enforce AllowedFileRoots / BaseDirectory on local paths even when a custom transport override is injected.
             if (!string.IsNullOrWhiteSpace(localPath) && HasLocalRootPolicy(context))
             {
-                _ = ValidateLocalPathOrWildcardParent(context, localPath, allowRoot: operation.Equals("Receive", StringComparison.OrdinalIgnoreCase) || operation.Equals("ReceiveFiles", StringComparison.OrdinalIgnoreCase));
+                _ = ValidateLocalPathOrWildcardParent(context, localPath, allowRoot: NormalizeOperation(operation) == "receive");
             }
             await context.RuntimeState.Options.FtpTransportOverride(request, cancellationToken).ConfigureAwait(false);
             return SsisTaskExecutionOutcome.Success();
@@ -344,8 +344,29 @@ public sealed class FtpTaskRunner : ISsisTaskRunner
 
         await client.SetTransferTypeAsync(isAscii, ct).ConfigureAwait(false);
         var fileMode = overwrite ? FileMode.Create : FileMode.CreateNew;
-        await using var fs = new FileStream(destFile, fileMode, FileAccess.Write, FileShare.None, 65_536, useAsync: true);
-        await client.DownloadToStreamAsync(remotePath!, fs, ct).ConfigureAwait(false);
+        var openedDestination = false;
+        var existedBeforeOpen = File.Exists(destFile);
+        try
+        {
+            await client.DownloadToStreamAsync(
+                remotePath!,
+                () =>
+                {
+                    existedBeforeOpen = File.Exists(destFile);
+                    var fs = new FileStream(destFile, fileMode, FileAccess.Write, FileShare.None, 65_536, useAsync: true);
+                    openedDestination = true;
+                    return fs;
+                },
+                ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            if (openedDestination && !existedBeforeOpen)
+            {
+                try { File.Delete(destFile); } catch { }
+            }
+            throw;
+        }
     }
 
     private static string? ResolvePathOrVariable(SsisTaskExecutionContext context, string? raw, bool isVariable)
@@ -362,7 +383,7 @@ public sealed class FtpTaskRunner : ISsisTaskRunner
         return raw;
     }
 
-    private static FtpConnectionSettings ParseFtpSettings(ResolvedSsisConnection conn)
+    internal static FtpConnectionSettings ParseFtpSettings(ResolvedSsisConnection conn)
     {
         var server = string.Empty;
         var port = 21;
@@ -399,18 +420,42 @@ public sealed class FtpTaskRunner : ISsisTaskRunner
             {
                 if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
                 {
-                    server = uri.Host;
+                    server = uri.IdnHost.Trim('[', ']');
                     if (!uri.IsDefaultPort) port = uri.Port;
                     else if (uri.Scheme.Equals("ftps", StringComparison.OrdinalIgnoreCase)) port = 990;
                     if (uri.Scheme.Equals("ftps", StringComparison.OrdinalIgnoreCase)) useFtps = true;
                 }
             }
+            else if (trimmed.StartsWith('['))
+            {
+                var closeBracket = trimmed.IndexOf(']');
+                if (closeBracket > 1)
+                {
+                    server = trimmed[1..closeBracket];
+                    if (closeBracket + 2 < trimmed.Length && trimmed[closeBracket + 1] == ':'
+                        && int.TryParse(trimmed[(closeBracket + 2)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var bracketPort))
+                    {
+                        port = bracketPort;
+                    }
+                }
+                else
+                {
+                    server = trimmed;
+                }
+            }
+            else if (IPAddress.TryParse(trimmed, out _))
+            {
+                // Bare IPv4 or IPv6 literal (e.g. "::1" or "127.0.0.1"): preserve verbatim without splitting on ':'.
+                server = trimmed;
+            }
             else
             {
-                var colon = trimmed.LastIndexOf(':');
-                if (colon > 0 && int.TryParse(trimmed[(colon + 1)..], out var parsedPort))
+                var firstColon = trimmed.IndexOf(':');
+                var lastColon = trimmed.LastIndexOf(':');
+                if (firstColon > 0 && firstColon == lastColon
+                    && int.TryParse(trimmed[(lastColon + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedPort))
                 {
-                    server = trimmed[..colon];
+                    server = trimmed[..lastColon];
                     port = parsedPort;
                 }
                 else
@@ -436,8 +481,10 @@ public sealed class FtpTaskRunner : ISsisTaskRunner
         private readonly TcpClient _controlClient;
         private readonly FtpConnectionSettings _settings;
         private readonly IPAddress _peerAddress;
+        private readonly byte[] _readBuffer = new byte[4096];
+        private int _readOffset;
+        private int _readCount;
         private Stream _controlStream;
-        private StreamReader _reader;
         private StreamWriter _writer;
         private bool _disposed;
 
@@ -447,7 +494,6 @@ public sealed class FtpTaskRunner : ISsisTaskRunner
             _peerAddress = peerAddress;
             _controlStream = controlStream;
             _settings = settings;
-            _reader = new StreamReader(controlStream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 4096, leaveOpen: true);
             _writer = new StreamWriter(controlStream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), bufferSize: 4096, leaveOpen: true)
             {
                 NewLine = "\r\n",
@@ -458,6 +504,8 @@ public sealed class FtpTaskRunner : ISsisTaskRunner
         public static async Task<NativeFtpSession> ConnectAsync(FtpConnectionSettings settings, CancellationToken ct)
         {
             var client = new TcpClient();
+            Stream? stream = null;
+            NativeFtpSession? session = null;
             try
             {
                 await client.ConnectAsync(settings.ServerName, settings.ServerPort, ct).ConfigureAwait(false);
@@ -466,14 +514,14 @@ public sealed class FtpTaskRunner : ISsisTaskRunner
                 var peerIp = remoteEndPoint.Address.IsIPv4MappedToIPv6
                     ? remoteEndPoint.Address.MapToIPv4()
                     : remoteEndPoint.Address;
-                Stream stream = client.GetStream();
+                stream = client.GetStream();
 
                 if (settings.ImplicitFtps)
                 {
                     stream = await UpgradeToTlsAsync(stream, settings.ServerName, ct).ConfigureAwait(false);
                 }
 
-                var session = new NativeFtpSession(client, peerIp, stream, settings);
+                session = new NativeFtpSession(client, peerIp, stream, settings);
                 var greeting = await session.ReadReplyAsync(ct).ConfigureAwait(false);
                 if (greeting.Code is < 200 or >= 300)
                 {
@@ -525,7 +573,18 @@ public sealed class FtpTaskRunner : ISsisTaskRunner
             }
             catch
             {
-                client.Dispose();
+                if (session is not null)
+                {
+                    try { await session.DisposeAsync().ConfigureAwait(false); } catch { }
+                }
+                else
+                {
+                    if (stream is not null)
+                    {
+                        try { await stream.DisposeAsync().ConfigureAwait(false); } catch { }
+                    }
+                    try { client.Dispose(); } catch { }
+                }
                 throw;
             }
         }
@@ -563,7 +622,7 @@ public sealed class FtpTaskRunner : ISsisTaskRunner
             }
         }
 
-        public async Task DownloadToStreamAsync(string remotePath, Stream destination, CancellationToken ct)
+        public async Task DownloadToStreamAsync(string remotePath, Func<Stream> openDestination, CancellationToken ct)
         {
             ValidateProtocolArg(remotePath, "RemotePath");
             using var dataClient = await OpenPassiveDataConnectionAsync(ct).ConfigureAwait(false);
@@ -573,6 +632,7 @@ public sealed class FtpTaskRunner : ISsisTaskRunner
                 throw new SsisEngineException(SsisEngineErrorCodes.TaskFailed, $"FTP RETR failed (code {retrReply.Code}: {retrReply.Message}).");
             }
 
+            await using (var destination = openDestination())
             await using (var dataStream = await WrapDataStreamAsync(dataClient, ct).ConfigureAwait(false))
             {
                 await dataStream.CopyToAsync(destination, 65_536, ct).ConfigureAwait(false);
@@ -633,7 +693,6 @@ public sealed class FtpTaskRunner : ISsisTaskRunner
             if (_disposed) return;
             _disposed = true;
             try { _writer.Dispose(); } catch { }
-            try { _reader.Dispose(); } catch { }
             try { await _controlStream.DisposeAsync().ConfigureAwait(false); } catch { }
             try { _controlClient.Dispose(); } catch { }
         }
@@ -706,9 +765,9 @@ public sealed class FtpTaskRunner : ISsisTaskRunner
         private async Task UpgradeControlStreamAsync(CancellationToken ct)
         {
             _writer.Dispose();
-            _reader.Dispose();
+            _readOffset = 0;
+            _readCount = 0;
             _controlStream = await UpgradeToTlsAsync(_controlStream, _settings.ServerName, ct).ConfigureAwait(false);
-            _reader = new StreamReader(_controlStream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 4096, leaveOpen: true);
             _writer = new StreamWriter(_controlStream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), bufferSize: 4096, leaveOpen: true)
             {
                 NewLine = "\r\n",
@@ -775,12 +834,67 @@ public sealed class FtpTaskRunner : ISsisTaskRunner
 
         private async Task<string?> ReadBoundedLineAsync(CancellationToken ct)
         {
-            var line = await _reader.ReadLineAsync(ct).ConfigureAwait(false);
-            if (line is not null && line.Length > MaxReplyLineChars)
+            // P2-34: Hard-bounded control-channel line reader so a hostile/broken FTP server sending a
+            // non-terminated stream fails fast at MaxReplyLineChars bytes without unbounded RAM buffering.
+            using var lineBytes = new MemoryStream(256);
+            var anyRead = false;
+
+            while (true)
+            {
+                if (_readOffset >= _readCount)
+                {
+                    _readOffset = 0;
+                    _readCount = await _controlStream.ReadAsync(_readBuffer.AsMemory(0, _readBuffer.Length), ct).ConfigureAwait(false);
+                    if (_readCount == 0)
+                    {
+                        if (!anyRead) return null;
+                        break;
+                    }
+                }
+
+                anyRead = true;
+                var span = _readBuffer.AsSpan(_readOffset, _readCount - _readOffset);
+                var lfIdx = span.IndexOf((byte)'\n');
+                var chunkLen = lfIdx >= 0 ? lfIdx : span.Length;
+
+                // Allow at most MaxReplyLineChars bytes (plus an optional trailing '\r' before '\n').
+                var effectiveChunkLen = chunkLen;
+                if (lfIdx >= 0 && effectiveChunkLen > 0 && span[effectiveChunkLen - 1] == (byte)'\r')
+                {
+                    effectiveChunkLen--;
+                }
+
+                if (lineBytes.Length + effectiveChunkLen > MaxReplyLineChars)
+                {
+                    throw new SsisEngineException(SsisEngineErrorCodes.TaskFailed, "FTP server reply line exceeded maximum length.");
+                }
+
+                if (effectiveChunkLen > 0)
+                {
+                    lineBytes.Write(_readBuffer, _readOffset, effectiveChunkLen);
+                }
+
+                if (lfIdx >= 0)
+                {
+                    _readOffset += lfIdx + 1;
+                    break;
+                }
+
+                _readOffset = _readCount;
+            }
+
+            if (lineBytes.Length > 0 && lineBytes.TryGetBuffer(out var seg) && seg.Array is not null
+                && seg.Array[seg.Offset + seg.Count - 1] == (byte)'\r')
+            {
+                lineBytes.SetLength(lineBytes.Length - 1);
+            }
+
+            if (lineBytes.Length > MaxReplyLineChars)
             {
                 throw new SsisEngineException(SsisEngineErrorCodes.TaskFailed, "FTP server reply line exceeded maximum length.");
             }
-            return line;
+
+            return Encoding.UTF8.GetString(lineBytes.GetBuffer(), 0, (int)lineBytes.Length);
         }
 
         private static void ValidateProtocolArg(string value, string label)

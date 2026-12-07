@@ -275,7 +275,6 @@ internal static class PipelineValueComparer
         if (scale == 0) return value;
 
         var current = value;
-        var ten = new SqlDecimal(10);
         while (scale > 0)
         {
             var truncated = SqlDecimal.AdjustScale(current, -1, fRound: false);
@@ -284,7 +283,6 @@ internal static class PipelineValueComparer
             current = truncated;
             scale--;
         }
-        _ = ten;
         return current;
     }
 

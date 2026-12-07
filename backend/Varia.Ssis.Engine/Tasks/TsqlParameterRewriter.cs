@@ -211,7 +211,7 @@ public static class TsqlParameterRewriter
                 {
                     var execStart = SkipLeadingTrivia(sql, eqPos + 1);
                     var execEnd = execStart;
-                    while (execEnd < sql.Length && char.IsLetter(sql[execEnd]))
+                    while (execEnd < sql.Length && IsIdentifierPart(sql[execEnd]))
                     {
                         execEnd++;
                     }

@@ -54,6 +54,7 @@ public sealed class ScriptDestinationOperator : IPipelineOperator
                 }
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             var consumed = await Task.Run(
                 () => ExecuteInCollectibleAlc(assemblyPath, context.Component.Name, inputScriptSchema, ReadNextBatch, compCtx),
                 CancellationToken.None).ConfigureAwait(false);

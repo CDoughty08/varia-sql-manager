@@ -897,7 +897,12 @@ internal static class RemoteHostPolicyGuard
 
     private static void CheckExecutablesRecursive(object container, RemoteHostPolicyOptions policy, int depth)
     {
-        if (depth > 32) return;
+        if (depth > 32)
+        {
+            throw new RequestException(
+                "POLICY_TASK_DENIED",
+                "Package container/event-handler nesting depth exceeded the remote host security policy limit (32).");
+        }
 
         var executables = TryGetProperty(container, "Executables") as IEnumerable;
         if (executables is not null)

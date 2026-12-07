@@ -83,6 +83,20 @@ public static class SsisHostAuditSecurityChecks
             check(ThrowsRequestCode(() => RemoteHostPolicyGuard.ValidateLoadedManagedDtsPackage(fsOutsideRoot, policy), "POLICY_PATH_DENIED"),
                 "P0-06: ValidateLoadedManagedDtsPackage blocks decrypted FileSystemTask path outside AllowedRoots inside EventHandlers");
 
+            // 2b. ValidateLoadedManagedDtsPackage fails closed when container nesting exceeds depth 32 (depth-34 bypass guard).
+            object nested = new FakeExecutable { CreationName = "Microsoft.ExecuteProcessTask" };
+            for (var d = 0; d < 34; d++)
+            {
+                nested = new FakeExecutable
+                {
+                    CreationName = "STOCK:SEQUENCE",
+                    Executables = new[] { nested }
+                };
+            }
+            var deepPkg = new FakeManagedPackage { Executables = new[] { nested } };
+            check(ThrowsRequestCode(() => RemoteHostPolicyGuard.ValidateLoadedManagedDtsPackage(deepPkg, policy), "POLICY_TASK_DENIED"),
+                "P0-06: ValidateLoadedManagedDtsPackage fails closed when nesting depth exceeds 32");
+
             // 3. ValidatePackageXmlForPolicy fails closed on dynamic/un-evaluable ConnectionString expression on FILE manager.
             var dynamicFileConnXml = """
                 <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ObjectName="DynConnPkg">
@@ -283,14 +297,16 @@ public static class SsisHostAuditSecurityChecks
 
         // 3. Timer callback exception safety + serialized emitGate on FlushFinal.
         var throwCount = 0;
+        using var emitFired = new ManualResetEventSlim(false);
         using (var throwingBatcher = new ExecutionEventBatcher("run-p123-timer", (_, _) =>
         {
             Interlocked.Increment(ref throwCount);
+            emitFired.Set();
             throw new InvalidOperationException("simulated emit fault");
         }, flushIntervalMs: 10))
         {
             throwingBatcher.EnqueueNodeStatus("n1", null, "Task 1", "running");
-            Thread.Sleep(50);
+            check(emitFired.Wait(TimeSpan.FromSeconds(5)), "P1-23: Timer callback fired promptly without Thread.Sleep");
         }
         check(throwCount >= 1, "P1-23: Timer callback wrapped in try/catch does not crash process when emit throws");
     }
@@ -466,6 +482,41 @@ public static class SsisHostAuditSecurityChecks
         check(afterApplyDisposals == afterInspectDisposals + 1,
             $"P1-55: ExtensionReflectionCore.ApplyAndValidate disposes ManagedDTS Package COM wrapper (disposals {afterInspectDisposals} -> {afterApplyDisposals})");
 
+        // 2b. P0-06: ExtensionReflectionCore.ApplyAndValidate re-validates RemoteHostPolicyGuard AFTER applying updates and BEFORE Validate()!
+        var allowedTempRoot = Path.Combine(Path.GetTempPath(), "varia-p006-apply-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(allowedTempRoot);
+        try
+        {
+            MockFileSystemTaskHost.InitialSourcePath = Path.Combine(allowedTempRoot, "safe.txt");
+            MockFileSystemTaskHost.ValidateCalls = 0;
+            var applyPolicy = new RemoteHostPolicyOptions(
+                remoteHostPolicyActive: true,
+                allowedRoots: new[] { allowedTempRoot },
+                allowPrivateTargets: false,
+                allowExecuteProcess: false);
+
+            var blockedPostUpdate = ThrowsRequestCode(() => ExtensionReflectionCore.ApplyAndValidate(
+                runtimeLoader: mockLoader,
+                packageXml: encryptAllXml,
+                packagePassword: "secret-password",
+                targetBand: "16.0",
+                targetKind: "task",
+                taskId: null,
+                taskRefId: null,
+                taskName: "SafeFsTask",
+                componentId: null,
+                componentName: null,
+                updates: new[] { new ExtensionPropertyUpdate("Source", @"C:\Windows\System32\drivers\etc\hosts", isSensitive: false) },
+                remotePolicy: applyPolicy), "POLICY_PATH_DENIED");
+            check(blockedPostUpdate && MockFileSystemTaskHost.ValidateCalls == 0,
+                $"P0-06: ExtensionReflectionCore.ApplyAndValidate blocks out-of-root FileSystemTask update BEFORE Validate() runs (ValidateCalls={MockFileSystemTaskHost.ValidateCalls})");
+        }
+        finally
+        {
+            MockFileSystemTaskHost.InitialSourcePath = string.Empty;
+            try { Directory.Delete(allowedTempRoot, recursive: true); } catch { }
+        }
+
         // 3. WinFormsOpenRequest carries PackagePassword!
         var wfReq = new WinFormsOpenRequest("s1", "task", "16.0", "<DTS:Executable />", "t1", null, null, null, null, "unlock-pw");
         check(wfReq.PackagePassword == "unlock-pw", "P1-55: WinFormsOpenRequest preserves packagePassword for ManagedDtsPackageLoader");
@@ -482,7 +533,7 @@ public static class SsisHostAuditSecurityChecks
         var ev1 = encoder.EncodeFrameEvents(bmp1, "sess-drop", ref seq, 96, 0, 0, forceFullFrame: true, tileSize: 64);
         check(ev1.Count >= 1, "P2-25: Initial frame encoded cleanly");
 
-        // Now paint high-entropy noise in top-left quadrant and encode with tiny maxEventBytes so the tile gets dropped or split.
+        // Now paint high-entropy noise in top-left quadrant and encode with tight maxEventBytes so the tile MUST be dropped!
         using var bmp2 = new Bitmap(128, 128, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
         using (var g = Graphics.FromImage(bmp2)) g.Clear(Color.White);
         var rng = new Random(99);
@@ -490,11 +541,19 @@ public static class SsisHostAuditSecurityChecks
             for (var x = 0; x < 64; x++)
                 bmp2.SetPixel(x, y, Color.FromArgb(255, rng.Next(256), rng.Next(256), rng.Next(256)));
 
-        // Encode identical bmp2 twice: first with normal budget -> emits dirty tiles; second time with identical bmp2 -> 0 dirty tiles!
-        var ev2 = encoder.EncodeFrameEvents(bmp2, "sess-drop", ref seq, 96, 0, 0, forceFullFrame: false, tileSize: 64);
-        check(ev2.Count >= 1, "P2-25: Changed quadrant emitted dirty tile");
-        var ev3 = encoder.EncodeFrameEvents(bmp2, "sess-drop", ref seq, 96, 0, 0, forceFullFrame: false, tileSize: 64);
-        check(ev3.Count == 0, "P2-25: Reused int[] pixel buffers detect zero changes on identical subsequent frame");
+        // Tight budget (600 bytes) forces even the 32x32 fallback noise tile to be dropped while RestoreRectPixels preserves bmp1's baseline.
+        var evDropped = encoder.EncodeFrameEvents(bmp2, "sess-drop", ref seq, 96, 0, 0, forceFullFrame: false, tileSize: 64, maxEventBytes: 600);
+        check(evDropped.Count == 0,
+            $"P2-25: Tight maxEventBytes drops oversized noise tile instead of emitting oversized frame (events={evDropped.Count})");
+
+        // Re-encoding the IDENTICAL bmp2 with normal budget MUST still emit the previously dropped quadrant as dirty!
+        var evRecovered = encoder.EncodeFrameEvents(bmp2, "sess-drop", ref seq, 96, 0, 0, forceFullFrame: false, tileSize: 64);
+        check(evRecovered.Count >= 1,
+            $"P2-25: RestoreRectPixels preserves previousPixels on dropped tile so identical next frame recovers the dirty quadrant (events={evRecovered.Count})");
+
+        // Encoding the identical bmp2 a third time (now transmitted) emits 0 dirty tiles.
+        var evClean = encoder.EncodeFrameEvents(bmp2, "sess-drop", ref seq, 96, 0, 0, forceFullFrame: false, tileSize: 64);
+        check(evClean.Count == 0, "P2-25: Reused int[] pixel buffers detect zero changes once recovered tile has been transmitted");
     }
 
     private static bool ThrowsRequestCode(Action act, string expectedCode)
@@ -694,6 +753,34 @@ public static class SsisHostAuditSecurityChecks
         public string QueryText { get; set; } = "SELECT 1";
     }
 
+    public sealed class MockFileSystemInner
+    {
+        public string Source { get; set; } = string.Empty;
+        public string Destination { get; set; } = string.Empty;
+    }
+
+    public sealed class MockFileSystemTaskHost
+    {
+        public static string InitialSourcePath { get; set; } = string.Empty;
+        public static int ValidateCalls;
+
+        public MockFileSystemTaskHost()
+        {
+            InnerObject = new MockFileSystemInner { Source = InitialSourcePath };
+        }
+
+        public string Name => "SafeFsTask";
+        public string ID => "{BBBB2222-2222-2222-2222-222222222222}";
+        public string RefId => "Package\\SafeFsTask";
+        public string CreationName => "Microsoft.FileSystemTask";
+        public object InnerObject { get; }
+        public int Validate(object? connections, object? variables, object? events, object? log)
+        {
+            Interlocked.Increment(ref ValidateCalls);
+            return 0;
+        }
+    }
+
     public sealed class MockTaskHost
     {
         public string Name => "SecretTask";
@@ -741,11 +828,15 @@ public static class SsisHostAuditSecurityChecks
         cil.Emit(OpCodes.Ldarg_0);
         cil.Emit(OpCodes.Call, typeof(object).GetConstructor(Type.EmptyTypes)!);
         cil.Emit(OpCodes.Ldarg_0);
-        cil.Emit(OpCodes.Ldc_I4_1);
+        cil.Emit(OpCodes.Ldc_I4_2);
         cil.Emit(OpCodes.Newarr, typeof(object));
         cil.Emit(OpCodes.Dup);
         cil.Emit(OpCodes.Ldc_I4_0);
         cil.Emit(OpCodes.Newobj, typeof(MockTaskHost).GetConstructor(Type.EmptyTypes)!);
+        cil.Emit(OpCodes.Stelem_Ref);
+        cil.Emit(OpCodes.Dup);
+        cil.Emit(OpCodes.Ldc_I4_1);
+        cil.Emit(OpCodes.Newobj, typeof(MockFileSystemTaskHost).GetConstructor(Type.EmptyTypes)!);
         cil.Emit(OpCodes.Stelem_Ref);
         cil.Emit(OpCodes.Stfld, execsField);
         cil.Emit(OpCodes.Ret);

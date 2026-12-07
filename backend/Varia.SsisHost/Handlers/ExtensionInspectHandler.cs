@@ -1218,6 +1218,8 @@ internal static class ExtensionReflectionCore
             if (targetKind == "task")
             {
                 diagnostics = ApplyUpdatesToClrObject(innerObj, updates, out changedCount);
+                // P0-06: Re-validate the mutated package against remote host policy BEFORE calling Validate() / SaveToXML().
+                RemoteHostPolicyGuard.ValidateLoadedManagedDtsPackage(pkg, remotePolicy);
                 if (!diagnostics.Any(d => string.Equals((string?)d["severity"], "error", StringComparison.Ordinal)))
                 {
                     ValidateManagedTaskHost(pkg, taskHost, eventsProxy, collector, diagnostics, allSecrets);
@@ -1275,6 +1277,9 @@ internal static class ExtensionReflectionCore
                         diagnostics.Add(MakeDiag("EXT_COMPONENT_SET_FAILED", "error", ScrubSecrets(inner.Message, componentSecrets), upd.Name));
                     }
                 }
+
+                // P0-06: Re-validate the mutated package against remote host policy BEFORE calling Validate() / SaveToXML().
+                RemoteHostPolicyGuard.ValidateLoadedManagedDtsPackage(pkg, remotePolicy);
 
                 if (!diagnostics.Any(d => string.Equals((string?)d["severity"], "error", StringComparison.Ordinal)))
                 {

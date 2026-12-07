@@ -102,6 +102,7 @@ public sealed class ScriptTransformOperator : IPipelineOperator
                 errorOut!.WriteBatchAsync(batch, cancellationToken).AsTask().GetAwaiter().GetResult();
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             var rowsOut = await Task.Run(
                 () => ExecuteInCollectibleAlc(
                     assemblyPath,

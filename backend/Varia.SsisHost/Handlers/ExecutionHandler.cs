@@ -987,6 +987,7 @@ internal sealed class ExecutionRunHandler : ISsisHostHandler
             var appType = runtimeLoader.ResolveRequiredType(managedDts, "Microsoft.SqlServer.Dts.Runtime.Application");
             var app = Activator.CreateInstance(appType);
             if (app is null) return null;
+            using var appDisposable = app as IDisposable;
 
             pkg = ManagedDtsPackageLoader.TryLoadFromXml(managedDts, app, encryptedXml, packagePassword, eventsProxy: null);
             if (pkg is null) return null;

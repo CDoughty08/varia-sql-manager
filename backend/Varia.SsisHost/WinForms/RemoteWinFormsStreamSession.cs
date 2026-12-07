@@ -388,7 +388,7 @@ internal sealed class RemoteWinFormsTileEncoder
         int maxEventBytes = MaxEventBodyBytes)
     {
         if (bitmap is null) throw new ArgumentNullException(nameof(bitmap));
-        var effectiveCap = Math.Max(8192, Math.Min(MaxEventBodyBytes, maxEventBytes));
+        var effectiveCap = Math.Max(512, Math.Min(MaxEventBodyBytes, maxEventBytes));
         var width = bitmap.Width;
         var height = bitmap.Height;
         if (width <= 0 || height <= 0) return Array.Empty<Dictionary<string, object?>>();
@@ -453,7 +453,7 @@ internal sealed class RemoteWinFormsTileEncoder
             return Array.Empty<Dictionary<string, object?>>();
         }
 
-        var maxSingleTilePayloadBytes = Math.Max(4096, effectiveCap - EventEnvelopeReserveBytes);
+        var maxSingleTilePayloadBytes = Math.Max(512, effectiveCap - EventEnvelopeReserveBytes);
         var encodedTiles = new List<EncodedTile>(dirtyRects.Count);
         for (var i = 0; i < dirtyRects.Count; i++)
         {
@@ -661,11 +661,50 @@ internal sealed class RemoteWinFormsTileEncoder
             ["tiles"] = batchTiles
         };
 
+        var batchTiles = new List<EncodedTile>();
+
         // P2-25: Incremental O(T) MsgPack sizing — measure fixed envelope overhead once (+16 bytes margin for
         // seq varint growth and array16/array32 header), then measure each individual tile ONCE instead of
         // re-serializing the entire growing batch on every tile (O(T^2)).
         var baseEnvelopeBytes = MeasureMsgPackSize(BuildEnvelope(new List<object?>(), 9007199254740991L, markFull: true)) + 16;
         var currentBatchBytes = baseEnvelopeBytes;
+
+        void FlushCurrentBatch(ref long currentSeq)
+        {
+            if (batch.Count == 0) return;
+
+            var candidate = BuildEnvelope(new List<object?>(batch), currentSeq + 1, isFullFrame && batchNumber == 0);
+            if (MeasureMsgPackSize(candidate) <= maxEventBytes)
+            {
+                currentSeq++;
+                events.Add(candidate);
+                batchNumber++;
+            }
+            else
+            {
+                // Safety fallback if exact header size crossed maxEventBytes: emit individual tiles that fit
+                // and record every actually-dropped tile rect so RestoreRectPixels recovers it on the next frame.
+                for (var b = 0; b < batch.Count; b++)
+                {
+                    var singleEnv = BuildEnvelope(new List<object?>(1) { batch[b] }, currentSeq + 1, isFullFrame && batchNumber == 0);
+                    if (MeasureMsgPackSize(singleEnv) <= maxEventBytes)
+                    {
+                        currentSeq++;
+                        events.Add(singleEnv);
+                        batchNumber++;
+                    }
+                    else
+                    {
+                        var dropped = batchTiles[b];
+                        droppedRects.Add(new Rectangle(dropped.X, dropped.Y, dropped.Width, dropped.Height));
+                    }
+                }
+            }
+
+            batch.Clear();
+            batchTiles.Clear();
+            currentBatchBytes = baseEnvelopeBytes;
+        }
 
         for (var i = 0; i < tiles.Count; i++)
         {
@@ -686,46 +725,15 @@ internal sealed class RemoteWinFormsTileEncoder
 
             if (batch.Count > 0 && currentBatchBytes + tileBytes > maxEventBytes)
             {
-                seq++;
-                events.Add(BuildEnvelope(new List<object?>(batch), seq, isFullFrame && batchNumber == 0));
-                batchNumber++;
-                batch.Clear();
-                currentBatchBytes = baseEnvelopeBytes;
+                FlushCurrentBatch(ref seq);
             }
 
             batch.Add(tileMap);
+            batchTiles.Add(tile);
             currentBatchBytes += tileBytes;
         }
 
-        if (batch.Count > 0)
-        {
-            seq++;
-            var finalEnvelope = BuildEnvelope(new List<object?>(batch), seq, isFullFrame && batchNumber == 0);
-            if (MeasureMsgPackSize(finalEnvelope) <= maxEventBytes)
-            {
-                events.Add(finalEnvelope);
-            }
-            else if (batch.Count > 1)
-            {
-                // Safety fallback if exact header size crossed maxEventBytes on the final batch: split cleanly.
-                seq--;
-                var splitIdx = batch.Count / 2;
-                var firstHalf = batch.GetRange(0, splitIdx);
-                var secondHalf = batch.GetRange(splitIdx, batch.Count - splitIdx);
-                seq++;
-                events.Add(BuildEnvelope(firstHalf, seq, isFullFrame && batchNumber == 0));
-                batchNumber++;
-                seq++;
-                var secondEnv = BuildEnvelope(secondHalf, seq, isFullFrame && batchNumber == 0);
-                if (MeasureMsgPackSize(secondEnv) <= maxEventBytes)
-                    events.Add(secondEnv);
-            }
-            else if (tiles.Count > 0)
-            {
-                var last = tiles[tiles.Count - 1];
-                droppedRects.Add(new Rectangle(last.X, last.Y, last.Width, last.Height));
-            }
-        }
+        FlushCurrentBatch(ref seq);
 
         return events;
     }

@@ -380,14 +380,16 @@ internal static class SsisEngineAuditSecurityChecks
             $"P1-23: RunnerEventBatcher preserves loop row-count reset to 7 instead of clamping to 500 (got {update["rows"]})");
 
         var timerThrows = 0;
+        using var emitFired = new ManualResetEventSlim(false);
         using (var faultBatcher = new RunnerEventBatcher("run-p123-fault", (_, _, _) =>
         {
             Interlocked.Increment(ref timerThrows);
+            emitFired.Set();
             throw new InvalidOperationException("emit fault");
         }, flushIntervalMs: 10))
         {
             faultBatcher.OnNodeState(new ExecutionNodeStateUpdate("n1", null, "Task", "running"));
-            Thread.Sleep(50);
+            check(emitFired.Wait(TimeSpan.FromSeconds(5)), "P1-23: RunnerEventBatcher timer callback fired promptly without Thread.Sleep");
         }
         check(timerThrows >= 1, "P1-23: RunnerEventBatcher timer callback catches emit exceptions safely");
     }
@@ -796,7 +798,16 @@ internal static class SsisEngineAuditSecurityChecks
             await File.WriteAllTextAsync(csv, "1\r\n2\r\n3\r\n");
 
             var viewerEvents = new ConcurrentQueue<IReadOnlyDictionary<string, object?>>();
-            var sink = new DelegateTelemetrySink(env => viewerEvents.Enqueue(env.Payload));
+            var pausedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var sink = new DelegateTelemetrySink(env =>
+            {
+                viewerEvents.Enqueue(env.Payload);
+                if (string.Equals(env.Payload.TryGetValue("type", out var t) ? t?.ToString() : null, "execution.viewerStatus", StringComparison.Ordinal)
+                    && string.Equals(env.Payload.TryGetValue("state", out var st) ? st?.ToString() : null, "paused", StringComparison.OrdinalIgnoreCase))
+                {
+                    pausedTcs.TrySetResult();
+                }
+            });
             using var cts = new CancellationTokenSource();
 
             var pkg = new DtsxPackage
@@ -819,15 +830,14 @@ internal static class SsisEngineAuditSecurityChecks
                 },
             };
 
-            // Start viewer paused, then cancel the run while paused -> viewer MUST NOT emit "completed"!
+            // Start viewer paused, wait deterministically for paused status, then cancel -> viewer MUST NOT emit "completed"!
             var runTask = new SsisEngineExecutor().ExecutePackageAsync(pkg, new SsisExecutionOptions
             {
                 TelemetrySink = sink,
                 DataViewerSpecs = [new DataViewerTapSpec("v-cancel", "DF_Cancel", "p1", "Src -> Rc", StartPaused: true)],
             }, cts.Token);
 
-            // Wait briefly for paused status, then cancel.
-            await Task.Delay(120);
+            await pausedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
             cts.Cancel();
             var cancelRes = await runTask;
             var statuses = viewerEvents
@@ -1065,6 +1075,14 @@ internal static class SsisEngineAuditSecurityChecks
         var odbcNorm = TsqlParameterRewriter.RewritePositionalParameters("{ ? = CALL dbo.MyProc(?, ?) }");
         check(odbcNorm.ParameterCount == 3 && odbcNorm.RewrittenSql == "EXEC @__varia_p0 = dbo.MyProc @__varia_p1, @__varia_p2",
             $"P2-26: Normalizes ODBC '{{ ? = CALL ... }}' syntax cleanly (got '{odbcNorm.RewrittenSql}')");
+
+        // Regression: do NOT corrupt identifiers starting with EXEC/EXECUTE like EXEC_Helper or EXEC1!
+        var execIdent = TsqlParameterRewriter.RewritePositionalParameters("? = EXEC_Helper(1)");
+        check(execIdent.ParameterCount == 1 && execIdent.RewrittenSql == "@__varia_p0 = EXEC_Helper(1)",
+            $"P2-26: Does not corrupt '? = EXEC_Helper(1)' (got '{execIdent.RewrittenSql}')");
+        var execDigit = TsqlParameterRewriter.RewritePositionalParameters("? = EXEC1");
+        check(execDigit.ParameterCount == 1 && execDigit.RewrittenSql == "@__varia_p0 = EXEC1",
+            $"P2-26: Does not corrupt '? = EXEC1' (got '{execDigit.RewrittenSql}')");
     }
 
     private static async Task CheckP234NativeFtpClientAndSecurityAsync(Action<bool, string> check)
@@ -1157,6 +1175,42 @@ internal static class SsisEngineAuditSecurityChecks
             var injRes = await executor.ExecutePackageAsync(
                 BuildFtpPkg("DeleteRemote", null, "/a.txt\r\nDELE /victim.txt"));
             check(!injRes.Succeeded, "P2-34: Native FTP blocks CR/LF command injection in RemotePath");
+
+            // 6. RETR 550 (missing remote file) MUST NOT create a 0-byte local file!
+            var missingDest = Path.Combine(allowedDir, "should-not-exist.txt");
+            var missingRes = await executor.ExecutePackageAsync(
+                BuildFtpPkg("Receive", missingDest, "/incoming/does-not-exist.txt"),
+                new SsisExecutionOptions { AllowedFileRoots = [allowedDir] });
+            check(!missingRes.Succeeded && !File.Exists(missingDest),
+                "P2-34: Failed FTP Receive (550 File not found) leaves no 0-byte local file behind");
+
+            // 7. Overlong non-terminated banner fails fast at MaxReplyLineChars without OOM or waiting for timeout!
+            fakeServer.SendOverlongNonTerminatedBanner = true;
+            try
+            {
+                var swOverlong = System.Diagnostics.Stopwatch.StartNew();
+                var overlongRes = await executor.ExecutePackageAsync(
+                    BuildFtpPkg("DeleteRemote", null, "/anything.txt"));
+                swOverlong.Stop();
+                check(!overlongRes.Succeeded && swOverlong.Elapsed < TimeSpan.FromSeconds(5)
+                    && overlongRes.Events.Any(e => e.Message.Contains("maximum length", StringComparison.OrdinalIgnoreCase)),
+                    $"P2-34: Bounded control-channel reader fails fast on overlong non-terminated banner ({swOverlong.ElapsedMilliseconds} ms)");
+            }
+            finally
+            {
+                fakeServer.SendOverlongNonTerminatedBanner = false;
+            }
+
+            // 8. IPv6 literal parsing in ParseFtpSettings (bare "::1", bracketed "[::1]:2121", "[2001:db8::1]", URI "ftp://[::1]:2121").
+            var bareV6 = FtpTaskRunner.ParseFtpSettings(new ResolvedSsisConnection("v6", "", "", SsisEngineConnectionKind.Ftp, "::1", false, null, false, null));
+            var bracketV6Port = FtpTaskRunner.ParseFtpSettings(new ResolvedSsisConnection("v6p", "", "", SsisEngineConnectionKind.Ftp, "[::1]:2121", false, null, false, null));
+            var bracketV6 = FtpTaskRunner.ParseFtpSettings(new ResolvedSsisConnection("v6b", "", "", SsisEngineConnectionKind.Ftp, "[2001:db8::1]", false, null, false, null));
+            var uriV6 = FtpTaskRunner.ParseFtpSettings(new ResolvedSsisConnection("v6u", "", "", SsisEngineConnectionKind.Ftp, "ftp://[::1]:2121", false, null, false, null));
+            check(bareV6.ServerName == "::1" && bareV6.ServerPort == 21
+                && bracketV6Port.ServerName == "::1" && bracketV6Port.ServerPort == 2121
+                && bracketV6.ServerName == "2001:db8::1" && bracketV6.ServerPort == 21
+                && uriV6.ServerName == "::1" && uriV6.ServerPort == 2121,
+                $"P2-34: ParseFtpSettings handles bare, bracketed, and URI IPv6 literals cleanly (bare={bareV6.ServerName}:{bareV6.ServerPort}, bracket={bracketV6Port.ServerName}:{bracketV6Port.ServerPort}, uri={uriV6.ServerName}:{uriV6.ServerPort})");
         }
         finally
         {
@@ -1385,6 +1439,7 @@ internal static class SsisEngineAuditSecurityChecks
         public ConcurrentDictionary<string, byte[]> Files { get; } = new(StringComparer.OrdinalIgnoreCase);
         public ConcurrentDictionary<string, bool> Dirs { get; } = new(StringComparer.OrdinalIgnoreCase);
         public bool AdvertiseBogusPasvIp { get; set; }
+        public bool SendOverlongNonTerminatedBanner { get; set; }
         public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
 
         public void Start()
@@ -1414,6 +1469,17 @@ internal static class SsisEngineAuditSecurityChecks
                 TcpListener? pendingDataListener = null;
                 try
                 {
+                    if (SendOverlongNonTerminatedBanner)
+                    {
+                        var flood = Encoding.ASCII.GetBytes("220 " + new string('A', 16_384));
+                        await stream.WriteAsync(flood, _cts.Token).ConfigureAwait(false);
+                        await stream.FlushAsync(_cts.Token).ConfigureAwait(false);
+                        // Hold connection open until client disconnects or server shuts down.
+                        var sinkBuf = new byte[16];
+                        while (await stream.ReadAsync(sinkBuf, _cts.Token).ConfigureAwait(false) > 0) { }
+                        return;
+                    }
+
                     await writer.WriteLineAsync("220 LoopbackFakeFtp Ready").ConfigureAwait(false);
                     string? line;
                     while ((line = await reader.ReadLineAsync(_cts.Token).ConfigureAwait(false)) is not null)

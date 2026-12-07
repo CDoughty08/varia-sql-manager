@@ -49,6 +49,7 @@ public sealed class ScriptSourceOperator : IPipelineOperator
                 primaryOut.WriteBatchAsync(batch, cancellationToken).AsTask().GetAwaiter().GetResult();
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             var rowsEmitted = await Task.Run(
                 () => ExecuteInCollectibleAlc(assemblyPath, context.Component.Name, outSchema, outScriptSchema, compCtx, EmitBatch),
                 CancellationToken.None).ConfigureAwait(false);
