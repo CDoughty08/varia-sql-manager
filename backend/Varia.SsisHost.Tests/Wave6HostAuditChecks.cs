@@ -907,7 +907,8 @@ public static class Wave6HostAuditChecks
         // 2. Outbound bounds Bulk and non-droppable Control queues with backpressure instead of unbounded memory growth!
         {
             using var gateWrite = new ManualResetEventSlim(false);
-            using var stream = new BlockingWriteStream(gateWrite);
+            using var enteredWrite = new ManualResetEventSlim(false);
+            using var stream = new BlockingWriteStream(gateWrite, enteredWrite);
             var outbound = new Outbound(
                 stream,
                 () => { },
@@ -917,12 +918,15 @@ public static class Wave6HostAuditChecks
                 maxBulkBytes: 2048);
             outbound.Start();
 
-            outbound.Bulk(new byte[1200]);
-            Thread.Sleep(30);
-            outbound.Bulk(new byte[1200]);
-            outbound.Bulk(new byte[1200]);
+            // Frame 1 is dequeued by the writer thread and blocks inside BlockingWriteStream.Write.
+            outbound.Bulk(new byte[900]);
+            check(enteredWrite.Wait(TimeSpan.FromSeconds(5)), "M-45: Outbound writer entered blocking stream write");
+            // Frames 2 & 3 fill the bounded bulk queue (2 frames, 1800 <= 2048 bytes) without blocking.
+            outbound.Bulk(new byte[900]);
+            outbound.Bulk(new byte[900]);
 
-            var blockedTask = Task.Run(() => outbound.Bulk(new byte[1200]));
+            // Frame 4 exceeds both maxBulkFrames (2) and maxBulkBytes (2048) and must block until gateWrite opens.
+            var blockedTask = Task.Run(() => outbound.Bulk(new byte[900]));
             Thread.Sleep(60);
             check(!blockedTask.IsCompleted, "M-45: Outbound.Bulk blocks with backpressure when bulk queue reaches bound");
 
@@ -1632,7 +1636,12 @@ public static class Wave6HostAuditChecks
     private sealed class BlockingWriteStream : Stream
     {
         private readonly ManualResetEventSlim allowWrite;
-        public BlockingWriteStream(ManualResetEventSlim allowWrite) => this.allowWrite = allowWrite;
+        private readonly ManualResetEventSlim? enteredWrite;
+        public BlockingWriteStream(ManualResetEventSlim allowWrite, ManualResetEventSlim? enteredWrite = null)
+        {
+            this.allowWrite = allowWrite;
+            this.enteredWrite = enteredWrite;
+        }
 
         public override bool CanRead => false;
         public override bool CanSeek => false;
@@ -1643,7 +1652,11 @@ public static class Wave6HostAuditChecks
         public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
-        public override void Write(byte[] buffer, int offset, int count) => allowWrite.Wait(TimeSpan.FromSeconds(5));
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            enteredWrite?.Set();
+            allowWrite.Wait(TimeSpan.FromSeconds(5));
+        }
     }
 
     private sealed class MockDtsLocator : IManagedDtsLocator
