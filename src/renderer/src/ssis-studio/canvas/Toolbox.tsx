@@ -1,6 +1,6 @@
 // Categorized SSIS Control Flow Toolbox with drag-and-drop, double-click insertion,
 // and dynamically discovered Installed Extensions (PR 3A + PR 3C-5).
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ssisControlFlowToolbox,
   type SsisExecutableKind,
@@ -72,6 +72,23 @@ export default function Toolbox({
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState<Readonly<Record<string, boolean>>>({})
   const [openPopoverKey, setOpenPopoverKey] = useState<string | null>(null)
+  const asideRef = useRef<HTMLElement>(null)
+
+  useEffect(() => {
+    if (!openPopoverKey) return
+    const doc = asideRef.current?.ownerDocument ?? document
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null
+      if (target?.closest('.ssis-toolbox-mode-popover') || target?.closest('.ssis-toolbox-lib-mode-btn')) return
+      setOpenPopoverKey(null)
+    }
+    doc.addEventListener('pointerdown', onPointerDown)
+    return () => {
+      doc.removeEventListener('pointerdown', onPointerDown)
+    }
+  }, [openPopoverKey])
+
+  const trimmedQuery = query.trim()
 
   const grouped = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -129,12 +146,22 @@ export default function Toolbox({
     || filteredSharedScripts.length > 0
     || filteredBlueprints.length > 0
   const libraryCount = filteredSharedScripts.length + filteredBlueprints.length
-  const libraryCollapsed = !query && !!collapsed[SOLUTION_LIBRARY_SECTION_KEY]
+  const libraryCollapsed = !trimmedQuery && !!collapsed[SOLUTION_LIBRARY_SECTION_KEY]
   const showExtensionsSection = onScanExtensions !== undefined || extensions !== undefined
-  const extCollapsed = !query && !!collapsed[EXTENSIONS_SECTION_KEY]
+  const extCollapsed = !trimmedQuery && !!collapsed[EXTENSIONS_SECTION_KEY]
   const hasAnyMatches = grouped.length > 0 || filteredExtensions.length > 0 || libraryCount > 0
 
-  return <aside className="ssis-toolbox" aria-label="SSIS Toolbox">
+  return <aside
+    ref={asideRef}
+    className="ssis-toolbox"
+    aria-label="SSIS Toolbox"
+    onKeyDown={event => {
+      if (event.key === 'Escape' && openPopoverKey) {
+        event.stopPropagation()
+        setOpenPopoverKey(null)
+      }
+    }}
+  >
     <div className="ssis-toolbox-header">
       <span className="ssis-toolbox-title">SSIS Toolbox</span>
       <span className="ssis-toolbox-hint">Drag or double-click</span>
@@ -162,9 +189,9 @@ export default function Toolbox({
     </div>
 
     <div className="ssis-toolbox-scroll" role="list" aria-label="Control Flow tasks and containers">
-      {!hasAnyMatches && query && <div className="ssis-toolbox-empty">No matching tasks, library items, or extensions.</div>}
+      {!hasAnyMatches && trimmedQuery && <div className="ssis-toolbox-empty">No matching tasks, library items, or extensions.</div>}
 
-      {showLibrarySection && (!query || libraryCount > 0) && <section className="ssis-toolbox-section ssis-toolbox-library" aria-label="Solution Library">
+      {showLibrarySection && (!trimmedQuery || libraryCount > 0) && <section className="ssis-toolbox-section ssis-toolbox-library" aria-label="Solution Library">
         <div className="ssis-toolbox-cat-row">
           <button
             type="button"
@@ -223,7 +250,7 @@ export default function Toolbox({
                   event.dataTransfer.setData('text/plain', script.name)
                   event.dataTransfer.effectAllowed = 'copy'
                 }}
-                onDoubleClick={() => { if (canInsert) onInsertSharedScript!(script, 'linked') }}
+                onDoubleClick={event => { if (canInsert) onInsertSharedScript!(script, gestures.matches('ssisLibrary.insertCopy', event) ? 'copy' : 'linked') }}
                 onKeyDown={event => {
                   if (canInsert && (event.key === 'Enter' || event.key === ' ')) {
                     event.preventDefault()
@@ -329,7 +356,7 @@ export default function Toolbox({
       </section>}
 
       {grouped.map(group => {
-        const isCollapsed = !query && !!collapsed[group.category]
+        const isCollapsed = !trimmedQuery && !!collapsed[group.category]
         return <section key={group.category} className="ssis-toolbox-section">
           <button
             type="button"
@@ -374,7 +401,7 @@ export default function Toolbox({
         </section>
       })}
 
-      {showExtensionsSection && (!query || filteredExtensions.length > 0) && <section className="ssis-toolbox-section" aria-label="Installed Extensions">
+      {showExtensionsSection && (!trimmedQuery || filteredExtensions.length > 0) && <section className="ssis-toolbox-section" aria-label="Installed Extensions">
         <div className="ssis-toolbox-cat-row">
           <button
             type="button"
@@ -430,7 +457,7 @@ export default function Toolbox({
           </div>}
 
           {extensions?.installed && filteredExtensions.length === 0 && <div className="ssis-toolbox-ext-note">
-            <span>{query ? 'No matching installed extensions.' : 'No additional installed tasks found.'}</span>
+            <span>{trimmedQuery ? 'No matching installed extensions.' : 'No additional installed tasks found.'}</span>
           </div>}
 
           {extensions?.installed && filteredExtensions.map(ext => {
