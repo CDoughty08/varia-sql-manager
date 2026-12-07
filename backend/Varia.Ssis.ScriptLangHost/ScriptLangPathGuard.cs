@@ -194,6 +194,33 @@ public static partial class ScriptLangPathGuard
         return Path.GetFullPath(rawPath);
     }
 
+    /// <summary>
+    /// Validates a candidate reference file path (syntax, ancestor reparse points, and leaf reparse points)
+    /// BEFORE checking existence, so a leaf symlink/reparse point is never followed by <c>File.Exists</c>.
+    /// Returns <see langword="false"/> if the file does not exist; throws <see cref="ScriptLangException"/>
+    /// (<see cref="ScriptLangErrorCodes.ReferenceForbidden"/>) if the path or any ancestor/leaf is unsafe.
+    /// </summary>
+    public static bool TryValidateExistingSafeReferenceFilePath(string rawPath, out string? safeFullPath)
+    {
+        safeFullPath = null;
+        var fullPath = ValidateRawAbsoluteReferencePath(rawPath);
+        EnsureNoReparsePointsInPathSegments(fullPath, checkLeafAsDirectory: false, out _);
+
+        var info = new FileInfo(fullPath);
+        if (IsReparsePointOrLink(info, fullPath, isDirectory: false))
+        {
+            throw new ScriptLangException(ScriptLangErrorCodes.ReferenceForbidden, "Symlink or reparse-point metadata references are forbidden.");
+        }
+
+        if (!info.Exists)
+        {
+            return false;
+        }
+
+        safeFullPath = fullPath;
+        return true;
+    }
+
     private static void EnsureNoReparsePointsOnFileAndAncestors(string fullPath, string displayFileName)
     {
         // Walk ancestors top-down BEFORE touching the leaf file so an ancestor junction/symlink
@@ -297,8 +324,12 @@ public static partial class ScriptLangPathGuard
         }
         catch (IOException)
         {
-            // An unreadable/broken reparse point may throw IOException on GetAttributes; fail closed if it exists as a link.
-            return info.LinkTarget is not null;
+            // Fail closed on any I/O error while inspecting attributes (e.g., broken/unreadable reparse point).
+            throw new ScriptLangException(
+                ScriptLangErrorCodes.ReferenceForbidden,
+                isDirectory
+                    ? "Unable to verify ancestor directory safety for metadata reference."
+                    : "Unable to verify file safety for metadata reference.");
         }
     }
 

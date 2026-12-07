@@ -153,15 +153,38 @@ public sealed class ScriptTransformOperator : IPipelineOperator
 
     private static List<OutputTargetInfo> BuildOutputTargets(PipelineOperatorContext context)
     {
-        var list = new List<OutputTargetInfo>();
-        var idx = 0;
+        var nonErrorOutputs = new List<(ConnectedOutput Output, int? ExplicitId)>();
+        var usedIds = new HashSet<int>();
         foreach (var co in context.Outputs)
         {
             if (co.Output.IsErrorOut) continue;
             var parsed = TryParseOutputNumericId(co.Output);
-            var numericId = parsed ?? (idx + 1);
+            if (parsed.HasValue)
+            {
+                usedIds.Add(parsed.Value);
+            }
+            nonErrorOutputs.Add((co, parsed));
+        }
+
+        var list = new List<OutputTargetInfo>(nonErrorOutputs.Count);
+        var nextFallbackId = 1;
+        foreach (var (co, explicitId) in nonErrorOutputs)
+        {
+            int numericId;
+            if (explicitId.HasValue)
+            {
+                numericId = explicitId.Value;
+            }
+            else
+            {
+                while (usedIds.Contains(nextFallbackId))
+                {
+                    nextFallbackId++;
+                }
+                numericId = nextFallbackId++;
+                usedIds.Add(numericId);
+            }
             list.Add(new OutputTargetInfo(numericId, co.Channel, co.Channel.Schema));
-            idx++;
         }
         return list;
     }

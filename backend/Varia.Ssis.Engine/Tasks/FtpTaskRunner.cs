@@ -412,56 +412,58 @@ public sealed class FtpTaskRunner : ISsisTaskRunner
             }
         }
 
-        if (string.IsNullOrWhiteSpace(server) && !string.IsNullOrWhiteSpace(conn.ConnectionString))
+        if (!string.IsNullOrWhiteSpace(conn.ConnectionString))
         {
             var trimmed = conn.ConnectionString.Trim();
-            if (trimmed.StartsWith("ftps://", StringComparison.OrdinalIgnoreCase)
-                || trimmed.StartsWith("ftp://", StringComparison.OrdinalIgnoreCase))
+            var kvPairs = SsisOleDbToSqlClientTranslator.ParseKeyValuePairs(trimmed);
+            if (kvPairs.Count > 0)
             {
-                if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
+                foreach (var (k, rawVal) in kvPairs)
                 {
-                    server = uri.IdnHost.Trim('[', ']');
-                    if (!uri.IsDefaultPort) port = uri.Port;
-                    else if (uri.Scheme.Equals("ftps", StringComparison.OrdinalIgnoreCase)) port = 990;
-                    if (uri.Scheme.Equals("ftps", StringComparison.OrdinalIgnoreCase)) useFtps = true;
-                }
-            }
-            else if (trimmed.StartsWith('['))
-            {
-                var closeBracket = trimmed.IndexOf(']');
-                if (closeBracket > 1)
-                {
-                    server = trimmed[1..closeBracket];
-                    if (closeBracket + 2 < trimmed.Length && trimmed[closeBracket + 1] == ':'
-                        && int.TryParse(trimmed[(closeBracket + 2)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var bracketPort))
+                    var v = SsisOleDbToSqlClientTranslator.UnquoteValue(rawVal.Trim());
+                    if (k.Equals("ServerName", StringComparison.OrdinalIgnoreCase)
+                        || k.Equals("Server", StringComparison.OrdinalIgnoreCase)
+                        || k.Equals("Data Source", StringComparison.OrdinalIgnoreCase))
                     {
-                        port = bracketPort;
+                        if (!string.IsNullOrWhiteSpace(v))
+                        {
+                            ApplyBareFtpEndpoint(v, ref server, ref port, ref useFtps);
+                        }
+                    }
+                    else if ((k.Equals("ServerPort", StringComparison.OrdinalIgnoreCase) || k.Equals("Port", StringComparison.OrdinalIgnoreCase))
+                        && int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out var kvPort))
+                    {
+                        port = kvPort;
+                    }
+                    else if (k.Equals("ServerUserName", StringComparison.OrdinalIgnoreCase)
+                        || k.Equals("UserName", StringComparison.OrdinalIgnoreCase)
+                        || k.Equals("User ID", StringComparison.OrdinalIgnoreCase)
+                        || k.Equals("Uid", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!string.IsNullOrWhiteSpace(v)) userName = v;
+                    }
+                    else if (k.Equals("ServerPassword", StringComparison.OrdinalIgnoreCase)
+                        || k.Equals("Password", StringComparison.OrdinalIgnoreCase)
+                        || k.Equals("Pwd", StringComparison.OrdinalIgnoreCase))
+                    {
+                        password = v;
+                    }
+                    else if (k.Equals("UseFtps", StringComparison.OrdinalIgnoreCase)
+                        || k.Equals("UseSsl", StringComparison.OrdinalIgnoreCase)
+                        || k.Equals("EnableSsl", StringComparison.OrdinalIgnoreCase))
+                    {
+                        useFtps = TaskXmlHelper.ParseBool(v);
+                    }
+                    else if (k.Equals("Timeout", StringComparison.OrdinalIgnoreCase)
+                        && int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out var kvTimeout))
+                    {
+                        timeoutSeconds = Math.Clamp(kvTimeout, 1, 300);
                     }
                 }
-                else
-                {
-                    server = trimmed;
-                }
-            }
-            else if (IPAddress.TryParse(trimmed, out _))
-            {
-                // Bare IPv4 or IPv6 literal (e.g. "::1" or "127.0.0.1"): preserve verbatim without splitting on ':'.
-                server = trimmed;
             }
             else
             {
-                var firstColon = trimmed.IndexOf(':');
-                var lastColon = trimmed.LastIndexOf(':');
-                if (firstColon > 0 && firstColon == lastColon
-                    && int.TryParse(trimmed[(lastColon + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedPort))
-                {
-                    server = trimmed[..lastColon];
-                    port = parsedPort;
-                }
-                else
-                {
-                    server = trimmed;
-                }
+                ApplyBareFtpEndpoint(trimmed, ref server, ref port, ref useFtps);
             }
         }
 
@@ -474,6 +476,59 @@ public sealed class FtpTaskRunner : ISsisTaskRunner
         }
 
         return new FtpConnectionSettings(server.Trim(), port, userName, password, useFtps, implicitFtps, timeoutSeconds);
+    }
+
+    private static void ApplyBareFtpEndpoint(string endpoint, ref string server, ref int port, ref bool useFtps)
+    {
+        var trimmed = endpoint.Trim();
+        if (trimmed.StartsWith("ftps://", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("ftp://", StringComparison.OrdinalIgnoreCase))
+        {
+            if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
+            {
+                server = uri.IdnHost.Trim('[', ']');
+                if (!uri.IsDefaultPort) port = uri.Port;
+                else if (uri.Scheme.Equals("ftps", StringComparison.OrdinalIgnoreCase)) port = 990;
+                if (uri.Scheme.Equals("ftps", StringComparison.OrdinalIgnoreCase)) useFtps = true;
+            }
+        }
+        else if (trimmed.StartsWith('['))
+        {
+            var closeBracket = trimmed.IndexOf(']');
+            if (closeBracket > 1)
+            {
+                server = trimmed[1..closeBracket];
+                if (closeBracket + 2 < trimmed.Length && trimmed[closeBracket + 1] == ':'
+                    && int.TryParse(trimmed[(closeBracket + 2)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var bracketPort))
+                {
+                    port = bracketPort;
+                }
+            }
+            else
+            {
+                server = trimmed;
+            }
+        }
+        else if (IPAddress.TryParse(trimmed, out _))
+        {
+            // Bare IPv4 or IPv6 literal (e.g. "::1" or "127.0.0.1"): preserve verbatim without splitting on ':'.
+            server = trimmed;
+        }
+        else
+        {
+            var firstColon = trimmed.IndexOf(':');
+            var lastColon = trimmed.LastIndexOf(':');
+            if (firstColon > 0 && firstColon == lastColon
+                && int.TryParse(trimmed[(lastColon + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedPort))
+            {
+                server = trimmed[..lastColon];
+                port = parsedPort;
+            }
+            else
+            {
+                server = trimmed;
+            }
+        }
     }
 
     private sealed class NativeFtpSession : IAsyncDisposable

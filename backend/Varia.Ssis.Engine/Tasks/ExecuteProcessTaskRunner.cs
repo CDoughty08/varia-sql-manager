@@ -208,9 +208,17 @@ public sealed class ExecuteProcessTaskRunner : ISsisTaskRunner
             return context.RuntimeState.ResolveSafeEnginePath(trimmed, label, allowRoot: false);
         }
 
+        var hasExplicitAllowedRoots = context.RuntimeState.Options.AllowedFileRoots is { Count: > 0 };
         var hasAllowedRoots = !string.IsNullOrWhiteSpace(context.RuntimeState.Options.BaseDirectory)
-            || (context.RuntimeState.Options.AllowedFileRoots is { Count: > 0 });
+            || hasExplicitAllowedRoots;
         if (Path.IsPathRooted(trimmed) && hasAllowedRoots)
+        {
+            return context.RuntimeState.ResolveSafeEnginePath(trimmed, label, allowRoot: false);
+        }
+
+        // C-14: When explicit AllowedFileRoots are configured, fail closed on bare PATH executable names
+        // (e.g. "cmd.exe", "powershell.exe") unless the executable resolves inside AllowedFileRoots.
+        if (!Path.IsPathRooted(trimmed) && hasExplicitAllowedRoots)
         {
             return context.RuntimeState.ResolveSafeEnginePath(trimmed, label, allowRoot: false);
         }

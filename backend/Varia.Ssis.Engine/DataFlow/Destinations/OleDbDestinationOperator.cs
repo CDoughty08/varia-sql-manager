@@ -616,6 +616,7 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
                 {
                     try { tx = await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false); }
                     catch (NotSupportedException) { tx = null; }
+                    catch (InvalidOperationException) { tx = null; }
                 }
 
                 long batchInserted = 0;

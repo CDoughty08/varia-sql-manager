@@ -783,6 +783,16 @@ public static class ManagedDtsFacadeHost
                     def,
                     expr => context.RuntimeState.EvaluateStringExpression(expr, context.Scope));
                 connStr = resolved.ConnectionString;
+                if (resolved.TranslationWarnings is { Count: > 0 })
+                {
+                    foreach (var warning in resolved.TranslationWarnings)
+                    {
+                        context.RuntimeState.Telemetry.EmitLog(
+                            "warning",
+                            context.Executable.ObjectName,
+                            $"Connection '{resolved.Name}': {warning}");
+                    }
+                }
             }
             catch (SsisEngineException)
             {

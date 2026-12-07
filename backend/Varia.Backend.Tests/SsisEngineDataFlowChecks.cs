@@ -4244,12 +4244,194 @@ internal static class SsisEngineDataFlowChecks
                 }
                 check(threwBoom && File.Exists(postExecMarker),
                     $"M-41: ScriptTransformOperator calls PostExecute in finally even when ProcessInputRow throws (threw={threwBoom}, postExec={File.Exists(postExecMarker)})");
+
+                // 11. M-41 (Round 2): ScriptTransformOperator non-numeric Output 0 + explicit Id="1" Output 1 avoids fallback ID collision,
+                // and ScriptSourceOperator / ScriptDestinationOperator call PostExecute in finally when throwing.
+                var noCollisionIn = new PipelineChannel("nc_in", "nc_in", "s", "st_nc", inSchema, tel, unbounded: true);
+                var ncBatch = new PipelineBatch(inSchema, 1);
+                var ncr = ncBatch.AllocateRow(); ncBatch.Columns[0].SetInt32(ncr, 99); ncBatch.CommitRowEstimatedBytes(ncr);
+                ncBatch.EndOfRowset = true;
+                await noCollisionIn.WriteBatchAsync(ncBatch, CancellationToken.None);
+                noCollisionIn.Complete();
+                var ncOut0 = new PipelineChannel("nc_o0", "nc_o0", "st_nc", "d0", inSchema, tel, unbounded: true);
+                var ncOut1 = new PipelineChannel("nc_o1", "nc_o1", "st_nc", "d1", inSchema, tel, unbounded: true);
+                var ncComp = new DtsxPipelineComponent
+                {
+                    Id = "ST_NC", Name = "ST_NC", ComponentClassId = "Microsoft.ScriptComponent",
+                    Inputs = { new DtsxComponentInput { Id = "In", Name = "In" } },
+                    Outputs =
+                    {
+                        new DtsxComponentOutput { Id = "PrimaryNamed", Name = "Primary", SynchronousInputId = "0" },
+                        new DtsxComponentOutput { Id = "1", Name = "ExplicitOne", SynchronousInputId = "0" },
+                    },
+                };
+                await new ScriptTransformOperator().ExecuteAsync(new PipelineOperatorContext
+                {
+                    Component = ncComp, TaskContext = taskCtx, Pipeline = new DtsxDataFlowPipeline(), SpillStore = spill,
+                    DefaultBufferMaxRows = 100, DefaultBufferSize = 1024 * 1024, SpillMemoryBudgetBytes = 1024 * 1024,
+                    Inputs = [new ConnectedInput(ncComp.Inputs[0], noCollisionIn)],
+                    Outputs = [new ConnectedOutput(ncComp.Outputs[0], ncOut0), new ConnectedOutput(ncComp.Outputs[1], ncOut1)],
+                    OutputSchemasByKey = new Dictionary<string, PipelineSchema>(),
+                }, CancellationToken.None);
+                ncOut0.Complete();
+                ncOut1.Complete();
+                long nc0 = 0, nc1 = 0;
+                await foreach (var b in ncOut0.Reader.ReadAllAsync()) nc0 += b.RowCount;
+                await foreach (var b in ncOut1.Reader.ReadAllAsync()) nc1 += b.RowCount;
+                check(nc0 == 0 && nc1 == 1,
+                    $"M-41: ScriptTransformOperator BuildOutputTargets avoids fallback ID 1 colliding with explicit Id='1' (out0={nc0}, out1={nc1})");
+
+                var srcMarker = Path.Combine(scriptTempDir, "src_postexec.txt");
+                var dstMarker = Path.Combine(scriptTempDir, "dst_postexec.txt");
+                var srcFailDll = Path.Combine(scriptTempDir, "SrcFailPost.dll");
+                var dstFailDll = Path.Combine(scriptTempDir, "DstFailPost.dll");
+                CompileTierBDll(srcFailDll, "SrcFailPost", $$"""
+                    using System;
+                    using System.IO;
+                    using Varia.Ssis.ScriptSdk;
+                    public sealed class FaultSrc : VariaSourceComponent<SsisRow>
+                    {
+                        public override void CreateNewOutputRows(VariaOutputBuffer<SsisRow> outputBuffer, SsisComponentContext context) => throw new InvalidOperationException("src-boom");
+                        public override void PostExecute(SsisComponentContext context) => File.WriteAllText({{System.Text.Json.JsonSerializer.Serialize(srcMarker)}}, "ok");
+                    }
+                    """);
+                CompileTierBDll(dstFailDll, "DstFailPost", $$"""
+                    using System;
+                    using System.IO;
+                    using Varia.Ssis.ScriptSdk;
+                    public sealed class FaultDst : VariaDestinationComponent<SsisRow>
+                    {
+                        public override void ProcessInputRow(SsisRow row, SsisComponentContext context) => throw new InvalidOperationException("dst-boom");
+                        public override void PostExecute(SsisComponentContext context) => File.WriteAllText({{System.Text.Json.JsonSerializer.Serialize(dstMarker)}}, "ok");
+                    }
+                    """);
+                await using var srcFailState = new SsisExecutionRuntimeState(pkg, new SsisExecutionOptions { WorkspaceTrusted = true, TierBScriptComponentAssemblyResolver = _ => srcFailDll }, tel, new SsisEngineConnectionManager([]), "{SRC-FAIL}");
+                var srcFailCtx = new SsisTaskExecutionContext(new DtsxExecutable { ObjectName = "DF", CreationName = "Microsoft.Pipeline" }, "DF", srcFailState.RootScope, new Dictionary<string, SsisValue>(), srcFailState, 0, (_, _) => Task.CompletedTask, (_, _) => Task.CompletedTask);
+                var srcOutCh = new PipelineChannel("sf_o", "sf_o", "sf", "d", inSchema, tel, unbounded: true);
+                var srcComp = new DtsxPipelineComponent { Id = "SF", Name = "SF", ComponentClassId = "Microsoft.ScriptComponent", Outputs = { new DtsxComponentOutput { Id = "O", Name = "O" } } };
+                var srcThrew = false;
+                try
+                {
+                    await new ScriptSourceOperator().ExecuteAsync(new PipelineOperatorContext
+                    {
+                        Component = srcComp, TaskContext = srcFailCtx, Pipeline = new DtsxDataFlowPipeline(), SpillStore = spill,
+                        DefaultBufferMaxRows = 100, DefaultBufferSize = 1024 * 1024, SpillMemoryBudgetBytes = 1024 * 1024,
+                        Inputs = [], Outputs = [new ConnectedOutput(srcComp.Outputs[0], srcOutCh)],
+                        OutputSchemasByKey = new Dictionary<string, PipelineSchema>(),
+                    }, CancellationToken.None);
+                }
+                catch (Exception ex) when (ex.Message.Contains("src-boom", StringComparison.Ordinal) || (ex.InnerException?.Message.Contains("src-boom", StringComparison.Ordinal) ?? false))
+                {
+                    srcThrew = true;
+                }
+
+                await using var dstFailState = new SsisExecutionRuntimeState(pkg, new SsisExecutionOptions { WorkspaceTrusted = true, TierBScriptComponentAssemblyResolver = _ => dstFailDll }, tel, new SsisEngineConnectionManager([]), "{DST-FAIL}");
+                var dstFailCtx = new SsisTaskExecutionContext(new DtsxExecutable { ObjectName = "DF", CreationName = "Microsoft.Pipeline" }, "DF", dstFailState.RootScope, new Dictionary<string, SsisValue>(), dstFailState, 0, (_, _) => Task.CompletedTask, (_, _) => Task.CompletedTask);
+                var dstInCh = new PipelineChannel("df_i", "df_i", "s", "df", inSchema, tel, unbounded: true);
+                var dfb = new PipelineBatch(inSchema, 1); var dfr = dfb.AllocateRow(); dfb.Columns[0].SetInt32(dfr, 1); dfb.CommitRowEstimatedBytes(dfr); dfb.EndOfRowset = true;
+                await dstInCh.WriteBatchAsync(dfb, CancellationToken.None); dstInCh.Complete();
+                var dstComp = new DtsxPipelineComponent { Id = "DF", Name = "DF", ComponentClassId = "Microsoft.ScriptComponent", Inputs = { new DtsxComponentInput { Id = "I", Name = "I" } } };
+                var dstThrew = false;
+                try
+                {
+                    await new ScriptDestinationOperator().ExecuteAsync(new PipelineOperatorContext
+                    {
+                        Component = dstComp, TaskContext = dstFailCtx, Pipeline = new DtsxDataFlowPipeline(), SpillStore = spill,
+                        DefaultBufferMaxRows = 100, DefaultBufferSize = 1024 * 1024, SpillMemoryBudgetBytes = 1024 * 1024,
+                        Inputs = [new ConnectedInput(dstComp.Inputs[0], dstInCh)], Outputs = [],
+                        OutputSchemasByKey = new Dictionary<string, PipelineSchema>(),
+                    }, CancellationToken.None);
+                }
+                catch (Exception ex) when (ex.Message.Contains("dst-boom", StringComparison.Ordinal) || (ex.InnerException?.Message.Contains("dst-boom", StringComparison.Ordinal) ?? false))
+                {
+                    dstThrew = true;
+                }
+                check(srcThrew && File.Exists(srcMarker) && dstThrew && File.Exists(dstMarker),
+                    $"M-41: ScriptSourceOperator and ScriptDestinationOperator invoke PostExecute on exception (src={srcThrew}/{File.Exists(srcMarker)}, dst={dstThrew}/{File.Exists(dstMarker)})");
             }
             finally
             {
                 try { Directory.Delete(scriptTempDir, true); } catch { }
             }
         }
+
+        // 12. M-10 (Round 2): OleDbDestination non-FastLoad falls back cleanly when BeginTransactionAsync throws InvalidOperationException.
+        {
+            var invTxConnDef = new ConnectionManagerDocument
+            {
+                ObjectName = "InvTxDb",
+                DtsId = "{A6000000-0000-0000-0000-000000000070}",
+                CreationName = "OLEDB",
+                ConnectionString = "Provider=MSOLEDBSQL;Data Source=.;Initial Catalog=Test;",
+            };
+            var executedSql = new List<string>();
+            var pkg = new DtsxPackage { ObjectName = "InvTxPkg", DtsId = "{A6000000-0000-0000-0000-000000000071}", ConnectionManagers = { invTxConnDef } };
+            var tel = new SsisExecutionTelemetryCollector();
+            var opts = new SsisExecutionOptions
+            {
+                DbConnectionFactoryOverride = (_, _) => Task.FromResult<DbConnection>(new InvalidOpTxFakeDbConnection(sql => executedSql.Add(sql))),
+            };
+            await using var state = new SsisExecutionRuntimeState(pkg, opts, tel, new SsisEngineConnectionManager([invTxConnDef]), "{INV-TX}");
+            var taskCtx = new SsisTaskExecutionContext(new DtsxExecutable { ObjectName = "DF", CreationName = "Microsoft.Pipeline" }, "DF", state.RootScope, new Dictionary<string, SsisValue>(), state, 0, (_, _) => Task.CompletedTask, (_, _) => Task.CompletedTask);
+            var schema = new PipelineSchema([new PipelineColumnDef(0, "Id", "1", 1, SsisDataType.I4)]);
+            var inCh = new PipelineChannel("it_i", "it_i", "s", "d", schema, tel, unbounded: true);
+            var b = new PipelineBatch(schema, 2);
+            var r0 = b.AllocateRow(); b.Columns[0].SetInt32(r0, 1); b.CommitRowEstimatedBytes(r0);
+            var r1 = b.AllocateRow(); b.Columns[0].SetInt32(r1, 2); b.CommitRowEstimatedBytes(r1);
+            b.EndOfRowset = true;
+            await inCh.WriteBatchAsync(b, CancellationToken.None);
+            inCh.Complete();
+            var destComp = new DtsxPipelineComponent
+            {
+                Id = "D", Name = "D", ComponentClassId = "Microsoft.OLEDBDestination",
+                Properties = { new DtsxComponentProperty { Name = "AccessMode", Value = "0" }, new DtsxComponentProperty { Name = "OpenRowset", Value = "[dbo].[T]" } },
+                Connections = { new DtsxComponentConnection { Name = "OleDbConnection", ConnectionManagerId = invTxConnDef.DtsId } },
+                Inputs = { new DtsxComponentInput { Id = "In", Name = "In", InputColumns = { new DtsxPipelineColumn { LineageId = "1", Name = "Id", CachedName = "Id" } } } },
+            };
+            using var spill = new EncryptedSpillStore();
+            var written = await new OleDbDestinationOperator().ExecuteAsync(new PipelineOperatorContext
+            {
+                Component = destComp, TaskContext = taskCtx, Pipeline = new DtsxDataFlowPipeline(), SpillStore = spill,
+                DefaultBufferMaxRows = 100, DefaultBufferSize = 1024 * 1024, SpillMemoryBudgetBytes = 1024 * 1024,
+                Inputs = [new ConnectedInput(destComp.Inputs[0], inCh)], Outputs = [],
+                OutputSchemasByKey = new Dictionary<string, PipelineSchema>(),
+            }, CancellationToken.None);
+            check(written == 2 && executedSql.Count == 1,
+                $"M-10: OleDbDestination non-FastLoad falls back cleanly when BeginTransactionAsync throws InvalidOperationException (written={written}, cmds={executedSql.Count})");
+        }
+    }
+
+    private sealed class InvalidOpTxFakeDbConnection(Action<string> onSql) : DbConnection
+    {
+        private ConnectionState _state = ConnectionState.Open;
+        [AllowNull] public override string ConnectionString { get; set; } = string.Empty;
+        public override string Database => "Test";
+        public override string DataSource => "Test";
+        public override string ServerVersion => "16.0";
+        public override ConnectionState State => _state;
+        public override void ChangeDatabase(string databaseName) { }
+        public override void Close() => _state = ConnectionState.Closed;
+        public override void Open() => _state = ConnectionState.Open;
+        protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) => throw new InvalidOperationException("Parallel transactions are not supported.");
+        protected override DbCommand CreateDbCommand() => new SqlCapturingFakeDbCommand(this, onSql);
+    }
+
+    private sealed class SqlCapturingFakeDbCommand(DbConnection conn, Action<string> onSql) : DbCommand
+    {
+        [AllowNull] public override string CommandText { get; set; } = string.Empty;
+        public override int CommandTimeout { get; set; } = 30;
+        public override CommandType CommandType { get; set; } = CommandType.Text;
+        public override bool DesignTimeVisible { get; set; }
+        public override UpdateRowSource UpdatedRowSource { get; set; }
+        protected override DbConnection? DbConnection { get; set; } = conn;
+        protected override DbParameterCollection DbParameterCollection { get; } = new DataFlowFakeParamCollection();
+        protected override DbTransaction? DbTransaction { get; set; }
+        public override void Cancel() { }
+        public override int ExecuteNonQuery() { onSql(CommandText); return 1; }
+        public override object? ExecuteScalar() { onSql(CommandText); return null; }
+        public override void Prepare() { }
+        protected override DbParameter CreateDbParameter() => new DataFlowFakeParam();
+        protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior) => new DataFlowFakeReader([], []);
     }
 
     private sealed class TimeoutInspectingDbConnection(Action<int> onTimeout, string[] cols, List<object?[]> rows) : DbConnection

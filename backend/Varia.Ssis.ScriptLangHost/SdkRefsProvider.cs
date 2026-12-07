@@ -113,15 +113,34 @@ public sealed partial class SdkRefsProvider : IScriptReferenceProvider
             }
 
             // 1. Direct DLL (e.g. dev build output or extracted SDK folder).
+            // Validate leaf/ancestor reparse safety BEFORE touching File.Exists so leaf symlinks are never followed.
             var dllPath = Path.Combine(safeDir, SdkAssemblyFileName);
-            if (File.Exists(dllPath))
+            string? safeDllPath;
+            try
             {
-                var safeDllPath = ScriptLangPathGuard.ValidateSafeReferenceFilePath(dllPath);
+                if (!ScriptLangPathGuard.TryValidateExistingSafeReferenceFilePath(dllPath, out safeDllPath))
+                {
+                    safeDllPath = null;
+                }
+            }
+            catch (ScriptLangException) when (!isExplicit)
+            {
+                continue;
+            }
+            if (safeDllPath is not null)
+            {
                 var xmlPath = Path.Combine(safeDir, SdkXmlDocFileName);
                 string? safeXmlPath = null;
-                if (File.Exists(xmlPath))
+                try
                 {
-                    safeXmlPath = ScriptLangPathGuard.ValidateSafeReferenceFilePath(xmlPath);
+                    if (!ScriptLangPathGuard.TryValidateExistingSafeReferenceFilePath(xmlPath, out safeXmlPath))
+                    {
+                        safeXmlPath = null;
+                    }
+                }
+                catch (ScriptLangException) when (!isExplicit)
+                {
+                    safeXmlPath = null;
                 }
 
                 var dllStamp = GetFileStamp(safeDllPath);
@@ -137,16 +156,30 @@ public sealed partial class SdkRefsProvider : IScriptReferenceProvider
 
                 var loaded = LoadFromLooseDll(safeDllPath, safeXmlPath);
                 var afterDllStamp = GetFileStamp(safeDllPath);
-                FileStamp? afterXmlStamp = safeXmlPath is not null && File.Exists(safeXmlPath) ? GetFileStamp(safeXmlPath) : null;
+                FileStamp? afterXmlStamp = safeXmlPath is not null
+                    && ScriptLangPathGuard.TryValidateExistingSafeReferenceFilePath(safeXmlPath, out _)
+                    ? GetFileStamp(safeXmlPath)
+                    : null;
                 StoreCachedEntry(cacheKey, new CachedSdkEntry(safeDllPath, afterDllStamp, safeXmlPath, afterXmlStamp, loaded));
                 return loaded;
             }
 
             // 2. Bundled offline .nupkg (e.g. resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg).
             var nupkgPath = Path.Combine(safeDir, SdkNupkgFileName);
-            if (File.Exists(nupkgPath))
+            string? safeNupkgPath;
+            try
             {
-                var safeNupkgPath = ScriptLangPathGuard.ValidateSafeReferenceFilePath(nupkgPath);
+                if (!ScriptLangPathGuard.TryValidateExistingSafeReferenceFilePath(nupkgPath, out safeNupkgPath))
+                {
+                    safeNupkgPath = null;
+                }
+            }
+            catch (ScriptLangException) when (!isExplicit)
+            {
+                continue;
+            }
+            if (safeNupkgPath is not null)
+            {
                 var nupkgStamp = GetFileStamp(safeNupkgPath);
                 var cacheKey = $"nupkg:{safeNupkgPath}:{preferredTfm}";
                 if (cache.TryGetValue(cacheKey, out var cached) && cached.PrimaryStamp == nupkgStamp)
@@ -183,6 +216,11 @@ public sealed partial class SdkRefsProvider : IScriptReferenceProvider
         {
             try
             {
+                if (!ScriptLangPathGuard.TryValidateExistingSafeReferenceFilePath(entry.PrimaryPath, out _))
+                {
+                    cache.TryRemove(new KeyValuePair<string, CachedSdkEntry>(key, entry));
+                    continue;
+                }
                 var primary = new FileInfo(entry.PrimaryPath);
                 if (!primary.Exists
                     || primary.Length != entry.PrimaryStamp.Length
@@ -194,6 +232,11 @@ public sealed partial class SdkRefsProvider : IScriptReferenceProvider
 
                 if (entry.SecondaryPath is not null)
                 {
+                    if (!ScriptLangPathGuard.TryValidateExistingSafeReferenceFilePath(entry.SecondaryPath, out _))
+                    {
+                        cache.TryRemove(new KeyValuePair<string, CachedSdkEntry>(key, entry));
+                        continue;
+                    }
                     var secondary = new FileInfo(entry.SecondaryPath);
                     if (!secondary.Exists
                         || entry.SecondaryStamp is null
@@ -203,6 +246,10 @@ public sealed partial class SdkRefsProvider : IScriptReferenceProvider
                         cache.TryRemove(new KeyValuePair<string, CachedSdkEntry>(key, entry));
                     }
                 }
+            }
+            catch (ScriptLangException)
+            {
+                cache.TryRemove(new KeyValuePair<string, CachedSdkEntry>(key, entry));
             }
             catch (IOException)
             {

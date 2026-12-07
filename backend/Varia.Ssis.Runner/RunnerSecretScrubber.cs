@@ -62,7 +62,7 @@ public static partial class RunnerSecretScrubber
     ];
 
     [GeneratedRegex(
-        @"(?i)\b(password|passwd|passphrase|pwd|user\s*password|proxy\s*password|server\s*password|smtp\s*password|ftp\s*password|access\s*token|auth\s*token|api[_\s]*key|sharedaccesskey|sharedaccesssignature|sas(?:token)?|accountkey|private[_\s]*key|client\s*secret|user\s*secret)\s*=\s*(?:""(?:[^""]|"""")*""|'(?:[^']|'')*'|\{(?:[^}]|\}\})*\}|[^;\r\n]*)",
+        @"(?i)\b(password|passwd|passphrase|pwd|user\s*password|proxy\s*password|server\s*password|smtp\s*password|ftp\s*password|access\s*token|auth\s*token|authorization|api[-_\s]*key|sharedaccesskey|sharedaccesssignature|sas(?:token)?|accountkey|private[-_\s]*key|client\s*secret|user\s*secret)\s*=\s*(?:""(?:[^""]|"""")*""|'(?:[^']|'')*'|\{(?:[^}]|\}\})*\}|[^;\r\n]*)",
         RegexOptions.CultureInvariant)]
     private static partial Regex InlineSecretPattern();
 
@@ -208,6 +208,15 @@ public static partial class RunnerSecretScrubber
                 secrets.Add(rawVal);
             }
         }
+        // Also extract embedded URL userinfo passwords (e.g. https://user:secret@host/path).
+        foreach (Match match in UrlUserInfoPattern().Matches(connectionString))
+        {
+            var urlPwd = match.Groups[2].Value;
+            if (urlPwd.Length >= 3 && !secrets.Contains(urlPwd, StringComparer.Ordinal))
+            {
+                secrets.Add(urlPwd);
+            }
+        }
         return secrets;
     }
 
@@ -219,7 +228,11 @@ public static partial class RunnerSecretScrubber
         result = UrlUserInfoPattern().Replace(result, "$1***$3");
         if (secretsToScrub is { Count: > 0 })
         {
-            foreach (var secret in secretsToScrub)
+            // Scrub longest secrets first so shorter substrings cannot partially mask longer secrets and leak their tails.
+            IEnumerable<string> ordered = secretsToScrub.Count > 1
+                ? secretsToScrub.OrderByDescending(static s => s?.Length ?? 0)
+                : secretsToScrub;
+            foreach (var secret in ordered)
             {
                 if (!string.IsNullOrEmpty(secret) && secret.Length >= 3)
                 {

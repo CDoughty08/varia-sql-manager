@@ -177,33 +177,20 @@ public sealed class SsisEngineConnectionManager : IAsyncDisposable
             }
 
             var preKind = ClassifyKind(def.CreationName, effectiveConnString);
-            if (serverUrlOverride is not null)
-            {
-                if (preKind == SsisEngineConnectionKind.Http && !effectiveConnString.Contains('=', StringComparison.Ordinal))
-                {
-                    effectiveConnString = serverUrlOverride;
-                }
-                else
-                {
-                    effectiveConnString = ApplyConnectionPropertyOverrides(
-                        effectiveConnString,
-                        server: null,
-                        catalog: null,
-                        userName: null,
-                        password: null,
-                        serverUrl: serverUrlOverride,
-                        serverPort: null,
-                        smtpServer: null,
-                        preKind);
-                }
-            }
-
-            if (serverOverride is not null
+            var hasNonUrlOverrides = serverOverride is not null
                 || catalogOverride is not null
                 || userNameOverride is not null
                 || passwordOverride is not null
                 || serverPortOverride is not null
-                || smtpServerOverride is not null)
+                || smtpServerOverride is not null;
+
+            if (serverUrlOverride is not null && !hasNonUrlOverrides
+                && preKind == SsisEngineConnectionKind.Http
+                && !effectiveConnString.Contains('=', StringComparison.Ordinal))
+            {
+                effectiveConnString = serverUrlOverride;
+            }
+            else if (serverUrlOverride is not null || hasNonUrlOverrides)
             {
                 effectiveConnString = ApplyConnectionPropertyOverrides(
                     effectiveConnString,
@@ -211,7 +198,7 @@ public sealed class SsisEngineConnectionManager : IAsyncDisposable
                     catalogOverride,
                     userNameOverride,
                     passwordOverride,
-                    serverUrl: null,
+                    serverUrlOverride,
                     serverPortOverride,
                     smtpServerOverride,
                     preKind);
@@ -521,6 +508,39 @@ public sealed class SsisEngineConnectionManager : IAsyncDisposable
         var replacedUrl = false;
         var replacedPort = false;
         var replacedSmtp = false;
+
+        // Preserve bare non-KV connection strings (e.g. "https://api.example/v1", "ftp.example:21", "mail.example")
+        // so applying UserName/Password/ServerPort overrides does not wipe out the target URL or host.
+        var trimmedRaw = connStr.Trim();
+        if (pairs.Count == 0 && trimmedRaw.Length > 0)
+        {
+            if (kind == SsisEngineConnectionKind.Http)
+            {
+                updated.Add($"ServerURL={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(serverUrl ?? trimmedRaw)}");
+                replacedUrl = true;
+            }
+            else if (kind == SsisEngineConnectionKind.Ftp)
+            {
+                if (server is null)
+                {
+                    updated.Add($"ServerName={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(trimmedRaw)}");
+                    replacedServer = true;
+                }
+            }
+            else if (kind == SsisEngineConnectionKind.Smtp)
+            {
+                if (smtpServer is null)
+                {
+                    updated.Add($"SmtpServer={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(trimmedRaw)}");
+                    replacedSmtp = true;
+                }
+            }
+            else if (server is null)
+            {
+                updated.Add($"Data Source={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(trimmedRaw)}");
+                replacedServer = true;
+            }
+        }
 
         foreach (var (k, v) in pairs)
         {

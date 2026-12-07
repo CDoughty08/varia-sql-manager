@@ -2579,6 +2579,245 @@ internal static class SsisEngineControlFlowChecks
             check(dagCacheRes.Succeeded && Convert.ToInt32(dagCacheRes.FinalVariables["User::RanJoin"]) == 1,
                 $"H-41: ExecuteDagAsync caches evaluated incoming edge once source completes (RanJoin={dagCacheRes.FinalVariables["User::RanJoin"]})");
         }
+
+        // 13. M-42 (Round 2): FtpTaskRunner & SendMailTaskRunner honor PropertyExpressions, bare HTTP/FTP/SMTP URLs survive overrides, and ODBC brace-quoted Pwd stays intact.
+        {
+            var ftpDef = new ConnectionManagerDocument
+            {
+                ObjectName = "FtpDyn",
+                DtsId = "{96000000-0000-0000-0000-000000000040}",
+                CreationName = "FTP",
+                ConnectionString = "ftp.old.local:21",
+                RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                    new XElement(SsisNamespaces.Dts + "FtpConnection",
+                        new XAttribute("ServerName", "ftp.xml.old"),
+                        new XAttribute("ServerPort", "21"),
+                        new XAttribute("ServerUserName", "olduser"),
+                        new XAttribute("ServerPassword", "oldpass"))),
+                PropertyExpressions =
+                {
+                    new SsisPropertyExpression("ServerName", "ftp.new.example"),
+                    new SsisPropertyExpression("ServerPort", "2121"),
+                    new SsisPropertyExpression("ServerUserName", "svc_ftp"),
+                    new SsisPropertyExpression("ServerPassword", "FtpPass!42"),
+                },
+            };
+            var smtpDef = new ConnectionManagerDocument
+            {
+                ObjectName = "SmtpDyn",
+                DtsId = "{96000000-0000-0000-0000-000000000041}",
+                CreationName = "SMTP",
+                ConnectionString = "mail.bare.local",
+                PropertyExpressions = { new SsisPropertyExpression("ServerPort", "587") },
+            };
+            var httpDef = new ConnectionManagerDocument
+            {
+                ObjectName = "HttpBareWithCreds",
+                DtsId = "{96000000-0000-0000-0000-000000000042}",
+                CreationName = "HTTP",
+                ConnectionString = "https://api.example.test/v1",
+                PropertyExpressions =
+                {
+                    new SsisPropertyExpression("UserName", "api_user"),
+                    new SsisPropertyExpression("Password", "api_secret"),
+                },
+            };
+            var odbcDef = new ConnectionManagerDocument
+            {
+                ObjectName = "OdbcBrace",
+                DtsId = "{96000000-0000-0000-0000-000000000043}",
+                CreationName = "ODBC",
+                ConnectionString = "Driver={ODBC Driver 18 for SQL Server};Server=old;Pwd={my;semi}}pass};Uid=sa;",
+                PropertyExpressions = { new SsisPropertyExpression("ServerName", "newsql") },
+            };
+            await using var cm2 = new SsisEngineConnectionManager([ftpDef, smtpDef, httpDef, odbcDef]);
+            var rFtp2 = cm2.Resolve("FtpDyn", e => e);
+            var ftpSettings = FtpTaskRunner.ParseFtpSettings(rFtp2);
+            check(ftpSettings.ServerName == "ftp.new.example"
+                && ftpSettings.ServerPort == 2121
+                && ftpSettings.UserName == "svc_ftp"
+                && ftpSettings.Password == "FtpPass!42",
+                $"M-42: FtpTaskRunner.ParseFtpSettings honors PropertyExpressions over RawObjectData (server={ftpSettings.ServerName}, port={ftpSettings.ServerPort}, user={ftpSettings.UserName})");
+
+            var rSmtp2 = cm2.Resolve("SmtpDyn", e => e);
+            var smtpSettings = SendMailTaskRunner.ParseSmtpConnection(rSmtp2);
+            check(smtpSettings.Server == "mail.bare.local" && smtpSettings.Port == 587,
+                $"M-42: SendMailTaskRunner.ParseSmtpConnection preserves bare host and honors ServerPort (server={smtpSettings.Server}, port={smtpSettings.Port})");
+
+            var rHttp2 = cm2.Resolve("HttpBareWithCreds", e => e);
+            check(rHttp2.ConnectionString.Contains("ServerURL=https://api.example.test/v1", StringComparison.Ordinal)
+                && rHttp2.ConnectionString.Contains("ServerUserName=api_user", StringComparison.Ordinal)
+                && rHttp2.ConnectionString.Contains("ServerPassword=api_secret", StringComparison.Ordinal),
+                $"M-42: Bare HTTP URL is preserved when UserName/Password overrides apply (got '{rHttp2.ConnectionString}')");
+
+            var rOdbc2 = cm2.Resolve("OdbcBrace", e => e);
+            check(rOdbc2.ConnectionString.Contains("Pwd={my;semi}}pass}", StringComparison.Ordinal)
+                && rOdbc2.ConnectionString.Contains("Server=newsql", StringComparison.Ordinal),
+                $"M-42: ODBC brace-quoted Pwd with embedded ';' survives ServerName override (got '{rOdbc2.ConnectionString}')");
+        }
+
+        // 14. C-14 (Round 2): ExecuteProcessTaskRunner rejects bare PATH executable name when explicit AllowedFileRoots is configured.
+        {
+            var allowedRoot = Path.Combine(Path.GetTempPath(), "varia-execproc-root-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(allowedRoot);
+            try
+            {
+                var bareExecPkg = new DtsxPackage
+                {
+                    ObjectName = "BareExecWithRootsPkg",
+                    DtsId = "{96000000-0000-0000-0000-000000000044}",
+                    Executables =
+                    {
+                        new DtsxExecutable
+                        {
+                            ObjectName = "BareCmd",
+                            CreationName = "Microsoft.ExecuteProcess",
+                            RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
+                                new XElement("ExecuteProcessData",
+                                    new XAttribute("Executable", OperatingSystem.IsWindows() ? "cmd.exe" : "sh"),
+                                    new XAttribute("Arguments", OperatingSystem.IsWindows() ? "/c echo hi" : "-c echo"))),
+                        },
+                    },
+                };
+                var bareRes = await executor.ExecutePackageAsync(bareExecPkg, new SsisExecutionOptions
+                {
+                    WorkspaceTrusted = true,
+                    AllowedFileRoots = [allowedRoot],
+                });
+                check(!bareRes.Succeeded && bareRes.Events.Any(e => e.Level == "error"),
+                    "C-14: ExecuteProcessTaskRunner fails closed on bare PATH executable name when explicit AllowedFileRoots is set");
+            }
+            finally
+            {
+                try { Directory.Delete(allowedRoot, true); } catch { }
+            }
+        }
+
+        // 15. H-43 (Round 2): SsisExecutionTelemetryCollector caps _secretsToScrub and scrubs longest-first.
+        {
+            var secTel = new SsisExecutionTelemetryCollector();
+            secTel.RegisterSecret("secret");
+            secTel.RegisterSecret("secret_super_long_tail");
+            var ev = secTel.EmitLog("information", "Src", "val=secret_super_long_tail end");
+            check(!ev.Message.Contains("_super_long_tail", StringComparison.Ordinal)
+                && ev.Message.Contains("[REDACTED]", StringComparison.Ordinal),
+                $"H-43: Telemetry scrubs longest secret first without leaking tail (got '{ev.Message}')");
+
+            for (var i = 0; i < SsisExecutionTelemetryCollector.MaxSecretsToScrub + 200; i++)
+            {
+                secTel.RegisterSecret($"cap_val_{i:D5}");
+            }
+            var beyondCap = secTel.EmitLog("information", "Src", $"probe=cap_val_{SsisExecutionTelemetryCollector.MaxSecretsToScrub + 150:D5}");
+            check(beyondCap.Message.Contains($"cap_val_{SsisExecutionTelemetryCollector.MaxSecretsToScrub + 150:D5}", StringComparison.Ordinal),
+                "H-43: Telemetry bounds _secretsToScrub to MaxSecretsToScrub");
+        }
+
+        // 16. M-42 (Round 2): ManagedDtsFacadeHost.BuildDtsConnections acquires open DbConnection, disposes leased connection, and logs OLE DB TranslationWarnings.
+        {
+            var facadeTemp = Path.Combine(Path.GetTempPath(), "varia-facade-conn-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(facadeTemp);
+            try
+            {
+                var pluginDll = Path.Combine(facadeTemp, "ConnLeaseTask.dll");
+                var facadeAsmPath = typeof(Microsoft.SqlServer.Dts.Runtime.Task).Assembly.Location;
+                var tree = CSharpSyntaxTree.ParseText("""
+                    using System;
+                    using System.Data;
+                    using System.Data.Common;
+                    using Microsoft.SqlServer.Dts.Runtime;
+                    namespace Wave6Plugin;
+                    public sealed class ConnLeaseTask : Task
+                    {
+                        public override DTSExecResult Execute(Connections connections, VariableDispenser variableDispenser, IDTSComponentEvents componentEvents, IDTSLogging log, object? transaction)
+                        {
+                            var cm = connections["SqlLease"];
+                            var acquired = cm.AcquireConnection(null);
+                            if (acquired is not DbConnection dbConn || dbConn.State != ConnectionState.Open)
+                            {
+                                return DTSExecResult.Failure;
+                            }
+                            return DTSExecResult.Success;
+                        }
+                    }
+                    """);
+                var refs = new List<MetadataReference>
+                {
+                    MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
+                    MetadataReference.CreateFromFile(typeof(DbConnection).Assembly.Location),
+                    MetadataReference.CreateFromFile(typeof(ConnectionState).Assembly.Location),
+                    MetadataReference.CreateFromFile(facadeAsmPath),
+                };
+                var runtimeDir = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
+                foreach (var name in new[] { "System.Runtime.dll", "netstandard.dll", "System.ComponentModel.Primitives.dll" })
+                {
+                    var p = Path.Combine(runtimeDir, name);
+                    if (File.Exists(p)) refs.Add(MetadataReference.CreateFromFile(p));
+                }
+                var comp = CSharpCompilation.Create("ConnLeaseTask", [tree], refs, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+                var emit = comp.Emit(pluginDll);
+                check(emit.Success, "M-42: Compiled ConnLeaseTask test plugin assembly");
+
+                var closedCount = 0;
+                var disposedCount = 0;
+                var sqlConnDef = new ConnectionManagerDocument
+                {
+                    ObjectName = "SqlLease",
+                    DtsId = "{96000000-0000-0000-0000-000000000045}",
+                    CreationName = "OLEDB",
+                    ConnectionString = "Provider=MSOLEDBSQL;Data Source=.;Initial Catalog=Test;UnknownOleProp=1;",
+                    RetainSameConnection = false,
+                };
+                var pkg = new DtsxPackage
+                {
+                    ObjectName = "FacadeConnPkg",
+                    DtsId = "{96000000-0000-0000-0000-000000000046}",
+                    ConnectionManagers = { sqlConnDef },
+                };
+                var exec = new DtsxExecutable
+                {
+                    ObjectName = "LeaseTask",
+                    DtsId = "{96000000-0000-0000-0000-000000000047}",
+                    CreationName = "Wave6Plugin.ConnLeaseTask",
+                };
+                var tel = new SsisExecutionTelemetryCollector();
+                var opts = new SsisExecutionOptions
+                {
+                    WorkspaceTrusted = true,
+                    DbConnectionFactoryOverride = (_, _) => Task.FromResult<DbConnection>(
+                        new TrackingDisposableFakeDbConnection(() => closedCount++, () => disposedCount++)),
+                };
+                await using var state = new SsisExecutionRuntimeState(pkg, opts, tel, new SsisEngineConnectionManager([sqlConnDef]), "{LEASE-RUN}");
+                var ctx = new SsisTaskExecutionContext(exec, "LeaseTask", state.RootScope, new Dictionary<string, SsisValue>(), state, 0, (_, _) => Task.CompletedTask, (_, _) => Task.CompletedTask);
+                var facadeRes = await Varia.Ssis.Engine.Plugins.ManagedDtsFacadeHost.ExecuteCustomTaskAssemblyAsync(pluginDll, ctx, workspaceTrusted: true);
+                var sawWarn = tel.GetEventsSnapshot().Any(e => e.Level == "warning" && e.Message.Contains("SqlLease", StringComparison.Ordinal));
+                check(facadeRes.Outcome.Succeeded && disposedCount == 1 && sawWarn,
+                    $"M-42: ManagedDtsFacadeHost acquires open DbConnection, disposes leased connection, and logs TranslationWarnings (ok={facadeRes.Outcome.Succeeded}, disposed={disposedCount}, warn={sawWarn})");
+            }
+            finally
+            {
+                try { Directory.Delete(facadeTemp, true); } catch { }
+            }
+        }
+    }
+
+    private sealed class TrackingDisposableFakeDbConnection(Action onClose, Action onDispose) : DbConnection
+    {
+        private ConnectionState _state = ConnectionState.Closed;
+        [AllowNull] public override string ConnectionString { get; set; } = string.Empty;
+        public override string Database => "Test";
+        public override string DataSource => "Test";
+        public override string ServerVersion => "16.0";
+        public override ConnectionState State => _state;
+        public override void ChangeDatabase(string databaseName) { }
+        public override void Close() { _state = ConnectionState.Closed; onClose(); }
+        public override void Open() => _state = ConnectionState.Open;
+        protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) => throw new NotSupportedException();
+        protected override DbCommand CreateDbCommand() => throw new NotSupportedException();
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) onDispose();
+            base.Dispose(disposing);
+        }
     }
 
     private sealed class CapturingTelemetrySink(

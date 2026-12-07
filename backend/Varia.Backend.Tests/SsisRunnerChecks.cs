@@ -56,6 +56,20 @@ static class SsisRunnerChecks
         var braceExtracted = RunnerSecretScrubber.ExtractConnectionSecrets("Driver={SQL};Pwd={p@ss;word}}1};Uid=sa");
         check(braceExtracted.Contains("p@ss;word}1", StringComparer.Ordinal),
             "M-39: RunnerSecretScrubber.ExtractConnectionSecrets unquotes ODBC brace-quoted passwords");
+
+        // Round 2: api-key, authorization=, longest-first scrubbing, and URL userinfo extraction.
+        var hyphenScrubbed = RunnerSecretScrubber.Scrub("api-key=hk-secret-123; authorization=Basic dXNlcjpwYXNz");
+        check(!hyphenScrubbed.Contains("hk-secret-123", StringComparison.Ordinal)
+            && !hyphenScrubbed.Contains("dXNlcjpwYXNz", StringComparison.Ordinal),
+            $"M-39: RunnerSecretScrubber redacts api-key and authorization= (got '{hyphenScrubbed}')");
+
+        var longestFirst = RunnerSecretScrubber.Scrub("token=abc_super_long_tail", ["abc", "abc_super_long_tail"]);
+        check(!longestFirst.Contains("_super_long_tail", StringComparison.Ordinal),
+            $"M-39: RunnerSecretScrubber scrubs longest secrets first to prevent tail leakage (got '{longestFirst}')");
+
+        var urlExtracted = RunnerSecretScrubber.ExtractConnectionSecrets("https://svc:UrlPass99!@api.example.com/v1");
+        check(urlExtracted.Contains("UrlPass99!", StringComparer.Ordinal),
+            "M-39: RunnerSecretScrubber.ExtractConnectionSecrets extracts URL userinfo passwords");
     }
 
     private static async Task RunRpcPipeChecksAsync(Action<bool, string> check)

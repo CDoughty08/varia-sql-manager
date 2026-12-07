@@ -1074,8 +1074,14 @@ public sealed class SsisEngineExecutor
                 $"ForEach File Enumerator on '{exec.ObjectName}': directory '{directory}' does not exist.");
         }
 
-        var searchOpt = recurse ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
-        var files = Directory.GetFiles(directory, fileSpec, searchOpt);
+        // M-39: Skip reparse points during recursion so Directory enumeration never traverses junctions/symlinks (e.g. to UNC shares).
+        var enumOptions = new EnumerationOptions
+        {
+            RecurseSubdirectories = recurse,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            IgnoreInaccessible = false,
+        };
+        var files = Directory.GetFiles(directory, fileSpec, enumOptions);
         Array.Sort(files, StringComparer.OrdinalIgnoreCase);
 
         var rows = new List<object?[]>(files.Length);

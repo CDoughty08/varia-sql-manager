@@ -1348,22 +1348,48 @@ static class SsisScriptProxyProtocolChecks
 
         var r0 = new SsisRow(schema) { [0] = 1 };
         var r1 = new SsisRow(schema) { [0] = 2 };
-        SsisBatchCodec.WriteFrame(duplex.ClientEnd, ProxyMessageKind.BatchInput, SsisBatchCodec.EncodeBatch(schema, [r0, r1], endOfRowset: true));
+        // First BatchInput (endOfRowset: false): 2 input rows -> 10 output rows with batchSize=4 -> 2 intermediate frames (FrameFlagMoreFrames) + 1 terminal frame (flags=0).
+        SsisBatchCodec.WriteFrame(duplex.ClientEnd, ProxyMessageKind.BatchInput, SsisBatchCodec.EncodeBatch(schema, [r0, r1], endOfRowset: false));
 
         var frameCount = 0;
         var totalRows = 0;
-        var sawEnd = false;
-        while (!sawEnd)
+        var sawMoreFlags = 0;
+        while (true)
         {
             var f = SsisBatchCodec.ReadFrame(duplex.ClientEnd);
             if (f is null || f.Value.Kind != ProxyMessageKind.BatchOutput) break;
             frameCount++;
             var decoded = SsisBatchCodec.DecodeBatch(f.Value.Payload);
             totalRows += decoded.Rows.Count;
-            sawEnd = decoded.EndOfRowset;
+            if ((f.Value.Flags & SsisBatchCodec.FrameFlagMoreFrames) != 0)
+            {
+                sawMoreFlags++;
+            }
+            else
+            {
+                break;
+            }
         }
-        check(frameCount == 3 && totalRows == 10 && sawEnd,
-            $"M-41: ProxyWorkerHost async transform streams multiple BatchOutput frames when exceeding BatchSize (frames={frameCount}, rows={totalRows})");
+        check(frameCount == 3 && sawMoreFlags == 2 && totalRows == 10,
+            $"M-41: ProxyWorkerHost marks intermediate async frames with FrameFlagMoreFrames and closes with flags=0 (frames={frameCount}, more={sawMoreFlags}, rows={totalRows})");
+
+        // Second BatchInput (endOfRowset: true) verifies exact synchronization across subsequent batches without desync.
+        SsisBatchCodec.WriteFrame(duplex.ClientEnd, ProxyMessageKind.BatchInput, SsisBatchCodec.EncodeBatch(schema, [r0], endOfRowset: true));
+        var secondFrames = 0;
+        var secondRows = 0;
+        var sawEnd = false;
+        while (true)
+        {
+            var f = SsisBatchCodec.ReadFrame(duplex.ClientEnd);
+            if (f is null || f.Value.Kind != ProxyMessageKind.BatchOutput) break;
+            secondFrames++;
+            var decoded = SsisBatchCodec.DecodeBatch(f.Value.Payload);
+            secondRows += decoded.Rows.Count;
+            sawEnd = decoded.EndOfRowset;
+            if ((f.Value.Flags & SsisBatchCodec.FrameFlagMoreFrames) == 0) break;
+        }
+        check(secondFrames == 2 && secondRows == 5 && sawEnd,
+            $"M-41: Subsequent BatchInput stays in lockstep after multi-frame async output (frames={secondFrames}, rows={secondRows}, eos={sawEnd})");
 
         SsisBatchCodec.WriteFrame(duplex.ClientEnd, ProxyMessageKind.ComponentPostExecute, []);
         check(SsisBatchCodec.ReadFrame(duplex.ClientEnd) is { Kind: ProxyMessageKind.Ack }, "M-41: Async streaming PostExecute Ack");

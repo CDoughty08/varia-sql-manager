@@ -264,6 +264,11 @@ public sealed class DefaultScriptReferenceProvider : IScriptReferenceProvider
         {
             try
             {
+                if (!ScriptLangPathGuard.TryValidateExistingSafeReferenceFilePath(path, out _))
+                {
+                    referenceCache.TryRemove(new KeyValuePair<string, CachedReferenceEntry>(path, entry));
+                    continue;
+                }
                 var info = new FileInfo(path);
                 if (!info.Exists
                     || info.Length != entry.Length
@@ -271,6 +276,10 @@ public sealed class DefaultScriptReferenceProvider : IScriptReferenceProvider
                 {
                     referenceCache.TryRemove(new KeyValuePair<string, CachedReferenceEntry>(path, entry));
                 }
+            }
+            catch (ScriptLangException)
+            {
+                referenceCache.TryRemove(new KeyValuePair<string, CachedReferenceEntry>(path, entry));
             }
             catch (IOException)
             {

@@ -116,17 +116,24 @@ public sealed class EncryptedSpillStore : IDisposable
         }
         else
         {
-            Directory.CreateDirectory(directoryPath);
-            ApplyWindowsOwnerOnlyDirectoryAcl(directoryPath);
+            var security = BuildWindowsOwnerOnlyDirectorySecurity();
+            if (security is not null)
+            {
+                // M-39: Create directory atomically with owner-only DACL (zero TOCTOU window).
+                FileSystemAclExtensions.CreateDirectory(security, directoryPath);
+            }
+            else
+            {
+                Directory.CreateDirectory(directoryPath);
+            }
         }
     }
 
     [SupportedOSPlatform("windows")]
-    internal static void ApplyWindowsOwnerOnlyDirectoryAcl(string directoryPath)
+    private static DirectorySecurity? BuildWindowsOwnerOnlyDirectorySecurity()
     {
         using var identity = WindowsIdentity.GetCurrent();
-        if (identity.User is null) return;
-        var dirInfo = new DirectoryInfo(directoryPath);
+        if (identity.User is null) return null;
         var security = new DirectorySecurity();
         security.SetOwner(identity.User);
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
@@ -136,7 +143,15 @@ public sealed class EncryptedSpillStore : IDisposable
             InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
             PropagationFlags.None,
             AccessControlType.Allow));
-        dirInfo.SetAccessControl(security);
+        return security;
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static void ApplyWindowsOwnerOnlyDirectoryAcl(string directoryPath)
+    {
+        var security = BuildWindowsOwnerOnlyDirectorySecurity();
+        if (security is null) return;
+        new DirectoryInfo(directoryPath).SetAccessControl(security);
     }
 
     [SupportedOSPlatform("windows")]

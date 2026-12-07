@@ -153,6 +153,7 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
 {
     public const int MaxSpans = 2_000;
     public const int MaxNodeStats = 2_000;
+    public const int MaxSecretsToScrub = 512;
     public const int MaxEvents = 5_000;
     public const int MaxNodeStates = 5_000;
     public const int MaxLatestNodeStates = 2_000;
@@ -189,10 +190,7 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
         {
             foreach (var s in secretsToScrub)
             {
-                if (!string.IsNullOrEmpty(s) && s.Length >= 3)
-                {
-                    _secretsToScrub.Add(s);
-                }
+                AddSecretLocked(s);
             }
         }
     }
@@ -208,11 +206,28 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
         if (string.IsNullOrEmpty(secret) || secret.Length < 3) return;
         lock (_gate)
         {
-            if (!_secretsToScrub.Any(existing => string.Equals(existing, secret, StringComparison.Ordinal)))
-            {
-                _secretsToScrub.Add(secret);
-            }
+            AddSecretLocked(secret);
         }
+    }
+
+    private void AddSecretLocked(string? secret)
+    {
+        if (string.IsNullOrEmpty(secret) || secret.Length < 3) return;
+        if (_secretsToScrub.Any(existing => string.Equals(existing, secret, StringComparison.Ordinal)))
+        {
+            return;
+        }
+        if (_secretsToScrub.Count >= MaxSecretsToScrub)
+        {
+            return;
+        }
+        // Keep _secretsToScrub sorted by descending length so longer secrets always scrub before shorter substrings.
+        var insertAt = 0;
+        while (insertAt < _secretsToScrub.Count && _secretsToScrub[insertAt].Length >= secret.Length)
+        {
+            insertAt++;
+        }
+        _secretsToScrub.Insert(insertAt, secret);
     }
 
     public ExecutionEventEntry EmitLog(string level, string source, string message, long? code = null, long? rows = null, string? hostOrigin = null)

@@ -1054,6 +1054,47 @@ static class SsisScriptLangChecks
             // Explicitly assert that the deleted temp path was pruned (may still have 0 if no fallback repo SDK matched, or 1 if repo fallback matched).
             var stillPointsToDeleted = afterDelete.References.Any(r => string.Equals(r.Display, sdkDllPath, StringComparison.OrdinalIgnoreCase));
             check(!stillPointsToDeleted, "SdkRefsProvider never returns deleted SDK DLL from cache");
+
+            // Round 2 M-39: TryValidateExistingSafeReferenceFilePath returns false for missing files and fails closed on ancestor junctions/UNC/ADS before File.Exists.
+            var missingSafe = ScriptLangPathGuard.TryValidateExistingSafeReferenceFilePath(Path.Combine(sdkDir, "DoesNotExist.dll"), out var missingOut);
+            check(!missingSafe && missingOut is null, "M-39: TryValidateExistingSafeReferenceFilePath returns false for non-existent regular path");
+
+            var uncRejected = false;
+            try
+            {
+                _ = ScriptLangPathGuard.TryValidateExistingSafeReferenceFilePath(@"\\server\share\Varia.Ssis.ScriptSdk.dll", out _);
+            }
+            catch (ScriptLangException ex) when (ex.Code == ScriptLangErrorCodes.ReferenceForbidden)
+            {
+                uncRejected = true;
+            }
+            check(uncRejected, "M-39: TryValidateExistingSafeReferenceFilePath rejects UNC path before touching File.Exists");
+
+            // Ancestor junction inside explicit SDK dir must fail closed before File.Exists.
+            var jTarget = Path.Combine(tempRoot, "sdk-j-target");
+            var jLink = Path.Combine(tempRoot, "sdk-j-link");
+            Directory.CreateDirectory(jTarget);
+            await File.WriteAllBytesAsync(Path.Combine(jTarget, SdkRefsProvider.SdkAssemblyFileName), sdkV1Bytes);
+            if (TryCreateDirectoryLink(jLink, jTarget))
+            {
+                try
+                {
+                    var leafViaJunctionBlocked = false;
+                    try
+                    {
+                        _ = ScriptLangPathGuard.TryValidateExistingSafeReferenceFilePath(Path.Combine(jLink, SdkRefsProvider.SdkAssemblyFileName), out _);
+                    }
+                    catch (ScriptLangException ex) when (ex.Code == ScriptLangErrorCodes.ReferenceForbidden)
+                    {
+                        leafViaJunctionBlocked = true;
+                    }
+                    check(leafViaJunctionBlocked, "M-39: TryValidateExistingSafeReferenceFilePath fails closed on ancestor junction before File.Exists");
+                }
+                finally
+                {
+                    try { Directory.Delete(jLink, recursive: false); } catch { }
+                }
+            }
         }
         finally
         {
