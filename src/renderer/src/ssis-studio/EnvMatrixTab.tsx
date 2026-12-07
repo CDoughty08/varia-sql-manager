@@ -817,10 +817,12 @@ export default function EnvMatrixTab({
       let totalOps = 0
       let totalPlaceholders = 0
       for (const plan of plans) {
+        if (!mountedRef.current) return
         const result = await onGenerateSyncScript({
           operations: plan.operations,
           catalogDatabase: plan.catalogDatabase
         })
+        if (!mountedRef.current) return
         if (result.refusals.length > 0 && result.operationCount === 0) {
           setError(`${plan.serverLabel}: ${result.refusals.map(r => r.message).join(' ')}`)
           return
@@ -832,14 +834,17 @@ export default function EnvMatrixTab({
         totalOps += result.operationCount
         totalPlaceholders += result.sensitivePlaceholderCount
       }
+      if (!mountedRef.current) return
       const placeholderNote = totalPlaceholders > 0
         ? ` — ${totalPlaceholders} sensitive TODO placeholder(s) included`
         : ''
       setNotice(`Opened ${openedTitles.join(', ')} in SQL Workbench (${totalOps} operations${placeholderNote}).`)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to generate sync T-SQL script.')
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : 'Failed to generate sync T-SQL script.')
+      }
     } finally {
-      setScripting(false)
+      if (mountedRef.current) setScripting(false)
     }
   }
 
@@ -900,13 +905,17 @@ export default function EnvMatrixTab({
 
     try {
       for (const plan of hydratedPlans) {
-        const runHandle = onBeginLongRun?.(plan.connectionId, plan.serverLabel, msg => setNotice(msg))
+        if (!mountedRef.current) return
+        const runHandle = onBeginLongRun?.(plan.connectionId, plan.serverLabel, msg => {
+          if (mountedRef.current) setNotice(msg)
+        })
         try {
           const res = await onApplySync({
             connectionId: plan.connectionId,
             projectId,
             operations: plan.operations
           })
+          if (!mountedRef.current) return
           nextResults[plan.connectionId] = res
           if (res.appliedCount > 0) {
             appliedTotal += res.appliedCount
@@ -920,12 +929,15 @@ export default function EnvMatrixTab({
           }
         } catch (err) {
           allSucceeded = false
-          setError(`${plan.serverLabel}: ${err instanceof Error ? err.message : 'Failed to apply sync.'}`)
+          if (mountedRef.current) {
+            setError(`${plan.serverLabel}: ${err instanceof Error ? err.message : 'Failed to apply sync.'}`)
+          }
         } finally {
           runHandle?.dispose()
         }
       }
 
+      if (!mountedRef.current) return
       setApplyResultsByConn(nextResults)
       if (succeededKeys.size > 0) {
         for (const k of succeededKeys) draftOverridesRef.current.delete(k)
@@ -950,7 +962,7 @@ export default function EnvMatrixTab({
             .filter(g => appliedConnIds.has(g.connectionId))
             .map(g => g.groupKey)
         )
-        if (refreshGroupKeys.size > 0) {
+        if (refreshGroupKeys.size > 0 && mountedRef.current) {
           await loadColumns(columnSpecs, includePackageParams, {
             onlyGroupKeys: refreshGroupKeys,
             preserveQueued: true
@@ -958,7 +970,7 @@ export default function EnvMatrixTab({
         }
       }
     } finally {
-      setApplying(false)
+      if (mountedRef.current) setApplying(false)
     }
   }
 

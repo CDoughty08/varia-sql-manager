@@ -123,8 +123,18 @@ describe('P1-04 & P1-06: SsisEditorModal Escape guard, target keying, and dirty 
     const nameInputA = host.querySelector<HTMLInputElement>('input[aria-label="Execute SQL Task Name"]')!
     expect(nameInputA.value).toBe('Task A')
 
+    // Changing the unsubmitted "Add property expression" picker must NOT mark the modal dirty
+    const exprTabBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Expressions'))!
+    act(() => { exprTabBtn.click() })
+    const addExprSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Property to add expression for"]')!
+    act(() => { setInputValue(addExprSelect, 'TimeOut') })
+    expect(host.textContent).not.toContain('Unsaved')
+    const generalTabBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('General'))!
+    act(() => { generalTabBtn.click() })
+
     // Dirty the form
-    act(() => { setInputValue(nameInputA, 'Task A Edited') })
+    const nameInputAfterTab = host.querySelector<HTMLInputElement>('input[aria-label="Execute SQL Task Name"]')!
+    act(() => { setInputValue(nameInputAfterTab, 'Task A Edited') })
     expect(host.textContent).toContain('Unsaved')
 
     // Attempting to switch to Properties Grid prompts confirmation instead of silently dropping edits

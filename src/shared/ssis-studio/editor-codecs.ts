@@ -1533,11 +1533,15 @@ export function applyDerivedColumnConfig(
   const replaceInputs: SsisDataFlowColumnDetailDto[] = []
   for (const e of replaceEntries) {
     const colName = e.replaceColumnName || e.name
-    const lid = e.replaceColumnLineageId || e.lineageId || colName
+    const existing = (e.replaceColumnLineageId ? existingInByLid.get(e.replaceColumnLineageId) : undefined)
+      ?? (e.lineageId ? existingInByLid.get(e.lineageId) : undefined)
+      ?? existingInByName.get(colName.toLowerCase())
+    const lid = e.replaceColumnLineageId || e.lineageId || existing?.lineageId || colName
     const lidKey = lid.toLowerCase()
     if (seenReplaceLids.has(lidKey)) continue
     seenReplaceLids.add(lidKey)
-    const existing = existingInByLid.get(lid) ?? existingInByName.get(colName.toLowerCase())
+    if (existing?.lineageId) seenReplaceLids.add(existing.lineageId.toLowerCase())
+    if (existing && !existing.lineageId) seenReplaceLids.add((existing.cachedName || existing.name).toLowerCase())
     const colRef = existing?.refId || `${baseIn.refId || baseIn.id}.Columns[${colName}]`
     const dt = e.dataType || 'wstr'
     const facets = normalizeDerivedColumnFacets(dt, e)
@@ -1847,9 +1851,25 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
         properties: upsertDfProps(baseProps, propUpdates)
       })
     } else {
+      const usedExisting = new Set<SsisDataFlowColumnDetailDto>()
+      const matchedByJoin: (SsisDataFlowColumnDetailDto | undefined)[] = joins.map(j => {
+        const targetRef = j.lookupColumnName.trim().toLowerCase()
+        const exact = existingList.find(c => !usedExisting.has(c) && getDfPropVal(c.properties, 'JoinToReferenceColumn').toLowerCase() === targetRef)
+        if (exact) usedExisting.add(exact)
+        return exact
+      })
+      for (let i = 0; i < joins.length; i++) {
+        if (!matchedByJoin[i]) {
+          const fallback = existingList.find(c => !usedExisting.has(c))
+          if (fallback) {
+            usedExisting.add(fallback)
+            matchedByJoin[i] = fallback
+          }
+        }
+      }
+      const usedRefs = new Set<string>()
       joins.forEach((j, idx) => {
-        const existing = existingList.find(c => getDfPropVal(c.properties, 'JoinToReferenceColumn').toLowerCase() === j.lookupColumnName.trim().toLowerCase())
-          ?? existingList[idx]
+        const existing = matchedByJoin[idx]
         const attachRep = idx === 0 ? rep : undefined
         const colName = j.inputColumnName || attachRep?.outputAlias || existing?.cachedName || existing?.name || key
         const baseProps = dropDfProps(existing?.properties, ['JoinToReferenceColumn', 'CopyFromReferenceColumn'])
@@ -1857,10 +1877,16 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
           JoinToReferenceColumn: { value: j.lookupColumnName.trim(), dataType: 'System.String' }
         }
         if (attachRep) propUpdates.CopyFromReferenceColumn = { value: attachRep.lookupColumnName.trim(), dataType: 'System.String' }
-        const colRef = existing?.refId || (idx === 0 ? `${inRef}.Columns[${colName}]` : `${inRef}.Columns[${colName}_${idx + 1}]`)
+        let colRef = existing?.refId || (idx === 0 ? `${inRef}.Columns[${colName}]` : `${inRef}.Columns[${colName}_${idx + 1}]`)
+        if (usedRefs.has(colRef)) {
+          let suffix = idx + 1
+          while (usedRefs.has(`${inRef}.Columns[${colName}_${suffix}]`)) suffix++
+          colRef = `${inRef}.Columns[${colName}_${suffix}]`
+        }
+        usedRefs.add(colRef)
         nextInputCols.push({
           ...(existing ?? {}),
-          id: existing?.id || colRef,
+          id: existing?.id && !usedRefs.has(`id:${existing.id}`) ? existing.id : colRef,
           refId: colRef,
           name: colName,
           cachedName: existing?.cachedName || colName,
@@ -1875,6 +1901,7 @@ export function applyLookupConfig(comp: SsisDataFlowComponentDto, config: Lookup
           usageType: attachRep ? 'readWrite' : 'readOnly',
           properties: upsertDfProps(baseProps, propUpdates)
         })
+        if (existing?.id) usedRefs.add(`id:${existing.id}`)
       })
     }
   }
@@ -2367,10 +2394,17 @@ export function applyOleDbDestinationConfig(
     FastLoadOptions: { value: fastLoadOptions, dataType: 'System.String' },
     FastLoadMaxInsertCommitSize: { value: String(Math.max(0, Math.floor(config.fastLoadMaxInsertCommitSize))), dataType: 'System.Int32' }
   }
-  if (config.openRowsetVariable !== undefined) {
+  const needsRowsetVar = config.accessMode === 'OpenRowsetFromVariable'
+    || config.accessMode === 'OpenRowsetFromVariableFastLoad'
+    || Boolean(findDfProp(comp.properties, 'OpenRowsetVariable'))
+    || Boolean(config.openRowsetVariable)
+  if (config.openRowsetVariable !== undefined && needsRowsetVar) {
     propUpdates.OpenRowsetVariable = { value: config.openRowsetVariable, dataType: 'System.String' }
   }
-  if (config.sqlCommand !== undefined) {
+  const needsSqlCmd = config.accessMode === 'SqlCommand'
+    || Boolean(findDfProp(comp.properties, 'SqlCommand'))
+    || Boolean(config.sqlCommand)
+  if (config.sqlCommand !== undefined && needsSqlCmd) {
     propUpdates.SqlCommand = { value: config.sqlCommand, dataType: 'System.String' }
   }
 

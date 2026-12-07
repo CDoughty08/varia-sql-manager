@@ -1184,6 +1184,86 @@ describe('PR 8D Opt-in Blueprint Update Check, Semantic Diff Preview & Re-apply'
     }
   })
 
+  it('resets overrides before previewing when switching instances in BlueprintUpdateModal without leaking stale overrides or debouncing initial preview', async () => {
+    vi.useFakeTimers()
+    try {
+      const instA: SsisBlueprintInstanceUpdateView = {
+        ...outdatedWithLocalEdits,
+        instanceId: 'bp_inst_switch_a',
+        blueprintName: 'AuditLogSequence',
+        packageName: 'LoadSalesA.dtsx',
+        missingRequiredSlots: {
+          connections: [],
+          parameters: [{ name: 'EnvTag', originalRef: '$Project::EnvTag', required: true }],
+          variables: [],
+          inputColumns: []
+        }
+      }
+      const instB: SsisBlueprintInstanceUpdateView = {
+        ...outdatedWithLocalEdits,
+        instanceId: 'bp_inst_switch_b',
+        blueprintName: 'AuditLogSequence',
+        packageName: 'LoadSalesB.dtsx',
+        missingRequiredSlots: {
+          connections: [],
+          parameters: [{ name: 'EnvTag', originalRef: '$Project::EnvTag', required: true }],
+          variables: [],
+          inputColumns: []
+        }
+      }
+
+      const onPreviewReapply = vi.fn().mockResolvedValue(samplePreview)
+      const host = mount(createElement(BlueprintUpdateModal, {
+        connectionsByProject: { 'proj-1': sampleConnections },
+        onCheckUpdates: vi.fn().mockResolvedValue({ instances: [instA, instB] }),
+        onPreviewReapply,
+        onReapply: vi.fn(),
+        onClose: vi.fn()
+      }))
+
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(onPreviewReapply).toHaveBeenCalledTimes(1)
+      expect(onPreviewReapply).toHaveBeenLastCalledWith({
+        packageId: instA.packageId,
+        instanceId: instA.instanceId
+      })
+
+      // Type a parameter override on Instance A and let its debounced preview run
+      const slotInput = host.querySelector<HTMLInputElement>('input[aria-label="Bind new parameter slot EnvTag"]')!
+      const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      await act(async () => {
+        setVal.call(slotInput, '$Project::OnlyForA')
+        slotInput.dispatchEvent(new Event('input', { bubbles: true }))
+        vi.advanceTimersByTime(260)
+        await Promise.resolve()
+      })
+      expect(onPreviewReapply).toHaveBeenCalledTimes(2)
+      expect(onPreviewReapply).toHaveBeenLastCalledWith(expect.objectContaining({
+        instanceId: instA.instanceId,
+        parameterBindingOverrides: { EnvTag: '$Project::OnlyForA' }
+      }))
+
+      // Switch to Instance B: MUST NOT fire with A's stale override, and MUST fire immediately (0ms timer) with clean overrides
+      const instBButton = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('LoadSalesB.dtsx'))!
+      await act(async () => {
+        instBButton.click()
+        await Promise.resolve()
+      })
+      const callsForB = onPreviewReapply.mock.calls.filter(c => c[0]?.instanceId === instB.instanceId)
+      expect(callsForB).toHaveLength(1)
+      expect(callsForB[0]![0]).toEqual({
+        packageId: instB.packageId,
+        instanceId: instB.instanceId
+      })
+      expect(callsForB[0]![0].parameterBindingOverrides).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('preserves user bindings across parent re-renders in BlueprintInstantiateModal, formats Data Flow :external IDs, focuses dialog for Escape, and shows inline validation in both BlueprintInstantiateModal & SaveBlueprintModal', async () => {
     const dfBpWithConn: SsisBlueprintSummaryView = {
       ...sampleDfBlueprint,

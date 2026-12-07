@@ -658,6 +658,7 @@ export default function ExecuteSqlEditor({
             <select
               className="ui-field"
               aria-label="Property to add expression for"
+              data-ssis-non-dirty="true"
               value={newExprProp}
               onChange={event => setNewExprProp(event.target.value)}
             >

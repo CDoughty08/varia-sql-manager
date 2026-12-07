@@ -177,6 +177,7 @@ export default function BlueprintUpdateModal({
   const [paramOverrides, setParamOverrides] = useState<Readonly<Record<string, string>>>({})
   const [varOverrides, setVarOverrides] = useState<Readonly<Record<string, string>>>({})
   const [colOverrides, setColOverrides] = useState<Readonly<Record<string, SsisBlueprintInputColumnBindingInput>>>({})
+  const [overridesForKey, setOverridesForKey] = useState<string | null>(null)
 
   const [returnFocus] = useState(focusToReturn)
   const dialogRef = useRef<HTMLDivElement | null>(null)
@@ -234,6 +235,7 @@ export default function BlueprintUpdateModal({
     setParamOverrides(prev => (Object.keys(prev).length === 0 ? prev : {}))
     setVarOverrides(prev => (Object.keys(prev).length === 0 ? prev : {}))
     setColOverrides(prev => (Object.keys(prev).length === 0 ? prev : {}))
+    setOverridesForKey(selectedKey)
     setPreview(null)
     setPreviewError('')
     setPreviewPending(false)
@@ -313,6 +315,8 @@ export default function BlueprintUpdateModal({
       return
     }
     const instKey = instanceKey(selectedInstance)
+    // Wait for Effect 1 to reset previous instance's overrides before previewing the newly selected instance.
+    if (overridesForKey !== instKey) return
     const isInitialForInstance = lastPreviewedKeyRef.current !== instKey
     lastPreviewedKeyRef.current = instKey
 
@@ -349,7 +353,7 @@ export default function BlueprintUpdateModal({
       clearTimeout(timer)
       previewSeqRef.current++
     }
-  }, [overridePayloadKey, selectedInstance?.instanceId, selectedInstance?.packageId, selectedInstance?.status])
+  }, [overridePayloadKey, overridesForKey, selectedInstance?.instanceId, selectedInstance?.packageId, selectedInstance?.status])
 
   const outdatedInstances = useMemo(
     () => instances.filter(i => i.status === 'updateAvailable'),

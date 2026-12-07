@@ -330,7 +330,7 @@ function GenericExecutableGrid({
                   })}
                   {enumNorm.isCustom && <option value={enumNorm.value}>{enumNorm.value}</option>}
                 </select> : <input
-                  type={spec.type === 'number' ? 'text' : 'text'}
+                  type="text"
                   inputMode={spec.type === 'number' ? 'numeric' : undefined}
                   className="ui-field ssis-ed-mono"
                   aria-label={spec.label}

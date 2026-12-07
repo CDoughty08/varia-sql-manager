@@ -1160,4 +1160,95 @@ describe('PR 3C-1 Inspector Router & Undo/Redo graph integration', () => {
     const defOut2 = csApplied.outputDetails?.find(o => o.id === 'orig-def-id')
     expect(defOut2?.properties?.find(p => p.name === 'CustomDefProp')?.value).toBe('yes')
   })
+
+  it('handles replace-by-name DerivedColumn dedup, Lookup multi-join reorder without duplicate IDs, and avoids spurious empty OLE DB Destination props', () => {
+    // 1. DerivedColumn replace-by-name without replaceColumnLineageId preserves existing lineageId & deduplicates readOnly input column
+    const dcByNameComp = baseComponent({
+      kind: 'DerivedColumn',
+      componentClassId: 'Microsoft.DerivedColumn',
+      name: 'DerivedByName',
+      inputDetails: [{
+        id: 'dc-in', refId: 'dc-in', name: 'Derived Column Input',
+        inputColumns: [{
+          id: 'in-code', refId: 'dc-in.Columns[Code]', name: 'Code', cachedName: 'Code',
+          lineageId: '505', dataType: 'wstr', length: 20, usageType: 'readOnly'
+        }],
+        externalMetadataColumns: []
+      }],
+      outputDetails: [{
+        id: 'dc-out', refId: 'dc-out', name: 'Derived Column Output', isErrorOut: false,
+        outputColumns: [],
+        externalMetadataColumns: []
+      }]
+    })
+    const dcByNameApplied = applyDerivedColumnConfig(dcByNameComp, {
+      ...parseDerivedColumnConfig(dcByNameComp),
+      entries: [{
+        id: 'e1', name: 'Code', action: 'replace', replaceColumnName: 'Code',
+        expression: 'UPPER([Code])', dataType: 'wstr', length: 20,
+        errorRowDisposition: 'FailComponent', truncationRowDisposition: 'FailComponent'
+      }]
+    })
+    const dcInCols = dcByNameApplied.inputDetails?.[0]?.inputColumns ?? []
+    expect(dcInCols).toHaveLength(1)
+    expect(dcInCols[0]?.lineageId).toBe('505')
+    expect(dcInCols[0]?.usageType).toBe('readWrite')
+
+    // 2. Lookup multi-join reordering/editing [RefKeyA, RefKeyB] -> [RefKeyB, RefKeyC] never duplicates id/refId
+    const lkpReorderComp = baseComponent({
+      kind: 'Lookup',
+      componentClassId: 'Microsoft.Lookup',
+      name: 'LookupReorder',
+      inputDetails: [{
+        id: 'lkp-in', refId: 'Package\\DFT\\Lookup.Inputs[Lookup Input]', name: 'Lookup Input',
+        inputColumns: [
+          {
+            id: 'in-k-a', refId: 'Package\\DFT\\Lookup.Inputs[Lookup Input].Columns[KeyCol]',
+            name: 'KeyCol', cachedName: 'KeyCol', lineageId: '301', dataType: 'i4',
+            properties: [{ name: 'JoinToReferenceColumn', value: 'RefKeyA' }, { name: 'CustomA', value: 'va' }]
+          },
+          {
+            id: 'in-k-b', refId: 'Package\\DFT\\Lookup.Inputs[Lookup Input].Columns[KeyCol_2]',
+            name: 'KeyCol', cachedName: 'KeyCol', lineageId: '301', dataType: 'i4',
+            properties: [{ name: 'JoinToReferenceColumn', value: 'RefKeyB' }, { name: 'CustomB', value: 'vb' }]
+          }
+        ],
+        externalMetadataColumns: []
+      }],
+      outputDetails: [{
+        id: 'lkp-out', refId: 'lkp-out', name: 'Lookup Match Output', isErrorOut: false,
+        outputColumns: [],
+        externalMetadataColumns: []
+      }]
+    })
+    const lkpReordered = applyLookupConfig(lkpReorderComp, {
+      ...parseLookupConfig(lkpReorderComp),
+      joins: [
+        { id: 'j1', inputColumnLineageId: '301', inputColumnName: 'KeyCol', lookupColumnName: 'RefKeyB' },
+        { id: 'j2', inputColumnLineageId: '301', inputColumnName: 'KeyCol', lookupColumnName: 'RefKeyC' }
+      ]
+    })
+    const reorderedIn = lkpReordered.inputDetails?.[0]?.inputColumns ?? []
+    expect(reorderedIn).toHaveLength(2)
+    expect(new Set(reorderedIn.map(c => c.id)).size).toBe(2)
+    expect(new Set(reorderedIn.map(c => c.refId)).size).toBe(2)
+    expect(reorderedIn[0]?.id).toBe('in-k-b')
+    expect(reorderedIn[0]?.properties?.find(p => p.name === 'CustomB')?.value).toBe('vb')
+    expect(reorderedIn[1]?.id).toBe('in-k-a')
+    expect(reorderedIn[1]?.properties?.find(p => p.name === 'CustomA')?.value).toBe('va')
+
+    // 3. OLE DB Destination FastLoad round-trip does not inject spurious empty OpenRowsetVariable / SqlCommand properties
+    const dstFastLoad = baseComponent({
+      kind: 'OleDbDestination',
+      componentClassId: 'Microsoft.OLEDBDestination',
+      role: 'Destination',
+      properties: [
+        { name: 'AccessMode', value: '3' },
+        { name: 'OpenRowset', value: '[dbo].[Orders]' }
+      ]
+    })
+    const dstRoundTripped = applyOleDbDestinationConfig(dstFastLoad, parseOleDbDestinationConfig(dstFastLoad))
+    expect(dstRoundTripped.properties?.some(p => p.name === 'OpenRowsetVariable')).toBe(false)
+    expect(dstRoundTripped.properties?.some(p => p.name === 'SqlCommand')).toBe(false)
+  })
 })
