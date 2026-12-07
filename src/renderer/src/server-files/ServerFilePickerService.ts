@@ -21,10 +21,10 @@ export interface ServerFilePick {
   readonly mustExist?: boolean
 }
 
-/** One folder's listing: loading (`slow` once it has taken 300 ms), listed, or failed. */
+/** One folder's listing: loading (`slow` once it has taken 300 ms), listed (with optional in-place `refreshing` during a Files of type reload), or failed. */
 export type FolderListing =
   | { readonly status: 'loading'; readonly slow: boolean }
-  | { readonly status: 'ready'; readonly entries: readonly ServerFileEntry[]; readonly truncated: boolean; readonly notice?: ServerFilesListing['notice'] }
+  | { readonly status: 'ready'; readonly entries: readonly ServerFileEntry[]; readonly truncated: boolean; readonly notice?: ServerFilesListing['notice']; readonly refreshing?: 'pending' | 'slow' }
   | { readonly status: 'failed'; readonly error: ActionError }
 
 export interface OpenServerFilePicker {
@@ -54,6 +54,10 @@ export interface OpenServerFilePicker {
   readonly last?: { readonly count: number; readonly ms: number }
   /** A typed path or OK is finding its folder. */
   readonly busy?: boolean
+  /** Files of type is reloading expanded folders in place while keeping existing rows visible. */
+  readonly refreshing?: boolean
+  /** The in-place Files of type reload has passed `slowListingMs` (300 ms). */
+  readonly refreshingSlow?: boolean
   readonly disconnected?: boolean
 }
 export interface ServerFilePickerSnapshot { readonly open?: OpenServerFilePicker }
@@ -73,6 +77,7 @@ export const pickerMessages = {
   legacyEmpty: 'SQL Server 2016 lists folders only to members of sysadmin. Type the path instead.',
   truncated: `Only the first ${actionLimits.browseEntries.toLocaleString('en-US')} entries are listed. Type a name to pick another.`,
   listing: 'Listing…',
+  refreshing: 'Refreshing…',
   disconnected: 'The server was disconnected.',
   banner: (server: string) => `Paths are on the server ${server}; SQL Server's service account must be able to read them.`,
   notFound: (path: string) => `${path} does not exist, or SQL Server's service account cannot see it.`,
@@ -97,7 +102,7 @@ export function rootLabel(root: ServerRoot, separator: ServerPathSeparator): str
 export const folderKey = (path: string, separator: ServerPathSeparator): string => separator === '\\' ? path.toLowerCase() : path
 
 /** The tree as rows, roots first, each expanded folder's listing under it. */
-export function pickerRows(open: OpenServerFilePicker): PickerRow[] {
+export function pickerRows(open: Pick<OpenServerFilePicker, 'separator' | 'roots' | 'listings' | 'expanded' | 'purpose'>): PickerRow[] {
   const rows: PickerRow[] = []
   const separator = open.separator ?? '\\'
   const add = (path: string, level: number) => {
@@ -230,8 +235,12 @@ export class ServerFilePickerService extends SnapshotStore<ServerFilePickerSnaps
       }
     }
     const selected = open.selected && open.separator && !open.selected.endsWith(open.separator) ? selectedFolder(open) : open.selected
+    const hasExpanded = [...open.expanded].some(key => this.paths.has(key))
     const epoch = ++this.relistEpoch
-    this.update(open, { allFiles, listings, selected, fileName: selected === open.selected ? open.fileName : '' })
+    this.update(open, {
+      allFiles, listings, selected, fileName: selected === open.selected ? open.fileName : '',
+      refreshing: hasExpanded ? true : undefined, refreshingSlow: undefined
+    })
     void this.relist(open, epoch)
   }
 
@@ -318,10 +327,24 @@ export class ServerFilePickerService extends SnapshotStore<ServerFilePickerSnaps
 
   /** The expanded folders, listed again in place one at a time from the top, as they were expanded. */
   private async relist(open: OpenServerFilePicker, epoch: number): Promise<void> {
-    for (const key of [...open.expanded]) {
-      const path = this.paths.get(key)
-      if (!this.live(open) || this.relistEpoch !== epoch) return
-      if (path && this.current?.expanded.has(key)) await this.load(open, path, true)
+    const keys = [...open.expanded].filter(key => this.paths.has(key))
+    if (keys.length === 0) {
+      if (this.live(open) && this.relistEpoch === epoch) this.update(open, { refreshing: undefined, refreshingSlow: undefined })
+      return
+    }
+    const timer = this.after(() => {
+      if (this.live(open) && this.relistEpoch === epoch && this.current?.refreshing) this.update(open, { refreshingSlow: true })
+    })
+    try {
+      for (const key of keys) {
+        const path = this.paths.get(key)
+        if (!this.live(open) || this.relistEpoch !== epoch) return
+        if (path && this.current?.expanded.has(key)) await this.load(open, path, true)
+      }
+    } finally {
+      clearTimeout(timer)
+      this.timers.delete(timer)
+      if (this.live(open) && this.relistEpoch === epoch) this.update(open, { refreshing: undefined, refreshingSlow: undefined })
     }
   }
 
@@ -330,6 +353,7 @@ export class ServerFilePickerService extends SnapshotStore<ServerFilePickerSnaps
     const timer = this.after(() => { if (this.current?.id === open.id && !this.current.roots) this.update(open, { rootsSlow: true }) })
     const result = await this.request(open, undefined)
     clearTimeout(timer)
+    this.timers.delete(timer)
     if (!this.live(open)) return
     if ('error' in result) { this.update(open, { roots: [], rootsSlow: undefined, error: result.error }); return }
     const listing = result.listing
@@ -416,24 +440,29 @@ export class ServerFilePickerService extends SnapshotStore<ServerFilePickerSnaps
     this.paths.set(key, folder)
     const existing = this.current?.listings.get(key)
     const preserve = keepExisting && existing?.status === 'ready'
-    if (!preserve) {
-      const listings = new Map(this.current?.listings)
-      listings.set(key, { status: 'loading', slow: false })
-      this.update(open, { listings })
-    }
+    const initialListings = new Map(this.current?.listings)
+    initialListings.set(key, preserve ? { ...existing, refreshing: 'pending' } : { status: 'loading', slow: false })
+    this.update(open, { listings: initialListings })
     const started = this.now()
     let promise: Promise<FolderListing> | undefined
-    const timer = preserve ? undefined : this.after(() => {
+    const timer = this.after(() => {
       const state = this.current
       if (state?.id !== open.id || !promise || this.loads.get(key) !== promise) return
       const now = new Map(state.listings)
-      now.set(key, { status: 'loading', slow: true })
+      if (preserve) {
+        const currentListing = now.get(key)
+        if (currentListing?.status !== 'ready') return
+        now.set(key, { ...currentListing, refreshing: 'slow' })
+      } else {
+        now.set(key, { status: 'loading', slow: true })
+      }
       this.update(open, { listings: now })
     })
     promise = (async (): Promise<FolderListing> => {
       const allFiles = this.current?.allFiles ?? false
       const result = await this.request(open, folder, allFiles ? { allFiles } : {}, requestId => this.loadRequests.set(key, requestId))
-      if (timer !== undefined) clearTimeout(timer)
+      clearTimeout(timer)
+      this.timers.delete(timer)
       if (this.loads.get(key) === promise) this.loadRequests.delete(key)
       const listing: FolderListing = 'error' in result ? { status: 'failed', error: result.error }
         : { status: 'ready', entries: result.listing.entries, truncated: result.listing.truncated, ...(result.listing.notice ? { notice: result.listing.notice } : {}) }
@@ -514,7 +543,8 @@ export class ServerFilePickerService extends SnapshotStore<ServerFilePickerSnaps
     this.cancelRequests()
     this.loads.clear()
     this.loadRequests.clear()
-    this.update(open, { disconnected: true, busy: undefined, error: failure('CONNECTION_LOST', pickerMessages.disconnected) })
+    this.relistEpoch++
+    this.update(open, { disconnected: true, busy: undefined, refreshing: undefined, refreshingSlow: undefined, error: failure('CONNECTION_LOST', pickerMessages.disconnected) })
   }
   /** A load no longer wanted (its folder collapsed, or Files of type changed): forgotten, and its request cancelled. */
   private dropLoad(key: string): void {
@@ -574,6 +604,7 @@ export const defaultTags = (root: ServerRoot): string[] => (root.defaults ?? [])
 /** The footer: "25 items · listed in 10 ms · type a path or a UNC name to go there". */
 export function pickerStatus(open: OpenServerFilePicker): string {
   const hint = open.separator === '/' ? 'type a path to go there' : 'type a path or a UNC name to go there'
+  if (open.refreshingSlow) return `${pickerMessages.refreshing} · ${hint}`
   if (!open.last) return hint
   return `${open.last.count.toLocaleString('en-US')} ${open.last.count === 1 ? 'item' : 'items'} · listed in ${open.last.ms.toLocaleString('en-US')} ms · ${hint}`
 }

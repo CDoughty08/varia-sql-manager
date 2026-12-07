@@ -150,6 +150,8 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
   private readonly unsubscribe: (() => void)[]
   /** Each document's reads in flight, by what they read, so a newer read or a close cancels the older one. */
   private readonly reads = new Map<string, Map<'server' | 'sets' | 'files', string>>()
+  /** The full backup set id whose files are already loading or attempted for the current sets load, so typing never re-fires FILELISTONLY. */
+  private readonly filesRequested = new Map<string, string>()
   private readonly previews = new Map<string, string>()
   private readonly previewTimers = new Map<string, unknown>()
   /** The request a confirm bar waits on, by document. */
@@ -215,13 +217,21 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
     if (!state || !wanted) return
     const source: RestoreSource | undefined = wanted.source === 'database' ? (wanted.database ? { kind: 'history', database: wanted.database } : undefined)
       : wanted.devices.length > 0 ? { kind: 'devices', devices: wanted.devices } : undefined
+    this.filesRequested.delete(id)
+    const oldFiles = this.reads.get(id)?.get('files')
+    if (oldFiles) { this.reads.get(id)!.delete('files'); this.cancel([oldFiles]) }
     if (!source) { this.patch(id, { sets: 'idle', files: 'idle', facts: { ...state.facts, sets: [], setsTruncated: false, files: [], filesFor: undefined, setFiles: {} }, revision: state.revision + 1 }); return }
     this.patch(id, { sets: 'loading', error: undefined })
     const model = await this.read(id, 'sets', source)
     const current = this.get(id)
     if (!current?.draft || model === undefined) return
     if ('code' in model) { this.patch(id, { sets: 'failed', error: model, facts: { ...current.facts, sets: [], setsTruncated: false, files: [], filesFor: undefined, setFiles: {} }, revision: current.revision + 1 }); return }
-    const facts: RestoreFacts = { ...current.facts, ...source.kind === 'history' && model.server ? { server: model.server } : {}, sets: model.sets ?? [], setsTruncated: !!model.setsTruncated, files: [], filesFor: undefined, setFiles: {} }
+    const facts: RestoreFacts = {
+      ...current.facts,
+      ...model.server ? { server: model.server } : {},
+      ...model.historyDatabases ? { historyDatabases: model.historyDatabases } : {},
+      sets: model.sets ?? [], setsTruncated: !!model.setsTruncated, files: [], filesFor: undefined, setFiles: {}
+    }
     // Device: the destination follows the database the backups are of, unless the person typed one.
     const before = sourceDatabase(current.draft, current.facts)
     let draft = current.draft
@@ -263,7 +273,8 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
     if (!state?.draft) return
     const plan = draftPlan(state.draft, state.facts), sets = sourceSets(state.draft, state.facts)
     const full = sets.find(set => set.id === plan.ids[0] && set.type === 'full') ?? sets.find(set => set.type === 'full' && !set.problem)
-    if (!full || full.id === state.facts.filesFor) return
+    if (!full || full.id === state.facts.filesFor || this.filesRequested.get(id) === full.id) return
+    this.filesRequested.set(id, full.id)
     const source: RestoreSource = uuid.test(full.id) && restoreSetIdPattern.test(full.id) ? { kind: 'historyFiles', setId: full.id } : { kind: 'mediaFiles', devices: full.devices, file: full.position }
     this.patch(id, { files: 'loading' })
     const model = await this.read(id, 'files', source)
@@ -366,8 +377,11 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
     if (this.get(id)?.run?.phase === 'confirm') this.dropConfirm(id)
     const state = this.get(id)!
     if (!state.draft) { this.patch(id, { phase: 'loading', error: undefined }); void this.start(id); return }
+    this.filesRequested.delete(id)
     this.patch(id, { facts: { ...state.facts, filesFor: undefined, setFiles: {} }, runNotice: undefined })
-    void this.loadSets(id)
+    const hasSource = state.draft.source === 'database' ? !!state.draft.database : state.draft.devices.length > 0
+    if (hasSource) void this.loadSets(id)
+    else void this.readServer(id).then(result => { if (result && result !== 'read') this.patch(id, { error: result }) })
   }
 
   // --- Run ------------------------------------------------------------------------------------------------------------
@@ -558,6 +572,7 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
     const run = this.get(id)?.run
     this.cancel([...this.reads.get(id)?.values() ?? [], ...this.previews.has(id) ? [this.previews.get(id)!] : [], ...run?.phase === 'running' && run.requestId ? [run.requestId] : []])
     this.reads.delete(id)
+    this.filesRequested.delete(id)
     this.previews.delete(id)
     this.pending.delete(id)
     const timer = this.previewTimers.get(id)
@@ -573,6 +588,7 @@ export class RestoreService extends SnapshotStore<RestoreSnapshot> implements Di
     this.cancel([...this.reads.values()].flatMap(slots => [...slots.values()]).concat([...this.previews.values()]))
     for (const timer of this.previewTimers.values()) this.timers.clearTimeout(timer)
     this.reads.clear()
+    this.filesRequested.clear()
     this.previews.clear()
     this.previewTimers.clear()
     this.pending.clear()

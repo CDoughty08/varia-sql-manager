@@ -747,6 +747,66 @@ describe('table designer', () => {
     // Corrupt kept state throws cleanly on reopenKept.
     expect(() => f2.designers.reopenKept({ name: 'bad', state: '{"version":1,"kind":"tableDesigner","rows":"nope"}', targetId })).toThrow(/not a table design/)
   })
+  it('commits an active cell editor before insertColumn, deleteColumns, setPrimaryKey and removePrimaryKey (H6b)', async () => {
+    const { designers, id, state } = designer()
+    await settled()
+    designers.setCell(id, 0, 'name', 'Id')
+    designers.setCell(id, 1, 'name', 'Name')
+    let pending: { rowKey: number; value: string } | undefined
+    const reg = designers.registerEditor(id, () => {
+      if (!pending) return
+      const cur = pending
+      pending = undefined
+      const idx = state().rows.findIndex(r => r.key === cur.rowKey)
+      if (idx >= 0) designers.setCell(id, idx, 'name', cur.value)
+    })
+    cleanups.push(() => reg.dispose())
+
+    // insertColumn commits uncommitted edit to row 1 before inserting above it.
+    designers.setCurrent(id, 1, 'name')
+    pending = { rowKey: state().rows[1].key, value: 'Title' }
+    designers.insertColumn(id)
+    expect(pending).toBeUndefined()
+    expect(state().rows.map(r => r.name)).toEqual(['Id', '', 'Title'])
+
+    // setPrimaryKey commits uncommitted edit to newly inserted row before setting PK.
+    pending = { rowKey: state().rows[1].key, value: 'Code' }
+    designers.setPrimaryKey(id)
+    expect(pending).toBeUndefined()
+    expect(state().rows[1].name).toBe('Code')
+    expect(state().primaryKey).toEqual([state().rows[1].key])
+
+    // removePrimaryKey commits uncommitted edit before clearing PK.
+    pending = { rowKey: state().rows[1].key, value: 'Sku' }
+    designers.removePrimaryKey(id)
+    expect(pending).toBeUndefined()
+    expect(state().rows[1].name).toBe('Sku')
+    expect(state().primaryKey).toEqual([])
+
+    // deleteColumns commits before deleting so blur cannot write into an adjacent row.
+    pending = { rowKey: state().rows[1].key, value: 'Doomed' }
+    designers.select(id, 1)
+    designers.deleteColumns(id)
+    expect(pending).toBeUndefined()
+    expect(state().rows.map(r => r.name)).toEqual(['Id', 'Title'])
+  })
+  it('does not publish designer context when moving current cell within rows that keep the same context keys (P12)', async () => {
+    const { designers, id } = designer()
+    await settled()
+    for (let i = 0; i < 5; i++) designers.setCell(id, i, 'name', `Col${i}`)
+    designers.setCurrent(id, 0, 'name')
+    let publishes = 0
+    const unsub = designers.context.subscribe(() => { publishes++ })
+    cleanups.push(unsub)
+    designers.setCurrent(id, 1, 'name')
+    designers.setCurrent(id, 1, 'type')
+    designers.setCurrent(id, 2, 'type')
+    designers.setCurrent(id, 3, 'nulls')
+    expect(publishes).toBe(0)
+    // Moving to the empty placeholder row flips rowSelected from true to false -> 1 publish.
+    designers.setCurrent(id, 5, 'name')
+    expect(publishes).toBe(1)
+  })
 })
 
 describe('New › Table…', () => {
