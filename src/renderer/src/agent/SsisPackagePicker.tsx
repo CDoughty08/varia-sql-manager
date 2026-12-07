@@ -97,7 +97,7 @@ export default function SsisPackagePicker({ id, index, loading, error, current, 
   const activeRow = moved ? active : searching ? firstPackage : currentRow >= 0 ? currentRow : rows.length ? 0 : -1
 
   useEffect(() => {
-    if (open && activeRow >= 0) document.getElementById(`${id}-opt-${activeRow}`)?.scrollIntoView({ block: 'nearest' })
+    if (open && activeRow >= 0) input.current?.ownerDocument.getElementById(`${id}-opt-${activeRow}`)?.scrollIntoView({ block: 'nearest' })
   }, [open, activeRow, id])
 
   const show = (all: boolean) => {

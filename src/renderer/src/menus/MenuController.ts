@@ -24,6 +24,8 @@ export interface MenuControllerOptions {
   /** The resolved items of a menubar menu, read each time it opens. */
   menubar(id: MenubarId): readonly ResolvedMenuItem[]
   menubarRect(id: MenubarId): Rect | undefined
+  /** Visible menubar menus in display order; defaults to every menu in `menubarIds`. */
+  menubarIds?(): readonly MenubarId[]
   /** Runs a chosen command; the menus have already closed with reason 'activate'. */
   activate(item: ResolvedCommandItem): void
   /**
@@ -100,7 +102,13 @@ export class MenuController extends SnapshotStore<MenuView> {
     this.resting = options.keyboard ? {} : undefined
   }
 
+  private visibleMenubarIds(): readonly MenubarId[] {
+    const ids = this.options.menubarIds?.()
+    return ids && ids.length ? ids : menubarIds
+  }
+
   openMenubar(id: MenubarId, options: { keyboard: boolean; focus: 'first' | 'last' | 'none'; pressed?: Point }): void {
+    if (!this.visibleMenubarIds().includes(id)) return
     let items: readonly ResolvedMenuItem[]
     try { items = this.options.menubar(id) } catch (error) { onUnexpectedError(error); return }
     if (this.view.source === 'context') this.close('replace')
@@ -116,11 +124,13 @@ export class MenuController extends SnapshotStore<MenuView> {
 
   /** Moves keyboard focus to a menubar button (F10, a bare Alt tap, or Escape from a dropdown), closing any dropdown. */
   focusMenubar(id: MenubarId = this.view.menubar.focused ?? 'file'): void {
+    const visible = this.visibleMenubarIds()
+    const target = visible.includes(id) ? id : visible[0]
     if (this.view.source === 'context') this.close('replace')
     this.cancelPointerTimers()
     this.cancelTypeAhead()
     this.rects = []
-    this.publish({ levels: [], source: null, mnemonics: true, menubar: { focused: id, open: null } })
+    this.publish({ levels: [], source: null, mnemonics: true, menubar: { focused: target, open: null } })
   }
   leaveMenubar(reason: CloseReason = 'escape'): void { this.close(reason) }
 
@@ -266,19 +276,20 @@ export class MenuController extends SnapshotStore<MenuView> {
   }
 
   private menubarKey(key: MenuKey): void {
-    const focused = this.view.menubar.focused!, index = menubarIds.indexOf(focused), count = menubarIds.length
-    const focus = (next: number) => this.focusMenubar(menubarIds[(next + count) % count])
+    const ids = this.visibleMenubarIds()
+    const focused = this.view.menubar.focused!, rawIndex = ids.indexOf(focused), index = rawIndex >= 0 ? rawIndex : 0, count = ids.length
+    const focus = (next: number) => this.focusMenubar(ids[(next + count) % count])
     switch (key.key) {
       case 'ArrowLeft': focus(index - 1); break
       case 'ArrowRight': focus(index + 1); break
       case 'Home': focus(0); break
       case 'End': focus(count - 1); break
-      case 'ArrowDown': case 'Enter': case ' ': this.openMenubar(focused, { keyboard: true, focus: 'first' }); break
-      case 'ArrowUp': this.openMenubar(focused, { keyboard: true, focus: 'last' }); break
+      case 'ArrowDown': case 'Enter': case ' ': this.openMenubar(ids[index], { keyboard: true, focus: 'first' }); break
+      case 'ArrowUp': this.openMenubar(ids[index], { keyboard: true, focus: 'last' }); break
       case 'Escape': this.close('escape'); break
       default: {
         const letter = mnemonicKey(key), menu = letter ? menuForMnemonic(letter) : undefined
-        if (menu) this.openMenubar(menu, { keyboard: true, focus: 'first' })
+        if (menu && ids.includes(menu)) this.openMenubar(menu, { keyboard: true, focus: 'first' })
       }
     }
   }
@@ -314,7 +325,7 @@ export class MenuController extends SnapshotStore<MenuView> {
     const letter = mnemonicKey(key)
     if (key.alt) {
       const menu = source === 'menubar' && letter ? menuForMnemonic(letter) : undefined
-      if (menu) this.openMenubar(menu, { keyboard: true, focus: 'first' })
+      if (menu && this.visibleMenubarIds().includes(menu)) this.openMenubar(menu, { keyboard: true, focus: 'first' })
       else if (letter) this.mnemonic(depth, letter)
       return
     }
@@ -324,8 +335,9 @@ export class MenuController extends SnapshotStore<MenuView> {
     else if (!letter || !this.mnemonic(depth, letter)) this.search(depth, key.key, false)
   }
   private openAdjacent(delta: number): void {
-    const current = this.view.menubar.open ?? this.view.menubar.focused ?? 'file', count = menubarIds.length
-    this.openMenubar(menubarIds[(menubarIds.indexOf(current) + delta + count) % count], { keyboard: true, focus: 'first' })
+    const ids = this.visibleMenubarIds()
+    const current = this.view.menubar.open ?? this.view.menubar.focused ?? ids[0], rawIndex = ids.indexOf(current), index = rawIndex >= 0 ? rawIndex : 0, count = ids.length
+    this.openMenubar(ids[(index + delta + count) % count], { keyboard: true, focus: 'first' })
   }
   /** Mnemonic matching in the innermost menu; false when no item has that mnemonic. */
   private mnemonic(depth: number, letter: string): boolean {

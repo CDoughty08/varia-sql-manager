@@ -233,7 +233,11 @@ export class KeybindingService implements Disposable {
       event.preventDefault()
       event.stopPropagation()
       if (event.repeat && !rule.allowRepeat) return
-      void this.options.commands.execute(rule.command, this.options.keyArgs?.(rule.command), 'keybinding')
+      const baseArgs = this.options.keyArgs?.(rule.command)
+      const args = workspace === context.activeWorkspace
+        ? baseArgs
+        : { ...baseArgs, state: { ...baseArgs?.state, activeWorkspace: workspace } }
+      void this.options.commands.execute(rule.command, args, 'keybinding')
     } catch (error) { onUnexpectedError(error) }
   }
   private captureKey(state: CaptureState, event: KeyDownEvent): void {

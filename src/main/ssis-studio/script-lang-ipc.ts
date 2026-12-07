@@ -1078,8 +1078,20 @@ export class SsisScriptEditorHost {
   }
 
   reset(): void {
+    const closing = [...this.sessions.values()]
     this.sessions.clear()
     this.cancelledBuildIds.clear()
+    for (const session of closing) {
+      void this.deps.scriptLang.request('scriptLang.closeSession', { sessionId: session.sessionId }, { generation: session.generation }).catch(() => {})
+    }
+  }
+
+  closeSessionsForProject(projectId: string): void {
+    for (const [sessionId, session] of [...this.sessions.entries()]) {
+      if (session.projectId !== projectId) continue
+      this.sessions.delete(sessionId)
+      void this.deps.scriptLang.request('scriptLang.closeSession', { sessionId }, { generation: session.generation }).catch(() => {})
+    }
   }
 
   private requireSession(sessionId: string): TrackedScriptSession {

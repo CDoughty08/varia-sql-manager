@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from 'react'
 import { displayText } from '../../../shared/explorer/refs.ts'
 import { ssisDocumentSpecs } from '../../../shared/ssis/catalog.ts'
+import { findInWindows } from '../core/focus'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import DocumentFrame, { type Verb } from '../kit/DocumentFrame'
 import InlineError, { type ErrorAction } from '../kit/InlineError'
@@ -25,7 +26,9 @@ export default function SsisProperties({ documentId }: { readonly documentId: st
   // Retry pressed from inside the document: once its read ends, focus stays in the document even if the notice went.
   const retried = useRef(false), loading = state?.loading ?? false
   const retry = () => {
-    retried.current = !!document.activeElement && !!frameOf(documentId)?.contains(document.activeElement)
+    const frame = frameOf(documentId)
+    const active = frame?.ownerDocument.activeElement
+    retried.current = !!active && !!frame?.contains(active)
     service.refresh(documentId)
   }
   useLayoutEffect(() => {
@@ -51,14 +54,15 @@ export default function SsisProperties({ documentId }: { readonly documentId: st
 }
 
 const hasNotice = (state: SsisPropertiesState) => !!state.error || state.disconnected || truncatedNote(state) !== undefined
-const frameOf = (documentId: string) => document.querySelector<HTMLElement>(`[data-ssis-document="${CSS.escape(documentId)}"]`)
+const frameOf = (documentId: string) => findInWindows(`[data-ssis-document="${CSS.escape(documentId)}"]`)
 /**
  * Where focus goes when the control that had it left the document (Retry went with the notice after a good read): the
  * document's Refresh, else its column of sections. Focus that is still somewhere (on Retry, or moved on meanwhile) stays put.
  */
 export function keepFocusIn(frame: HTMLElement | null): void {
-  const active = document.activeElement
-  if (!frame || (active && active !== document.body)) return
+  const doc = frame?.ownerDocument ?? document
+  const active = doc.activeElement
+  if (!frame || (active && active !== doc.body)) return
   const target = frame.querySelector<HTMLElement>('.document-actions button:not(:disabled)') ?? frame.querySelector<HTMLElement>('.document-sections')
   target?.focus()
 }
