@@ -80,6 +80,72 @@ internal static class PipelineValueComparer
         if (leftNull) return -1;
         if (rightNull) return 1;
 
+        // P2-24: Zero-boxing fast path when both column buffers share the same SSIS data type kind.
+        var kind = leftCol.Column.DataType.Kind;
+        if (kind == rightCol.Column.DataType.Kind)
+        {
+            switch (kind)
+            {
+                case SsisDataTypeKind.I4:
+                    return leftCol.GetInt32(leftRow).CompareTo(rightCol.GetInt32(rightRow));
+                case SsisDataTypeKind.I8:
+                    return leftCol.GetInt64(leftRow).CompareTo(rightCol.GetInt64(rightRow));
+                case SsisDataTypeKind.I2:
+                    return leftCol.GetInt16(leftRow).CompareTo(rightCol.GetInt16(rightRow));
+                case SsisDataTypeKind.I1:
+                    return leftCol.GetSByte(leftRow).CompareTo(rightCol.GetSByte(rightRow));
+                case SsisDataTypeKind.UI1:
+                    return leftCol.GetByte(leftRow).CompareTo(rightCol.GetByte(rightRow));
+                case SsisDataTypeKind.UI2:
+                    return leftCol.GetUInt16(leftRow).CompareTo(rightCol.GetUInt16(rightRow));
+                case SsisDataTypeKind.UI4:
+                    return leftCol.GetUInt32(leftRow).CompareTo(rightCol.GetUInt32(rightRow));
+                case SsisDataTypeKind.UI8:
+                    return leftCol.GetUInt64(leftRow).CompareTo(rightCol.GetUInt64(rightRow));
+                case SsisDataTypeKind.Bool:
+                    return leftCol.GetBool(leftRow).CompareTo(rightCol.GetBool(rightRow));
+                case SsisDataTypeKind.R4:
+                    return leftCol.GetSingle(leftRow).CompareTo(rightCol.GetSingle(rightRow));
+                case SsisDataTypeKind.R8:
+                    return leftCol.GetDouble(leftRow).CompareTo(rightCol.GetDouble(rightRow));
+                case SsisDataTypeKind.Cy:
+                case SsisDataTypeKind.Decimal:
+                case SsisDataTypeKind.Numeric:
+                    return leftCol.GetSqlDecimal(leftRow).CompareTo(rightCol.GetSqlDecimal(rightRow));
+                case SsisDataTypeKind.Date:
+                case SsisDataTypeKind.DbDate:
+                case SsisDataTypeKind.DbTimestamp:
+                case SsisDataTypeKind.DbTimestamp2:
+                case SsisDataTypeKind.FileTime:
+                    return leftCol.GetDateTime(leftRow).CompareTo(rightCol.GetDateTime(rightRow));
+                case SsisDataTypeKind.DbTimestampOffset:
+                    return leftCol.GetDateTimeOffset(leftRow).CompareTo(rightCol.GetDateTimeOffset(rightRow));
+                case SsisDataTypeKind.DbTime:
+                case SsisDataTypeKind.DbTime2:
+                    return leftCol.GetTimeSpan(leftRow).CompareTo(rightCol.GetTimeSpan(rightRow));
+                case SsisDataTypeKind.Guid:
+                    return leftCol.GetGuid(leftRow).CompareTo(rightCol.GetGuid(rightRow));
+                case SsisDataTypeKind.Str:
+                case SsisDataTypeKind.Wstr:
+                case SsisDataTypeKind.Text:
+                case SsisDataTypeKind.NText:
+                {
+                    var ls = leftCol.GetString(leftRow);
+                    var rs = rightCol.GetString(rightRow);
+                    return ignoreCase
+                        ? StringComparer.OrdinalIgnoreCase.Compare(ls, rs)
+                        : StringComparer.Ordinal.Compare(ls, rs);
+                }
+                case SsisDataTypeKind.Bytes:
+                case SsisDataTypeKind.Image:
+                {
+                    var lb = leftCol.GetBytes(leftRow);
+                    var rb = rightCol.GetBytes(rightRow);
+                    return lb.AsSpan().SequenceCompareTo(rb.AsSpan());
+                }
+            }
+        }
+
         var leftVal = leftCol.GetValueAsObject(leftRow);
         var rightVal = rightCol.GetValueAsObject(rightRow);
         return CompareNonNullValues(leftVal!, rightVal!, ignoreCase);
@@ -137,8 +203,9 @@ internal static class PipelineValueComparer
 
     /// <summary>
     /// Computes a canonical hash code consistent with <see cref="CompareNonNullValues"/> across
-    /// numeric types (<c>int</c>, <c>long</c>, <c>decimal</c>, <c>SqlDecimal</c>, <c>float</c>, <c>double</c>),
-    /// <c>byte[]</c> sequences, and case-sensitive/insensitive strings.
+    /// numeric types (<c>int</c>, <c>long</c>, <c>ulong</c>, <c>decimal</c>, <c>SqlDecimal</c>, <c>float</c>, <c>double</c>)
+    /// WITHOUT 53-bit IEEE-754 double truncation on 64-bit integers or 128-bit decimals,
+    /// as well as <c>byte[]</c> sequences and case-sensitive/insensitive strings.
     /// </summary>
     public static int GetCanonicalHashCode(object? value, bool ignoreCase = false)
     {
@@ -156,13 +223,97 @@ internal static class PipelineValueComparer
             hc.AddBytes(bytes);
             return hc.ToHashCode();
         }
-        if (IsNumericObject(value))
+        return value switch
         {
-            var d = ConvertToDoubleCanonical(value);
-            if (d == 0.0) d = 0.0; // normalize -0.0 to +0.0
-            return d.GetHashCode();
+            int i => HashExactInt64(i),
+            long l => HashExactInt64(l),
+            short sh => HashExactInt64(sh),
+            sbyte sb => HashExactInt64(sb),
+            byte b => HashExactInt64(b),
+            ushort us => HashExactInt64(us),
+            uint ui => HashExactInt64(ui),
+            ulong ul => ul <= (ulong)long.MaxValue ? HashExactInt64((long)ul) : HashCanonicalSqlDecimal(new SqlDecimal((decimal)ul)),
+            decimal m => HashCanonicalDecimal(m),
+            SqlDecimal sd => HashCanonicalSqlDecimal(sd),
+            double d => HashCanonicalDouble(d),
+            float f => HashCanonicalDouble(f),
+            _ => value.GetHashCode(),
+        };
+    }
+
+    private static int HashExactInt64(long value) => HashCode.Combine(1, value);
+
+    private static int HashCanonicalDecimal(decimal value)
+    {
+        if (value == 0m) return HashExactInt64(0L);
+        if (decimal.Truncate(value) == value && value >= long.MinValue && value <= long.MaxValue)
+        {
+            return HashExactInt64((long)value);
         }
-        return value.GetHashCode();
+        return HashCanonicalSqlDecimal(new SqlDecimal(value));
+    }
+
+    private static int HashCanonicalSqlDecimal(SqlDecimal value)
+    {
+        if (value.IsNull) return 0;
+        if (value == 0) return HashExactInt64(0L);
+
+        // Strip trailing fractional zeros so 1.50 and 1.5 hash identically.
+        var normalized = StripTrailingZeros(value);
+        if (normalized.Scale == 0 && normalized >= new SqlDecimal(long.MinValue) && normalized <= new SqlDecimal(long.MaxValue))
+        {
+            return HashExactInt64((long)(decimal)normalized);
+        }
+
+        var data = normalized.Data;
+        return HashCode.Combine(2, normalized.IsPositive, normalized.Scale, data[0], data[1], data[2], data[3]);
+    }
+
+    private static SqlDecimal StripTrailingZeros(SqlDecimal value)
+    {
+        var scale = value.Scale;
+        if (scale == 0) return value;
+
+        var current = value;
+        var ten = new SqlDecimal(10);
+        while (scale > 0)
+        {
+            var truncated = SqlDecimal.AdjustScale(current, -1, fRound: false);
+            var restored = SqlDecimal.AdjustScale(truncated, 1, fRound: false);
+            if (restored != current) break;
+            current = truncated;
+            scale--;
+        }
+        _ = ten;
+        return current;
+    }
+
+    private static int HashCanonicalDouble(double d)
+    {
+        if (d == 0.0) return HashExactInt64(0L);
+        if (double.IsFinite(d))
+        {
+            // Exact integers within IEEE-754 double's 53-bit exact integer range hash via HashExactInt64
+            // so 42.0d == 42L == 42 == 42m.
+            if (Math.Abs(d) <= 9007199254740992.0 && Math.Truncate(d) == d)
+            {
+                return HashExactInt64((long)d);
+            }
+            // Exact finite binary fractions representable cleanly in decimal (e.g. 1.5d == 1.5m).
+            if (Math.Abs(d) <= 7.9e28)
+            {
+                try
+                {
+                    var m = (decimal)d;
+                    if ((double)m == d)
+                    {
+                        return HashCanonicalDecimal(m);
+                    }
+                }
+                catch (OverflowException) { }
+            }
+        }
+        return HashCode.Combine(3, d);
     }
 
     public static int CompareRowsByKeys(PipelineBatch leftBatch, int leftRow, PipelineBatch rightBatch, int rightRow, IReadOnlyList<SortKeySpec> keys)

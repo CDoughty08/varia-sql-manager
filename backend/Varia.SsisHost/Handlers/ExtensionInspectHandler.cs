@@ -35,11 +35,16 @@ internal sealed class ExtensionInspectHandler : ISsisHostHandler
 
     private readonly StageStore stageStore;
     private readonly RuntimeAssemblyLoader? runtimeLoader;
+    private readonly RemoteHostPolicyOptions? remotePolicy;
 
-    public ExtensionInspectHandler(StageStore stageStore, RuntimeAssemblyLoader? runtimeLoader = null)
+    public ExtensionInspectHandler(
+        StageStore stageStore,
+        RuntimeAssemblyLoader? runtimeLoader = null,
+        RemoteHostPolicyOptions? remotePolicy = null)
     {
         this.stageStore = stageStore ?? throw new ArgumentNullException(nameof(stageStore));
         this.runtimeLoader = runtimeLoader;
+        this.remotePolicy = remotePolicy;
     }
 
     public string Method => MethodName;
@@ -48,77 +53,96 @@ internal sealed class ExtensionInspectHandler : ISsisHostHandler
 
     public Task<object> HandleAsync(IReadOnlyDictionary<string, object?> parameters, RequestContext context)
     {
-        ParamValidation.EnsureOnlyKeys(
-            parameters,
-            "trusted",
-            "kind",
-            "targetKind",
-            "targetBand",
-            "stageId",
-            "packageXmlBase64",
-            "packageEntryName",
-            "packagePassword",
-            "taskId",
-            "taskRefId",
-            "taskName",
-            "componentId",
-            "componentName");
+        // P1-55: Peek stageId at entry so ANY early validation/trust/policy error aborts and zeroes the stage.
+        var earlyStageId = parameters.TryGetValue("stageId", out var earlyStageObj) && earlyStageObj is string earlyStageStr
+            ? earlyStageStr.Trim()
+            : null;
+        try
+        {
+            ParamValidation.EnsureOnlyKeys(
+                parameters,
+                "trusted",
+                "kind",
+                "targetKind",
+                "targetBand",
+                "stageId",
+                "packageXmlBase64",
+                "packageEntryName",
+                "packagePassword",
+                "taskId",
+                "taskRefId",
+                "taskName",
+                "componentId",
+                "componentName");
 
-        context.Token.ThrowIfCancellationRequested();
-        ExtensionReflectionCore.RequireTrusted(parameters);
+            context.Token.ThrowIfCancellationRequested();
+            ExtensionReflectionCore.RequireTrusted(parameters);
 
-        var kind = ParamValidation.OptionalString(parameters, "kind", 1, 16) ?? "package";
-        if (kind != "package" && kind != "project")
-            throw new RequestException("INVALID_PARAMS", "Parameter 'kind' must be 'package' or 'project'.");
+            var kind = ParamValidation.OptionalString(parameters, "kind", 1, 16) ?? "package";
+            if (kind != "package" && kind != "project")
+                throw new RequestException("INVALID_PARAMS", "Parameter 'kind' must be 'package' or 'project'.");
 
-        var targetKind = ParamValidation.RequireString(parameters, "targetKind", 4, 16);
-        if (targetKind != "task" && targetKind != "component")
-            throw new RequestException("INVALID_PARAMS", "Parameter 'targetKind' must be 'task' or 'component'.");
+            var targetKind = ParamValidation.RequireString(parameters, "targetKind", 4, 16);
+            if (targetKind != "task" && targetKind != "component")
+                throw new RequestException("INVALID_PARAMS", "Parameter 'targetKind' must be 'task' or 'component'.");
 
-        var targetBand = ParamValidation.OptionalString(parameters, "targetBand", 3, 16) ?? "16.0";
-        if (targetBand != "15.0" && targetBand != "16.0" && targetBand != "17.0")
-            throw new RequestException("INVALID_PARAMS", "Parameter 'targetBand' must be '15.0', '16.0', or '17.0'.");
+            var targetBand = ParamValidation.OptionalString(parameters, "targetBand", 3, 16) ?? "16.0";
+            if (targetBand != "15.0" && targetBand != "16.0" && targetBand != "17.0")
+                throw new RequestException("INVALID_PARAMS", "Parameter 'targetBand' must be '15.0', '16.0', or '17.0'.");
 
-        var stageId = ParamValidation.OptionalString(parameters, "stageId", 1, 64)?.Trim();
-        var packageXmlBase64 = ParamValidation.OptionalString(parameters, "packageXmlBase64", 1, MaxInlineBase64Chars);
-        var packageEntryName = ParamValidation.OptionalString(parameters, "packageEntryName", 1, 260)?.Trim();
-        var packagePassword = ParamValidation.OptionalString(parameters, "packagePassword", 0, MaxPasswordChars);
-        var taskId = ParamValidation.OptionalString(parameters, "taskId", 1, MaxIdChars)?.Trim();
-        var taskRefId = ParamValidation.OptionalString(parameters, "taskRefId", 1, MaxRefIdChars)?.Trim();
-        var taskName = ParamValidation.OptionalString(parameters, "taskName", 1, MaxIdChars)?.Trim();
-        var componentId = ParamValidation.OptionalString(parameters, "componentId", 1, MaxIdChars)?.Trim();
-        var componentName = ParamValidation.OptionalString(parameters, "componentName", 1, MaxIdChars)?.Trim();
+            var stageId = ParamValidation.OptionalString(parameters, "stageId", 1, 64)?.Trim();
+            var packageXmlBase64 = ParamValidation.OptionalString(parameters, "packageXmlBase64", 1, MaxInlineBase64Chars);
+            var packageEntryName = ParamValidation.OptionalString(parameters, "packageEntryName", 1, 260)?.Trim();
+            var packagePassword = ParamValidation.OptionalString(parameters, "packagePassword", 0, MaxPasswordChars);
+            var taskId = ParamValidation.OptionalString(parameters, "taskId", 1, MaxIdChars)?.Trim();
+            var taskRefId = ParamValidation.OptionalString(parameters, "taskRefId", 1, MaxRefIdChars)?.Trim();
+            var taskName = ParamValidation.OptionalString(parameters, "taskName", 1, MaxIdChars)?.Trim();
+            var componentId = ParamValidation.OptionalString(parameters, "componentId", 1, MaxIdChars)?.Trim();
+            var componentName = ParamValidation.OptionalString(parameters, "componentName", 1, MaxIdChars)?.Trim();
 
-        if (taskId is null && taskRefId is null && taskName is null)
-            throw new RequestException("INVALID_PARAMS", "At least one of 'taskId', 'taskRefId', or 'taskName' is required.");
-        if (targetKind == "component" && componentId is null && componentName is null)
-            throw new RequestException("INVALID_PARAMS", "Component targets require 'componentId' or 'componentName'.");
+            if (taskId is null && taskRefId is null && taskName is null)
+                throw new RequestException("INVALID_PARAMS", "At least one of 'taskId', 'taskRefId', or 'taskName' is required.");
+            if (targetKind == "component" && componentId is null && componentName is null)
+                throw new RequestException("INVALID_PARAMS", "Component targets require 'componentId' or 'componentName'.");
 
-        var packageXml = ExtensionReflectionCore.LoadPackageXml(
-            stageStore,
-            kind,
-            stageId,
-            packageXmlBase64,
-            packageEntryName,
-            MaxInlineXmlBytes,
-            MaxExtractedPackageBytes);
+            var effectivePolicy = remotePolicy ?? RemoteHostPolicyOptions.FromEnvironment();
 
-        // Enforce fail-closed DPAPI UserKey and locked password-encrypted package policy before reflecting anything.
-        MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(packageXml, packagePassword);
+            var packageXml = ExtensionReflectionCore.LoadPackageXml(
+                stageStore,
+                kind,
+                stageId,
+                packageXmlBase64,
+                packageEntryName,
+                MaxInlineXmlBytes,
+                MaxExtractedPackageBytes,
+                effectivePolicy);
 
-        var outcome = ExtensionReflectionCore.Inspect(
-            runtimeLoader,
-            packageXml,
-            packagePassword,
-            targetBand,
-            targetKind,
-            taskId,
-            taskRefId,
-            taskName,
-            componentId,
-            componentName);
+            // Enforce fail-closed DPAPI UserKey and locked password-encrypted package policy before reflecting anything.
+            MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(packageXml, packagePassword);
 
-        return Task.FromResult<object>(outcome);
+            // P0-06: Enforce remote-host AllowedRoots and AllowExecuteProcess policy before loading ManagedDTS or XML.
+            RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(packageXml, effectivePolicy);
+
+            var outcome = ExtensionReflectionCore.Inspect(
+                runtimeLoader,
+                packageXml,
+                packagePassword,
+                targetBand,
+                targetKind,
+                taskId,
+                taskRefId,
+                taskName,
+                componentId,
+                componentName,
+                effectivePolicy);
+
+            return Task.FromResult<object>(outcome);
+        }
+        finally
+        {
+            if (!string.IsNullOrEmpty(earlyStageId))
+                stageStore.Abort(earlyStageId!);
+        }
     }
 }
 
@@ -137,11 +161,16 @@ internal sealed class ExtensionApplyHandler : ISsisHostHandler
 
     private readonly StageStore stageStore;
     private readonly RuntimeAssemblyLoader? runtimeLoader;
+    private readonly RemoteHostPolicyOptions? remotePolicy;
 
-    public ExtensionApplyHandler(StageStore stageStore, RuntimeAssemblyLoader? runtimeLoader = null)
+    public ExtensionApplyHandler(
+        StageStore stageStore,
+        RuntimeAssemblyLoader? runtimeLoader = null,
+        RemoteHostPolicyOptions? remotePolicy = null)
     {
         this.stageStore = stageStore ?? throw new ArgumentNullException(nameof(stageStore));
         this.runtimeLoader = runtimeLoader;
+        this.remotePolicy = remotePolicy;
     }
 
     public string Method => MethodName;
@@ -150,80 +179,96 @@ internal sealed class ExtensionApplyHandler : ISsisHostHandler
 
     public Task<object> HandleAsync(IReadOnlyDictionary<string, object?> parameters, RequestContext context)
     {
-        ParamValidation.EnsureOnlyKeys(
-            parameters,
-            "trusted",
-            "kind",
-            "targetKind",
-            "targetBand",
-            "stageId",
-            "packageXmlBase64",
-            "packageEntryName",
-            "packagePassword",
-            "taskId",
-            "taskRefId",
-            "taskName",
-            "componentId",
-            "componentName",
-            "updates");
+        // P1-55: Peek stageId at entry so ANY early validation/trust/policy error aborts and zeroes the stage.
+        var earlyStageId = parameters.TryGetValue("stageId", out var earlyStageObj) && earlyStageObj is string earlyStageStr
+            ? earlyStageStr.Trim()
+            : null;
+        try
+        {
+            ParamValidation.EnsureOnlyKeys(
+                parameters,
+                "trusted",
+                "kind",
+                "targetKind",
+                "targetBand",
+                "stageId",
+                "packageXmlBase64",
+                "packageEntryName",
+                "packagePassword",
+                "taskId",
+                "taskRefId",
+                "taskName",
+                "componentId",
+                "componentName",
+                "updates");
 
-        context.Token.ThrowIfCancellationRequested();
-        ExtensionReflectionCore.RequireTrusted(parameters);
+            context.Token.ThrowIfCancellationRequested();
+            ExtensionReflectionCore.RequireTrusted(parameters);
 
-        var kind = ParamValidation.OptionalString(parameters, "kind", 1, 16) ?? "package";
-        if (kind != "package" && kind != "project")
-            throw new RequestException("INVALID_PARAMS", "Parameter 'kind' must be 'package' or 'project'.");
+            var kind = ParamValidation.OptionalString(parameters, "kind", 1, 16) ?? "package";
+            if (kind != "package" && kind != "project")
+                throw new RequestException("INVALID_PARAMS", "Parameter 'kind' must be 'package' or 'project'.");
 
-        var targetKind = ParamValidation.RequireString(parameters, "targetKind", 4, 16);
-        if (targetKind != "task" && targetKind != "component")
-            throw new RequestException("INVALID_PARAMS", "Parameter 'targetKind' must be 'task' or 'component'.");
+            var targetKind = ParamValidation.RequireString(parameters, "targetKind", 4, 16);
+            if (targetKind != "task" && targetKind != "component")
+                throw new RequestException("INVALID_PARAMS", "Parameter 'targetKind' must be 'task' or 'component'.");
 
-        var targetBand = ParamValidation.OptionalString(parameters, "targetBand", 3, 16) ?? "16.0";
-        if (targetBand != "15.0" && targetBand != "16.0" && targetBand != "17.0")
-            throw new RequestException("INVALID_PARAMS", "Parameter 'targetBand' must be '15.0', '16.0', or '17.0'.");
+            var targetBand = ParamValidation.OptionalString(parameters, "targetBand", 3, 16) ?? "16.0";
+            if (targetBand != "15.0" && targetBand != "16.0" && targetBand != "17.0")
+                throw new RequestException("INVALID_PARAMS", "Parameter 'targetBand' must be '15.0', '16.0', or '17.0'.");
 
-        var stageId = ParamValidation.OptionalString(parameters, "stageId", 1, 64)?.Trim();
-        var packageXmlBase64 = ParamValidation.OptionalString(parameters, "packageXmlBase64", 1, MaxInlineBase64Chars);
-        var packageEntryName = ParamValidation.OptionalString(parameters, "packageEntryName", 1, 260)?.Trim();
-        var packagePassword = ParamValidation.OptionalString(parameters, "packagePassword", 0, ExtensionInspectHandler.MaxPasswordChars);
-        var taskId = ParamValidation.OptionalString(parameters, "taskId", 1, ExtensionInspectHandler.MaxIdChars)?.Trim();
-        var taskRefId = ParamValidation.OptionalString(parameters, "taskRefId", 1, ExtensionInspectHandler.MaxRefIdChars)?.Trim();
-        var taskName = ParamValidation.OptionalString(parameters, "taskName", 1, ExtensionInspectHandler.MaxIdChars)?.Trim();
-        var componentId = ParamValidation.OptionalString(parameters, "componentId", 1, ExtensionInspectHandler.MaxIdChars)?.Trim();
-        var componentName = ParamValidation.OptionalString(parameters, "componentName", 1, ExtensionInspectHandler.MaxIdChars)?.Trim();
+            var stageId = ParamValidation.OptionalString(parameters, "stageId", 1, 64)?.Trim();
+            var packageXmlBase64 = ParamValidation.OptionalString(parameters, "packageXmlBase64", 1, MaxInlineBase64Chars);
+            var packageEntryName = ParamValidation.OptionalString(parameters, "packageEntryName", 1, 260)?.Trim();
+            var packagePassword = ParamValidation.OptionalString(parameters, "packagePassword", 0, ExtensionInspectHandler.MaxPasswordChars);
+            var taskId = ParamValidation.OptionalString(parameters, "taskId", 1, ExtensionInspectHandler.MaxIdChars)?.Trim();
+            var taskRefId = ParamValidation.OptionalString(parameters, "taskRefId", 1, ExtensionInspectHandler.MaxRefIdChars)?.Trim();
+            var taskName = ParamValidation.OptionalString(parameters, "taskName", 1, ExtensionInspectHandler.MaxIdChars)?.Trim();
+            var componentId = ParamValidation.OptionalString(parameters, "componentId", 1, ExtensionInspectHandler.MaxIdChars)?.Trim();
+            var componentName = ParamValidation.OptionalString(parameters, "componentName", 1, ExtensionInspectHandler.MaxIdChars)?.Trim();
 
-        if (taskId is null && taskRefId is null && taskName is null)
-            throw new RequestException("INVALID_PARAMS", "At least one of 'taskId', 'taskRefId', or 'taskName' is required.");
-        if (targetKind == "component" && componentId is null && componentName is null)
-            throw new RequestException("INVALID_PARAMS", "Component targets require 'componentId' or 'componentName'.");
+            if (taskId is null && taskRefId is null && taskName is null)
+                throw new RequestException("INVALID_PARAMS", "At least one of 'taskId', 'taskRefId', or 'taskName' is required.");
+            if (targetKind == "component" && componentId is null && componentName is null)
+                throw new RequestException("INVALID_PARAMS", "Component targets require 'componentId' or 'componentName'.");
 
-        var updates = ParseUpdates(parameters);
+            var updates = ParseUpdates(parameters);
+            var effectivePolicy = remotePolicy ?? RemoteHostPolicyOptions.FromEnvironment();
 
-        var packageXml = ExtensionReflectionCore.LoadPackageXml(
-            stageStore,
-            kind,
-            stageId,
-            packageXmlBase64,
-            packageEntryName,
-            ExtensionInspectHandler.MaxInlineXmlBytes,
-            ExtensionInspectHandler.MaxExtractedPackageBytes);
+            var packageXml = ExtensionReflectionCore.LoadPackageXml(
+                stageStore,
+                kind,
+                stageId,
+                packageXmlBase64,
+                packageEntryName,
+                ExtensionInspectHandler.MaxInlineXmlBytes,
+                ExtensionInspectHandler.MaxExtractedPackageBytes,
+                effectivePolicy);
 
-        MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(packageXml, packagePassword);
+            MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(packageXml, packagePassword);
+            RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(packageXml, effectivePolicy);
 
-        var outcome = ExtensionReflectionCore.ApplyAndValidate(
-            runtimeLoader,
-            packageXml,
-            packagePassword,
-            targetBand,
-            targetKind,
-            taskId,
-            taskRefId,
-            taskName,
-            componentId,
-            componentName,
-            updates);
+            var outcome = ExtensionReflectionCore.ApplyAndValidate(
+                runtimeLoader,
+                packageXml,
+                packagePassword,
+                targetBand,
+                targetKind,
+                taskId,
+                taskRefId,
+                taskName,
+                componentId,
+                componentName,
+                updates,
+                effectivePolicy);
 
-        return Task.FromResult<object>(outcome);
+            return Task.FromResult<object>(outcome);
+        }
+        finally
+        {
+            if (!string.IsNullOrEmpty(earlyStageId))
+                stageStore.Abort(earlyStageId!);
+        }
     }
 
     private static List<ExtensionPropertyUpdate> ParseUpdates(IReadOnlyDictionary<string, object?> parameters)
@@ -320,7 +365,8 @@ internal static class ExtensionReflectionCore
         string? packageXmlBase64,
         string? packageEntryName,
         int maxInlineBytes,
-        int maxExtractedBytes)
+        int maxExtractedBytes,
+        RemoteHostPolicyOptions? policy = null)
     {
         var hasStage = !string.IsNullOrEmpty(stageId);
         var hasInline = !string.IsNullOrEmpty(packageXmlBase64);
@@ -346,6 +392,8 @@ internal static class ExtensionReflectionCore
             {
                 if (string.IsNullOrWhiteSpace(packageEntryName))
                     throw new RequestException("INVALID_PARAMS", "Project inspection requires 'packageEntryName'.");
+                if (policy is not null && policy.RemoteHostPolicyActive)
+                    RemoteHostPolicyGuard.ValidateProjectArchiveForPolicy(rawBytes, rawBytes.Length, policy);
                 return ExtractPackageFromIspac(rawBytes, packageEntryName!, maxExtractedBytes);
             }
 
@@ -365,6 +413,10 @@ internal static class ExtensionReflectionCore
     internal const long MaxXmlCharacters = 32_000_000;
 
     private static readonly DynamicAdapterEmitter ValidationAdapterEmitter = new();
+
+    internal static bool IsEncryptAllRootElement(XmlDocument doc) =>
+        doc.DocumentElement is not null
+        && string.Equals(doc.DocumentElement.LocalName, "EncryptedData", StringComparison.OrdinalIgnoreCase);
 
     internal static bool IsEncryptedPackageXml(string xml)
     {
@@ -436,9 +488,41 @@ internal static class ExtensionReflectionCore
         string? taskRefId,
         string? taskName,
         string? componentId,
-        string? componentName)
+        string? componentName,
+        RemoteHostPolicyOptions? remotePolicy = null)
     {
+        var effectivePolicy = remotePolicy ?? RemoteHostPolicyOptions.FromEnvironment();
         var doc = LoadXmlSecure(packageXml);
+        var warnings = new List<string>();
+
+        // P1-55: EncryptAllWithPassword wraps the entire package in <EncryptedData>. Decrypt via ManagedDTS
+        // BEFORE XML executable lookup so encrypted packages do not spuriously fail with NOT_FOUND.
+        if (IsEncryptAllRootElement(doc))
+        {
+            if (runtimeLoader is not null)
+            {
+                var managed = TryInspectWithManagedDts(
+                    runtimeLoader,
+                    packageXml,
+                    packagePassword,
+                    targetBand,
+                    targetKind,
+                    taskId,
+                    taskRefId,
+                    taskName ?? taskId ?? taskRefId ?? "Task",
+                    componentId,
+                    componentName ?? componentId ?? "Component",
+                    warnings,
+                    effectivePolicy,
+                    throwOnTargetNotFound: true);
+                if (managed is not null)
+                    return managed;
+            }
+            throw new RequestException(
+                "SSIS_RUNTIME_MISSING",
+                "ManagedDTS runtime is required to inspect an EncryptAllWithPassword SSIS package.");
+        }
+
         var execNode = FindExecutableElement(doc, taskId, taskRefId, taskName);
         if (execNode is null)
             throw new RequestException("NOT_FOUND", $"Target task '{taskName ?? taskId ?? taskRefId}' was not found in package XML.");
@@ -462,7 +546,6 @@ internal static class ExtensionReflectionCore
         }
 
         // Try ManagedDTS runtime reflection first when available; gracefully fall back to XML reflection.
-        var warnings = new List<string>();
         if (runtimeLoader is not null)
         {
             var managed = TryInspectWithManagedDts(
@@ -476,7 +559,9 @@ internal static class ExtensionReflectionCore
                 resolvedTaskName,
                 componentId,
                 resolvedTargetName,
-                warnings);
+                warnings,
+                effectivePolicy,
+                throwOnTargetNotFound: false);
             if (managed is not null)
                 return managed;
         }
@@ -529,9 +614,39 @@ internal static class ExtensionReflectionCore
         string? taskName,
         string? componentId,
         string? componentName,
-        IReadOnlyList<ExtensionPropertyUpdate> updates)
+        IReadOnlyList<ExtensionPropertyUpdate> updates,
+        RemoteHostPolicyOptions? remotePolicy = null)
     {
+        var effectivePolicy = remotePolicy ?? RemoteHostPolicyOptions.FromEnvironment();
         var doc = LoadXmlSecure(packageXml);
+
+        // P1-55: EncryptAllWithPassword wraps the entire package in <EncryptedData>. Decrypt via ManagedDTS
+        // BEFORE XML executable lookup so encrypted packages do not spuriously fail with NOT_FOUND.
+        if (IsEncryptAllRootElement(doc))
+        {
+            if (runtimeLoader is not null)
+            {
+                var managed = TryApplyWithManagedDts(
+                    runtimeLoader,
+                    packageXml,
+                    packagePassword,
+                    targetBand,
+                    targetKind,
+                    taskId,
+                    taskRefId,
+                    taskName ?? taskId ?? taskRefId ?? "Task",
+                    componentId,
+                    componentName,
+                    updates,
+                    effectivePolicy);
+                if (managed is not null)
+                    return managed;
+            }
+            throw new RequestException(
+                "SSIS_RUNTIME_MISSING",
+                "ManagedDTS runtime is required to safely apply extension property updates to an encrypted SSIS package.");
+        }
+
         var execNode = FindExecutableElement(doc, taskId, taskRefId, taskName);
         if (execNode is null)
             throw new RequestException("NOT_FOUND", $"Target task '{taskName ?? taskId ?? taskRefId}' was not found in package XML.");
@@ -559,7 +674,8 @@ internal static class ExtensionReflectionCore
                 resolvedTaskName,
                 componentId,
                 componentName,
-                updates);
+                updates,
+                effectivePolicy);
             if (managed is not null)
                 return managed;
         }
@@ -860,7 +976,9 @@ internal static class ExtensionReflectionCore
         string taskName,
         string? componentId,
         string componentName,
-        List<string> warnings)
+        List<string> warnings,
+        RemoteHostPolicyOptions remotePolicy,
+        bool throwOnTargetNotFound)
     {
         Assembly managedDts;
         try
@@ -875,7 +993,9 @@ internal static class ExtensionReflectionCore
         try
         {
             var app = runtimeLoader.CreateInstance(managedDts, "Microsoft.SqlServer.Dts.Runtime.Application");
+            using var appDisposable = app as IDisposable;
             var pkg = runtimeLoader.CreateInstance(managedDts, "Microsoft.SqlServer.Dts.Runtime.Package");
+            using var pkgDisposable = pkg as IDisposable;
             if (!string.IsNullOrEmpty(packagePassword))
                 pkg.GetType().GetProperty("PackagePassword")?.SetValue(pkg, packagePassword);
 
@@ -883,8 +1003,19 @@ internal static class ExtensionReflectionCore
             if (loadMethod is null) return null;
             loadMethod.Invoke(pkg, new object?[] { packageXml, null });
 
+            // P0-06: Enforce remote host policy on decrypted ManagedDTS package before reflecting tasks/components.
+            RemoteHostPolicyGuard.ValidateLoadedManagedDtsPackage(pkg, remotePolicy);
+
             var taskHost = FindManagedTaskHost(pkg, taskId, taskRefId, taskName);
-            if (taskHost is null) return null;
+            if (taskHost is null)
+            {
+                if (throwOnTargetNotFound)
+                    throw new RequestException("NOT_FOUND", $"Target task '{taskName ?? taskId ?? taskRefId}' was not found in ManagedDTS package.");
+                return null;
+            }
+
+            var resolvedManagedTaskName = taskHost.GetType().GetProperty("Name")?.GetValue(taskHost)?.ToString()
+                ?? taskName;
 
             var innerObj = taskHost.GetType().GetProperty("InnerObject")?.GetValue(taskHost);
             if (innerObj is null) return null;
@@ -903,7 +1034,7 @@ internal static class ExtensionReflectionCore
                     ["ok"] = true,
                     ["status"] = "succeeded",
                     ["targetKind"] = "task",
-                    ["targetName"] = taskName,
+                    ["targetName"] = resolvedManagedTaskName,
                     ["reflectionMode"] = "managedDts",
                     ["categories"] = categories.Cast<object?>().ToList(),
                     ["properties"] = props.Cast<object?>().ToList()
@@ -918,7 +1049,12 @@ internal static class ExtensionReflectionCore
 
             // Data Flow component reflection via IDTSComponentMetaData100.CustomPropertyCollection.
             var compMeta = FindManagedComponentMeta(innerObj, componentId, componentName);
-            if (compMeta is null) return null;
+            if (compMeta is null)
+            {
+                if (throwOnTargetNotFound)
+                    throw new RequestException("NOT_FOUND", $"Target Data Flow component '{componentName ?? componentId}' was not found in ManagedDTS task '{resolvedManagedTaskName}'.");
+                return null;
+            }
 
             var compProps = new List<Dictionary<string, object?>>();
             var compUsesAce = false;
@@ -992,6 +1128,10 @@ internal static class ExtensionReflectionCore
             if (compUsesAce) compResult["usesAceCodeEditor"] = true;
             return compResult;
         }
+        catch (RequestException)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             warnings.Add("ManagedDTS runtime reflection unavailable for this extension; fell back to XML reflection (" + ex.GetType().Name + ").");
@@ -1010,7 +1150,8 @@ internal static class ExtensionReflectionCore
         string taskName,
         string? componentId,
         string? componentName,
-        IReadOnlyList<ExtensionPropertyUpdate> updates)
+        IReadOnlyList<ExtensionPropertyUpdate> updates,
+        RemoteHostPolicyOptions remotePolicy)
     {
         Assembly managedDts;
         try
@@ -1034,6 +1175,7 @@ internal static class ExtensionReflectionCore
         try
         {
             var pkg = runtimeLoader.CreateInstance(managedDts, "Microsoft.SqlServer.Dts.Runtime.Package");
+            using var pkgDisposable = pkg as IDisposable;
             if (!string.IsNullOrEmpty(packagePassword))
                 pkg.GetType().GetProperty("PackagePassword")?.SetValue(pkg, packagePassword);
 
@@ -1050,6 +1192,9 @@ internal static class ExtensionReflectionCore
             if (loadMethod is null) return null;
             loadMethod.Invoke(pkg, new object?[] { packageXml, eventsProxy });
             packageLoaded = true;
+
+            // P0-06: Enforce remote host policy on decrypted ManagedDTS package before mutating or validating tasks/components.
+            RemoteHostPolicyGuard.ValidateLoadedManagedDtsPackage(pkg, remotePolicy);
 
             var taskHost = FindManagedTaskHost(pkg, taskId, taskRefId, taskName);
             if (taskHost is null)
@@ -1168,6 +1313,10 @@ internal static class ExtensionReflectionCore
             };
             if (!string.IsNullOrEmpty(updatedXml)) res["updatedXml"] = updatedXml;
             return res;
+        }
+        catch (RequestException)
+        {
+            throw;
         }
         catch (Exception ex)
         {

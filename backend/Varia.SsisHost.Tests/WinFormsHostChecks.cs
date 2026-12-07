@@ -99,7 +99,7 @@ public static class WinFormsHostChecks
         var spyFocus = new SpyWin32WindowFocus();
         using var dispatcher = new SsisHostDispatcher(locator, sta, spyFocus);
 
-        var originalXml = "<DTS:Executable DTS:ObjectName=\"PkgWinForms\"><Task id=\"{11111111-1111-1111-1111-111111111111}\" sql=\"SELECT 1\" /></DTS:Executable>";
+        var originalXml = "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ObjectName=\"PkgWinForms\"><Task id=\"{11111111-1111-1111-1111-111111111111}\" sql=\"SELECT 1\" /></DTS:Executable>";
 
         // 1) DialogResult.OK loaded via StageStore -> returns updated XML AND zeroes StageStore buffer!
         MockUiControlBoard.NextMode = MockUiMode.AutoOk;
@@ -169,7 +169,7 @@ public static class WinFormsHostChecks
         var spyFocus = new SpyWin32WindowFocus();
         using var dispatcher = new SsisHostDispatcher(locator, sta, spyFocus);
 
-        var originalXml = "<DTS:Executable DTS:ObjectName=\"PkgDataFlow\"><DataFlow id=\"{22222222-2222-2222-2222-222222222222}\" comp=\"OLE DB Source\" /></DTS:Executable>";
+        var originalXml = "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ObjectName=\"PkgDataFlow\"><DataFlow id=\"{22222222-2222-2222-2222-222222222222}\" comp=\"OLE DB Source\" /></DTS:Executable>";
 
         // Component Edit == true -> changed=true + updatedXml
         MockUiControlBoard.NextComponentEditResult = true;
@@ -263,7 +263,7 @@ public static class WinFormsHostChecks
                 ["sessionId"] = "sess-blocking-1",
                 ["targetKind"] = "task",
                 ["targetBand"] = "16.0",
-                ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes("<DTS:Executable />")),
+                ["packageXmlBase64"] = Convert.ToBase64String(Encoding.UTF8.GetBytes("<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" />")),
                 ["taskId"] = "{11111111-1111-1111-1111-111111111111}"
             }
         });
@@ -364,7 +364,7 @@ public static class WinFormsHostChecks
         var locator = new SingleAssemblyLocator(mockAsm);
         var spyFocus = new SpyWin32WindowFocus();
         using var dispatcher = new SsisHostDispatcher(locator, sta, spyFocus);
-        var xmlB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("<DTS:Executable DTS:ObjectName=\"StrictTest\" />"));
+        var xmlB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ObjectName=\"StrictTest\" />"));
 
         // 1. Strict priority matching: duplicate task names with distinct IDs must open the requested ID, not first name match.
         MockUiControlBoard.NextMode = MockUiMode.AutoOk;

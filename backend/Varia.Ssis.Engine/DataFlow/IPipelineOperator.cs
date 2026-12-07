@@ -238,87 +238,9 @@ public sealed class PipelineOperatorContext
         string rawPath,
         string? baseDirectory,
         IReadOnlyList<string>? allowedFileRoots,
-        string label)
-    {
-        if (string.IsNullOrWhiteSpace(rawPath))
-        {
-            throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"{label} path is empty.");
-        }
-
-        var trimmed = rawPath.Trim();
-        for (var i = 0; i < trimmed.Length; i++)
-        {
-            if (char.IsControl(trimmed[i]))
-            {
-                throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"{label} path contains illegal control characters.");
-            }
-        }
-
-        // Reject UNC paths (\\, //, \/, /\), NT namespace (\??\, /??/), Windows device paths (\\?\, \\.\),
-        // drive-relative paths (C:foo), and NTFS ADS (: after drive root).
-        if (trimmed.StartsWith("\\\\", StringComparison.Ordinal)
-            || trimmed.StartsWith("//", StringComparison.Ordinal)
-            || trimmed.StartsWith("\\/", StringComparison.Ordinal)
-            || trimmed.StartsWith("/\\", StringComparison.Ordinal)
-            || trimmed.StartsWith("\\??\\", StringComparison.Ordinal)
-            || trimmed.StartsWith("/??/", StringComparison.Ordinal))
-        {
-            throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"{label} UNC or device path '{trimmed}' is not permitted.");
-        }
-
-        var colonScanStart = 0;
-        if (trimmed.Length >= 2 && char.IsAsciiLetter(trimmed[0]) && trimmed[1] == ':')
-        {
-            if (trimmed.Length < 3 || (trimmed[2] != '\\' && trimmed[2] != '/'))
-            {
-                throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"{label} drive-relative path '{trimmed}' is not permitted.");
-            }
-            colonScanStart = 3;
-        }
-
-        if (trimmed.IndexOf(':', colonScanStart) >= 0)
-        {
-            throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"{label} path '{trimmed}' contains an illegal ':' (NTFS alternate data stream).");
-        }
-
-        // Collect all configured containment roots (BaseDirectory + AllowedFileRoots)
-        var roots = new List<string>();
-        if (!string.IsNullOrWhiteSpace(baseDirectory)) roots.Add(baseDirectory!);
-        if (allowedFileRoots is not null)
-        {
-            foreach (var r in allowedFileRoots)
-            {
-                if (!string.IsNullOrWhiteSpace(r)) roots.Add(r);
-            }
-        }
-
-        if (roots.Count > 0)
-        {
-            Exception? lastEx = null;
-            foreach (var root in roots)
-            {
-                try
-                {
-                    return SsisPathGuard.ResolveContainedPath(root, trimmed);
-                }
-                catch (SsisCoreException ex)
-                {
-                    lastEx = ex;
-                }
-            }
-            throw new SsisEngineException(
-                SsisEngineErrorCodes.PathSecurityError,
-                $"{label} path '{trimmed}' violates configured root containment.",
-                lastEx);
-        }
-
-        var full = Path.GetFullPath(trimmed);
-        if (full.StartsWith("\\\\", StringComparison.Ordinal))
-        {
-            throw new SsisEngineException(SsisEngineErrorCodes.PathSecurityError, $"{label} resolved UNC path is not permitted.");
-        }
-        return full;
-    }
+        string label,
+        bool allowRoot = false) =>
+        ControlFlow.SsisExecutionRuntimeState.ResolveSafeEnginePath(rawPath, baseDirectory, allowedFileRoots, label, allowRoot);
 
     public static string ResolveOutputKey(DtsxComponentOutput output) =>
         !string.IsNullOrWhiteSpace(output.RefId) ? output.RefId

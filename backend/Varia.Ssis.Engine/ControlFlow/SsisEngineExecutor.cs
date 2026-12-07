@@ -189,6 +189,7 @@ public sealed class SsisEngineExecutor
 
             // Evaluate package-level property expressions dynamically before execution.
             var pkgPropOverrides = state.EvaluatePropertyExpressions(package.PropertyExpressions, state.RootScope);
+            EnsureTransactionOptionSupported(pkgPropOverrides, package.UnknownAttributes, $"Package '{package.ObjectName}'");
             var pkgMaxErrors = ReadMaxErrorCount(pkgPropOverrides, package.UnknownAttributes, defaultValue: 1);
             var maxConcurrent = effectiveOptions.MaxConcurrentExecutablesOverride
                 ?? ReadIntProperty(pkgPropOverrides, package.UnknownAttributes, "MaxConcurrentExecutables", package.MaxConcurrentExecutables ?? -1);
@@ -467,7 +468,7 @@ public sealed class SsisEngineExecutor
         var finalStatus = (failParentTriggered || exceededErrors)
             ? SsisExecutionStatus.Failed
             : SsisExecutionStatus.Succeeded;
-        return new ContainerOutcome(finalStatus, containerErrors, firstError);
+        return new ContainerOutcome(finalStatus, containerErrors, firstError, FailParentTriggered: failParentTriggered);
     }
 
     private async Task<ExecutableOutcome> ExecuteNodeAsync(
@@ -554,10 +555,19 @@ public sealed class SsisEngineExecutor
         string? errorMessage = null;
         long? rowsProcessed = null;
         var preExecuteFired = false;
+        var failedUnsupportedTransaction = false;
 
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            if (IsTransactionOptionRequired(propOverrides, exec.UnknownAttributes))
+            {
+                failedUnsupportedTransaction = true;
+                throw new SsisEngineException(
+                    SsisEngineErrorCodes.UnsupportedTask,
+                    $"Executable '{exec.ObjectName}' sets TransactionOption=Required (MSDTC), which is not supported by cross-platform Varia.Ssis.Engine. Execute on a Windows SSIS host or set TransactionOption to Supported/NotSupported.");
+            }
 
             await FireEventHandlersAsync("OnPreExecute", exec.ObjectName, exec.DtsId, 0, string.Empty, childAncestors, state, runners, cancellationToken).ConfigureAwait(false);
             preExecuteFired = true;
@@ -679,11 +689,6 @@ public sealed class SsisEngineExecutor
                     await FireEventHandlersAsync("OnError", exec.ObjectName, exec.DtsId, taskOutcome.ErrorCode ?? -1, errText, childAncestors, state, runners, cancellationToken).ConfigureAwait(false);
                 }
             }
-
-            // Honor ForceExecutionResult if configured (-1=None, 0=Success, 1=Failure, 2=Completion).
-            var forceResult = ReadIntProperty(propOverrides, exec.UnknownAttributes, "ForceExecutionResult", defaultValue: -1);
-            if (forceResult == 0) status = SsisExecutionStatus.Succeeded;
-            else if (forceResult == 1) status = SsisExecutionStatus.Failed;
         }
         catch (OperationCanceledException)
         {
@@ -710,6 +715,23 @@ public sealed class SsisEngineExecutor
                 {
                     state.Telemetry.EmitLog("error", exec.ObjectName, $"OnPostExecute event handler failed: {ex.Message}");
                 }
+            }
+        }
+
+        // Honor ForceExecutionResult post-catch (-1=None, 0=Success, 1=Failure, 2=Completion),
+        // without overriding cancellation or fail-closed TransactionOption=Required errors.
+        if (status != SsisExecutionStatus.Cancelled && !failedUnsupportedTransaction)
+        {
+            var forceResult = ReadForceExecutionResult(propOverrides, exec.UnknownAttributes);
+            if (forceResult == 0)
+            {
+                status = SsisExecutionStatus.Succeeded;
+                errorMessage = null;
+            }
+            else if (forceResult == 1)
+            {
+                status = SsisExecutionStatus.Failed;
+                errorMessage ??= $"Executable '{exec.ObjectName}' forced to Failure via ForceExecutionResult.";
             }
         }
 
@@ -827,9 +849,13 @@ public sealed class SsisEngineExecutor
             {
                 totalErrors += Math.Max(1, iterOutcome.ErrorCount);
                 firstError ??= iterOutcome.ErrorMessage;
-                if (maxErrors > 0 && totalErrors >= maxErrors)
+                if (iterOutcome.FailParentTriggered || (maxErrors > 0 && totalErrors >= maxErrors))
                 {
-                    return new ContainerOutcome(SsisExecutionStatus.Failed, totalErrors, firstError);
+                    return new ContainerOutcome(
+                        SsisExecutionStatus.Failed,
+                        totalErrors,
+                        firstError,
+                        FailParentTriggered: iterOutcome.FailParentTriggered);
                 }
             }
 
@@ -902,9 +928,13 @@ public sealed class SsisEngineExecutor
             {
                 totalErrors += Math.Max(1, iterOutcome.ErrorCount);
                 firstError ??= iterOutcome.ErrorMessage;
-                if (maxErrors > 0 && totalErrors >= maxErrors)
+                if (iterOutcome.FailParentTriggered || (maxErrors > 0 && totalErrors >= maxErrors))
                 {
-                    return new ContainerOutcome(SsisExecutionStatus.Failed, totalErrors, firstError);
+                    return new ContainerOutcome(
+                        SsisExecutionStatus.Failed,
+                        totalErrors,
+                        firstError,
+                        FailParentTriggered: iterOutcome.FailParentTriggered);
                 }
             }
         }
@@ -940,7 +970,7 @@ public sealed class SsisEngineExecutor
         if (creationName.Contains("ForEachFileEnumerator", StringComparison.OrdinalIgnoreCase)
             || creationName.Contains("Foreach File", StringComparison.OrdinalIgnoreCase))
         {
-            return EnumerateFiles(exec, objectData, enumPropOverrides);
+            return EnumerateFiles(exec, objectData, enumPropOverrides, state);
         }
 
         if (creationName.Contains("ForEachItemEnumerator", StringComparison.OrdinalIgnoreCase)
@@ -969,7 +999,8 @@ public sealed class SsisEngineExecutor
     private static List<object?[]> EnumerateFiles(
         DtsxExecutable exec,
         XElement? objectData,
-        Dictionary<string, string> enumPropOverrides)
+        Dictionary<string, string> enumPropOverrides,
+        SsisExecutionRuntimeState state)
     {
         var configEl = objectData?.Descendants().FirstOrDefault(e => e.Name.LocalName == "ForEachFileEnumeratorProperties")
             ?? objectData;
@@ -994,13 +1025,25 @@ public sealed class SsisEngineExecutor
             props[pair.Key] = pair.Value;
         }
 
-        var directory = props.TryGetValue("Folder", out var folderVal) ? folderVal
+        var rawDirectory = props.TryGetValue("Folder", out var folderVal) ? folderVal
             : props.TryGetValue("Directory", out var dirVal) ? dirVal : string.Empty;
         var fileSpec = props.TryGetValue("FileSpec", out var specVal) && !string.IsNullOrWhiteSpace(specVal) ? specVal : "*.*";
         var format = props.TryGetValue("FileNameRetrievalFormat", out var fmtVal) && int.TryParse(fmtVal, out var f) ? f : 0;
         var recurse = props.TryGetValue("Recurse", out var recVal) && (recVal == "1" || recVal == "-1" || recVal.Equals("true", StringComparison.OrdinalIgnoreCase));
 
-        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+        if (string.IsNullOrWhiteSpace(rawDirectory))
+        {
+            throw new SsisEngineException(
+                SsisEngineErrorCodes.TaskFailed,
+                $"ForEach File Enumerator on '{exec.ObjectName}': directory is empty.");
+        }
+
+        var directory = state.ResolveSafeEnginePath(
+            rawDirectory,
+            $"ForEach File Enumerator '{exec.ObjectName}'",
+            allowRoot: true);
+
+        if (!Directory.Exists(directory))
         {
             throw new SsisEngineException(
                 SsisEngineErrorCodes.TaskFailed,
@@ -1014,11 +1057,12 @@ public sealed class SsisEngineExecutor
         var rows = new List<object?[]>(files.Length);
         foreach (var file in files)
         {
+            var safeFile = state.ResolveSafeEnginePath(file, $"ForEach File Enumerator '{exec.ObjectName}' file");
             var projected = format switch
             {
-                1 => Path.GetFileName(file),
-                2 => Path.GetFileNameWithoutExtension(file),
-                _ => file,
+                1 => Path.GetFileName(safeFile),
+                2 => Path.GetFileNameWithoutExtension(safeFile),
+                _ => safeFile,
             };
             rows.Add([projected]);
         }
@@ -1337,9 +1381,11 @@ public sealed class SsisEngineExecutor
             return NodeReadiness.Ready;
         }
 
-        // Separate AND constraints (LogicalAnd != false) and OR constraints (LogicalAnd == false).
-        // All AND constraints must be satisfied; if any OR constraints exist, at least one must be satisfied.
+        // SSIS mixed AND/OR precedence semantics:
+        //   (hasAndGroup && allAndSatisfied) || (hasOrGroup && anyOrSatisfied)
+        var hasAndGroup = false;
         var hasOrGroup = false;
+        var andFailed = false;
         var andWaiting = false;
         var orSatisfied = false;
         var orWaiting = false;
@@ -1348,7 +1394,8 @@ public sealed class SsisEngineExecutor
         {
             var c = incomingConstraints[i];
             var isAnd = c.LogicalAnd ?? true;
-            if (!isAnd) hasOrGroup = true;
+            if (isAnd) hasAndGroup = true;
+            else hasOrGroup = true;
 
             var srcIdx = sourceIndices[i];
             if (!outcomes.TryGetValue(srcIdx, out var srcOutcome))
@@ -1363,7 +1410,7 @@ public sealed class SsisEngineExecutor
             {
                 if (!satisfied)
                 {
-                    return NodeReadiness.Unsatisfied;
+                    andFailed = true;
                 }
             }
             else if (satisfied)
@@ -1372,15 +1419,31 @@ public sealed class SsisEngineExecutor
             }
         }
 
-        if (hasOrGroup && !orSatisfied && !orWaiting)
+        var andState = !hasAndGroup
+            ? NodeReadiness.Unsatisfied
+            : andFailed
+                ? NodeReadiness.Unsatisfied
+                : andWaiting
+                    ? NodeReadiness.Waiting
+                    : NodeReadiness.Ready;
+
+        var orState = !hasOrGroup
+            ? NodeReadiness.Unsatisfied
+            : orSatisfied
+                ? NodeReadiness.Ready
+                : orWaiting
+                    ? NodeReadiness.Waiting
+                    : NodeReadiness.Unsatisfied;
+
+        if ((hasAndGroup && andState == NodeReadiness.Ready) || (hasOrGroup && orState == NodeReadiness.Ready))
         {
-            return NodeReadiness.Unsatisfied;
+            return NodeReadiness.Ready;
         }
-        if (andWaiting || (hasOrGroup && !orSatisfied))
+        if ((hasAndGroup && andState == NodeReadiness.Waiting) || (hasOrGroup && orState == NodeReadiness.Waiting))
         {
             return NodeReadiness.Waiting;
         }
-        return NodeReadiness.Ready;
+        return NodeReadiness.Unsatisfied;
     }
 
     private static bool EvaluateConstraint(
@@ -1657,6 +1720,51 @@ public sealed class SsisEngineExecutor
         return defaultValue;
     }
 
+    private static void EnsureTransactionOptionSupported(
+        IReadOnlyDictionary<string, SsisValue>? propOverrides,
+        IReadOnlyDictionary<XName, string> unknownAttrs,
+        string targetLabel)
+    {
+        if (IsTransactionOptionRequired(propOverrides, unknownAttrs))
+        {
+            throw new SsisEngineException(
+                SsisEngineErrorCodes.UnsupportedTask,
+                $"{targetLabel} sets TransactionOption=Required (MSDTC), which is not supported by cross-platform Varia.Ssis.Engine. Execute on a Windows SSIS host or set TransactionOption to Supported/NotSupported.");
+        }
+    }
+
+    private static bool IsTransactionOptionRequired(
+        IReadOnlyDictionary<string, SsisValue>? propOverrides,
+        IReadOnlyDictionary<XName, string> unknownAttrs)
+    {
+        var raw = ReadStringProperty(propOverrides, unknownAttrs, "TransactionOption");
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        var trimmed = raw.Trim();
+        // SSIS DTSTransactionOption: 0 = NotSupported, 1 = Supported, 2 = Required.
+        return trimmed.Equals("Required", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "2", StringComparison.Ordinal);
+    }
+
+    private static int ReadForceExecutionResult(
+        IReadOnlyDictionary<string, SsisValue>? propOverrides,
+        IReadOnlyDictionary<XName, string> unknownAttrs)
+    {
+        var raw = ReadStringProperty(propOverrides, unknownAttrs, "ForceExecutionResult");
+        if (string.IsNullOrWhiteSpace(raw)) return -1;
+        var trimmed = raw.Trim();
+        if (int.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+        {
+            return parsed;
+        }
+        return trimmed.ToUpperInvariant() switch
+        {
+            "SUCCESS" => 0,
+            "FAILURE" => 1,
+            "COMPLETION" => 2,
+            _ => -1,
+        };
+    }
+
     private static string? ReadStringProperty(
         IReadOnlyDictionary<string, SsisValue>? propOverrides,
         IReadOnlyDictionary<XName, string> unknownAttrs,
@@ -1693,7 +1801,8 @@ public sealed class SsisEngineExecutor
     internal sealed record ContainerOutcome(
         SsisExecutionStatus Status,
         int ErrorCount,
-        string? ErrorMessage);
+        string? ErrorMessage,
+        bool FailParentTriggered = false);
 
     private sealed record ExecutableOutcome(
         SsisExecutionStatus Status,

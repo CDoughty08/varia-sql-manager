@@ -524,7 +524,7 @@ public sealed class NativeDataViewerSession : IDisposable
 
     public void OnPostExecute()
     {
-        if (IsDetached) return;
+        if (IsDetached || IsRunCancelled(CancellationToken.None)) return;
         EmitStatus("completed");
     }
 
@@ -828,6 +828,8 @@ public sealed class DataViewerChannelTap
         Session.OnBatchAsync(batch, cancellationToken);
 
     public void Complete() => Session.OnPostExecute();
+
+    public void Cancel() => Session.ApplyControl("detach");
 }
 
 /// <summary>

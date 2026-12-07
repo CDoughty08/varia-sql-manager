@@ -92,9 +92,9 @@ public sealed class PipelineChannel
         await _channel.Writer.WriteAsync(batch, cancellationToken).ConfigureAwait(false);
     }
 
-    public void Complete(Exception? error = null)
+    public void Complete(Exception? error = null, bool cancelled = false)
     {
-        if (error is null)
+        if (error is null && !cancelled)
         {
             if (Interlocked.Exchange(ref _schemaNotified, 1) == 0)
             {
@@ -116,8 +116,24 @@ public sealed class PipelineChannel
             {
                 tap.Complete();
             }
+
+            _channel.Writer.TryComplete();
+            return;
         }
 
-        _channel.Writer.TryComplete(error);
+        _telemetry.RecordPathRowCount(
+            PathId,
+            PathName,
+            SourceComponentName,
+            DestComponentName,
+            Interlocked.Read(ref _totalRows),
+            active: false);
+
+        foreach (var tap in _taps)
+        {
+            try { tap.Cancel(); } catch { }
+        }
+
+        _channel.Writer.TryComplete(error ?? new OperationCanceledException());
     }
 }

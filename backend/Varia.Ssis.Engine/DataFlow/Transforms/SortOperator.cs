@@ -267,7 +267,9 @@ public sealed class SortOperator : IPipelineOperator
 
             var outBatch = new PipelineBatch(schema, batchCap);
             long emitted = 0;
-            PipelineBatch? lastKeptHolder = null;
+            // P2-24: Reuse a single 1-row scratch buffer across the merge instead of allocating a PipelineBatch per unique row.
+            var lastKeptHolder = eliminateDuplicates ? new PipelineBatch(schema, 1) : null;
+            var hasLastKept = false;
 
             while (pq.Count > 0)
             {
@@ -278,9 +280,9 @@ public sealed class SortOperator : IPipelineOperator
                 var curRow = cur.RowIndex;
 
                 var isDup = eliminateDuplicates
-                    && lastKeptHolder is not null
+                    && hasLastKept
                     && sortKeys.Count > 0
-                    && PipelineValueComparer.CompareRowsByKeys(lastKeptHolder, 0, curBatch, curRow, sortKeys) == 0;
+                    && PipelineValueComparer.CompareRowsByKeys(lastKeptHolder!, 0, curBatch, curRow, sortKeys) == 0;
 
                 if (!isDup)
                 {
@@ -288,8 +290,8 @@ public sealed class SortOperator : IPipelineOperator
                     emitted++;
                     if (eliminateDuplicates)
                     {
-                        lastKeptHolder = new PipelineBatch(schema, 1);
-                        lastKeptHolder.AppendRowCopy(curBatch, curRow);
+                        lastKeptHolder!.OverwriteRowCopy(0, curBatch, curRow);
+                        hasLastKept = true;
                     }
                     if (outBatch.IsFull)
                     {

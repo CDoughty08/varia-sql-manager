@@ -1058,6 +1058,7 @@ internal static class SsisEngineControlFlowChecks
             var executor = new SsisEngineExecutor();
             var res = await executor.ExecutePackageAsync(pkg, new SsisExecutionOptions
             {
+                WorkspaceTrusted = true,
                 TierBScriptAssemblyResolver = _ => scriptDllPath,
             });
 
@@ -1102,6 +1103,7 @@ internal static class SsisEngineControlFlowChecks
             var sw = Stopwatch.StartNew();
             var hangRes = await executor.ExecutePackageAsync(pkg, new SsisExecutionOptions
             {
+                WorkspaceTrusted = true,
                 TierBScriptAssemblyResolver = _ => hangingDllPath,
                 ScriptStopGracePeriod = TimeSpan.FromMilliseconds(150),
             }, cts.Token);
@@ -1118,7 +1120,7 @@ internal static class SsisEngineControlFlowChecks
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static async Task<WeakReference> RunTierBAndGetWeakRefAsync(DtsxPackage pkg, DtsxExecutable scriptExec, string dllPath)
     {
-        var opts = new SsisExecutionOptions();
+        var opts = new SsisExecutionOptions { WorkspaceTrusted = true };
         var telemetry = new SsisExecutionTelemetryCollector();
         var connections = new SsisEngineConnectionManager(pkg.ConnectionManagers);
         await using var state = new SsisExecutionRuntimeState(pkg, opts, telemetry, connections, "{00000000-0000-0000-0000-000000000001}");
@@ -1709,6 +1711,7 @@ internal static class SsisEngineControlFlowChecks
             };
             var multiRes = await executor.ExecutePackageAsync(multiPkg, new SsisExecutionOptions
             {
+                WorkspaceTrusted = true,
                 TierBScriptAssemblyResolver = _ => multiInheritDll,
             });
             check(multiRes.Succeeded && Equals(multiRes.FinalVariables["User::Out"], "multi-level-ok"),

@@ -23,7 +23,8 @@ internal sealed class WinFormsOpenRequest
         string? taskRefId,
         string? taskName,
         string? componentId,
-        string? componentName)
+        string? componentName,
+        string? packagePassword = null)
     {
         SessionId = sessionId;
         TargetKind = targetKind;
@@ -34,6 +35,7 @@ internal sealed class WinFormsOpenRequest
         TaskName = taskName;
         ComponentId = componentId;
         ComponentName = componentName;
+        PackagePassword = packagePassword;
     }
 
     public string SessionId { get; }
@@ -45,6 +47,7 @@ internal sealed class WinFormsOpenRequest
     public string? TaskName { get; }
     public string? ComponentId { get; }
     public string? ComponentName { get; }
+    public string? PackagePassword { get; }
 }
 
 internal sealed class WinFormsOpenOutcome
@@ -90,19 +93,22 @@ internal sealed class WinFormsEditorRunner
     private readonly StaDispatcher staDispatcher;
     private readonly WinFormsModalTracker modalTracker;
     private readonly IWin32WindowFocus windowFocus;
+    private readonly RemoteHostPolicyOptions? remotePolicy;
 
     public WinFormsEditorRunner(
         RuntimeAssemblyLoader runtimeLoader,
         DynamicAdapterEmitter adapterEmitter,
         StaDispatcher staDispatcher,
         WinFormsModalTracker modalTracker,
-        IWin32WindowFocus windowFocus)
+        IWin32WindowFocus windowFocus,
+        RemoteHostPolicyOptions? remotePolicy = null)
     {
         this.runtimeLoader = runtimeLoader ?? throw new ArgumentNullException(nameof(runtimeLoader));
         this.adapterEmitter = adapterEmitter ?? throw new ArgumentNullException(nameof(adapterEmitter));
         this.staDispatcher = staDispatcher ?? throw new ArgumentNullException(nameof(staDispatcher));
         this.modalTracker = modalTracker ?? throw new ArgumentNullException(nameof(modalTracker));
         this.windowFocus = windowFocus ?? throw new ArgumentNullException(nameof(windowFocus));
+        this.remotePolicy = remotePolicy;
     }
 
     public async Task<WinFormsOpenOutcome> RunAsync(WinFormsOpenRequest request, CancellationToken cancellationToken)
@@ -179,8 +185,11 @@ internal sealed class WinFormsEditorRunner
         var eventErrors = new List<string>();
         var eventsProxy = CreateDtsEventsProxy(managedDts, eventWarnings, eventErrors);
 
-        var package = LoadPackageFromXmlInMemory(managedDts, app, request.PackageXml, eventsProxy);
+        var package = LoadPackageFromXmlInMemory(managedDts, app, request.PackageXml, request.PackagePassword, eventsProxy);
         using var packageLifetime = package as IDisposable;
+        // P0-06: Enforce remote-host AllowedRoots and AllowExecuteProcess on decrypted package BEFORE UI instantiation.
+        var effectivePolicy = remotePolicy ?? RemoteHostPolicyOptions.FromEnvironment();
+        RemoteHostPolicyGuard.ValidateLoadedManagedDtsPackage(package, effectivePolicy);
         var serviceProvider = new DtsDesignServiceProvider(adapterEmitter, package);
 
         bool accepted;
@@ -472,9 +481,9 @@ internal sealed class WinFormsEditorRunner
         return adapterEmitter.CreateProxy(eventsInterface, new EventsBridge(warnings, errors));
     }
 
-    private static object LoadPackageFromXmlInMemory(Assembly managedDts, object app, string packageXml, object? eventsProxy)
+    private static object LoadPackageFromXmlInMemory(Assembly managedDts, object app, string packageXml, string? packagePassword, object? eventsProxy)
     {
-        var pkg = ManagedDtsPackageLoader.TryLoadFromXml(managedDts, app, packageXml, packagePassword: null, eventsProxy);
+        var pkg = ManagedDtsPackageLoader.TryLoadFromXml(managedDts, app, packageXml, packagePassword, eventsProxy);
         if (pkg is not null) return pkg;
         throw new RequestException("BACKEND_ERROR", "ManagedDTS could not load package XML in memory.");
     }

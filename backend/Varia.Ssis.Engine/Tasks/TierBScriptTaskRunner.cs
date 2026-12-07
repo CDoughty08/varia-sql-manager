@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using Varia.Ssis.Core;
+using Varia.Ssis.Core.Plugins;
 using Varia.Ssis.Core.Portability;
 using Varia.Ssis.Core.Scripts;
 using Varia.Ssis.Engine.Plugins;
@@ -68,6 +69,13 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
 
     public async Task<SsisTaskExecutionOutcome> ExecuteAsync(SsisTaskExecutionContext context, CancellationToken cancellationToken)
     {
+        if (!context.RuntimeState.Options.WorkspaceTrusted)
+        {
+            throw new SsisEngineException(
+                PluginErrorCodes.UntrustedWorkspace,
+                $"Refusing to execute Script Task '{context.Executable.ObjectName}' in Restricted (Untrusted) Mode. Trust this workspace first.");
+        }
+
         var (assemblyPath, tempDir, readOnlyVars, readWriteVars, isTierA) = ResolveAssemblyAndBindings(context);
         try
         {
@@ -113,6 +121,12 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(assemblyPath);
+        if (!context.RuntimeState.Options.WorkspaceTrusted)
+        {
+            throw new SsisEngineException(
+                PluginErrorCodes.UntrustedWorkspace,
+                $"Refusing to execute Tier B script assembly '{Path.GetFileName(assemblyPath)}' in Restricted (Untrusted) Mode. Trust this workspace first.");
+        }
         if (!File.Exists(assemblyPath))
         {
             throw new SsisEngineException(
@@ -348,25 +362,9 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
             ?? TaskXmlHelper.GetAttr(context.Executable.RawObjectData, "TierBAssemblyPath");
         if (!string.IsNullOrWhiteSpace(explicitPath))
         {
-            string resolvedPath;
-            if (!string.IsNullOrWhiteSpace(context.RuntimeState.Options.BaseDirectory))
-            {
-                try
-                {
-                    resolvedPath = SsisPathGuard.ResolveContainedPath(context.RuntimeState.Options.BaseDirectory, explicitPath);
-                }
-                catch (SsisCoreException ex)
-                {
-                    throw new SsisEngineException(
-                        SsisEngineErrorCodes.PathSecurityError,
-                        $"Tier B script assembly path '{explicitPath}' violates BaseDirectory containment: {ex.Message}",
-                        ex);
-                }
-            }
-            else
-            {
-                resolvedPath = Path.GetFullPath(explicitPath);
-            }
+            var resolvedPath = context.RuntimeState.ResolveSafeEnginePath(
+                explicitPath,
+                $"Tier B script task '{context.Executable.ObjectName}'");
             return (resolvedPath, null, readOnlyVars, readWriteVars, false);
         }
 

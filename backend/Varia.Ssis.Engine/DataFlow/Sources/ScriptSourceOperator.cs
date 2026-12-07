@@ -41,23 +41,20 @@ public sealed class ScriptSourceOperator : IPipelineOperator
                 batchSize: batchSize,
                 cancellationToken: cancellationToken);
 
-            var (rowsEmitted, batches) = ExecuteInCollectibleAlc(assemblyPath, context.Component.Name, outSchema, outScriptSchema, compCtx);
+            // P1-37: Stream emitted batches incrementally directly into primaryOut instead of buffering
+            // the entire output dataset in RAM, while keeping collectible ALC execution isolated in a
+            // synchronous [MethodImpl(MethodImplOptions.NoInlining)] frame so WeakReference unload is deterministic.
+            void EmitBatch(PipelineBatch batch)
+            {
+                primaryOut.WriteBatchAsync(batch, cancellationToken).AsTask().GetAwaiter().GetResult();
+            }
+
+            var rowsEmitted = await Task.Run(
+                () => ExecuteInCollectibleAlc(assemblyPath, context.Component.Name, outSchema, outScriptSchema, compCtx, EmitBatch),
+                CancellationToken.None).ConfigureAwait(false);
 
             ScriptComponentHostHelper.FlushEventsAndSyncVariables(context, eventSink, variableBag, succeeded: true);
-
-            if (batches.Count == 0)
-            {
-                await primaryOut.WriteBatchAsync(new PipelineBatch(outSchema, 1) { EndOfRowset = true }, cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
-                for (var i = 0; i < batches.Count; i++)
-                {
-                    if (i == batches.Count - 1) batches[i].EndOfRowset = true;
-                    await primaryOut.WriteBatchAsync(batches[i], cancellationToken).ConfigureAwait(false);
-                }
-            }
-
+            await primaryOut.WriteBatchAsync(new PipelineBatch(outSchema, 1) { EndOfRowset = true }, cancellationToken).ConfigureAwait(false);
             return rowsEmitted;
         }
         catch
@@ -75,12 +72,13 @@ public sealed class ScriptSourceOperator : IPipelineOperator
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static (long RowsEmitted, List<PipelineBatch> Batches) ExecuteInCollectibleAlc(
+    private static long ExecuteInCollectibleAlc(
         string assemblyPath,
         string componentName,
         PipelineSchema outSchema,
         IReadOnlyList<SsisColumnSchema> outScriptSchema,
-        SsisComponentContext compCtx)
+        SsisComponentContext compCtx,
+        Action<PipelineBatch> emitBatch)
     {
         var (compType, rowType, alc, weakRef) = ScriptComponentHostHelper.LoadComponentType(
             assemblyPath,
@@ -92,7 +90,7 @@ public sealed class ScriptSourceOperator : IPipelineOperator
             var invokeMethod = typeof(ScriptSourceOperator)
                 .GetMethod(nameof(RunTypedSource), BindingFlags.NonPublic | BindingFlags.Static)!
                 .MakeGenericMethod(rowType);
-            return ((long, List<PipelineBatch>))invokeMethod.Invoke(null, [compType, outSchema, outScriptSchema, compCtx])!;
+            return (long)invokeMethod.Invoke(null, [compType, outSchema, outScriptSchema, compCtx, emitBatch])!;
         }
         catch (TargetInvocationException tie) when (tie.InnerException is not null)
         {
@@ -106,11 +104,12 @@ public sealed class ScriptSourceOperator : IPipelineOperator
         }
     }
 
-    private static (long RowsEmitted, List<PipelineBatch> Batches) RunTypedSource<TRow>(
+    private static long RunTypedSource<TRow>(
         Type componentType,
         PipelineSchema outSchema,
         IReadOnlyList<SsisColumnSchema> outScriptSchema,
-        SsisComponentContext compCtx) where TRow : SsisRow, new()
+        SsisComponentContext compCtx,
+        Action<PipelineBatch> emitBatch) where TRow : SsisRow, new()
     {
         if (Activator.CreateInstance(componentType) is not VariaSourceComponent<TRow> instance)
         {
@@ -119,7 +118,6 @@ public sealed class ScriptSourceOperator : IPipelineOperator
                 $"Failed to instantiate Tier B VariaSourceComponent '{componentType.FullName}'.");
         }
 
-        var batches = new List<PipelineBatch>();
         long total = 0;
 
         var buffer = new VariaOutputBuffer<TRow>(
@@ -129,7 +127,8 @@ public sealed class ScriptSourceOperator : IPipelineOperator
             flushBatch: rows =>
             {
                 if (rows.Count == 0) return;
-                batches.Add(PipelineBatch.FromScriptRows(outSchema, rows));
+                compCtx.CancellationToken.ThrowIfCancellationRequested();
+                emitBatch(PipelineBatch.FromScriptRows(outSchema, rows));
                 total += rows.Count;
             });
 
@@ -138,11 +137,12 @@ public sealed class ScriptSourceOperator : IPipelineOperator
         buffer.SetEndOfRowset();
         if (buffer.Count > 0)
         {
-            batches.Add(PipelineBatch.FromScriptRows(outSchema, buffer.Rows));
+            compCtx.CancellationToken.ThrowIfCancellationRequested();
+            emitBatch(PipelineBatch.FromScriptRows(outSchema, buffer.Rows));
             total += buffer.Count;
         }
         instance.PostExecute(compCtx);
 
-        return (total, batches);
+        return total;
     }
 }

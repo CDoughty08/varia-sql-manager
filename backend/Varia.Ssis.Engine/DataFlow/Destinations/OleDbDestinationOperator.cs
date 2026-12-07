@@ -1,6 +1,8 @@
+using System.Collections;
 using System.Data;
 using System.Data.Common;
 using System.Data.SqlTypes;
+using System.Threading.Channels;
 using Microsoft.Data.SqlClient;
 using Varia.Ssis.Core;
 using Varia.Ssis.Engine.ControlFlow;
@@ -144,6 +146,171 @@ internal sealed class PipelineBatchDataReader : IDataReader
 }
 
 /// <summary>
+/// Streaming multi-batch <see cref="DbDataReader"/> over a <see cref="ChannelReader{PipelineBatch}"/> so
+/// <see cref="SqlBulkCopy.WriteToServerAsync(DbDataReader, CancellationToken)"/> loads all incoming pipeline
+/// batches through a SINGLE bulk-copy stream and transaction honoring <c>FastLoadMaxInsertCommitSize</c> atomicity.
+/// </summary>
+internal sealed class StreamingPipelineDataReader : DbDataReader
+{
+    private readonly ChannelReader<PipelineBatch> _channelReader;
+    private readonly PipelineSchema _schema;
+    private readonly IReadOnlyList<(string SourceColumn, string DestinationColumn, int InputOrdinal)> _mappings;
+    private PipelineBatch? _currentBatch;
+    private int _rowIndex = -1;
+    private long _totalRowsRead;
+    private bool _closed;
+
+    public StreamingPipelineDataReader(
+        ChannelReader<PipelineBatch> channelReader,
+        PipelineSchema schema,
+        IReadOnlyList<(string SourceColumn, string DestinationColumn, int InputOrdinal)> mappings)
+    {
+        _channelReader = channelReader;
+        _schema = schema;
+        _mappings = mappings;
+    }
+
+    public long TotalRowsRead => _totalRowsRead;
+    public override int FieldCount => _mappings.Count;
+    public override int Depth => 0;
+    public override bool IsClosed => _closed;
+    public override int RecordsAffected => -1;
+    public override bool HasRows => true;
+
+    public override bool Read() => ReadAsync(CancellationToken.None).GetAwaiter().GetResult();
+
+    public override async Task<bool> ReadAsync(CancellationToken cancellationToken)
+    {
+        if (_closed) return false;
+        while (true)
+        {
+            if (_currentBatch is not null && ++_rowIndex < _currentBatch.RowCount)
+            {
+                _totalRowsRead++;
+                return true;
+            }
+
+            _currentBatch = null;
+            _rowIndex = -1;
+
+            if (!await _channelReader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                return false;
+            }
+
+            while (_channelReader.TryRead(out var next))
+            {
+                if (next.RowCount > 0)
+                {
+                    _currentBatch = next;
+                    _rowIndex = 0;
+                    _totalRowsRead++;
+                    return true;
+                }
+            }
+        }
+    }
+
+    public override bool NextResult() => false;
+    public override void Close() => _closed = true;
+
+    protected override void Dispose(bool disposing)
+    {
+        _closed = true;
+        base.Dispose(disposing);
+    }
+
+    public override string GetName(int ordinal) => _mappings[ordinal].SourceColumn;
+
+    public override int GetOrdinal(string name)
+    {
+        for (var i = 0; i < _mappings.Count; i++)
+        {
+            if (_mappings[i].SourceColumn.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return i;
+            }
+        }
+        throw new IndexOutOfRangeException($"Column '{name}' not found in StreamingPipelineDataReader.");
+    }
+
+    public override Type GetFieldType(int ordinal)
+    {
+        var ord = _mappings[ordinal].InputOrdinal;
+        return ord >= 0 && ord < _schema.Count
+            ? PipelineTypeConverter.ToClrType(_schema[ord].DataType)
+            : typeof(object);
+    }
+
+    public override string GetDataTypeName(int ordinal) => GetFieldType(ordinal).Name;
+
+    public override bool IsDBNull(int ordinal)
+    {
+        var ord = _mappings[ordinal].InputOrdinal;
+        return _currentBatch is null || ord < 0 || ord >= _currentBatch.Columns.Length || _currentBatch.Columns[ord].IsNull(_rowIndex);
+    }
+
+    public override object GetValue(int ordinal)
+    {
+        var ord = _mappings[ordinal].InputOrdinal;
+        if (_currentBatch is null || ord < 0 || ord >= _currentBatch.Columns.Length || _currentBatch.Columns[ord].IsNull(_rowIndex))
+        {
+            return DBNull.Value;
+        }
+        return _currentBatch.Columns[ord].GetValueAsObject(_rowIndex) ?? DBNull.Value;
+    }
+
+    public override object this[int ordinal] => GetValue(ordinal);
+    public override object this[string name] => GetValue(GetOrdinal(name));
+
+    public override int GetValues(object[] values)
+    {
+        var count = Math.Min(values.Length, FieldCount);
+        for (var i = 0; i < count; i++) values[i] = GetValue(i);
+        return count;
+    }
+
+    public override bool GetBoolean(int ordinal) => Convert.ToBoolean(GetValue(ordinal));
+    public override byte GetByte(int ordinal) => Convert.ToByte(GetValue(ordinal));
+    public override short GetInt16(int ordinal) => Convert.ToInt16(GetValue(ordinal));
+    public override int GetInt32(int ordinal) => Convert.ToInt32(GetValue(ordinal));
+    public override long GetInt64(int ordinal) => Convert.ToInt64(GetValue(ordinal));
+    public override float GetFloat(int ordinal) => Convert.ToSingle(GetValue(ordinal));
+    public override double GetDouble(int ordinal) => Convert.ToDouble(GetValue(ordinal));
+    public override decimal GetDecimal(int ordinal)
+    {
+        var v = GetValue(ordinal);
+        return v is SqlDecimal sd ? (decimal)sd : Convert.ToDecimal(v);
+    }
+    public override DateTime GetDateTime(int ordinal) => (DateTime)GetValue(ordinal);
+    public override Guid GetGuid(int ordinal) => (Guid)GetValue(ordinal);
+    public override string GetString(int ordinal) => Convert.ToString(GetValue(ordinal)) ?? string.Empty;
+    public override char GetChar(int ordinal) => Convert.ToChar(GetValue(ordinal));
+
+    public override long GetBytes(int ordinal, long dataOffset, byte[]? buffer, int bufferOffset, int length)
+    {
+        var bytes = GetValue(ordinal) as byte[];
+        if (bytes is null) return 0;
+        if (buffer is null) return bytes.Length;
+        var avail = Math.Max(0, Math.Min(length, bytes.Length - (int)dataOffset));
+        Buffer.BlockCopy(bytes, (int)dataOffset, buffer, bufferOffset, avail);
+        return avail;
+    }
+
+    public override long GetChars(int ordinal, long dataOffset, char[]? buffer, int bufferOffset, int length)
+    {
+        var str = GetString(ordinal);
+        if (buffer is null) return str.Length;
+        var avail = Math.Max(0, Math.Min(length, str.Length - (int)dataOffset));
+        str.CopyTo((int)dataOffset, buffer, bufferOffset, avail);
+        return avail;
+    }
+
+    public override IEnumerator GetEnumerator() => new DbEnumerator(this);
+    public override DataTable? GetSchemaTable() => null;
+}
+
+/// <summary>
 /// Cross-platform OLE DB Destination operator:
 /// - Translates SQL Server OLE DB connections to <see cref="Microsoft.Data.SqlClient"/>
 /// - Uses <see cref="SqlBulkCopy"/> for FastLoad (<c>AccessMode</c> 3 or 4), mapping full
@@ -218,7 +385,9 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
         }
 
         var commitSize = context.GetIntProperty("FastLoadMaxInsertCommitSize", 0);
-        var batchSize = commitSize > 0 ? commitSize : PipelineBatch.DefaultBufferMaxRows;
+        // P1-54: In SSIS, FastLoadMaxInsertCommitSize == 0 or Int32.MaxValue means commit the entire
+        // FastLoad as a single atomic batch (SqlBulkCopy.BatchSize = 0 inside a single transaction).
+        var batchSize = commitSize > 0 && commitSize < int.MaxValue ? commitSize : 0;
         var timeout = context.GetIntProperty("CommandTimeout", 0);
 
         var primaryInputDef = context.Component.Inputs.FirstOrDefault();
@@ -331,30 +500,56 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
             var errColMap = errorOut is not null ? PipelineBatch.BuildColumnMap(input.Schema, errSchema) : null;
             PipelineBatch? errorBatch = errorOut is not null ? new PipelineBatch(errSchema, Math.Min(context.ComputeBatchCapacity(errSchema), 2_048)) : null;
 
-            await foreach (var batch in input.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            if (useBulkCopy && conn is SqlConnection sqlConn)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (batch.RowCount == 0) continue;
-
-                if (useBulkCopy && conn is SqlConnection sqlConn)
+                // P1-54: Stream ALL pipeline batches through ONE SqlBulkCopy stream so
+                // FastLoadMaxInsertCommitSize atomicity is respected across batch boundaries,
+                // and honor BulkCopyTimeout == 0 (infinite) matching SSIS CommandTimeout == 0.
+                await using var streamingReader = new StreamingPipelineDataReader(input.Reader, input.Schema, config.ColumnMappings);
+                var bulkTimeout = config.BulkCopyTimeout >= 0 ? config.BulkCopyTimeout : 30;
+                if (config.BatchSize <= 0)
                 {
-                    using var bulkCopy = new SqlBulkCopy(sqlConn, config.Options, externalTransaction: null)
+                    await using var tx = (SqlTransaction)await sqlConn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+                    var atomicOpts = config.Options & ~SqlBulkCopyOptions.UseInternalTransaction;
+                    using var bulkCopy = new SqlBulkCopy(sqlConn, atomicOpts, tx)
                     {
                         DestinationTableName = config.DestinationTableName,
-                        BatchSize = config.BatchSize,
-                        BulkCopyTimeout = config.BulkCopyTimeout > 0 ? config.BulkCopyTimeout : 30,
+                        BatchSize = 0,
+                        BulkCopyTimeout = bulkTimeout,
                     };
                     foreach (var (srcCol, destCol, _) in config.ColumnMappings)
                     {
                         bulkCopy.ColumnMappings.Add(srcCol, destCol);
                     }
 
-                    using var batchReader = new PipelineBatchDataReader(batch, config.ColumnMappings);
-                    await bulkCopy.WriteToServerAsync(batchReader, cancellationToken).ConfigureAwait(false);
-                    totalRows += batch.RowCount;
+                    await bulkCopy.WriteToServerAsync(streamingReader, cancellationToken).ConfigureAwait(false);
+                    await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
                 }
                 else
                 {
+                    var batchedOpts = config.Options | SqlBulkCopyOptions.UseInternalTransaction;
+                    using var bulkCopy = new SqlBulkCopy(sqlConn, batchedOpts, externalTransaction: null)
+                    {
+                        DestinationTableName = config.DestinationTableName,
+                        BatchSize = config.BatchSize,
+                        BulkCopyTimeout = bulkTimeout,
+                    };
+                    foreach (var (srcCol, destCol, _) in config.ColumnMappings)
+                    {
+                        bulkCopy.ColumnMappings.Add(srcCol, destCol);
+                    }
+
+                    await bulkCopy.WriteToServerAsync(streamingReader, cancellationToken).ConfigureAwait(false);
+                }
+                totalRows = streamingReader.TotalRowsRead;
+            }
+            else
+            {
+                await foreach (var batch in input.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (batch.RowCount == 0) continue;
+
                     var (inserted, nextErrBatch) = await InsertBatchParameterizedAsync(
                         conn,
                         config.DestinationTableName,
@@ -414,7 +609,8 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
         long inserted = 0;
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = sql;
-        if (commandTimeout > 0) cmd.CommandTimeout = commandTimeout;
+        // P1-54: Honor CommandTimeout == 0 (infinite timeout in SSIS / ADO.NET).
+        if (commandTimeout >= 0) cmd.CommandTimeout = commandTimeout;
 
         var parameters = new DbParameter[mappings.Count];
         for (var i = 0; i < mappings.Count; i++)

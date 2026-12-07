@@ -95,6 +95,7 @@ public sealed class ExecutePackageTaskRunner : ISsisTaskRunner
             RunId = parentOpts.RunId,
             PackagePassword = parentOpts.PackagePassword,
             BaseDirectory = parentOpts.BaseDirectory,
+            AllowedFileRoots = parentOpts.AllowedFileRoots,
             ProjectParameters = parentOpts.ProjectParameters,
             ProjectConnections = parentOpts.ProjectConnections,
             ProjectPackages = parentOpts.ProjectPackages,
@@ -105,10 +106,25 @@ public sealed class ExecutePackageTaskRunner : ISsisTaskRunner
             MaxRecursionDepth = parentOpts.MaxRecursionDepth,
             ScriptStopGracePeriod = parentOpts.ScriptStopGracePeriod,
             TierBScriptAssemblyResolver = parentOpts.TierBScriptAssemblyResolver,
+            TierBScriptComponentAssemblyResolver = parentOpts.TierBScriptComponentAssemblyResolver,
             DbConnectionFactoryOverride = parentOpts.DbConnectionFactoryOverride,
+            SqlBulkCopyOverride = parentOpts.SqlBulkCopyOverride,
             SendMailTransportOverride = parentOpts.SendMailTransportOverride,
             FtpTransportOverride = parentOpts.FtpTransportOverride,
             CustomTaskRunners = parentOpts.CustomTaskRunners,
+            DataViewerSpecs = parentOpts.DataViewerSpecs,
+            DataViewerController = parentOpts.DataViewerController,
+            DataViewerSensitiveBufferZeroHook = parentOpts.DataViewerSensitiveBufferZeroHook,
+            SpillDiskQuotaBytes = parentOpts.SpillDiskQuotaBytes,
+            SpillMemoryBudgetBytes = parentOpts.SpillMemoryBudgetBytes,
+            WorkspaceTrusted = parentOpts.WorkspaceTrusted,
+            WorkspaceRoot = parentOpts.WorkspaceRoot,
+            PluginStore = parentOpts.PluginStore,
+            RequireWorkspacePluginPin = parentOpts.RequireWorkspacePluginPin,
+            TrustedPluginPublisherKeys = parentOpts.TrustedPluginPublisherKeys,
+            DtsFacadeShimDirectory = parentOpts.DtsFacadeShimDirectory,
+            TierAScriptAssemblyResolver = parentOpts.TierAScriptAssemblyResolver,
+            HybridRemoteProxy = parentOpts.HybridRemoteProxy,
         };
 
         var childExecutor = new SsisEngineExecutor(context.RecursionDepth + 1);
@@ -137,9 +153,10 @@ public sealed class ExecutePackageTaskRunner : ISsisTaskRunner
             if (byFile.Value is not null) return byFile.Value;
         }
 
-        if (!string.IsNullOrWhiteSpace(context.RuntimeState.Options.BaseDirectory))
+        if (!string.IsNullOrWhiteSpace(context.RuntimeState.Options.BaseDirectory)
+            || context.RuntimeState.Options.AllowedFileRoots is { Count: > 0 })
         {
-            var candidate = ResolveContainedUnderBaseDirectory(context.RuntimeState.Options.BaseDirectory, packageName);
+            var candidate = context.RuntimeState.ResolveSafeEnginePath(packageName, "Child project package");
             if (File.Exists(candidate))
             {
                 return await LoadPackageFileAsync(candidate, context.RuntimeState.Options.PackagePassword, cancellationToken).ConfigureAwait(false);
@@ -185,9 +202,7 @@ public sealed class ExecutePackageTaskRunner : ISsisTaskRunner
                 "External child package path is empty.");
         }
 
-        var filePath = !string.IsNullOrWhiteSpace(context.RuntimeState.Options.BaseDirectory)
-            ? ResolveContainedUnderBaseDirectory(context.RuntimeState.Options.BaseDirectory, rawPath)
-            : Path.GetFullPath(rawPath);
+        var filePath = context.RuntimeState.ResolveSafeEnginePath(rawPath, "External child package");
 
         if (!File.Exists(filePath))
         {
@@ -197,21 +212,6 @@ public sealed class ExecutePackageTaskRunner : ISsisTaskRunner
         }
 
         return await LoadPackageFileAsync(filePath, context.RuntimeState.Options.PackagePassword, cancellationToken).ConfigureAwait(false);
-    }
-
-    private static string ResolveContainedUnderBaseDirectory(string baseDirectory, string candidatePath)
-    {
-        try
-        {
-            return SsisPathGuard.ResolveContainedPath(baseDirectory, candidatePath);
-        }
-        catch (SsisCoreException ex)
-        {
-            throw new SsisEngineException(
-                SsisEngineErrorCodes.PathSecurityError,
-                $"Child package path '{candidatePath}' violates BaseDirectory containment: {ex.Message}",
-                ex);
-        }
     }
 
     private static async Task<DtsxPackage> LoadPackageFileAsync(string filePath, string? password, CancellationToken cancellationToken)
