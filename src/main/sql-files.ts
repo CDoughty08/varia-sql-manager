@@ -72,7 +72,7 @@ const ownershipCodes = new Set(['EPERM', 'EINVAL', 'ENOTSUP', 'EOPNOTSUPP', 'ENO
 interface Stamp { readonly size: number; readonly mtimeMs: number; readonly sha256: string; readonly missing?: true }
 interface FileBaseline { readonly baseSha256?: string }
 interface SaveConflict { readonly sha256: string }
-interface RegisteredFile extends FileBaseline { readonly file: SqlFile; readonly kind: DocumentKind }
+interface RegisteredFile extends FileBaseline { readonly file: SqlFile; readonly kind: DocumentKind; identity?: FileIdentity }
 interface FileReadOptions {
   /** A recovery must open detached if another buffer has already claimed this file. */
   readonly requireUnowned?: boolean
@@ -190,7 +190,7 @@ export class SqlFileStore {
     const [readOnly, info] = await Promise.all([isReadOnly(absolutePath), stat(absolutePath)])
     // One file keeps one registration, path and name, whatever case or link it is reached through, so the page finds
     // its tab instead of opening a second one that would save over the first.
-    const finish = (existing: SqlFile | undefined): OpenSqlFile => {
+    const finish = (existing: SqlFile | undefined, identity?: FileIdentity): OpenSqlFile => {
       if (existing && requireUnowned) throw new Error('This file is already open in another query tab.')
       // The tab of a file opened again keeps the text it has, so its Save must keep writing what that text was read as.
       const file: SqlFile = existing && !reload ? existing : {
@@ -199,9 +199,11 @@ export class SqlFileStore {
       }
       if (!existing || reload || !this.stamps.has(file.id)) {
         const hash = sha256(bytes)
+        const existingIdentity = existing ? this.files.get(existing.id)?.identity : undefined
+        const resolvedIdentity = identity ?? existingIdentity
         if (!existing || reload) this.files.set(file.id, restore
-          ? { file, kind, baseSha256: restore.baseSha256 }
-          : { file, kind, baseSha256: hash })
+          ? { file, kind, baseSha256: restore.baseSha256, ...(resolvedIdentity ? { identity: resolvedIdentity } : {}) }
+          : { file, kind, baseSha256: hash, ...(resolvedIdentity ? { identity: resolvedIdentity } : {}) })
         this.stamps.set(file.id, { size: info.size, mtimeMs: info.mtimeMs, sha256: hash })
       }
       if (reload) this.conflicts.delete(file.id)
@@ -212,7 +214,12 @@ export class SqlFileStore {
     // gone offline holds for its whole timeout. Found and finished in one step, so no registration comes between.
     const open = this.literalOwner(absolutePath)
     if (open) return finish(open)
-    return this.serially(async () => finish(await this.owner(absolutePath, undefined, targets ?? new Map())))
+    return this.serially(async () => {
+      const burst = targets ?? new Map()
+      const owner = await this.owner(absolutePath, undefined, burst)
+      const resolved = owner ? undefined : await burst.get(absolutePath)?.catch(() => undefined)
+      return finish(owner, resolved)
+    })
   }
   /** Runs `task` once every registration started before it has settled: concurrent opens (one Open dialog's files) look
    *  for the owner and register one at a time, or a file and a link to it would both find none and both register. */
@@ -267,13 +274,27 @@ export class SqlFileStore {
     if (fileId && !existing) throw new Error('Unknown SQL file.')
     if (!selectedPath && !existing) throw new Error('Select a file using Save As first.')
     const path = resolve(selectedPath ?? existing!.path)
-    const owner = await this.owner(path, existing?.id, new Map())
+    // Resolve `path` fresh once for both owner conflict detection and the actual write target, while reusing cached
+    // canonical identities for other already-registered tabs so Ctrl+S stays O(1) in syscalls regardless of tab count.
+    let targetOutcome: { ok: true; value: WriteTarget } | { ok: false; error: unknown } | undefined
+    const resolveSaveTarget = async (): Promise<{ ok: true; value: WriteTarget } | { ok: false; error: unknown }> => {
+      return targetOutcome ??= await this.writeTarget(path).then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }))
+    }
+    const saveIdentity = async (): Promise<FileIdentity> => {
+      const outcome = await resolveSaveTarget()
+      if (!outcome.ok) return { writes: path }
+      return this.identityFromTarget(outcome.value)
+    }
+    const ownerTargets: TargetCache = new Map()
+    const owner = await this.owner(path, existing?.id, ownerTargets, { useCached: true, pathIdentity: saveIdentity })
     if (owner) throw new Error(`${owner.name} is open in another query tab. Close that tab before saving over it.`)
     const encoding = options.encoding ?? existing?.encoding ?? 'utf8'
     if (encoding === 'legacy') throw new Error(`${existing?.name ?? basename(path)} was read as ${existing?.codePage ?? 'ANSI'}, which Varia SQL Manager does not write. Save it as Unicode.`)
     const bytes = encodeText(content, encoding)
     if (bytes.length > fileKinds[kind].maxBytes) throw new Error(fileKinds[kind].tooLarge)
-    const { target, dangling } = await this.writeTarget(path)
+    const outcome = await resolveSaveTarget()
+    if (!outcome.ok) throw outcome.error
+    const { target, dangling } = outcome.value
     let current: { mode: number; uid: number; gid: number; nlink: number; dev: bigint; ino: bigint } | undefined
     // A dangling link is a new file: stat, access and chmod would each follow it again, to a file that may have appeared
     // since the walk and that the walk never checked. With no `current`, nothing below looks through the link.
@@ -334,7 +355,12 @@ export class SqlFileStore {
     }
     const file: SqlFile = { id: existing?.id ?? randomUUID(), name: basename(path), path, encoding, readOnly: false }
     const hash = sha256(bytes)
-    this.files.set(file.id, { file, kind, baseSha256: hash })
+    // Replacing a dangling symlink produces a regular file with no `leadsTo`, and creating a new file on macOS gives it
+    // its real on-disk casing rather than the pre-write lowercased missing identity.
+    const savedIdentity = dangling !== undefined || (!current && this.platform === 'darwin')
+      ? { writes: this.walkingUid === undefined ? target : await this.named(target).catch(() => target) }
+      : await ownerTargets.get(path)?.catch(() => undefined) ?? await this.identityFromTarget({ target, dangling }).catch(() => undefined)
+    this.files.set(file.id, { file, kind, baseSha256: hash, ...(savedIdentity ? { identity: savedIdentity } : {}) })
     const info = await (dangling === undefined ? stat : lstat)(target)
     this.stamps.set(file.id, { size: info.size, mtimeMs: info.mtimeMs, sha256: hash })
     this.conflicts.delete(file.id)
@@ -533,11 +559,13 @@ export class SqlFileStore {
    * without being followed, and also by the missing file it leads to (`leadsTo`): once another tab creates that file,
    * the link's own Save would write it too.
    */
-  private async identity(path: string): Promise<FileIdentity> {
-    const { target, dangling } = await this.writeTarget(path)
+  private async identityFromTarget({ target, dangling }: WriteTarget): Promise<FileIdentity> {
     if (this.walkingUid === undefined) return { writes: target }
     if (dangling === undefined) return { writes: await this.named(target) }
     return { writes: await this.named(target, true), leadsTo: await this.named(dangling) }
+  }
+  private async identity(path: string): Promise<FileIdentity> {
+    return this.identityFromTarget(await this.writeTarget(path))
   }
   /**
    * `path` as realpath spells it. A path realpath cannot resolve (a missing file, or with `asMissing` a dangling link,
@@ -572,20 +600,33 @@ export class SqlFileStore {
    * save of `path` would write, reached through a symbolic link or, on a case-insensitive macOS volume, in another case
    * (`identity`). A registered dangling link also owns the missing file it leads to.
    */
-  private async owner(path: string, except: string | undefined, targets: TargetCache): Promise<SqlFile | undefined> {
-    const others = [...this.files.values()].map(entry => entry.file).filter(file => file.id !== except)
+  private async owner(path: string, except: string | undefined, targets: TargetCache, options?: { readonly useCached?: boolean; readonly pathIdentity?: () => Promise<FileIdentity> }): Promise<SqlFile | undefined> {
+    const others = [...this.files.values()].filter(entry => entry.file.id !== except)
     const literal = this.literalOwner(path, except)
     if (literal || !others.length) return literal
     // A file this burst registers is cached under its own path, so the next open does not resolve it again.
-    const resolved = (candidate: string) => {
+    const resolved = (candidate: string, custom?: () => Promise<FileIdentity>) => {
       let target = targets.get(candidate)
-      if (!target) targets.set(candidate, target = this.identity(candidate).catch(() => ({ writes: candidate })))
+      if (!target) targets.set(candidate, target = (custom ? custom() : this.identity(candidate)).catch(() => ({ writes: candidate })))
       return target
     }
-    const { writes } = await resolved(path)
+    const { writes } = await resolved(path, options?.pathIdentity)
     for (const entry of others) {
-      const other = await resolved(entry.path)
-      if (samePath(other.writes, writes, this.platform) || (other.leadsTo !== undefined && samePath(other.leadsTo, writes, this.platform))) return entry
+      let other = options?.useCached && entry.identity
+        ? entry.identity
+        : await resolved(entry.file.path).then(identity => {
+          if (this.files.get(entry.file.id) === entry) entry.identity = identity
+          return identity
+        })
+      // On macOS, a cached identity taken while the file existed preserves on-disk case, while a missing target on a
+      // case-folding volume is lowercased by `named()`. Re-resolve only on a case-only near-miss.
+      if (options?.useCached && this.platform === 'darwin'
+        && !samePath(other.writes, writes, this.platform)
+        && (other.writes.toLowerCase() === writes.toLowerCase() || (other.leadsTo !== undefined && other.leadsTo.toLowerCase() === writes.toLowerCase()))) {
+        other = await resolved(entry.file.path)
+        if (this.files.get(entry.file.id) === entry) entry.identity = other
+      }
+      if (samePath(other.writes, writes, this.platform) || (other.leadsTo !== undefined && samePath(other.leadsTo, writes, this.platform))) return entry.file
     }
     return undefined
   }

@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { canRememberPassword, credentialBinding, type ConnectionLibrary, type SecretStorageState } from '../shared/connections'
 import type { ConnectionOptions } from '../shared/contracts'
 import type { ConnectionCredentialReference } from '../shared/connection-targets'
-import { quarantine, readJsonFile, writeJsonAtomic } from './json-file'
+import { fileFingerprint, quarantine, readJsonFileWithFingerprint, sameFingerprint, writeJsonAtomicWithFingerprint, type FileFingerprint } from './json-file'
 import type { SecretCipher } from './secret-cipher'
 
 const fileLimit = 4 * 1024 * 1024
@@ -57,17 +57,42 @@ type LibrarySource = ConnectionLibrary | (() => Promise<ConnectionLibrary | null
 export class SavedPasswordStore {
   private writes: Promise<unknown> = Promise.resolve()
   private secrets: Promise<unknown> = Promise.resolve()
+  /** Stat-validated in-memory copy so unchanged lookups avoid reopening, re-parsing, and re-validating disk JSON. */
+  private cached: { fingerprint: FileFingerprint; file: SavedPasswordFile; exists: boolean } | undefined
   constructor(private readonly path: string, private readonly cipher: SecretCipher) {}
   state(): Promise<SecretStorageState> { return this.cipher.state() }
   private async read(): Promise<{ file: SavedPasswordFile; exists: boolean; warning?: string }> {
-    const read = await readJsonFile(this.path, fileLimit)
-    if (read.kind === 'missing') return { file: { version: 1, entries: [] }, exists: false }
+    if (this.cached) {
+      const current = await fileFingerprint(this.path)
+      if (current && sameFingerprint(current, this.cached.fingerprint)) {
+        return { file: this.cached.file, exists: this.cached.exists }
+      }
+    }
+    const read = await readJsonFileWithFingerprint(this.path, fileLimit)
+    if (read.kind === 'missing') {
+      const file: SavedPasswordFile = { version: 1, entries: [] }
+      this.cached = { fingerprint: read.fingerprint, file, exists: false }
+      return { file, exists: false }
+    }
     if (read.kind === 'ok') {
       const parsed = fileSchema.safeParse(read.value)
-      if (parsed.success) return { file: parsed.data, exists: true }
+      if (parsed.success) {
+        this.cached = { fingerprint: read.fingerprint, file: parsed.data, exists: true }
+        return { file: parsed.data, exists: true }
+      }
     }
+    this.cached = undefined
     await quarantine(this.path)
     return { file: { version: 1, entries: [] }, exists: false, warning: savedPasswordMessages.invalid }
+  }
+  /** Read-only lookup serialized behind prior writes without cloning, re-serializing, or re-validating unchanged entries. */
+  private inspect<T>(read: (entries: readonly Entry[]) => T): Promise<{ value: T; warning?: string }> {
+    const next = this.writes.then(async () => {
+      const { file, warning } = await this.read()
+      return { value: read(file.entries), ...(warning ? { warning } : {}) }
+    })
+    this.writes = next.catch(() => {})
+    return next
   }
   /** Runs `update` on the file in order with every other change, and writes it only when `update` changed something. */
   private change<T>(update: (entries: Entry[]) => Promise<{ entries: Entry[]; value: T }> | { entries: Entry[]; value: T }): Promise<{ ids: string[]; rejectedIds: string[]; value: T; warning?: string }> {
@@ -77,7 +102,14 @@ export class SavedPasswordStore {
       const { entries, value } = await update(file.entries.slice())
       const after = fileSchema.parse({ version: 1, entries })
       if (JSON.stringify(after.entries) !== before && (exists || after.entries.length)) {
-        await writeJsonAtomic(this.path, after, fileLimit, 'Too many saved passwords.', { mode: 0o600 })
+        let fingerprint: FileFingerprint | undefined
+        try {
+          fingerprint = await writeJsonAtomicWithFingerprint(this.path, after, fileLimit, 'Too many saved passwords.', { mode: 0o600 })
+        } catch (error) {
+          this.cached = undefined
+          throw error
+        }
+        this.cached = fingerprint ? { fingerprint, file: after, exists: true } : undefined
       }
       return { ids: after.entries.map(entry => entry.profileId), rejectedIds: after.entries.filter(entry => entry.rejected).map(entry => entry.profileId), value, ...(warning ? { warning } : {}) }
     })
@@ -90,7 +122,10 @@ export class SavedPasswordStore {
   /** The ids of the entries with a remembered password (and any whose saved revision was rejected). Never decrypts. */
   async load(): Promise<{ ids: string[]; rejectedIds?: string[]; warning?: string }> {
     if (!await this.available()) return { ids: [] }
-    const { ids, rejectedIds, warning } = await this.change(entries => ({ entries, value: undefined }))
+    const { value: { ids, rejectedIds }, warning } = await this.inspect(entries => ({
+      ids: entries.map(entry => entry.profileId),
+      rejectedIds: entries.filter(entry => entry.rejected).map(entry => entry.profileId)
+    }))
     return { ids, ...(rejectedIds.length ? { rejectedIds } : {}), ...(warning ? { warning } : {}) }
   }
   /**
@@ -113,7 +148,7 @@ export class SavedPasswordStore {
     let cipher: Buffer
     let revision: string = randomUUID()
     const binding = bindingHash(options)
-    const { value: previous } = await this.change(entries => ({ entries, value: entries.find(item => item.binding === binding && item.revision) }))
+    const { value: previous } = await this.inspect(entries => entries.find(item => item.binding === binding && item.revision))
     let unchanged = false
     if (previous?.revision) {
       try {
@@ -156,7 +191,8 @@ export class SavedPasswordStore {
   /** An old entry without a revision remains available to the picker, never to a restored target. */
   async reference(profileId: string, options: ConnectionOptions): Promise<ConnectionCredentialReference | undefined> {
     if (!canRememberPassword(options.authentication) || !await this.available()) return undefined
-    const { value: entry } = await this.change(entries => ({ entries, value: entries.find(item => item.profileId === profileId && item.binding === bindingHash(options)) }))
+    const binding = bindingHash(options)
+    const { value: entry } = await this.inspect(entries => entries.find(item => item.profileId === profileId && item.binding === binding))
     return entry?.revision ? { profileId, revision: entry.revision } : undefined
   }
   async getReferenced(reference: ConnectionCredentialReference, options: ConnectionOptions): Promise<string | undefined> {
@@ -165,7 +201,7 @@ export class SavedPasswordStore {
   private async getSecret(profileId: string, options: ConnectionOptions, revision?: string): Promise<string | undefined> {
     if (!canRememberPassword(options.authentication) || !await this.available()) return undefined
     // Looked up in turn with the writes; the decrypt, which may wait for a Keychain prompt, holds none of them.
-    const { value: entry } = await this.change(entries => ({ entries, value: entries.find(item => item.profileId === profileId) }))
+    const { value: entry } = await this.inspect(entries => entries.find(item => item.profileId === profileId))
     if (!entry || entry.binding !== bindingHash(options) || revision !== undefined && entry.revision !== revision) return undefined
     let decrypted: { text: string; reEncrypt: boolean }
     try { decrypted = await this.cipher.decrypt(Buffer.from(entry.cipher, 'base64')) } catch { throw new Error(savedPasswordMessages.unreadable) }
@@ -235,20 +271,18 @@ export class SavedPasswordStore {
   async isRejected(reference: ConnectionCredentialReference, options: Omit<ConnectionOptions, 'password'>): Promise<boolean> {
     if (!canRememberPassword(options.authentication) || !await this.available()) return false
     const binding = bindingHash(options)
-    const { value } = await this.change(entries => ({
-      entries,
-      value: entries.some(item => item.profileId === reference.profileId && item.binding === binding && item.revision === reference.revision && item.rejected === true)
-    }))
+    const { value } = await this.inspect(entries =>
+      entries.some(item => item.profileId === reference.profileId && item.binding === binding && item.revision === reference.revision && item.rejected === true)
+    )
     return value
   }
   /** Whether any saved entry for these credentials carries a persisted rejection flag. Never decrypts. */
   async isBindingRejected(options: Omit<ConnectionOptions, 'password'>): Promise<boolean> {
     if (!canRememberPassword(options.authentication) || !await this.available()) return false
     const binding = bindingHash(options)
-    const { value } = await this.change(entries => ({
-      entries,
-      value: entries.some(item => item.binding === binding && item.rejected === true)
-    }))
+    const { value } = await this.inspect(entries =>
+      entries.some(item => item.binding === binding && item.rejected === true)
+    )
     return value
   }
   /**

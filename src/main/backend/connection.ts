@@ -306,10 +306,21 @@ export class BackendConnection {
     const drainMs = this.loss ? 0 : Math.max(0, ...[...this.pending.values()].map(request => request.drainMs))
     this.lose({ reason: 'closed', detail: 'closed by main' }, error)
     if (!this.child.stdin.destroyed) this.child.stdin.end()
-    const timeout = (ms: number) => new Promise<'timeout'>(resolve => this.clock.setTimeout(() => resolve('timeout'), ms))
-    if (await Promise.race([this.exited, timeout(Math.max(graceMs, drainMs))]) === 'timeout') {
+    const waitForExit = async (ms: number): Promise<'exited' | 'timeout'> => {
+      let handle: unknown
+      try {
+        const timer = new Promise<'timeout'>(resolve => {
+          handle = this.clock.setTimeout(() => resolve('timeout'), ms)
+          ;(handle as { unref?: () => void } | undefined)?.unref?.()
+        })
+        return await Promise.race([this.exited.then(() => 'exited' as const), timer])
+      } finally {
+        this.clock.clearTimeout(handle)
+      }
+    }
+    if (await waitForExit(Math.max(graceMs, drainMs)) === 'timeout') {
       this.kill()
-      await Promise.race([this.exited, timeout(graceMs)])
+      await waitForExit(graceMs)
     }
   }
 

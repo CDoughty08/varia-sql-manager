@@ -202,10 +202,10 @@ internal static class SearchLookupChecks
         var budget = new IndexBudget(1 << 20);
         var connection = new ConnectionIndex(budget);
         IndexedObject Table(string schema, string name) => new("table", "tables", schema, name);
-        connection.Put(Held("Cased", true, null, Table("dbo", "Item"), Table("dbo", "ITEM"), Table("Sales", "item")));
-        connection.Put(Held("Plain", false, null, Table("dbo", "Item")));
+        connection.Put(Held("Cased", true, null, Table("dbo", "Item"), Table("dbo", "ITEM"), Table("Sales", "item"), Table("sales", "other")));
+        connection.Put(Held("Plain", false, null, Table("dbo", "Item"), Table("DBO", "Other")));
         connection.Put(Held("Unknown", null, null, Table("dbo", "Item")));
-        var turkish = Held("Turkish", false, null, Table("dbo", "items"), Table("dbo", "ITEMS"));
+        var turkish = Held("Turkish", false, null, Table("dbo", "items"), Table("dbo", "ITEMS"), Table("Info", "A"), Table("info", "B"));
         turkish.DottedI = true;
         connection.Put(turkish);
         var lookup = new IndexLookup(connection, budget, false, Idle);
@@ -213,6 +213,11 @@ internal static class SearchLookupChecks
             && lookup.Objects("Cased", "dbo", "item").Value.Count == 0 && lookup.Objects("Cased", "sales", "item").Value.Count == 0 && lookup.Objects("Cased", "Sales", "item").Value is [{ Schema: "Sales" }]
             && lookup.Objects("Cased", null, "item").Value is [{ Schema: "Sales" }],
             "a database whose names tell case apart finds only the exact name and schema");
+        check(lookup.Schemas("Cased").SequenceEqual(["dbo", "Sales", "sales"])
+            && lookup.Schemas("Plain").Count == 1
+            && lookup.Schemas("Turkish").SequenceEqual(["dbo", "Info", "info"]),
+            "M11: IndexLookup.Schemas preserves case-variant schemas on case-sensitive and Turkish databases while deduplicating case-insensitive ones: "
+            + string.Join(",", lookup.Schemas("Cased")) + " | " + string.Join(",", lookup.Schemas("Turkish")));
         check(lookup.Objects("Plain", "DBO", "ITEM").Value.Count == 1 && lookup.Objects("Unknown", "dbo", "iTeM").Value.Count == 1,
             "one that ignores case, or whose rule is unknown, finds names in any case");
         check(lookup.Objects("Turkish", "dbo", "items").Value is [{ Name: "items" }] && lookup.Objects("Turkish", "DBO", "İTEMS").Value is [{ Name: "items" }]
@@ -221,7 +226,7 @@ internal static class SearchLookupChecks
         connection.Put(Held("cased", true, null, Table("dbo", "Other")));
         var two = new IndexLookup(connection, budget, false, Idle);
         check(lookup.Database("CASED").Database == "Cased" && two.Database("CASED").Database == "CASED" && two.Objects("CASED", "dbo", "Item").Database.State == LookupState.Absent
-            && two.Database("cased").Held?.Table.Name(0) == "Other" && two.Database("Cased").Held?.Table.Count == 3,
+            && two.Database("cased").Held?.Table.Name(0) == "Other" && two.Database("Cased").Held?.Table.Count == 4,
             "a database name that differs only in case from one known name resolves to it, from more than one to none of them; an exact name always wins (a lookup sees the reads held when it was made)");
     }
 
