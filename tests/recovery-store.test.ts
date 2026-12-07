@@ -203,13 +203,14 @@ describe('the AutoRecover store', () => {
     await store.purge(Promise.resolve(2))
     expect(await records()).toEqual([recent.id + '.json', 'notes.txt'].sort())
     now += 10 * day
-    // A purge waits for the setting, and list waits for the purge.
+    // purge() resolves keepDays outside the serial lock so list() is never stalled behind slow settings I/O;
+    // once keepDays resolves, the purge runs and deletes the expired record.
     let resolveDays!: (days: number) => void
     const purged = store.purge(new Promise<number>(done => { resolveDays = done }))
-    const listed = store.list(1)
+    const listed = await store.list(1)
+    expect(listed.map(entry => entry.id)).toEqual([recent.id])
     resolveDays(9)
     await purged
-    expect(await listed).toEqual([])
     expect(await records()).toEqual(['notes.txt'])
   })
 
@@ -483,6 +484,23 @@ describe('registering a recovered query\'s file', () => {
     // Subsequent purge removes all expired files concurrently.
     await reader.purge(Promise.resolve(7))
     expect(await records()).toEqual([])
+  })
+
+  it('keeps non-expired records tracked in listed and offered after purge() runs (H6)', async () => {
+    const now = Date.now()
+    const writer = new RecoveryStore(folder, { now: () => new Date(now) })
+    const recent = query(), expired = query()
+    await writer.write(recent, 1)
+    await writer.write(expired, 1)
+    await utimes(join(folder, expired.id + '.json'), new Date(now - 10 * day), new Date(now - 10 * day))
+    const reader = new RecoveryStore(folder, { now: () => new Date(now) })
+    const listed = await reader.list(2)
+    expect(listed.map(entry => entry.id).sort()).toEqual([recent.id, expired.id].sort())
+    await reader.purge(Promise.resolve(7))
+    // Non-expired record stays offered and can still be taken without re-listing.
+    expect((await reader.take(recent.id, 2)).text).toBe('SELECT 1')
+    // Expired record was deleted and evicted from offered.
+    await expect(reader.take(expired.id, 2)).rejects.toThrow('no longer offered')
   })
 
   it('drains all in-flight mapBounded workers and stops claiming new items before rejecting on error', async () => {

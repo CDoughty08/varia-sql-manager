@@ -194,6 +194,34 @@ describe('Lane T-5 cold batch application, patches, exact matches, and scroll an
     expect(applied.result.hits[0]!.definition?.preview).toBe('SELECT StubNeedle')
   })
 
+  it('patches hits accurately via O(H) Map lookup even with colons in unit names and large batches', () => {
+    const unitA = 'proj:db:1', unitB = 'proj:db:2'
+    const existingHits = [
+      makeHit('ProcA', { patchKey: { unit: unitA, stamp: 10, entry: 1 } }),
+      makeHit('ProcB', { patchKey: { unit: unitB, stamp: 10, entry: 1 } }),
+      makeHit('ProcNoPatch')
+    ]
+    const initial: ObjectSearchResult = { hits: existingHits, total: 3, partial: false, elapsedMs: 2, index: readyIndex }
+    const batch: ObjectSearchMoreResult = {
+      hits: [],
+      patches: [
+        { key: { unit: unitB, stamp: 10, entry: 1 }, definition: { line: 4, column: 1, preview: 'MATCH B', range: [0, 7], before: false, after: false, matches: 1, cut: false } },
+        { key: { unit: unitA, stamp: 10, entry: 1 }, definition: { line: 2, column: 1, preview: 'MATCH A', range: [0, 7], before: false, after: false, matches: 1, cut: false } },
+        { key: { unit: 'proj:db:1', stamp: 10, entry: 99 }, definition: { line: 9, column: 1, preview: 'MISS', range: [0, 4], before: false, after: false, matches: 1, cut: false } }
+      ],
+      totalAdded: 0,
+      done: true,
+      partial: false,
+      unitsDone: 2,
+      unitsTotal: 2,
+      elapsedMs: 5
+    }
+    const applied = applyColdBatch(initial, 3, batch, connA, true)
+    expect(applied.result.hits[0]!.definition?.preview).toBe('MATCH A')
+    expect(applied.result.hits[1]!.definition?.preview).toBe('MATCH B')
+    expect(applied.result.hits[2]!.definition).toBeUndefined()
+  })
+
   it('promotes exact cold match to top before interaction, and lands at top of On disk with status link after interaction', () => {
     const hotHit = makeHit('InvoiceHelper')
     const initial: ObjectSearchResult = { hits: [hotHit], total: 1, partial: false, elapsedMs: 2, index: readyIndex }

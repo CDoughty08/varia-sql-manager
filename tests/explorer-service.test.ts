@@ -1865,6 +1865,32 @@ describe('ExplorerService: filters', () => {
     const other = await f.open('Databases')
     expect(() => f.explorer.setFilter(other, { name: { op: 'contains', value: 'y' } })).not.toThrow()
   })
+  it('treats applying a structurally identical filter as a no-op without detaching children or reloading', async () => {
+    const f = fixture()
+    f.connect()
+    await settle()
+    const databases = await f.open('Databases')
+    const filter: ExplorerFilter = { name: { op: 'contains', value: 'App' }, created: { op: 'between', value: '2026-01-01', value2: '2026-12-31' } }
+    f.explorer.setFilter(databases, filter)
+    await settle()
+    // Expand a child database under the filtered folder so we can verify its subtree stays intact.
+    const appDb = await f.open('AppData')
+    const callsBefore = f.calls().length
+    const announcementBefore = f.explorer.getSnapshot().announcement
+    const freshnessBefore = f.explorer.listingFreshness(databases)
+    // Apply a new object with identical semantics (keys in different order).
+    f.explorer.setFilter(databases, { created: { op: 'between', value: '2026-01-01', value2: '2026-12-31' }, name: { op: 'contains', value: 'App' } })
+    await settle()
+    expect(f.calls().length).toBe(callsBefore)
+    expect(f.find('AppData')).toBe(appDb)
+    expect(f.explorer.node(appDb)?.expanded).toBe(true)
+    expect(f.explorer.getSnapshot().announcement).toBe(announcementBefore)
+    expect(f.explorer.listingFreshness(databases)).toEqual(freshnessBefore)
+    // Changing a single field (e.g. value2) reloads as expected.
+    f.explorer.setFilter(databases, { name: { op: 'contains', value: 'App' }, created: { op: 'between', value: '2026-01-01', value2: '2026-06-30' } })
+    await settle()
+    expect(f.calls().length).toBeGreaterThan(callsBefore)
+  })
 })
 
 describe('ExplorerService: selection, targets and context', () => {

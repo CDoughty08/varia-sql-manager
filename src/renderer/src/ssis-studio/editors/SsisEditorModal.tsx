@@ -53,7 +53,7 @@ export interface SsisEditorModalProps {
   readonly packageId: string
   readonly connections: readonly SsisConnectionManagerView[]
   readonly onClose: () => void
-  readonly onOpenInSqlWorkbench?: (conn: SsisConnectionManagerView) => Promise<void>
+  readonly onOpenInSqlWorkbench?: (conn: SsisConnectionManagerView, initialSql?: string) => Promise<void>
   readonly onOpenWinForms?: () => void
   readonly winFormsDisabledReason?: string
 }

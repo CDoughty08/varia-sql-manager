@@ -103,9 +103,9 @@ internal static class AgentErrorLogChecks
         var reader = new AgentErrorLogReader(new([1, 0])) { Reader = Fake(ran, searches) };
         var sample = await reader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
         var rows = sample.Tables[0].Rows.Select(Texts).ToList();
-        check(sample.Sampled && sample.Errors.Count == 0 && ran.SequenceEqual(["errorLog:0", "errorLog:1"]) && searches.All(value => value is null) && sample.Tables[0].More == 0
+        check(sample.Sampled && sample.Errors.Count == 0 && ran.SequenceEqual(["clock", "errorLog:0", "errorLog:1"]) && searches.All(value => value is null) && sample.Tables[0].More == 0
             && rows.All(row => row.Length == spec.Tables[0].Columns.Count) && (sample.Status ?? []).Count == 0,
-            "with no window the probe reads each checked log by archive number in archive order with no search text, building rows in the catalogue's column count: " + string.Join(", ", ran));
+            "with no window the probe reads the server clock and each checked log by archive number in archive order with no search text, building rows in the catalogue's column count: " + string.Join(", ", ran));
         check(rows.Select(row => row[1] + ":" + row[2] + ":" + row[4]).SequenceEqual(["Current:Error:0:3", "Current:Warning:0:2", "Current:Information:0:1", "Archive #1:Information:1:2", "Archive #1:Error:1:1"])
             && rows[0][6] == "error" && rows[1][6] == "warning" && rows[2][6] == "NULL" && rows[0][3] == "[298] SQLServer Error: 18456, Login failed." && rows[3][5] == "1",
             "the checked logs' rows merge newest first, each named by its log, typed and toned by its level, keyed archive:place counted from the oldest row, its message without its line break: "
@@ -136,8 +136,8 @@ internal static class AgentErrorLogChecks
         var ranMi = new List<string>();
         var mi = new AgentErrorLogReader(new([0])) { Reader = Fake(ranMi, [], oldestFirst: true), ManagedInstance = true };
         var miSample = await mi.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
-        check(ranMi.SequenceEqual(["errorLogMi:0"]) && miSample.Status is [{ Id: "errorLogOldestFirst" }] && miSample.Tables[0].Rows.Select(row => row.Cells[4].Text).SequenceEqual(["0:3", "0:2", "0:1"]),
-            "on Managed Instance the probe reads through sp_readmierrorlog, says it reads oldest first, and still lists rows newest first");
+        check(ranMi.SequenceEqual(["clock", "errorLogMi:0"]) && miSample.Status is [{ Id: "errorLogOldestFirst" }] && miSample.Tables[0].Rows.Select(row => row.Cells[4].Text).SequenceEqual(["0:3", "0:2", "0:1"]),
+            "on Managed Instance the probe reads the clock and sp_readmierrorlog, says it reads oldest first, and still lists rows newest first");
         var denied = new AgentErrorLogReader(new([0])) { Reader = Fake([], [], (statement, _) => statement.Id == "errorLog" ? throw ConnectionFailureChecks.Sql(229, 5, 14, "server", "The EXECUTE permission was denied on the object 'xp_readerrorlog'.") : null) };
         var refused = await denied.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
         check(!refused.Sampled && refused.Errors is [{ Code: "PERMISSION_DENIED" }] && !refused.Errors[0].Message.Contains("xp_", StringComparison.Ordinal),
@@ -166,12 +166,54 @@ internal static class AgentErrorLogChecks
             && full.Recomputes(new AgentErrorLogLiveArgs([0, 1], 1)).Count == 0,
             "error log Recompute narrows and widens the date window in memory with zero SQL and omits status; truncated reads reread SQL");
 
-        // Starting with Days: null reads no server clock (ServerNow == null), so narrowing to Days: 7 must reread SQL for the clock.
-        var clocklessCache = new AgentErrorLogReader(new([0, 1], null)) { Reader = Fake([], []) };
-        await clocklessCache.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
-        var addWindow = new AgentErrorLogLiveArgs([0, 1], 7);
-        check(clocklessCache.Recomputes(addWindow).Count == 0 && clocklessCache.Rereads(addWindow) is null,
-            "an error log read without a date window has no server clock cached, so adding a window rereads SQL");
+        // M3: Starting with Days: null ("All dates") still reads ServerClock so switching to a date window recomputes in memory with zero SQL.
+        var allDatesRan = new List<string>();
+        var allDatesReader = new AgentErrorLogReader(new([0, 1], null)) { Reader = Fake(allDatesRan, []) };
+        await allDatesReader.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        allDatesRan.Clear();
+        var addWindow = new AgentErrorLogLiveArgs([0, 1], 1);
+        check(allDatesReader.Recomputes(addWindow).SequenceEqual([AgentErrorLogReader.ReadProbe]) && allDatesReader.Rereads(addWindow)?.Count == 0,
+            "M3: an All-dates error log read records the server clock, so switching to a date window recomputes in memory");
+        allDatesReader.Apply(addWindow);
+        var narrowedFromAll = allDatesReader.Recompute(Due());
+        check(allDatesRan.Count == 0 && narrowedFromAll is { Status: null, Tables: [{ Rows.Count: 2 }] },
+            "M3: switching from All dates to 1-day window recomputes in memory with zero SQL");
+
+        // Graceful fallback: if ServerClock returned no row when Days: null, All dates still succeeds and adding a window rereads SQL.
+        var clocklessCache = new AgentErrorLogReader(new([0, 1], null))
+        {
+            Reader = Fake([], [], (statement, _) => statement.Id == "clock" ? new(statement.Columns, [], false) : null)
+        };
+        var clocklessSample = await clocklessCache.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        check(clocklessSample.Sampled && clocklessSample.Tables[0].Rows.Count == 5
+            && clocklessCache.Recomputes(addWindow).Count == 0 && clocklessCache.Rereads(addWindow) is null,
+            "M3: when ServerClock is unavailable on an All-dates read, it still succeeds and adding a window rereads SQL");
+
+        // M3: Reset() generation guard prevents an in-flight ReadAsync from repopulating `last` with stale pre-reset data.
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var racing = new AgentErrorLogReader(new([0, 1], null))
+        {
+            Reader = new AgentReader
+            {
+                TestRun = async (statement, parameters, limitCap) =>
+                {
+                    if (statement.Id == "errorLog")
+                    {
+                        entered.TrySetResult();
+                        await release.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    }
+                    return await Fake([], []).TestRun!(statement, parameters, limitCap);
+                }
+            }
+        };
+        var inFlight = racing.ReadAsync(null!, LiveSql.UncommittedPrologue, Due(), null, CancellationToken.None);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        racing.Reset();
+        release.TrySetResult();
+        await inFlight.WaitAsync(TimeSpan.FromSeconds(5));
+        check(racing.Recomputes(new AgentErrorLogLiveArgs([0, 1], 1)).Count == 0 && racing.Recompute(Due()) is null,
+            "M3: Reset() during an in-flight read bumps generation so stale pre-reset entries are not cached");
 
         // Multi-log cache bound: when total raw rows across logs exceed logRows even though in-window rows stay below cap,
         // the read succeeds without truncation but does not cache an unbounded full set, so widening rereads SQL.
