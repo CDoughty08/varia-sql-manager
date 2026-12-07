@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, type KeyboardEvent } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type UIEvent } from 'react'
 import { actionLimits, allFilesType, serverFileTypesLabel } from '../../../shared/actions/catalog.ts'
 import { explorerLimits } from '../../../shared/explorer/catalog.ts'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
@@ -7,6 +7,9 @@ import Icon from '../Icon'
 import {
   defaultTags, formatFree, formatModified, formatSize, pickerMessages, pickerRows, pickerStatus, pickerTreeLabel, selectedFolder, type OpenServerFilePicker, type PickerRow, type ServerFilePickerService
 } from './ServerFilePickerService'
+
+const defaultRowHeight = 22
+const overscan = 8
 
 /** The open server file picker, if any (ServerFilePickerService.pick opens it from a dialog's "…" button). */
 export default function ServerFilePicker() {
@@ -25,16 +28,74 @@ type ItemRow = Extract<PickerRow, { type: 'item' }>
 function PickerDialog({ open, service }: { open: OpenServerFilePicker; service: ServerFilePickerService }) {
   const id = useId()
   const treeId = `${id}-tree`
-  const rows = useMemo(() => pickerRows(open), [open])
+  const treeRef = useRef<HTMLDivElement | null>(null)
+  const headRef = useRef<HTMLDivElement | null>(null)
+  const [view, setView] = useState({ top: 0, height: 360, rowHeight: defaultRowHeight })
+  const rows = useMemo(
+    () => pickerRows({ separator: open.separator, roots: open.roots, listings: open.listings, expanded: open.expanded, purpose: open.purpose }),
+    [open.separator, open.roots, open.listings, open.expanded, open.purpose]
+  )
   const items = useMemo(() => rows.flatMap((row, index) => row.type === 'item' ? [{ row, index }] : []), [rows])
-  const active = items.findIndex(item => item.row.path === open.selected)
+  const active = useMemo(() => items.findIndex(item => item.row.path === open.selected), [items, open.selected])
   const rowId = (index: number) => `${id}-row-${index}`
-  const busy = !!open.rootsSlow || rows.some(row => row.type === 'note' && row.tone === 'busy' && row.slow)
+  const busy = !!open.rootsSlow || !!open.refreshingSlow || rows.some(row => (row.type === 'note' && row.tone === 'busy' && row.slow) || (row.type === 'item' && row.listing?.status === 'ready' && row.listing.refreshing === 'slow'))
   const types = serverFileTypesLabel(open.purpose)
 
+  useLayoutEffect(() => {
+    const treeEl = treeRef.current
+    if (!treeEl) return
+    const measure = () => {
+      const measuredRow = headRef.current?.offsetHeight || defaultRowHeight
+      const measuredHeight = treeEl.clientHeight > measuredRow ? treeEl.clientHeight - measuredRow : 0
+      setView(current => {
+        const nextHeight = measuredHeight > 0 ? measuredHeight : current.height
+        return current.height === nextHeight && current.rowHeight === measuredRow ? current : { ...current, height: nextHeight, rowHeight: measuredRow }
+      })
+    }
+    measure()
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : undefined
+    observer?.observe(treeEl)
+    return () => observer?.disconnect()
+  }, [])
+
   useEffect(() => {
-    if (active >= 0) document.getElementById(`${id}-row-${items[active].index}`)?.scrollIntoView({ block: 'nearest' })
-  }, [active, items, id])
+    if (active < 0) return
+    const rowIndex = items[active].index
+    const rowTop = rowIndex * view.rowHeight
+    const element = treeRef.current
+    if (element && element.clientHeight > view.rowHeight) {
+      const viewport = element.clientHeight - view.rowHeight
+      if (rowTop < element.scrollTop) {
+        element.scrollTop = rowTop
+        setView(current => current.top === rowTop ? current : { ...current, top: rowTop })
+      } else if (rowTop + view.rowHeight > element.scrollTop + viewport) {
+        const nextTop = rowTop + view.rowHeight - viewport
+        element.scrollTop = nextTop
+        setView(current => current.top === nextTop ? current : { ...current, top: nextTop })
+      }
+    } else {
+      setView(current => {
+        if (rowTop < current.top) return { ...current, top: rowTop }
+        if (rowTop + current.rowHeight > current.top + current.height) return { ...current, top: Math.max(0, rowTop + current.rowHeight - current.height) }
+        return current
+      })
+    }
+  }, [active, items, view.rowHeight])
+
+  const scroll = (event: UIEvent<HTMLDivElement>) => {
+    const top = event.currentTarget.scrollTop
+    setView(current => current.top === top ? current : { ...current, top })
+  }
+  const maxTop = Math.max(0, rows.length * view.rowHeight - view.height)
+  const effectiveTop = Math.min(view.top, maxTop)
+  useEffect(() => {
+    if (treeRef.current && treeRef.current.scrollTop > maxTop) treeRef.current.scrollTop = maxTop
+    if (view.top > maxTop) setView(current => current.top <= maxTop ? current : { ...current, top: maxTop })
+  }, [view.top, maxTop])
+  const first = Math.min(rows.length, Math.max(0, Math.floor(effectiveTop / view.rowHeight) - overscan))
+  const last = Math.min(rows.length, Math.max(first, Math.ceil((effectiveTop + view.height) / view.rowHeight) + overscan))
+  const activeRowIndex = active >= 0 ? items[active].index : -1
+  const activeDescendant = activeRowIndex >= first && activeRowIndex < last ? rowId(activeRowIndex) : undefined
 
   const move = (to: number) => { const item = items[Math.max(0, Math.min(items.length - 1, to))]; if (item) service.select(item.row.path) }
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -69,20 +130,25 @@ function PickerDialog({ open, service }: { open: OpenServerFilePicker; service: 
   }
 
   return <SubDialog title={open.title} className="server-file-picker" initialFocus={treeId} okDisabled={!open.separator || !!open.busy || (!open.fileName && !open.selected && !open.disconnected)}
-    onOk={() => { void service.ok() }} onCancel={() => service.cancel()} status={<span className="server-files-status" role="status">{pickerStatus(open)}</span>}>
+    onOk={() => { void service.ok() }} onCancel={() => service.cancel()} status={<span className="server-files-status" role="status">{open.refreshingSlow && <><Icon name="loading" spin />{' '}</>}{pickerStatus(open)}</span>}>
     <div className="server-files-banner"><Icon name="info" /><span>{pickerMessages.banner(open.server)}</span></div>
     {open.error && <div className="object-dialog-message" role="alert"><Icon name="error" /><span>{open.error.message}</span></div>}
     <span className="server-files-label" id={`${id}-label`}>{pickerTreeLabel(open.purpose)}</span>
     {/* Locate Folder lists folders, which have no size or time: only a drive's free space shows. */}
     <div className={open.purpose === 'folder' ? 'server-files-table folders' : 'server-files-table'}>
-      <div id={treeId} className="server-files-tree" role="tree" aria-labelledby={`${id}-label`} tabIndex={0} aria-busy={busy || undefined}
-        aria-activedescendant={active >= 0 ? rowId(items[active].index) : undefined} onKeyDown={keyDown}>
-        <div className="server-files-head" aria-hidden="true"><span>Name</span><span className="server-files-size">Size</span>{open.purpose !== 'folder' && <span className="server-files-modified">Modified</span>}</div>
+      <div ref={treeRef} id={treeId} className="server-files-tree" role="tree" aria-labelledby={`${id}-label`} tabIndex={0} aria-busy={busy || undefined}
+        aria-activedescendant={activeDescendant} onKeyDown={keyDown} onScroll={scroll}>
+        <div ref={headRef} className="server-files-head" aria-hidden="true"><span>Name</span><span className="server-files-size">Size</span>{open.purpose !== 'folder' && <span className="server-files-modified">Modified</span>}</div>
         {!open.roots && <div className="server-files-row server-files-note" role="none">{open.rootsSlow && <Icon name="loading" spin />}<span>{pickerMessages.listing}</span></div>}
-        {rows.map((row, index) => row.type === 'note'
-          ? <div key={row.key} className={`server-files-row server-files-note ${row.tone}`} role="none"><span className="server-files-name"><span style={{ width: (row.level - 1) * explorerLimits.indent }} className="server-files-indent" />
-            {row.tone === 'busy' && row.slow && <Icon name="loading" spin />}<span className="server-files-text">{row.text}</span></span></div>
-          : <Item key={row.path} id={rowId(index)} row={row} selected={row.path === open.selected} times={open.purpose !== 'folder'} service={service} />)}
+        {open.roots && <div role="none" style={{ paddingTop: first * view.rowHeight, paddingBottom: (rows.length - last) * view.rowHeight }}>
+          {rows.slice(first, last).map((row, offset) => {
+            const index = first + offset
+            return row.type === 'note'
+              ? <div key={row.key} className={`server-files-row server-files-note ${row.tone}`} role="none"><span className="server-files-name"><span style={{ width: (row.level - 1) * explorerLimits.indent }} className="server-files-indent" />
+                {row.tone === 'busy' && row.slow && <Icon name="loading" spin />}<span className="server-files-text">{row.text}</span></span></div>
+              : <Item key={row.path} id={rowId(index)} row={row} selected={row.path === open.selected} times={open.purpose !== 'folder'} service={service} />
+          })}
+        </div>}
       </div>
     </div>
     <div className="property-row"><label htmlFor={`${id}-selected`}>Selected path</label><input id={`${id}-selected`} readOnly value={selectedFolder(open) ?? ''} spellCheck={false} /></div>
@@ -95,9 +161,9 @@ function PickerDialog({ open, service }: { open: OpenServerFilePicker; service: 
   </SubDialog>
 }
 
-function Item({ id, row, selected, times, service }: { id: string; row: ItemRow; selected: boolean; times: boolean; service: ServerFilePickerService }) {
+const Item = memo(function Item({ id, row, selected, times, service }: { id: string; row: ItemRow; selected: boolean; times: boolean; service: ServerFilePickerService }) {
   const loading = row.listing?.status === 'loading'
-  const slow = row.listing?.status === 'loading' && row.listing.slow
+  const slow = (row.listing?.status === 'loading' && row.listing.slow) || (row.listing?.status === 'ready' && row.listing.refreshing === 'slow')
   const icon = row.root ? (row.root.kind === 'drive' ? 'drive' : 'folder-library') : row.directory ? (row.expanded ? 'folder-opened' : 'folder') : 'file'
   const tags = row.root ? defaultTags(row.root) : []
   const size = row.root?.freeMb !== undefined ? formatFree(row.root.freeMb) : row.entry?.sizeBytes !== undefined ? formatSize(row.entry.sizeBytes) : ''
@@ -118,4 +184,4 @@ function Item({ id, row, selected, times, service }: { id: string; row: ItemRow;
     <span className="server-files-size">{size}</span>
     {times && <span className="server-files-modified">{modified}</span>}
   </div>
-}
+})

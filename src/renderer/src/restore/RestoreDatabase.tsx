@@ -161,13 +161,13 @@ function OptionsSection({ state, draft, facts, service, problems, browse }: Sect
           {restoreRecoveryStates.map(value => <option key={value} value={value}>{restoreRecoveryLabels[value]}</option>)}
         </select>
       </PropertyField>
-      <PathField id={fieldId(state.id, 'standby')} label="Standby file:" value={draft.standbyFile} disabled={draft.recovery !== 'standby'} purpose="backup" browse={browse} onChange={standbyFile => update({ standbyFile })} />
+      <PathField id={fieldId(state.id, 'standby')} label="Standby file:" value={draft.standbyFile} disabled={draft.recovery !== 'standby'} purpose="backup" mustExist={false} browse={browse} onChange={standbyFile => update({ standbyFile })} />
     </div>
     <h3 className="properties-group-title">Tail-Log backup</h3>
     {check('Take tail-log backup before restore', draft.tailLog && tail, tailLog => update({ tailLog }), !tail, tail ? undefined : 'Only a database restored over itself, online, in the full or bulk-logged recovery model has a log to back up.')}
     {check('Leave source database in the restoring state (WITH NORECOVERY)', draft.leaveRestoring, leaveRestoring => update({ leaveRestoring }), !(draft.tailLog && tail))}
     <div className="properties-fields">
-      <PathField id={fieldId(state.id, 'tailFile')} label="Backup file:" value={draft.tailLogFile} disabled={!(draft.tailLog && tail)} purpose="backup" browse={browse} onChange={tailLogFile => update({ tailLogFile })} />
+      <PathField id={fieldId(state.id, 'tailFile')} label="Backup file:" value={draft.tailLogFile} disabled={!(draft.tailLog && tail)} purpose="backup" mustExist={false} browse={browse} onChange={tailLogFile => update({ tailLogFile })} />
     </div>
     <h3 className="properties-group-title">Server connections</h3>
     {check('Close existing connections to destination database', draft.closeConnections && online, closeConnections => update({ closeConnections }), !online,
@@ -328,7 +328,9 @@ export default function RestoreDatabase({ documentId }: { documentId: string }) 
   const state = documents[documentId]
   if (!state) return <div className="restore-database" />
   const connectionId = workbench.documents.get(state.id)?.connectionId
-  const browse: SectionProps['browse'] = (purpose, initialPath) => connectionId ? workbench.serverFiles.pick({ connectionId, purpose, ...initialPath ? { initialPath } : {} }) : Promise.resolve(undefined)
+  const browse: SectionProps['browse'] = (purpose, initialPath, options) => connectionId
+    ? workbench.serverFiles.pick({ connectionId, purpose, ...initialPath ? { initialPath } : {}, ...options?.mustExist !== undefined ? { mustExist: options.mustExist } : {} })
+    : Promise.resolve(undefined)
   const { draft, facts, run } = state
   const files = state.mode === 'files', title = restoreModeTitles[state.mode]
   const problems: Readonly<Record<'general' | 'files' | 'options', readonly string[]>> = !draft ? { general: [], files: [], options: [] } : files ? { ...filesProblems(draft, facts), files: [] } : draftProblems(draft, facts)

@@ -165,7 +165,7 @@ export const guideMetadata = (id: GuideId): GuideMetadata => guideCatalog[id]
 export const matchingGuides = (search: string): readonly GuideId[] => {
   const words = search.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
   return guideIds.filter(id => {
-    const guide = guideMetadata(id), text = [guide.title, guide.summary, ...guide.keywords].join(' ').toLocaleLowerCase()
+    const guide = guideMetadata(id), text = [guide.title, guide.summary, ...guide.keywords, ...guide.sections.map(section => section.title)].join(' ').toLocaleLowerCase()
     return words.every(word => text.includes(word))
   })
 }

@@ -142,24 +142,35 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
     tree.scrollTop += event.deltaY * unit
   }, [gestures, topLimit, bottomLimit])
 
-  // Scroll events already run once per painted frame. Commit before that paint so the overlay and native rows move
-  // together, including during a scrollbar drag. Resize observers defer their updates out of layout.
+  // Coalesce scroll and resize measurements into one animation frame so rapid wheel/drag bursts never trigger
+  // synchronous flushSync re-renders on every scroll event, while always committing the final scroll offset.
   useLayoutEffect(() => {
     const tree = element.current
     if (!tree) return
     let pending = false
+    let cancelFrame: (() => void) | undefined
+    let fallbackTimer: ReturnType<typeof setTimeout> | undefined
+    const cancelPending = () => {
+      pending = false
+      cancelFrame?.()
+      cancelFrame = undefined
+      if (fallbackTimer !== undefined) { clearTimeout(fallbackTimer); fallbackTimer = undefined }
+    }
     const schedule = () => {
       if (pending) return
       pending = true
-      const flush = () => { if (pending) { pending = false; measure() } }
-      requestFrame(flush)
-      setTimeout(flush, 50)
+      const flush = () => {
+        if (!pending) return
+        cancelPending()
+        measure()
+      }
+      cancelFrame = requestFrame(flush)
+      if (pending) fallbackTimer = setTimeout(flush, 50)
     }
-    const scrolled = () => flushSync(measure)
     measure()
-    tree.addEventListener('scroll', scrolled, { passive: true })
+    tree.addEventListener('scroll', schedule, { passive: true })
     const observer = observeResize(tree, schedule)
-    return () => { pending = false; tree.removeEventListener('scroll', scrolled); observer.dispose() }
+    return () => { cancelPending(); tree.removeEventListener('scroll', schedule); observer.dispose() }
   }, [measure])
   useLayoutEffect(() => {
     const tree = element.current

@@ -89,8 +89,8 @@ describe('Table Designer copy', () => {
     expect(designerCopyRows({ rows, selected: [], current: { row: 1, column: 'type' } }).rows).toEqual([['Name', 'nvarchar(50)', 'Yes']])
     expect(designerCopyRows({ rows, selected: [], current: { row: 3, column: 'name' } }).rows).toEqual([])
     // A cell being edited copies the text it shows, before it is committed.
-    expect(designerCopyRows({ rows, selected: [], current: { row: 1, column: 'name' } }, { row: 1, column: 'name', text: 'Price' }).rows).toEqual([['Price', 'nvarchar(50)', 'Yes']])
-    expect(designerCopyRows({ rows, selected: [1, 2], current: { row: 1, column: 'type' } }, { row: 1, column: 'type', text: 'money' }).rows).toEqual([['Id', 'int', 'No'], ['Name', 'money', 'Yes']])
+    expect(designerCopyRows({ rows, selected: [], current: { row: 1, column: 'name' } }, { rowKey: 2, column: 'name', text: 'Price' }).rows).toEqual([['Price', 'nvarchar(50)', 'Yes']])
+    expect(designerCopyRows({ rows, selected: [1, 2], current: { row: 1, column: 'type' } }, { rowKey: 2, column: 'type', text: 'money' }).rows).toEqual([['Id', 'int', 'No'], ['Name', 'money', 'Yes']])
   })
 })
 
