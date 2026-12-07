@@ -1506,7 +1506,7 @@ export class GridView {
   }
 
   /** Computes drag auto-scroll deltas purely from geometry already read in render()'s read phase (zero DOM reads). */
-  private dragScrollDelta(rowHeader: number, width: number, height: number, outerBox: { readonly top: number; readonly bottom: number; readonly height: number } | undefined, scrollerRect: DOMRect | undefined): { readonly dy: number; readonly dx: number; readonly outerDy: number } {
+  private dragScrollDelta(rowHeader: number, width: number, height: number, outerBox: { readonly top: number; readonly bottom: number; readonly height: number } | undefined, scrollerRect: { readonly top: number; readonly bottom: number; readonly height: number } | undefined): { readonly dy: number; readonly dx: number; readonly outerDy: number } {
     const drag = this.drag
     if (!drag?.dragging) return { dy: 0, dx: 0, outerDy: 0 }
     let dy = 0, dx = 0, outerDy = 0
@@ -1862,14 +1862,19 @@ export class GridView {
     // Reads first: the scroller's offsets and (when outer-scrolled) the outer & scroller rects before any DOM writes.
     const scrollTop = this.scroller.scrollTop, scrollLeft = this.scroller.scrollLeft
     let outerBox: { readonly top: number; readonly bottom: number; readonly height: number } | undefined
-    let scrollerRect: DOMRect | undefined
+    let scrollerRect: { readonly top: number; readonly bottom: number; readonly height: number } | undefined
     let outerScrollTop = 0
+    let outerMaxScroll = 0
     if (this.o.outerScroll && !this.rotated) {
       if (!this.outerScroller || !this.outerScroller.isConnected) this.bindOuterScroller()
       outerBox = this.outerClientBox()
       if (outerBox && outerBox.height > 0) {
-        scrollerRect = this.scroller.getBoundingClientRect()
-        if (this.drag?.dragging && this.outerScroller) outerScrollTop = this.outerScroller.scrollTop
+        const rect = this.scroller.getBoundingClientRect()
+        scrollerRect = { top: rect.top, bottom: rect.bottom, height: rect.height }
+        if (this.drag?.dragging && this.outerScroller) {
+          outerScrollTop = this.outerScroller.scrollTop
+          outerMaxScroll = Math.max(0, this.outerScroller.scrollHeight - outerBox.height)
+        }
       }
     }
     const previous = this.model
@@ -1937,12 +1942,12 @@ export class GridView {
     this.pendingLeft = undefined
     if (Math.abs(left - scrollLeft) >= 1) this.scroller.scrollLeft = left
     if (dragScroll.outerDy !== 0 && this.outerScroller) {
-      const nextOuterTop = Math.max(0, outerScrollTop + dragScroll.outerDy)
+      const nextOuterTop = Math.min(outerMaxScroll, Math.max(0, outerScrollTop + dragScroll.outerDy))
       if (nextOuterTop !== outerScrollTop) {
         this.outerScroller.scrollTop = nextOuterTop
         if (scrollerRect) {
           const shift = nextOuterTop - outerScrollTop
-          scrollerRect = { ...scrollerRect, top: scrollerRect.top - shift, bottom: scrollerRect.bottom - shift } as DOMRect
+          scrollerRect = { top: scrollerRect.top - shift, bottom: scrollerRect.bottom - shift, height: scrollerRect.height }
         }
       }
     }

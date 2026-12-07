@@ -104,6 +104,13 @@ function editorWrapMetrics(instance: MonacoEditor.IStandaloneCodeEditor | undefi
   return { charWidth: 8, viewportColumn: 0 }
 }
 
+function sameTargetLabels(a: ReadonlyMap<string, string> | undefined, b: ReadonlyMap<string, string> | undefined): boolean {
+  if (a === b) return true
+  if (!a || !b || a.size !== b.size) return false
+  for (const [key, value] of a) if (b.get(key) !== value) return false
+  return true
+}
+
 function buildDecorationsForSpans(
   spans: readonly MessageLineSpan[],
   model: MonacoEditor.ITextModel,
@@ -610,7 +617,10 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
     const unsubOptions = workbench.editorOptions?.subscribe?.(() => {
       applyLocalOptions()
       applyDecorations()
-      for (const active of widgetsRef.current.values()) active.measuredWidth = undefined
+      for (const active of widgetsRef.current.values()) {
+        const width = active.domNode.offsetWidth
+        active.measuredWidth = width > 0 ? width : undefined
+      }
       syncVisibleWidgets(true)
     })
     const unsubTheme = workbench.theme?.subscribe?.(() => applyDecorations())
@@ -793,16 +803,25 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
       applyDecorations()
       instance.layout()
     } else if (state) {
-      const samePrefix = state.filter === validFilter
-        && state.tailKey === ''
-        && state.targetLabels === labelsMap
-        && state.sourceLength > 0
-        && tab.messages.length >= state.sourceLength
-        && tab.messages[0] === state.firstSource
-        && tab.messages[state.sourceLength - 1] === state.lastSource
-      const unchanged = samePrefix && tab.messages.length === state.sourceLength && tailKey === ''
+      const labelsMatch = sameTargetLabels(state.targetLabels, labelsMap)
+      const sameSourcePrefix = state.sourceLength === 0
+        || (tab.messages.length >= state.sourceLength
+          && tab.messages[0] === state.firstSource
+          && tab.messages[state.sourceLength - 1] === state.lastSource)
+      const unchanged = state.filter === validFilter
+        && state.tailKey === tailKey
+        && labelsMatch
+        && tab.messages.length === state.sourceLength
+        && sameSourcePrefix
       if (!unchanged) {
-        if (samePrefix && typeof state.model.applyEdits === 'function') {
+        const canAppend = state.filter === validFilter
+          && state.tailKey === ''
+          && labelsMatch
+          && state.sourceLength > 0
+          && tab.messages.length >= state.sourceLength
+          && sameSourcePrefix
+          && typeof state.model.applyEdits === 'function'
+        if (canAppend) {
           const added: IndexedMessage[] = []
           for (let i = state.sourceLength; i < tab.messages.length; i++) {
             const entry = tab.messages[i]
@@ -822,6 +841,7 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
           state.sourceLength = tab.messages.length
           state.lastSource = tab.messages.at(-1)
           state.tailKey = tailKey
+          state.targetLabels = labelsMap
           latestRef.current.doc = state.builder
           appendDecorations(delta.spans)
         } else {

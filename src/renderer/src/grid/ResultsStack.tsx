@@ -422,10 +422,14 @@ export default function ResultsStack({ tabId, tab, revealFocused = false, incomp
   const renderedRangeRef = useRef<readonly [number, number]>(currentRange)
   renderedRangeRef.current = currentRange
   const syncScrollRange = useCallback((nextTop: number) => {
-    scrollTopRef.current = nextTop
     const h = paneHeightRef.current
-    if (h <= 0) return
-    const [nextFirst, nextLast] = mountedRange(layoutRef.current, nextTop, h)
+    if (h <= 0) {
+      scrollTopRef.current = Math.max(0, nextTop)
+      return
+    }
+    const clampedTop = Math.min(Math.max(0, nextTop), Math.max(0, layoutRef.current.total - h))
+    scrollTopRef.current = clampedTop
+    const [nextFirst, nextLast] = mountedRange(layoutRef.current, clampedTop, h)
     const [curFirst, curLast] = renderedRangeRef.current
     if (nextFirst !== curFirst || nextLast !== curLast) {
       renderedRangeRef.current = [nextFirst, nextLast]

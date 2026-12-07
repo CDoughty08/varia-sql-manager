@@ -604,6 +604,10 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
     setWarningsOnly(false)
     outlineScrollApi.current?.syncScroll(0)
   }
+  const stableChoose = useCallback((id: string) => selection.current(id), [])
+  const navigateRef = useRef(navigate)
+  navigateRef.current = navigate
+  const stableNavigate = useCallback((event: KeyboardEvent<HTMLElement>) => navigateRef.current(event), [])
   const copyOperator = useCallback(() => { void commands.execute('plan.copyOperator', undefined, 'keybinding') }, [commands])
   const preferredSource = xmlSource ?? current?.sourceKey ?? statement?.sourceKey ?? sources[0]?.key
   const selectedSource = sources.find(source => source.key === preferredSource)
@@ -672,7 +676,7 @@ export default function PlanViewer({ sources, identity, scope = identity, visibl
         <PlanOperatorTree shown={shown} selected={selected} branches={branches} collapsed={collapsed} ranking={ranking}
           operatorCosts={operatorCosts} allNodes={allNodes} statements={content.statements} marks={marks} labelId={labelId}
           outline={outline} topology={topology} treeRef={tree} outlineScrollRef={outlineScroll} revealRef={reveal}
-          scrollApiRef={outlineScrollApi} outlineMenu={outlineMenu} rowMenu={rowMenu} onChoose={choose} onNavigate={navigate} onCopy={copyOperator} />
+          scrollApiRef={outlineScrollApi} outlineMenu={outlineMenu} rowMenu={rowMenu} onChoose={stableChoose} onNavigate={stableNavigate} onCopy={copyOperator} />
       </aside>
       {outline && <PlanPaneSizer name="outline" value={outlineWidth} minimum={120} defaultWidth={220} resize={setOutlineWidth} commit={value => void settings.choose('queryResults.plan.outlineWidth', value)} />}
       <div className="plan-canvas-shell">

@@ -285,21 +285,38 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
     const scroller = document.createElement('div')
     root.append(scroller); outer.append(root); document.body.append(outer)
 
-    let clientW = 400, offsetW = 400
+    let clientW = 400, offsetW = 400, outerTop = 0
     Object.defineProperty(outer, 'clientHeight', { configurable: true, value: 300 })
     Object.defineProperty(outer, 'clientTop', { configurable: true, value: 0 })
+    Object.defineProperty(outer, 'scrollHeight', { configurable: true, value: 2400 })
     Object.defineProperty(scroller, 'clientWidth', { configurable: true, get: () => clientW })
     Object.defineProperty(scroller, 'offsetWidth', { configurable: true, get: () => offsetW })
-    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 1200 })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 2400 })
+
+    // Use prototype getters matching real Chromium DOMRectReadOnly (non-enumerable top/bottom/height).
+    class ProtoRect {
+      readonly #top: number
+      readonly #height: number
+      constructor(top: number, height: number) { this.#top = top; this.#height = height }
+      get top() { return this.#top }
+      get bottom() { return this.#top + this.#height }
+      get height() { return this.#height }
+      get left() { return 0 }
+      get right() { return 800 }
+      get width() { return 800 }
+      get x() { return 0 }
+      get y() { return this.#top }
+      toJSON() { return {} }
+    }
 
     const order: ('read' | 'write')[] = []
     outer.getBoundingClientRect = () => {
       order.push('read')
-      return { top: 0, bottom: 300, left: 0, right: 800, width: 800, height: 300, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+      return new ProtoRect(0, 300) as unknown as DOMRect
     }
     scroller.getBoundingClientRect = () => {
       order.push('read')
-      return { top: 0, bottom: 1200, left: 0, right: 800, width: 800, height: 1200, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+      return new ProtoRect(-outerTop, 2400) as unknown as DOMRect
     }
 
     const onWide = vi.fn()
@@ -314,16 +331,17 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
     ;(view as unknown as { render(): void }).render()
     expect(onWide).toHaveBeenLastCalledWith(false)
 
-    // M13a: active drag in outerScroll mode performs all DOM reads strictly BEFORE style/scroll writes.
-    let outerTop = 0
+    // M13a: active drag in outerScroll mode performs all DOM reads strictly BEFORE style/scroll writes,
+    // preserves prototype-getter DOMRect height (rows stay painted at scrolled offset), and clamps at outerMaxScroll.
     Object.defineProperty(outer, 'scrollTop', {
       configurable: true,
       get: () => { order.push('read'); return outerTop },
       set: (v: number) => { order.push('write'); outerTop = v }
     })
+    outerTop = 600
     ;(view as unknown as { drag: unknown }).drag = {
-      pointerId: 1, x0: 100, y0: 50, x: 100, y: 340, dragging: true,
-      hit: { kind: 'cell', row: 0, column: 0 }, modifiers: false
+      pointerId: 1, x0: 100, y0: 650, x: 100, y: 940, dragging: true,
+      hit: { kind: 'cell', row: 25, column: 0 }, modifiers: false
     }
     order.length = 0
     ;(view as unknown as { render(): void }).render()
@@ -331,7 +349,20 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
     const lastRead = order.lastIndexOf('read')
     expect(firstWrite).toBeGreaterThan(-1)
     expect(lastRead).toBeLessThan(firstWrite)
-    expect(outerTop).toBeGreaterThan(0)
+    expect(outerTop).toBeGreaterThan(600)
+    // Painted rows must stay around the scrolled outer viewport (not fall back to offscreen top anchor 0..12).
+    const paintedRows = () => [...root.querySelectorAll<HTMLElement>('.rg-rows [aria-rowindex]')].map(el => Number(el.getAttribute('aria-rowindex')) - 2)
+    expect(Math.max(...paintedRows())).toBeGreaterThan(20)
+
+    // Dragging past outerMaxScroll (2400 - 300 = 2100) clamps cleanly without phantom scrollerRect shift.
+    outerTop = 2100
+    ;(view as unknown as { drag: unknown }).drag = {
+      pointerId: 1, x0: 100, y0: 2150, x: 100, y: 2450, dragging: true,
+      hit: { kind: 'cell', row: 90, column: 0 }, modifiers: false
+    }
+    ;(view as unknown as { render(): void }).render()
+    expect(outerTop).toBe(2100)
+    expect(Math.max(...paintedRows())).toBeGreaterThan(80)
 
     // M13b: normal mode drag-scroll applies on the SAME frame (zero 1-frame lag).
     const root2 = document.createElement('div'), scroller2 = document.createElement('div')
@@ -497,8 +528,11 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
     expect(d1.spans).toHaveLength(2)
     expect(d2.spans).toHaveLength(2)
 
-    // MessagesView: streaming appends use collection.append() and scrolling performs 0 offsetWidth reads / 0 wrapped writes.
-    let setCalls = 0, appendCalls = 0, offsetWidthReads = 0, wrappedWrites = 0, layoutWidgetCalls = 0
+    // MessagesView: streaming appends use collection.append(), scrolling performs 0 offsetWidth reads / 0 wrapped writes,
+    // post-completion re-renders perform 0 rebuilds, editorOptions re-measures visible widgets in one batched pass,
+    // and multi-server streaming with fresh targets arrays stays incremental.
+    let setCalls = 0, appendCalls = 0, setValueCalls = 0, applyEditsCalls = 0, layoutCalls = 0
+    let offsetWidthReads = 0, wrappedWrites = 0, layoutWidgetCalls = 0
     let editorRef: { emitScroll(top: number): void } | undefined
     const fakeMonaco = {
       editor: {
@@ -512,7 +546,7 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
             getModel: () => null,
             setModel: () => {},
             updateOptions: () => {},
-            layout: () => {},
+            layout: () => { layoutCalls++ },
             focus: () => {},
             getLayoutInfo: () => ({ height: 240, width: 800, contentLeft: 14, contentWidth: 786, verticalScrollbarWidth: 10, viewportColumn: 96 }),
             getScrolledVisiblePosition: () => ({ top: 10, left: 720, height: 19 }),
@@ -562,8 +596,8 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
             getLineCount: () => value === '' ? 1 : value.split('\n').length,
             getLineMaxColumn: (n: number) => (value.split('\n')[n - 1]?.length ?? 0) + 1,
             getFullModelRange: () => ({ startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 }),
-            setValue: (next: string) => { value = next },
-            applyEdits: (edits: { text: string }[]) => { for (const e of edits) value += e.text },
+            setValue: (next: string) => { setValueCalls++; value = next },
+            applyEdits: (edits: { text: string }[]) => { applyEditsCalls++; for (const e of edits) value += e.text },
             isDisposed: () => false,
             dispose: () => {}
           }
@@ -576,7 +610,7 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
     const f = workbenchFixture()
     cleanups.push(f.dispose)
     const wb = { ...f, monaco: fakeMonaco } as unknown as Workbench
-    const doc = f.documents.create('s.sql', 'SELECT 1', 'master')
+    const doc = f.documents.create('s.sql', 'SELECT 1\nSELECT 2\nSELECT 3\nSELECT 4\nSELECT 5', 'master')
     f.results.begin(doc.id, 'q1')
     const host = document.createElement('div')
     document.body.append(host)
@@ -600,6 +634,63 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
     expect(offsetWidthReads).toBe(0)
     expect(wrappedWrites).toBe(0)
     expect(layoutWidgetCalls).toBe(0)
+
+    // editorOptions change re-measures visible widgets in one batched read pass, and subsequent scrolls stay at 0 reads.
+    offsetWidthReads = 0
+    await act(async () => { await f.settings.choose('environment.fonts.editorFontSize', 16) })
+    expect(offsetWidthReads).toBeGreaterThan(0)
+    offsetWidthReads = 0
+    for (let s = 1; s <= 10; s++) editorRef!.emitScroll(s * 3)
+    expect(offsetWidthReads).toBe(0)
+
+    // Post-completion re-renders (with non-empty tailKey, e.g., SQL editor keystrokes) perform 0 rebuilds/layout/setDecorations.
+    await f.results.finish(doc.id, 'q1', { summary: summaryOf([], { messages: [{ text: 'done', kind: 'info' }] }) })
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: wb, children: createElement(MessagesView, { tabId: doc.id, tab: f.results.getSnapshot()[doc.id]! }) }))
+    })
+    setCalls = 0; appendCalls = 0; setValueCalls = 0; applyEditsCalls = 0; layoutCalls = 0
+    for (let k = 0; k < 5; k++) {
+      await act(async () => {
+        f.documents.getModel(doc.id)?.applyEdits([{ range: { startLineNumber: 1, startColumn: 1, endLineNumber: 1, endColumn: 1 }, text: ' ' }])
+        root.render(createElement(WorkbenchProvider, { workbench: wb, children: createElement(MessagesView, { tabId: doc.id, tab: f.results.getSnapshot()[doc.id]! }) }))
+      })
+    }
+    expect(setValueCalls).toBe(0)
+    expect(applyEditsCalls).toBe(0)
+    expect(setCalls).toBe(0)
+    expect(layoutCalls).toBe(0)
+
+    // Multi-server streaming with fresh targets array references (same labels) stays on the incremental append path.
+    const baseTab = f.results.getSnapshot()[doc.id]!
+    const makeMultiTab = (messages: MessageEntry[], rows: number) => ({
+      ...baseTab,
+      queryId: 'q-multi',
+      status: 'running' as const,
+      endedAt: undefined,
+      messages,
+      multi: {
+        mode: 'fireAndForget' as const,
+        targets: [
+          { targetKey: 't1', connectionId: 'c1', provider: 'sqlserver' as const, label: 'ServerA', phase: 'running' as const, batchesCompleted: 0, batchesTotal: 1, rowsAffected: rows, resultSetCount: 0, elapsedMs: 10, resultSetIds: [] },
+          { targetKey: 't2', connectionId: 'c2', provider: 'sqlserver' as const, label: 'ServerB', phase: 'running' as const, batchesCompleted: 0, batchesTotal: 1, rowsAffected: rows, resultSetCount: 0, elapsedMs: 10, resultSetIds: [] }
+        ]
+      }
+    })
+    const multiMsgs: MessageEntry[] = [{ text: 'Start A', kind: 'print', targetKey: 't1' }]
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: wb, children: createElement(MessagesView, { tabId: doc.id, tab: makeMultiTab([...multiMsgs], 1) }) }))
+    })
+    setCalls = 0; appendCalls = 0; setValueCalls = 0; applyEditsCalls = 0
+    for (let b = 0; b < 4; b++) {
+      multiMsgs.push({ text: `Err A ${b}`, kind: 'error', line: 1, targetKey: 't1' }, { text: `Print B ${b}`, kind: 'print', targetKey: 't2' })
+      await act(async () => {
+        root.render(createElement(WorkbenchProvider, { workbench: wb, children: createElement(MessagesView, { tabId: doc.id, tab: makeMultiTab([...multiMsgs], b + 2) }) }))
+      })
+    }
+    expect(setValueCalls).toBe(0)
+    expect(setCalls).toBe(0)
+    expect(applyEditsCalls).toBe(4)
+    expect(appendCalls).toBe(4)
   })
 
   it('P6: PlanCanvas filter dims via layer alpha in O(|matchedIds|) and PlanViewer debounces search & isolates outline scroll', async () => {
@@ -649,8 +740,9 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
     cleanups.push(() => { act(() => root.unmount()); cache.dispose() })
     const theme = { active: resolveBuiltin('dark') }
     const settings = { values: { ...defaultSettings, 'queryResults.plan.outline': true } }
+    let treeMenuRegistrations = 0
     const wb = {
-      menuTargets: { register() {} },
+      menuTargets: { register(el: Element) { if (el.classList.contains('plan-operator-tree')) treeMenuRegistrations++ } },
       planPreparation: cache,
       theme: { getSnapshot: () => theme, subscribe: () => () => {} },
       settings: { getSnapshot: () => settings, subscribe: () => () => {}, toggle() {} },
@@ -689,7 +781,10 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
     }
     expect(viewerSubtreeCommits).toBeLessThanOrEqual(4)
 
-    // Debounce check: rapid typing does not apply the filter synchronously, and settles once after the debounce window.
+    // Debounce check: rapid typing does not apply the filter synchronously, does NOT re-render memo(PlanOperatorTree)
+    // during the debounce window (when scrollTop is already 0), and settles once after the debounce window.
+    await act(async () => { tree.scrollTop = 0; tree.dispatchEvent(new Event('scroll', { bubbles: true })) })
+    treeMenuRegistrations = 0
     const filterInput = host.querySelector<HTMLInputElement>('input[aria-label="Find plan operators"]')!
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
     await act(async () => {
@@ -698,11 +793,29 @@ describe('Wave 4a GridView, Results, Worker & Execution Plans regression suite',
         filterInput.dispatchEvent(new Event('input', { bubbles: true }))
       }
     })
-    // Before debounce fires, summary still shows all 200 operators.
+    // Before debounce fires, summary still shows all 200 operators and memo(PlanOperatorTree) did not re-render!
     expect(host.querySelector('.plan-outline-summary')?.textContent).toContain('200')
+    expect(treeMenuRegistrations).toBe(0)
     await vi.waitFor(() => {
       expect(host.querySelector('.plan-outline-summary')?.textContent).toContain('1 matching')
     })
+    expect(host.querySelectorAll('[role="treeitem"]').length).toBe(1)
+
+    // Shrinking a scrolled outline clamps immediately instead of blanking out.
+    await act(async () => {
+      setter.call(filterInput, '')
+      filterInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(host.querySelector('.plan-outline-summary')?.textContent).toContain('200')
+    await act(async () => { tree.scrollTop = 6000; tree.dispatchEvent(new Event('scroll', { bubbles: true })) })
+    await act(async () => {
+      setter.call(filterInput, 'Operator 199')
+      filterInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await vi.waitFor(() => {
+      expect(host.querySelector('.plan-outline-summary')?.textContent).toContain('1 matching')
+    })
+    expect(host.querySelectorAll('[role="treeitem"]').length).toBe(1)
   })
 
   it('P7: ResultsStack skips re-renders while mounted range is unchanged and React.memo(ResultGrid) skips unchanged siblings', async () => {
