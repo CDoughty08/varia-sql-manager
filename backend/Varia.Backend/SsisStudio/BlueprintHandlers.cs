@@ -408,7 +408,7 @@ internal sealed class InstantiateBlueprintHandler(SsisStudioWorkspaceState state
 {
     public string MethodName => "ssisStudio.blueprints.instantiate";
 
-    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var args = SsisStudioLimits.Deserialize<SsisStudioBlueprintsInstantiateArgs>(parameters, json);
@@ -432,6 +432,9 @@ internal sealed class InstantiateBlueprintHandler(SsisStudioWorkspaceState state
         var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
         if (!resolvedPkg.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
             throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
+
+        var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
+        using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, sidecarPath], token).ConfigureAwait(false);
 
         var blueprint = BlueprintStore.LoadBlueprint(canonicalRoot, args.BlueprintName);
 
@@ -519,7 +522,7 @@ internal sealed class InstantiateBlueprintHandler(SsisStudioWorkspaceState state
                 VariaLayoutSerializer.SaveFile(canonicalRoot, resolvedPkg, sidecar);
             }
 
-            return Task.FromResult<object>(new SsisStudioBlueprintsInstantiateResult(
+            return new SsisStudioBlueprintsInstantiateResult(
                 Kind: BlueprintKinds.ControlFlow,
                 InstanceId: expanded.InstanceId,
                 InstanceRef: BlueprintDtoMapper.ToInstanceRefDto(expanded.InstanceRef),
@@ -530,7 +533,7 @@ internal sealed class InstantiateBlueprintHandler(SsisStudioWorkspaceState state
                 LinkedScriptTargetIds: expanded.AddedScriptBindings
                     .Where(kv => kv.Value.IsLinked == true)
                     .Select(kv => kv.Key)
-                    .ToList()));
+                    .ToList());
         }
         else
         {
@@ -556,7 +559,7 @@ internal sealed class InstantiateBlueprintHandler(SsisStudioWorkspaceState state
             var lineage = DataFlowLineageEngine.Analyze(task.DataFlow!);
             var dataFlowDto = DataFlowDtoMapper.BuildLoadResult(package, task, sidecar, lineage);
 
-            return Task.FromResult<object>(new SsisStudioBlueprintsInstantiateResult(
+            return new SsisStudioBlueprintsInstantiateResult(
                 Kind: BlueprintKinds.DataFlow,
                 InstanceId: expanded.InstanceId,
                 InstanceRef: BlueprintDtoMapper.ToInstanceRefDto(expanded.InstanceRef),
@@ -567,7 +570,7 @@ internal sealed class InstantiateBlueprintHandler(SsisStudioWorkspaceState state
                 LinkedScriptTargetIds: expanded.AddedScriptBindings
                     .Where(kv => kv.Value.IsLinked == true)
                     .Select(kv => kv.Key)
-                    .ToList()));
+                    .ToList());
         }
     }
 
@@ -633,7 +636,7 @@ internal sealed class InsertSharedScriptHandler(SsisStudioWorkspaceState state) 
 {
     public string MethodName => "ssisStudio.blueprints.insertSharedScript";
 
-    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var args = SsisStudioLimits.Deserialize<SsisStudioInsertSharedScriptArgs>(parameters, json);
@@ -661,6 +664,9 @@ internal sealed class InsertSharedScriptHandler(SsisStudioWorkspaceState state) 
 
         var normalizedShared = SsisPathGuard.NormalizeRelativeSsisPath(args.SharedSourcePath);
         _ = SsisPathGuard.ResolveContainedPath(canonicalRoot, normalizedShared);
+
+        var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
+        using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, sidecarPath], token).ConfigureAwait(false);
 
         var (sharedManifest, sharedSources) = ExternalizedScriptStore.ReadExternalFolder(canonicalRoot, normalizedShared);
         var (package, _) = PackageGraphMapper.LoadPackageForEditing(
@@ -775,7 +781,7 @@ internal sealed class InsertSharedScriptHandler(SsisStudioWorkspaceState state) 
             IsLinked: isLinked);
         VariaLayoutSerializer.SaveFile(canonicalRoot, resolvedPkg, sidecar);
 
-        return Task.FromResult<object>(new SsisStudioInsertSharedScriptResult(
+        return new SsisStudioInsertSharedScriptResult(
             Kind: args.Kind,
             Mode: args.Mode,
             IsLinked: isLinked,
@@ -785,7 +791,7 @@ internal sealed class InsertSharedScriptHandler(SsisStudioWorkspaceState state) 
             VstaProjectName: vstaProjectName,
             SourcePath: effectiveSourcePath,
             Tier: sharedManifest.Tier,
-            ObjectDataXml: objectDataXml));
+            ObjectDataXml: objectDataXml);
     }
 
     private static void CollectExistingDataFlowComponentRefIds(
@@ -1110,7 +1116,7 @@ internal sealed class ReapplyBlueprintHandler(SsisStudioWorkspaceState state) : 
 {
     public string MethodName => "ssisStudio.blueprints.reapply";
 
-    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var args = SsisStudioLimits.Deserialize<SsisStudioBlueprintsReapplyArgs>(parameters, json);
@@ -1130,6 +1136,9 @@ internal sealed class ReapplyBlueprintHandler(SsisStudioWorkspaceState state) : 
         var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
         if (!resolvedPkg.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
             throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
+
+        var sidecarPath = VariaLayoutSerializer.GetSidecarContainedPath(canonicalRoot, resolvedPkg);
+        using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, sidecarPath], token).ConfigureAwait(false);
 
         var (package, passwordUsed) = PackageGraphMapper.LoadPackageForEditing(
             state, canonicalRoot, resolvedPkg, args.SolutionSessionId, args.ProjectKey);
@@ -1212,7 +1221,7 @@ internal sealed class ReapplyBlueprintHandler(SsisStudioWorkspaceState state) : 
         }
 
         var summary = applied.Summary;
-        return Task.FromResult<object>(new SsisStudioBlueprintsReapplyResult(
+        return new SsisStudioBlueprintsReapplyResult(
             Applied: true,
             InstanceId: summary.InstanceId,
             BlueprintName: summary.BlueprintName,
@@ -1226,6 +1235,6 @@ internal sealed class ReapplyBlueprintHandler(SsisStudioWorkspaceState state) : 
             ContentHash: summary.UpdatedContentHash,
             InstanceSnapshotHash: summary.UpdatedInstanceSnapshotHash,
             ExecutableCount: applied.UpdatedPackage.Executables.Count,
-            SemanticDiff: BlueprintDtoMapper.ToSemanticDiffDto(summary.SemanticDiff)));
+            SemanticDiff: BlueprintDtoMapper.ToSemanticDiffDto(summary.SemanticDiff));
     }
 }

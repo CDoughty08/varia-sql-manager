@@ -505,6 +505,20 @@ internal sealed class SsisEnvMatrixService
                 cmd.Parameters.Add("@environment_description", SqlDbType.NVarChar, 1024).Value = (object?)op.EnvironmentDescription ?? DBNull.Value;
                 break;
 
+            case SsisEnvSyncOpKind.CreateEnvironmentReference:
+            {
+                var refType = ResolveEffectiveReferenceType(op);
+                cmd.CommandText = SsisEnvMatrixSql.CreateEnvironmentReference;
+                cmd.Parameters.Add("@folder_name", SqlDbType.NVarChar, 128).Value = op.FolderName;
+                cmd.Parameters.Add("@project_name", SqlDbType.NVarChar, 128).Value = op.ProjectName!;
+                cmd.Parameters.Add("@environment_name", SqlDbType.NVarChar, 128).Value = op.EnvironmentName!;
+                cmd.Parameters.Add("@reference_type", SqlDbType.Char, 1).Value = refType;
+                cmd.Parameters.Add("@environment_folder_name", SqlDbType.NVarChar, 128).Value =
+                    refType == "R" ? DBNull.Value : (object)op.EnvironmentFolderName!.Trim();
+                cmd.Parameters.Add(new SqlParameter("@reference_id", SqlDbType.BigInt) { Direction = ParameterDirection.Output });
+                break;
+            }
+
             case SsisEnvSyncOpKind.CreateVariable:
                 cmd.CommandText = SsisEnvMatrixSql.CreateEnvironmentVariable;
                 cmd.Parameters.Add("@folder_name", SqlDbType.NVarChar, 128).Value = op.FolderName;
@@ -570,6 +584,7 @@ internal sealed class SsisEnvMatrixService
             var kind = dto.Kind switch
             {
                 "createEnvironment" => SsisEnvSyncOpKind.CreateEnvironment,
+                "createEnvironmentReference" => SsisEnvSyncOpKind.CreateEnvironmentReference,
                 "createVariable" => SsisEnvSyncOpKind.CreateVariable,
                 "setVariableValue" => SsisEnvSyncOpKind.SetVariableValue,
                 "bindParameterToEnvVar" => SsisEnvSyncOpKind.BindParameterToEnvVar,
@@ -594,7 +609,9 @@ internal sealed class SsisEnvMatrixService
                 ProjectName: dto.ProjectName,
                 ObjectName: dto.ObjectName,
                 ParameterName: dto.ParameterName,
-                ReferencedVariableName: dto.ReferencedVariableName));
+                ReferencedVariableName: dto.ReferencedVariableName,
+                EnvironmentFolderName: dto.EnvironmentFolderName,
+                ReferenceType: dto.ReferenceType));
         }
 
         return result;
@@ -617,6 +634,29 @@ internal sealed class SsisEnvMatrixService
                 RequireName(op.EnvironmentName, "environmentName", SsisEnvSyncScriptGenerator.MaxIdentifierChars, index);
                 ValidateOptional(op.EnvironmentDescription, "environmentDescription", SsisEnvSyncScriptGenerator.MaxDescriptionChars, index);
                 break;
+
+            case SsisEnvSyncOpKind.CreateEnvironmentReference:
+            {
+                RequireName(op.ProjectName, "projectName", SsisEnvSyncScriptGenerator.MaxIdentifierChars, index);
+                RequireName(op.EnvironmentName, "environmentName", SsisEnvSyncScriptGenerator.MaxIdentifierChars, index);
+                var refType = ResolveEffectiveReferenceType(op);
+                if (refType is not ("R" or "A"))
+                    throw new RequestException("INVALID_PARAMS", $"Operation #{index}: referenceType must be 'R' (relative) or 'A' (absolute).");
+                if (refType == "A")
+                {
+                    RequireName(op.EnvironmentFolderName, "environmentFolderName", SsisEnvSyncScriptGenerator.MaxIdentifierChars, index);
+                }
+                else
+                {
+                    ValidateOptional(op.EnvironmentFolderName, "environmentFolderName", SsisEnvSyncScriptGenerator.MaxIdentifierChars, index);
+                    if (!string.IsNullOrWhiteSpace(op.EnvironmentFolderName)
+                        && !string.Equals(op.EnvironmentFolderName.Trim(), op.FolderName.Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new RequestException("INVALID_PARAMS", $"Operation #{index}: relative environment reference cannot target a different folder '{op.EnvironmentFolderName}'; use referenceType 'A'.");
+                    }
+                }
+                break;
+            }
 
             case SsisEnvSyncOpKind.CreateVariable:
                 RequireName(op.EnvironmentName, "environmentName", SsisEnvSyncScriptGenerator.MaxIdentifierChars, index);
@@ -713,9 +753,20 @@ internal sealed class SsisEnvMatrixService
             throw new RequestException("INVALID_PARAMS", $"Operation #{index}: invalid {field}.");
     }
 
+    private static string ResolveEffectiveReferenceType(SsisEnvSyncOperation op)
+    {
+        if (!string.IsNullOrWhiteSpace(op.ReferenceType))
+            return op.ReferenceType.Trim().ToUpperInvariant();
+        return !string.IsNullOrWhiteSpace(op.EnvironmentFolderName)
+            && !string.Equals(op.EnvironmentFolderName.Trim(), op.FolderName.Trim(), StringComparison.OrdinalIgnoreCase)
+            ? "A"
+            : "R";
+    }
+
     private static string DescribeOperation(SsisEnvSyncOperation op) => op.Kind switch
     {
         SsisEnvSyncOpKind.CreateEnvironment => $"Create environment {op.FolderName}/{op.EnvironmentName}",
+        SsisEnvSyncOpKind.CreateEnvironmentReference => $"Reference environment {(string.IsNullOrWhiteSpace(op.EnvironmentFolderName) ? op.FolderName : op.EnvironmentFolderName)}/{op.EnvironmentName} on {op.FolderName}/{op.ProjectName}",
         SsisEnvSyncOpKind.CreateVariable => $"Create variable {op.FolderName}/{op.EnvironmentName}.{op.VariableName}",
         SsisEnvSyncOpKind.SetVariableValue => $"Update variable {op.FolderName}/{op.EnvironmentName}.{op.VariableName}",
         SsisEnvSyncOpKind.BindParameterToEnvVar => $"Bind {op.ParameterName} -> {op.ReferencedVariableName ?? op.VariableName}",

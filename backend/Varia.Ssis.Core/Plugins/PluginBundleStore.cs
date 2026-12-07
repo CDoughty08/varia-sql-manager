@@ -80,16 +80,18 @@ public sealed class PluginBundleStore
         }
 
         ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
-        var fullArchivePath = Path.GetFullPath(archivePath);
-        if (!File.Exists(fullArchivePath))
+        string fullArchivePath;
+        try
         {
-            throw new SsisCoreException(PluginErrorCodes.NotFound, $"Plugin archive '{archivePath}' was not found.");
+            fullArchivePath = SsisPathGuard.ValidateLocalRegularFilePath(archivePath);
         }
-
-        var archiveAttrs = File.GetAttributes(fullArchivePath);
-        if ((archiveAttrs & (FileAttributes.Directory | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            throw new SsisCoreException(PluginErrorCodes.ArchiveViolation, "Plugin archive path must be a regular local file (not a directory or symlink).");
+            throw new SsisCoreException(PluginErrorCodes.NotFound, $"Plugin archive '{archivePath}' was not found.", ex);
+        }
+        catch (SsisCoreException ex) when (ex.Code == SsisErrorCodes.PathViolation)
+        {
+            throw new SsisCoreException(PluginErrorCodes.ArchiveViolation, ex.Message, ex);
         }
 
         var archiveInfo = new FileInfo(fullArchivePath);

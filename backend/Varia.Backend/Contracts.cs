@@ -1531,7 +1531,11 @@ internal sealed record SsisStudioStandaloneResult(string SolutionSessionId, Ssis
 internal sealed record SsisStudioSetSecretResult(bool Stored);
 
 // SSIS Studio script staging/extract/inject RPC contracts (PR 4A-1; pure XML/staging only, never spawns dotnet/MSBuild)
-internal sealed record SsisStudioScriptsInspectArgs(string RootPath, string PackagePath);
+internal sealed record SsisStudioScriptsInspectArgs(
+    string RootPath,
+    string PackagePath,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
 internal sealed record SsisStudioPackageScriptDto(
     string Kind,
     string TargetId,
@@ -1563,7 +1567,9 @@ internal sealed record SsisStudioScriptsExtractArgs(
     string? SourcePath = null,
     bool? StripSourceBinaries = null,
     bool? WriteUpdatedPackage = null,
-    bool? CleanGitMode = null);
+    bool? CleanGitMode = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
 internal sealed record SsisStudioScriptsExtractResult(
     string SourcePath,
     string VstaProjectName,
@@ -1582,7 +1588,9 @@ internal sealed record SsisStudioScriptsStageTierAArgs(
     List<string>? NuGetPackageSources = null,
     string? PreCachedILRepackExePath = null,
     string? VstaProjectNameOverride = null,
-    string? TargetServerVersionOverride = null);
+    string? TargetServerVersionOverride = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
 internal sealed record SsisStudioSharedLibraryStagedDto(
     string SourceRelativePath,
     string AssemblyName,
@@ -1610,7 +1618,9 @@ internal sealed record SsisStudioScriptsFinalizeTierAArgs(
     string? PackagePath = null,
     string? OutputPackagePath = null,
     string? TargetId = null,
-    bool? CleanGitMode = null);
+    bool? CleanGitMode = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
 internal sealed record SsisStudioScriptBuildWarningDto(
     string Code,
     string Kind,
@@ -1660,7 +1670,9 @@ internal sealed record SsisStudioScriptsStageTierBArgs(
     int? BatchSize = null,
     string? RuntimeDeployment = null,
     string? VstaProjectNameOverride = null,
-    string? TargetServerVersionOverride = null);
+    string? TargetServerVersionOverride = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
 internal sealed record SsisStudioScriptsStageTierBResult(
     string StagingDir,
     string WorkerProjectFilePath,
@@ -1767,7 +1779,9 @@ internal sealed record SsisStudioScriptsScanContractArgs(
     string RootPath,
     string SourcePath,
     string? PackagePath = null,
-    string? TargetId = null);
+    string? TargetId = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
 
 internal sealed record SsisStudioScriptsScanContractResult(
     bool IsShared,
@@ -1793,7 +1807,9 @@ internal sealed record SsisStudioScriptsUpdateBindingsArgs(
     Dictionary<string, string>? InputColumnBindings = null,
     Dictionary<string, string>? OutputColumnBindings = null,
     bool? IsLinked = null,
-    string? SourcePath = null);
+    string? SourcePath = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
 
 internal sealed record SsisStudioScriptsUpdateBindingsResult(
     string TargetId,
@@ -1811,7 +1827,9 @@ internal sealed record SsisStudioScriptsDetachArgs(
     string TargetId,
     string? TargetServerVersion = null,
     bool? WriteUpdatedPackage = null,
-    bool? CleanGitMode = null);
+    bool? CleanGitMode = null,
+    string? SolutionSessionId = null,
+    string? ProjectKey = null);
 
 internal sealed record SsisStudioScriptsDetachResult(
     string NewSourcePath,
@@ -2534,7 +2552,8 @@ internal sealed record SsisStudioDiffDeployArgs(
     string? FolderName = null,
     string? ProjectName = null,
     string? SolutionSessionId = null,
-    string? ProjectKey = null);
+    string? ProjectKey = null,
+    List<SsisStudioCompiledScriptRefDto>? CompiledScripts = null);
 internal sealed record SsisStudioCatalogProjectDto(
     long ProjectId,
     string Name,
@@ -2686,7 +2705,8 @@ internal sealed record SsisStudioSearchStandaloneTargetDto(
     string RootPath,
     string PackagePath,
     string PackageName,
-    bool Locked = false);
+    bool Locked = false,
+    string? ProjectKey = null);
 internal sealed record SsisStudioSearchQueryArgs(
     string SolutionSessionId,
     string Pattern,
@@ -3100,7 +3120,9 @@ internal sealed record SsisStudioEnvSyncOperationDto(
     string? ProjectName = null,
     string? ObjectName = null,
     string? ParameterName = null,
-    string? ReferencedVariableName = null);
+    string? ReferencedVariableName = null,
+    string? EnvironmentFolderName = null,
+    string? ReferenceType = null);
 internal sealed record SsisStudioEnvSyncScriptArgs(
     List<SsisStudioEnvSyncOperationDto> Operations,
     string? CatalogDatabase = null);

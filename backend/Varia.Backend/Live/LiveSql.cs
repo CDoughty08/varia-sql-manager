@@ -110,8 +110,9 @@ internal static partial class LiveSql
     public const string SsisExplorerProbe = "ssis.explorer.status";
     public const string SsisWatchedProbe = "ssis.watched.runs";
 
-    /// <summary>Live execution sample (SsisExecutionReader): overview row, message counts by type, incremental messages above @after
-    /// plus incomplete event rows in @incomplete, executables + statistics, in-flight PreExecute/PostExecute/Progress/TaskFailed events,
+    /// <summary>Live execution sample (SsisExecutionReader): overview row, unified single-pass event_messages aggregation
+    /// (message counts by type + in-flight PreExecute/PostExecute/TaskFailed + latest Progress message per package_path via
+    /// GROUPING SETS), incremental messages above @after plus incomplete event rows in @incomplete, executables + statistics,
     /// and data flow row counts (catalog.execution_data_statistics).</summary>
     public static string ExecutionLive(SsisCatalog catalog)
     {
@@ -120,8 +121,20 @@ internal static partial class LiveSql
             + (code < 0 ? "NOT IN (" + string.Join(", ", named) + ")" : "= " + code.ToString(System.Globalization.CultureInfo.InvariantCulture)) + ")"));
         return "SELECT e.status, e.start_time, e.end_time, e.stopped_by_name, SYSDATETIMEOFFSET() AS server_now\n"
             + "FROM [catalog].[executions] AS e WHERE e.execution_id = @execution_id;\n"
-            + "SELECT TOP (@countTake) m.message_type, COUNT_BIG(*) AS cnt FROM [catalog].[event_messages] AS m\n"
-            + "WHERE m.operation_id = @execution_id GROUP BY m.message_type ORDER BY m.message_type;\n"
+            + "SELECT TOP (@aggTake) GROUPING(m.message_type) AS row_kind, m.message_type, COUNT_BIG(*) AS cnt,\n"
+            + "    LEFT(m.package_path, @chars + 1) AS pkg_path,\n"
+            + "    MAX(CASE WHEN m.message_type IN (30, 40, 130) THEN LEFT(m.message_source_name, @chars + 1) END) AS src_name,\n"
+            + "    MIN(CASE WHEN m.message_type = 30 THEN m.message_time END) AS pre_time,\n"
+            + "    MAX(CASE WHEN m.message_type = 40 THEN m.message_time END) AS post_time,\n"
+            + "    COUNT_BIG(CASE WHEN m.message_type = 30 THEN 1 END) AS pre_cnt,\n"
+            + "    COUNT_BIG(CASE WHEN m.message_type = 40 THEN 1 END) AS post_cnt,\n"
+            + "    MAX(CASE WHEN m.message_type = 130 THEN 1 ELSE 0 END) AS failed,\n"
+            + "    CAST(SUBSTRING(MAX(CASE WHEN m.message_type = 60 AND m.package_path IS NOT NULL THEN CONVERT(binary(8), m.event_message_id) + CONVERT(varbinary(512), CAST(ISNULL(LEFT(m.message, 256), N'') AS nvarchar(256))) END), 9, 512) AS nvarchar(256)) AS progress_msg\n"
+            + "FROM [catalog].[event_messages] AS m WHERE m.operation_id = @execution_id\n"
+            + "GROUP BY GROUPING SETS ((m.message_type), (LEFT(m.package_path, @chars + 1)))\n"
+            + "HAVING GROUPING(m.message_type) = 0\n"
+            + "    OR (LEFT(m.package_path, @chars + 1) IS NOT NULL AND MAX(CASE WHEN m.message_type IN (30, 40, 60, 130) THEN 1 ELSE 0 END) = 1)\n"
+            + "ORDER BY GROUPING(m.message_type), m.message_type, MIN(CASE WHEN m.message_type = 30 THEN m.message_time END), LEFT(m.package_path, @chars + 1);\n"
             + "SELECT TOP (@take) m.event_message_id, m.message_time, m.message_type, m.message_source_type, m.message_source_name, m.package_name, m.event_name,\n"
             + "    LEFT(m.execution_path, @chars + 1), m.message_code, LEFT(m.message, @chars + 1)\n"
             + "FROM [catalog].[event_messages] AS m\n"
@@ -134,17 +147,6 @@ internal static partial class LiveSql
             + "OUTER APPLY (SELECT MIN(s.start_time) AS started, MAX(s.end_time) AS ended, SUM(CAST(s.execution_duration AS bigint)) AS duration, COUNT_BIG(s.statistics_id) AS runs,\n"
             + "    MAX(CASE WHEN s.execution_result = 1 THEN 1 ELSE 0 END) AS failed FROM [catalog].[executable_statistics] AS s WHERE s.execution_id = x.execution_id AND s.executable_id = x.executable_id) AS st\n"
             + "WHERE x.execution_id = @execution_id ORDER BY CASE WHEN st.started IS NULL THEN 1 ELSE 0 END, st.started, x.executable_id;\n"
-            + "SELECT TOP (@taskTake) LEFT(m.package_path, @chars + 1), MAX(LEFT(m.message_source_name, @chars + 1)),\n"
-            + "    MIN(CASE WHEN m.message_type = 30 THEN m.message_time END), MAX(CASE WHEN m.message_type = 40 THEN m.message_time END),\n"
-            + "    COUNT_BIG(CASE WHEN m.message_type = 30 THEN 1 END), COUNT_BIG(CASE WHEN m.message_type = 40 THEN 1 END),\n"
-            + "    MAX(CASE WHEN m.message_type = 130 THEN 1 ELSE 0 END)\n"
-            + "FROM [catalog].[event_messages] AS m WHERE m.operation_id = @execution_id AND m.message_type IN (30, 40, 130) AND m.package_path IS NOT NULL\n"
-            + "GROUP BY LEFT(m.package_path, @chars + 1)\n"
-            + "ORDER BY MIN(CASE WHEN m.message_type = 30 THEN m.message_time END), LEFT(m.package_path, @chars + 1);\n"
-            + "SELECT TOP (@taskTake) LEFT(p.package_path, @chars + 1), LEFT(p.message, 256)\n"
-            + "FROM (SELECT m.package_path, m.message, ROW_NUMBER() OVER (PARTITION BY m.package_path ORDER BY m.event_message_id DESC) AS rn\n"
-            + "    FROM [catalog].[event_messages] AS m WHERE m.operation_id = @execution_id AND m.message_type = 60 AND m.package_path IS NOT NULL) AS p\n"
-            + "WHERE p.rn = 1 ORDER BY LEFT(p.package_path, @chars + 1);\n"
             + "SELECT TOP (@flowTake) LEFT(ds.task_name, @chars + 1), LEFT(ds.dataflow_path_name, @chars + 1), LEFT(ds.source_component_name, @chars + 1),\n"
             + "    LEFT(ds.destination_component_name, @chars + 1), SUM(CAST(ds.rows_sent AS bigint)), COUNT_BIG(*)\n"
             + "FROM [catalog].[execution_data_statistics] AS ds WHERE ds.execution_id = @execution_id\n"

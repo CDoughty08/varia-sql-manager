@@ -115,25 +115,31 @@ public readonly struct SsisEnvColumnKey(string folderName, string environmentNam
     public override string ToString() => ColumnId;
 }
 
-/// <summary>Strict parameter row key separating Project (20) and Package (30) parameters with identical names.</summary>
+/// <summary>
+/// Strict parameter row key separating Project (20) and Package (30) parameters with identical names.
+/// Project parameters (<c>object_type = 20</c>) normalize their key object name so local <c>.dtproj</c>
+/// parameters match deployed <c>SSISDB</c> project parameters even when the catalog project name differs.
+/// </summary>
 public readonly struct SsisEnvParamKey(int objectType, string objectName, string parameterName) : IEquatable<SsisEnvParamKey>
 {
     public int ObjectType { get; } = objectType;
     public string ObjectName { get; } = objectName ?? string.Empty;
     public string ParameterName { get; } = parameterName ?? string.Empty;
 
+    private string NormalizedObjectName => ObjectType == 20 ? string.Empty : ObjectName;
+
     public string RowId => $"{ObjectType.ToString(CultureInfo.InvariantCulture)}:{ObjectName}:{ParameterName}";
 
     public bool Equals(SsisEnvParamKey other) =>
         ObjectType == other.ObjectType
-        && StringComparer.OrdinalIgnoreCase.Equals(ObjectName, other.ObjectName)
+        && StringComparer.OrdinalIgnoreCase.Equals(NormalizedObjectName, other.NormalizedObjectName)
         && StringComparer.OrdinalIgnoreCase.Equals(ParameterName, other.ParameterName);
 
     public override bool Equals(object? obj) => obj is SsisEnvParamKey other && Equals(other);
 
     public override int GetHashCode() => HashCode.Combine(
         ObjectType,
-        StringComparer.OrdinalIgnoreCase.GetHashCode(ObjectName),
+        StringComparer.OrdinalIgnoreCase.GetHashCode(NormalizedObjectName),
         StringComparer.OrdinalIgnoreCase.GetHashCode(ParameterName));
 
     public override string ToString() => RowId;
@@ -455,11 +461,13 @@ public static class SsisEnvMatrixComparer
                 }
             }
 
+            var displayObjectName = local?.ObjectName ?? remote?.ObjectName ?? paramKey.ObjectName;
+            var rowId = $"{paramKey.ObjectType.ToString(CultureInfo.InvariantCulture)}:{displayObjectName}:{paramKey.ParameterName}";
             rows.Add(new SsisEnvMatrixRow(
-                RowId: paramKey.RowId,
+                RowId: rowId,
                 RowKind: "parameter",
                 ObjectType: paramKey.ObjectType,
-                ObjectName: paramKey.ObjectName,
+                ObjectName: displayObjectName,
                 ParameterName: paramKey.ParameterName,
                 DataType: canonicalType,
                 IsSupportedType: isSupported,

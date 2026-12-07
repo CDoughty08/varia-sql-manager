@@ -6,6 +6,7 @@ namespace Varia.Ssis.Core.Deployment;
 public enum SsisEnvSyncOpKind
 {
     CreateEnvironment,
+    CreateEnvironmentReference,
     CreateVariable,
     SetVariableValue,
     BindParameterToEnvVar,
@@ -26,7 +27,9 @@ public sealed record SsisEnvSyncOperation(
     string? ProjectName = null,
     string? ObjectName = null,
     string? ParameterName = null,
-    string? ReferencedVariableName = null);
+    string? ReferencedVariableName = null,
+    string? EnvironmentFolderName = null,
+    string? ReferenceType = null);
 
 public sealed record SsisEnvSyncRefusal(
     int OperationIndex,
@@ -452,6 +455,66 @@ public static class SsisEnvSyncScriptGenerator
                         $"EXEC [catalog].[create_environment] @folder_name = {QuoteNString(op.FolderName)}, "
                         + $"@environment_name = {QuoteNString(op.EnvironmentName!)}, "
                         + $"@environment_description = {descArg};");
+                    break;
+                }
+
+                case SsisEnvSyncOpKind.CreateEnvironmentReference:
+                {
+                    if (!ValidateIdentifier(op.ProjectName, MaxIdentifierChars))
+                    {
+                        refusals.Add(new SsisEnvSyncRefusal(i, "INVALID_PROJECT", "Project name is required and must be 1..128 characters with no NUL."));
+                        continue;
+                    }
+                    if (!ValidateIdentifier(op.EnvironmentName, MaxIdentifierChars))
+                    {
+                        refusals.Add(new SsisEnvSyncRefusal(i, "INVALID_ENVIRONMENT", "Environment name is required and must be 1..128 characters with no NUL."));
+                        continue;
+                    }
+
+                    string refType;
+                    if (!string.IsNullOrWhiteSpace(op.ReferenceType))
+                    {
+                        var trimmedType = op.ReferenceType.Trim().ToUpperInvariant();
+                        if (trimmedType is not ("R" or "A"))
+                        {
+                            refusals.Add(new SsisEnvSyncRefusal(i, "INVALID_REFERENCE_TYPE", "Reference type must be 'R' (Relative) or 'A' (Absolute)."));
+                            continue;
+                        }
+                        refType = trimmedType;
+                    }
+                    else
+                    {
+                        refType = !string.IsNullOrWhiteSpace(op.EnvironmentFolderName)
+                            && !string.Equals(op.EnvironmentFolderName.Trim(), op.FolderName, StringComparison.OrdinalIgnoreCase)
+                            ? "A"
+                            : "R";
+                    }
+
+                    string envFolderArg;
+                    if (refType == "A")
+                    {
+                        if (!ValidateIdentifier(op.EnvironmentFolderName, MaxIdentifierChars))
+                        {
+                            refusals.Add(new SsisEnvSyncRefusal(i, "INVALID_ENVIRONMENT_FOLDER", "Absolute environment references require a valid environment folder name (1..128 characters)."));
+                            continue;
+                        }
+                        envFolderArg = QuoteNString(op.EnvironmentFolderName!);
+                    }
+                    else
+                    {
+                        envFolderArg = "NULL";
+                    }
+
+                    variantIndex++;
+                    var refIdVar = $"@ref_{variantIndex.ToString(CultureInfo.InvariantCulture)}";
+                    statements.Add(
+                        $"DECLARE {refIdVar} bigint;\n"
+                        + $"EXEC [catalog].[create_environment_reference] @folder_name = {QuoteNString(op.FolderName)}, "
+                        + $"@project_name = {QuoteNString(op.ProjectName!)}, "
+                        + $"@environment_name = {QuoteNString(op.EnvironmentName!)}, "
+                        + $"@reference_type = '{refType}', "
+                        + $"@environment_folder_name = {envFolderArg}, "
+                        + $"@reference_id = {refIdVar} OUTPUT;");
                     break;
                 }
 

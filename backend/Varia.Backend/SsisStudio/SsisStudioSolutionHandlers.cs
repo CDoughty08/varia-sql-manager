@@ -74,19 +74,24 @@ internal static class SsisProjectInspector
         var needsPassword = RequiresPassword(project.ProtectionLevel);
         var unlocked = !needsPassword || !string.IsNullOrEmpty(password);
         var passwordVerified = false;
+        var anyEncryptedPayload = false;
 
-        if (unlocked && needsPassword && !string.IsNullOrEmpty(password) && HasEncryptedXml(dtprojDoc))
+        if (HasEncryptedXml(dtprojDoc))
         {
-            if (activeCrypto is SsisPasswordCryptoProvider provider)
+            anyEncryptedPayload = true;
+            if (unlocked && needsPassword && !string.IsNullOrEmpty(password))
             {
-                provider.VerifyProjectPassword(dtprojXml, password.AsSpan());
-                var decryptedDtprojXml = provider.DecryptDtprojXml(dtprojXml, password.AsSpan());
-                project = SsisProjectSerializer.Parse(decryptedDtprojXml, fallbackName);
-                passwordVerified = true;
-            }
-            else if (TryVerifyCustomCryptoElement(dtprojDoc, password, activeCrypto))
-            {
-                passwordVerified = true;
+                if (activeCrypto is SsisPasswordCryptoProvider provider)
+                {
+                    provider.VerifyProjectPassword(dtprojXml, password.AsSpan());
+                    var decryptedDtprojXml = provider.DecryptDtprojXml(dtprojXml, password.AsSpan());
+                    project = SsisProjectSerializer.Parse(decryptedDtprojXml, fallbackName);
+                    passwordVerified = true;
+                }
+                else if (TryVerifyCustomCryptoElement(dtprojDoc, password, activeCrypto))
+                {
+                    passwordVerified = true;
+                }
             }
         }
 
@@ -101,6 +106,7 @@ internal static class SsisProjectInspector
             var paramsXml = SsisXml.WriteCanonical(paramsXmlDoc);
             var paramsRootEncrypted = paramsXmlDoc.Root is not null && HasEncryptionMarker(paramsXmlDoc.Root);
             var paramsHasEncrypted = HasEncryptedXml(paramsXmlDoc);
+            if (paramsHasEncrypted || paramsRootEncrypted) anyEncryptedPayload = true;
 
             if (unlocked && needsPassword && !string.IsNullOrEmpty(password))
             {
@@ -163,7 +169,9 @@ internal static class SsisProjectInspector
                 {
                     var pkgDoc = SsisXml.LoadFile(canonicalProjectDir, resolvedPkg);
                     var pkgXml = SsisXml.WriteCanonical(pkgDoc);
-                    if (needsPassword && !string.IsNullOrEmpty(password) && HasEncryptedXml(pkgDoc))
+                    var pkgHasEncrypted = HasEncryptedXml(pkgDoc);
+                    if (pkgHasEncrypted) anyEncryptedPayload = true;
+                    if (needsPassword && !string.IsNullOrEmpty(password) && pkgHasEncrypted)
                     {
                         pkgXml = activeCrypto.DecryptPackageXml(pkgXml, password.AsSpan());
                         pkgDoc = SsisXml.Parse(pkgXml);
@@ -199,7 +207,11 @@ internal static class SsisProjectInspector
                     var conmgrDocXml = SsisXml.LoadFile(canonicalProjectDir, resolvedConn);
                     var conmgrXml = SsisXml.WriteCanonical(conmgrDocXml);
                     var conmgrEncrypted = HasEncryptedXml(conmgrDocXml);
-                    if (conmgrEncrypted) hasSensitive = true;
+                    if (conmgrEncrypted)
+                    {
+                        hasSensitive = true;
+                        anyEncryptedPayload = true;
+                    }
 
                     if (conmgrEncrypted && needsPassword && !string.IsNullOrEmpty(password))
                     {
@@ -240,7 +252,14 @@ internal static class SsisProjectInspector
                 connections.Add(new SsisStudioConnectionInfoDto(conn.Name, rel, creationName, hasSensitive));
             }
 
-            if (needsPassword && !string.IsNullOrEmpty(password) && !passwordVerified)
+            // H-36: Package-Deployment EncryptSensitiveWithPassword projects legally have zero encrypted payloads
+            // on disk when no sensitive values exist yet (unlike Project-Deployment, which stores PasswordVerifier
+            // in .dtproj, or EncryptAllWithPassword, which wraps the entire file in <EncryptedData>).
+            var allowZeroPayloadPackageEncryptSensitive =
+                !anyEncryptedPayload
+                && project.DeploymentModel == SsisDeploymentModel.Package
+                && project.ProtectionLevel == SsisProtectionLevel.EncryptSensitiveWithPassword;
+            if (needsPassword && !string.IsNullOrEmpty(password) && !passwordVerified && !allowZeroPayloadPackageEncryptSensitive)
             {
                 throw new SsisCoreException(
                     SsisCryptoErrorCodes.InvalidEncryptedPayload,
@@ -483,7 +502,7 @@ internal sealed class CreateProjectHandler(SsisStudioWorkspaceState state) : ISs
 {
     public string MethodName => "ssisStudio.createProject";
 
-    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var args = SsisStudioLimits.Deserialize<SsisStudioCreateProjectArgs>(parameters, json);
@@ -507,6 +526,7 @@ internal sealed class CreateProjectHandler(SsisStudioWorkspaceState state) : ISs
 
         var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
         string? solutionFilePath = null;
+        string? createdSlnFolder = null;
         string baseDir = canonicalRoot;
 
         if (!string.IsNullOrWhiteSpace(args.SolutionPath))
@@ -520,145 +540,187 @@ internal sealed class CreateProjectHandler(SsisStudioWorkspaceState state) : ISs
             if (safeSolutionName.Contains('/'))
                 throw new RequestException("INVALID_PARAMS", "Solution name must be a single name.");
             var slnFolder = SsisPathGuard.ResolveContainedPath(canonicalRoot, safeSolutionName);
+            var slnFolderExisted = Directory.Exists(slnFolder);
             Directory.CreateDirectory(slnFolder);
+            if (!slnFolderExisted) createdSlnFolder = slnFolder;
             baseDir = SsisPathGuard.CanonicalizeRoot(slnFolder);
             solutionFilePath = SsisPathGuard.ResolveContainedPath(baseDir, $"{safeSolutionName}.sln");
         }
 
         var projectDir = SsisPathGuard.ResolveContainedPath(baseDir, safeProjectName);
         var dtprojPath = SsisPathGuard.ResolveContainedPath(baseDir, $"{safeProjectName}/{safeProjectName}.dtproj");
+        var packagePathHint = Path.Combine(projectDir, "Package.dtsx");
+
+        using var fileLock = await state.AcquireFileLocksAsync([solutionFilePath, dtprojPath, packagePathHint], token).ConfigureAwait(false);
+
         if (File.Exists(dtprojPath))
             throw new RequestException("ALREADY_EXISTS", $"Project '{safeProjectName}' already exists at this location.");
 
-        Directory.CreateDirectory(projectDir);
-        var canonicalProjectDir = SsisPathGuard.CanonicalizeRoot(projectDir);
+        var projectDirExisted = Directory.Exists(projectDir);
+        var slnExistedBefore = solutionFilePath is not null && File.Exists(solutionFilePath);
+        string? originalSlnText = slnExistedBefore ? File.ReadAllText(solutionFilePath!, Encoding.UTF8) : null;
+        string? sessionIdForRollback = null;
         var projectGuid = Guid.NewGuid().ToString("D").ToUpperInvariant();
         var packageDtsId = "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}";
 
-        var project = new SsisProject
+        try
         {
-            Name = safeProjectName,
-            ProjectGuid = projectGuid,
-            DeploymentModel = deploymentModel,
-            TargetServerVersion = targetVersion,
-            ProtectionLevel = protectionLevel,
-            ActiveConfiguration = "Development",
-        };
-        project.Packages.Add(new SsisProjectPackageEntry
-        {
-            Name = "Package.dtsx",
-            RelativePath = "Package.dtsx",
-            DtsId = packageDtsId,
-            EntryPoint = true,
-        });
+            Directory.CreateDirectory(projectDir);
+            var canonicalProjectDir = SsisPathGuard.CanonicalizeRoot(projectDir);
 
-        var dtprojXml = SsisProjectSerializer.Write(project);
-        var starterPackage = new DtsxPackage
-        {
-            ObjectName = "Package",
-            DtsId = packageDtsId,
-            ProtectionLevel = protectionLevel,
-            PackageFormatVersion = 8,
-            VersionGuid = "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}",
-        };
-        var packagePath = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, "Package.dtsx");
-        var packageXml = DtsxSerializer.Write(
-            starterPackage,
-            args.CleanGitMode ? DtsxSaveMode.CleanGit : DtsxSaveMode.MixedTeam);
-        string? paramsXml = deploymentModel == SsisDeploymentModel.Project
-            ? ProjectParamsSerializer.Write(new ProjectParamsDocument())
-            : null;
-
-        var encryptWithPassword = SsisProjectInspector.RequiresPassword(protectionLevel) && !string.IsNullOrEmpty(args.Password);
-        if (encryptWithPassword)
-        {
-            SsisStudioLimits.RequireBounded(args.Password, nameof(args.Password), SsisStudioLimits.MaxPasswordChars);
-            var crypto = state.PasswordCrypto;
-            if (crypto is SsisPasswordCryptoProvider provider)
+            var project = new SsisProject
             {
-                dtprojXml = provider.EncryptDtprojXml(dtprojXml, args.Password!.AsSpan(), protectionLevel);
-                if (paramsXml is not null)
+                Name = safeProjectName,
+                ProjectGuid = projectGuid,
+                DeploymentModel = deploymentModel,
+                TargetServerVersion = targetVersion,
+                ProtectionLevel = protectionLevel,
+                ActiveConfiguration = "Development",
+            };
+            project.Packages.Add(new SsisProjectPackageEntry
+            {
+                Name = "Package.dtsx",
+                RelativePath = "Package.dtsx",
+                DtsId = packageDtsId,
+                EntryPoint = true,
+            });
+
+            var dtprojXml = SsisProjectSerializer.Write(project);
+            var starterPackage = new DtsxPackage
+            {
+                ObjectName = "Package",
+                DtsId = packageDtsId,
+                ProtectionLevel = protectionLevel,
+                PackageFormatVersion = 8,
+                VersionGuid = "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}",
+            };
+            var packagePath = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, "Package.dtsx");
+            var packageXml = DtsxSerializer.Write(
+                starterPackage,
+                args.CleanGitMode ? DtsxSaveMode.CleanGit : DtsxSaveMode.MixedTeam);
+            string? paramsXml = deploymentModel == SsisDeploymentModel.Project
+                ? ProjectParamsSerializer.Write(new ProjectParamsDocument())
+                : null;
+
+            var encryptWithPassword = SsisProjectInspector.RequiresPassword(protectionLevel) && !string.IsNullOrEmpty(args.Password);
+            if (encryptWithPassword)
+            {
+                SsisStudioLimits.RequireBounded(args.Password, nameof(args.Password), SsisStudioLimits.MaxPasswordChars);
+                var crypto = state.PasswordCrypto;
+                if (crypto is SsisPasswordCryptoProvider provider)
                 {
-                    paramsXml = provider.EncryptProjectParamsXml(paramsXml, args.Password!.AsSpan(), protectionLevel);
+                    dtprojXml = provider.EncryptDtprojXml(dtprojXml, args.Password!.AsSpan(), protectionLevel);
+                    if (paramsXml is not null)
+                    {
+                        paramsXml = provider.EncryptProjectParamsXml(paramsXml, args.Password!.AsSpan(), protectionLevel);
+                    }
+                }
+                packageXml = crypto.EncryptPackageXml(packageXml, args.Password!.AsSpan(), protectionLevel);
+            }
+
+            File.WriteAllText(dtprojPath, dtprojXml, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            File.WriteAllText(packagePath, packageXml, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+            if (paramsXml is not null)
+            {
+                var paramsPath = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, "Project.params");
+                File.WriteAllText(paramsPath, paramsXml, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            }
+
+            if (args.CleanGitMode)
+            {
+                var variaDir = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, ".varia");
+                Directory.CreateDirectory(variaDir);
+                var sidecarPath = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, ".varia/Package.dtsx.varia.json");
+                var sidecar = new VariaLayoutSidecar { PackageName = "Package", SchemaVersion = VariaLayoutSidecar.CurrentSchemaVersion };
+                File.WriteAllText(sidecarPath, VariaLayoutSerializer.WriteJson(sidecar), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+                var gitignorePath = SsisPathGuard.ResolveContainedPath(baseDir, ".gitignore");
+                if (!File.Exists(gitignorePath))
+                {
+                    const string cleanGitIgnore = "bin/\nobj/\n*.dtproj.user\n*.suo\n*.ispac\n.vs/\n";
+                    File.WriteAllText(gitignorePath, cleanGitIgnore, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
                 }
             }
-            packageXml = crypto.EncryptPackageXml(packageXml, args.Password!.AsSpan(), protectionLevel);
-        }
 
-        File.WriteAllText(dtprojPath, dtprojXml, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        File.WriteAllText(packagePath, packageXml, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-
-        if (paramsXml is not null)
-        {
-            var paramsPath = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, "Project.params");
-            File.WriteAllText(paramsPath, paramsXml, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        }
-
-        if (args.CleanGitMode)
-        {
-            var variaDir = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, ".varia");
-            Directory.CreateDirectory(variaDir);
-            var sidecarPath = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, ".varia/Package.dtsx.varia.json");
-            var sidecar = new VariaLayoutSidecar { PackageName = "Package", SchemaVersion = VariaLayoutSidecar.CurrentSchemaVersion };
-            File.WriteAllText(sidecarPath, VariaLayoutSerializer.WriteJson(sidecar), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-
-            var gitignorePath = SsisPathGuard.ResolveContainedPath(baseDir, ".gitignore");
-            if (!File.Exists(gitignorePath))
+            if (solutionFilePath is not null)
             {
-                const string cleanGitIgnore = "bin/\nobj/\n*.dtproj.user\n*.suo\n*.ispac\n.vs/\n";
-                File.WriteAllText(gitignorePath, cleanGitIgnore, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            }
-        }
-
-        if (solutionFilePath is not null)
-        {
-            var relToSln = $"{safeProjectName}/{safeProjectName}.dtproj";
-            SsisSolution solution;
-            if (File.Exists(solutionFilePath))
-            {
-                solution = SsisSolutionSerializer.LoadFile(canonicalRoot, solutionFilePath);
-            }
-            else
-            {
-                solution = new SsisSolution { Format = SsisSolutionFormat.Sln };
-            }
-
-            if (!solution.Projects.Any(p => p.RelativePath.Replace('\\', '/').Equals(relToSln, StringComparison.OrdinalIgnoreCase)))
-            {
-                solution.Projects.Add(new SsisSolutionProject
+                var relToSln = $"{safeProjectName}/{safeProjectName}.dtproj";
+                SsisSolution solution;
+                if (File.Exists(solutionFilePath))
                 {
-                    Name = safeProjectName,
-                    RelativePath = relToSln,
-                    TypeGuid = SsisSolutionProject.SsisProjectTypeGuidModern,
-                    ProjectGuid = projectGuid,
-                });
+                    solution = SsisSolutionSerializer.LoadFile(canonicalRoot, solutionFilePath);
+                }
+                else
+                {
+                    solution = new SsisSolution { Format = SsisSolutionFormat.Sln };
+                }
+
+                if (!solution.Projects.Any(p => p.RelativePath.Replace('\\', '/').Equals(relToSln, StringComparison.OrdinalIgnoreCase)))
+                {
+                    solution.Projects.Add(new SsisSolutionProject
+                    {
+                        Name = safeProjectName,
+                        RelativePath = relToSln,
+                        TypeGuid = SsisSolutionProject.SsisProjectTypeGuidModern,
+                        ProjectGuid = projectGuid,
+                    });
+                }
+
+                var slnText = solution.Format == SsisSolutionFormat.Slnx
+                    ? SsisSolutionSerializer.WriteSlnx(solution)
+                    : SsisSolutionSerializer.WriteSln(solution);
+                File.WriteAllText(solutionFilePath, slnText, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
             }
 
-            var slnText = solution.Format == SsisSolutionFormat.Slnx
-                ? SsisSolutionSerializer.WriteSlnx(solution)
-                : SsisSolutionSerializer.WriteSln(solution);
-            File.WriteAllText(solutionFilePath, slnText, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            var sessionId = state.CreateOrGetSession(args.SolutionSessionId);
+            sessionIdForRollback = sessionId;
+            if (encryptWithPassword)
+            {
+                state.SetProjectPassword(sessionId, projectGuid, args.Password!);
+            }
+            var summary = SsisProjectInspector.LoadProjectSummary(
+                sessionId,
+                canonicalRoot,
+                dtprojPath,
+                projectGuid,
+                password: encryptWithPassword ? args.Password : null,
+                state.PasswordCrypto);
+            return new SsisStudioCreateProjectResult(
+                sessionId,
+                solutionFilePath,
+                dtprojPath,
+                projectGuid,
+                summary);
         }
-
-        var sessionId = state.CreateOrGetSession(args.SolutionSessionId);
-        if (encryptWithPassword)
+        catch
         {
-            state.SetProjectPassword(sessionId, projectGuid, args.Password!);
+            // H-36: Roll back created files and cached credentials on failure so nothing is orphaned on disk.
+            if (sessionIdForRollback is not null)
+            {
+                try { state.UnloadProject(sessionIdForRollback, projectGuid); } catch { }
+            }
+            if (!projectDirExisted && Directory.Exists(projectDir))
+            {
+                try { Directory.Delete(projectDir, recursive: true); } catch { }
+            }
+            if (solutionFilePath is not null)
+            {
+                try
+                {
+                    if (slnExistedBefore && originalSlnText is not null)
+                        File.WriteAllText(solutionFilePath, originalSlnText, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                    else if (!slnExistedBefore && File.Exists(solutionFilePath))
+                        File.Delete(solutionFilePath);
+                }
+                catch { }
+            }
+            if (createdSlnFolder is not null && Directory.Exists(createdSlnFolder) && !Directory.EnumerateFileSystemEntries(createdSlnFolder).Any())
+            {
+                try { Directory.Delete(createdSlnFolder, recursive: false); } catch { }
+            }
+            throw;
         }
-        var summary = SsisProjectInspector.LoadProjectSummary(
-            sessionId,
-            canonicalRoot,
-            dtprojPath,
-            projectGuid,
-            password: encryptWithPassword ? args.Password : null,
-            state.PasswordCrypto);
-        var result = new SsisStudioCreateProjectResult(
-            sessionId,
-            solutionFilePath,
-            dtprojPath,
-            projectGuid,
-            summary);
-        return Task.FromResult<object>(result);
     }
 }
 

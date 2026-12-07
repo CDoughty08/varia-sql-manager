@@ -37,7 +37,8 @@ internal sealed record SsisPerfRawSpan(
     long EndedAtMs,
     long DurationMs,
     bool IsContainer,
-    bool IsPackageRoot = false);
+    bool IsPackageRoot = false,
+    long Runs = 1);
 
 internal sealed record SsisPerfBaselineDelta(
     long? BaselineDurationMs,
@@ -192,103 +193,237 @@ internal static class SsisPerfAnalyzer
     }
 
     /// <summary>
+    /// Pre-indexed O(1) lookup tables over a package's control-flow and data-flow nodes so large executions
+    /// match tasks, data flows, and components without O(T*N) linear scans or per-call list allocations.
+    /// </summary>
+    internal sealed class SsisPerfNodeLookup
+    {
+        private readonly Dictionary<string, SsisPerfIndexedNode> controlByGuid = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, SsisPerfIndexedNode> controlByNormRef = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, SsisPerfIndexedNode> controlByRelRef = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, List<SsisPerfIndexedNode>> controlByName = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, Dictionary<string, SsisPerfIndexedNode>> dfCompByTaskAndName = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, Dictionary<string, SsisPerfIndexedNode>> dfCompByTaskAndLeaf = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, SsisPerfIndexedNode> dfCompGlobalByName = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, SsisPerfIndexedNode> dfCompGlobalByLeaf = new(StringComparer.OrdinalIgnoreCase);
+        private readonly SsisPerfIndexedNode? packageRoot;
+        private readonly int controlCount;
+
+        public SsisPerfNodeLookup(IReadOnlyList<SsisPerfIndexedNode> nodes)
+        {
+            for (var i = 0; i < nodes.Count; i++)
+            {
+                var n = nodes[i];
+                if (n.Surface == "controlFlow")
+                {
+                    controlCount++;
+                    if (packageRoot is null && n.Kind == "Package")
+                        packageRoot = n;
+
+                    var guid = NormalizeGuidToken(n.DtsId ?? n.NodeId);
+                    if (guid.Length > 0)
+                        controlByGuid.TryAdd(guid, n);
+
+                    var normRef = NormalizePath(n.RefId);
+                    if (normRef.Length > 0)
+                    {
+                        controlByNormRef.TryAdd(normRef, n);
+                        var relRef = StripRootSegment(normRef);
+                        if (relRef.Length > 0)
+                            controlByRelRef.TryAdd(relRef, n);
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(n.ObjectName))
+                    {
+                        if (!controlByName.TryGetValue(n.ObjectName, out var list))
+                        {
+                            list = [];
+                            controlByName[n.ObjectName] = list;
+                        }
+                        list.Add(n);
+                    }
+                }
+                else if (n.Surface == "dataFlow")
+                {
+                    var nameKey = n.ObjectName?.Trim();
+                    var leafKey = LeafSegmentOf(n.RefId);
+                    if (!string.IsNullOrEmpty(nameKey))
+                        dfCompGlobalByName.TryAdd(nameKey, n);
+                    if (!string.IsNullOrEmpty(leafKey))
+                        dfCompGlobalByLeaf.TryAdd(leafKey, n);
+
+                    if (!string.IsNullOrWhiteSpace(n.DataFlowTaskId))
+                    {
+                        var tid = n.DataFlowTaskId;
+                        if (!dfCompByTaskAndName.TryGetValue(tid, out var byName))
+                        {
+                            byName = new Dictionary<string, SsisPerfIndexedNode>(StringComparer.OrdinalIgnoreCase);
+                            dfCompByTaskAndName[tid] = byName;
+                        }
+                        if (!string.IsNullOrEmpty(nameKey))
+                            byName.TryAdd(nameKey, n);
+
+                        if (!dfCompByTaskAndLeaf.TryGetValue(tid, out var byLeaf))
+                        {
+                            byLeaf = new Dictionary<string, SsisPerfIndexedNode>(StringComparer.OrdinalIgnoreCase);
+                            dfCompByTaskAndLeaf[tid] = byLeaf;
+                        }
+                        if (!string.IsNullOrEmpty(leafKey))
+                            byLeaf.TryAdd(leafKey, n);
+                    }
+                }
+            }
+        }
+
+        public SsisPerfIndexedNode? MatchTask(string? executionPath, string? executableName)
+        {
+            if (controlCount == 0) return null;
+
+            // 1. GUID / DTSID match
+            var pathGuid = NormalizeGuidToken(executionPath);
+            if (pathGuid.Length > 0 && controlByGuid.TryGetValue(pathGuid, out var byPathGuid))
+                return byPathGuid;
+            var nameGuid = NormalizeGuidToken(executableName);
+            if (nameGuid.Length > 0 && controlByGuid.TryGetValue(nameGuid, out var byNameGuid))
+                return byNameGuid;
+
+            // 2. Exact normalized RefId / execution_path match
+            var normPath = NormalizePath(executionPath);
+            if (normPath.Length > 0)
+            {
+                if (controlByNormRef.TryGetValue(normPath, out var byRef))
+                    return byRef;
+
+                // 3. Root-stripped relative path match (e.g. \SalesLoad\Seq\DFT vs Package\Seq\DFT)
+                var relPath = StripRootSegment(normPath);
+                if (relPath.Length > 0)
+                {
+                    if (controlByRelRef.TryGetValue(relPath, out var byRel))
+                        return byRel;
+                }
+                else if (packageRoot is not null
+                    && (normPath.Equals("Package", StringComparison.OrdinalIgnoreCase)
+                        || normPath.Equals(packageRoot.ObjectName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return packageRoot;
+                }
+            }
+
+            // 4. Exact ObjectName match (disambiguated by parent segment when multiple nodes share a name)
+            var targetName = !string.IsNullOrWhiteSpace(executableName) ? executableName.Trim() : LeafSegmentOf(normPath);
+            if (string.IsNullOrEmpty(targetName)) return null;
+
+            if (!controlByName.TryGetValue(targetName, out var byName) || byName.Count == 0)
+                return null;
+            if (byName.Count == 1) return byName[0];
+
+            var parentSeg = LeafSegmentOf(ParentPathOf(normPath));
+            if (parentSeg.Length > 0)
+            {
+                for (var i = 0; i < byName.Count; i++)
+                {
+                    var cand = byName[i];
+                    if (!string.IsNullOrWhiteSpace(cand.ParentName)
+                        && cand.ParentName.Equals(parentSeg, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return cand;
+                    }
+                }
+            }
+
+            return byName[0];
+        }
+
+        /// <summary>
+        /// Resolves a Data Flow task from <c>execution_data_statistics</c> (which carries only <c>task_name</c>
+        /// and component names, without <c>execution_path</c>). Disambiguates duplicate-named Data Flow tasks
+        /// by preferring DataFlow-kind nodes whose indexed components match the path's source/destination components.
+        /// </summary>
+        public SsisPerfIndexedNode? MatchDataFlowTask(
+            string? taskName,
+            string? sourceComponent,
+            string? destinationComponent,
+            HashSet<string>? executedNodeIds = null)
+        {
+            if (controlCount == 0 || string.IsNullOrWhiteSpace(taskName)) return null;
+            var trimmed = taskName.Trim();
+
+            var guid = NormalizeGuidToken(trimmed);
+            if (guid.Length > 0 && controlByGuid.TryGetValue(guid, out var byGuid))
+                return byGuid;
+
+            if (!controlByName.TryGetValue(trimmed, out var candidates) || candidates.Count == 0)
+                return MatchTask(null, trimmed);
+
+            if (candidates.Count == 1)
+                return candidates[0];
+
+            SsisPerfIndexedNode? best = null;
+            var bestScore = int.MinValue;
+            for (var i = 0; i < candidates.Count; i++)
+            {
+                var cand = candidates[i];
+                var score = 0;
+                if (string.Equals(cand.Kind, "DataFlow", StringComparison.OrdinalIgnoreCase))
+                    score += 8;
+                if (!string.IsNullOrWhiteSpace(sourceComponent)
+                    && MatchComponent(cand.NodeId, sourceComponent) is not null)
+                    score += 4;
+                if (!string.IsNullOrWhiteSpace(destinationComponent)
+                    && MatchComponent(cand.NodeId, destinationComponent) is not null)
+                    score += 4;
+                if (executedNodeIds is not null && executedNodeIds.Contains(cand.NodeId))
+                    score += 1;
+
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    best = cand;
+                }
+            }
+
+            return best ?? candidates[0];
+        }
+
+        public SsisPerfIndexedNode? MatchComponent(string? taskNodeId, string? componentName)
+        {
+            if (string.IsNullOrWhiteSpace(componentName)) return null;
+            var target = componentName.Trim();
+
+            if (taskNodeId is not null)
+            {
+                if (dfCompByTaskAndName.TryGetValue(taskNodeId, out var byName)
+                    && byName.TryGetValue(target, out var exact))
+                    return exact;
+                if (dfCompByTaskAndLeaf.TryGetValue(taskNodeId, out var byLeaf)
+                    && byLeaf.TryGetValue(target, out var byLeafHit))
+                    return byLeafHit;
+                return null;
+            }
+
+            if (dfCompGlobalByName.TryGetValue(target, out var globalExact))
+                return globalExact;
+            if (dfCompGlobalByLeaf.TryGetValue(target, out var globalLeaf))
+                return globalLeaf;
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Matches an SSISDB executable_statistics row (execution_path + executable_name) onto an open package
     /// node using priority order: GUID (DTSID) -> exact RefId -> root-stripped suffix path -> parent-disambiguated name.
     /// </summary>
     public static SsisPerfIndexedNode? MatchTaskToNode(
         string? executionPath,
         string? executableName,
-        IReadOnlyList<SsisPerfIndexedNode> nodes)
-    {
-        var controlNodes = nodes.Where(n => n.Surface == "controlFlow").ToList();
-        if (controlNodes.Count == 0) return null;
-
-        // 1. GUID / DTSID match
-        var pathGuid = NormalizeGuidToken(executionPath);
-        var nameGuid = NormalizeGuidToken(executableName);
-        if (pathGuid.Length > 0 || nameGuid.Length > 0)
-        {
-            foreach (var n in controlNodes)
-            {
-                var nGuid = NormalizeGuidToken(n.DtsId ?? n.NodeId);
-                if (nGuid.Length > 0 && (nGuid.Equals(pathGuid, StringComparison.OrdinalIgnoreCase) || nGuid.Equals(nameGuid, StringComparison.OrdinalIgnoreCase)))
-                    return n;
-            }
-        }
-
-        // 2. Exact normalized RefId / execution_path match
-        var normPath = NormalizePath(executionPath);
-        if (normPath.Length > 0)
-        {
-            foreach (var n in controlNodes)
-            {
-                var nRef = NormalizePath(n.RefId);
-                if (nRef.Length > 0 && nRef.Equals(normPath, StringComparison.OrdinalIgnoreCase))
-                    return n;
-            }
-
-            // 3. Root-stripped relative path match (e.g. \SalesLoad\Seq\DFT vs Package\Seq\DFT)
-            var relPath = StripRootSegment(normPath);
-            if (relPath.Length > 0)
-            {
-                foreach (var n in controlNodes)
-                {
-                    var nRel = StripRootSegment(NormalizePath(n.RefId));
-                    if (nRel.Length > 0 && nRel.Equals(relPath, StringComparison.OrdinalIgnoreCase))
-                        return n;
-                }
-            }
-            else
-            {
-                // Single-segment root path matches the Package root node itself
-                var pkg = controlNodes.FirstOrDefault(n => n.Kind == "Package");
-                if (pkg is not null && (normPath.Equals("Package", StringComparison.OrdinalIgnoreCase)
-                    || normPath.Equals(pkg.ObjectName, StringComparison.OrdinalIgnoreCase)))
-                {
-                    return pkg;
-                }
-            }
-        }
-
-        // 4. Exact ObjectName match (disambiguated by parent segment when multiple nodes share a name)
-        var targetName = !string.IsNullOrWhiteSpace(executableName) ? executableName.Trim() : LeafSegmentOf(normPath);
-        if (string.IsNullOrEmpty(targetName)) return null;
-
-        var byName = controlNodes
-            .Where(n => n.ObjectName.Equals(targetName, StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        if (byName.Count == 1) return byName[0];
-        if (byName.Count > 1)
-        {
-            var parentSeg = LeafSegmentOf(ParentPathOf(normPath));
-            if (parentSeg.Length > 0)
-            {
-                var disambiguated = byName.FirstOrDefault(n =>
-                    !string.IsNullOrWhiteSpace(n.ParentName) && n.ParentName.Equals(parentSeg, StringComparison.OrdinalIgnoreCase));
-                if (disambiguated is not null) return disambiguated;
-            }
-            return byName[0];
-        }
-
-        return null;
-    }
+        IReadOnlyList<SsisPerfIndexedNode> nodes) =>
+        new SsisPerfNodeLookup(nodes).MatchTask(executionPath, executableName);
 
     public static SsisPerfIndexedNode? MatchDataFlowComponent(
         string? taskNodeId,
         string? componentName,
-        IReadOnlyList<SsisPerfIndexedNode> nodes)
-    {
-        if (string.IsNullOrWhiteSpace(componentName)) return null;
-        var target = componentName.Trim();
-        var candidates = nodes
-            .Where(n => n.Surface == "dataFlow"
-                && (taskNodeId is null || string.Equals(n.DataFlowTaskId, taskNodeId, StringComparison.OrdinalIgnoreCase)))
-            .ToList();
-        var exact = candidates.FirstOrDefault(n => n.ObjectName.Equals(target, StringComparison.OrdinalIgnoreCase));
-        if (exact is not null) return exact;
-        return candidates.FirstOrDefault(n =>
-            NormalizePath(n.RefId).EndsWith("\\" + target, StringComparison.OrdinalIgnoreCase));
-    }
+        IReadOnlyList<SsisPerfIndexedNode> nodes) =>
+        new SsisPerfNodeLookup(nodes).MatchComponent(taskNodeId, componentName);
 
     /// <summary>
     /// Computes the critical path (longest blocking chain) across sequential and parallel sibling spans,
@@ -352,7 +487,9 @@ internal static class SsisPerfAnalyzer
         {
             var s = ordered[i];
             var wall = Math.Max(0L, s.EndedAtMs - s.StartedAtMs);
-            weights[i] = Math.Max(s.DurationMs, wall);
+            // For aggregated multi-iteration loop rows (Runs > 1), use cumulative execution DurationMs
+            // rather than wall = MAX(end) - MIN(start) so idle gaps between iterations do not inflate critical path.
+            weights[i] = s.Runs > 1 && s.DurationMs > 0 ? s.DurationMs : Math.Max(s.DurationMs, wall);
             dp[i] = weights[i];
             prev[i] = -1;
         }
@@ -361,10 +498,16 @@ internal static class SsisPerfAnalyzer
         {
             var bestPrev = -1;
             var bestVal = 0L;
+            var cur = ordered[j];
             for (var i = 0; i < j; i++)
             {
-                // Sibling i precedes sibling j if i ended before (or within clock-rounding tolerance of) j's start.
-                if (ordered[i].EndedAtMs <= ordered[j].StartedAtMs + SsisPerfLimits.PrecedenceToleranceMs)
+                var pred = ordered[i];
+                // For sibling tasks aggregated across the same loop (both Runs > 1), compare against
+                // pred's first-iteration end estimate so sequential loop tasks still chain cleanly.
+                var effectivePredEnd = pred.Runs > 1 && cur.Runs > 1
+                    ? EffectiveFirstIterationEndMs(pred)
+                    : pred.EndedAtMs;
+                if (effectivePredEnd <= cur.StartedAtMs + SsisPerfLimits.PrecedenceToleranceMs)
                 {
                     if (dp[i] > bestVal)
                     {
@@ -428,6 +571,17 @@ internal static class SsisPerfAnalyzer
         return packageRootChildTotalMs ?? dp[bestEnd];
     }
 
+    private static long EffectiveFirstIterationEndMs(SsisPerfRawSpan s)
+    {
+        var wall = Math.Max(0L, s.EndedAtMs - s.StartedAtMs);
+        if (s.Runs > 1 && s.DurationMs > 0 && wall > s.DurationMs)
+        {
+            var avgIterMs = Math.Max(1L, (long)Math.Ceiling(s.DurationMs / (double)s.Runs));
+            return Math.Min(s.EndedAtMs, s.StartedAtMs + avgIterMs);
+        }
+        return s.EndedAtMs;
+    }
+
     /// <summary>Computes peak concurrent task parallelism across leaf (non-container) spans via sweep-line.</summary>
     public static int ComputePeakParallelism(IReadOnlyList<SsisPerfRawSpan> spans)
     {
@@ -442,9 +596,10 @@ internal static class SsisPerfAnalyzer
         var events = new List<(long Time, int Delta)>(leafSpans.Count * 2);
         foreach (var s in leafSpans)
         {
-            if (s.EndedAtMs <= s.StartedAtMs) continue;
+            var effectiveEnd = EffectiveFirstIterationEndMs(s);
+            if (effectiveEnd <= s.StartedAtMs) continue;
             events.Add((s.StartedAtMs, +1));
-            events.Add((s.EndedAtMs, -1));
+            events.Add((effectiveEnd, -1));
         }
 
         if (events.Count == 0) return leafSpans.Count > 0 ? 1 : 0;
@@ -564,8 +719,10 @@ internal static class SsisPerfAnalyzer
             }
         }
 
-        // 1. Match tasks to open package nodes and index by normalized execution path for parent resolution.
+        // 1. Pre-index package nodes once in O(N), then match tasks in O(1) per task.
+        var nodeLookup = new SsisPerfNodeLookup(packageNodes);
         var matchedNodeByPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var executedNodeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var taskInfo = new List<(
             SsisExecutionTaskDto Task,
             SsisPerfIndexedNode? Matched,
@@ -586,12 +743,13 @@ internal static class SsisPerfAnalyzer
             if (taskInfo.Count >= SsisPerfLimits.MaxSpans) break;
 
             var normPath = NormalizePath(task.Path);
-            var matched = MatchTaskToNode(task.Path, task.Name, packageNodes);
+            var matched = nodeLookup.MatchTask(task.Path, task.Name);
             var nodeId = matched?.NodeId
                 ?? (normPath.Length > 0 ? $"ssisdb:{normPath}" : $"ssisdb:{task.Name}");
             if (matched is not null) matchedCount++;
             else unmatchedCount++;
 
+            executedNodeIds.Add(nodeId);
             if (normPath.Length > 0)
                 matchedNodeByPath.TryAdd(normPath, nodeId);
 
@@ -672,7 +830,7 @@ internal static class SsisPerfAnalyzer
             foreach (var df in model.DataFlows)
             {
                 if (dataFlowPaths.Count >= SsisPerfLimits.MaxDataFlowPaths) break;
-                var matchedTask = MatchTaskToNode(null, df.Task, packageNodes);
+                var matchedTask = nodeLookup.MatchDataFlowTask(df.Task, df.SourceComponent, df.DestinationComponent, executedNodeIds);
                 var matchedTaskId = matchedTask?.NodeId;
                 var rows = Math.Max(0L, df.RowsSent);
 
@@ -694,8 +852,8 @@ internal static class SsisPerfAnalyzer
 
                 if (matchedTaskId is not null)
                 {
-                    AccumulateComponentRows(matchedTaskId, df.SourceComponent, rows, packageNodes, rowsByCompNodeId);
-                    AccumulateComponentRows(matchedTaskId, df.DestinationComponent, rows, packageNodes, rowsByCompNodeId);
+                    AccumulateComponentRows(matchedTaskId, df.SourceComponent, rows, nodeLookup, rowsByCompNodeId);
+                    AccumulateComponentRows(matchedTaskId, df.DestinationComponent, rows, nodeLookup, rowsByCompNodeId);
                 }
             }
 
@@ -725,7 +883,8 @@ internal static class SsisPerfAnalyzer
                 EndedAtMs: item.EndedAtMs,
                 DurationMs: item.DurationMs,
                 IsContainer: isContainer,
-                IsPackageRoot: isPkgRoot));
+                IsPackageRoot: isPkgRoot,
+                Runs: Math.Max(1L, item.Task.Runs)));
         }
 
         var critical = ComputeCriticalPath(rawSpans);
@@ -994,11 +1153,11 @@ internal static class SsisPerfAnalyzer
         string taskNodeId,
         string? componentName,
         long rows,
-        IReadOnlyList<SsisPerfIndexedNode> packageNodes,
+        SsisPerfNodeLookup nodeLookup,
         Dictionary<string, (SsisPerfIndexedNode Node, long Rows, string TaskNodeId)> map)
     {
         if (string.IsNullOrWhiteSpace(componentName)) return;
-        var comp = MatchDataFlowComponent(taskNodeId, componentName, packageNodes);
+        var comp = nodeLookup.MatchComponent(taskNodeId, componentName);
         if (comp is null) return;
         if (map.TryGetValue(comp.NodeId, out var existing))
         {
