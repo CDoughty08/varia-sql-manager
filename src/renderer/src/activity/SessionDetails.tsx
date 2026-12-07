@@ -25,8 +25,11 @@ export default function SessionDetails({ monitorId, details }: { readonly monito
   // A control that had focus may go as a read settles (Load locks becomes the locks table, Retry the sections): focus
   // stays in the flyout, so Escape and Tab still work from where the person was.
   useEffect(() => {
-    const active = document.activeElement
-    if (panel.current && (!active || active === document.body)) panel.current.focus()
+    const node = panel.current
+    if (!node) return
+    const owner = node.ownerDocument
+    const active = owner.activeElement
+    if (!active || active === owner.body) node.focus()
   }, [status, details.locks])
   const close = () => activity.closeDetails(monitorId)
   const keyDown = (event: KeyboardEvent<HTMLElement>) => {

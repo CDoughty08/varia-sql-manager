@@ -279,29 +279,6 @@ try {
   })).toEqual([0, 0, 0, 0])
   await expect(queryServer(page)).toHaveValue('')
   expect(await queryBar(page).evaluate(bar => [...bar.querySelectorAll('button, select')].map(control => control.tabIndex))).toEqual([-1, -1, -1, -1, 0, -1])
-  // Options › Show the classic toolbar puts the text toolbar, with Layouts, back on a row of its own below the header.
-  expect(await page.evaluate(() => window.varia.updateSettings({ 'environment.layout.classicToolbar': true }))).toMatchObject({ ok: true })
-  await expect(toolbarButton(page, 'Layouts')).toBeVisible()
-  // Its Server and Database lists are the active query's again, and query tabs show no bar of their own.
-  await expect(queryBar(page)).toHaveCount(0)
-  await expect(toolbar(page).getByLabel('Query server', { exact: true })).toBeVisible()
-  await expect(page.getByLabel('Query server', { exact: true })).toHaveCount(1)
-  await queryServer(page).focus()
-  await expect(queryServer(page)).toHaveCSS('outline-width', '2px')
-  await expect(queryServer(page)).toHaveCSS('outline-offset', '-2px')
-  await expect(queryServer(page)).toHaveCSS('padding-inline', '0px')
-  await expect(queryDatabase(page)).toHaveCSS('padding-inline', '0px')
-  await expect(queryServer(page)).toHaveCSS('height', '26px')
-  await expect(queryServer(page)).toHaveCSS('border-inline-width', '2px')
-  await expect(queryDatabase(page)).toHaveCSS('border-inline-width', '2px')
-  await expect(toolbarButton(page, /Execute/)).toBeVisible()
-  await expect(toolbarButton(page, /Execute/)).toHaveCSS('height', '26px')
-  expect(await page.evaluate(part => {
-    const header = document.querySelector(part.titleBar), toolbar = document.querySelector(part.toolbar)
-    return [header.contains(toolbar), toolbar.getBoundingClientRect().top >= header.getBoundingClientRect().bottom - 0.5, document.querySelectorAll(part.toolbar).length]
-  }, part)).toEqual([false, true, 1])
-  expect(await page.evaluate(() => window.varia.updateSettings({ 'environment.layout.classicToolbar': null }))).toMatchObject({ ok: true })
-  await expect(toolbarButton(page, 'Layouts')).toHaveCount(0)
   await expect(toolbarButton(page, 'New query')).toBeVisible()
   await expect(queryConnection(page).getByLabel('Query server', { exact: true })).toBeVisible()
   // The renderer draws the title-bar menus: no native popup or menu-focus channel is left to call.

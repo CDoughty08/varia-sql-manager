@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { OVERFLOW_WRAP_TABS_CLASS, type DockviewGroupPanel } from 'dockview-react'
 import { windowGroupId, type EditorTabRows } from '../../../shared/editor-groups'
@@ -349,13 +349,14 @@ export default function TabShelves({ group, windowId }: { readonly group: Dockvi
     layout.current = current
     return () => { current.dispose(); layout.current = null }
   }, [group, groupKey, workbench])
+  const refreshLayout = useCallback(() => { layout.current?.refresh() }, [])
   const list = group.model.tabsListElement
-  return <>{createPortal(shelves.map(shelf => <ShelfControls key={String(shelf.pinned)} group={group} shelf={shelf} layout={layout.current!} />), list)}
+  return <>{createPortal(shelves.map(shelf => <ShelfControls key={String(shelf.pinned)} group={group} shelf={shelf} onRefresh={refreshLayout} />), list)}
     {createPortal(<div className="query-shelf-feedback" role="status" aria-label="Tab stack height" aria-live="polite" aria-atomic="true" hidden={!feedback} style={{ top: feedback?.top ?? 0 }}>{feedback?.message}</div>, group.element)}
   </>
 }
 
-function ShelfControls({ group, shelf, layout }: { readonly group: DockviewGroupPanel; readonly shelf: ShelfState; readonly layout: TabShelfLayout }) {
+function ShelfControls({ group, shelf, onRefresh }: { readonly group: DockviewGroupPanel; readonly shelf: ShelfState; readonly onRefresh: () => void }) {
   const overflow = useRef<HTMLDivElement>(null)
   const { gestures } = useWorkbench()
   const name = shelf.pinned ? 'pinned' : 'query', id = `tab-overflow-${group.id}-${name}`
@@ -365,9 +366,16 @@ function ShelfControls({ group, shelf, layout }: { readonly group: DockviewGroup
     // Dockview's native tab-list listener cancels wheel events before React's delegated handlers can stop them.
     const stop = (event: WheelEvent) => event.stopPropagation()
     popup.addEventListener('wheel', stop, { passive: true })
-    return () => popup.removeEventListener('wheel', stop)
+    return () => {
+      popup.removeEventListener('wheel', stop)
+      popup.hidePopover?.()
+    }
   }, [])
-  useLayoutEffect(() => { overflow.current?.hidePopover() }, [shelf])
+  // Keep an open overflow popover open across background shelf refreshes; only dismiss when overflow vanishes.
+  const hasOverflow = shelf.hidden.length > 0
+  useLayoutEffect(() => {
+    if (!hasOverflow) overflow.current?.hidePopover?.()
+  }, [hasOverflow])
   return <div className="query-shelf" data-shelf-controls={shelf.pinned ? 'pinned' : 'unpinned'} data-rows={shelf.rows} style={{ top: `calc(${shelf.top}px - var(--tab-stack-scroll-top, 0px))`, height: shelf.height } as CSSProperties}>
     {shelf.hidden.length > 0 && <button type="button" className="query-shelf-more" aria-label={label} title={`${label}\n${gestures.phrase('documentTabs.rows')} to change stack height`} popoverTarget={id}
       style={{ left: shelf.overflowLeft, top: shelf.overflowTop, width: shelf.cellWidth }} onPointerDown={event => event.stopPropagation()}>… {shelf.hidden.length} more</button>}
@@ -381,9 +389,9 @@ function ShelfControls({ group, shelf, layout }: { readonly group: DockviewGroup
             : undefined
         const overflowTitle = [tab.file?.path ?? tab.name, multiHint].filter(Boolean).join(' · ')
         return <button type="button" key={tab.id} data-multi-server={tab.multiMode || undefined} title={overflowTitle} onClick={() => {
-          overflow.current?.hidePopover()
+          overflow.current?.hidePopover?.()
           group.panels.find(panel => panel.id === tab.id)?.api.setActive()
-          layout.refresh()
+          onRefresh()
           group.model.tabsListElement.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(tab.id)}"]`)?.closest<HTMLElement>('.dv-tab')?.focus({ preventScroll: true })
         }}>{tab.name}</button>
       })}

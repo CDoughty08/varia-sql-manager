@@ -405,13 +405,11 @@ export const titleBar = page => page.locator(part.titleBar)
 export const dockShell = page => page.locator('.dv-shell').first().evaluate((element, own) => ({ themes: [...element.classList].filter(name => name.startsWith('dockview-theme-')).sort(), varia: element.matches(own) }), part.dockShell)
 export const menubar = page => page.getByRole('menubar', { name: 'Application menu', exact: true })
 /**
- * The Standard toolbar: in the header, icon buttons named Connect, New query, Open, Save, Save All and Activity Monitor;
- * with the classic toolbar on, the same names as text buttons plus Execute, Cancel and Layouts, and the server and
- * database lists.
+ * The Standard toolbar in the header: icon buttons named Connect, New query, Open, Save, Save All and Activity Monitor.
  */
 export const toolbar = page => page.getByRole('toolbar', { name: 'Standard', exact: true })
 export const toolbarButton = (page, name) => toolbar(page).getByRole('button', named(name))
-const activeQuerySurface = page => page.locator(`${part.activeEditorGroup}, ${part.toolbar}`)
+const activeQuerySurface = page => page.locator(part.activeEditorGroup)
 /** A query's own bar (SSMS's SQL Editor toolbar): Execute (morphing to Cancel while running), scope pill, unified Plan menu and Connection group. Scopes to the active group when given a page, or to a specific group locator. */
 export const queryBar = scope => ('mainFrame' in scope ? scope.locator(part.activeEditorGroup) : scope).getByRole('toolbar', { name: 'SQL Editor', exact: true })
 export const queryBarButton = (scope, name) => queryBar(scope).getByRole('button', named(name))
@@ -429,7 +427,7 @@ export async function clickQueryPlanOption(scope, name, page = 'mainFrame' in sc
 }
 export const queryScope = scope => queryBar(scope).locator(part.queryScope)
 export const queryConnection = scope => queryBar(scope).getByRole('group', { name: 'Connection', exact: true })
-/** The active query's server and database lists: in its query bar, or in the classic toolbar when that is on. */
+/** The active query's server and database lists in its query bar. */
 export const queryServer = scope => ('mainFrame' in scope ? activeQuerySurface(scope) : scope).getByLabel('Query server', { exact: true })
 export const queryDatabase = scope => ('mainFrame' in scope ? activeQuerySurface(scope) : scope).getByLabel('Query database', { exact: true })
 /** What a server dragged from Object Explorer onto a query will do (the card under a tab, the editor's plate, the insert hint). */

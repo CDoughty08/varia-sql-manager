@@ -28,7 +28,6 @@ import MultiTargetPopover, {
   resolveMultiTargets
 } from '../src/renderer/src/MultiTargetPopover'
 import QueryBar from '../src/renderer/src/QueryBar'
-import StandardToolbar from '../src/renderer/src/ShellToolbar'
 import QueryStatusBar from '../src/renderer/src/QueryStatusBar'
 import GoToLineDialog from '../src/renderer/src/editor/GoToLineDialog'
 import { BookmarkService, type BookmarkEditor, type BookmarkModel } from '../src/renderer/src/editor/bookmarks'
@@ -580,8 +579,8 @@ describe('MultiTargetPopover', () => {
   })
 })
 
-describe('Multi-server QueryBar, Classic Toolbar, DocumentTab & QueryStatusBar', () => {
-  it('renders multi-server QueryBar & Classic Toolbar with Both dialects, SELECT-only pill, MultiTargetPopover, and hides/disables single-server plan controls', async () => {
+describe('Multi-server QueryBar, DocumentTab & QueryStatusBar', () => {
+  it('renders multi-server QueryBar with Both dialects, SELECT-only pill, MultiTargetPopover, and hides single-server plan controls', async () => {
     const { connections, documents, mount } = uiFixture()
     addSqlConnection(connections, 'sql-1', 'prod-sql-01', { color: 'red', environment: 'Production', database: 'SalesDB' })
     addBqConnection(connections, 'bq-1', 'analytics-prod', { color: 'orange', environment: 'Production', database: 'sales_dw' })
@@ -601,13 +600,6 @@ describe('Multi-server QueryBar, Classic Toolbar, DocumentTab & QueryStatusBar',
     expect(barView.host.querySelector('.plan-menu-trigger')).toBeNull()
     expect(barView.host.querySelector('.multi-target-trigger')?.textContent).toContain('1 SQL Server + 1 BigQuery')
     expect(barView.host.querySelector<HTMLButtonElement>('button[aria-label="Execute"]')?.disabled).toBe(false)
-
-    // Classic Toolbar renders MultiTargetPopover and disables single-server Plan/Client Statistics controls.
-    const classicView = await mount(createElement(StandardToolbar, { variant: 'classic' }))
-    expect(classicView.host.querySelector('.multi-target-trigger')).not.toBeNull()
-    expect(classicView.host.querySelector('.query-readonly-pill')?.textContent).toContain('SELECT-only')
-    expect(classicView.host.querySelector<HTMLButtonElement>('button[aria-label="Include Actual Execution Plan"]')?.disabled).toBe(true)
-    expect(classicView.host.querySelector<HTMLButtonElement>('button[aria-label="Include Client Statistics"]')?.disabled).toBe(true)
   })
 
   it('renders DocumentTab with stacked 8px swatches, --tab-accent + data-tab-accent (no inline borderTopColor), and PROD badge', async () => {
@@ -1208,7 +1200,7 @@ describe('Round 1 Editor Surfaces regressions', () => {
     expect(documents.get(crossTab.id)!.multiTargets!.map(t => t.connectionId)).toEqual(['sql-2'])
   })
 
-  it('Finding 12: MultiTargetPopover closes on tabId change and StandardToolbar resets popover when active tab switches', async () => {
+  it('Finding 12: MultiTargetPopover closes on tabId change and active-tab QueryBar resets popover when active tab switches', async () => {
     const { connections, documents, databaseList, mount } = uiFixture()
     addSqlConnection(connections, 'sql-1', 'Server 1', { database: 'master' })
     vi.spyOn(databaseList, 'getSnapshot').mockReturnValue(new Map([['sql-1', [{ name: 'master', isSystem: true, isSnapshot: false }]]]))
@@ -1232,10 +1224,10 @@ describe('Round 1 Editor Surfaces regressions', () => {
     await direct.rerender(createElement(MultiTargetPopover, { tabId: tabB.id }))
     expect(document.body.querySelector('.multi-target-popover')).toBeNull()
 
-    // Classic toolbar switches active tab -> popover closes via key={tab.id}.
+    // Active-tab QueryBar switches active tab -> popover closes on tabId change.
     await act(async () => { documents.activate(tabA.id) })
-    const classic = await mount(createElement(StandardToolbar, { variant: 'classic' }))
-    await act(async () => { classic.host.querySelector<HTMLButtonElement>('.multi-target-trigger')!.click() })
+    const bar = await mount(createElement(QueryBar))
+    await act(async () => { bar.host.querySelector<HTMLButtonElement>('.multi-target-trigger')!.click() })
     expect(document.body.querySelector('.multi-target-popover')).not.toBeNull()
     await act(async () => { documents.activate(tabB.id) })
     expect(document.body.querySelector('.multi-target-popover')).toBeNull()
@@ -1448,7 +1440,7 @@ describe('Round 2 Editor Surfaces regressions', () => {
     expect(document.activeElement).not.toBe(lockedCloseBtn)
   })
 
-  it('Finding 5: CrossEngineEditor activates inactive tab before requesting popover, and pending open survives Classic Toolbar mount until consumed or next frame', async () => {
+  it('Finding 5: CrossEngineEditor activates inactive tab before requesting popover, and pending open survives QueryBar mount until consumed or next frame', async () => {
     const { connections, documents, databaseList, mount } = uiFixture()
     addSqlConnection(connections, 'sql-1', 'SQL One', { database: 'master' })
     addBqConnection(connections, 'bq-1', 'BQ One', { database: 'sales_dw' })
@@ -1472,11 +1464,11 @@ describe('Round 2 Editor Surfaces regressions', () => {
       ]
     })
 
-    // Tab A is active so Classic Toolbar mounts MultiTargetPopover only for Tab A.
+    // Tab A is active so active-tab QueryBar mounts MultiTargetPopover only for Tab A.
     documents.activate(tabA.id)
     const primarySlot = createRef<HTMLDivElement>()
     const onActivate = vi.fn(() => { documents.activate(tabB.id) })
-    await mount(createElement(StandardToolbar, { variant: 'classic' }))
+    await mount(createElement(QueryBar))
     const editorView = await mount(createElement(CrossEngineEditor, {
       tabId: tabB.id,
       visible: true,
@@ -1484,7 +1476,7 @@ describe('Round 2 Editor Surfaces regressions', () => {
       onActivate
     }))
 
-    // Clicking "+ Add / Change" on inactive Tab B activates Tab B and opens Tab B's Classic Toolbar popover after mount.
+    // Clicking "+ Add / Change" on inactive Tab B activates Tab B and opens Tab B's QueryBar popover after mount.
     const addBtn = editorView.host.querySelector<HTMLButtonElement>('.cross-engine-add-btn')!
     await act(async () => { addBtn.click() })
     expect(onActivate).toHaveBeenCalledTimes(1)

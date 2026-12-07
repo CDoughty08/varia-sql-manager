@@ -5,7 +5,9 @@ import { DockviewReact, positionToDirection, themeDark, themeLight, type Dockvie
 import { captureEditorGroups, editorGroupLimits, layoutViews, parseWindowGroupId, restoreEditorLayout, windowGroupId, type EditorGroupNode, type EditorGroupsLayout, type EditorPopoutBounds, type EditorPopoutWindow, type EditorTabRows, type RestoredEditorWindow } from '../../../shared/editor-groups'
 import { editorPopoutLimits } from '../../../shared/popouts'
 import { environmentPreset, environmentTag } from '../../../shared/environments'
+import { targetServerName, type ConnectionTarget } from '../../../shared/connection-targets'
 import { connectionPresets } from '../../../shared/theme/connection-colors'
+import type { LiveConnection } from '../services/connections'
 import { queryConnectionPresentation } from '../query-connection'
 import { isSsisDocumentKind } from '../../../shared/ssis/catalog.ts'
 import type { ThemeType } from '../../../shared/theme/types'
@@ -171,12 +173,10 @@ export function groupsOf(json: SerializedDockview, windowId?: string): EditorGro
 /** Each panel's own document: a text document shows its group's editor; any other kind renders its own view. */
 function DocumentPanel({ api }: IDockviewPanelProps) {
   const area = useContext(AreaContext)!
-  const { windowId, status } = useContext(PaneWindowContext)
-  const { documents, shellOptions } = useWorkbench()
+  const { status } = useContext(PaneWindowContext)
+  const { documents } = useWorkbench()
   const kind = useServiceSelector(documents, snapshot => documentKind(snapshot.documents.find(document => document.id === api.id)))
   const multiMode = useServiceSelector(documents, snapshot => snapshot.documents.find(document => document.id === api.id)?.multiMode)
-  const crossView = useServiceSelector(documents, snapshot => snapshot.documents.find(document => document.id === api.id)?.crossView)
-  const classicToolbar = useServiceSelector(shellOptions, snapshot => snapshot.classicToolbar)
   // Dockview keeps a panel's React tree while its tab is hidden; only the documents a group shows render, as the single
   // editor's workbench rendered only the active one.
   const [visible, setVisible] = useState(api.isVisible)
@@ -203,7 +203,7 @@ function DocumentPanel({ api }: IDockviewPanelProps) {
     if (!visible || custom || !element) return
     area.mount(group, element, api.id)
     return () => area.unmount(group, element)
-  }, [area, api.id, group, visible, custom, multiMode, crossView])
+  }, [area, api.id, group, visible, custom, multiMode])
   // A text document keeps its (empty) slot while hidden, so the editor can move in the moment its tab is chosen.
   if (!custom) {
     const plan = kind === 'sqlplan', sql = kind === 'sql'
@@ -213,7 +213,7 @@ function DocumentPanel({ api }: IDockviewPanelProps) {
     }
     if (sql && multiMode === 'cross') {
       return <div className="document-view">
-        {visible && (!classicToolbar || !!windowId) && <QueryBar tabId={api.id} status={status} onActivate={activatePanel} />}
+        {visible && <QueryBar tabId={api.id} status={status} onActivate={activatePanel} />}
         {visible && <QuerySizeWarning tabId={api.id} status={status} />}
         <CrossEngineEditor tabId={api.id} visible={visible} primarySlotRef={slot} onActivate={activatePanel} />
       </div>
@@ -224,7 +224,7 @@ function DocumentPanel({ api }: IDockviewPanelProps) {
       {editor}
     </div>
     if (sql) return <div className="document-view">
-      {visible && (!classicToolbar || !!windowId) && <QueryBar tabId={api.id} status={status} onActivate={activatePanel} />}
+      {visible && <QueryBar tabId={api.id} status={status} onActivate={activatePanel} />}
       {visible && <QuerySizeWarning tabId={api.id} status={status} />}
       {editor}
     </div>
@@ -262,6 +262,15 @@ function DocumentPanel({ api }: IDockviewPanelProps) {
   </div>
 }
 
+const emptySwatches: readonly string[] = []
+const tabConnectionKey = (conn: LiveConnection) =>
+  `${conn.id}:${conn.generation}:${conn.targetId ?? ''}:${conn.lost ? 1 : 0}:${conn.lifecycle?.state ?? ''}:${conn.displayName ?? ''}:${conn.server}:${conn.color ?? ''}:${conn.environment ?? conn.options.environment ?? ''}:${conn.providerId ?? conn.options.provider ?? ''}`
+const tabTargetKey = (target: ConnectionTarget) => {
+  const lifecycle = target.lifecycle
+  const lc = lifecycle ? `${lifecycle.state}:${'handle' in lifecycle && lifecycle.handle ? `${lifecycle.handle.id}:${lifecycle.handle.generation}` : ''}` : ''
+  return `${target.id}:${lc}:${target.details.displayName ?? ''}:${targetServerName(target.options)}:${target.details.color ?? ''}:${target.details.environment ?? ''}`
+}
+
 /** A document's tab: its kind, name, environment, read-only, running and unsaved marks, and Close; double-click renames it. */
 export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   const workbench = useWorkbench(), id = api.id
@@ -270,17 +279,52 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   const busy = useServiceSelector(workbench.documents, snapshot => snapshot.busy)
   const query = useServiceSelector(workbench.queries, snapshot => snapshot[id]), running = !!query?.running
   const renaming = useServiceSelector(workbench.tabRename, snapshot => snapshot.id === id)
-  const connections = useServiceSnapshot(workbench.connections)
-  const rememberedTargets = useServiceSnapshot(workbench.targets)
-  // Re-renders when the theme changes, which the accent relies on.
-  useServiceSnapshot(workbench.theme)
-  const connection = connections.find(value => value.id === tab?.connectionId)
-  const presentation = queryConnectionPresentation(tab ?? {}, connection, rememberedTargets.find(target => target.id === tab?.targetId))
-  const environment = presentation.environment
   const isMulti = !!tab?.multiMode
   const isCross = tab?.multiMode === 'cross'
-  const multiSummary = isMulti && tab ? multiTargetTriggerSummary(tab, connections, rememberedTargets) : undefined
-  const multiResolved = isMulti && tab ? resolveMultiTargets(tab, connections, rememberedTargets).filter(item => item.target.enabled) : []
+  // Subscribe only to connections and remembered targets referenced by this tab so unrelated connection updates skip re-renders.
+  const connRev = useServiceSelector(workbench.connections, list => {
+    if (!tab) return ''
+    if (!isMulti) {
+      const conn = tab.connectionId ? list.find(value => value.id === tab.connectionId) : undefined
+      return conn ? tabConnectionKey(conn) : ''
+    }
+    const multiTargets = tab.multiTargets ?? []
+    const connIds = new Set(multiTargets.map(target => target.connectionId).filter((value): value is string => !!value))
+    const targetIds = new Set(multiTargets.map(target => target.targetId).filter((value): value is string => !!value))
+    return list
+      .filter(conn => connIds.has(conn.id) || (!!conn.targetId && targetIds.has(conn.targetId)))
+      .map(tabConnectionKey)
+      .join('|')
+  })
+  const targetRev = useServiceSelector(workbench.targets, list => {
+    if (!tab) return ''
+    if (!isMulti) {
+      const target = tab.targetId ? list.find(value => value.id === tab.targetId) : undefined
+      return target ? tabTargetKey(target) : ''
+    }
+    const targetIds = new Set((tab.multiTargets ?? []).map(target => target.targetId).filter((value): value is string => !!value))
+    return list.filter(target => targetIds.has(target.id)).map(tabTargetKey).join('|')
+  })
+  const { connection, presentation, multiSummary, multiResolved } = useMemo(() => {
+    const connections = workbench.connections.getSnapshot()
+    const rememberedTargets = workbench.targets.getSnapshot()
+    const conn = tab?.connectionId ? connections.find(value => value.id === tab.connectionId) : undefined
+    const pres = queryConnectionPresentation(tab ?? {}, conn, tab?.targetId ? rememberedTargets.find(target => target.id === tab.targetId) : undefined)
+    const summary = isMulti && tab ? multiTargetTriggerSummary(tab, connections, rememberedTargets) : undefined
+    const resolved = isMulti && tab ? resolveMultiTargets(tab, connections, rememberedTargets).filter(item => item.target.enabled) : []
+    return { connection: conn, presentation: pres, multiSummary: summary, multiResolved: resolved }
+  }, [tab, isMulti, connRev, targetRev, workbench.connections, workbench.targets])
+  const environment = presentation.environment
+  const prodTarget = isMulti ? multiResolved.find(item => environmentPreset(item.environment) === 'Production') : undefined
+  const multiAccentColor = isMulti ? (prodTarget ? (prodTarget.color ?? redPresetColor) : isCross ? purplePresetColor : multiResolved.find(item => item.color)?.color) : undefined
+  const accentColorInput = isMulti ? multiAccentColor : presentation.color
+  const swatchColorInputs = isMulti && multiSummary ? multiSummary.colors.slice(0, 4) : emptySwatches
+  // Narrow theme subscription: only re-render when this tab's resolved accent or swatches actually change.
+  const tabAccent = useServiceSelector(workbench.theme, () => workbench.theme.accent(accentColorInput))
+  const tabSwatchesKey = useServiceSelector(workbench.theme, () =>
+    swatchColorInputs.map(color => workbench.theme.accent(color) ?? '').filter(Boolean).join('|')
+  )
+  const tabSwatches = tabSwatchesKey ? tabSwatchesKey.split('|') : emptySwatches
   const element = useRef<HTMLDivElement | null>(null)
   // Selected in its group: the group shows it.
   const [selected, setSelected] = useState(api.isVisible)
@@ -316,8 +360,9 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
     return () => layout.dispose()
   }, [containerApi, description, tooltip])
   const name = tab?.name
-  // The SID chip stays on whole pixels as its text changes. Shelf columns already keep tab origins on whole pixels.
-  const sidText = tab && isQueryDocument(tab) ? String(spid ?? '') : undefined
+  const rememberedServer = tab && !isMulti && isQueryDocument(tab) && presentation.disconnected ? presentation.server : undefined
+  // The SID chip stays on whole pixels as its text changes (including Disconnected <-> SID transitions). Shelf columns already keep tab origins on whole pixels.
+  const sidText = tab && isQueryDocument(tab) ? (rememberedServer ? 'Disconnected' : String(spid ?? '')) : undefined
   useLayoutEffect(() => {
     const host = element.current, boxes = [...host?.querySelectorAll<HTMLElement>('.tab-sid') ?? []]
     if (!host || !boxes.length) return
@@ -328,7 +373,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
         const text = owner.createRange(), style = view.getComputedStyle(box)
         text.selectNodeContents(box)
         const width = text.getBoundingClientRect().width
-        if (width > 0) box.style.width = `${Math.ceil(width + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) - 0.01)}px`
+        if (width > 0) box.style.width = `${Math.ceil(width + (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0) - 0.01)}px`
       }
     }
     snap()
@@ -337,7 +382,7 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
     // Shelf layout can resize the slot after the strip's observer runs. Observe the tab's final width and padding.
     const shown = observeResize(host, snap)
     return () => { current = false; shown.dispose() }
-  }, [name, sidText, renaming])
+  }, [name, sidText, rememberedServer, renaming])
   // The close button and the rename box take the pointer for themselves: Dockview would otherwise choose the tab, or
   // start dragging it, on the press.
   useEffect(() => {
@@ -349,15 +394,8 @@ export function DocumentTab({ api, containerApi }: IDockviewPanelHeaderProps) {
   }, [])
   if (!tab) return null
   const kind = documentInfo(tab), pin = `${tab.pinned ? 'Unpin' : 'Pin'} ${tab.name}`
-  const prodTarget = isMulti ? multiResolved.find(item => environmentPreset(item.environment) === 'Production') : undefined
-  const multiAccentColor = isMulti ? (prodTarget ? (prodTarget.color ?? redPresetColor) : isCross ? purplePresetColor : multiResolved.find(item => item.color)?.color) : undefined
-  const tabAccent = workbench.theme.accent(isMulti ? multiAccentColor : presentation.color)
-  const tabSwatches = isMulti && multiSummary
-    ? multiSummary.colors.map(color => workbench.theme.accent(color)).filter((color): color is string => !!color).slice(0, 4)
-    : []
   const tabIcon = isMulti ? (isCross ? 'split-horizontal' : tab.provider === 'bigquery' ? 'bigquery' : 'server') : kind.icon
   const tabIconLabel = isMulti ? (isCross ? 'Cross-Engine SELECT' : tab.provider === 'bigquery' ? 'Multi-Project BigQuery' : 'Multi-Server SQL') : kind.label
-  const rememberedServer = !isMulti && isQueryDocument(tab) && presentation.disconnected ? presentation.server : undefined
   const sid = !isMulti && isQueryDocument(tab) && (spid !== undefined || !!rememberedServer) && <span className="tab-sid" title={session} aria-hidden="true">{rememberedServer ? 'Disconnected' : `SID ${spid}`}</span>
   const metadata = isMulti ? true : !!(sid || environmentTag(environment))
   return <div

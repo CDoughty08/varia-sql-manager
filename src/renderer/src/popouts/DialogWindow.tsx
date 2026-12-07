@@ -197,6 +197,7 @@ export default function DialogWindow({
   hostRef.current = host
   const [maximized, setMaximized] = useState(false)
   const maximizedRef = useRef(false)
+  const maximizedSizeRef = useRef<Size | undefined>(undefined)
   const togglingMaximizeRef = useRef(false)
   const maximizeSeqRef = useRef(0)
   const cancelSaveTimerRef = useRef<(() => void) | undefined>(undefined)
@@ -227,6 +228,7 @@ export default function DialogWindow({
     maximizeSeqRef.current++
     togglingMaximizeRef.current = false
     maximizedRef.current = false
+    maximizedSizeRef.current = undefined
     setMaximized(false)
     hostRef.current = opened ?? null
     setHost(opened ?? null)
@@ -273,7 +275,37 @@ export default function DialogWindow({
         return null
       })
     }
+    // Keep maximized state synced with OS-driven maximize/restore (Windows Snap, Win+Up/Down, taskbar, titlebar drag)
+    // while preserving Restore state when DPI/multi-monitor scaling reports outerWidth/outerHeight below availWidth/availHeight.
+    const syncMaximized = () => {
+      if (!maximizable || child.closed || togglingMaximizeRef.current) return
+      const looks = childLooksMaximized(child)
+      const outerW = child.outerWidth, outerH = child.outerHeight
+      if (!maximizedRef.current) {
+        if (looks !== true) return
+        maximizedRef.current = true
+        maximizedSizeRef.current = outerW > 0 && outerH > 0 ? { width: outerW, height: outerH } : undefined
+        setMaximized(true)
+        return
+      }
+      if (looks === true) {
+        if (outerW > 0 && outerH > 0) maximizedSizeRef.current = { width: outerW, height: outerH }
+        return
+      }
+      if (looks !== false || !outerW || !outerH) return
+      const maxSize = maximizedSizeRef.current
+      // When maximized via IPC on a DPI-scaled display, the maximize resize can arrive after resolve with larger
+      // dimensions than normal; record that maximized size and only clear maximized once the window actually shrinks.
+      if (!maxSize || (outerW >= maxSize.width - 8 && outerH >= maxSize.height - 8)) {
+        if (!maxSize || outerW > maxSize.width || outerH > maxSize.height) maximizedSizeRef.current = { width: outerW, height: outerH }
+        return
+      }
+      maximizedRef.current = false
+      maximizedSizeRef.current = undefined
+      setMaximized(false)
+    }
     const resized = () => {
+      syncMaximized()
       if (maximizedRef.current || togglingMaximizeRef.current) {
         cancelPendingSave()
         return
@@ -287,7 +319,7 @@ export default function DialogWindow({
     // A window torn down without its pagehide (by the OS, or a crash), which popouts watch for the same way, plus periodic position capture.
     poll = setInterval(() => {
       if (child.closed) closed()
-      else saveNow()
+      else { syncMaximized(); saveNow() }
     }, 1000)
     return () => {
       closing = true
@@ -335,6 +367,9 @@ export default function DialogWindow({
           togglingMaximizeRef.current = false
           if (res.ok) {
             maximizedRef.current = res.value.maximized
+            maximizedSizeRef.current = res.value.maximized && targetHost.child.outerWidth > 0 && targetHost.child.outerHeight > 0
+              ? { width: targetHost.child.outerWidth, height: targetHost.child.outerHeight }
+              : undefined
             setMaximized(res.value.maximized)
           }
         }, () => {
@@ -342,11 +377,15 @@ export default function DialogWindow({
           togglingMaximizeRef.current = false
         })
       } else {
-        setMaximized(current => { maximizedRef.current = !current; return !current })
+        const next = !maximizedRef.current
+        maximizedRef.current = next
+        setMaximized(next)
       }
       return
     }
-    setMaximized(current => { maximizedRef.current = !current; return !current })
+    const next = !maximizedRef.current
+    maximizedRef.current = next
+    setMaximized(next)
   }, [host, maximizable])
 
   if (host === undefined) return null

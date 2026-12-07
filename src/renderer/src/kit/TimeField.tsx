@@ -186,8 +186,11 @@ export default function TimeField({ value: given, onChange, label, id, seconds =
   if (picker) column.current = picker.column
   const refocus = useRef(() => {})
   refocus.current = () => focusPart(Math.min(column.current, parts.length - 1))
+  const pendingRelease = useRef<(() => void) | undefined>(undefined)
+  useEffect(() => () => { pendingRelease.current?.() }, [])
   useLayoutEffect(() => {
     if (!open) { setPlace(undefined); return }
+    pendingRelease.current?.()
     const field = root.current, card = popover.current
     if (!field || !card) return
     const doc = field.ownerDocument, view = doc.defaultView ?? window
@@ -198,10 +201,14 @@ export default function TimeField({ value: given, onChange, label, id, seconds =
     placeCard()
     // Closing takes the focused column away: the focus goes back to the field's part unless the press gave it to something else
     // (checked once the press is over), so a dialog behind keeps its keys. Leaving the window puts it there for the return.
-    // The press's own pointerup or pointercancel (a drag the browser took over) settles it, and leaves no listener behind.
-    const back = () => {
+    // The press's own pointerup or pointercancel (a drag the browser took over) settles it, and unmount cleans it up.
+    const clearRelease = () => {
       doc.removeEventListener('pointerup', back, true)
       doc.removeEventListener('pointercancel', back, true)
+      if (pendingRelease.current === clearRelease) pendingRelease.current = undefined
+    }
+    const back = () => {
+      clearRelease()
       const active = doc.activeElement
       if (!active || active === doc.body) refocus.current()
     }
@@ -209,6 +216,8 @@ export default function TimeField({ value: given, onChange, label, id, seconds =
       const path = event.composedPath()
       if (path.includes(field) || path.includes(card)) return
       setPicker(undefined)
+      pendingRelease.current?.()
+      pendingRelease.current = clearRelease
       doc.addEventListener('pointerup', back, true)
       doc.addEventListener('pointercancel', back, true)
     }

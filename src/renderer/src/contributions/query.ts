@@ -95,7 +95,7 @@ export function queryContribution(
         if (connectsFirst(tab.id)) events.emit({ type: 'query.connectRequested', tabId: tab.id })
       }
     }),
-    // A results strip's Stop query and a split group's query bar name their own tab; menus, keys and the classic toolbar cancel the active one.
+    // A results strip's Stop query and a split group's query bar name their own tab; menus and keys cancel the active one.
     commands.register('query.cancel', { run: args => queries.cancel(args?.tabId) }),
     commands.register('query.parse', {
       when: args => { const tab = targetTab(args?.tabId); return executesAttached(args?.tabId) && !!tab && documentProvider(tab) !== 'bigquery' },

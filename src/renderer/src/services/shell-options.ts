@@ -4,20 +4,18 @@ import type { Disposable } from '../core/types'
 import type { SettingsService } from '../settings/SettingsService'
 
 /**
- * How the shell is laid out, from Tools › Options: the classic toolbar and the query window status bar (both kept for
- * one release), and Window › Panel Tabs, which also feeds the panelTabsVisible context key.
+ * How the shell is laid out, from Tools › Options: the query window status bar, and Window › Panel Tabs, which also
+ * feeds the panelTabsVisible context key.
  */
 export interface ShellOptions {
-  readonly classicToolbar: boolean
   readonly queryStatusBar: boolean
   readonly panelTabs: boolean
 }
 const fromSettings = (values: SettingsValues): ShellOptions => ({
-  classicToolbar: values['environment.layout.classicToolbar'],
   queryStatusBar: values['textEditor.statusBar.queryWindow'],
   panelTabs: values['environment.layout.panelTabs']
 })
-const same = (a: ShellOptions, b: ShellOptions) => a.classicToolbar === b.classicToolbar && a.queryStatusBar === b.queryStatusBar && a.panelTabs === b.panelTabs
+const same = (a: ShellOptions, b: ShellOptions) => a.queryStatusBar === b.queryStatusBar && a.panelTabs === b.panelTabs
 
 /** The shell's layout options, backed by settings: the Panel Tabs toggle is saved there, and every change reaches the shell. */
 export class ShellOptionsService extends SnapshotStore<ShellOptions> implements Disposable {
