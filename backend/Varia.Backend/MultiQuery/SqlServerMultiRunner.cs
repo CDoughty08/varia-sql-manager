@@ -734,6 +734,7 @@ internal sealed class SqlServerMultiRunner(
                                         }
                                         else
                                         {
+                                            PageBuilder? staging = null;
                                             if (currentSet is not null) currentSet.AutoSeal = true;
                                             try
                                             {
@@ -763,14 +764,29 @@ internal sealed class SqlServerMultiRunner(
                                                         currentSet.Skip(TruncationReason.RowLimit);
                                                         continue;
                                                     }
-                                                    var builder = currentSet.BeginRow(synchronized: plan!.HasLong, out var lockBuilder);
-                                                    if (builder is null) continue;
-                                                    skipped = false;
-                                                    int truncatedCells;
-                                                    try { truncatedCells = plan.ReadRow(reader, builder, warn, token, lockBuilder ? currentSet.SyncRoot : null); }
-                                                    catch { currentSet.AbortRow(); throw; }
                                                     var sealedBefore = currentSet.SealedPages;
-                                                    var committed = currentSet.TryCommitRow(truncatedCells, mayWait: true);
+                                                    int truncatedCells;
+                                                    bool committed;
+                                                    if (!plan!.HasLong)
+                                                    {
+                                                        if (!currentSet.CanStoreRow()) continue;
+                                                        skipped = false;
+                                                        staging ??= PageBuilder.CreateStaging(currentSet.ResultId, currentSet.Wires);
+                                                        staging.BeginRow();
+                                                        try { truncatedCells = plan.ReadRow(reader, staging, warn, token); }
+                                                        catch { staging.AbortRow(); throw; }
+                                                        try { committed = currentSet.TryStoreRow(staging, truncatedCells, mayWait: true); }
+                                                        finally { staging.AbortRow(); }
+                                                    }
+                                                    else
+                                                    {
+                                                        var builder = currentSet.BeginRow(synchronized: true, out var lockBuilder);
+                                                        if (builder is null) continue;
+                                                        skipped = false;
+                                                        try { truncatedCells = plan.ReadRow(reader, builder, warn, token, lockBuilder ? currentSet.SyncRoot : null); }
+                                                        catch { currentSet.AbortRow(); throw; }
+                                                        committed = currentSet.TryCommitRow(truncatedCells, mayWait: true);
+                                                    }
                                                     if (!committed && currentSet.RoomWanted > 0)
                                                         committed = await SqlService.WaitAndCommitAsync(service.Results, currentSet, truncatedCells, roomWaited, token).ConfigureAwait(false);
                                                     if (committed && !planRow) storedRows++;

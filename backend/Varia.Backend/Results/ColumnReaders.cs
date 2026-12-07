@@ -292,15 +292,12 @@ internal sealed class ColumnPlan
         var truncated = 0;
         var prefix = firstText;
         firstText = null;
-        // Without long streaming columns, taking the builder lock once per row avoids per-cell Monitor churn.
-        using var rowLock = new OptionalLock(!HasLong ? builderGate : null);
-        var cellGate = HasLong ? builderGate : null;
         for (var i = 0; i < columns.Length; i++)
         {
             var column = columns[i];
             if (prefix is null && reader.IsDBNull(i))
             {
-                using (new OptionalLock(cellGate)) builder.AppendNull();
+                using (new OptionalLock(builderGate)) builder.AppendNull();
                 continue;
             }
             try
@@ -309,7 +306,7 @@ internal sealed class ColumnPlan
                 cellBytes = column.Length.FixedBytes;
                 cellExact = true;
                 cellTailFailed = false;
-                if (Read(column, reader, i, builder, token, prefix, cellGate)) truncated++;
+                if (Read(column, reader, i, builder, token, prefix, builderGate)) truncated++;
                 // The cell is stored, so it stays; only the column says that some values ended in an error.
                 if (cellTailFailed && !column.TailWarned)
                 {
@@ -321,7 +318,7 @@ internal sealed class ColumnPlan
             {
                 // A Stop can cut a value short, which may parse as malformed: that is the Stop, not a value to warn about.
                 token.ThrowIfCancellationRequested();
-                using (new OptionalLock(cellGate))
+                using (new OptionalLock(builderGate))
                 {
                     builder.AppendNull(error: true);
                     // The value was not NULL, and its bytes are unknown: the row's sum leaves them out, so it is an estimate.

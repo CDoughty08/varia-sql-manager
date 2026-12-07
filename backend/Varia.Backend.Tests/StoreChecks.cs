@@ -1542,5 +1542,78 @@ internal static class StoreChecks
         syncSet.Complete();
         check(!lockFirst && !lockUnsync && lockPending && syncSet.RowsAvailable == 3,
             $"ResultSetBuffer.BeginRow only requires builder locking when synchronized and committed rows are pending: first={lockFirst} unsync={lockUnsync} pending={lockPending}");
+
+        // Staged non-LOB row ingestion: preserves all cell flags/sidecars (text, binary, NULL, error, truncated, CellLength, ExactValue)
+        // AND allows AutoSeal (TrySealIfDue) to seal committed rows while the next row is blocked mid-read in staging.
+        var stageStore = new ResultStore(16L << 20, 8L << 20);
+        var stageBudget = stageStore.BeginQuery("stage-row");
+        ResultColumn[] stageCols =
+        [
+            new("t", "nvarchar(200)", "text"),
+            new("f", "float", "text"),
+            new("b", "varbinary(16)", "binary")
+        ];
+        WireKind[] stageWires = [WireKind.Text, WireKind.Text, WireKind.Binary];
+        var stageSet = stageStore.Open(stageBudget, 0, 1, 1, "rows", stageCols, stageWires)!;
+        stageSet.AutoSeal = true;
+        var staging = PageBuilder.CreateStaging(stageSet.ResultId, stageSet.Wires);
+        var inexact = 1.0000000000000002;
+        var beforeFirstStage = Environment.TickCount64;
+        for (var r = 0; r < 5; r++)
+        {
+            stageSet.CountRow();
+            check(stageSet.CanStoreRow(), "CanStoreRow is true while open");
+            staging.BeginRow();
+            if (r == 1) { staging.AppendNull(error: true); staging.Measure(0, 0, exact: false); }
+            else if (r == 2) { staging.AppendNull(); }
+            else { staging.AppendText("row-" + r, truncated: r == 3); staging.Measure(100 + r, 200 + r); }
+            staging.AppendFloat(r == 4 ? inexact : r);
+            staging.Measure(4, 8);
+            staging.AppendBinary([(byte)r, (byte)(r + 1)], truncated: r == 4);
+            staging.Measure(2, 2);
+            var stored = stageSet.TryStoreRow(staging, truncatedCellsInRow: r is 3 or 4 ? 1 : 0);
+            staging.AbortRow();
+            check(stored, "TryStoreRow stores staged row " + r);
+        }
+        // Simulate mid-row TDS packet block while row 5 is half-read in staging: TrySealIfDue must still surface rows 0..4!
+        stageSet.CountRow();
+        staging.BeginRow();
+        staging.AppendText("row-5");
+        staging.Measure(5, 10);
+        var earlySeal = stageSet.TrySealIfDue(beforeFirstStage + 19);
+        var midRowSealed = stageSet.TrySealIfDue(Environment.TickCount64 + 25);
+        var availMidRow = stageSet.RowsAvailable;
+        var sealedMidRow = stageSet.SealedPages;
+        // Finish reading row 5 and store it on the next page, then verify idle seal resets and fires after 200 ms.
+        staging.AppendFloat(5.0);
+        staging.Measure(1, 8);
+        staging.AppendBinary([5, 6]);
+        staging.Measure(2, 2);
+        var beforeIdleStage = Environment.TickCount64;
+        var storedAfterSeal = stageSet.TryStoreRow(staging);
+        staging.AbortRow();
+        var tooEarlyIdle = stageSet.TrySealIfDue(beforeIdleStage + 199);
+        var idleSealed = stageSet.TrySealIfDue(Environment.TickCount64 + 250);
+        stageSet.Complete();
+        var canStoreAfterComplete = stageSet.CanStoreRow();
+        var stagePages = stageSet.PagesFor(0, int.MaxValue);
+        var len0 = stagePages[0].Lengths;
+        using var stagePin = stageSet.Pin()!;
+        var decoded0 = PageReader.Read(stageSet.Body(stagePages[0]), stageWires);
+        var decoded1 = PageReader.Read(stageSet.Body(stagePages[1]), stageWires);
+        check(!earlySeal && midRowSealed && availMidRow == 5 && sealedMidRow == 1
+            && storedAfterSeal && !tooEarlyIdle && idleSealed && !canStoreAfterComplete
+            && stageSet.RowsAvailable == 6 && stageSet.Describe().TruncatedCells == 2
+            && decoded0.Rows.Length == 5 && decoded1.Rows.Length == 1
+            && decoded0.Rows[0][0].Text == "row-0"
+            && (decoded0.Rows[1][0].Flags & PageReader.Null) != 0 && (decoded0.Rows[1][0].Flags & PageReader.Error) != 0
+            && (decoded0.Rows[2][0].Flags & PageReader.Null) != 0 && (decoded0.Rows[2][0].Flags & PageReader.Error) == 0
+            && decoded0.Rows[3][0].Text == "row-3" && (decoded0.Rows[3][0].Flags & PageReader.Truncated) != 0
+            && (decoded0.Rows[4][2].Flags & PageReader.Truncated) != 0 && decoded0.Rows[4][2].Text == "0x0405"
+            && decoded1.Rows[0][0].Text == "row-5"
+            && len0.TryCell(3, 0, out var c3) && c3.Chars == 103 && c3.Bytes == 203
+            && len0.TryCell(1, 0, out var c1) && !c1.Exact
+            && len0.TryExact(4, 1, out var exactVal) && exactVal == inexact,
+            $"TryStoreRow preserves cell data/flags/sidecars and lets AutoSeal fire during mid-row waits: midRow={midRowSealed} avail={availMidRow} idle={idleSealed} total={stageSet.RowsAvailable}");
     }
 }

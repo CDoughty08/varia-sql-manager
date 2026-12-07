@@ -2046,6 +2046,7 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                                     }
                                     else
                                     {
+                                        PageBuilder? staging = null;
                                         if (currentSet is not null) currentSet.AutoSeal = true;
                                         try
                                         {
@@ -2076,16 +2077,33 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                                                 // A plan is told by its first row, and is that row: a set of more rows under a plan's column name is rows.
                                                 var planRow = plan?.IsPlan == true && currentSet.RowsRead == 1;
                                                 if (!ResultSetTally.Stores(args.DiscardResults, args.MaxRows, storedRows, planRow)) { currentSet.Skip(TruncationReason.RowLimit); continue; }
-                                                var builder = currentSet.BeginRow(synchronized: plan!.HasLong, out var lockBuilder);
-                                                if (builder is null) continue;
-                                                skipped = false;
-                                                int truncatedCells;
-                                                try { truncatedCells = plan.ReadRow(reader, builder, warn, token, lockBuilder ? currentSet.SyncRoot : null); }
-                                                catch { currentSet.AbortRow(); throw; }
                                                 var sealedBefore = currentSet.SealedPages;
-                                                // A row the budget refuses waits, outside every lock, while packing complete results can make
-                                                // room for it, and is committed again; with no room to wait for it is refused as before.
-                                                var committed = currentSet.TryCommitRow(truncatedCells, mayWait: true);
+                                                int truncatedCells;
+                                                bool committed;
+                                                if (!plan!.HasLong)
+                                                {
+                                                    if (!currentSet.CanStoreRow()) continue;
+                                                    skipped = false;
+                                                    // Stage non-LOB rows off-lock so reader.Get* never holds SyncRoot across TDS packet waits
+                                                    // and AutoSeal can seal committed rows at any point, while committing under one lock per row.
+                                                    staging ??= PageBuilder.CreateStaging(currentSet.ResultId, currentSet.Wires);
+                                                    staging.BeginRow();
+                                                    try { truncatedCells = plan.ReadRow(reader, staging, warn, token); }
+                                                    catch { staging.AbortRow(); throw; }
+                                                    try { committed = currentSet.TryStoreRow(staging, truncatedCells, mayWait: true); }
+                                                    finally { staging.AbortRow(); }
+                                                }
+                                                else
+                                                {
+                                                    var builder = currentSet.BeginRow(synchronized: true, out var lockBuilder);
+                                                    if (builder is null) continue;
+                                                    skipped = false;
+                                                    try { truncatedCells = plan.ReadRow(reader, builder, warn, token, lockBuilder ? currentSet.SyncRoot : null); }
+                                                    catch { currentSet.AbortRow(); throw; }
+                                                    // A row the budget refuses waits, outside every lock, while packing complete results can make
+                                                    // room for it, and is committed again; with no room to wait for it is refused as before.
+                                                    committed = currentSet.TryCommitRow(truncatedCells, mayWait: true);
+                                                }
                                                 if (!committed && currentSet.RoomWanted > 0) committed = await WaitAndCommitAsync(store, currentSet, truncatedCells, roomWaited, token);
                                                 // A plan's row is not one of the limit's.
                                                 if (committed && !planRow) storedRows++;

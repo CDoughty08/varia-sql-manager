@@ -80,6 +80,8 @@ internal sealed class ResultSetBuffer
     private long charged, slack, working, pending;
     private long rowsRead, rowsStored, rowsAvailable, bytesStored, truncatedCells;
     private long firstRowAt;
+    private long sealDueAt = long.MaxValue;
+    private int canStoreFast = 1;
     private int truncated;
     private int state;
     private int sealedPages;
@@ -227,6 +229,7 @@ internal sealed class ResultSetBuffer
     /// <c>synchronized: true</c> and its cell writes hold <see cref="SyncRoot"/>. Returns whether a page was sealed.</summary>
     public bool TrySealIfDue(long nowTick)
     {
+        if (nowTick < Volatile.Read(ref sealDueAt)) return false;
         lock (gate)
         {
             if (builder is null || state != 0 || !builder.HasRows) return false;
@@ -304,6 +307,8 @@ internal sealed class ResultSetBuffer
             if (state == 2) return false;
             builder?.AbortRow();
             builder = null;
+            Volatile.Write(ref sealDueAt, long.MaxValue);
+            Volatile.Write(ref canStoreFast, 0);
             pages.Clear();
             // Nothing is left to pack at seal: the queued pages are gone with the rest.
             DropSealQueueLocked();
@@ -362,6 +367,8 @@ internal sealed class ResultSetBuffer
             revision++;
             state = 0;
             builder = new PageBuilder(ResultId, Wires, sealBytes: sealBytes);
+            Volatile.Write(ref sealDueAt, long.MaxValue);
+            Volatile.Write(ref canStoreFast, 1);
             Interlocked.Exchange(ref rowsRead, 0);
             rowsStored = rowsAvailable = bytesStored = truncatedCells = 0;
             Volatile.Write(ref truncated, 0);
@@ -394,6 +401,34 @@ internal sealed class ResultSetBuffer
         }
     }
 
+    /// <summary>Whether this set can still store another row (records <see cref="Skip"/> when stopped or refused).</summary>
+    public bool CanStoreRow()
+    {
+        if (Volatile.Read(ref canStoreFast) == 1 && Budget.Stopped == TruncationReason.None) return true;
+        lock (gate)
+        {
+            if (builder is null || state != 0) return false;
+            if (Budget.Stopped is var stopped and not TruncationReason.None) { Skip(stopped); return false; }
+            if (refused != TruncationReason.None) { Skip(refused); return false; }
+            return true;
+        }
+    }
+
+    /// <summary>Copies a complete row from a writer-private staging builder into this set and commits it under one lock
+    /// acquisition, leaving <see cref="SyncRoot"/> uncontended while the caller reads cells from the network.</summary>
+    public bool TryStoreRow(PageBuilder staged, int truncatedCellsInRow = 0, bool mayWait = false)
+    {
+        lock (gate)
+        {
+            roomWanted = 0;
+            if (builder is null || state != 0) return false;
+            if (Budget.Stopped is var stopped and not TruncationReason.None) { Skip(stopped); return false; }
+            if (refused != TruncationReason.None) { Skip(refused); return false; }
+            builder.CopyOpenRowFrom(staged);
+            return CommitOpenRowLocked(truncatedCellsInRow, mayWait);
+        }
+    }
+
     /// <summary>Commits the open row if the budget has room for it and for the builder's growth; otherwise rolls it back,
     /// so a page never holds a partial row, and stops the query from storing more (a derived set stops only itself).
     /// Returns whether the row was stored.</summary>
@@ -423,29 +458,39 @@ internal sealed class ResultSetBuffer
                 openRowSynchronized = false;
                 return false;
             }
-            var growth = Math.Max(0, builder.WorkingBytes - working);
-            var rowBytes = builder.OpenRowBytes + 4L * Wires.Count + builder.OpenRowLengthBytes;
-            var need = growth + rowBytes;
-            if (state != 0 || (need > slack && !Reserve(need - slack, mayWait)))
-            {
-                if (roomWanted == 0)
-                {
-                    builder.AbortRow();
-                    openRowSynchronized = false;
-                }
-                return false;
-            }
-            slack -= need;
-            working += growth;
-            pending += rowBytes;
-            builder.CommitRow();
-            openRowSynchronized = false;
-            rowsStored++;
-            truncatedCells += truncatedCellsInRow;
-            if (builder.RowCount == 1) firstRowAt = Environment.TickCount64;
-            if (builder.IsFull || (pages.Count == 0 && builder.RowCount >= PageBuilder.FirstPageRows)) SealLocked();
-            return true;
+            return CommitOpenRowLocked(truncatedCellsInRow, mayWait);
         }
+    }
+
+    private bool CommitOpenRowLocked(int truncatedCellsInRow, bool mayWait)
+    {
+        var growth = Math.Max(0, builder!.WorkingBytes - working);
+        var rowBytes = builder.OpenRowBytes + 4L * Wires.Count + builder.OpenRowLengthBytes;
+        var need = growth + rowBytes;
+        if (state != 0 || (need > slack && !Reserve(need - slack, mayWait)))
+        {
+            if (roomWanted == 0)
+            {
+                builder.AbortRow();
+                openRowSynchronized = false;
+            }
+            else openRowSynchronized = builder.HasRows;
+            return false;
+        }
+        slack -= need;
+        working += growth;
+        pending += rowBytes;
+        builder.CommitRow();
+        openRowSynchronized = false;
+        rowsStored++;
+        truncatedCells += truncatedCellsInRow;
+        if (builder.RowCount == 1)
+        {
+            firstRowAt = Environment.TickCount64;
+            Volatile.Write(ref sealDueAt, firstRowAt + (pages.Count == 0 ? FirstPageDelayMs : IdleSealDelayMs));
+        }
+        if (builder.IsFull || (pages.Count == 0 && builder.RowCount >= PageBuilder.FirstPageRows)) SealLocked();
+        return true;
     }
 
     /// <summary>Makes sure the budget has room for rows of up to <paramref name="bytes"/> about to be written, so rows that
@@ -490,6 +535,7 @@ internal sealed class ResultSetBuffer
         var first = builder.FirstRow;
         var rows = builder.RowCount;
         var page = allowOpenRow ? builder.SealCommitted(out var lengths) : builder.Seal(out lengths);
+        Volatile.Write(ref sealDueAt, long.MaxValue);
         var cost = page.Length + ResultStore.PageOverhead + lengths.MemoryBytes;
         // The rows were reserved as they were committed; the page header and alignment add a little.
         var extra = cost - pending;
@@ -514,7 +560,7 @@ internal sealed class ResultSetBuffer
         if (!store.IsSystemMemoryLow()) return;
         // An Automatic query's read stops here too rather than switch to windowed: low memory is no misestimate, and its block
         // cache could not fill either (ResultStore.TryReserveCache). A load into memory switches back, its rows still windowed.
-        if (Derived || (SwitchesOnRefusal && Budget.Loading)) refused = TruncationReason.SystemMemory;
+        if (Derived || (SwitchesOnRefusal && Budget.Loading)) { refused = TruncationReason.SystemMemory; Volatile.Write(ref canStoreFast, 0); }
         else Budget.Stop(TruncationReason.SystemMemory);
     }
 
@@ -537,7 +583,7 @@ internal sealed class ResultSetBuffer
         Skip(reason);
         // The first refusal ends the set, as it ends a query's: a later, smaller row must not be stored past the gap,
         // because stored rows are a prefix of the rows read. A derived set ends only itself.
-        if (Derived || SwitchesOnRefusal) refused = reason;
+        if (Derived || SwitchesOnRefusal) { refused = reason; Volatile.Write(ref canStoreFast, 0); }
         else Budget.Stop(reason, refusedBytes);
         return false;
     }
@@ -553,6 +599,8 @@ internal sealed class ResultSetBuffer
             ReturnLocked(slack + working + pending);
             slack = working = pending = 0;
             builder = null;
+            Volatile.Write(ref sealDueAt, long.MaxValue);
+            Volatile.Write(ref canStoreFast, 0);
             state = 1;
             touchedAt = store.Now;
         }
@@ -573,6 +621,8 @@ internal sealed class ResultSetBuffer
         {
             state = 2;
             builder = null;
+            Volatile.Write(ref sealDueAt, long.MaxValue);
+            Volatile.Write(ref canStoreFast, 0);
             DropSealQueueLocked();
             stop = released;
             ended = closed;
