@@ -548,8 +548,7 @@ export default function BlueprintInstantiateModal({
         </button>
         <button
           type="submit"
-          className="ui-button"
-          data-control-variant="primary"
+          className="ui-button primary"
           disabled={busy}
         >
           <Icon name={busy ? 'loading' : 'insert'} spin={busy} />

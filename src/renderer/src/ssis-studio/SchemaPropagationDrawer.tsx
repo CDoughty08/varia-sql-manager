@@ -114,6 +114,7 @@ export default function SchemaPropagationDrawer({
   )
   useEffect(() => {
     setSelectedIds(buildDefaultSelectedChangeIds(plan))
+    setSeverityFilter('all')
     setConfirmHiddenApply(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [planSignature])

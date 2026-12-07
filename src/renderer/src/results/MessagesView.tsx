@@ -12,7 +12,7 @@ import { peekEditorContextKey } from '../explorer/peek-editor'
 import Icon from '../Icon'
 import { followPointerDrag } from '../kit/pointer-drag'
 import BigQueryJobCard, { jobLinkConnection } from './BigQueryJobCard'
-import { buildMessagesDocument, findErrorSpanAtLine, visibleErrorSpansWithLine, type MessageLineSpan, type MessagesDocument } from './messages-document'
+import { findErrorSpanAtLine, MessagesDocumentBuilder, visibleErrorSpansWithLine, type IndexedMessage, type MessageLineSpan, type MessagesDocumentView } from './messages-document'
 import { registerMessagesEditor } from './messages-editor-registry'
 import { endedStatus, formatCount, plural } from './status'
 
@@ -61,11 +61,12 @@ interface ModelSyncState {
   readonly model: MonacoEditor.ITextModel
   readonly runKey: string
   filter: string
-  entryCount: number
-  tailCount: number
-  text: string
-  firstEntry?: MessageEntry
-  lastEntry?: MessageEntry
+  tailKey: string
+  targetLabels: ReadonlyMap<string, string> | undefined
+  sourceLength: number
+  firstSource?: MessageEntry
+  lastSource?: MessageEntry
+  builder: MessagesDocumentBuilder
 }
 
 interface ActiveWidget {
@@ -73,6 +74,9 @@ interface ActiveWidget {
   span: MessageLineSpan
   readonly domNode: HTMLDivElement
   readonly widget: MonacoEditor.IContentWidget
+  measuredWidth?: number
+  wrapped: boolean
+  needsLayout: boolean
 }
 
 interface PortalWidget {
@@ -100,8 +104,15 @@ function editorWrapMetrics(instance: MonacoEditor.IStandaloneCodeEditor | undefi
   return { charWidth: 8, viewportColumn: 0 }
 }
 
-function buildDecorations(
-  doc: MessagesDocument,
+function sameTargetLabels(a: ReadonlyMap<string, string> | undefined, b: ReadonlyMap<string, string> | undefined): boolean {
+  if (a === b) return true
+  if (!a || !b || a.size !== b.size) return false
+  for (const [key, value] of a) if (b.get(key) !== value) return false
+  return true
+}
+
+function buildDecorationsForSpans(
+  spans: readonly MessageLineSpan[],
   model: MonacoEditor.ITextModel,
   errorColor: string | undefined,
   charWidth: number,
@@ -109,7 +120,7 @@ function buildDecorations(
 ): MonacoEditor.IModelDeltaDecoration[] {
   const decorations: MonacoEditor.IModelDeltaDecoration[] = []
   const maxLines = model.getLineCount()
-  for (const span of doc.spans) {
+  for (const span of spans) {
     if (span.startLine > maxLines) break
     const endLine = Math.min(span.endLine, maxLines)
     const endColumn = model.getLineMaxColumn(endLine)
@@ -231,19 +242,21 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
   const targetLabels = useMemo(() => new Map(targets.map(target => [target.targetKey, target.label])), [targets])
   const errorCounts = useMemo(() => {
     const counts = new Map<string, number>()
+    if (!multi) return counts
     for (const entry of tab.messages) {
       if (entry.kind !== 'error') continue
       const key = entry.targetKey ?? coordinatorFilter
       counts.set(key, (counts.get(key) ?? 0) + 1)
     }
     return counts
-  }, [tab.messages])
+  }, [multi, tab.messages])
   const filtered = useMemo(() => {
+    if (hasMonaco) return [] as IndexedMessage[]
     const indexed = tab.messages.map((entry, originalIndex) => ({ entry, originalIndex }))
     if (!multi || validFilter === 'all') return indexed
     if (validFilter === coordinatorFilter) return indexed.filter(item => item.entry.targetKey === undefined)
     return indexed.filter(item => item.entry.targetKey === validFilter)
-  }, [tab.messages, multi, validFilter])
+  }, [hasMonaco, tab.messages, multi, validFilter])
 
   const multiJobs = useMemo(() => {
     if (!multi || tab.status === 'running') return []
@@ -320,10 +333,6 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
 
   const tail = useMemo(() => messageTail(tab), [tab.status, tab.messages.length, tab.notices, tab.summary?.completedAt, tab.multiSummary?.completedAt, tab.parseSummary?.completedAt])
   const showTargetLabels = multi && validFilter === 'all'
-  const messageDoc = useMemo(
-    () => hasMonaco ? buildMessagesDocument(filtered, tail, showTargetLabels ? targetLabels : undefined) : undefined,
-    [hasMonaco, filtered, tail, showTargetLabels, targetLabels]
-  )
 
   // Track ownerDocument so popout/dock-back recreates the Monaco instance in the new window's document.
   const logElementRef = useRef<HTMLDivElement | null>(null)
@@ -340,6 +349,8 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
   const modelStateRef = useRef<ModelSyncState | undefined>(undefined)
   const decorationsRef = useRef<MonacoEditor.IEditorDecorationsCollection | undefined>(undefined)
   const decorationIdsRef = useRef<string[]>([])
+  const appliedDecorationsRef = useRef<MonacoEditor.IModelDeltaDecoration[]>([])
+  const errorColorRef = useRef<string | undefined>(undefined)
   const lastWrapMetricsRef = useRef<{ readonly charWidth: number; readonly viewportColumn: number }>({ charWidth: 8, viewportColumn: 0 })
   const widgetsRef = useRef<Map<number, ActiveWidget>>(new Map())
   const [portalWidgets, setPortalWidgets] = useState<readonly PortalWidget[]>([])
@@ -350,16 +361,23 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
   const lastFilter = useRef(validFilter)
 
   // Latest state refs read by Monaco event callbacks without tearing down the editor instance.
-  const latestRef = useRef({
-    tabId, queryId: tab.queryId, firstError: !!firstError, visible, doc: messageDoc,
+  const latestRef = useRef<{
+    tabId: string; queryId: string; firstError: boolean; visible: boolean; doc: MessagesDocumentView | undefined
+    commands: Workbench['commands']; queries: Workbench['queries']; gestures: Workbench['gestures']
+  }>({
+    tabId, queryId: tab.queryId, firstError: !!firstError, visible, doc: undefined,
     commands, queries, gestures
   })
-  latestRef.current = {
-    tabId, queryId: tab.queryId, firstError: !!firstError, visible, doc: messageDoc,
-    commands, queries, gestures
-  }
+  latestRef.current.tabId = tabId
+  latestRef.current.queryId = tab.queryId
+  latestRef.current.firstError = !!firstError
+  latestRef.current.visible = visible
+  latestRef.current.commands = commands
+  latestRef.current.queries = queries
+  latestRef.current.gestures = gestures
 
   const clearDecorations = useCallback(() => {
+    appliedDecorationsRef.current = []
     if (decorationsRef.current) {
       decorationsRef.current.clear()
       decorationsRef.current = undefined
@@ -383,7 +401,7 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
     setPortalWidgets(current => current.length === 0 ? current : [])
   }, [])
 
-  const syncVisibleWidgets = useCallback(() => {
+  const syncVisibleWidgets = useCallback((relayoutExisting = false) => {
     const instance = editorRef.current?.instance
     const state = modelStateRef.current
     const doc = latestRef.current.doc
@@ -414,8 +432,14 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
       if (existing) {
         const lineChanged = existing.span.startLine !== span.startLine || existing.span.line !== span.line || existing.span.dialect !== span.dialect
         existing.span = span
-        instance.layoutContentWidget?.(existing.widget)
-        if (lineChanged) changed = true
+        if (lineChanged) {
+          existing.measuredWidth = undefined
+          existing.needsLayout = true
+          instance.layoutContentWidget?.(existing.widget)
+          changed = true
+        } else if (relayoutExisting) {
+          instance.layoutContentWidget?.(existing.widget)
+        }
         continue
       }
       const domNode = hostDoc.createElement('div')
@@ -424,6 +448,9 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
         key: span.originalIndex,
         span,
         domNode,
+        measuredWidth: undefined,
+        wrapped: false,
+        needsLayout: true,
         widget: {
           getId: () => `varia.messages.goToLine.${span.originalIndex}`,
           getDomNode: () => domNode,
@@ -436,7 +463,8 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
             const layout = instance.getLayoutInfo?.()
             const pos = instance.getScrolledVisiblePosition?.({ lineNumber, column })
             const fallbackWidth = estimatedLinkWidthPx(active.span.line ?? 0)
-            const widgetWidth = domNode.offsetWidth > 0 ? domNode.offsetWidth + 10 : fallbackWidth
+            // Use the cached width measured once after portal mount (never read offsetWidth during scroll ticks).
+            const widgetWidth = active.measuredWidth !== undefined ? active.measuredWidth + 10 : fallbackWidth
             const usableRight = layout ? layout.contentLeft + layout.contentWidth - layout.verticalScrollbarWidth : undefined
             const overflowsRight = !!pos && usableRight !== undefined && pos.left + widgetWidth > usableRight
             // Only move BELOW when Monaco actually wrapped the spacer onto a blank visual line inside `lineNumber`,
@@ -452,14 +480,18 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
                 hasWrappedLineBelow = scrollHeight === undefined || posBottom + 1 < scrollHeight - bottomPadding
               }
             }
-            if (overflowsRight && hasWrappedLineBelow) {
-              domNode.dataset.wrapped = 'true'
+            const shouldWrap = overflowsRight && hasWrappedLineBelow
+            if (shouldWrap !== active.wrapped) {
+              active.wrapped = shouldWrap
+              if (shouldWrap) domNode.dataset.wrapped = 'true'
+              else delete domNode.dataset.wrapped
+            }
+            if (shouldWrap) {
               return {
                 position: { lineNumber, column },
                 preference: [belowContentWidgetPreference]
               }
             }
-            delete domNode.dataset.wrapped
             return {
               position: { lineNumber, column },
               preference: [exactContentWidgetPreference]
@@ -492,7 +524,9 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
     }
     const { charWidth, viewportColumn } = editorWrapMetrics(instance)
     lastWrapMetricsRef.current = { charWidth, viewportColumn }
-    const decorations = buildDecorations(doc, state.model, resolveErrorColor(ownerDoc), charWidth, viewportColumn)
+    errorColorRef.current = resolveErrorColor(ownerDoc)
+    const decorations = buildDecorationsForSpans(doc.spans, state.model, errorColorRef.current, charWidth, viewportColumn)
+    appliedDecorationsRef.current = decorations
     if (typeof instance.createDecorationsCollection === 'function') {
       if (!decorationsRef.current) decorationsRef.current = instance.createDecorationsCollection(decorations)
       else decorationsRef.current.set(decorations)
@@ -500,6 +534,34 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
       decorationIdsRef.current = instance.deltaDecorations(decorationIdsRef.current, decorations)
     }
   }, [ownerDoc, clearDecorations])
+
+  const appendDecorations = useCallback((addedSpans: readonly MessageLineSpan[]) => {
+    if (addedSpans.length === 0) return
+    const instance = editorRef.current?.instance
+    const state = modelStateRef.current
+    if (!instance || !state || state.model.isDisposed() || !ownerDoc) return
+    const { charWidth, viewportColumn } = editorWrapMetrics(instance)
+    if (Math.abs(charWidth - lastWrapMetricsRef.current.charWidth) > 0.25 || viewportColumn !== lastWrapMetricsRef.current.viewportColumn) {
+      applyDecorations()
+      return
+    }
+    const delta = buildDecorationsForSpans(addedSpans, state.model, errorColorRef.current, charWidth, viewportColumn)
+    if (delta.length === 0) return
+    if (typeof instance.createDecorationsCollection === 'function') {
+      if (!decorationsRef.current) {
+        appliedDecorationsRef.current = delta
+        decorationsRef.current = instance.createDecorationsCollection(delta)
+      } else if (typeof decorationsRef.current.append === 'function') {
+        decorationsRef.current.append(delta)
+      } else {
+        appliedDecorationsRef.current.push(...delta)
+        decorationsRef.current.set(appliedDecorationsRef.current)
+      }
+    } else if (typeof instance.deltaDecorations === 'function') {
+      const addedIds = instance.deltaDecorations([], delta)
+      decorationIdsRef.current.push(...addedIds)
+    }
+  }, [ownerDoc, applyDecorations])
 
   // Single read-only Monaco instance while Messages is visible; disposed on hide (including Close Results), unmount, or window change.
   useEffect(() => {
@@ -555,7 +617,11 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
     const unsubOptions = workbench.editorOptions?.subscribe?.(() => {
       applyLocalOptions()
       applyDecorations()
-      syncVisibleWidgets()
+      for (const active of widgetsRef.current.values()) {
+        const width = active.domNode.offsetWidth
+        active.measuredWidth = width > 0 ? width : undefined
+      }
+      syncVisibleWidgets(true)
     })
     const unsubTheme = workbench.theme?.subscribe?.(() => applyDecorations())
 
@@ -583,14 +649,14 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
       const layout = instance.getLayoutInfo?.()
       const height = layout?.height ?? 0
       atBottom.current = event.scrollTop + height >= event.scrollHeight - 6
-      syncVisibleWidgets()
+      syncVisibleWidgets(!!event.scrollLeftChanged)
     })
     const onLayout = instance.onDidLayoutChange?.(() => {
       const next = editorWrapMetrics(instance)
       if (Math.abs(next.charWidth - lastWrapMetricsRef.current.charWidth) > 0.25 || next.viewportColumn !== lastWrapMetricsRef.current.viewportColumn) {
         applyDecorations()
       }
-      syncVisibleWidgets()
+      syncVisibleWidgets(true)
       syncDockAria()
     })
     const onMouseDown = instance.onMouseDown?.(event => {
@@ -636,17 +702,29 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
   }, [firstError])
 
   // Re-layout content widgets once React portals mount the button DOM inside each widget container.
+  // Batch all offsetWidth reads before any layoutContentWidget writes to prevent interleaved layout thrash.
   useLayoutEffect(() => {
     const instance = editorRef.current?.instance
     if (!instance || typeof instance.layoutContentWidget !== 'function') return
-    for (const active of widgetsRef.current.values()) instance.layoutContentWidget(active.widget)
+    const toLayout: ActiveWidget[] = []
+    for (const active of widgetsRef.current.values()) {
+      if (active.measuredWidth === undefined) {
+        const width = active.domNode.offsetWidth
+        if (width > 0) active.measuredWidth = width
+      }
+      if (active.needsLayout) toLayout.push(active)
+    }
+    for (const active of toLayout) {
+      active.needsLayout = false
+      instance.layoutContentWidget(active.widget)
+    }
   }, [portalWidgets])
 
   // Re-layout Monaco when BigQuery job dock mounts, unmounts, collapses, resizes, or changes card count.
   useLayoutEffect(() => {
     if (!hasMonaco || !visible) return
     editorRef.current?.instance.layout()
-    syncVisibleWidgets()
+    syncVisibleWidgets(true)
     syncDockAria()
   }, [hasMonaco, visible, hasJobs, multiJobs.length, showDockBar, dockCollapsed, dockHeight, syncVisibleWidgets, syncDockAria])
 
@@ -661,6 +739,7 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
       created.setVisible(false)
       clearWidgets(instance)
       clearDecorations()
+      latestRef.current.doc = undefined
       const prev = modelStateRef.current
       if (prev) {
         modelStateRef.current = undefined
@@ -671,8 +750,10 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
     }
 
     created.setVisible(true)
-    const doc = messageDoc
-    if (!doc) return
+    const labelsMap = showTargetLabels ? targetLabels : undefined
+    const tailKey = tail.length === 0 ? '' : tail.join('\u0000')
+    const matchesFilter = (entry: MessageEntry): boolean => !multi || validFilter === 'all'
+      || (validFilter === coordinatorFilter ? entry.targetKey === undefined : entry.targetKey === validFilter)
 
     if (lastRun.current !== runKey) {
       lastRun.current = runKey
@@ -686,6 +767,7 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
 
     let state = modelStateRef.current
     const needsNewModel = !state || state.model.isDisposed() || state.runKey !== runKey
+    let fullSync = needsNewModel
     if (needsNewModel) {
       if (tab.status !== 'running') atBottom.current = false
       clearWidgets(instance)
@@ -695,50 +777,101 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
         instance.setModel(null)
         if (!state.model.isDisposed()) state.model.dispose()
       }
-      const model = workbench.monaco.editor.createModel(doc.text, 'plaintext')
+      const builder = new MessagesDocumentBuilder()
+      const items: IndexedMessage[] = []
+      for (let i = 0; i < tab.messages.length; i++) {
+        const entry = tab.messages[i]
+        if (matchesFilter(entry)) items.push({ entry, originalIndex: i })
+      }
+      builder.append(items, labelsMap)
+      builder.appendTail(tail)
+      const model = workbench.monaco.editor.createModel(builder.getText(), 'plaintext')
       instance.setModel(model)
       state = {
         model,
         runKey,
         filter: validFilter,
-        entryCount: filtered.length,
-        tailCount: tail.length,
-        text: doc.text,
-        firstEntry: filtered[0]?.entry,
-        lastEntry: filtered.at(-1)?.entry
+        tailKey,
+        targetLabels: labelsMap,
+        sourceLength: tab.messages.length,
+        firstSource: tab.messages[0],
+        lastSource: tab.messages.at(-1),
+        builder
       }
       modelStateRef.current = state
-    } else if (state && state.text !== doc.text) {
-      const canAppend = state.filter === validFilter
-        && state.tailCount === 0
-        && state.entryCount > 0
-        && filtered.length >= state.entryCount
-        && filtered[0]?.entry === state.firstEntry
-        && filtered[state.entryCount - 1]?.entry === state.lastEntry
-        && doc.text.length > state.text.length
-        && doc.text.charCodeAt(state.text.length) === 10
-        && doc.text.startsWith(state.text)
-        && typeof state.model.applyEdits === 'function'
-      if (canAppend) {
-        const lastLine = state.model.getLineCount()
-        const lastCol = state.model.getLineMaxColumn(lastLine)
-        state.model.applyEdits([{
-          range: { startLineNumber: lastLine, startColumn: lastCol, endLineNumber: lastLine, endColumn: lastCol },
-          text: doc.text.slice(state.text.length)
-        }])
-      } else {
-        state.model.setValue(doc.text)
+      latestRef.current.doc = builder
+      applyDecorations()
+      instance.layout()
+    } else if (state) {
+      const labelsMatch = sameTargetLabels(state.targetLabels, labelsMap)
+      const sameSourcePrefix = state.sourceLength === 0
+        || (tab.messages.length >= state.sourceLength
+          && tab.messages[0] === state.firstSource
+          && tab.messages[state.sourceLength - 1] === state.lastSource)
+      const unchanged = state.filter === validFilter
+        && state.tailKey === tailKey
+        && labelsMatch
+        && tab.messages.length === state.sourceLength
+        && sameSourcePrefix
+      if (!unchanged) {
+        const canAppend = state.filter === validFilter
+          && state.tailKey === ''
+          && labelsMatch
+          && state.sourceLength > 0
+          && tab.messages.length >= state.sourceLength
+          && sameSourcePrefix
+          && typeof state.model.applyEdits === 'function'
+        if (canAppend) {
+          const added: IndexedMessage[] = []
+          for (let i = state.sourceLength; i < tab.messages.length; i++) {
+            const entry = tab.messages[i]
+            if (matchesFilter(entry)) added.push({ entry, originalIndex: i })
+          }
+          const delta = state.builder.append(added, labelsMap)
+          const tailText = tail.length > 0 ? state.builder.appendTail(tail) : ''
+          const appendText = delta.text + tailText
+          if (appendText.length > 0) {
+            const lastLine = state.model.getLineCount()
+            const lastCol = state.model.getLineMaxColumn(lastLine)
+            state.model.applyEdits([{
+              range: { startLineNumber: lastLine, startColumn: lastCol, endLineNumber: lastLine, endColumn: lastCol },
+              text: appendText
+            }])
+          }
+          state.sourceLength = tab.messages.length
+          state.lastSource = tab.messages.at(-1)
+          state.tailKey = tailKey
+          state.targetLabels = labelsMap
+          latestRef.current.doc = state.builder
+          appendDecorations(delta.spans)
+        } else {
+          const builder = new MessagesDocumentBuilder()
+          const items: IndexedMessage[] = []
+          for (let i = 0; i < tab.messages.length; i++) {
+            const entry = tab.messages[i]
+            if (matchesFilter(entry)) items.push({ entry, originalIndex: i })
+          }
+          builder.append(items, labelsMap)
+          builder.appendTail(tail)
+          const nextText = builder.getText()
+          if (state.model.getValue() !== nextText) state.model.setValue(nextText)
+          state.filter = validFilter
+          state.tailKey = tailKey
+          state.targetLabels = labelsMap
+          state.sourceLength = tab.messages.length
+          state.firstSource = tab.messages[0]
+          state.lastSource = tab.messages.at(-1)
+          state.builder = builder
+          latestRef.current.doc = builder
+          fullSync = true
+          applyDecorations()
+          instance.layout()
+        }
       }
-      state.filter = validFilter
-      state.entryCount = filtered.length
-      state.tailCount = tail.length
-      state.text = doc.text
-      state.firstEntry = filtered[0]?.entry
-      state.lastEntry = filtered.at(-1)?.entry
     }
 
-    applyDecorations()
-    instance.layout()
+    const doc = latestRef.current.doc
+    if (!doc) return
     if (firstError && doc.firstErrorLine !== undefined) {
       if (shownError.current !== doc.firstErrorLine) {
         shownError.current = doc.firstErrorLine
@@ -749,8 +882,8 @@ export default function MessagesView({ id, tabId, tab, firstError, visible = tru
       const layoutHeight = instance.getLayoutInfo?.()?.height ?? 0
       if (scrollHeight !== undefined && scrollHeight > layoutHeight) instance.setScrollTop?.(scrollHeight - layoutHeight)
     }
-    syncVisibleWidgets()
-  }, [hasMonaco, editorVersion, visible, messageDoc, filtered, tail.length, runKey, validFilter, firstError, tab.status, workbench.monaco, ownerDoc, applyDecorations, clearDecorations, clearWidgets, syncVisibleWidgets])
+    syncVisibleWidgets(fullSync)
+  }, [hasMonaco, editorVersion, visible, tab.messages, tail, multi, showTargetLabels, targetLabels, runKey, validFilter, firstError, tab.status, workbench.monaco, ownerDoc, applyDecorations, appendDecorations, clearDecorations, clearWidgets, syncVisibleWidgets])
 
   // Fallback DOM scrolling when Monaco is unavailable (SSR / minimal test doubles).
   useLayoutEffect(() => {

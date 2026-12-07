@@ -187,7 +187,7 @@ export interface GridViewOptions {
   readonly rowSize?: boolean
   /** Per-cell storage caps active for this result's query run (used in truncation tooltips). */
   readonly cellCaps?: CellCapLimits
-  onSelection(selection: GridSelection): void
+  onSelection(selection: GridSelection | undefined): void
   /** The first cell became current as rows arrived: not a selection change to announce, but what follows the selection (the
    *  column profile) should show it. */
   onFirstCell?(): void
@@ -384,6 +384,7 @@ export class GridView {
   private stopOuterScroll: (() => void) | undefined
   private lastTopRow = 0
   private cancelFrame: (() => void) | undefined
+  private cancelRevealFrame: (() => void) | undefined
   private failures = 0
   private stopped = false
   private disposed = false
@@ -844,8 +845,8 @@ export class GridView {
     const selection = this.sourceSelection()
     if (selection) {
       state.selection = remapSelection(selection, mapRow, handle.getSnapshot().rowsAvailable, this.columns)
-      // The owner hears of a moved selection as of any other (a details pane, Kill, the active row's key).
-      if (state.selection && !sameSelection(selection, state.selection)) this.o.onSelection(state.selection)
+      // The owner hears of a moved or cleared selection as of any other (CellPreviewPanel, details pane, Kill, the active row's key).
+      if (!state.selection || !sameSelection(selection, state.selection)) this.o.onSelection(state.selection)
     }
     if (!this.rotated) this.pendingTop = o.top ?? remapTop(this.pendingTop ?? this.offsets.virtualTop, mapRow)
     // Transposed, the rows run across: a new order or other rows start at the first of them again, and the widths given to
@@ -901,6 +902,8 @@ export class GridView {
     this.resizing = undefined
     this.cancelFrame?.()
     this.cancelFrame = undefined
+    this.cancelRevealFrame?.()
+    this.cancelRevealFrame = undefined
     this.data.dispose()
     this.sizes?.dispose()
     if (this.ariaTimer !== undefined) clearTimeout(this.ariaTimer)
@@ -1030,7 +1033,8 @@ export class GridView {
 
   /** A grid sized to its rows has nothing to scroll: its match may be below the stack's fold, so the painted cell is
    *  brought into view in its scrolling ancestors and its own scroller, as little as it takes. A grid the stack has just
-   *  built has no size for its first frames and paints nothing: the reveal waits a few frames for its cell. */
+   *  built has no size for its first frames and paints nothing: the reveal waits a few frames for its cell. Deferred to the
+   *  next frame so it reads clean post-paint layout instead of forcing a synchronous reflow right after render()'s writes. */
   private revealOuter(): void {
     const target = this.outerReveal
     if (!target) return
@@ -1039,11 +1043,36 @@ export class GridView {
       const cell = slot.cells.find(cell => cell.shown && cell.column === target.column)
       if (!cell) break
       this.outerReveal = undefined
-      cell.el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      const { el } = cell, { row, column } = target
+      this.cancelRevealFrame?.()
+      this.cancelRevealFrame = nextFrame(() => {
+        this.cancelRevealFrame = undefined
+        if (this.disposed || !el.isConnected) return
+        const info = this.slots.get(el)
+        if (!info?.row?.shown || info.row.row !== row || !info.cell?.shown || info.cell.column !== column) return
+        if (this.needsOuterReveal(el)) el.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      })
       return
     }
     if (--target.frames <= 0) this.outerReveal = undefined
     else this.schedule()
+  }
+
+  /** Whether `el` falls outside the visible client box of `this.scroller` or any scrollable ancestor. */
+  private needsOuterReveal(el: HTMLElement): boolean {
+    const doc = this.root.ownerDocument
+    let cellRect: DOMRect | undefined
+    for (let anc: HTMLElement | null = this.scroller; anc && anc !== doc.documentElement; anc = anc.parentElement) {
+      const overflowY = anc.scrollHeight > anc.clientHeight + 1
+      const overflowX = anc.scrollWidth > anc.clientWidth + 1
+      if (!overflowY && !overflowX) continue
+      const rect = anc.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) continue
+      cellRect ??= el.getBoundingClientRect()
+      if (overflowY && (cellRect.top < rect.top + anc.clientTop - 0.5 || cellRect.bottom > rect.top + anc.clientTop + anc.clientHeight + 0.5)) return true
+      if (overflowX && (cellRect.left < rect.left + anc.clientLeft - 0.5 || cellRect.right > rect.left + anc.clientLeft + anc.clientWidth + 0.5)) return true
+    }
+    return false
   }
 
   private schedule(): void {
@@ -1202,11 +1231,12 @@ export class GridView {
   /** Native scrolling (including a cell's scrollIntoView) can precede its scroll event and our next frame. A press must
    *  use the offsets and size now on screen, or it can select a neighbouring link and open the wrong value. */
   private syncPointerFrame(): void {
-    const width = this.scroller.clientWidth, height = this.scroller.clientHeight
+    const width = this.scroller.clientWidth, outerWidth = this.scroller.offsetWidth, height = this.scroller.clientHeight
     const top = this.scroller.scrollTop, left = this.scroller.scrollLeft
     const scrolled = top !== this.lastTop || left !== this.lastLeft
-    if (!scrolled && width === this.viewportWidth && height === this.viewportHeight) return
+    if (!scrolled && width === this.viewportWidth && outerWidth === this.outerWidth && height === this.viewportHeight) return
     this.viewportWidth = width
+    this.outerWidth = outerWidth
     this.viewportHeight = height
     // Even a native scroll back to 0 is real here: its queued scroll event has not marked it yet. Offsets at 0 after the
     // panes changed are the move's reset instead, which the frame restores (offsetsDropped).
@@ -1475,8 +1505,28 @@ export class GridView {
     })
   }
 
-  /** At most once a frame while dragging: extends the selection, and scrolls when the pointer is past the cells. */
-  private dragStep(): void {
+  /** Computes drag auto-scroll deltas purely from geometry already read in render()'s read phase (zero DOM reads). */
+  private dragScrollDelta(rowHeader: number, width: number, height: number, outerBox: { readonly top: number; readonly bottom: number; readonly height: number } | undefined, scrollerRect: { readonly top: number; readonly bottom: number; readonly height: number } | undefined): { readonly dy: number; readonly dx: number; readonly outerDy: number } {
+    const drag = this.drag
+    if (!drag?.dragging) return { dy: 0, dx: 0, outerDy: 0 }
+    let dy = 0, dx = 0, outerDy = 0
+    if (this.o.outerScroll && this.outerScroller && !this.rotated) {
+      if (outerBox && outerBox.height > 0 && scrollerRect) {
+        const screenY = scrollerRect.top + drag.y
+        const above = Math.max(g.headerHeight - drag.y, outerBox.top - screenY), below = screenY - outerBox.bottom
+        if (above > 0 || below > 0) outerDy = Math.min(40, 1 + Math.floor(Math.max(above, below) / 16)) * (above > 0 ? -1 : 1) * g.rowHeight
+      }
+    } else {
+      const above = g.headerHeight - drag.y, below = drag.y - height
+      if (above > 0 || below > 0) dy = Math.min(40, 1 + Math.floor(Math.max(above, below) / 16)) * (above > 0 ? -1 : 1) * g.rowHeight
+    }
+    const before = rowHeader - drag.x, after = drag.x - width
+    if (before > 0 || after > 0) dx = Math.min(240, 16 + 2 * Math.max(before, after)) * (before > 0 ? -1 : 1)
+    return { dy, dx, outerDy }
+  }
+
+  /** At most once a frame while dragging: extends the selection over the current frame's updated offsets (zero DOM reads). */
+  private dragSelect(): void {
     const drag = this.drag
     if (!drag?.dragging) return
     const hit = this.hitAt(drag.x, drag.y, true)
@@ -1485,33 +1535,6 @@ export class GridView {
       const next = dragSelection(selection, hit)
       if (next !== selection) this.select(next)
     }
-    const before = this.rowHeader - drag.x, after = drag.x - this.viewportWidth
-    let scrolled = false
-    if (this.o.outerScroll && this.outerScroller && !this.rotated) {
-      const outer = this.outerClientBox()
-      if (outer && outer.height > 0) {
-        const screenY = this.scroller.getBoundingClientRect().top + drag.y
-        const above = Math.max(g.headerHeight - drag.y, outer.top - screenY), below = screenY - outer.bottom
-        if (above > 0 || below > 0) {
-          const rows = Math.min(40, 1 + Math.floor(Math.max(above, below) / 16)) * (above > 0 ? -1 : 1)
-          this.outerScroller.scrollTop = Math.max(0, this.outerScroller.scrollTop + rows * g.rowHeight)
-          scrolled = true
-        }
-      }
-    } else {
-      const above = g.headerHeight - drag.y, below = drag.y - this.viewportHeight
-      if (above > 0 || below > 0) {
-        const rows = Math.min(40, 1 + Math.floor(Math.max(above, below) / 16)) * (above > 0 ? -1 : 1)
-        this.pendingTop = Math.max(0, (this.pendingTop ?? this.offsets.virtualTop) + rows * g.rowHeight)
-        scrolled = true
-      }
-    }
-    if (before > 0 || after > 0) {
-      const px = Math.min(240, 16 + 2 * Math.max(before, after)) * (before > 0 ? -1 : 1)
-      this.pendingLeft = Math.max(0, (this.pendingLeft ?? this.offsets.scrollLeft) + px)
-      scrolled = true
-    }
-    if (scrolled) this.schedule()
   }
 
   /** Tooltips only on the hovered header, or a hovered truncated, failed or link cell (B8); transposed, on the hovered name
@@ -1819,6 +1842,7 @@ export class GridView {
     // ResizeObserver does not report it: a stale height hid the last row under the bar and undid scrolling to it. Read
     // in the frame's read phase, with the offsets below.
     this.viewportWidth = this.scroller.clientWidth
+    this.outerWidth = this.scroller.offsetWidth
     this.viewportHeight = this.scroller.clientHeight
     const width = this.viewportWidth, height = this.viewportHeight
     // A hidden pane (Ctrl+R) or a background tab has no size: nothing to paint until it is shown, and no tile to wait for.
@@ -1828,7 +1852,7 @@ export class GridView {
     }
     // The overview strip sits between the header and the horizontal scroll bar, left of the vertical one (read here, with
     // the other offsets; written after the paint).
-    const bars = this.overview ? { right: Math.max(0, this.scroller.offsetWidth - width), bottom: Math.max(0, this.scroller.offsetHeight - height) } : undefined
+    const bars = this.overview ? { right: Math.max(0, this.outerWidth - width), bottom: Math.max(0, this.scroller.offsetHeight - height) } : undefined
     const state = this.o.state, snapshot = this.handle.getSnapshot()
     // A result loading into memory keeps drawing the rows it showed (loading past those read): reads stop at those available.
     const rows = drawnRowCount(snapshot), available = snapshot.rowsAvailable
@@ -1838,11 +1862,20 @@ export class GridView {
     // Reads first: the scroller's offsets and (when outer-scrolled) the outer & scroller rects before any DOM writes.
     const scrollTop = this.scroller.scrollTop, scrollLeft = this.scroller.scrollLeft
     let outerBox: { readonly top: number; readonly bottom: number; readonly height: number } | undefined
-    let scrollerRect: DOMRect | undefined
+    let scrollerRect: { readonly top: number; readonly bottom: number; readonly height: number } | undefined
+    let outerScrollTop = 0
+    let outerMaxScroll = 0
     if (this.o.outerScroll && !this.rotated) {
       if (!this.outerScroller || !this.outerScroller.isConnected) this.bindOuterScroller()
       outerBox = this.outerClientBox()
-      if (outerBox && outerBox.height > 0) scrollerRect = this.scroller.getBoundingClientRect()
+      if (outerBox && outerBox.height > 0) {
+        const rect = this.scroller.getBoundingClientRect()
+        scrollerRect = { top: rect.top, bottom: rect.bottom, height: rect.height }
+        if (this.drag?.dragging && this.outerScroller) {
+          outerScrollTop = this.outerScroller.scrollTop
+          outerMaxScroll = Math.max(0, this.outerScroller.scrollHeight - outerBox.height)
+        }
+      }
     }
     const previous = this.model
     // A scroller that lost its offsets shows the saved ones again, as a grid built afresh does.
@@ -1851,6 +1884,14 @@ export class GridView {
     const userScrolledUp = wasScrolled && !!previous && scrollTop < this.lastTop - 0.5
     this.scrolled = false
     this.moved = false
+    this.measureColumns(rows)
+    // Resize step updates column widths/nameWidth purely in JS memory before rowHeader & drag deltas are computed.
+    this.resizeStep()
+    // A name column sized in a wider pane still leaves a drawn column in view in this one; the saved width is kept.
+    const rowHeader = this.rotated ? Math.min(this.nameWidth, Math.max(g.nameColumnMinWidth, width - g.columnMinWidth)) : this.diff ? rowHeaderWidth(Math.max(rows, this.o.diffSides?.rows ?? 0), this.charWidth) + 2 * Math.ceil(this.charWidth) + g.diffGutterChrome
+      : rowHeaderWidth(rows, this.charWidth)
+    // Apply drag auto-scroll before scroll mapping so drag scrolling takes effect on THIS frame (zero 1-frame lag, zero mid-frame reflow).
+    const dragScroll = this.dragScrollDelta(rowHeader, width, height, outerBox, scrollerRect)
     const model = scrollModel(drawnRows, height, this.cap)
     let virtualTop: number
     if (this.pendingTop !== undefined) virtualTop = this.pendingTop
@@ -1858,17 +1899,13 @@ export class GridView {
     else if (this.o.followTail && this.atEnd && !userScrolledUp && (!previous || rows !== previous.rows)) virtualTop = Number.MAX_SAFE_INTEGER
     else if (restore) virtualTop = this.offsets.virtualTop
     else virtualTop = onNativeScroll(previous, scrollTop, this.offsets.virtualTop, this.written)
+    if (dragScroll.dy !== 0) virtualTop = Math.max(0, virtualTop + dragScroll.dy)
     const mapped = remap(model, virtualTop)
     virtualTop = mapped.virtualTop
     const scrollMoved = wasScrolled || virtualTop !== this.offsets.virtualTop
     this.pendingTop = undefined
-    this.measureColumns(rows)
 
     // Then writes: sizes, scroll offsets, the row container.
-    this.resizeStep()
-    // A name column sized in a wider pane still leaves a drawn column in view in this one; the saved width is kept.
-    const rowHeader = this.rotated ? Math.min(this.nameWidth, Math.max(g.nameColumnMinWidth, width - g.columnMinWidth)) : this.diff ? rowHeaderWidth(Math.max(rows, this.o.diffSides?.rows ?? 0), this.charWidth) + 2 * Math.ceil(this.charWidth) + g.diffGutterChrome
-      : rowHeaderWidth(rows, this.charWidth)
     let columnsMoved = false
     if (rowHeader !== this.rowHeader) {
       this.rowHeader = rowHeader
@@ -1900,9 +1937,20 @@ export class GridView {
     }
     this.written = model.mode === 'virtual' ? top : undefined
     const maxLeft = Math.max(0, total - width)
-    const left = Math.min(maxLeft, Math.max(0, this.pendingLeft ?? (restore ? this.offsets.scrollLeft : scrollLeft)))
+    const rawLeft = this.pendingLeft ?? (restore ? this.offsets.scrollLeft : scrollLeft)
+    const left = Math.min(maxLeft, Math.max(0, rawLeft + dragScroll.dx))
     this.pendingLeft = undefined
     if (Math.abs(left - scrollLeft) >= 1) this.scroller.scrollLeft = left
+    if (dragScroll.outerDy !== 0 && this.outerScroller) {
+      const nextOuterTop = Math.min(outerMaxScroll, Math.max(0, outerScrollTop + dragScroll.outerDy))
+      if (nextOuterTop !== outerScrollTop) {
+        this.outerScroller.scrollTop = nextOuterTop
+        if (scrollerRect) {
+          const shift = nextOuterTop - outerScrollTop
+          scrollerRect = { top: scrollerRect.top - shift, bottom: scrollerRect.bottom - shift, height: scrollerRect.height }
+        }
+      }
+    }
     this.lastTop = top
     this.lastLeft = left
     this.model = model
@@ -1923,7 +1971,8 @@ export class GridView {
     if (drawnRows > 0 && drawnColumns > 0 && !this.sourceSelection()) { state.selection = firstCell(this.o.entry); this.o.onFirstCell?.() }
     if (this.rotated) this.keepActiveDrawn()
 
-    this.dragStep()
+    this.dragSelect()
+    if (dragScroll.dy !== 0 || dragScroll.dx !== 0 || dragScroll.outerDy !== 0) this.schedule()
     let viewport = { top: virtualTop, left, width, height }
     let bodyRows = Math.ceil(Math.max(0, height - g.headerHeight) / g.rowHeight)
     let overscan: { rows: number; columns: number } = { rows: g.overscanRows, columns: g.overscanColumns }

@@ -8,6 +8,7 @@ import {
   applyOleDbDestinationConfig,
   applyOleDbSourceConfig,
   formatDfConnectionManagerId,
+  isCanonicalLineageId,
   oleDbDestAccessModes,
   oleDbSourceAccessModes,
   parseOleDbDestinationConfig,
@@ -547,8 +548,15 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, onApply
                     type="text"
                     className="ui-field ssis-ed-mono"
                     aria-label="Source input column"
+                    title={isCanonicalLineageId(m.inputColumnLineageId, m.inputColumnName) ? `Preserved lineage ID: ${m.inputColumnLineageId}` : undefined}
                     value={m.inputColumnName}
-                    onChange={e => updateMapping(m.id, { inputColumnName: e.target.value, inputColumnLineageId: e.target.value })}
+                    onChange={e => {
+                      const nextName = e.target.value
+                      const keepLineage = isCanonicalLineageId(m.inputColumnLineageId, m.inputColumnName)
+                      updateMapping(m.id, keepLineage
+                        ? { inputColumnName: nextName }
+                        : { inputColumnName: nextName, inputColumnLineageId: nextName })
+                    }}
                   />}
                 </td>
                 <td className="ssis-ed-arrow-cell" aria-hidden="true">

@@ -148,11 +148,11 @@ export default function ConnectionManagersTab({
         title={trusted ? 'Test all visible connection managers' : 'Trust workspace folder to test connections'}
         onClick={() => onTestAll(filtered)}
       >
-        <Icon name={trusted ? 'check' : 'lock'} />
+        <Icon name={testingIds.size > 0 ? 'loading' : trusted ? 'check' : 'lock'} spin={testingIds.size > 0} />
         <span>Test All</span>
       </button>
       <button type="button" className="ui-button icon-button" title="Refresh Connection Managers" aria-label="Refresh Connection Managers" disabled={loading} onClick={onRefresh}>
-        <Icon name="refresh" />
+        <Icon name={loading ? 'loading' : 'refresh'} spin={loading} />
       </button>
 
       <div className="ssis-cm-seg" role="group" aria-label="Filter by scope">

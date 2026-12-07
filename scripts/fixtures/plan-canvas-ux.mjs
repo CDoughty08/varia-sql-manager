@@ -36,6 +36,7 @@ export async function checkCanvasUx({ application, page, expect }) {
   await expect(button('Reset plan zoom to 100%')).toHaveText(zoom)
   await expect(outlineSize()).toHaveAttribute('aria-valuenow', '236')
   await viewer.getByRole('searchbox', { name: 'Find plan operators' }).fill('Index Seek')
+  await expect(viewer.getByRole('treeitem')).toHaveCount(1)
   await viewer.getByRole('treeitem').click()
   await expect(selected()).toContainText('Index Seek')
   await viewer.getByRole('searchbox', { name: 'Find plan operators' }).fill('')
