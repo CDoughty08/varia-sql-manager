@@ -447,15 +447,22 @@ internal static class RemoteHostPolicyGuard
             {
                 var rest = value.Substring(2);
                 var slash = rest.IndexOf('\\');
-                host = slash > 0 ? rest.Substring(0, slash) : rest;
+                host = NormalizeLocalHostAlias(slash > 0 ? rest.Substring(0, slash) : rest);
                 return host.Length > 0;
             }
             if (value.StartsWith("lpc:", StringComparison.OrdinalIgnoreCase))
             {
-                host = value.Substring(4);
+                host = NormalizeLocalHostAlias(value.Substring(4));
                 return host.Length > 0;
             }
             return false;
+        }
+
+        if (value == @"\." || value == ".")
+        {
+            isLocalTransport = true;
+            host = "127.0.0.1";
+            return true;
         }
 
         if (value.StartsWith("tcp:", StringComparison.OrdinalIgnoreCase))
@@ -470,7 +477,8 @@ internal static class RemoteHostPolicyGuard
         if (backslash > 0) value = value.Substring(0, backslash);
 
         value = value.Trim();
-        if (value == "." || value == "(local)" || value.StartsWith("(localdb)", StringComparison.OrdinalIgnoreCase))
+        var normalizedLocal = NormalizeLocalHostAlias(value);
+        if (normalizedLocal == "127.0.0.1" && !string.Equals(value, "127.0.0.1", StringComparison.Ordinal))
         {
             isLocalTransport = true;
             host = "127.0.0.1";
@@ -493,6 +501,18 @@ internal static class RemoteHostPolicyGuard
 
         host = value.Trim();
         return host.Length > 0;
+    }
+
+    private static string NormalizeLocalHostAlias(string candidate)
+    {
+        var t = (candidate ?? string.Empty).Trim();
+        if (t == "." || t == @"\." || t == @"\\."
+            || string.Equals(t, "(local)", StringComparison.OrdinalIgnoreCase)
+            || t.StartsWith("(localdb)", StringComparison.OrdinalIgnoreCase))
+        {
+            return "127.0.0.1";
+        }
+        return t;
     }
 
     public const int MaxArchiveEntries = 512;
@@ -605,6 +625,13 @@ internal static class RemoteHostPolicyGuard
             return false;
         }
 
+        if (policy.EnforceFilePaths && !IsFullyQualifiedAbsolutePath(trimmed))
+        {
+            errorCode = "POLICY_PATH_DENIED";
+            errorMessage = "Relative, root-relative, or drive-relative file paths are blocked when remote host file policy is active.";
+            return false;
+        }
+
         if (!TryValidateContainedPath(trimmed, policy.AllowedRoots, policy.AllowUnrestrictedFilePaths, out resolvedPath, out var reason))
         {
             errorCode = "POLICY_PATH_DENIED";
@@ -659,6 +686,12 @@ internal static class RemoteHostPolicyGuard
             return false;
         }
 
+        if ((canonicalAllowedRoots.Count > 0 || !allowUnrestrictedWhenEmpty) && !IsFullyQualifiedAbsolutePath(trimmed))
+        {
+            denialReason = "Relative, root-relative, or drive-relative file paths are blocked when allowedRoots containment is enforced.";
+            return false;
+        }
+
         try
         {
             resolvedPath = CanonicalizeRealPath(trimmed);
@@ -685,7 +718,8 @@ internal static class RemoteHostPolicyGuard
     public static void ValidatePackageXmlForPolicy(
         string packageXml,
         RemoteHostPolicyOptions policy,
-        Func<string, Task<IPAddress[]>>? dnsResolver = null)
+        Func<string, Task<IPAddress[]>>? dnsResolver = null,
+        bool allowEncryptedForPostLoadValidation = false)
     {
         if (!policy.RemoteHostPolicyActive) return;
         if (string.IsNullOrWhiteSpace(packageXml)) return;
@@ -703,7 +737,15 @@ internal static class RemoteHostPolicyGuard
         var doc = new XmlDocument { XmlResolver = null };
         doc.Load(reader);
 
-        // 1. Gate ExecuteProcessTask and ScriptTask across all executables (including EventHandlers).
+        // 0. Fail closed on encrypted package roots / sections unless caller guarantees post-load decrypted inspection.
+        if (!allowEncryptedForPostLoadValidation && ContainsOpaqueEncryptedPackageContent(doc))
+        {
+            throw new RequestException(
+                "POLICY_TASK_DENIED",
+                "Encrypted SSIS package (<EncryptedData>) cannot be statically verified without post-load decrypted policy validation.");
+        }
+
+        // 1. Gate ExecuteProcessTask and ScriptTask across all executables (including EventHandlers and legacy <DTS:Property> elements).
         if (!policy.AllowExecuteProcess || !policy.AllowScriptTasks)
         {
             var nodes = doc.SelectNodes("//*[@*[local-name()='CreationName' or local-name()='ExecutableType']]");
@@ -711,21 +753,23 @@ internal static class RemoteHostPolicyGuard
             {
                 foreach (XmlNode node in nodes)
                 {
-                    var creationName = GetAttributeLocal(node, "CreationName");
-                    var execType = GetAttributeLocal(node, "ExecutableType");
-                    if (!policy.AllowExecuteProcess
-                        && (IsExecuteProcessTypeName(creationName) || IsExecuteProcessTypeName(execType)))
+                    var creationName = GetAttributeLocalIgnoreCase(node, "CreationName");
+                    var execType = GetAttributeLocalIgnoreCase(node, "ExecutableType");
+                    ValidateGatedExecutableTypeNames(creationName, execType, policy);
+                }
+            }
+
+            // Legacy DTSX 2005/2008 format: <DTS:Property DTS:Name="CreationName|ExecutableType">...</DTS:Property>
+            var legacyPropNodes = doc.SelectNodes("//*[local-name()='Property' and @*[local-name()='Name']]");
+            if (legacyPropNodes is not null)
+            {
+                foreach (XmlNode prop in legacyPropNodes)
+                {
+                    var propName = GetAttributeLocalIgnoreCase(prop, "Name");
+                    if (string.Equals(propName, "CreationName", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(propName, "ExecutableType", StringComparison.OrdinalIgnoreCase))
                     {
-                        throw new RequestException(
-                            "POLICY_TASK_DENIED",
-                            "Execute Process Task is disabled by remote host policy (allowExecuteProcess=false).");
-                    }
-                    if (!policy.AllowScriptTasks
-                        && (IsScriptTaskTypeName(creationName) || IsScriptTaskTypeName(execType)))
-                    {
-                        throw new RequestException(
-                            "POLICY_TASK_DENIED",
-                            "Script Task is disabled by remote host policy (allowScriptTasks=false).");
+                        ValidateGatedExecutableTypeNames(prop.InnerText?.Trim(), null, policy);
                     }
                 }
             }
@@ -772,27 +816,33 @@ internal static class RemoteHostPolicyGuard
         }
 
         // 3. Enforce target-host/UNC/SSRF and AllowedRoots validation across ALL connection managers whenever RemoteHostPolicyActive is true.
+        var knownConnectionRefs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var cmNodes = doc.SelectNodes("//*[local-name()='ConnectionManager']");
         if (cmNodes is not null)
         {
             foreach (XmlNode cm in cmNodes)
             {
                 // Skip inner <DTS:ObjectData><DTS:ConnectionManager .../> child elements (inspected via parent).
-                if (cm.ParentNode is not null && string.Equals(cm.ParentNode.LocalName, "ObjectData", StringComparison.Ordinal))
+                if (cm.ParentNode is not null && string.Equals(cm.ParentNode.LocalName, "ObjectData", StringComparison.OrdinalIgnoreCase))
                     continue;
 
-                var creationName = (GetAttributeLocal(cm, "CreationName") ?? string.Empty).Trim().ToUpperInvariant();
-                var objectDataCm = cm.SelectSingleNode(".//*[local-name()='ObjectData']/*[local-name()='ConnectionManager']");
-                var rawConnStr = GetAttributeLocal(objectDataCm, "ConnectionString")
-                    ?? GetAttributeLocal(cm, "ConnectionString");
+                AddKnownConnectionRef(knownConnectionRefs, GetAttributeOrDtsProperty(cm, "ObjectName"));
+                AddKnownConnectionRef(knownConnectionRefs, GetAttributeOrDtsProperty(cm, "DTSID"));
+                AddKnownConnectionRef(knownConnectionRefs, GetAttributeOrDtsProperty(cm, "refId"));
+
+                var creationName = (GetAttributeOrDtsProperty(cm, "CreationName") ?? string.Empty).Trim().ToUpperInvariant();
+                var objectData = cm.SelectSingleNode("./*[local-name()='ObjectData']");
+                var objectDataCm = objectData?.SelectSingleNode("./*[local-name()='ConnectionManager']");
+                var rawConnStr = GetAttributeOrDtsProperty(objectDataCm, "ConnectionString")
+                    ?? GetAttributeOrDtsProperty(cm, "ConnectionString");
 
                 if (!string.IsNullOrWhiteSpace(rawConnStr))
                 {
                     ValidateConnectionManagerForPolicy(creationName, rawConnStr!, policy, dnsResolver);
                 }
 
-                // Also inspect dedicated URL/host attributes on ObjectData connection nodes (e.g. HTTP/FTP/SMTP/WMI).
-                ValidateConnectionManagerObjectDataAttributes(creationName, objectDataCm, policy, dnsResolver);
+                // Also inspect dedicated URL/host/proxy attributes on ObjectData and nested HTTP/FTP/SMTP/WMI/OData elements.
+                ValidateConnectionManagerObjectDataAttributes(creationName, objectData, objectDataCm, policy, dnsResolver);
 
                 // H3 + P0-06 + C-15: Inspect PropertyExpression values on ConnectionManagers.
                 var isFileLike = IsFileLikeConnectionManager(creationName, rawConnStr);
@@ -801,7 +851,7 @@ internal static class RemoteHostPolicyGuard
                 {
                     foreach (XmlNode expr in propExprs)
                     {
-                        var propName = GetAttributeLocal(expr, "Name");
+                        var propName = GetAttributeLocalIgnoreCase(expr, "Name");
                         if (!IsConnectionEndpointPropertyName(propName)) continue;
                         var exprText = expr.InnerText;
                         if (string.IsNullOrWhiteSpace(exprText)) continue;
@@ -819,11 +869,11 @@ internal static class RemoteHostPolicyGuard
                                 "POLICY_PATH_DENIED",
                                 $"Dynamic or un-evaluable '{propName}' expression on file-backed connection manager is blocked when remote host file policy is active.");
                         }
-                        else if (!isFileLike && (!policy.AllowPrivateTargets || policy.BlockedTargetHosts.Count > 0))
+                        else if (HasNetworkPolicy(policy))
                         {
                             throw new RequestException(
                                 "SSRF_BLOCKED",
-                                $"Dynamic or un-evaluable '{propName}' expression on network connection manager is blocked when remote host SSRF policy is active.");
+                                $"Dynamic or un-evaluable '{propName}' expression on connection manager is blocked when remote host SSRF policy is active.");
                         }
                     }
                 }
@@ -832,21 +882,29 @@ internal static class RemoteHostPolicyGuard
 
         // 4. Inspect FileSystemTask, ExecutePackageTask, ForEachFileEnumerator, XMLTask, BulkInsertTask,
         //    FtpTask, WebServiceTask, and WmiDataReaderTask/WmiEventWatcherTask in XML.
-        ValidateTasksXmlForPolicy(doc, policy, dnsResolver);
+        ValidateTasksXmlForPolicy(doc, policy, dnsResolver, knownConnectionRefs);
     }
 
     private static void ValidateTasksXmlForPolicy(
         XmlDocument doc,
         RemoteHostPolicyOptions policy,
-        Func<string, Task<IPAddress[]>>? dnsResolver)
+        Func<string, Task<IPAddress[]>>? dnsResolver,
+        HashSet<string> knownConnectionRefs)
     {
-        // FileSystemData literal source/destination paths.
+        // FileSystemData literal source/destination paths and variable-sourced flags.
         var fsNodes = doc.SelectNodes("//*[local-name()='FileSystemData']");
         if (fsNodes is not null)
         {
             foreach (XmlNode fs in fsNodes)
             {
-                ValidateTaskLiteralPathAttributes(fs, new[] { "TaskSourcePath", "TaskDestinationPath" }, "File System Task", policy);
+                if (IsTruthyFlag(GetChildOrAttrOrDtsProperty(fs, "TaskIsSourceVariable"))
+                    || IsTruthyFlag(GetChildOrAttrOrDtsProperty(fs, "TaskIsDestinationVariable"))
+                    || IsTruthyFlag(GetChildOrAttrOrDtsProperty(fs, "IsSourcePathVariable"))
+                    || IsTruthyFlag(GetChildOrAttrOrDtsProperty(fs, "IsDestinationPathVariable")))
+                {
+                    DenyVariableSourcedPath("File System Task", policy);
+                }
+                ValidateTaskLiteralPathAttributes(fs, new[] { "TaskSourcePath", "TaskDestinationPath" }, "File System Task", policy, knownConnectionRefs);
             }
         }
 
@@ -869,8 +927,8 @@ internal static class RemoteHostPolicyGuard
         {
             foreach (XmlNode fefe in fefePropNodes)
             {
-                var folder = GetAttributeLocal(fefe, "Folder") ?? GetAttributeLocal(fefe, "Directory");
-                var fileSpec = GetAttributeLocal(fefe, "FileSpec");
+                var folder = GetAttributeLocalIgnoreCase(fefe, "Folder") ?? GetAttributeLocalIgnoreCase(fefe, "Directory");
+                var fileSpec = GetAttributeLocalIgnoreCase(fefe, "FileSpec");
                 ValidateForEachFileSettings(folder, fileSpec, policy);
             }
         }
@@ -880,7 +938,7 @@ internal static class RemoteHostPolicyGuard
         {
             foreach (XmlNode fee in feeNodes)
             {
-                var feeCreation = GetAttributeLocal(fee, "CreationName");
+                var feeCreation = GetAttributeOrDtsProperty(fee, "CreationName");
                 var isFileEnum = IsForEachFileEnumeratorTypeName(feeCreation)
                     || fee.SelectSingleNode(".//*[local-name()='ForEachFileEnumeratorProperties' or local-name()='FEFEProperty']") is not null;
                 if (!isFileEnum) continue;
@@ -891,6 +949,7 @@ internal static class RemoteHostPolicyGuard
                     "ForEach File Enumerator",
                     policy,
                     dnsResolver,
+                    knownConnectionRefs,
                     requireLiteralFileCheck: true);
             }
         }
@@ -901,11 +960,17 @@ internal static class RemoteHostPolicyGuard
         {
             foreach (XmlNode xt in xmlTaskNodes)
             {
-                ValidateTaskLiteralPathAttributes(
-                    xt,
-                    new[] { "Source", "Destination", "SecondOperand", "DiffGramDestination" },
-                    "XML Task",
-                    policy);
+                if (HasVariableTypeAttribute(xt, "SourceType", "DestinationType", "SecondOperandType", "DiffGramDestinationType"))
+                {
+                    DenyVariableSourcedPath("XML Task", policy);
+                }
+                var sourceType = GetChildOrAttrOrDtsProperty(xt, "SourceType");
+                var secondType = GetChildOrAttrOrDtsProperty(xt, "SecondOperandType");
+                if (!string.Equals(sourceType, "DirectInput", StringComparison.OrdinalIgnoreCase))
+                    ValidateTaskLiteralPathAttributes(xt, new[] { "Source" }, "XML Task", policy, knownConnectionRefs);
+                ValidateTaskLiteralPathAttributes(xt, new[] { "Destination", "DiffGramDestination" }, "XML Task", policy, knownConnectionRefs);
+                if (!string.Equals(secondType, "DirectInput", StringComparison.OrdinalIgnoreCase))
+                    ValidateTaskLiteralPathAttributes(xt, new[] { "SecondOperand" }, "XML Task", policy, knownConnectionRefs);
             }
         }
 
@@ -915,7 +980,7 @@ internal static class RemoteHostPolicyGuard
         {
             foreach (XmlNode bt in bulkNodes)
             {
-                ValidateTaskLiteralPathAttributes(bt, new[] { "FormatFile", "DataFile", "SourceFile" }, "Bulk Insert Task", policy, requireAllNonEmpty: true);
+                ValidateTaskLiteralPathAttributes(bt, new[] { "FormatFile", "DataFile", "SourceFile" }, "Bulk Insert Task", policy, knownConnectionRefs, requireAllNonEmpty: true);
             }
         }
 
@@ -925,15 +990,12 @@ internal static class RemoteHostPolicyGuard
         {
             foreach (XmlNode ftp in ftpNodes)
             {
-                var isLocalVar = string.Equals(GetAttributeLocal(ftp, "IsLocalPathVariable"), "True", StringComparison.OrdinalIgnoreCase);
-                if (isLocalVar && policy.EnforceFilePaths)
+                if (IsTruthyFlag(GetChildOrAttrOrDtsProperty(ftp, "IsLocalPathVariable")))
                 {
-                    throw new RequestException(
-                        "POLICY_PATH_DENIED",
-                        "FTP Task with dynamic variable LocalPath is blocked when remote host file policy is active.");
+                    DenyVariableSourcedPath("FTP Task LocalPath", policy);
                 }
-                ValidateTaskLiteralPathAttributes(ftp, new[] { "LocalPath" }, "FTP Task", policy);
-                var remotePath = GetAttributeLocal(ftp, "RemotePath");
+                ValidateTaskLiteralPathAttributes(ftp, new[] { "LocalPath" }, "FTP Task", policy, knownConnectionRefs);
+                var remotePath = GetAttributeLocalIgnoreCase(ftp, "RemotePath");
                 if (!string.IsNullOrWhiteSpace(remotePath) && IsUncPath(remotePath!))
                 {
                     ValidateRequiredPolicyFilePath(remotePath!, "FTP Task RemotePath", policy);
@@ -941,24 +1003,26 @@ internal static class RemoteHostPolicyGuard
             }
         }
 
-        // WebServiceTask (<WSTaskData WSDLFile="..." OutputLocation="..." />).
+        // WebServiceTask (<WSTaskData WSDLFile="..." OutputLocation="..." OutputType="..." />).
         var wsNodes = doc.SelectNodes("//*[local-name()='WSTaskData']");
         if (wsNodes is not null)
         {
             foreach (XmlNode ws in wsNodes)
             {
-                var wsdlFile = GetAttributeLocal(ws, "WSDLFile");
+                var outputType = GetChildOrAttrOrDtsProperty(ws, "OutputType");
+                if (string.Equals(outputType, "Variable", StringComparison.OrdinalIgnoreCase))
+                {
+                    DenyVariableSourcedPath("Web Service Task OutputLocation", policy);
+                }
+                var wsdlFile = GetChildOrAttrOrDtsProperty(ws, "WSDLFile");
                 if (!string.IsNullOrWhiteSpace(wsdlFile))
                 {
                     ValidateUrlOrFilePath(wsdlFile!, "Web Service Task WSDLFile", policy, dnsResolver);
                 }
-                var outputLoc = GetAttributeLocal(ws, "OutputLocation");
-                var outputType = GetAttributeLocal(ws, "OutputType");
-                if (!string.IsNullOrWhiteSpace(outputLoc)
-                    && (string.Equals(outputType, "FileConnection", StringComparison.OrdinalIgnoreCase) || LooksLikeFileSystemPath(outputLoc!)))
+                var outputLoc = GetChildOrAttrOrDtsProperty(ws, "OutputLocation");
+                if (!string.IsNullOrWhiteSpace(outputLoc))
                 {
-                    if (LooksLikeFileSystemPath(outputLoc!))
-                        ValidateRequiredPolicyFilePath(outputLoc!, "Web Service Task OutputLocation", policy);
+                    ValidateTaskPathValue(outputLoc!, "Web Service Task OutputLocation", policy, knownConnectionRefs, requireAllNonEmpty: false);
                 }
             }
         }
@@ -969,7 +1033,17 @@ internal static class RemoteHostPolicyGuard
         {
             foreach (XmlNode wmi in wmiNodes)
             {
-                ValidateTaskLiteralPathAttributes(wmi, new[] { "Destination", "WqlQuerySource" }, "WMI Task", policy);
+                var destType = GetChildOrAttrOrDtsProperty(wmi, "DestinationType");
+                var querySrcType = GetChildOrAttrOrDtsProperty(wmi, "WqlQuerySourceType");
+                if (string.Equals(destType, "Variable", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(querySrcType, "Variable", StringComparison.OrdinalIgnoreCase))
+                {
+                    DenyVariableSourcedPath("WMI Task", policy);
+                }
+                if (!string.Equals(destType, "DirectInput", StringComparison.OrdinalIgnoreCase))
+                    ValidateTaskLiteralPathAttributes(wmi, new[] { "Destination" }, "WMI Task", policy, knownConnectionRefs);
+                if (!string.Equals(querySrcType, "DirectInput", StringComparison.OrdinalIgnoreCase))
+                    ValidateTaskLiteralPathAttributes(wmi, new[] { "WqlQuerySource" }, "WMI Task", policy, knownConnectionRefs);
             }
         }
 
@@ -979,8 +1053,8 @@ internal static class RemoteHostPolicyGuard
         {
             foreach (XmlNode exec in execNodes)
             {
-                var creationName = GetAttributeLocal(exec, "CreationName");
-                var execType = GetAttributeLocal(exec, "ExecutableType");
+                var creationName = GetAttributeOrDtsProperty(exec, "CreationName");
+                var execType = GetAttributeOrDtsProperty(exec, "ExecutableType");
                 var exprs = exec.SelectNodes("./*[local-name()='PropertyExpression']");
 
                 var isWmiTask = IsWmiTaskTypeName(creationName)
@@ -990,7 +1064,7 @@ internal static class RemoteHostPolicyGuard
                 {
                     // WMI queries local host if no explicit public WMI connection targets a permitted remote host.
                     var wmiData = exec.SelectSingleNode("./*[local-name()='ObjectData']/*[local-name()='WMIDataReaderTaskData' or local-name()='WMIEventWatcherTaskData']");
-                    var wmiConnName = GetAttributeLocal(wmiData, "WmiConnectionName");
+                    var wmiConnName = GetAttributeLocalIgnoreCase(wmiData, "WmiConnectionName");
                     if (string.IsNullOrWhiteSpace(wmiConnName))
                     {
                         throw new RequestException(
@@ -1004,42 +1078,42 @@ internal static class RemoteHostPolicyGuard
                 var hasFsData = exec.SelectSingleNode("./*[local-name()='ObjectData']/*[local-name()='FileSystemData']") is not null;
                 if (hasFsData || IsFileSystemTaskTypeName(creationName) || IsFileSystemTaskTypeName(execType))
                 {
-                    ValidateTaskPropertyExpressions(exprs, new[] { "Source", "Destination", "TaskSourcePath", "TaskDestinationPath" }, "File System Task", policy, dnsResolver, requireLiteralFileCheck: false);
+                    ValidateTaskPropertyExpressions(exprs, new[] { "Source", "Destination", "TaskSourcePath", "TaskDestinationPath" }, "File System Task", policy, dnsResolver, knownConnectionRefs, requireLiteralFileCheck: false);
                 }
 
                 var hasExecPkgData = exec.SelectSingleNode("./*[local-name()='ObjectData']/*[local-name()='ExecutePackageTask']") is not null;
                 if (hasExecPkgData || IsExecutePackageTaskTypeName(creationName) || IsExecutePackageTaskTypeName(execType))
                 {
-                    ValidateTaskPropertyExpressions(exprs, new[] { "PackageName", "Connection", "Location" }, "Execute Package Task", policy, dnsResolver, requireLiteralFileCheck: false);
+                    ValidateTaskPropertyExpressions(exprs, new[] { "PackageName", "Connection", "Location" }, "Execute Package Task", policy, dnsResolver, knownConnectionRefs, requireLiteralFileCheck: false);
                 }
 
                 var hasXmlData = exec.SelectSingleNode("./*[local-name()='ObjectData']/*[local-name()='XMLTaskData']") is not null;
                 if (hasXmlData || IsXmlTaskTypeName(creationName) || IsXmlTaskTypeName(execType))
                 {
-                    ValidateTaskPropertyExpressions(exprs, new[] { "Source", "Destination", "SecondOperand", "DiffGramDestination" }, "XML Task", policy, dnsResolver, requireLiteralFileCheck: false);
+                    ValidateTaskPropertyExpressions(exprs, new[] { "Source", "Destination", "SecondOperand", "DiffGramDestination" }, "XML Task", policy, dnsResolver, knownConnectionRefs, requireLiteralFileCheck: false);
                 }
 
                 var hasBulkData = exec.SelectSingleNode("./*[local-name()='ObjectData']/*[local-name()='BulkInsertTaskData']") is not null;
                 if (hasBulkData || IsBulkInsertTaskTypeName(creationName) || IsBulkInsertTaskTypeName(execType))
                 {
-                    ValidateTaskPropertyExpressions(exprs, new[] { "FormatFile", "DataFile", "SourceConnectionName" }, "Bulk Insert Task", policy, dnsResolver, requireLiteralFileCheck: false);
+                    ValidateTaskPropertyExpressions(exprs, new[] { "FormatFile", "DataFile", "SourceConnectionName" }, "Bulk Insert Task", policy, dnsResolver, knownConnectionRefs, requireLiteralFileCheck: false);
                 }
 
                 var hasFtpData = exec.SelectSingleNode("./*[local-name()='ObjectData']/*[local-name()='FtpData']") is not null;
                 if (hasFtpData || IsFtpTaskTypeName(creationName) || IsFtpTaskTypeName(execType))
                 {
-                    ValidateTaskPropertyExpressions(exprs, new[] { "LocalPath", "RemotePath", "ConnectionName" }, "FTP Task", policy, dnsResolver, requireLiteralFileCheck: false);
+                    ValidateTaskPropertyExpressions(exprs, new[] { "LocalPath", "RemotePath", "ConnectionName" }, "FTP Task", policy, dnsResolver, knownConnectionRefs, requireLiteralFileCheck: false);
                 }
 
                 var hasWsData = exec.SelectSingleNode("./*[local-name()='ObjectData']/*[local-name()='WSTaskData']") is not null;
                 if (hasWsData || IsWebServiceTaskTypeName(creationName) || IsWebServiceTaskTypeName(execType))
                 {
-                    ValidateTaskPropertyExpressions(exprs, new[] { "WSDLFile", "OutputLocation", "HttpConnectionName" }, "Web Service Task", policy, dnsResolver, requireLiteralFileCheck: false);
+                    ValidateTaskPropertyExpressions(exprs, new[] { "WSDLFile", "OutputLocation", "HttpConnectionName" }, "Web Service Task", policy, dnsResolver, knownConnectionRefs, requireLiteralFileCheck: false);
                 }
 
                 if (isWmiTask)
                 {
-                    ValidateTaskPropertyExpressions(exprs, new[] { "Destination", "WqlQuerySource", "WmiConnectionName" }, "WMI Task", policy, dnsResolver, requireLiteralFileCheck: false);
+                    ValidateTaskPropertyExpressions(exprs, new[] { "Destination", "WqlQuerySource", "WmiConnectionName" }, "WMI Task", policy, dnsResolver, knownConnectionRefs, requireLiteralFileCheck: false);
                 }
             }
         }
@@ -1055,7 +1129,8 @@ internal static class RemoteHostPolicyGuard
         RemoteHostPolicyOptions policy,
         long maxEntryBytes = MaxSingleArchiveEntryBytes,
         long maxCumulativeBytes = MaxCumulativeArchiveBytes,
-        Func<string, Task<IPAddress[]>>? dnsResolver = null)
+        Func<string, Task<IPAddress[]>>? dnsResolver = null,
+        bool allowEncryptedForPostLoadValidation = false)
     {
         if (!policy.RemoteHostPolicyActive) return;
         using var ms = new MemoryStream(archiveBytes, 0, archiveLength, writable: false);
@@ -1081,7 +1156,7 @@ internal static class RemoteHostPolicyGuard
             var entryCap = Math.Min(maxEntryBytes, remaining);
             var xml = ReadBoundedEntryUtf8(entry, entryCap, out var bytesRead);
             cumulativeBytes += bytesRead;
-            ValidatePackageXmlForPolicy(xml, policy, dnsResolver);
+            ValidatePackageXmlForPolicy(xml, policy, dnsResolver, allowEncryptedForPostLoadValidation);
         }
     }
 
@@ -1107,6 +1182,121 @@ internal static class RemoteHostPolicyGuard
     }
 
     /// <summary>
+    /// C-15: Post-load / post-decrypt validation for an entire ManagedDTS Project: validates the entry package,
+    /// all project-level ConnectionManagerItems, and ALL sibling PackageItems (closing ExecutePackageTask
+    /// project-reference bypass via encrypted sibling .dtsx entries).
+    /// </summary>
+    public static void ValidateLoadedManagedDtsProject(
+        object? loadedProject,
+        object? entryPackage,
+        RemoteHostPolicyOptions policy,
+        object? eventsProxy = null,
+        Func<string, Task<IPAddress[]>>? dnsResolver = null)
+    {
+        if (!policy.RemoteHostPolicyActive) return;
+
+        if (entryPackage is not null)
+        {
+            ValidateLoadedManagedDtsPackage(entryPackage, policy, dnsResolver);
+        }
+
+        if (loadedProject is null) return;
+
+        var projectConns = TryGetProperty(loadedProject, "ConnectionManagerItems") as IEnumerable;
+        if (projectConns is not null)
+        {
+            foreach (var item in projectConns)
+            {
+                if (item is null) continue;
+                var cm = TryGetProperty(item, "ConnectionManager") ?? item;
+                ValidateManagedConnectionManager(cm, policy, dnsResolver);
+            }
+        }
+
+        var packageItems = TryGetProperty(loadedProject, "PackageItems") as IEnumerable;
+        if (packageItems is not null)
+        {
+            foreach (var item in packageItems)
+            {
+                if (item is null) continue;
+                var itemName = TryGetProperty(item, "StreamName")?.ToString()
+                    ?? TryGetProperty(item, "Name")?.ToString()
+                    ?? "<unknown>";
+                object? siblingPkg;
+                try
+                {
+                    siblingPkg = TryResolveProjectPackageItem(item, eventsProxy);
+                }
+                catch (RequestException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    throw new RequestException(
+                        "POLICY_TASK_DENIED",
+                        $"Sibling project package '{itemName}' could not be loaded for remote host policy validation: {ex.Message}");
+                }
+
+                if (siblingPkg is null)
+                {
+                    throw new RequestException(
+                        "POLICY_TASK_DENIED",
+                        $"Sibling project package '{itemName}' returned null and could not be validated under remote host policy.");
+                }
+
+                if (!ReferenceEquals(siblingPkg, entryPackage))
+                {
+                    ValidateLoadedManagedDtsPackage(siblingPkg, policy, dnsResolver);
+                }
+            }
+        }
+    }
+
+    private static object? TryResolveProjectPackageItem(object item, object? eventsProxy)
+    {
+        var itemType = item.GetType();
+        if (eventsProxy is not null)
+        {
+            foreach (var method in itemType.GetMethods(BindingFlags.Public | BindingFlags.Instance))
+            {
+                if (!string.Equals(method.Name, "LoadPackage", StringComparison.Ordinal)) continue;
+                var ps = method.GetParameters();
+                if (ps.Length == 1 && ps[0].ParameterType.IsInstanceOfType(eventsProxy))
+                {
+                    var loaded = method.Invoke(item, new[] { eventsProxy });
+                    if (loaded is not null) return loaded;
+                }
+            }
+        }
+
+        var pkgProp = itemType.GetProperty("Package", BindingFlags.Public | BindingFlags.Instance);
+        if (pkgProp is not null)
+        {
+            var pkg = pkgProp.GetValue(item);
+            if (pkg is not null) return pkg;
+        }
+
+        foreach (var method in itemType.GetMethods(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (!string.Equals(method.Name, "LoadPackage", StringComparison.Ordinal)) continue;
+            var ps = method.GetParameters();
+            if (ps.Length == 0)
+            {
+                var loaded = method.Invoke(item, Array.Empty<object?>());
+                if (loaded is not null) return loaded;
+            }
+            else if (ps.Length == 1 && !ps[0].ParameterType.IsValueType)
+            {
+                var loaded = method.Invoke(item, new object?[] { null });
+                if (loaded is not null) return loaded;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// H3 + C-15: Post-decrypt / post-load ManagedDTS runtime package inspection — inspects decrypted ConnectionManagers
     /// and Executables (including Data Flow Script Components and EventHandlers) BEFORE Execute(), Validate(), or
     /// ReinitializeMetaData() so encrypted packages cannot bypass SSRF, AllowedRoots, AllowScriptTasks, or task policy!
@@ -1118,53 +1308,120 @@ internal static class RemoteHostPolicyGuard
     {
         if (loadedPackage is null || !policy.RemoteHostPolicyActive) return;
 
+        var knownConnectionRefs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var connections = TryGetProperty(loadedPackage, "Connections") as IEnumerable;
         if (connections is not null)
         {
             foreach (var cm in connections)
             {
                 if (cm is null) continue;
-                var creationName = TryGetProperty(cm, "CreationName")?.ToString() ?? string.Empty;
-                var connStr = TryGetProperty(cm, "ConnectionString")?.ToString();
-                if (!string.IsNullOrWhiteSpace(connStr))
-                    ValidateConnectionManagerForPolicy(creationName, connStr!, policy, dnsResolver);
-
-                var isFileLike = IsFileLikeConnectionManager(creationName, connStr);
-                foreach (var propName in ConnectionEndpointProperties)
-                {
-                    var connExpr = TryGetDtsExpression(cm, propName);
-                    if (string.IsNullOrWhiteSpace(connExpr)) continue;
-                    var literal = TryExtractSimpleStringLiteral(connExpr);
-                    if (!string.IsNullOrWhiteSpace(literal))
-                    {
-                        if (string.Equals(propName, "ConnectionString", StringComparison.OrdinalIgnoreCase))
-                            ValidateConnectionManagerForPolicy(creationName, literal!, policy, dnsResolver);
-                        else
-                            ValidateConnectionEndpointPropertyValue(creationName, propName, literal!, policy, dnsResolver);
-                    }
-                    else if (isFileLike && policy.EnforceFilePaths)
-                    {
-                        throw new RequestException(
-                            "POLICY_PATH_DENIED",
-                            $"Dynamic or un-evaluable '{propName}' expression on file-backed connection manager is blocked when remote host file policy is active.");
-                    }
-                    else if (!isFileLike && (!policy.AllowPrivateTargets || policy.BlockedTargetHosts.Count > 0))
-                    {
-                        throw new RequestException(
-                            "SSRF_BLOCKED",
-                            $"Dynamic or un-evaluable '{propName}' expression on network connection manager is blocked when remote host SSRF policy is active.");
-                    }
-                }
+                AddKnownConnectionRef(knownConnectionRefs, TryGetProperty(cm, "Name")?.ToString());
+                AddKnownConnectionRef(knownConnectionRefs, TryGetProperty(cm, "ID")?.ToString());
+                ValidateManagedConnectionManager(cm, policy, dnsResolver);
             }
         }
 
-        CheckExecutablesRecursive(loadedPackage, policy, dnsResolver, depth: 0);
+        CheckExecutablesRecursive(loadedPackage, policy, dnsResolver, knownConnectionRefs, depth: 0);
+    }
+
+    private static void ValidateManagedConnectionManager(
+        object cm,
+        RemoteHostPolicyOptions policy,
+        Func<string, Task<IPAddress[]>>? dnsResolver)
+    {
+        var creationName = TryGetProperty(cm, "CreationName")?.ToString() ?? string.Empty;
+        var connStr = TryGetProperty(cm, "ConnectionString")?.ToString();
+        if (!string.IsNullOrWhiteSpace(connStr))
+            ValidateConnectionManagerForPolicy(creationName, connStr!, policy, dnsResolver);
+
+        // Reflect InnerObject (and cm itself) for HTTP ProxyURL/ProxyUrl, ServerURL, FTP/SMTP/WMI host properties
+        // that ManagedDTS does not always serialize into ConnectionString!
+        var innerObj = TryGetProperty(cm, "InnerObject");
+        if (innerObj is not null)
+        {
+            var innerConnStr = TryGetPropertyIgnoreCase(innerObj, "ConnectionString")?.ToString();
+            if (!string.IsNullOrWhiteSpace(innerConnStr)
+                && !string.Equals(innerConnStr, connStr, StringComparison.Ordinal))
+            {
+                ValidateConnectionManagerForPolicy(creationName, innerConnStr!, policy, dnsResolver);
+            }
+            ValidateManagedConnectionEndpointProperties(creationName, innerObj, policy, dnsResolver);
+        }
+        ValidateManagedConnectionEndpointProperties(creationName, cm, policy, dnsResolver);
+
+        var isFileLike = IsFileLikeConnectionManager(creationName, connStr);
+        foreach (var propName in ConnectionEndpointProperties)
+        {
+            var connExpr = TryGetDtsExpression(cm, propName);
+            if (string.IsNullOrWhiteSpace(connExpr)) continue;
+            var literal = TryExtractSimpleStringLiteral(connExpr);
+            if (!string.IsNullOrWhiteSpace(literal))
+            {
+                if (string.Equals(propName, "ConnectionString", StringComparison.OrdinalIgnoreCase))
+                    ValidateConnectionManagerForPolicy(creationName, literal!, policy, dnsResolver);
+                else
+                    ValidateConnectionEndpointPropertyValue(creationName, propName, literal!, policy, dnsResolver);
+            }
+            else if (isFileLike && policy.EnforceFilePaths)
+            {
+                throw new RequestException(
+                    "POLICY_PATH_DENIED",
+                    $"Dynamic or un-evaluable '{propName}' expression on file-backed connection manager is blocked when remote host file policy is active.");
+            }
+            else if (HasNetworkPolicy(policy))
+            {
+                throw new RequestException(
+                    "SSRF_BLOCKED",
+                    $"Dynamic or un-evaluable '{propName}' expression on connection manager is blocked when remote host SSRF policy is active.");
+            }
+        }
+    }
+
+    private static readonly string[] InnerConnectionEndpointProperties =
+    {
+        "ProxyURL",
+        "ProxyUrl",
+        "ProxyServer",
+        "ServerURL",
+        "ServerUrl",
+        "URL",
+        "Url",
+        "ServiceDocumentUrl",
+        "ServiceUrl",
+        "Endpoint",
+        "BaseUrl",
+        "ServerName",
+        "SmtpServer",
+        "Server",
+        "DataSource",
+        "Host",
+        "HostName"
+    };
+
+    private static void ValidateManagedConnectionEndpointProperties(
+        string creationName,
+        object target,
+        RemoteHostPolicyOptions policy,
+        Func<string, Task<IPAddress[]>>? dnsResolver)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < InnerConnectionEndpointProperties.Length; i++)
+        {
+            var propName = InnerConnectionEndpointProperties[i];
+            if (!seen.Add(propName)) continue;
+            var val = TryGetPropertyIgnoreCase(target, propName)?.ToString();
+            if (!string.IsNullOrWhiteSpace(val))
+            {
+                ValidateConnectionEndpointPropertyValue(creationName, propName, val!, policy, dnsResolver);
+            }
+        }
     }
 
     private static void CheckExecutablesRecursive(
         object container,
         RemoteHostPolicyOptions policy,
         Func<string, Task<IPAddress[]>>? dnsResolver,
+        HashSet<string> knownConnectionRefs,
         int depth)
     {
         if (depth > 32)
@@ -1215,53 +1472,53 @@ internal static class RemoteHostPolicyGuard
                     || IsFileSystemTaskTypeName(innerTypeName)
                     || IsFileSystemTaskTypeName(execTypeName))
                 {
-                    ValidateManagedFileSystemTaskForPolicy(exec, innerObj, policy);
+                    ValidateManagedFileSystemTaskForPolicy(exec, innerObj, policy, knownConnectionRefs);
                 }
                 else if (IsExecutePackageTaskTypeName(creationName)
                     || IsExecutePackageTaskTypeName(innerTypeName)
                     || IsExecutePackageTaskTypeName(execTypeName))
                 {
-                    ValidateManagedExecutePackageTaskForPolicy(exec, innerObj, policy, dnsResolver);
+                    ValidateManagedExecutePackageTaskForPolicy(exec, innerObj, policy, dnsResolver, knownConnectionRefs);
                 }
                 else if (IsXmlTaskTypeName(creationName)
                     || IsXmlTaskTypeName(innerTypeName)
                     || IsXmlTaskTypeName(execTypeName))
                 {
-                    ValidateManagedTaskProperties(exec, innerObj, new[] { "Source", "Destination", "SecondOperand", "DiffGramDestination" }, "XML Task", policy, dnsResolver);
+                    ValidateManagedXmlTaskForPolicy(exec, innerObj, policy, dnsResolver, knownConnectionRefs);
                 }
                 else if (IsBulkInsertTaskTypeName(creationName)
                     || IsBulkInsertTaskTypeName(innerTypeName)
                     || IsBulkInsertTaskTypeName(execTypeName))
                 {
-                    ValidateManagedTaskProperties(exec, innerObj, new[] { "FormatFile", "DataFile" }, "Bulk Insert Task", policy, dnsResolver, requireAllNonEmpty: true);
+                    ValidateManagedTaskProperties(exec, innerObj, new[] { "FormatFile", "DataFile" }, "Bulk Insert Task", policy, dnsResolver, knownConnectionRefs, requireAllNonEmpty: true);
                 }
                 else if (IsFtpTaskTypeName(creationName)
                     || IsFtpTaskTypeName(innerTypeName)
                     || IsFtpTaskTypeName(execTypeName))
                 {
-                    ValidateManagedFtpTaskForPolicy(exec, innerObj, policy, dnsResolver);
+                    ValidateManagedFtpTaskForPolicy(exec, innerObj, policy, dnsResolver, knownConnectionRefs);
                 }
                 else if (IsWebServiceTaskTypeName(creationName)
                     || IsWebServiceTaskTypeName(innerTypeName)
                     || IsWebServiceTaskTypeName(execTypeName))
                 {
-                    ValidateManagedWebServiceTaskForPolicy(exec, innerObj, policy, dnsResolver);
+                    ValidateManagedWebServiceTaskForPolicy(exec, innerObj, policy, dnsResolver, knownConnectionRefs);
                 }
                 else if (IsWmiTaskTypeName(creationName)
                     || IsWmiTaskTypeName(innerTypeName)
                     || IsWmiTaskTypeName(execTypeName))
                 {
-                    ValidateManagedWmiTaskForPolicy(exec, innerObj, policy, dnsResolver);
+                    ValidateManagedWmiTaskForPolicy(exec, innerObj, policy, dnsResolver, knownConnectionRefs);
                 }
 
                 // Inspect ForEachLoop -> ForEachEnumerator for ForEachFileEnumerator!
                 var fee = TryGetProperty(exec, "ForEachEnumerator");
                 if (fee is not null)
                 {
-                    ValidateManagedForEachEnumeratorForPolicy(exec, fee, policy, dnsResolver);
+                    ValidateManagedForEachEnumeratorForPolicy(exec, fee, policy, dnsResolver, knownConnectionRefs);
                 }
 
-                CheckExecutablesRecursive(exec, policy, dnsResolver, depth + 1);
+                CheckExecutablesRecursive(exec, policy, dnsResolver, knownConnectionRefs, depth + 1);
             }
         }
 
@@ -1273,7 +1530,7 @@ internal static class RemoteHostPolicyGuard
             foreach (var eh in eventHandlers)
             {
                 if (eh is null) continue;
-                CheckExecutablesRecursive(eh, policy, dnsResolver, depth + 1);
+                CheckExecutablesRecursive(eh, policy, dnsResolver, knownConnectionRefs, depth + 1);
             }
         }
     }
@@ -1319,30 +1576,86 @@ internal static class RemoteHostPolicyGuard
         }
     }
 
-    private static void ValidateManagedFileSystemTaskForPolicy(object exec, object? innerObj, RemoteHostPolicyOptions policy)
+    private static void ValidateManagedFileSystemTaskForPolicy(
+        object exec,
+        object? innerObj,
+        RemoteHostPolicyOptions policy,
+        HashSet<string> knownConnectionRefs)
     {
-        ValidateManagedTaskProperties(exec, innerObj, new[] { "Source", "Destination", "TaskSourcePath", "TaskDestinationPath" }, "File System Task", policy, dnsResolver: null);
+        var targets = innerObj is not null ? new[] { innerObj, exec } : new[] { exec };
+        for (var i = 0; i < targets.Length; i++)
+        {
+            var t = targets[i];
+            if (IsTruthyObj(TryGetPropertyIgnoreCase(t, "IsSourcePathVariable"))
+                || IsTruthyObj(TryGetPropertyIgnoreCase(t, "IsDestinationPathVariable"))
+                || IsTruthyObj(TryGetPropertyIgnoreCase(t, "TaskIsSourceVariable"))
+                || IsTruthyObj(TryGetPropertyIgnoreCase(t, "TaskIsDestinationVariable")))
+            {
+                DenyVariableSourcedPath("File System Task", policy);
+            }
+        }
+        ValidateManagedTaskProperties(exec, innerObj, new[] { "Source", "Destination", "TaskSourcePath", "TaskDestinationPath" }, "File System Task", policy, dnsResolver: null, knownConnectionRefs);
+    }
+
+    private static void ValidateManagedXmlTaskForPolicy(
+        object exec,
+        object? innerObj,
+        RemoteHostPolicyOptions policy,
+        Func<string, Task<IPAddress[]>>? dnsResolver,
+        HashSet<string> knownConnectionRefs)
+    {
+        var targets = innerObj is not null ? new[] { innerObj, exec } : new[] { exec };
+        string? sourceType = null;
+        string? secondType = null;
+        for (var i = 0; i < targets.Length; i++)
+        {
+            var t = targets[i];
+            var st = TryGetPropertyIgnoreCase(t, "SourceType")?.ToString();
+            var dt = TryGetPropertyIgnoreCase(t, "DestinationType")?.ToString();
+            var sot = TryGetPropertyIgnoreCase(t, "SecondOperandType")?.ToString();
+            var dgt = TryGetPropertyIgnoreCase(t, "DiffGramDestinationType")?.ToString();
+            sourceType ??= st;
+            secondType ??= sot;
+            if (string.Equals(st, "Variable", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(dt, "Variable", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(sot, "Variable", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(dgt, "Variable", StringComparison.OrdinalIgnoreCase))
+            {
+                DenyVariableSourcedPath("XML Task", policy);
+            }
+        }
+
+        var pathProps = new List<string> { "Destination", "DiffGramDestination" };
+        if (!string.Equals(sourceType, "DirectInput", StringComparison.OrdinalIgnoreCase))
+            pathProps.Add("Source");
+        if (!string.Equals(secondType, "DirectInput", StringComparison.OrdinalIgnoreCase))
+            pathProps.Add("SecondOperand");
+
+        ValidateManagedTaskProperties(exec, innerObj, pathProps.ToArray(), "XML Task", policy, dnsResolver, knownConnectionRefs);
+        ValidateManagedPropertyExpressions(exec, new[] { "Source", "Destination", "SecondOperand", "DiffGramDestination" }, "XML Task", policy, dnsResolver, knownConnectionRefs);
     }
 
     private static void ValidateManagedExecutePackageTaskForPolicy(
         object exec,
         object? innerObj,
         RemoteHostPolicyOptions policy,
-        Func<string, Task<IPAddress[]>>? dnsResolver)
+        Func<string, Task<IPAddress[]>>? dnsResolver,
+        HashSet<string> knownConnectionRefs)
     {
         var target = innerObj ?? exec;
         var useProjectRef = TryGetProperty(target, "UseProjectReference") is true;
         var pkgName = TryGetProperty(target, "PackageName")?.ToString();
         var location = TryGetProperty(target, "Location")?.ToString();
         ValidateExecutePackageTarget(pkgName, location, useProjectRef, policy);
-        ValidateManagedPropertyExpressions(exec, new[] { "PackageName", "Connection", "Location" }, "Execute Package Task", policy, dnsResolver);
+        ValidateManagedPropertyExpressions(exec, new[] { "PackageName", "Connection", "Location" }, "Execute Package Task", policy, dnsResolver, knownConnectionRefs);
     }
 
     private static void ValidateManagedForEachEnumeratorForPolicy(
         object exec,
         object fee,
         RemoteHostPolicyOptions policy,
-        Func<string, Task<IPAddress[]>>? dnsResolver)
+        Func<string, Task<IPAddress[]>>? dnsResolver,
+        HashSet<string> knownConnectionRefs)
     {
         var feeCreation = TryGetProperty(fee, "CreationName")?.ToString();
         var feeInner = TryGetProperty(fee, "InnerObject");
@@ -1354,52 +1667,59 @@ internal static class RemoteHostPolicyGuard
         var dir = TryGetProperty(target, "Directory")?.ToString() ?? TryGetProperty(target, "Folder")?.ToString();
         var fileSpec = TryGetProperty(target, "FileSpec")?.ToString();
         ValidateForEachFileSettings(dir, fileSpec, policy);
-        ValidateManagedPropertyExpressions(fee, new[] { "Directory", "Folder", "FileSpec" }, "ForEach File Enumerator", policy, dnsResolver);
-        ValidateManagedPropertyExpressions(exec, new[] { "Directory", "Folder", "FileSpec" }, "ForEach File Enumerator", policy, dnsResolver);
+        ValidateManagedPropertyExpressions(fee, new[] { "Directory", "Folder", "FileSpec" }, "ForEach File Enumerator", policy, dnsResolver, knownConnectionRefs);
+        ValidateManagedPropertyExpressions(exec, new[] { "Directory", "Folder", "FileSpec" }, "ForEach File Enumerator", policy, dnsResolver, knownConnectionRefs);
     }
 
     private static void ValidateManagedFtpTaskForPolicy(
         object exec,
         object? innerObj,
         RemoteHostPolicyOptions policy,
-        Func<string, Task<IPAddress[]>>? dnsResolver)
+        Func<string, Task<IPAddress[]>>? dnsResolver,
+        HashSet<string> knownConnectionRefs)
     {
         var target = innerObj ?? exec;
-        var isLocalVar = TryGetProperty(target, "IsLocalPathVariable") is true;
-        if (isLocalVar && policy.EnforceFilePaths)
+        if (IsTruthyObj(TryGetPropertyIgnoreCase(target, "IsLocalPathVariable"))
+            || IsTruthyObj(TryGetPropertyIgnoreCase(exec, "IsLocalPathVariable")))
         {
-            throw new RequestException(
-                "POLICY_PATH_DENIED",
-                "FTP Task with dynamic variable LocalPath is blocked when remote host file policy is active.");
+            DenyVariableSourcedPath("FTP Task LocalPath", policy);
         }
-        ValidateManagedTaskProperties(exec, innerObj, new[] { "LocalPath" }, "FTP Task", policy, dnsResolver);
+        ValidateManagedTaskProperties(exec, innerObj, new[] { "LocalPath" }, "FTP Task", policy, dnsResolver, knownConnectionRefs);
         var remotePath = TryGetProperty(target, "RemotePath")?.ToString();
         if (!string.IsNullOrWhiteSpace(remotePath) && IsUncPath(remotePath!))
             ValidateRequiredPolicyFilePath(remotePath!, "FTP Task RemotePath", policy);
-        ValidateManagedPropertyExpressions(exec, new[] { "RemotePath", "ConnectionName" }, "FTP Task", policy, dnsResolver);
+        ValidateManagedPropertyExpressions(exec, new[] { "RemotePath", "ConnectionName" }, "FTP Task", policy, dnsResolver, knownConnectionRefs);
     }
 
     private static void ValidateManagedWebServiceTaskForPolicy(
         object exec,
         object? innerObj,
         RemoteHostPolicyOptions policy,
-        Func<string, Task<IPAddress[]>>? dnsResolver)
+        Func<string, Task<IPAddress[]>>? dnsResolver,
+        HashSet<string> knownConnectionRefs)
     {
         var target = innerObj ?? exec;
+        var outputType = TryGetPropertyIgnoreCase(target, "OutputType")?.ToString()
+            ?? TryGetPropertyIgnoreCase(exec, "OutputType")?.ToString();
+        if (string.Equals(outputType, "Variable", StringComparison.OrdinalIgnoreCase))
+        {
+            DenyVariableSourcedPath("Web Service Task OutputLocation", policy);
+        }
         var wsdl = TryGetProperty(target, "WSDLFile")?.ToString();
         if (!string.IsNullOrWhiteSpace(wsdl))
             ValidateUrlOrFilePath(wsdl!, "Web Service Task WSDLFile", policy, dnsResolver);
         var outputLoc = TryGetProperty(target, "OutputLocation")?.ToString();
-        if (!string.IsNullOrWhiteSpace(outputLoc) && LooksLikeFileSystemPath(outputLoc!))
-            ValidateRequiredPolicyFilePath(outputLoc!, "Web Service Task OutputLocation", policy);
-        ValidateManagedPropertyExpressions(exec, new[] { "WSDLFile", "OutputLocation", "HttpConnectionName" }, "Web Service Task", policy, dnsResolver);
+        if (!string.IsNullOrWhiteSpace(outputLoc))
+            ValidateTaskPathValue(outputLoc!, "Web Service Task OutputLocation", policy, knownConnectionRefs, requireAllNonEmpty: false);
+        ValidateManagedPropertyExpressions(exec, new[] { "WSDLFile", "OutputLocation", "HttpConnectionName" }, "Web Service Task", policy, dnsResolver, knownConnectionRefs);
     }
 
     private static void ValidateManagedWmiTaskForPolicy(
         object exec,
         object? innerObj,
         RemoteHostPolicyOptions policy,
-        Func<string, Task<IPAddress[]>>? dnsResolver)
+        Func<string, Task<IPAddress[]>>? dnsResolver,
+        HashSet<string> knownConnectionRefs)
     {
         var target = innerObj ?? exec;
         var wmiConn = TryGetProperty(target, "WmiConnectionName")?.ToString();
@@ -1409,8 +1729,24 @@ internal static class RemoteHostPolicyGuard
                 "SSRF_BLOCKED",
                 "WMI Data Reader / Event Watcher Task targeting local host is blocked unless allowPrivateTargetHosts=true.");
         }
-        ValidateManagedTaskProperties(exec, innerObj, new[] { "Destination", "WqlQuerySource" }, "WMI Task", policy, dnsResolver);
-        ValidateManagedPropertyExpressions(exec, new[] { "WmiConnectionName" }, "WMI Task", policy, dnsResolver);
+        var destType = TryGetPropertyIgnoreCase(target, "DestinationType")?.ToString()
+            ?? TryGetPropertyIgnoreCase(exec, "DestinationType")?.ToString();
+        var querySrcType = TryGetPropertyIgnoreCase(target, "WqlQuerySourceType")?.ToString()
+            ?? TryGetPropertyIgnoreCase(exec, "WqlQuerySourceType")?.ToString();
+        if (string.Equals(destType, "Variable", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(querySrcType, "Variable", StringComparison.OrdinalIgnoreCase))
+        {
+            DenyVariableSourcedPath("WMI Task", policy);
+        }
+
+        var pathProps = new List<string>();
+        if (!string.Equals(destType, "DirectInput", StringComparison.OrdinalIgnoreCase))
+            pathProps.Add("Destination");
+        if (!string.Equals(querySrcType, "DirectInput", StringComparison.OrdinalIgnoreCase))
+            pathProps.Add("WqlQuerySource");
+        if (pathProps.Count > 0)
+            ValidateManagedTaskProperties(exec, innerObj, pathProps.ToArray(), "WMI Task", policy, dnsResolver, knownConnectionRefs);
+        ValidateManagedPropertyExpressions(exec, new[] { "Destination", "WqlQuerySource", "WmiConnectionName" }, "WMI Task", policy, dnsResolver, knownConnectionRefs);
     }
 
     private static void ValidateManagedTaskProperties(
@@ -1420,6 +1756,7 @@ internal static class RemoteHostPolicyGuard
         string taskLabel,
         RemoteHostPolicyOptions policy,
         Func<string, Task<IPAddress[]>>? dnsResolver,
+        HashSet<string> knownConnectionRefs,
         bool requireAllNonEmpty = false)
     {
         var targets = innerObj is not null ? new[] { innerObj, exec } : new[] { exec };
@@ -1430,13 +1767,13 @@ internal static class RemoteHostPolicyGuard
             {
                 var propName = pathProps[i];
                 var val = TryGetProperty(target, propName)?.ToString();
-                if (!string.IsNullOrWhiteSpace(val) && (requireAllNonEmpty || LooksLikeFileSystemPath(val!)))
+                if (!string.IsNullOrWhiteSpace(val))
                 {
-                    ValidateRequiredPolicyFilePath(val!, $"Decrypted {taskLabel} '{propName}'", policy);
+                    ValidateTaskPathValue(val!, $"Decrypted {taskLabel} '{propName}'", policy, knownConnectionRefs, requireAllNonEmpty);
                 }
             }
         }
-        ValidateManagedPropertyExpressions(exec, pathProps, taskLabel, policy, dnsResolver);
+        ValidateManagedPropertyExpressions(exec, pathProps, taskLabel, policy, dnsResolver, knownConnectionRefs);
     }
 
     private static void ValidateManagedPropertyExpressions(
@@ -1444,14 +1781,15 @@ internal static class RemoteHostPolicyGuard
         string[] propNames,
         string taskLabel,
         RemoteHostPolicyOptions policy,
-        Func<string, Task<IPAddress[]>>? dnsResolver)
+        Func<string, Task<IPAddress[]>>? dnsResolver,
+        HashSet<string> knownConnectionRefs)
     {
         for (var i = 0; i < propNames.Length; i++)
         {
             var propName = propNames[i];
             var expr = TryGetDtsExpression(target, propName);
             if (string.IsNullOrWhiteSpace(expr)) continue;
-            ValidateSingleTaskExpression(propName, expr!, taskLabel, policy, dnsResolver, requireLiteralFileCheck: false);
+            ValidateSingleTaskExpression(propName, expr!, taskLabel, policy, dnsResolver, knownConnectionRefs, requireLiteralFileCheck: false);
         }
     }
 
@@ -1460,16 +1798,36 @@ internal static class RemoteHostPolicyGuard
         string[] attrNames,
         string taskLabel,
         RemoteHostPolicyOptions policy,
+        HashSet<string> knownConnectionRefs,
         bool requireAllNonEmpty = false)
     {
         for (var i = 0; i < attrNames.Length; i++)
         {
-            var val = GetAttributeLocal(node, attrNames[i]);
+            var val = GetChildOrAttrOrDtsProperty(node, attrNames[i]);
             if (string.IsNullOrWhiteSpace(val)) continue;
-            if (requireAllNonEmpty || LooksLikeFileSystemPath(val!))
-            {
-                ValidateRequiredPolicyFilePath(val!, $"{taskLabel} {attrNames[i]}", policy);
-            }
+            ValidateTaskPathValue(val!, $"{taskLabel} {attrNames[i]}", policy, knownConnectionRefs, requireAllNonEmpty);
+        }
+    }
+
+    private static void ValidateTaskPathValue(
+        string val,
+        string label,
+        RemoteHostPolicyOptions policy,
+        HashSet<string> knownConnectionRefs,
+        bool requireAllNonEmpty)
+    {
+        var trimmed = val.Trim();
+        if (trimmed.Length == 0) return;
+
+        if (requireAllNonEmpty || LooksLikeFileSystemPath(trimmed))
+        {
+            ValidateRequiredPolicyFilePath(trimmed, label, policy);
+            return;
+        }
+
+        if (policy.EnforceFilePaths && !IsKnownConnectionReference(trimmed, knownConnectionRefs))
+        {
+            ValidateRequiredPolicyFilePath(trimmed, label, policy);
         }
     }
 
@@ -1479,12 +1837,13 @@ internal static class RemoteHostPolicyGuard
         string taskLabel,
         RemoteHostPolicyOptions policy,
         Func<string, Task<IPAddress[]>>? dnsResolver,
+        HashSet<string> knownConnectionRefs,
         bool requireLiteralFileCheck)
     {
         if (propExprs is null) return;
         foreach (XmlNode expr in propExprs)
         {
-            var propName = GetAttributeLocal(expr, "Name");
+            var propName = GetAttributeLocalIgnoreCase(expr, "Name");
             if (string.IsNullOrWhiteSpace(propName)) continue;
             var matched = false;
             for (var i = 0; i < propNames.Length; i++)
@@ -1498,7 +1857,7 @@ internal static class RemoteHostPolicyGuard
             if (!matched) continue;
             var exprText = expr.InnerText;
             if (string.IsNullOrWhiteSpace(exprText)) continue;
-            ValidateSingleTaskExpression(propName!, exprText, taskLabel, policy, dnsResolver, requireLiteralFileCheck);
+            ValidateSingleTaskExpression(propName!, exprText, taskLabel, policy, dnsResolver, knownConnectionRefs, requireLiteralFileCheck);
         }
     }
 
@@ -1508,6 +1867,7 @@ internal static class RemoteHostPolicyGuard
         string taskLabel,
         RemoteHostPolicyOptions policy,
         Func<string, Task<IPAddress[]>>? dnsResolver,
+        HashSet<string> knownConnectionRefs,
         bool requireLiteralFileCheck)
     {
         var literal = TryExtractSimpleStringLiteral(exprText);
@@ -1523,11 +1883,31 @@ internal static class RemoteHostPolicyGuard
                 ValidateUrlOrFilePath(literal!, $"{taskLabel} '{propName}' expression", policy, dnsResolver);
                 return;
             }
-            if (requireLiteralFileCheck || LooksLikeFileSystemPath(literal!))
+            if (string.Equals(propName, "RemotePath", StringComparison.OrdinalIgnoreCase))
             {
-                ValidateRequiredPolicyFilePath(literal!, $"{taskLabel} '{propName}' expression", policy);
+                if (IsUncPath(literal!))
+                    ValidateRequiredPolicyFilePath(literal!, $"{taskLabel} '{propName}' expression", policy);
+                return;
             }
+            if (IsNetworkTaskPropertyName(propName))
+            {
+                if (LooksLikeNetworkUri(literal!.Trim()))
+                    ValidateUrlOrFilePath(literal!, $"{taskLabel} '{propName}' expression", policy, dnsResolver);
+                else if (LooksLikeFileSystemPath(literal!))
+                    ValidateRequiredPolicyFilePath(literal!, $"{taskLabel} '{propName}' expression", policy);
+                return;
+            }
+            ValidateTaskPathValue(literal!, $"{taskLabel} '{propName}' expression", policy, knownConnectionRefs, requireLiteralFileCheck);
             return;
+        }
+
+        // Dynamic / un-evaluable network/SSRF expressions MUST be blocked whenever network/SSRF policy is active,
+        // even when AllowUnrestrictedFilePaths=true!
+        if (IsNetworkTaskPropertyName(propName) && HasNetworkPolicy(policy))
+        {
+            throw new RequestException(
+                "SSRF_BLOCKED",
+                $"Dynamic or un-evaluable {taskLabel} '{propName}' expression is blocked when remote host SSRF policy is active.");
         }
 
         if (policy.EnforceFilePaths)
@@ -1536,7 +1916,23 @@ internal static class RemoteHostPolicyGuard
                 "POLICY_PATH_DENIED",
                 $"Dynamic or un-evaluable {taskLabel} '{propName}' expression is blocked when remote host file policy is active.");
         }
+
+        if (HasNetworkPolicy(policy))
+        {
+            throw new RequestException(
+                "SSRF_BLOCKED",
+                $"Dynamic or un-evaluable {taskLabel} '{propName}' expression is blocked when remote host SSRF policy is active.");
+        }
     }
+
+    private static bool IsNetworkTaskPropertyName(string propName) =>
+        string.Equals(propName, "WSDLFile", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(propName, "HttpConnectionName", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(propName, "WmiConnectionName", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(propName, "RemotePath", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(propName, "ConnectionName", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(propName, "Connection", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(propName, "SourceConnectionName", StringComparison.OrdinalIgnoreCase);
 
     private static void ValidateExecutePackageTarget(string? packageName, string? location, bool useProjectReference, RemoteHostPolicyOptions policy)
     {
@@ -1631,8 +2027,13 @@ internal static class RemoteHostPolicyGuard
         "ConnectionString",
         "ServerName",
         "ServerURL",
+        "ServerUrl",
         "SmtpServer",
         "URL",
+        "ProxyURL",
+        "ProxyUrl",
+        "ProxyServer",
+        "Service Document Url",
         "DataSource",
         "Server"
     };
@@ -1711,17 +2112,83 @@ internal static class RemoteHostPolicyGuard
 
     private static void ValidateConnectionManagerObjectDataAttributes(
         string creationName,
+        XmlNode? objectData,
         XmlNode? objectDataCm,
         RemoteHostPolicyOptions policy,
         Func<string, Task<IPAddress[]>>? dnsResolver)
     {
-        if (objectDataCm is null) return;
-        foreach (var attrName in new[] { "ServerURL", "URL", "ServerName", "SmtpServer" })
+        var nodesToInspect = new List<XmlNode>();
+        if (objectDataCm is not null)
         {
-            var val = GetAttributeLocal(objectDataCm, attrName);
-            if (!string.IsNullOrWhiteSpace(val))
+            nodesToInspect.Add(objectDataCm);
+            CollectConnectionChildNodes(objectDataCm, nodesToInspect);
+        }
+        if (objectData is not null)
+        {
+            CollectConnectionChildNodes(objectData, nodesToInspect);
+        }
+
+        var endpointAttrs = new[]
+        {
+            "ServerURL", "URL", "ProxyURL", "ServiceDocumentUrl", "ServiceUrl", "Endpoint", "BaseUrl",
+            "ServerName", "SmtpServer", "ProxyServer", "Server", "DataSource", "Host", "HostName"
+        };
+        var fileAttrs = new[] { "FileDsn", "SaveFile", "FileName" };
+
+        var seenNodes = new HashSet<XmlNode>();
+        for (var n = 0; n < nodesToInspect.Count; n++)
+        {
+            var node = nodesToInspect[n];
+            if (!seenNodes.Add(node)) continue;
+
+            // Inspect ConnectionString on nested <HttpConnection>/<FtpConnection>/<SmtpConnection>/<WmiConnection> elements too.
+            if (!ReferenceEquals(node, objectDataCm))
             {
-                ValidateConnectionEndpointPropertyValue(creationName, attrName, val!, policy, dnsResolver);
+                var nestedConnStr = GetAttributeOrDtsProperty(node, "ConnectionString");
+                if (!string.IsNullOrWhiteSpace(nestedConnStr))
+                {
+                    ValidateConnectionManagerForPolicy(creationName, nestedConnStr!, policy, dnsResolver);
+                }
+            }
+
+            for (var a = 0; a < endpointAttrs.Length; a++)
+            {
+                var attrName = endpointAttrs[a];
+                var val = GetAttributeOrDtsProperty(node, attrName);
+                if (!string.IsNullOrWhiteSpace(val))
+                {
+                    ValidateConnectionEndpointPropertyValue(creationName, attrName, val!, policy, dnsResolver);
+                }
+            }
+
+            for (var f = 0; f < fileAttrs.Length; f++)
+            {
+                var attrName = fileAttrs[f];
+                var val = GetAttributeOrDtsProperty(node, attrName);
+                if (!string.IsNullOrWhiteSpace(val))
+                {
+                    ValidateRequiredPolicyFilePath(val!, $"{creationName} {attrName}", policy);
+                }
+            }
+        }
+    }
+
+    private static void CollectConnectionChildNodes(XmlNode parent, List<XmlNode> output)
+    {
+        foreach (XmlNode child in parent.ChildNodes)
+        {
+            if (child.NodeType != XmlNodeType.Element) continue;
+            var local = child.LocalName;
+            if (string.Equals(local, "HttpConnection", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(local, "FtpConnection", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(local, "SmtpConnection", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(local, "WmiConnection", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(local, "ODataConnection", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(local, "ConnectionManager", StringComparison.OrdinalIgnoreCase)
+                || local.EndsWith("Connection", StringComparison.OrdinalIgnoreCase))
+            {
+                output.Add(child);
+                CollectConnectionChildNodes(child, output);
             }
         }
     }
@@ -1736,22 +2203,31 @@ internal static class RemoteHostPolicyGuard
         var trimmed = value.Trim();
         if (trimmed.Length == 0) return;
 
-        if (string.Equals(propName, "ServerURL", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(propName, "URL", StringComparison.OrdinalIgnoreCase)
-            || LooksLikeNetworkUri(trimmed))
+        if (LooksLikeNetworkUri(trimmed))
         {
             ValidateUrlOrFilePath(trimmed, $"{creationName} {propName}", policy, dnsResolver);
             return;
         }
 
-        if (IsUncPath(trimmed) && !IsWmiConnectionCreationName(creationName))
+        if (!IsWmiConnectionCreationName(creationName)
+            && (IsUncPath(trimmed) || (trimmed.Length >= 2 && char.IsLetter(trimmed[0]) && trimmed[1] == ':')))
         {
             ValidateRequiredPolicyFilePath(trimmed, $"{creationName} {propName}", policy);
+            if (trimmed.Length >= 2 && char.IsLetter(trimmed[0]) && trimmed[1] == ':')
+                return;
         }
 
         if (TryExtractSqlOrNetworkHost(trimmed, out var host, out _))
         {
             ValidateTargetHostSync(host, $"{creationName} {propName}", policy, dnsResolver);
+            return;
+        }
+
+        if (string.Equals(propName, "ServerURL", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(propName, "URL", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(propName, "ProxyURL", StringComparison.OrdinalIgnoreCase))
+        {
+            ValidateUrlOrFilePath(trimmed, $"{creationName} {propName}", policy, dnsResolver);
         }
     }
 
@@ -1787,8 +2263,8 @@ internal static class RemoteHostPolicyGuard
 
         if (IsFileBackedOleDbProvider(upper, rawConnStr))
         {
-            // H1: Validate EVERY occurrence of Data Source / DBQ / File Name / FileName / AttachDbFilename / Initial File Name!
-            var filePaths = ExtractAllConnectionStringValues(rawConnStr, "Data Source", "DBQ", "File Name", "FileName", "AttachDbFilename", "Initial File Name");
+            // H1: Validate EVERY occurrence of Data Source / DataSource / DBQ / File Name / FileName / AttachDbFilename / Initial File Name / FILEDSN / SAVEFILE!
+            var filePaths = ExtractAllConnectionStringValues(rawConnStr, "Data Source", "DataSource", "DBQ", "File Name", "FileName", "AttachDbFilename", "Initial File Name", "FILEDSN", "SAVEFILE");
             for (var i = 0; i < filePaths.Count; i++)
             {
                 if (!TryValidatePolicyFilePath(filePaths[i], policy, out _, out var errCode, out var reason))
@@ -1802,10 +2278,10 @@ internal static class RemoteHostPolicyGuard
         var trimmed = rawConnStr.Trim();
         var isWmi = IsWmiConnectionCreationName(upper);
 
-        // 1. Validate any embedded file-path attributes in non-file connection strings (e.g. AttachDbFilename, DBQ).
+        // 1. Validate any embedded file-path attributes in non-file connection strings (e.g. AttachDbFilename, DBQ, ODBC FILEDSN/SAVEFILE).
         if (!IsFileBackedOleDbProvider(upper, rawConnStr))
         {
-            var extraFiles = ExtractAllConnectionStringValues(rawConnStr, "DBQ", "File Name", "FileName", "AttachDbFilename", "Initial File Name");
+            var extraFiles = ExtractAllConnectionStringValues(rawConnStr, "DBQ", "File Name", "FileName", "AttachDbFilename", "Initial File Name", "FILEDSN", "SAVEFILE");
             for (var i = 0; i < extraFiles.Count; i++)
             {
                 ValidateRequiredPolicyFilePath(extraFiles[i], $"{upper} connection file path", policy);
@@ -1813,7 +2289,7 @@ internal static class RemoteHostPolicyGuard
         }
 
         // 2. Validate URL attributes or raw URL connection strings (HTTP, ODATA, REST, etc.).
-        var urlVals = ExtractAllConnectionStringValues(rawConnStr, "ServerURL", "URL", "Uri", "Endpoint", "BaseUrl", "ServiceUrl", "ProxyURL");
+        var urlVals = ExtractAllConnectionStringValues(rawConnStr, "ServerURL", "URL", "Uri", "Endpoint", "BaseUrl", "ServiceUrl", "Service Document Url", "ServiceDocumentUrl", "ProxyURL");
         for (var i = 0; i < urlVals.Count; i++)
         {
             ValidateUrlOrFilePath(urlVals[i], $"{upper} connection URL", policy, dnsResolver);
@@ -1826,8 +2302,8 @@ internal static class RemoteHostPolicyGuard
 
         // 3. Validate host/server attributes across OLEDB, ADO.NET, ODBC, SMTP, FTP, MSOLAP, SMOServer, WMI, etc.
         var hostKeys = IsFileBackedOleDbProvider(upper, rawConnStr)
-            ? new[] { "Server", "Address", "Addr", "Network Address", "Host", "HostName", "ServerName", "SmtpServer", "SqlServerName", "Failover Partner", "FailoverPartner", "MirrorServer", "ProxyServer" }
-            : new[] { "Data Source", "Server", "Address", "Addr", "Network Address", "Host", "HostName", "ServerName", "SmtpServer", "SqlServerName", "Failover Partner", "FailoverPartner", "MirrorServer", "ProxyServer" };
+            ? new[] { "Server", "Address", "Addr", "Network Address", "Host", "HostName", "ServerName", "SmtpServer", "SqlServerName", "Failover Partner", "FailoverPartner", "MirrorServer", "ProxyServer", "ProxyHost" }
+            : new[] { "Data Source", "DataSource", "Server", "Address", "Addr", "Network Address", "Host", "HostName", "ServerName", "SmtpServer", "SqlServerName", "Failover Partner", "FailoverPartner", "MirrorServer", "ProxyServer", "ProxyHost" };
         var hostVals = ExtractAllConnectionStringValues(rawConnStr, hostKeys);
         for (var i = 0; i < hostVals.Count; i++)
         {
@@ -1915,15 +2391,208 @@ internal static class RemoteHostPolicyGuard
         return value!.IndexOf("ExecuteProcess", StringComparison.OrdinalIgnoreCase) >= 0;
     }
 
-    private static bool LooksLikeFileSystemPath(string value)
+    internal static bool LooksLikeFileSystemPath(string value)
     {
-        var trimmed = value.Trim();
-        if (trimmed.Length < 3) return false;
-        if (trimmed.StartsWith(@"\\", StringComparison.Ordinal) || trimmed.StartsWith("//", StringComparison.Ordinal))
+        var trimmed = (value ?? string.Empty).Trim();
+        if (trimmed.Length == 0) return false;
+        if (HasForbiddenDevicePathOrAds(trimmed)) return true;
+        if (trimmed.StartsWith(@"\", StringComparison.Ordinal) || trimmed.StartsWith("/", StringComparison.Ordinal))
             return true;
-        if (char.IsLetter(trimmed[0]) && trimmed[1] == ':' && (trimmed[2] == '\\' || trimmed[2] == '/'))
+        if (trimmed.Length >= 2 && char.IsLetter(trimmed[0]) && trimmed[1] == ':')
+            return true;
+        if (trimmed.IndexOf('\\') >= 0 || trimmed.IndexOf('/') >= 0)
+            return true;
+        if (trimmed == "." || trimmed == ".." || trimmed.Contains(".."))
             return true;
         return false;
+    }
+
+    private static bool IsFullyQualifiedAbsolutePath(string path)
+    {
+        if (string.IsNullOrEmpty(path) || path.Length < 3) return false;
+        if (path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal))
+            return true;
+        return char.IsLetter(path[0]) && path[1] == ':' && (path[2] == '\\' || path[2] == '/');
+    }
+
+    private static bool HasNetworkPolicy(RemoteHostPolicyOptions policy) =>
+        policy.RemoteHostPolicyActive && (!policy.AllowPrivateTargets || policy.BlockedTargetHosts.Count > 0);
+
+    private static void DenyVariableSourcedPath(string label, RemoteHostPolicyOptions policy)
+    {
+        if (policy.EnforceFilePaths)
+        {
+            throw new RequestException(
+                "POLICY_PATH_DENIED",
+                $"{label} with variable-sourced path is blocked when remote host file policy is active.");
+        }
+        if (HasNetworkPolicy(policy))
+        {
+            throw new RequestException(
+                "SSRF_BLOCKED",
+                $"{label} with variable-sourced path is blocked when remote host SSRF policy is active.");
+        }
+    }
+
+    private static bool IsTruthyFlag(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        var v = value!.Trim();
+        return string.Equals(v, "True", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(v, "1", StringComparison.Ordinal)
+            || string.Equals(v, "-1", StringComparison.Ordinal);
+    }
+
+    private static bool IsTruthyObj(object? value)
+    {
+        if (value is null) return false;
+        if (value is bool b) return b;
+        return IsTruthyFlag(value.ToString());
+    }
+
+    private static bool HasVariableTypeAttribute(XmlNode node, params string[] typeAttrNames)
+    {
+        for (var i = 0; i < typeAttrNames.Length; i++)
+        {
+            if (string.Equals(GetChildOrAttrOrDtsProperty(node, typeAttrNames[i]), "Variable", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        if (node.Attributes is not null)
+        {
+            foreach (XmlAttribute attr in node.Attributes)
+            {
+                if (attr.LocalName.EndsWith("Type", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(attr.Value?.Trim(), "Variable", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static bool ContainsOpaqueEncryptedPackageContent(XmlDocument doc)
+    {
+        if (doc.DocumentElement is not null
+            && string.Equals(doc.DocumentElement.LocalName, "EncryptedData", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var encNodes = doc.SelectNodes("//*[local-name()='EncryptedData']");
+        if (encNodes is not null)
+        {
+            foreach (XmlNode enc in encNodes)
+            {
+                var parent = enc.ParentNode;
+                if (parent is null) return true;
+                var parentLocal = parent.LocalName;
+                // Encrypted Executable, ObjectData, or ConnectionManager hides tasks or endpoints from static XML policy inspection.
+                if (string.Equals(parentLocal, "Executable", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(parentLocal, "ObjectData", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(parentLocal, "ConnectionManager", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void ValidateGatedExecutableTypeNames(string? creationName, string? execType, RemoteHostPolicyOptions policy)
+    {
+        if (!policy.AllowExecuteProcess
+            && (IsExecuteProcessTypeName(creationName) || IsExecuteProcessTypeName(execType)))
+        {
+            throw new RequestException(
+                "POLICY_TASK_DENIED",
+                "Execute Process Task is disabled by remote host policy (allowExecuteProcess=false).");
+        }
+        if (!policy.AllowScriptTasks
+            && (IsScriptTaskTypeName(creationName) || IsScriptTaskTypeName(execType)))
+        {
+            throw new RequestException(
+                "POLICY_TASK_DENIED",
+                "Script Task is disabled by remote host policy (allowScriptTasks=false).");
+        }
+    }
+
+    private static void AddKnownConnectionRef(HashSet<string> set, string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return;
+        set.Add(value!.Trim());
+    }
+
+    private static bool IsKnownConnectionReference(string trimmed, HashSet<string> knownConnectionRefs)
+    {
+        if (knownConnectionRefs.Contains(trimmed))
+            return true;
+        if (Guid.TryParse(trimmed, out _))
+            return true;
+        return false;
+    }
+
+    private static string? GetAttributeLocalIgnoreCase(XmlNode? node, string localName)
+    {
+        if (node?.Attributes is null) return null;
+        foreach (XmlAttribute attr in node.Attributes)
+        {
+            if (string.Equals(attr.LocalName, localName, StringComparison.OrdinalIgnoreCase))
+                return attr.Value;
+        }
+        return null;
+    }
+
+    private static string? GetAttributeOrDtsProperty(XmlNode? node, string name)
+    {
+        if (node is null) return null;
+        var attr = GetAttributeLocalIgnoreCase(node, name);
+        if (!string.IsNullOrWhiteSpace(attr)) return attr;
+        foreach (XmlNode child in node.ChildNodes)
+        {
+            if (!string.Equals(child.LocalName, "Property", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var propName = GetAttributeLocalIgnoreCase(child, "Name");
+            if (string.Equals(propName, name, StringComparison.OrdinalIgnoreCase))
+            {
+                var text = child.InnerText?.Trim();
+                if (!string.IsNullOrWhiteSpace(text))
+                    return text;
+            }
+        }
+        return null;
+    }
+
+    private static string? GetChildOrAttrOrDtsProperty(XmlNode? node, string name)
+    {
+        if (node is null) return null;
+        var val = GetAttributeOrDtsProperty(node, name);
+        if (!string.IsNullOrWhiteSpace(val)) return val;
+        foreach (XmlNode child in node.ChildNodes)
+        {
+            if (string.Equals(child.LocalName, name, StringComparison.OrdinalIgnoreCase))
+            {
+                var text = child.InnerText?.Trim();
+                if (!string.IsNullOrWhiteSpace(text))
+                    return text;
+            }
+        }
+        return null;
+    }
+
+    private static object? TryGetPropertyIgnoreCase(object target, string name)
+    {
+        try
+        {
+            var type = target.GetType();
+            var prop = type.GetProperty(name, BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase);
+            if (prop is not null && prop.GetIndexParameters().Length == 0)
+                return prop.GetValue(target);
+        }
+        catch
+        {
+        }
+        return DtsPipelineComReflector.ReadProperty(target, name);
     }
 
     private static string? TryExtractSimpleStringLiteral(string? expr)

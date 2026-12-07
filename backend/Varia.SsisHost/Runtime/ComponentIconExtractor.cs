@@ -451,8 +451,145 @@ internal sealed class ComponentIconExtractor : IDisposable
 
     internal sealed class IsolatedIconWorker : MarshalByRefObject
     {
+        private readonly object probeGate = new();
+        private readonly List<string> probeDirectories = new();
+        private bool resolverRegistered;
+
+        public IsolatedIconWorker()
+        {
+            EnsureResolverRegistered();
+        }
+
+        private void EnsureResolverRegistered()
+        {
+            lock (probeGate)
+            {
+                if (resolverRegistered) return;
+                resolverRegistered = true;
+                AddDefaultProbeDirectoriesLocked();
+                AppDomain.CurrentDomain.ReflectionOnlyAssemblyResolve += OnReflectionOnlyAssemblyResolve;
+            }
+        }
+
+        private void AddDefaultProbeDirectoriesLocked()
+        {
+            AddProbeDirectoryLocked(AppDomain.CurrentDomain.BaseDirectory);
+            var roots = new[]
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)
+            };
+            var bands = new[] { "170", "160", "150", "140", "130" };
+            for (var r = 0; r < roots.Length; r++)
+            {
+                if (string.IsNullOrEmpty(roots[r])) continue;
+                for (var b = 0; b < bands.Length; b++)
+                {
+                    var sqlRoot = Path.Combine(roots[r], "Microsoft SQL Server", bands[b]);
+                    AddProbeDirectoryLocked(Path.Combine(sqlRoot, "SDK", "Assemblies"));
+                    AddProbeDirectoryLocked(Path.Combine(sqlRoot, "DTS", "Tasks"));
+                    AddProbeDirectoryLocked(Path.Combine(sqlRoot, "DTS", "PipelineComponents"));
+                    AddProbeDirectoryLocked(Path.Combine(sqlRoot, "DTS", "Connections"));
+                    AddProbeDirectoryLocked(Path.Combine(sqlRoot, "DTS", "Binn"));
+                }
+            }
+        }
+
+        private void AddProbeDirectoryLocked(string? dir)
+        {
+            if (string.IsNullOrWhiteSpace(dir)) return;
+            try
+            {
+                var full = Path.GetFullPath(dir!.Trim());
+                if (!Directory.Exists(full)) return;
+                for (var i = 0; i < probeDirectories.Count; i++)
+                {
+                    if (string.Equals(probeDirectories[i], full, StringComparison.OrdinalIgnoreCase))
+                        return;
+                }
+                probeDirectories.Add(full);
+            }
+            catch
+            {
+            }
+        }
+
+        private Assembly? OnReflectionOnlyAssemblyResolve(object sender, ResolveEventArgs args)
+        {
+            if (string.IsNullOrWhiteSpace(args.Name)) return null;
+
+            string? simpleName = null;
+            try { simpleName = new AssemblyName(args.Name).Name; }
+            catch { simpleName = null; }
+
+            var alreadyLoaded = AppDomain.CurrentDomain.ReflectionOnlyGetAssemblies();
+            for (var i = 0; i < alreadyLoaded.Length; i++)
+            {
+                var candidate = alreadyLoaded[i];
+                if (string.Equals(candidate.FullName, args.Name, StringComparison.OrdinalIgnoreCase))
+                    return candidate;
+            }
+
+            try
+            {
+                return Assembly.ReflectionOnlyLoad(args.Name);
+            }
+            catch
+            {
+            }
+
+            if (!string.IsNullOrWhiteSpace(simpleName))
+            {
+                // 1. Check directory of the requesting assembly first.
+                try
+                {
+                    var reqLoc = args.RequestingAssembly?.Location;
+                    if (!string.IsNullOrEmpty(reqLoc))
+                    {
+                        var reqDir = Path.GetDirectoryName(reqLoc);
+                        if (!string.IsNullOrEmpty(reqDir))
+                        {
+                            var sibling = Path.Combine(reqDir!, simpleName + ".dll");
+                            if (File.Exists(sibling))
+                                return Assembly.ReflectionOnlyLoadFrom(sibling);
+                        }
+                    }
+                }
+                catch
+                {
+                }
+
+                // 2. Check registered target folders and SQL Server SDK / DTS folders.
+                string[] dirs;
+                lock (probeGate) dirs = probeDirectories.ToArray();
+                for (var i = 0; i < dirs.Length; i++)
+                {
+                    try
+                    {
+                        var path = Path.Combine(dirs[i], simpleName + ".dll");
+                        if (File.Exists(path))
+                            return Assembly.ReflectionOnlyLoadFrom(path);
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                // 3. Fallback to any already-loaded reflection-only assembly with matching simple name.
+                for (var i = 0; i < alreadyLoaded.Length; i++)
+                {
+                    var candidate = alreadyLoaded[i];
+                    if (string.Equals(candidate.GetName().Name, simpleName, StringComparison.OrdinalIgnoreCase))
+                        return candidate;
+                }
+            }
+
+            return null;
+        }
+
         public string? TryExtract(string[] assemblyNames, string? creationTypeName, string? taskTypeName, string? iconResource)
         {
+            EnsureResolverRegistered();
             var loaded = new List<Assembly>(assemblyNames.Length);
             var resources = new List<string>();
             if (!string.IsNullOrWhiteSpace(iconResource))
@@ -460,10 +597,37 @@ internal sealed class ComponentIconExtractor : IDisposable
 
             for (var i = 0; i < assemblyNames.Length; i++)
             {
+                var entry = assemblyNames[i];
+                if (string.IsNullOrWhiteSpace(entry)) continue;
+
                 Assembly? asm = null;
-                try { asm = Assembly.ReflectionOnlyLoad(assemblyNames[i]); }
-                catch { asm = null; }
+                try
+                {
+                    if (File.Exists(entry))
+                    {
+                        lock (probeGate) AddProbeDirectoryLocked(Path.GetDirectoryName(entry));
+                        asm = Assembly.ReflectionOnlyLoadFrom(entry);
+                    }
+                    else
+                    {
+                        asm = Assembly.ReflectionOnlyLoad(entry);
+                    }
+                }
+                catch
+                {
+                    asm = null;
+                }
                 if (asm is null) continue;
+                try
+                {
+                    if (!string.IsNullOrEmpty(asm.Location))
+                    {
+                        lock (probeGate) AddProbeDirectoryLocked(Path.GetDirectoryName(asm.Location));
+                    }
+                }
+                catch
+                {
+                }
                 loaded.Add(asm);
 
                 TryCollectAttributeResources(asm, creationTypeName, resources);

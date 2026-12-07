@@ -201,7 +201,7 @@ internal sealed class MetadataRefreshHandler : ISsisHostHandler
 
             // H3: Enforce remote-host AllowedRoots & AllowExecuteProcess before invoking ManagedDTS.
             var effectivePolicy = remotePolicy ?? RemoteHostPolicyOptions.FromEnvironment();
-            RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(packageXml, effectivePolicy);
+            RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(packageXml, effectivePolicy, allowEncryptedForPostLoadValidation: true);
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(context.Token);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));

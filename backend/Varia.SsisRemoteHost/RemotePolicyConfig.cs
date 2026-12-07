@@ -609,6 +609,13 @@ public sealed class ValidatedRemotePolicy
             return false;
         }
 
+        var enforcePaths = AllowedRoots.Count > 0 || !AllowUnrestrictedFilePaths;
+        if (enforcePaths && !IsFullyQualifiedAbsolutePath(trimmed))
+        {
+            denialReason = "Relative, root-relative, or drive-relative file paths are blocked when allowedRoots containment is enforced.";
+            return false;
+        }
+
         try
         {
             canonicalPath = RemotePolicyConfig.CanonicalizeRealPath(trimmed);
@@ -651,6 +658,19 @@ public sealed class ValidatedRemotePolicy
             ? canonicalRoot
             : canonicalRoot + Path.DirectorySeparatorChar;
         return canonicalPath.StartsWith(prefix, PathComparison);
+    }
+
+    internal static bool IsFullyQualifiedAbsolutePath(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return false;
+        if (OperatingSystem.IsWindows())
+        {
+            if (path.Length < 3) return false;
+            if (path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal))
+                return true;
+            return char.IsLetter(path[0]) && path[1] == ':' && (path[2] == '\\' || path[2] == '/');
+        }
+        return path[0] == '/';
     }
 
     /// <summary>

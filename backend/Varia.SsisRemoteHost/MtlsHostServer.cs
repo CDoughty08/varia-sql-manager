@@ -37,7 +37,8 @@ public sealed class MtlsHostServer : IAsyncDisposable
     private readonly RemoteAppSessionService remoteAppService;
     private readonly bool ownsRemoteAppService;
     private readonly DateTimeOffset startedAtUtc = DateTimeOffset.UtcNow;
-    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, CancellationTokenSource>> activeRpcStreams = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object activeRpcStreamsGate = new();
+    private readonly Dictionary<string, Dictionary<string, CancellationTokenSource>> activeRpcStreams = new(StringComparer.OrdinalIgnoreCase);
 
     private WebApplication? app;
     private Timer? revocationSweepTimer;
@@ -143,32 +144,49 @@ public sealed class MtlsHostServer : IAsyncDisposable
     {
         if (string.IsNullOrWhiteSpace(thumbprint)) return;
         var normalized = PairingService.NormalizeThumbprint(thumbprint);
-        if (!activeRpcStreams.TryGetValue(normalized, out var streams)) return;
-        foreach (var kv in streams)
+        CancellationTokenSource[] toCancel;
+        lock (activeRpcStreamsGate)
         {
-            try { kv.Value.Cancel(); } catch { }
+            if (!activeRpcStreams.TryGetValue(normalized, out var streams) || streams.Count == 0)
+                return;
+            toCancel = [.. streams.Values];
+        }
+        for (var i = 0; i < toCancel.Length; i++)
+        {
+            try { toCancel[i].Cancel(); } catch { }
         }
     }
 
     private void CancelAllActiveRpcStreams()
     {
-        foreach (var bucket in activeRpcStreams.Values)
+        var toCancel = new List<CancellationTokenSource>();
+        lock (activeRpcStreamsGate)
         {
-            foreach (var cts in bucket.Values)
+            foreach (var bucket in activeRpcStreams.Values)
             {
-                try { cts.Cancel(); } catch { }
+                foreach (var cts in bucket.Values)
+                    toCancel.Add(cts);
             }
+        }
+        for (var i = 0; i < toCancel.Count; i++)
+        {
+            try { toCancel[i].Cancel(); } catch { }
         }
     }
 
     private void SweepRevokedRpcStreams()
     {
-        if (activeRpcStreams.IsEmpty) return;
-        foreach (var thumb in activeRpcStreams.Keys)
+        string[] activeThumbs;
+        lock (activeRpcStreamsGate)
         {
-            if (!pairingService.IsThumbprintAuthorized(thumb))
+            if (activeRpcStreams.Count == 0) return;
+            activeThumbs = [.. activeRpcStreams.Keys];
+        }
+        for (var i = 0; i < activeThumbs.Length; i++)
+        {
+            if (!pairingService.IsThumbprintAuthorized(activeThumbs[i]))
             {
-                CancelActiveStreamsForThumbprint(thumb);
+                CancelActiveStreamsForThumbprint(activeThumbs[i]);
             }
         }
     }
@@ -411,11 +429,19 @@ public sealed class MtlsHostServer : IAsyncDisposable
             return;
         }
 
-        // H-45: Track this live /v2/rpc stream by client thumbprint so revoking the cert disconnects it immediately.
+        // H-45: Track this live /v2/rpc stream by client thumbprint under lock so bucket cleanup can never
+        // orphan a newly registered stream from revocation disconnect.
         var streamKey = Guid.NewGuid().ToString("N");
         using var streamCts = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
-        var thumbBucket = activeRpcStreams.GetOrAdd(thumb, _ => new ConcurrentDictionary<string, CancellationTokenSource>(StringComparer.Ordinal));
-        thumbBucket[streamKey] = streamCts;
+        lock (activeRpcStreamsGate)
+        {
+            if (!activeRpcStreams.TryGetValue(thumb, out var thumbBucket))
+            {
+                thumbBucket = new Dictionary<string, CancellationTokenSource>(StringComparer.Ordinal);
+                activeRpcStreams[thumb] = thumbBucket;
+            }
+            thumbBucket[streamKey] = streamCts;
+        }
 
         try
         {
@@ -451,9 +477,14 @@ public sealed class MtlsHostServer : IAsyncDisposable
         }
         finally
         {
-            if (thumbBucket.TryRemove(streamKey, out _) && thumbBucket.IsEmpty)
+            lock (activeRpcStreamsGate)
             {
-                activeRpcStreams.TryRemove(thumb, out _);
+                if (activeRpcStreams.TryGetValue(thumb, out var thumbBucket))
+                {
+                    thumbBucket.Remove(streamKey);
+                    if (thumbBucket.Count == 0)
+                        activeRpcStreams.Remove(thumb);
+                }
             }
         }
     }

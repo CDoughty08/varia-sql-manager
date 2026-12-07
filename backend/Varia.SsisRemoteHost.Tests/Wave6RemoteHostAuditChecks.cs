@@ -23,6 +23,7 @@ internal static class Wave6RemoteHostAuditChecks
         await CheckH45RemoteAppPolicyPasswordAndEvictionAsync(check);
         CheckH47CapabilityProberAndBandForwarding(check);
         CheckM44AuditLoggerAsyncRotationAndRedaction(check);
+        await CheckRound2RemoteHostAdversarialFixesAsync(check);
     }
 
     private static void CheckC15RemotePolicyFailClosed(Action<bool, string> check)
@@ -411,6 +412,250 @@ internal static class Wave6RemoteHostAuditChecks
             check(!sanitized.Contains("PrivVal456", StringComparison.Ordinal), "M-44: Scrubbed privateKey=");
             check(!sanitized.Contains("MIIEvQIBADAN", StringComparison.Ordinal), "M-44: Scrubbed PEM private key block");
             check(sanitized.Contains("[REDACTED_PRIVATE_KEY]", StringComparison.Ordinal), "M-44: Emitted [REDACTED_PRIVATE_KEY] marker");
+        }
+        finally
+        {
+            CleanupDir(temp);
+        }
+    }
+
+    private static async Task CheckRound2RemoteHostAdversarialFixesAsync(Action<bool, string> check)
+    {
+        var temp = CreateTempDir("r2-remotehost");
+        try
+        {
+            // R2 #3: Base64 padding calculation (len % 3 == 0, 1, 2; incl. 1 MiB & 2 MiB) + end-to-end stage.chunk!
+            foreach (var rawLen in new[] { 1, 2, 3, 1000, 1001, 1002, 1048576, 2097152 })
+            {
+                var b64 = Convert.ToBase64String(new byte[rawLen]);
+                var calc = RemoteSessionBridge.ComputeBase64DecodedByteLength(b64);
+                check(calc == rawLen, $"R2-#3: Base64 decoded byte length exact for len={rawLen} (mod3={rawLen % 3}, got {calc})");
+            }
+
+            var stagePolicy = new RemotePolicyConfig
+            {
+                DataDirectory = temp,
+                MaxConcurrentRuns = 1,
+                MaxConcurrentSessions = 4,
+                MaxStagedPayloadBytes = 100_000
+            }.Validate();
+            using var audit = new RemoteAuditLogger(Path.Combine(temp, "audit-r2.jsonl"));
+
+            // End-to-end stage.begin + stage.chunk for len % 3 == 0, 1, 2!
+            {
+                var bridge = new RemoteSessionBridge(stagePolicy, audit, new EchoOkBackendFactory());
+                var c2s = new Pipe();
+                var s2c = new Pipe();
+                var runTask = bridge.BridgeAsync(
+                    c2s.Reader.AsStream(), s2c.Writer.AsStream(),
+                    new string('b', 64), "CN=b64-test", "127.0.0.1", null, CancellationToken.None);
+
+                uint reqId = 1;
+                foreach (var exactLen in new[] { 1000, 1001, 1002 })
+                {
+                    await SendRequestFrameAsync(c2s.Writer, reqId, "ssisHost.stage.begin", new Dictionary<string, object?>
+                    {
+                        ["kind"] = "package",
+                        ["totalBytes"] = (long)exactLen,
+                        ["expectedChunks"] = 1L
+                    });
+                    var beginResp = await ReadResponseMapAsync(s2c.Reader.AsStream());
+                    var stageId = (string?)((Dictionary<string, object?>)beginResp["result"]!)["stageId"];
+                    reqId++;
+
+                    var chunkB64 = Convert.ToBase64String(new byte[exactLen]);
+                    await SendRequestFrameAsync(c2s.Writer, reqId, "ssisHost.stage.chunk", new Dictionary<string, object?>
+                    {
+                        ["stageId"] = stageId,
+                        ["index"] = 0L,
+                        ["dataBase64"] = chunkB64
+                    });
+                    var chunkResp = await ReadResponseMapAsync(s2c.Reader.AsStream());
+                    check(chunkResp.ContainsKey("result"), $"R2-#3: ssisHost.stage.chunk accepted exact base64 payload len={exactLen} (mod3={exactLen % 3})");
+                    reqId++;
+
+                    // One extra byte MUST still be rejected with TOO_LARGE.
+                    await SendRequestFrameAsync(c2s.Writer, reqId, "ssisHost.stage.chunk", new Dictionary<string, object?>
+                    {
+                        ["stageId"] = stageId,
+                        ["index"] = 1L,
+                        ["dataBase64"] = Convert.ToBase64String(new byte[1])
+                    });
+                    var overResp = await ReadResponseMapAsync(s2c.Reader.AsStream());
+                    var overErr = overResp.TryGetValue("error", out var oe) ? oe as Dictionary<string, object?> : null;
+                    check((string?)overErr?["code"] == "TOO_LARGE", $"R2-#3: Extra byte past declared len={exactLen} rejected with TOO_LARGE");
+                    reqId++;
+
+                    await SendRequestFrameAsync(c2s.Writer, reqId, "ssisHost.stage.abort", new Dictionary<string, object?> { ["stageId"] = stageId });
+                    _ = await ReadResponseMapAsync(s2c.Reader.AsStream());
+                    reqId++;
+                }
+
+                await c2s.Writer.CompleteAsync();
+                await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+                check(bridge.GlobalStagedReservedBytes == 0, "R2-#3: All staged bytes released after base64 padding test");
+            }
+
+            // R2 #9: SessionStageTracker accounting — CONCURRENCY_LIMIT, stage.commit (ok vs SHA-256 fail), validation-error non-release!
+            {
+                var bridge = new RemoteSessionBridge(stagePolicy, audit, new EchoOkBackendFactory());
+                using var tracker = bridge.CreateStageTrackerForTests();
+
+                check(tracker.TryReserveStageBegin(1, 5000), "R2-#9: Reserved 5000 bytes for stage-1");
+                tracker.OnStageBeginCompleted(1, "stage-1");
+                check(bridge.GlobalStagedReservedBytes == 5000, "R2-#9: GlobalStagedReservedBytes == 5000 after begin");
+
+                // 1. CONCURRENCY_LIMIT rejection removes pendingConsumes without releasing active stage!
+                tracker.TrackStageConsumption(2, "stage-1", RemoteSessionBridge.StageConsumeKind.Consumer);
+                tracker.OnRequestRejectedLocally(2);
+                check(tracker.PendingConsumeCount == 0 && bridge.GlobalStagedReservedBytes == 5000,
+                    $"R2-#9: Local CONCURRENCY_LIMIT cleans pendingConsumes (count={tracker.PendingConsumeCount}) while keeping 5000 bytes reserved");
+
+                // 2. Successful stage.commit keeps 5000 bytes reserved!
+                tracker.TrackStageConsumption(3, "stage-1", RemoteSessionBridge.StageConsumeKind.Commit);
+                tracker.OnRequestCompleted(3, new Dictionary<string, object?> { ["result"] = new Dictionary<string, object?> { ["committed"] = true } });
+                check(bridge.GlobalStagedReservedBytes == 5000, "R2-#9: Successful stage.commit preserves 5000 reserved bytes");
+
+                // 3. Consumer INVALID_PARAMS error before StageStore.Abort MUST NOT prematurely zero globalStagedReservedBytes!
+                tracker.TrackStageConsumption(4, "stage-1", RemoteSessionBridge.StageConsumeKind.Consumer);
+                tracker.OnRequestCompleted(4, new Dictionary<string, object?>
+                {
+                    ["error"] = new Dictionary<string, object?> { ["code"] = "INVALID_PARAMS", ["message"] = "Missing packageEntryName" }
+                });
+                check(bridge.GlobalStagedReservedBytes == 5000,
+                    $"R2-#9: Pre-consumption INVALID_PARAMS error does NOT prematurely zero GlobalStagedReservedBytes (got {bridge.GlobalStagedReservedBytes})");
+
+                // 4. Failed SHA-256 stage.commit deletes child stage -> releases 5000 reserved bytes!
+                tracker.TrackStageConsumption(5, "stage-1", RemoteSessionBridge.StageConsumeKind.Commit);
+                tracker.OnRequestCompleted(5, new Dictionary<string, object?>
+                {
+                    ["error"] = new Dictionary<string, object?> { ["code"] = "INVALID_PARAMS", ["message"] = "Staged snapshot SHA-256 digest did not match." }
+                });
+                check(bridge.GlobalStagedReservedBytes == 0,
+                    $"R2-#9: Failed SHA-256 stage.commit releases reserved bytes (got {bridge.GlobalStagedReservedBytes})");
+            }
+
+            // R2 #8: RemoteAppSessionService atomic MaxActiveSessions + full XML policy!
+            {
+                var rdsPolicy = new RemotePolicyConfig
+                {
+                    DataDirectory = temp,
+                    AllowRemoteWinForms = true,
+                    AllowScriptTasks = false,
+                    AllowExecuteProcess = false,
+                    AllowPrivateTargetHosts = false,
+                    MappedUserSid = ValidUserSid,
+                    AllowedRoots = [temp]
+                }.Validate();
+                var rdsProbe = new StaticEnvProbe(new SessionEnvironmentInfo(0, true, false, IsWindowsServer: true, IsRdsRemoteAppSupported: true));
+                await using var service = new RemoteAppSessionService(rdsPolicy, audit, rdsProbe);
+
+                // Full XML policy checks on Tier 2B RDS server-side validation:
+                var deniedPayloads = new (string Label, string Xml)[]
+                {
+                    ("Nested HttpConnection ProxyURL SSRF", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:ConnectionManagers><DTS:ConnectionManager DTS:CreationName=\"HTTP\"><DTS:ObjectData><DTS:ConnectionManager><DTS:HttpConnection DTS:ServerURL=\"https://93.184.216.34/api\" DTS:ProxyURL=\"http://169.254.169.254:80\" /></DTS:ConnectionManager></DTS:ObjectData></DTS:ConnectionManager></DTS:ConnectionManagers></DTS:Executable>"),
+                    ("ODATA Service Document Url SSRF", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:ConnectionManagers><DTS:ConnectionManager DTS:CreationName=\"ODATA\"><DTS:ObjectData><DTS:ConnectionManager DTS:ConnectionString=\"Service Document Url=http://169.254.169.254/odata\" /></DTS:ObjectData></DTS:ConnectionManager></DTS:ConnectionManagers></DTS:Executable>"),
+                    ("ODBC FILEDSN outside root", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:ConnectionManagers><DTS:ConnectionManager DTS:CreationName=\"ODBC\"><DTS:ObjectData><DTS:ConnectionManager DTS:ConnectionString=\"FILEDSN=C:\\Windows\\win.ini\" /></DTS:ObjectData></DTS:ConnectionManager></DTS:ConnectionManagers></DTS:Executable>"),
+                    ("Excel OLEDB outside root", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:ConnectionManagers><DTS:ConnectionManager DTS:CreationName=\"EXCEL\"><DTS:ObjectData><DTS:ConnectionManager DTS:ConnectionString=\"Provider=Microsoft.ACE.OLEDB.12.0;Data Source=C:\\Windows\\book.xlsx\" /></DTS:ObjectData></DTS:ConnectionManager></DTS:ConnectionManagers></DTS:Executable>"),
+                    ("Data Flow ScriptLanguage property", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executables><DTS:Executable DTS:CreationName=\"Microsoft.Pipeline\"><DTS:ObjectData><pipeline><components><component id=\"1\" name=\"C\" componentClassID=\"Custom\"><properties><property name=\"ScriptLanguage\">CSharp</property></properties></component></components></pipeline></DTS:ObjectData></DTS:Executable></DTS:Executables></DTS:Executable>"),
+                    ("Legacy DTS:Property ScriptTask", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executable><DTS:Property DTS:Name=\"CreationName\">Microsoft.ScriptTask</DTS:Property></DTS:Executable></DTS:Executable>"),
+                    ("XMLTask variable source", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executables><DTS:Executable DTS:CreationName=\"Microsoft.XMLTask\"><DTS:ObjectData><XMLTaskData SourceType=\"Variable\" Source=\"User::Path\" /></DTS:ObjectData></DTS:Executable></DTS:Executables></DTS:Executable>"),
+                    ("BulkInsertTask outside root", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executables><DTS:Executable DTS:CreationName=\"Microsoft.BulkInsertTask\"><DTS:ObjectData><BulkInsertTaskData FormatFile=\"C:\\Windows\\fmt.xml\" /></DTS:ObjectData></DTS:Executable></DTS:Executables></DTS:Executable>"),
+                    ("WebServiceTask dynamic WSDLFile expression", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executables><DTS:Executable DTS:CreationName=\"Microsoft.WebServiceTask\"><DTS:PropertyExpression DTS:Name=\"WSDLFile\">@[User::Wsdl]</DTS:PropertyExpression></DTS:Executable></DTS:Executables></DTS:Executable>")
+                };
+                foreach (var (label, xml) in deniedPayloads)
+                {
+                    var violation = service.ValidateRemoteAppPackageXmlPolicy(Encoding.UTF8.GetBytes(xml));
+                    check(violation is not null, $"R2-#8: Tier 2B RemoteApp XML policy rejected {label}");
+                }
+
+                // Atomic MaxActiveSessions under parallel burst of 32 CreateSession calls!
+                var safeXmlB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" />"));
+                var thumb = new string('e', 64);
+                var results = new ConcurrentBag<RemoteAppSessionCreateOutcome>();
+                Parallel.For(0, 32, _ =>
+                {
+                    results.Add(service.CreateSession(thumb, "127.0.0.1", new RemoteAppSessionCreateRequest(
+                        "task", "16.0", safeXmlB64, "{11111111-1111-1111-1111-111111111111}", null, "T", null, null)));
+                });
+                var okCount = results.Count(r => r.Succeeded);
+                var rateLimitedCount = results.Count(r => !r.Succeeded && r.HttpStatusCode == 429);
+                check(okCount == RemoteAppSessionService.MaxActiveSessions && rateLimitedCount == 32 - RemoteAppSessionService.MaxActiveSessions,
+                    $"R2-#8: Atomic MaxActiveSessions admitted exactly {okCount}/{RemoteAppSessionService.MaxActiveSessions} under 32-way burst (429s={rateLimitedCount})");
+            }
+
+            // R2 #19: PairingService.RenewClient invalid CSR does NOT burn renewal quota!
+            {
+                var pkiDir = Path.Combine(temp, "pairing-r2");
+                Directory.CreateDirectory(pkiDir);
+                var pPolicy = new RemotePolicyConfig { DataDirectory = pkiDir }.Validate();
+                using var pairing = new PairingService(pPolicy, audit);
+                using var clientCert = EnrollClientCert(pairing, "quota-test");
+
+                // 5 invalid CSR attempts MUST return 400 and MUST NOT burn the 3/hour renewal quota!
+                for (var i = 0; i < 5; i++)
+                {
+                    var bad = pairing.RenewClient(clientCert, "NOT-A-VALID-CSR", "127.0.0.1");
+                    check(!bad.Succeeded && bad.HttpStatusCode == 400, $"R2-#19: Invalid CSR #{i + 1} returned 400");
+                }
+
+                // Now 3 valid renewals MUST all succeed!
+                X509Certificate2 current = clientCert;
+                var toDispose = new List<X509Certificate2>();
+                try
+                {
+                    for (var i = 1; i <= 3; i++)
+                    {
+                        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                        var csr = new CertificateRequest(new X500DistinguishedName($"CN=valid-{i}"), key, HashAlgorithmName.SHA256);
+                        var renewed = pairing.RenewClient(current, csr.CreateSigningRequestPem(), "127.0.0.1");
+                        check(renewed.Succeeded && renewed.HttpStatusCode == 200 && renewed.ClientCertPem is not null,
+                            $"R2-#19: Valid renewal #{i} succeeded after 5 invalid CSRs (quota not burned)");
+                        var nextCert = X509Certificate2.CreateFromPem(renewed.ClientCertPem!);
+                        toDispose.Add(nextCert);
+                        current = nextCert;
+                    }
+                }
+                finally
+                {
+                    foreach (var c in toDispose) c.Dispose();
+                }
+            }
+
+            // R2 #23: RemoteAuditLogger JSON/single-URL/ODBC-brace redaction + transient I/O recovery!
+            {
+                var sanJson = RemoteAuditLogger.Sanitize("{\"apiKey\":\"sk-json-99\",\"password\":\"jsonPass!\",\"token\":\"tokJson123\"}") ?? string.Empty;
+                check(!sanJson.Contains("sk-json-99", StringComparison.Ordinal)
+                    && !sanJson.Contains("jsonPass!", StringComparison.Ordinal)
+                    && !sanJson.Contains("tokJson123", StringComparison.Ordinal),
+                    $"R2-#23: JSON-quoted secrets redacted (got '{sanJson}')");
+
+                var sanUrl = RemoteAuditLogger.Sanitize("Fetch https://ghp_secretToken99@github.com/org/repo and https://:onlyPass77@host/db") ?? string.Empty;
+                check(!sanUrl.Contains("ghp_secretToken99", StringComparison.Ordinal)
+                    && !sanUrl.Contains("onlyPass77", StringComparison.Ordinal),
+                    $"R2-#23: Single-part and empty-user URL tokens redacted (got '{sanUrl}')");
+
+                var sanBrace = RemoteAuditLogger.Sanitize("Driver={ODBC};Pwd={semi;colon;pass};Server=srv") ?? string.Empty;
+                check(!sanBrace.Contains("semi", StringComparison.Ordinal) && !sanBrace.Contains("colon", StringComparison.Ordinal) && !sanBrace.Contains("pass", StringComparison.Ordinal),
+                    $"R2-#23: ODBC brace-quoted Pwd={{a;b}} fully redacted (got '{sanBrace}')");
+
+                // Transient I/O resilience: lock audit.jsonl exclusively so first write fails with IOException,
+                // then release lock and verify subsequent entries are written (background writer loop survived)!
+                var resilientPath = Path.Combine(temp, "resilient-audit.jsonl");
+                File.WriteAllText(resilientPath, string.Empty);
+                using (var resilientLogger = new RemoteAuditLogger(resilientPath))
+                {
+                    using (var lockStream = new FileStream(resilientPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                    {
+                        resilientLogger.Record("test.transient", "ok", reason: "during-exclusive-lock");
+                        await Task.Delay(120);
+                    }
+                    resilientLogger.Record("test.recovered", "ok", reason: "after-lock-released");
+                }
+                var logText = File.ReadAllText(resilientPath);
+                check(logText.Contains("after-lock-released", StringComparison.Ordinal),
+                    "R2-#23: RemoteAuditLogger writer loop survived transient IOException and wrote subsequent entries");
+            }
         }
         finally
         {

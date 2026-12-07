@@ -370,8 +370,10 @@ internal static class RemoteWinFormsChecks
         check(HostProgram.TryParseRemoteWinFormsArgs(new[] { "--remote-winforms-session", "abcdefghijklmnop123456", "--pipe", "../bad" }, out _, out _, out var badPipeErr, allowCustomPipeOverride: true) && badPipeErr is not null, "Traversal pipe name rejected");
         check(HostProgram.TryParseRemoteWinFormsArgs(new[] { "--remote-winforms-session", "abcdefghijklmnop123456", "--pipe", "custom-evil-pipe" }, out _, out _, out var prodPipeErr, allowCustomPipeOverride: false) && prodPipeErr is not null, "H5: Arbitrary --pipe override rejected when test opt-in is disabled");
         check(HostProgram.MaxPipePayloadBytes == 16 * 1024 * 1024 + 256 * 1024, "M6: Named Pipe payload cap matches 16 MiB XML + 256 KiB MsgPack headroom");
-        check(HostProgram.IsTrustedPipeServerSid("S-1-5-19", "S-1-5-21-1-2-3-1001", null), "H5: LocalService pipe server SID trusted");
-        check(HostProgram.IsTrustedPipeServerSid("S-1-5-80-12345", "S-1-5-21-1-2-3-1001", null), "H5: NT SERVICE virtual SID trusted");
+        check(!HostProgram.IsTrustedPipeServerSid("S-1-5-19", "S-1-5-21-1-2-3-1001", null), "H5: Unpinned LocalService pipe server SID rejected");
+        check(HostProgram.IsTrustedPipeServerSid("S-1-5-19", "S-1-5-21-1-2-3-1001", null, installedServiceAccountSid: "S-1-5-19"), "H5: Explicitly installed LocalService pipe server SID trusted");
+        check(!HostProgram.IsTrustedPipeServerSid("S-1-5-80-12345", "S-1-5-21-1-2-3-1001", null), "H5: Wildcard NT SERVICE virtual SID rejected");
+        check(HostProgram.IsTrustedPipeServerSid("S-1-5-80-12345", "S-1-5-21-1-2-3-1001", null, expectedVirtualServiceSid: "S-1-5-80-12345"), "H5: Exact pinned NT SERVICE virtual SID trusted");
         check(!HostProgram.IsTrustedPipeServerSid("S-1-5-21-1-2-3-9999", "S-1-5-21-1-2-3-1001", null), "H5: Arbitrary other RDS user pipe server SID rejected");
 
         // End-to-end duplex pipe handoff (OK round-trip with mutated XML + Cancel round-trip).

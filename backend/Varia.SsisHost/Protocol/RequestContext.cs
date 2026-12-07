@@ -116,13 +116,57 @@ internal sealed class RequestContext : IDisposable
         return won;
     }
 
+    /// <summary>
+    /// Atomically settles the request and executes <paramref name="onSettled"/> under <c>eventGate</c>
+    /// so no EVENT frame can be enqueued after the terminal RESPONSE frame. <paramref name="onSettled"/>
+    /// MUST be non-blocking.
+    /// </summary>
+    public bool TrySettleAndExecute(Action onSettled)
+    {
+        bool won;
+        lock (eventGate)
+        {
+            won = Interlocked.Exchange(ref settled, 1) == 0;
+            if (won) onSettled();
+        }
+        if (won) WakeCreditWaiters();
+        return won;
+    }
+
+    /// <summary>
+    /// Runs a fast, non-blocking enqueue action under <c>eventGate</c> only if the request is not yet settled.
+    /// Never call blocking credit or outbound waits inside <paramref name="enqueueAction"/>.
+    /// </summary>
+    public bool TryExecuteIfUnsettled(Func<bool> enqueueAction)
+    {
+        lock (eventGate)
+        {
+            if (IsSettled) return false;
+            return enqueueAction();
+        }
+    }
+
     public void Cancel(CancelReason why, bool offThread = false)
     {
         if (Interlocked.CompareExchange(ref reason, (int)why, 0) != 0) return;
-        WakeCreditWaiters();
-        Announce();
-        if (offThread) ThreadPool.QueueUserWorkItem(_ => CancelToken());
-        else CancelToken();
+        if (offThread)
+        {
+            // Flip settled state via Announce (non-blocking under eventGate) BEFORE waking waiters so
+            // credit-blocked essential events observe Reason != None && IsSettled and exit immediately.
+            Announce();
+            WakeCreditWaiters();
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                CancelToken();
+                WakeCreditWaiters();
+            });
+        }
+        else
+        {
+            CancelToken();
+            Announce();
+            WakeCreditWaiters();
+        }
     }
 
     public void AddCredit(uint bytes)
@@ -148,10 +192,12 @@ internal sealed class RequestContext : IDisposable
         {
             while (creditBytes < bytes)
             {
-                if (!waitForCredit || IsSettled || source.IsCancellationRequested)
+                if (!waitForCredit || IsSettled || Reason != CancelReason.None || source.IsCancellationRequested)
                     return false;
                 Monitor.Wait(creditGate, 250);
             }
+            if (IsSettled || Reason != CancelReason.None || source.IsCancellationRequested)
+                return false;
             creditBytes -= bytes;
             return true;
         }
@@ -164,11 +210,9 @@ internal sealed class RequestContext : IDisposable
 
     public bool TrySendEvent(object value, bool droppable, bool sensitive = false)
     {
-        lock (eventGate)
-        {
-            if (IsSettled) return false;
-            return sendEvent?.Invoke(this, value, droppable, sensitive) ?? true;
-        }
+        // Never hold eventGate across blocking credit/outbound waits (prevents Cancel -> TrySettle deadlock).
+        if (IsSettled || Reason != CancelReason.None) return false;
+        return sendEvent?.Invoke(this, value, droppable, sensitive) ?? true;
     }
 
     private void WakeCreditWaiters()

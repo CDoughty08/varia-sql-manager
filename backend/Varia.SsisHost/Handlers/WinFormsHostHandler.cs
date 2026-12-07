@@ -199,7 +199,7 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
             // P0-06 + P1-55: Fail closed on UserKey/locked password packages and enforce remote host policy
             // BEFORE instantiating WinForms editors or starting a remote streaming session.
             MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(packageXml, packagePassword);
-            RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(packageXml, effectivePolicy);
+            RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(packageXml, effectivePolicy, allowEncryptedForPostLoadValidation: true);
 
             var runner = new WinFormsEditorRunner(runtimeLoader, adapterEmitter, sta, modalTracker, windowFocus, effectivePolicy);
             RemoteWinFormsStreamSession? streamSession = null;

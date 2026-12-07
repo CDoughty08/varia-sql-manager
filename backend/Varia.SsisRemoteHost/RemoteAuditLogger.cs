@@ -47,7 +47,11 @@ public sealed class RemoteAuditLogger : IDisposable
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex UrlCredentialPattern = new(
-        @"(?i)([a-z][a-z0-9+.\-]*://)([^/\s:@]+):([^/\s@]+)@",
+        @"(?i)([a-z][a-z0-9+.\-]*://)([^/\s:@]*):([^/\s@]+)@",
+        RegexOptions.Compiled);
+
+    private static readonly Regex UrlSingleTokenPattern = new(
+        @"(?i)([a-z][a-z0-9+.\-]*://)([^/\s:@]+)@",
         RegexOptions.Compiled);
 
     private static readonly Regex QuerySecretPattern = new(
@@ -58,8 +62,12 @@ public sealed class RemoteAuditLogger : IDisposable
         @"(?i)\b(bearer|basic|sharedaccesssignature)\s+[^\s;&,\r\n""']+",
         RegexOptions.Compiled);
 
+    private static readonly Regex JsonSecretKeyValuePattern = new(
+        @"(?i)([""'](?:password|pwd|passphrase|user\s*password|proxy\s*password|api[\s_-]*key|x-api-key|x-functions-key|subscription[\s_-]*key|sas[\s_-]*token|sas|sig|private[\s_-]*key|access[\s_-]*token|refresh[\s_-]*token|id[\s_-]*token|auth[\s_-]*token|shared[\s_-]*access[\s_-]*key|sharedaccesssignature|account[\s_-]*key|client[\s_-]*secret|user[\s_-]*secret|token|secret|authorization|bearer|connection[\s_-]*string)[""']\s*:\s*)(?:""(?:\\.|[^""\\])*""|'(?:\\.|[^'\\])*'|[^\s,}\]]+)",
+        RegexOptions.Compiled);
+
     private static readonly Regex SecretKeyValuePattern = new(
-        @"(?i)\b(password|pwd|passphrase|user\s*password|proxy\s*password|api[\s_-]*key|x-api-key|x-functions-key|subscription[\s_-]*key|sas[\s_-]*token|sas|sig|private[\s_-]*key|access[\s_-]*token|refresh[\s_-]*token|id[\s_-]*token|auth[\s_-]*token|shared[\s_-]*access[\s_-]*key|sharedaccesssignature|account[\s_-]*key|client[\s_-]*secret|user[\s_-]*secret|token|secret|authorization|bearer|connection[\s_-]*string)\s*[:=]\s*(?:""(?:[^""]|"""")*""|'(?:[^']|'')*'|[^\s;&,\r\n]*)",
+        @"(?i)\b(password|pwd|passphrase|user\s*password|proxy\s*password|api[\s_-]*key|x-api-key|x-functions-key|subscription[\s_-]*key|sas[\s_-]*token|sas|sig|private[\s_-]*key|access[\s_-]*token|refresh[\s_-]*token|id[\s_-]*token|auth[\s_-]*token|shared[\s_-]*access[\s_-]*key|sharedaccesssignature|account[\s_-]*key|client[\s_-]*secret|user[\s_-]*secret|token|secret|authorization|bearer|connection[\s_-]*string)\s*[:=]\s*(?:\{(?:[^}]|\}\})*\}|""(?:[^""]|"""")*""|'(?:[^']|'')*'|[^\s;&,\r\n]*)",
         RegexOptions.Compiled);
 
     private static readonly Regex ConnectionStringPattern = new(
@@ -157,8 +165,10 @@ public sealed class RemoteAuditLogger : IDisposable
         var clean = PemPrivateKeyPattern.Replace(value, "[REDACTED_PRIVATE_KEY]");
         clean = clean.Replace('\r', ' ').Replace('\n', ' ');
         clean = UrlCredentialPattern.Replace(clean, "$1$2:[REDACTED]@");
+        clean = UrlSingleTokenPattern.Replace(clean, "$1[REDACTED]@");
         clean = QuerySecretPattern.Replace(clean, "$1[REDACTED]");
         clean = AuthHeaderSchemePattern.Replace(clean, "$1 [REDACTED]");
+        clean = JsonSecretKeyValuePattern.Replace(clean, "$1\"[REDACTED]\"");
         clean = SecretKeyValuePattern.Replace(clean, "$1=[REDACTED]");
         clean = ConnectionStringPattern.Replace(clean, "[REDACTED_CONNECTION_STRING]");
         if (clean.Length > maxChars)
@@ -179,35 +189,62 @@ public sealed class RemoteAuditLogger : IDisposable
             {
                 while (reader.TryRead(out var line))
                 {
-                    var lineBytes = Utf8NoBom.GetByteCount(line) + 1;
-                    if (writer is null)
+                    try
                     {
-                        (writer, currentBytes) = OpenOrCreateLogWriter(logFilePath);
-                    }
+                        var lineBytes = Utf8NoBom.GetByteCount(line) + 1;
+                        if (writer is null)
+                        {
+                            (writer, currentBytes) = OpenOrCreateLogWriter(logFilePath);
+                        }
 
-                    if (currentBytes > 0 && currentBytes + lineBytes > maxFileBytes)
+                        if (currentBytes > 0 && currentBytes + lineBytes > maxFileBytes)
+                        {
+                            await writer.FlushAsync().ConfigureAwait(false);
+                            writer.Dispose();
+                            writer = null;
+                            RotateLogFiles(logFilePath, maxRotatedFiles);
+                            (writer, currentBytes) = OpenOrCreateLogWriter(logFilePath);
+                        }
+
+                        await writer.WriteAsync(line).ConfigureAwait(false);
+                        await writer.WriteAsync('\n').ConfigureAwait(false);
+                        currentBytes += lineBytes;
+                    }
+                    catch
                     {
-                        await writer.FlushAsync().ConfigureAwait(false);
-                        writer.Dispose();
-                        writer = null;
-                        RotateLogFiles(logFilePath, maxRotatedFiles);
-                        (writer, currentBytes) = OpenOrCreateLogWriter(logFilePath);
+                        // M-44: Never let a single transient disk/IO error permanently kill the background audit writer loop.
+                        Interlocked.Increment(ref droppedCount);
+                        if (writer is not null)
+                        {
+                            try { writer.Dispose(); } catch { }
+                            writer = null;
+                        }
+                        currentBytes = 0;
+                        if (Volatile.Read(ref disposed) == 0)
+                        {
+                            try { await Task.Delay(25).ConfigureAwait(false); } catch { }
+                        }
                     }
-
-                    await writer.WriteAsync(line).ConfigureAwait(false);
-                    await writer.WriteAsync('\n').ConfigureAwait(false);
-                    currentBytes += lineBytes;
                 }
 
                 if (writer is not null)
                 {
-                    await writer.FlushAsync().ConfigureAwait(false);
+                    try
+                    {
+                        await writer.FlushAsync().ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        try { writer.Dispose(); } catch { }
+                        writer = null;
+                        currentBytes = 0;
+                    }
                 }
             }
         }
         catch
         {
-            // Never crash host process on transient disk/IO errors in background audit logging.
+            // Never crash host process on shutdown/channel completion.
         }
         finally
         {

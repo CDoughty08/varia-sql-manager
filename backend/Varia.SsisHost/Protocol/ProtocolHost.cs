@@ -184,8 +184,9 @@ internal sealed class ProtocolHost
             case FrameKind.Ping:
                 if (header.Id != 0)
                     return Fatal("PROTOCOL_ERROR", "PING must have id 0.", ExitProtocolError, "ping id");
-                // Answered immediately on the dedicated MTA reader thread so modal WinForms dialogs never trip the watchdog.
-                outbound.Control(Frames.Encode(FrameKind.Pong, 0, header.Arg, Array.Empty<byte>()), bypassBackpressure: true);
+                // Answered immediately on the dedicated MTA reader thread via high-priority heartbeat lane
+                // so modal WinForms dialogs or 32 MiB event bursts never starve heartbeats.
+                outbound.Heartbeat(Frames.Encode(FrameKind.Pong, 0, header.Arg, Array.Empty<byte>()));
                 return null;
             default:
                 return Fatal("PROTOCOL_ERROR", "Unexpected " + header.Kind + " frame.", ExitProtocolError, "unexpected " + header.Kind);
@@ -295,9 +296,7 @@ internal sealed class ProtocolHost
 
             var result = await dispatcher.DispatchAsync(context.Method, parameters, context).ConfigureAwait(false);
             var answer = Result(result, sensitiveResponse);
-            if (context.TrySettle())
-                Respond(context.Id, answer, sensitiveResponse);
-            else if (sensitiveResponse)
+            if (!context.TrySettleAndExecute(() => Respond(context.Id, answer, sensitiveResponse)) && sensitiveResponse)
                 SecureBuffer.Zero(answer);
         }
         catch (Exception error)
@@ -357,7 +356,7 @@ internal sealed class ProtocolHost
 
     private void Respond(RequestContext context, byte[] body)
     {
-        if (context.TrySettle()) Respond(context.Id, body, sensitive: false);
+        context.TrySettleAndExecute(() => Respond(context.Id, body, sensitive: false));
     }
 
     private void Respond(uint id, byte[] body, bool sensitive)
@@ -394,7 +393,15 @@ internal sealed class ProtocolHost
             if (sensitive) SecureBuffer.Zero(frame);
             return false;
         }
-        return outbound.Control(frame, droppable: droppable, sensitive: sensitive);
+        if (!droppable && !outbound.WaitForControlCapacity(frame.Length, context.Token, () => context.IsSettled || context.Reason != CancelReason.None))
+        {
+            if (sensitive) SecureBuffer.Zero(frame);
+            return false;
+        }
+        var enqueued = context.TryExecuteIfUnsettled(() => outbound.Control(frame, droppable: droppable, sensitive: sensitive, bypassBackpressure: !droppable));
+        if (!enqueued && sensitive)
+            SecureBuffer.Zero(frame);
+        return enqueued;
     }
 
     private int Fatal(string code, string message, int exit, string? diagnostic, bool supported = false)
