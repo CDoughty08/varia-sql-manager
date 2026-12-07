@@ -9,7 +9,7 @@ const isRunning = (entry: WatchedSsisEntry) => entry.phase === 'running'
  * execution with click-to-open Run Page, Stop while running, +N for additional executions, and Dismiss.
  */
 export default function SsisExecutionStatus() {
-  const { ssisWatched, operations, commands } = useWorkbench()
+  const { ssisWatched, operations, commands, workspace } = useWorkbench()
   const { runs } = useServiceSnapshot(ssisWatched)
   const newest = runs[0]
   if (!newest) return null
@@ -18,6 +18,7 @@ export default function SsisExecutionStatus() {
   const icon = isRunning(newest) ? 'pulse' : newest.status === 7 ? 'pass' : newest.status === 4 || newest.status === 6 ? 'error' : 'warning'
   const openRun = () => {
     try {
+      if (workspace.active !== 'sql') workspace.switchTo('sql')
       operations.openExecution(newest.connectionId, newest.executionId)
     } catch (error) {
       commands.reportError(error instanceof Error ? error.message : 'Could not open SSIS execution.')

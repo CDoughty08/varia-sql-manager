@@ -18,15 +18,17 @@ export const procedureQueries = { 'query.newSpHelp': 'EXEC sp_help;', 'query.new
  * File commands act on the tab a toolbar button or query tab menu names (`tabId`), otherwise on the active query. New
  * Query with Object Explorer focused opens on the selected node's server and database, as in SSMS.
  */
-export function filesContribution({ files, commands, documents, context, explorer, connections, recentFiles, quickInput, recovery, editorGroups }: Pick<Workbench, 'files' | 'commands' | 'documents'> & {
+export function filesContribution({ files, commands, documents, context, explorer, connections, recentFiles, quickInput, recovery, editorGroups, ssisStudio }: Pick<Workbench, 'files' | 'commands' | 'documents'> & {
   readonly context: Pick<Workbench['context'], 'get'>; readonly explorer: Pick<Workbench['explorer'], 'queryTarget'>; readonly connections: Pick<Workbench['connections'], 'get'>
   readonly recentFiles?: ExternalStore<readonly RecentFile[]>; readonly quickInput?: Pick<Workbench['quickInput'], 'pick'>
   readonly recovery?: Pick<Workbench['recovery'], 'getSnapshot' | 'refresh' | 'openDialog' | 'flush'>
   readonly editorGroups?: Pick<Workbench['editorGroups'], 'getSnapshot'> & Partial<Pick<Workbench['editorGroups'], 'withTargetGroup'>>
+  readonly ssisStudio?: Pick<Workbench['ssisStudio'], 'canSaveActive' | 'saveActive' | 'hasDirtyDocuments' | 'saveAllDirty' | 'canCloseActive' | 'closeActiveTab'>
 }, api: Pick<VariaApi, 'writeClipboardText' | 'revealSqlFile'> & Partial<Pick<VariaApi, 'clearRecentFiles'>>): Disposable {
   // The tab menu, or a key pressed on a focused tab (Delete, Ctrl+W), names its tab; otherwise the active document.
   const tabOf = (context?: CommandArgs) => context?.tabId ?? documents.getSnapshot().activeId
   const fileOf = (context?: CommandArgs) => documents.get(tabOf(context))?.file
+  const inSsis = (args?: CommandArgs) => (args?.state?.activeWorkspace ?? context.get().activeWorkspace) === 'ssis'
   // SSMS's procedure shortcuts are T-SQL: never opened on a BigQuery connection.
   const refused = (sqlServer: boolean, connectionId: string | undefined) => {
     if (!sqlServer || !connectionId) return false
@@ -71,9 +73,15 @@ export function filesContribution({ files, commands, documents, context, explore
     ...Object.entries(procedureQueries).map(([id, sql]) => commands.register(id as keyof typeof procedureQueries, { when: () => files.canRun(), run: args => newQuery(args, sql, true) })),
     commands.register('file.reopenClosed', { when: () => files.canRun() && documents.canReopenClosed(), run: () => { documents.reopenClosed() } }),
     commands.register('file.open', { when: () => files.canRun(), run: () => files.open() }),
-    commands.register('file.save', { when: context => files.canSave(context?.tabId), run: context => files.save(context?.tabId) }),
+    commands.register('file.save', {
+      when: args => inSsis(args) && !args?.tabId ? !!ssisStudio?.canSaveActive() : files.canSave(args?.tabId),
+      run: async args => { if (inSsis(args) && !args?.tabId) { await ssisStudio?.saveActive(); return } await files.save(args?.tabId) }
+    }),
     commands.register('file.saveAs', { when: context => files.canSave(context?.tabId), run: context => files.save(context?.tabId, true) }),
-    commands.register('file.saveAll', { when: () => files.canSaveAll(), run: () => files.saveAll() }),
+    commands.register('file.saveAll', {
+      when: args => inSsis(args) ? !!ssisStudio?.hasDirtyDocuments() : files.canSaveAll(),
+      run: async args => { if (inSsis(args)) { await ssisStudio?.saveAllDirty(); return } await files.saveAll() }
+    }),
     // A Recent Files item names its entry; the palette picks one.
     commands.register('file.openRecent', {
       when: context => files.canRun() && (context?.recentFile ? listed(context.recentFile) : !!recentFiles?.getSnapshot().length),
@@ -94,7 +102,10 @@ export function filesContribution({ files, commands, documents, context, explore
     }),
     // AutoRecover's copies at once, whatever its interval (main asks as Windows ends the session); nothing while AutoRecover is off.
     commands.register('file.autoRecoverNow', { run: () => recovery?.flush() }),
-    commands.register('file.close', { when: context => files.canClose(tabOf(context)), run: context => files.close(tabOf(context)) }),
+    commands.register('file.close', {
+      when: args => inSsis(args) && !args?.tabId ? !!ssisStudio?.canCloseActive() : files.canClose(tabOf(args)),
+      run: async args => { if (inSsis(args) && !args?.tabId) { await ssisStudio?.closeActiveTab(); return } await files.close(tabOf(args)) }
+    }),
     commands.register('file.closeOthers', {
       when: context => files.canRun() && !!documents.get(tabOf(context)),
       run: context => { const keep = tabOf(context); return files.closeMany(documents.getSnapshot().documents.flatMap(document => document.id === keep ? [] : [document.id])) }

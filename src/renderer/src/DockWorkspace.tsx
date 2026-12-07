@@ -205,7 +205,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
     setPopouts(next)
     for (const record of next) record.title(windowTitle(record.active))
     if (apiRef.current && ready.current) publishVisibility(apiRef.current)
-    changed()
+    changed('popout')
   }
   function parkFrom(record: PopoutRecord, id: PaneId) {
     const host = paneHosts.hosts[id]
@@ -239,7 +239,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
       return false
     }
     const target = child, frame = prepared, listeners = attached
-    const closed = () => windowClosed(layout.id), resized = () => changed()
+    const closed = () => windowClosed(layout.id), resized = () => changed('popout')
     target.addEventListener('pagehide', closed)
     target.addEventListener('resize', resized)
     const record: PopoutRecord = { id: layout.id, panes: [...layout.panes], active: layout.active, bounds: layout.bounds, window: target, name, root: frame.root, title: frame.setTitle,
@@ -270,7 +270,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
     closedWhileClosing.current = []
     for (const pane of panes) reveal(pane)
     if (apiRef.current && ready.current) publishVisibility(apiRef.current)
-    changed()
+    changed('popout')
   }
   /** Moves panels (the ones that can pop out) into a new window: where they were on screen, or at a screen point (a drag out). */
   function popOut(ids: readonly string[], at?: { x: number; y: number }): boolean {
@@ -492,14 +492,24 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
   async function flush() {
     if (!ready.current || persistBlocked.current) return
     const api = apiRef.current
+    if (hiddenRef.current) {
+      if (!api || !stateRef.current.current) return
+      // Main SQL workspace is hidden behind SSIS Studio: preserve its last good grid sizes while persisting live popout window changes.
+      const popped = popoutsRef.current.map(record => ({ id: record.id, panes: [...record.panes], active: record.active, bounds: windowBounds(record) }))
+      const { windows: _prevWindows, ...gridOnly } = stateRef.current.current
+      const next = { ...stateRef.current, current: parseWorkspaceLayout({ ...gridOnly, ...(popped.length ? { windows: popped } : {}) }) }
+      stateRef.current = next
+      await persist(next)
+      return
+    }
     if (!api || api.width <= 0 || api.height <= 0) return
     const next = { ...stateRef.current, current: snapshot() }
     // Layout Manager JSX reads only `state.saved`, never `state.current`; skip `setState` on resize/drag flushes.
     stateRef.current = next
     await persist(next)
   }
-  function changed() {
-    if (restoring.current || !ready.current || closing.current || hiddenRef.current) return
+  function changed(source: 'grid' | 'popout' = 'grid') {
+    if (restoring.current || !ready.current || closing.current || (source === 'grid' && hiddenRef.current)) return
     cancelTimer()
     timer.current = setTimeout(() => {
       void flush().catch(error => setError('Could not remember workspace layout: ' + message(error)))
@@ -577,13 +587,12 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
         if (places.moved(record.id, now, saved?.find(item => item.id === record.id)?.bounds)) moved = true
       }
       places.keep(new Set(popoutsRef.current.map(record => record.id)))
-      if (moved) changed()
+      if (moved) changed('popout')
     }, 1000)
     return () => { clearInterval(poll) }
   }, [anyPopout])
   useEffect(() => { if (apiRef.current) syncHeaders(apiRef.current) }, [panelTabs])
   useEffect(() => {
-    if (hidden) cancelTimer()
     if (apiRef.current && ready.current) publishVisibility(apiRef.current)
   }, [hidden])
   useEffect(() => {

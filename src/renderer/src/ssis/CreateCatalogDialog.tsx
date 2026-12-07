@@ -35,7 +35,7 @@ export default function CreateCatalogDialog() {
   const close = () => {
     if (!ssisCatalog.close()) return
     if (explorer.menuNode(open.nodeId)) explorer.select(open.nodeId, { reveal: true })
-    document.querySelector<HTMLElement>('[data-explorer-tree]')?.focus()
+    returnFocusTo(findInWindows('[data-explorer-tree]'))
   }
   return <CreateCatalogForm key={open.id} open={open} close={close} />
 }

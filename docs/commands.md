@@ -20,14 +20,14 @@ keys it uses are listed below.
 | New Query with sp_who | `query.newSpWho` | — | — | — | `!documentBusy` | — |
 | New Query with sp_lock | `query.newSpLock` | — | — | — | `!documentBusy` | — |
 | Open File… | `file.open` | Ctrl+O | Ctrl+O | ⌘O | `!documentBusy` | File › Open… |
-| Save | `file.save` | Ctrl+S (`!outputGridFocus`) | Ctrl+S (`!outputGridFocus`) | ⌘S (`!outputGridFocus`) | `hasActiveDocument && !documentBusy` | File › Save; Query tab context menu › Save |
+| Save | `file.save` | Ctrl+S (`!outputGridFocus && !ssisCanvasFocus`) | Ctrl+S (`!outputGridFocus && !ssisCanvasFocus`) | ⌘S (`!outputGridFocus && !ssisCanvasFocus`) | `(activeWorkspace == 'sql' && hasActiveDocument && !documentBusy) \|\| (activeWorkspace == 'ssis' && ssisSolutionOpen)` | File › Save; Query tab context menu › Save |
 | Save As… | `file.saveAs` | — | — | ⇧⌘S | `activeDocumentIsText && !documentBusy` | File › Save As…; Query tab context menu › Save As… |
-| Save All | `file.saveAll` | Ctrl+Shift+S | Ctrl+Shift+S | ⌥⌘S | `anyDocumentDirty && !documentBusy` | File › Save All |
+| Save All | `file.saveAll` | Ctrl+Shift+S | Ctrl+Shift+S | ⌥⌘S | `(activeWorkspace == 'sql' && anyDocumentDirty && !documentBusy) \|\| (activeWorkspace == 'ssis' && ssisSolutionOpen)` | File › Save All |
 | Open Recent File… | `file.openRecent` | — | — | — | `hasRecentFiles && !documentBusy` | File › Recent Files › each recent file |
 | Clear Recent Files | `file.clearRecent` | — | — | — | `hasRecentFiles` | File › Recent Files › Clear Recent Files |
 | Recover Unsaved Queries… | `file.recoverUnsaved` | — | — | — | `hasRecoveryFiles` | — |
 | Save AutoRecover Copies Now (not in the palette) | `file.autoRecoverNow` | — | — | — | Always | — |
-| Close Query | `file.close` | Ctrl+W, Ctrl+F4, Delete (`documentTabFocus && !inputFocus`), Backspace (`documentTabFocus && !inputFocus`) | Ctrl+W, Ctrl+F4, Delete (`documentTabFocus && !inputFocus`), Backspace (`documentTabFocus && !inputFocus`) | ⌘W, ⌦ (`documentTabFocus && !inputFocus`), ⌫ (`documentTabFocus && !inputFocus`) | `hasActiveDocument && !documentBusy` | File › Close Query; Query tab context menu › Close |
+| Close Query | `file.close` | Ctrl+W, Ctrl+F4, Delete (`documentTabFocus && !inputFocus`), Backspace (`documentTabFocus && !inputFocus`) | Ctrl+W, Ctrl+F4, Delete (`documentTabFocus && !inputFocus`), Backspace (`documentTabFocus && !inputFocus`) | ⌘W, ⌦ (`documentTabFocus && !inputFocus`), ⌫ (`documentTabFocus && !inputFocus`) | `(activeWorkspace == 'sql' && hasActiveDocument && !documentBusy) \|\| (activeWorkspace == 'ssis' && ssisSolutionOpen)` | File › Close Query; Query tab context menu › Close |
 | Close All But This | `file.closeOthers` | — | — | — | `multipleDocuments && !documentBusy` | Query tab context menu › Close All But This |
 | Close All | `file.closeAll` | — | — | — | `hasActiveDocument && !documentBusy` | Window › Close All Documents; Query tab context menu › Close All |
 | Reopen Closed Query | `file.reopenClosed` | Ctrl+Shift+T | Ctrl+Shift+T | ⇧⌘T | `!documentBusy` | Query tab context menu › Reopen Closed Query; File › Reopen Closed Query |

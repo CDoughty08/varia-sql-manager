@@ -162,6 +162,7 @@ export class MenuService implements Disposable {
       ...(options.timers ? { timers: options.timers } : {}),
       menubar: id => this.resolve(id),
       menubarRect: id => options.menubarRect?.(id),
+      menubarIds: () => this.visibleMenubarIds(),
       activate: item => this.activate(item),
       closed: reason => this.closed(reason)
     })
@@ -175,12 +176,33 @@ export class MenuService implements Disposable {
     ]
   }
 
+  /** Visible menubar menus for the main window's active workspace: SSIS Studio hides the SQL-only Query menu. */
+  visibleMenubarIds(): readonly MenubarId[] {
+    return this.options.context.getState().activeWorkspace === 'ssis'
+      ? menubarIds.filter(id => id !== 'query')
+      : menubarIds
+  }
+
   /** A menu as it shows now; a context menu's items for `target`, whose commands run with it as their arguments. */
-  resolve(menu: MenuId, target?: MenuTarget): readonly ResolvedMenuItem[] {
+  resolve(menu: MenuId, target?: MenuTarget, surface?: Document): readonly ResolvedMenuItem[] {
     const { platform, commands, keybindings, theme } = this.options
+    const baseState = this.options.context.getState()
+    const isMenubar = (menubarIds as readonly MenuId[]).includes(menu)
+    const isPopout = !isMenubar && (
+      (surface !== undefined && surface !== mainDocument())
+      || (surface === undefined && this.inPopout())
+      || (target?.kind === 'dockTab' && !!target.popout)
+      || (target?.kind === 'explorerTools' && !!target.popout)
+    )
+    const state = isPopout && baseState.activeWorkspace !== 'sql' ? { ...baseState, activeWorkspace: 'sql' as const } : baseState
+    const baseArgs = target ? argsFor(target) : undefined
+    const args = isPopout && baseState.activeWorkspace !== 'sql'
+      ? { ...baseArgs, state: { ...baseArgs?.state, activeWorkspace: 'sql' as const } }
+      : baseArgs
     return resolveMenu(menu, {
-      platform, state: this.options.context.getState(), commands, keybindings, dynamic: { ...this.options.dynamic, theme: () => themeMenuItems(theme.state), recentFiles: () => recentFileMenuItems(this.options.recentFiles?.getSnapshot() ?? [], platform) }, settings: this.options.settings?.(),
-      ...(target ? { target: targetKeys(target), args: argsFor(target) } : {})
+      platform, state, commands, keybindings, dynamic: { ...this.options.dynamic, theme: () => themeMenuItems(theme.state), recentFiles: () => recentFileMenuItems(this.options.recentFiles?.getSnapshot() ?? [], platform) }, settings: this.options.settings?.(),
+      ...(target ? { target: targetKeys(target) } : {}),
+      ...(args ? { args } : {})
     })
   }
   ownsKeyboard(): boolean { return this.controller.ownsKeyboard() }
@@ -218,6 +240,7 @@ export class MenuService implements Disposable {
   handleAccessKey(chord: string, event: KeyDownEvent): boolean {
     if (this.options.platform === 'darwin') return false
     const menu = chord.startsWith('alt+') ? menuForMnemonic(chord.slice('alt+'.length)) : undefined
+    if (menu && !this.visibleMenubarIds().includes(menu)) return false
     if (chord !== 'f10' && !menu) return false
     if (this.inPopout()) return false
     if (menu === 'window' && this.options.findWidgetFocused?.()) return false
@@ -360,7 +383,7 @@ export class MenuService implements Disposable {
     if (hit.onFocus) hit.onFocus()
     else hit.focus?.focus({ preventScroll: true })
     const target = targets.refresh(hit.target), menu = menuForTarget[target.kind]
-    const items = this.resolve(menu, target)
+    const items = this.resolve(menu, target, hit.element.ownerDocument)
     if (!hasItems(items)) return false
     const at = anchor ?? this.keyboardAnchor(hit, widget), open = () => this.openContext(menu, items, at, keyboard, hit.mark, hit.element.ownerDocument)
     if (!this.native) {

@@ -12,6 +12,7 @@ import { operationStatusOrder, operationsPresetSpecs, operationsTitle, operation
 import type { SsisExecutionMessage, SsisExecutionModel } from '../../../shared/ssis/schema.ts'
 import type { StatusTone } from '../../../shared/theme/tones'
 import type { CommandId } from '../core/types'
+import { findInWindows } from '../core/focus'
 import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
 import { LocalGrid } from '../grid/LocalGrid'
 import Icon from '../Icon'
@@ -204,7 +205,7 @@ function ListPage({ documentId, state }: { readonly documentId: string; readonly
                 title={isFiltered ? 'No operations match the filters' : `No operations in the ${windowLabel(state.filters.windowHours).toLowerCase()}`}
                 detail={emptyDetail(state.filters)}
                 actions={isFiltered ? [{ label: 'Clear filters', run: () => service.clearFilters(documentId), primary: true }]
-                  : [{ label: 'Choose window', run: () => document.getElementById(windowFieldId(documentId))?.focus() }]} />}
+                  : [{ label: 'Choose window', run: () => findInWindows(`#${CSS.escape(windowFieldId(documentId))}`)?.focus() }]} />}
             </>}
         </div>
       </>}

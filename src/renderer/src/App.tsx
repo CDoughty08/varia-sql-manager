@@ -392,6 +392,7 @@ export default function App() {
       setConnectEngine(plan.engine)
       setPendingExecute(plan.pendingExecute)
       setPendingMonitor(plan.pendingMonitor)
+      pendingBridgeSqlRef.current = plan.pendingBridgeSql
       setIncomingConnect(undefined)
       setShowConnect(1)
       return
@@ -527,8 +528,12 @@ export default function App() {
           workspaceRef.current?.reveal('explorer')
           documents.newQuery(initialSql, undefined, liveMatch.id, plan.database || liveMatch.database)
         } else {
-          pendingBridgeSqlRef.current = initialSql ? { sql: initialSql, database: plan.database } : undefined
-          triggerConnect({ kind: 'open', engine: 'sqlserver', options: plan.options })
+          triggerConnect({
+            kind: 'bridge',
+            engine: 'sqlserver',
+            options: plan.options,
+            ...(initialSql ? { pendingBridgeSql: { sql: initialSql, database: plan.database } } : {})
+          })
         }
       }
       if (event.type === 'help.aboutRequested') setShowAbout(count => count + 1)
@@ -579,6 +584,7 @@ export default function App() {
     if (request.options) setOptions(request.options)
     setPendingExecute(request.pendingExecute)
     setPendingMonitor(!!request.pendingMonitor)
+    pendingBridgeSqlRef.current = request.pendingBridgeSql
   }, [])
   async function finishConnected(opened: OpenedConnection, choice: 'selected' | 'current' | 'cancel', changedMessage = 'This connection changed while reviewing its details. Select it again to reconnect.'): Promise<boolean> {
     detailsReviewRef.current = undefined

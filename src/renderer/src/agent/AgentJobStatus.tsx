@@ -12,7 +12,7 @@ const running = (entry: WatchedEntry) => entry.phase.phase === 'starting' || ent
  * followed job reads. Hidden while there is nothing to say. The connection item is left alone.
  */
 export default function AgentJobStatus() {
-  const { agentJobs, jobActivity, commands, connections, quickInput } = useWorkbench()
+  const { agentJobs, jobActivity, commands, connections, quickInput, workspace } = useWorkbench()
   const { jobs, agent } = useServiceSnapshot(agentJobs)
   const { documents } = useServiceSnapshot(jobActivity)
   // Read again when a connection goes: its monitor's last reading then says nothing.
@@ -31,7 +31,10 @@ export default function AgentJobStatus() {
   const xpsOnly = [...down.values()].every(value => value === 'xpsOff')
   // One server down: its monitor; several: a picker of those servers.
   const open = (connectionId: string) => {
-    try { jobActivity.open(connectionId) } catch (error) { commands.reportError(error instanceof Error ? error.message : 'Job Activity Monitor could not open.') }
+    try {
+      if (workspace.active !== 'sql') workspace.switchTo('sql')
+      jobActivity.open(connectionId)
+    } catch (error) { commands.reportError(error instanceof Error ? error.message : 'Job Activity Monitor could not open.') }
   }
   const openDown = () => {
     const choices = connections.liveSqlServer().filter(connection => down.has(connection.id))

@@ -1,3 +1,4 @@
+import type { ContextKeys } from '../../../shared/commands/context-keys'
 import { menuCommandIds, toggleCommandIds, type MenuState } from '../../../shared/commands/menus'
 import type { CommandService } from './commands'
 import { onUnexpectedError } from './errors'
@@ -5,8 +6,9 @@ import { browserTimers, type Timers } from './timers'
 import type { Disposable } from './types'
 
 /** Which native menu commands are unavailable and which checkboxes are on. */
-export function computeMenuState(commands: Pick<CommandService, 'isEnabled' | 'isToggled'>): MenuState {
-  return { disabled: menuCommandIds.filter(id => !commands.isEnabled(id)), checked: toggleCommandIds.filter(id => commands.isToggled(id)) }
+export function computeMenuState(commands: Pick<CommandService, 'isEnabled' | 'isToggled'>, state?: Partial<ContextKeys>): MenuState {
+  const args = state ? { state } : undefined
+  return { disabled: menuCommandIds.filter(id => !commands.isEnabled(id, args)), checked: toggleCommandIds.filter(id => commands.isToggled(id, args)) }
 }
 
 export type { Timers } from './timers'
@@ -22,7 +24,7 @@ export class MenuStatePublisher implements Disposable {
   private stop?: () => void
   constructor(private readonly options: {
     commands: Pick<CommandService, 'isEnabled' | 'isToggled' | 'onDidChangeHandlers'>
-    context: { subscribe(listener: () => void): () => void }
+    context: { subscribe(listener: () => void): () => void; getState?(): ContextKeys }
     send(state: MenuState): void
     timers?: Timers
   }) {}
@@ -43,7 +45,8 @@ export class MenuStatePublisher implements Disposable {
   flush(): void {
     this.cancel()
     try {
-      const state = computeMenuState(this.options.commands), text = JSON.stringify(state)
+      const mainState = this.options.context.getState?.()
+      const state = computeMenuState(this.options.commands, mainState ? { activeWorkspace: mainState.activeWorkspace } : undefined), text = JSON.stringify(state)
       if (text === this.last) return
       this.last = text
       this.options.send(state)

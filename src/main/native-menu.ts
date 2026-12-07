@@ -1,5 +1,6 @@
 import { isCommandId, type CommandId } from '../shared/commands/catalog'
 import { menuStateSchema, toggleCommandIds, type MenuState } from '../shared/commands/menus'
+import type { WorkspaceId } from '../shared/workspace'
 
 /** The parts of Electron's `Menu` and `MenuItem` the bridge reads and writes, so tests can use plain objects. */
 export interface MenuItemLike { readonly id: string; enabled: boolean; checked: boolean; readonly submenu?: MenuLike }
@@ -35,12 +36,14 @@ export function applyMenuState(index: ReadonlyMap<CommandId, readonly MenuItemLi
  * only id sets, validated here; state changes never rebuild the menu, because Electron reads `enabled` and `checked`
  * live. A rebuild (a theme change) re-applies the last state.
  */
+const workspaceForState = (state: MenuState | null): WorkspaceId => state?.checked.includes('workspace.switchSsis') ? 'ssis' : 'sql'
+
 export class NativeMenuBridge<M extends MenuLike> {
   private index = new Map<CommandId, MenuItemLike[]>()
   private state: MenuState | null = null
-  constructor(private readonly options: { build(): M; install(menu: M): void }) {}
+  constructor(private readonly options: { build(workspace: WorkspaceId): M; install(menu: M): void }) {}
   rebuild(): void {
-    const menu = this.options.build()
+    const menu = this.options.build(workspaceForState(this.state))
     this.index = indexCommandItems(menu)
     applyMenuState(this.index, this.state)
     this.options.install(menu)
@@ -49,14 +52,18 @@ export class NativeMenuBridge<M extends MenuLike> {
   applyState(raw: unknown): boolean {
     const parsed = menuStateSchema.safeParse(raw)
     if (!parsed.success) return false
+    const workspaceChanged = workspaceForState(this.state) !== workspaceForState(parsed.data)
     this.state = parsed.data
-    applyMenuState(this.index, this.state)
+    if (workspaceChanged) this.rebuild()
+    else applyMenuState(this.index, this.state)
     return true
   }
   /** A reloaded or crashed renderer has no state yet: every item is enabled until it reports again. */
   reset(): void {
+    const workspaceChanged = workspaceForState(this.state) !== 'sql'
     this.state = null
-    applyMenuState(this.index, null)
+    if (workspaceChanged) this.rebuild()
+    else applyMenuState(this.index, null)
   }
   isChecked(id: CommandId): boolean { return !!this.state?.checked.includes(id) }
 }

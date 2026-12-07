@@ -163,9 +163,9 @@ export const commandCatalog = {
     keybindings: [{ key: 'mod+o' }], menus: [{ menu: 'file', group: '1_file', order: 2, title: 'Open…', mnemonic: 'o' }]
   },
   'file.save': {
-    title: 'Save', category: 'File', icon: 'save', precondition: 'hasActiveDocument && !documentBusy', unavailableHint: openFirst, providers: both,
-    // In a results grid, Ctrl+S saves its results (SSMS).
-    keybindings: [{ key: 'mod+s', when: '!outputGridFocus' }], menus: [{ menu: 'file', group: '1_file', order: 3, mnemonic: 's' }, { menu: 'documentTab.context', group: '1_save', order: 1, mnemonic: 's' }]
+    title: 'Save', category: 'File', icon: 'save', precondition: "(activeWorkspace == 'sql' && hasActiveDocument && !documentBusy) || (activeWorkspace == 'ssis' && ssisSolutionOpen)", unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
+    // In a results grid, Ctrl+S saves its results (SSMS); on an SSIS canvas, ssisCanvas.save owns Ctrl+S.
+    keybindings: [{ key: 'mod+s', when: '!outputGridFocus && !ssisCanvasFocus' }], menus: [{ menu: 'file', group: '1_file', order: 3, mnemonic: 's' }, { menu: 'documentTab.context', group: '1_save', order: 1, mnemonic: 's' }]
   },
   // SSMS's Save As has no key on Windows: Ctrl+Shift+S is Save All there. macOS keeps ⇧⌘S, its Save As key.
   'file.saveAs': {
@@ -175,7 +175,7 @@ export const commandCatalog = {
   },
   // The queries with unsaved changes, in tab order; a query never saved asks for its file. ⌥⌘S on macOS, where ⇧⌘S is Save As.
   'file.saveAll': {
-    title: 'Save All', category: 'File', icon: 'save-all', precondition: 'anyDocumentDirty && !documentBusy', unavailableHint: 'No query has unsaved changes.', providers: both,
+    title: 'Save All', category: 'File', icon: 'save-all', precondition: "(activeWorkspace == 'sql' && anyDocumentDirty && !documentBusy) || (activeWorkspace == 'ssis' && ssisSolutionOpen)", unavailableHint: 'No query has unsaved changes.', providers: both, workspaces: bothWorkspaces,
     keybindings: [{ win: 'ctrl+shift+s', linux: 'ctrl+shift+s', mac: 'alt+mod+s' }], menus: [{ menu: 'file', group: '1_file', order: 5, mnemonic: 'l' }]
   },
   // File › Recent Files' items run this with their entry (`recentFile`); without one, it picks from the list.
@@ -191,10 +191,10 @@ export const commandCatalog = {
   },
   // Main runs it as Windows ends the session (shut down, restart, log off): a copy of every unsaved query before the process can be ended.
   'file.autoRecoverNow': {
-    title: 'Save AutoRecover Copies Now', category: 'File', palette: false, allowInModal: true, providers: both
+    title: 'Save AutoRecover Copies Now', category: 'File', palette: false, allowInModal: true, providers: both, workspaces: bothWorkspaces
   },
   'file.close': {
-    title: 'Close Query', category: 'File', icon: 'close', precondition: 'hasActiveDocument && !documentBusy', unavailableHint: openFirst, providers: both,
+    title: 'Close Query', category: 'File', icon: 'close', precondition: "(activeWorkspace == 'sql' && hasActiveDocument && !documentBusy) || (activeWorkspace == 'ssis' && ssisSolutionOpen)", unavailableHint: openFirst, providers: both, workspaces: bothWorkspaces,
     // Delete and Backspace on a focused tab, as Dockview's tabs close; a key pressed on a tab closes that tab.
     keybindings: [{ key: 'mod+w' }, { win: 'ctrl+f4', linux: 'ctrl+f4' }, { key: 'delete', when: tabKeys }, { key: 'backspace', when: tabKeys }],
     menus: [{ menu: 'file', group: '2_close', order: 1, mnemonic: 'c' }, { menu: 'documentTab.context', group: '2_close', order: 1, title: 'Close', mnemonic: 'c' }]
@@ -418,7 +418,7 @@ export const commandCatalog = {
   'connection.connect': {
     providerContext: 'own',
     title: 'Connect to Server…', category: 'Connection', icon: 'plug', keywords: ['login', 'server'], precondition: 'backendReady',
-    unavailableHint: 'The backend is still starting.',
+    unavailableHint: 'The backend is still starting.', workspaces: bothWorkspaces,
     menus: [
       { menu: 'file', group: '0_connect', order: 1, mnemonic: 'e' }, { menu: 'query.connection', group: '1_connect', order: 1, title: 'Connect…', mnemonic: 'c' },
       { menu: 'explorer.context', group: '0_connect', order: 1, title: 'Connect…', mnemonic: 'c', when: "(explorerNode == 'server' && !explorerMultiSelected) || explorerNode == 'background'" },
@@ -455,7 +455,7 @@ export const commandCatalog = {
   // An offline server's menu reconnects that target; elsewhere, the active query's target or one the user picks.
   'connection.reconnect': {
     title: 'Reconnect…', category: 'Connection', icon: 'plug', keywords: ['disconnected', 'lost', 'restart'], precondition: '(hasLostConnection || activeConnectionLost) && backendReady',
-    unavailableHint: 'No server is disconnected.', providers: both,
+    unavailableHint: 'No server is disconnected.', providers: both, workspaces: bothWorkspaces,
     menus: [
       { menu: 'file', group: '0_connect', order: 3, mnemonic: 'r' }, { menu: 'query.connection', group: '1_connect', order: 4, mnemonic: 'r' },
       { menu: 'explorer.context', group: '0_connect', order: 3, mnemonic: 'r', when: 'explorerServerLost && !explorerMultiSelected' },
@@ -466,7 +466,7 @@ export const commandCatalog = {
   'connection.reconnectAll': {
     title: 'Reconnect All', category: 'Connection', icon: 'debug-restart', keywords: ['disconnected', 'lost', 'restart', 'bulk', 'servers', 'all'],
     precondition: 'hasReconnectableConnection && backendReady',
-    unavailableHint: 'No disconnected servers are ready to reconnect automatically.', providers: both,
+    unavailableHint: 'No disconnected servers are ready to reconnect automatically.', providers: both, workspaces: bothWorkspaces,
     menus: [
       { menu: 'file', group: '0_connect', order: 4, mnemonic: 't' },
       { menu: 'explorer.context', group: '0_connect', order: 4, mnemonic: 'e', when: "((explorerNode == 'server' && explorerServerLost) || explorerNode == 'background') && hasReconnectableConnection && !explorerMultiSelected" },
@@ -487,7 +487,7 @@ export const commandCatalog = {
     unavailableHint: 'No server is disconnected.'
   },
   // Always available: it is also the way out of an unresponsive or failed backend.
-  'backend.restart': { title: 'Restart SQL Backend…', category: 'Connection', icon: 'debug-restart', keywords: ['backend', 'restart', 'sidecar'], providers: both },
+  'backend.restart': { title: 'Restart SQL Backend…', category: 'Connection', icon: 'debug-restart', keywords: ['backend', 'restart', 'sidecar'], providers: both, workspaces: bothWorkspaces },
   // Object Explorer's commands act on the node a context menu was opened for, otherwise on the selected node (F5, the
   // toolbar, the palette). Refresh reloads the node (a leaf's parent); without a selection, or from the empty area, every server.
   'explorer.refresh': {
@@ -1236,14 +1236,14 @@ export const commandCatalog = {
   },
   // Not theme.*: PR1's theme menu items (theme.mode.*, theme.create, …) come from themeMenuModel and keep those ids.
   'preferences.colorTheme': {
-    title: 'Color Theme…', category: 'Preferences', icon: 'symbol-color', keywords: ['dark', 'light', 'appearance'], providers: both,
+    title: 'Color Theme…', category: 'Preferences', icon: 'symbol-color', keywords: ['dark', 'light', 'appearance'], providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'theme', group: '0_pick', order: 1, mnemonic: 'c' }]
   },
-  'preferences.createTheme': { title: 'Create Custom Theme…', category: 'Preferences', icon: 'new-file', keywords: ['color'], providers: both },
-  'preferences.openThemesFolder': { title: 'Open Themes Folder', category: 'Preferences', icon: 'folder-opened', keywords: ['color'], providers: both },
-  'preferences.reloadThemes': { title: 'Reload Themes', category: 'Preferences', icon: 'refresh', keywords: ['color'], providers: both },
+  'preferences.createTheme': { title: 'Create Custom Theme…', category: 'Preferences', icon: 'new-file', keywords: ['color'], providers: both, workspaces: bothWorkspaces },
+  'preferences.openThemesFolder': { title: 'Open Themes Folder', category: 'Preferences', icon: 'folder-opened', keywords: ['color'], providers: both, workspaces: bothWorkspaces },
+  'preferences.reloadThemes': { title: 'Reload Themes', category: 'Preferences', icon: 'refresh', keywords: ['color'], providers: both, workspaces: bothWorkspaces },
   // View › Theme's theme and mode items in custom menus: the choice travels as the item's arguments.
-  'preferences.setTheme': { title: 'Set Color Theme', category: 'Preferences', palette: false, providers: both },
+  'preferences.setTheme': { title: 'Set Color Theme', category: 'Preferences', palette: false, providers: both, workspaces: bothWorkspaces },
   // SSMS's Tools › Options; ⌘, is the macOS settings key.
   'preferences.options': {
     title: 'Options…', category: 'Preferences', icon: 'settings-gear', keywords: ['settings', 'scripting', 'ssms', 'preferences', 'timeout', 'font', 'tab', 'wrap'], providers: both, workspaces: bothWorkspaces,
@@ -1285,92 +1285,92 @@ export const commandCatalog = {
     menus: [{ menu: 'view', group: 'z_developer', order: 2, mnemonic: 'd' }]
   },
   'help.gettingStarted': {
-    title: 'Getting Started', category: 'Help', icon: 'info', keywords: ['guide', 'learn', 'tutorial', 'help', 'start'], providers: both,
+    title: 'Getting Started', category: 'Help', icon: 'info', keywords: ['guide', 'learn', 'tutorial', 'help', 'start'], providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'help', group: '0_guides', order: 1, mnemonic: 'g' }]
   },
-  'help.openGuide': { title: 'Open Getting Started Guide', category: 'Help', palette: false, providers: both },
+  'help.openGuide': { title: 'Open Getting Started Guide', category: 'Help', palette: false, providers: both, workspaces: bothWorkspaces },
   'help.about': {
-    title: 'About Varia', category: 'Help', icon: 'info', keywords: ['version', 'build', 'support', 'product'], providers: both,
+    title: 'About Varia', category: 'Help', icon: 'info', keywords: ['version', 'build', 'support', 'product'], providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'help', group: 'z_about', order: 1, mnemonic: 'a' }]
   },
-  'help.openProject': { title: 'Varia on GitHub', category: 'Help', icon: 'link-external', keywords: ['project', 'repository', 'source', 'support'], providers: both },
-  'help.reportIssue': { title: 'Report an Issue', category: 'Help', icon: 'link-external', keywords: ['bug', 'support', 'problem', 'feedback'], providers: both },
+  'help.openProject': { title: 'Varia on GitHub', category: 'Help', icon: 'link-external', keywords: ['project', 'repository', 'source', 'support'], providers: both, workspaces: bothWorkspaces },
+  'help.reportIssue': { title: 'Report an Issue', category: 'Help', icon: 'link-external', keywords: ['bug', 'support', 'problem', 'feedback'], providers: both, workspaces: bothWorkspaces },
   // SSMS 22's Help › Clear Entra ID Token Cache: main asks first, then the backend forgets every Microsoft Entra token.
   'help.clearEntraTokenCache': {
     providerContext: 'own',
-    title: 'Clear Entra ID Token Cache', category: 'Help', icon: 'discard', keywords: ['entra', 'azure', 'token', 'signin', 'login', 'mfa'], methods: ['entra.cache.clear'],
+    title: 'Clear Entra ID Token Cache', category: 'Help', icon: 'discard', keywords: ['entra', 'azure', 'token', 'signin', 'login', 'mfa'], methods: ['entra.cache.clear'], workspaces: bothWorkspaces,
     menus: [{ menu: 'help', group: '1_entra', order: 1, mnemonic: 'e' }]
   },
   // Varia's own updates (src/shared/updates.ts): main checks GitHub's releases, downloads and verifies, then installs once
   // the app has closed. SSMS 22's Check for Updates opens the Visual Studio Installer instead.
   'help.checkForUpdates': {
-    title: 'Check for Updates', category: 'Help', icon: 'sync', keywords: ['update', 'upgrade', 'version', 'release', 'latest'], precondition: '!updateBusy', providers: both,
+    title: 'Check for Updates', category: 'Help', icon: 'sync', keywords: ['update', 'upgrade', 'version', 'release', 'latest'], precondition: '!updateBusy', providers: both, workspaces: bothWorkspaces,
     unavailableHint: 'An update check or download is already running.', menus: [{ menu: 'help', group: '2_updates', order: 1, mnemonic: 'u' }]
   },
   'help.downloadUpdate': {
-    title: 'Download Update', category: 'Help', icon: 'cloud-download', keywords: ['update', 'upgrade', 'download'], precondition: 'updateAvailable', providers: both,
+    title: 'Download Update', category: 'Help', icon: 'cloud-download', keywords: ['update', 'upgrade', 'download'], precondition: 'updateAvailable', providers: both, workspaces: bothWorkspaces,
     unavailableHint: 'No update is waiting to download. Check for updates first.'
   },
   'help.restartToUpdate': {
-    title: 'Restart to Update', category: 'Help', icon: 'debug-restart', keywords: ['update', 'upgrade', 'install', 'restart'], precondition: 'updateReady', providers: both,
+    title: 'Restart to Update', category: 'Help', icon: 'debug-restart', keywords: ['update', 'upgrade', 'install', 'restart'], precondition: 'updateReady', providers: both, workspaces: bothWorkspaces,
     unavailableHint: 'No update has been downloaded yet.', menus: [{ menu: 'help', group: '2_updates', order: 2, mnemonic: 'r' }]
   },
   'help.releaseNotes': {
-    title: 'Release Notes', category: 'Help', icon: 'link-external', keywords: ['update', 'changelog', 'news', 'release', 'download', 'github'], providers: both,
+    title: 'Release Notes', category: 'Help', icon: 'link-external', keywords: ['update', 'changelog', 'news', 'release', 'download', 'github'], providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'help', group: '2_updates', order: 3, mnemonic: 'n' }]
   },
-  'help.openDownloads': { title: 'Open Release Downloads', category: 'Help', icon: 'link-external', keywords: ['update', 'download', 'installer', 'manual'], providers: both },
+  'help.openDownloads': { title: 'Open Release Downloads', category: 'Help', icon: 'link-external', keywords: ['update', 'download', 'installer', 'manual'], providers: both, workspaces: bothWorkspaces },
   'help.copyDiagnostics': {
     title: 'Copy Diagnostics', category: 'Help', icon: 'copy',
     keywords: ['diagnostics', 'debug', 'crash', 'support', 'bug', 'report', 'stderr'],
-    providers: both,
+    providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'help', group: '3_diagnostics', order: 1, mnemonic: 'd' }]
   },
   // The Query Output menu and the results grid's keys: the grid copies its selected cells, and Messages their selected
   // text (Ctrl+C there is Chromium's copy). Select All selects the grid's cells, or only the text of Messages.
-  // A live view's grid (an Activity Monitor pane) is the results grid with a live source, so its menu is this one: Copy,
-  // Select All, Save, Sort (a snapshot table that sorts: outputLiveSortable), Fit Column, Filter Column Values and Clear
-  // Filters (a source that filters columns: outputLiveFilterable) and White space act on it (outputView 'live'), with these
-  // keys (outputGridFocus); the result-set items hide.
+  // A live view's grid (an Activity Monitor pane, or SSIS Studio's Live Data Viewer) is the results grid with a live
+  // source, so its menu is this one: Copy, Select All, Save, Sort (a snapshot table that sorts: outputLiveSortable),
+  // Fit Column, Filter Column Values and Clear Filters (a source that filters columns: outputLiveFilterable) and White
+  // space act on it (outputView 'live'), with these keys (outputGridFocus); the result-set items hide.
   'output.copy': {
-    title: 'Copy', category: 'Query', icon: 'copy', palette: false, providers: both, methods: ['results.copy'],
+    title: 'Copy', category: 'Query', icon: 'copy', palette: false, providers: both, workspaces: bothWorkspaces, methods: ['results.copy'],
     keybindings: [{ key: 'mod+c', when: 'outputGridFocus' }], menus: [{ menu: 'output.context', group: '1_copy', order: 1, mnemonic: 'c' }]
   },
   'output.copyWithHeaders': {
-    title: 'Copy with Headers', category: 'Query', palette: false, providers: both, methods: ['results.copy'],
+    title: 'Copy with Headers', category: 'Query', palette: false, providers: both, workspaces: bothWorkspaces, methods: ['results.copy'],
     keybindings: [{ key: 'mod+shift+c', when: 'outputGridFocus' }], menus: [{ menu: 'output.context', group: '1_copy', order: 2, mnemonic: 'h', when: "outputView == 'grid' || outputView == 'live'" }]
   },
   'output.copyRaw': {
-    title: 'Copy Raw', category: 'Query', icon: 'copy', palette: false, providers: both, methods: ['results.copy'],
+    title: 'Copy Raw', category: 'Query', icon: 'copy', palette: false, providers: both, workspaces: bothWorkspaces, methods: ['results.copy'],
     keywords: ['copy', 'raw', 'newlines', 'crlf', 'lf', 'tabs', 'whitespace', 'verbatim'],
     menus: [{ menu: 'output.context', group: '1_copy', order: 3, when: "outputView == 'grid' || outputView == 'live'" }]
   },
   'output.copyAsQuotedTsv': {
-    title: 'Copy as Quoted TSV (Excel)', category: 'Query', palette: false, providers: both, methods: ['results.copy'],
+    title: 'Copy as Quoted TSV (Excel)', category: 'Query', palette: false, providers: both, workspaces: bothWorkspaces, methods: ['results.copy'],
     keywords: ['copy', 'excel', 'sheets', 'quoted', 'tsv', 'multiline'],
     menus: [{ menu: 'output.copySpecial', group: '1_formats', order: 1, title: 'Copy as Quoted TSV (Excel)', mnemonic: 'q' }]
   },
   'output.copyAsCsv': {
-    title: 'Copy as CSV', category: 'Query', palette: false, providers: both, methods: ['results.copy'],
+    title: 'Copy as CSV', category: 'Query', palette: false, providers: both, workspaces: bothWorkspaces, methods: ['results.copy'],
     keywords: ['copy', 'csv', 'comma', 'spreadsheet'],
     menus: [{ menu: 'output.copySpecial', group: '1_formats', order: 2, title: 'Copy as CSV', mnemonic: 'c' }]
   },
   'output.copyAsJson': {
-    title: 'Copy as JSON', category: 'Query', palette: false, providers: both, methods: ['results.copy'],
+    title: 'Copy as JSON', category: 'Query', palette: false, providers: both, workspaces: bothWorkspaces, methods: ['results.copy'],
     keywords: ['copy', 'json'],
     menus: [{ menu: 'output.copySpecial', group: '1_formats', order: 3, title: 'Copy as JSON', mnemonic: 'j' }]
   },
   'output.copyColumnName': {
-    title: 'Copy Column Name', category: 'Query', icon: 'copy', palette: false, providers: both,
+    title: 'Copy Column Name', category: 'Query', icon: 'copy', palette: false, providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'output.context', group: '1_copy', order: 5, mnemonic: 'y', when: "outputView == 'grid' || outputView == 'live'" }]
   },
   'output.selectAll': {
-    title: 'Select All', category: 'Query', palette: false, providers: both,
+    title: 'Select All', category: 'Query', palette: false, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+a', when: 'outputGridFocus || messagesFocus' }], menus: [{ menu: 'output.context', group: '2_select', order: 1, mnemonic: 'a' }]
   },
   // The grid the menu was opened for, else the focused grid, else the grid that last had focus (the only one, often).
   'output.saveResultsAs': {
-    title: 'Save Results As…', category: 'Query', icon: 'save-as', keywords: ['export', 'csv', 'json', 'tab', 'grid'], providers: both, methods: ['results.export'],
+    title: 'Save Results As…', category: 'Query', icon: 'save-as', keywords: ['export', 'csv', 'json', 'tab', 'grid'], providers: both, workspaces: bothWorkspaces, methods: ['results.export'],
     keybindings: [{ key: 'mod+s', when: 'outputGridFocus' }], menus: [{ menu: 'output.context', group: '3_save', order: 1, mnemonic: 'v', when: "outputView == 'grid' || outputView == 'live'" }, { menu: 'output.tools', group: '5_compare', order: 9, mnemonic: 'v', when: 'resultsGridComparison' }]
   },
   // Frees the active query's results in the backend; Messages stay.
@@ -1388,37 +1388,37 @@ export const commandCatalog = {
   },
   // The results toolbar's White space choices; each turns the grid's marks off when it is already on (queryResults.grid.whitespace).
   'output.showSpaces': {
-    title: 'Show Spaces and Tabs in Results', category: 'Query', icon: 'whitespace', keywords: ['whitespace', 'spaces', 'tabs', 'grid'], toggled: 'resultsWhitespaceSpaces', providers: both,
+    title: 'Show Spaces and Tabs in Results', category: 'Query', icon: 'whitespace', keywords: ['whitespace', 'spaces', 'tabs', 'grid'], toggled: 'resultsWhitespaceSpaces', providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'output.context', group: '4_view', order: 1, title: 'Show Spaces and Tabs', mnemonic: 'b', when: "outputView == 'grid' || outputView == 'live'" }, { menu: 'output.tools', group: '4_text', order: 1, title: 'Show Spaces and Tabs', mnemonic: 's' }]
   },
   'output.showAllWhitespace': {
-    title: 'Show All White Space in Results', category: 'Query', icon: 'whitespace', keywords: ['whitespace', 'crlf', 'nbsp', 'invisible', 'grid'], providers: both,
+    title: 'Show All White Space in Results', category: 'Query', icon: 'whitespace', keywords: ['whitespace', 'crlf', 'nbsp', 'invisible', 'grid'], providers: both, workspaces: bothWorkspaces,
     toggled: 'resultsWhitespaceAll', menus: [{ menu: 'output.context', group: '4_view', order: 2, title: 'Show All White Space', mnemonic: 'w', when: "outputView == 'grid' || outputView == 'live'" }, { menu: 'output.tools', group: '4_text', order: 2, title: 'Show All White Space', mnemonic: 'w' }]
   },
   // Sorting a grid (results.view): the menu's column, else the active cell's. Sort replaces the grid's sort; Then Sort adds
   // the column as a further key. A header's sort button does the same with a click, and Shift+click (grid.addSortKey).
   'output.sortAscending': {
-    title: 'Sort Ascending', category: 'Query', icon: 'arrow-up', keywords: ['order', 'sort', 'asc', 'grid', 'column'], palette: false, providers: both,
+    title: 'Sort Ascending', category: 'Query', icon: 'arrow-up', keywords: ['order', 'sort', 'asc', 'grid', 'column'], palette: false, providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'output.context', group: '2_sort', order: 1, mnemonic: 'o', when: "outputView == 'grid' || outputLiveSortable" }]
   },
   'output.sortDescending': {
-    title: 'Sort Descending', category: 'Query', icon: 'arrow-down', keywords: ['order', 'sort', 'desc', 'grid', 'column'], palette: false, providers: both,
+    title: 'Sort Descending', category: 'Query', icon: 'arrow-down', keywords: ['order', 'sort', 'desc', 'grid', 'column'], palette: false, providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'output.context', group: '2_sort', order: 2, mnemonic: 'd', when: "outputView == 'grid' || outputLiveSortable" }]
   },
   'output.thenSortAscending': {
-    title: 'Then Sort Ascending', category: 'Query', keywords: ['order', 'sort', 'secondary', 'grid', 'column'], palette: false, providers: both,
+    title: 'Then Sort Ascending', category: 'Query', keywords: ['order', 'sort', 'secondary', 'grid', 'column'], palette: false, providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'output.context', group: '2_sort', order: 3, when: "outputView == 'grid' || outputLiveSortable" }]
   },
   'output.thenSortDescending': {
-    title: 'Then Sort Descending', category: 'Query', keywords: ['order', 'sort', 'secondary', 'grid', 'column'], palette: false, providers: both,
+    title: 'Then Sort Descending', category: 'Query', keywords: ['order', 'sort', 'secondary', 'grid', 'column'], palette: false, providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'output.context', group: '2_sort', order: 4, when: "outputView == 'grid' || outputLiveSortable" }]
   },
   'output.clearSort': {
-    title: 'Clear Sort', category: 'Query', keywords: ['order', 'unsort', 'original', 'grid'], palette: false, providers: both,
+    title: 'Clear Sort', category: 'Query', keywords: ['order', 'unsort', 'original', 'grid'], palette: false, providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'output.context', group: '2_sort', order: 5, mnemonic: 'r', when: "outputView == 'grid' || outputLiveSortable" }]
   },
   'output.fitColumn': {
-    title: 'Fit Column', category: 'Query', keywords: ['resize', 'width', 'autosize'], palette: false, providers: both,
+    title: 'Fit Column', category: 'Query', keywords: ['resize', 'width', 'autosize'], palette: false, providers: both, workspaces: bothWorkspaces,
     menus: [{ menu: 'output.context', group: '2_width', order: 1, mnemonic: 'i', when: "outputView == 'grid' || outputView == 'live'" }]
   },
   'output.revealError': {
@@ -1446,7 +1446,7 @@ export const commandCatalog = {
   // The header funnel's popover (results.distinct, results PR 4b): the column's distinct values with their counts as a
   // checklist, and custom conditions; Alt+Down in a grid opens it for the active cell's column, as Excel's filter list does.
   'output.filterColumnValues': {
-    title: 'Filter Column Values…', category: 'Query', icon: 'filter', keywords: ['filter', 'funnel', 'distinct', 'values', 'checklist', 'where', 'grid', 'column'], palette: false, providers: both, methods: ['results.distinct'],
+    title: 'Filter Column Values…', category: 'Query', icon: 'filter', keywords: ['filter', 'funnel', 'distinct', 'values', 'checklist', 'where', 'grid', 'column'], palette: false, providers: both, workspaces: bothWorkspaces, methods: ['results.distinct'],
     keybindings: [{ key: 'alt+down', when: 'outputGridFocus' }],
     menus: [{ menu: 'output.filter', group: '0_column', order: 1, mnemonic: 'v', when: "outputView == 'grid' || outputLiveFilterable" }]
   },
@@ -1482,7 +1482,7 @@ export const commandCatalog = {
   },
   // Ctrl+Shift+L: Excel's key that turns a sheet's filters off.
   'output.clearFilters': {
-    title: 'Clear Filters', category: 'Query', icon: 'clear-all', keywords: ['filter', 'unfilter', 'all', 'remove', 'reset', 'grid'], palette: false, providers: both,
+    title: 'Clear Filters', category: 'Query', icon: 'clear-all', keywords: ['filter', 'unfilter', 'all', 'remove', 'reset', 'grid'], palette: false, providers: both, workspaces: bothWorkspaces,
     keybindings: [{ key: 'mod+shift+l', when: 'outputGridFocus' }],
     menus: [{ menu: 'output.filter', group: '4_clear', order: 1, mnemonic: 'c', when: "outputView == 'grid' || outputLiveFilterable" }]
   },

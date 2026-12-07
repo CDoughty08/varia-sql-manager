@@ -4,7 +4,7 @@ import type { SsisRecentView, SsisScriptNode, SsisWorkspaceSnapshot } from '../.
 import { registerExpressionEditorHook, type SsisExpressionEditorRequest, type SsisExpressionEditorResult } from '../../../shared/ssis-studio/expression-hook'
 import type { ThemeType } from '../../../shared/theme/types'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
-import { isLiveConnection } from '../services/connection-availability'
+import { isBigQueryConnection, isLiveConnection } from '../services/connection-availability'
 import Icon from '../Icon'
 import ConnectionManagerEditor from './ConnectionManagerEditor'
 import ConnectionManagersTab from './ConnectionManagersTab'
@@ -1224,7 +1224,7 @@ export default function SsisStudioShell({
   const { theme, connections, platform, ssisStudio } = useWorkbench()
   const themeType = useServiceSelector(theme, s => s.active.type)
   const liveConnections = useServiceSnapshot(connections)
-  const liveConnectionCount = liveConnections.filter(isLiveConnection).length
+  const liveConnectionCount = liveConnections.filter(c => isLiveConnection(c) && !isBigQueryConnection(c)).length
   const workspace = useServiceSelector(ssisStudio, s => s.workspace)
   const recent = useServiceSelector(ssisStudio, s => s.recent)
   const notice = useServiceSelector(ssisStudio, s => s.notice)

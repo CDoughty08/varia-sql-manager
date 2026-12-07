@@ -99,7 +99,10 @@ export function resolveMenu(menu: MenuId, options: ResolveOptions): readonly Res
   let separators = 0
 
   const command = (id: CommandId, title: string, extra: { mnemonic?: string | null; key: string; toggle?: boolean; args?: CommandArgs; enabled?: boolean; checked?: boolean; radio?: true; icon?: null }): Draft => {
-    const itemArgs = extra.args ?? args, icon = extra.toggle || extra.radio || extra.icon === null ? undefined : commandDescriptor(id).icon
+    const itemArgs = extra.args
+      ? (args?.state ? { ...extra.args, state: { ...args.state, ...extra.args.state } } : extra.args)
+      : args
+    const icon = extra.toggle || extra.radio || extra.icon === null ? undefined : commandDescriptor(id).icon
     const keybinding = guarded(() => keybindings.lookup(id), undefined)
     const checked = extra.toggle ? guarded(() => commands.isToggled(id, itemArgs), false) : extra.checked
     return {

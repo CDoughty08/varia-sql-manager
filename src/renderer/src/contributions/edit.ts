@@ -1,11 +1,12 @@
 import type { RendererRole } from '../../../shared/commands/catalog'
 import type { ApiResult, VariaApi } from '../../../shared/contracts'
 import { anyPopoutWindowName, dialogWindowKind } from '../../../shared/popouts'
-import { pendingFocusedWindow } from '../core/focus'
-import { windows } from '../core/windows'
+import { isElement, pendingFocusedWindow } from '../core/focus'
+import { mainDocument, windows } from '../core/windows'
 import type { CommandArgs, Disposable } from '../core/types'
 import type { Workbench } from '../core/workbench'
 import { inputOf, type InputTarget } from '../menus/targets'
+import { getSsisCanvasController } from '../ssis-studio/canvas/canvas-registry'
 import { focusedOutput } from './output'
 
 const unwrap = <T>(result: ApiResult<T>): T => { if (!result.ok) throw new Error(result.error); return result.value }
@@ -18,7 +19,13 @@ const field = (allowed: (input: InputTarget) => boolean) => (args?: CommandArgs)
  * EditContext like any field, and copy to the results grid, which copies its cells. Delete and Select All have no such
  * path into the editor, so they run its own commands; Select All in Query Output selects only that view.
  */
-export function editContribution({ commands, documents, menuTargets }: Pick<Workbench, 'commands' | 'documents' | 'menuTargets'>, api: Pick<VariaApi, 'runRole'>): Disposable {
+export function editContribution(
+  { commands, documents, menuTargets, monaco, workspace }: Pick<Workbench, 'commands' | 'documents' | 'menuTargets'> & {
+    readonly monaco?: Pick<Workbench['monaco'], 'editor'>
+    readonly workspace?: Pick<Workbench['workspace'], 'active'>
+  },
+  api: Pick<VariaApi, 'runRole'>
+): Disposable {
   const editorForArgs = (args?: CommandArgs) => {
     if (args?.target?.kind !== 'editor') return undefined
     return documents.editorOf?.(args.target.tabId) ?? documents.boundEditor
@@ -57,7 +64,40 @@ export function editContribution({ commands, documents, menuTargets }: Pick<Work
     if (editor) {
       if (!editor.hasTextFocus()) editor.focus()
       editor.trigger('menu', action, null)
-    } else await role(fallback)(args)
+      return
+    }
+    const otherMonaco = monaco?.editor?.getEditors?.().find(instance => {
+      const container = instance.getDomNode?.() ?? instance.getContainerDomNode?.()
+      if (activeDoc && container?.ownerDocument && container.ownerDocument !== activeDoc) return false
+      if (instance.hasTextFocus?.()) return true
+      return !!container && !!activeElement && container.contains(activeElement)
+        && typeof (activeElement as Element).matches === 'function'
+        && (activeElement as Element).matches('.native-edit-context, .inputarea')
+    })
+    if (otherMonaco) {
+      if (!otherMonaco.hasTextFocus?.()) otherMonaco.focus()
+      otherMonaco.trigger('menu', action, null)
+      return
+    }
+    if (isElement(activeElement) && activeElement.closest('[data-ssis-canvas="true"]')) {
+      const ssisCanvas = getSsisCanvasController()
+      if (ssisCanvas) {
+        if (fallback === 'delete') ssisCanvas.deleteSelection()
+        else if (fallback === 'selectAll') ssisCanvas.selectAll()
+        return
+      }
+    }
+    const inTextControl = isElement(activeElement)
+      && (activeElement.matches('input, textarea') || activeElement.isContentEditable)
+      && !activeElement.closest('.monaco-editor')
+    if (inTextControl) {
+      await role(fallback)(args)
+      return
+    }
+    // Never fall through to Chromium's page-wide Delete/Select All on SSIS Studio window chrome.
+    const main = mainDocument()
+    if (workspace && workspace.active !== 'sql' && (!activeDoc || !main || activeDoc === main)) return
+    await role(fallback)(args)
   }
   const registrations = [
     commands.register('edit.cut', { when: field(input => !input.readOnly && !input.secret && input.hasSelection), run: role('cut') }),

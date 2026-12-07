@@ -42,7 +42,7 @@ import { bigQuerySetDefaultDatasetParams, bigQuerySetDefaultDatasetResultSchema,
 import { SqlFileStore, fileKinds, reloadPromptSchema, saveDocument, saveFileError, saveFileSchema, type TargetCache } from './sql-files'
 import { isKeptCustomKind } from '../shared/files/session'
 import { openRecentEntry, RecentFilesStore, systemRecentDocuments } from './recent-files-store'
-import { deliverLaunchFiles as deliverWaiting, droppedPathsSchema, fileArguments, LaunchQueue, maxLaunchFiles, openEach, secondInstanceSchema, validateDroppedPath, type SecondInstanceData } from './launch-files'
+import { deliverLaunchFiles as deliverWaiting, droppedPathsSchema, fileArguments, LaunchQueue, maxLaunchFiles, openEach, secondInstanceSchema, ssisLaunchKind, validateDroppedPath, type SecondInstanceData } from './launch-files'
 import { recentFilesMenuModel } from '../shared/files/recent'
 import { legacyCodePage } from './text-encoding'
 import { LayoutStore } from './layout-store'
@@ -98,7 +98,7 @@ import { confirmOpenConnectionsSchema, openConnectionsAnswer, openConnectionsBox
 import { actionMessageBox, actionPromptAnswer, confirmActionBox, noLongRuns, parseLongRuns, reloadDetail, restartDetail } from './action-prompts'
 import type { LongRunState } from '../shared/long-runs.ts'
 import { isBigQueryOptions } from '../shared/connections'
-import { maxClipboardText, type ApiResult, type BigQueryConnectionOptions, type ConnectionOptions, type OpenedFiles, type OpenSqlFile, type ProviderConnectionOptions, type QueryEvent, type QueryMultiResult, type QueryResult, type RecoveredDocument, type ReloadAnswer, type RpcMethod, type RpcMethods } from '../shared/contracts'
+import { maxClipboardText, type ApiResult, type BigQueryConnectionOptions, type ConnectionOptions, type OpenedFiles, type OpenSqlFile, type OpenSsisLaunchFile, type ProviderConnectionOptions, type QueryEvent, type QueryMultiResult, type QueryResult, type RecoveredDocument, type ReloadAnswer, type RpcMethod, type RpcMethods } from '../shared/contracts'
 import { preparePlan } from './plan-request'
 import { memoryEventSchema, memoryReport } from '../shared/ipc/port-messages'
 import { explorerCancelParamsSchema } from '../shared/explorer/schema.ts'
@@ -550,6 +550,7 @@ function resetRendererState({ relaunch = true, replacePage = false } = {}): void
   void gitDiffRunner?.killAll()
   ssisDiff?.reset()
   ssisDeployCoordinator?.clear()
+  pendingSsisLaunchFiles.clear()
   ssisStudioSession?.reset()
   // Reads still finishing for the old page can only register files in its own store.
   files = new SqlFileStore(fileStoreOptions)
@@ -613,17 +614,44 @@ function openError(error: unknown): string {
  * and the rest still open (File › Open's selection too). With `folder`, a folder is reported with it instead (a macOS
  * package the Open dialog returned).
  */
+const pendingSsisLaunchFiles = new Map<string, { readonly path: string; readonly kind: 'solution' | 'project' | 'package' }>()
+const ssisLaunchTokenSchema = z.object({ token: z.string().min(1).max(128) }).strict()
+
 const droppedPathPolicy = () => ({ userData: app.getPath('userData'), home: homedir(), env: process.env, platform: process.platform })
-function openPaths(paths: readonly string[], folderOrDropped?: string | ReadonlySet<string>): Promise<OpenedFiles> {
+async function openPaths(paths: readonly string[], folderOrDropped?: string | ReadonlySet<string>): Promise<OpenedFiles> {
   const folder = typeof folderOrDropped === 'string' ? folderOrDropped : undefined
   const dropped = typeof folderOrDropped === 'string' ? undefined : folderOrDropped
   const targets = files.targets()
-  return openEach(paths, async rawPath => {
+  const ssisFiles: OpenSsisLaunchFile[] = []
+  const result = await openEach(paths, async rawPath => {
     const path = dropped?.has(rawPath) ? await validateDroppedPath(rawPath, droppedPathPolicy()) : rawPath
+    const ssisKind = ssisLaunchKind(path, process.platform)
+    if (ssisKind) {
+      if (!isAbsolute(path)) throw new Error('The path is not absolute.')
+      if ((await stat(path)).isDirectory()) {
+        if (folder) throw new Error(folder)
+        return undefined
+      }
+      if (ssisKind === 'ispac') {
+        if (!ssisDeployCoordinator) throw new Error('SSIS Studio is unavailable in this session.')
+        const picked = await ssisDeployCoordinator.registerPickedIspacFile(path)
+        ssisFiles.push({ token: picked.fileId, kind: 'ispac', name: picked.displayName, byteLength: picked.sizeBytes })
+        return undefined
+      }
+      const token = randomUUID()
+      pendingSsisLaunchFiles.set(token, { path, kind: ssisKind })
+      if (pendingSsisLaunchFiles.size > 64) {
+        const oldest = pendingSsisLaunchFiles.keys().next().value
+        if (oldest !== undefined) pendingSsisLaunchFiles.delete(oldest)
+      }
+      ssisFiles.push({ token, kind: ssisKind, name: basename(path) })
+      return undefined
+    }
     const file = await openPath(path, targets)
     if (!file && folder) throw new Error(folder)
     return file
   }, openFailure)
+  return ssisFiles.length ? { ...result, ssisFiles } : result
 }
 /** One file main was handed, read as Open reads it and put first in Recent Files; undefined for a folder. */
 async function openPath(path: string, targets: TargetCache = files.targets()): Promise<OpenSqlFile | undefined> {
@@ -671,7 +699,7 @@ async function reopenDocument(document: SessionRecordDocument, targets: TargetCa
 }
 
 function sendOpened(opened: OpenedFiles): void {
-  if (mainWindow && !mainWindow.isDestroyed() && (opened.files.length || opened.errors.length)) mainWindow.webContents.send('varia:files-opened', opened)
+  if (mainWindow && !mainWindow.isDestroyed() && (opened.files.length || opened.errors.length || opened.ssisFiles?.length)) mainWindow.webContents.send('varia:files-opened', opened)
 }
 
 /** Opens the files waiting for the page, once it is ready. */
@@ -839,8 +867,8 @@ const menuActions: ApplicationMenuActions = {
 
 // The renderer owns enablement and checkboxes; it sends them on varia:menu-state and every rebuild re-applies them.
 const menuBridge = new NativeMenuBridge({
-  build: () => Menu.buildFromTemplate(applicationMenuTemplate({
-    theme: appearance.state, title: menuTitle, recentFiles: recentFilesMenuModel(recent.list(settings.current()['environment.recentFiles.count']), process.platform), rules: shortcutRules()
+  build: workspace => Menu.buildFromTemplate(applicationMenuTemplate({
+    theme: appearance.state, title: menuTitle, recentFiles: recentFilesMenuModel(recent.list(settings.current()['environment.recentFiles.count']), process.platform), rules: shortcutRules(), workspace
   }, menuActions, process.platform)),
   install: menu => Menu.setApplicationMenu(menu)
 })
@@ -979,7 +1007,10 @@ function createWindow(place: { bounds?: Rectangle; maximized?: boolean } = {}): 
     const keepsPins = checkpoint?.kind === 'reload' && checkpoint.record.documents.length > 0
     const keepsQueries = checkpoint?.kind === 'reload' && checkpoint.record.documents.some(tab => !tab.pinned)
     const abandon = () => { if (sessionCheckpoint === checkpoint) sessionCheckpoint = undefined }
-    void oneDialog(signal => window.isDestroyed() ? Promise.resolve({ response: 1 }) : dialog.showMessageBox(window, { type: 'warning', title: 'Reload workbench', message: 'Reload Varia SQL Manager?', detail: reloadDetail(longRuns, lossDetailsFor(pageGeneration, keepsQueries ? 'session' : keepsPins ? 'pins' : undefined).reload), buttons: ['Reload', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true, signal }),
+    const ssisReloadSuffix = ssisStudioSession?.hasOpenWorkspace()
+      ? '\n\nUnsaved SSIS Studio edits (packages, Data Flows, Project.params, variables, and C# scripts) will be discarded and running SSIS packages will be stopped.'
+      : ''
+    void oneDialog(signal => window.isDestroyed() ? Promise.resolve({ response: 1 }) : dialog.showMessageBox(window, { type: 'warning', title: 'Reload workbench', message: 'Reload Varia SQL Manager?', detail: reloadDetail(longRuns, lossDetailsFor(pageGeneration, keepsQueries ? 'session' : keepsPins ? 'pins' : undefined).reload) + ssisReloadSuffix, buttons: ['Reload', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true, signal }),
       { response: 1 }, true).then(({ response }) => {
       if (response !== 0 || window.isDestroyed() || generation !== rendererGeneration) { abandon(); return }
       reloadApproved = true
@@ -1270,11 +1301,34 @@ app.whenReady().then(async () => {
     onRecentChanged: items => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-recent-changed', items) },
     onConnectionSecretSet: (projectId, ownerId, value) => ssisConnections?.rememberSessionSecret(projectId, ownerId, value),
     onProjectSecretsCleared: projectId => projectId ? ssisConnections?.scrubProjectSecrets(projectId) : ssisConnections?.scrubAllSecrets(),
-    onWorkspaceClosed: () => {
+    onWorkspaceClosed: async () => {
+      await Promise.allSettled([
+        ssisExecution?.reset(),
+        ssisRunner?.reset(),
+        ...(ssisExecutionRouterRef?.listProviders() ?? []).map(provider => (
+          provider instanceof HybridExecutionCoordinator
+            ? provider.disposeRemote()
+            : provider.kind === 'remoteWindows'
+              ? provider.stop?.()
+              : undefined
+        )),
+        ssisWinForms?.reset(),
+        ssisRemoteWinFormsClient?.cleanupAll(),
+        ssisScriptBuildRunner?.killAll(false)
+      ])
       ssisExecution?.scrubDataViewers()
       ssisDiff?.reset()
       ssisDeployCoordinator?.clear()
       ssisScriptEditorHost?.reset()
+    },
+    onProjectUnloaded: async (projectId, packageIds) => {
+      const pkgSet = new Set(packageIds)
+      if (pkgSet.size > 0 && ssisExecution) {
+        const runs = ssisExecution.getActiveRuns().filter(run => pkgSet.has(run.packageId))
+        await Promise.allSettled(runs.map(run => ssisExecution!.stop(run.runId)))
+        for (const pkgId of pkgSet) ssisExecution.scrubDataViewers({ packageId: pkgId })
+      }
+      ssisScriptEditorHost?.closeSessionsForProject(projectId)
     }
   })
   const winFormsCoordinator = new WinFormsModalCoordinator({
@@ -1435,6 +1489,21 @@ app.whenReady().then(async () => {
   })
   ssisDeployCoordinator = deployCoordinator
   registerSsisScriptLangIpc({ ipcMain, trusted, host: ssisScriptEditorHost })
+  ipcMain.handle('varia:ssis-studio-open-launch', async (event, arg) => {
+    if (!trusted(event)) return { ok: false, error: 'Untrusted IPC sender.' }
+    try {
+      const { token } = ssisLaunchTokenSchema.parse(arg)
+      const entry = pendingSsisLaunchFiles.get(token)
+      pendingSsisLaunchFiles.delete(token)
+      if (!entry || !ssisStudioSession) return { ok: false, error: 'The SSIS file launch handle is no longer valid.' }
+      const snapshot = entry.kind === 'package'
+        ? await ssisStudioSession.openStandaloneFromDialogPath(entry.path)
+        : await ssisStudioSession.openFromDialogPath(entry.path)
+      return { ok: true, value: snapshot }
+    } catch (error) {
+      return { ok: false, error: errorMessage(error, 'Could not open the SSIS file.') }
+    }
+  })
   // Tools › Options › Environment › Network (docs/network.md): each backend use's proxy route, with Automatic resolved by
   // Chromium on a session of its own that follows the system's settings, and the proxy sign-in, which only main reads.
   const proxyCredentials = new ProxyCredentialStore(join(app.getPath('userData'), proxyCredentialsFile), secretCipher)

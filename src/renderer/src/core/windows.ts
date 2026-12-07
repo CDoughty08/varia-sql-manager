@@ -11,16 +11,25 @@ export class WindowRegistry {
   private inputVersion = 0
   private focusVersion = 0
   private readonly adoptions = new Set<() => void>()
+  private readonly activeListeners = new Set<() => void>()
+  private notifiedActive: Window | undefined
   constructor(readonly main: Window | undefined) {
     if (main) this.add(main)
+    this.notifiedActive = this.active()
+  }
+  private notifyActive(): void {
+    const current = this.active()
+    if (current === this.notifiedActive) return
+    this.notifiedActive = current
+    for (const listener of [...this.activeListeners]) listener()
   }
   /** Tracks the user's input in `target`; the returned disposable forgets it. */
   add(target: Window): Disposable {
     this.windows.add(target)
     // The user's input, not focus: code focusing an element (a dialog opening in the main window) is not the user moving
     // there, and the windows' own focus is read from document.hasFocus().
-    const used = () => { this.last = target; this.inputVersion++ }
-    const focused = () => { this.focusVersion++ }
+    const used = () => { this.last = target; this.inputVersion++; this.notifyActive() }
+    const focused = () => { this.focusVersion++; this.notifyActive() }
     const events = ['pointerdown', 'keydown'] as const
     for (const event of events) target.addEventListener(event, used, true)
     target.addEventListener('focus', focused)
@@ -29,7 +38,13 @@ export class WindowRegistry {
       target.removeEventListener('focus', focused)
       this.windows.delete(target)
       if (this.last === target) this.last = undefined
+      this.notifyActive()
     } }
+  }
+  /** Fires when the active workbench window changes (between the main window and a popout). */
+  onDidChangeActive(listener: () => void): Disposable {
+    this.activeListeners.add(listener)
+    return { dispose: () => { this.activeListeners.delete(listener) } }
   }
   /** Changes only for user input, so deferred focus can yield to a newer interaction in any workbench window. */
   get inputRevision(): number { return this.inputVersion }

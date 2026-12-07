@@ -82,14 +82,15 @@ export default function SsisReferences({ documentId, model, state: gridState }: 
   const open = editor.adding || model.references.some(reference => reference.id === editor.removing)
   const wasOpen = useRef(open)
   useEffect(() => {
-    const active = window.document.activeElement
-    const lost = !active || active === window.document.body || !active.isConnected
+    const doc = barRef.current?.ownerDocument ?? addRef.current?.ownerDocument ?? window.document
+    const active = doc.activeElement
+    const lost = !active || active === doc.body || !active.isConnected
     if (wasOpen.current && !open && lost) (canEdit ? addRef.current : barRef.current)?.focus()
     else if (canEdit && active === barRef.current) addRef.current?.focus()
     wasOpen.current = open
   }, [open, canEdit])
   return <div className="ssis-references">
-    {editor.writing && <div className="ssis-notice" role="status"><Icon name="loading" /><span className="ssis-notice-text">{editor.writing.text}…</span></div>}
+    {editor.writing && <div className="ssis-notice" role="status"><Icon name="loading" spin /><span className="ssis-notice-text">{editor.writing.text}…</span></div>}
     {editor.notice?.tone === 'success' && <div className="ssis-notice" role="status"><Icon name="check" /><span className="ssis-notice-text">{editor.notice.text}</span>
       <button type="button" aria-label="Dismiss notice" onClick={() => service.dismissReferenceNotice(documentId)}><Icon name="close" /></button></div>}
     {editor.notice?.tone === 'error' && <InlineError message={editor.notice.text} code={editor.notice.code} context={`Changing the references of ${model.name}`}
@@ -135,7 +136,8 @@ function AddPanel({ documentId, model }: { readonly documentId: string; readonly
     const next = items[index < 0 ? (step > 0 ? 0 : items.length - 1) : Math.max(0, Math.min(items.length - 1, index + step))]
     service.chooseReference(documentId, next.choice)
     const id = optionId(next.choice)
-    if (id) window.document.getElementById(id)?.scrollIntoView?.({ block: 'nearest' })
+    const doc = filterRef.current?.ownerDocument ?? window.document
+    if (id) doc.getElementById(id)?.scrollIntoView?.({ block: 'nearest' })
   }
   const keys = (event: KeyboardEvent) => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); move(event.key === 'ArrowDown' ? 1 : -1) }
