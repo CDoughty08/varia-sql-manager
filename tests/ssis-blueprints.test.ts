@@ -919,93 +919,100 @@ describe('PR 8D Opt-in Blueprint Update Check, Semantic Diff Preview & Re-apply'
   })
 
   it('keeps new required slot inputs mounted while typing and passes the complete override on apply', async () => {
-    const newSlotInstance: SsisBlueprintInstanceUpdateView = {
-      ...outdatedWithLocalEdits,
-      hasLocalEdits: false,
-      missingRequiredSlots: {
-        connections: [],
-        parameters: [{ name: 'EnvironmentTag', originalRef: '$Project::EnvironmentTag', required: true }],
-        variables: [],
-        inputColumns: []
-      }
-    }
-    const onCheckUpdates = vi.fn().mockResolvedValue({ instances: [newSlotInstance] })
-    const onPreviewReapply = vi.fn().mockImplementation(async (input: { parameterBindingOverrides?: Record<string, string> }) => {
-      const bound = Boolean(input.parameterBindingOverrides?.EnvironmentTag?.trim())
-      return {
-        ...samplePreview,
+    vi.useFakeTimers()
+    try {
+      const newSlotInstance: SsisBlueprintInstanceUpdateView = {
+        ...outdatedWithLocalEdits,
         hasLocalEdits: false,
-        canApply: bound,
-        missingRequiredSlots: bound ? emptySlots : newSlotInstance.missingRequiredSlots,
-        semanticDiff: { ...samplePreview.semanticDiff, addedCount: 0, modifiedCount: 0, items: [] }
+        missingRequiredSlots: {
+          connections: [],
+          parameters: [{ name: 'EnvironmentTag', originalRef: '$Project::EnvironmentTag', required: true }],
+          variables: [],
+          inputColumns: []
+        }
       }
-    })
-    const onReapply = vi.fn().mockResolvedValue({
-      applied: true,
-      instanceId: 'bp_inst_audit_1',
-      blueprintName: 'AuditLogSequence',
-      kind: 'controlFlow',
-      previousVersion: '1.0.0',
-      appliedVersion: '1.1.0',
-      hasLocalEdits: false,
-      warnings: [],
-      slotBindings: outdatedWithLocalEdits.slotBindings,
-      memberIds: samplePreview.updatedMemberIds,
-      contentHash: 'b'.repeat(64),
-      instanceSnapshotHash: 'd'.repeat(64),
-      executableCount: 4,
-      semanticDiff: samplePreview.semanticDiff
-    })
+      const onCheckUpdates = vi.fn().mockResolvedValue({ instances: [newSlotInstance] })
+      const onPreviewReapply = vi.fn().mockImplementation(async (input: { parameterBindingOverrides?: Record<string, string> }) => {
+        const bound = Boolean(input.parameterBindingOverrides?.EnvironmentTag?.trim())
+        return {
+          ...samplePreview,
+          hasLocalEdits: false,
+          canApply: bound,
+          missingRequiredSlots: bound ? emptySlots : newSlotInstance.missingRequiredSlots,
+          semanticDiff: { ...samplePreview.semanticDiff, addedCount: 0, modifiedCount: 0, items: [] }
+        }
+      })
+      const onReapply = vi.fn().mockResolvedValue({
+        applied: true,
+        instanceId: 'bp_inst_audit_1',
+        blueprintName: 'AuditLogSequence',
+        kind: 'controlFlow',
+        previousVersion: '1.0.0',
+        appliedVersion: '1.1.0',
+        hasLocalEdits: false,
+        warnings: [],
+        slotBindings: outdatedWithLocalEdits.slotBindings,
+        memberIds: samplePreview.updatedMemberIds,
+        contentHash: 'b'.repeat(64),
+        instanceSnapshotHash: 'd'.repeat(64),
+        executableCount: 4,
+        semanticDiff: samplePreview.semanticDiff
+      })
 
-    const host = mount(createElement(BlueprintUpdateModal, {
-      onCheckUpdates,
-      onPreviewReapply,
-      onReapply,
-      onClose: vi.fn()
-    }))
+      const host = mount(createElement(BlueprintUpdateModal, {
+        onCheckUpdates,
+        onPreviewReapply,
+        onReapply,
+        onClose: vi.fn()
+      }))
 
-    await act(async () => {
-      await Promise.resolve()
-      await Promise.resolve()
-    })
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
 
-    const slotInput = host.querySelector<HTMLInputElement>('input[aria-label="Bind new parameter slot EnvironmentTag"]')!
-    expect(slotInput).not.toBeNull()
-    const setNativeValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      const slotInput = host.querySelector<HTMLInputElement>('input[aria-label="Bind new parameter slot EnvironmentTag"]')!
+      expect(slotInput).not.toBeNull()
+      const setNativeValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
 
-    // Type first character: preview now returns missingRequiredSlots empty & canApply: true.
-    // The input MUST remain mounted so the user can finish typing the full reference!
-    await act(async () => {
-      setNativeValue.call(slotInput, '$')
-      slotInput.dispatchEvent(new Event('input', { bubbles: true }))
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    const sameInputAfterFirstKeystroke = host.querySelector<HTMLInputElement>('input[aria-label="Bind new parameter slot EnvironmentTag"]')
-    expect(sameInputAfterFirstKeystroke).toBe(slotInput)
-    expect(host.textContent).toContain('Bound')
+      // Type first character: after debounce, preview returns missingRequiredSlots empty & canApply: true.
+      // The input MUST remain mounted so the user can finish typing the full reference!
+      await act(async () => {
+        setNativeValue.call(slotInput, '$')
+        slotInput.dispatchEvent(new Event('input', { bubbles: true }))
+        vi.advanceTimersByTime(260)
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      const sameInputAfterFirstKeystroke = host.querySelector<HTMLInputElement>('input[aria-label="Bind new parameter slot EnvironmentTag"]')
+      expect(sameInputAfterFirstKeystroke).toBe(slotInput)
+      expect(host.textContent).toContain('Bound')
 
-    // Finish typing the full parameter reference
-    await act(async () => {
-      setNativeValue.call(slotInput, '$Project::ProdEnvTag')
-      slotInput.dispatchEvent(new Event('input', { bubbles: true }))
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    expect(slotInput.value).toBe('$Project::ProdEnvTag')
+      // Finish typing the full parameter reference
+      await act(async () => {
+        setNativeValue.call(slotInput, '$Project::ProdEnvTag')
+        slotInput.dispatchEvent(new Event('input', { bubbles: true }))
+        vi.advanceTimersByTime(260)
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(slotInput.value).toBe('$Project::ProdEnvTag')
 
-    const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Re-apply Selected Blueprint'))!
-    expect(applyBtn.disabled).toBe(false)
-    await act(async () => {
-      applyBtn.click()
-      await Promise.resolve()
-      await Promise.resolve()
-    })
-    expect(onReapply).toHaveBeenCalledWith({
-      packageId: 'pkg-etl-1',
-      instanceId: 'bp_inst_audit_1',
-      parameterBindingOverrides: { EnvironmentTag: '$Project::ProdEnvTag' }
-    })
+      const applyBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Re-apply Selected Blueprint'))!
+      expect(applyBtn.disabled).toBe(false)
+      await act(async () => {
+        applyBtn.click()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(onReapply).toHaveBeenCalledWith({
+        packageId: 'pkg-etl-1',
+        instanceId: 'bp_inst_audit_1',
+        parameterBindingOverrides: { EnvironmentTag: '$Project::ProdEnvTag' }
+      })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('focuses the dialog on mount so pressing Escape closes BlueprintUpdateModal immediately', async () => {
@@ -1096,5 +1103,190 @@ describe('PR 8D Opt-in Blueprint Update Check, Semantic Diff Preview & Re-apply'
     expect(applied.applied).toBe(true)
     expect(reapplyApi).toHaveBeenCalledTimes(1)
     expect(svc.getSnapshot().packageReloadSeqByPackage['pkg-etl-1']).toBe(1)
+  })
+
+  it('debounces BlueprintUpdateModal previewReapply across rapid keystrokes, keeps prior diff visible while refreshing, and formats Data Flow project connections with :external', async () => {
+    vi.useFakeTimers()
+    try {
+      const dfOutdated: SsisBlueprintInstanceUpdateView = {
+        ...outdatedWithLocalEdits,
+        instanceId: 'bp_inst_df_update',
+        blueprintName: 'CleanseCustomerFlow',
+        kind: 'dataFlow',
+        missingRequiredSlots: {
+          connections: [{ name: 'DestDb', originalId: '{2222}', originalRefId: 'Project.ConnectionManagers[DestDb]', creationName: 'OLEDB', required: true }],
+          parameters: [{ name: 'EnvironmentTag', originalRef: '$Project::EnvironmentTag', required: true }],
+          variables: [],
+          inputColumns: []
+        }
+      }
+
+      const resolvers: Array<(res: SsisBlueprintPreviewReapplyResult) => void> = []
+      const onPreviewReapply = vi.fn().mockImplementation(
+        () => new Promise<SsisBlueprintPreviewReapplyResult>(resolve => { resolvers.push(resolve) })
+      )
+
+      const host = mount(createElement(BlueprintUpdateModal, {
+        connectionsByProject: { 'proj-1': sampleConnections },
+        onCheckUpdates: vi.fn().mockResolvedValue({ instances: [dfOutdated] }),
+        onPreviewReapply,
+        onReapply: vi.fn(),
+        onClose: vi.fn()
+      }))
+
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(onPreviewReapply).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        resolvers[0]!(samplePreview)
+        await Promise.resolve()
+      })
+      expect(host.textContent).toContain('Sales_Log Start')
+
+      // Rapidly type 5 characters into parameter override -> zero extra IPC calls before debounce, prior diff stays visible!
+      const slotInput = host.querySelector<HTMLInputElement>('input[aria-label="Bind new parameter slot EnvironmentTag"]')!
+      const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      for (const partial of ['$', '$P', '$Pr', '$Pro', '$Project::Tag']) {
+        await act(async () => {
+          setVal.call(slotInput, partial)
+          slotInput.dispatchEvent(new Event('input', { bubbles: true }))
+          vi.advanceTimersByTime(25)
+        })
+        expect(host.textContent).toContain('Sales_Log Start')
+      }
+      expect(onPreviewReapply).toHaveBeenCalledTimes(1)
+
+      // Bind Data Flow project connection too, then advance past 250ms debounce -> single debounced IPC with :external!
+      const connSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Bind new connection slot DestDb"]')!
+      await act(async () => {
+        connSelect.value = 'conn-1'
+        connSelect.dispatchEvent(new Event('change', { bubbles: true }))
+        vi.advanceTimersByTime(260)
+        await Promise.resolve()
+      })
+      expect(onPreviewReapply).toHaveBeenCalledTimes(2)
+      expect(onPreviewReapply).toHaveBeenLastCalledWith(expect.objectContaining({
+        connectionBindingOverrides: {
+          DestDb: {
+            connectionManagerId: '{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}:external',
+            connectionManagerRefId: 'Project.ConnectionManagers[ProdAuditDb]'
+          }
+        },
+        parameterBindingOverrides: { EnvironmentTag: '$Project::Tag' }
+      }))
+      // Prior diff STILL visible with Refreshing indicator while 2nd IPC is in flight!
+      expect(host.textContent).toContain('Sales_Log Start')
+      expect(host.textContent).toContain('Refreshing…')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('preserves user bindings across parent re-renders in BlueprintInstantiateModal, formats Data Flow :external IDs, focuses dialog for Escape, and shows inline validation in both BlueprintInstantiateModal & SaveBlueprintModal', async () => {
+    const dfBpWithConn: SsisBlueprintSummaryView = {
+      ...sampleDfBlueprint,
+      slots: {
+        ...sampleDfBlueprint.slots,
+        connections: [{
+          name: 'DestDb',
+          originalId: '{22222222-2222-2222-2222-222222222222}',
+          originalRefId: 'Project.ConnectionManagers[DestDb]',
+          creationName: 'OLEDB',
+          required: true
+        }],
+        inputColumns: []
+      }
+    }
+    const secondConn: SsisConnectionManagerView = {
+      ...sampleConnections[0]!,
+      id: 'conn-2',
+      dtsId: '{99999999-9999-9999-9999-999999999999}',
+      name: 'AnalyticsDestDb',
+      scope: 'project'
+    }
+
+    const onInstantiate = vi.fn().mockResolvedValue(undefined)
+    const onClose = vi.fn()
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    cleanups.push(() => { act(() => { root.unmount() }) })
+
+    act(() => {
+      root.render(createElement(BlueprintInstantiateModal, {
+        blueprint: dfBpWithConn,
+        connections: [sampleConnections[0]!, secondConn],
+        onInstantiate,
+        onClose
+      }))
+    })
+
+    // Dialog focused on mount so Escape works immediately
+    const form = host.querySelector('form')!
+    expect(document.activeElement).toBe(form)
+
+    // User changes connection to secondConn; parent re-renders with new array/object references -> selection MUST be preserved!
+    const connSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Bind connection DestDb"]')!
+    act(() => {
+      connSelect.value = 'conn-2'
+      connSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    act(() => {
+      root.render(createElement(BlueprintInstantiateModal, {
+        blueprint: { ...dfBpWithConn },
+        connections: [{ ...sampleConnections[0]! }, { ...secondConn }],
+        onInstantiate,
+        onClose
+      }))
+    })
+    expect((host.querySelector<HTMLSelectElement>('select[aria-label="Bind connection DestDb"]')!).value).toBe('conn-2')
+
+    // Submitting Data Flow blueprint emits :external for project-scoped connectionManagerId
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(onInstantiate).toHaveBeenCalledWith(expect.objectContaining({
+      connectionBindings: {
+        DestDb: {
+          connectionManagerId: '{99999999-9999-9999-9999-999999999999}:external',
+          connectionManagerRefId: 'Project.ConnectionManagers[AnalyticsDestDb]'
+        }
+      }
+    }))
+
+    // BlueprintInstantiateModal: missing required slot keeps Submit enabled & renders inline validation error
+    const onInstantiateMissing = vi.fn()
+    const missingHost = mount(createElement(BlueprintInstantiateModal, {
+      blueprint: dfBpWithConn,
+      connections: [],
+      onInstantiate: onInstantiateMissing,
+      onClose: vi.fn()
+    }))
+    const instSubmitBtn = missingHost.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    expect(instSubmitBtn.disabled).toBe(false)
+    await act(async () => {
+      missingHost.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(onInstantiateMissing).not.toHaveBeenCalled()
+    expect(missingHost.querySelector('[role="alert"]')?.textContent).toContain('Bind all required slots before inserting')
+
+    // SaveBlueprintModal: invalid/empty name keeps Submit clickable & displays inline validation error
+    const onSave = vi.fn()
+    const saveHost = mount(createElement(SaveBlueprintModal, {
+      kind: 'controlFlow',
+      selectedLabels: ['Task 1'],
+      defaultName: '',
+      onSave,
+      onClose: vi.fn()
+    }))
+    const saveSubmitBtn = saveHost.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    expect(saveSubmitBtn.disabled).toBe(false)
+    await act(async () => {
+      saveHost.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(onSave).not.toHaveBeenCalled()
+    expect(saveHost.querySelector('[role="alert"]')?.textContent).toContain('Enter a blueprint name.')
   })
 })

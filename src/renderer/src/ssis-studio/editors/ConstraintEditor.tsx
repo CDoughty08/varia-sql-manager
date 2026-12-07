@@ -24,6 +24,7 @@ export interface ConstraintEditorProps {
   readonly packageId: string
   readonly onApply: (updated: SsisPrecedenceConstraintDto) => void
   readonly onCancel: () => void
+  readonly onDirtyChange?: (dirty: boolean) => void
 }
 
 const evalOpLabels: Readonly<Record<SsisConstraintEvalOp, string>> = {
@@ -40,7 +41,8 @@ export default function ConstraintEditor({
   projectId,
   packageId,
   onApply,
-  onCancel
+  onCancel,
+  onDirtyChange
 }: ConstraintEditorProps) {
   const [config, setConfig] = useState<ConstraintEditorConfig>(() => parseConstraintConfig(constraint))
 
@@ -56,6 +58,7 @@ export default function ConstraintEditor({
       initialExpression: config.expression
     })
     if (res.accepted) {
+      onDirtyChange?.(true)
       setConfig(prev => ({
         ...prev,
         expression: res.expression,

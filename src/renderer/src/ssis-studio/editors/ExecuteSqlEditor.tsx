@@ -4,7 +4,7 @@
 import { useMemo, useState } from 'react'
 import type { SsisConnectionManagerView } from '../../../../shared/ssis-studio/connections'
 import {
-  parseExecuteSqlConfig,
+  parseExecuteSqlConfigResult,
   serializeExecuteSqlConfig,
   sqlOleDbDataTypes,
   sqlParameterDirections,
@@ -29,6 +29,7 @@ export interface ExecuteSqlEditorProps {
   readonly connections: readonly SsisConnectionManagerView[]
   readonly onApply: (updated: SsisExecutableDto) => void
   readonly onCancel: () => void
+  readonly onDirtyChange?: (dirty: boolean) => void
   readonly onOpenInSqlWorkbench?: (conn: SsisConnectionManagerView) => Promise<void>
   readonly onOpenWinForms?: () => void
   readonly winFormsDisabledReason?: string
@@ -52,6 +53,7 @@ export default function ExecuteSqlEditor({
   connections,
   onApply,
   onCancel,
+  onDirtyChange,
   onOpenInSqlWorkbench,
   onOpenWinForms,
   winFormsDisabledReason
@@ -61,11 +63,14 @@ export default function ExecuteSqlEditor({
   const [description, setDescription] = useState(executable.description ?? '')
   const [disabled, setDisabled] = useState(executable.disabled)
   const [delayValidation, setDelayValidation] = useState(executable.delayValidation)
-  const [config, setConfig] = useState<ExecuteSqlConfig>(() => parseExecuteSqlConfig(executable.objectDataXml))
+  const [parseResult] = useState(() => parseExecuteSqlConfigResult(executable.objectDataXml))
+  const [config, setConfig] = useState<ExecuteSqlConfig>(() => parseResult.config)
+  const [timeOutText, setTimeOutText] = useState(() => String(parseResult.config.timeOut))
   const [propertyExpressions, setPropertyExpressions] = useState<readonly SsisPropertyExpressionDto[]>(executable.propertyExpressions)
   const [workbenchBusy, setWorkbenchBusy] = useState(false)
   const [workbenchError, setWorkbenchError] = useState('')
   const [newExprProp, setNewExprProp] = useState<string>('SqlStatementSource')
+  const xmlReadOnly = !parseResult.ok || !!executable.hasProtectedObjectData
 
   const matchedConnection = useMemo(() => {
     const raw = config.connection.trim()
@@ -85,6 +90,7 @@ export default function ExecuteSqlEditor({
 
   const setExprFor = (propName: string, expression: string) => {
     const trimmed = expression.trim()
+    onDirtyChange?.(true)
     setPropertyExpressions(prev => {
       const rest = prev.filter(pe => pe.name.toLowerCase() !== propName.toLowerCase())
       return trimmed ? [...rest, { name: propName, expression: trimmed }] : rest
@@ -118,6 +124,8 @@ export default function ExecuteSqlEditor({
   }
 
   const addParameterRow = () => {
+    if (xmlReadOnly) return
+    onDirtyChange?.(true)
     const nextIdx = config.parameterMappings.length
     const row: ExecuteSqlParameterMapping = {
       id: `param-${crypto.randomUUID()}`,
@@ -131,6 +139,8 @@ export default function ExecuteSqlEditor({
   }
 
   const updateParameterRow = (id: string, patch: Partial<ExecuteSqlParameterMapping>) => {
+    if (xmlReadOnly) return
+    onDirtyChange?.(true)
     setConfig(prev => ({
       ...prev,
       parameterMappings: prev.parameterMappings.map(row => row.id === id ? { ...row, ...patch } : row)
@@ -138,6 +148,8 @@ export default function ExecuteSqlEditor({
   }
 
   const removeParameterRow = (id: string) => {
+    if (xmlReadOnly) return
+    onDirtyChange?.(true)
     setConfig(prev => ({
       ...prev,
       parameterMappings: prev.parameterMappings.filter(row => row.id !== id)
@@ -145,6 +157,8 @@ export default function ExecuteSqlEditor({
   }
 
   const addResultRow = () => {
+    if (xmlReadOnly) return
+    onDirtyChange?.(true)
     const nextIdx = config.resultMappings.length
     const row: ExecuteSqlResultMapping = {
       id: `result-${crypto.randomUUID()}`,
@@ -155,6 +169,8 @@ export default function ExecuteSqlEditor({
   }
 
   const updateResultRow = (id: string, patch: Partial<ExecuteSqlResultMapping>) => {
+    if (xmlReadOnly) return
+    onDirtyChange?.(true)
     setConfig(prev => ({
       ...prev,
       resultMappings: prev.resultMappings.map(row => row.id === id ? { ...row, ...patch } : row)
@@ -162,6 +178,8 @@ export default function ExecuteSqlEditor({
   }
 
   const removeResultRow = (id: string) => {
+    if (xmlReadOnly) return
+    onDirtyChange?.(true)
     setConfig(prev => ({
       ...prev,
       resultMappings: prev.resultMappings.filter(row => row.id !== id)
@@ -171,7 +189,7 @@ export default function ExecuteSqlEditor({
   const handleSave = () => {
     const serialized = executable.hasProtectedObjectData
       ? undefined
-      : serializeExecuteSqlConfig(config)
+      : (!parseResult.ok ? parseResult.rawXml : serializeExecuteSqlConfig(config))
     const updated: SsisExecutableDto = {
       ...executable,
       objectName: objectName.trim() || executable.objectName,
@@ -237,6 +255,11 @@ export default function ExecuteSqlEditor({
         <span>This task has protected XML ObjectData. Its encrypted payload will be preserved untouched on save.</span>
       </div>}
 
+      {!parseResult.ok && <div className="ssis-ed-banner warn" role="alert">
+        <Icon name="warning" />
+        <span>Execute SQL XML could not be parsed ({parseResult.error}). SQL settings are read-only and the original &lt;DTS:ObjectData&gt; XML will be preserved untouched on save.</span>
+      </div>}
+
       {workbenchError && <div className="ssis-ed-banner err" role="alert">
         <Icon name="error" />
         <span>{workbenchError}</span>
@@ -286,6 +309,7 @@ export default function ExecuteSqlEditor({
             <select
               className="ui-field"
               aria-label="Connection Manager"
+              disabled={xmlReadOnly}
               value={matchedConnection ? (matchedConnection.dtsId || matchedConnection.name) : config.connection}
               onChange={event => setConfig(prev => ({ ...prev, connection: event.target.value }))}
             >
@@ -322,6 +346,7 @@ export default function ExecuteSqlEditor({
             <select
               className="ui-field"
               aria-label="SQL Source Type"
+              disabled={xmlReadOnly}
               value={config.sqlSourceType}
               onChange={event => setConfig(prev => ({ ...prev, sqlSourceType: event.target.value as SqlSourceType }))}
             >
@@ -334,6 +359,7 @@ export default function ExecuteSqlEditor({
             <select
               className="ui-field"
               aria-label="ResultSet Mode"
+              disabled={xmlReadOnly}
               value={config.resultSet}
               onChange={event => setConfig(prev => ({ ...prev, resultSet: event.target.value as SqlResultSetMode }))}
             >
@@ -355,15 +381,28 @@ export default function ExecuteSqlEditor({
               </button>
             </span>
             <input
-              type="number"
+              type="text"
+              inputMode="numeric"
               className="ui-field"
               aria-label="Command Timeout Seconds"
-              min={0}
-              max={86400}
-              value={config.timeOut}
+              disabled={xmlReadOnly}
+              value={timeOutText}
               onChange={event => {
-                const parsed = Number.parseInt(event.target.value, 10)
-                setConfig(prev => ({ ...prev, timeOut: Number.isFinite(parsed) && parsed >= 0 ? parsed : 0 }))
+                const raw = event.target.value
+                setTimeOutText(raw)
+                const trimmed = raw.trim()
+                if (trimmed === '') return
+                const parsed = Number.parseInt(trimmed, 10)
+                if (Number.isFinite(parsed) && parsed >= 0) {
+                  setConfig(prev => ({ ...prev, timeOut: Math.min(86400, parsed) }))
+                }
+              }}
+              onBlur={() => {
+                const trimmed = timeOutText.trim()
+                const parsed = trimmed === '' ? 0 : Number.parseInt(trimmed, 10)
+                const next = Number.isFinite(parsed) && parsed >= 0 ? Math.min(86400, parsed) : config.timeOut
+                setConfig(prev => ({ ...prev, timeOut: next }))
+                setTimeOutText(String(next))
               }}
             />
           </label>
@@ -374,6 +413,7 @@ export default function ExecuteSqlEditor({
           <label className="ssis-ed-check">
             <input
               type="checkbox"
+              disabled={xmlReadOnly}
               checked={config.bypassPrepare}
               onChange={event => setConfig(prev => ({ ...prev, bypassPrepare: event.target.checked }))}
             />
@@ -420,13 +460,19 @@ export default function ExecuteSqlEditor({
           {config.sqlSourceType === 'DirectInput' ? <MonacoSqlField
             ariaLabel="Execute SQL T-SQL Statement"
             value={config.sqlStatementSource}
+            readOnly={xmlReadOnly}
             connection={matchedConnection}
             connectionName={matchedConnection?.name || config.connection || undefined}
-            onChange={sql => setConfig(prev => ({ ...prev, sqlStatementSource: sql }))}
+            onChange={sql => {
+              if (xmlReadOnly) return
+              onDirtyChange?.(true)
+              setConfig(prev => ({ ...prev, sqlStatementSource: sql }))
+            }}
           /> : <input
             type="text"
             className="ui-field ssis-ed-mono"
             aria-label="SQL Statement Source"
+            disabled={xmlReadOnly}
             placeholder={config.sqlSourceType === 'Variable' ? 'User::DynamicSql' : 'SqlScriptFileConnection'}
             value={config.sqlStatementSource}
             onChange={event => setConfig(prev => ({ ...prev, sqlStatementSource: event.target.value }))}
@@ -440,7 +486,7 @@ export default function ExecuteSqlEditor({
             <strong>Parameter Mappings</strong>
             <span className="ssis-ed-hint">Bind SSIS variables to positional (?) or named (@Param) query parameters.</span>
           </div>
-          <button type="button" className="ui-button" data-control-variant="secondary" onClick={addParameterRow}>
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={xmlReadOnly} onClick={addParameterRow}>
             <Icon name="add" />
             <span>Add Parameter</span>
           </button>
@@ -467,6 +513,7 @@ export default function ExecuteSqlEditor({
                     type="text"
                     className="ui-field ssis-ed-mono"
                     aria-label="Parameter variable name"
+                    disabled={xmlReadOnly}
                     value={row.variableName}
                     onChange={event => updateParameterRow(row.id, { variableName: event.target.value })}
                   />
@@ -475,6 +522,7 @@ export default function ExecuteSqlEditor({
                   <select
                     className="ui-field ssis-ed-dir-select"
                     aria-label="Parameter direction"
+                    disabled={xmlReadOnly}
                     value={row.direction}
                     onChange={event => updateParameterRow(row.id, { direction: event.target.value as SqlParameterDirection })}
                   >
@@ -485,6 +533,7 @@ export default function ExecuteSqlEditor({
                   <select
                     className="ui-field ssis-ed-type-select"
                     aria-label="Parameter data type"
+                    disabled={xmlReadOnly}
                     value={row.dataType}
                     onChange={event => updateParameterRow(row.id, { dataType: event.target.value })}
                   >
@@ -497,6 +546,7 @@ export default function ExecuteSqlEditor({
                     type="text"
                     className="ui-field ssis-ed-mono"
                     aria-label="Parameter ordinal or name"
+                    disabled={xmlReadOnly}
                     value={row.parameterName}
                     onChange={event => updateParameterRow(row.id, { parameterName: event.target.value })}
                   />
@@ -506,6 +556,7 @@ export default function ExecuteSqlEditor({
                     type="text"
                     className="ui-field ssis-ed-mono ssis-ed-num-sm"
                     aria-label="Parameter size"
+                    disabled={xmlReadOnly}
                     value={row.parameterSize}
                     onChange={event => updateParameterRow(row.id, { parameterSize: event.target.value })}
                   />
@@ -515,6 +566,7 @@ export default function ExecuteSqlEditor({
                     type="button"
                     className="ui-button icon-button"
                     aria-label="Remove parameter mapping"
+                    disabled={xmlReadOnly}
                     onClick={() => removeParameterRow(row.id)}
                   >
                     <Icon name="trash" />
@@ -536,7 +588,7 @@ export default function ExecuteSqlEditor({
                 : `Active ResultSet mode: ${config.resultSet}. Map column names or 0-based ordinals to package variables.`}
             </span>
           </div>
-          <button type="button" className="ui-button" data-control-variant="secondary" onClick={addResultRow}>
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={xmlReadOnly} onClick={addResultRow}>
             <Icon name="add" />
             <span>Add Result Mapping</span>
           </button>
@@ -561,6 +613,7 @@ export default function ExecuteSqlEditor({
                     type="text"
                     className="ui-field ssis-ed-mono"
                     aria-label="Result name"
+                    disabled={xmlReadOnly}
                     value={row.resultName}
                     onChange={event => updateResultRow(row.id, { resultName: event.target.value })}
                   />
@@ -573,6 +626,7 @@ export default function ExecuteSqlEditor({
                     type="text"
                     className="ui-field ssis-ed-mono"
                     aria-label="Result target variable"
+                    disabled={xmlReadOnly}
                     value={row.variableName}
                     onChange={event => updateResultRow(row.id, { variableName: event.target.value })}
                   />
@@ -582,6 +636,7 @@ export default function ExecuteSqlEditor({
                     type="button"
                     className="ui-button icon-button"
                     aria-label="Remove result mapping"
+                    disabled={xmlReadOnly}
                     onClick={() => removeResultRow(row.id)}
                   >
                     <Icon name="trash" />

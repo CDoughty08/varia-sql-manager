@@ -28,6 +28,7 @@ export interface LookupEditorProps {
   readonly connections: readonly SsisConnectionManagerView[]
   readonly onApply: (updated: SsisDataFlowComponentDto) => void
   readonly onCancel: () => void
+  readonly onDirtyChange?: (dirty: boolean) => void
 }
 
 export default function LookupEditor({
@@ -35,7 +36,8 @@ export default function LookupEditor({
   upstreamColumns,
   connections,
   onApply,
-  onCancel
+  onCancel,
+  onDirtyChange
 }: LookupEditorProps) {
   const [tab, setTab] = useState<'general' | 'connection' | 'columns'>('general')
   const [config, setConfig] = useState<LookupConfig>(() => parseLookupConfig(component))
@@ -52,6 +54,7 @@ export default function LookupEditor({
   }, [config.connectionManagerRef, config.connectionManagerId, connections])
 
   const addJoin = () => {
+    onDirtyChange?.(true)
     const firstCol = upstreamColumns[0]
     const next: LookupJoinMapping = {
       id: `lkp-join-${crypto.randomUUID()}`,
@@ -63,6 +66,7 @@ export default function LookupEditor({
   }
 
   const updateJoin = (id: string, patch: Partial<LookupJoinMapping>) => {
+    onDirtyChange?.(true)
     setConfig(prev => ({
       ...prev,
       joins: prev.joins.map(j => j.id === id ? { ...j, ...patch } : j)
@@ -70,10 +74,12 @@ export default function LookupEditor({
   }
 
   const removeJoin = (id: string) => {
+    onDirtyChange?.(true)
     setConfig(prev => ({ ...prev, joins: prev.joins.filter(j => j.id !== id) }))
   }
 
   const addOutput = () => {
+    onDirtyChange?.(true)
     const next: LookupOutputMapping = {
       id: `lkp-out-${crypto.randomUUID()}`,
       lookupColumnName: 'CustomerKey',
@@ -85,6 +91,7 @@ export default function LookupEditor({
   }
 
   const updateOutput = (id: string, patch: Partial<LookupOutputMapping>) => {
+    onDirtyChange?.(true)
     setConfig(prev => ({
       ...prev,
       outputs: prev.outputs.map(o => o.id === id ? { ...o, ...patch } : o)
@@ -92,6 +99,7 @@ export default function LookupEditor({
   }
 
   const removeOutput = (id: string) => {
+    onDirtyChange?.(true)
     setConfig(prev => ({ ...prev, outputs: prev.outputs.filter(o => o.id !== id) }))
   }
 
@@ -253,7 +261,10 @@ export default function LookupEditor({
             value={config.sqlCommand}
             connection={matchedConnection}
             connectionName={matchedConnection?.name || config.connectionManagerRef || undefined}
-            onChange={sql => setConfig(prev => ({ ...prev, sqlCommand: sql }))}
+            onChange={sql => {
+              onDirtyChange?.(true)
+              setConfig(prev => ({ ...prev, sqlCommand: sql }))
+            }}
           />
         </div>}
       </div>}

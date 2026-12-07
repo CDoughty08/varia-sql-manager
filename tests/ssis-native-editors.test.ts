@@ -17,10 +17,12 @@ import {
   parseConstraintConfig,
   parseDerivedColumnConfig,
   parseExecuteSqlConfig,
+  parseExecuteSqlConfigResult,
   parseFastLoadOptions,
   parseFlatFileDestinationConfig,
   parseFlatFileSourceConfig,
   parseForEachLoopConfig,
+  parseForEachLoopConfigResult,
   parseForLoopConfig,
   parseLookupConfig,
   parseOleDbDestinationConfig,
@@ -29,7 +31,8 @@ import {
   serializeDataFlowComponentXml,
   serializeExecuteSqlConfig,
   serializeFastLoadOptions,
-  serializeForEachLoopConfig
+  serializeForEachLoopConfig,
+  serializeXmlElement
 } from '../src/shared/ssis-studio/editor-codecs'
 import {
   ssisSaveDataFlowSchema,
@@ -797,5 +800,364 @@ describe('PR 3C-1 Inspector Router & Undo/Redo graph integration', () => {
     const collided = replaceDataFlowComponent(dfState, { ...b, name: 'source a', description: 'Updated desc' })
     expect(collided.components[1]!.name).toBe('Transform B')
     expect(collided.components[1]!.description).toBe('Updated desc')
+  })
+
+  it('P0-08 & P2-27: allows DOCTYPE/ENTITY inside attribute values/CDATA/comments, rejects real DTDs, and preserves XML comments & mixed content', () => {
+    const sqlWithDoctype = '<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts"><SQLTask:SqlTaskData xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask" SQLTask:SqlStatementSource="SELECT \'&lt;!DOCTYPE html&gt;\'" /></DTS:ObjectData>'
+    const parsedSql = parseExecuteSqlConfigResult(sqlWithDoctype)
+    expect(parsedSql.ok).toBe(true)
+    expect(parsedSql.config.sqlStatementSource).toBe("SELECT '<!DOCTYPE html>'")
+
+    const sqlWithRawDoctypeInAttr = '<DTS:ObjectData xmlns:DTS="www.microsoft.com/SqlServer/Dts"><SQLTask:SqlTaskData xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask" SQLTask:SqlStatementSource="SELECT \'<!DOCTYPE html>\'" /></DTS:ObjectData>'
+    expect(parseExecuteSqlConfigResult(sqlWithRawDoctypeInAttr).ok).toBe(true)
+
+    const cdataXml = '<Root><![CDATA[<!DOCTYPE foo><!ENTITY bar>]]></Root>'
+    expect(parseXmlElement(cdataXml)?.text).toBe('<!DOCTYPE foo><!ENTITY bar>')
+
+    expect(() => parseXmlElement('<?xml version="1.0"?><!DOCTYPE foo><Root />')).toThrow(/DTD|ENTITY/i)
+    expect(() => parseXmlElement('<Root><!ENTITY xxe "bad"></Root>')).toThrow(/DTD|ENTITY/i)
+
+    const commented = parseXmlElement('<Root><!-- keep comment --><Child k="1" /></Root>')!
+    expect(serializeXmlElement(commented)).toContain('<!-- keep comment -->')
+
+    const mixed = parseXmlElement('<Note>Hello <b>world</b>!</Note>')!
+    expect(serializeXmlElement(mixed)).toBe('<Note>Hello <b>world</b>!</Note>')
+  })
+
+  it('P0-08: returns discriminated parse error and preserves raw XML untouched on malformed Execute SQL & Foreach XML', () => {
+    const brokenSqlXml = '<DTS:ObjectData><SQLTask:SqlTaskData SQLTask:SqlStatementSource="SELECT 1"'
+    const sqlRes = parseExecuteSqlConfigResult(brokenSqlXml)
+    expect(sqlRes.ok).toBe(false)
+    if (!sqlRes.ok) {
+      expect(sqlRes.rawXml).toBe(brokenSqlXml)
+      expect(sqlRes.error.length).toBeGreaterThan(0)
+    }
+    expect(serializeExecuteSqlConfig(sqlRes.config)).toBe(brokenSqlXml)
+
+    const brokenFeXml = '<DTS:ForEachConfig><DTS:ForEachEnumerator>'
+    const feRes = parseForEachLoopConfigResult(brokenFeXml)
+    expect(feRes.ok).toBe(false)
+    if (!feRes.ok) {
+      expect(feRes.rawXml).toBe(brokenFeXml)
+    }
+    expect(serializeForEachLoopConfig(feRes.config)).toBe(brokenFeXml)
+  })
+
+  it('P0-08: preserves <DTS:PropertyExpression> and unknown attrs/children on Foreach Enumerator, ObjectData, File, ADO, and Nodelist', () => {
+    const richFileXml = [
+      '<DTS:ForEachConfig xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:CustomRoot="r1">',
+      '  <DTS:ForEachEnumerator DTS:CreationName="Microsoft.ForEachFileEnumerator" DTS:DTSID="{FE-1}" DTS:ObjectName="{FE-1}" DTS:ExtraEnum="e1">',
+      '    <DTS:PropertyExpression DTS:Name="Directory">@[User::InboundDir]</DTS:PropertyExpression>',
+      '    <DTS:PropertyExpression DTS:Name="FileSpec">@[User::FileMask]</DTS:PropertyExpression>',
+      '    <DTS:ObjectData DTS:ObjExtra="o1">',
+      '      <ForEachFileEnumeratorProperties CustomAttr="f1">',
+      '        <FEFEProperty Folder="C:\\Drop" />',
+      '        <FEFEProperty FileSpec="*.csv" />',
+      '        <FEFEProperty FileNameRetrievalFormat="0" />',
+      '        <FEFEProperty Recurse="0" />',
+      '        <FEFEProperty CustomFileProp="keep-file-prop" />',
+      '      </ForEachFileEnumeratorProperties>',
+      '    </DTS:ObjectData>',
+      '    <DTS:CustomEnumChild tag="c1" />',
+      '  </DTS:ForEachEnumerator>',
+      '</DTS:ForEachConfig>'
+    ].join('\n')
+
+    const parsedFile = parseForEachLoopConfig(richFileXml)
+    expect(parsedFile.enumeratorPropertyExpressions).toEqual([
+      { name: 'Directory', expression: '@[User::InboundDir]' },
+      { name: 'FileSpec', expression: '@[User::FileMask]' }
+    ])
+    const serializedFile = serializeForEachLoopConfig(parsedFile)
+    expect(serializedFile).toContain('<DTS:PropertyExpression DTS:Name="Directory">@[User::InboundDir]</DTS:PropertyExpression>')
+    expect(serializedFile).toContain('<DTS:PropertyExpression DTS:Name="FileSpec">@[User::FileMask]</DTS:PropertyExpression>')
+    expect(serializedFile).toContain('DTS:ExtraEnum="e1"')
+    expect(serializedFile).toContain('DTS:ObjExtra="o1"')
+    expect(serializedFile).toContain('CustomAttr="f1"')
+    expect(serializedFile).toContain('CustomFileProp="keep-file-prop"')
+    expect(serializedFile).toContain('<DTS:CustomEnumChild tag="c1" />')
+    expect(serializedFile).toContain('DTS:CustomRoot="r1"')
+
+    const richNodeListXml = [
+      '<DTS:ForEachConfig xmlns:DTS="www.microsoft.com/SqlServer/Dts">',
+      '  <DTS:ForEachEnumerator DTS:CreationName="Microsoft.ForEachNodeListEnumerator">',
+      '    <DTS:ObjectData>',
+      '      <FEENodeList EnumerationType="ElementCollection" OuterXPathString="//Order" OuterXPathStringSourceType="DirectInput" InnerElementType="NodeText" InnerXPathString="Id" SourceType="Variable" SourceData="User::XmlDoc">',
+      '        <CustomNlChild />',
+      '      </FEENodeList>',
+      '    </DTS:ObjectData>',
+      '  </DTS:ForEachEnumerator>',
+      '</DTS:ForEachConfig>'
+    ].join('\n')
+    const parsedNl = parseForEachLoopConfig(richNodeListXml)
+    const serializedNl = serializeForEachLoopConfig(parsedNl)
+    expect(serializedNl).toContain('EnumerationType="ElementCollection"')
+    expect(serializedNl).toContain('SourceType="Variable"')
+    expect(serializedNl).toContain('InnerXPathString="Id"')
+    expect(serializedNl).toContain('<CustomNlChild />')
+
+    const richAdoXml = '<DTS:ForEachConfig xmlns:DTS="www.microsoft.com/SqlServer/Dts"><DTS:ForEachEnumerator DTS:CreationName="Microsoft.ForEachADOEnumerator"><DTS:ObjectData><FEEADO EnumType="EnumerateRowsInFirstTable" VarName="User::Rs" CustomAdoAttr="keep"><CustomAdoChild /></FEEADO></DTS:ObjectData></DTS:ForEachEnumerator></DTS:ForEachConfig>'
+    const serializedAdo = serializeForEachLoopConfig(parseForEachLoopConfig(richAdoXml))
+    expect(serializedAdo).toContain('CustomAdoAttr="keep"')
+    expect(serializedAdo).toContain('<CustomAdoChild />')
+  })
+
+  it('P0-09: preserves OLE DB Destination AccessModes 0-4 and preserves inputColumn metadata in OLE DB & Flat File Destinations', () => {
+    for (const [code, mode] of [
+      ['0', 'OpenRowset'],
+      ['1', 'OpenRowsetFromVariable'],
+      ['2', 'SqlCommand'],
+      ['3', 'FastLoad'],
+      ['4', 'OpenRowsetFromVariableFastLoad']
+    ] as const) {
+      const dst = baseComponent({
+        kind: 'OleDbDestination',
+        role: 'Destination',
+        componentClassId: 'Microsoft.OLEDBDestination',
+        properties: [
+          { name: 'AccessMode', value: code, dataType: 'System.Int32' },
+          { name: 'OpenRowsetVariable', value: 'User::DestTable', dataType: 'System.String' },
+          { name: 'SqlCommand', value: 'SELECT Id, Amt FROM dbo.T', dataType: 'System.String' }
+        ],
+        inputDetails: [{
+          id: 'in-1',
+          refId: 'Package\\DFT\\Dest.Inputs[OLE DB Destination Input]',
+          name: 'OLE DB Destination Input',
+          inputColumns: [{
+            id: 'orig-in-col',
+            refId: 'Package\\DFT\\Dest.Inputs[OLE DB Destination Input].Columns[Amt]',
+            name: 'Amt',
+            cachedName: 'Amt',
+            lineageId: 'lid-amt',
+            dataType: 'numeric',
+            length: 0,
+            precision: 18,
+            scale: 4,
+            codePage: 1252,
+            usageType: 'readOnly',
+            errorRowDisposition: 'RedirectRow',
+            truncationRowDisposition: 'IgnoreFailure',
+            externalMetadataColumnId: 'ext-amt',
+            properties: [{ name: 'CustomColProp', value: 'keep-me' }]
+          }],
+          externalMetadataColumns: [{ id: 'ext-amt', refId: 'ext-amt', name: 'Amt', dataType: 'numeric', precision: 18, scale: 4 }]
+        }]
+      })
+      const parsed = parseOleDbDestinationConfig(dst)
+      expect(parsed.accessMode).toBe(mode)
+      expect(parsed.openRowsetVariable).toBe('User::DestTable')
+      expect(parsed.sqlCommand).toBe('SELECT Id, Amt FROM dbo.T')
+
+      const applied = applyOleDbDestinationConfig(dst, parsed)
+      expect(applied.properties?.find(p => p.name === 'AccessMode')?.value).toBe(code)
+      const col = applied.inputDetails?.[0]?.inputColumns[0]!
+      expect(col.id).toBe('orig-in-col')
+      expect(col.dataType).toBe('numeric')
+      expect(col.precision).toBe(18)
+      expect(col.scale).toBe(4)
+      expect(col.codePage).toBe(1252)
+      expect(col.usageType).toBe('readOnly')
+      expect(col.errorRowDisposition).toBe('RedirectRow')
+      expect(col.truncationRowDisposition).toBe('IgnoreFailure')
+      expect(col.properties).toEqual([{ name: 'CustomColProp', value: 'keep-me' }])
+    }
+
+    const ffDst = baseComponent({
+      kind: 'FlatFileDestination',
+      role: 'Destination',
+      componentClassId: 'Microsoft.FlatFileDestination',
+      inputDetails: [{
+        id: 'ff-in',
+        refId: 'Package\\DFT\\FF.Inputs[Flat File Destination Input]',
+        name: 'Flat File Destination Input',
+        inputColumns: [{
+          id: 'ff-col-1',
+          refId: 'ff-col-ref',
+          name: 'Code',
+          cachedName: 'Code',
+          lineageId: 'lid-code',
+          dataType: 'str',
+          length: 20,
+          codePage: 1252,
+          usageType: 'readOnly',
+          errorRowDisposition: 'IgnoreFailure',
+          truncationRowDisposition: 'RedirectRow',
+          externalMetadataColumnId: 'ff-ext-code',
+          properties: [{ name: 'FastParse', value: 'true' }]
+        }],
+        externalMetadataColumns: [{ id: 'ff-ext-code', refId: 'ff-ext-code', name: 'Code' }]
+      }]
+    })
+    const ffApplied = applyFlatFileDestinationConfig(ffDst, parseFlatFileDestinationConfig(ffDst))
+    const ffCol = ffApplied.inputDetails?.[0]?.inputColumns[0]!
+    expect(ffCol.dataType).toBe('str')
+    expect(ffCol.length).toBe(20)
+    expect(ffCol.codePage).toBe(1252)
+    expect(ffCol.errorRowDisposition).toBe('IgnoreFailure')
+    expect(ffCol.truncationRowDisposition).toBe('RedirectRow')
+    expect(ffCol.properties).toEqual([{ name: 'FastParse', value: 'true' }])
+  })
+
+  it('P1-47: fixes Derived Column, Lookup, and Conditional Split codecs (clear stale cols, dedup inputs, preserve #{id} exprs, multi-join, dispositions, valid IDs)', () => {
+    // 1. Derived Column: clear comp.columns when all added cols removed; deduplicate readOnly+readWrite; preserve #{id} expression when untouched
+    const dcComp = baseComponent({
+      kind: 'DerivedColumn',
+      componentClassId: 'Microsoft.DerivedColumn',
+      name: 'DC',
+      columns: [{
+        lineageId: 'dc-add-1', name: 'OldDerived', formattedType: 'wstr(50)',
+        componentId: 'c', componentName: 'DC', originComponentId: 'c', originComponentName: 'DC',
+        isErrorColumn: false, isRenamed: false, hasBrokenLineage: false
+      }],
+      inputDetails: [{
+        id: 'in-1', refId: 'in-1', name: 'Input',
+        inputColumns: [
+          { id: 'ic-1', refId: 'ic-1', name: 'Code', cachedName: 'Code', lineageId: '101', usageType: 'readOnly' }
+        ],
+        externalMetadataColumns: []
+      }],
+      outputDetails: [{
+        id: 'out-1', refId: 'out-1', name: 'Output', isErrorOut: false,
+        outputColumns: [{
+          id: 'oc-1', refId: 'oc-1', name: 'Calc', lineageId: '201', dataType: 'i4',
+          properties: [
+            { name: 'Expression', value: '#{101} + 1' },
+            { name: 'FriendlyExpression', value: '[Code] + 1' },
+            { name: 'VendorColProp', value: 'keep' }
+          ]
+        }],
+        externalMetadataColumns: []
+      }]
+    })
+    const dcParsed = parseDerivedColumnConfig(dcComp)
+    const dcWithReplace = applyDerivedColumnConfig(dcComp, {
+      ...dcParsed,
+      entries: [
+        ...dcParsed.entries,
+        {
+          id: 'rep-1', name: 'Code', action: 'replace',
+          replaceColumnLineageId: '101', replaceColumnName: 'Code',
+          expression: 'TRIM([Code])', dataType: 'wstr', length: 20,
+          errorRowDisposition: 'FailComponent', truncationRowDisposition: 'FailComponent'
+        }
+      ]
+    })
+    // Deduplicated by lineageId '101' (no duplicate readOnly + readWrite)
+    expect(dcWithReplace.inputDetails?.[0]?.inputColumns.filter(c => c.lineageId === '101')).toHaveLength(1)
+    expect(dcWithReplace.inputDetails?.[0]?.inputColumns[0]?.usageType).toBe('readWrite')
+    // Untouched FriendlyExpression preserves raw #{101} + 1 Expression and VendorColProp
+    const calcProps = dcWithReplace.outputDetails?.[0]?.outputColumns[0]?.properties ?? []
+    expect(calcProps.find(p => p.name === 'Expression')?.value).toBe('#{101} + 1')
+    expect(calcProps.find(p => p.name === 'VendorColProp')?.value).toBe('keep')
+
+    // Removing all added derived cols clears comp.columns instead of keeping stale entries
+    const dcCleared = applyDerivedColumnConfig(dcWithReplace, { ...dcParsed, entries: [] })
+    expect(dcCleared.columns).toHaveLength(0)
+
+    // 2. Lookup: multi-join on same input, preserve facets/dispositions, preserve RedirectRow, prune opposite connection
+    const lkpComp = baseComponent({
+      kind: 'Lookup',
+      componentClassId: 'Microsoft.Lookup',
+      name: 'Lookup',
+      connections: [
+        { name: 'OleDbConnection', connectionManagerRefId: 'Package.ConnectionManagers[OldOleDb]', connectionManagerId: '{OLD}' }
+      ],
+      inputDetails: [{
+        id: 'lkp-in', refId: 'lkp-in', name: 'Lookup Input', errorRowDisposition: 'RedirectRow',
+        inputColumns: [{
+          id: 'in-k', refId: 'in-k', name: 'KeyCol', cachedName: 'KeyCol', lineageId: '301',
+          dataType: 'numeric', precision: 10, scale: 2, codePage: 1252,
+          errorRowDisposition: 'IgnoreFailure', truncationRowDisposition: 'RedirectRow',
+          properties: [{ name: 'JoinToReferenceColumn', value: 'RefKeyA' }, { name: 'CustomInProp', value: 'keep-in' }]
+        }],
+        externalMetadataColumns: []
+      }],
+      outputDetails: [{
+        id: 'lkp-out', refId: 'lkp-out', name: 'Lookup Match Output', isErrorOut: false,
+        outputColumns: [{
+          id: 'out-v', refId: 'out-v', name: 'Val', lineageId: '401',
+          dataType: 'numeric', precision: 18, scale: 4, codePage: 1252,
+          errorRowDisposition: 'RedirectRow', truncationRowDisposition: 'IgnoreFailure',
+          properties: [{ name: 'CopyFromReferenceColumn', value: 'Val' }, { name: 'CustomOutProp', value: 'keep-out' }]
+        }],
+        externalMetadataColumns: []
+      }]
+    })
+    const lkpParsed = parseLookupConfig(lkpComp)
+    const lkpApplied = applyLookupConfig(lkpComp, {
+      ...lkpParsed,
+      connectionType: 'Cache',
+      connectionManagerRef: 'Package.ConnectionManagers[MyCache]',
+      noMatchBehavior: 'RedirectRowsToNoMatchOutput',
+      joins: [
+        { id: 'j1', inputColumnLineageId: '301', inputColumnName: 'KeyCol', lookupColumnName: 'RefKeyA' },
+        { id: 'j2', inputColumnLineageId: '301', inputColumnName: 'KeyCol', lookupColumnName: 'RefKeyB' }
+      ]
+    })
+    // Opposite OleDbConnection pruned when switching to Cache
+    expect(lkpApplied.connections?.some(c => c.name === 'OleDbConnection')).toBe(false)
+    expect(lkpApplied.connections?.some(c => c.name === 'CacheConnection')).toBe(true)
+    // Multi-join preserved
+    expect(lkpApplied.inputDetails?.[0]?.inputColumns).toHaveLength(2)
+    expect(lkpApplied.inputDetails?.[0]?.errorRowDisposition).toBe('RedirectRow')
+    expect(lkpApplied.inputDetails?.[0]?.inputColumns[0]?.precision).toBe(10)
+    expect(lkpApplied.inputDetails?.[0]?.inputColumns[0]?.properties?.some(p => p.name === 'CustomInProp')).toBe(true)
+    // Output column facets & dispositions preserved
+    const lkpOutCol = lkpApplied.outputDetails?.[0]?.outputColumns[0]!
+    expect(lkpOutCol.precision).toBe(18)
+    expect(lkpOutCol.scale).toBe(4)
+    expect(lkpOutCol.codePage).toBe(1252)
+    expect(lkpOutCol.errorRowDisposition).toBe('RedirectRow')
+    expect(lkpOutCol.truncationRowDisposition).toBe('IgnoreFailure')
+    expect(lkpOutCol.properties?.some(p => p.name === 'CustomOutProp')).toBe(true)
+
+    // 3. Conditional Split: preserve dispositions & #{id} exprs, never persist synthetic cs-branch-* IDs
+    const csComp = baseComponent({
+      kind: 'ConditionalSplit',
+      componentClassId: 'Microsoft.ConditionalSplit',
+      refId: 'Package\\DFT\\Split',
+      name: 'Split',
+      outputDetails: [
+        {
+          id: 'orig-branch-id',
+          refId: 'Package\\DFT\\Split.Outputs[Existing]',
+          name: 'Existing',
+          isErrorOut: false,
+          properties: [
+            { name: 'Expression', value: '#{101} > 0' },
+            { name: 'FriendlyExpression', value: '[Amt] > 0' },
+            { name: 'EvaluationOrder', value: '0' },
+            { name: 'ErrorRowDisposition', value: 'RedirectRow' }
+          ],
+          outputColumns: [],
+          externalMetadataColumns: []
+        },
+        {
+          id: 'orig-def-id',
+          refId: 'Package\\DFT\\Split.Outputs[Default]',
+          name: 'Default',
+          isErrorOut: false,
+          properties: [{ name: 'IsDefaultOut', value: 'true' }, { name: 'CustomDefProp', value: 'yes' }],
+          outputColumns: [],
+          externalMetadataColumns: []
+        }
+      ]
+    })
+    const csParsed = parseConditionalSplitConfig(csComp)
+    const csApplied = applyConditionalSplitConfig(csComp, {
+      ...csParsed,
+      branches: [
+        ...csParsed.branches,
+        { id: 'cs-branch-99', outputName: 'NewBranch', condition: '[Amt] < 0' }
+      ]
+    })
+    const keptBranch = csApplied.outputDetails?.find(o => o.id === 'orig-branch-id')
+    expect(keptBranch?.properties?.find(p => p.name === 'Expression')?.value).toBe('#{101} > 0')
+    expect(keptBranch?.properties?.find(p => p.name === 'ErrorRowDisposition')?.value).toBe('RedirectRow')
+    const newBranch = csApplied.outputDetails?.find(o => o.name === 'NewBranch')
+    expect(newBranch?.id).toBe('Package\\DFT\\Split.Outputs[NewBranch]')
+    expect(newBranch?.id).not.toContain('cs-branch-')
+    const defOut2 = csApplied.outputDetails?.find(o => o.id === 'orig-def-id')
+    expect(defOut2?.properties?.find(p => p.name === 'CustomDefProp')?.value).toBe('yes')
   })
 })
