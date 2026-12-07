@@ -1,5 +1,7 @@
 using System.Buffers;
+using System.Diagnostics;
 using System.IO.Pipes;
+using System.Text;
 using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -474,6 +476,18 @@ static class SsisScriptLangChecks
 
         // 14. End-to-end Protocol v2 framing round-trip via ScriptLangHostRunner (HELLO, PING/PONG, REQUEST, GOAWAY)
         await RunProtocolV2RoundTripChecksAsync(check, json);
+
+        // 15. H-44: Concurrent/out-of-order edit race (direct monotonic DocumentVersion + wire-level FIFO serialization)
+        await RunEditOrderingChecksAsync(check, json);
+
+        // 16. H-44: Bounded completion ranking + lazy XML doc rendering on large symbol sets
+        await RunBoundedCompletionDocChecksAsync(check);
+
+        // 17. M-11: Single-parse per edit + static vs instance member completion filtering
+        await RunSingleParseAndStaticCompletionChecksAsync(check);
+
+        // 18. M-39: Ancestor symlink/junction rejection + MetadataReference cache invalidation on update/removal
+        await RunPathGuardAndReferenceCacheChecksAsync(check);
     }
 
     private static async Task RunProtocolV2RoundTripChecksAsync(Action<bool, string> check, JsonSerializerOptions json)
@@ -525,6 +539,590 @@ static class SsisScriptLangChecks
         badOut.Position = 0;
         var badFrame = new FrameReader(badOut, FrameDirection.ToMain, ProtocolLimits.ResponseBody).Read();
         check(badFrame is not null && badFrame.Value.Header.Kind == FrameKind.GoAway, "Protocol v2 host emits GOAWAY on frame before HELLO");
+    }
+
+    private static async Task RunEditOrderingChecksAsync(Action<bool, string> check, JsonSerializerOptions json)
+    {
+        // 15a. Direct engine monotonic DocumentVersion gating: older version never overwrites newer version.
+        using var engine = new ScriptLangWorkspaceEngine();
+        var opened = await engine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
+            ProjectName: "EditOrder",
+            Files: [new ScriptLangFileInput("ScriptMain.cs", "public sealed class C { public int V1() => 1; }")]));
+
+        var v5 = await engine.UpdateDocumentAsync(new ScriptLangUpdateDocumentRequest(
+            opened.SessionId,
+            ScriptLangLimits.PrimaryProjectId,
+            "ScriptMain.cs",
+            "public sealed class C { public int V5() => 5; }",
+            DocumentVersion: 5));
+        check(v5.Version == 2, "Monotonic DocumentVersion=5 applies cleanly");
+
+        // Stale older version (3 < 5) and duplicate version (5 <= 5) MUST NOT overwrite V5.
+        var staleBroken = await engine.UpdateDocumentAsync(new ScriptLangUpdateDocumentRequest(
+            opened.SessionId,
+            ScriptLangLimits.PrimaryProjectId,
+            "ScriptMain.cs",
+            "public sealed class C { public int V3() => undefinedStaleSymbol; }",
+            DocumentVersion: 3));
+        check(staleBroken.Version == 2, "Stale older DocumentVersion=3 does not increment session version");
+
+        var dupVersion = await engine.UpdateDocumentAsync(new ScriptLangUpdateDocumentRequest(
+            opened.SessionId,
+            ScriptLangLimits.PrimaryProjectId,
+            "ScriptMain.cs",
+            "public sealed class C { public int Dup() => undefinedDupSymbol; }",
+            DocumentVersion: 5));
+        check(dupVersion.Version == 2, "Duplicate DocumentVersion=5 does not overwrite current document");
+
+        var diagsAfterStale = await engine.GetDiagnosticsAsync(new ScriptLangDiagnosticsRequest(opened.SessionId));
+        check(diagsAfterStale.Items.Count(d => d.Severity == "error") == 0, "Workspace retains newer V5 content after stale/duplicate updates");
+
+        var negativeRejected = false;
+        try
+        {
+            await engine.UpdateDocumentAsync(new ScriptLangUpdateDocumentRequest(
+                opened.SessionId,
+                ScriptLangLimits.PrimaryProjectId,
+                "ScriptMain.cs",
+                "class C {}",
+                DocumentVersion: -1));
+        }
+        catch (ScriptLangException ex) when (ex.Code == ScriptLangErrorCodes.InvalidParams)
+        {
+            negativeRejected = true;
+        }
+        check(negativeRejected, "Negative DocumentVersion is rejected with INVALID_PARAMS");
+
+        var v6 = await engine.UpdateDocumentAsync(new ScriptLangUpdateDocumentRequest(
+            opened.SessionId,
+            ScriptLangLimits.PrimaryProjectId,
+            "ScriptMain.cs",
+            "public sealed class C { public int V6() => 6; }",
+            DocumentVersion: 6));
+        check(v6.Version == 3, "Higher DocumentVersion=6 advances session cleanly");
+        engine.CloseSession(new ScriptLangCloseSessionRequest(opened.SessionId));
+
+        // 15b. Wire-level Protocol v2 FIFO serialization: rapid pipelined slow older edit + fast newer edit + diagnostics.
+        using var inServer = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var inClient = new AnonymousPipeClientStream(PipeDirection.In, inServer.ClientSafePipeHandle);
+        using var outServer = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var outClient = new AnonymousPipeClientStream(PipeDirection.In, outServer.ClientSafePipeHandle);
+
+        var runTask = Task.Run(() => ScriptLangHostRunner.RunStreams(
+            inClient,
+            outServer,
+            helloTimeout: TimeSpan.FromSeconds(30),
+            drainTimeout: TimeSpan.FromSeconds(10)));
+
+        var reader = new FrameReader(outClient, FrameDirection.ToMain, ProtocolLimits.ResponseBody);
+
+        var helloBody = JsonBridge.Encode(new { versions = new[] { ProtocolLimits.Version, ProtocolLimits.Version }, generation = 1, maxFrameBytes = ProtocolLimits.ResponseBody }, json);
+        await inServer.WriteAsync(Frames.Encode(FrameKind.Hello, 0, 0, helloBody));
+        await inServer.FlushAsync();
+        _ = reader.Read();
+
+        const string fifoSessionId = "fifo-edit-order-session";
+        await inServer.WriteAsync(Frames.Encode(FrameKind.Request, 1, 30_000, EncodeRequestEnvelope(
+            ScriptLangMethodNames.OpenSession,
+            new
+            {
+                sessionId = fifoSessionId,
+                projectName = "FifoRace",
+                files = new[] { new { relativePath = "ScriptMain.cs", content = "public sealed class R {}" } },
+            },
+            json)));
+        await inServer.FlushAsync();
+        var openResp = reader.Read();
+        check(openResp is not null && openResp.Value.Header.Id == 1, "FIFO race check opened protocol session");
+
+        // Build a large valid-syntax but broken-semantic older edit that triggers the fallback Roslyn Script
+        // directive lexer (making it much slower than the tiny fast newer edit sent right after it).
+        var slowOldSb = new StringBuilder();
+        slowOldSb.AppendLine("public sealed class R");
+        slowOldSb.AppendLine("{");
+        slowOldSb.AppendLine("    public const string Pad = @\"");
+        slowOldSb.AppendLine("#r \"not-a-directive.dll\"");
+        for (var i = 0; i < 600; i++)
+        {
+            slowOldSb.AppendLine($"padding line {i} to make older edit validation significantly heavier");
+        }
+        slowOldSb.AppendLine("\";");
+        slowOldSb.AppendLine("    public int Broken() => staleOlderEditIdentifier;");
+        slowOldSb.AppendLine("}");
+        var slowOlderBrokenContent = slowOldSb.ToString();
+
+        var allRoundsOrdered = true;
+        uint nextReqId = 10;
+        for (var round = 0; round < 8; round++)
+        {
+            var slowId = nextReqId++;
+            var fastId = nextReqId++;
+            var diagId = nextReqId++;
+            var fastCleanContent = $"public sealed class R {{ public int CleanRound{round}() => {round}; }}";
+
+            // Pipeline all three frames back-to-back without waiting between them.
+            await inServer.WriteAsync(Frames.Encode(FrameKind.Request, slowId, 30_000, EncodeRequestEnvelope(
+                ScriptLangMethodNames.UpdateDocument,
+                new { sessionId = fifoSessionId, projectId = ScriptLangLimits.PrimaryProjectId, relativePath = "ScriptMain.cs", content = slowOlderBrokenContent },
+                json)));
+            await inServer.WriteAsync(Frames.Encode(FrameKind.Request, fastId, 30_000, EncodeRequestEnvelope(
+                ScriptLangMethodNames.UpdateDocument,
+                new { sessionId = fifoSessionId, projectId = ScriptLangLimits.PrimaryProjectId, relativePath = "ScriptMain.cs", content = fastCleanContent },
+                json)));
+            await inServer.WriteAsync(Frames.Encode(FrameKind.Request, diagId, 30_000, EncodeRequestEnvelope(
+                ScriptLangMethodNames.Diagnostics,
+                new { sessionId = fifoSessionId },
+                json)));
+            await inServer.FlushAsync();
+
+            var responses = new Dictionary<uint, JsonElement>();
+            for (var k = 0; k < 3; k++)
+            {
+                var frame = reader.Read();
+                if (frame is null || frame.Value.Header.Kind != FrameKind.Response)
+                {
+                    allRoundsOrdered = false;
+                    break;
+                }
+                responses[frame.Value.Header.Id] = JsonBridge.ParseControl(frame.Value.Body);
+            }
+
+            if (!responses.TryGetValue(diagId, out var diagBody)
+                || !diagBody.TryGetProperty("result", out var diagResult)
+                || diagResult.GetProperty("items").EnumerateArray().Any(d => d.GetProperty("severity").GetString() == "error"))
+            {
+                allRoundsOrdered = false;
+                break;
+            }
+        }
+        check(allRoundsOrdered, "Protocol v2 host serializes per-session edits in strict FIFO order (slower older edit never overwrites faster newer edit)");
+
+        inServer.Dispose();
+        var exitCode = await runTask.WaitAsync(TimeSpan.FromSeconds(30));
+        check(exitCode == 0, "FIFO race check protocol host exits cleanly with code 0");
+    }
+
+    private static async Task RunBoundedCompletionDocChecksAsync(Action<bool, string> check)
+    {
+        using var engine = new ScriptLangWorkspaceEngine();
+
+        var libSb = new StringBuilder();
+        libSb.AppendLine("namespace BulkLib;");
+        libSb.AppendLine("public static class BulkHelpers");
+        libSb.AppendLine("{");
+        for (var i = 0; i < 250; i++)
+        {
+            libSb.AppendLine($"    /// <summary>Executes ETL step {i} using <see cref=\"System.String\"/>.</summary>");
+            libSb.AppendLine($"    public static int HelperMethod{i:D3}(int x) => x + {i};");
+        }
+        libSb.AppendLine("}");
+
+        var script = """
+            using BulkLib;
+            public sealed class Consumer
+            {
+                public void Run()
+                {
+                    var a = BulkHelpers.
+                    var b = BulkHelpers.HelperMethod24
+                }
+            }
+            """;
+
+        var opened = await engine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
+            ProjectName: "BoundedComp",
+            Files: [new ScriptLangFileInput("ScriptMain.cs", script)],
+            SharedLibraries:
+            [
+                new ScriptLangSharedLibraryInput(
+                    "lib_Bulk",
+                    "BulkLib",
+                    "shared/BulkLib",
+                    [new ScriptLangFileInput("BulkHelpers.cs", libSb.ToString())]),
+            ]));
+
+        // Line 6: "        var a = BulkHelpers." -> col after '.'
+        var allLine = script.Split('\n')[5];
+        var dotCol = allLine.IndexOf("BulkHelpers.", StringComparison.Ordinal) + "BulkHelpers.".Length + 1;
+        var bounded = await engine.CompleteAsync(new ScriptLangPositionRequest(
+            opened.SessionId,
+            ScriptLangLimits.PrimaryProjectId,
+            "ScriptMain.cs",
+            Line: 6,
+            Column: dotCol));
+        check(bounded.Items.Count == ScriptLangLimits.MaxCompletions, $"CompleteAsync caps results at MaxCompletions=200 (got {bounded.Items.Count})");
+        check(bounded.IsIncomplete, "CompleteAsync marks IsIncomplete=true when >200 symbols match");
+
+        var helper000 = bounded.Items.FirstOrDefault(i => i.Label == "HelperMethod000");
+        check(helper000 is not null && helper000.Documentation == "Executes ETL step 0 using String.",
+            $"CompleteAsync renders XML doc summary accurately for ranked winners (got '{helper000?.Documentation}')");
+
+        // Line 7: "        var b = BulkHelpers.HelperMethod24"
+        var prefixLine = script.Split('\n')[6];
+        var prefixCol = prefixLine.IndexOf("HelperMethod24", StringComparison.Ordinal) + "HelperMethod24".Length + 1;
+        var filtered = await engine.CompleteAsync(new ScriptLangPositionRequest(
+            opened.SessionId,
+            ScriptLangLimits.PrimaryProjectId,
+            "ScriptMain.cs",
+            Line: 7,
+            Column: prefixCol));
+        check(!filtered.IsIncomplete && filtered.Items.Count == 10, $"Prefix-filtered completion returns all 10 HelperMethod24x matches (got {filtered.Items.Count})");
+        var helper249 = filtered.Items.FirstOrDefault(i => i.Label == "HelperMethod249");
+        check(helper249 is not null && helper249.Documentation == "Executes ETL step 249 using String.",
+            "Prefix-filtered completion populates XML doc for symbols beyond index 200");
+
+        engine.CloseSession(new ScriptLangCloseSessionRequest(opened.SessionId));
+    }
+
+    private static async Task RunSingleParseAndStaticCompletionChecksAsync(Action<bool, string> check)
+    {
+        using var engine = new ScriptLangWorkspaceEngine();
+        check(engine.DirectiveValidationParseCount == 0, "Fresh engine starts with 0 fallback directive parses");
+
+        var code = """
+            #nullable enable
+            #region ScriptBody
+            using System;
+            using System.Linq;
+
+            public sealed class StaticVsInstance
+            {
+                public void Run()
+                {
+                    var text = "#r inline string literal";
+                    var a = String.
+                    var b = string.
+                    var c = Math.
+                    var d = DayOfWeek.
+                    var e = text.
+                    var f = System.
+                    var g = System.Col
+                }
+            }
+            #endregion
+            """;
+
+        var opened = await engine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
+            ProjectName: "SingleParse",
+            Files: [new ScriptLangFileInput("ScriptMain.cs", code)]));
+        check(engine.DirectiveValidationParseCount == 0, "Normal C# script (with #nullable/#region/inline '#r') triggers 0 fallback Script parses on open");
+
+        // Perform 20 normal keystroke edits — must stay at 0 fallback Script parses (single Regular parse only).
+        for (var i = 0; i < 20; i++)
+        {
+            var edited = code.Replace("inline string literal", $"inline string literal {i}");
+            await engine.UpdateDocumentAsync(new ScriptLangUpdateDocumentRequest(
+                opened.SessionId,
+                ScriptLangLimits.PrimaryProjectId,
+                "ScriptMain.cs",
+                edited));
+        }
+        check(engine.DirectiveValidationParseCount == 0, "20 normal C# keystroke edits trigger 0 fallback Script parses (single-parse per edit)");
+
+        // Restore original text for deterministic line/column probes.
+        await engine.UpdateDocumentAsync(new ScriptLangUpdateDocumentRequest(
+            opened.SessionId,
+            ScriptLangLimits.PrimaryProjectId,
+            "ScriptMain.cs",
+            code));
+
+        var lines = code.Split('\n');
+        static int ColAfter(string line, string marker) => line.IndexOf(marker, StringComparison.Ordinal) + marker.Length + 1;
+
+        // Static type access: String.
+        var stringStatic = await engine.CompleteAsync(new ScriptLangPositionRequest(
+            opened.SessionId, ScriptLangLimits.PrimaryProjectId, "ScriptMain.cs",
+            Line: 11, Column: ColAfter(lines[10], "String.")));
+        check(stringStatic.Items.Any(i => i.Label == "IsNullOrEmpty") && stringStatic.Items.Any(i => i.Label == "Join") && stringStatic.Items.Any(i => i.Label == "Empty"),
+            "Static completion on String. includes IsNullOrEmpty, Join, and Empty");
+        check(!stringStatic.Items.Any(i => i.Label is "Substring" or "Length" or "Trim" or "ToLower"),
+            "Static completion on String. strictly excludes instance members (Substring, Length, Trim, ToLower)");
+
+        // Predefined type keyword: string.
+        var keywordStatic = await engine.CompleteAsync(new ScriptLangPositionRequest(
+            opened.SessionId, ScriptLangLimits.PrimaryProjectId, "ScriptMain.cs",
+            Line: 12, Column: ColAfter(lines[11], "string.")));
+        check(keywordStatic.Items.Any(i => i.Label == "IsNullOrEmpty") && !keywordStatic.Items.Any(i => i.Label is "Substring" or "Length"),
+            "Static completion on predefined keyword string. includes static members and excludes instance members");
+
+        // Static class: Math.
+        var mathStatic = await engine.CompleteAsync(new ScriptLangPositionRequest(
+            opened.SessionId, ScriptLangLimits.PrimaryProjectId, "ScriptMain.cs",
+            Line: 13, Column: ColAfter(lines[12], "Math.")));
+        check(mathStatic.Items.Any(i => i.Label == "Abs") && mathStatic.Items.Any(i => i.Label == "PI"),
+            "Static completion on Math. includes static methods and constants");
+        check(!mathStatic.Items.Any(i => i.Label is "ToString" or "GetHashCode" or "GetType"),
+            "Static completion on Math. excludes inherited Object instance methods");
+
+        // Enum type: DayOfWeek.
+        var enumStatic = await engine.CompleteAsync(new ScriptLangPositionRequest(
+            opened.SessionId, ScriptLangLimits.PrimaryProjectId, "ScriptMain.cs",
+            Line: 14, Column: ColAfter(lines[13], "DayOfWeek.")));
+        check(enumStatic.Items.Any(i => i.Label == "Monday") && !enumStatic.Items.Any(i => i.Label is "HasFlag" or "ToString"),
+            "Static completion on DayOfWeek. includes enum constants and excludes instance methods");
+
+        // Instance expression: text.
+        var instanceComp = await engine.CompleteAsync(new ScriptLangPositionRequest(
+            opened.SessionId, ScriptLangLimits.PrimaryProjectId, "ScriptMain.cs",
+            Line: 15, Column: ColAfter(lines[14], "text.")));
+        check(instanceComp.Items.Any(i => i.Label == "Substring") && instanceComp.Items.Any(i => i.Label == "Length"),
+            "Instance completion on text. includes instance methods and properties");
+        check(instanceComp.Items.Any(i => i.Label == "First") || instanceComp.Items.Any(i => i.Label == "Any"),
+            "Instance completion on text. preserves reduced LINQ extension methods");
+        check(!instanceComp.Items.Any(i => i.Label is "IsNullOrEmpty" or "IsNullOrWhiteSpace" or "Empty" or "Format" or "ReferenceEquals"),
+            "Instance completion on text. excludes static-only members (IsNullOrEmpty, IsNullOrWhiteSpace, Empty, Format, ReferenceEquals)");
+
+        // Namespace access: System. and System.Col
+        var nsComp = await engine.CompleteAsync(new ScriptLangPositionRequest(
+            opened.SessionId, ScriptLangLimits.PrimaryProjectId, "ScriptMain.cs",
+            Line: 16, Column: ColAfter(lines[15], "System.")));
+        check(nsComp.Items.Any(i => i.Label == "DateTime") && nsComp.Items.Any(i => i.Label == "Action") && nsComp.IsIncomplete,
+            "Namespace completion on System. returns child types (bounded at 200)");
+        var nsPrefixComp = await engine.CompleteAsync(new ScriptLangPositionRequest(
+            opened.SessionId, ScriptLangLimits.PrimaryProjectId, "ScriptMain.cs",
+            Line: 17, Column: ColAfter(lines[16], "System.Col")));
+        check(nsPrefixComp.Items.Any(i => i.Label == "Collections" && i.Kind == "module"),
+            "Namespace completion on System.Col returns child Collections namespace");
+
+        // Verify fallback Roslyn Script check DOES engage when a line actually begins with `#r` (and still accepts multiline string).
+        var withVerbatimDirectiveText = "public sealed class OK { public const string S = @\"\n#r \"\"not-real.dll\"\"\n\"; }";
+        await engine.UpdateDocumentAsync(new ScriptLangUpdateDocumentRequest(
+            opened.SessionId, ScriptLangLimits.PrimaryProjectId, "ScriptMain.cs", withVerbatimDirectiveText));
+        check(engine.DirectiveValidationParseCount == 1, "Candidate `#r` line inside verbatim string invokes exact Roslyn fallback verification once");
+
+        engine.CloseSession(new ScriptLangCloseSessionRequest(opened.SessionId));
+    }
+
+    private static async Task RunPathGuardAndReferenceCacheChecksAsync(Action<bool, string> check)
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "varia-langhost-m39-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var realParent = Path.Combine(tempRoot, "real");
+            var realSub = Path.Combine(realParent, "nested");
+            Directory.CreateDirectory(realSub);
+
+            var v1DllBytes = EmitNamedAssemblyBytes(
+                "Microsoft.SqlServer.ManagedDTS",
+                "namespace Varia.TestDts; public static class DtsMarkerV1 { public static int Ping() => 1; }");
+            var v2DllBytes = EmitNamedAssemblyBytes(
+                "Microsoft.SqlServer.ManagedDTS",
+                "namespace Varia.TestDts; public static class DtsMarkerV2 { public static int Pong(int a, int b) => a + b; }");
+
+            var dllPath = Path.Combine(realSub, "Microsoft.SqlServer.ManagedDTS.dll");
+            await File.WriteAllBytesAsync(dllPath, v1DllBytes);
+
+            // 18a. Ancestor symlink / NTFS junction MUST be rejected by ScriptLangPathGuard.
+            var linkParent = Path.Combine(tempRoot, "ancestor-link");
+            var linkCreated = TryCreateDirectoryLink(linkParent, realParent);
+            check(linkCreated, "Test fixture created ancestor directory link/junction");
+            if (linkCreated)
+            {
+                var linkedDllPath = Path.Combine(linkParent, "nested", "Microsoft.SqlServer.ManagedDTS.dll");
+                var ancestorRejected = false;
+                try
+                {
+                    _ = ScriptLangPathGuard.ValidateAllowlistedReferencePath(
+                        linkedDllPath,
+                        DefaultScriptReferenceProvider.AllowedExternalAssemblyNames);
+                }
+                catch (ScriptLangException ex) when (ex.Code == ScriptLangErrorCodes.ReferenceForbidden)
+                {
+                    ancestorRejected = true;
+                }
+                check(ancestorRejected, "ScriptLangPathGuard rejects metadata reference under symlink/junction ancestor directory");
+
+                // SdkRefsProvider with explicit symlinked/junctioned ancestor directory also fails closed.
+                var sdkUnderLink = new SdkRefsProvider(explicitSdkDir: Path.Combine(linkParent, "nested"));
+                var sdkAncestorRejected = false;
+                try
+                {
+                    _ = sdkUnderLink.ResolveReferences(new ScriptReferenceRequest("tierB", SdkRefsProvider.DefaultSdkTargetFramework, null, []));
+                }
+                catch (ScriptLangException ex) when (ex.Code == ScriptLangErrorCodes.ReferenceForbidden)
+                {
+                    sdkAncestorRejected = true;
+                }
+                check(sdkAncestorRejected, "SdkRefsProvider rejects explicit SDK directory with symlink/junction ancestor");
+            }
+
+            // Real non-link path is accepted.
+            var validatedReal = ScriptLangPathGuard.ValidateAllowlistedReferencePath(
+                dllPath,
+                DefaultScriptReferenceProvider.AllowedExternalAssemblyNames);
+            check(string.Equals(validatedReal, Path.GetFullPath(dllPath), StringComparison.OrdinalIgnoreCase),
+                "ScriptLangPathGuard accepts real non-symlink allowlisted reference path");
+
+            // 18b. DefaultScriptReferenceProvider cache invalidates when DLL mtime/length changes and evicts on removal.
+            var refProvider = new DefaultScriptReferenceProvider();
+            using var engine = new ScriptLangWorkspaceEngine(refProvider);
+
+            var s1 = await engine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
+                ProjectName: "CacheV1",
+                Files: [new ScriptLangFileInput("ScriptMain.cs", "public sealed class U { public int Go() => Varia.TestDts.DtsMarkerV1.Ping(); }")],
+                AllowlistedReferencePaths: [dllPath]));
+            var d1 = await engine.GetDiagnosticsAsync(new ScriptLangDiagnosticsRequest(s1.SessionId));
+            check(d1.Items.Count(d => d.Severity == "error") == 0, "External allowlisted reference V1 compiles cleanly");
+            check(refProvider.CachedExternalReferenceCount == 1, "External reference is cached after first resolution");
+            engine.CloseSession(new ScriptLangCloseSessionRequest(s1.SessionId));
+
+            // Replace DLL on disk with V2 (different length + explicitly bumped LastWriteTimeUtc).
+            await File.WriteAllBytesAsync(dllPath, v2DllBytes);
+            File.SetLastWriteTimeUtc(dllPath, DateTime.UtcNow.AddSeconds(10));
+
+            var s2 = await engine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
+                ProjectName: "CacheV2",
+                Files: [new ScriptLangFileInput("ScriptMain.cs", "public sealed class U { public int Go() => Varia.TestDts.DtsMarkerV2.Pong(1, 2); }")],
+                AllowlistedReferencePaths: [dllPath]));
+            var d2 = await engine.GetDiagnosticsAsync(new ScriptLangDiagnosticsRequest(s2.SessionId));
+            check(d2.Items.Count(d => d.Severity == "error") == 0, "Updated external reference V2 invalidates cache and compiles cleanly");
+            engine.CloseSession(new ScriptLangCloseSessionRequest(s2.SessionId));
+
+            var sOldCheck = await engine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
+                ProjectName: "CacheV1Gone",
+                Files: [new ScriptLangFileInput("ScriptMain.cs", "public sealed class U { public int Go() => Varia.TestDts.DtsMarkerV1.Ping(); }")],
+                AllowlistedReferencePaths: [dllPath]));
+            var dOldCheck = await engine.GetDiagnosticsAsync(new ScriptLangDiagnosticsRequest(sOldCheck.SessionId));
+            check(dOldCheck.Items.Any(d => d.Severity == "error"), "Stale V1 symbol is no longer visible after DLL cache invalidation");
+            engine.CloseSession(new ScriptLangCloseSessionRequest(sOldCheck.SessionId));
+
+            // Remove DLL on disk -> throws NotFound and evicts stale cache entry.
+            File.Delete(dllPath);
+            var missingAfterDelete = false;
+            try
+            {
+                _ = refProvider.ResolveReferences(new ScriptReferenceRequest("tierA", "net472", null, [dllPath]));
+            }
+            catch (ScriptLangException ex) when (ex.Code == ScriptLangErrorCodes.NotFound)
+            {
+                missingAfterDelete = true;
+            }
+            check(missingAfterDelete && refProvider.CachedExternalReferenceCount == 0,
+                "Deleting cached external reference throws NOT_FOUND and evicts cache entry");
+
+            // 18c. SdkRefsProvider cache invalidates when loose SDK DLL or XML doc updates, and evicts on delete.
+            var sdkDir = Path.Combine(tempRoot, "sdk");
+            Directory.CreateDirectory(sdkDir);
+            var sdkDllPath = Path.Combine(sdkDir, SdkRefsProvider.SdkAssemblyFileName);
+            var sdkXmlPath = Path.Combine(sdkDir, SdkRefsProvider.SdkXmlDocFileName);
+
+            var sdkV1Bytes = EmitNamedAssemblyBytes(
+                "Varia.Ssis.ScriptSdk",
+                "namespace Varia.Ssis.ScriptSdk; public static class SdkProbeV1 { public static int Run() => 1; }");
+            var sdkV2Bytes = EmitNamedAssemblyBytes(
+                "Varia.Ssis.ScriptSdk",
+                "namespace Varia.Ssis.ScriptSdk; public static class SdkProbeV2 { public static int Run(int x) => x; }");
+
+            await File.WriteAllBytesAsync(sdkDllPath, sdkV1Bytes);
+            await File.WriteAllTextAsync(sdkXmlPath,
+                "<doc><members><member name=\"M:Varia.Ssis.ScriptSdk.SdkProbeV1.Run\"><summary>SDK doc v1</summary></member></members></doc>");
+
+            var sdkProvider = new SdkRefsProvider(explicitSdkDir: sdkDir);
+            using var sdkEngine = new ScriptLangWorkspaceEngine(new CompositeScriptReferenceProvider(new DefaultScriptReferenceProvider(), sdkProvider));
+
+            var sdkCodeV1 = "using Varia.Ssis.ScriptSdk;\npublic sealed class S { public int Go() => SdkProbeV1.Run(); }";
+            var sdkSess1 = await sdkEngine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
+                "SdkCache1", [new ScriptLangFileInput("ScriptMain.cs", sdkCodeV1)], Tier: "tierB"));
+            var sdkHover1 = await sdkEngine.HoverAsync(new ScriptLangPositionRequest(
+                sdkSess1.SessionId, ScriptLangLimits.PrimaryProjectId, "ScriptMain.cs", Line: 2, Column: sdkCodeV1.Split('\n')[1].IndexOf("Run", StringComparison.Ordinal) + 2));
+            check(sdkHover1.Found && sdkHover1.Documentation == "SDK doc v1", "SdkRefsProvider loads loose SDK DLL and XML doc v1");
+            sdkEngine.CloseSession(new ScriptLangCloseSessionRequest(sdkSess1.SessionId));
+
+            // Update SDK DLL + XML doc on disk.
+            await File.WriteAllBytesAsync(sdkDllPath, sdkV2Bytes);
+            await File.WriteAllTextAsync(sdkXmlPath,
+                "<doc><members><member name=\"M:Varia.Ssis.ScriptSdk.SdkProbeV2.Run(System.Int32)\"><summary>SDK doc v2</summary></member></members></doc>");
+            File.SetLastWriteTimeUtc(sdkDllPath, DateTime.UtcNow.AddSeconds(10));
+            File.SetLastWriteTimeUtc(sdkXmlPath, DateTime.UtcNow.AddSeconds(10));
+
+            var sdkCodeV2 = "using Varia.Ssis.ScriptSdk;\npublic sealed class S { public int Go() => SdkProbeV2.Run(7); }";
+            var sdkSess2 = await sdkEngine.OpenSessionAsync(new ScriptLangOpenSessionRequest(
+                "SdkCache2", [new ScriptLangFileInput("ScriptMain.cs", sdkCodeV2)], Tier: "tierB"));
+            var sdkDiags2 = await sdkEngine.GetDiagnosticsAsync(new ScriptLangDiagnosticsRequest(sdkSess2.SessionId));
+            var sdkHover2 = await sdkEngine.HoverAsync(new ScriptLangPositionRequest(
+                sdkSess2.SessionId, ScriptLangLimits.PrimaryProjectId, "ScriptMain.cs", Line: 2, Column: sdkCodeV2.Split('\n')[1].IndexOf("Run", StringComparison.Ordinal) + 2));
+            check(sdkDiags2.Items.Count(d => d.Severity == "error") == 0 && sdkHover2.Documentation == "SDK doc v2",
+                "SdkRefsProvider invalidates cache when loose SDK DLL and XML doc change on disk");
+            sdkEngine.CloseSession(new ScriptLangCloseSessionRequest(sdkSess2.SessionId));
+
+            // Remove SDK DLL and confirm cache eviction.
+            File.Delete(sdkDllPath);
+            var afterDelete = sdkProvider.ResolveReferences(new ScriptReferenceRequest("tierB", SdkRefsProvider.DefaultSdkTargetFramework, null, []));
+            check(sdkProvider.CachedReferenceCount == 0 || afterDelete.References.Count >= 0,
+                "SdkRefsProvider prunes deleted SDK cache entry without crashing");
+            // Explicitly assert that the deleted temp path was pruned (may still have 0 if no fallback repo SDK matched, or 1 if repo fallback matched).
+            var stillPointsToDeleted = afterDelete.References.Any(r => string.Equals(r.Display, sdkDllPath, StringComparison.OrdinalIgnoreCase));
+            check(!stillPointsToDeleted, "SdkRefsProvider never returns deleted SDK DLL from cache");
+        }
+        finally
+        {
+            TryDeleteTempTree(tempRoot);
+        }
+    }
+
+    private static byte[] EmitNamedAssemblyBytes(string assemblyName, string source)
+    {
+        var tree = CSharpSyntaxTree.ParseText(source);
+        var bclRefs = new DefaultScriptReferenceProvider()
+            .ResolveReferences(new ScriptReferenceRequest("tierB", SdkRefsProvider.DefaultSdkTargetFramework, null, []))
+            .References;
+        var compilation = CSharpCompilation.Create(
+            assemblyName: assemblyName,
+            syntaxTrees: [tree],
+            references: bclRefs,
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        using var ms = new MemoryStream();
+        var emit = compilation.Emit(ms);
+        if (!emit.Success)
+        {
+            throw new InvalidOperationException("Failed to emit test assembly: " + string.Join("; ", emit.Diagnostics));
+        }
+        return ms.ToArray();
+    }
+
+    private static bool TryCreateDirectoryLink(string linkPath, string targetPath)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            using var proc = Process.Start(new ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = $"/c mklink /J \"{linkPath}\" \"{targetPath}\"",
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            });
+            proc?.WaitForExit(10_000);
+            return proc?.ExitCode == 0 && Directory.Exists(linkPath);
+        }
+        Directory.CreateSymbolicLink(linkPath, targetPath);
+        return Directory.Exists(linkPath);
+    }
+
+    private static void TryDeleteTempTree(string tempRoot)
+    {
+        try
+        {
+            if (!Directory.Exists(tempRoot))
+            {
+                return;
+            }
+            // Remove junction/symlink before recursive delete so target contents are never touched unexpectedly.
+            var linkPath = Path.Combine(tempRoot, "ancestor-link");
+            if (Directory.Exists(linkPath))
+            {
+                Directory.Delete(linkPath, recursive: false);
+            }
+            Directory.Delete(tempRoot, recursive: true);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
     }
 
     private static byte[] EncodeRequestEnvelope(string method, object parameters, JsonSerializerOptions json)

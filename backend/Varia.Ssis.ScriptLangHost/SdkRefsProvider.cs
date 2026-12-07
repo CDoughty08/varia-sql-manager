@@ -40,8 +40,19 @@ public sealed partial class SdkRefsProvider : IScriptReferenceProvider
     public static string GetNupkgXmlEntry(string? tfm = null) =>
         $"lib/{(string.IsNullOrWhiteSpace(tfm) ? DefaultSdkTargetFramework : tfm.Trim().ToLowerInvariant())}/{SdkXmlDocFileName}";
 
+    private const int MaxCachedSdkReferences = 32;
+
+    private readonly record struct FileStamp(long Length, long LastWriteTimeUtcTicks);
+
+    private readonly record struct CachedSdkEntry(
+        string PrimaryPath,
+        FileStamp PrimaryStamp,
+        string? SecondaryPath,
+        FileStamp? SecondaryStamp,
+        MetadataReference Reference);
+
     private readonly string? explicitSdkDir;
-    private readonly ConcurrentDictionary<string, MetadataReference> cache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, CachedSdkEntry> cache = new(StringComparer.OrdinalIgnoreCase);
 
     public SdkRefsProvider(string? explicitSdkDir = null)
     {
@@ -49,6 +60,8 @@ public sealed partial class SdkRefsProvider : IScriptReferenceProvider
     }
 
     public string ProviderName => "VariaSsisScriptSdk";
+
+    public int CachedReferenceCount => cache.Count;
 
     public ScriptReferenceResolution ResolveReferences(
         ScriptReferenceRequest request,
@@ -73,62 +86,168 @@ public sealed partial class SdkRefsProvider : IScriptReferenceProvider
 
     private MetadataReference? ResolveSdkMetadataReference(string? requestedTfm)
     {
+        PruneStaleCacheEntries();
         var preferredTfm = string.IsNullOrWhiteSpace(requestedTfm) ? DefaultSdkTargetFramework : requestedTfm.Trim().ToLowerInvariant();
-        foreach (var candidateDir in EnumerateCandidateDirectories())
+        foreach (var (candidateDir, isExplicit) in EnumerateCandidateDirectories())
         {
-            if (string.IsNullOrWhiteSpace(candidateDir) || !Directory.Exists(candidateDir))
+            if (string.IsNullOrWhiteSpace(candidateDir))
+            {
+                continue;
+            }
+
+            string? safeDir;
+            try
+            {
+                safeDir = ScriptLangPathGuard.ValidateSafeReferenceDirectoryIfExists(candidateDir);
+            }
+            catch (ScriptLangException) when (!isExplicit)
+            {
+                // Auto-discovered fallback directories with unsafe links are skipped cleanly;
+                // explicit/env-configured SDK directories fail closed.
+                continue;
+            }
+
+            if (safeDir is null)
             {
                 continue;
             }
 
             // 1. Direct DLL (e.g. dev build output or extracted SDK folder).
-            var dllPath = Path.Combine(candidateDir, SdkAssemblyFileName);
+            var dllPath = Path.Combine(safeDir, SdkAssemblyFileName);
             if (File.Exists(dllPath))
             {
-                var xmlPath = Path.Combine(candidateDir, SdkXmlDocFileName);
-                var cacheKey = "dll:" + Path.GetFullPath(dllPath);
-                return cache.GetOrAdd(cacheKey, _ => LoadFromLooseDll(dllPath, File.Exists(xmlPath) ? xmlPath : null));
+                var safeDllPath = ScriptLangPathGuard.ValidateSafeReferenceFilePath(dllPath);
+                var xmlPath = Path.Combine(safeDir, SdkXmlDocFileName);
+                string? safeXmlPath = null;
+                if (File.Exists(xmlPath))
+                {
+                    safeXmlPath = ScriptLangPathGuard.ValidateSafeReferenceFilePath(xmlPath);
+                }
+
+                var dllStamp = GetFileStamp(safeDllPath);
+                FileStamp? xmlStamp = safeXmlPath is not null ? GetFileStamp(safeXmlPath) : null;
+                var cacheKey = "dll:" + safeDllPath;
+                if (cache.TryGetValue(cacheKey, out var cached)
+                    && cached.PrimaryStamp == dllStamp
+                    && string.Equals(cached.SecondaryPath, safeXmlPath, StringComparison.OrdinalIgnoreCase)
+                    && cached.SecondaryStamp == xmlStamp)
+                {
+                    return cached.Reference;
+                }
+
+                var loaded = LoadFromLooseDll(safeDllPath, safeXmlPath);
+                var afterDllStamp = GetFileStamp(safeDllPath);
+                FileStamp? afterXmlStamp = safeXmlPath is not null && File.Exists(safeXmlPath) ? GetFileStamp(safeXmlPath) : null;
+                StoreCachedEntry(cacheKey, new CachedSdkEntry(safeDllPath, afterDllStamp, safeXmlPath, afterXmlStamp, loaded));
+                return loaded;
             }
 
             // 2. Bundled offline .nupkg (e.g. resources/ssis-sdk/Varia.Ssis.ScriptSdk.nupkg).
-            var nupkgPath = Path.Combine(candidateDir, SdkNupkgFileName);
+            var nupkgPath = Path.Combine(safeDir, SdkNupkgFileName);
             if (File.Exists(nupkgPath))
             {
-                var cacheKey = $"nupkg:{Path.GetFullPath(nupkgPath)}:{preferredTfm}";
-                return cache.GetOrAdd(cacheKey, _ => LoadFromNupkg(nupkgPath, preferredTfm));
+                var safeNupkgPath = ScriptLangPathGuard.ValidateSafeReferenceFilePath(nupkgPath);
+                var nupkgStamp = GetFileStamp(safeNupkgPath);
+                var cacheKey = $"nupkg:{safeNupkgPath}:{preferredTfm}";
+                if (cache.TryGetValue(cacheKey, out var cached) && cached.PrimaryStamp == nupkgStamp)
+                {
+                    return cached.Reference;
+                }
+
+                var loaded = LoadFromNupkg(safeNupkgPath, preferredTfm);
+                var afterStamp = GetFileStamp(safeNupkgPath);
+                StoreCachedEntry(cacheKey, new CachedSdkEntry(safeNupkgPath, afterStamp, null, null, loaded));
+                return loaded;
             }
         }
 
         return null;
     }
 
-    private IEnumerable<string> EnumerateCandidateDirectories()
+    private void StoreCachedEntry(string cacheKey, CachedSdkEntry entry)
+    {
+        if (cache.Count >= MaxCachedSdkReferences && !cache.ContainsKey(cacheKey))
+        {
+            cache.Clear();
+        }
+        cache[cacheKey] = entry;
+    }
+
+    private void PruneStaleCacheEntries()
+    {
+        if (cache.IsEmpty)
+        {
+            return;
+        }
+        foreach (var (key, entry) in cache)
+        {
+            try
+            {
+                var primary = new FileInfo(entry.PrimaryPath);
+                if (!primary.Exists
+                    || primary.Length != entry.PrimaryStamp.Length
+                    || primary.LastWriteTimeUtc.Ticks != entry.PrimaryStamp.LastWriteTimeUtcTicks)
+                {
+                    cache.TryRemove(new KeyValuePair<string, CachedSdkEntry>(key, entry));
+                    continue;
+                }
+
+                if (entry.SecondaryPath is not null)
+                {
+                    var secondary = new FileInfo(entry.SecondaryPath);
+                    if (!secondary.Exists
+                        || entry.SecondaryStamp is null
+                        || secondary.Length != entry.SecondaryStamp.Value.Length
+                        || secondary.LastWriteTimeUtc.Ticks != entry.SecondaryStamp.Value.LastWriteTimeUtcTicks)
+                    {
+                        cache.TryRemove(new KeyValuePair<string, CachedSdkEntry>(key, entry));
+                    }
+                }
+            }
+            catch (IOException)
+            {
+                cache.TryRemove(new KeyValuePair<string, CachedSdkEntry>(key, entry));
+            }
+            catch (UnauthorizedAccessException)
+            {
+                cache.TryRemove(new KeyValuePair<string, CachedSdkEntry>(key, entry));
+            }
+        }
+    }
+
+    private static FileStamp GetFileStamp(string fullPath)
+    {
+        var info = new FileInfo(fullPath);
+        return new FileStamp(info.Length, info.LastWriteTimeUtc.Ticks);
+    }
+
+    private IEnumerable<(string Dir, bool IsExplicit)> EnumerateCandidateDirectories()
     {
         if (!string.IsNullOrWhiteSpace(explicitSdkDir))
         {
-            yield return explicitSdkDir!;
+            yield return (explicitSdkDir!, true);
         }
 
         var envDir = Environment.GetEnvironmentVariable(SdkDirEnvVar)?.Trim();
         if (!string.IsNullOrWhiteSpace(envDir))
         {
-            yield return envDir!;
+            yield return (envDir!, true);
         }
 
         // Packaged layout: resources/backend/Varia.Ssis.ScriptLangHost -> resources/ssis-sdk/
         var baseDir = AppContext.BaseDirectory;
         if (!string.IsNullOrWhiteSpace(baseDir))
         {
-            yield return Path.GetFullPath(Path.Combine(baseDir, "..", "ssis-sdk"));
-            yield return Path.GetFullPath(Path.Combine(baseDir, "ssis-sdk"));
+            yield return (Path.GetFullPath(Path.Combine(baseDir, "..", "ssis-sdk")), false);
+            yield return (Path.GetFullPath(Path.Combine(baseDir, "ssis-sdk")), false);
 
             // Unpackaged dev/test layout: backend/Varia.Ssis.ScriptLangHost/bin/<cfg>/<tfm>/ -> backend/Varia.Ssis.ScriptSdk/bin/<cfg>/<sdkTfm>/
             var repoRoot = TryFindRepoRoot(baseDir);
             if (!string.IsNullOrWhiteSpace(repoRoot))
             {
-                yield return Path.Combine(repoRoot!, "artifacts", "ssis-sdk");
-                yield return Path.Combine(repoRoot!, "backend", "Varia.Ssis.ScriptSdk", "bin", "Release", DefaultSdkTargetFramework);
-                yield return Path.Combine(repoRoot!, "backend", "Varia.Ssis.ScriptSdk", "bin", "Debug", DefaultSdkTargetFramework);
+                yield return (Path.Combine(repoRoot!, "artifacts", "ssis-sdk"), false);
+                yield return (Path.Combine(repoRoot!, "backend", "Varia.Ssis.ScriptSdk", "bin", "Release", DefaultSdkTargetFramework), false);
+                yield return (Path.Combine(repoRoot!, "backend", "Varia.Ssis.ScriptSdk", "bin", "Debug", DefaultSdkTargetFramework), false);
             }
         }
     }
@@ -163,12 +282,41 @@ public sealed partial class SdkRefsProvider : IScriptReferenceProvider
 
     private static MetadataReference LoadFromLooseDll(string dllPath, string? xmlDocPath)
     {
+        var dllBytes = ReadFileBounded(dllPath, MaxSdkDllBytes);
         DocumentationProvider? docProvider = null;
         if (!string.IsNullOrWhiteSpace(xmlDocPath) && File.Exists(xmlDocPath))
         {
-            docProvider = XmlDocumentationProvider.CreateFromFile(xmlDocPath);
+            var xmlBytes = ReadFileBounded(xmlDocPath, MaxSdkXmlBytes);
+            docProvider = new InMemoryXmlDocumentationProvider(Encoding.UTF8.GetString(xmlBytes));
         }
-        return MetadataReference.CreateFromFile(dllPath, documentation: docProvider);
+        return MetadataReference.CreateFromImage(dllBytes, documentation: docProvider, filePath: dllPath);
+    }
+
+    private static byte[] ReadFileBounded(string filePath, int maxBytes)
+    {
+        using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        if (stream.Length > maxBytes)
+        {
+            throw new InvalidDataException($"SDK file '{Path.GetFileName(filePath)}' exceeds maximum allowed size of {maxBytes} bytes.");
+        }
+        using var ms = new MemoryStream(stream.Length > 0 ? (int)stream.Length : 4096);
+        var buffer = new byte[65_536];
+        long total = 0;
+        while (true)
+        {
+            var read = stream.Read(buffer, 0, buffer.Length);
+            if (read <= 0)
+            {
+                break;
+            }
+            total += read;
+            if (total > maxBytes)
+            {
+                throw new InvalidDataException($"SDK file '{Path.GetFileName(filePath)}' exceeded maximum allowed size of {maxBytes} bytes.");
+            }
+            ms.Write(buffer, 0, read);
+        }
+        return ms.ToArray();
     }
 
     private const int MaxSdkDllBytes = 16 * 1024 * 1024;

@@ -103,7 +103,8 @@ public sealed record ScriptLangUpdateDocumentRequest(
     string SessionId,
     string ProjectId,
     string RelativePath,
-    string Content);
+    string Content,
+    long? DocumentVersion = null);
 
 public sealed record ScriptLangUpdateDocumentResponse(
     string SessionId,

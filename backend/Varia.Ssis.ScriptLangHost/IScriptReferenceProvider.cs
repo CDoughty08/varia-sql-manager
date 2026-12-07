@@ -142,7 +142,15 @@ public sealed class DefaultScriptReferenceProvider : IScriptReferenceProvider
         "Varia.Ssis.ScriptSdk.dll",
     };
 
-    private readonly ConcurrentDictionary<string, MetadataReference> referenceCache = new(StringComparer.OrdinalIgnoreCase);
+    private const int MaxExternalReferenceBytes = 32 * 1024 * 1024;
+    private const int MaxCachedExternalReferences = 64;
+
+    private readonly record struct CachedReferenceEntry(
+        long Length,
+        long LastWriteTimeUtcTicks,
+        MetadataReference Reference);
+
+    private readonly ConcurrentDictionary<string, CachedReferenceEntry> referenceCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lazy<IReadOnlyList<(string FileName, MetadataReference Reference)>> cachedBcl;
 
     public DefaultScriptReferenceProvider()
@@ -153,6 +161,8 @@ public sealed class DefaultScriptReferenceProvider : IScriptReferenceProvider
     public string ProviderName => "DefaultAllowlisted";
 
     public static IReadOnlySet<string> AllowedExternalAssemblyNames => AllowlistedExternalAssemblies;
+
+    public int CachedExternalReferenceCount => referenceCache.Count;
 
     public ScriptReferenceResolution ResolveReferences(
         ScriptReferenceRequest request,
@@ -165,6 +175,8 @@ public sealed class DefaultScriptReferenceProvider : IScriptReferenceProvider
                 ScriptLangErrorCodes.LimitExceeded,
                 $"Allowlisted reference count exceeds maximum of {ScriptLangLimits.MaxAllowlistedReferencePaths}.");
         }
+
+        PruneStaleExternalReferences();
 
         var references = new List<MetadataReference>();
         var names = new List<string>();
@@ -183,18 +195,141 @@ public sealed class DefaultScriptReferenceProvider : IScriptReferenceProvider
         foreach (var rawPath in request.AllowlistedReferencePaths)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var fullPath = ScriptLangPathGuard.ValidateAllowlistedReferencePath(rawPath, AllowlistedExternalAssemblies);
+            string fullPath;
+            try
+            {
+                fullPath = ScriptLangPathGuard.ValidateAllowlistedReferencePath(rawPath, AllowlistedExternalAssemblies);
+            }
+            catch (ScriptLangException ex) when (ex.Code is ScriptLangErrorCodes.NotFound or ScriptLangErrorCodes.ReferenceForbidden)
+            {
+                TryEvictPath(rawPath);
+                throw;
+            }
+
             var fileName = Path.GetFileName(fullPath);
             if (!seen.Add(fileName))
             {
                 continue;
             }
-            var reference = referenceCache.GetOrAdd(fullPath, static p => MetadataReference.CreateFromFile(p));
+
+            var reference = LoadOrGetCachedExternalReference(fullPath);
             references.Add(reference);
             names.Add(fileName);
         }
 
         return new ScriptReferenceResolution(references, names);
+    }
+
+    private MetadataReference LoadOrGetCachedExternalReference(string fullPath)
+    {
+        var info = new FileInfo(fullPath);
+        if (!info.Exists)
+        {
+            referenceCache.TryRemove(fullPath, out _);
+            throw new ScriptLangException(ScriptLangErrorCodes.NotFound, $"Allowlisted metadata reference '{Path.GetFileName(fullPath)}' was not found.");
+        }
+
+        var length = info.Length;
+        var mtimeTicks = info.LastWriteTimeUtc.Ticks;
+
+        if (referenceCache.TryGetValue(fullPath, out var cached)
+            && cached.Length == length
+            && cached.LastWriteTimeUtcTicks == mtimeTicks)
+        {
+            return cached.Reference;
+        }
+
+        var bytes = ReadBoundedFileBytes(fullPath, MaxExternalReferenceBytes);
+        var afterInfo = new FileInfo(fullPath);
+        var stampedLength = afterInfo.Exists ? afterInfo.Length : bytes.LongLength;
+        var stampedMtimeTicks = afterInfo.Exists ? afterInfo.LastWriteTimeUtc.Ticks : mtimeTicks;
+
+        // CreateFromImage avoids holding an open OS file handle on Windows while ensuring immediate reload on mtime/length change.
+        var fresh = MetadataReference.CreateFromImage(bytes, filePath: fullPath);
+        if (referenceCache.Count >= MaxCachedExternalReferences && !referenceCache.ContainsKey(fullPath))
+        {
+            referenceCache.Clear();
+        }
+        referenceCache[fullPath] = new CachedReferenceEntry(stampedLength, stampedMtimeTicks, fresh);
+        return fresh;
+    }
+
+    private void PruneStaleExternalReferences()
+    {
+        if (referenceCache.IsEmpty)
+        {
+            return;
+        }
+        foreach (var (path, entry) in referenceCache)
+        {
+            try
+            {
+                var info = new FileInfo(path);
+                if (!info.Exists
+                    || info.Length != entry.Length
+                    || info.LastWriteTimeUtc.Ticks != entry.LastWriteTimeUtcTicks)
+                {
+                    referenceCache.TryRemove(new KeyValuePair<string, CachedReferenceEntry>(path, entry));
+                }
+            }
+            catch (IOException)
+            {
+                referenceCache.TryRemove(new KeyValuePair<string, CachedReferenceEntry>(path, entry));
+            }
+            catch (UnauthorizedAccessException)
+            {
+                referenceCache.TryRemove(new KeyValuePair<string, CachedReferenceEntry>(path, entry));
+            }
+        }
+    }
+
+    private void TryEvictPath(string? rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+        {
+            return;
+        }
+        try
+        {
+            var fullPath = Path.GetFullPath(rawPath);
+            referenceCache.TryRemove(fullPath, out _);
+        }
+        catch (Exception)
+        {
+            // Ignore malformed paths during cache eviction.
+        }
+    }
+
+    private static byte[] ReadBoundedFileBytes(string fullPath, int maxBytes)
+    {
+        using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        if (stream.Length > maxBytes)
+        {
+            throw new ScriptLangException(
+                ScriptLangErrorCodes.LimitExceeded,
+                $"Metadata reference '{Path.GetFileName(fullPath)}' exceeds maximum allowed size of {maxBytes} bytes.");
+        }
+        var capacity = stream.Length > 0 ? (int)stream.Length : 4096;
+        using var ms = new MemoryStream(capacity);
+        var buffer = new byte[65_536];
+        long total = 0;
+        while (true)
+        {
+            var read = stream.Read(buffer, 0, buffer.Length);
+            if (read <= 0)
+            {
+                break;
+            }
+            total += read;
+            if (total > maxBytes)
+            {
+                throw new ScriptLangException(
+                    ScriptLangErrorCodes.LimitExceeded,
+                    $"Metadata reference '{Path.GetFileName(fullPath)}' exceeds maximum allowed size of {maxBytes} bytes.");
+            }
+            ms.Write(buffer, 0, read);
+        }
+        return ms.ToArray();
     }
 
     private static IReadOnlyList<(string FileName, MetadataReference Reference)> LoadBclReferences()
