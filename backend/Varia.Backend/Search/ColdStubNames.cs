@@ -789,3 +789,539 @@ internal sealed class StubNamesStreamer
         carryLen += bytes.Length;
     }
 }
+
+/// <summary>
+/// Streaming cross-slice pre-filter for large <see cref="IndexSection.Names"/> sections that exceed
+/// <see cref="ColdSearchPool.SlotScratchBytes"/> (~7.5 MiB). Keeps only compact bitsets (~<c>textCount/8 + namesCount/4</c> bytes)
+/// and never retains any multi-MiB raw stream across slices; candidate entries are then resolved in bounded batches by
+/// <see cref="StubNamesStreamer"/>.
+/// </summary>
+internal sealed class StubNamesScanFilter
+{
+    private const int MaxSingleTextBytes = 256 * 1024;
+    private enum Phase : byte
+    {
+        UnitFlags, UnitName, DatasetName, HeaderCounts, ResourceSkip,
+        ShapeCount, ShapeKind, ShapeFolder, ShapeHasSub, ShapeSub,
+        SectionCounts,
+        // Pass 0 (text pre-filter) skips all entry arrays in one jump, then dates/facts/shards, then scans the string table:
+        EntriesBulkSkip, DateCount, DatesSkip, FactsSkip, ShardCount, ShardEntry, ShardPrefix, ShardCnt, ShardFirst, ShardLast,
+        TextHeader, TextPayload,
+        // Pass 1 (entry selection) reads FlagsShapes (and NameIds/SchemaIds/Owners when pre-filtering):
+        FlagsShapes, NameIds, SchemaIds, Owners,
+        Done
+    }
+
+    private readonly IndexUnitSummary summary;
+    private readonly ColdSearchPreFilter preFilter;
+    private readonly bool usePreFilter;
+    private readonly SearchQuery query;
+    private readonly int hotScannedEntries;
+
+    private Phase phase;
+    private int pass; // 0 = string table pre-filter (skipped when !usePreFilter), 1 = entry selection
+    private ushort unitFlags;
+    private ObjectShapes.Shape[] shapes = [];
+    private bool[]? keptShapes;
+    private int shapeCount;
+    private int totalEntries;
+    private int namesCount;
+    private int textCount;
+    private int itemIndex;
+    private long skipBytes;
+
+    // Compact bitsets (never multi-MiB raw buffers):
+    private ulong[]? matchingTexts;
+    private int matchedTextCount;
+    private ulong[]? entryKept;
+    private ulong[]? entryIsChild;
+    private ulong[]? entryTextMatch;
+    private ulong[]? candidateEntries;
+
+    // Temporary fields for multi-step items across block boundaries:
+    private string? pendingKind;
+    private string? pendingFolder;
+    private int shardCount;
+    private int pendingTextLen;
+    private byte pendingTextForm;
+    private bool pendingTextCheck;
+    private bool textHeaderRead;
+
+    // Tiny carry buffer strictly for a single field/string straddling a block boundary:
+    private byte[] carry = [];
+    private int carryLen;
+
+    public int NextBlock { get; set; }
+    public bool Finished { get; private set; }
+    public int CandidateCount { get; private set; }
+    public int NamesCount => namesCount;
+    public ObjectShapes.Shape[] Shapes => shapes;
+
+    public StubNamesScanFilter(IndexUnitSummary summary, ColdSearchPreFilter preFilter, bool dbNameMatchesPreFilter, SearchQuery query, int hotScannedEntries)
+    {
+        this.summary = summary;
+        this.preFilter = preFilter;
+        usePreFilter = preFilter.Active && !dbNameMatchesPreFilter;
+        this.query = query;
+        this.hotScannedEntries = hotScannedEntries;
+        pass = usePreFilter ? 0 : 1;
+        ResetForPass();
+    }
+
+    private void ResetForPass()
+    {
+        NextBlock = 0;
+        phase = Phase.UnitFlags;
+        itemIndex = 0;
+        skipBytes = 0;
+        carryLen = 0;
+        textHeaderRead = false;
+    }
+
+    private static void SetBit(ulong[] bits, int index) => bits[index >> 6] |= 1UL << (index & 63);
+    private static bool HasBit(ulong[] bits, int index) => (bits[index >> 6] & (1UL << (index & 63))) != 0;
+
+    /// <summary>Collects up to <paramref name="maxCount"/> candidate entry indices in ascending order from <paramref name="cursor"/>.</summary>
+    public int CollectNextBatch(ref int cursor, List<int> destination, int maxCount)
+    {
+        destination.Clear();
+        if (candidateEntries is null || cursor >= namesCount || maxCount <= 0) return 0;
+        var added = 0;
+        while (cursor < namesCount && added < maxCount)
+        {
+            var wordIdx = cursor >> 6;
+            var word = candidateEntries[wordIdx] >> (cursor & 63);
+            if (word == 0)
+            {
+                cursor = (wordIdx + 1) << 6;
+                continue;
+            }
+            var tz = System.Numerics.BitOperations.TrailingZeroCount(word);
+            var entry = cursor + tz;
+            if (entry >= namesCount) { cursor = namesCount; break; }
+            destination.Add(entry);
+            added++;
+            cursor = entry + 1;
+        }
+        return added;
+    }
+
+    private bool TryConsumeBytes(ReadOnlySpan<byte> block, ref int pos, int need, out ReadOnlySpan<byte> data)
+    {
+        if (carryLen == 0)
+        {
+            if (block.Length - pos >= need)
+            {
+                data = block.Slice(pos, need);
+                pos += need;
+                return true;
+            }
+            if (block.Length > pos) AppendCarry(block[pos..]);
+            pos = block.Length;
+            data = default;
+            return false;
+        }
+        var missing = need - carryLen;
+        if (block.Length - pos < missing)
+        {
+            if (block.Length > pos) AppendCarry(block[pos..]);
+            pos = block.Length;
+            data = default;
+            return false;
+        }
+        if (missing > 0)
+        {
+            AppendCarry(block.Slice(pos, missing));
+            pos += missing;
+        }
+        data = carry.AsSpan(0, need);
+        carryLen = 0;
+        return true;
+    }
+
+    private bool TrySkip(ReadOnlySpan<byte> block, ref int pos, ref long remaining)
+    {
+        if (carryLen > 0)
+        {
+            var take = (int)Math.Min(remaining, carryLen);
+            remaining -= take;
+            carryLen -= take;
+            if (carryLen > 0) Buffer.BlockCopy(carry, take, carry, 0, carryLen);
+        }
+        if (remaining > 0 && pos < block.Length)
+        {
+            var take = (int)Math.Min(remaining, block.Length - pos);
+            remaining -= take;
+            pos += take;
+        }
+        return remaining == 0;
+    }
+
+    private bool TryReadOrSkipText(ReadOnlySpan<byte> block, ref int pos, bool keep, out string? value, out bool corrupt)
+    {
+        value = null;
+        corrupt = false;
+        if (!textHeaderRead)
+        {
+            if (!TryConsumeBytes(block, ref pos, 5, out var hdr)) return false;
+            pendingTextForm = hdr[0];
+            pendingTextLen = BinaryPrimitives.ReadInt32LittleEndian(hdr[1..]);
+            if (pendingTextForm > 1 || pendingTextLen < 0 || (pendingTextForm == 1 && (pendingTextLen & 1) != 0) || (keep && pendingTextLen > MaxSingleTextBytes)) { corrupt = true; return false; }
+            skipBytes = pendingTextLen;
+            textHeaderRead = true;
+        }
+        if (!keep)
+        {
+            if (!TrySkip(block, ref pos, ref skipBytes)) return false;
+            textHeaderRead = false;
+            return true;
+        }
+        if (!TryConsumeBytes(block, ref pos, pendingTextLen, out var payload)) return false;
+        value = InSlotStubNames.DecodeText(pendingTextForm, payload);
+        textHeaderRead = false;
+        return true;
+    }
+
+    /// <summary>Feeds one unframed Names block into the streaming filter. Returns false on corruption.</summary>
+    public bool FeedBlock(ReadOnlySpan<byte> block, bool isLastBlock)
+    {
+        var pos = 0;
+        var readShapes = shapes.Length == 0 && (pass == 0 || !usePreFilter);
+        while (true)
+        {
+            switch (phase)
+            {
+                case Phase.UnitFlags:
+                    if (!TryConsumeBytes(block, ref pos, 2, out var uf)) goto needMore;
+                    unitFlags = BinaryPrimitives.ReadUInt16LittleEndian(uf);
+                    phase = Phase.UnitName;
+                    break;
+
+                case Phase.UnitName:
+                    if (!TryReadOrSkipText(block, ref pos, false, out _, out var c1)) { if (c1) return false; goto needMore; }
+                    phase = summary.Kind == IndexUnitKind.Dataset ? Phase.DatasetName : Phase.HeaderCounts;
+                    break;
+
+                case Phase.DatasetName:
+                    if (!TryReadOrSkipText(block, ref pos, false, out _, out var c2)) { if (c2) return false; goto needMore; }
+                    phase = Phase.HeaderCounts;
+                    break;
+
+                case Phase.HeaderCounts:
+                    if (!TryConsumeBytes(block, ref pos, 12, out _)) goto needMore;
+                    phase = summary.Kind == IndexUnitKind.Resource ? Phase.ResourceSkip : Phase.ShapeCount;
+                    break;
+
+                case Phase.ResourceSkip:
+                    if (!TryConsumeBytes(block, ref pos, 25, out _)) goto needMore;
+                    phase = Phase.ShapeCount;
+                    break;
+
+                case Phase.ShapeCount:
+                    if (!TryConsumeBytes(block, ref pos, 4, out var sc)) goto needMore;
+                    shapeCount = BinaryPrimitives.ReadInt32LittleEndian(sc);
+                    if (shapeCount < 0 || shapeCount > IndexFileLimits.Shapes) return false;
+                    if (readShapes) shapes = new ObjectShapes.Shape[shapeCount];
+                    itemIndex = 0;
+                    phase = shapeCount > 0 ? Phase.ShapeKind : Phase.SectionCounts;
+                    break;
+
+                case Phase.ShapeKind:
+                    if (!TryReadOrSkipText(block, ref pos, readShapes, out pendingKind, out var c3)) { if (c3) return false; goto needMore; }
+                    phase = Phase.ShapeFolder;
+                    break;
+
+                case Phase.ShapeFolder:
+                    if (!TryReadOrSkipText(block, ref pos, readShapes, out pendingFolder, out var c4)) { if (c4) return false; goto needMore; }
+                    phase = Phase.ShapeHasSub;
+                    break;
+
+                case Phase.ShapeHasSub:
+                    if (!TryConsumeBytes(block, ref pos, 1, out var hs)) goto needMore;
+                    if (hs[0] == 1) { phase = Phase.ShapeSub; break; }
+                    if (hs[0] != 0) return false;
+                    if (readShapes) shapes[itemIndex] = IndexFileUnit.Shape(pendingKind!, pendingFolder!, null);
+                    itemIndex++;
+                    phase = itemIndex < shapeCount ? Phase.ShapeKind : Phase.SectionCounts;
+                    break;
+
+                case Phase.ShapeSub:
+                    if (!TryReadOrSkipText(block, ref pos, readShapes, out var sub, out var c5)) { if (c5) return false; goto needMore; }
+                    if (readShapes) shapes[itemIndex] = IndexFileUnit.Shape(pendingKind!, pendingFolder!, sub);
+                    itemIndex++;
+                    phase = itemIndex < shapeCount ? Phase.ShapeKind : Phase.SectionCounts;
+                    break;
+
+                case Phase.SectionCounts:
+                    if (!TryConsumeBytes(block, ref pos, 56, out var cnts)) goto needMore;
+                    totalEntries = BinaryPrimitives.ReadInt32LittleEndian(cnts);
+                    namesCount = BinaryPrimitives.ReadInt32LittleEndian(cnts[4..]);
+                    textCount = BinaryPrimitives.ReadInt32LittleEndian(cnts[8..]);
+                    if (totalEntries != summary.Objects || namesCount != summary.NamesEntries
+                        || namesCount < 0 || namesCount > IndexFileLimits.Objects || namesCount > totalEntries
+                        || textCount < 0 || textCount > IndexFileLimits.Texts) return false;
+                    if (readShapes)
+                    {
+                        keptShapes = query.Kinds is null ? null : [.. shapes.Select(query.Keeps)];
+                        // If a kind filter eliminates every shape in this unit, no entry can match.
+                        if (keptShapes is not null && !keptShapes.Any(k => k))
+                        {
+                            Finished = true;
+                            return true;
+                        }
+                    }
+                    if (namesCount == 0)
+                    {
+                        if (pass == 0) { phase = Phase.DateCount; break; }
+                        Finished = true;
+                        return true;
+                    }
+                    itemIndex = 0;
+                    if (pass == 0)
+                    {
+                        matchingTexts = new ulong[(textCount + 63) >> 6];
+                        // Skip FlagsShapes(3) + NameIds(4) + SchemaIds(4) + Owners(4) + DefIds(4) + Modifieds(4) = 23 bytes per entry.
+                        skipBytes = (long)namesCount * 23L;
+                        phase = Phase.EntriesBulkSkip;
+                    }
+                    else
+                    {
+                        var words = (namesCount + 63) >> 6;
+                        candidateEntries = new ulong[words];
+                        if (usePreFilter)
+                        {
+                            entryKept = new ulong[words];
+                            entryIsChild = new ulong[words];
+                            entryTextMatch = new ulong[words];
+                        }
+                        phase = Phase.FlagsShapes;
+                    }
+                    break;
+
+                case Phase.EntriesBulkSkip:
+                    if (!TrySkip(block, ref pos, ref skipBytes)) goto needMore;
+                    phase = Phase.DateCount;
+                    break;
+
+                case Phase.DateCount:
+                    if (!TryConsumeBytes(block, ref pos, 4, out var dc)) goto needMore;
+                    var dateCount = BinaryPrimitives.ReadInt32LittleEndian(dc);
+                    if (dateCount < 0 || dateCount > IndexFileLimits.Dates) return false;
+                    if (dateCount > 0)
+                    {
+                        skipBytes = (long)dateCount * 12L;
+                        phase = Phase.DatesSkip;
+                    }
+                    else if (summary.Kind == IndexUnitKind.Dataset && (unitFlags & IndexFileUnit.FactsFlag) != 0)
+                    {
+                        skipBytes = (long)namesCount * 61L;
+                        phase = Phase.FactsSkip;
+                    }
+                    else
+                    {
+                        itemIndex = 0;
+                        phase = textCount > 0 ? Phase.TextHeader : Phase.Done;
+                    }
+                    break;
+
+                case Phase.DatesSkip:
+                    if (!TrySkip(block, ref pos, ref skipBytes)) goto needMore;
+                    if (summary.Kind == IndexUnitKind.Dataset && (unitFlags & IndexFileUnit.FactsFlag) != 0)
+                    {
+                        skipBytes = (long)namesCount * 61L;
+                        phase = Phase.FactsSkip;
+                    }
+                    else
+                    {
+                        itemIndex = 0;
+                        phase = textCount > 0 ? Phase.TextHeader : Phase.Done;
+                    }
+                    break;
+
+                case Phase.FactsSkip:
+                    if (!TrySkip(block, ref pos, ref skipBytes)) goto needMore;
+                    phase = Phase.ShardCount;
+                    break;
+
+                case Phase.ShardCount:
+                    if (!TryConsumeBytes(block, ref pos, 4, out var shc)) goto needMore;
+                    shardCount = BinaryPrimitives.ReadInt32LittleEndian(shc);
+                    if (shardCount < 0 || shardCount > namesCount) return false;
+                    itemIndex = 0;
+                    phase = shardCount > 0 ? Phase.ShardEntry : (textCount > 0 ? Phase.TextHeader : Phase.Done);
+                    break;
+
+                case Phase.ShardEntry:
+                    if (!TryConsumeBytes(block, ref pos, 4, out var se)) goto needMore;
+                    var shardAt = BinaryPrimitives.ReadInt32LittleEndian(se);
+                    if (shardAt < 0 || shardAt >= namesCount) return false;
+                    phase = Phase.ShardPrefix;
+                    break;
+
+                case Phase.ShardPrefix:
+                    if (!TryReadOrSkipText(block, ref pos, false, out _, out var c6)) { if (c6) return false; goto needMore; }
+                    phase = Phase.ShardCnt;
+                    break;
+
+                case Phase.ShardCnt:
+                    if (!TryConsumeBytes(block, ref pos, 4, out _)) goto needMore;
+                    phase = Phase.ShardFirst;
+                    break;
+
+                case Phase.ShardFirst:
+                    if (!TryReadOrSkipText(block, ref pos, false, out _, out var c7)) { if (c7) return false; goto needMore; }
+                    phase = Phase.ShardLast;
+                    break;
+
+                case Phase.ShardLast:
+                    if (!TryReadOrSkipText(block, ref pos, false, out _, out var c8)) { if (c8) return false; goto needMore; }
+                    itemIndex++;
+                    phase = itemIndex < shardCount ? Phase.ShardEntry : (textCount > 0 ? Phase.TextHeader : Phase.Done);
+                    break;
+
+                case Phase.TextHeader:
+                    if (itemIndex >= textCount) { phase = Phase.Done; break; }
+                    if (!TryConsumeBytes(block, ref pos, 6, out var th)) goto needMore;
+                    pendingTextForm = th[1];
+                    pendingTextLen = BinaryPrimitives.ReadInt32LittleEndian(th[2..]);
+                    if (pendingTextForm > 1 || pendingTextLen < 0 || (pendingTextForm == 1 && (pendingTextLen & 1) != 0)) return false;
+                    if (pendingTextForm == 1 || pendingTextLen > MaxSingleTextBytes)
+                    {
+                        SetBit(matchingTexts!, itemIndex);
+                        matchedTextCount++;
+                        pendingTextCheck = false;
+                    }
+                    else
+                    {
+                        pendingTextCheck = true;
+                    }
+                    skipBytes = pendingTextLen;
+                    phase = Phase.TextPayload;
+                    break;
+
+                case Phase.TextPayload:
+                    if (pendingTextCheck)
+                    {
+                        if (!TryConsumeBytes(block, ref pos, pendingTextLen, out var tp)) goto needMore;
+                        if (preFilter.MayMatchUtf8(tp))
+                        {
+                            SetBit(matchingTexts!, itemIndex);
+                            matchedTextCount++;
+                        }
+                    }
+                    else
+                    {
+                        if (!TrySkip(block, ref pos, ref skipBytes)) goto needMore;
+                    }
+                    itemIndex++;
+                    phase = itemIndex < textCount ? Phase.TextHeader : Phase.Done;
+                    break;
+
+                case Phase.FlagsShapes:
+                    while (itemIndex < namesCount)
+                    {
+                        if (!TryConsumeBytes(block, ref pos, 3, out var fs)) goto needMore;
+                        var sh = BinaryPrimitives.ReadUInt16LittleEndian(fs[1..]);
+                        if (sh >= shapeCount) return false;
+                        var keep = itemIndex >= hotScannedEntries && (keptShapes is null || keptShapes[sh]);
+                        if (usePreFilter)
+                        {
+                            if (keep) SetBit(entryKept!, itemIndex);
+                            if ((fs[0] & ObjectTable.ChildFlag) != 0) SetBit(entryIsChild!, itemIndex);
+                        }
+                        else if (keep)
+                        {
+                            SetBit(candidateEntries!, itemIndex);
+                            CandidateCount++;
+                        }
+                        itemIndex++;
+                    }
+                    if (!usePreFilter)
+                    {
+                        // Without a pre-filter every kept entry is a candidate; StubNamesStreamer will read/validate the rest.
+                        Finished = true;
+                        return true;
+                    }
+                    itemIndex = 0;
+                    phase = Phase.NameIds;
+                    break;
+
+                case Phase.NameIds:
+                    while (itemIndex < namesCount)
+                    {
+                        if (!TryConsumeBytes(block, ref pos, 4, out var nid)) goto needMore;
+                        var id = BinaryPrimitives.ReadInt32LittleEndian(nid);
+                        if ((uint)id >= (uint)textCount) return false;
+                        if (HasBit(matchingTexts!, id)) SetBit(entryTextMatch!, itemIndex);
+                        itemIndex++;
+                    }
+                    itemIndex = 0;
+                    phase = Phase.SchemaIds;
+                    break;
+
+                case Phase.SchemaIds:
+                    while (itemIndex < namesCount)
+                    {
+                        if (!TryConsumeBytes(block, ref pos, 4, out var sid)) goto needMore;
+                        var id = BinaryPrimitives.ReadInt32LittleEndian(sid);
+                        if (id < -1 || id >= textCount) return false;
+                        if (id >= 0 && HasBit(matchingTexts!, id)) SetBit(entryTextMatch!, itemIndex);
+                        itemIndex++;
+                    }
+                    itemIndex = 0;
+                    phase = Phase.Owners;
+                    break;
+
+                case Phase.Owners:
+                    while (itemIndex < namesCount)
+                    {
+                        if (!TryConsumeBytes(block, ref pos, 4, out var oid)) goto needMore;
+                        var ow = BinaryPrimitives.ReadInt32LittleEndian(oid);
+                        if (ow < -1 || ow >= namesCount) return false;
+                        if (HasBit(entryKept!, itemIndex)
+                            && (HasBit(entryTextMatch!, itemIndex) || (HasBit(entryIsChild!, itemIndex) && ow >= 0 && HasBit(entryTextMatch!, ow))))
+                        {
+                            SetBit(candidateEntries!, itemIndex);
+                            CandidateCount++;
+                        }
+                        itemIndex++;
+                    }
+                    // Pass 0 already validated the whole Names stream; free temporary bitsets and finish immediately.
+                    matchingTexts = null;
+                    entryKept = null;
+                    entryIsChild = null;
+                    entryTextMatch = null;
+                    Finished = true;
+                    return true;
+
+                case Phase.Done:
+                    if (pos != block.Length || carryLen != 0 || !isLastBlock) return false;
+                    if (matchedTextCount == 0)
+                    {
+                        matchingTexts = null;
+                        Finished = true;
+                        return true;
+                    }
+                    pass = 1;
+                    ResetForPass();
+                    return true;
+            }
+        }
+
+    needMore:
+        if (isLastBlock) return false;
+        return true;
+    }
+
+    private void AppendCarry(ReadOnlySpan<byte> bytes)
+    {
+        var needed = carryLen + bytes.Length;
+        if (carry.Length < needed)
+        {
+            var next = Math.Max(needed, carry.Length == 0 ? 64 : carry.Length * 2);
+            Array.Resize(ref carry, next);
+        }
+        bytes.CopyTo(carry.AsSpan(carryLen));
+        carryLen += bytes.Length;
+    }
+}

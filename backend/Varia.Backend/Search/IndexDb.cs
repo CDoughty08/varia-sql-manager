@@ -888,13 +888,36 @@ internal sealed class IndexDb : IDisposable
         public bool Closed;
     }
 
-    /// <summary>A read slice's view: commands on its reader, and whether its budget is spent.</summary>
+    /// <summary>A read slice's view: commands on its reader, incremental blob reads, and whether its budget is spent.</summary>
     internal sealed class IndexDbSlice(SqliteConnection connection, long started)
     {
         public SqliteCommand Command(string text) => IndexDb.Command(connection, text);
         public (long PageCount, long FreelistCount) PageStats() => (Scalar(connection, IndexDbSql.ReadPageCount), Scalar(connection, IndexDbSql.ReadFreelistCount));
         public bool Expired => Elapsed >= SliceBudget;
         internal TimeSpan Elapsed => Stopwatch.GetElapsedTime(started);
+
+        /// <summary>Streams a blob directly from SQLite into <paramref name="destination"/> via <see cref="SqliteBlob"/> with zero managed <c>byte[]</c> allocation.</summary>
+        public int ReadBlob(string table, string column, long rowid, int expectedLength, Span<byte> destination)
+        {
+            if (expectedLength <= 0 || expectedLength > destination.Length) return -1;
+            try
+            {
+                using var blob = new SqliteBlob(connection, table, column, rowid, readOnly: true);
+                if (blob.Length != expectedLength) return -1;
+                var read = 0;
+                while (read < expectedLength)
+                {
+                    var n = blob.Read(destination[read..expectedLength]);
+                    if (n <= 0) return -1;
+                    read += n;
+                }
+                return read;
+            }
+            catch (SqliteException error) when (error.SqliteErrorCode == SQLitePCL.raw.SQLITE_ERROR)
+            {
+                return -1;
+            }
+        }
     }
 
     /// <summary>
