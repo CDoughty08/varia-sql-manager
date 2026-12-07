@@ -204,7 +204,7 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
           {chipTokens.map(token => <Chip key={token} label={chipTitles[token]} count={counts[token]} pressed={!activeRecording && hasToken(query, token)} disabled={activeRecording} onToggle={() => setQuery(toggleToken(query, token))} />)}
         </ChipGroup>
         <label className="shortcuts-check"><input type="checkbox" checked={byPlatform} onChange={event => setByPlatform(event.target.checked)} />Show other platforms</label>
-        <span className="shortcuts-count" role="status">{plural(shownCommands, 'command')}{byPlatform ? ` · ${allPlatforms.map(item => platformTitles[item]).join(', ')}` : ''}</span>
+        <span className="shortcuts-count" role="status">{gestures.length > 0 ? (shownCommands > 0 ? `${plural(shownCommands, 'command')} · ${plural(gestures.length, 'gesture')}` : plural(gestures.length, 'gesture')) : plural(shownCommands, 'command')}{byPlatform ? ` · ${allPlatforms.map(item => platformTitles[item]).join(', ')}` : ''}</span>
       </>}
     </div>
     {view === 'mouse'

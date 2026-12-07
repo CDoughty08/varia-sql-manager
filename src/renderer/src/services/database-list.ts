@@ -28,14 +28,21 @@ function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   })
 }
 
+interface LoadCycle {
+  rerun: boolean
+  done: Promise<void>
+  lastResult?: ApiResult<DatabaseInfo[]>
+  lastError?: unknown
+}
+
 /**
  * The databases each connected server lets the login open (`databases.list`), for the toolbar's database picker and
  * Change Database. A list loads when its connection is added and again when Object Explorer refreshes the server or a
  * databases folder; a failed load keeps the previous list, and lost or removed connections drop theirs.
  */
 export class DatabaseListService extends SnapshotStore<DatabaseLists> implements Disposable {
-  /** Connections with a load in flight; `rerun` is true when another load was asked for meanwhile. */
-  private readonly loading = new Map<string, { rerun: boolean; current: Promise<ApiResult<DatabaseInfo[]>> }>()
+  /** Connections with a load cycle in flight; `rerun` is true when another load was asked for meanwhile. */
+  private readonly loading = new Map<string, LoadCycle>()
   private readonly subscriptions: (() => void)[]
   private disposed = false
 
@@ -51,21 +58,25 @@ export class DatabaseListService extends SnapshotStore<DatabaseLists> implements
   get(connectionId: string): readonly DatabaseInfo[] { return this.getSnapshot().get(connectionId) ?? none }
 
   /**
-   * Returns a connection's cached list immediately when present; otherwise awaits the in-flight load (or starts one)
-   * while honouring `signal` so a cancelled picker releases its waiter without starting redundant requests.
+   * Returns a live connection's cached list immediately when present; otherwise awaits the active load cycle
+   * (including any queued refresh rerun, or starts one) while honouring `signal` and live-connection state.
    */
   async ensure(connectionId: string, signal?: AbortSignal): Promise<readonly DatabaseInfo[]> {
-    const cached = this.getSnapshot().get(connectionId)
-    if (cached !== undefined) return cached
     if (signal?.aborted) throw abortError()
     if (!this.live(connectionId)) throw new Error('The connection is no longer available.')
+    const cached = this.getSnapshot().get(connectionId)
+    if (cached !== undefined) return cached
     if (!this.loading.has(connectionId)) void this.reload(connectionId)
     const active = this.loading.get(connectionId)
     if (!active) return this.getSnapshot().get(connectionId) ?? none
-    const result = await raceAbort(active.current, signal)
+    await raceAbort(active.done, signal)
     if (signal?.aborted) throw abortError()
-    if (!result.ok) throw new Error(result.error)
-    return result.value
+    if (this.disposed || !this.live(connectionId)) throw new Error('The connection is no longer available.')
+    const loaded = this.getSnapshot().get(connectionId)
+    if (loaded !== undefined) return loaded
+    if (active.lastError !== undefined) throw active.lastError
+    if (active.lastResult && !active.lastResult.ok) throw new Error(active.lastResult.error)
+    return none
   }
 
   /** Loads a connection's list. One load runs at a time per connection; asking again meanwhile loads once more after it. */
@@ -73,17 +84,31 @@ export class DatabaseListService extends SnapshotStore<DatabaseLists> implements
     if (!this.live(connectionId)) return
     const existing = this.loading.get(connectionId)
     if (existing) { existing.rerun = true; return }
-    const state = { rerun: false, current: this.startFetch(connectionId) }
-    this.loading.set(connectionId, state)
+    const cycle: LoadCycle = { rerun: false, done: Promise.resolve() }
+    this.loading.set(connectionId, cycle)
+    const done = this.runReload(connectionId, cycle)
+    cycle.done = done
+    return done
+  }
+
+  private async runReload(connectionId: string, cycle: LoadCycle): Promise<void> {
     try {
       for (;;) {
         let result: ApiResult<DatabaseInfo[]> | undefined
-        try { result = await state.current } catch (error) { onUnexpectedError(error); result = undefined }
+        try {
+          result = await this.startFetch(connectionId)
+          cycle.lastResult = result
+          cycle.lastError = undefined
+        } catch (error) {
+          onUnexpectedError(error)
+          result = undefined
+          cycle.lastResult = undefined
+          cycle.lastError = error
+        }
         if (this.disposed || !this.live(connectionId)) return
         if (result?.ok) this.set(connectionId, result.value)
-        if (!state.rerun) return
-        state.rerun = false
-        state.current = this.startFetch(connectionId)
+        if (!cycle.rerun) return
+        cycle.rerun = false
       }
     } finally { this.loading.delete(connectionId) }
   }

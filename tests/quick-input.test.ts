@@ -1040,4 +1040,27 @@ describe('server and database pickers', () => {
     expect(view().rows.map(row => row.item.label)).toEqual(['master', 'AppData'])
     expect(api.databases).toHaveBeenCalledTimes(1)
   })
+  it('uses cached BigQuery datasets immediately on Ctrl+U with <no default dataset> and refuses disconnecting cache', async () => {
+    const { commands, quickInput, view, connections, documents, api } = palette()
+    api.databases.mockResolvedValue({ ok: true, value: [{ name: 'analytics', isSystem: false, isSnapshot: false }] })
+    connections.add({ ...connectionInfo('bq-cached'), serverVersion: 'BigQuery', providerId: 'bigquery' }, { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud' })
+    await settle()
+    expect(api.databases).toHaveBeenCalledTimes(1)
+    const tab = documents.create('bq.sql', '', 'analytics', 'bq-cached')
+    await commands.execute('query.changeDatabase', undefined, 'keybinding')
+    expect(view()).toMatchObject({ visible: true, loading: false })
+    expect(view().rows.map(row => row.item.label)).toEqual([noDefaultDataset, 'analytics'])
+    expect(api.databases).toHaveBeenCalledTimes(1)
+    quickInput.hide('cancel')
+
+    // A disconnecting SQL handle still holds its rollback cache in databaseList, but Ctrl+U and ensure() must not serve it.
+    const targetId = '00000000-0000-4000-8000-000000000022', connId = '00000000-0000-4000-8000-000000000072'
+    const attempt = connections.beginConnect(connectionOptions, 1, targetId)!
+    connections.accept(connectionInfo(connId), connectionOptions, targetId, { principal: { provider: 'sqlserver', authentication: 'sql', id: 'reader' } }, attempt)
+    await settle()
+    documents.update(tab.id, { connectionId: connId, database: 'master' })
+    connections.connectionTargets.beginDisconnect(targetId, crypto.randomUUID())
+    expect(await commands.execute('query.changeDatabase', undefined, 'keybinding')).toBe(false)
+    expect(view().visible).toBe(false)
+  })
 })

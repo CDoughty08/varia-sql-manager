@@ -569,11 +569,15 @@ describe('Shortcuts page', () => {
     expect(chipCount('Unbound')).toBe(baseUnboundCommands + 1)
 
     const gestureTitles = () => [...host.querySelectorAll<HTMLElement>('tr.shortcuts-gesture .shortcuts-command-title')].map(el => el.textContent)
+    const countText = () => q('.shortcuts-count')?.textContent
+    expect(countText()).toContain('gestures')
     await search('@modified')
     expect(gestureTitles()).toEqual(expect.arrayContaining(['Insert Server Name', 'Peek on Hover']))
     expect(gestureTitles()).toHaveLength(2)
+    expect(countText()).toBe('2 gestures')
     await search('@conflicts')
     expect(gestureTitles()).toEqual(['Insert Server Name'])
+    expect(countText()).toBe('1 gesture')
     await search('@unbound')
     expect(gestureTitles()).toEqual(['Peek on Hover'])
     await search('@source:user')
@@ -583,12 +587,26 @@ describe('Shortcuts page', () => {
     await search('@command:explorer.peek')
     expect(gestureTitles()).toEqual(['Peek on Hover'])
 
-    // Switching to Keyboard view excludes gestures from chip counts and table rows.
+    // @kind:keyboard hides gestures, @kind:mouse @modified shows only modified gestures, and Record Keys with chords hides gestures.
+    await search('@kind:keyboard')
+    expect(gestureTitles()).toEqual([])
+    expect(countText()).not.toContain('gesture')
+    await search('@kind:mouse @modified')
+    expect(gestureTitles()).toEqual(expect.arrayContaining(['Insert Server Name', 'Peek on Hover']))
+    expect(host.querySelectorAll('tr[data-row]:not(.shortcuts-gesture)')).toHaveLength(0)
+    await search('')
+    await click(button('Record Keys'))
+    await press(q('#shortcuts-record')!, { key: 's', code: 'KeyS', ctrlKey: true })
+    expect(gestureTitles()).toEqual([])
+    await click(button('Record Keys'))
+
+    // Switching to Keyboard view excludes gestures from chip counts, status text, and table rows.
     await search('')
     await click([...host.querySelectorAll('[role="radio"]')].find(item => item.textContent === 'Keyboard'))
     expect(chipCount('Modified')).toBe(0)
     expect(chipCount('Conflicts')).toBe(0)
     expect(chipCount('Unbound')).toBe(baseUnboundCommands)
+    expect(countText()).not.toContain('gesture')
     expect(host.querySelectorAll('tr.shortcuts-gesture')).toHaveLength(0)
   })
   it('memoizes commandRows across search keystrokes, hides Record Keys in Mouse view, and blocks scrim pointerdown', async () => {

@@ -992,7 +992,8 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
             const nextTop = Math.max(0, Math.round(newTop - scrollAnchor.current.offset))
             if (Math.abs(nextTop - hits.scrollTop) >= 1) {
               hits.scrollTop = nextTop
-              setScrollTop(prev => prev === nextTop ? prev : nextTop)
+              const appliedTop = Math.round(hits.scrollTop)
+              setScrollTop(prev => prev === appliedTop ? prev : appliedTop)
             }
           }
         }
@@ -1363,7 +1364,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
           <Icon name="search" />
           <input ref={inputRef} type="text" data-object-search-focus aria-label={pane ? 'Search in Object Explorer' : 'Search objects'} placeholder={state.regex ? 'Regular expression' : pane ? 'Search objects' : 'Object name or text in definitions'}
             maxLength={objectSearchLimits.text} spellCheck={false} autoComplete="off" value={state.text} onChange={event => set({ text: event.target.value })} onKeyDown={onInputKey} />
-          {state.text && <button type="button" className="icon-button" tabIndex={-1} aria-label="Clear search" title="Clear search (Escape)" onClick={() => { set({ text: '' }); root.current?.querySelector<HTMLElement>('[data-object-search-focus]')?.focus() }}><Icon name="close" /></button>}
+          {state.text && <button type="button" className={pane ? 'icon-button' : 'icon-button object-search-toggle'} tabIndex={-1} aria-label="Clear search" title="Clear search (Escape)" onClick={() => { set({ text: '' }); root.current?.querySelector<HTMLElement>('[data-object-search-focus]')?.focus() }}><Icon name="close" /></button>}
           {pane ? <SearchPopover label={`Search options${optionsActive ? ': active' : ''}`} title="Search options" icon="settings-gear" compact active={optionsActive}>
             {(['caseSensitive', 'wholeWord', 'regex'] as const).map((key, index) => <label key={key} className="object-search-check">
               <input type="checkbox" checked={state[key]} onChange={() => set({ [key]: !state[key] })} /><span>{['Match Case', 'Match Whole Word', 'Use Regular Expression'][index]}</span>

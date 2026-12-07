@@ -164,4 +164,33 @@ describe('DatabaseListService', () => {
     f.answer(2, { ok: true, value: list('Sales') })
     await expect(retry).resolves.toEqual(list('Sales'))
   })
+  it('ensure rejects disconnecting handles, mid-flight disconnects, and follows queued refresh reruns', async () => {
+    const f = fixture(), targetId = '00000000-0000-4000-8000-000000000011', connId = '00000000-0000-4000-8000-000000000061'
+    const attempt = f.connections.beginConnect(connectionOptions, 1, targetId)!
+    f.connections.accept(connectionInfo(connId), connectionOptions, targetId, { principal: { provider: 'sqlserver', authentication: 'sql', id: 'reader' } }, attempt)
+    f.answer(0, { ok: true, value: list('master', 'AppData') })
+    await settle()
+    // Disconnecting handle retains rollback cache in get(), but ensure() must refuse non-live handles.
+    const disconnect = f.connections.connectionTargets.beginDisconnect(targetId, crypto.randomUUID())!
+    expect(f.service.get(connId).map(db => db.name)).toEqual(['master', 'AppData'])
+    await expect(f.service.ensure(connId)).rejects.toThrow('The connection is no longer available.')
+    f.connections.connectionTargets.failDisconnect(disconnect)
+
+    // Mid-flight disconnect rejects ensure() even if the backend call later resolves with data.
+    f.connections.add(connectionInfo('server-mid'), connectionOptions)
+    const midFlight = f.service.ensure('server-mid')
+    f.connections.remove('server-mid')
+    f.answer(1, { ok: true, value: list('StaleDb') })
+    await expect(midFlight).rejects.toThrow('The connection is no longer available.')
+
+    // Queued rerun recovery: attempt #1 fails transiently while explorer.refreshed queued a rerun; attempt #2 succeeds.
+    f.connections.add(connectionInfo('server-rerun'), connectionOptions)
+    const rerunWaiter = f.service.ensure('server-rerun')
+    f.events.emit({ type: 'explorer.refreshed', connectionId: 'server-rerun', scope: 'databases', nodeId: 1 })
+    f.answer(2, { ok: false, error: 'Transient error' })
+    await settle()
+    expect(f.api.databases).toHaveBeenCalledTimes(4)
+    f.answer(3, { ok: true, value: list('master', 'FreshDb') })
+    await expect(rerunWaiter).resolves.toEqual(list('master', 'FreshDb'))
+  })
 })

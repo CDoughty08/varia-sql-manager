@@ -165,7 +165,7 @@ export default function ExplorerTree({ activeConnectionId, activeQueryId }: { re
         measure()
       }
       cancelFrame = requestFrame(flush)
-      fallbackTimer = setTimeout(flush, 50)
+      if (pending) fallbackTimer = setTimeout(flush, 50)
     }
     measure()
     tree.addEventListener('scroll', schedule, { passive: true })

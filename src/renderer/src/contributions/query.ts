@@ -180,7 +180,7 @@ export function queryContribution(
       const tab = documents.active, connectionId = tab?.connectionId
       if (!tab || !connectionId) return
       const tabId = tab.id, datasets = connections.get(connectionId)?.providerId === 'bigquery'
-      const cached = databaseList?.getSnapshot().get(connectionId)
+      const cached = connections.isLive(connectionId) ? databaseList?.getSnapshot().get(connectionId) : undefined
       const loadDatabases = async (signal: AbortSignal): Promise<QuickPickItem[]> => {
         if (signal.aborted) return []
         if (databaseList) {

@@ -508,9 +508,10 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     })
     cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
 
-    // 1. Inline Clear button renders in full tab mode when text is non-empty, clears text, and refocuses input.
+    // 1. Inline Clear button renders in full tab mode when text is non-empty, matches toggle sizing, clears text, and refocuses input.
     const clearBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Clear search"]')
     expect(clearBtn).not.toBeNull()
+    expect(clearBtn?.classList.contains('object-search-toggle')).toBe(true)
 
     // 2. Scroll down past the initial measured window (rows ~0..23 measured at 70 px; rows 24..119 unmeasured at 46 px).
     const listEl = host.querySelector<HTMLElement>('[data-search-hits]')!
