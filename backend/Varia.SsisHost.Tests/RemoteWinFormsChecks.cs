@@ -113,10 +113,10 @@ internal static class RemoteWinFormsChecks
         var lockTracker = new WinFormsModalTracker();
         lockTracker.TryBeginSession("sess-lock-mid");
         lockTracker.UpdateHandle("sess-lock-mid", new IntPtr(0x5678));
-        var lockEvents = new List<Dictionary<string, object?>>();
+        var lockEvents = new System.Collections.Concurrent.ConcurrentQueue<Dictionary<string, object?>>();
         using var lockCtx = new RequestContext(11, WinFormsOpenHandler.MethodName, 0, null, (_, val, _, _) =>
         {
-            if (val is Dictionary<string, object?> d) lockEvents.Add(d);
+            if (val is Dictionary<string, object?> d) lockEvents.Enqueue(d);
         });
         using (var lockSession = new RemoteWinFormsStreamSession(
             "sess-lock-mid",
@@ -289,8 +289,8 @@ internal static class RemoteWinFormsChecks
         tracker.UpdateHandle("sess-live", new IntPtr(0x1234));
 
         var fakeInjector = new FakeInputInjector();
-        var events = new List<(object Value, bool Sensitive)>();
-        using var openCtx = new RequestContext(1, "ssisHost.winforms.open", 0, null, (_, val, _, sens) => events.Add((val, sens)));
+        var events = new System.Collections.Concurrent.ConcurrentQueue<(object Value, bool Sensitive)>();
+        using var openCtx = new RequestContext(1, "ssisHost.winforms.open", 0, null, (_, val, _, sens) => events.Enqueue((val, sens)));
         using var session = new RemoteWinFormsStreamSession(
             "sess-live",
             tracker,
