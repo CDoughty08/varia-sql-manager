@@ -26,6 +26,7 @@ import { advancedCount, advancedSummary, applyParsedConnectionString, busyReques
 export type { ConnectIncomingRequest }
 import { EnvironmentField } from './EnvironmentDialog'
 import EnvironmentTag from './EnvironmentTag'
+import { environmentTag } from '../../shared/environments'
 import { entryKey, parseEnvironment, savedEntry } from './services/environments'
 import { trapFocus } from './trap-focus'
 import { useServiceSnapshot, useWorkbench } from './core/WorkbenchContext'
@@ -57,6 +58,10 @@ const settingsKey = (from: ConnectionOptions) => entryKey({ ...from, displayName
 const shape = (from: ConnectionOptions, autoReconnect: ConnectionDetails['autoReconnect']) => JSON.stringify([settingsKey(from) ?? null, labels(from, autoReconnect)])
 function unwrap<T>(result: ApiResult<T>): T { if (!result.ok) throw new Error(result.error); return result.value }
 function message(error: unknown) { return error instanceof Error ? error.message : 'The operation failed.' }
+/** What the connection filter matches for a SQL Server entry (including environment label/badge and engine). */
+export function sqlRowText(profile: Pick<ConnectionProfile, 'options'>): string {
+  return [profile.options.displayName, profile.options.server, profile.options.database, profile.options.username, profile.options.environment, environmentTag(profile.options.environment)?.text, 'SQL Server'].filter(Boolean).join(' ')
+}
 // Profiles store the preset's value, which the theme maps to its own color for that preset.
 const palette: readonly (readonly [string, string])[] = [['Default', ''], ...connectionPresets.map(preset => [preset.label, preset.stored] as const)]
 /** A History row of either engine. */
@@ -1463,7 +1468,10 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
   const matches = (text: string) => !filterQuery || text.toLowerCase().includes(filterQuery)
   const matchingProjects = bigQueryLists.projects.filter(project => matches(`${project.id} ${project.friendlyName ?? ''}`))
   const matchingServers = servers.filter(server => matches(server.server))
-  const filtered = library.profiles.filter(profile => matches([profile.options.displayName, profile.options.server, profile.options.database, profile.options.username].join(' ')))
+  const hasFavorites = library.profiles.some(profile => profile.favorite) || bigQueryLibrary.profiles.some(profile => profile.favorite)
+  const hasRecent = library.profiles.some(profile => profile.lastConnected && !profile.favorite) || bigQueryLibrary.profiles.some(profile => profile.lastConnected && !profile.favorite)
+  const hasRegistered = library.profiles.some(profile => profile.registered)
+  const filtered = library.profiles.filter(profile => matches(sqlRowText(profile)))
   // Both engines' entries, each list by recency where it has one.
   const rows: HistoryRow[] = [...filtered.map(sql => ({ sql })), ...bigQueryLibrary.profiles.filter(profile => matches(bigQueryRowText(profile))).map(profile => ({ bigQuery: profile }))]
   const entryOf = (row: HistoryRow) => 'sql' in row ? row.sql : row.bigQuery
@@ -1661,9 +1669,9 @@ export default function ConnectDialog({ initial, initialFailure, initialTargetId
               {!bigQueryLists.projectsBusy && bigQueryLists.projects.length > 0 && matchingProjects.length === 0 && <p className="connection-empty">No matching projects.</p>}
               {bigQueryLists.projectsNote && <p className="field-note">{bigQueryLists.projectsNote}</p>}
               {bigQueryLists.account.state === 'ok' && bigQueryLists.projects.length > 0 && <p className="field-note">Projects visible to {bigQueryLists.account.account.account}.</p>}
-            </> : tab === 'history' ? <><details open><summary>Favorites ({favorite.length})</summary>{profileRows(favorite, 'No favorite connections')}</details>{savedOnly.length > 0 && <details open><summary>Saved ({savedOnly.length})</summary>{profileRows(savedOnly, '')}</details>}<details open><summary>Recent Connections ({recent.length})</summary>{profileRows(recent, 'No recent connections')}</details></> : <>
+            </> : tab === 'history' ? <><details open><summary>Favorites ({favorite.length})</summary>{profileRows(favorite, filterQuery && hasFavorites ? 'No matching favorite connections' : 'No favorite connections')}</details>{savedOnly.length > 0 && <details open><summary>Saved ({savedOnly.length})</summary>{profileRows(savedOnly, '')}</details>}<details open><summary>Recent Connections ({recent.length})</summary>{profileRows(recent, filterQuery && hasRecent ? 'No matching recent connections' : 'No recent connections')}</details></> : <>
               <div className="browse-toolbar"><label htmlFor="browse-scope">Server source</label><select className="ui-field" id="browse-scope" value={scope} disabled={locked} onChange={event => { browseRequest.current++; setBrowseBusy(false); setBrowseNote(''); setScope(event.target.value as typeof scope) }}><option value="local">Local</option><option value="network">Network</option><option value="registered">Registered Servers</option></select>{scope !== 'registered' && <button className="ui-button" data-control-variant="secondary" type="button" disabled={browseBusy || locked} onClick={() => void browse(scope)}>Refresh</button>}</div>
-              {scope === 'registered' ? <>{profileRows(filtered.filter(profile => profile.registered).map(sql => ({ sql })), 'No registered servers. Use Register server to add one.')}<p className="field-note">Registered servers are saved in Varia on this computer.</p></> : <>
+              {scope === 'registered' ? <>{profileRows(filtered.filter(profile => profile.registered).map(sql => ({ sql })), filterQuery && hasRegistered ? 'No matching registered servers.' : 'No registered servers. Use Register server to add one.')}<p className="field-note">Registered servers are saved in Varia on this computer.</p></> : <>
                 {browseBusy && <p className="connection-empty">Discovering {scope} servers…</p>}
                 {matchingServers.map(server => <button type="button" className="discovered-server" disabled={locked} key={server.server} onClick={() => changeServer(server.server, { database: '', password: '', displayName: '' })}><Icon name="server" /><span>{server.server}</span><small>{server.version}</small></button>)}
                 {!browseBusy && !servers.length && <p className="connection-empty">No servers found. You can type a server name.</p>}

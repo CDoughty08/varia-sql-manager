@@ -88,11 +88,17 @@ export function filterShortcutRows(rows: readonly CommandRow[], text: string, re
 }
 /** How many commands the groups show (a command with two shortcuts counts once). */
 export const commandCount = (groups: readonly ShortcutGroup[]): number => groups.reduce((sum, group) => sum + group.rows.filter(row => row.first).length, 0)
-/** The chips' counts over every command: shortcuts the user changed, commands with an entry that does not apply, commands with no shortcut. */
-export function chipCounts(rows: readonly CommandRow[]): Readonly<Record<ChipToken, number>> {
+/** The minimal gesture fields `chipCounts` reads so All-view filter chips reflect gesture changes too. */
+export interface GestureChipRow {
+  readonly changed: boolean
+  readonly problems: readonly unknown[]
+  readonly current: unknown
+}
+/** The chips' counts over every command (and, in All view, mouse gestures): changed shortcuts/gestures, entries with problems, unbound entries. */
+export function chipCounts(rows: readonly CommandRow[], gestures: readonly GestureChipRow[] = []): Readonly<Record<ChipToken, number>> {
   return {
-    modified: rows.reduce((sum, row) => sum + row.bindings.filter(modified).length, 0),
-    conflicts: rows.filter(row => row.problem).length,
-    unbound: rows.filter(row => !row.bindings.some(binding => binding.source !== 'removed')).length
+    modified: rows.reduce((sum, row) => sum + row.bindings.filter(modified).length, 0) + gestures.filter(gesture => gesture.changed).length,
+    conflicts: rows.filter(row => row.problem).length + gestures.filter(gesture => gesture.problems.length > 0).length,
+    unbound: rows.filter(row => !row.bindings.some(binding => binding.source !== 'removed')).length + gestures.filter(gesture => gesture.current === null).length
   }
 }

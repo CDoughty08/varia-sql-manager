@@ -342,7 +342,36 @@ export function shownHits(document: SearchDocumentState): readonly number[] {
 /** The server of the hit at `index` in the search's result: the search's own server, or with All servers its group's. */
 export function hitServer(document: SearchDocumentState, index: number): string | undefined {
   if (!document.allServers) return document.connectionId
-  return serverGroups(document).find(group => index >= group.start && index < group.start + group.hits.length)?.connectionId
+  if (!(index >= 0)) return undefined
+  let start = 0
+  for (const answer of document.servers ?? []) {
+    const length = answer.result?.hits.length ?? 0
+    if (index < start + length) return answer.connectionId
+    start += length
+  }
+  return undefined
+}
+/** Finds the merged index and owning server of a `serverHitKey` in a single pass without per-hit `serverGroups` allocations. */
+function findServerHit(document: SearchDocumentState, key: string): { readonly index: number; readonly server: string | undefined } | undefined {
+  const hits = document.result?.hits
+  if (!hits?.length) return undefined
+  if (!document.allServers) {
+    const index = hits.findIndex(hit => serverHitKey(document.connectionId, hit) === key)
+    return index >= 0 ? { index, server: document.connectionId } : undefined
+  }
+  const groups = serverGroups(document)
+  if (!groups.length) {
+    const index = hits.findIndex(hit => serverHitKey('', hit) === key)
+    return index >= 0 ? { index, server: undefined } : undefined
+  }
+  for (const group of groups) {
+    const prefix = `${group.connectionId}\u0000`
+    if (!key.startsWith(prefix)) continue
+    for (let offset = 0; offset < group.hits.length; offset++) {
+      if (serverHitKey(group.connectionId, group.hits[offset]!) === key) return { index: group.start + offset, server: group.connectionId }
+    }
+  }
+  return undefined
 }
 /** Selects the broadest D15 on-disk note across multiple server results. */
 export function mergeOnDiskKind(kinds: readonly (ObjectSearchOnDiskKind | undefined)[]): ObjectSearchOnDiskKind | undefined {
@@ -393,12 +422,19 @@ export function applyColdBatch(
     }
   }
 
-  for (const patch of batch.patches) {
-    const index = hits.findIndex(hit => hit.patchKey !== undefined
-      && hit.patchKey.unit === patch.key.unit
-      && hit.patchKey.stamp === patch.key.stamp
-      && hit.patchKey.entry === patch.key.entry)
-    if (index >= 0) hits[index] = { ...hits[index]!, definition: patch.definition }
+  if (batch.patches.length > 0) {
+    // Prefix with integer stamp and entry so unit names containing any character can never collide.
+    const byPatchKey = new Map<string, number>()
+    for (let i = 0; i < hits.length; i++) {
+      const pk = hits[i]!.patchKey
+      if (pk === undefined) continue
+      const k = `${pk.stamp}:${pk.entry}:${pk.unit}`
+      if (!byPatchKey.has(k)) byPatchKey.set(k, i)
+    }
+    for (const patch of batch.patches) {
+      const index = byPatchKey.get(`${patch.key.stamp}:${patch.key.entry}:${patch.key.unit}`)
+      if (index !== undefined) hits[index] = { ...hits[index]!, definition: patch.definition }
+    }
   }
 
   return {
@@ -444,10 +480,9 @@ function selectedKey(document: SearchDocumentState): string | undefined {
  * user walks the hits; undefined after any other query, or when the hit is gone.
  */
 function keptHit(document: SearchDocumentState, asked: SearchQueryState, next: SearchDocumentState): number | undefined {
-  const key = selectedKey(document), hits = next.result?.hits ?? []
+  const key = selectedKey(document)
   if (key === undefined || JSON.stringify(document.asked) !== JSON.stringify(asked)) return undefined
-  const at = hits.findIndex((hit, index) => serverHitKey(hitServer(next, index) ?? '', hit) === key)
-  return at < 0 ? undefined : at
+  return findServerHit(next, key)?.index
 }
 /** An All servers search on its way: one request per server still to answer, and the answers that have landed. */
 interface Fanout {
@@ -1075,9 +1110,9 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
   jumpToHitKey(id: string, key: string): void {
     const document = this.getSnapshot().documents[id]
     if (!document?.result) return
-    const at = document.result.hits.findIndex((hit, index) => serverHitKey(hitServer(document, index) ?? '', hit) === key)
-    if (at < 0) return
-    const server = hitServer(document, at)
+    const found = findServerHit(document, key)
+    if (!found) return
+    const { index: at, server } = found
     const collapsed = document.allServers && server && document.collapsed?.includes(server)
       ? document.collapsed.filter(other => other !== server)
       : document.collapsed
@@ -1192,9 +1227,20 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
    */
   pickHit(id: string, hit: ObjectSearchHit, connectionId?: string): void {
     const document = this.getSnapshot().documents[id]
-    if (!document) return
-    const key = hitKey(hit), spanning = document.allServers && connectionId !== undefined
-    const at = document.result?.hits.findIndex((other, index) => hitKey(other) === key && (!spanning || hitServer(document, index) === connectionId)) ?? -1
+    if (!document?.result) return
+    const key = hitKey(hit)
+    let at = -1
+    if (document.allServers && connectionId !== undefined) {
+      for (const group of serverGroups(document)) {
+        if (group.connectionId !== connectionId) continue
+        for (let offset = 0; offset < group.hits.length; offset++) {
+          if (hitKey(group.hits[offset]!) === key) { at = group.start + offset; break }
+        }
+        if (at >= 0) break
+      }
+    } else {
+      at = document.result.hits.findIndex(other => hitKey(other) === key)
+    }
     this.pick(id, at)
   }
 
@@ -1504,7 +1550,7 @@ export class ObjectSearchService extends SnapshotStore<ObjectSearchSnapshot> imp
       const coldScanning = servers.some(answer => answer.coldScanning)
       const next: SearchDocumentState = { ...doc, servers, coldScanning, ...merged ? { result: merged } : {}, ...exactLink ? { exactOnDisk: exactLink } : {} }
       const current = prevKey !== undefined && next.result
-        ? (() => { const idx = next.result.hits.findIndex((hit, i) => serverHitKey(hitServer(next, i) ?? '', hit) === prevKey); return idx >= 0 ? idx : undefined })()
+        ? findServerHit(next, prevKey)?.index
         : next.current
       this.putDocument({ ...next, current })
       return

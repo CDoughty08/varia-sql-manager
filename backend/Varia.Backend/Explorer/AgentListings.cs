@@ -63,10 +63,18 @@ internal static class AgentListings
         // sysjobs_view filters by role itself (owner, SQLAgentReaderRole or sysadmin) and every Agent role may read it; an owner
         // is named only where the login may see that server principal. syscategories (SELECT for SQLAgentUserRole) names the
         // category the Category filter (Filter by category) compares.
-        List("agentJobs", "dbo.sysjobs_view AS j LEFT JOIN dbo.syscategories AS cat ON cat.category_id = j.category_id", "j.name", "j.enabled, j.date_created, own.name, j.description, j.job_id, cat.name",
-            row => Named(row, "agentJob", Disabledness(row.B(0)), ExplorerLabels.Join([row.S(2) is { } owner ? "Owner " + owner : null, row.S(5) is { } category ? "Category " + category : null,
-                row.S(3) is { Length: > 0 } text ? text : null]), row.D(1)) with { JobId = row.S(4), JobCategory = row.S(5) },
-            filter: new(Name: "j.name", Owner: "own.name", Created: "j.date_created", Category: "cat.name"), ownerJoin: "LEFT JOIN sys.server_principals AS own ON own.sid = j.owner_sid"),
+        // Keyset includes CONVERT(nvarchar(36), j.job_id) as a deterministic tie-breaker because SQL Agent allows duplicate job names.
+        new ExplorerQuery
+        {
+            Id = "agentJobs", Scope = QueryScope.Database, Database = Msdb, Keyset = Keyset.SchemaName,
+            From = _ => "dbo.sysjobs_view AS j LEFT JOIN dbo.syscategories AS cat ON cat.category_id = j.category_id",
+            Keys = ["j.name", "CONVERT(nvarchar(36), j.job_id)"],
+            Select = _ => "j.enabled, j.date_created, own.name, j.description, j.job_id, cat.name",
+            Filter = new(Name: "j.name", Owner: "own.name", Created: "j.date_created", Category: "cat.name"),
+            OwnerJoin = "LEFT JOIN sys.server_principals AS own ON own.sid = j.owner_sid", RowsNeedOwner = true,
+            Map = row => Named(row, "agentJob", Disabledness(row.B(0)), ExplorerLabels.Join([row.S(2) is { } owner ? "Owner " + owner : null, row.S(5) is { } category ? "Category " + category : null,
+                row.S(3) is { Length: > 0 } text ? text : null]), row.D(1)) with { JobId = row.S(4), JobCategory = row.S(5) }
+        },
         List("agentAlerts", "dbo.sysalerts AS a", "a.name", "a.enabled", row => Named(row, "agentAlert", Disabledness(row.B(0)))),
         List("agentOperators", "dbo.sysoperators AS o", "o.name", "o.enabled", row => Named(row, "agentOperator", Disabledness(row.B(0)))),
         // Every subsystem but TSQL (subsystem_id 1), to which no proxy can be assigned; labelled with SSMS's step-type names.

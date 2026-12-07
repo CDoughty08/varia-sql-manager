@@ -134,4 +134,63 @@ describe('DatabaseListService', () => {
     expect(listener).not.toHaveBeenCalled()
     expect(f.api.databases).toHaveBeenCalledTimes(1)
   })
+  it('ensure returns cached lists immediately, coalesces in-flight loads, and honours AbortSignal', async () => {
+    const f = fixture()
+    f.connections.add(connectionInfo('server-a'), connectionOptions)
+    // Coalesces onto the initial in-flight load started by connections.add without firing a duplicate IPC call.
+    const waiter = f.service.ensure('server-a')
+    expect(f.api.databases).toHaveBeenCalledTimes(1)
+    f.answer(0, { ok: true, value: list('master', 'AppData') })
+    await expect(waiter).resolves.toEqual(list('master', 'AppData'))
+    // Cached hit returns immediately with zero extra backend calls.
+    await expect(f.service.ensure('server-a')).resolves.toEqual(list('master', 'AppData'))
+    expect(f.api.databases).toHaveBeenCalledTimes(1)
+    // AbortSignal rejects immediately when already aborted or when aborted mid-flight.
+    f.connections.add(connectionInfo('server-b'), connectionOptions)
+    const preAborted = new AbortController()
+    preAborted.abort()
+    await expect(f.service.ensure('server-b', preAborted.signal)).rejects.toMatchObject({ name: 'AbortError' })
+    const controller = new AbortController()
+    const inFlight = f.service.ensure('server-b', controller.signal)
+    controller.abort()
+    await expect(inFlight).rejects.toMatchObject({ name: 'AbortError' })
+    expect(f.api.databases).toHaveBeenCalledTimes(2)
+    // Settling the aborted backend call later (even with failure) causes no unhandled rejection.
+    f.answer(1, { ok: false, error: 'Late failure' })
+    await settle()
+    // Next ensure retries cleanly when cache is still empty.
+    const retry = f.service.ensure('server-b')
+    expect(f.api.databases).toHaveBeenCalledTimes(3)
+    f.answer(2, { ok: true, value: list('Sales') })
+    await expect(retry).resolves.toEqual(list('Sales'))
+  })
+  it('ensure rejects disconnecting handles, mid-flight disconnects, and follows queued refresh reruns', async () => {
+    const f = fixture(), targetId = '00000000-0000-4000-8000-000000000011', connId = '00000000-0000-4000-8000-000000000061'
+    const attempt = f.connections.beginConnect(connectionOptions, 1, targetId)!
+    f.connections.accept(connectionInfo(connId), connectionOptions, targetId, { principal: { provider: 'sqlserver', authentication: 'sql', id: 'reader' } }, attempt)
+    f.answer(0, { ok: true, value: list('master', 'AppData') })
+    await settle()
+    // Disconnecting handle retains rollback cache in get(), but ensure() must refuse non-live handles.
+    const disconnect = f.connections.connectionTargets.beginDisconnect(targetId, crypto.randomUUID())!
+    expect(f.service.get(connId).map(db => db.name)).toEqual(['master', 'AppData'])
+    await expect(f.service.ensure(connId)).rejects.toThrow('The connection is no longer available.')
+    f.connections.connectionTargets.failDisconnect(disconnect)
+
+    // Mid-flight disconnect rejects ensure() even if the backend call later resolves with data.
+    f.connections.add(connectionInfo('server-mid'), connectionOptions)
+    const midFlight = f.service.ensure('server-mid')
+    f.connections.remove('server-mid')
+    f.answer(1, { ok: true, value: list('StaleDb') })
+    await expect(midFlight).rejects.toThrow('The connection is no longer available.')
+
+    // Queued rerun recovery: attempt #1 fails transiently while explorer.refreshed queued a rerun; attempt #2 succeeds.
+    f.connections.add(connectionInfo('server-rerun'), connectionOptions)
+    const rerunWaiter = f.service.ensure('server-rerun')
+    f.events.emit({ type: 'explorer.refreshed', connectionId: 'server-rerun', scope: 'databases', nodeId: 1 })
+    f.answer(2, { ok: false, error: 'Transient error' })
+    await settle()
+    expect(f.api.databases).toHaveBeenCalledTimes(4)
+    f.answer(3, { ok: true, value: list('master', 'FreshDb') })
+    await expect(rerunWaiter).resolves.toEqual(list('master', 'FreshDb'))
+  })
 })

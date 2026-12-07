@@ -3,6 +3,7 @@ import { bigQueryConnectionOptionsSchema, bigQueryLimits, bigQueryProjectSchema,
 import { usesKeyFile, type BigQueryAuthenticationMode } from '../../shared/auth'
 import type { ProviderId } from '../../shared/providers'
 import { bigQueryAuthenticationLabels, type BigQueryConnectionProfile } from '../../shared/bigquery-connections'
+import { environmentTag } from '../../shared/environments'
 
 /**
  * The Connect dialog's Server type (docs/bigquery.md, Connect dialog). Switching keeps each type's fields, so switching
@@ -163,7 +164,7 @@ export function bigQueryRowDetail(profile: Pick<BigQueryConnectionProfile, 'opti
 
 /** What a history filter matches for a BigQuery entry. */
 export function bigQueryRowText(profile: Pick<BigQueryConnectionProfile, 'options' | 'keyFileName'>): string {
-  return [profile.options.displayName, profile.options.project, profile.options.dataset, 'BigQuery', profile.keyFileName].filter(Boolean).join(' ')
+  return [profile.options.displayName, profile.options.project, profile.options.dataset, profile.options.environment, environmentTag(profile.options.environment)?.text, 'BigQuery', profile.keyFileName].filter(Boolean).join(' ')
 }
 
 /** The project or server the options name, for captions and prompts. */

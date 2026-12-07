@@ -380,7 +380,13 @@ export default function ResultsStack({ tabId, tab, revealFocused = false, incomp
   }, [tab.groups, tab.comparisons, tab.sorts, tab.sets])
   const stackRef = useRef<HTMLDivElement>(null)
   const [paneHeight, setPaneHeight] = useState(0)
-  const [scrollTop, setScrollTop] = useState(view.stackScrollTop)
+  const lastViewRef = useRef(view)
+  const scrollTopRef = useRef(view.stackScrollTop)
+  if (lastViewRef.current !== view) {
+    lastViewRef.current = view
+    scrollTopRef.current = view.stackScrollTop
+  }
+  const [, setScrollRange] = useState<readonly [number, number]>(() => [0, -1])
   const [entryWeights, setWeightsState] = useState(view.weights)
   const [focusedEntry, setFocused] = useState(view.focused)
   const [collapsedEntries, setCollapsedState] = useState(view.collapsed)
@@ -406,7 +412,30 @@ export default function ResultsStack({ tabId, tab, revealFocused = false, incomp
   const layout = useMemo(() => stackLayout(paneHeight, count, weights, minHeight, { content, collapsed, ...extraMin ? { extraMin } : {}, ...multi ? { keepFloor: true } : {} }), [paneHeight, count, weights, minHeight, content, collapsed, extraMin, multi])
   const floors = useMemo(() => setFloors(count, minHeight, { content, collapsed, ...extraMin ? { extraMin } : {} }), [count, minHeight, content, collapsed, extraMin])
   const bare = !multi && count === 1 && !collapsed.has(0) && paneHeight > 0 && paneHeight < minHeight
-  const [first, last] = paneHeight > 0 ? mountedRange(layout, scrollTop, paneHeight) : [0, -1]
+  const effectiveScrollTop = paneHeight > 0 ? Math.min(scrollTopRef.current, Math.max(0, layout.total - paneHeight)) : scrollTopRef.current
+  const currentRange: readonly [number, number] = paneHeight > 0 ? mountedRange(layout, effectiveScrollTop, paneHeight) : [0, -1]
+  const [first, last] = currentRange
+  const layoutRef = useRef(layout)
+  layoutRef.current = layout
+  const paneHeightRef = useRef(paneHeight)
+  paneHeightRef.current = paneHeight
+  const renderedRangeRef = useRef<readonly [number, number]>(currentRange)
+  renderedRangeRef.current = currentRange
+  const syncScrollRange = useCallback((nextTop: number) => {
+    const h = paneHeightRef.current
+    if (h <= 0) {
+      scrollTopRef.current = Math.max(0, nextTop)
+      return
+    }
+    const clampedTop = Math.min(Math.max(0, nextTop), Math.max(0, layoutRef.current.total - h))
+    scrollTopRef.current = clampedTop
+    const [nextFirst, nextLast] = mountedRange(layoutRef.current, clampedTop, h)
+    const [curFirst, curLast] = renderedRangeRef.current
+    if (nextFirst !== curFirst || nextLast !== curLast) {
+      renderedRangeRef.current = [nextFirst, nextLast]
+      setScrollRange([nextFirst, nextLast])
+    }
+  }, [])
   const drag = useRef<{ index: number; pointerId: number; startY: number; heights: readonly number[]; floors: readonly number[]; frame?: () => void; y: number } | undefined>(undefined)
   const setWeights = (next: number[] | undefined) => {
     const byEntry = next && new Map(sets.map((entry, place): [EntryKey, number] => [entry.key, next[place]]))
@@ -435,7 +464,8 @@ export default function ResultsStack({ tabId, tab, revealFocused = false, incomp
   useLayoutEffect(() => {
     const element = stackRef.current
     if (element && paneHeight > 0 && Math.abs(element.scrollTop - view.stackScrollTop) >= 1) element.scrollTop = view.stackScrollTop
-  }, [paneHeight, view])
+    syncScrollRange(view.stackScrollTop)
+  }, [paneHeight, view, syncScrollRange])
   // At most 2 grids mount a frame, so scrolling a stack of 1,000 never builds 12 grids at once. The first ones mount
   // before the pane paints, so the first rows are not a frame later.
   useLayoutEffect(() => {
@@ -504,7 +534,7 @@ export default function ResultsStack({ tabId, tab, revealFocused = false, incomp
     target?.focus({ preventScroll: true })
   })
 
-  const focus = (key: EntryKey) => { results.focusEntry(tabId, key); setFocused(key) }
+  const focus = useCallback((key: EntryKey) => { results.focusEntry(tabId, key); setFocused(key) }, [results, tabId])
   const captionless = !!tab.bare && count === 1 && !collapsed.has(0) && !tab.sorts.get(sets[0].key)?.filters.length
   const hadCaption = useRef(!captionless), captionFocus = useRef(false)
   const trackFocus = (event: FocusEvent<HTMLDivElement>) => { captionFocus.current = !!(event.target as Element).closest?.('.rs-caption') }
@@ -599,7 +629,8 @@ export default function ResultsStack({ tabId, tab, revealFocused = false, incomp
     if (top === undefined) return
     element.scrollTop = top
     view.stackScrollTop = element.scrollTop
-  }, [revealSeq, revealEntry, revealTick, layout, collapsed, paneHeight, sets])
+    syncScrollRange(element.scrollTop)
+  }, [revealSeq, revealEntry, revealTick, layout, collapsed, paneHeight, sets, syncScrollRange])
   const splitterDown = (index: number, event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
     event.preventDefault()
@@ -683,7 +714,7 @@ export default function ResultsStack({ tabId, tab, revealFocused = false, incomp
     setSelectedStmt(next)
     if (stackRef.current) stackRef.current.scrollTop = 0
     view.stackScrollTop = 0
-    setScrollTop(0)
+    syncScrollRange(0)
     const nextSets = orderedMultiSets(tab, next)
     if (nextSets.length > 0 && !nextSets.some(entry => entry.key === tab.focused)) {
       results.focusEntry(tabId, nextSets[0].key)
@@ -691,7 +722,11 @@ export default function ResultsStack({ tabId, tab, revealFocused = false, incomp
     }
   }
 
-  const stackEl = <div ref={stackRef} className="rs-stack" onFocus={trackFocus} onBlur={trackBlur} onScroll={event => { view.stackScrollTop = event.currentTarget.scrollTop; setScrollTop(event.currentTarget.scrollTop) }}>
+  const stackEl = <div ref={stackRef} className="rs-stack" onFocus={trackFocus} onBlur={trackBlur} onScroll={event => {
+    const nextTop = event.currentTarget.scrollTop
+    view.stackScrollTop = nextTop
+    syncScrollRange(nextTop)
+  }}>
     <div className="rs-content" style={{ height: layout.total }}>{items}</div>
   </div>
 

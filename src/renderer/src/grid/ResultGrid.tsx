@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { commandDescriptor } from '../../../shared/commands/catalog'
 import type { QueryResult } from '../../../shared/contracts'
 import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
@@ -200,8 +200,10 @@ function ResultGridBody({ tabId, entry, count, focused, budget, sort, view, grou
       ...now.turnedView ? { transposed: true, ...now.headerColumn === undefined ? {} : { headerColumn: now.headerColumn } } : {},
       ...compared ? { diffSides: diffSidesOf(compared, results.getSnapshot()[tabId]?.sets ?? []), diffChanged: compared.columnChanges.map(column => column.changed > 0), diffKeys: diffKeyFlags(compared.match, entry.descriptor.columns.slice(0, visibleColumnCount(entry.descriptor)).map(column => column.name)) } : {},
       onSelection: selection => {
-        const current = shownRef.current.handle.getSnapshot()
-        results.announceSelection(tabId, describeSelection(selection, current.rowsAvailable, visibleColumnCount(entry.descriptor)))
+        if (selection) {
+          const current = shownRef.current.handle.getSnapshot()
+          results.announceSelection(tabId, describeSelection(selection, current.rowsAvailable, visibleColumnCount(entry.descriptor)))
+        }
         results.selectionChanged()
       },
       onFirstCell: () => results.selectionChanged(),
@@ -412,6 +414,7 @@ export function focusResultGrid(owner: Document | undefined, tabId: string, key:
 let handoff: { readonly owner: Document; readonly tabId: string; readonly key: EntryKey } | undefined
 
 /** A result set's grid: a throw while rendering it stays in its frame (GridErrorBoundary), whose Retry renders it again. */
-export default function ResultGrid(props: ResultGridProps) {
+const ResultGrid = memo(function ResultGrid(props: ResultGridProps) {
   return <GridErrorBoundary frameProps={{ 'data-result-entry': props.entry.key }}><ResultGridBody {...props} /></GridErrorBoundary>
-}
+})
+export default ResultGrid

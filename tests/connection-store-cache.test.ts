@@ -210,4 +210,46 @@ describe('connection store stat-validated cache (M36)', () => {
     const afterExternal = await bqStore.load()
     expect(afterExternal.library.profiles.map(p => p.options.project)).toEqual(['external-winner'])
   })
+
+  it('caches unchanged SavedPasswordStore read-only lookups via stat fingerprint and invalidates on external edit or corruption (P4)', async () => {
+    const dir = await tempDir()
+    const pwPath = join(dir, 'mssql-saved-passwords.json')
+    const store = new SavedPasswordStore(pwPath, testCipher())
+    const openSpy = vi.mocked(open)
+    const opts = { provider: 'sqlserver' as const, server: 'srv1', database: 'master', authentication: 'sql' as const, username: 'sa', password: 'pw', trustServerCertificate: true }
+    const profileId = '8f0c2b8e-4d1a-4c3b-9e2f-1a2b3c4d5e6f'
+
+    // Missing file is cached so repeated loads do not reopen until created.
+    openSpy.mockClear()
+    expect((await store.load()).ids).toEqual([])
+    expect(openSpy.mock.calls.filter(c => String(c[0]) === pwPath)).toHaveLength(1)
+    expect((await store.load()).ids).toEqual([])
+    expect(openSpy.mock.calls.filter(c => String(c[0]) === pwPath)).toHaveLength(1)
+
+    // Save refreshes cache directly; subsequent read-only lookups perform zero disk opens.
+    await store.set(profileId, opts)
+    const ref = (await store.reference(profileId, opts))!
+    expect(ref).toBeDefined()
+    openSpy.mockClear()
+    expect((await store.load()).ids).toEqual([profileId])
+    expect(await store.reference(profileId, opts)).toEqual(ref)
+    expect(await store.isRejected(ref, opts)).toBe(false)
+    expect(await store.isBindingRejected(opts)).toBe(false)
+    expect(await store.getReferenced(ref, opts)).toBe('pw')
+    expect(openSpy.mock.calls.filter(c => String(c[0]) === pwPath)).toHaveLength(0)
+
+    // External modification invalidates the cache via stat fingerprint.
+    const emptyFile = JSON.stringify({ version: 1, entries: [] }, null, 2) + '\n'
+    await writeFile(pwPath, emptyFile)
+    openSpy.mockClear()
+    expect((await store.load()).ids).toEqual([])
+    expect(openSpy.mock.calls.filter(c => String(c[0]) === pwPath)).toHaveLength(1)
+
+    // External corruption invalidates cache and quarantines the file.
+    await writeFile(pwPath, '{ invalid json')
+    openSpy.mockClear()
+    const quarantined = await store.load()
+    expect(openSpy.mock.calls.filter(c => String(c[0]) === pwPath)).toHaveLength(1)
+    expect(quarantined.warning).toBeTruthy()
+  })
 })
