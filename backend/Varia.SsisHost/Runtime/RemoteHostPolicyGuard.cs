@@ -719,7 +719,9 @@ internal static class RemoteHostPolicyGuard
         string packageXml,
         RemoteHostPolicyOptions policy,
         Func<string, Task<IPAddress[]>>? dnsResolver = null,
-        bool allowEncryptedForPostLoadValidation = false)
+        bool allowEncryptedForPostLoadValidation = false,
+        IEnumerable<string>? extraKnownConnectionRefs = null,
+        HashSet<string>? collectedConnectionRefs = null)
     {
         if (!policy.RemoteHostPolicyActive) return;
         if (string.IsNullOrWhiteSpace(packageXml)) return;
@@ -817,6 +819,13 @@ internal static class RemoteHostPolicyGuard
 
         // 3. Enforce target-host/UNC/SSRF and AllowedRoots validation across ALL connection managers whenever RemoteHostPolicyActive is true.
         var knownConnectionRefs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (extraKnownConnectionRefs is not null)
+        {
+            foreach (var extra in extraKnownConnectionRefs)
+            {
+                AddKnownConnectionRef(knownConnectionRefs, extra);
+            }
+        }
         var cmNodes = doc.SelectNodes("//*[local-name()='ConnectionManager']");
         if (cmNodes is not null)
         {
@@ -826,9 +835,18 @@ internal static class RemoteHostPolicyGuard
                 if (cm.ParentNode is not null && string.Equals(cm.ParentNode.LocalName, "ObjectData", StringComparison.OrdinalIgnoreCase))
                     continue;
 
-                AddKnownConnectionRef(knownConnectionRefs, GetAttributeOrDtsProperty(cm, "ObjectName"));
-                AddKnownConnectionRef(knownConnectionRefs, GetAttributeOrDtsProperty(cm, "DTSID"));
-                AddKnownConnectionRef(knownConnectionRefs, GetAttributeOrDtsProperty(cm, "refId"));
+                var objName = GetAttributeOrDtsProperty(cm, "ObjectName");
+                var dtsId = GetAttributeOrDtsProperty(cm, "DTSID");
+                var refId = GetAttributeOrDtsProperty(cm, "refId");
+                AddKnownConnectionRef(knownConnectionRefs, objName);
+                AddKnownConnectionRef(knownConnectionRefs, dtsId);
+                AddKnownConnectionRef(knownConnectionRefs, refId);
+                if (collectedConnectionRefs is not null)
+                {
+                    AddKnownConnectionRef(collectedConnectionRefs, objName);
+                    AddKnownConnectionRef(collectedConnectionRefs, dtsId);
+                    AddKnownConnectionRef(collectedConnectionRefs, refId);
+                }
 
                 var creationName = (GetAttributeOrDtsProperty(cm, "CreationName") ?? string.Empty).Trim().ToUpperInvariant();
                 var objectData = cm.SelectSingleNode("./*[local-name()='ObjectData']");
@@ -1139,13 +1157,23 @@ internal static class RemoteHostPolicyGuard
         if (zip.Entries.Count > MaxArchiveEntries)
             throw new RequestException("TOO_LARGE", $"Staged .ispac archive exceeds maximum of {MaxArchiveEntries} entries.");
 
-        long cumulativeBytes = 0;
+        // Validate project-level .conmgr entries FIRST so their ObjectName/DTSID/refId values
+        // are recognized as validated connection references inside sibling .dtsx tasks.
+        var conmgrEntries = new List<ZipArchiveEntry>();
+        var dtsxEntries = new List<ZipArchiveEntry>();
         foreach (var entry in zip.Entries)
         {
-            var isDtsx = entry.FullName.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase);
-            var isConmgr = entry.FullName.EndsWith(".conmgr", StringComparison.OrdinalIgnoreCase);
-            if (!isDtsx && !isConmgr) continue;
+            if (entry.FullName.EndsWith(".conmgr", StringComparison.OrdinalIgnoreCase))
+                conmgrEntries.Add(entry);
+            else if (entry.FullName.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
+                dtsxEntries.Add(entry);
+        }
 
+        long cumulativeBytes = 0;
+        var projectConnectionRefs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var entry in conmgrEntries)
+        {
             if (entry.Length > maxEntryBytes)
                 throw new RequestException("TOO_LARGE", $"Archive entry '{entry.Name}' exceeds the {maxEntryBytes / (1024 * 1024)} MiB in-memory limit.");
 
@@ -1156,7 +1184,22 @@ internal static class RemoteHostPolicyGuard
             var entryCap = Math.Min(maxEntryBytes, remaining);
             var xml = ReadBoundedEntryUtf8(entry, entryCap, out var bytesRead);
             cumulativeBytes += bytesRead;
-            ValidatePackageXmlForPolicy(xml, policy, dnsResolver, allowEncryptedForPostLoadValidation);
+            ValidatePackageXmlForPolicy(xml, policy, dnsResolver, allowEncryptedForPostLoadValidation, collectedConnectionRefs: projectConnectionRefs);
+        }
+
+        foreach (var entry in dtsxEntries)
+        {
+            if (entry.Length > maxEntryBytes)
+                throw new RequestException("TOO_LARGE", $"Archive entry '{entry.Name}' exceeds the {maxEntryBytes / (1024 * 1024)} MiB in-memory limit.");
+
+            var remaining = maxCumulativeBytes - cumulativeBytes;
+            if (remaining <= 0 || entry.Length > remaining)
+                throw new RequestException("TOO_LARGE", $"Staged .ispac archive exceeds cumulative uncompressed limit ({maxCumulativeBytes / (1024 * 1024)} MiB).");
+
+            var entryCap = Math.Min(maxEntryBytes, remaining);
+            var xml = ReadBoundedEntryUtf8(entry, entryCap, out var bytesRead);
+            cumulativeBytes += bytesRead;
+            ValidatePackageXmlForPolicy(xml, policy, dnsResolver, allowEncryptedForPostLoadValidation, extraKnownConnectionRefs: projectConnectionRefs);
         }
     }
 
@@ -1195,23 +1238,36 @@ internal static class RemoteHostPolicyGuard
     {
         if (!policy.RemoteHostPolicyActive) return;
 
+        // Validate project-level ConnectionManagerItems FIRST so their Name/ObjectName/ID/DTSID/refId
+        // are recognized as validated connection references inside entryPackage and sibling PackageItems.
+        var projectConnectionRefs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (loadedProject is not null)
+        {
+            var projectConns = TryGetProperty(loadedProject, "ConnectionManagerItems") as IEnumerable;
+            if (projectConns is not null)
+            {
+                foreach (var item in projectConns)
+                {
+                    if (item is null) continue;
+                    var cm = TryGetProperty(item, "ConnectionManager") ?? item;
+                    AddKnownConnectionRef(projectConnectionRefs, TryGetProperty(item, "Name")?.ToString());
+                    AddKnownConnectionRef(projectConnectionRefs, TryGetProperty(item, "StreamName")?.ToString());
+                    AddKnownConnectionRef(projectConnectionRefs, TryGetProperty(cm, "Name")?.ToString());
+                    AddKnownConnectionRef(projectConnectionRefs, TryGetProperty(cm, "ObjectName")?.ToString());
+                    AddKnownConnectionRef(projectConnectionRefs, TryGetProperty(cm, "ID")?.ToString());
+                    AddKnownConnectionRef(projectConnectionRefs, TryGetProperty(cm, "DTSID")?.ToString());
+                    AddKnownConnectionRef(projectConnectionRefs, TryGetProperty(cm, "refId")?.ToString());
+                    ValidateManagedConnectionManager(cm, policy, dnsResolver);
+                }
+            }
+        }
+
         if (entryPackage is not null)
         {
-            ValidateLoadedManagedDtsPackage(entryPackage, policy, dnsResolver);
+            ValidateLoadedManagedDtsPackage(entryPackage, policy, dnsResolver, projectConnectionRefs);
         }
 
         if (loadedProject is null) return;
-
-        var projectConns = TryGetProperty(loadedProject, "ConnectionManagerItems") as IEnumerable;
-        if (projectConns is not null)
-        {
-            foreach (var item in projectConns)
-            {
-                if (item is null) continue;
-                var cm = TryGetProperty(item, "ConnectionManager") ?? item;
-                ValidateManagedConnectionManager(cm, policy, dnsResolver);
-            }
-        }
 
         var packageItems = TryGetProperty(loadedProject, "PackageItems") as IEnumerable;
         if (packageItems is not null)
@@ -1247,7 +1303,7 @@ internal static class RemoteHostPolicyGuard
 
                 if (!ReferenceEquals(siblingPkg, entryPackage))
                 {
-                    ValidateLoadedManagedDtsPackage(siblingPkg, policy, dnsResolver);
+                    ValidateLoadedManagedDtsPackage(siblingPkg, policy, dnsResolver, projectConnectionRefs);
                 }
             }
         }
@@ -1304,11 +1360,19 @@ internal static class RemoteHostPolicyGuard
     public static void ValidateLoadedManagedDtsPackage(
         object? loadedPackage,
         RemoteHostPolicyOptions policy,
-        Func<string, Task<IPAddress[]>>? dnsResolver = null)
+        Func<string, Task<IPAddress[]>>? dnsResolver = null,
+        IEnumerable<string>? extraKnownConnectionRefs = null)
     {
         if (loadedPackage is null || !policy.RemoteHostPolicyActive) return;
 
         var knownConnectionRefs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (extraKnownConnectionRefs is not null)
+        {
+            foreach (var extra in extraKnownConnectionRefs)
+            {
+                AddKnownConnectionRef(knownConnectionRefs, extra);
+            }
+        }
         var connections = TryGetProperty(loadedPackage, "Connections") as IEnumerable;
         if (connections is not null)
         {

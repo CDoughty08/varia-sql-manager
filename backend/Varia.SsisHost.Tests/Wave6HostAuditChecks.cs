@@ -1717,6 +1717,156 @@ public static class Wave6HostAuditChecks
         var expectedValues = new[] { 101, 102, 201, 202, 301, 302 };
         check(pumped == 3 && serverBatches == 2 && output.SawEndOfRowset && actualValues.SequenceEqual(expectedValues),
             $"M-41: ProxyBatchCodec.PumpBatches receives multi-frame FrameFlagMoreFrames async outputs across multiple BatchInputs without desync (batches={serverBatches}, rows=[{string.Join(",", actualValues)}])");
+
+        // Round 3 C-15: Project-level .conmgr referenced by ObjectName inside .dtsx XMLTask & FileSystemTask under AllowedRoots.
+        var rootDir = Path.Combine(Path.GetTempPath(), "varia-r3-projcm-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(rootDir);
+        try
+        {
+            var allowedFile = Path.Combine(rootDir, "input.xml");
+            var outsideFile = Path.Combine(Path.GetTempPath(), "outside_r3.xml");
+            File.WriteAllText(allowedFile, "<root/>");
+            var policy = new RemoteHostPolicyOptions(
+                remoteHostPolicyActive: true,
+                allowedRoots: new[] { rootDir },
+                allowPrivateTargets: true,
+                allowExecuteProcess: false,
+                blockedTargetHosts: Array.Empty<string>(),
+                allowScriptTasks: false,
+                allowUnrestrictedFilePaths: false);
+
+            byte[] BuildProjectIspac(string filePath)
+            {
+                using var ms = new MemoryStream();
+                using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+                {
+                    // Place .dtsx BEFORE .conmgr in the zip to verify ValidateProjectArchiveForPolicy validates .conmgr entries first!
+                    var pkgEntry = zip.CreateEntry("Package.dtsx");
+                    using (var sw = new StreamWriter(pkgEntry.Open(), new UTF8Encoding(false)))
+                    {
+                        sw.Write(
+                            "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ObjectName=\"Pkg\">"
+                            + "<DTS:Executables>"
+                            + "<DTS:Executable DTS:CreationName=\"Microsoft.XMLTask\" DTS:ObjectName=\"Xml1\">"
+                            + "<DTS:ObjectData><XMLTaskData SourceType=\"FileConnection\" Source=\"SharedProjectXml\" DestinationType=\"FileConnection\" Destination=\"SharedProjectXml\"/></DTS:ObjectData>"
+                            + "</DTS:Executable>"
+                            + "<DTS:Executable DTS:CreationName=\"Microsoft.FileSystemTask\" DTS:ObjectName=\"Fs1\">"
+                            + "<DTS:ObjectData><FileSystemData TaskOperationType=\"CopyFile\" TaskSourcePath=\"SharedProjectXml\" TaskDestinationPath=\"SharedProjectXml\"/></DTS:ObjectData>"
+                            + "</DTS:Executable>"
+                            + "</DTS:Executables></DTS:Executable>");
+                    }
+                    var cmEntry = zip.CreateEntry("SharedProjectXml.conmgr");
+                    using (var sw = new StreamWriter(cmEntry.Open(), new UTF8Encoding(false)))
+                    {
+                        sw.Write(
+                            "<DTS:ConnectionManager xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\" DTS:ObjectName=\"SharedProjectXml\" DTS:DTSID=\"{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}\" DTS:CreationName=\"FILE\">"
+                            + $"<DTS:ObjectData><DTS:ConnectionManager DTS:ConnectionString=\"{System.Security.SecurityElement.Escape(filePath)}\" /></DTS:ObjectData>"
+                            + "</DTS:ConnectionManager>");
+                    }
+                }
+                return ms.ToArray();
+            }
+
+            var validIspac = BuildProjectIspac(allowedFile);
+            var validErr = TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidateProjectArchiveForPolicy(validIspac, validIspac.Length, policy));
+            check(validErr == null, $"C-15 R3: Project-level .conmgr referenced by ObjectName in XMLTask/FileSystemTask passes under AllowedRoots (got {validErr ?? "ok"})");
+
+            var badIspac = BuildProjectIspac(outsideFile);
+            var badErr = TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidateProjectArchiveForPolicy(badIspac, badIspac.Length, policy));
+            check(badErr == "POLICY_PATH_DENIED", $"C-15 R3: Project-level .conmgr pointing outside AllowedRoots is rejected with POLICY_PATH_DENIED (got {badErr ?? "ok"})");
+
+            // Also verify ValidateLoadedManagedDtsProject validates ConnectionManagerItems first and passes refs to entryPackage!
+            var fakeProject = new FakeManagedProjectWithConns(
+                new object[] { new FakeManagedConnItem("SharedProjectXml", new FakeManagedConn("FILE", allowedFile, "SharedProjectXml", "{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}")) },
+                Array.Empty<object>());
+            var fakeEntryPkg = new FakeManagedPackageWithTasks(
+                Array.Empty<object>(),
+                new object[] { new FakeManagedTaskHost("Xml1", "Microsoft.XMLTask", new FakeXmlTaskInner("SharedProjectXml", "SharedProjectXml")) });
+            var loadedValidErr = TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidateLoadedManagedDtsProject(fakeProject, fakeEntryPkg, policy));
+            check(loadedValidErr == null, $"C-15 R3: ValidateLoadedManagedDtsProject allows entryPackage XMLTask referencing project ConnectionManagerItem by ObjectName (got {loadedValidErr ?? "ok"})");
+
+            var badFakeProject = new FakeManagedProjectWithConns(
+                new object[] { new FakeManagedConnItem("SharedProjectXml", new FakeManagedConn("FILE", outsideFile, "SharedProjectXml", "{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}")) },
+                Array.Empty<object>());
+            var loadedBadErr = TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidateLoadedManagedDtsProject(badFakeProject, fakeEntryPkg, policy));
+            check(loadedBadErr == "POLICY_PATH_DENIED", $"C-15 R3: ValidateLoadedManagedDtsProject rejects project ConnectionManagerItem outside AllowedRoots (got {loadedBadErr ?? "ok"})");
+        }
+        finally
+        {
+            try { Directory.Delete(rootDir, true); } catch { }
+        }
+    }
+
+    private sealed class FakeManagedProjectWithConns
+    {
+        public FakeManagedProjectWithConns(object[] connectionManagerItems, object[] packageItems)
+        {
+            ConnectionManagerItems = connectionManagerItems;
+            PackageItems = packageItems;
+        }
+        public object[] ConnectionManagerItems { get; }
+        public object[] PackageItems { get; }
+    }
+
+    private sealed class FakeManagedConnItem
+    {
+        public FakeManagedConnItem(string name, object connectionManager) { Name = name; ConnectionManager = connectionManager; }
+        public string Name { get; }
+        public object ConnectionManager { get; }
+    }
+
+    private sealed class FakeManagedConn
+    {
+        public FakeManagedConn(string creationName, string connectionString, string name, string id)
+        {
+            CreationName = creationName;
+            ConnectionString = connectionString;
+            Name = name;
+            ID = id;
+        }
+        public string CreationName { get; }
+        public string ConnectionString { get; }
+        public string Name { get; }
+        public string ID { get; }
+    }
+
+    private sealed class FakeManagedPackageWithTasks
+    {
+        public FakeManagedPackageWithTasks(object[] connections, object[] executables)
+        {
+            Connections = connections;
+            Executables = executables;
+        }
+        public object[] Connections { get; }
+        public object[] Executables { get; }
+    }
+
+    private sealed class FakeManagedTaskHost
+    {
+        public FakeManagedTaskHost(string name, string creationName, object innerObject)
+        {
+            Name = name;
+            CreationName = creationName;
+            InnerObject = innerObject;
+        }
+        public string Name { get; }
+        public string CreationName { get; }
+        public object InnerObject { get; }
+    }
+
+    private sealed class FakeXmlTaskInner
+    {
+        public FakeXmlTaskInner(string source, string destination)
+        {
+            SourceType = "FileConnection";
+            Source = source;
+            DestinationType = "FileConnection";
+            Destination = destination;
+        }
+        public string SourceType { get; }
+        public string Source { get; }
+        public string DestinationType { get; }
+        public string Destination { get; }
     }
 
     private sealed class FakeShimBufferAdapter : Varia.Ssis.ScriptProxyShim.ISsisPipelineBufferAdapter

@@ -2650,6 +2650,25 @@ internal static class SsisEngineControlFlowChecks
                 && rHttp2.ConnectionString.Contains("ServerPassword=api_secret", StringComparison.Ordinal),
                 $"M-42: Bare HTTP URL is preserved when UserName/Password overrides apply (got '{rHttp2.ConnectionString}')");
 
+            var httpQueryDef = new ConnectionManagerDocument
+            {
+                ObjectName = "HttpBareQueryWithCreds",
+                DtsId = "{96000000-0000-0000-0000-000000000049}",
+                CreationName = "HTTP",
+                ConnectionString = "https://api.example.test/v1?a=1&b=2",
+                PropertyExpressions =
+                {
+                    new SsisPropertyExpression("UserName", "q_user"),
+                    new SsisPropertyExpression("Password", "q_secret"),
+                },
+            };
+            await using var cmHttpQ = new SsisEngineConnectionManager([httpQueryDef]);
+            var rHttpQ = cmHttpQ.Resolve("HttpBareQueryWithCreds", e => e);
+            check(rHttpQ.ConnectionString.Contains("ServerURL=https://api.example.test/v1?a=1&b=2", StringComparison.Ordinal)
+                && rHttpQ.ConnectionString.Contains("ServerUserName=q_user", StringComparison.Ordinal)
+                && rHttpQ.ConnectionString.Contains("ServerPassword=q_secret", StringComparison.Ordinal),
+                $"M-42: Bare HTTP URL with query string is not misparsed as KV pair on UserName/Password override (got '{rHttpQ.ConnectionString}')");
+
             var rOdbc2 = cm2.Resolve("OdbcBrace", e => e);
             check(rOdbc2.ConnectionString.Contains("Pwd={my;semi}}pass}", StringComparison.Ordinal)
                 && rOdbc2.ConnectionString.Contains("Server=newsql", StringComparison.Ordinal),

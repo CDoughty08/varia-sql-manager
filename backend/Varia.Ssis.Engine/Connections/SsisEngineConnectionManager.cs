@@ -186,7 +186,7 @@ public sealed class SsisEngineConnectionManager : IAsyncDisposable
 
             if (serverUrlOverride is not null && !hasNonUrlOverrides
                 && preKind == SsisEngineConnectionKind.Http
-                && !effectiveConnString.Contains('=', StringComparison.Ordinal))
+                && (!effectiveConnString.Contains('=', StringComparison.Ordinal) || IsBareHttpUrl(effectiveConnString)))
             {
                 effectiveConnString = serverUrlOverride;
             }
@@ -499,7 +499,11 @@ public sealed class SsisEngineConnectionManager : IAsyncDisposable
         string? smtpServer,
         SsisEngineConnectionKind kind)
     {
-        var pairs = SsisOleDbToSqlClientTranslator.ParseKeyValuePairs(connStr);
+        // Preserve bare non-KV connection strings (e.g. "https://api.example/v1?a=1", "ftp.example:21", "mail.example")
+        // so applying UserName/Password/ServerPort overrides does not wipe out or mangle the target URL or host.
+        var trimmedRaw = connStr.Trim();
+        var isBareHttp = kind == SsisEngineConnectionKind.Http && IsBareHttpUrl(trimmedRaw);
+        var pairs = isBareHttp ? [] : SsisOleDbToSqlClientTranslator.ParseKeyValuePairs(connStr);
         var updated = new List<string>(pairs.Count + 6);
         var replacedServer = false;
         var replacedCatalog = false;
@@ -509,9 +513,6 @@ public sealed class SsisEngineConnectionManager : IAsyncDisposable
         var replacedPort = false;
         var replacedSmtp = false;
 
-        // Preserve bare non-KV connection strings (e.g. "https://api.example/v1", "ftp.example:21", "mail.example")
-        // so applying UserName/Password/ServerPort overrides does not wipe out the target URL or host.
-        var trimmedRaw = connStr.Trim();
         if (pairs.Count == 0 && trimmedRaw.Length > 0)
         {
             if (kind == SsisEngineConnectionKind.Http)
@@ -617,6 +618,14 @@ public sealed class SsisEngineConnectionManager : IAsyncDisposable
             updated.Add($"SmtpServer={SsisOleDbToSqlClientTranslator.QuoteValueIfNeeded(smtpServer)}");
         }
         return string.Join(';', updated);
+    }
+
+    private static bool IsBareHttpUrl(string value)
+    {
+        var t = value.Trim();
+        return (t.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || t.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            && Uri.TryCreate(t, UriKind.Absolute, out _);
     }
 
     private static string NormalizeGuid(string value) =>
