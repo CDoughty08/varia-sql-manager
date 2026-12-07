@@ -41,7 +41,7 @@ internal sealed class Row(SqlDataReader reader, RowContext context, int keys)
 /// </summary>
 /// <param name="Type">The sys.objects type letters, e.g. 'U'.</param>
 /// <param name="Join">Joins k (k1, k2, id, sp: the schema's principal) to the view and everything the select names.</param>
-internal sealed record CandidateKeys(string Type, string Join);
+internal sealed record CandidateKeys(string Type, string Join, string? Where = null);
 
 /// <summary>A catalog listing: constant text per render (<see cref="SqlRender"/>), keyset paged, mapped row by row.</summary>
 internal sealed class ExplorerQuery
@@ -108,7 +108,9 @@ internal sealed class ExplorerQuery
             var candidateFilters = CatalogSql.Filters(render.Filter, new FilterColumns("o.name", "s.name", "own.name", "o.create_date"));
             text.Append("WITH k AS (SELECT TOP (@take) s.name AS k1, o.name AS k2, o.object_id AS id, s.principal_id AS sp FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id")
                 .Append(render.Filter.Owner is null ? "" : " LEFT JOIN sys.database_principals AS own ON own.principal_id = COALESCE(o.principal_id, s.principal_id)")
-                .Append(" WHERE o.type = ").Append(candidates.Type).Append(" AND (@k1 IS NULL OR s.name > @k1 OR (s.name = @k1 AND o.name > @k2))").Append(candidateFilters)
+                .Append(" WHERE o.type = ").Append(candidates.Type)
+                .Append(string.IsNullOrEmpty(candidates.Where) ? "" : " AND " + candidates.Where)
+                .Append(" AND (@k1 IS NULL OR s.name > @k1 OR (s.name = @k1 AND o.name > @k2))").Append(candidateFilters)
                 .Append(" ORDER BY s.name, o.name)\n");
             text.Append("SELECT k.k1, k.k2").Append(select.Length == 0 ? "" : ", " + select).Append(", CONVERT(bit, CASE WHEN ").Append(where ?? "1 = 1").Append(" THEN 1 ELSE 0 END) FROM k ")
                 .Append(candidates.Join).Append(" ORDER BY k.k1, k.k2;");
@@ -206,7 +208,8 @@ internal static class ExplorerQueries
     {
         Id = id, Scope = QueryScope.Database, Keyset = Keyset.SchemaName, From = _ => TableFrom + Tools("t"), Where = predicate, Keys = ["s.name", "t.name"],
         // Only the main folder: nearly every user table is listed there, while the other folders list a few of them.
-        Candidates = candidates ? new("'U'", "JOIN sys.tables AS t ON t.object_id = k.id " + Tools("t") + " LEFT JOIN sys.database_principals AS own ON own.principal_id = COALESCE(t.principal_id, k.sp)") : null,
+        // Filtering o.is_ms_shipped = 0 inside sys.objects avoids pulling Microsoft-shipped tables into candidate batches.
+        Candidates = candidates ? new("'U'", "JOIN sys.tables AS t ON t.object_id = k.id " + Tools("t") + " LEFT JOIN sys.database_principals AS own ON own.principal_id = COALESCE(t.principal_id, k.sp)", "o.is_ms_shipped = 0") : null,
         Select = r => "t.create_date, " + r.Col(13, "t.temporal_type", "CONVERT(tinyint, 0)") + ", " + r.Col(16, "t.ledger_type", "CONVERT(tinyint, 0)") + ", "
             + r.Col(14, "t.is_node", "CONVERT(bit, 0)") + ", " + r.Col(14, "t.is_edge", "CONVERT(bit, 0)") + ", t.is_filetable, " + r.Col(13, "t.is_external", "CONVERT(bit, 0)") + ", "
             + r.Col(16, "t.is_dropped_ledger_table", "CONVERT(bit, 0)") + ", CONVERT(bit, CASE WHEN t.is_ms_shipped = 1 OR ep.major_id IS NOT NULL THEN 1 ELSE 0 END), own.name",
