@@ -696,4 +696,71 @@ describe('Updater, staging the release beside the installation', () => {
     expect(updaterSource).toContain('await writeAll(file, next.value)')
     expect(updaterSource).toContain('await replaceFile(partial, staged)')
   })
+  // M4: Restart to Update must not hang while a superseding background check downloads the newer release.
+  it('resolves arm() false immediately when a quiet re-check supersedes ready and begins downloading a newer release', async () => {
+    let releaseManifest!: () => void
+    const manifestGate = new Promise<void>(resolve => { releaseManifest = resolve })
+    let releaseDownload!: () => void
+    const downloadGate = new Promise<void>(resolve => { releaseDownload = resolve })
+    let checks = 0
+    const { instance } = updater({}, {
+      fetch: async url => {
+        if (url.endsWith('.json')) {
+          if (++checks === 2) { await manifestGate; return json(manifest('1.2.0')) }
+          return json(manifest('1.1.0'))
+        }
+        if (url.includes('1.2.0')) await downloadGate
+        return file(payload)
+      }
+    })
+    await instance.check(false)
+    const recheck = instance.check(false)
+    const armed = instance.arm()
+    // Second concurrent arm() shares the same pending promise.
+    const armedSecond = instance.arm()
+    releaseManifest()
+    // Must resolve false immediately even though 1.2.0's asset download is still blocked on downloadGate!
+    expect(await armed).toBe(false)
+    expect(await armedSecond).toBe(false)
+    expect(instance.takeArmed()).toBeUndefined()
+    releaseDownload()
+    expect(await recheck).toMatchObject({ status: 'ready', version: '1.2.0' })
+  })
+  // M4: Every redirect hop must be validated manually so an HTTPS->HTTP->HTTPS downgrade is blocked before sending HTTP.
+  it('uses manual redirects, follows valid HTTPS hops, and blocks HTTPS->HTTP->HTTPS downgrade before contacting HTTP', async () => {
+    const seen: { url: string; redirect?: string }[] = []
+    const redirectResponse = (location: string, status = 302) => new Response(null, { status, headers: { location } })
+    const { instance: okInstance } = updater({}, {
+      fetch: async (url, init) => {
+        seen.push({ url, redirect: init.redirect })
+        if (url === 'https://feed.test/varia-update.json') return redirectResponse('/cdn/varia-update.json', 302)
+        if (url === 'https://feed.test/cdn/varia-update.json') return json(manifest('1.0.0'))
+        throw new Error(`Unexpected url ${url}`)
+      }
+    })
+    expect(await okInstance.check(true)).toMatchObject({ status: 'upToDate' })
+    expect(seen).toEqual([
+      { url: 'https://feed.test/varia-update.json', redirect: 'manual' },
+      { url: 'https://feed.test/cdn/varia-update.json', redirect: 'manual' }
+    ])
+
+    const downgradeSeen: string[] = []
+    const { instance: downgrade } = updater({}, {
+      fetch: async url => {
+        downgradeSeen.push(url)
+        if (url === 'https://feed.test/varia-update.json') return redirectResponse('http://downgrade.test/hop', 302)
+        if (url === 'http://downgrade.test/hop') return redirectResponse('https://feed.test/final.json', 302)
+        return json(manifest('1.0.0'))
+      }
+    })
+    expect(await downgrade.check(true)).toMatchObject({ status: 'error', code: 'blocked', detail: 'Redirected off https' })
+    // Never contacted the http:// hop at all.
+    expect(downgradeSeen).toEqual(['https://feed.test/varia-update.json'])
+
+    // Excessive redirects fail cleanly with blocked.
+    const { instance: loop } = updater({}, {
+      fetch: async url => redirectResponse(url, 302)
+    })
+    expect(await loop.check(true)).toMatchObject({ status: 'error', code: 'blocked', detail: 'Too many redirects' })
+  })
 })

@@ -57,7 +57,76 @@ public static class UpdateFiles
     public static bool RemoveStaging(string installDir, int attempts = 5, Action<TimeSpan>? wait = null)
     {
         if (StagingRootFor(installDir) is not { } root || !Directory.Exists(root)) return true;
-        return IsOwnRoot(root) && DeleteTree(root, attempts, wait);
+        if (!IsOwnRoot(root)) return false;
+        // The marker first, as everywhere: a folder that could only partly be removed is then not a staged release.
+        Remove(StagedMarker(root));
+        return DeleteTree(root, attempts, wait);
+    }
+
+    /// <summary>
+    /// Removes only the staged release and helper copy inside an owned staging root, keeping failure records, logs,
+    /// and a swap journal. Returns false without touching anything if the folder is not this user's alone.
+    /// </summary>
+    public static bool ClearStaged(string root, int attempts = 3, Action<TimeSpan>? wait = null)
+    {
+        if (!Directory.Exists(root)) return true;
+        if (!IsOwnRoot(root)) return false;
+        Remove(StagedMarker(root));
+        DeleteTree(AppDir(root), attempts, wait);
+        DeleteTree(Path.Combine(root, "app.tmp"), attempts, wait);
+        DeleteTree(OldDir(root), attempts, wait);
+        Remove(Path.Combine(root, "Varia.Updater.exe"));
+        return true;
+    }
+
+    /// <summary>
+    /// Removes the helper's failure marker inside an owned staging root. Returns false without touching anything if
+    /// the folder is not this user's alone.
+    /// </summary>
+    public static bool ClearFailed(string root)
+    {
+        if (!Directory.Exists(root)) return true;
+        if (!IsOwnRoot(root)) return false;
+        Remove(FailedMarker(root));
+        return true;
+    }
+
+    /// <summary>
+    /// Whether the owned staging folder holds a real (non-reparse-point) staged application executable.
+    /// </summary>
+    public static bool HasOwnApp(string root, string exe)
+    {
+        if (!IsOwnRoot(root)) return false;
+        try
+        {
+            var app = new DirectoryInfo(AppDir(root));
+            if (!app.Exists || app.Attributes.HasFlag(FileAttributes.ReparsePoint)) return false;
+            var target = new FileInfo(Path.Combine(app.FullName, exe));
+            return target.Exists && !target.Attributes.HasFlag(FileAttributes.ReparsePoint);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    /// <summary>
+    /// Copies <paramref name="sourceHelper"/> into an owned staging folder atomically so the swap helper can run
+    /// outside the installation without a TOCTOU window in an unowned or symlinked directory.
+    /// </summary>
+    public static string PrepareSwapHelper(string root, string sourceHelper)
+    {
+        if (!IsOwnRoot(root)) throw new ForeignRootException();
+        var destination = Path.Combine(root, "Varia.Updater.exe");
+        var temp = Path.Combine(root, $".Varia.Updater-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.Copy(sourceHelper, temp, overwrite: false);
+            File.Move(temp, destination, overwrite: true);
+            return destination;
+        }
+        catch
+        {
+            Remove(temp);
+            throw;
+        }
     }
 
     /// <summary>
@@ -377,7 +446,11 @@ public static class UpdateFiles
         {
             try
             {
-                if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+                if (Directory.Exists(path))
+                {
+                    var info = new DirectoryInfo(path);
+                    Directory.Delete(path, recursive: !info.Attributes.HasFlag(FileAttributes.ReparsePoint));
+                }
                 return true;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)

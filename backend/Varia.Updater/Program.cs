@@ -9,8 +9,9 @@ namespace Varia.Updater;
 /// Varia SQL Manager's update helper for the installed Windows build (src/main/update-staging.ts starts it):
 /// <c>stage</c> runs from the installation while Varia is open; <c>swap</c> runs as a copy beside the staged release,
 /// after Restart to Update, and outlives the app; <c>recover</c> is that copy again at the next sign-in, when a swap was
-/// cut short; <c>check</c> answers main whether a release is staged, <c>forget</c> ends a recovery that is no
-/// longer wanted, and <c>uninstall</c> (from the uninstaller, build/installer.nsh) removes the staging folder. It takes paths only from main (or the journal its own swap wrote), works only in the one folder
+/// cut short; <c>check</c> answers main whether a release is staged, <c>clear</c>, <c>clear-failed</c> and <c>remove</c>
+/// clean an owned staging folder safely, <c>apply</c> verifies the folder, copies the helper into it and starts <c>swap</c>,
+/// <c>forget</c> ends a recovery that is no longer wanted, and <c>uninstall</c> (from the uninstaller, build/installer.nsh) removes the staging folder. It takes paths only from main (or the journal its own swap wrote), works only in the one folder
 /// beside the installation that main stages in, and only when that folder is this user's alone
 /// (<see cref="UpdateFiles.IsOwnRoot"/>), and asks for no elevation.
 /// Exit codes: 0 done (check: staged), 1 failed, 2 not a request it serves, 3 the staging folder is not this user's
@@ -63,6 +64,17 @@ public static partial class Program
                 if (UpdateFiles.IsOwnRoot(given)) EndRecovery(given);
                 return 0;
             }
+            if (command == "clear")
+                return UpdateFiles.ClearStaged(given) ? 0 : 3;
+            if (command == "clear-failed")
+                return UpdateFiles.ClearFailed(given) ? 0 : 3;
+            if (command == "remove")
+            {
+                if (!Directory.Exists(given)) return 0;
+                if (!UpdateFiles.IsOwnRoot(given)) return 3;
+                EndRecovery(given);
+                return UpdateFiles.RemoveStaging(installDir) ? 0 : 1;
+            }
             var exe = Need("--exe");
             var version = Need("--version");
             // Only shown in Apps &amp; features: a version main has that is not one is left out, not a reason to stop.
@@ -81,6 +93,10 @@ public static partial class Program
                     UpdateFiles.Stage(Path.GetFullPath(Need("--archive")), Need("--sha512"), root, installDir, exe, version);
                     UpdateFiles.Log(root, $"staged {version}");
                     return 0;
+                case "apply":
+                    if (!UpdateFiles.HasOwnApp(given, exe)) return 3;
+                    root = given;
+                    return Apply(root, installDir, exe, version, from, int.Parse(Need("--pid")), start: !flags.Contains("--no-start"));
                 case "swap":
                     if (!UpdateFiles.IsOwnRoot(given)) return 3;
                     root = given;
@@ -104,6 +120,28 @@ public static partial class Program
     {
         try { step(); }
         catch (Exception error) { UpdateFiles.Log(root, $"{what} failed: {error.GetType().Name}: {error.Message}"); }
+    }
+
+    /// <summary>
+    /// Copies the running helper into the verified user-owned staging folder and launches the detached <c>swap</c>
+    /// child from there so main never copies into or executes from an unverified staging folder.
+    /// </summary>
+    private static int Apply(string root, string installDir, string exe, string version, string? from, int pid, bool start)
+    {
+        var self = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(self) || !File.Exists(self)) return 1;
+        var copied = UpdateFiles.PrepareSwapHelper(root, self);
+        var info = new ProcessStartInfo(copied) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = root };
+        foreach (var arg in new[] { "swap", "--pid", pid.ToString(), "--root", root, "--install", installDir, "--exe", exe, "--version", version })
+            info.ArgumentList.Add(arg);
+        if (from is not null)
+        {
+            info.ArgumentList.Add("--from");
+            info.ArgumentList.Add(from);
+        }
+        if (!start) info.ArgumentList.Add("--no-start");
+        using var child = Process.Start(info);
+        return child is null ? 1 : 0;
     }
 
     private static int Swap(string root, string installDir, string exe, string version, string? from, int pid, bool start)

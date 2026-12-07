@@ -377,5 +377,48 @@ internal static class UpdaterChecks
         UpdateFiles.WriteMarker(UpdateFiles.FailedMarker(root), "1.2.0");
         using var failure = JsonDocument.Parse(File.ReadAllText(UpdateFiles.FailedMarker(root)));
         check(failure.RootElement.GetProperty("version").GetString() == "1.2.0" && failure.RootElement.EnumerateObject().Count() == 1, "a failed swap's marker names only the version");
+
+        // C1: ClearStaged, ClearFailed, HasOwnApp, and PrepareSwapHelper enforce IsOwnRoot and preserve logs/journals.
+        var cleanInstall = Installation(Path.Combine(temp, "clean", "Varia SQL Manager"), "1.0.0");
+        var cleanRoot = UpdateFiles.StagingRootFor(cleanInstall)!;
+        var cleanArchive = Path.Combine(temp, "clean", "release.zip");
+        var cleanSha = Archive(cleanArchive, (Exe, "1.1.0"), ("resources/app.asar", "1.1.0"));
+        UpdateFiles.Stage(cleanArchive, cleanSha, cleanRoot, cleanInstall, Exe, "1.1.0");
+        UpdateFiles.WriteMarker(UpdateFiles.FailedMarker(cleanRoot), "1.1.0");
+        UpdateFiles.WriteJournal(cleanRoot, new UpdateFiles.SwapJournal(cleanInstall, Exe, "1.1.0", "1.0.0"));
+        UpdateFiles.Log(cleanRoot, "kept-log");
+        Directory.CreateDirectory(Path.Combine(cleanRoot, "app.tmp"));
+        Directory.CreateDirectory(UpdateFiles.OldDir(cleanRoot));
+        var fakeHelperSrc = Path.Combine(cleanInstall, "resources", "Varia.Updater.exe");
+        File.WriteAllText(fakeHelperSrc, "helper-binary");
+        check(UpdateFiles.HasOwnApp(cleanRoot, Exe), "HasOwnApp accepts a staged application inside an owned staging root");
+        var copiedHelper = UpdateFiles.PrepareSwapHelper(cleanRoot, fakeHelperSrc);
+        check(File.Exists(copiedHelper) && File.ReadAllText(copiedHelper) == "helper-binary", "PrepareSwapHelper atomically copies the helper into an owned staging root");
+        check(UpdateFiles.ClearStaged(cleanRoot)
+            && !File.Exists(UpdateFiles.StagedMarker(cleanRoot))
+            && !Directory.Exists(UpdateFiles.AppDir(cleanRoot))
+            && !Directory.Exists(Path.Combine(cleanRoot, "app.tmp"))
+            && !Directory.Exists(UpdateFiles.OldDir(cleanRoot))
+            && !File.Exists(copiedHelper)
+            && File.Exists(UpdateFiles.FailedMarker(cleanRoot))
+            && File.Exists(UpdateFiles.Journal(cleanRoot))
+            && File.Exists(Path.Combine(cleanRoot, "update.log")),
+            "ClearStaged removes only staged payload and helper copy while preserving failure record, journal, and log");
+        check(UpdateFiles.ClearFailed(cleanRoot) && !File.Exists(UpdateFiles.FailedMarker(cleanRoot)), "ClearFailed removes failed.json inside an owned staging root");
+        if (OperatingSystem.IsWindows())
+        {
+            var foreignInstall = Installation(Path.Combine(temp, "foreign-c1", "Varia SQL Manager"), "1.0.0");
+            var foreignRoot = UpdateFiles.StagingRootFor(foreignInstall)!;
+            Directory.CreateDirectory(Path.Combine(foreignRoot, "app"));
+            File.WriteAllText(Path.Combine(foreignRoot, "app", Exe), "planted");
+            UpdateFiles.WriteMarker(UpdateFiles.StagedMarker(foreignRoot), "1.1.0", cleanSha);
+            UpdateFiles.WriteMarker(UpdateFiles.FailedMarker(foreignRoot), "1.1.0");
+            check(!UpdateFiles.ClearStaged(foreignRoot) && File.Exists(UpdateFiles.StagedMarker(foreignRoot)) && File.Exists(Path.Combine(foreignRoot, "app", Exe)),
+                "ClearStaged refuses a foreign staging root and deletes nothing");
+            check(!UpdateFiles.ClearFailed(foreignRoot) && File.Exists(UpdateFiles.FailedMarker(foreignRoot)),
+                "ClearFailed refuses a foreign staging root and deletes nothing");
+            check(!UpdateFiles.HasOwnApp(foreignRoot, Exe) && Throws<UpdateFiles.ForeignRootException>(() => UpdateFiles.PrepareSwapHelper(foreignRoot, fakeHelperSrc)) && !File.Exists(Path.Combine(foreignRoot, "Varia.Updater.exe")),
+                "HasOwnApp and PrepareSwapHelper refuse a foreign staging root without copying the helper");
+        }
     }
 }

@@ -85,7 +85,7 @@ export interface UpdaterOptions {
   readonly feedUrl: string
   readonly assetUrl: (version: string, name: string) => string
   /** Chromium's fetch, through the system proxy and certificate store; tests pass their own. */
-  readonly fetch: (url: string, init: { signal: AbortSignal; headers: Record<string, string> }) => Promise<Response>
+  readonly fetch: (url: string, init: { signal: AbortSignal; headers: Record<string, string>; redirect?: 'manual' | 'follow' | 'error' }) => Promise<Response>
   /** Refuse an answer that ended on anything but https (the real feed); a test feed on loopback allows http. */
   readonly secureOnly: boolean
   /** The folder the download goes to: the profile's, or the portable app's or AppImage's own (to swap it in place). */
@@ -134,6 +134,8 @@ export class Updater {
   private recovered: Promise<void> | undefined
   private armed = false
   private arming: Promise<boolean> | undefined
+  /** Callers of `arm()` waiting on a quiet re-check, woken immediately if `ready` is superseded before download starts. */
+  private recheckWaiters: (() => void)[] = []
   /** The last sweep: a download waits for it, or a sweep that listed the folder first would delete the new file. */
   private sweeping: Promise<void> = Promise.resolve()
   private disposed = false
@@ -204,13 +206,18 @@ export class Updater {
     // Restart to Update chosen again while the first is still verifying shares its answer.
     if (this.arming) return this.arming
     if (this.phase.status !== 'ready' || !this.ready) return Promise.resolve(false)
-    // A quiet re-check of the feed is under way (the status bar still offers the restart): it is waited for. Should it
-    // find a newer release, the restart that was asked for is gone: Varia does not close minutes later, once that one
-    // has downloaded, into a release nobody chose.
+    // A quiet re-check of the feed is under way (the status bar still offers the restart): it is waited for only until
+    // the feed answer settles. Should it find a newer release and clear `this.ready`, this resolves false immediately
+    // rather than hanging for minutes while the newer release downloads.
     if (this.running) {
       const asked = this.ready
-      const again = () => this.ready === asked ? this.arm() : Promise.resolve(false)
-      return this.running.then(again, again)
+      const wait = new Promise<void>(resolve => { this.recheckWaiters.push(resolve) })
+      const settled = Promise.race([this.running.then(() => {}, () => {}), wait])
+      const arming = this.arming = settled.then(() => {
+        if (this.arming === arming) this.arming = undefined
+        return !this.disposed && this.ready === asked ? this.arm() : false
+      })
+      return arming
     }
     if (this.armed) return Promise.resolve(true)
     const ready = this.ready
@@ -245,8 +252,15 @@ export class Updater {
 
   dispose(): void {
     this.disposed = true
+    this.ready = undefined
+    this.armed = false
+    this.notifyReadyChanged()
     this.unschedule()
     this.abort?.abort()
+  }
+
+  private notifyReadyChanged(): void {
+    for (const wake of this.recheckWaiters.splice(0)) wake()
   }
 
   private schedule(ms: number): void {
@@ -288,6 +302,8 @@ export class Updater {
     if (compareVersions(manifest.version, this.options.currentVersion) <= 0) {
       this.release = undefined
       this.ready = undefined
+      this.armed = false
+      this.notifyReadyChanged()
       void this.sweep(undefined)
       void this.options.staging?.remove().catch(() => {})
       return this.set({ status: 'upToDate', checkedAt: this.now() })
@@ -297,6 +313,7 @@ export class Updater {
       this.release = undefined
       this.ready = undefined
       this.armed = false
+      this.notifyReadyChanged()
       return this.set({ status: 'available', version: manifest.version })
     }
     const version = manifest.version
@@ -307,6 +324,7 @@ export class Updater {
     if (this.ready?.version === version) return this.set({ status: 'ready', version })
     this.ready = undefined
     this.armed = false
+    this.notifyReadyChanged()
     // What a previous run left (the app was closed before Restart to Update) is used again: a staged release whose
     // marker names this archive, or a file that hashes right.
     if (archive && await this.options.staging!.staged(version, archive.sha512).catch(() => false)) {
@@ -404,11 +422,38 @@ export class Updater {
       timer = this.timers.setTimeout(() => controller.abort(new UpdateFailure('timeout', 'No answer in time')), timeoutMs)
     }
     const clear = () => { if (timer) this.timers.clearTimeout(timer); timer = undefined }
+    const redirectStatuses = new Set([301, 302, 303, 307, 308])
+    const maxRedirects = 10
+    const validateUrl = (candidate: string): URL => {
+      let parsed: URL
+      try { parsed = new URL(candidate) } catch { throw new UpdateFailure('blocked', 'Invalid redirect') }
+      if (this.options.secureOnly) {
+        if (parsed.protocol !== 'https:') throw new UpdateFailure('blocked', 'Redirected off https')
+      } else if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        throw new UpdateFailure('blocked', 'Invalid redirect')
+      }
+      return parsed
+    }
     refresh()
     try {
-      const response = await this.options.fetch(url, { signal: controller.signal, headers: { Accept: accept } })
-      if (this.options.secureOnly && response.url && !response.url.startsWith('https:')) throw new UpdateFailure('blocked', 'Redirected off https')
-      return { response, controller, refresh, clear }
+      let currentUrl = validateUrl(url).href
+      for (let hops = 0; ; hops++) {
+        const response = await this.options.fetch(currentUrl, { signal: controller.signal, headers: { Accept: accept }, redirect: 'manual' })
+        if (this.options.secureOnly && response.url && !response.url.startsWith('https:')) {
+          await response.body?.cancel().catch(() => {})
+          throw new UpdateFailure('blocked', 'Redirected off https')
+        }
+        if (response.type === 'opaqueredirect') throw new UpdateFailure('blocked', 'Invalid redirect')
+        if (!redirectStatuses.has(response.status)) return { response, controller, refresh, clear }
+        await response.body?.cancel().catch(() => {})
+        if (hops >= maxRedirects) throw new UpdateFailure('blocked', 'Too many redirects')
+        const location = response.headers.get('location')
+        if (!location) throw new UpdateFailure('blocked', 'Invalid redirect')
+        let next: URL
+        try { next = new URL(location, currentUrl) } catch { throw new UpdateFailure('blocked', 'Invalid redirect') }
+        currentUrl = validateUrl(next.href).href
+        refresh()
+      }
     } catch (error) {
       clear()
       throw controller.signal.aborted && controller.signal.reason instanceof UpdateFailure ? controller.signal.reason : error
