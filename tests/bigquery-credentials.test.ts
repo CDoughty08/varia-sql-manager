@@ -241,7 +241,7 @@ describe('BigQuery credential material (main)', () => {
     // BigQuery connects through ConnectionOpenService like SQL Server; main adds the material only as the owner sends it.
     expect(main).not.toContain('bigQueryHandles')
     expect(main).toContain('await connectionOpen.connect(validated as ProviderConnectionOptions, context)')
-    expect(main).toMatch(/const payload = await withBigQueryCredential\(params\) as ConnectionOptions\s+assertOpenForMethod\('connections\.connect'\)\s+return await validateOpenedConnection\(await backend\.request\('connections\.connect', payload/)
+    expect(main).toMatch(/const payload = await withBigQueryCredential\(params\) as ConnectionOptions\s+assertOpenForMethod\('connections\.connect'\)\s+const opened = await backend\.request\('connections\.connect', payload[\s\S]{0,300}return await validateOpenedConnection\(opened,/)
     expect(main).toMatch(/const payload = await withBigQueryCredential\(params\) as ConnectionOptions\s+assertOpenForMethod\('connections\.databases'\)\s+return validateResult\('connections\.databases', await backend\.request\('connections\.databases', payload/)
     // A background reconnect never asks about an ADC token file (an unasked file fails closed); a request the user waits on may.
     expect(main).toContain('credential: await bigQueryCredentials.material(params as BigQueryConnectionOptions, { interactive: !(params as { nonInteractive?: boolean }).nonInteractive })')

@@ -310,40 +310,42 @@ describe('staging through the update helper', () => {
     for (const answer of [fakeSpawn(undefined, 3), fakeSpawn(undefined, 1), fakeSpawn(undefined, null), fakeSpawn(new Error('spawn EACCES'))]) expect(await helperStaging(paths, host(answer.spawn)).staged('1.1.0', sha)).toBe(false)
   })
   // The record is what keeps a release on the installer in later runs, and the log says why it failed.
-  it('clears the staged release but keeps the failure\'s records, the log and a swap\'s journal, until all of it is removed', async () => {
-    const paths = await installation(), forgot = fakeSpawn(undefined, 0), staging = helperStaging(paths, host(forgot.spawn))
+  // Staging cleanup routes exclusively through Varia.Updater.exe so IsOwnRoot/reparse-point checks guard paths.root.
+  it('routes clear, markFailed, and remove through IsOwnRoot-guarded helper commands without raw rm on paths.root', async () => {
+    const paths = await installation(), helper = fakeSpawn(undefined, 0), staging = helperStaging(paths, host(helper.spawn))
     await mkdir(join(paths.root, 'app', 'resources'), { recursive: true })
-    await mkdir(join(paths.root, 'app.tmp'))
-    await mkdir(join(paths.root, 'old'))
-    for (const name of ['staged.json', 'failed.json', 'swap.json', 'update.log', 'Varia.Updater.exe', join('app', 'resources', 'app.asar')]) await writeFile(join(paths.root, name), '{}')
+    await writeFile(join(paths.root, 'staged.json'), '{}')
     await staging.markFailed('1.1.0', true)
-    await writeFile(join(paths.root, 'failed.json'), '{}')
-    await staging.clear()
-    expect((await readdir(paths.root)).sort()).toEqual(['failed.json', 'swap.json', 'update.log'])
     expect(await readdir(join(dir, 'profile'))).toEqual(['update-failed.json'])
-    expect(forgot.calls).toEqual([])
-    // Everything, once the running version is the latest; the helper first ends a recovery registered for the next
-    // sign-in, which would otherwise name a helper that is no longer there.
-    await staging.remove()
-    expect(forgot.calls).toEqual([{ command: paths.helper, args: ['forget', ...where(paths)], env: undefined, detached: undefined }])
-    expect((await readdir(dir)).sort()).toEqual(['Varia SQL Manager', 'profile'].sort())
-    expect(await readdir(join(dir, 'profile'))).toEqual([])
     await staging.clear()
-    // A helper that cannot run does not stop the removal.
+    await staging.remove()
+    expect(helper.calls).toEqual([
+      { command: paths.helper, args: ['clear-failed', ...where(paths)], env: undefined, detached: undefined },
+      { command: paths.helper, args: ['clear', ...where(paths)], env: undefined, detached: undefined },
+      { command: paths.helper, args: ['remove', ...where(paths)], env: undefined, detached: undefined }
+    ])
+    // Node itself must never delete inside paths.root directly; only profile's own update-failed.json is removed by Node.
+    expect(await readdir(join(dir, 'profile'))).toEqual([])
+    expect(existsSync(join(paths.root, 'staged.json'))).toBe(true)
+    // A helper that cannot run does not throw from cleanup or removal.
+    await helperStaging(paths, host(fakeSpawn(new Error('spawn ENOENT')).spawn)).clear()
     await helperStaging(paths, host(fakeSpawn(new Error('spawn ENOENT')).spawn)).remove()
   })
   it('keeps a failed release\'s record in the profile, with whether it has been said, and reads only a version from one', async () => {
-    const paths = await installation(), staging = helperStaging(paths, host())
+    const paths = await installation()
+    const helper = fakeSpawn(undefined, 0)
+    const staging = helperStaging(paths, host(helper.spawn))
     expect(await staging.failure()).toBeUndefined()
     // The helper's own record of a swap it had to undo carries only the version: nobody has been told yet.
     await mkdir(paths.root, { recursive: true })
     await writeFile(join(paths.root, 'failed.json'), JSON.stringify({ version: '1.1.0' }))
     expect(await staging.failure()).toEqual({ version: '1.1.0', reported: false })
     expect(await staging.failure()).toEqual({ version: '1.1.0', reported: false })
-    // Said: main keeps it in the profile, and the helper's is gone.
+    // Said: main keeps it in the profile, and asks the helper to clear failed.json inside the owned root.
     await staging.markFailed('1.1.0', true)
+    expect(helper.calls.at(-1)).toEqual({ command: paths.helper, args: ['clear-failed', ...where(paths)], env: undefined, detached: undefined })
+    await rm(join(paths.root, 'failed.json'), { force: true })
     expect(await staging.failure()).toEqual({ version: '1.1.0', reported: true })
-    expect(await readdir(paths.root)).toEqual([])
     expect(JSON.parse(await readFile(record(), 'utf8'))).toEqual({ version: '1.1.0', reported: true })
     // A later swap the helper had to undo, of another release, is news again.
     await writeFile(join(paths.root, 'failed.json'), JSON.stringify({ version: '1.2.0' }))
@@ -358,40 +360,45 @@ describe('staging through the update helper', () => {
     }
     // Recorded before anything was ever staged (the archive could not be unpacked): nothing is made beside the installation.
     await staging.remove()
+    await rm(paths.root, { recursive: true, force: true })
     await staging.markFailed('1.2.0', true)
     expect(await staging.failure()).toEqual({ version: '1.2.0', reported: true })
     expect((await readdir(dir)).sort()).toEqual(['Varia SQL Manager', 'profile'].sort())
   })
-  it('swaps with a copy of the helper outside the installation, started in the staging folder and left running', async () => {
+  it('swaps through the installation helper apply subcommand without copying or spawning from paths.root in Node', async () => {
     const paths = await installation()
     await mkdir(paths.root, { recursive: true })
-    const { calls, spawn } = fakeSpawn()
-    await applyStaged(paths, { version: '1.1.0', currentVersion: '1.0.0', pid: 4242 }, { env: { PATH: 'p' }, record: record(), spawn })
-    const copy = join(paths.root, 'Varia.Updater.exe')
-    expect(await readFile(copy, 'utf8')).toBe('helper')
-    expect(calls).toEqual([{ command: copy, args: ['swap', '--pid', '4242', ...where(paths), '--exe', 'Varia SQL Manager.exe', '--version', '1.1.0', '--from', '1.0.0'], env: { PATH: 'p' }, detached: true, cwd: paths.root }])
+    const { calls, spawn } = fakeSpawn(undefined, 0)
+    await applyStaged(paths, { version: '1.1.0', currentVersion: '1.0.0', pid: 4242, sha512: sha }, { env: { PATH: 'p' }, record: record(), spawn })
+    // Main never copies into paths.root itself: the installation's helper verifies IsOwnRoot + staged.json, copies itself, and launches swap.
+    expect(existsSync(join(paths.root, 'Varia.Updater.exe'))).toBe(false)
+    expect(calls).toEqual([{ command: paths.helper, args: ['apply', '--pid', '4242', ...where(paths), '--exe', 'Varia SQL Manager.exe', '--version', '1.1.0', '--sha512', sha, '--from', '1.0.0'], env: { PATH: 'p' }, detached: undefined }])
   })
   // The helper may be ended before it can say anything (by security software, or the power), and main has exited by
   // then. Without a record made beforehand the release would stay "ready", and every restart would fail the same way.
-  it('records the swap as failed before it starts the helper, and nothing takes that back', async () => {
-    const paths = await installation(), staging = helperStaging(paths, host())
+  it('records the swap as failed before running apply, and rejects when apply exits non-zero (e.g. foreign root)', async () => {
+    const paths = await installation(), staging = helperStaging(paths, host(fakeSpawn(undefined, 0).spawn))
     await mkdir(paths.root, { recursive: true })
     let recorded: unknown
-    const { spawn } = fakeSpawn()
+    const { spawn } = fakeSpawn(undefined, 0)
     const watching = ((...args: Parameters<NonNullable<ApplyHost['spawn']>>) => { recorded = JSON.parse(readFileSync(record(), 'utf8')); return spawn(...args) }) as NonNullable<ApplyHost['spawn']>
-    await applyStaged(paths, { version: '1.1.0', currentVersion: '1.0.0', pid: 1 }, host(watching))
+    await applyStaged(paths, { version: '1.1.0', currentVersion: '1.0.0', pid: 1, sha512: sha }, host(watching))
     expect(recorded).toEqual({ version: '1.1.0', reported: false })
     expect(await staging.failure()).toEqual({ version: '1.1.0', reported: false })
     await staging.remove()
-    // The helper cannot be started, or even copied (it is gone from the installation): the same record, and a rejection.
+    // The helper cannot be started, or refuses a foreign root (exit code 3): the same record, and a rejection.
     await mkdir(paths.root, { recursive: true })
-    await expect(applyStaged(paths, { version: '1.1.0', currentVersion: '1.0.0', pid: 1 }, host(fakeSpawn(new Error('spawn EACCES')).spawn))).rejects.toThrow('EACCES')
+    await expect(applyStaged(paths, { version: '1.1.0', currentVersion: '1.0.0', pid: 1, sha512: sha }, host(fakeSpawn(new Error('spawn EACCES')).spawn))).rejects.toThrow('EACCES')
     expect(await staging.failure()).toEqual({ version: '1.1.0', reported: false })
     await staging.remove()
-    await rm(paths.helper)
-    const none = fakeSpawn()
-    await expect(applyStaged(paths, { version: '1.2.0', currentVersion: '1.0.0', pid: 1 }, host(none.spawn))).rejects.toThrow()
-    expect(none.calls).toEqual([])
+    await expect(applyStaged(paths, { version: '1.2.0', currentVersion: '1.0.0', pid: 1, sha512: sha }, host(fakeSpawn(undefined, 3).spawn))).rejects.toThrow('could not be applied')
     expect(await staging.failure()).toEqual({ version: '1.2.0', reported: false })
+  })
+  it('never runs raw Node rm or copyFile on paths.root and binds readMarker via bigint lstat + expect (C1)', () => {
+    const stagingSource = readFileSync(join(__dirname, '..', 'src', 'main', 'update-staging.ts'), 'utf8')
+    expect(stagingSource).not.toContain('copyFile')
+    expect(stagingSource).not.toMatch(/rm\(\s*(?:join\(\s*paths\.root|paths\.root)/)
+    expect(stagingSource).toContain('lstat(path, { bigint: true })')
+    expect(stagingSource).toContain('expect: link')
   })
 })
