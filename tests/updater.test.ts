@@ -762,5 +762,57 @@ describe('Updater, staging the release beside the installation', () => {
       fetch: async url => redirectResponse(url, 302)
     })
     expect(await loop.check(true)).toMatchObject({ status: 'error', code: 'blocked', detail: 'Too many redirects' })
+
+    // Protocol-relative redirect resolves to HTTPS and succeeds.
+    const protoRelativeSeen: string[] = []
+    const { instance: protoRelative } = updater({}, {
+      fetch: async url => {
+        protoRelativeSeen.push(url)
+        if (url === 'https://feed.test/varia-update.json') return redirectResponse('//cdn.test/varia-update.json', 302)
+        if (url === 'https://cdn.test/varia-update.json') return json(manifest('1.0.0'))
+        throw new Error(`Unexpected url ${url}`)
+      }
+    })
+    expect(await protoRelative.check(true)).toMatchObject({ status: 'upToDate' })
+    expect(protoRelativeSeen).toEqual(['https://feed.test/varia-update.json', 'https://cdn.test/varia-update.json'])
+
+    // Non-HTTP(S) redirect scheme (e.g. file:///) is blocked before contacting the target.
+    const fileSeen: string[] = []
+    const { instance: fileRedirect } = updater({}, {
+      fetch: async url => {
+        fileSeen.push(url)
+        return redirectResponse('file:///etc/passwd', 302)
+      }
+    })
+    expect(await fileRedirect.check(true)).toMatchObject({ status: 'error', code: 'blocked', detail: 'Redirected off https' })
+    expect(fileSeen).toEqual(['https://feed.test/varia-update.json'])
+
+    // Missing Location header on a 3xx redirect fails cleanly with Invalid redirect.
+    const { instance: missingLocation } = updater({}, {
+      fetch: async () => new Response(null, { status: 302 })
+    })
+    expect(await missingLocation.check(true)).toMatchObject({ status: 'error', code: 'blocked', detail: 'Invalid redirect' })
+  })
+  // M4: arm() removes its waiter when a same-version quiet re-check settles so recheckWaiters does not leak.
+  it('cleans up recheckWaiters when a same-version quiet re-check finishes normally', async () => {
+    let releaseManifest!: () => void
+    const manifestGate = new Promise<void>(resolve => { releaseManifest = resolve })
+    let checks = 0
+    const { instance } = updater({}, {
+      fetch: async url => {
+        if (url.endsWith('.json')) {
+          if (++checks === 2) await manifestGate
+          return json(manifest('1.1.0'))
+        }
+        return file(payload)
+      }
+    })
+    await instance.check(false)
+    const recheck = instance.check(false)
+    const armed = instance.arm()
+    releaseManifest()
+    expect(await armed).toBe(true)
+    await recheck
+    expect((instance as unknown as { recheckWaiters: (() => void)[] }).recheckWaiters).toHaveLength(0)
   })
 })

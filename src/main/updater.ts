@@ -211,9 +211,12 @@ export class Updater {
     // rather than hanging for minutes while the newer release downloads.
     if (this.running) {
       const asked = this.ready
-      const wait = new Promise<void>(resolve => { this.recheckWaiters.push(resolve) })
+      let wake!: () => void
+      const wait = new Promise<void>(resolve => { wake = resolve; this.recheckWaiters.push(wake) })
       const settled = Promise.race([this.running.then(() => {}, () => {}), wait])
       const arming = this.arming = settled.then(() => {
+        const index = this.recheckWaiters.indexOf(wake)
+        if (index >= 0) this.recheckWaiters.splice(index, 1)
         if (this.arming === arming) this.arming = undefined
         return !this.disposed && this.ready === asked ? this.arm() : false
       })

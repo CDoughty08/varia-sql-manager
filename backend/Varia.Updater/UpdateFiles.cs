@@ -194,16 +194,21 @@ public static class UpdateFiles
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or System.Security.SecurityException) { return false; }
     }
 
-    /// <summary>Whether <c>staged.json</c> names this release and its application is in place.</summary>
+    /// <summary>Whether <c>staged.json</c> names this release and its application is in place (with no reparse points).</summary>
     public static bool IsStaged(string root, string exe, string version, string sha512)
     {
         try
         {
             var marker = StagedMarker(root);
-            if (!File.Exists(marker) || new FileInfo(marker).Length > 8192) return false;
+            var markerInfo = new FileInfo(marker);
+            if (!markerInfo.Exists || markerInfo.Attributes.HasFlag(FileAttributes.ReparsePoint) || markerInfo.Length > 8192) return false;
             using var document = JsonDocument.Parse(File.ReadAllBytes(marker));
             bool Is(string name, string expected) => document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && value.GetString() == expected;
-            return Is("version", version) && Is("sha512", sha512) && File.Exists(Path.Combine(AppDir(root), exe));
+            if (!Is("version", version) || !Is("sha512", sha512)) return false;
+            var app = new DirectoryInfo(AppDir(root));
+            if (!app.Exists || app.Attributes.HasFlag(FileAttributes.ReparsePoint)) return false;
+            var target = new FileInfo(Path.Combine(app.FullName, exe));
+            return target.Exists && !target.Attributes.HasFlag(FileAttributes.ReparsePoint);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException) { return false; }
     }

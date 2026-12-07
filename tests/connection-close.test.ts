@@ -111,15 +111,21 @@ describe('closing across startup reconnect', () => {
     } finally { accepted.resolve({ ok: true, value: { accepted: true, retained: true } }); value.dispose() }
   })
 
-  it('verifies session cleanup and pin currency before discarding AutoRecover copies in varia:close-window (H2)', () => {
+  it('verifies session cleanup, pin currency, and page/renderer generation before and after discarding AutoRecover copies in varia:close-window (H2)', () => {
     const source = readFileSync('src/main/index.ts', 'utf8')
     const start = source.indexOf("ipcMain.handle('varia:close-window'")
     const handler = source.slice(start, source.indexOf('buildMenu()', start))
     const clearIndex = handler.indexOf('openSession.clear()')
     const assertIndex = handler.lastIndexOf('connectionSession.assertCurrent(generation)')
     const discardIndex = handler.indexOf('recovery.discardOwned(generation)')
+    const genGuard = 'generation !== pageGeneration || generation !== rendererGeneration'
+    const firstGuardIndex = handler.indexOf(genGuard)
+    const lastGuardIndex = handler.lastIndexOf(genGuard)
     expect(clearIndex).toBeGreaterThan(-1)
     expect(assertIndex).toBeGreaterThan(clearIndex)
     expect(discardIndex).toBeGreaterThan(assertIndex)
+    expect(firstGuardIndex).toBeGreaterThan(-1)
+    expect(firstGuardIndex).toBeLessThan(discardIndex)
+    expect(lastGuardIndex).toBeGreaterThan(discardIndex)
   })
 })

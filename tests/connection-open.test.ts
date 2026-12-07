@@ -1283,4 +1283,50 @@ describe('main connection ownership', () => {
     dbAnswer.resolve([{ name: 'master' }])
     expect(await dbLoad).toEqual({ ok: true, value: [{ name: 'master' }] })
   })
+
+  // H1-A: Database mutations and password mutations remain mutually exclusive in both directions.
+  it('keeps database and password binding mutations mutually exclusive in both directions (H1-A)', async () => {
+    const { service, request } = await fixture()
+    const first = request(), connected = await service.connect(options, first)
+    if (!connected.ok) throw connected.error
+    const handle = connected.value as ConnectionInfo
+    await service.accept(first.requestId)
+    const restoreReq = { action: 'restore', connectionId: handle.id, requestId: randomUUID(), target: { kind: 'database', name: 'Sales' }, database: 'Sales', sources: [{ kind: 'disk', path: 'C:\\backup.bak' }], files: [] } as unknown as ActionExecuteRequest
+
+    const dbTicket = service.beginBindingMutation(restoreReq)!
+    expect(() => service.beginBindingMutation(passwordMutation(handle.id))).toThrow(expect.objectContaining({ code: 'BUSY' }))
+    await service.finishBindingMutation(dbTicket, { steps: [], messages: [], elapsedMs: 1, bindingChanges: [], bindingChangesComplete: true })
+
+    const pwTicket = service.beginBindingMutation(passwordMutation(handle.id))!
+    expect(() => service.beginBindingMutation(restoreReq)).toThrow(expect.objectContaining({ code: 'BUSY' }))
+    await service.finishBindingMutation(pwTicket, { steps: [], messages: [], elapsedMs: 1, bindingChanges: [], bindingChangesComplete: true })
+  })
+
+  // H1-A: A delivered-but-unaccepted handle named in bindingChanges during a DB action must lose its stale reuse binding.
+  it('invalidates reuse binding for an unaccepted handle mutated by a non-blocking database action (H1-A)', async () => {
+    const { service, request, open } = await fixture()
+    open.mockResolvedValueOnce({ ...info(), database: 'master' })
+    const first = request(), connected = await service.connect({ ...options, database: 'master' }, first)
+    if (!connected.ok) throw connected.error
+    const handle = connected.value as ConnectionInfo
+    await service.accept(first.requestId)
+
+    const restoreTicket = service.beginBindingMutation({ action: 'restore', connectionId: handle.id, requestId: randomUUID(), target: { kind: 'database', name: 'Sales' }, database: 'Sales', sources: [{ kind: 'disk', path: 'C:\\backup.bak' }], files: [] } as unknown as ActionExecuteRequest)!
+    // Open a distinct second handle targeting database 'Sales' while restore is in flight, leaving it delivered-but-unaccepted.
+    const secondReq = request()
+    const second = await service.connect({ ...options, database: 'Sales' }, secondReq)
+    if (!second.ok) throw second.error
+    const unacceptedHandle = second.value as ConnectionInfo
+    expect(unacceptedHandle.id).not.toBe(handle.id)
+    expect(open).toHaveBeenCalledTimes(2)
+    // Restore finishes with bindingChangesComplete: true and reports that unacceptedHandle moved to 'master'.
+    await service.finishBindingMutation(restoreTicket, mutationResult(unacceptedHandle.id, 1, { newDatabase: 'master' }))
+    await service.accept(secondReq.requestId)
+    // A subsequent connect requesting 'Sales' must NOT reuse unacceptedHandle under its stale 'Sales' binding.
+    const thirdReq = request()
+    const third = await service.connect({ ...options, database: 'Sales' }, thirdReq)
+    expect(third.ok).toBe(true)
+    expect(open).toHaveBeenCalledTimes(3)
+    await service.accept(thirdReq.requestId)
+  })
 })

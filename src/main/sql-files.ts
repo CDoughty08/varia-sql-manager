@@ -355,7 +355,11 @@ export class SqlFileStore {
     }
     const file: SqlFile = { id: existing?.id ?? randomUUID(), name: basename(path), path, encoding, readOnly: false }
     const hash = sha256(bytes)
-    const savedIdentity = await ownerTargets.get(path)?.catch(() => undefined) ?? await this.identityFromTarget({ target, dangling }).catch(() => undefined)
+    // Replacing a dangling symlink produces a regular file with no `leadsTo`, and creating a new file on macOS gives it
+    // its real on-disk casing rather than the pre-write lowercased missing identity.
+    const savedIdentity = dangling !== undefined || (!current && this.platform === 'darwin')
+      ? { writes: this.walkingUid === undefined ? target : await this.named(target).catch(() => target) }
+      : await ownerTargets.get(path)?.catch(() => undefined) ?? await this.identityFromTarget({ target, dangling }).catch(() => undefined)
     this.files.set(file.id, { file, kind, baseSha256: hash, ...(savedIdentity ? { identity: savedIdentity } : {}) })
     const info = await (dangling === undefined ? stat : lstat)(target)
     this.stamps.set(file.id, { size: info.size, mtimeMs: info.mtimeMs, sha256: hash })

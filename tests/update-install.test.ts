@@ -369,10 +369,10 @@ describe('staging through the update helper', () => {
     const paths = await installation()
     await mkdir(paths.root, { recursive: true })
     const { calls, spawn } = fakeSpawn(undefined, 0)
-    await applyStaged(paths, { version: '1.1.0', currentVersion: '1.0.0', pid: 4242 }, { env: { PATH: 'p' }, record: record(), spawn })
-    // Main never copies into paths.root itself: the installation's helper verifies IsOwnRoot, copies itself, and launches swap.
+    await applyStaged(paths, { version: '1.1.0', currentVersion: '1.0.0', pid: 4242, sha512: sha }, { env: { PATH: 'p' }, record: record(), spawn })
+    // Main never copies into paths.root itself: the installation's helper verifies IsOwnRoot + staged.json, copies itself, and launches swap.
     expect(existsSync(join(paths.root, 'Varia.Updater.exe'))).toBe(false)
-    expect(calls).toEqual([{ command: paths.helper, args: ['apply', '--pid', '4242', ...where(paths), '--exe', 'Varia SQL Manager.exe', '--version', '1.1.0', '--from', '1.0.0'], env: { PATH: 'p' }, detached: undefined }])
+    expect(calls).toEqual([{ command: paths.helper, args: ['apply', '--pid', '4242', ...where(paths), '--exe', 'Varia SQL Manager.exe', '--version', '1.1.0', '--sha512', sha, '--from', '1.0.0'], env: { PATH: 'p' }, detached: undefined }])
   })
   // The helper may be ended before it can say anything (by security software, or the power), and main has exited by
   // then. Without a record made beforehand the release would stay "ready", and every restart would fail the same way.
@@ -382,21 +382,23 @@ describe('staging through the update helper', () => {
     let recorded: unknown
     const { spawn } = fakeSpawn(undefined, 0)
     const watching = ((...args: Parameters<NonNullable<ApplyHost['spawn']>>) => { recorded = JSON.parse(readFileSync(record(), 'utf8')); return spawn(...args) }) as NonNullable<ApplyHost['spawn']>
-    await applyStaged(paths, { version: '1.1.0', currentVersion: '1.0.0', pid: 1 }, host(watching))
+    await applyStaged(paths, { version: '1.1.0', currentVersion: '1.0.0', pid: 1, sha512: sha }, host(watching))
     expect(recorded).toEqual({ version: '1.1.0', reported: false })
     expect(await staging.failure()).toEqual({ version: '1.1.0', reported: false })
     await staging.remove()
     // The helper cannot be started, or refuses a foreign root (exit code 3): the same record, and a rejection.
     await mkdir(paths.root, { recursive: true })
-    await expect(applyStaged(paths, { version: '1.1.0', currentVersion: '1.0.0', pid: 1 }, host(fakeSpawn(new Error('spawn EACCES')).spawn))).rejects.toThrow('EACCES')
+    await expect(applyStaged(paths, { version: '1.1.0', currentVersion: '1.0.0', pid: 1, sha512: sha }, host(fakeSpawn(new Error('spawn EACCES')).spawn))).rejects.toThrow('EACCES')
     expect(await staging.failure()).toEqual({ version: '1.1.0', reported: false })
     await staging.remove()
-    await expect(applyStaged(paths, { version: '1.2.0', currentVersion: '1.0.0', pid: 1 }, host(fakeSpawn(undefined, 3).spawn))).rejects.toThrow('could not be applied')
+    await expect(applyStaged(paths, { version: '1.2.0', currentVersion: '1.0.0', pid: 1, sha512: sha }, host(fakeSpawn(undefined, 3).spawn))).rejects.toThrow('could not be applied')
     expect(await staging.failure()).toEqual({ version: '1.2.0', reported: false })
   })
-  it('never runs raw Node rm or copyFile on paths.root in update-staging.ts (C1)', () => {
+  it('never runs raw Node rm or copyFile on paths.root and binds readMarker via bigint lstat + expect (C1)', () => {
     const stagingSource = readFileSync(join(__dirname, '..', 'src', 'main', 'update-staging.ts'), 'utf8')
     expect(stagingSource).not.toContain('copyFile')
     expect(stagingSource).not.toMatch(/rm\(\s*(?:join\(\s*paths\.root|paths\.root)/)
+    expect(stagingSource).toContain('lstat(path, { bigint: true })')
+    expect(stagingSource).toContain('expect: link')
   })
 })

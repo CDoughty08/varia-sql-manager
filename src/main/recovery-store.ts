@@ -295,11 +295,11 @@ export class RecoveryStore {
    * for), by when they were last written. It waits for the setting, and deletes nothing when settings could not be read.
    * Temporary files are always leftovers: no write runs alongside this.
    */
-  purge(keepDays: Promise<number>): Promise<void> {
+  async purge(keepDays: Promise<number>): Promise<void> {
+    let days: number
+    try { days = await keepDays } catch { return }
+    if (!Number.isSafeInteger(days) || days < 1) return
     return this.serial(async () => {
-      let days: number
-      try { days = await keepDays } catch { return }
-      if (!Number.isSafeInteger(days) || days < 1) return
       let names: string[]
       try { names = await readdir(this.dir) } catch { return }
       const cutoff = this.now().getTime() - days * dayMs

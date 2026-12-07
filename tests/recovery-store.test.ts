@@ -203,13 +203,14 @@ describe('the AutoRecover store', () => {
     await store.purge(Promise.resolve(2))
     expect(await records()).toEqual([recent.id + '.json', 'notes.txt'].sort())
     now += 10 * day
-    // A purge waits for the setting, and list waits for the purge.
+    // purge() resolves keepDays outside the serial lock so list() is never stalled behind slow settings I/O;
+    // once keepDays resolves, the purge runs and deletes the expired record.
     let resolveDays!: (days: number) => void
     const purged = store.purge(new Promise<number>(done => { resolveDays = done }))
-    const listed = store.list(1)
+    const listed = await store.list(1)
+    expect(listed.map(entry => entry.id)).toEqual([recent.id])
     resolveDays(9)
     await purged
-    expect(await listed).toEqual([])
     expect(await records()).toEqual(['notes.txt'])
   })
 

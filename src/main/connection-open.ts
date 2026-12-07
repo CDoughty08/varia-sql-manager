@@ -545,11 +545,15 @@ export class ConnectionOpenService {
     const id = randomUUID()
     if (password === undefined) {
       // Database actions (rename, delete, detach, restore, restoreFiles) reconcile post-hoc without holding a global
-      // fence across potentially long-running SQL Server execution; newly opened handles still require bindingRevision 0.
+      // fence across potentially long-running SQL Server execution, while remaining mutually exclusive with an active
+      // password mutation so vault settlement cannot race database rebinding.
+      if (this.mutationPending) {
+        throw new BackendError('BUSY', 'Wait for the current connection operation to finish before changing connection settings.')
+      }
       this.databaseMutations.set(id, { id, kind: 'database', generation, handles: sqlHandles })
       return id
     }
-    if (this.mutationPending || hasPendingSqlCredentialRequests(this.deps.savedPasswords)
+    if (this.mutationPending || this.databaseMutations.size > 0 || hasPendingSqlCredentialRequests(this.deps.savedPasswords)
       || [...this.handles.values()].some(owner => owner.provider !== 'bigquery' && (owner.closing || owner.fenced))
       || [...this.receipts.values()].some(receipt => receipt.provider !== 'bigquery' && (receipt.state === 'pending' || receipt.state === 'delivered'))) {
       throw new BackendError('BUSY', 'Wait for the current connection operation to finish before changing connection settings.')
@@ -566,43 +570,51 @@ export class ConnectionOpenService {
     const changes: ConnectionBindingsChanged['changes'] = [], applied = new Set<string>()
     let warning: string | undefined
     const isStillValid = () => mutation.kind === 'password' ? this.passwordMutation === mutation : true
+    const collectInvalidationTargets = (): Map<string, BackendConnectionHandle> => {
+      const toInvalidate = new Map<string, BackendConnectionHandle>()
+      for (const handle of mutation.handles) toInvalidate.set(handleKey(handle), handle)
+      // For non-blocking DB actions, also cover any SQL Server handle opened during the action whose outcome is unknown.
+      if (mutation.kind === 'database') {
+        for (const owner of this.handles.values()) {
+          if (owner.provider !== 'bigquery' && owner.info.generation === mutation.generation) {
+            const handle = { id: owner.info.id, generation: mutation.generation }
+            toInvalidate.set(handleKey(handle), handle)
+          }
+        }
+      }
+      return toInvalidate
+    }
     try {
       if (this.deps.generation() !== mutation.generation) return
       // Project all confirmed durable changes before vault I/O: a generation loss must not leave later affected pins
       // claiming the old secret while one replacement write is draining.
       const plans = (result?.bindingChanges ?? []).flatMap(change => {
         const handle = { id: change.connectionId, generation: mutation.generation }, key = handleKey(handle), owner = this.handles.get(key), before = sqlServerBinding(this.reuse.binding(handle))
-        if (!owner?.accepted || !before) return []
-        if (!this.reuse.applyBinding(handle, change, change.passwordChanged ? mutation.password : undefined)) {
+        if (!before) return []
+        if (!owner?.accepted) {
+          this.reuse.invalidateBinding(handle)
+          return []
+        }
+        const passwordChanged = mutation.kind === 'password' && change.passwordChanged === true
+        if (!this.reuse.applyBinding(handle, change, passwordChanged ? mutation.password : undefined)) {
           if (change.bindingRevision > before.bindingRevision) this.reuse.invalidateBinding(handle)
           return []
         }
         applied.add(key)
         const after = sqlServerBinding(this.reuse.binding(handle))!, pin = this.deps.authentication.resolve(before.targetId)
         if (!pin?.expectedPrincipal) { this.reuse.invalidateBinding(handle); return [] }
-        if (change.passwordChanged && pin.credential) rejectCredentialReference(this.deps.savedPasswords, pin.credential, before.options)
-        const authentication = connectionAuthenticationSchema.parse({ principal: pin.expectedPrincipal, credential: change.passwordChanged ? null : pin.credential ?? null })
+        if (passwordChanged && pin.credential) rejectCredentialReference(this.deps.savedPasswords, pin.credential, before.options)
+        const authentication = connectionAuthenticationSchema.parse({ principal: pin.expectedPrincipal, credential: passwordChanged ? null : pin.credential ?? null })
         this.deps.authentication.rebind(before.targetId, before.options, after.options, authentication)
-        return [{ change, handle, key, owner, before, after, principal: pin.expectedPrincipal, previousCredential: pin.credential }]
+        return [{ change, passwordChanged, handle, key, owner, before, after, principal: pin.expectedPrincipal, previousCredential: pin.credential }]
       })
       if (result?.bindingChangesComplete !== true) {
-        const toInvalidate = new Map<string, BackendConnectionHandle>()
-        for (const handle of mutation.handles) toInvalidate.set(handleKey(handle), handle)
-        // For non-blocking DB actions, also invalidate any SQL Server handle opened during the action whose outcome is unknown.
-        if (mutation.kind === 'database') {
-          for (const owner of this.handles.values()) {
-            if (owner.provider !== 'bigquery' && owner.info.generation === mutation.generation) {
-              const handle = { id: owner.info.id, generation: mutation.generation }
-              toInvalidate.set(handleKey(handle), handle)
-            }
-          }
-        }
-        for (const [key, handle] of toInvalidate) if (!applied.has(key)) this.reuse.invalidateBinding(handle)
+        for (const [key, handle] of collectInvalidationTargets()) if (!applied.has(key)) this.reuse.invalidateBinding(handle)
       }
       for (const plan of plans) {
-        const { change, handle, key, owner, before, after, principal, previousCredential } = plan
+        const { change, passwordChanged, handle, key, owner, before, after, principal, previousCredential } = plan
         let credential = previousCredential
-        if (change.passwordChanged) {
+        if (passwordChanged) {
           credential = undefined
           if (previousCredential) {
             try {
@@ -623,7 +635,7 @@ export class ConnectionOpenService {
       }
       if (changes.length) this.deps.bindingsChanged?.(connectionBindingsChangedSchema.parse({ generation: mutation.generation, changes, ...warning ? { warning } : {} }))
     } catch (error) {
-      for (const handle of mutation.handles) this.reuse.invalidateBinding(handle)
+      for (const handle of collectInvalidationTargets().values()) this.reuse.invalidateBinding(handle)
       throw error
     } finally {
       this.mutationSettlements--

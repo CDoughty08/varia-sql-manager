@@ -44,9 +44,9 @@ async function readMarker(path: string, parentDir?: string): Promise<Record<stri
       const parent = await lstat(parentDir)
       if (!parent.isDirectory() || parent.isSymbolicLink()) return undefined
     }
-    const link = await lstat(path)
-    if (!link.isFile() || link.isSymbolicLink() || link.size > stagingLimits.markerBytes) return undefined
-    const bytes = await readRegularFile(path, stagingLimits.markerBytes, { followLinks: false })
+    const link = await lstat(path, { bigint: true })
+    if (!link.isFile() || link.isSymbolicLink() || link.size > BigInt(stagingLimits.markerBytes)) return undefined
+    const bytes = await readRegularFile(path, stagingLimits.markerBytes, { followLinks: false, expect: link })
     if (!bytes || bytes.length > stagingLimits.markerBytes) return undefined
     const value: unknown = JSON.parse(bytes.toString('utf8'))
     return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
@@ -149,8 +149,8 @@ export function helperStaging(paths: StagingPaths, host: StagingHost): UpdateSta
  * security software, or the power), both leave this release to the installer and are reported at the next start,
  * instead of leaving it "ready" for a restart that fails the same way every time.
  */
-export async function applyStaged(paths: StagingPaths, update: { readonly version: string; readonly currentVersion: string; readonly pid: number }, host: StagingHost): Promise<void> {
-  const args = ['apply', '--pid', String(update.pid), ...where(paths), '--exe', paths.exe, '--version', update.version, '--from', update.currentVersion]
+export async function applyStaged(paths: StagingPaths, update: { readonly version: string; readonly currentVersion: string; readonly pid: number; readonly sha512: string }, host: StagingHost): Promise<void> {
+  const args = ['apply', '--pid', String(update.pid), ...where(paths), '--exe', paths.exe, '--version', update.version, '--sha512', update.sha512, '--from', update.currentVersion]
   await writeFailure(host, update.version, false).catch(() => {})
   const code = await run(paths, host, args, { timeout: stagingLimits.askTimeoutMs, env: host.env })
   if (code !== helperExit.done) throw new Error('The staged update could not be applied.')

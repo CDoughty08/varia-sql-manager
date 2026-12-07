@@ -1494,7 +1494,8 @@ app.whenReady().then(async () => {
   const startupRetention = retentionDays(settings).catch(() => undefined)
   void startupRetention.then(days => days === undefined ? undefined : recovery.purge(Promise.resolve(days))).catch(() => {})
   // Defer hot-exit leftover purge off the varia:session-take critical path so session restoration does not wait behind
-  // directory scans; job records load once the purge finishes (or fall back after a short startup timeout).
+  // directory scans; only remove temp files older than startupTime so live jobRecords atomic writes are never touched.
+  const startupTime = Date.now()
   let releaseSessionPurge: (() => void) | undefined
   const readyForSessionPurge = hotExitAvailable ? new Promise<void>(resolve => {
     const fallbackTimer = setTimeout(() => releaseSessionPurge?.(), 5_000)
@@ -1502,7 +1503,7 @@ app.whenReady().then(async () => {
     releaseSessionPurge = () => { clearTimeout(fallbackTimer); releaseSessionPurge = undefined; resolve() }
   }) : Promise.resolve()
   void Promise.all([readyForSessionPurge, startupRetention]).then(([, days]) =>
-    days === undefined ? undefined : openSession.purge(Promise.resolve(days))
+    days === undefined ? undefined : openSession.purge(Promise.resolve(days), { tempBeforeMs: startupTime })
   ).catch(() => {}).then(() => jobRecords.load()).catch(() => {})
   appearance.onDidChange(applyAppearance)
   nativeTheme.on('updated', () => appearance.systemChanged())
@@ -2303,8 +2304,9 @@ app.whenReady().then(async () => {
         else await openSession.clear().catch(() => {})
       }
       connectionSession.assertCurrent(generation)
+      if (generation !== pageGeneration || generation !== rendererGeneration) throw new Error('The workbench changed while closing.')
       await recovery.discardOwned(generation).catch(() => {})
-      if (generation !== pageGeneration) throw new Error('The workbench changed while closing.')
+      if (generation !== pageGeneration || generation !== rendererGeneration) throw new Error('The workbench changed while closing.')
       if (closeAction(process.platform, closeIntent) === 'closeWindow') mainWindow?.close()
       else app.quit()
     } catch (error) { closeApproved = false; throw error }
@@ -2413,7 +2415,7 @@ async function installArmedUpdate(): Promise<void> {
     else if (armed.staged && updateTarget?.staging) {
       // The swap could not be started: Restart to Update still restarts, into this version, which reports the failure
       // and installs the release with the installer instead (applyStaged left the record).
-      try { await applyStaged(updateTarget.staging, { version: armed.version, currentVersion: app.getVersion(), pid: process.pid }, { env: relaunchEnv(process.env), record: stagingRecord() }) }
+      try { await applyStaged(updateTarget.staging, { version: armed.version, currentVersion: app.getVersion(), pid: process.pid, sha512: armed.sha512 }, { env: relaunchEnv(process.env), record: stagingRecord() }) }
       catch { app.relaunch() }
     }
     else await applyUpdate(kind, armed.file, armed.version, { env: process.env, currentVersion: app.getVersion() })

@@ -251,9 +251,10 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     } else {
       this.panelPending.shift()
     }
+    const id = window.id
     const seq = nextActivationSequence()
     const tracked = { window, activation, focusSeq: window.isFocused() ? seq : 0, zSeq: seq, kind, ...name !== undefined && (anyPopoutWindowName(name) || dialog) ? { name } : {}, ...dialog ? { dialog } : {} }
-    this.windows.set(window.id, tracked)
+    this.windows.set(id, tracked)
     window.on('focus', () => { tracked.focusSeq = nextActivationSequence(); tracked.zSeq = tracked.focusSeq })
     window.on('restore', () => { tracked.zSeq = nextActivationSequence() })
     window.on('show', () => { tracked.zSeq = nextActivationSequence() })
@@ -289,9 +290,9 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
       this.zoom(level)
     }))
     window.on('closed', () => {
-      this.windows.delete(window.id)
-      this.dialogOwners.delete(window.id)
-      this.retiringDialogs.delete(window.id)
+      this.windows.delete(id)
+      this.dialogOwners.delete(id)
+      this.retiringDialogs.delete(id)
       this.options.changed(this.windows.size)
       this.quietUntil = this.now() + teardownMs
     })
@@ -377,7 +378,7 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
     }
   }
   /** Whether `window` currently has an open native dialog attached. */
-  hasAttachedDialog(window: W): boolean { return (this.dialogOwners.get(window.id) ?? 0) > 0 }
+  hasAttachedDialog(window: W): boolean { return !window.isDestroyed() && (this.dialogOwners.get(window.id) ?? 0) > 0 }
   /**
    * Brings the popout the page opened as `name` to the top, restoring it if minimized, without activating it: keyboard focus
    * stays where the user is (Search Objects' Reveal, from its hits, into a popped-out Object Explorer). False when there is none.
@@ -483,12 +484,12 @@ export class PopoutWindows<W extends PopoutWindow<W>> {
    *  so Electron never destroys a parent HWND/NSWindow underneath an active OS modal dialog. */
   closeAll(): void {
     const had = this.windows.size > 0
-    for (const { window } of [...this.windows.values()]) {
-      if (window.isDestroyed()) { this.dialogOwners.delete(window.id); continue }
-      if (this.hasAttachedDialog(window)) {
-        this.retiringDialogs.set(window.id, window)
+    for (const [id, { window }] of [...this.windows.entries()]) {
+      if (window.isDestroyed()) { this.dialogOwners.delete(id); continue }
+      if ((this.dialogOwners.get(id) ?? 0) > 0) {
+        this.retiringDialogs.set(id, window)
       } else {
-        this.dialogOwners.delete(window.id)
+        this.dialogOwners.delete(id)
         window.destroy()
       }
     }

@@ -1273,4 +1273,39 @@ describe('targeted in-place save fallback', () => {
     await store.save('SELECT 102', ids[0])
     expect(resolved).toHaveLength(2)
   })
+
+  it('clears stale leadsTo from cached identity after saving over a dangling symlink (P4)', async () => {
+    const linkPath = join(directory, 'dangling.sql')
+    const missingTarget = join(directory, 'formerly-missing.sql')
+    let isDangling = true
+    const store = new SqlFileStore({
+      platform: 'linux',
+      uid: 1000,
+      folderStat: async () => ({ mode: 0o40755, uid: 1000 }),
+      lstat: async candidate => {
+        if (candidate === linkPath && isDangling) return { mode: 0o120777, uid: 1000, isSymbolicLink: () => true }
+        return lstat(candidate)
+      },
+      readlink: async candidate => {
+        if (candidate === linkPath && isDangling) return 'formerly-missing.sql'
+        throw new Error(`not a link: ${candidate}`)
+      },
+      replace: async (from, to) => {
+        if (to === linkPath) isDangling = false
+        await rm(to, { force: true }).catch(() => {})
+        const content = await readFile(from)
+        await writeFile(to, content)
+        await rm(from, { force: true }).catch(() => {})
+      }
+    })
+    // Register another open tab so save() populates ownerTargets with the pre-write dangling identity (`leadsTo`).
+    const otherFile = join(directory, 'other.sql')
+    await writeFile(otherFile, 'SELECT 0')
+    const other = await store.read(otherFile)
+    const replaced = await store.save('SELECT 1', undefined, linkPath)
+    expect(replaced.path).toBe(linkPath)
+    // Because saving replaced the dangling symlink with a regular file, another tab must now be allowed to Save As missingTarget.
+    const savedTarget = await store.save('SELECT 2', other.id, missingTarget)
+    expect(savedTarget.path).toBe(missingTarget)
+  })
 })

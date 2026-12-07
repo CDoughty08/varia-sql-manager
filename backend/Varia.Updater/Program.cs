@@ -94,9 +94,9 @@ public static partial class Program
                     UpdateFiles.Log(root, $"staged {version}");
                     return 0;
                 case "apply":
-                    if (!UpdateFiles.HasOwnApp(given, exe)) return 3;
+                    if (!UpdateFiles.IsOwnRoot(given)) return 3;
                     root = given;
-                    return Apply(root, installDir, exe, version, from, int.Parse(Need("--pid")), start: !flags.Contains("--no-start"));
+                    return Apply(root, installDir, exe, version, Need("--sha512"), from, int.Parse(Need("--pid")), start: !flags.Contains("--no-start"));
                 case "swap":
                     if (!UpdateFiles.IsOwnRoot(given)) return 3;
                     root = given;
@@ -123,13 +123,20 @@ public static partial class Program
     }
 
     /// <summary>
-    /// Copies the running helper into the verified user-owned staging folder and launches the detached <c>swap</c>
-    /// child from there so main never copies into or executes from an unverified staging folder.
+    /// Pins the verified user-owned staging folder (preventing parent-folder rename on Windows), re-verifies
+    /// <c>staged.json</c> (<paramref name="version"/> and <paramref name="sha512"/>) and the staged executable,
+    /// atomically copies the running helper into it, and launches the detached <c>swap</c> child from there.
     /// </summary>
-    private static int Apply(string root, string installDir, string exe, string version, string? from, int pid, bool start)
+    private static int Apply(string root, string installDir, string exe, string version, string sha512, string? from, int pid, bool start)
     {
         var self = Environment.ProcessPath;
         if (string.IsNullOrEmpty(self) || !File.Exists(self)) return 1;
+        var rootInfo = new DirectoryInfo(root);
+        if (!rootInfo.Exists || rootInfo.Attributes.HasFlag(FileAttributes.ReparsePoint)) return 3;
+        // Setting CurrentDirectory holds an open directory handle without FILE_SHARE_DELETE on Windows, pinning `root`
+        // against a rename in a shared parent directory between verification, copy, and spawn.
+        Environment.CurrentDirectory = root;
+        if (!UpdateFiles.IsOwnRoot(root) || !UpdateFiles.HasOwnApp(root, exe) || !UpdateFiles.IsStaged(root, exe, version, sha512)) return 3;
         var copied = UpdateFiles.PrepareSwapHelper(root, self);
         var info = new ProcessStartInfo(copied) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = root };
         foreach (var arg in new[] { "swap", "--pid", pid.ToString(), "--root", root, "--install", installDir, "--exe", exe, "--version", version })

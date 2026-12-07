@@ -780,5 +780,32 @@ describe('editor popout windows', () => {
     release()
     expect(busy.window.destroy).toHaveBeenCalledTimes(1)
     expect(popouts.hasAttachedDialog(busy.window)).toBe(false)
+
+    // Electron throws TypeError('Object has been destroyed') if `.id` is read on a destroyed BrowserWindow.
+    // closeAll(), 'closed', and hasAttachedDialog() must never read `.id` on a destroyed window.
+    const throwingWindow = (numericId: number) => {
+      const fake = fakeWindow(numericId)
+      const strict = Object.create(fake.window) as PopoutWindow
+      Object.defineProperty(strict, 'id', {
+        get: () => {
+          if (fake.window.isDestroyed()) throw new TypeError('Object has been destroyed')
+          return numericId
+        }
+      })
+      return { ...fake, window: strict }
+    }
+    const alreadyGone = throwingWindow(20), stillLive = throwingWindow(21)
+    popouts.adopt(alreadyGone.window)
+    popouts.adopt(stillLive.window)
+    alreadyGone.window.destroy()
+    expect(popouts.hasAttachedDialog(alreadyGone.window)).toBe(false)
+    expect(() => alreadyGone.emit('closed')).not.toThrow()
+    // Re-adopt a window that becomes destroyed without emitting 'closed' before closeAll().
+    const silentGone = throwingWindow(22)
+    popouts.adopt(silentGone.window)
+    silentGone.window.destroy()
+    expect(() => popouts.closeAll()).not.toThrow()
+    expect(stillLive.window.destroy).toHaveBeenCalledTimes(1)
+    expect(popouts.size).toBe(0)
   })
 })

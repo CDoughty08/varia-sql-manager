@@ -341,10 +341,11 @@ export class SessionStore {
    * no write runs alongside this. `session.json` and `previous.json` stay. It waits for the setting, and deletes nothing
    * when settings could not be read.
    */
-  async purge(keepDays: Promise<number>): Promise<void> {
+  async purge(keepDays: Promise<number>, options?: { readonly tempBeforeMs?: number }): Promise<void> {
     let days: number
     try { days = await keepDays } catch { return }
     if (!Number.isSafeInteger(days) || days < 1) return
+    const tempBeforeMs = options?.tempBeforeMs ?? Number.POSITIVE_INFINITY
     return this.serial(async () => {
       let names: string[]
       try { names = await readdir(this.dir) } catch { return }
@@ -353,7 +354,7 @@ export class SessionStore {
         if (!leftover.test(file)) continue
         try {
           const info = await stat(join(this.dir, file))
-          if (info.isFile() && (file.startsWith('.varia-') || info.mtimeMs < cutoff)) await rm(join(this.dir, file), { force: true })
+          if (info.isFile() && (file.startsWith('.varia-') ? info.mtimeMs < tempBeforeMs : info.mtimeMs < cutoff)) await rm(join(this.dir, file), { force: true })
         } catch { /* Removed meanwhile, or locked: the next start tries again. */ }
       }
     })
