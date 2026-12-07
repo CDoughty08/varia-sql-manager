@@ -237,13 +237,19 @@ internal static partial class IndexDbSql
     /// <summary>A Names section of one block. Every blob a read loads is selected with its bytes (<c>octet_length()</c>, which reads no content and, unlike <c>length()</c>, counts a text value past a NUL),
     /// and only within its bound, so one longer than a legitimate seal is refused before it is loaded.</summary>
     public const string SelectNamesBlock = "SELECT CASE WHEN octet_length(block) <= @most THEN block END, octet_length(block) FROM unit_names WHERE unit = @unit AND generation = @generation";
+    /// <summary>Streaming metadata read for <see cref="ColdSearchSession"/>: selects rowid, byte length and type without materialising the blob into SQLite VDBE memory or a managed <c>byte[]</c>.</summary>
+    public const string SelectNamesBlockStream = "SELECT rowid, octet_length(block), typeof(block) FROM unit_names WHERE unit = @unit AND generation = @generation";
     /// <summary>A section's blocks in <c>parts</c> from a block number on, a run at a time.</summary>
     public const string SelectParts = "SELECT block_no, CASE WHEN octet_length(block) <= @most THEN block END, octet_length(block) FROM parts WHERE unit = @unit AND generation = @generation AND section = @section AND block_no >= @from ORDER BY block_no LIMIT @count";
+    /// <summary>Streaming metadata read for <see cref="ColdSearchSession"/> over <c>parts</c>.</summary>
+    public const string SelectPartsStream = "SELECT block_no, rowid, octet_length(block), typeof(block) FROM parts WHERE unit = @unit AND generation = @generation AND section = @section AND block_no >= @from ORDER BY block_no LIMIT @count";
     /// <summary>Children range 1's blocks from a block number on.</summary>
     public const string SelectChildNames = "SELECT block_no, CASE WHEN octet_length(block) <= @most THEN block END, octet_length(block) FROM unit_child_names WHERE unit = @unit AND generation = @generation AND block_no >= @from ORDER BY block_no LIMIT @count";
-    /// <summary>Children range 1's blocks across a whole scope in <c>unit_child_names_scope</c> order, keyset-paged by (unit, generation, block_no).</summary>
+    /// <summary>Streaming metadata read for <see cref="ColdSearchSession"/> over <c>unit_child_names</c>.</summary>
+    public const string SelectChildNamesStream = "SELECT block_no, rowid, octet_length(block), typeof(block) FROM unit_child_names WHERE unit = @unit AND generation = @generation AND block_no >= @from ORDER BY block_no LIMIT @count";
+    /// <summary>Children range 1's blocks across a whole scope in <c>unit_child_names_scope</c> order, keyset-paged by (unit, generation, block_no), streaming the blob by rowid.</summary>
     public const string SelectScopeChildNames = """
-        SELECT CASE WHEN octet_length(unit) <= @mostId THEN unit END, generation, block_no, CASE WHEN octet_length(block) <= @most THEN block END, octet_length(block), octet_length(unit)
+        SELECT CASE WHEN octet_length(unit) <= @mostId THEN unit END, generation, block_no, rowid, octet_length(block), octet_length(unit), typeof(block)
         FROM unit_child_names INDEXED BY unit_child_names_scope
         WHERE scope_hmac = @scope AND (unit, generation, block_no) > (@unit, @generation, @blockNo)
         ORDER BY unit, generation, block_no LIMIT @count

@@ -51,6 +51,7 @@ internal sealed class AgentErrorLogReader(AgentErrorLogLiveArgs? args = null, Ag
     private readonly Lock gate = new();
     private AgentErrorLogLiveArgs current = args ?? new();
     private Read? last;
+    private long generation;
     private bool managedInstance;
 
     /// <summary>The reader the probe runs its statements through (offline checks give one with a TestRun).</summary>
@@ -113,7 +114,7 @@ internal sealed class AgentErrorLogReader(AgentErrorLogLiveArgs? args = null, Ag
 
     public void Reset()
     {
-        lock (gate) last = null;
+        lock (gate) { last = null; generation++; }
     }
 
     /// <summary>Whether this server reads its Agent log through sp_readmierrorlog (offline checks set it).</summary>
@@ -137,25 +138,35 @@ internal sealed class AgentErrorLogReader(AgentErrorLogLiveArgs? args = null, Ag
     {
         if (item.Probe.Spec.Id != ReadProbe) throw new RequestException("BACKEND_ERROR", "agent.errorLog has no such probe.");
         AgentErrorLogLiveArgs now;
-        lock (gate) now = current;
-        return await ReadLogsAsync(connection, prologue, now, token).ConfigureAwait(false);
+        long startedGeneration;
+        lock (gate) { now = current; startedGeneration = generation; }
+        return await ReadLogsAsync(connection, prologue, now, token, startedGeneration).ConfigureAwait(false);
     }
 
-    /// <summary>One sample: the server's clock when a window is set, then each checked log in archive order until the rows reach logRows.</summary>
-    internal async Task<LiveReaderSample> ReadLogsAsync(SqlConnection? connection, string prologue, AgentErrorLogLiveArgs now, CancellationToken token)
+    /// <summary>One sample: the server's clock (so switching from All dates to a window recomputes in memory), then each checked log in archive order until the rows reach logRows.</summary>
+    internal async Task<LiveReaderSample> ReadLogsAsync(SqlConnection? connection, string prologue, AgentErrorLogLiveArgs now, CancellationToken token, long? startedGeneration = null)
     {
+        long readGeneration;
+        if (startedGeneration is { } captured) readGeneration = captured;
+        else lock (gate) readGeneration = generation;
+
         var cap = (int)catalog.Limit("logRows");
         var statement = managedInstance ? AgentSql.ErrorLogMi : AgentSql.ErrorLog;
         DateTime? serverNow = null;
         DateTime? since = null;
-        if (now.Days is { } days)
         {
             var (clock, refused) = await Reader.ReadAsync(connection, prologue, [AgentSql.ServerClock], (_, _) => null, token).ConfigureAwait(false);
-            if (!clock.TryGetValue(AgentSql.ServerClock.Id, out var time)) return Failed(refused[0]);
-            if (time.Rows.Count == 0 || time.Value(time.Rows[0], "server_now") is not DateTime stamp)
-                return Failed(new AgentReadError(AgentSql.ServerClock.Id, "SQL_ERROR", 0, "The server's clock could not be read for the window."));
-            serverNow = stamp;
-            since = stamp.AddDays(-days);
+            if (clock.TryGetValue(AgentSql.ServerClock.Id, out var time) && time.Rows.Count > 0 && time.Value(time.Rows[0], "server_now") is DateTime stamp)
+            {
+                serverNow = stamp;
+                if (now.Days is { } days) since = stamp.AddDays(-days);
+            }
+            else if (now.Days is not null)
+            {
+                return !clock.ContainsKey(AgentSql.ServerClock.Id)
+                    ? Failed(refused[0])
+                    : Failed(new AgentReadError(AgentSql.ServerClock.Id, "SQL_ERROR", 0, "The server's clock could not be read for the window."));
+            }
         }
         var rows = new List<Entry>();
         var allEntries = new List<Entry>();
@@ -200,8 +211,15 @@ internal sealed class AgentErrorLogReader(AgentErrorLogLiveArgs? args = null, Ag
         AgentErrorLogLiveArgs buildFor;
         lock (gate)
         {
-            last = cached;
-            buildFor = cached is not null && ReadKey(current) == cached.Key && (current.Days is null || cached.ServerNow is not null) ? current : now;
+            if (generation == readGeneration)
+            {
+                last = cached;
+                buildFor = cached is not null && ReadKey(current) == cached.Key && (current.Days is null || cached.ServerNow is not null) ? current : now;
+            }
+            else
+            {
+                buildFor = now;
+            }
         }
         return cached is not null ? Build(cached, buildFor, includeStatus: true) : BuildRows(rows, truncated, includeStatus: true);
     }

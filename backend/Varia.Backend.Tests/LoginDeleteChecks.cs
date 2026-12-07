@@ -1,3 +1,5 @@
+using System.Collections;
+using System.Data.Common;
 using Varia.Backend.Actions;
 using Varia.Backend.Explorer;
 using Varia.Backend.Protocol;
@@ -31,6 +33,7 @@ internal static class LoginDeleteChecks
         Warnings(check);
         Refusals(check);
         Scan(check);
+        await BatchScanAsync(check);
         await ServiceAsync(check);
     }
 
@@ -180,14 +183,19 @@ internal static class LoginDeleteChecks
     private static void Scan(Action<bool, string> check)
     {
         var lint = ActionSql.Lint().ToList();
-        check(new[] { "login databases", "mapped user", "mapped user call", "login jobs", "DropLogin", "DropLogin (dry run)" }.All(name => lint.SingleOrDefault(result => result.Name == name).Problems is { Count: 0 }),
-            "the scan's statements, the jobs count and DROP LOGIN pass the lint");
+        check(new[] { "login databases", "mapped user", "mapped user call", "mapped user batch call", "login jobs", "DropLogin", "DropLogin (dry run)" }.All(name => lint.SingleOrDefault(result => result.Name == name).Problems is { Count: 0 }),
+            "the scan's statements (single and batched), the jobs count and DROP LOGIN pass the lint");
         // Inside a database the scan reads only that database's catalog; HAS_DBACCESS belongs to the master-side database list.
         check(ActionSql.LintCatalog(ActionSql.MappedUser.Replace("u.principal_id > 4", "u.principal_id > 4 AND HAS_DBACCESS(DB_NAME()) = 1", StringComparison.Ordinal), ExplorerCatalog.MaxBand, database: true).Count > 0
             && ActionSql.LintCatalog(ActionSql.MappedUser.Replace("SELECT TOP (@take) u.name", "SELECT TOP (@take) SUSER_SNAME(u.sid) AS login, u.name", StringComparison.Ordinal), ExplorerCatalog.MaxBand, database: true).Count > 0
             && ActionSql.LintCatalog(ActionSql.MappedUserCall.Replace("@take int'", "@take int, @name sysname'", StringComparison.Ordinal), ExplorerCatalog.MaxBand, database: false).Count > 0
-            && ActionSql.MappedUserCall.StartsWith("DECLARE @module nvarchar(300) = QUOTENAME(@db) + N'.sys.sp_executesql';", StringComparison.Ordinal),
-            "the lint refuses HAS_DBACCESS or a metadata built-in inside a database and a call's parameter list it does not know, and the call quotes its database");
+            && ActionSql.LintCatalog(ActionSql.MappedUserBatchCall.Replace("@take int'", "@take int, @name sysname'", StringComparison.Ordinal), ExplorerCatalog.MaxBand, database: false).Count > 0
+            && ActionSql.MappedUserCall.StartsWith("DECLARE @module nvarchar(300) = QUOTENAME(@db) + N'.sys.sp_executesql';", StringComparison.Ordinal)
+            && ActionSql.MappedUserBatchCall.Contains("QUOTENAME(@db) + N'.sys.sp_executesql'", StringComparison.Ordinal)
+            && ActionSql.MappedUserBatchCall.Contains("BEGIN TRY", StringComparison.Ordinal)
+            && ActionSql.MappedUserBatchCall.Contains("BEGIN CATCH", StringComparison.Ordinal)
+            && ActionSql.MappedUserBatchCall.Contains("OPENJSON(@dbs)", StringComparison.Ordinal),
+            "the lint refuses HAS_DBACCESS or a metadata built-in inside a database and a call's parameter list it does not know, and single/batched calls quote each database via QUOTENAME with per-DB TRY/CATCH");
         // The total is its own statement, first: a connection that may open no database still learns how many it did not check.
         check(ActionSql.LoginDatabases.StartsWith("SELECT COUNT(*) AS total FROM sys.databases AS a WHERE a.source_database_id IS NULL;", StringComparison.Ordinal)
             && ActionSql.LoginDatabases.Contains("CASE WHEN DATALENGTH(QUOTENAME(d.name)) <= 256 THEN HAS_PERMS_BY_NAME(QUOTENAME(d.name), N'DATABASE', N'ALTER ANY USER') END", StringComparison.Ordinal)
@@ -204,6 +212,228 @@ internal static class LoginDeleteChecks
         check(scan.Checked == 2 && scan.NotChecked == 3 && scan.Dto is { Mapped: 3, Checked: 2, NotChecked: 3 } dto && dto.Users.Count == 1,
             "the scan counts databases it did not read, and those past its bound, as not checked");
         check(new LoginScan([], 0, [], 12).Dto is { Mapped: 0, Checked: 0, NotChecked: 12 }, "a scan that may read no database counts every one as not checked, never as none mapped");
+    }
+
+    private static async Task BatchScanAsync(Action<bool, string> check)
+    {
+        static MappedUserDto Project(string db, bool readOnly, bool canDrop, FakeScanReader r) =>
+            User(db, r.GetString(0), readOnly: readOnly, canDrop: canDrop);
+
+        static FakeResultSet UsersSet(params string[] names) =>
+            new(["name"], names.Select(n => new object[] { n }).ToArray());
+        static FakeResultSet Sentinel(int dbIdx, bool ok, Exception? throwOnRead = null) =>
+            new(["db_index", "ok"], [[dbIdx, ok]], throwOnRead);
+
+        // 1. Normal batch: 0-row DB, single-row DB, multi-row DB, and list cap (counts all in Mapped, caps Users at list).
+        {
+            var listed = new List<(string, bool, bool)> { ("DbEmpty", false, true), ("DbOne", true, false), ("DbMany", false, true) };
+            var singles = 0;
+            var (users, mapped, dbs) = await ActionService.ScanListedAsync<MappedUserDto, FakeScanReader>(
+                listed, list: 2, TimeSpan.FromSeconds(10), CancellationToken.None, Project,
+                runBatchAsync: async (names, consume, ct) =>
+                {
+                    await using var reader = new FakeScanReader([
+                        UsersSet(), Sentinel(0, true),
+                        UsersSet("u1"), Sentinel(1, true),
+                        UsersSet("u2", "u3"), Sentinel(2, true)
+                    ]);
+                    await consume(reader, ct);
+                },
+                scanSingleAsync: (_, _, _, _) => { singles++; return Task.FromResult<(bool, List<MappedUserDto>?)>((false, null)); },
+                canFallback: () => true);
+            check(singles == 0 && mapped == 3 && users.Count == 2
+                && users[0] is { Database: "DbOne", User: "u1", ReadOnly: true, CanDrop: false }
+                && users[1] is { Database: "DbMany", User: "u2" }
+                && dbs.Count == 3 && dbs.All(d => d.Checked),
+                $"P9c: normal batch reads 0-row/1-row/multi-row DBs, enforces list cap, and needs zero fallbacks (mapped={mapped}, users={users.Count}, singles={singles})");
+        }
+
+        // 2. Mid-batch ok = 0 isolation: discards any partial rows before ok = 0 and keeps sibling DBs before & after without fallback.
+        {
+            var listed = new List<(string, bool, bool)> { ("DbA", false, true), ("DbBad", false, true), ("DbC", false, true) };
+            var singles = 0;
+            var (users, mapped, dbs) = await ActionService.ScanListedAsync<MappedUserDto, FakeScanReader>(
+                listed, list: 10, TimeSpan.FromSeconds(10), CancellationToken.None, Project,
+                runBatchAsync: async (_, consume, ct) =>
+                {
+                    await using var reader = new FakeScanReader([
+                        UsersSet("uA"), Sentinel(0, true),
+                        UsersSet("partialBad"), Sentinel(1, false),
+                        UsersSet("uC"), Sentinel(2, true)
+                    ]);
+                    await consume(reader, ct);
+                },
+                scanSingleAsync: (_, _, _, _) => { singles++; return Task.FromResult<(bool, List<MappedUserDto>?)>((false, null)); },
+                canFallback: () => true);
+            check(singles == 0 && mapped == 2 && users.Select(u => u.User).SequenceEqual(["uA", "uC"])
+                && dbs[0].Checked && !dbs[1].Checked && dbs[2].Checked,
+                $"P9c: mid-batch ok=0 isolates failing DB and discards partial rows while keeping siblings (mapped={mapped}, singles={singles})");
+        }
+
+        // 3. Mid-batch abort: preserves already-completed DB 0 and falls back per-DB ONLY for remaining DBs 1 & 2.
+        {
+            var listed = new List<(string, bool, bool)> { ("Db0", false, true), ("Db1", false, true), ("Db2", false, true) };
+            var fallbackDbs = new List<string>();
+            var (users, mapped, dbs) = await ActionService.ScanListedAsync<MappedUserDto, FakeScanReader>(
+                listed, list: 10, TimeSpan.FromSeconds(10), CancellationToken.None, Project,
+                runBatchAsync: async (_, consume, ct) =>
+                {
+                    await using var reader = new FakeScanReader([
+                        UsersSet("u0"), Sentinel(0, true),
+                        new(["name"], [["x"]], new InvalidOperationException("mid-batch abort"))
+                    ]);
+                    await consume(reader, ct);
+                },
+                scanSingleAsync: (name, ro, cd, _) =>
+                {
+                    fallbackDbs.Add(name);
+                    return Task.FromResult<(bool, List<MappedUserDto>?)>(name == "Db1" ? (false, null) : (true, [User(name, "u2", readOnly: ro, canDrop: cd)]));
+                },
+                canFallback: () => true);
+            check(fallbackDbs.SequenceEqual(["Db1", "Db2"]) && mapped == 2 && users.Select(u => u.User).SequenceEqual(["u0", "u2"])
+                && dbs[0].Checked && !dbs[1].Checked && dbs[2].Checked,
+                $"P9c: mid-batch abort preserves completed DBs and falls back only for remaining DBs (fallback={string.Join(",", fallbackDbs)})");
+        }
+
+        // 4. > 16 DB chunking: 35 DBs split into chunks of 16, 16, 3 in exact order.
+        {
+            var listed = Enumerable.Range(0, 35).Select(i => ($"Db{i:D2}", false, true)).ToList();
+            var chunkSizes = new List<int>();
+            var (users, mapped, dbs) = await ActionService.ScanListedAsync<MappedUserDto, FakeScanReader>(
+                listed, list: 100, TimeSpan.FromSeconds(10), CancellationToken.None, Project,
+                runBatchAsync: async (names, consume, ct) =>
+                {
+                    chunkSizes.Add(names.Count);
+                    var sets = new List<FakeResultSet>();
+                    for (var i = 0; i < names.Count; i++)
+                    {
+                        sets.Add(UsersSet($"u_{names[i]}"));
+                        sets.Add(Sentinel(i, true));
+                    }
+                    await using var reader = new FakeScanReader(sets);
+                    await consume(reader, ct);
+                },
+                scanSingleAsync: (_, _, _, _) => Task.FromResult<(bool, List<MappedUserDto>?)>((false, null)),
+                canFallback: () => true);
+            check(chunkSizes.SequenceEqual([16, 16, 3]) && mapped == 35 && users.Count == 35 && dbs.All(d => d.Checked)
+                && users[0].User == "u_Db00" && users[34].User == "u_Db34",
+                $"P9c: >16 DBs chunk cleanly into [16, 16, 3] preserving order (chunks={string.Join(",", chunkSizes)}, mapped={mapped})");
+        }
+
+        // 5. Compat < 130 (OPENJSON unsupported before any DB completes): disables batching after chunk 1 so chunk 2 skips runBatchAsync.
+        {
+            var listed = Enumerable.Range(0, 20).Select(i => ($"CompatDb{i:D2}", false, true)).ToList();
+            var batchCalls = 0;
+            var singleCalls = 0;
+            var (users, mapped, dbs) = await ActionService.ScanListedAsync<MappedUserDto, FakeScanReader>(
+                listed, list: 100, TimeSpan.FromSeconds(10), CancellationToken.None, Project,
+                runBatchAsync: (_, _, _) =>
+                {
+                    batchCalls++;
+                    throw new InvalidOperationException("OPENJSON_208");
+                },
+                scanSingleAsync: (name, ro, cd, _) =>
+                {
+                    singleCalls++;
+                    return Task.FromResult<(bool, List<MappedUserDto>?)>((true, [User(name, "u_" + name, readOnly: ro, canDrop: cd)]));
+                },
+                canFallback: () => true,
+                isBatchUnsupported: err => err.Message == "OPENJSON_208");
+            check(batchCalls == 1 && singleCalls == 20 && mapped == 20 && users.Count == 20 && dbs.All(d => d.Checked),
+                $"P9c: compat < 130 disables batching after first chunk so subsequent chunks go straight to per-DB scan (batchCalls={batchCalls}, singleCalls={singleCalls})");
+        }
+
+        // 6. Budget expiry: stops cleanly without running fallback when budget expires during a batch abort.
+        {
+            var listed = new List<(string, bool, bool)> { ("B0", false, true), ("B1", false, true), ("B2", false, true) };
+            var elapsed = TimeSpan.Zero;
+            var singles = 0;
+            var (users, mapped, dbs) = await ActionService.ScanListedAsync<MappedUserDto, FakeScanReader>(
+                listed, list: 10, TimeSpan.FromSeconds(5), CancellationToken.None, Project,
+                runBatchAsync: (_, _, _) =>
+                {
+                    elapsed = TimeSpan.FromSeconds(6);
+                    throw new OperationCanceledException("budget expired");
+                },
+                scanSingleAsync: (_, _, _, _) => { singles++; return Task.FromResult<(bool, List<MappedUserDto>?)>((true, [])); },
+                canFallback: () => true,
+                elapsed: () => elapsed);
+            check(singles == 0 && mapped == 0 && users.Count == 0 && dbs.Count == 3 && dbs.All(d => !d.Checked),
+                $"P9c: budget expiry stops cleanly without fallback and leaves DBs unchecked (singles={singles})");
+        }
+
+        // 7. Outer cancellation propagates OperationCanceledException instead of triggering fallback.
+        {
+            using var cts = new CancellationTokenSource();
+            var listed = new List<(string, bool, bool)> { ("C0", false, true), ("C1", false, true) };
+            var singles = 0;
+            var cancelled = false;
+            try
+            {
+                await ActionService.ScanListedAsync<MappedUserDto, FakeScanReader>(
+                    listed, list: 10, TimeSpan.FromSeconds(10), cts.Token, Project,
+                    runBatchAsync: (_, _, _) => { cts.Cancel(); throw new OperationCanceledException(cts.Token); },
+                    scanSingleAsync: (_, _, _, _) => { singles++; return Task.FromResult<(bool, List<MappedUserDto>?)>((true, [])); },
+                    canFallback: () => true);
+            }
+            catch (OperationCanceledException) { cancelled = true; }
+            check(cancelled && singles == 0,
+                $"P9c: outer cancellation propagates instead of falling back (cancelled={cancelled}, singles={singles})");
+        }
+    }
+
+    private sealed record FakeResultSet(string[] Columns, object[][] Rows, Exception? ThrowOnRead = null);
+
+    private sealed class FakeScanReader(IReadOnlyList<FakeResultSet> sets) : DbDataReader
+    {
+        private int setIndex;
+        private int rowIndex = -1;
+
+        private FakeResultSet Current => sets[setIndex];
+        public override int FieldCount => setIndex < sets.Count ? Current.Columns.Length : 0;
+        public override string GetName(int ordinal) => Current.Columns[ordinal];
+        public override bool Read()
+        {
+            if (setIndex >= sets.Count) return false;
+            if (Current.ThrowOnRead is { } error) throw error;
+            rowIndex++;
+            return rowIndex < Current.Rows.Length;
+        }
+        public override Task<bool> ReadAsync(CancellationToken cancellationToken) => Task.FromResult(Read());
+        public override bool NextResult()
+        {
+            setIndex++;
+            rowIndex = -1;
+            return setIndex < sets.Count;
+        }
+        public override Task<bool> NextResultAsync(CancellationToken cancellationToken) => Task.FromResult(NextResult());
+        public override bool IsDBNull(int ordinal) => Current.Rows[rowIndex][ordinal] is null or DBNull;
+        public override int GetInt32(int ordinal) => (int)Current.Rows[rowIndex][ordinal];
+        public override bool GetBoolean(int ordinal) => (bool)Current.Rows[rowIndex][ordinal];
+        public override string GetString(int ordinal) => (string)Current.Rows[rowIndex][ordinal];
+        public override object GetValue(int ordinal) => Current.Rows[rowIndex][ordinal];
+        public override object this[int ordinal] => GetValue(ordinal);
+        public override object this[string name] => GetValue(GetOrdinal(name));
+        public override int Depth => 0;
+        public override bool HasRows => setIndex < sets.Count && Current.Rows.Length > 0;
+        public override bool IsClosed => false;
+        public override int RecordsAffected => -1;
+        public override byte GetByte(int ordinal) => (byte)GetValue(ordinal);
+        public override long GetBytes(int ordinal, long dataOffset, byte[]? buffer, int bufferOffset, int length) => throw new NotSupportedException();
+        public override char GetChar(int ordinal) => (char)GetValue(ordinal);
+        public override long GetChars(int ordinal, long dataOffset, char[]? buffer, int bufferOffset, int length) => throw new NotSupportedException();
+        public override string GetDataTypeName(int ordinal) => GetFieldType(ordinal).Name;
+        public override DateTime GetDateTime(int ordinal) => (DateTime)GetValue(ordinal);
+        public override decimal GetDecimal(int ordinal) => (decimal)GetValue(ordinal);
+        public override double GetDouble(int ordinal) => (double)GetValue(ordinal);
+        public override IEnumerator GetEnumerator() => throw new NotSupportedException();
+        public override Type GetFieldType(int ordinal) => typeof(object);
+        public override float GetFloat(int ordinal) => (float)GetValue(ordinal);
+        public override Guid GetGuid(int ordinal) => (Guid)GetValue(ordinal);
+        public override short GetInt16(int ordinal) => (short)GetValue(ordinal);
+        public override long GetInt64(int ordinal) => (long)GetValue(ordinal);
+        public override int GetOrdinal(string name) => Array.IndexOf(Current.Columns, name);
+        public override int GetValues(object[] values) => throw new NotSupportedException();
     }
 
     private static async Task ServiceAsync(Action<bool, string> check)
