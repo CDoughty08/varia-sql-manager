@@ -833,6 +833,7 @@ public static class TierBProjectStager
                     public override void PreExecute()
                     {
                         base.PreExecute();
+                        _completedInputs.Clear();
                         var inputCols = BuildPrimaryInputSchema(out var isAsync);
                         var outputCols = BuildPrimaryOutputSchema(isAsync);
                         _isAsyncOutput = isAsync;
@@ -915,16 +916,17 @@ public static class TierBProjectStager
                         else if ((_isAsyncOutput || !HasSynchronousOutput(InputID)) && _asyncOutputBuffers.Count > 0)
                         {
                             // Asynchronous transform (supports multi-input and secondary async outputs)
+                            var expectedInputs = ComponentMetaData != null ? ComponentMetaData.InputCollection.Count : 1;
                             var targetOutId = _asyncOutputId;
                             var targetOutBuf = _asyncOutputBuffer;
                             var outSchema = BuildAsyncOutputSchema(targetOutId);
                             var outIndexes = GetColumnIndexes(targetOutId);
-                            var outAdapter = new RealPipelineBufferAdapter(targetOutBuf, outIndexes, outSchema, OutputMap);
+                            var deferEndOfRowset = expectedInputs > 1;
+                            var outAdapter = new RealPipelineBufferAdapter(targetOutBuf, outIndexes, outSchema, OutputMap, deferEndOfRowset);
                             _bridge.ProcessPipelineBuffer(inAdapter, outAdapter);
                             if (Buffer.EndOfRowset)
                             {
                                 _completedInputs.Add(InputID);
-                                var expectedInputs = ComponentMetaData != null ? ComponentMetaData.InputCollection.Count : 1;
                                 if (_completedInputs.Count >= expectedInputs)
                                 {
                                     for (var i = 0; i < _asyncOutputOrder.Count; i++)
@@ -1385,16 +1387,19 @@ public static class TierBProjectStager
                         private readonly PipelineBuffer _buffer;
                         private readonly int[] _columnIndexes;
                         private readonly IReadOnlyList<ShimColumnSchema> _schema;
+                        private readonly bool _deferEndOfRowset;
 
                         public RealPipelineBufferAdapter(
                             PipelineBuffer buffer,
                             int[] columnIndexes,
                             IReadOnlyList<ShimColumnSchema> schema,
-                            OutputNameMap outputMap)
+                            OutputNameMap outputMap,
+                            bool deferEndOfRowset = false)
                         {
                             _buffer = buffer;
                             _columnIndexes = columnIndexes;
                             _schema = schema;
+                            _deferEndOfRowset = deferEndOfRowset;
                             _ = outputMap;
                         }
 
@@ -1509,7 +1514,13 @@ public static class TierBProjectStager
                         public void DirectRowToError(int errorCode, int errorColumn, int errorOutputId) =>
                             _buffer.DirectErrorRow(errorOutputId, errorCode, errorColumn);
                         public void AddRow() => _buffer.AddRow();
-                        public void SetEndOfRowset() => _buffer.SetEndOfRowset();
+                        public void SetEndOfRowset()
+                        {
+                            if (!_deferEndOfRowset)
+                            {
+                                _buffer.SetEndOfRowset();
+                            }
+                        }
                     }
                 }
             }

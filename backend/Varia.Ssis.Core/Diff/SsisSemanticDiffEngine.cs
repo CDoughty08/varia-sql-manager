@@ -1797,14 +1797,26 @@ public static class SsisSemanticDiffEngine
         var root = SsisXml.Parse(xml, limits).Root;
         if (root is null) return null;
 
-        var encryptedEl = root.DescendantsAndSelf().FirstOrDefault(e => IsEncryptedDataElement(e) || HasSsisEncryptionAttributes(e));
-        if (encryptedEl is not null)
+        var embeddedSsisProject = FindEmbeddedSsisProject(root);
+        var isWholeManifestEncrypted = embeddedSsisProject is not null
+            && (IsEncryptedDataElement(embeddedSsisProject) || HasSsisEncryptionAttributes(embeddedSsisProject));
+        var hasAnyEncryption = isWholeManifestEncrypted
+            || root.DescendantsAndSelf().Any(e => IsEncryptedDataElement(e) || HasSsisEncryptionAttributes(e));
+
+        if (hasAnyEncryption)
         {
             wasEncrypted = true;
-            if (!string.IsNullOrEmpty(password) && crypto is SsisPasswordCryptoProvider provider)
+            if (isWholeManifestEncrypted && string.IsNullOrEmpty(password))
+            {
+                throw new SsisCoreException(
+                    "ENCRYPTED_PACKAGE_LOCKED",
+                    "This .dtproj project manifest is encrypted with EncryptAllWithPassword. Unlock the project to view its semantic diff.");
+            }
+            if (!string.IsNullOrEmpty(password))
             {
                 try
                 {
+                    var provider = crypto as SsisPasswordCryptoProvider ?? SsisPasswordCryptoProvider.Instance;
                     var decryptedXml = provider.DecryptDtprojXml(xml, password.AsSpan());
                     return SsisXml.Parse(decryptedXml, limits).Root ?? root;
                 }
@@ -1819,6 +1831,13 @@ public static class SsisSemanticDiffEngine
         }
 
         return root;
+    }
+
+    private static XElement? FindEmbeddedSsisProject(XElement root)
+    {
+        var specific = root.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("DeploymentModelSpecificContent", StringComparison.OrdinalIgnoreCase));
+        var manifest = specific?.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("Manifest", StringComparison.OrdinalIgnoreCase));
+        return manifest?.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("Project", StringComparison.OrdinalIgnoreCase));
     }
 
     private static Dictionary<string, NormalizedValue> ExtractDtprojMetadata(XElement? root)
@@ -1837,15 +1856,20 @@ public static class SsisSemanticDiffEngine
             }
         }
 
-        // Also capture top-level <SSIS:Project> properties (outside <Configurations>)
-        foreach (var prop in root.Descendants().Where(e => e.Name.LocalName.Equals("Property", StringComparison.OrdinalIgnoreCase)))
+        // Also capture top-level <SSIS:Project>/<SSIS:Properties>/<SSIS:Property> only (never child packages/parameters)
+        var ssisProject = FindEmbeddedSsisProject(root);
+        var propsEl = ssisProject?.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("Properties", StringComparison.OrdinalIgnoreCase));
+        if (propsEl is not null)
         {
-            var propName = (string?)prop.Attribute(SsisNamespaces.Ssis + "Name") ?? (string?)prop.Attribute("Name");
-            if (propName is "Name" or "ProtectionLevel" or "TargetServerVersion" or "Description"
-                && !prop.HasElements
-                && !string.IsNullOrWhiteSpace(prop.Value))
+            foreach (var prop in propsEl.Elements().Where(e => e.Name.LocalName.Equals("Property", StringComparison.OrdinalIgnoreCase)))
             {
-                map.TryAdd(propName, PlainValue(prop.Value.Trim(), propName));
+                var propName = (string?)prop.Attribute(SsisNamespaces.Ssis + "Name") ?? (string?)prop.Attribute("Name");
+                if (propName is "Name" or "ProtectionLevel" or "TargetServerVersion" or "Description"
+                    && !prop.HasElements
+                    && !string.IsNullOrWhiteSpace(prop.Value))
+                {
+                    map.TryAdd(propName, PlainValue(prop.Value.Trim(), propName));
+                }
             }
         }
 

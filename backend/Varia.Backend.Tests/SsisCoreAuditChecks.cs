@@ -138,17 +138,63 @@ internal static class SsisCoreAuditChecks
             </DTS:ConnectionManager>
             """;
         var encConmgr = crypto.EncryptConnectionManagerXml(conmgrXml, pw, SsisProtectionLevel.EncryptSensitiveWithPassword, SsisCipherAlgorithm.Aes256Cbc);
-        check(!encConmgr.Contains("ElemServerSecret!5", StringComparison.Ordinal)
+        check(!encConmgr.Contains("FtpServerSecret!1", StringComparison.Ordinal)
+            && !encConmgr.Contains("ProxySecret!2", StringComparison.Ordinal)
+            && !encConmgr.Contains("FtpSecret!3", StringComparison.Ordinal)
+            && !encConmgr.Contains("SmtpSecret!4", StringComparison.Ordinal)
+            && !encConmgr.Contains("ElemServerSecret!5", StringComparison.Ordinal)
             && !encConmgr.Contains("ElemProxySecret!6", StringComparison.Ordinal)
             && !encConmgr.Contains("ElemFtpSecret!7", StringComparison.Ordinal)
             && !encConmgr.Contains("ElemSmtpSecret!8", StringComparison.Ordinal),
-            "P0-04: EncryptConnectionManagerXml encrypts ServerPassword, ProxyPassword, FtpPassword, and SmtpPassword elements");
+            "P0-04: EncryptConnectionManagerXml encrypts both ServerPassword/ProxyPassword/FtpPassword/SmtpPassword attributes and elements");
         var decConmgr = crypto.DecryptConnectionManagerXml(encConmgr, pw);
         check(decConmgr.Contains("ElemServerSecret!5", StringComparison.Ordinal)
             && decConmgr.Contains("ElemProxySecret!6", StringComparison.Ordinal)
             && decConmgr.Contains("ElemFtpSecret!7", StringComparison.Ordinal)
             && decConmgr.Contains("ElemSmtpSecret!8", StringComparison.Ordinal),
             "P0-04: DecryptConnectionManagerXml recovers ServerPassword, ProxyPassword, FtpPassword, and SmtpPassword elements");
+
+        // Attribute-only sensitive password attributes on .conmgr and package-level .dtsx FTP/HTTP/SMTP connections
+        const string attrOnlyConmgrXml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <DTS:ConnectionManager xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ObjectName="AttrFtpCm" DTS:DTSID="{10000000-0000-0000-0000-000000000033}" DTS:CreationName="FTP">
+              <DTS:ObjectData>
+                <DTS:FtpConnection DTS:ServerName="ftp.example.com" DTS:ServerUserName="u" DTS:ServerPassword="AttrServerSecret!1" DTS:ProxyPassword="AttrProxySecret!2" DTS:FtpPassword="AttrFtpSecret!3" DTS:SmtpPassword="AttrSmtpSecret!4" />
+              </DTS:ObjectData>
+            </DTS:ConnectionManager>
+            """;
+        var encAttrConmgr = crypto.EncryptConnectionManagerXml(attrOnlyConmgrXml, pw, SsisProtectionLevel.EncryptSensitiveWithPassword, SsisCipherAlgorithm.Aes256Cbc);
+        var decAttrConmgr = crypto.DecryptConnectionManagerXml(encAttrConmgr, pw);
+        check(!encAttrConmgr.Contains("AttrServerSecret!1", StringComparison.Ordinal)
+            && !encAttrConmgr.Contains("AttrProxySecret!2", StringComparison.Ordinal)
+            && !encAttrConmgr.Contains("AttrFtpSecret!3", StringComparison.Ordinal)
+            && !encAttrConmgr.Contains("AttrSmtpSecret!4", StringComparison.Ordinal)
+            && decAttrConmgr.Contains("AttrServerSecret!1", StringComparison.Ordinal)
+            && decAttrConmgr.Contains("AttrProxySecret!2", StringComparison.Ordinal)
+            && decAttrConmgr.Contains("AttrFtpSecret!3", StringComparison.Ordinal)
+            && decAttrConmgr.Contains("AttrSmtpSecret!4", StringComparison.Ordinal),
+            "P0-04: EncryptConnectionManagerXml extracts, encrypts, and decrypts attribute-only ServerPassword/ProxyPassword/FtpPassword/SmtpPassword");
+
+        const string pkgAttrFtpXml = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:refId="Package" DTS:DTSID="{10000000-0000-0000-0000-000000000034}" DTS:ObjectName="PkgFtp" DTS:ProtectionLevel="0">
+              <DTS:Property DTS:Name="PackageFormatVersion">8</DTS:Property>
+              <DTS:ConnectionManagers>
+                <DTS:ConnectionManager DTS:refId="Package.ConnectionManagers[PkgFtpCm]" DTS:CreationName="FTP" DTS:DTSID="{10000000-0000-0000-0000-000000000035}" DTS:ObjectName="PkgFtpCm">
+                  <DTS:ObjectData>
+                    <DTS:FtpConnection DTS:ServerName="ftp.internal" DTS:ServerPassword="PkgAttrServer!1" DTS:ProxyPassword="PkgAttrProxy!2" />
+                  </DTS:ObjectData>
+                </DTS:ConnectionManager>
+              </DTS:ConnectionManagers>
+            </DTS:Executable>
+            """;
+        var encPkgAttrFtp = crypto.EncryptPackageXml(pkgAttrFtpXml, pw, SsisProtectionLevel.EncryptSensitiveWithPassword, SsisCipherAlgorithm.Aes256Cbc);
+        var decPkgAttrFtp = crypto.DecryptPackageXml(encPkgAttrFtp, pw);
+        check(!encPkgAttrFtp.Contains("PkgAttrServer!1", StringComparison.Ordinal)
+            && !encPkgAttrFtp.Contains("PkgAttrProxy!2", StringComparison.Ordinal)
+            && decPkgAttrFtp.Contains("PkgAttrServer!1", StringComparison.Ordinal)
+            && decPkgAttrFtp.Contains("PkgAttrProxy!2", StringComparison.Ordinal),
+            "P0-04: EncryptPackageXml extracts, encrypts, and decrypts package-level connection password attributes");
 
         var strippedConmgr = ConnectionManagerSerializer.Write(ConnectionManagerSerializer.Parse(conmgrXml), stripSensitive: true);
         check(!strippedConmgr.Contains("FtpServerSecret!1", StringComparison.Ordinal)
@@ -189,7 +235,9 @@ internal static class SsisCoreAuditChecks
             RawObjectData = new XElement(SsisNamespaces.Dts + "ObjectData",
                 new XElement("Custom",
                     new XAttribute("ProxyPassword", "BpProxySecret!1"),
-                    new XAttribute("ConnStr", braceConn))),
+                    new XAttribute("ConnStr", braceConn),
+                    new XElement(SsisNamespaces.Dts + "Property", new XAttribute(SsisNamespaces.Dts + "Name", "Password"), "NamespacedPropSecret!9"),
+                    new XElement(SsisNamespaces.Ssis + "Property", new XAttribute(SsisNamespaces.Ssis + "Name", "ClientSecret"), "SsisPropSecret!10"))),
         };
         bpPkg.Executables.Add(bpTask);
         var bpExport = BlueprintExporter.ExportControlFlow(bpPkg, [bpTask.DtsId], new BlueprintExportOptions("BraceBp", "Test", "1.0.0"));
@@ -197,8 +245,10 @@ internal static class SsisCoreAuditChecks
             && !bpExport.FragmentXml.Contains("pass}", StringComparison.Ordinal)
             && !bpExport.FragmentXml.Contains("BpProxySecret!1", StringComparison.Ordinal)
             && !bpExport.FragmentXml.Contains("bt_789", StringComparison.Ordinal)
-            && !bpExport.FragmentXml.Contains("sig_012", StringComparison.Ordinal),
-            "P0-04: BlueprintExporter strips {...} brace-quoted secrets and ProxyPassword/BearerToken/SharedAccessSignature");
+            && !bpExport.FragmentXml.Contains("sig_012", StringComparison.Ordinal)
+            && !bpExport.FragmentXml.Contains("NamespacedPropSecret!9", StringComparison.Ordinal)
+            && !bpExport.FragmentXml.Contains("SsisPropSecret!10", StringComparison.Ordinal),
+            "P0-04: BlueprintExporter strips {...} brace-quoted secrets, ProxyPassword/BearerToken/SharedAccessSignature, and namespaced DTS/SSIS sensitive Property elements");
     }
 
     // =========================================================================
@@ -606,6 +656,13 @@ internal static class SsisCoreAuditChecks
                 && opcImportRes.ImportedPackages.Contains("My Package.dtsx"),
                 "P1-51: IspacExtractor URI-unescapes percent-encoded OPC entries and tolerates _rels/.rels and docProps/core.xml");
 
+            using (var opcFs = File.OpenRead(opcPath))
+            {
+                var decOpc = SsisPasswordCryptoProvider.Instance.DecryptIspac(opcFs, string.Empty);
+                check(decOpc.Packages.ContainsKey("My Package.dtsx") && !decOpc.Packages.ContainsKey("My%20Package.dtsx"),
+                    "P1-51: DecryptIspac URI-unescapes percent-encoded OPC entries (My%20Package.dtsx -> My Package.dtsx) and tolerates _rels/docProps");
+            }
+
             var evilOpcPath = Path.Combine(tempRoot, "opc-evil.ispac");
             using (var fs = File.Create(evilOpcPath))
             using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
@@ -628,7 +685,19 @@ internal static class SsisCoreAuditChecks
             {
                 evilRejected = true;
             }
-            check(evilRejected, "P1-51: IspacExtractor rejects percent-encoded path traversal (%2f) in OPC archive entries");
+            var decryptEvilRejected = false;
+            using (var evilFs = File.OpenRead(evilOpcPath))
+            {
+                try
+                {
+                    _ = SsisPasswordCryptoProvider.Instance.DecryptIspac(evilFs, string.Empty);
+                }
+                catch (SsisCoreException ex) when (ex.Code == SsisErrorCodes.PathViolation)
+                {
+                    decryptEvilRejected = true;
+                }
+            }
+            check(evilRejected && decryptEvilRejected, "P1-51: Both IspacExtractor and DecryptIspac reject percent-encoded path traversal (%2f) in OPC archive entries");
 
             // 5. DecryptIspac with empty password succeeds for unencrypted DontSaveSensitive & ServerStorage .ispac archives,
             //    and fails closed with InvalidPassword ("SSIS protection password cannot be empty.") for encrypted archives (#23).
@@ -951,10 +1020,12 @@ internal static class SsisCoreAuditChecks
         check(dtoEq.Diagnostics.Count == 0 && Equals(dtoEq.Value?.RawValue, true),
             "P1-53: DT_DBTIMESTAMPOFFSET compares timezone-adjusted instants (12:00+02:00 == 10:00+00:00)");
 
-        // 3. Native ulong bitwise ops for DT_UI8 with high bit set
+        // 3. Native ulong bitwise ops for DT_UI8 with high bit set, and NULL(DT_UI8) | 1 preserves DT_UI8 (not DT_NUMERIC)
         var u64Bit = SsisExpressionEngine.Evaluate("@[User::HighU64] | (DT_UI8)2", ctx);
-        check(u64Bit.Diagnostics.Count == 0 && u64Bit.Value is { DataType.Kind: SsisDataTypeKind.UI8, RawValue: 0x8000_0000_0000_0003UL },
-            "P1-53: DT_UI8 bitwise OR preserves high bit natively without OverflowException");
+        var u64NullBit = SsisExpressionEngine.Evaluate("NULL(DT_UI8) | 1", ctx);
+        check(u64Bit.Diagnostics.Count == 0 && u64Bit.Value is { DataType.Kind: SsisDataTypeKind.UI8, RawValue: 0x8000_0000_0000_0003UL }
+            && u64NullBit.Diagnostics.Count == 0 && u64NullBit.Value is { DataType.Kind: SsisDataTypeKind.UI8, IsNull: true },
+            "P1-53: DT_UI8 bitwise OR preserves high bit natively and NULL(DT_UI8) | 1 returns NULL(DT_UI8) rather than DT_NUMERIC");
 
         // 4. ROUND with int.MinValue does not throw DivideByZeroException or OverflowException
         var roundMin = SsisExpressionEngine.Evaluate("ROUND(123.45, -2147483648)", ctx);
@@ -1193,9 +1264,58 @@ internal static class SsisCoreAuditChecks
         check(diffDtproj.Items.Any(i => i.Name.Contains("Release", StringComparison.Ordinal) && i.Properties.Any(p => p.AfterValue == "SQLServer2022")),
             "P1-28: SsisSemanticDiffEngine diffs all .dtproj <Configuration> blocks keyed by name");
 
-        // EncryptAllWithPassword detection/decryption for Project.params and .conmgr
+        // Child package <SSIS:Property SSIS:Name="Description"> must not leak into Project Settings metadata,
+        // and EncryptAllWithPassword .dtproj must throw ENCRYPTED_PACKAGE_LOCKED without password and decrypt with password.
+        const string dtprojWithChildPkgDescA = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <Project>
+              <DeploymentModel>Project</DeploymentModel>
+              <DeploymentModelSpecificContent>
+                <Manifest>
+                  <SSIS:Project xmlns:SSIS="www.microsoft.com/SqlServer/SSIS" SSIS:ProtectionLevel="DontSaveSensitive">
+                    <SSIS:Properties>
+                      <SSIS:Property SSIS:Name="Name">ChildMetaProj</SSIS:Property>
+                    </SSIS:Properties>
+                    <SSIS:Packages>
+                      <SSIS:Package SSIS:Name="Pkg1.dtsx" SSIS:EntryPoint="1" />
+                    </SSIS:Packages>
+                    <SSIS:DeploymentInfo>
+                      <SSIS:PackageInfo>
+                        <SSIS:PackageMetaData SSIS:Name="Pkg1.dtsx">
+                          <SSIS:Properties>
+                            <SSIS:Property SSIS:Name="Description">ChildPkgDescOld</SSIS:Property>
+                          </SSIS:Properties>
+                        </SSIS:PackageMetaData>
+                      </SSIS:PackageInfo>
+                    </SSIS:DeploymentInfo>
+                  </SSIS:Project>
+                </Manifest>
+              </DeploymentModelSpecificContent>
+            </Project>
+            """;
+        var dtprojWithChildPkgDescB = dtprojWithChildPkgDescA.Replace("ChildPkgDescOld", "ChildPkgDescNew");
+        var diffChildMeta = SsisSemanticDiffEngine.Compare(SemanticDiffFileKinds.Dtproj, dtprojWithChildPkgDescA, dtprojWithChildPkgDescB, "ChildMetaProj.dtproj");
+        check(!diffChildMeta.Items.Any(i => i.Category == "project" && i.Properties.Any(p => p.Path == "Description")),
+            "P1-28: ExtractDtprojMetadata reads only top-level <SSIS:Project>/<SSIS:Properties> and does not leak child package Description");
+
         var crypto = SsisPasswordCryptoProvider.Instance;
         const string pw = "DiffEnc!2026";
+        var encDtprojA = crypto.EncryptDtprojXml(dtprojWithChildPkgDescA, pw, SsisProtectionLevel.EncryptAllWithPassword, SsisCipherAlgorithm.Aes256Cbc);
+        var encDtprojB = crypto.EncryptDtprojXml(
+            dtprojWithChildPkgDescA.Replace("Pkg1.dtsx", "Pkg2.dtsx"),
+            pw,
+            SsisProtectionLevel.EncryptAllWithPassword,
+            SsisCipherAlgorithm.Aes256Cbc);
+        string? lockedDtprojCode = null;
+        try { _ = SsisSemanticDiffEngine.Compare(SemanticDiffFileKinds.Dtproj, encDtprojA, encDtprojB, "ChildMetaProj.dtproj"); }
+        catch (SsisCoreException ex) { lockedDtprojCode = ex.Code; }
+        var diffDtprojUnlocked = SsisSemanticDiffEngine.Compare(SemanticDiffFileKinds.Dtproj, encDtprojA, encDtprojB, "ChildMetaProj.dtproj", password: pw);
+        check(lockedDtprojCode == "ENCRYPTED_PACKAGE_LOCKED"
+            && diffDtprojUnlocked.WasEncrypted
+            && diffDtprojUnlocked.Items.Any(i => i.Category == "package" && i.Name == "Pkg2.dtsx"),
+            "P1-28: SsisSemanticDiffEngine throws ENCRYPTED_PACKAGE_LOCKED for locked EncryptAllWithPassword .dtproj and decrypts when unlocked");
+
+        // EncryptAllWithPassword detection/decryption for Project.params and .conmgr
         const string plainParams = """
             <?xml version="1.0" encoding="utf-8"?>
             <SSIS:Parameters xmlns:SSIS="www.microsoft.com/SqlServer/SSIS">
@@ -1460,16 +1580,19 @@ internal static class SsisCoreAuditChecks
             []);
         var asyncBinding = srcBinding with
         {
-            InputColumnBindings = new SortedDictionary<string, string> { ["InSlot"] = "ConcreteIn" },
+            InputColumnBindings = new SortedDictionary<string, string> { ["InSlot"] = "SharedConcreteId" },
+            OutputColumnBindings = new SortedDictionary<string, string> { ["OutSlot"] = "SharedConcreteId" },
         };
         var generatedAsync = WrapperGenerator.GenerateTierBContractAdapter(asyncTransformContract, "VstaAsync", "scriptComponent", asyncBinding);
 
         check(generatedSource.Content.Contains("CopyOutputBatch", StringComparison.Ordinal)
             && generatedSource.Content.Contains("VariaOutputBuffer<SsisRow>", StringComparison.Ordinal)
             && generatedAsync.Content.Contains("CopyOutputBatch", StringComparison.Ordinal)
+            && generatedAsync.Content.Contains("_inputConcreteToSlot", StringComparison.Ordinal)
+            && generatedAsync.Content.Contains("isAsync ? InputColumnMap.Count > 0", StringComparison.Ordinal)
             && generatedAsync.Content.Contains("_mappedRowSchema", StringComparison.Ordinal)
             && generatedAsync.Content.Contains("_mappedRowNameMap", StringComparison.Ordinal),
-            "P2-26: WrapperGenerator caches mapped schema/name map in PreExecute and wraps outputBuffer for OutputColumnBindings in Source & async Transform adapters");
+            "P2-26: WrapperGenerator caches separate input/merged maps in PreExecute, uses _inputConcreteToSlot for async rows (avoiding concrete-name collisions), and wraps outputBuffer");
     }
 
     // =========================================================================
@@ -1675,8 +1798,11 @@ internal static class SsisCoreAuditChecks
             batchSize: 1000);
         check(glue.Content.Contains("CaptureConnections()", StringComparison.Ordinal)
             && glue.Content.Contains("_asyncOutputBuffers", StringComparison.Ordinal)
-            && glue.Content.Contains("HasSynchronousOutput", StringComparison.Ordinal),
-            "P2-34: TierBProjectStager component proxy glue emits CaptureConnections() and multi-I/O _asyncOutputBuffers handling");
+            && glue.Content.Contains("HasSynchronousOutput", StringComparison.Ordinal)
+            && glue.Content.Contains("_completedInputs.Clear()", StringComparison.Ordinal)
+            && glue.Content.Contains("var deferEndOfRowset = expectedInputs > 1;", StringComparison.Ordinal)
+            && glue.Content.Contains("if (!_deferEndOfRowset)", StringComparison.Ordinal),
+            "P2-34: TierBProjectStager component proxy glue emits CaptureConnections(), clears _completedInputs in PreExecute, and defers SetEndOfRowset on multi-input async transforms");
 
         // EscapeCSharpString escapes \r, \n, \u0085, \u2028, \u2029, and ScriptModels rejects them in manifest fields
         var newlineRejected = false;

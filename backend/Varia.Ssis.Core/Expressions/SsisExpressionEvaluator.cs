@@ -813,10 +813,11 @@ public static class SsisExpressionEngine
                 return null;
             }
 
-            var promoted = PromoteNumeric(l.DataType, r.DataType);
+            var isUi8 = l.DataType.Kind == SsisDataTypeKind.UI8 || r.DataType.Kind == SsisDataTypeKind.UI8;
+            var promoted = isUi8 ? SsisDataType.UI8 : PromoteNumeric(l.DataType, r.DataType);
             if (l.IsNull || r.IsNull) return SsisValue.Null(promoted);
 
-            if (l.DataType.Kind == SsisDataTypeKind.UI8 || r.DataType.Kind == SsisDataTypeKind.UI8)
+            if (isUi8)
             {
                 var ul = l.RawValue is ulong lu
                     ? lu

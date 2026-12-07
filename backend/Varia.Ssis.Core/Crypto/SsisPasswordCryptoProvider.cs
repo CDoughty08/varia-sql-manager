@@ -1627,7 +1627,7 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
 
     private static void ExtractInlineConnectionPasswords(XElement root)
     {
-        // Inner <DTS:ConnectionManager DTS:ConnectionString="..."> elements inside <DTS:ObjectData>
+        // 1. Inner <DTS:ConnectionManager DTS:ConnectionString="..."> elements inside <DTS:ObjectData>
         foreach (var cmEl in root.Descendants(SsisNamespaces.Dts + "ConnectionManager"))
         {
             var connStrAttr = cmEl.Attribute(SsisNamespaces.Dts + "ConnectionString");
@@ -1671,6 +1671,60 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
                             new XAttribute(SsisNamespaces.Dts + "Name", nameAttr),
                             new XAttribute("Sensitive", "1"),
                             secretValue));
+                    }
+                }
+            }
+        }
+
+        // 2. Sensitive password XML attributes on connection elements inside <DTS:ObjectData>
+        //    (e.g., DTS:ServerPassword, DTS:ProxyPassword, DTS:FtpPassword, DTS:SmtpPassword on
+        //    <DTS:FtpConnection>, <DTS:HttpConnection>, <DTS:SmtpConnection>, or custom elements).
+        foreach (var cmContainer in root.DescendantsAndSelf(SsisNamespaces.Dts + "ConnectionManager"))
+        {
+            var objectData = cmContainer.Element(SsisNamespaces.Dts + "ObjectData");
+            if (objectData is null)
+            {
+                continue;
+            }
+
+            foreach (var el in objectData.Descendants())
+            {
+                if (IsEncryptedDataElement(el))
+                {
+                    continue;
+                }
+
+                var sensitiveAttrs = el.Attributes()
+                    .Where(a => !a.IsNamespaceDeclaration
+                        && !a.Name.LocalName.Equals("ConnectionString", StringComparison.OrdinalIgnoreCase)
+                        && ConnectionStringSanitizer.IsSensitiveConnectionKey(a.Name.LocalName))
+                    .ToList();
+
+                foreach (var attr in sensitiveAttrs)
+                {
+                    var localName = attr.Name.LocalName;
+                    var secretVal = attr.Value;
+                    attr.Remove();
+
+                    if (string.IsNullOrEmpty(secretVal))
+                    {
+                        continue;
+                    }
+
+                    var targetElemName = localName is "Password" or "ServerPassword" or "ProxyPassword" or "FtpPassword" or "SmtpPassword"
+                        ? SsisNamespaces.Dts + localName
+                        : SsisNamespaces.Dts + "Password";
+                    var hasExistingChild = el.Elements().Any(c =>
+                        c.Name.LocalName.Equals(localName, StringComparison.OrdinalIgnoreCase)
+                        || (c.Name == SsisNamespaces.Dts + "Password"
+                            && string.Equals(c.Attribute(SsisNamespaces.Dts + "Name")?.Value, localName, StringComparison.OrdinalIgnoreCase)));
+                    if (!hasExistingChild)
+                    {
+                        el.Add(new XElement(
+                            targetElemName,
+                            new XAttribute(SsisNamespaces.Dts + "Name", localName),
+                            new XAttribute("Sensitive", "1"),
+                            secretVal));
                     }
                 }
             }
@@ -1923,7 +1977,17 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
             throw new SsisCoreException(SsisErrorCodes.PathViolation, "SSIS .ispac contains an unsafe entry path.");
         }
 
-        foreach (var ch in entryName)
+        // Reject percent-encoded null/separators/colons before URI-unescaping OPC entry names.
+        if (entryName.Contains("%00", StringComparison.OrdinalIgnoreCase)
+            || entryName.Contains("%2f", StringComparison.OrdinalIgnoreCase)
+            || entryName.Contains("%5c", StringComparison.OrdinalIgnoreCase)
+            || entryName.Contains("%3a", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new SsisCoreException(SsisErrorCodes.PathViolation, "SSIS .ispac entry name contains prohibited percent-encoded path characters.");
+        }
+
+        var unescaped = entryName.Contains('%') ? Uri.UnescapeDataString(entryName) : entryName;
+        foreach (var ch in unescaped)
         {
             if (ch == '\0' || char.IsControl(ch))
             {
@@ -1931,7 +1995,7 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
             }
         }
 
-        var normalized = entryName.Replace('\\', '/');
+        var normalized = unescaped.Replace('\\', '/');
         if (normalized.StartsWith('/') || normalized.EndsWith('/'))
         {
             throw new SsisCoreException(SsisErrorCodes.PathViolation, "SSIS .ispac contains an unsafe entry path.");

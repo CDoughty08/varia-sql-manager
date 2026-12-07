@@ -488,7 +488,9 @@ public static partial class BlueprintExporter
         {
             if (el.Name.LocalName.Equals("property", StringComparison.OrdinalIgnoreCase))
             {
-                var propName = el.Attribute("name")?.Value ?? string.Empty;
+                var propName = el.Attributes()
+                    .FirstOrDefault(a => a.Name.LocalName.Equals("Name", StringComparison.OrdinalIgnoreCase))
+                    ?.Value ?? string.Empty;
                 if (ConnectionStringSanitizer.IsSensitivePropertyName(propName))
                 {
                     el.Value = string.Empty;
