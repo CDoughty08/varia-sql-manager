@@ -30,7 +30,7 @@ export interface ExecuteSqlEditorProps {
   readonly onApply: (updated: SsisExecutableDto) => void
   readonly onCancel: () => void
   readonly onDirtyChange?: (dirty: boolean) => void
-  readonly onOpenInSqlWorkbench?: (conn: SsisConnectionManagerView) => Promise<void>
+  readonly onOpenInSqlWorkbench?: (conn: SsisConnectionManagerView, initialSql?: string) => Promise<void>
   readonly onOpenWinForms?: () => void
   readonly winFormsDisabledReason?: string
 }
@@ -115,7 +115,10 @@ export default function ExecuteSqlEditor({
     setWorkbenchBusy(true)
     setWorkbenchError('')
     try {
-      await onOpenInSqlWorkbench(matchedConnection)
+      const initialSql = config.sqlSourceType === 'DirectInput' && config.sqlStatementSource.trim()
+        ? config.sqlStatementSource
+        : undefined
+      await onOpenInSqlWorkbench(matchedConnection, initialSql)
     } catch (err) {
       setWorkbenchError(err instanceof Error ? err.message : 'Could not open connection in SQL Workbench.')
     } finally {
