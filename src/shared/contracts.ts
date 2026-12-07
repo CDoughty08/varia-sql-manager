@@ -1349,9 +1349,17 @@ export interface OpenSqlFile extends SqlFile { content: string; eol: LineEnding;
 /** What a document tab holds: a query, or an XML, JSON or execution plan value opened from a results grid. */
 export const documentKinds = ['sql', 'xml', 'json', 'sqlplan'] as const
 export type DocumentKind = typeof documentKinds[number]
+/** An SSIS Studio file opened from the command line, a second instance, macOS open-file, or drag-and-drop.
+ *  `token` is an opaque main-issued handle (or `.ispac` fileId); raw paths are never sent to the renderer. */
+export interface OpenSsisLaunchFile {
+  readonly token: string
+  readonly kind: 'solution' | 'project' | 'package' | 'ispac'
+  readonly name: string
+  readonly byteLength?: number
+}
 /** Files main opened for the page (File › Open, the command line, a second instance, macOS's open-file, a drop, Recent Files), with
  *  what could not be opened: at most 32 errors, each "name: message". */
-export interface OpenedFiles { files: OpenSqlFile[]; errors: string[] }
+export interface OpenedFiles { files: OpenSqlFile[]; errors: string[]; ssisFiles?: OpenSsisLaunchFile[] }
 /** A registered file another program changed or deleted (`varia:files-check`). */
 export interface FileChange { fileId: string; change: 'modified' | 'deleted' }
 /** File changed's answer; the "All" answers apply to the rest of one check. */
@@ -1734,6 +1742,8 @@ export interface SsisStudioApi {
   getWorkspace(): Promise<ApiResult<SsisWorkspaceSnapshot>>
   openSolutionDialog(): Promise<ApiResult<SsisWorkspaceSnapshot | null>>
   openStandaloneDialog(): Promise<ApiResult<SsisWorkspaceSnapshot | null>>
+  openLaunchFile?(token: string): Promise<ApiResult<SsisWorkspaceSnapshot | null>>
+  discardLaunchFiles?(tokens: readonly string[]): Promise<ApiResult<void>>
   pickProjectFolder(): Promise<ApiResult<SsisPickedFolder | null>>
   createProject(input: SsisCreateProjectInput): Promise<ApiResult<SsisWorkspaceSnapshot>>
   closeSolution(): Promise<ApiResult<SsisWorkspaceSnapshot>>

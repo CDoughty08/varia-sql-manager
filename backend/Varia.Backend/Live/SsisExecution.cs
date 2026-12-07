@@ -359,7 +359,7 @@ internal sealed partial class SsisExecutionReader(SsisCatalog catalog, SsisExecu
         command.Parameters.Add(new SqlParameter("@after", SqlDbType.BigInt) { Value = window.SettledId });
         command.Parameters.Add(new SqlParameter("@incomplete", SqlDbType.Xml) { Value = xmlIncomplete });
         command.Parameters.Add(new SqlParameter("@take", SqlDbType.Int) { Value = take + 1 });
-        command.Parameters.Add(new SqlParameter("@countTake", SqlDbType.Int) { Value = 64 });
+        command.Parameters.Add(new SqlParameter("@aggTake", SqlDbType.Int) { Value = 64 + taskTake + 1 });
         command.Parameters.Add(new SqlParameter("@taskTake", SqlDbType.Int) { Value = taskTake + 1 });
         command.Parameters.Add(new SqlParameter("@flowTake", SqlDbType.Int) { Value = flowTake });
         command.Parameters.Add(new SqlParameter("@chars", SqlDbType.Int) { Value = chars });
@@ -391,9 +391,38 @@ internal sealed partial class SsisExecutionReader(SsisCatalog catalog, SsisExecu
             stoppedBy = reader.IsDBNull(3) ? null : reader.GetString(3);
             serverNow = SsisService.Iso(reader.GetDateTimeOffset(4));
 
+            // Result set 2: unified single-pass GROUPING SETS over catalog.event_messages
+            // (row_kind == 0 -> message counts by type; row_kind == 1 -> per-path Pre/Post/TaskFailed + latest Progress).
             await reader.NextResultAsync(token).ConfigureAwait(false);
-            while (await reader.ReadAsync(token).ConfigureAwait(false)) counts.Add((reader.GetInt16(0), reader.GetInt64(1)));
+            while (await reader.ReadAsync(token).ConfigureAwait(false))
+            {
+                var rowKind = Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture);
+                if (rowKind == 0)
+                {
+                    if (counts.Count < 64 && !reader.IsDBNull(1))
+                        counts.Add((reader.GetInt16(1), reader.GetInt64(2)));
+                }
+                else
+                {
+                    if (reader.IsDBNull(3)) continue;
+                    var path = SsisService.Clip(reader.GetString(3), keyMax);
+                    var preCnt = reader.IsDBNull(7) ? 0L : reader.GetInt64(7);
+                    var postCnt = reader.IsDBNull(8) ? 0L : reader.GetInt64(8);
+                    var failed = !reader.IsDBNull(9) && reader.GetInt32(9) == 1;
+                    if (preCnt > 0 || postCnt > 0 || failed)
+                    {
+                        var name = reader.IsDBNull(4) ? path : SsisService.Clip(reader.GetString(4), chars);
+                        liveEvents[path] = (name, SsisService.Time(reader, 5), SsisService.Time(reader, 6), preCnt, postCnt, failed);
+                    }
+                    if (!reader.IsDBNull(10))
+                    {
+                        var pct = ParsePercent(reader.GetString(10));
+                        if (pct is { } p) percents[path] = p;
+                    }
+                }
+            }
 
+            // Result set 3: incremental delta messages above @after + incomplete retries.
             await reader.NextResultAsync(token).ConfigureAwait(false);
             while (await reader.ReadAsync(token).ConfigureAwait(false))
             {
@@ -412,6 +441,7 @@ internal sealed partial class SsisExecutionReader(SsisCatalog catalog, SsisExecu
                 readMessages.Add(new(id, msgTime, msgType, srcType, src, pkg, ev, path, code, msg));
             }
 
+            // Result set 4: executables + executable_statistics.
             await reader.NextResultAsync(token).ConfigureAwait(false);
             while (await reader.ReadAsync(token).ConfigureAwait(false))
             {
@@ -420,24 +450,7 @@ internal sealed partial class SsisExecutionReader(SsisCatalog catalog, SsisExecu
                     SsisService.Time(reader, 2), SsisService.Time(reader, 3), reader.IsDBNull(4) ? null : reader.GetInt64(4), reader.GetInt64(5), !reader.IsDBNull(6) && reader.GetInt32(6) == 1));
             }
 
-            await reader.NextResultAsync(token).ConfigureAwait(false);
-            while (await reader.ReadAsync(token).ConfigureAwait(false))
-            {
-                if (reader.IsDBNull(0)) continue;
-                var path = SsisService.Clip(reader.GetString(0), keyMax);
-                var name = reader.IsDBNull(1) ? path : SsisService.Clip(reader.GetString(1), chars);
-                liveEvents[path] = (name, SsisService.Time(reader, 2), SsisService.Time(reader, 3), reader.GetInt64(4), reader.GetInt64(5), !reader.IsDBNull(6) && reader.GetInt32(6) == 1);
-            }
-
-            await reader.NextResultAsync(token).ConfigureAwait(false);
-            while (await reader.ReadAsync(token).ConfigureAwait(false))
-            {
-                if (reader.IsDBNull(0)) continue;
-                var path = SsisService.Clip(reader.GetString(0), keyMax);
-                var pct = ParsePercent(reader.IsDBNull(1) ? null : reader.GetString(1));
-                if (pct is { } p) percents[path] = p;
-            }
-
+            // Result set 5: execution_data_statistics.
             await reader.NextResultAsync(token).ConfigureAwait(false);
             var seenFlows = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             while (await reader.ReadAsync(token).ConfigureAwait(false))

@@ -105,3 +105,37 @@ export class WorkspaceService extends SnapshotStore<WorkspaceSnapshot> implement
     this.clearListeners()
   }
 }
+
+/** Wraps a SQL-only document opener so invoking it from SSIS Studio switches to SQL Workbench first. */
+export function withSqlWorkspace<T extends unknown[], R>(
+  workspace: Pick<WorkspaceService, 'active' | 'switchTo'>,
+  open: (...args: T) => R
+): (...args: T) => R {
+  return (...args) => {
+    if (workspace.active !== 'sql') workspace.switchTo('sql')
+    return open(...args)
+  }
+}
+
+export interface UnloadGuardState {
+  readonly exiting: boolean
+  readonly unsavedFill: boolean
+  readonly hasDirtySqlDocuments: boolean
+  readonly liveConnectionCount: number
+  readonly dirtySsisDocumentCount: number
+  readonly activeLongRunCount: number
+  readonly reloadPinRefreshError?: string
+}
+
+/** Returns true when `beforeunload` must block reload so main can show the confirmation prompt. */
+export function shouldPreventWorkbenchUnload(state: UnloadGuardState): boolean {
+  if (state.exiting) return false
+  if (state.reloadPinRefreshError) return true
+  return (
+    state.unsavedFill
+    || state.hasDirtySqlDocuments
+    || state.liveConnectionCount > 0
+    || state.dirtySsisDocumentCount > 0
+    || state.activeLongRunCount > 0
+  )
+}

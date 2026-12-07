@@ -11,6 +11,7 @@ import {
 import type { AgentJobView } from '../../../shared/agent/jobs'
 import { liveProbes } from '../../../shared/live/catalog'
 import { onUnexpectedError } from '../core/errors'
+import { findInWindows } from '../core/focus'
 import { SnapshotStore } from '../core/store'
 import type { Disposable, ExternalStore } from '../core/types'
 import { documentOwner, type LiveHandle, type LiveService, type LiveTable } from '../live/LiveService'
@@ -65,7 +66,7 @@ export const agentOverviewText = {
 
 /** Restores focus on an Agent Overview document: actionable check button, then KPI tile, then header tool, then any enabled button. */
 export function focusAgentOverview(id: string): void {
-  const root = document.querySelector<HTMLElement>(`[data-agent-overview="${CSS.escape(id)}"]`)
+  const root = findInWindows(`[data-agent-overview="${CSS.escape(id)}"]`)
   ;(root?.querySelector<HTMLElement>('.ov-check button:not(:disabled)')
     ?? root?.querySelector<HTMLElement>('.agent-overview-tile:not(:disabled)')
     ?? root?.querySelector<HTMLElement>('.document-actions button:not(:disabled)')

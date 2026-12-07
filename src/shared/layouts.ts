@@ -374,3 +374,9 @@ export function withoutHeaderState(layout: WorkspaceLayout): WorkspaceLayout {
   for (const floating of copy.floatingGroups ?? []) { if (floating.data) delete floating.data.hideHeader; if (floating.grid) node(floating.grid.root) }
   return copy as unknown as WorkspaceLayout
 }
+
+/** Preserves the hidden main-window SQL grid layout while updating persisted popout window snapshots. */
+export function mergeHiddenPopoutLayout(current: WorkspaceLayout, popped: readonly PopoutLayout[]): WorkspaceLayout {
+  const { windows: _prevWindows, ...gridOnly } = current
+  return parseWorkspaceLayout({ ...gridOnly, ...(popped.length ? { windows: [...popped] } : {}) })
+}

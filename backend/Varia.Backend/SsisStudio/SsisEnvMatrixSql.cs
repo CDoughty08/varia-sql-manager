@@ -61,6 +61,10 @@ internal static partial class SsisEnvMatrixSql
     public const string CreateEnvironment =
         "EXEC [catalog].[create_environment] @folder_name = @folder_name, @environment_name = @environment_name, @environment_description = @environment_description;";
 
+    public const string CreateEnvironmentReference =
+        "EXEC [catalog].[create_environment_reference] @folder_name = @folder_name, @project_name = @project_name, "
+        + "@environment_name = @environment_name, @reference_type = @reference_type, @environment_folder_name = @environment_folder_name, @reference_id = @reference_id OUTPUT;";
+
     public const string CreateEnvironmentVariable =
         "EXEC [catalog].[create_environment_variable] @folder_name = @folder_name, @environment_name = @environment_name, "
         + "@variable_name = @variable_name, @data_type = @data_type, @sensitive = @sensitive, @value = @value, @description = @description;";
@@ -83,6 +87,7 @@ internal static partial class SsisEnvMatrixSql
         (nameof(ProjectEnvironmentReferences), ProjectEnvironmentReferences, true, false),
         (nameof(EnvironmentVariables), EnvironmentVariables, true, false),
         (nameof(CreateEnvironment), CreateEnvironment, false, true),
+        (nameof(CreateEnvironmentReference), CreateEnvironmentReference, false, true),
         (nameof(CreateEnvironmentVariable), CreateEnvironmentVariable, false, true),
         (nameof(SetEnvironmentVariableValue), SetEnvironmentVariableValue, false, true),
         (nameof(SetObjectParameterValue), SetObjectParameterValue, false, true),
@@ -107,6 +112,9 @@ internal static partial class SsisEnvMatrixSql
         "@parameter_value",
         "@object_name",
         "@value_type",
+        "@reference_type",
+        "@environment_folder_name",
+        "@reference_id",
     };
 
     [GeneratedRegex(@"(?i)\b(DROP|DELETE|UPDATE|INSERT|ALTER|CREATE|TRUNCATE|MERGE|GRANT|REVOKE|DENY|XP_|SP_EXECUTESQL|SP_CONFIGURE|RECONFIGURE|OPENROWSET|BULK|WAITFOR)\b")]
@@ -118,7 +126,7 @@ internal static partial class SsisEnvMatrixSql
     [GeneratedRegex(@"(?i)\bEXEC(?:UTE)?\s*\(")]
     private static partial Regex DynamicExecParenRegex();
 
-    [GeneratedRegex(@"(?i)\bEXEC\s+\[catalog\]\.\[(create_environment|create_environment_variable|set_environment_variable_value|set_object_parameter_value)\]")]
+    [GeneratedRegex(@"(?i)\bEXEC\s+\[catalog\]\.\[(create_environment|create_environment_reference|create_environment_variable|set_environment_variable_value|set_object_parameter_value)\]")]
     private static partial Regex AllowedCatalogProcRegex();
 
     [GeneratedRegex(@"N?'(?:[^']|'')*'")]
@@ -168,7 +176,7 @@ internal static partial class SsisEnvMatrixSql
             if (!sql.TrimStart().StartsWith("EXEC ", StringComparison.OrdinalIgnoreCase)
                 || !AllowedCatalogProcRegex().IsMatch(sql))
             {
-                issues.Add("Write templates may only call [catalog].[create_environment], [catalog].[create_environment_variable], [catalog].[set_environment_variable_value], or [catalog].[set_object_parameter_value].");
+                issues.Add("Write templates may only call [catalog].[create_environment], [catalog].[create_environment_reference], [catalog].[create_environment_variable], [catalog].[set_environment_variable_value], or [catalog].[set_object_parameter_value].");
             }
         }
         else

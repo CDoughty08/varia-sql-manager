@@ -758,11 +758,15 @@ internal static class SsisDtsFacadeChecks
         check(listedWithCorruptLock.Count == 1 && listedWithCorruptLock[0].PinStatus == "tampered",
             "corrupt .varia/plugins.lock.json surfaces as PinStatus=tampered without emptying ListInstalledPlugins");
 
-        // Restore lockfile and verify RemovePlugin with workspaceTrusted=false does NOT mutate .varia/plugins.lock.json.
+        // Restore lockfile and verify RemovePlugin with workspaceTrusted=false fails closed with UntrustedWorkspace
+        // without mutating .varia/plugins.lock.json or deleting the global plugin bundle.
         File.WriteAllText(lockPath, originalLockJson);
-        store.RemovePlugin("acme-signed", "2.0.0", wsDir, workspaceTrusted: false);
-        check(File.ReadAllText(lockPath) == originalLockJson,
-            "RemovePlugin in untrusted workspace does not mutate .varia/plugins.lock.json");
+        check(ThrowsPluginCode(
+            () => store.RemovePlugin("acme-signed", "2.0.0", wsDir, workspaceTrusted: false),
+            PluginErrorCodes.UntrustedWorkspace),
+            "RemovePlugin in untrusted workspace fails closed with UntrustedWorkspace");
+        check(File.ReadAllText(lockPath) == originalLockJson && store.ListInstalledPlugins(wsDir, [publisherPubB64]).Count == 1,
+            "RemovePlugin in untrusted workspace does not mutate .varia/plugins.lock.json or delete global plugin");
     }
 
     private static async Task CheckWorkspaceTrustGateAndExternalToolProberAsync(

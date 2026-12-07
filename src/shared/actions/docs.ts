@@ -156,7 +156,8 @@ function narrowingDocs(): string[] {
 const promptSamples: { readonly [P in ActionPromptRequest['prompt']]: Extract<ActionPromptRequest, { prompt: P }>['facts'] } = {
   renameDatabase: { database: 'Sales', sessions: 3, transactions: 1, tabs: 2, tabsWithTransactions: ['Query 1.sql'], canClose: true },
   disableLogin: { login: 'app_user', sessions: 2, service: 'SQL Server Agent (MSSQLSERVER)', sysadmin: false, connections: ['Reporting (sql01)'] },
-  disableChangeTracking: { schema: 'Sales', table: 'Orders', reenable: false }
+  disableChangeTracking: { schema: 'Sales', table: 'Orders', reenable: false },
+  ssisStopRuns: { count: 2, names: ['LoadOrders.dtsx', 'LoadCustomers.dtsx'] }
 }
 /** The native confirmations, with an example of each. */
 function promptDocs(): string[] {

@@ -455,8 +455,8 @@ internal static class SsisExpressionFunctions
                 "hh" or "hour" => (long)(new DateTime(e.Year, e.Month, e.Day, e.Hour, 0, 0) - new DateTime(s.Year, s.Month, s.Day, s.Hour, 0, 0)).TotalHours,
                 "mi" or "n" or "minute" => (long)(new DateTime(e.Year, e.Month, e.Day, e.Hour, e.Minute, 0) - new DateTime(s.Year, s.Month, s.Day, s.Hour, s.Minute, 0)).TotalMinutes,
                 "ss" or "s" or "second" => (long)(new DateTime(e.Year, e.Month, e.Day, e.Hour, e.Minute, e.Second) - new DateTime(s.Year, s.Month, s.Day, s.Hour, s.Minute, s.Second)).TotalSeconds,
-                "ms" or "millisecond" => (long)(e - s).TotalMilliseconds,
-                "mcs" or "microsecond" => (e.Ticks - s.Ticks) / 10L,
+                "ms" or "millisecond" => (e.Ticks / TimeSpan.TicksPerMillisecond) - (s.Ticks / TimeSpan.TicksPerMillisecond),
+                "mcs" or "microsecond" => (e.Ticks / 10L) - (s.Ticks / 10L),
                 "ns" or "nanosecond" => checked((e.Ticks - s.Ticks) * 100L),
                 _ => null
             };

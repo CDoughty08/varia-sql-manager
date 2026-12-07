@@ -93,7 +93,7 @@ export class CatalogPropertiesService extends SnapshotStore<CatalogPropertiesSna
     this.newId = options.newId ?? (() => crypto.randomUUID())
     this.registration = options.documents.registerProvider(this)
     const guard = (action: () => void) => () => { try { action() } catch (failure) { onUnexpectedError(failure) } }
-    this.unsubscribe = [options.connections.subscribe(guard(() => this.connectionsChanged())), options.documents.subscribe(guard(() => this.connectionsChanged()))]
+    this.unsubscribe = [options.connections.subscribe(guard(() => this.connectionsChanged())), options.documents.subscribe(guard(() => this.documentsChanged()))]
   }
 
   get(id: string | undefined): CatalogPropertiesState | undefined { return id === undefined ? undefined : this.getSnapshot().documents[id] }
@@ -293,15 +293,62 @@ export class CatalogPropertiesService extends SnapshotStore<CatalogPropertiesSna
       if (state.disconnected === disconnected) continue
       this.patch(state.id, { disconnected })
       // As Database Properties: a request in flight is cancelled; a lost Apply's outcome is unknown, and a lost read leaves the last one.
-      const requestId = disconnected ? this.requests.get(state.id) : undefined
+      if (disconnected) this.cancelInFlightOnDisconnect(state)
+      if (!disconnected && !this.changed(state.id)) this.refresh(state.id)
+    }
+  }
+
+  /** Reconnect moves the tab to the new connection (TargetService.retarget): rebind state to the new connection and refresh clean drafts. */
+  private documentsChanged(): void {
+    for (const state of Object.values(this.getSnapshot().documents)) {
+      const connectionId = this.options.documents.get(state.id)?.connectionId
+      if (connectionId === undefined || !this.targetBindings.matchesConnection(state.id, connectionId)) {
+        if (!state.disconnected) {
+          this.patch(state.id, { disconnected: true })
+          this.cancelInFlightOnDisconnect(state)
+        }
+        continue
+      }
+      if (connectionId === state.connectionId) {
+        const live = !!this.live(connectionId)
+        if (state.disconnected && live) {
+          this.patch(state.id, { disconnected: false })
+          if (!this.changed(state.id)) this.refresh(state.id)
+        } else if (!state.disconnected && !live) {
+          this.patch(state.id, { disconnected: true })
+          this.cancelInFlightOnDisconnect(state)
+        }
+        continue
+      }
+      // Document was retargeted to a replacement live connection on the same target.
+      const requestId = this.requests.get(state.id)
       if (requestId) {
         this.requests.delete(state.id)
         this.cancel([requestId])
-        if (state.phase === 'applying') this.patch(state.id, { phase: 'ready', stale: true, error: { code: 'CONNECTION_LOST', message: catalogPropertiesMessages.connectionLost, retryable: false } })
-        else if (state.phase === 'loading') this.patch(state.id, { phase: state.model ? 'ready' : 'loadFailed', ...state.model ? { stale: true } : {}, error: { code: 'CONNECTION_LOST', message: catalogPropertiesMessages.readLost, retryable: true } })
       }
-      if (!disconnected && !this.changed(state.id)) this.refresh(state.id)
+      const connection = this.live(connectionId)
+      const phaseReset = state.phase === 'applying'
+        ? { phase: 'ready' as const, stale: true }
+        : state.phase === 'loading'
+          ? { phase: (state.model ? 'ready' : 'loadFailed') as CatalogPropertiesPhase }
+          : {}
+      this.patch(state.id, {
+        connectionId,
+        disconnected: !connection,
+        ...(connection ? { server: connection.server, serverLabel: connection.displayName || connection.server } : {}),
+        ...phaseReset
+      })
+      if (connection && !this.changed(state.id)) this.refresh(state.id)
     }
+  }
+
+  private cancelInFlightOnDisconnect(state: CatalogPropertiesState): void {
+    const requestId = this.requests.get(state.id)
+    if (!requestId) return
+    this.requests.delete(state.id)
+    this.cancel([requestId])
+    if (state.phase === 'applying') this.patch(state.id, { phase: 'ready', stale: true, error: { code: 'CONNECTION_LOST', message: catalogPropertiesMessages.connectionLost, retryable: false } })
+    else if (state.phase === 'loading') this.patch(state.id, { phase: state.model ? 'ready' : 'loadFailed', ...state.model ? { stale: true } : {}, error: { code: 'CONNECTION_LOST', message: catalogPropertiesMessages.readLost, retryable: true } })
   }
 
   dispose(): void {

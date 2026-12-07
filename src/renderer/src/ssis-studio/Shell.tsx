@@ -4,7 +4,7 @@ import type { SsisRecentView, SsisScriptNode, SsisWorkspaceSnapshot } from '../.
 import { registerExpressionEditorHook, type SsisExpressionEditorRequest, type SsisExpressionEditorResult } from '../../../shared/ssis-studio/expression-hook'
 import type { ThemeType } from '../../../shared/theme/types'
 import { useServiceSelector, useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
-import { isLiveConnection } from '../services/connection-availability'
+import { countLiveSqlConnections } from '../services/connection-availability'
 import Icon from '../Icon'
 import ConnectionManagerEditor from './ConnectionManagerEditor'
 import ConnectionManagersTab from './ConnectionManagersTab'
@@ -1224,7 +1224,7 @@ export default function SsisStudioShell({
   const { theme, connections, platform, ssisStudio } = useWorkbench()
   const themeType = useServiceSelector(theme, s => s.active.type)
   const liveConnections = useServiceSnapshot(connections)
-  const liveConnectionCount = liveConnections.filter(isLiveConnection).length
+  const liveConnectionCount = countLiveSqlConnections(liveConnections)
   const workspace = useServiceSelector(ssisStudio, s => s.workspace)
   const recent = useServiceSelector(ssisStudio, s => s.recent)
   const notice = useServiceSelector(ssisStudio, s => s.notice)
@@ -1781,10 +1781,21 @@ export default function SsisStudioShell({
     syncSinglePanelHeaders(api)
     const activeChanged = api.onDidActivePanelChange(activeEvent => {
       const panel = activeEvent.panel
-      if (!panel) return
-      if (panel.id.startsWith('ssis-pkg-')) {
-        ssisStudio.syncActivePackageFromDock(panel.id.slice('ssis-pkg-'.length))
+      ssisStudio.setActivePanel(panel?.id ?? null)
+    })
+    const closePanelRegistration = ssisStudio.registerPanelCloseHandler(async panelId => {
+      const dockNow = dockApiRef.current
+      const panel = dockNow?.getPanel(panelId)
+      if (!panel) return false
+      if (panelId.startsWith('ssis-params-')) {
+        const docId = `ssis-params:${panelId.slice('ssis-params-'.length)}`
+        if (!await ssisStudio.confirmDirtyDocument(docId)) return false
+      } else if (panelId === 'ssis-variables-dock') {
+        const params = panel.params as { readonly packageId?: string } | undefined
+        if (params?.packageId && !await ssisStudio.confirmDirtyDocument(`ssis-vars:${params.packageId}`)) return false
       }
+      panel.api.close()
+      return true
     })
     const removed = api.onDidRemovePanel(panel => {
       if (panel.id.startsWith('ssis-pkg-')) {
@@ -1818,7 +1829,7 @@ export default function SsisStudioShell({
       syncSinglePanelHeaders(api)
       onLayoutRef.current?.()
     })
-    subscriptionRef.current = { dispose: () => { activeChanged.dispose(); removed.dispose(); layout.dispose() } }
+    subscriptionRef.current = { dispose: () => { activeChanged.dispose(); closePanelRegistration.dispose(); removed.dispose(); layout.dispose() } }
     setDockReady(true)
   }, [ssisStudio])
 

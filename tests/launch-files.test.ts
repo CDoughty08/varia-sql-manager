@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { OpenedFiles } from '../src/shared/contracts'
-import { deliverLaunchFiles, droppedFileExtensions, droppedPathsSchema, droppedRefusedRoots, fileArguments, LaunchQueue, maxLaunchFiles, openEach, secondInstanceSchema, validateDroppedPath } from '../src/main/launch-files'
+import { deliverLaunchFiles, droppedFileExtensions, droppedPathsSchema, droppedRefusedRoots, fileArguments, isSsisFilePath, LaunchQueue, maxLaunchFiles, openEach, secondInstanceSchema, ssisFileExtensions, ssisLaunchKind, validateDroppedPath } from '../src/main/launch-files'
 import { reloadPromptSchema } from '../src/main/sql-files'
 
 const windows = { cwd: 'C:\\Work', defaultApp: false, platform: 'win32' as const }
@@ -177,20 +177,27 @@ describe('drag-and-drop path validation', () => {
   }
 
   it('allows the documented extensions case-insensitively outside protected folders', async () => {
-    expect([...droppedFileExtensions].sort()).toEqual(['.ddl', '.sql', '.sqlplan', '.tsql', '.txt', '.xml'])
+    expect([...droppedFileExtensions].sort()).toEqual(['.ddl', '.dtproj', '.dtsx', '.ispac', '.sln', '.slnx', '.sql', '.sqlplan', '.tsql', '.txt', '.xml'])
+    expect([...ssisFileExtensions].sort()).toEqual(['.dtproj', '.dtsx', '.ispac', '.sln', '.slnx'])
     const { work, policy } = await sandbox()
-    for (const name of ['query.sql', 'UPPER.SQL', 'plan.SqlPlan', 'show.XML', 'notes.TxT', 'schema.ddl', 'proc.TSQL']) {
+    for (const name of ['query.sql', 'UPPER.SQL', 'plan.SqlPlan', 'show.XML', 'notes.TxT', 'schema.ddl', 'proc.TSQL', 'ETL.SLN', 'Modern.slnx', 'Proj.dtproj', 'Pkg.DTSX', 'Build.ispac']) {
       const file = join(work, name)
       await writeFile(file, 'SELECT 1')
       expect(await validateDroppedPath(file, policy)).toBe(await realpath(file))
     }
+    expect(ssisLaunchKind('/tmp/ETL.sln', 'linux')).toBe('solution')
+    expect(ssisLaunchKind('C:\\work\\Modern.SLNX', 'win32')).toBe('solution')
+    expect(ssisLaunchKind('C:\\work\\Proj.dtproj', 'win32')).toBe('project')
+    expect(ssisLaunchKind('C:\\work\\Pkg.dtsx', 'win32')).toBe('package')
+    expect(ssisLaunchKind('C:\\work\\Build.ispac', 'win32')).toBe('ispac')
+    expect(isSsisFilePath('C:\\work\\query.sql', 'win32')).toBe(false)
   })
 
   it('refuses disallowed extensions, extensionless files, and dotfiles (including dotfile.sql)', async () => {
     const { work, policy } = await sandbox()
     for (const name of ['script.sh', 'app.exe', 'config.json', 'README', 'query.sql.bak']) {
       const file = join(work, name)
-      await expect(validateDroppedPath(file, policy)).rejects.toThrow(/Only \.sql, \.sqlplan, \.xml, \.txt, \.ddl, and \.tsql/)
+      await expect(validateDroppedPath(file, policy)).rejects.toThrow(/Only \.sql, \.sqlplan, \.xml, \.txt, \.ddl, \.tsql, \.sln, \.slnx, \.dtproj, \.dtsx, and \.ispac/)
     }
     for (const name of ['.bashrc', '.env', '.hidden.sql', '.sql']) {
       const file = join(work, name)

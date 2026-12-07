@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
@@ -1031,6 +1032,18 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
         }
 
         var cloned = new XElement(ssisProject);
+
+        // Keep any existing <SSIS:Property SSIS:Name="ProtectionLevel"> inside <SSIS:Properties> in sync so
+        // reopening/decrypting a .dtproj never reverts ProtectionLevel to stale DontSaveSensitive.
+        var existingPropsEl = cloned.Elements().FirstOrDefault(e => e.Name.LocalName == "Properties");
+        var protPropEl = existingPropsEl?.Elements()
+            .FirstOrDefault(e => e.Name.LocalName == "Property" && FindLocalAttribute(e, "Name") == "ProtectionLevel");
+        if (protPropEl is not null)
+        {
+            protPropEl.Value = int.TryParse(protPropEl.Value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out _)
+                ? ((int)protectionLevel).ToString(CultureInfo.InvariantCulture)
+                : protectionLevel.ToString();
+        }
 
         if (protectionLevel == SsisProtectionLevel.EncryptAllWithPassword)
         {

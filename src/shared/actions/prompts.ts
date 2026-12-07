@@ -60,10 +60,16 @@ export const disableChangeTrackingFactsSchema = z.object({
   /** Track columns updated changes: change tracking is turned on again at once, with the new setting. */
   reenable: z.boolean()
 }).strict()
+/** SSIS Studio: closing/switching a solution or unloading a project while SSIS packages are running or paused. */
+export const ssisStopRunsFactsSchema = z.object({
+  count: z.number().int().min(1).max(promptLimits.count),
+  names: z.array(z.string().min(1).max(promptLimits.tabName)).max(promptLimits.tabs)
+}).strict()
 export const actionPromptRequestSchema = z.discriminatedUnion('prompt', [
   z.object({ prompt: z.literal('renameDatabase'), facts: renameDatabaseFactsSchema }).strict(),
   z.object({ prompt: z.literal('disableLogin'), facts: disableLoginFactsSchema }).strict(),
-  z.object({ prompt: z.literal('disableChangeTracking'), facts: disableChangeTrackingFactsSchema }).strict()
+  z.object({ prompt: z.literal('disableChangeTracking'), facts: disableChangeTrackingFactsSchema }).strict(),
+  z.object({ prompt: z.literal('ssisStopRuns'), facts: ssisStopRunsFactsSchema }).strict()
 ])
 export type ActionPromptRequest = z.infer<typeof actionPromptRequestSchema>
 export type ActionPromptId = ActionPromptRequest['prompt']
@@ -142,7 +148,25 @@ export const actionPrompts = {
     buttons: facts => [{ answer: 'apply' as const, label: facts.reenable ? 'Change' : 'Turn Off' }, { answer: 'cancel', label: 'Cancel' }],
     defaultAnswer: () => 'cancel',
     cancelAnswer: 'cancel'
-  } satisfies ActionPromptSpec<'disableChangeTracking', 'apply' | 'cancel'>
+  } satisfies ActionPromptSpec<'disableChangeTracking', 'apply' | 'cancel'>,
+  ssisStopRuns: {
+    title: 'Stop Running SSIS Packages',
+    message: facts => facts.count === 1 ? 'Stop the running SSIS package and continue?' : `Stop ${plural(facts.count, 'running SSIS package', 'running SSIS packages')} and continue?`,
+    detail: facts => {
+      const shown = facts.names.map(show)
+      const extra = facts.count - shown.length
+      const list = shown.length
+        ? `Running packages: ${shown.join(', ')}${extra > 0 ? `, and ${extra} more` : ''}.`
+        : undefined
+      return [
+        ...list ? [list] : [],
+        'Continuing will stop active SSIS package executions and clear live Data Viewer buffers.'
+      ]
+    },
+    buttons: facts => [{ answer: 'stop' as const, label: facts.count === 1 ? 'Stop and Continue' : 'Stop All and Continue' }, { answer: 'cancel', label: 'Cancel' }],
+    defaultAnswer: () => 'cancel',
+    cancelAnswer: 'cancel'
+  } satisfies ActionPromptSpec<'ssisStopRuns', 'stop' | 'cancel'>
 } as const
 export type ActionPromptAnswer<P extends ActionPromptId = ActionPromptId> = ReturnType<typeof actionPrompts[P]['buttons']>[number]['answer']
 

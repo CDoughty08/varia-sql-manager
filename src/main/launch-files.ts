@@ -8,8 +8,23 @@ export const maxLaunchFiles = 32
 const pathSchema = z.string().min(1).max(4096)
 /** varia:files-dropped: what the preload read from a trusted drop. Main still requires absolute paths to allowed files. */
 export const droppedPathsSchema = z.array(pathSchema).max(maxLaunchFiles)
+/** SSIS Studio file extensions handled by the SSIS Studio workspace rather than SQL query tabs. */
+export const ssisFileExtensions: ReadonlySet<string> = new Set(['.dtsx', '.ispac', '.dtproj', '.sln', '.slnx'])
 /** Allowed file extensions (case-insensitive) for drag-and-drop onto the window; File > Open and CLI are unrestricted. */
-export const droppedFileExtensions: ReadonlySet<string> = new Set(['.sql', '.sqlplan', '.xml', '.txt', '.ddl', '.tsql'])
+export const droppedFileExtensions: ReadonlySet<string> = new Set(['.sql', '.sqlplan', '.xml', '.txt', '.ddl', '.tsql', ...ssisFileExtensions])
+/** Classifies an SSIS Studio launch/drop path by extension, or undefined for non-SSIS files. */
+export function ssisLaunchKind(filePath: string, platform: NodeJS.Platform = process.platform): 'solution' | 'project' | 'package' | 'ispac' | undefined {
+  const pathApi = platform === 'win32' ? win32 : posix
+  const ext = pathApi.extname(pathApi.basename(filePath)).toLowerCase()
+  if (ext === '.sln' || ext === '.slnx') return 'solution'
+  if (ext === '.dtproj') return 'project'
+  if (ext === '.dtsx') return 'package'
+  if (ext === '.ispac') return 'ispac'
+  return undefined
+}
+export function isSsisFilePath(filePath: string, platform: NodeJS.Platform = process.platform): boolean {
+  return ssisLaunchKind(filePath, platform) !== undefined
+}
 /** Where a queued file came from: drops pass the extension and sensitive-folder guard; launch args and OS open-file do not. */
 export type LaunchSource = 'launch' | 'drop'
 
@@ -25,7 +40,7 @@ const dropRefusals = {
   notAbsolute: 'The path is not absolute.',
   localPath: 'Only files on a local drive (without alternate data streams) can be opened by drag and drop. Use File > Open instead.',
   dotfile: 'Hidden files (names starting with ".") cannot be opened by drag and drop. Use File > Open instead.',
-  extension: 'Only .sql, .sqlplan, .xml, .txt, .ddl, and .tsql files can be opened by drag and drop. Use File > Open instead.',
+  extension: 'Only .sql, .sqlplan, .xml, .txt, .ddl, .tsql, .sln, .slnx, .dtproj, .dtsx, and .ispac files can be opened by drag and drop. Use File > Open instead.',
   protectedFolder: 'Files inside protected application or credential folders cannot be opened by drag and drop.',
   unverifiable: 'The dropped file could not be verified.'
 } as const
