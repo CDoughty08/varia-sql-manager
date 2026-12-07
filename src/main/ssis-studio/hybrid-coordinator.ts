@@ -224,7 +224,7 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
   private readonly remoteStopTimeoutMs: number
   private readonly stagedPayloads = new Map<string, StagedHybridPayload>()
   private readonly activeRuns = new Map<string, ActiveHybridRun>()
-  private readonly activeRemoteWinFormsRequests = new Set<string>()
+  private readonly activeRemoteRequests = new Set<string>()
   private stagingEpoch = 0
 
   constructor(
@@ -645,7 +645,7 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
     options?: SsisHostRequestOptions
   ): Promise<SsisHostMethods['ssisHost.connection.test']['result']> {
     if (this.remoteProvider.testConnection) {
-      return this.remoteProvider.testConnection(params, options)
+      return this.trackRemoteRequest(options, trackedOptions => this.remoteProvider.testConnection!(params, trackedOptions))
     }
     if (this.localProvider.testConnection) {
       return this.localProvider.testConnection(params, options)
@@ -660,7 +660,7 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
     if (!this.remoteProvider.listExtensions) {
       throw new Error(`${this.remoteProvider.label} does not support extension discovery.`)
     }
-    return this.remoteProvider.listExtensions(params, options)
+    return this.trackRemoteRequest(options, trackedOptions => this.remoteProvider.listExtensions!(params, trackedOptions))
   }
 
   inspectExtension(
@@ -698,23 +698,11 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
     if (!this.remoteProvider.openWinForms) {
       throw new Error(`${this.remoteProvider.label} does not support embedded WinForms streaming.`)
     }
-    return this.withRemoteStagedPayload(params, options, async (remoteParams, remoteOptions) => {
-      let trackedKey: string | undefined
-      try {
-        return await this.remoteProvider.openWinForms!(remoteParams, {
-          ...remoteOptions,
-          onSent: (id, gen) => {
-            trackedKey = `${gen}:${id}`
-            this.activeRemoteWinFormsRequests.add(trackedKey)
-            remoteOptions?.onSent?.(id, gen)
-          }
-        })
-      } finally {
-        if (trackedKey) {
-          this.activeRemoteWinFormsRequests.delete(trackedKey)
-        }
-      }
-    })
+    return this.withRemoteStagedPayload(
+      params,
+      options,
+      (remoteParams, remoteOptions) => this.remoteProvider.openWinForms!(remoteParams, remoteOptions)
+    )
   }
 
   sendWinFormsInput(
@@ -724,7 +712,7 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
     if (!this.remoteProvider.sendWinFormsInput) {
       return Promise.resolve({ accepted: false, active: false })
     }
-    return this.remoteProvider.sendWinFormsInput(params, options)
+    return this.trackRemoteRequest(options, trackedOptions => this.remoteProvider.sendWinFormsInput!(params, trackedOptions))
   }
 
   winFormsClipboard(
@@ -734,7 +722,7 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
     if (!this.remoteProvider.winFormsClipboard) {
       return Promise.resolve({ ok: false, active: false, action: params.action })
     }
-    return this.remoteProvider.winFormsClipboard(params, options)
+    return this.trackRemoteRequest(options, trackedOptions => this.remoteProvider.winFormsClipboard!(params, trackedOptions))
   }
 
   resizeWinForms(
@@ -744,12 +732,12 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
     if (!this.remoteProvider.resizeWinForms) {
       return Promise.resolve({ resized: false, active: false, width: params.width, height: params.height })
     }
-    return this.remoteProvider.resizeWinForms(params, options)
+    return this.trackRemoteRequest(options, trackedOptions => this.remoteProvider.resizeWinForms!(params, trackedOptions))
   }
 
   cancel(generation: number, id: number, reason: CancelReason): void {
-    const winFormsKey = `${generation}:${id}`
-    if (this.activeRemoteWinFormsRequests.has(winFormsKey)) {
+    const remoteKey = `${generation}:${id}`
+    if (this.activeRemoteRequests.has(remoteKey)) {
       this.remoteProvider.cancel?.(generation, id, reason)
       return
     }
@@ -817,6 +805,28 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
     ])
   }
 
+  private async trackRemoteRequest<R>(
+    options: SsisHostRequestOptions | undefined,
+    invoke: (trackedOptions: SsisHostRequestOptions) => Promise<R>
+  ): Promise<R> {
+    const trackedKeys = new Set<string>()
+    try {
+      return await invoke({
+        ...options,
+        onSent: (id, gen) => {
+          const key = `${gen}:${id}`
+          trackedKeys.add(key)
+          this.activeRemoteRequests.add(key)
+          options?.onSent?.(id, gen)
+        }
+      })
+    } finally {
+      for (const key of trackedKeys) {
+        this.activeRemoteRequests.delete(key)
+      }
+    }
+  }
+
   private async withRemoteStagedPayload<
     P extends { readonly stageId?: string; readonly targetBand?: SsisHostTargetBand },
     R
@@ -827,7 +837,7 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
   ): Promise<R> {
     const localStageId = params.stageId
     if (!localStageId) {
-      return invoke(params, options)
+      return this.trackRemoteRequest(options, trackedOptions => invoke(params, trackedOptions))
     }
 
     const stagedEntry = this.stagedPayloads.get(localStageId)
@@ -864,7 +874,7 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
         generation: remoteStaged.generation,
         ...(targetBand ? { targetBand } : {})
       }
-      return await invoke(remoteParams, remoteOptions)
+      return await this.trackRemoteRequest(remoteOptions, trackedOptions => invoke(remoteParams, trackedOptions))
     } finally {
       if (remoteStageId) {
         await this.remoteProvider.abortStage?.(

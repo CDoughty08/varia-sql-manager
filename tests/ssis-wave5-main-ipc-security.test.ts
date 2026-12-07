@@ -798,6 +798,359 @@ describe('Wave 5 — Main Process IPC, Sidecar Security, Hybrid Router, Shutdown
       expect(closedSessions).toContain('sol-A2')
       expect(closedSessions).toContain('sol-B')
     })
+
+    it('commits workspace B atomically before awaiting onWorkspaceClosed so a concurrent failing open C never leaves half-wiped A active', async () => {
+      const dir = await makeTempDir('varia-m32-commit-')
+      const projA = join(dir, 'ProjA.dtproj')
+      const projB = join(dir, 'ProjB.dtproj')
+      const projC = join(dir, 'ProjC.dtproj')
+      await writeFile(projA, '<Project />', 'utf8')
+      await writeFile(projB, '<Project />', 'utf8')
+      await writeFile(projC, '<Project />', 'utf8')
+
+      let releaseCloseHook!: () => void
+      let markCloseHookEntered!: () => void
+      const closeHookEntered = new Promise<void>(resolve => { markCloseHookEntered = resolve })
+      const closedSessions: string[] = []
+      const vault = new SsisProjectVault(join(dir, 'vault.json'), testCipher())
+      const registry = new SsisWorkspaceRegistry()
+
+      const session = new SsisStudioSessionService({
+        backend: {
+          request: vi.fn(async (method: string, params: Record<string, unknown>) => {
+            if (method === 'ssisStudio.openProject') {
+              const p = String(params.projectPath ?? '')
+              if (p.endsWith('ProjC.dtproj')) {
+                throw new Error('Corrupt project C')
+              }
+              const name = p.endsWith('ProjA.dtproj') ? 'ProjA' : 'ProjB'
+              return {
+                solutionSessionId: `sol-${name}`,
+                name,
+                deploymentModel: 'Project',
+                targetServerVersion: 'SQLServer2022',
+                protectionLevel: 'EncryptSensitiveWithPassword',
+                requiresPassword: true,
+                locked: true,
+                hasProjectParams: false,
+                projectParamCount: 0,
+                sensitiveParamCount: 0,
+                packages: [],
+                connectionManagers: [],
+                externalScripts: [],
+                variaLayouts: []
+              }
+            }
+            if (method === 'ssisStudio.unlockProject') {
+              const name = String(params.projectPath ?? '').endsWith('ProjA.dtproj') ? 'ProjA' : 'ProjB'
+              return {
+                name,
+                deploymentModel: 'Project',
+                targetServerVersion: 'SQLServer2022',
+                protectionLevel: 'EncryptSensitiveWithPassword',
+                requiresPassword: true,
+                locked: false,
+                hasProjectParams: false,
+                projectParamCount: 0,
+                sensitiveParamCount: 0,
+                packages: [],
+                connectionManagers: [],
+                externalScripts: [],
+                variaLayouts: []
+              }
+            }
+            if (method === 'ssisStudio.closeSolution') {
+              closedSessions.push(String(params.solutionSessionId))
+              return { closed: true }
+            }
+            return {}
+          }) as never
+        },
+        registry,
+        trust: { isTrusted: async () => true, trust: async () => {}, revoke: async () => {} } as never,
+        vault,
+        recent: {
+          load: async () => {},
+          list: () => [],
+          add: async () => ({ id: 'r', kind: 'project', name: 'x', path: '', openedAt: '', pinned: false }),
+          pathOf: () => undefined,
+          setPinned: async () => {},
+          remove: async () => {},
+          onDidChange: () => () => {}
+        } as never,
+        authorizeExternalProject: async () => false,
+        onWorkspaceClosed: async () => {
+          markCloseHookEntered()
+          await new Promise<void>(resolve => { releaseCloseHook = resolve })
+        }
+      })
+
+      // Open and unlock A
+      const wsA = await session.openFromDialogPath(projA)
+      const projAId = wsA.projects[0]!.id
+      await session.unlockProject({ projectId: projAId, password: 'PwA', rememberInVault: false, tryOtherLocked: false })
+      expect(session.getUnlockedProjectPassword(projAId)).toBe('PwA')
+
+      // Start opening B; pause inside onWorkspaceClosed while B commits
+      const openBPromise = session.openFromDialogPath(projB)
+      await closeHookEntered
+
+      // Trigger a newer open C that will fail while onWorkspaceClosed is still awaiting
+      const openCPromise = session.openFromDialogPath(projC)
+      releaseCloseHook()
+
+      const wsB = await openBPromise
+      expect(wsB.name).toBe('ProjB')
+      await expect(openCPromise).rejects.toThrow('Corrupt project C')
+
+      // Active workspace MUST be intact ProjB (never half-wiped ProjA), A's session closed, B's session NOT closed
+      const activeSnap = await session.getWorkspace()
+      expect(activeSnap.name).toBe('ProjB')
+      expect(session.getUnlockedProjectPassword(projAId)).toBeUndefined()
+      expect(closedSessions).toContain('sol-ProjA')
+      expect(closedSessions).not.toContain('sol-ProjB')
+    })
+
+    it('never lets openPreparedRestoreHandle supersede an in-flight user open, and yields if user opens while restore is in-flight', async () => {
+      const dir = await makeTempDir('varia-m32-restore-')
+      const restoredProj = join(dir, 'Restored.dtproj')
+      const userProj = join(dir, 'UserPicked.dtproj')
+      await writeFile(restoredProj, '<Project />', 'utf8')
+      await writeFile(userProj, '<Project />', 'utf8')
+
+      let releaseOpen!: (name: string) => void
+      let markSent!: () => void
+      let sent = new Promise<void>(resolve => { markSent = resolve })
+      const cancelCalls: Array<{ generation: number; id: number }> = []
+      const closedSessions: string[] = []
+      let reqId = 1
+
+      const registry = new SsisWorkspaceRegistry()
+      const session = new SsisStudioSessionService({
+        backend: {
+          request: vi.fn(async (method: string, params: Record<string, unknown>, options?: { onSent?: (id: number, gen: number) => void }) => {
+            options?.onSent?.(reqId++, 1)
+            if (method === 'ssisStudio.openProject') {
+              const p = String(params.projectPath ?? '')
+              const name = p.endsWith('UserPicked.dtproj') ? 'UserPicked' : 'Restored'
+              markSent()
+              return new Promise(resolve => {
+                releaseOpen = () => resolve({
+                  solutionSessionId: `sol-${name}`,
+                  name,
+                  deploymentModel: 'Project',
+                  targetServerVersion: 'SQLServer2022',
+                  protectionLevel: 'DontSaveSensitive',
+                  requiresPassword: false,
+                  locked: false,
+                  hasProjectParams: false,
+                  projectParamCount: 0,
+                  sensitiveParamCount: 0,
+                  packages: [],
+                  connectionManagers: [],
+                  externalScripts: [],
+                  variaLayouts: []
+                })
+              })
+            }
+            if (method === 'ssisStudio.closeSolution') {
+              closedSessions.push(String(params.solutionSessionId))
+              return { closed: true }
+            }
+            return {}
+          }) as never,
+          cancel: (generation, id) => { cancelCalls.push({ generation, id }) }
+        },
+        registry,
+        trust: { isTrusted: async () => true, trust: async () => {}, revoke: async () => {} } as never,
+        vault: new SsisProjectVault(join(dir, 'vault.json'), testCipher()),
+        recent: {
+          load: async () => {},
+          list: () => [],
+          add: async () => ({ id: 'r', kind: 'project', name: 'x', path: '', openedAt: '', pinned: false }),
+          pathOf: () => undefined,
+          setPinned: async () => {},
+          remove: async () => {},
+          onDidChange: () => () => {}
+        } as never,
+        authorizeExternalProject: async () => false
+      })
+
+      // Case 1: User starts opening UserPicked while active is still 'none'; restore arrives concurrently
+      const restoreHandle = await session.prepareSessionRestoreHandle('project', restoredProj)
+      const userOpenPromise = session.openFromDialogPath(userProj)
+      await sent
+
+      const restorePromise = session.openPreparedRestoreHandle(restoreHandle)
+      // Restore MUST NOT cancel or supersede the user's open
+      expect(cancelCalls).toHaveLength(0)
+
+      releaseOpen('UserPicked')
+      const userSnap = await userOpenPromise
+      const restoreSnap = await restorePromise
+      expect(userSnap.name).toBe('UserPicked')
+      expect(restoreSnap).toBeNull()
+      expect(registry.get(restoreHandle.id)).toBeUndefined()
+      expect((await session.getWorkspace()).name).toBe('UserPicked')
+
+      // Case 2: Fresh session where restore starts FIRST, then user clicks Open while restore is awaiting backend
+      await session.closeSolution()
+      sent = new Promise<void>(resolve => { markSent = resolve })
+      const restoreHandle2 = await session.prepareSessionRestoreHandle('project', restoredProj)
+      const restorePromise2 = session.openPreparedRestoreHandle(restoreHandle2)
+      await sent
+      const releaseRestore = releaseOpen
+      sent = new Promise<void>(resolve => { markSent = resolve })
+      const userOpenPromise2 = session.openFromDialogPath(userProj)
+      releaseRestore('Restored')
+      await sent
+      releaseOpen('UserPicked')
+
+      expect(await restorePromise2).toBeNull()
+      expect((await userOpenPromise2).name).toBe('UserPicked')
+      expect(closedSessions).toContain('sol-Restored')
+    })
+
+    it('serializes createProject (addToSolution & newSolution) against concurrent closeSolution / openFromDialogPath', async () => {
+      const dir = await makeTempDir('varia-m32-create-')
+      const slnPath = join(dir, 'Base.sln')
+      const otherProj = join(dir, 'Other.dtproj')
+      await writeFile(slnPath, 'Microsoft Visual Studio Solution File', 'utf8')
+      await writeFile(otherProj, '<Project />', 'utf8')
+
+      let releaseCreate!: () => void
+      let markCreateSent!: () => void
+      let createSent = new Promise<void>(resolve => { markCreateSent = resolve })
+      const closedSessions: string[] = []
+      const unlockCalls: Array<Record<string, unknown>> = []
+
+      const registry = new SsisWorkspaceRegistry()
+      const vault = new SsisProjectVault(join(dir, 'vault.json'), testCipher())
+      const session = new SsisStudioSessionService({
+        backend: {
+          request: vi.fn(async (method: string, params: Record<string, unknown>) => {
+            if (method === 'ssisStudio.openSolution') {
+              return { solutionSessionId: 'sol-base', name: 'Base', format: 'sln', projects: [] }
+            }
+            if (method === 'ssisStudio.openProject') {
+              return {
+                solutionSessionId: 'sol-other',
+                name: 'Other',
+                deploymentModel: 'Project',
+                targetServerVersion: 'SQLServer2022',
+                protectionLevel: 'DontSaveSensitive',
+                requiresPassword: false,
+                locked: false,
+                hasProjectParams: false,
+                projectParamCount: 0,
+                sensitiveParamCount: 0,
+                packages: [],
+                connectionManagers: [],
+                externalScripts: [],
+                variaLayouts: []
+              }
+            }
+            if (method === 'ssisStudio.createProject') {
+              const projName = String(params.projectName ?? 'Added')
+              const projFile = join(dir, projName, `${projName}.dtproj`)
+              markCreateSent()
+              return new Promise(resolve => {
+                releaseCreate = () => resolve({
+                  solutionSessionId: params.solutionSessionId ?? 'sol-transient-new',
+                  solutionPath: params.solutionPath ? undefined : join(dir, `${projName}.sln`),
+                  projectPath: projFile,
+                  projectGuid: '{11111111-1111-1111-1111-111111111111}',
+                  project: {
+                    name: projName,
+                    deploymentModel: 'Project',
+                    targetServerVersion: 'SQLServer2022',
+                    protectionLevel: 'EncryptSensitiveWithPassword',
+                    requiresPassword: true,
+                    locked: false,
+                    hasProjectParams: false,
+                    projectParamCount: 0,
+                    sensitiveParamCount: 0,
+                    packages: [],
+                    connectionManagers: [],
+                    externalScripts: [],
+                    variaLayouts: []
+                  }
+                })
+              })
+            }
+            if (method === 'ssisStudio.unlockProject') {
+              unlockCalls.push(params)
+              return {}
+            }
+            if (method === 'ssisStudio.closeSolution') {
+              closedSessions.push(String(params.solutionSessionId))
+              return { closed: true }
+            }
+            return {}
+          }) as never
+        },
+        registry,
+        trust: { isTrusted: async () => true, trust: async () => {}, revoke: async () => {} } as never,
+        vault,
+        recent: {
+          load: async () => {},
+          list: () => [],
+          add: async () => ({ id: 'r', kind: 'sln', name: 'Base', path: '', openedAt: '', pinned: false }),
+          pathOf: () => undefined,
+          setPinned: async () => {},
+          remove: async () => {},
+          onDidChange: () => () => {}
+        } as never,
+        authorizeExternalProject: async () => false
+      })
+
+      // 1. addToSolution interrupted by closeSolution never mutates closed workspace or leaks password
+      await session.openFromDialogPath(slnPath)
+      const addPromise = session.createProject({
+        mode: 'addToSolution',
+        projectName: 'AddedProj',
+        deploymentModel: 'Project',
+        targetServerVersion: 'SQLServer2022',
+        protectionLevel: 'EncryptSensitiveWithPassword',
+        password: 'Secret1!',
+        rememberPassword: false,
+        cleanGitMode: true
+      })
+      await createSent
+      const closePromise = session.closeSolution()
+      releaseCreate()
+
+      await expect(addPromise).rejects.toThrow(SsisWorkspaceOpenSupersededError)
+      const closedSnap = await closePromise
+      expect(closedSnap.kind).toBe('none')
+      expect(closedSnap.projects).toHaveLength(0)
+      expect([...vault.sessionPasswordEntries()]).toHaveLength(0)
+
+      // 2. newSolution interrupted by openFromDialogPath closes transient session and never unlocks/overwrites newer workspace
+      createSent = new Promise<void>(resolve => { markCreateSent = resolve })
+      const picked = await session.registerPickedFolder(dir)
+      const newSlnPromise = session.createProject({
+        mode: 'newSolution',
+        locationId: picked.locationId,
+        solutionName: 'CreatedSln',
+        projectName: 'CreatedProj',
+        deploymentModel: 'Project',
+        targetServerVersion: 'SQLServer2022',
+        protectionLevel: 'EncryptSensitiveWithPassword',
+        password: 'Secret2!',
+        rememberPassword: false,
+        cleanGitMode: true
+      })
+      await createSent
+      const openOtherPromise = session.openFromDialogPath(otherProj)
+      releaseCreate()
+
+      await expect(newSlnPromise).rejects.toThrow(SsisWorkspaceOpenSupersededError)
+      const otherSnap = await openOtherPromise
+      expect(otherSnap.name).toBe('Other')
+      expect(closedSessions).toContain('sol-transient-new')
+      expect(unlockCalls).toHaveLength(0)
+    })
   })
 
   describe('M-33: Ordered 3-phase remote shutdown within budget', () => {
@@ -933,6 +1286,71 @@ describe('Wave 5 — Main Process IPC, Sidecar Security, Hybrid Router, Shutdown
       expect(await hybrid.sendWinFormsInput({ sessionId: 'wf-1', kind: 'mouseMove', x: 10, y: 20 })).toEqual({ accepted: true, active: true })
       expect(await hybrid.winFormsClipboard({ sessionId: 'wf-1', action: 'get' })).toEqual({ ok: true, active: true, action: 'get', text: 'hello' })
       expect(await hybrid.resizeWinForms({ sessionId: 'wf-1', width: 800, height: 600 })).toEqual({ resized: true, active: true, width: 800, height: 600 })
+
+      // Delegated remote cancellation routing for validatePackage (staged), refreshMetadata, inspectExtension, applyExtensionProperties
+      vi.mocked(remoteProvider.cancel!).mockClear()
+      vi.mocked(localProvider.cancel!).mockClear()
+
+      let releaseValidate!: () => void
+      vi.mocked(remoteProvider.validatePackage).mockImplementationOnce((_params, opts) => {
+        opts?.onSent?.(501, 11)
+        return new Promise(resolve => {
+          releaseValidate = () => resolve({
+            ok: true,
+            status: 'succeeded',
+            mode: 'package',
+            elapsedMs: 1,
+            errorCount: 0,
+            warningCount: 0,
+            infoCount: 0,
+            truncated: false,
+            message: 'Valid',
+            diagnostics: []
+          })
+        })
+      })
+      const stagedVal = await hybrid.stageSnapshot(Buffer.from('<DTS:Executable />', 'utf8'), { kind: 'package', targetBand: '16.0' })
+      const valPromise = hybrid.validatePackage({
+        trusted: true,
+        kind: 'package',
+        stageId: stagedVal.stageId,
+        targetBand: '16.0'
+      })
+      // Wait a tick for remote stageSnapshot to finish and validatePackage onSent to fire
+      await new Promise(r => setTimeout(r, 10))
+      hybrid.cancel(11, 501, cancelReasons.user)
+      expect(remoteProvider.cancel).toHaveBeenCalledWith(11, 501, cancelReasons.user)
+      expect(localProvider.cancel).not.toHaveBeenCalled()
+      releaseValidate()
+      await valPromise
+
+      vi.mocked(remoteProvider.cancel!).mockClear()
+      let releaseInspect!: () => void
+      vi.mocked(remoteProvider.inspectExtension!).mockImplementationOnce((_params, opts) => {
+        opts?.onSent?.(602, 12)
+        return new Promise(resolve => {
+          releaseInspect = () => resolve({
+            ok: true,
+            status: 'succeeded',
+            targetKind: 'task',
+            targetName: 'CustomTask',
+            reflectionMode: 'managedDts',
+            categories: ['General'],
+            properties: []
+          })
+        })
+      })
+      const inspectPromise = hybrid.inspectExtension({
+        trusted: true,
+        targetKind: 'task',
+        targetBand: '16.0',
+        packageXmlBase64: Buffer.from('<DTS:Executable />', 'utf8').toString('base64')
+      })
+      hybrid.cancel(12, 602, cancelReasons.user)
+      expect(remoteProvider.cancel).toHaveBeenCalledWith(12, 602, cancelReasons.user)
+      expect(localProvider.cancel).not.toHaveBeenCalled()
+      releaseInspect()
+      await inspectPromise
 
       // Tier 2B RemoteApp accepts hybrid:remote:<hostId> cleanly
       const createRemoteAppSession = vi.fn(async () => ({
@@ -1124,6 +1542,236 @@ describe('Wave 5 — Main Process IPC, Sidecar Security, Hybrid Router, Shutdown
       await new Promise(resolve => setTimeout(resolve, 15))
       expect(unlockCalls).toHaveLength(0)
       expect(setSecretCalls).toHaveLength(0)
+    })
+
+    it('serializes post-restart requests behind rehydration and scrubs cleared, deleted, or non-sensitive param and variable secrets', async () => {
+      const dir = await makeTempDir('varia-m35-scrub-')
+      const projPath = join(dir, 'App.dtproj')
+      const pkgPath = join(dir, 'Pkg1.dtsx')
+      await writeFile(projPath, '<Project />', 'utf8')
+      await writeFile(pkgPath, '<DTS:Executable />', 'utf8')
+
+      const stateListeners: Array<(state: { status: 'ready'; generation: number; pid: number }) => void> = []
+      const callOrder: string[] = []
+      const replayedSecrets: Array<Record<string, unknown>> = []
+      let gateRehydrate = false
+      let releaseUnlockRehydrate!: () => void
+      let markUnlockRehydrateStarted!: () => void
+      const unlockRehydrateStarted = new Promise<void>(resolve => { markUnlockRehydrateStarted = resolve })
+
+      const session = new SsisStudioSessionService({
+        backend: {
+          request: vi.fn(async (method: string, params: Record<string, unknown>) => {
+            callOrder.push(method)
+            if (method === 'ssisStudio.openProject') {
+              return {
+                solutionSessionId: 'sol-m35-2',
+                name: 'App',
+                deploymentModel: 'Project',
+                targetServerVersion: 'SQLServer2022',
+                protectionLevel: 'EncryptSensitiveWithPassword',
+                requiresPassword: true,
+                locked: true,
+                hasProjectParams: true,
+                projectParamCount: 4,
+                sensitiveParamCount: 4,
+                packages: [],
+                connectionManagers: [],
+                externalScripts: [],
+                variaLayouts: []
+              }
+            }
+            if (method === 'ssisStudio.unlockProject') {
+              if (gateRehydrate) {
+                markUnlockRehydrateStarted()
+                await new Promise<void>(resolve => { releaseUnlockRehydrate = resolve })
+              }
+              return {
+                name: 'App',
+                deploymentModel: 'Project',
+                targetServerVersion: 'SQLServer2022',
+                protectionLevel: 'EncryptSensitiveWithPassword',
+                requiresPassword: true,
+                locked: false,
+                hasProjectParams: true,
+                projectParamCount: 4,
+                sensitiveParamCount: 4,
+                packages: [{
+                  name: 'Pkg1.dtsx',
+                  relativePath: 'Pkg1.dtsx',
+                  entryPoint: true,
+                  protectionLevel: 'EncryptSensitiveWithPassword',
+                  executableCount: 0,
+                  hasLayoutSidecar: false
+                }],
+                connectionManagers: [],
+                externalScripts: [],
+                variaLayouts: []
+              }
+            }
+            if (method === 'ssisStudio.setSecret') {
+              replayedSecrets.push(params)
+              return { stored: true }
+            }
+            if (method === 'ssisStudio.saveProjectParams') {
+              const items = (params.parameters as Array<{ name: string; sensitive: boolean; dataType: number; required: boolean; description: string }>)
+              return {
+                projectKey: String(params.projectKey),
+                protectionLevel: 'EncryptSensitiveWithPassword',
+                requiresPassword: true,
+                locked: false,
+                parameters: items.map((p, idx) => ({
+                  id: `p-${idx}`,
+                  name: p.name,
+                  dataType: p.dataType,
+                  dataTypeName: 'String',
+                  sensitive: p.sensitive,
+                  required: p.required,
+                  hasValue: true,
+                  value: p.sensitive ? null : 'plain',
+                  description: p.description
+                }))
+              }
+            }
+            if (method === 'ssisStudio.savePackageVariables') {
+              const items = (params.variables as Array<{ scopeId: string; namespace: string; name: string; dataType: number; sensitive: boolean; readOnly: boolean; raiseChangedEvent: boolean; evaluateAsExpression: boolean; expression: string }>)
+              return {
+                packageName: 'Pkg1',
+                protectionLevel: 'EncryptSensitiveWithPassword',
+                scopes: [{ id: 'scope-pkg1', name: 'Pkg1', kind: 'package', path: '\\Pkg1' }],
+                variables: items.map((v, idx) => ({
+                  id: `v-${idx}`,
+                  dtsId: `{00000000-0000-0000-0000-00000000000${idx}}`,
+                  scopeId: v.scopeId,
+                  scopeName: 'Pkg1',
+                  scopeKind: 'package',
+                  namespace: v.namespace,
+                  name: v.name,
+                  dataType: v.dataType,
+                  dataTypeName: 'String',
+                  ssisType: 'DT_WSTR',
+                  value: v.sensitive ? null : 'plain',
+                  hasValue: true,
+                  sensitive: v.sensitive,
+                  readOnly: v.readOnly,
+                  raiseChangedEvent: v.raiseChangedEvent,
+                  evaluateAsExpression: v.evaluateAsExpression,
+                  expression: v.expression,
+                  evaluatedPreview: null,
+                  evaluationError: null
+                })),
+                systemVariables: [],
+                projectParameters: [],
+                packageParameters: []
+              }
+            }
+            if (method === 'ssisStudio.getProjectParams') {
+              return {
+                projectKey: String(params.projectKey),
+                protectionLevel: 'EncryptSensitiveWithPassword',
+                requiresPassword: true,
+                locked: false,
+                parameters: []
+              }
+            }
+            return { closed: true }
+          }) as never,
+          onState: listener => {
+            stateListeners.push(listener as never)
+            return () => {}
+          }
+        },
+        registry: new SsisWorkspaceRegistry(),
+        trust: { isTrusted: async () => true, trust: async () => {}, revoke: async () => {} } as never,
+        vault: new SsisProjectVault(join(dir, 'vault.json'), testCipher()),
+        recent: {
+          load: async () => {},
+          list: () => [],
+          add: async () => ({ id: 'r', kind: 'project', name: 'App', path: '', openedAt: '', pinned: false }),
+          pathOf: () => undefined,
+          setPinned: async () => {},
+          remove: async () => {},
+          onDidChange: () => () => {}
+        } as never,
+        authorizeExternalProject: async () => false
+      })
+
+      for (const l of stateListeners) l({ status: 'ready', generation: 1, pid: 100 })
+      const ws = await session.openFromDialogPath(projPath)
+      const projId = ws.projects[0]!.id
+      const unlocked = await session.unlockProject({ projectId: projId, password: 'Pw1!', rememberInVault: false, tryOtherLocked: false })
+      const pkgId = unlocked.workspace.projects[0]!.packages[0]!.id
+
+      // Stage projectParam secrets: cleared, deleted, toggled-off, renamed, kept
+      for (const [name, value] of [
+        ['ClearedParam', 'secret-cleared'],
+        ['DeletedParam', 'secret-deleted'],
+        ['ToggledOffParam', 'secret-toggled'],
+        ['RenamedParam', 'secret-renamed'],
+        ['KeptParam', 'secret-kept']
+      ] as const) {
+        await session.setSecret({ projectId: projId, slotKind: 'projectParam', ownerId: 'Project.params', secretName: name, value })
+      }
+
+      await session.saveProjectParams({
+        projectId: projId,
+        parameters: [
+          { name: 'ClearedParam', dataType: 18, sensitive: true, required: false, clearSecret: true, description: '' },
+          { name: 'ToggledOffParam', dataType: 18, sensitive: false, required: false, value: 'plain', clearSecret: false, description: '' },
+          { name: 'RenamedParamNew', previousName: 'RenamedParam', dataType: 18, sensitive: true, required: false, clearSecret: false, description: '' },
+          { name: 'KeptParam', dataType: 18, sensitive: true, required: false, clearSecret: false, description: '' }
+        ]
+      })
+
+      // Stage package variable secrets across pkg1 scope and another package's scope
+      for (const [scopeId, name, value] of [
+        ['scope-pkg1', 'ClearedVar', 'v-cleared'],
+        ['scope-pkg1', 'DeletedVar', 'v-deleted'],
+        ['scope-pkg1', 'ToggledOffVar', 'v-toggled'],
+        ['scope-pkg1', 'KeptVar', 'v-kept'],
+        ['scope-other-pkg', 'OtherPkgVar', 'v-other-pkg']
+      ] as const) {
+        await session.setSecret({ projectId: projId, slotKind: 'variable', ownerId: scopeId, secretName: name, value })
+      }
+
+      await session.savePackageVariables({
+        projectId: projId,
+        packageId: pkgId,
+        variables: [
+          { scopeId: 'scope-pkg1', namespace: 'User', name: 'ClearedVar', dataType: 8, sensitive: true, clearSecret: true, readOnly: false, raiseChangedEvent: false, evaluateAsExpression: false, expression: '' },
+          { scopeId: 'scope-pkg1', namespace: 'User', name: 'ToggledOffVar', dataType: 8, value: 'plain', sensitive: false, clearSecret: false, readOnly: false, raiseChangedEvent: false, evaluateAsExpression: false, expression: '' },
+          { scopeId: 'scope-pkg1', namespace: 'User', name: 'KeptVar', dataType: 8, sensitive: true, clearSecret: false, readOnly: false, raiseChangedEvent: false, evaluateAsExpression: false, expression: '' }
+        ]
+      })
+
+      // Simulate backend restart with gated rehydration and an immediate post-restart RPC
+      callOrder.length = 0
+      replayedSecrets.length = 0
+      gateRehydrate = true
+      for (const l of stateListeners) l({ status: 'ready', generation: 2, pid: 200 })
+      await unlockRehydrateStarted
+
+      const postRestartParamsPromise = session.getProjectParams(projId)
+      // Give microtasks a chance: getProjectParams MUST still be waiting behind rehydration
+      await new Promise(r => setTimeout(r, 10))
+      expect(callOrder).toEqual(['ssisStudio.unlockProject'])
+
+      releaseUnlockRehydrate()
+      await postRestartParamsPromise
+
+      // Order MUST be unlockProject -> all setSecret replays -> getProjectParams
+      expect(callOrder[0]).toBe('ssisStudio.unlockProject')
+      expect(callOrder[callOrder.length - 1]).toBe('ssisStudio.getProjectParams')
+      expect(callOrder.slice(1, -1).every(m => m === 'ssisStudio.setSecret')).toBe(true)
+
+      // Only surviving secrets were replayed; cleared/deleted/toggled-off/old-renamed secrets are NEVER resurrected
+      const replayedNames = replayedSecrets.map(s => `${s.slotKind}:${s.ownerId}:${s.secretName}`).sort()
+      expect(replayedNames).toEqual([
+        'projectParam:Project.params:KeptParam',
+        'projectParam:Project.params:RenamedParamNew',
+        'variable:scope-other-pkg:OtherPkgVar',
+        'variable:scope-pkg1:KeptVar'
+      ])
     })
   })
 
