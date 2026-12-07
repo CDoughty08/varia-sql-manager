@@ -180,14 +180,19 @@ internal static class LoginDeleteChecks
     private static void Scan(Action<bool, string> check)
     {
         var lint = ActionSql.Lint().ToList();
-        check(new[] { "login databases", "mapped user", "mapped user call", "login jobs", "DropLogin", "DropLogin (dry run)" }.All(name => lint.SingleOrDefault(result => result.Name == name).Problems is { Count: 0 }),
-            "the scan's statements, the jobs count and DROP LOGIN pass the lint");
+        check(new[] { "login databases", "mapped user", "mapped user call", "mapped user batch call", "login jobs", "DropLogin", "DropLogin (dry run)" }.All(name => lint.SingleOrDefault(result => result.Name == name).Problems is { Count: 0 }),
+            "the scan's statements (single and batched), the jobs count and DROP LOGIN pass the lint");
         // Inside a database the scan reads only that database's catalog; HAS_DBACCESS belongs to the master-side database list.
         check(ActionSql.LintCatalog(ActionSql.MappedUser.Replace("u.principal_id > 4", "u.principal_id > 4 AND HAS_DBACCESS(DB_NAME()) = 1", StringComparison.Ordinal), ExplorerCatalog.MaxBand, database: true).Count > 0
             && ActionSql.LintCatalog(ActionSql.MappedUser.Replace("SELECT TOP (@take) u.name", "SELECT TOP (@take) SUSER_SNAME(u.sid) AS login, u.name", StringComparison.Ordinal), ExplorerCatalog.MaxBand, database: true).Count > 0
             && ActionSql.LintCatalog(ActionSql.MappedUserCall.Replace("@take int'", "@take int, @name sysname'", StringComparison.Ordinal), ExplorerCatalog.MaxBand, database: false).Count > 0
-            && ActionSql.MappedUserCall.StartsWith("DECLARE @module nvarchar(300) = QUOTENAME(@db) + N'.sys.sp_executesql';", StringComparison.Ordinal),
-            "the lint refuses HAS_DBACCESS or a metadata built-in inside a database and a call's parameter list it does not know, and the call quotes its database");
+            && ActionSql.LintCatalog(ActionSql.MappedUserBatchCall.Replace("@take int'", "@take int, @name sysname'", StringComparison.Ordinal), ExplorerCatalog.MaxBand, database: false).Count > 0
+            && ActionSql.MappedUserCall.StartsWith("DECLARE @module nvarchar(300) = QUOTENAME(@db) + N'.sys.sp_executesql';", StringComparison.Ordinal)
+            && ActionSql.MappedUserBatchCall.Contains("QUOTENAME(@db) + N'.sys.sp_executesql'", StringComparison.Ordinal)
+            && ActionSql.MappedUserBatchCall.Contains("BEGIN TRY", StringComparison.Ordinal)
+            && ActionSql.MappedUserBatchCall.Contains("BEGIN CATCH", StringComparison.Ordinal)
+            && ActionSql.MappedUserBatchCall.Contains("OPENJSON(@dbs)", StringComparison.Ordinal),
+            "the lint refuses HAS_DBACCESS or a metadata built-in inside a database and a call's parameter list it does not know, and single/batched calls quote each database via QUOTENAME with per-DB TRY/CATCH");
         // The total is its own statement, first: a connection that may open no database still learns how many it did not check.
         check(ActionSql.LoginDatabases.StartsWith("SELECT COUNT(*) AS total FROM sys.databases AS a WHERE a.source_database_id IS NULL;", StringComparison.Ordinal)
             && ActionSql.LoginDatabases.Contains("CASE WHEN DATALENGTH(QUOTENAME(d.name)) <= 256 THEN HAS_PERMS_BY_NAME(QUOTENAME(d.name), N'DATABASE', N'ALTER ANY USER') END", StringComparison.Ordinal)

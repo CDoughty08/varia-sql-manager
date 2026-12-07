@@ -743,18 +743,18 @@ internal static class ExplorerChecks
             "date filter fragments compare the date part, so 9999-12-31 never overflows");
         var text = ExplorerQueries.All["tables"].Render(new SqlRender(16, false, new FilterShape("contains", "equals", "notContains", "between")));
         check(text.Contains(" AND (t.name LIKE N'%' + @fname + N'%' ESCAPE N'\\') AND (s.name = @fschema) AND (own.name IS NULL OR own.name NOT LIKE N'%' + @fowner + N'%' ESCAPE N'\\') AND (CONVERT(date, t.create_date) BETWEEN @d1 AND @d2)")
-            && text.Contains("WHERE o.type = 'U' AND (@k1 IS NULL OR s.name > @k1 OR (s.name = @k1 AND o.name > @k2)) AND (o.name LIKE N'%' + @fname + N'%' ESCAPE N'\\') AND (s.name = @fschema) "
+            && text.Contains("WHERE o.type = 'U' AND o.is_ms_shipped = 0 AND (@k1 IS NULL OR s.name > @k1 OR (s.name = @k1 AND o.name > @k2)) AND (o.name LIKE N'%' + @fname + N'%' ESCAPE N'\\') AND (s.name = @fschema) "
                 + "AND (own.name IS NULL OR own.name NOT LIKE N'%' + @fowner + N'%' ESCAPE N'\\') AND (CONVERT(date, o.create_date) BETWEEN @d1 AND @d2) ORDER BY s.name, o.name)")
             && text.Split("LEFT JOIN sys.database_principals AS own").Length == 4, "filters combine with AND, and the count and Tables' candidate keys join the owner only when filtering by it");
         var tables = ExplorerQueries.All["tables"].Render(new SqlRender(16));
         var candidates = tables[tables.IndexOf("WITH k AS (", StringComparison.Ordinal)..tables.IndexOf(")\nSELECT k.k1", StringComparison.Ordinal)];
-        check(candidates.StartsWith("WITH k AS (SELECT TOP (@take) s.name AS k1, o.name AS k2, o.object_id AS id, s.principal_id AS sp FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id WHERE o.type = 'U' ", StringComparison.Ordinal)
+        check(candidates.StartsWith("WITH k AS (SELECT TOP (@take) s.name AS k1, o.name AS k2, o.object_id AS id, s.principal_id AS sp FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id WHERE o.type = 'U' AND o.is_ms_shipped = 0 ", StringComparison.Ordinal)
             && !candidates.Contains("sys.tables", StringComparison.Ordinal) && !candidates.Contains("own", StringComparison.Ordinal)
             && tables.Contains(", CONVERT(bit, CASE WHEN t.is_ms_shipped = 0 AND ep.major_id IS NULL AND t.is_filetable = 0 ", StringComparison.Ordinal)
             && tables.EndsWith(" THEN 1 ELSE 0 END) FROM k JOIN sys.tables AS t ON t.object_id = k.id LEFT JOIN sys.extended_properties AS ep ON ep.class = 1 AND ep.major_id = t.object_id AND ep.minor_id = 0 "
                 + "AND ep.name = N'microsoft_database_tools_support' LEFT JOIN sys.database_principals AS own ON own.principal_id = COALESCE(t.principal_id, k.sp) ORDER BY k.k1, k.k2;", StringComparison.Ordinal)
             && ExplorerQueries.All.Values.Count(query => query.Candidates is not null) == 1,
-            "Tables pages by candidate keys from sys.objects, then reads sys.tables and its predicate for those rows only");
+            "Tables pages by candidate keys from sys.objects (excluding is_ms_shipped), then reads sys.tables and its predicate for those rows only");
         check(ExplorerRefs.Date("2024-02-29") == new DateTime(2024, 2, 29) && ExplorerRefs.Date("1753-01-01") is not null && ExplorerRefs.Date("9999-12-31") is not null && ExplorerRefs.Date("2023-02-29") is null,
             "filter dates parse within datetime's range");
         var node = new ExplorerNode(new NodeRefDto("object", new ObjectRefDto("column", new string('d', 128), Name: new string('c', 128), Parent: new ParentRefDto("table", new string('s', 128), new string('t', 128)))),
@@ -768,10 +768,87 @@ internal static class ExplorerChecks
         check(JsonBridge.Encode(login with { ConnectDenied = null }, Json).Length + ExplorerService.ConnectDeniedEstimate >= JsonBridge.Encode(login, Json).Length
                 && ExplorerService.Estimate(login) - ExplorerService.Estimate(login with { ConnectDenied = null }) == ExplorerService.ConnectDeniedEstimate,
             "a login's connectDenied counts toward the size cut at least as much as it adds to the page");
-        var jobs = ExplorerQueries.All["agentJobs"].Render(new SqlRender(16, false, new FilterShape(null, null, null, null, Category: "equals")));
-        check(jobs.Contains("AND (cat.name = @fcategory)", StringComparison.Ordinal) && !ExplorerQueries.All["agentJobs"].Render(new SqlRender(16)).Contains("@fcategory", StringComparison.Ordinal)
-            && CatalogSql.Declarations.Contains("@fcategory nvarchar(400)", StringComparison.Ordinal),
-            "the Jobs folder filters by category as a parameter, and only when asked");
+        var jobsQuery = ExplorerQueries.All["agentJobs"];
+        var jobs = jobsQuery.Render(new SqlRender(16, false, new FilterShape(null, null, null, null, Category: "equals")));
+        var jobsUnfiltered = jobsQuery.Render(new SqlRender(16));
+        var jobCursor = ExplorerCursor.Encode("agentJobs", new CursorKey("Nightly ETL", "11111111-2222-3333-4444-555555555555", null));
+        var parsedJobCursor = ExplorerCursor.Parse(jobCursor, "agentJobs", jobsQuery.Keyset);
+        check(jobs.Contains("AND (cat.name = @fcategory)", StringComparison.Ordinal) && !jobsUnfiltered.Contains("@fcategory", StringComparison.Ordinal)
+            && CatalogSql.Declarations.Contains("@fcategory nvarchar(400)", StringComparison.Ordinal)
+            && jobsQuery.Keyset == Keyset.SchemaName && jobsQuery.Keys.SequenceEqual(["j.name", "CONVERT(nvarchar(36), j.job_id)"])
+            && jobsUnfiltered.Contains("j.name = @k1 AND CONVERT(nvarchar(36), j.job_id) > @k2", StringComparison.Ordinal)
+            && jobsUnfiltered.Contains("ORDER BY j.name, CONVERT(nvarchar(36), j.job_id);", StringComparison.Ordinal)
+            && parsedJobCursor == new CursorKey("Nightly ETL", "11111111-2222-3333-4444-555555555555", null),
+            "the Jobs folder filters by category as a parameter and uses (j.name, CONVERT(nvarchar(36), j.job_id)) keyset tie-breaking with round-tripping cursors");
+        CandidatePagingAndCancelChecks(check).GetAwaiter().GetResult();
+    }
+
+    private sealed class FakeBatchReader(IReadOnlyList<(string Schema, string Name, bool Listed, long Bytes)> rows, Action onCancel) : ExplorerService.IPageBatchReader
+    {
+        private int at = -1;
+        public Task<bool> ReadAsync(CancellationToken token) => Task.FromResult(++at < rows.Count);
+        public bool Listed => rows[at].Listed;
+        public CursorKey Key => new(rows[at].Schema, rows[at].Name, null);
+        public ExplorerNode Map() => new(new NodeRefDto("object", new ObjectRefDto("table", "App", rows[at].Schema, rows[at].Name)), rows[at].Schema + "." + rows[at].Name, "table", true);
+        public void Cancel() => onCancel();
+    }
+
+    private static async Task CandidatePagingAndCancelChecks(Action<bool, string> check)
+    {
+        static async Task<(ExplorerService.PagedReadResult Result, int Batches, int Cancels)> RunAsync(
+            IReadOnlyList<(string Schema, string Name, bool Listed, long Bytes)> dataset, int pageSize, long sizeCut, bool hasCandidates, CursorKey? startAfter = null)
+        {
+            var batches = 0;
+            var cancels = 0;
+            var result = await ExplorerService.ReadPagedAsync(pageSize, sizeCut, hasCandidates, (nextKey, take, _) =>
+            {
+                batches++;
+                var key = nextKey ?? startAfter;
+                var slice = dataset.Where(row => key is null
+                    || string.CompareOrdinal(row.Schema, key.Value.K1) > 0
+                    || (string.CompareOrdinal(row.Schema, key.Value.K1) == 0 && string.CompareOrdinal(row.Name, key.Value.K2) > 0))
+                    .Take(take).ToList();
+                return Task.FromResult<ExplorerService.IPageBatchReader>(new FakeBatchReader(slice, () => cancels++));
+            }, node => dataset.First(r => r.Schema == node.Ref.Object!.Schema && r.Name == node.Ref.Object!.Name).Bytes, CancellationToken.None);
+            return (result, batches, cancels);
+        }
+
+        // M10: 10 unlisted type='U' objects (e.g. graph/history) before 3 listed tables with PageSize=5 must NOT return an empty page or phantom cursor.
+        var unlistedFirst = Enumerable.Range(1, 10).Select(i => ("dbo", $"G_{i:D2}", false, 100L))
+            .Concat(Enumerable.Range(1, 3).Select(i => ("dbo", $"T_{i:D2}", true, 100L))).ToList();
+        var (r1, b1, c1) = await RunAsync(unlistedFirst, pageSize: 5, sizeCut: 100_000, hasCandidates: true);
+        check(!r1.More && r1.Nodes.Select(n => n.Ref.Object!.Name).SequenceEqual(["T_01", "T_02", "T_03"]) && b1 == 2 && c1 == 0,
+            $"M10: leading unlisted candidates advance batches and return all listed tables without empty page or phantom cursor (nodes={r1.Nodes.Count}, more={r1.More}, batches={b1})");
+
+        // M10: 5 listed tables followed by 10 unlisted tables and EOF must NOT emit a phantom cursor.
+        var unlistedTail = Enumerable.Range(1, 5).Select(i => ("dbo", $"A_{i:D2}", true, 100L))
+            .Concat(Enumerable.Range(1, 10).Select(i => ("dbo", $"Z_{i:D2}", false, 100L))).ToList();
+        var (r2, b2, c2) = await RunAsync(unlistedTail, pageSize: 5, sizeCut: 100_000, hasCandidates: true);
+        check(!r2.More && r2.Nodes.Count == 5 && b2 >= 2 && c2 == 0,
+            $"M10: trailing unlisted candidates after a full page never emit a phantom cursor (nodes={r2.Nodes.Count}, more={r2.More}, batches={b2})");
+
+        // M10: 5 listed, 10 unlisted, 2 listed -> Page 1 emits 5 listed + cursor at last unlisted row; Page 2 resumes directly at the 6th listed row.
+        var sandwich = Enumerable.Range(1, 5).Select(i => ("dbo", $"A_{i:D2}", true, 100L))
+            .Concat(Enumerable.Range(1, 10).Select(i => ("dbo", $"M_{i:D2}", false, 100L)))
+            .Concat(Enumerable.Range(1, 2).Select(i => ("dbo", $"Z_{i:D2}", true, 100L))).ToList();
+        var (p1, _, _) = await RunAsync(sandwich, pageSize: 5, sizeCut: 100_000, hasCandidates: true);
+        var (p2, b2p, _) = await RunAsync(sandwich, pageSize: 5, sizeCut: 100_000, hasCandidates: true, startAfter: p1.Last);
+        check(p1.More && p1.Nodes.Count == 5 && p1.Last == new CursorKey("dbo", "M_10", null)
+            && !p2.More && p2.Nodes.Select(n => n.Ref.Object!.Name).SequenceEqual(["Z_01", "Z_02"]) && b2p == 1,
+            $"M10: cursor skips intervening unlisted rows cleanly across pages (last={p1.Last.K2}, p2={p2.Nodes.Count}, p2More={p2.More})");
+
+        // M10: all unlisted candidates -> empty page with NO cursor.
+        var allUnlisted = Enumerable.Range(1, 12).Select(i => ("dbo", $"H_{i:D2}", false, 100L)).ToList();
+        var (r4, _, _) = await RunAsync(allUnlisted, pageSize: 5, sizeCut: 100_000, hasCandidates: true);
+        check(!r4.More && r4.Nodes.Count == 0, "M10: folder with only unlisted type='U' objects returns empty page with no cursor");
+
+        // P9b: normal TOP (PageSize + 1) paging reads the final (PageSize + 1)-th row and NEVER calls Cancel(); SizeCut early break DOES call Cancel().
+        var normal = Enumerable.Range(1, 10).Select(i => ("dbo", $"N_{i:D2}", true, 100L)).ToList();
+        var (nPage, _, nCancel) = await RunAsync(normal, pageSize: 5, sizeCut: 100_000, hasCandidates: false);
+        var (sPage, _, sCancel) = await RunAsync(normal, pageSize: 5, sizeCut: 150, hasCandidates: false);
+        check(nPage.More && nPage.Nodes.Count == 5 && nCancel == 0
+            && sPage.More && sPage.Nodes.Count == 2 && sCancel == 1,
+            $"P9b: normal (PageSize + 1) break never calls Cancel (nCancel={nCancel}); SizeCut early break calls Cancel once (sCancel={sCancel}, sNodes={sPage.Nodes.Count})");
     }
 
     /// <summary>A host whose connections never reach a server; <see cref="Hold"/> blocks connection requests until released.</summary>

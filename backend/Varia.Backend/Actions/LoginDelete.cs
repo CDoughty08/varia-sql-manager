@@ -1,5 +1,6 @@
 using System.Data;
 using System.Globalization;
+using System.Text.Json;
 using Microsoft.Data.SqlClient;
 using Varia.Backend.Scripting;
 
@@ -51,8 +52,12 @@ internal sealed partial class ActionService
         return new(users, mapped, databases, notListed);
     }
 
-    /// <summary>The scan itself, with the statement it runs in each database (through ActionSql.MappedUserCall, which binds @sid and
-    /// @take) and how a row becomes a user: Delete's ActionSql.MappedUser, or Login Properties' LoginSql.PropertiesMappedUser (D2c).</summary>
+    /// <summary>Maximum databases scanned per batched round-trip in <see cref="ScanAsync{T}"/>.</summary>
+    internal const int ScanBatchSize = 16;
+
+    /// <summary>The scan itself, with the statement it runs in each database (batched via <see cref="ActionSql.MappedUserBatchCall"/>,
+    /// falling back per-database to <see cref="ActionSql.MappedUserCall"/> on a batch-aborting error) and how a row becomes a user:
+    /// Delete's ActionSql.MappedUser, or Login Properties' LoginSql.PropertiesMappedUser (D2c).</summary>
     private async Task<(List<T> Users, int Mapped, List<ScannedDatabase> Databases, int NotListed)> ScanAsync<T>(SqlConnection connection, byte[] sid, string statement, int list,
         TimeSpan budget, CancellationToken token, Func<string, bool, bool, SqlDataReader, T> project)
     {
@@ -73,40 +78,141 @@ internal sealed partial class ActionService
         var databases = new List<ScannedDatabase>(listed.Count);
         var mapped = 0;
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
-        // The clock decides whether the next database is read; the token, which a timer thread cancels some time after the budget
-        // passes (on a busy machine, after a quick database or two even with no budget), only stops a read already running.
+        // The clock decides whether the next batch is read; the token, which a timer thread cancels some time after the budget
+        // passes (on a busy machine, after a quick batch or two even with no budget), only stops a read already running.
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         limit.CancelAfter(budget);
-        foreach (var (name, readOnly, canDrop) in listed)
+
+        for (var offset = 0; offset < listed.Count; offset += ScanBatchSize)
         {
-            var found = new List<T>();
-            var read = false;
+            var chunkCount = Math.Min(ScanBatchSize, listed.Count - offset);
+            var completed = new bool[chunkCount];
+            var readOk = new bool[chunkCount];
+            var foundPerDb = new List<T>?[chunkCount];
+
             if (System.Diagnostics.Stopwatch.GetElapsedTime(started) < budget && !limit.IsCancellationRequested)
             {
-                try
+                if (chunkCount == 1)
                 {
-                    await using var command = connection.CreateCommand();
-                    command.CommandText = ActionSql.MappedUserCall;
-                    command.CommandTimeout = 0;
-                    Add(command, "@db", SqlDbType.NVarChar, 128, name);
-                    Add(command, "@stmt", SqlDbType.NVarChar, -1, statement);
-                    Add(command, "@sid", SqlDbType.VarBinary, 85, sid);
-                    Add(command, "@take", SqlDbType.Int, 0, list + 1);
-                    await using var reader = await command.ExecuteReaderAsync(limit.Token);
-                    while (await reader.ReadAsync(limit.Token)) found.Add(project(name, readOnly, canDrop, reader));
-                    read = true;
+                    var (name, readOnly, canDrop) = listed[offset];
+                    var (ok, found) = await ScanSingleDatabaseAsync(connection, name, readOnly, canDrop, sid, statement, list, project, limit.Token, token);
+                    completed[0] = true;
+                    readOk[0] = ok;
+                    foundPerDb[0] = found;
                 }
-                catch (Exception error) when (!token.IsCancellationRequested && error is SqlException or OperationCanceledException or InvalidOperationException) { }
+                else
+                {
+                    var batchNames = new string[chunkCount];
+                    for (var i = 0; i < chunkCount; i++) batchNames[i] = listed[offset + i].Name;
+                    var batchAborted = false;
+                    try
+                    {
+                        await using var command = connection.CreateCommand();
+                        command.CommandText = ActionSql.MappedUserBatchCall;
+                        command.CommandTimeout = 0;
+                        Add(command, "@dbs", SqlDbType.NVarChar, -1, JsonSerializer.Serialize(batchNames));
+                        Add(command, "@stmt", SqlDbType.NVarChar, -1, statement);
+                        Add(command, "@sid", SqlDbType.VarBinary, 85, sid);
+                        Add(command, "@take", SqlDbType.Int, 0, list + 1);
+                        await using var reader = await command.ExecuteReaderAsync(limit.Token);
+                        var expectedIdx = 0;
+                        List<T>? pending = null;
+                        do
+                        {
+                            if (IsBatchSentinel(reader))
+                            {
+                                if (await reader.ReadAsync(limit.Token))
+                                {
+                                    var dbIdx = reader.GetInt32(0);
+                                    var ok = !reader.IsDBNull(1) && reader.GetBoolean(1);
+                                    if (dbIdx >= 0 && dbIdx < chunkCount && !completed[dbIdx])
+                                    {
+                                        completed[dbIdx] = true;
+                                        if (ok && dbIdx == expectedIdx)
+                                        {
+                                            readOk[dbIdx] = true;
+                                            foundPerDb[dbIdx] = pending;
+                                        }
+                                        expectedIdx = dbIdx + 1;
+                                    }
+                                }
+                                pending = null;
+                            }
+                            else if (expectedIdx >= 0 && expectedIdx < chunkCount)
+                            {
+                                var (name, readOnly, canDrop) = listed[offset + expectedIdx];
+                                pending = [];
+                                while (await reader.ReadAsync(limit.Token)) pending.Add(project(name, readOnly, canDrop, reader));
+                            }
+                        }
+                        while (await reader.NextResultAsync(limit.Token));
+                    }
+                    catch (Exception error) when (!token.IsCancellationRequested && error is SqlException or OperationCanceledException or InvalidOperationException)
+                    {
+                        batchAborted = true;
+                    }
+
+                    // If a non-catchable error aborted the batch mid-way while budget remains and the connection is still open,
+                    // fall back per-database for the remaining entries in this chunk so one failing DB cannot skip its siblings.
+                    if (batchAborted && System.Diagnostics.Stopwatch.GetElapsedTime(started) < budget && !limit.IsCancellationRequested && connection.State == ConnectionState.Open)
+                    {
+                        for (var i = 0; i < chunkCount; i++)
+                        {
+                            if (completed[i]) continue;
+                            if (System.Diagnostics.Stopwatch.GetElapsedTime(started) >= budget || limit.IsCancellationRequested) break;
+                            var (name, readOnly, canDrop) = listed[offset + i];
+                            var (ok, found) = await ScanSingleDatabaseAsync(connection, name, readOnly, canDrop, sid, statement, list, project, limit.Token, token);
+                            completed[i] = true;
+                            readOk[i] = ok;
+                            foundPerDb[i] = found;
+                        }
+                    }
+                }
             }
-            if (read)
-                foreach (var user in found)
+
+            for (var i = 0; i < chunkCount; i++)
+            {
+                var (name, readOnly, _) = listed[offset + i];
+                if (readOk[i] && foundPerDb[i] is { } found)
                 {
-                    mapped++;
-                    if (users.Count < list) users.Add(user);
+                    foreach (var user in found)
+                    {
+                        mapped++;
+                        if (users.Count < list) users.Add(user);
+                    }
                 }
-            databases.Add(new(name, readOnly, read));
+                databases.Add(new(name, readOnly, readOk[i]));
+            }
         }
         return (users, mapped, databases, Math.Max(0, total - listed.Count));
+    }
+
+    private static bool IsBatchSentinel(SqlDataReader reader) =>
+        reader.FieldCount == 2
+        && string.Equals(reader.GetName(0), "db_index", StringComparison.Ordinal)
+        && string.Equals(reader.GetName(1), "ok", StringComparison.Ordinal);
+
+    private static async Task<(bool Read, List<T>? Found)> ScanSingleDatabaseAsync<T>(SqlConnection connection, string name, bool readOnly, bool canDrop,
+        byte[] sid, string statement, int list, Func<string, bool, bool, SqlDataReader, T> project, CancellationToken limitToken, CancellationToken outerToken)
+    {
+        try
+        {
+            var found = new List<T>();
+            await using var command = connection.CreateCommand();
+            command.CommandText = ActionSql.MappedUserCall;
+            command.CommandTimeout = 0;
+            Add(command, "@db", SqlDbType.NVarChar, 128, name);
+            Add(command, "@stmt", SqlDbType.NVarChar, -1, statement);
+            Add(command, "@sid", SqlDbType.VarBinary, 85, sid);
+            Add(command, "@take", SqlDbType.Int, 0, list + 1);
+            await using var reader = await command.ExecuteReaderAsync(limitToken);
+            while (await reader.ReadAsync(limitToken)) found.Add(project(name, readOnly, canDrop, reader));
+            return (true, found);
+        }
+        catch (Exception error) when (!outerToken.IsCancellationRequested && error is SqlException or OperationCanceledException or InvalidOperationException)
+        {
+            return (false, null);
+        }
     }
 
     /// <summary>The SQL Server Agent jobs a login owns (ActionSql.LoginJobs), or null when msdb's job table cannot be read.</summary>
