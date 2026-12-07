@@ -164,6 +164,20 @@ internal static partial class BigQueryExecutionChecks
             check(stored is { Derived: true, Kind: "rows" } && stored.Budget == harness.Service.Results.Find(id)?.Budget,
                 "a remote view is a derived set of the source's query, released with it");
         }
+        // A remote view honours the originating query's CellCaps (maxTextChars) when building its column plan.
+        {
+            using var harness = new Harness(Lines(3000), new ResultStore(4L << 20, 48 * 1024));
+            await harness.ConnectAsync();
+            var (_, executed, _) = await harness.Execute("SELECT n, s FROM t", args => args["maxTextChars"] = 8);
+            var sourceId = executed!.ResultSets.Single().ResultId;
+            harness.Jobs.Rows = [Row("1", new string('A', 40))];
+            var (code, viewResult, _, message) = await Run(harness, "results.remoteQuery", View(sourceId, sort: [Key(0)]));
+            var viewSet = viewResult?.ResultSets.SingleOrDefault();
+            var cells = viewSet is null ? [] : harness.Rows(viewSet);
+            check(code == "ok" && viewSet is { Residence: "memory", RowsStored: 1, TruncatedCells: 1 }
+                && cells.Count == 1 && cells[0][1].Text == new string('A', 8) && (cells[0][1].Flags & PageReader.Truncated) != 0,
+                $"a remote view applies the originating query's CellCaps: {code} {message} len={cells.FirstOrDefault()?[1].Text?.Length} trunc={viewSet?.TruncatedCells}");
+        }
     }
 
     /// <summary>A value list's schema and rows as BigQuery answers the distinct query: (value, n, r, k) in value order.</summary>

@@ -230,5 +230,33 @@ internal static class ResultNameChecks
         // The columns have names of their own, so the descriptor's own members are looked at.
         check(named.Describe().Name == "Open orders" && (string?)JsonNode.Parse(namedJson)!["name"] == "Open orders" && unnamed.Describe().Name is null
             && !JsonNode.Parse(unnamedJson)!.AsObject().ContainsKey("name"), "a set's descriptor carries its name, and one without a name leaves the field out");
+
+        // Reusable large-stack parse worker keeps the same thread identity across calls, survives work exceptions,
+        // returns canceled tasks cleanly both off-thread and re-entrantly, and BatchHasExecuteStatementAsync memoizes per SqlBatch.
+        var firstTid = ResultNames.OnParseThreadAsync(() => Environment.CurrentManagedThreadId).GetAwaiter().GetResult();
+        var secondTid = ResultNames.OnParseThreadAsync(() => Environment.CurrentManagedThreadId).GetAwaiter().GetResult();
+        var faultedTask = ResultNames.OnParseThreadAsync<int>(() => throw new InvalidOperationException("parse boom"));
+        var faultedAsExpected = false;
+        try { faultedTask.GetAwaiter().GetResult(); }
+        catch (InvalidOperationException ex) when (ex.Message == "parse boom") { faultedAsExpected = true; }
+        var survivedTid = ResultNames.OnParseThreadAsync(() => Environment.CurrentManagedThreadId).GetAwaiter().GetResult();
+        using var preCanceled = new CancellationTokenSource();
+        preCanceled.Cancel();
+        var offThreadInvoked = false;
+        var offThreadCanceled = ResultNames.OnParseThreadAsync(() => { offThreadInvoked = true; return 1; }, preCanceled.Token);
+        var reentrantInvoked = false;
+        var reentrantCanceled = ResultNames.OnParseThreadAsync(() =>
+            ResultNames.OnParseThreadAsync(() => { reentrantInvoked = true; return 1; }, preCanceled.Token).IsCanceled).GetAwaiter().GetResult();
+        check(firstTid == secondTid && firstTid == survivedTid && firstTid != Environment.CurrentManagedThreadId
+            && faultedAsExpected && offThreadCanceled.IsCanceled && !offThreadInvoked && reentrantCanceled && !reentrantInvoked,
+            $"ResultNames.OnParseThreadAsync reuses one worker thread, survives exceptions, and handles pre-canceled tokens cleanly: tid={firstTid}/{survivedTid} faulted={faultedAsExpected} offCanceled={offThreadCanceled.IsCanceled} reentrantCanceled={reentrantCanceled}");
+        var selectBatch = new SqlBatch("SELECT 1; UPDATE dbo.Orders SET Status = 'Done' WHERE Id = 1;", 1, 1);
+        var execBatch = new SqlBatch("SELECT 1; EXEC dbo.DoWork;", 1, 1);
+        var firstSelectTask = Varia.Backend.MultiQuery.SqlServerMultiRunner.BatchHasExecuteStatementAsync(selectBatch, CancellationToken.None);
+        var hasSelectExec = firstSelectTask.GetAwaiter().GetResult();
+        var secondSelectTask = Varia.Backend.MultiQuery.SqlServerMultiRunner.BatchHasExecuteStatementAsync(selectBatch, CancellationToken.None);
+        var hasExec = Varia.Backend.MultiQuery.SqlServerMultiRunner.BatchHasExecuteStatementAsync(execBatch, CancellationToken.None).GetAwaiter().GetResult();
+        check(!hasSelectExec && hasExec && ReferenceEquals(firstSelectTask, secondSelectTask),
+            "BatchHasExecuteStatementAsync detects EXEC accurately and memoizes its completed task per SqlBatch");
     }
 }

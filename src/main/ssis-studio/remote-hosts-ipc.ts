@@ -1,4 +1,4 @@
-import type { IpcMain, IpcMainInvokeEvent } from 'electron'
+import { dialog, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
 import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import {
@@ -31,6 +31,7 @@ import { RemoteWindowsExecutionProvider } from './remote-windows-provider'
 export interface SsisStudioRemoteHostsIpcDeps {
   readonly ipcMain: Pick<IpcMain, 'handle'>
   readonly trusted: (event: IpcMainInvokeEvent) => boolean
+  readonly getWindow?: () => BrowserWindow | null
   readonly registry: RemoteHostRegistry
   readonly router: SsisExecutionRouter
   readonly localHostManager?: LocalWindowsRemoteHostManager
@@ -99,7 +100,7 @@ export async function syncRemoteHostsToRouter(
 }
 
 export function registerSsisStudioRemoteHostsIpc(deps: SsisStudioRemoteHostsIpcDeps): void {
-  const { ipcMain, trusted, registry, router, localHostManager, extensionEditor, remoteWinForms } = deps
+  const { ipcMain, trusted, getWindow, registry, router, localHostManager, extensionEditor, remoteWinForms } = deps
 
   const register = <T>(channel: string, action: (arg: unknown) => Promise<T> | T, fallback: string): void => {
     ipcMain.handle(channel, async (event, arg): Promise<ApiResult<T>> => {
@@ -181,6 +182,22 @@ export function registerSsisStudioRemoteHostsIpc(deps: SsisStudioRemoteHostsIpcD
       const input = ssisLocalRemoteHostPolicyUpdateSchema.parse(arg)
       return localHostManager.updatePolicy(input)
     }, 'Could not update local Windows Remote Execution Host policy.')
+
+    register('varia:ssis-studio-local-remote-host-pick-executable', () => {
+      return localHostManager.pickExecutable(async () => {
+        const win = getWindow?.() ?? null
+        const options: Electron.OpenDialogOptions = {
+          title: 'Select Varia.SsisRemoteHost.exe',
+          properties: ['openFile'],
+          filters: [{ name: 'Varia Remote Execution Host (Varia.SsisRemoteHost.exe)', extensions: ['exe'] }]
+        }
+        const picked = win && !win.isDestroyed()
+          ? await dialog.showOpenDialog(win, options)
+          : await dialog.showOpenDialog(options)
+        if (picked.canceled || picked.filePaths.length === 0) return null
+        return picked.filePaths[0]
+      })
+    }, 'Could not select Varia.SsisRemoteHost.exe.')
 
     register('varia:ssis-studio-local-remote-host-arm-pairing', arg => {
       const { ttlMinutes } = ssisLocalRemoteHostArmPairSchema.parse(arg ?? {})

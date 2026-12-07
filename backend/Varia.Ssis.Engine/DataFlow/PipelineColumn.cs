@@ -818,7 +818,7 @@ public sealed class PipelineColumnBuffer
             }
         }
 
-        // Cross-type copy (e.g., Union All or schema coercion)
+        // Cross-type copy (e.g., Union All or schema coercion) — fail loudly instead of silently writing NULL.
         var converted = PipelineTypeConverter.ConvertValue(source.GetValueAsObject(srcRow), Column.DataType);
         if (converted.Succeeded)
         {
@@ -826,7 +826,9 @@ public sealed class PipelineColumnBuffer
         }
         else
         {
-            SetNull(dstRow);
+            throw new SsisEngineException(
+                SsisEngineErrorCodes.DataFlowFailed,
+                converted.ErrorMessage ?? $"Failed to convert column '{source.Column.Name}' ({source.Column.DataType.ToSsisString()}) to '{Column.Name}' ({Column.DataType.ToSsisString()}).");
         }
     }
 

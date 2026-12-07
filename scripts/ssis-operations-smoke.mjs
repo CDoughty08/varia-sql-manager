@@ -258,11 +258,13 @@ try {
   await expect(execution).toContainText('Failed at Load facts')
   const messages = localGrid(page, 'Messages')
   await expect(messages).toHaveAttribute('aria-label', /^Messages, 6 rows, 7 columns$/)
+  const execReadsAfterOpen = (await calls('ssis.execution')).length
   expect((await calls('ssis.execution')).at(-1)).toMatchObject({ executionId: 103 })
   const events = execution.getByRole('group', { name: 'Message events', exact: true })
   await events.getByRole('button', { name: /^Error/ }).click()
   await expect(messages).toHaveAttribute('aria-label', /^Messages, 1 rows?, 7 columns$/)
-  expect((await calls('ssis.execution')).at(-1)).toMatchObject({ executionId: 103, types: [120] })
+  // H8: finished untruncated execution filters messages locally with zero extra ssis.execution SQL queries.
+  expect((await calls('ssis.execution')).length).toBe(execReadsAfterOpen)
   await messages.locator(gridPart.cell).filter({ hasText: /^Violation of PRIMARY KEY/ }).click()
   await page.keyboard.press(`${mod}+c`)
   await expect.poll(clipboard).toMatch(/^Violation of PRIMARY KEY constraint 'PK_Fact'/)
@@ -285,7 +287,7 @@ try {
   await execution.getByRole('table', { name: 'Tasks', exact: true }).getByRole('button', { name: 'Load facts' }).click()
   await expect(events.getByRole('button', { name: 'Task: Load facts' })).toBeVisible()
   await expect(messages).toHaveAttribute('aria-label', /^Messages, 4 rows, 7 columns$/)
-  expect((await calls('ssis.execution')).at(-1)).toMatchObject({ executionId: 103, source: 'Load facts' })
+  expect((await calls('ssis.execution')).length).toBe(execReadsAfterOpen)
   // Details shows the run's facts and the parameters it used in place of the messages, without reading again.
   const runView = execution.getByRole('tablist', { name: 'Run view', exact: true })
   const readsBefore = (await calls('ssis.execution')).length

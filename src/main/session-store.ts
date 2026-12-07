@@ -3,7 +3,8 @@ import { chmod, mkdir, readdir, rename, rm, stat, utimes } from 'node:fs/promise
 import { join } from 'node:path'
 import { z } from 'zod'
 import { documentKinds, type DocumentKind } from '../shared/contracts'
-import { isKeptCustomKind, keptCustomKinds, keptCustomMaxChars, sessionLimits, type KeptCustomKind, type RestoredDocument, type SessionWrite } from '../shared/files/session'
+import { isKeptCustomKind, keptCustomKinds, keptCustomMaxChars, sessionLimits, ssisSessionKinds, type KeptCustomKind, type RestoredDocument, type SessionWrite, type SsisSessionKind } from '../shared/files/session'
+import { workspaceIds } from '../shared/workspace'
 import { editorGroupsLayoutSchema, layoutViews, remapEditorGroups } from '../shared/editor-groups'
 import { connectionWorkspaceSchema } from '../shared/connection-targets'
 import { bigQueryProjectSchema } from '../shared/connections'
@@ -70,9 +71,16 @@ export const sessionWriteSchema = z.object({
     .refine(customShaped, 'A kept custom document keeps only its state and connection target.')
     .refine(multiShaped, 'Multi-server query targets must match the tab mode.')).max(sessionLimits.documents),
   activeIndex: z.int().min(-1).max(sessionLimits.documents - 1),
-  groups: editorGroupsLayoutSchema.optional(), workspace: connectionWorkspaceSchema.optional()
+  groups: editorGroupsLayoutSchema.optional(),
+  workspace: connectionWorkspaceSchema.optional(),
+  activeWorkspace: z.enum(workspaceIds).optional()
 }).strict().refine(session => !session.groups || layoutViews(session.groups).every(view => view < session.documents.length), 'An editor group names a query that is not kept.')
   .refine(targetsPresent, 'A query names a connection target that is not kept.')
+
+const ssisWorkspaceRecordSchema = z.object({
+  kind: z.enum(ssisSessionKinds),
+  path: z.string().min(1).max(sessionLimits.pathChars)
+}).strict()
 
 /** `session.json`: what main wrote at the last close, with each file's path in place of its id. */
 const recordFields = { savedAt: z.iso.datetime(),
@@ -101,9 +109,14 @@ const v3RecordSchema = z.object({
     .refine(document => document.text !== undefined || (!!document.path && !document.dirty))
     .refine(document => document.fileSha256 === undefined || (!!document.path && document.text !== undefined))).max(sessionLimits.documents),
 }).strict().refine(session => !session.groups || layoutViews(session.groups).every(view => view < session.documents.length)).refine(targetsPresent)
-/** Version 4: version 3 with multi-server / cross-engine tab targets (`multiMode`, `multiTargets`, `crossView`). */
+/** Version 4: version 3 with multi-server / cross-engine tab targets (`multiMode`, `multiTargets`, `crossView`) and lightweight SSIS Studio workspace restore. */
 const recordSchema = z.object({
-  ...recordFields, version: z.literal(4), workspace: connectionWorkspaceSchema.optional(), seal: workspaceSealSchema.optional(),
+  ...recordFields,
+  version: z.literal(4),
+  workspace: connectionWorkspaceSchema.optional(),
+  seal: workspaceSealSchema.optional(),
+  activeWorkspace: z.enum(workspaceIds).optional(),
+  ssisWorkspace: ssisWorkspaceRecordSchema.optional(),
   documents: z.array(z.object({
     ...providerFields, ...multiFields, ...fileFields
   }).strict().refine(fits).refine(associated).refine(databaseFits).refine(customShaped).refine(multiShaped)
@@ -121,7 +134,11 @@ export const storedSessionSchema = z.union([
 export type SessionRecord = z.infer<typeof recordSchema>
 export type SessionRecordDocument = SessionRecord['documents'][number]
 /** What `write` takes: the page's request with main's paths and disk baselines in place of file ids. */
-export type SessionInput = Omit<SessionWrite, 'documents'> & { readonly documents: readonly (Omit<SessionWrite['documents'][number], 'fileId'> & Pick<SessionRecordDocument, 'path' | 'fileSha256'>)[]; readonly seal?: WorkspaceSeal }
+export type SessionInput = Omit<SessionWrite, 'documents'> & {
+  readonly documents: readonly (Omit<SessionWrite['documents'][number], 'fileId'> & Pick<SessionRecordDocument, 'path' | 'fileSha256'>)[]
+  readonly seal?: WorkspaceSeal
+  readonly ssisWorkspace?: { readonly kind: SsisSessionKind; readonly path: string }
+}
 
 /** Why a write was refused at the cap; a fixed sentence, as the banner shows it. */
 export const sessionCapMessage = 'The open queries are too large to keep for the next start (64 MB in all).'
@@ -210,7 +227,10 @@ export function encodeSession(session: SessionInput, options: SessionStoreOption
       ...document.crossView ? { crossView: document.crossView } : {},
       ...document.text !== undefined ? { text: document.text } : {}
     })),
-    ...groups ? { groups } : {}, ...session.workspace ? { workspace: session.workspace, ...session.seal ? { seal: session.seal } : {} } : {}
+    ...groups ? { groups } : {},
+    ...session.workspace ? { workspace: session.workspace, ...session.seal ? { seal: session.seal } : {} } : {},
+    ...session.activeWorkspace ? { activeWorkspace: session.activeWorkspace } : {},
+    ...session.ssisWorkspace && session.ssisWorkspace.path.length <= sessionLimits.pathChars ? { ssisWorkspace: session.ssisWorkspace } : {}
   }
   recordSchema.parse(record)
   const bytes = Buffer.from(JSON.stringify(record) + '\n')
@@ -366,7 +386,13 @@ export class SessionStore {
     const migrated = read.kind === 'ok' ? migrateLegacySession(read.value) : undefined
     const parsed = migrated ? storedSessionSchema.safeParse(migrated.value) : undefined
     if (parsed?.success) {
-      const record = this.options.pathsRefused ? { ...parsed.data, documents: parsed.data.documents.map(withoutFile) } : parsed.data
+      const data: SessionRecord = parsed.data
+      const record: SessionRecord = this.options.pathsRefused
+        ? (() => {
+            const { ssisWorkspace: _refusedSsis, ...rest } = data
+            return { ...rest, documents: data.documents.map(withoutFile) }
+          })()
+        : data
       if (migrated?.extraByTarget?.size) legacyExtraProjectsByRecord.set(record, migrated.extraByTarget)
       return record
     }

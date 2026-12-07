@@ -1,5 +1,5 @@
 import {
-  useEffect, useRef, useState,
+  useEffect, useLayoutEffect, useRef, useState,
   type FocusEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode
 } from 'react'
 import { observeResize, windowOf } from '../core/windows'
@@ -265,7 +265,7 @@ export default function ResizableSplit({
   const containerCbRef = useRef(onContainerWidthChange)
   containerCbRef.current = onContainerWidthChange
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const split = splitRef.current
     if (!split) return
     const measure = () => {

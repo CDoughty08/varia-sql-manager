@@ -1,0 +1,387 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, createElement, Profiler } from 'react'
+import { createRoot } from 'react-dom/client'
+import BigQueryJobHistory from '../src/renderer/src/bigquery/JobHistory'
+import SsisOperations from '../src/renderer/src/ssis/SsisOperations'
+import AgentJobHistory, { SparkRing } from '../src/renderer/src/agent/JobHistory'
+import { JobHistoryService } from '../src/renderer/src/agent/JobHistoryService'
+import ProcessesPane from '../src/renderer/src/activity/panes/ProcessesPane'
+import { usePendingFilter } from '../src/renderer/src/activity/panes/ResourcePanes'
+import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
+import type { Workbench } from '../src/renderer/src/core/workbench'
+import type { LiveTable } from '../src/renderer/src/live/LiveService'
+import { uncategorizedCategory, type AgentJobDocumentModel } from '../src/shared/actions/agent-job'
+import { agentHistoryProbe } from '../src/shared/agent/history'
+import type { ConnectionInfo } from '../src/shared/contracts'
+import { liveProbes } from '../src/shared/live/catalog'
+import type { SsisExecutionModel } from '../src/shared/ssis/schema'
+import { fakeLive, type FakeLiveHandle } from './fixtures/live-handle'
+import { connectionInfo, readyBackend, workbenchFixture } from './fixtures/workbench'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+const settled = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)) }
+const cleanups: (() => void)[] = []
+afterEach(() => { cleanups.splice(0).forEach(fn => fn()) })
+
+const setInputValue = (input: HTMLInputElement, value: string) => {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+  setter.call(input, value)
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
+const bqConnection = (): ConnectionInfo => ({
+  ...connectionInfo('bq1'),
+  providerId: 'bigquery',
+  server: 'varia-alpha',
+  database: '',
+  login: 'ada@example.com'
+})
+
+function historyTable(tableIndex: number, rows: string[][]): LiveTable {
+  const columns = liveProbes[agentHistoryProbe].tables![tableIndex].columns.map(col => ({ name: col.name, dataType: col.dataType }))
+  const snapshot = { rowsAvailable: rows.length, rowsExpected: rows.length, state: 'complete', columns, truncated: false }
+  return {
+    handle: {
+      getSnapshot: () => snapshot,
+      subscribe: () => () => {},
+      getWindow: async (first: number, count: number) => {
+        const slice = rows.slice(first, first + count)
+        return { first, count: slice.length, colStart: 0, colEnd: columns.length, text: slice.flat(), flags: new Uint8Array(slice.length * columns.length) }
+      }
+    },
+    descriptor: { rowsAvailable: rows.length, truncated: false, columns }
+  } as unknown as LiveTable
+}
+
+function historyRow(tableIndex: number, values: Record<string, string>): string[] {
+  return liveProbes[agentHistoryProbe].tables![tableIndex].columns.map(col => values[col.id] ?? '')
+}
+
+describe('Live filter recompute & UI interaction regressions', () => {
+  it('H12: BigQuery Job History Clear filters covers Search + uncommitted drafts and avoids blur-before-click double updates', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connections.add(bqConnection(), { provider: 'bigquery', project: 'varia-alpha', label: 'Analytics', authMode: 'bigqueryOAuth' } as never)
+    const id = fixture.jobHistory.open('bq1')
+    const handle = fixture.live.handles.at(-1) as FakeLiveHandle
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(BigQueryJobHistory, { documentId: id }) }))
+      await settled()
+    })
+
+    const search = document.getElementById(`${id}-jobs-search`) as HTMLInputElement
+    const statements = document.getElementById(`${id}-jobs-statements`) as HTMLInputElement
+    const clearBtn = host.querySelector<HTMLButtonElement>('button.ssis-filter-clear')!
+    expect(clearBtn.disabled).toBe(true)
+
+    // Typing an uncommitted draft enables Clear filters; clicking Clear prevents blur-commit and never fires an intermediate search.
+    const probesBefore = handle.probes.length
+    await act(async () => {
+      search.focus()
+      setInputValue(search, 'orders')
+    })
+    expect(clearBtn.disabled).toBe(false)
+    expect(fixture.jobHistory.get(id)?.text).toBe('')
+    const clearMouseDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    await act(async () => {
+      clearBtn.dispatchEvent(clearMouseDown)
+      clearBtn.click()
+    })
+    expect(clearMouseDown.defaultPrevented).toBe(true)
+    expect(search.value).toBe('')
+    expect(fixture.jobHistory.get(id)?.text).toBe('')
+    expect(handle.probes.slice(probesBefore).some(entry => (entry.patch.filter as { text?: string } | undefined)?.text === 'orders')).toBe(false)
+
+    // Committed Search alone enables Clear filters and clicking Clear resets state.text.
+    await act(async () => {
+      setInputValue(search, 'billing')
+      search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    expect(fixture.jobHistory.get(id)?.text).toBe('billing')
+    expect(clearBtn.disabled).toBe(false)
+    await act(async () => { clearBtn.click() })
+    expect(fixture.jobHistory.get(id)?.text).toBe('')
+    expect(search.value).toBe('')
+
+    // Clicking a State chip with an uncommitted Statements draft merges the draft into ONE service.update (preventing blur double-update).
+    const updateSpy = vi.spyOn(fixture.jobHistory, 'update')
+    await act(async () => {
+      statements.focus()
+      setInputValue(statements, 'MERGE')
+    })
+    const failedChip = [...host.querySelectorAll<HTMLButtonElement>('button.chip')].find(btn => btn.textContent?.includes('Failed'))!
+    const chipMouseDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    await act(async () => {
+      failedChip.dispatchEvent(chipMouseDown)
+      failedChip.click()
+    })
+    expect(chipMouseDown.defaultPrevented).toBe(true)
+    expect(updateSpy).toHaveBeenCalledTimes(1)
+    expect(fixture.jobHistory.get(id)?.filters).toMatchObject({ states: ['failed'], statements: ['MERGE'] })
+  })
+
+  it('H14: SSIS Operations Clear filters covers uncommitted drafts and chip clicks merge drafts in a single update', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const id = fixture.operations.open('c1', 'operations')
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(SsisOperations, { documentId: id }) }))
+      await settled()
+    })
+
+    const folder = document.getElementById(`${id}-filter-folder`) as HTMLInputElement
+    const clearBtn = host.querySelector<HTMLButtonElement>('button.ssis-filter-clear')!
+    expect(clearBtn.disabled).toBe(true)
+
+    // Uncommitted Folder draft enables Clear filters; clicking Clear prevents blur-commit and never sends the draft folder.
+    const handle = fixture.live.handles.at(-1) as FakeLiveHandle
+    const argsBefore = handle.args.length
+    await act(async () => {
+      folder.focus()
+      setInputValue(folder, 'Finance')
+    })
+    expect(clearBtn.disabled).toBe(false)
+    const clearMouseDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    await act(async () => {
+      clearBtn.dispatchEvent(clearMouseDown)
+      clearBtn.click()
+    })
+    expect(clearMouseDown.defaultPrevented).toBe(true)
+    expect(handle.args.slice(argsBefore).some(arg => (arg as { folder?: string }).folder === 'Finance')).toBe(false)
+    expect(folder.value).toBe('')
+    expect(fixture.operations.get(id)?.filters.folder).toBeUndefined()
+
+    // Clicking a Status chip with an uncommitted Folder draft combines both into ONE update call.
+    const updateSpy = vi.spyOn(fixture.operations, 'update')
+    await act(async () => {
+      folder.focus()
+      setInputValue(folder, 'Finance')
+    })
+    const failedChip = [...host.querySelectorAll<HTMLButtonElement>('button.chip')].find(btn => btn.textContent?.includes('Failed'))!
+    const chipMouseDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    await act(async () => {
+      failedChip.dispatchEvent(chipMouseDown)
+      failedChip.click()
+    })
+    expect(chipMouseDown.defaultPrevented).toBe(true)
+    expect(updateSpy).toHaveBeenCalledTimes(1)
+    expect(fixture.operations.get(id)?.filters).toMatchObject({ folder: 'Finance', statuses: [4] })
+
+    // Clicking a KPI tile with an uncommitted Folder draft prevents blur and merges draft + tile into ONE update call.
+    updateSpy.mockClear()
+    await act(async () => {
+      folder.focus()
+      setInputValue(folder, 'Payroll')
+    })
+    const failedTile = [...host.querySelectorAll<HTMLButtonElement>('button.ssis-tile')].find(btn => btn.getAttribute('aria-label')?.startsWith('Failed'))!
+    const tileMouseDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    await act(async () => {
+      failedTile.dispatchEvent(tileMouseDown)
+      failedTile.click()
+    })
+    expect(tileMouseDown.defaultPrevented).toBe(true)
+    expect(updateSpy).toHaveBeenCalledTimes(1)
+    expect(fixture.operations.get(id)?.filters).toMatchObject({ folder: 'Payroll' })
+  })
+
+  it('H8: finished untruncated SSIS execution keeps message chips enabled offline and filters messages in memory', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const execModel: SsisExecutionModel = {
+      overview: {
+        id: 77, folder: 'Finance', project: 'Loads', package: 'Daily.dtsx', executedAs: 'sa', caller: 'sa', use32bit: false, status: 4,
+        created: '2026-11-15T02:30:58+00:00', started: '2026-11-15T02:31:00+00:00', ended: '2026-11-15T02:32:00+00:00', now: '2026-11-15T03:00:00+00:00'
+      },
+      counts: [{ type: 120, count: 1 }, { type: 70, count: 2 }],
+      messages: [
+        { id: 3, time: '2026-11-15T02:32:00+00:00', type: 120, source: 'Load facts', message: 'Error happened' },
+        { id: 2, time: '2026-11-15T02:31:30+00:00', type: 70, source: 'Load facts', message: 'Info 1' },
+        { id: 1, time: '2026-11-15T02:31:00+00:00', type: 70, source: 'Rebuild', message: 'Info 2' }
+      ],
+      truncated: false,
+      tasks: [{ path: '\\Daily\\Load facts', name: 'Load facts', started: '2026-11-15T02:31:00+00:00', ended: '2026-11-15T02:32:00+00:00', durationMs: 60000, runs: 1, failed: true }],
+      tasksTruncated: false,
+      parameters: [],
+      runs: [{ id: 77, status: 4, started: '2026-11-15T02:31:00+00:00', ended: '2026-11-15T02:32:00+00:00' }]
+    }
+    fixture.api.executionSsis.mockResolvedValue({ ok: true, value: { model: execModel, elapsedMs: 1 } })
+    const id = fixture.operations.openExecution('c1', 77)
+    await settled()
+    // Disconnect the server: untruncated finished run messages are all local.
+    fixture.connections.remove('c1')
+    const sqlCallsBefore = fixture.api.executionSsis.mock.calls.length
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench: fixture as unknown as Workbench, children: createElement(SsisOperations, { documentId: id }) }))
+      await settled()
+    })
+
+    const errorChip = [...host.querySelectorAll<HTMLButtonElement>('button.chip')].find(btn => btn.textContent?.includes('Error'))!
+    expect(errorChip.disabled).toBe(false)
+    expect(host.querySelector('.ssis-run-note')?.textContent).toContain('3 messages, newest first.')
+    await act(async () => { errorChip.click(); await settled() })
+    expect(fixture.api.executionSsis).toHaveBeenCalledTimes(sqlCallsBefore)
+    expect(host.querySelector('.ssis-run-note')?.textContent).toContain('1 message, newest first.')
+  })
+
+  it('M1: ProcessesPane FilterBox commits empty-string clears immediately without waiting 300 ms', async () => {
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const id = fixture.activity.open('c1')
+    fixture.activity.setProcessesFilter(id, { text: 'sa' })
+    const handle = fixture.activity.handle(id)!
+
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: fixture as unknown as Workbench,
+        children: createElement(ProcessesPane, {
+          state: fixture.activity.get(id)!, handle, snapshot: handle.getSnapshot(),
+          facts: { facets: {}, status: {} }, labelledBy: 'sessions-tab'
+        })
+      }))
+    })
+
+    const input = document.getElementById(`activity-${id}-processes-filter`) as HTMLInputElement
+    expect(input.value).toBe('sa')
+    await act(async () => { setInputValue(input, '') })
+    expect(fixture.activity.get(id)?.processes.text).toBe('')
+  })
+
+  it('M20: usePendingFilter ignores unrelated in-flight ticks and clears once argsState.appliedSeq reaches seq', () => {
+    let latest = false
+    function Probe({ filterKey, resultId, args }: { filterKey: string; resultId: number | undefined; args: { seq: number; appliedSeq: number } }) {
+      latest = usePendingFilter(filterKey, resultId, args)
+      return null
+    }
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    cleanups.unshift(() => { act(() => root.unmount()) })
+
+    act(() => { root.render(createElement(Probe, { filterKey: 'all', resultId: 10, args: { seq: 0, appliedSeq: 0 } })) })
+    expect(latest).toBe(false)
+    // Filter changes and bumps args.seq to 1: pending becomes true.
+    act(() => { root.render(createElement(Probe, { filterKey: 'log', resultId: 10, args: { seq: 1, appliedSeq: 0 } })) })
+    expect(latest).toBe(true)
+    // Unrelated in-flight periodic tick advances resultId to 11 while appliedSeq is still 0: stays pending!
+    act(() => { root.render(createElement(Probe, { filterKey: 'log', resultId: 11, args: { seq: 1, appliedSeq: 0 } })) })
+    expect(latest).toBe(true)
+    // Backend recompute / post-ack tick advances appliedSeq to 1: clears pending!
+    act(() => { root.render(createElement(Probe, { filterKey: 'log', resultId: 12, args: { seq: 1, appliedSeq: 1 } })) })
+    expect(latest).toBe(false)
+    // Toggling to 'rows' then immediately back to already-applied 'log' while still pending clears pending immediately ONLY if table hasn't changed.
+    act(() => { root.render(createElement(Probe, { filterKey: 'rows', resultId: 12, args: { seq: 2, appliedSeq: 1 } })) })
+    expect(latest).toBe(true)
+    act(() => { root.render(createElement(Probe, { filterKey: 'log', resultId: 12, args: { seq: 3, appliedSeq: 1 } })) })
+    expect(latest).toBe(false)
+    // If B's table (resultId 13) ALREADY landed before toggling back to A (seq 5), pending stays true until appliedSeq catches up.
+    act(() => { root.render(createElement(Probe, { filterKey: 'rows', resultId: 12, args: { seq: 4, appliedSeq: 3 } })) })
+    expect(latest).toBe(true)
+    act(() => { root.render(createElement(Probe, { filterKey: 'rows', resultId: 13, args: { seq: 4, appliedSeq: 4 } })) })
+    expect(latest).toBe(false)
+    act(() => { root.render(createElement(Probe, { filterKey: 'log', resultId: 13, args: { seq: 5, appliedSeq: 4 } })) })
+    expect(latest).toBe(true)
+    act(() => { root.render(createElement(Probe, { filterKey: 'log', resultId: 14, args: { seq: 5, appliedSeq: 5 } })) })
+    expect(latest).toBe(false)
+  })
+
+  it('P11: Agent JobHistory skips re-renders on routine live ticks and SparkRing updates in place without reallocating', async () => {
+    const ring = new SparkRing(14, 2)
+    ring.replace([{ time: 0, values: [10, 12] }, { time: 1, values: [20, 12] }, { time: 2, values: [5, 12] }])
+    expect(ring.length).toBe(3)
+    expect(ring.revision).toBe(1)
+    expect(ring.lastTime).toBe(2)
+    expect(ring.value(1, 0)).toBe(20)
+    expect(ring.minMax(0, 0, 3)).toEqual([5, 20])
+    expect(ring.range(1, 2)).toEqual({ first: 1, count: 2 })
+    ring.replace([{ time: 0, values: [30, 15] }])
+    expect(ring.length).toBe(1)
+    expect(ring.revision).toBe(2)
+    expect(ring.value(0, 0)).toBe(30)
+
+    const fixture = workbenchFixture()
+    cleanups.push(() => fixture.dispose())
+    fixture.api.push(readyBackend())
+    fixture.connect(connectionInfo('c1'))
+    const live = fakeLive()
+    const history = new JobHistoryService({
+      api: fixture.api, live, connectionOf: () => 'c1', visible: () => true, subscribe: () => () => {}, newId: () => 'req-1'
+    })
+    cleanups.push(() => history.dispose())
+    const jobId = '11111111-1111-1111-1111-111111111111'
+    const model: AgentJobDocumentModel = {
+      job: {
+        jobId, name: 'Nightly load', enabled: true, description: '', category: uncategorizedCategory, owner: 'sa', emailLevel: 0, emailOperator: '', pageLevel: 0, pageOperator: '',
+        netSendLevel: 0, netSendOperator: '', eventLogLevel: 0, deleteLevel: 0, created: '2026-01-02T03:04:05', modified: '2026-11-20T14:32:07.123', version: 7, startStepId: 1,
+        lastRun: '2026-11-20T02:00:00', lastOutcome: 0
+      },
+      login: 'sa', sysadmin: true, platform: 'windows', categories: [uncategorizedCategory], owners: ['sa'], steps: [{ id: 1, name: 'Extract', subsystem: 'TSQL' }],
+      alerts: [], alertsEditable: true, mail: { checked: true, xps: true, profiles: 1, sysadmin: true, useDatabaseMail: true, agentProfile: 'Ops' }
+    }
+    const state = { id: 'doc-1', server: 'srv', label: 'srv', phase: 'ready' as const, model, section: 'history' as const } as never
+    const service = { ...fixture.jobDocuments, history } as never
+    const workbenchWithTheme = {
+      ...fixture,
+      theme: { getSnapshot: () => ({ active: { colors: { 'editor.background': '#1e1e1e', 'editor.foreground': '#d4d4d4' } } }), subscribe: () => () => {} }
+    }
+    let renders = 0
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root = createRoot(host)
+    cleanups.unshift(() => { act(() => root.unmount()); host.remove() })
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, {
+        workbench: workbenchWithTheme as unknown as Workbench,
+        children: createElement(Profiler, { id: 'jh', onRender: () => { renders++ } }, createElement(AgentJobHistory, { state, model, service }))
+      }))
+      await settled()
+    })
+    const handle = live.handles[0] as FakeLiveHandle
+    handle.tables.set(`${agentHistoryProbe}:0`, historyTable(0, [historyRow(0, { runKey: `${jobId}:1`, runDate: '2026-11-01 02:00:00', runOutcome: 'Succeeded', runDuration: '00:01:00' })]))
+    handle.tables.set(`${agentHistoryProbe}:1`, historyTable(1, [historyRow(1, { stepInstance: '1', stepId: '0', stepName: '(Job outcome)', stepOutcome: 'Succeeded' })]))
+    handle.tables.set(`${agentHistoryProbe}:3`, historyTable(3, [historyRow(3, { usualStep: '0', usualSeconds: '60', usualRuns: '1' })]))
+    await act(async () => {
+      handle.deliver({ type: 'live.tick', seq: 1, sampledAt: 1000, samples: [{ probe: agentHistoryProbe, costMs: 1, effectiveIntervalMs: 15000 }] })
+      await settled()
+    })
+
+    const before = renders
+    for (let i = 0; i < 25; i++) {
+      await act(async () => {
+        handle.set({ probes: { ...handle.getSnapshot().probes, [agentHistoryProbe]: { state: 'fresh', intervalMs: 15000, effectiveIntervalMs: 15000, lastSampleAt: 2000 + i * 1000, costMs: 5 } } })
+      })
+    }
+    expect(renders).toBe(before)
+    // When the stream ends with a failure, JobHistory DOES re-render to display the error.
+    await act(async () => {
+      handle.set({ status: 'ended', ended: { ended: 'failed', code: 'PERMISSION_DENIED', message: 'denied' } as never })
+    })
+    expect(renders).toBeGreaterThan(before)
+    expect(host.textContent).toContain("cannot read SQL Server Agent's job history")
+  })
+})

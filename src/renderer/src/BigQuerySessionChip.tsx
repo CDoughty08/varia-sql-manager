@@ -56,7 +56,7 @@ declare const CloseWatcher: (new () => EventTarget & { destroy(): void }) | unde
 /** The tab, its session as last reported on its live connection, its billing project and its mode. */
 function useTabSession(tabId: string | undefined) {
   const { documents, queries, connections, settings } = useWorkbench()
-  const { documents: tabs } = useServiceSnapshot(documents)
+  const { documents: tabs, busy } = useServiceSnapshot(documents)
   const states = useServiceSnapshot(queries), live = useServiceSnapshot(connections), values = useServiceSnapshot(settings).values
   const tab = tabs.find(value => value.id === tabId) as QueryTab | undefined
   const connection = tab?.connectionId ? live.find(value => value.id === tab.connectionId) : undefined
@@ -68,7 +68,7 @@ function useTabSession(tabId: string | undefined) {
   const running = !!tabId && !!states[tabId]?.running
   const resetting = !!tabId && !!states[tabId]?.resettingBigQuery
   const args = tabId ? sessionCommandArgs(tabId, isLiveConnection(connection), running) : undefined
-  return { tab, bigQuery, connection, info, billing, fresh, running, resetting, args }
+  return { tab, bigQuery, connection, info, billing, fresh, running, resetting, busy, args }
 }
 
 /** The tab's Dataset box override, while its session sets a default project or dataset. */
@@ -109,9 +109,8 @@ export function DatasetOverridePill({ tabId }: { tabId: string | undefined }) {
  * popover lists the session's default project and dataset, temp tables and transaction, with the per-tab mode switch.
  */
 export default function BigQuerySessionChip({ tabId }: { tabId: string | undefined }) {
-  const { commands, targets, menus, documents } = useWorkbench()
-  const { tab, bigQuery, info, billing, fresh, running, args } = useTabSession(tabId)
-  const busy = useServiceSnapshot(documents).busy
+  const { commands, targets, menus } = useWorkbench()
+  const { tab, bigQuery, info, billing, fresh, running, busy, args } = useTabSession(tabId)
   const popoverId = useId()
   const trigger = useRef<HTMLButtonElement>(null), popover = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false), [coords, setCoords] = useState<{ top: number; left: number } | undefined>()

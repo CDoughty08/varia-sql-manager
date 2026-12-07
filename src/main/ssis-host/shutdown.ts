@@ -3,6 +3,66 @@
  * Stops `ssisHost` unconditionally EVEN WHEN `backendStopped || !backend`, and uses `Promise.allSettled` so a failure in
  * another cleanup task never lets `installArmedUpdate()` race ahead of `stopSsisHost()` or leak an unhandled rejection.
  */
+export interface RemoteSsisShutdownDeps {
+  readonly hybridProviders?: readonly { disposeRemote(): Promise<void> }[]
+  readonly remoteWinForms?: { cleanupAll(): Promise<void> }
+  readonly remoteProviders?: readonly { stop?(): Promise<void> }[]
+  readonly tunnels?: { closeAll(): Promise<void> }
+  readonly phaseTimeoutsMs?: {
+    readonly phase1?: number
+    readonly phase2?: number
+    readonly phase3?: number
+  }
+}
+
+const DEFAULT_PHASE1_TIMEOUT_MS = 2_000
+const DEFAULT_PHASE2_TIMEOUT_MS = 1_500
+const DEFAULT_PHASE3_TIMEOUT_MS = 1_500
+
+async function runBoundedPhase(tasks: readonly (Promise<unknown> | undefined)[], timeoutMs: number): Promise<void> {
+  const active = tasks.filter((task): task is Promise<unknown> => task !== undefined)
+  if (active.length === 0) return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      Promise.allSettled(active).then(() => {}),
+      new Promise<void>(resolve => {
+        timer = setTimeout(resolve, Math.max(10, timeoutMs))
+        timer.unref?.()
+      })
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+/**
+ * Sequences remote SSIS shutdown in 3 ordered, budget-bounded phases so active remote leaves
+ * and WinForms dialogs receive clean stop/cancel signals BEFORE HTTP/2 sessions and SSH tunnels close:
+ * 1. `HybridExecutionCoordinator.disposeRemote()` + `RemoteWinFormsClient.cleanupAll()`
+ * 2. `RemoteWindowsExecutionProvider.stop()`
+ * 3. `SshTunnelRunner.closeAll()`
+ */
+export async function shutdownRemoteSsisResources(deps: RemoteSsisShutdownDeps): Promise<void> {
+  const phase1Ms = deps.phaseTimeoutsMs?.phase1 ?? DEFAULT_PHASE1_TIMEOUT_MS
+  const phase2Ms = deps.phaseTimeoutsMs?.phase2 ?? DEFAULT_PHASE2_TIMEOUT_MS
+  const phase3Ms = deps.phaseTimeoutsMs?.phase3 ?? DEFAULT_PHASE3_TIMEOUT_MS
+
+  await runBoundedPhase([
+    ...(deps.hybridProviders ?? []).map(provider => Promise.resolve().then(() => provider.disposeRemote())),
+    deps.remoteWinForms ? Promise.resolve().then(() => deps.remoteWinForms!.cleanupAll()) : undefined
+  ], phase1Ms)
+
+  await runBoundedPhase(
+    (deps.remoteProviders ?? []).map(provider => (provider.stop ? Promise.resolve().then(() => provider.stop!()) : undefined)),
+    phase2Ms
+  )
+
+  await runBoundedPhase([
+    deps.tunnels ? Promise.resolve().then(() => deps.tunnels!.closeAll()) : undefined
+  ], phase3Ms)
+}
+
 export interface WillQuitShutdownDeps {
   readonly stopBackend?: () => Promise<unknown>
   readonly stopSsisHost?: () => Promise<unknown>

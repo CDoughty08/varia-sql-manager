@@ -58,6 +58,16 @@ internal sealed class QueryBudget(string sessionId, LiveBudget? live = null, lon
         lock (sealing) if (!sealing.Contains(set)) sealing.Add(set);
     }
 
+    /// <summary>Removes a set that has no pages left queued for packing at seal (or was released/demoted), so released
+    /// buffers are not retained by the query's budget.</summary>
+    internal void Unsealing(ResultSetBuffer set)
+    {
+        lock (sealing) sealing.Remove(set);
+    }
+
+    /// <summary>Sets currently registered in <see cref="sealing"/>, for the checks.</summary>
+    internal int SealingCount { get { lock (sealing) return sealing.Count; } }
+
     /// <summary>Whether a page this query queued for packing at seal will pack without waiting on a lease
     /// (<see cref="ResultSetBuffer.SealPackable"/>). Asked outside every set's lock (ResultStore.WaitForRoomAsync), so a row is
     /// refused at once while a Copy or Save holds every set with pages queued, and waits through a pin, which ends with its read, Find or profile.</summary>
@@ -527,9 +537,13 @@ internal sealed partial class ResultStore
         return packed;
     }
 
+    /// <summary>Checks only: called as a page is unpacked inside <see cref="Unpack"/>.</summary>
+    internal Action? Unpacking { get; set; }
+
     /// <summary>A packed page's bytes as sealed (<see cref="PageCodec.Unpack"/>), timed and counted.</summary>
     internal byte[] Unpack(PackedPage packed, int length)
     {
+        Unpacking?.Invoke();
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var page = PageCodec.Unpack(packed.Bytes, length);
         Interlocked.Add(ref unpackTicks, System.Diagnostics.Stopwatch.GetTimestamp() - started);

@@ -153,58 +153,69 @@ internal sealed partial class SqlService
         long stored = 0;
         var stopping = false;
         var roomWaited = new RoomWaited();
-        while (stored < rows && !stopping)
+        for (var attempt = 1; stored < rows && !stopping;)
         {
             var asked = (int)Math.Max(1, Math.Min(cap, rows - stored));
-            using var page = await bigQuery.TableRowsAsync(connection, window.Table, pageToken is null ? stored : null, asked, pageToken, token);
-            // Only the rows asked are decoded, so a page holding more (the emulator's) is charged its share for them.
-            var taking = (int)Math.Min(asked, page.RowCount);
-            var charge = page.Cost(plan.Columns.Count);
-            if (page.RowCount > 0 && taking < page.RowCount) charge = (long)Math.Ceiling((double)charge * taking / page.RowCount);
-            if (!store.TryReserve(budget, charge, true, out var refusal))
+            BigQueryPage page;
+            try { page = await bigQuery.TableRowsAsync(connection, window.Table, pageToken is null ? stored : null, asked, pageToken, token); }
+            catch (Exception error) when (!token.IsCancellationRequested && RateLimited(error) && attempt < RateLimitAttempts)
             {
-                if (asked > 1 && refusal != TruncationReason.SystemMemory)
+                await Task.Delay(bigQuery.RetryDelay * (1 << Math.Min(attempt - 1, 5)) * (0.5 + Random.Shared.NextDouble()), token);
+                attempt++;
+                continue;
+            }
+            attempt = 1;
+            using (page)
+            {
+                // Only the rows asked are decoded, so a page holding more (the emulator's) is charged its share for them.
+                var taking = (int)Math.Min(asked, page.RowCount);
+                var charge = page.Cost(plan.Columns.Count);
+                if (page.RowCount > 0 && taking < page.RowCount) charge = (long)Math.Ceiling((double)charge * taking / page.RowCount);
+                if (!store.TryReserve(budget, charge, true, out var refusal))
                 {
-                    cap = asked / 2;
-                    pageToken = null;
-                    continue;
+                    if (asked > 1 && refusal != TruncationReason.SystemMemory)
+                    {
+                        cap = asked / 2;
+                        pageToken = null;
+                        continue;
+                    }
+                    set.Skip(refusal);
+                    break;
                 }
-                set.Skip(refusal);
-                break;
-            }
-            var took = 0;
-            try
-            {
-                foreach (var row in page.Rows.ValueKind == System.Text.Json.JsonValueKind.Array ? page.Rows.EnumerateArray() : default)
+                var took = 0;
+                try
                 {
-                    token.ThrowIfCancellationRequested();
-                    if (took >= taking) break;
-                    set.CountRow();
-                    var builder = set.BeginRow();
-                    if (builder is null) { stopping = true; break; }
-                    int truncatedCells;
-                    try { truncatedCells = plan.ReadRow(row, builder, warn); }
-                    catch { set.AbortRow(); throw; }
-                    var sealedBefore = set.SealedPages;
-                    var committed = set.TryCommitRow(truncatedCells, mayWait: true);
-                    if (!committed && set.RoomWanted > 0) committed = await WaitAndCommitAsync(store, set, truncatedCells, roomWaited, token);
-                    if (!committed) { stopping = true; break; }
-                    stored++;
-                    took++;
-                    if (set.SealedPages != sealedBefore) events.Sealed(set);
+                    foreach (var row in page.Rows.ValueKind == System.Text.Json.JsonValueKind.Array ? page.Rows.EnumerateArray() : default)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (took >= taking) break;
+                        set.CountRow();
+                        var builder = set.BeginRow();
+                        if (builder is null) { stopping = true; break; }
+                        int truncatedCells;
+                        try { truncatedCells = plan.ReadRow(row, builder, warn); }
+                        catch { set.AbortRow(); throw; }
+                        var sealedBefore = set.SealedPages;
+                        var committed = set.TryCommitRow(truncatedCells, mayWait: true);
+                        if (!committed && set.RoomWanted > 0) committed = await WaitAndCommitAsync(store, set, truncatedCells, roomWaited, token);
+                        if (!committed) { stopping = true; break; }
+                        stored++;
+                        took++;
+                        if (set.SealedPages != sealedBefore) events.Sealed(set);
+                    }
                 }
+                finally { store.Return(budget, charge); }
+                events.RowsChanged();
+                if (set.HasPendingRows)
+                {
+                    set.Seal();
+                    events.Sealed(set);
+                }
+                if (took == 0 || page.RowCount == 0) break;
+                // A page cut short here goes on from the row it stopped at; a whole one follows BigQuery's page token.
+                pageToken = took < page.RowCount ? null : page.PageToken;
+                if (pageToken is null && took == page.RowCount && page.PageToken is null) break;
             }
-            finally { store.Return(budget, charge); }
-            events.RowsChanged();
-            if (set.HasPendingRows)
-            {
-                set.Seal();
-                events.Sealed(set);
-            }
-            if (took == 0 || page.RowCount == 0) break;
-            // A page cut short here goes on from the row it stopped at; a whole one follows BigQuery's page token.
-            pageToken = took < page.RowCount ? null : page.PageToken;
-            if (pageToken is null && took == page.RowCount && page.PageToken is null) break;
         }
         events.RowsChanged();
     }

@@ -220,7 +220,7 @@ it('reads BigQuery\'s remote rows only through the block cache, and builds unlim
   expect(count(exporting, /\bbigQuery\.TableRowsAsync\(/g)).toBe(1)
   const sample = files.find(({ file }) => file === 'SqlService.BigQuerySample.cs')!.code
   expect(count(sample, /\bbigQuery\.TableRowsAsync\(/g)).toBe(1)
-  expect(sample).toMatch(/using var page = await bigQuery\.TableRowsAsync\([^;]*\);[\s\S]*?if \(!store\.TryReserve\(budget, charge, true, out var refusal\)\)[\s\S]*?finally \{ store\.Return\(budget, charge\); \}/)
+  expect(sample).toMatch(/page = await bigQuery\.TableRowsAsync\([^;]*\);[\s\S]*?using \(page\)[\s\S]*?if \(!store\.TryReserve\(budget, charge, true, out var refusal\)\)[\s\S]*?finally \{ store\.Return\(budget, charge\); \}/)
   expect(sample).not.toMatch(/\bRemoteResult\b|\.Seed\(|\.Demote\(|\.Promote\(/)
   // ...and one Storage Read session, read stream by stream: the allowlists name the file, these pin its calls.
   expect(count(exporting, /\bOpenReadSessionAsync\(/g)).toBe(1)
@@ -354,8 +354,8 @@ it('reserves a block cache\'s bytes before it fetches or keeps a page', () => {
   expect(count(remote, /\bblock\.Bytes\s*(?:[-+*/%&|^]|<<|>>>?|\?\?)?=(?!=)/g)).toBe(3)
   const returnCache = storeCode.slice(storeCode.indexOf('public void ReturnCache(ref long held, long bytes)'))
   expect(returnCache.slice(0, returnCache.indexOf('\n    }\n'))).toMatch(/\{\n\s*if \(bytes <= 0\) return;\n\s*Interlocked\.Add\(ref held, -bytes\);\n\s*Interlocked\.Add\(ref windowCacheUsed, -bytes\);\n\s*Interlocked\.Add\(ref used, -bytes\);\n\s*RoomChanged\(\);\n\s*Freed\(bytes\);$/)
-  // Disposing gives every block's bytes back through the same eviction.
-  expect(remote).toMatch(/disposed\.Cancel\(\);\n\s*foreach \(var block in blocks\.Values\.ToList\(\)\) EvictLocked\(block\);/)
+  // Disposing gives every block's bytes back through the same eviction and cancels outside lock(gate).
+  expect(remote).toMatch(/isDisposed = true;\n\s*foreach \(var block in blocks\.Values\.ToList\(\)\) EvictLocked\(block\);\n\s*viewers\.Clear\(\);\n\s*\}\n\s*disposed\.Cancel\(\);/)
   expect(count(remote, /\bblocks\s*\.\s*(?:Clear|Remove)\b/g)).toBe(2)
   // An evicted block keeps no pages, and blocks are held only by the cache's own two lists (and a block's own node): no
   // scroll-back queue keeps evicted blocks' pages after their bytes went back.

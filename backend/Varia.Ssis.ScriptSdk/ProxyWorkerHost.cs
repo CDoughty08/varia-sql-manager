@@ -299,15 +299,24 @@ public static class ProxyWorkerHost
                     {
                         var (schema, rows, endOfRowset) = SsisBatchCodec.DecodeBatchTyped<TRow>(payload);
                         VariaOutputBuffer<TRow>? asyncBuffer = isAsyncOutput
-                            ? new VariaOutputBuffer<TRow>(context.OutputColumns, maxRowsPerBatch: context.BatchSize)
+                            ? new VariaOutputBuffer<TRow>(
+                                context.OutputColumns,
+                                maxRowsPerBatch: context.BatchSize,
+                                flushBatch: batch =>
+                                {
+                                    var encoded = SsisBatchCodec.EncodeBatch(context.OutputColumns, batch.Cast<SsisRow>().ToArray(), endOfRowset: false);
+                                    SsisBatchCodec.WriteFrame(stream, ProxyMessageKind.BatchOutput, encoded, flags: SsisBatchCodec.FrameFlagMoreFrames);
+                                })
                             : null;
 
                         component.ProcessBatch(rows, asyncBuffer, context);
 
                         if (asyncBuffer is not null)
                         {
+                            // Always emit a terminal BatchOutput frame (flags == 0) to close the multi-frame sequence
+                            // for this BatchInput, even if all rows were already flushed via intermediate frames.
                             var outBytes = SsisBatchCodec.EncodeBatch(context.OutputColumns, asyncBuffer.Rows.Cast<SsisRow>().ToArray(), endOfRowset);
-                            await SsisBatchCodec.WriteFrameAsync(stream, ProxyMessageKind.BatchOutput, outBytes, cancellationToken: cancellationToken).ConfigureAwait(false);
+                            await SsisBatchCodec.WriteFrameAsync(stream, ProxyMessageKind.BatchOutput, outBytes, flags: 0, cancellationToken: cancellationToken).ConfigureAwait(false);
                         }
                         else
                         {

@@ -40,7 +40,7 @@ public sealed class OleDbCommandOperator : IPipelineOperator
         try
         {
             await using var cmd = conn.CreateCommand();
-            if (timeout > 0) cmd.CommandTimeout = timeout;
+            if (timeout >= 0) cmd.CommandTimeout = timeout;
             cmd.CommandText = rewritten.RewrittenSql;
 
             var parameters = new DbParameter[rewritten.ParameterNames.Count];

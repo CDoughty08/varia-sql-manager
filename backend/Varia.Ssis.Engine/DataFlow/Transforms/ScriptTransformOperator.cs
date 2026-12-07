@@ -153,15 +153,38 @@ public sealed class ScriptTransformOperator : IPipelineOperator
 
     private static List<OutputTargetInfo> BuildOutputTargets(PipelineOperatorContext context)
     {
-        var list = new List<OutputTargetInfo>();
-        var idx = 0;
+        var nonErrorOutputs = new List<(ConnectedOutput Output, int? ExplicitId)>();
+        var usedIds = new HashSet<int>();
         foreach (var co in context.Outputs)
         {
             if (co.Output.IsErrorOut) continue;
             var parsed = TryParseOutputNumericId(co.Output);
-            var numericId = parsed ?? (idx + 1);
+            if (parsed.HasValue)
+            {
+                usedIds.Add(parsed.Value);
+            }
+            nonErrorOutputs.Add((co, parsed));
+        }
+
+        var list = new List<OutputTargetInfo>(nonErrorOutputs.Count);
+        var nextFallbackId = 1;
+        foreach (var (co, explicitId) in nonErrorOutputs)
+        {
+            int numericId;
+            if (explicitId.HasValue)
+            {
+                numericId = explicitId.Value;
+            }
+            else
+            {
+                while (usedIds.Contains(nextFallbackId))
+                {
+                    nextFallbackId++;
+                }
+                numericId = nextFallbackId++;
+                usedIds.Add(numericId);
+            }
             list.Add(new OutputTargetInfo(numericId, co.Channel, co.Channel.Schema));
-            idx++;
         }
         return list;
     }
@@ -246,114 +269,140 @@ public sealed class ScriptTransformOperator : IPipelineOperator
                 $"Failed to instantiate Tier B VariaTransformComponent '{componentType.FullName}'.");
         }
 
+        // M-41: Register real NumericIds in pass 1 before adding 1-based fallback indices in pass 2
+        // so an output's fallback index can never shadow another output's real NumericId.
         var targetIndexById = new Dictionary<int, int>();
         for (var i = 0; i < nonErrorTargets.Count; i++)
         {
             targetIndexById.TryAdd(nonErrorTargets[i].NumericId, i);
+        }
+        for (var i = 0; i < nonErrorTargets.Count; i++)
+        {
             targetIndexById.TryAdd(i + 1, i);
         }
-        var primarySchema = nonErrorTargets[0].Schema;
         long totalOut = 0;
+
+        void RouteAndEmitRows(IReadOnlyList<TRow> rows)
+        {
+            if (rows.Count == 0) return;
+            var routedBuckets = new List<TRow>?[nonErrorTargets.Count];
+            var badRows = new List<TRow>();
+
+            for (var r = 0; r < rows.Count; r++)
+            {
+                var row = rows[r];
+                var isErrorRow = row.DirectedOutputId < 0
+                    || row.ErrorCode != 0
+                    || (errorOutputNumericId.HasValue && row.DirectedOutputId == errorOutputNumericId.Value);
+
+                if (isErrorRow)
+                {
+                    if (!hasErrorOutput)
+                    {
+                        throw new SsisEngineException(
+                            SsisEngineErrorCodes.DataFlowFailed,
+                            $"Script Transform '{componentName}' directed row to error output (ErrorCode={row.ErrorCode}, ErrorColumn={row.ErrorColumn}) but no error output is connected.");
+                    }
+                    badRows.Add(row);
+                    continue;
+                }
+
+                int targetIdx;
+                if (row.DirectedOutputId == 0)
+                {
+                    targetIdx = 0;
+                }
+                else if (!targetIndexById.TryGetValue(row.DirectedOutputId, out targetIdx))
+                {
+                    throw new SsisEngineException(
+                        SsisEngineErrorCodes.DataFlowFailed,
+                        $"Script Transform '{componentName}' directed row to unknown output ID {row.DirectedOutputId}.");
+                }
+
+                routedBuckets[targetIdx] ??= new List<TRow>();
+                routedBuckets[targetIdx]!.Add(row);
+            }
+
+            for (var tIdx = 0; tIdx < nonErrorTargets.Count; tIdx++)
+            {
+                var bucket = routedBuckets[tIdx];
+                if (bucket is not null && bucket.Count > 0)
+                {
+                    emitOutputBatch(tIdx, PipelineBatch.FromScriptRows(nonErrorTargets[tIdx].Schema, bucket));
+                    totalOut += bucket.Count;
+                }
+            }
+
+            if (badRows.Count > 0)
+            {
+                var eb = PipelineBatch.FromScriptRows(errSchema, badRows);
+                if (errSchema.TryGetOrdinalByName("ErrorCode", out var ecIdx))
+                {
+                    for (var r = 0; r < badRows.Count; r++) eb.Columns[ecIdx].SetInt32(r, badRows[r].ErrorCode);
+                }
+                if (errSchema.TryGetOrdinalByName("ErrorColumn", out var colIdx))
+                {
+                    for (var r = 0; r < badRows.Count; r++) eb.Columns[colIdx].SetInt32(r, badRows[r].ErrorColumn);
+                }
+                emitErrorBatch(eb);
+            }
+        }
 
         var asyncBuffer = new VariaOutputBuffer<TRow>(
             outScriptSchema,
-            outputId: 0,
+            outputId: nonErrorTargets[0].NumericId,
             maxRowsPerBatch: compCtx.BatchSize,
             flushBatch: rows =>
             {
                 if (rows.Count == 0) return;
                 compCtx.CancellationToken.ThrowIfCancellationRequested();
-                emitOutputBatch(0, PipelineBatch.FromScriptRows(primarySchema, rows));
-                totalOut += rows.Count;
+                RouteAndEmitRows(rows);
             });
 
         instance.PreExecute(compCtx);
-
-        PipelineBatch? inBatch;
-        while ((inBatch = readNextBatch()) is not null)
+        var primaryFailed = false;
+        try
         {
-            compCtx.CancellationToken.ThrowIfCancellationRequested();
-            var inRows = inBatch.ProjectToScriptRows<TRow>(inScriptSchema);
-            instance.ProcessBatch(inRows, isSynchronous ? null : asyncBuffer, compCtx);
-
-            if (isSynchronous)
-            {
-                var routedBuckets = new List<TRow>?[nonErrorTargets.Count];
-                var badRows = new List<TRow>();
-
-                for (var r = 0; r < inRows.Count; r++)
-                {
-                    var row = inRows[r];
-                    var isErrorRow = row.DirectedOutputId < 0
-                        || row.ErrorCode != 0
-                        || (errorOutputNumericId.HasValue && row.DirectedOutputId == errorOutputNumericId.Value);
-
-                    if (isErrorRow)
-                    {
-                        if (!hasErrorOutput)
-                        {
-                            throw new SsisEngineException(
-                                SsisEngineErrorCodes.DataFlowFailed,
-                                $"Script Transform '{componentName}' directed row to error output (ErrorCode={row.ErrorCode}, ErrorColumn={row.ErrorColumn}) but no error output is connected.");
-                        }
-                        badRows.Add(row);
-                        continue;
-                    }
-
-                    int targetIdx;
-                    if (row.DirectedOutputId == 0)
-                    {
-                        targetIdx = 0;
-                    }
-                    else if (!targetIndexById.TryGetValue(row.DirectedOutputId, out targetIdx))
-                    {
-                        throw new SsisEngineException(
-                            SsisEngineErrorCodes.DataFlowFailed,
-                            $"Script Transform '{componentName}' directed row to unknown output ID {row.DirectedOutputId}.");
-                    }
-
-                    routedBuckets[targetIdx] ??= new List<TRow>();
-                    routedBuckets[targetIdx]!.Add(row);
-                }
-
-                for (var tIdx = 0; tIdx < nonErrorTargets.Count; tIdx++)
-                {
-                    var bucket = routedBuckets[tIdx];
-                    if (bucket is not null && bucket.Count > 0)
-                    {
-                        emitOutputBatch(tIdx, PipelineBatch.FromScriptRows(nonErrorTargets[tIdx].Schema, bucket));
-                        totalOut += bucket.Count;
-                    }
-                }
-
-                if (badRows.Count > 0)
-                {
-                    var eb = PipelineBatch.FromScriptRows(errSchema, badRows);
-                    if (errSchema.TryGetOrdinalByName("ErrorCode", out var ecIdx))
-                    {
-                        for (var r = 0; r < badRows.Count; r++) eb.Columns[ecIdx].SetInt32(r, badRows[r].ErrorCode);
-                    }
-                    if (errSchema.TryGetOrdinalByName("ErrorColumn", out var colIdx))
-                    {
-                        for (var r = 0; r < badRows.Count; r++) eb.Columns[colIdx].SetInt32(r, badRows[r].ErrorColumn);
-                    }
-                    emitErrorBatch(eb);
-                }
-            }
-        }
-
-        if (!isSynchronous)
-        {
-            asyncBuffer.SetEndOfRowset();
-            if (asyncBuffer.Count > 0)
+            PipelineBatch? inBatch;
+            while ((inBatch = readNextBatch()) is not null)
             {
                 compCtx.CancellationToken.ThrowIfCancellationRequested();
-                emitOutputBatch(0, PipelineBatch.FromScriptRows(primarySchema, asyncBuffer.Rows));
-                totalOut += asyncBuffer.Count;
+                var inRows = inBatch.ProjectToScriptRows<TRow>(inScriptSchema);
+                instance.ProcessBatch(inRows, isSynchronous ? null : asyncBuffer, compCtx);
+
+                if (isSynchronous)
+                {
+                    RouteAndEmitRows(inRows);
+                }
+            }
+
+            if (!isSynchronous)
+            {
+                asyncBuffer.SetEndOfRowset();
+                if (asyncBuffer.Count > 0)
+                {
+                    compCtx.CancellationToken.ThrowIfCancellationRequested();
+                    RouteAndEmitRows(asyncBuffer.Rows);
+                }
+            }
+        }
+        catch
+        {
+            primaryFailed = true;
+            throw;
+        }
+        finally
+        {
+            try
+            {
+                instance.PostExecute(compCtx);
+            }
+            catch when (primaryFailed)
+            {
+                // Preserve the original ProcessBatch exception while still giving PostExecute a cleanup pass.
             }
         }
 
-        instance.PostExecute(compCtx);
         return totalOut;
     }
 }

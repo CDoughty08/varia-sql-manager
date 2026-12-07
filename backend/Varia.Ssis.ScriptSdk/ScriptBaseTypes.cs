@@ -97,7 +97,41 @@ public sealed class SsisVariableBag : ISsisVariableBag
     public T? Get<T>(string name)
     {
         var raw = this[name];
-        return raw is null ? default : (T)Convert.ChangeType(raw, typeof(T));
+        if (raw is null || raw == DBNull.Value)
+        {
+            return default;
+        }
+        if (raw is T direct)
+        {
+            return direct;
+        }
+
+        var targetType = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
+        if (targetType == typeof(Guid))
+        {
+            var g = raw is Guid gv ? gv : Guid.Parse(raw.ToString()!);
+            return (T)(object)g;
+        }
+        if (targetType.IsEnum)
+        {
+            var e = raw is string s
+                ? Enum.Parse(targetType, s, ignoreCase: true)
+                : Enum.ToObject(targetType, Convert.ChangeType(raw, Enum.GetUnderlyingType(targetType), System.Globalization.CultureInfo.InvariantCulture));
+            return (T)e;
+        }
+        if (targetType == typeof(DateTimeOffset))
+        {
+            var dto = raw is DateTimeOffset dv ? dv
+                : raw is DateTime dt ? new DateTimeOffset(dt)
+                : DateTimeOffset.Parse(raw.ToString()!, System.Globalization.CultureInfo.InvariantCulture);
+            return (T)(object)dto;
+        }
+        if (targetType == typeof(TimeSpan))
+        {
+            var ts = raw is TimeSpan tv ? tv : TimeSpan.Parse(raw.ToString()!, System.Globalization.CultureInfo.InvariantCulture);
+            return (T)(object)ts;
+        }
+        return (T)Convert.ChangeType(raw, targetType, System.Globalization.CultureInfo.InvariantCulture);
     }
 
     /// <inheritdoc />

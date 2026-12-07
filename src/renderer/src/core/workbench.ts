@@ -15,6 +15,7 @@ import { toPlatform, type Platform } from '../../../shared/commands/keybindings'
 import { platformLineEnding } from '../../../shared/files/encoding'
 import { blockPrimaryPaste } from './primary-selection'
 import { guardNumberWheel } from './number-wheel'
+import { guardModals } from './modal-guard'
 import { DocumentService, settingsDocumentOptions, welcomeQueryText } from '../services/documents'
 import { QueryService } from '../services/queries'
 import { ConnectionService } from '../services/connections'
@@ -399,6 +400,16 @@ function editorCaret(documents: DocumentService, monaco: typeof Monaco) {
   const left = box.left + caret.left, top = box.top + caret.top
   return { left, top, right: left, bottom: top + caret.height }
 }
+/** Guards modal dialogs inside a child OS window (popout or dialog window) and disposes cleanly on detach. */
+export function guardChildWindowModals(target: Window): Disposable {
+  const doc = target.document
+  const dialogRoot = doc.querySelector('.dialog-window-root')
+  const options = doc.body
+    ? { directRoots: [doc.body], ...dialogRoot ? { subtreeRoots: [dialogRoot] } : {} }
+    : undefined
+  return guardModals(doc, options)
+}
+
 export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: ThemeService, settings: SettingsService, shortcuts?: ShortcutsService): Workbench {
   const platform = toPlatform(api.platform)
   // Normally loaded before the workbench (start.tsx), so the first key already follows the user's shortcuts.
@@ -538,7 +549,15 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       if (!api.hotExit) return
       const pinnedOnly = !settings.getSnapshot().values['environment.documents.hotExit']
       if (!pinnedOnly || documents.getSnapshot().documents.some(tab => tab.pinned) || connectionTargets.getSnapshot().length)
-        return keptSession(documents, id => connections.get(id)?.server, { pinnedOnly, groups: editorGroups, connectionTargets, explorerExpansion: () => explorer.savedExpansion(), assertConnectionsReady: () => connections.assertCheckpointReady(final), cache })
+        return keptSession(documents, id => connections.get(id)?.server, {
+          pinnedOnly,
+          groups: editorGroups,
+          connectionTargets,
+          explorerExpansion: () => explorer.savedExpansion(),
+          assertConnectionsReady: () => connections.assertCheckpointReady(final),
+          cache,
+          ...(pinnedOnly ? {} : { activeWorkspace: workspace.active })
+        })
     }
   })
   const recentFiles = new RecentFilesService(api)
@@ -916,8 +935,15 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
   const lifetime = new AbortController()
   const reloadPins = (): ReloadPins | undefined => {
     if (!api.hotExit) return
+    const restoreQueries = settings.get('environment.documents.hotExit')
     return reloadSession(documents, id => connections.get(id)?.server, {
-      restoreQueries: settings.get('environment.documents.hotExit'), recoveryId: id => recovery.copyId(id), groups: editorGroups, connectionTargets, explorerExpansion: () => explorer.savedExpansion(), assertConnectionsReady: () => connections.assertCheckpointReady()
+      restoreQueries,
+      recoveryId: id => recovery.copyId(id),
+      groups: editorGroups,
+      connectionTargets,
+      explorerExpansion: () => explorer.savedExpansion(),
+      assertConnectionsReady: () => connections.assertCheckpointReady(),
+      ...(restoreQueries ? { activeWorkspace: workspace.active, hasSsisWorkspace: ssisStudio.getSnapshot().workspace.kind !== 'none' } : {})
     })
   }
   const workbench: Workbench = {
@@ -1050,7 +1076,7 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       void recovery.flush()
     },
     attachWindow: target => {
-      const attached = [windows.add(target), keybindings.attach(target), menus.attach(target), blockPrimaryPaste(target, platform), guardNumberWheel(target), trackWindowFocus(target, target.document.documentElement), registerMonacoWindow(target), watchExternalChanges(target, files, () => settings.get('environment.documents.detectExternalChanges')), reducedMotion.watch(target)]
+      const attached = [windows.add(target), keybindings.attach(target), menus.attach(target), blockPrimaryPaste(target, platform), guardNumberWheel(target), guardChildWindowModals(target), trackWindowFocus(target, target.document.documentElement), registerMonacoWindow(target), watchExternalChanges(target, files, () => settings.get('environment.documents.detectExternalChanges')), reducedMotion.watch(target)]
       return { dispose: () => attached.forEach(item => item.dispose()) }
     },
     dispose: () => {
@@ -1284,7 +1310,18 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
       } catch (error) { commands.reportError(error instanceof Error ? error.message : 'Job History could not open.') }
     }
   }
-  if (api.hotExit) void restoreSession({ api, documents, files, groups: editorGroups, connectionTargets, resumeRecovery: (tabId, id) => recovery.resume(tabId, id), restoredJobs: (tabId, jobs) => queries.restoreJobs(tabId, jobs), otherwise: welcome })
+  if (api.hotExit) void restoreSession({
+    api,
+    documents,
+    files,
+    groups: editorGroups,
+    connectionTargets,
+    resumeRecovery: (tabId, id) => recovery.resume(tabId, id),
+    restoredJobs: (tabId, jobs) => queries.restoreJobs(tabId, jobs),
+    restoreWorkspace: next => { if (next === 'ssis') workspace.switchTo('ssis') },
+    restoreSsisWorkspace: token => ssisStudio.restoreSessionWorkspace(token),
+    otherwise: welcome
+  })
     .then(opened => opened >= 0, () => false).then(restored => {
       connectionRestored()
       if (disposed) return

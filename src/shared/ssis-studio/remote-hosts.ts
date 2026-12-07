@@ -403,11 +403,7 @@ export const ssisLocalRemoteHostPolicyUpdateSchema = z.object({
   allowedRoots: z.array(z.string().min(1).max(ssisRemoteHostLimits.maxPathChars).refine(
     isValidAllowedRootPath,
     'AllowedRoots entries must be absolute local Windows drive paths without "..", device prefixes, or NTFS ADS.'
-  )).max(ssisRemoteHostLimits.maxAllowedRoots).optional(),
-  executablePath: z.string().min(1).max(ssisRemoteHostLimits.maxPathChars).refine(
-    isValidRemoteHostExecutablePath,
-    'Executable path must be an absolute local Windows path ending in Varia.SsisRemoteHost.exe.'
-  ).optional()
+  )).max(ssisRemoteHostLimits.maxAllowedRoots).optional()
 }).strict()
 
 export const ssisLocalRemoteHostArmPairSchema = z.object({

@@ -31,6 +31,8 @@ export interface JobHistoryState {
   readonly spark: readonly JobHistoryRun[]
   /** A sample has arrived. */
   readonly loaded: boolean
+  /** Waiting for the backend to return older failed runs when none of the locally held runs failed and more exist. */
+  readonly filtering?: boolean
   readonly selected?: HistoryRunKey
   /** The person picked the selected run, so it no longer follows the newest. */
   readonly pinned: boolean
@@ -123,11 +125,23 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
   }
   refresh(id: string): void { this.views.get(id)?.handle.refresh() }
 
-  /** All or Failed runs. */
+  /** All or Failed runs: immediately shows matching held runs and pre-selects the newest one so the backend returns both
+   *  the filtered run list and its steps in one round-trip without flashing stale Succeeded runs or a Skeleton. */
   setFailedOnly(id: string, failedOnly: boolean): void {
     const state = this.get(id)
     if (!state || state.failedOnly === failedOnly) return
-    this.patch(id, { failedOnly, pinned: false })
+    const nextRuns = failedOnly ? state.runs.filter(run => run.tone === 'error') : state.spark
+    const nextSelected = nextRuns[0]?.key
+    const keepSteps = sameRun(nextSelected, state.selected)
+    const filtering = failedOnly && nextRuns.length === 0 && state.more ? true : undefined
+    this.patch(id, {
+      failedOnly,
+      filtering,
+      pinned: false,
+      runs: nextRuns,
+      selected: nextSelected,
+      ...keepSteps ? {} : { steps: [], stepsFor: undefined, stepsCut: undefined, step: undefined, message: undefined, notice: undefined }
+    })
     this.settling.set(id, 0)
     this.sendArgs(id)
   }
@@ -154,12 +168,17 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       : !view.failedOnly && !view.pinned && (liveStep ?? 1) <= 1
     return { ...run ? { run } : {}, rows: run && known ? view.steps : [], known }
   }
-  /** Flow's Live run: the selection follows the newest run (the running one) again, under All, so its rows are the ones read. */
+  /** Flow's Live run: the selection follows the newest run (the running one) again, under All, selecting already-loaded runs[0]
+   *  via in-memory recompute rather than forcing a full SQL poll. */
   followNewest(id: string): void {
     const state = this.get(id)
     if (!state) return
     if (state.failedOnly) { this.setFailedOnly(id, false); return }
-    if (state.pinned) { this.patch(id, { pinned: false }); this.refresh(id) }
+    if (!state.pinned) return
+    const newest = state.runs[0]?.key
+    if (sameRun(newest, state.selected)) { this.patch(id, { pinned: false }); return }
+    this.patch(id, { pinned: false, selected: newest, steps: [], stepsFor: undefined, stepsCut: undefined, step: undefined, message: undefined, notice: undefined })
+    this.sendArgs(id)
   }
   /** Shows a row's whole message in the detail. */
   selectStep(id: string, instance: number): void {
@@ -268,7 +287,7 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
     // The rows are the selected run's only when they hold its key row: a sample taken before a change of run lists the run before.
     const ownRows = !changed && !!state.selected && steps.some(step => step.instance === state.selected!.instance)
     const next: Partial<JobHistoryState> = {
-      runs, more: runCells.total > runs.length, loaded: true, usual, pinned: keep,
+      runs, more: runCells.total > runs.length, loaded: true, filtering: undefined, usual, pinned: keep,
       ...sparkReady ? { spark: runs } : {},
       ...changed ? { selected, steps: [], stepsFor: undefined, stepsCut: undefined, step: undefined, message: undefined, notice: undefined } : ownRows ? { steps, stepsFor, stepsCut: stepCells.total > steps.length } : {}
     }

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net.Security;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
@@ -36,8 +37,11 @@ public sealed class MtlsHostServer : IAsyncDisposable
     private readonly RemoteAppSessionService remoteAppService;
     private readonly bool ownsRemoteAppService;
     private readonly DateTimeOffset startedAtUtc = DateTimeOffset.UtcNow;
+    private readonly object activeRpcStreamsGate = new();
+    private readonly Dictionary<string, Dictionary<string, CancellationTokenSource>> activeRpcStreams = new(StringComparer.OrdinalIgnoreCase);
 
     private WebApplication? app;
+    private Timer? revocationSweepTimer;
 
     public MtlsHostServer(
         ValidatedRemotePolicy policy,
@@ -103,6 +107,8 @@ public sealed class MtlsHostServer : IAsyncDisposable
             throw new InvalidOperationException("MtlsHostServer is already started.");
 
         app = BuildApplication(useWindowsService);
+        pairingService.ClientRevoked += CancelActiveStreamsForThumbprint;
+        revocationSweepTimer = new Timer(_ => SweepRevokedRpcStreams(), null, TimeSpan.FromMilliseconds(500), TimeSpan.FromMilliseconds(500));
         remoteAppService.StartPipeListenerIfSupported();
         await app.StartAsync(ct).ConfigureAwait(false);
 
@@ -125,9 +131,64 @@ public sealed class MtlsHostServer : IAsyncDisposable
     {
         if (app is null) return;
         audit.Record("host.stop", "ok", reason: "Stopping host server.");
+        pairingService.ClientRevoked -= CancelActiveStreamsForThumbprint;
+        revocationSweepTimer?.Dispose();
+        revocationSweepTimer = null;
+        CancelAllActiveRpcStreams();
         await app.StopAsync(ct).ConfigureAwait(false);
         await app.DisposeAsync().ConfigureAwait(false);
         app = null;
+    }
+
+    private void CancelActiveStreamsForThumbprint(string thumbprint)
+    {
+        if (string.IsNullOrWhiteSpace(thumbprint)) return;
+        var normalized = PairingService.NormalizeThumbprint(thumbprint);
+        CancellationTokenSource[] toCancel;
+        lock (activeRpcStreamsGate)
+        {
+            if (!activeRpcStreams.TryGetValue(normalized, out var streams) || streams.Count == 0)
+                return;
+            toCancel = [.. streams.Values];
+        }
+        for (var i = 0; i < toCancel.Length; i++)
+        {
+            try { toCancel[i].Cancel(); } catch { }
+        }
+    }
+
+    private void CancelAllActiveRpcStreams()
+    {
+        var toCancel = new List<CancellationTokenSource>();
+        lock (activeRpcStreamsGate)
+        {
+            foreach (var bucket in activeRpcStreams.Values)
+            {
+                foreach (var cts in bucket.Values)
+                    toCancel.Add(cts);
+            }
+        }
+        for (var i = 0; i < toCancel.Count; i++)
+        {
+            try { toCancel[i].Cancel(); } catch { }
+        }
+    }
+
+    private void SweepRevokedRpcStreams()
+    {
+        string[] activeThumbs;
+        lock (activeRpcStreamsGate)
+        {
+            if (activeRpcStreams.Count == 0) return;
+            activeThumbs = [.. activeRpcStreams.Keys];
+        }
+        for (var i = 0; i < activeThumbs.Length; i++)
+        {
+            if (!pairingService.IsThumbprintAuthorized(activeThumbs[i]))
+            {
+                CancelActiveStreamsForThumbprint(activeThumbs[i]);
+            }
+        }
     }
 
     private ValueTask<SslServerAuthenticationOptions> SelectTlsOptionsAsync(
@@ -349,18 +410,83 @@ public sealed class MtlsHostServer : IAsyncDisposable
             return;
         }
 
-        context.Response.StatusCode = StatusCodes.Status200OK;
-        context.Response.ContentType = "application/x-varia-protocol-v2";
-        await context.Response.StartAsync(context.RequestAborted).ConfigureAwait(false);
+        // H-45: Cap concurrent /v2/rpc child Varia.SsisHost.exe sessions BEFORE starting the stream.
+        using var sessionLease = sessionBridge.TryAcquireSessionLease();
+        if (sessionLease is null)
+        {
+            audit.Record(
+                "policy.denied",
+                "denied",
+                clientThumbprint: thumb,
+                clientSubject: cert.Subject,
+                remoteIp: remoteIp,
+                method: "POST /v2/rpc",
+                reason: $"Concurrent /v2/rpc session limit reached (maxConcurrentSessions={policy.MaxConcurrentSessions}).");
+            context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+            await context.Response.WriteAsJsonAsync(
+                new { error = "TOO_MANY_SESSIONS", message = $"Maximum concurrent RPC sessions reached ({policy.MaxConcurrentSessions})." },
+                JsonOptions).ConfigureAwait(false);
+            return;
+        }
 
-        await sessionBridge.BridgeAsync(
-            context.Request.Body,
-            context.Response.Body,
-            thumb,
-            cert.Subject,
-            remoteIp,
-            string.IsNullOrWhiteSpace(band) ? null : band,
-            context.RequestAborted).ConfigureAwait(false);
+        // H-45: Track this live /v2/rpc stream by client thumbprint under lock so bucket cleanup can never
+        // orphan a newly registered stream from revocation disconnect.
+        var streamKey = Guid.NewGuid().ToString("N");
+        using var streamCts = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+        lock (activeRpcStreamsGate)
+        {
+            if (!activeRpcStreams.TryGetValue(thumb, out var thumbBucket))
+            {
+                thumbBucket = new Dictionary<string, CancellationTokenSource>(StringComparer.Ordinal);
+                activeRpcStreams[thumb] = thumbBucket;
+            }
+            thumbBucket[streamKey] = streamCts;
+        }
+
+        try
+        {
+            // Re-check authorization after registering stream to close any race with concurrent revocation.
+            if (!pairingService.IsThumbprintAuthorized(thumb))
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                await context.Response.WriteAsJsonAsync(
+                    new { error = "CLIENT_CERT_REVOKED_OR_UNTRUSTED", message = "Client certificate has been revoked." },
+                    JsonOptions).ConfigureAwait(false);
+                return;
+            }
+
+            context.Response.StatusCode = StatusCodes.Status200OK;
+            context.Response.ContentType = "application/x-varia-protocol-v2";
+            await context.Response.StartAsync(streamCts.Token).ConfigureAwait(false);
+
+            await sessionBridge.BridgeAsync(
+                context.Request.Body,
+                context.Response.Body,
+                thumb,
+                cert.Subject,
+                remoteIp,
+                string.IsNullOrWhiteSpace(band) ? null : band,
+                streamCts.Token,
+                preAcquiredSessionLease: sessionLease,
+                isClientAuthorized: () => pairingService.IsThumbprintAuthorized(thumb)).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (streamCts.IsCancellationRequested && !context.RequestAborted.IsCancellationRequested)
+        {
+            // Revocation cancelled this live stream; abort the HTTP/2 stream cleanly.
+            try { context.Abort(); } catch { }
+        }
+        finally
+        {
+            lock (activeRpcStreamsGate)
+            {
+                if (activeRpcStreams.TryGetValue(thumb, out var thumbBucket))
+                {
+                    thumbBucket.Remove(streamKey);
+                    if (thumbBucket.Count == 0)
+                        activeRpcStreams.Remove(thumb);
+                }
+            }
+        }
     }
 
     private async Task HandleRemoteAppCreateSessionAsync(HttpContext context)

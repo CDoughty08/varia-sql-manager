@@ -477,9 +477,16 @@ public sealed class SsisExecutionRuntimeState : IAsyncDisposable
             {
                 if (scope.TryResolve(qualifiedName, out var target) && target is not null)
                 {
-                    target.Value = assignedValue.RawValue;
-                    memo[target.QualifiedName] = assignedValue.RawValue;
-                    if (target.Sensitive && assignedValue.RawValue is string s)
+                    if (target.ReadOnly)
+                    {
+                        throw new SsisEngineException(
+                            SsisEngineErrorCodes.ExpressionError,
+                            $"SSIS variable '{target.QualifiedName}' is read-only.");
+                    }
+                    var coerced = CoerceForVariable(assignedValue.RawValue, target.DataType);
+                    target.Value = coerced;
+                    memo[target.QualifiedName] = coerced;
+                    if (target.Sensitive && coerced is string s)
                     {
                         Telemetry.RegisterSecret(s);
                     }

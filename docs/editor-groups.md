@@ -5,8 +5,8 @@ Monaco editor, and groups split side by side or stack inside the editor area.
 
 ## In the editor
 
-- **Per-query bar.** Each SQL document mounts its own `QueryBar` directly below its editor group's tab strip (unless
-  the classic toolbar is enabled), scoped to that tab's connection, database/dataset, selection and execution state.
+- **Per-query bar.** Each SQL document mounts its own `QueryBar` directly below its editor group's tab strip,
+  scoped to that tab's connection, database/dataset, selection and execution state.
   Split editor groups show independent query bars side by side; clicking any control in an inactive group's bar
   activates that group first and preserves focus return to its editor, while switching to non-query documents (Activity
   Monitor, Table Designer, Properties, XML/JSON values) leaves the tab strip anchored at the top with no vertical jump.
@@ -19,7 +19,7 @@ Monaco editor, and groups split side by side or stack inside the editor area.
   morphs in place into an error-tinted **Cancel** button with a live elapsed timer (`1.4s`), keeping keyboard focus across
   the transition. One unified **Plan ▾** menu consolidates **Include Actual Plan**, **Include Live Plan**, and
   **Display Estimated Plan** with distinct icons and active trigger labels (`Plan`, `Actual Plan`, `Live Plan`, or
-  `Actual + Live`); the classic toolbar keeps its existing separate buttons (`QueryBar.tsx`).
+  `Actual + Live`) (`QueryBar.tsx`).
 - **Zoom.** Ctrl+wheel over the editor (Cmd+wheel also works on macOS) enlarges or shrinks the text in every editor tab
   for this session. The **View** menu's zoom commands resize the whole workbench.
 - **Documents without query output.** Activity Monitor, Properties, Table Designer, New Database, the SSIS pages and
@@ -57,7 +57,7 @@ Monaco editor, and groups split side by side or stack inside the editor area.
 - **Editors.** Each group creates its editor (`editor/create-editor.ts`) the first time it shows a text document; the
   editor moves into the panel shown and goes with the group. `DocumentService.showIn` swaps models and keeps each
   document's view state. Custom documents (Table Designer, properties, monitors, Object Search) render their own views.
-- **Active document** is the active group's shown document; Results, Messages, the classic toolbar, the status bar's Ln
+- **Active document** is the active group's shown document; Results, Messages, the status bar's Ln
   and Col and every editing command follow it, while each visible SQL document keeps its own scoped `QueryBar`.
 - **Focus** follows a new or moved document: focus requested before the group's editor shows it waits, unless focus goes
   elsewhere first (`dropPendingFocus`). A group editor moving into another panel takes the keyboard only when it had it,

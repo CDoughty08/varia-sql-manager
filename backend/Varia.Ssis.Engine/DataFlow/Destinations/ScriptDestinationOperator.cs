@@ -122,15 +122,34 @@ public sealed class ScriptDestinationOperator : IPipelineOperator
 
         long total = 0;
         instance.PreExecute(compCtx);
-        PipelineBatch? batch;
-        while ((batch = readNextBatch()) is not null)
+        var primaryFailed = false;
+        try
         {
-            compCtx.CancellationToken.ThrowIfCancellationRequested();
-            var rows = batch.ProjectToScriptRows<TRow>(inputScriptSchema);
-            instance.ProcessBatch(rows, compCtx);
-            total += rows.Count;
+            PipelineBatch? batch;
+            while ((batch = readNextBatch()) is not null)
+            {
+                compCtx.CancellationToken.ThrowIfCancellationRequested();
+                var rows = batch.ProjectToScriptRows<TRow>(inputScriptSchema);
+                instance.ProcessBatch(rows, compCtx);
+                total += rows.Count;
+            }
         }
-        instance.PostExecute(compCtx);
+        catch
+        {
+            primaryFailed = true;
+            throw;
+        }
+        finally
+        {
+            if (primaryFailed)
+            {
+                try { instance.PostExecute(compCtx); } catch { }
+            }
+            else
+            {
+                instance.PostExecute(compCtx);
+            }
+        }
         return total;
     }
 }

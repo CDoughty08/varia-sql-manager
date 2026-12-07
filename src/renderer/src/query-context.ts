@@ -24,7 +24,7 @@ export function planButtonState(actual: boolean, live: boolean): { readonly acti
   return { active: false, label: 'Plan', icon: 'execution-plan' }
 }
 
-/** What a query's server and database lists show and allow: the same in its query bar and in the classic toolbar. */
+/** What a query's server and database lists show and allow in its query bar. */
 export interface QueryContextInput {
   /** The document's connection, absent while disconnected. */
   readonly connectionId: string | undefined

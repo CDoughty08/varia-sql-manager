@@ -117,111 +117,119 @@ internal sealed class PageFilter
         var count = wires.Count;
         var view = PageView.Parse(page, count);
         var built = new Column?[count];
-        var scratch = new ulong[BuildWords];
-        var chars = new char[256];
-        var folded = new char[256];
-        long bytes = 64 + 8L * count;
-        // What no filter of the page can go below: its header and each built column's characters (gram filters can be left
-        // out). Past the cap, there is no filter, so no cell is read and no fold awaited for one.
-        var floor = bytes;
-        if (floor > maxBytes) return null;
-        var any = false;
-        for (var c = 0; c < count; c++)
+        var scratch = ArrayPool<ulong>.Shared.Rent(BuildWords);
+        try
         {
-            if (ResultTextWriter.Hidden(resultColumns[c])) continue;
-            if (view.Rows > 0 && view.NullCount(c, 0, view.Rows - 1) == view.Rows)
-            {
-                built[c] = Column.Empty;
-                any = true;
-                continue;
-            }
-            if (SpaceOf(resultColumns[c], wires[c], out var fold) is not { } space) continue;
-            // GUIDs and binary hold every hex trigram: their grams are four characters.
-            var n = space == Space.Hex || resultColumns[c].DataType == "uniqueidentifier" ? 4 : 3;
-            // Grams are held until the column ends, to size its filter, unless they would need all of it anyway.
-            var grams = 0;
-            var direct = !sized;
-            if (direct) Array.Clear(scratch);
-            ulong ascii0 = 0, ascii1 = 0;
-            bool other = false, truncated = false, vouched = true;
-            for (var row = 0; row < view.Rows && vouched; row++)
-            {
-                if (view.IsNull(c, row)) continue;
-                truncated |= view.IsTruncated(c, row);
-                var cell = view.Span(c, row);
-                ReadOnlySpan<char> text;
-                if (space == Space.Hex)
-                {
-                    // Hex may grow chars: take the span after it returns.
-                    var length = Hex(cell, ref chars);
-                    text = chars.AsSpan(0, length);
-                }
-                else
-                {
-                    if (chars.Length < cell.Length) chars = new char[Math.Max(cell.Length, 2 * chars.Length)];
-                    text = chars.AsSpan(0, Encoding.UTF8.GetChars(cell, chars));
-                }
-                if (space == Space.Fold)
-                {
-                    if (!fold!.TryFold(text, ref folded, out var length)) { vouched = false; break; }
-                    text = folded.AsSpan(0, length);
-                }
-                else if (space != Space.Ordinal)
-                {
-                    var span = chars.AsSpan(0, text.Length);
-                    IgnoreCase(text, span);
-                    text = span;
-                }
-                foreach (var ch in text)
-                {
-                    if (ch < 64) ascii0 |= 1UL << ch;
-                    else if (ch < 128) ascii1 |= 1UL << (ch - 64);
-                    else other = true;
-                }
-                for (var i = 0; i + n <= text.Length; i++)
-                {
-                    var gram = Gram(text.Slice(i, n));
-                    if (!direct)
-                    {
-                        if (grams < HeldGrams) { held[grams++] = gram; continue; }
-                        Array.Clear(scratch);
-                        for (var k = 0; k < grams; k++) Set(scratch, BuildWords * 64 - 1, held[k]);
-                        direct = true;
-                    }
-                    Set(scratch, BuildWords * 64 - 1, gram);
-                }
-            }
-            CellsRead += view.Rows;
-            if (!vouched) continue;
-            var words = BuildWords;
-            if (!direct)
-            {
-                // The smallest size two bits a gram leave at most MaxFill full: every larger size folds to it no fuller, so
-                // halving from BuildWords would reach it, and folding is building smaller.
-                words = MinWords;
-                while (words < BuildWords && words * 64 * MaxFill < 2.0 * grams) words *= 2;
-                Array.Clear(scratch, 0, words);
-                for (var k = 0; k < grams; k++) Set(scratch, (uint)words * 64 - 1, held[k]);
-            }
-            var bits = Shrink(scratch, words);
-            built[c] = new Column(space, fold, n, ascii0, ascii1, other, truncated, bits);
-            bytes += ColumnBytes + (bits is null ? 0 : GramBytes(bits));
-            floor += ColumnBytes;
+            var chars = new char[256];
+            var folded = new char[256];
+            long bytes = 64 + 8L * count;
+            // What no filter of the page can go below: its header and each built column's characters (gram filters can be left
+            // out). Past the cap, there is no filter, so no cell is read and no fold awaited for one.
+            var floor = bytes;
             if (floor > maxBytes) return null;
-            any = true;
-        }
-        if (!any) return null;
-        // Over the cap: leave out the largest gram filters until it fits (a column keeps its characters).
-        while (bytes > maxBytes)
-        {
-            var largest = -1;
+            var any = false;
             for (var c = 0; c < count; c++)
-                if (built[c]?.Bits is { } bits && (largest < 0 || bits.Length > built[largest]!.Bits!.Length)) largest = c;
-            if (largest < 0) return null;
-            bytes -= GramBytes(built[largest]!.Bits!);
-            built[largest] = built[largest]!.WithoutGrams();
+            {
+                if (ResultTextWriter.Hidden(resultColumns[c])) continue;
+                if (view.Rows > 0 && view.NullCount(c, 0, view.Rows - 1) == view.Rows)
+                {
+                    built[c] = Column.Empty;
+                    any = true;
+                    continue;
+                }
+                if (SpaceOf(resultColumns[c], wires[c], out var fold) is not { } space) continue;
+                // GUIDs and binary hold every hex trigram: their grams are four characters.
+                var n = space == Space.Hex || resultColumns[c].DataType == "uniqueidentifier" ? 4 : 3;
+                // Grams are held until the column ends, to size its filter, unless they would need all of it anyway.
+                var grams = 0;
+                var direct = !sized;
+                if (direct) Array.Clear(scratch, 0, BuildWords);
+                ulong ascii0 = 0, ascii1 = 0;
+                bool other = false, truncated = false, vouched = true;
+                for (var row = 0; row < view.Rows && vouched; row++)
+                {
+                    if (view.IsNull(c, row)) continue;
+                    truncated |= view.IsTruncated(c, row);
+                    var cell = view.Span(c, row);
+                    ReadOnlySpan<char> text;
+                    if (space == Space.Hex)
+                    {
+                        // Hex may grow chars: take the span after it returns.
+                        var length = Hex(cell, ref chars);
+                        text = chars.AsSpan(0, length);
+                    }
+                    else
+                    {
+                        if (chars.Length < cell.Length) chars = new char[Math.Max(cell.Length, 2 * chars.Length)];
+                        text = chars.AsSpan(0, Encoding.UTF8.GetChars(cell, chars));
+                    }
+                    if (space == Space.Fold)
+                    {
+                        if (!fold!.TryFold(text, ref folded, out var length)) { vouched = false; break; }
+                        text = folded.AsSpan(0, length);
+                    }
+                    else if (space != Space.Ordinal)
+                    {
+                        var span = chars.AsSpan(0, text.Length);
+                        IgnoreCase(text, span);
+                        text = span;
+                    }
+                    foreach (var ch in text)
+                    {
+                        if (ch < 64) ascii0 |= 1UL << ch;
+                        else if (ch < 128) ascii1 |= 1UL << (ch - 64);
+                        else other = true;
+                    }
+                    for (var i = 0; i + n <= text.Length; i++)
+                    {
+                        var gram = Gram(text.Slice(i, n));
+                        if (!direct)
+                        {
+                            if (grams < HeldGrams) { held[grams++] = gram; continue; }
+                            Array.Clear(scratch, 0, BuildWords);
+                            for (var k = 0; k < grams; k++) Set(scratch, BuildWords * 64 - 1, held[k]);
+                            direct = true;
+                        }
+                        Set(scratch, BuildWords * 64 - 1, gram);
+                    }
+                }
+                CellsRead += view.Rows;
+                if (!vouched) continue;
+                var words = BuildWords;
+                if (!direct)
+                {
+                    // The smallest size two bits a gram leave at most MaxFill full: every larger size folds to it no fuller, so
+                    // halving from BuildWords would reach it, and folding is building smaller.
+                    words = MinWords;
+                    while (words < BuildWords && words * 64 * MaxFill < 2.0 * grams) words *= 2;
+                    Array.Clear(scratch, 0, words);
+                    for (var k = 0; k < grams; k++) Set(scratch, (uint)words * 64 - 1, held[k]);
+                }
+                var bits = Shrink(scratch, words);
+                built[c] = new Column(space, fold, n, ascii0, ascii1, other, truncated, bits);
+                bytes += ColumnBytes + (bits is null ? 0 : GramBytes(bits));
+                floor += ColumnBytes;
+                if (floor > maxBytes) return null;
+                any = true;
+            }
+            if (!any) return null;
+            // Over the cap: leave out the largest gram filters until it fits (a column keeps its characters).
+            while (bytes > maxBytes)
+            {
+                var largest = -1;
+                for (var c = 0; c < count; c++)
+                    if (built[c]?.Bits is { } bits && (largest < 0 || bits.Length > built[largest]!.Bits!.Length)) largest = c;
+                if (largest < 0) return null;
+                bytes -= GramBytes(built[largest]!.Bits!);
+                built[largest] = built[largest]!.WithoutGrams();
+            }
+            return new PageFilter(built, bytes);
         }
-        return new PageFilter(built, bytes);
+        finally
+        {
+            Array.Clear(scratch, 0, BuildWords);
+            ArrayPool<ulong>.Shared.Return(scratch);
+        }
     }
 
     private const int ColumnBytes = 72;

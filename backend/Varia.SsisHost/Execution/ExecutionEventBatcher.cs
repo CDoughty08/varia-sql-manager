@@ -106,6 +106,7 @@ internal sealed class ExecutionEventBatcher : IDisposable
     private long nextSeq;
     private long droppedCount;
     private long flushedBatches;
+    private int asyncFlushScheduled;
     private bool disposed;
 
     public ExecutionEventBatcher(
@@ -142,7 +143,7 @@ internal sealed class ExecutionEventBatcher : IDisposable
 
     public void EnqueueLog(string level, string source, string message, long? code = null, long? rows = null)
     {
-        var shouldFlushNow = false;
+        var shouldScheduleFlush = false;
         lock (gate)
         {
             if (disposed) return;
@@ -160,9 +161,21 @@ internal sealed class ExecutionEventBatcher : IDisposable
                     return;
                 }
 
-                // High-priority error/warning evicts oldest queued entry instead of being lost.
-                logQueue.Dequeue();
-                droppedCount++;
+                // High-priority error/warning evicts oldest low-priority queued entry instead of being lost
+                // (or stays queued within bounded high-priority reserve so errors/warnings are never dropped).
+                if (!TryEvictOldestLowPriorityLocked())
+                {
+                    var maxHighPriorityCap = maxQueueItems + Math.Max(16, maxQueueItems / 2);
+                    if (logQueue.Count >= maxHighPriorityCap)
+                    {
+                        logQueue.Dequeue();
+                        droppedCount++;
+                    }
+                }
+                else
+                {
+                    droppedCount++;
+                }
             }
 
             var item = new ExecutionLogItem(
@@ -174,10 +187,37 @@ internal sealed class ExecutionEventBatcher : IDisposable
                 code: code,
                 rows: rows);
             logQueue.Enqueue(item);
-            if (logQueue.Count >= maxBatchLogs) shouldFlushNow = true;
+            if (timer is not null && logQueue.Count >= maxBatchLogs)
+                shouldScheduleFlush = true;
         }
 
-        if (shouldFlushNow) Flush(essential: false);
+        // M-12: Never synchronously acquire emitGate / serialize MsgPack on the SSIS pipeline worker thread.
+        if (shouldScheduleFlush && Interlocked.CompareExchange(ref asyncFlushScheduled, 1, 0) == 0)
+        {
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try { Flush(essential: false); }
+                catch { }
+                finally { Interlocked.Exchange(ref asyncFlushScheduled, 0); }
+            });
+        }
+    }
+
+    private bool TryEvictOldestLowPriorityLocked()
+    {
+        var count = logQueue.Count;
+        var evicted = false;
+        for (var i = 0; i < count; i++)
+        {
+            var existing = logQueue.Dequeue();
+            if (!evicted && existing.Level != "error" && existing.Level != "warning")
+            {
+                evicted = true;
+                continue;
+            }
+            logQueue.Enqueue(existing);
+        }
+        return evicted;
     }
 
     public void EnqueueNodeStatus(
@@ -345,9 +385,12 @@ internal sealed class ExecutionEventBatcher : IDisposable
 
         if (logs is not null && logs.Count > 0)
         {
+            var hasHighPriority = false;
             var list = new List<object?>(logs.Count);
             foreach (var log in logs)
             {
+                if (log.Level == "error" || log.Level == "warning")
+                    hasHighPriority = true;
                 var entry = new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
                     ["seq"] = log.Seq,
@@ -367,7 +410,8 @@ internal sealed class ExecutionEventBatcher : IDisposable
                 ["entries"] = list
             };
             if (currentDropped > 0) payload["droppedCount"] = currentDropped;
-            emit(payload, !essential);
+            // M-12: Never drop error/warning log batches under backpressure!
+            emit(payload, !essential && !hasHighPriority);
         }
 
         return true;

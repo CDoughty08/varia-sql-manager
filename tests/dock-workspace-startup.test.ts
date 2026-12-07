@@ -152,14 +152,16 @@ describe('DockWorkspace M28: zero startup 5-panel churn', () => {
     }
 
     // Closing explorer again and using Layout Manager's "Reset default layout" button also restores all 5 panels.
+    // Workspace Layouts modal is portaled into document.body (H24) so guardModals inerts .app behind it.
     act(() => { saved.handleRef.current?.close('explorer') })
     expect(saved.handleRef.current?.location('explorer')).toBe('closed')
     act(() => { saved.handleRef.current?.manage('load') })
-    const resetButton = Array.from(saved.host.querySelectorAll('button')).find(btn => btn.textContent === 'Reset default layout')
+    expect(document.body.querySelector('.layout-dialog')?.closest('.modal-backdrop')?.parentElement).toBe(document.body)
+    const resetButton = Array.from(document.body.querySelectorAll('button')).find(btn => btn.textContent === 'Reset default layout')
     expect(resetButton).toBeDefined()
     await act(async () => { resetButton!.click(); await Promise.resolve() })
     expect(saved.handleRef.current?.location('explorer')).toBe('grid')
-    expect(saved.host.querySelector('.layout-notice')?.textContent).toContain('Default layout restored.')
+    expect(document.body.querySelector('.layout-notice')?.textContent).toContain('Default layout restored.')
   })
 
   it('falls back to the default 5-panel layout with an error banner when the saved layout cannot be applied', async () => {

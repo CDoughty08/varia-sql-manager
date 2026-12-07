@@ -32,7 +32,7 @@ public sealed class FlatFileSourceOperator : IPipelineOperator
                 $"Flat File Source '{context.Component.Name}' input file was not found: '{Path.GetFileName(filePath)}'.");
         }
 
-        var startIdx = spec.HeaderRowsToSkip + (spec.ColumnNamesInFirstDataRow ? 1 : 0);
+        var skipColumnHeaderRecord = spec.ColumnNamesInFirstDataRow && spec.Format != FlatFileFormatKind.FixedWidth;
         var batchCapacity = context.ComputeBatchCapacity(outSchema);
         var batch = new PipelineBatch(outSchema, batchCapacity);
         PipelineBatch? errorBatch = errorOut is not null ? new PipelineBatch(errSchema, Math.Min(batchCapacity, 2_048)) : null;
@@ -43,10 +43,10 @@ public sealed class FlatFileSourceOperator : IPipelineOperator
         await using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 65_536, useAsync: true);
         using var reader = new StreamReader(fs, spec.Encoding, detectEncodingFromByteOrderMarks: true);
 
-        await foreach (var rawFields in StreamRecordsAsync(reader, spec, cancellationToken).ConfigureAwait(false))
+        await foreach (var rawFields in StreamRecordsAsync(reader, spec, skipHeaders: true, cancellationToken).ConfigureAwait(false))
         {
             rIdx++;
-            if (rIdx < startIdx) continue;
+            if (skipColumnHeaderRecord && rIdx == 0) continue;
             cancellationToken.ThrowIfCancellationRequested();
 
             var redirected = false;
@@ -188,7 +188,7 @@ public sealed class FlatFileSourceOperator : IPipelineOperator
         if (string.IsNullOrEmpty(content)) return [];
         using var sr = new StringReader(content);
         var list = new List<string[]>();
-        var asyncEnum = StreamRecordsAsync(sr, spec, CancellationToken.None);
+        var asyncEnum = StreamRecordsAsync(sr, spec, skipHeaders: false, CancellationToken.None);
         var enumerator = asyncEnum.GetAsyncEnumerator();
         try
         {
@@ -204,23 +204,56 @@ public sealed class FlatFileSourceOperator : IPipelineOperator
         return list;
     }
 
-    private static IAsyncEnumerable<string[]> StreamRecordsAsync(TextReader reader, FlatFileFormatSpec spec, CancellationToken ct) =>
+    private static IAsyncEnumerable<string[]> StreamRecordsAsync(TextReader reader, FlatFileFormatSpec spec, bool skipHeaders, CancellationToken ct) =>
         spec.Format switch
         {
-            FlatFileFormatKind.FixedWidth => StreamFixedWidthAsync(reader, spec, ct),
-            FlatFileFormatKind.RaggedRight => StreamRaggedRightAsync(reader, spec, ct),
-            _ => StreamDelimitedAsync(reader, spec, ct),
+            FlatFileFormatKind.FixedWidth => StreamFixedWidthAsync(reader, spec, skipHeaders, ct),
+            FlatFileFormatKind.RaggedRight => StreamRaggedRightAsync(reader, spec, skipHeaders, ct),
+            _ => StreamDelimitedAsync(reader, spec, skipHeaders, ct),
         };
+
+    private static async Task SkipRawHeaderLinesAsync(LookaheadCharScanner scanner, string headerDelim, int linesToSkip, CancellationToken ct)
+    {
+        if (linesToSkip <= 0) return;
+        var delim = string.IsNullOrEmpty(headerDelim) ? "\r\n" : headerDelim;
+        var need = Math.Max(2, delim.Length);
+        var skipped = 0;
+        while (skipped < linesToSkip)
+        {
+            ct.ThrowIfCancellationRequested();
+            var avail = await scanner.EnsureCharsAsync(need, ct).ConfigureAwait(false);
+            if (avail == 0) return;
+            if (scanner.MatchesRowDelimiter(delim, out var matchedLen))
+            {
+                scanner.Advance(matchedLen);
+                skipped++;
+            }
+            else
+            {
+                scanner.Advance(1);
+            }
+        }
+    }
 
     private static async IAsyncEnumerable<string[]> StreamFixedWidthAsync(
         TextReader reader,
         FlatFileFormatSpec spec,
+        bool skipHeaders,
         [EnumeratorCancellation] CancellationToken ct)
     {
         var totalWidth = spec.Columns.Sum(c => Math.Max(0, c.MaximumWidth));
         if (totalWidth <= 0) yield break;
 
         var scanner = new LookaheadCharScanner(reader);
+        if (skipHeaders)
+        {
+            var rawHeaderLines = spec.HeaderRowsToSkip + (spec.ColumnNamesInFirstDataRow ? 1 : 0);
+            if (rawHeaderLines > 0)
+            {
+                await SkipRawHeaderLinesAsync(scanner, spec.HeaderRowDelimiter, rawHeaderLines, ct).ConfigureAwait(false);
+            }
+        }
+
         while (await scanner.EnsureCharsAsync(1, ct).ConfigureAwait(false) > 0)
         {
             ct.ThrowIfCancellationRequested();
@@ -245,10 +278,15 @@ public sealed class FlatFileSourceOperator : IPipelineOperator
     private static async IAsyncEnumerable<string[]> StreamRaggedRightAsync(
         TextReader reader,
         FlatFileFormatSpec spec,
+        bool skipHeaders,
         [EnumeratorCancellation] CancellationToken ct)
     {
         var rowDelim = string.IsNullOrEmpty(spec.RowDelimiter) ? "\r\n" : spec.RowDelimiter;
         var scanner = new LookaheadCharScanner(reader);
+        if (skipHeaders && spec.HeaderRowsToSkip > 0)
+        {
+            await SkipRawHeaderLinesAsync(scanner, spec.HeaderRowDelimiter, spec.HeaderRowsToSkip, ct).ConfigureAwait(false);
+        }
         var sb = new StringBuilder();
 
         while (true)
@@ -301,6 +339,7 @@ public sealed class FlatFileSourceOperator : IPipelineOperator
     private static async IAsyncEnumerable<string[]> StreamDelimitedAsync(
         TextReader reader,
         FlatFileFormatSpec spec,
+        bool skipHeaders,
         [EnumeratorCancellation] CancellationToken ct)
     {
         var defaultColDelim = string.IsNullOrEmpty(spec.ColumnDelimiter) ? "," : spec.ColumnDelimiter;
@@ -318,6 +357,10 @@ public sealed class FlatFileSourceOperator : IPipelineOperator
         }
 
         var scanner = new LookaheadCharScanner(reader);
+        if (skipHeaders && spec.HeaderRowsToSkip > 0)
+        {
+            await SkipRawHeaderLinesAsync(scanner, spec.HeaderRowDelimiter, spec.HeaderRowsToSkip, ct).ConfigureAwait(false);
+        }
         var fields = new List<string>();
         var sb = new StringBuilder();
         var inQuotes = false;

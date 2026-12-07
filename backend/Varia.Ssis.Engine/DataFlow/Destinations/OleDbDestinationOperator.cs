@@ -517,9 +517,9 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
                         BatchSize = 0,
                         BulkCopyTimeout = bulkTimeout,
                     };
-                    foreach (var (srcCol, destCol, _) in config.ColumnMappings)
+                    for (var i = 0; i < config.ColumnMappings.Count; i++)
                     {
-                        bulkCopy.ColumnMappings.Add(srcCol, destCol);
+                        bulkCopy.ColumnMappings.Add(i, config.ColumnMappings[i].DestinationColumn);
                     }
 
                     await bulkCopy.WriteToServerAsync(streamingReader, cancellationToken).ConfigureAwait(false);
@@ -534,9 +534,9 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
                         BatchSize = config.BatchSize,
                         BulkCopyTimeout = bulkTimeout,
                     };
-                    foreach (var (srcCol, destCol, _) in config.ColumnMappings)
+                    for (var i = 0; i < config.ColumnMappings.Count; i++)
                     {
-                        bulkCopy.ColumnMappings.Add(srcCol, destCol);
+                        bulkCopy.ColumnMappings.Add(i, config.ColumnMappings[i].DestinationColumn);
                     }
 
                     await bulkCopy.WriteToServerAsync(streamingReader, cancellationToken).ConfigureAwait(false);
@@ -601,6 +601,150 @@ public sealed class OleDbDestinationOperator : IPipelineOperator
     {
         var quotedTable = SqlIdentifierQuoter.QuoteMultipartTable(destinationTableName, useDoubleQuotes: usePositionalQuestionMark);
         var colList = string.Join(", ", mappings.Select(m => SqlIdentifierQuoter.QuoteColumn(m.DestinationColumn, useDoubleQuotes: usePositionalQuestionMark)));
+
+        // M-10: When row-level error redirect/ignore is off, batch rows inside a single transaction and use
+        // multi-row VALUES chunks (staying under SQL Server's 2,100 parameter / 1,000 row-constructor limits)
+        // to avoid row-by-row round-trip & autocommit overhead.
+        var useRowLevelErrorHandling = (errorDisposition == PipelineErrorDisposition.RedirectRow && errorOut is not null)
+            || errorDisposition == PipelineErrorDisposition.IgnoreFailure;
+        if (!useRowLevelErrorHandling && mappings.Count > 0 && batch.RowCount > 0)
+        {
+            DbTransaction? tx = null;
+            try
+            {
+                if (conn.State == ConnectionState.Open)
+                {
+                    try { tx = await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false); }
+                    catch (NotSupportedException) { tx = null; }
+                    catch (InvalidOperationException) { tx = null; }
+                }
+
+                long batchInserted = 0;
+                if (!usePositionalQuestionMark)
+                {
+                    var maxRowsPerCmd = Math.Clamp(2_000 / mappings.Count, 1, 500);
+                    var offset = 0;
+                    while (offset < batch.RowCount)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        var chunkRows = Math.Min(maxRowsPerCmd, batch.RowCount - offset);
+                        await using var chunkCmd = conn.CreateCommand();
+                        if (tx is not null) chunkCmd.Transaction = tx;
+                        if (commandTimeout >= 0) chunkCmd.CommandTimeout = commandTimeout;
+
+                        var sb = new System.Text.StringBuilder(128 + chunkRows * mappings.Count * 8);
+                        sb.Append("INSERT INTO ").Append(quotedTable).Append(" (").Append(colList).Append(") VALUES ");
+                        var pIdx = 0;
+                        for (var r = 0; r < chunkRows; r++)
+                        {
+                            if (r > 0) sb.Append(", ");
+                            sb.Append('(');
+                            var row = offset + r;
+                            for (var c = 0; c < mappings.Count; c++)
+                            {
+                                if (c > 0) sb.Append(", ");
+                                var pName = $"@p{pIdx++}";
+                                sb.Append(pName);
+
+                                var p = chunkCmd.CreateParameter();
+                                p.ParameterName = pName;
+                                var ord = mappings[c].InputOrdinal;
+                                if (ord >= 0 && ord < batch.Schema.Count)
+                                {
+                                    ConfigureParameterType(p, batch.Schema[ord].DataType);
+                                }
+                                if (ord < 0 || ord >= batch.Columns.Length || batch.Columns[ord].IsNull(row))
+                                {
+                                    p.Value = DBNull.Value;
+                                }
+                                else
+                                {
+                                    BindParameterValue(p, batch.Columns[ord].GetValueAsObject(row));
+                                }
+                                chunkCmd.Parameters.Add(p);
+                            }
+                            sb.Append(')');
+                        }
+
+                        chunkCmd.CommandText = sb.ToString();
+                        await chunkCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                        batchInserted += chunkRows;
+                        offset += chunkRows;
+                    }
+                }
+                else
+                {
+                    var positionalPlaceholders = string.Join(", ", mappings.Select(_ => "?"));
+                    await using var odbcCmd = conn.CreateCommand();
+                    if (tx is not null) odbcCmd.Transaction = tx;
+                    odbcCmd.CommandText = $"INSERT INTO {quotedTable} ({colList}) VALUES ({positionalPlaceholders})";
+                    if (commandTimeout >= 0) odbcCmd.CommandTimeout = commandTimeout;
+
+                    var odbcParams = new DbParameter[mappings.Count];
+                    for (var i = 0; i < mappings.Count; i++)
+                    {
+                        var p = odbcCmd.CreateParameter();
+                        p.ParameterName = $"p{i}";
+                        var ord = mappings[i].InputOrdinal;
+                        if (ord >= 0 && ord < batch.Schema.Count)
+                        {
+                            ConfigureParameterType(p, batch.Schema[ord].DataType);
+                        }
+                        odbcCmd.Parameters.Add(p);
+                        odbcParams[i] = p;
+                    }
+
+                    for (var r = 0; r < batch.RowCount; r++)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        for (var i = 0; i < mappings.Count; i++)
+                        {
+                            var ord = mappings[i].InputOrdinal;
+                            if (ord < 0 || ord >= batch.Columns.Length || batch.Columns[ord].IsNull(r))
+                            {
+                                odbcParams[i].Value = DBNull.Value;
+                            }
+                            else
+                            {
+                                BindParameterValue(odbcParams[i], batch.Columns[ord].GetValueAsObject(r));
+                            }
+                        }
+                        await odbcCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                        batchInserted++;
+                    }
+                }
+
+                if (tx is not null)
+                {
+                    await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                return (batchInserted, errorBatch);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                if (tx is not null)
+                {
+                    try { await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+                }
+                ErrorDispositionEngine.Evaluate(
+                    errorDisposition,
+                    isTruncation: false,
+                    ErrorDispositionEngine.DestinationInsertErrorCode,
+                    errorColumnLineageId: 0,
+                    componentName,
+                    ex.Message,
+                    hasErrorOutput: errorOut is not null);
+                return (0, errorBatch);
+            }
+            finally
+            {
+                if (tx is not null)
+                {
+                    await tx.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+        }
+
         var paramPlaceholders = usePositionalQuestionMark
             ? string.Join(", ", mappings.Select(_ => "?"))
             : string.Join(", ", mappings.Select((_, idx) => $"@p{idx}"));

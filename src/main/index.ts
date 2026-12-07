@@ -8,11 +8,11 @@ import { BackendSupervisor } from './backend/supervisor'
 import { MainDiagnostics } from './diagnostics'
 import { BackendError, sentences } from './backend/errors'
 import { backendSpawnSpec, resultMemoryEnvironment } from './backend/spawn-spec'
-import { SsisHostExecutionClient, SsisHostExtensionsClient, SsisHostMetadataClient, SsisHostSupervisor, SsisHostValidateClient, WinFormsModalCoordinator, runWillQuitShutdown, ssisHostSpawnSpec } from './ssis-host'
+import { SsisHostExecutionClient, SsisHostExtensionsClient, SsisHostMetadataClient, SsisHostSupervisor, SsisHostValidateClient, WinFormsModalCoordinator, runWillQuitShutdown, shutdownRemoteSsisResources, ssisHostSpawnSpec } from './ssis-host'
 import { ssisRunnerSpawnSpec } from './ssis-runner'
 import { ScriptLangSupervisor, scriptLangSpawnSpec } from './ssis-lang-host'
 import { SsisRecentStore } from './ssis-recent'
-import { SsisWorkspaceRegistry } from './ssis-workspace-registry'
+import { SsisWorkspaceRegistry, type RegisteredSsisHandle } from './ssis-workspace-registry'
 import { SsisWorkspaceTrustStore } from './ssis-workspace-trust'
 import { SsisProjectVault } from './ssis-project-vault'
 import { GitDiffRunner, HybridExecutionCoordinator, LocalCrossPlatformExecutionProvider, LocalWindowsExecutionProvider, LocalWindowsRemoteHostManager, RemoteHostRegistry, RemoteWinFormsClient, ScriptBuildRunner, SsisConnectionsService, SsisDeployCoordinator, SsisDiagnosticsService, SsisDiffService, SsisExecutionRouter, SsisExecutionService, SsisExtensionsService, SsisPluginsService, SsisPortabilityService, SsisRemoteExtensionEditorService, SsisScriptEditorHost, SsisStudioSessionService, SsisWinFormsService, createRoutedSsisHostTransport, promptExternalProjectAuthorization, registerSsisScriptLangIpc, registerSsisStudioIpc, syncRemoteHostsToRouter } from './ssis-studio'
@@ -514,7 +514,13 @@ function resetRendererState({ relaunch = true, replacePage = false } = {}): void
   reloadRefresh = 'waiting'
   rendererGeneration++
   const checkpoint = sessionCheckpoint
-  sessionCheckpoint = replacePage && checkpoint && (checkpoint.kind === 'disk' || checkpoint.record.documents.length || checkpoint.record.workspace?.targets.length)
+  sessionCheckpoint = replacePage && checkpoint && (
+    checkpoint.kind === 'disk'
+    || checkpoint.record.documents.length
+    || checkpoint.record.workspace?.targets.length
+    || checkpoint.record.activeWorkspace === 'ssis'
+    || Boolean(checkpoint.record.ssisWorkspace)
+  )
     ? { ...checkpoint, generation: rendererGeneration } : undefined
   longRuns = noLongRuns
   // Close any open native context menu and abort any open message box before destroying popouts that may parent them.
@@ -531,19 +537,17 @@ function resetRendererState({ relaunch = true, replacePage = false } = {}): void
 
   void (relaunch ? backend?.restart('reload') : backend?.stop())
   void ssisWinForms?.reset()
-  void ssisRemoteWinFormsClient?.cleanupAll()
   void ssisExecution?.reset()
   void (relaunch ? ssisHost?.reset() : ssisHost?.stop())
   void (relaunch ? ssisRunner?.reset() : ssisRunner?.stop())
   void (relaunch ? scriptLang?.reset() : scriptLang?.stop())
-  for (const provider of ssisExecutionRouterRef?.listProviders() ?? []) {
-    if (provider instanceof HybridExecutionCoordinator) {
-      void provider.disposeRemote()
-    } else if (provider.kind === 'remoteWindows') {
-      void provider.stop?.()
-    }
-  }
-  void ssisRemoteHostRegistry?.tunnels.closeAll()
+  const remoteProviders = ssisExecutionRouterRef?.listProviders() ?? []
+  void shutdownRemoteSsisResources({
+    hybridProviders: remoteProviders.filter((provider): provider is HybridExecutionCoordinator => provider instanceof HybridExecutionCoordinator),
+    remoteWinForms: ssisRemoteWinFormsClient,
+    remoteProviders: remoteProviders.filter(provider => provider.kind === 'remoteWindows'),
+    tunnels: ssisRemoteHostRegistry?.tunnels
+  })
   ssisScriptEditorHost?.reset()
   ssisHostExtensions?.clearCache()
   void ssisScriptBuildRunner?.killAll(!relaunch)
@@ -551,6 +555,10 @@ function resetRendererState({ relaunch = true, replacePage = false } = {}): void
   ssisDiff?.reset()
   ssisDeployCoordinator?.clear()
   pendingSsisLaunchFiles.clear()
+  for (const handle of pendingSsisSessionRestores.values()) {
+    ssisStudioSession?.discardPreparedHandle(handle.id)
+  }
+  pendingSsisSessionRestores.clear()
   ssisStudioSession?.reset()
   // Reads still finishing for the old page can only register files in its own store.
   files = new SqlFileStore(fileStoreOptions)
@@ -628,6 +636,7 @@ function openError(error: unknown): string {
  * package the Open dialog returned).
  */
 const pendingSsisLaunchFiles = new Map<string, { readonly path: string; readonly kind: 'solution' | 'project' | 'package' }>()
+const pendingSsisSessionRestores = new Map<string, RegisteredSsisHandle>()
 const ssisLaunchTokenSchema = z.object({ token: z.string().min(1).max(128) }).strict()
 const ssisDiscardLaunchSchema = z.object({ tokens: z.array(z.string().min(1).max(128)).max(64) }).strict()
 
@@ -682,7 +691,15 @@ function sessionInput(request: SessionWrite): SessionInput {
   const documents = request.documents.map(({ fileId, ...document }) => ({
     ...document, ...fileId ? files.sessionFile(fileId) : undefined
   }))
-  return { documents, activeIndex: request.activeIndex, ...request.groups ? { groups: request.groups } : {}, ...request.workspace ? { workspace: connectionAuthentication.project(request.workspace) } : {} }
+  const ssisWorkspace = request.activeWorkspace !== undefined ? ssisStudioSession?.getActiveSessionEntry() : undefined
+  return {
+    documents,
+    activeIndex: request.activeIndex,
+    ...request.groups ? { groups: request.groups } : {},
+    ...request.workspace ? { workspace: connectionAuthentication.project(request.workspace) } : {},
+    ...request.activeWorkspace ? { activeWorkspace: request.activeWorkspace } : {},
+    ...ssisWorkspace ? { ssisWorkspace } : {}
+  }
 }
 
 function reloadCheckpoint(pins?: ReloadPins): Extract<SessionCheckpoint, { kind: 'reload' }> {
@@ -1313,19 +1330,18 @@ app.whenReady().then(async () => {
     onRecentChanged: items => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('varia:ssis-studio-recent-changed', items) },
     onConnectionSecretSet: (projectId, ownerId, value) => ssisConnections?.rememberSessionSecret(projectId, ownerId, value),
     onProjectSecretsCleared: projectId => projectId ? ssisConnections?.scrubProjectSecrets(projectId) : ssisConnections?.scrubAllSecrets(),
+    getConnectionSecretEntries: () => ssisConnections?.sessionSecretEntries() ?? [],
     onWorkspaceClosed: async () => {
+      const remoteProviders = ssisExecutionRouterRef?.listProviders() ?? []
       await Promise.allSettled([
         ssisExecution?.reset(),
         ssisRunner?.reset(),
-        ...(ssisExecutionRouterRef?.listProviders() ?? []).map(provider => (
-          provider instanceof HybridExecutionCoordinator
-            ? provider.disposeRemote()
-            : provider.kind === 'remoteWindows'
-              ? provider.stop?.()
-              : undefined
-        )),
+        shutdownRemoteSsisResources({
+          hybridProviders: remoteProviders.filter((provider): provider is HybridExecutionCoordinator => provider instanceof HybridExecutionCoordinator),
+          remoteWinForms: ssisRemoteWinFormsClient,
+          remoteProviders: remoteProviders.filter(provider => provider.kind === 'remoteWindows')
+        }),
         ssisWinForms?.reset(),
-        ssisRemoteWinFormsClient?.cleanupAll(),
         ssisScriptBuildRunner?.killAll(false)
       ])
       ssisExecution?.scrubDataViewers()
@@ -1529,6 +1545,31 @@ app.whenReady().then(async () => {
       return { ok: true, value: undefined }
     } catch (error) {
       return { ok: false, error: errorMessage(error, 'Could not discard SSIS launch handles.') }
+    }
+  })
+  ipcMain.handle('varia:ssis-studio-restore-session', async (event, arg) => {
+    if (!trusted(event)) return { ok: false, error: 'Untrusted IPC sender.' }
+    try {
+      const { token } = ssisLaunchTokenSchema.parse(arg)
+      const handle = pendingSsisSessionRestores.get(token)
+      pendingSsisSessionRestores.delete(token)
+      if (!handle || !ssisStudioSession) return { ok: true, value: null }
+      const snapshot = await ssisStudioSession.openPreparedRestoreHandle(handle)
+      return { ok: true, value: snapshot }
+    } catch (error) {
+      return { ok: false, error: errorMessage(error, 'Could not restore the previous SSIS Studio workspace.') }
+    }
+  })
+  ipcMain.handle('varia:ssis-studio-discard-session-restore', async (event, arg) => {
+    if (!trusted(event)) return { ok: false, error: 'Untrusted IPC sender.' }
+    try {
+      const { token } = ssisLaunchTokenSchema.parse(arg)
+      const handle = pendingSsisSessionRestores.get(token)
+      pendingSsisSessionRestores.delete(token)
+      if (handle) ssisStudioSession?.discardPreparedHandle(handle.id)
+      return { ok: true, value: undefined }
+    } catch (error) {
+      return { ok: false, error: errorMessage(error, 'Could not discard SSIS session restore handle.') }
     }
   })
   // Tools › Options › Environment › Network (docs/network.md): each backend use's proxy route, with Automatic resolved by
@@ -2230,7 +2271,41 @@ app.whenReady().then(async () => {
     })
     // The editor groups follow the tabs that reopened; a group whose files are all gone goes.
     const groups = record?.groups ? remapEditorGroups(record.groups, index => places.get(index)) : undefined
-    return { documents, activeIndex, ...groups ? { groups } : {}, ...record?.workspace ? { workspace: record.workspace } : {}, problems, restoreGeneration: generation }
+    let ssisRestoreToken: string | undefined
+    if (record?.ssisWorkspace && !pathsRefused && ssisStudioSession && generation === rendererGeneration && generation === pageGeneration) {
+      try {
+        const handle = await ssisStudioSession.prepareSessionRestoreHandle(record.ssisWorkspace.kind, record.ssisWorkspace.path)
+        if (generation === rendererGeneration && generation === pageGeneration) {
+          const token = randomUUID()
+          pendingSsisSessionRestores.set(token, handle)
+          if (pendingSsisSessionRestores.size > 16) {
+            const oldestKey = pendingSsisSessionRestores.keys().next().value
+            if (oldestKey !== undefined) {
+              const evicted = pendingSsisSessionRestores.get(oldestKey)
+              pendingSsisSessionRestores.delete(oldestKey)
+              if (evicted) ssisStudioSession.discardPreparedHandle(evicted.id)
+            }
+          }
+          ssisRestoreToken = token
+        } else {
+          ssisStudioSession.discardPreparedHandle(handle.id)
+        }
+      } catch {
+        if (problems.length < 32) {
+          problems.push('The SSIS workspace open when Varia SQL Manager last closed could not be reopened.')
+        }
+      }
+    }
+    return {
+      documents,
+      activeIndex,
+      ...groups ? { groups } : {},
+      ...record?.workspace ? { workspace: record.workspace } : {},
+      ...record?.activeWorkspace ? { activeWorkspace: record.activeWorkspace } : {},
+      ...ssisRestoreToken ? { ssisRestoreToken } : {},
+      problems,
+      restoreGeneration: generation
+    }
   })
   handle('varia:session-restored', value => {
     const generation = z.int().parse(value)
@@ -2454,18 +2529,16 @@ app.on('will-quit', event => {
     stopScriptBuilds: !scriptBuildsStopped && (ssisScriptBuildRunner || gitDiffRunner)
       ? () => Promise.allSettled([ssisScriptBuildRunner?.killAll(true), gitDiffRunner?.killAll()]).then(() => {})
       : undefined,
-    stopRemoteHosts: !remoteHostsStopped && (ssisRemoteHostRegistry || ssisExecutionRouterRef)
-      ? () => Promise.allSettled([
-        ...(ssisExecutionRouterRef?.listProviders().map(p => (
-          p instanceof HybridExecutionCoordinator
-            ? p.disposeRemote()
-            : p.kind === 'remoteWindows' ? p.stop?.() : undefined
-        )) ?? []),
-        ssisRemoteHostRegistry?.tunnels.closeAll()
-      ]).then(() => {})
-      : undefined,
-    stopRemoteWinForms: !remoteHostsStopped && ssisRemoteWinFormsClient
-      ? () => ssisRemoteWinFormsClient!.cleanupAll()
+    stopRemoteHosts: !remoteHostsStopped && (ssisRemoteHostRegistry || ssisExecutionRouterRef || ssisRemoteWinFormsClient)
+      ? () => {
+        const providers = ssisExecutionRouterRef?.listProviders() ?? []
+        return shutdownRemoteSsisResources({
+          hybridProviders: providers.filter((p): p is HybridExecutionCoordinator => p instanceof HybridExecutionCoordinator),
+          remoteWinForms: ssisRemoteWinFormsClient,
+          remoteProviders: providers.filter(p => p.kind === 'remoteWindows'),
+          tunnels: ssisRemoteHostRegistry?.tunnels
+        })
+      }
       : undefined,
     preventDefault: () => event.preventDefault(),
     releaseSingleInstanceLock: () => app.releaseSingleInstanceLock(),

@@ -80,6 +80,7 @@ public static class DataViewerTapRuntime
     }
 
     private static readonly ConcurrentDictionary<Type, TapRuntimeBinding> EmittedByBaseType = new();
+    private static readonly ConcurrentDictionary<Type, DtsPipelineComReflector.PipelineWrapInterfaces> PipelineWrapByEmittedType = new();
     private static readonly ConcurrentDictionary<Type, BufferAccessors> BufferAccessorsByType = new();
     private static readonly ConcurrentDictionary<string, Assembly> DynamicAssembliesByName = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConditionalWeakTable<object, ActiveTapState> ActiveStates = new();
@@ -220,6 +221,7 @@ public static class DataViewerTapRuntime
 
             var emittedType = typeBuilder.CreateType()!;
             DynamicAssembliesByName[simpleName] = emittedType.Assembly;
+            PipelineWrapByEmittedType[emittedType] = DtsPipelineComReflector.TryLoadPipelineWrap(targetBand ?? "16.0");
 
             // ManagedComponentHost resolves UserComponentTypeName via Type.GetType(name, true) + AppDomain.AssemblyResolve.
             var userComponentTypeName = $"{emittedType.FullName}, {emittedType.Assembly.FullName}";
@@ -326,15 +328,16 @@ public static class DataViewerTapRuntime
     {
         if (componentInstance is null) return;
 
+        PipelineWrapByEmittedType.TryGetValue(componentInstance.GetType(), out var wrap);
         var metaData = ReadProp(componentInstance, "ComponentMetaData");
         if (metaData is null) return;
 
-        var viewerId = FindCustomPropertyValue(metaData, "TapViewerId");
+        var viewerId = FindCustomPropertyValue(metaData, "TapViewerId", wrap);
         if (string.IsNullOrWhiteSpace(viewerId) || !DataViewerSessionRegistry.TryGetViewer(viewerId!, out var session) || session is null)
             return;
 
         var bufferManager = ReadProp(componentInstance, "BufferManager");
-        var inputCollection = ReadProp(metaData, "InputCollection");
+        var inputCollection = ReadComProp(metaData, "InputCollection", wrap?.ComponentMetaData);
         var firstInput = GetFirstElement(inputCollection);
         if (firstInput is null)
         {
@@ -344,8 +347,8 @@ public static class DataViewerTapRuntime
             return;
         }
 
-        var inputBufferId = ConvertToInt32(ReadProp(firstInput, "Buffer"));
-        var candidateCols = ExtractUpstreamColumns(firstInput);
+        var inputBufferId = ConvertToInt32(ReadComProp(firstInput, "Buffer", wrap?.Input));
+        var candidateCols = ExtractUpstreamColumns(firstInput, wrap);
 
         var activeCols = new List<DataViewerColumnMeta>(Math.Min(candidateCols.Count, DataViewerSession.MaxColumns));
         var optimizedOut = 0;
@@ -354,7 +357,7 @@ public static class DataViewerTapRuntime
         for (var i = 0; i < candidateCols.Count; i++)
         {
             var col = candidateCols[i];
-            var bufferColIndex = FindBufferColumnIndex(bufferManager, inputBufferId, col.LineageIdInt);
+            var bufferColIndex = FindBufferColumnIndex(bufferManager, inputBufferId, col.LineageIdInt, wrap?.BufferManager);
             if (bufferColIndex < 0)
             {
                 optimizedOut++;
@@ -390,6 +393,10 @@ public static class DataViewerTapRuntime
         var session = state.Session;
         if (session.IsDetached) return;
 
+        // M-12: Check backpressure/pause gate BEFORE materializing any rows from PipelineBuffer
+        // so paused, detached, or cancelled taps do zero wasted cell allocation/formatting.
+        if (!session.WaitBeforeBuffer()) return;
+
         // P1-38: Reuse compiled open delegates cached per bufferType (zero per-cell MethodInfo.Invoke / object[] boxing).
         var accessors = BufferAccessorsByType.GetOrAdd(buffer.GetType(), BuildBufferAccessors);
         var endOfRowset = accessors.EndOfRowset is not null && accessors.EndOfRowset(buffer);
@@ -413,7 +420,7 @@ public static class DataViewerTapRuntime
                     counted++;
                 }
             }
-            session.OnCappedBuffer(counted, endOfRowset);
+            session.OnCappedBuffer(counted, endOfRowset, alreadyWaited: true);
             return;
         }
 
@@ -459,7 +466,7 @@ public static class DataViewerTapRuntime
             }
         }
 
-        session.OnBufferRows(rows, endOfRowset);
+        session.OnBufferRows(rows, endOfRowset, alreadyWaited: true);
     }
 
     private static BufferAccessors BuildBufferAccessors(Type bufferType)
@@ -556,20 +563,26 @@ public static class DataViewerTapRuntime
         public int? Scale { get; }
     }
 
-    private static List<CandidateColumn> ExtractUpstreamColumns(object input)
+    private static List<CandidateColumn> ExtractUpstreamColumns(
+        object input,
+        DtsPipelineComReflector.PipelineWrapInterfaces? wrap = null)
     {
         var result = new List<CandidateColumn>();
 
         // 1. Prefer IDTSInput100.GetVirtualInput().VirtualInputColumnCollection (lists all upstream buffer columns
-        //    even when <inputColumns /> is empty on our synchronous tap!).
+        //    even when <inputColumns /> is empty on our synchronous tap!). Use DtsPipelineComReflector for COM RCWs!
         try
         {
-            var getVirtual = input.GetType().GetMethod("GetVirtualInput", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
-            var virtualInput = getVirtual?.Invoke(input, null);
+            var virtualInput = DtsPipelineComReflector.InvokeMethod(
+                input,
+                "GetVirtualInput",
+                Type.EmptyTypes,
+                null,
+                wrap?.Input);
             if (virtualInput is not null)
             {
-                var vCols = ReadProp(virtualInput, "VirtualInputColumnCollection");
-                ReadColumnCollection(vCols, result);
+                var vCols = ReadComProp(virtualInput, "VirtualInputColumnCollection", wrap?.VirtualInput);
+                ReadColumnCollection(vCols, result, wrap?.VirtualInputColumn);
             }
         }
         catch
@@ -580,27 +593,27 @@ public static class DataViewerTapRuntime
         // 2. Fallback to InputColumnCollection (also used by offline unit test mocks).
         if (result.Count == 0)
         {
-            var inCols = ReadProp(input, "InputColumnCollection");
-            ReadColumnCollection(inCols, result);
+            var inCols = ReadComProp(input, "InputColumnCollection", wrap?.Input);
+            ReadColumnCollection(inCols, result, wrap?.InputColumn);
         }
 
         return result;
     }
 
-    private static void ReadColumnCollection(object? collection, List<CandidateColumn> target)
+    private static void ReadColumnCollection(object? collection, List<CandidateColumn> target, Type? colInterfaceHint)
     {
         if (collection is not IEnumerable enumerable) return;
         foreach (var col in enumerable)
         {
             if (col is null) continue;
-            var name = ReadProp(col, "Name")?.ToString() ?? string.Empty;
-            var lineageObj = ReadProp(col, "LineageID") ?? ReadProp(col, "LineageId");
+            var name = ReadComProp(col, "Name", colInterfaceHint)?.ToString() ?? string.Empty;
+            var lineageObj = ReadComProp(col, "LineageID", colInterfaceHint) ?? ReadComProp(col, "LineageId", colInterfaceHint);
             var lineageInt = ConvertToInt32(lineageObj);
             var lineageText = lineageObj?.ToString() ?? lineageInt.ToString(CultureInfo.InvariantCulture);
-            var dataType = ReadProp(col, "DataType")?.ToString() ?? "DT_WSTR";
-            var length = TryConvertNullableInt(ReadProp(col, "Length"));
-            var precision = TryConvertNullableInt(ReadProp(col, "Precision"));
-            var scale = TryConvertNullableInt(ReadProp(col, "Scale"));
+            var dataType = ReadComProp(col, "DataType", colInterfaceHint)?.ToString() ?? "DT_WSTR";
+            var length = TryConvertNullableInt(ReadComProp(col, "Length", colInterfaceHint));
+            var precision = TryConvertNullableInt(ReadComProp(col, "Precision", colInterfaceHint));
+            var scale = TryConvertNullableInt(ReadComProp(col, "Scale", colInterfaceHint));
             target.Add(new CandidateColumn(name, lineageInt, lineageText, dataType, length, precision, scale));
         }
     }
@@ -609,37 +622,17 @@ public static class DataViewerTapRuntime
     /// Resolves live buffer column index strictly via <c>BufferManager.FindColumnByLineageID(input.Buffer, lineageId)</c>.
     /// Returns -1 when the SSIS engine optimized out an unused column.
     /// </summary>
-    internal static int FindBufferColumnIndex(object? bufferManager, int inputBufferId, int lineageId)
+    internal static int FindBufferColumnIndex(object? bufferManager, int inputBufferId, int lineageId, Type? bufferManagerInterfaceHint = null)
     {
         if (bufferManager is null) return -1;
-        var bmType = bufferManager.GetType();
-        var method = bmType.GetMethod(
-            "FindColumnByLineageID",
-            BindingFlags.Public | BindingFlags.Instance,
-            binder: null,
-            types: new[] { typeof(int), typeof(int) },
-            modifiers: null);
-        if (method is not null)
-        {
-            try
-            {
-                var res = method.Invoke(bufferManager, new object[] { inputBufferId, lineageId });
-                return ConvertToInt32(res, fallback: -1);
-            }
-            catch
-            {
-                return -1;
-            }
-        }
-
         try
         {
-            var res = bmType.InvokeMember(
-                "FindColumnByLineageID",
-                BindingFlags.InvokeMethod | BindingFlags.Public | BindingFlags.Instance,
-                null,
+            var res = DtsPipelineComReflector.InvokeMethod(
                 bufferManager,
-                new object[] { inputBufferId, lineageId });
+                "FindColumnByLineageID",
+                new[] { typeof(int), typeof(int) },
+                new object[] { inputBufferId, lineageId },
+                bufferManagerInterfaceHint);
             return ConvertToInt32(res, fallback: -1);
         }
         catch
@@ -683,19 +676,25 @@ public static class DataViewerTapRuntime
         return DataViewerSession.FormatCellValue(rawVal);
     }
 
-    private static string? FindCustomPropertyValue(object metaData, string propName)
+    private static string? FindCustomPropertyValue(
+        object metaData,
+        string propName,
+        DtsPipelineComReflector.PipelineWrapInterfaces? wrap = null)
     {
-        var collection = ReadProp(metaData, "CustomPropertyCollection");
+        var collection = ReadComProp(metaData, "CustomPropertyCollection", wrap?.ComponentMetaData);
         if (collection is not IEnumerable enumerable) return null;
         foreach (var prop in enumerable)
         {
             if (prop is null) continue;
-            var name = ReadProp(prop, "Name")?.ToString();
+            var name = ReadComProp(prop, "Name", wrap?.CustomProperty)?.ToString();
             if (string.Equals(name, propName, StringComparison.OrdinalIgnoreCase))
-                return ReadProp(prop, "Value")?.ToString();
+                return ReadComProp(prop, "Value", wrap?.CustomProperty)?.ToString();
         }
         return null;
     }
+
+    private static object? ReadComProp(object target, string propertyName, Type? comInterfaceHint) =>
+        DtsPipelineComReflector.ReadProperty(target, propertyName, comInterfaceHint);
 
     private static object? GetFirstElement(object? collection)
     {
