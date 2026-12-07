@@ -353,6 +353,8 @@ internal sealed class RemoteWinFormsTileEncoder
     private int[]? scratchPixels;
     private int previousWidth;
     private int previousHeight;
+    private readonly Dictionary<long, Bitmap> cachedTileBitmaps = new();
+    private MemoryStream? cachedEncodeStream;
 
     private static void ZeroPixels(int[] buffer)
     {
@@ -371,6 +373,16 @@ internal sealed class RemoteWinFormsTileEncoder
         {
             ZeroPixels(scratchPixels);
             scratchPixels = null;
+        }
+        foreach (var bmp in cachedTileBitmaps.Values)
+            bmp.Dispose();
+        cachedTileBitmaps.Clear();
+        if (cachedEncodeStream is not null)
+        {
+            if (cachedEncodeStream.TryGetBuffer(out var seg) && seg.Array is not null)
+                SecureBuffer.Zero(seg.Array);
+            cachedEncodeStream.Dispose();
+            cachedEncodeStream = null;
         }
         previousWidth = 0;
         previousHeight = 0;
@@ -457,7 +469,7 @@ internal sealed class RemoteWinFormsTileEncoder
         var encodedTiles = new List<EncodedTile>(dirtyRects.Count);
         for (var i = 0; i < dirtyRects.Count; i++)
         {
-            EncodeRegionRecursive(bitmap, dirtyRects[i], maxSingleTilePayloadBytes, encodedTiles);
+            EncodeRegionRecursive(currentPixels, width, dirtyRects[i], maxSingleTilePayloadBytes, encodedTiles);
         }
 
         var droppedRects = new List<Rectangle>();
@@ -551,29 +563,18 @@ internal sealed class RemoteWinFormsTileEncoder
         return false;
     }
 
-    private static void EncodeRegionRecursive(Bitmap source, Rectangle region, int maxWireTileBytes, List<EncodedTile> output)
+    private void EncodeRegionRecursive(int[] sourcePixels, int sourceWidth, Rectangle region, int maxWireTileBytes, List<EncodedTile> output)
     {
         // Account for base64 expansion (~4/3) + tile metadata overhead (~128 bytes).
         var maxRawBytes = Math.Max(1024, ((maxWireTileBytes - 256) * 3) / 4);
 
-        using var tileBmp = new Bitmap(region.Width, region.Height, PixelFormat.Format32bppArgb);
-        using (var g = Graphics.FromImage(tileBmp))
-        {
-            g.DrawImage(source, new Rectangle(0, 0, region.Width, region.Height), region, GraphicsUnit.Pixel);
-        }
+        var tileBmp = AcquireTileBitmap(region.Width, region.Height);
+        CopyRegionPixelsIntoTile(sourcePixels, sourceWidth, region, tileBmp);
 
-        var pngBytes = EncodePng(tileBmp);
-        try
+        if (TryEncodePngBase64(tileBmp, maxRawBytes, out var pngBase64))
         {
-            if (pngBytes.Length <= maxRawBytes)
-            {
-                output.Add(new EncodedTile(region.X, region.Y, region.Width, region.Height, "png", Convert.ToBase64String(pngBytes)));
-                return;
-            }
-        }
-        finally
-        {
-            SecureBuffer.Zero(pngBytes);
+            output.Add(new EncodedTile(region.X, region.Y, region.Width, region.Height, "png", pngBase64!));
+            return;
         }
 
         // Dense photographic sub-region: try GDI+ JPEG quality fallback (82 -> 65 -> 45).
@@ -582,18 +583,10 @@ internal sealed class RemoteWinFormsTileEncoder
             var qualities = new long[] { 82L, 65L, 45L };
             for (var i = 0; i < qualities.Length; i++)
             {
-                var jpgBytes = EncodeJpeg(tileBmp, qualities[i]);
-                try
+                if (TryEncodeJpegBase64(tileBmp, qualities[i], maxRawBytes, out var jpgBase64))
                 {
-                    if (jpgBytes.Length <= maxRawBytes)
-                    {
-                        output.Add(new EncodedTile(region.X, region.Y, region.Width, region.Height, "jpeg", Convert.ToBase64String(jpgBytes)));
-                        return;
-                    }
-                }
-                finally
-                {
-                    SecureBuffer.Zero(jpgBytes);
+                    output.Add(new EncodedTile(region.X, region.Y, region.Width, region.Height, "jpeg", jpgBase64!));
+                    return;
                 }
             }
         }
@@ -606,27 +599,177 @@ internal sealed class RemoteWinFormsTileEncoder
             var remW = region.Width - halfW;
             var remH = region.Height - halfH;
 
-            EncodeRegionRecursive(source, new Rectangle(region.X, region.Y, halfW, halfH), maxWireTileBytes, output);
+            EncodeRegionRecursive(sourcePixels, sourceWidth, new Rectangle(region.X, region.Y, halfW, halfH), maxWireTileBytes, output);
             if (remW > 0)
-                EncodeRegionRecursive(source, new Rectangle(region.X + halfW, region.Y, remW, halfH), maxWireTileBytes, output);
+                EncodeRegionRecursive(sourcePixels, sourceWidth, new Rectangle(region.X + halfW, region.Y, remW, halfH), maxWireTileBytes, output);
             if (remH > 0)
-                EncodeRegionRecursive(source, new Rectangle(region.X, region.Y + halfH, halfW, remH), maxWireTileBytes, output);
+                EncodeRegionRecursive(sourcePixels, sourceWidth, new Rectangle(region.X, region.Y + halfH, halfW, remH), maxWireTileBytes, output);
             if (remW > 0 && remH > 0)
-                EncodeRegionRecursive(source, new Rectangle(region.X + halfW, region.Y + halfH, remW, remH), maxWireTileBytes, output);
+                EncodeRegionRecursive(sourcePixels, sourceWidth, new Rectangle(region.X + halfW, region.Y + halfH, remW, remH), maxWireTileBytes, output);
             return;
         }
 
         // Final tiny fallback (<= 32x32): JPEG quality 35 or PNG is guaranteed tiny (< 4 KiB).
-        var fallbackBytes = JpegCodec is not null ? EncodeJpeg(tileBmp, 35L) : EncodePng(tileBmp);
+        var fmt = JpegCodec is not null ? "jpeg" : "png";
+        string? fallbackBase64;
+        if (JpegCodec is not null)
+            TryEncodeJpegBase64(tileBmp, 35L, int.MaxValue, out fallbackBase64);
+        else
+            TryEncodePngBase64(tileBmp, int.MaxValue, out fallbackBase64);
+        output.Add(new EncodedTile(region.X, region.Y, region.Width, region.Height, fmt, fallbackBase64 ?? string.Empty));
+    }
+
+    private Bitmap AcquireTileBitmap(int width, int height)
+    {
+        var key = ((long)width << 32) | (uint)height;
+        if (cachedTileBitmaps.TryGetValue(key, out var existing))
+            return existing;
+
+        // Bound cache to at most 8 distinct tile sizes (typical frame has <= 4: full, right edge, bottom edge, corner).
+        if (cachedTileBitmaps.Count >= 8)
+        {
+            foreach (var bmp in cachedTileBitmaps.Values)
+                bmp.Dispose();
+            cachedTileBitmaps.Clear();
+        }
+
+        var created = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+        cachedTileBitmaps[key] = created;
+        return created;
+    }
+
+    private static void CopyRegionPixelsIntoTile(int[] sourcePixels, int sourceWidth, Rectangle region, Bitmap tileBmp)
+    {
+        var dstRect = new Rectangle(0, 0, region.Width, region.Height);
+        var data = tileBmp.LockBits(dstRect, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
         try
         {
-            var fmt = JpegCodec is not null ? "jpeg" : "png";
-            output.Add(new EncodedTile(region.X, region.Y, region.Width, region.Height, fmt, Convert.ToBase64String(fallbackBytes)));
+            var expectedStride = region.Width * 4;
+            if (region.X == 0 && region.Width == sourceWidth && data.Stride == expectedStride)
+            {
+                Marshal.Copy(sourcePixels, region.Y * sourceWidth, data.Scan0, region.Width * region.Height);
+            }
+            else
+            {
+                for (var row = 0; row < region.Height; row++)
+                {
+                    Marshal.Copy(
+                        sourcePixels,
+                        (region.Y + row) * sourceWidth + region.X,
+                        IntPtr.Add(data.Scan0, row * data.Stride),
+                        region.Width);
+                }
+            }
         }
         finally
         {
-            SecureBuffer.Zero(fallbackBytes);
+            tileBmp.UnlockBits(data);
         }
+    }
+
+    private MemoryStream AcquireEncodeStream()
+    {
+        cachedEncodeStream ??= new MemoryStream(16 * 1024);
+        cachedEncodeStream.SetLength(0);
+        return cachedEncodeStream;
+    }
+
+    internal static int ComputeExactTileMsgPackBytes(EncodedTile tile)
+    {
+        // Map header (6 keys, fixmap 0x86 = 1 byte) + constant ASCII keys:
+        // "x"(2) + "y"(2) + "width"(6) + "height"(7) + "format"(7) + "dataBase64"(11) = 35 bytes.
+        return 1
+            + 35
+            + MsgPackIntBytes(tile.X)
+            + MsgPackIntBytes(tile.Y)
+            + MsgPackIntBytes(tile.Width)
+            + MsgPackIntBytes(tile.Height)
+            + MsgPackStringBytes(tile.Format)
+            + MsgPackAsciiStringBytes(tile.DataBase64.Length);
+    }
+
+    internal static int ComputeExactFrameEnvelopeBytes(
+        string sessionId,
+        long seq,
+        int width,
+        int height,
+        int dpi,
+        int virtualOriginX,
+        int virtualOriginY,
+        int tileCount,
+        int totalTileBytes)
+    {
+        // Map header (11 keys, fixmap 0x8b = 1 byte) + keys & fixed values:
+        // "type"(5) + "winforms.frame"(15) = 20
+        // "sessionId"(10) + str(sessionId)
+        // "seq"(4) + int(seq)
+        // "fullFrame"(10) + bool(1) = 11
+        // "width"(6) + int(width)
+        // "height"(7) + int(height)
+        // "dpi"(4) + int(dpi)
+        // "dpiScale"(9) + num(scale)
+        // "virtualOriginX"(15) + int(virtualOriginX)
+        // "virtualOriginY"(15) + int(virtualOriginY)
+        // "tiles"(6) + arrayHeader(tileCount) + totalTileBytes
+        var scale = RemoteWinFormsCoordinateMapper.ScaleForDpi(dpi);
+        return 1
+            + 20
+            + 10 + MsgPackStringBytes(sessionId)
+            + 4 + MsgPackIntBytes(seq)
+            + 11
+            + 6 + MsgPackIntBytes(width)
+            + 7 + MsgPackIntBytes(height)
+            + 4 + MsgPackIntBytes(dpi)
+            + 9 + MsgPackNumberBytes(scale)
+            + 15 + MsgPackIntBytes(virtualOriginX)
+            + 15 + MsgPackIntBytes(virtualOriginY)
+            + 6 + MsgPackArrayHeaderBytes(tileCount)
+            + totalTileBytes;
+    }
+
+    private static int MsgPackIntBytes(long value)
+    {
+        if (value >= 0)
+        {
+            if (value < 0x80) return 1;
+            if (value <= byte.MaxValue) return 2;
+            if (value <= ushort.MaxValue) return 3;
+            if (value <= uint.MaxValue) return 5;
+            return 9;
+        }
+        if (value >= -32) return 1;
+        if (value >= sbyte.MinValue) return 2;
+        if (value >= short.MinValue) return 3;
+        if (value >= int.MinValue) return 5;
+        return 9;
+    }
+
+    private static int MsgPackNumberBytes(double value)
+    {
+        if (Math.Floor(value) == value && Math.Abs(value) <= MsgPackReader.MaxSafeInteger)
+            return MsgPackIntBytes((long)value);
+        return 9;
+    }
+
+    private static int MsgPackStringBytes(string value)
+    {
+        var byteLen = Encoding.UTF8.GetByteCount(value);
+        return MsgPackAsciiStringBytes(byteLen);
+    }
+
+    private static int MsgPackAsciiStringBytes(int byteLen)
+    {
+        if (byteLen < 32) return 1 + byteLen;
+        if (byteLen <= byte.MaxValue) return 2 + byteLen;
+        if (byteLen <= ushort.MaxValue) return 3 + byteLen;
+        return 5 + byteLen;
+    }
+
+    private static int MsgPackArrayHeaderBytes(int count)
+    {
+        if (count < 16) return 1;
+        if (count <= ushort.MaxValue) return 3;
+        return 5;
     }
 
     private static IReadOnlyList<Dictionary<string, object?>> PackTilesIntoBoundedEvents(
@@ -645,8 +788,9 @@ internal sealed class RemoteWinFormsTileEncoder
         var events = new List<Dictionary<string, object?>>();
         var batch = new List<object?>();
         var batchNumber = 0;
+        var currentBatchTileBytes = 0;
 
-        Dictionary<string, object?> BuildEnvelope(List<object?> batchTiles, long frameSeq, bool markFull) => new(StringComparer.Ordinal)
+        Dictionary<string, object?> BuildEnvelope(List<object?> batchTilesList, long frameSeq, bool markFull) => new(StringComparer.Ordinal)
         {
             ["type"] = "winforms.frame",
             ["sessionId"] = sessionId,
@@ -658,79 +802,57 @@ internal sealed class RemoteWinFormsTileEncoder
             ["dpiScale"] = RemoteWinFormsCoordinateMapper.ScaleForDpi(dpi),
             ["virtualOriginX"] = (long)virtualOriginX,
             ["virtualOriginY"] = (long)virtualOriginY,
-            ["tiles"] = batchTiles
+            ["tiles"] = batchTilesList
         };
-
-        var batchTiles = new List<EncodedTile>();
-
-        // P2-25: Incremental O(T) MsgPack sizing — measure fixed envelope overhead once (+16 bytes margin for
-        // seq varint growth and array16/array32 header), then measure each individual tile ONCE instead of
-        // re-serializing the entire growing batch on every tile (O(T^2)).
-        var baseEnvelopeBytes = MeasureMsgPackSize(BuildEnvelope(new List<object?>(), 9007199254740991L, markFull: true)) + 16;
-        var currentBatchBytes = baseEnvelopeBytes;
 
         void FlushCurrentBatch(ref long currentSeq)
         {
             if (batch.Count == 0) return;
 
             var candidate = BuildEnvelope(new List<object?>(batch), currentSeq + 1, isFullFrame && batchNumber == 0);
-            if (MeasureMsgPackSize(candidate) <= maxEventBytes)
-            {
-                currentSeq++;
-                events.Add(candidate);
-                batchNumber++;
-            }
-            else
-            {
-                // Safety fallback if exact header size crossed maxEventBytes: emit individual tiles that fit
-                // and record every actually-dropped tile rect so RestoreRectPixels recovers it on the next frame.
-                for (var b = 0; b < batch.Count; b++)
-                {
-                    var singleEnv = BuildEnvelope(new List<object?>(1) { batch[b] }, currentSeq + 1, isFullFrame && batchNumber == 0);
-                    if (MeasureMsgPackSize(singleEnv) <= maxEventBytes)
-                    {
-                        currentSeq++;
-                        events.Add(singleEnv);
-                        batchNumber++;
-                    }
-                    else
-                    {
-                        var dropped = batchTiles[b];
-                        droppedRects.Add(new Rectangle(dropped.X, dropped.Y, dropped.Width, dropped.Height));
-                    }
-                }
-            }
-
+            currentSeq++;
+            events.Add(candidate);
+            batchNumber++;
             batch.Clear();
-            batchTiles.Clear();
-            currentBatchBytes = baseEnvelopeBytes;
+            currentBatchTileBytes = 0;
         }
 
+        // M-12: Exact O(1) MsgPack wire-size calculation replaces 2 redundant MeasureMsgPackSize serializations
+        // per tile/batch (3x MsgPack encode -> 1x wire encode only).
         for (var i = 0; i < tiles.Count; i++)
         {
             var tile = tiles[i];
-            var tileMap = tile.ToWireMap();
-            var tileBytes = MeasureMsgPackSize(tileMap);
+            var tileBytes = ComputeExactTileMsgPackBytes(tile);
+            var singleTotalBytes = ComputeExactFrameEnvelopeBytes(
+                sessionId, seq + 1, width, height, dpi, virtualOriginX, virtualOriginY, tileCount: 1, totalTileBytes: tileBytes);
 
-            if (baseEnvelopeBytes + tileBytes > maxEventBytes)
+            if (singleTotalBytes > maxEventBytes)
             {
-                // Verify exact size for single tile before dropping.
-                var singleEnvelope = BuildEnvelope(new List<object?>(1) { tileMap }, seq + 1, isFullFrame && batchNumber == 0);
-                if (MeasureMsgPackSize(singleEnvelope) > maxEventBytes)
+                droppedRects.Add(new Rectangle(tile.X, tile.Y, tile.Width, tile.Height));
+                continue;
+            }
+
+            if (batch.Count > 0)
+            {
+                var projectedTotalBytes = ComputeExactFrameEnvelopeBytes(
+                    sessionId,
+                    seq + 1,
+                    width,
+                    height,
+                    dpi,
+                    virtualOriginX,
+                    virtualOriginY,
+                    tileCount: batch.Count + 1,
+                    totalTileBytes: currentBatchTileBytes + tileBytes);
+
+                if (projectedTotalBytes > maxEventBytes)
                 {
-                    droppedRects.Add(new Rectangle(tile.X, tile.Y, tile.Width, tile.Height));
-                    continue;
+                    FlushCurrentBatch(ref seq);
                 }
             }
 
-            if (batch.Count > 0 && currentBatchBytes + tileBytes > maxEventBytes)
-            {
-                FlushCurrentBatch(ref seq);
-            }
-
-            batch.Add(tileMap);
-            batchTiles.Add(tile);
-            currentBatchBytes += tileBytes;
+            batch.Add(tile.ToWireMap());
+            currentBatchTileBytes += tileBytes;
         }
 
         FlushCurrentBatch(ref seq);
@@ -738,38 +860,78 @@ internal sealed class RemoteWinFormsTileEncoder
         return events;
     }
 
-    private static byte[] EncodePng(Bitmap bmp)
+    private bool TryEncodePngBase64(Bitmap bmp, int maxRawBytes, out string? base64)
     {
-        using var ms = new MemoryStream();
+        var ms = AcquireEncodeStream();
         try
         {
             bmp.Save(ms, ImageFormat.Png);
-            return ms.ToArray();
+            var len = (int)ms.Length;
+            if (len > maxRawBytes)
+            {
+                base64 = null;
+                return false;
+            }
+            if (ms.TryGetBuffer(out var seg) && seg.Array is not null)
+            {
+                base64 = Convert.ToBase64String(seg.Array, seg.Offset, len);
+                return true;
+            }
+            var raw = ms.ToArray();
+            try
+            {
+                base64 = Convert.ToBase64String(raw);
+                return true;
+            }
+            finally
+            {
+                SecureBuffer.Zero(raw);
+            }
         }
         finally
         {
-            // M1: Zero internal MemoryStream backing buffer so sensitive UI frame bytes do not linger on heap.
             if (ms.TryGetBuffer(out var seg) && seg.Array is not null)
-                SecureBuffer.Zero(seg.Array);
+                SecureBuffer.Zero(seg.Array, seg.Offset, (int)ms.Length);
+            ms.SetLength(0);
         }
     }
 
-    private static byte[] EncodeJpeg(Bitmap bmp, long quality)
+    private bool TryEncodeJpegBase64(Bitmap bmp, long quality, int maxRawBytes, out string? base64)
     {
-        using var ms = new MemoryStream();
+        var ms = AcquireEncodeStream();
         try
         {
             using var encParams = new EncoderParameters(1);
             using var qualityParam = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
             encParams.Param[0] = qualityParam;
             bmp.Save(ms, JpegCodec!, encParams);
-            return ms.ToArray();
+            var len = (int)ms.Length;
+            if (len > maxRawBytes)
+            {
+                base64 = null;
+                return false;
+            }
+            if (ms.TryGetBuffer(out var seg) && seg.Array is not null)
+            {
+                base64 = Convert.ToBase64String(seg.Array, seg.Offset, len);
+                return true;
+            }
+            var raw = ms.ToArray();
+            try
+            {
+                base64 = Convert.ToBase64String(raw);
+                return true;
+            }
+            finally
+            {
+                SecureBuffer.Zero(raw);
+            }
         }
         finally
         {
-            // M1: Zero internal MemoryStream backing buffer in finally.
             if (ms.TryGetBuffer(out var seg) && seg.Array is not null)
-                SecureBuffer.Zero(seg.Array);
+                SecureBuffer.Zero(seg.Array, seg.Offset, (int)ms.Length);
+            ms.SetLength(0);
         }
     }
 
@@ -786,12 +948,15 @@ internal sealed class RemoteWinFormsTileEncoder
 
 internal sealed class CapturedWindowFrame : IDisposable
 {
-    public CapturedWindowFrame(Bitmap bitmap, int virtualOriginX, int virtualOriginY, int dpi)
+    private readonly bool ownsBitmap;
+
+    public CapturedWindowFrame(Bitmap bitmap, int virtualOriginX, int virtualOriginY, int dpi, bool ownsBitmap = true)
     {
         Bitmap = bitmap;
         VirtualOriginX = virtualOriginX;
         VirtualOriginY = virtualOriginY;
         Dpi = dpi;
+        this.ownsBitmap = ownsBitmap;
     }
 
     public Bitmap Bitmap { get; }
@@ -799,7 +964,10 @@ internal sealed class CapturedWindowFrame : IDisposable
     public int VirtualOriginY { get; }
     public int Dpi { get; }
 
-    public void Dispose() => Bitmap.Dispose();
+    public void Dispose()
+    {
+        if (ownsBitmap) Bitmap.Dispose();
+    }
 }
 
 internal interface IRemoteWinFormsWindowCapture
@@ -810,13 +978,31 @@ internal interface IRemoteWinFormsWindowCapture
 /// <summary>
 /// Captures the active WinForms modal HWND via PrintWindow(..., PW_RENDERFULLCONTENT) and composites any visible
 /// owned child popups/dropdowns/menus on the same STA thread via EnumThreadWindows in z-order.
+/// Reuses cached GDI+ Bitmaps/Graphics across ticks and stabilizes popup bounding-box hysteresis to avoid
+/// per-tick bitmap churn and tooltip/dropdown full-frame jitter.
 /// </summary>
-internal sealed class Win32RemoteWinFormsWindowCapture : IRemoteWinFormsWindowCapture
+internal sealed class Win32RemoteWinFormsWindowCapture : IRemoteWinFormsWindowCapture, IDisposable
 {
     public static readonly Win32RemoteWinFormsWindowCapture Instance = new();
 
+    public const int PopupHysteresisTicks = 30;
     private const uint PwRenderFullContent = 0x00000002;
     private const int LogPixelsX = 88;
+
+    private readonly object captureGate = new();
+    private Bitmap? cachedComposite;
+    private Graphics? cachedCompositeGraphics;
+    private int cachedCompositeW;
+    private int cachedCompositeH;
+    private Bitmap? cachedScratch;
+    private Graphics? cachedScratchGraphics;
+    private int cachedScratchW;
+    private int cachedScratchH;
+
+    // Hysteresis state so opening/closing dropdowns does not bounce canvas size and trigger full-frame re-encodes.
+    private Rectangle lastMainRect;
+    private Rectangle stabilizedCanvasRect;
+    private int popupDecayRemaining;
 
     public CapturedWindowFrame? CaptureWindowAndPopups(IntPtr mainHwnd)
     {
@@ -831,7 +1017,8 @@ internal sealed class Win32RemoteWinFormsWindowCapture : IRemoteWinFormsWindowCa
         if (mainW <= 0 || mainH <= 0) return null;
 
         var threadId = GetWindowThreadProcessId(mainHwnd, out _);
-        var windows = new List<(IntPtr Hwnd, RECT Rect)>();
+        var windows = new List<(IntPtr Hwnd, RECT Rect, bool IsTooltip)>();
+        var popupBounds = new List<Rectangle>();
 
         if (threadId != 0)
         {
@@ -845,73 +1032,197 @@ internal sealed class Win32RemoteWinFormsWindowCapture : IRemoteWinFormsWindowCa
                 if (w <= 1 || h <= 1) return true;
                 // Ignore hidden off-screen owner hosts (e.g., Left = -32000).
                 if (r.Left <= -30000 || r.Top <= -30000) return true;
-                windows.Add((hwnd, r));
+                var isTooltip = IsTooltipWindow(hwnd);
+                windows.Add((hwnd, r, isTooltip));
+                if (!isTooltip)
+                    popupBounds.Add(Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom));
                 return true;
             }, IntPtr.Zero);
         }
 
-        // Compute bounding rect covering main modal + visible child popups/dropdowns.
+        lock (captureGate)
+        {
+            var mainBounds = Rectangle.FromLTRB(mainRect.Left, mainRect.Top, mainRect.Right, mainRect.Bottom);
+            var canvasRect = ComputeStabilizedCanvasRect(
+                mainBounds,
+                popupBounds,
+                ref lastMainRect,
+                ref stabilizedCanvasRect,
+                ref popupDecayRemaining,
+                PopupHysteresisTicks);
+
+            var minX = canvasRect.Left;
+            var minY = canvasRect.Top;
+            var totalW = Math.Max(1, Math.Min(3840, canvasRect.Width));
+            var totalH = Math.Max(1, Math.Min(2160, canvasRect.Height));
+
+            var composite = EnsureCachedCompositeLocked(totalW, totalH, out var compositeGraphics);
+            try
+            {
+                if (windows.Count == 0 && minX == mainRect.Left && minY == mainRect.Top && totalW == mainW && totalH == mainH)
+                {
+                    // Fast path: PrintWindow directly onto the cached composite surface with zero intermediate bitmap or copy.
+                    PrintWindowDirect(compositeGraphics, mainHwnd);
+                }
+                else
+                {
+                    compositeGraphics.Clear(Color.FromArgb(255, 240, 240, 240));
+                    DrawWindowOntoLocked(compositeGraphics, mainHwnd, mainRect, minX, minY);
+
+                    // EnumThreadWindows enumerates top-to-bottom in z-order; paint in reverse so topmost dropdown/tooltip wins.
+                    for (var i = windows.Count - 1; i >= 0; i--)
+                    {
+                        DrawWindowOntoLocked(compositeGraphics, windows[i].Hwnd, windows[i].Rect, minX, minY);
+                    }
+                }
+
+                var dpi = QueryWindowDpi(mainHwnd);
+                return new CapturedWindowFrame(composite, minX, minY, dpi, ownsBitmap: false);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+    }
+
+    internal static Rectangle ComputeStabilizedCanvasRect(
+        Rectangle mainRect,
+        IReadOnlyList<Rectangle> nonTooltipPopups,
+        ref Rectangle previousMainRect,
+        ref Rectangle previousStabilizedRect,
+        ref int decayRemaining,
+        int hysteresisTicks = PopupHysteresisTicks)
+    {
         var minX = mainRect.Left;
         var minY = mainRect.Top;
         var maxX = mainRect.Right;
         var maxY = mainRect.Bottom;
-        for (var i = 0; i < windows.Count; i++)
+
+        for (var i = 0; i < nonTooltipPopups.Count; i++)
         {
-            var r = windows[i].Rect;
+            var r = nonTooltipPopups[i];
             if (r.Left < minX) minX = r.Left;
             if (r.Top < minY) minY = r.Top;
             if (r.Right > maxX) maxX = r.Right;
             if (r.Bottom > maxY) maxY = r.Bottom;
         }
 
-        var totalW = Math.Max(1, Math.Min(3840, maxX - minX));
-        var totalH = Math.Max(1, Math.Min(2160, maxY - minY));
-        var composite = new Bitmap(totalW, totalH, PixelFormat.Format32bppArgb);
+        var rawRect = Rectangle.FromLTRB(minX, minY, maxX, maxY);
+        var mainUnchanged = previousMainRect == mainRect && !previousStabilizedRect.IsEmpty;
+
+        if (!mainUnchanged)
+        {
+            previousMainRect = mainRect;
+            previousStabilizedRect = rawRect;
+            decayRemaining = rawRect != mainRect ? hysteresisTicks : 0;
+            return rawRect;
+        }
+
+        if (rawRect != mainRect)
+        {
+            var expanded = Rectangle.Union(previousStabilizedRect, rawRect);
+            previousStabilizedRect = expanded;
+            decayRemaining = hysteresisTicks;
+            return expanded;
+        }
+
+        if (decayRemaining > 0)
+        {
+            decayRemaining--;
+            return previousStabilizedRect;
+        }
+
+        previousStabilizedRect = mainRect;
+        return mainRect;
+    }
+
+    internal static bool IsTooltipClassName(string? className)
+    {
+        if (string.IsNullOrEmpty(className)) return false;
+        return className!.IndexOf("tooltips_class32", StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+
+    private static bool IsTooltipWindow(IntPtr hwnd)
+    {
+        var sb = new StringBuilder(128);
+        var len = GetClassNameW(hwnd, sb, sb.Capacity);
+        return len > 0 && IsTooltipClassName(sb.ToString(0, len));
+    }
+
+    private Bitmap EnsureCachedCompositeLocked(int width, int height, out Graphics graphics)
+    {
+        if (cachedComposite is null || cachedCompositeGraphics is null || cachedCompositeW != width || cachedCompositeH != height)
+        {
+            cachedCompositeGraphics?.Dispose();
+            cachedComposite?.Dispose();
+            cachedComposite = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+            cachedCompositeGraphics = Graphics.FromImage(cachedComposite);
+            cachedCompositeW = width;
+            cachedCompositeH = height;
+        }
+        graphics = cachedCompositeGraphics;
+        return cachedComposite;
+    }
+
+    private Bitmap EnsureCachedScratchLocked(int width, int height, out Graphics graphics)
+    {
+        if (cachedScratch is null || cachedScratchGraphics is null || cachedScratchW != width || cachedScratchH != height)
+        {
+            cachedScratchGraphics?.Dispose();
+            cachedScratch?.Dispose();
+            cachedScratch = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+            cachedScratchGraphics = Graphics.FromImage(cachedScratch);
+            cachedScratchW = width;
+            cachedScratchH = height;
+        }
+        graphics = cachedScratchGraphics;
+        return cachedScratch;
+    }
+
+    private static void PrintWindowDirect(Graphics targetGraphics, IntPtr hwnd)
+    {
+        var hdc = targetGraphics.GetHdc();
         try
         {
-            using (var g = Graphics.FromImage(composite))
-            {
-                g.Clear(Color.FromArgb(255, 240, 240, 240));
-                DrawWindowOnto(g, mainHwnd, mainRect, minX, minY);
-
-                // EnumThreadWindows enumerates top-to-bottom in z-order; paint in reverse so topmost dropdown wins.
-                for (var i = windows.Count - 1; i >= 0; i--)
-                {
-                    DrawWindowOnto(g, windows[i].Hwnd, windows[i].Rect, minX, minY);
-                }
-            }
-
-            var dpi = QueryWindowDpi(mainHwnd);
-            return new CapturedWindowFrame(composite, minX, minY, dpi);
+            if (!PrintWindow(hwnd, hdc, PwRenderFullContent))
+                PrintWindow(hwnd, hdc, 0);
         }
-        catch
+        finally
         {
-            composite.Dispose();
-            return null;
+            targetGraphics.ReleaseHdc(hdc);
         }
     }
 
-    private static void DrawWindowOnto(Graphics target, IntPtr hwnd, RECT rect, int originX, int originY)
+    private void DrawWindowOntoLocked(Graphics target, IntPtr hwnd, RECT rect, int originX, int originY)
     {
         var w = rect.Right - rect.Left;
         var h = rect.Bottom - rect.Top;
         if (w <= 0 || h <= 0 || w > 3840 || h > 2160) return;
 
-        using var single = new Bitmap(w, h, PixelFormat.Format32bppArgb);
-        using (var g = Graphics.FromImage(single))
+        var scratch = EnsureCachedScratchLocked(w, h, out var scratchGraphics);
+        PrintWindowDirect(scratchGraphics, hwnd);
+        target.DrawImageUnscaled(scratch, rect.Left - originX, rect.Top - originY);
+    }
+
+    public void Dispose()
+    {
+        lock (captureGate)
         {
-            var hdc = g.GetHdc();
-            try
-            {
-                if (!PrintWindow(hwnd, hdc, PwRenderFullContent))
-                    PrintWindow(hwnd, hdc, 0);
-            }
-            finally
-            {
-                g.ReleaseHdc(hdc);
-            }
+            cachedCompositeGraphics?.Dispose();
+            cachedCompositeGraphics = null;
+            cachedComposite?.Dispose();
+            cachedComposite = null;
+            cachedCompositeW = 0;
+            cachedCompositeH = 0;
+
+            cachedScratchGraphics?.Dispose();
+            cachedScratchGraphics = null;
+            cachedScratch?.Dispose();
+            cachedScratch = null;
+            cachedScratchW = 0;
+            cachedScratchH = 0;
         }
-        target.DrawImageUnscaled(single, rect.Left - originX, rect.Top - originY);
     }
 
     internal static int QueryWindowDpi(IntPtr hwnd)
@@ -989,6 +1300,9 @@ internal sealed class Win32RemoteWinFormsWindowCapture : IRemoteWinFormsWindowCa
 
     [DllImport("gdi32.dll")]
     private static extern int GetDeviceCaps(IntPtr hdc, int index);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern int GetClassNameW(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
 }
 
 internal sealed class RemoteWinFormsInputCommand
@@ -1041,13 +1355,31 @@ internal sealed class Win32RemoteWinFormsInputInjector : IRemoteWinFormsInputInj
 {
     public static readonly Win32RemoteWinFormsInputInjector Instance = new();
 
+    private const uint WmActivate = 0x0006;
+    private const uint WmSetFocus = 0x0007;
+    private const uint WmMouseActivate = 0x0021;
+    private const uint WmNcHitTest = 0x0084;
+    private const uint WmNcMouseMove = 0x00A0;
+    private const uint WmNcLButtonDown = 0x00A1;
+    private const uint WmNcLButtonUp = 0x00A2;
+    private const uint WmNcLButtonDblClk = 0x00A3;
+    private const uint WmNcRButtonDown = 0x00A4;
+    private const uint WmNcRButtonUp = 0x00A5;
+    private const uint WmNcRButtonDblClk = 0x00A6;
+    private const uint WmNcMButtonDown = 0x00A7;
+    private const uint WmNcMButtonUp = 0x00A8;
+    private const uint WmNcMButtonDblClk = 0x00A9;
+    private const uint WmSysCommand = 0x0112;
     private const uint WmMouseMove = 0x0200;
     private const uint WmLButtonDown = 0x0201;
     private const uint WmLButtonUp = 0x0202;
+    private const uint WmLButtonDblClk = 0x0203;
     private const uint WmRButtonDown = 0x0204;
     private const uint WmRButtonUp = 0x0205;
+    private const uint WmRButtonDblClk = 0x0206;
     private const uint WmMButtonDown = 0x0207;
     private const uint WmMButtonUp = 0x0208;
+    private const uint WmMButtonDblClk = 0x0209;
     private const uint WmMouseWheel = 0x020A;
     private const uint WmKeyDown = 0x0100;
     private const uint WmKeyUp = 0x0101;
@@ -1063,6 +1395,29 @@ internal sealed class Win32RemoteWinFormsInputInjector : IRemoteWinFormsInputInj
     private const uint SwpNoActivate = 0x0010;
     private const uint CfUnicodeText = 13;
     private const uint GmemMoveable = 0x0002;
+    private const uint SmtoAbortIfHung = 0x0002;
+    private const uint CwpSkipInvisible = 0x0001;
+    private const uint CwpSkipDisabled = 0x0002;
+    private const uint CwpSkipTransparent = 0x0004;
+    private const int HtClient = 1;
+    private const int HtCaption = 2;
+    private const int HtMinButton = 8;
+    private const int HtMaxButton = 9;
+    private const int HtClose = 20;
+    private const int ScMinimize = 0xF020;
+    private const int ScMaximize = 0xF030;
+    private const int ScClose = 0xF060;
+    private const int WaClickActive = 2;
+    private const int VkShift = 0x10;
+    private const int VkControl = 0x11;
+    private const int VkMenu = 0x12;
+
+    private readonly object clickGate = new();
+    private IntPtr lastClickTarget;
+    private string? lastClickButton;
+    private int lastClickX;
+    private int lastClickY;
+    private long lastClickTickMs;
 
     public bool InjectInput(IntPtr hwnd, RemoteWinFormsInputCommand command, MappedWindowPoint point)
     {
@@ -1073,22 +1428,95 @@ internal sealed class Win32RemoteWinFormsInputInjector : IRemoteWinFormsInputInj
             case "mouseMove":
             case "mouseDown":
             case "mouseUp":
+            case "doubleClick":
             {
-                var target = ResolveChildTarget(hwnd, point.ScreenX, point.ScreenY, out var targetX, out var targetY);
+                var target = ResolveChildTarget(hwnd, point.ScreenX, point.ScreenY, out var topWindow, out var targetX, out var targetY);
+                var isDoubleClick = command.Kind == "doubleClick";
+
+                if (command.Kind == "mouseDown")
+                {
+                    var nowMs = Environment.TickCount;
+                    var btn = command.Button ?? "left";
+                    lock (clickGate)
+                    {
+                        if (lastClickTarget == target
+                            && string.Equals(lastClickButton, btn, StringComparison.Ordinal)
+                            && IsWithinDoubleClickThreshold(
+                                lastClickX,
+                                lastClickY,
+                                point.ScreenX,
+                                point.ScreenY,
+                                unchecked((int)(nowMs - lastClickTickMs)),
+                                SystemInformation.DoubleClickTime,
+                                SystemInformation.DoubleClickSize.Width,
+                                SystemInformation.DoubleClickSize.Height))
+                        {
+                            isDoubleClick = true;
+                            lastClickTarget = IntPtr.Zero;
+                        }
+                        else
+                        {
+                            lastClickTarget = target;
+                            lastClickButton = btn;
+                            lastClickX = point.ScreenX;
+                            lastClickY = point.ScreenY;
+                            lastClickTickMs = nowMs;
+                        }
+                    }
+                }
+
+                // H-47: Handle non-client area clicks ([X] close, titlebar, min/max, borders) via WM_NCHITTEST.
+                if (target == topWindow)
+                {
+                    var screenLParam = RemoteWinFormsCoordinateMapper.PackLParam(point.ScreenX, point.ScreenY);
+                    if (SendMessageTimeout(topWindow, WmNcHitTest, IntPtr.Zero, screenLParam, SmtoAbortIfHung, 50, out var htPtr) != IntPtr.Zero)
+                    {
+                        var hitTest = unchecked((int)htPtr.ToInt64());
+                        var effectiveKind = isDoubleClick ? "doubleClick" : command.Kind;
+                        var ncMapped = TryMapNonClientMouse(effectiveKind, command.Button, hitTest, point.ScreenX, point.ScreenY);
+                        if (ncMapped.HasValue)
+                        {
+                            var (ncMsg, ncWParam, ncLParam) = ncMapped.Value;
+                            if (command.Kind == "mouseDown" || isDoubleClick)
+                                PostMessage(topWindow, WmActivate, new IntPtr(WaClickActive), IntPtr.Zero);
+                            return PostMessage(topWindow, ncMsg, ncWParam, ncLParam);
+                        }
+                    }
+                }
+
                 var lParam = RemoteWinFormsCoordinateMapper.PackLParam(targetX, targetY);
                 uint msg;
-                if (command.Kind == "mouseMove") msg = WmMouseMove;
+                if (command.Kind == "mouseMove")
+                {
+                    msg = WmMouseMove;
+                }
+                else if (isDoubleClick)
+                {
+                    msg = command.Button == "right" ? WmRButtonDblClk : command.Button == "middle" ? WmMButtonDblClk : WmLButtonDblClk;
+                }
                 else if (command.Kind == "mouseDown")
+                {
                     msg = command.Button == "right" ? WmRButtonDown : command.Button == "middle" ? WmMButtonDown : WmLButtonDown;
+                }
                 else
+                {
                     msg = command.Button == "right" ? WmRButtonUp : command.Button == "middle" ? WmMButtonUp : WmLButtonUp;
+                }
+
+                if (command.Kind == "mouseDown" || isDoubleClick)
+                {
+                    PostMessage(topWindow, WmActivate, new IntPtr(WaClickActive), IntPtr.Zero);
+                    PostMessage(target, WmMouseActivate, topWindow, new IntPtr((int)((msg << 16) | (uint)HtClient)));
+                    if (target != topWindow)
+                        PostMessage(target, WmSetFocus, IntPtr.Zero, IntPtr.Zero);
+                }
 
                 var wParam = BuildMouseFlags(command);
                 return PostMessage(target, msg, new IntPtr(wParam), lParam);
             }
             case "mouseWheel":
             {
-                var target = ResolveChildTarget(hwnd, point.ScreenX, point.ScreenY, out _, out _);
+                var target = ResolveChildTarget(hwnd, point.ScreenX, point.ScreenY, out _, out _, out _);
                 var wheelDelta = (short)Math.Max(short.MinValue, Math.Min(short.MaxValue, command.DeltaY));
                 var wParam = ((int)(ushort)wheelDelta << 16) | (BuildMouseFlags(command) & 0xFFFF);
                 var lParam = RemoteWinFormsCoordinateMapper.PackLParam(point.ScreenX, point.ScreenY);
@@ -1096,26 +1524,36 @@ internal sealed class Win32RemoteWinFormsInputInjector : IRemoteWinFormsInputInj
             }
             case "keyDown":
             {
-                // M3: Target the focused child control via GetGUIThreadInfo(threadId).hwndFocus
-                // and translate standard Ctrl+V/C/X/A shortcuts directly to Win32 edit messages!
+                // M3 + H-47: Target focused child control via GetGUIThreadInfo, translate Ctrl+V/C/X/A,
+                // synthesize modifier key state transitions, and set Alt context bit on WM_SYSKEYDOWN.
                 var focusTarget = ResolveFocusedKeyboardTarget(hwnd);
+                var vk = command.KeyCode & 0xFFFF;
                 if (command.Ctrl && !command.Alt)
                 {
-                    var shortcut = TryResolveCtrlEditShortcut(command.KeyCode);
+                    var shortcut = TryResolveCtrlEditShortcut(vk);
                     if (shortcut.HasValue)
                     {
                         var (msg, wParam, lParam) = shortcut.Value;
                         return PostMessage(focusTarget, msg, wParam, lParam);
                     }
                 }
+                if (command.Ctrl && vk != VkControl) PostMessage(focusTarget, WmKeyDown, new IntPtr(VkControl), BuildKeyLParam(isKeyUp: false, alt: false));
+                if (command.Shift && vk != VkShift) PostMessage(focusTarget, WmKeyDown, new IntPtr(VkShift), BuildKeyLParam(isKeyUp: false, alt: false));
+                if (command.Alt && vk != VkMenu) PostMessage(focusTarget, WmSysKeyDown, new IntPtr(VkMenu), BuildKeyLParam(isKeyUp: false, alt: true));
+
                 var downMsg = command.Alt && !command.Ctrl ? WmSysKeyDown : WmKeyDown;
-                return PostMessage(focusTarget, downMsg, new IntPtr(command.KeyCode & 0xFFFF), IntPtr.Zero);
+                return PostMessage(focusTarget, downMsg, new IntPtr(vk), BuildKeyLParam(isKeyUp: false, alt: command.Alt));
             }
             case "keyUp":
             {
                 var focusTarget = ResolveFocusedKeyboardTarget(hwnd);
+                var vk = command.KeyCode & 0xFFFF;
                 var upMsg = command.Alt && !command.Ctrl ? WmSysKeyUp : WmKeyUp;
-                return PostMessage(focusTarget, upMsg, new IntPtr(command.KeyCode & 0xFFFF), new IntPtr(unchecked((int)0xC0000001)));
+                var ok = PostMessage(focusTarget, upMsg, new IntPtr(vk), BuildKeyLParam(isKeyUp: true, alt: command.Alt));
+                if (command.Alt && vk != VkMenu) PostMessage(focusTarget, WmKeyUp, new IntPtr(VkMenu), BuildKeyLParam(isKeyUp: true, alt: false));
+                if (command.Shift && vk != VkShift) PostMessage(focusTarget, WmKeyUp, new IntPtr(VkShift), BuildKeyLParam(isKeyUp: true, alt: false));
+                if (command.Ctrl && vk != VkControl) PostMessage(focusTarget, WmKeyUp, new IntPtr(VkControl), BuildKeyLParam(isKeyUp: true, alt: false));
+                return ok;
             }
             case "textInput":
             {
@@ -1132,6 +1570,62 @@ internal sealed class Win32RemoteWinFormsInputInjector : IRemoteWinFormsInputInj
             default:
                 return false;
         }
+    }
+
+    internal static (uint Message, IntPtr WParam, IntPtr LParam)? TryMapNonClientMouse(
+        string kind,
+        string? button,
+        int hitTest,
+        int screenX,
+        int screenY)
+    {
+        if (hitTest <= 0 || hitTest == HtClient) return null;
+        var screenLParam = RemoteWinFormsCoordinateMapper.PackLParam(screenX, screenY);
+        var isLeft = string.IsNullOrEmpty(button) || button == "left";
+
+        if (kind == "mouseUp" && isLeft)
+        {
+            if (hitTest == HtClose) return (WmSysCommand, new IntPtr(ScClose), screenLParam);
+            if (hitTest == HtMinButton) return (WmSysCommand, new IntPtr(ScMinimize), screenLParam);
+            if (hitTest == HtMaxButton) return (WmSysCommand, new IntPtr(ScMaximize), screenLParam);
+        }
+
+        uint msg;
+        if (kind == "mouseMove")
+            msg = WmNcMouseMove;
+        else if (kind == "doubleClick")
+            msg = button == "right" ? WmNcRButtonDblClk : button == "middle" ? WmNcMButtonDblClk : WmNcLButtonDblClk;
+        else if (kind == "mouseDown")
+            msg = button == "right" ? WmNcRButtonDown : button == "middle" ? WmNcMButtonDown : WmNcLButtonDown;
+        else if (kind == "mouseUp")
+            msg = button == "right" ? WmNcRButtonUp : button == "middle" ? WmNcMButtonUp : WmNcLButtonUp;
+        else
+            return null;
+
+        return (msg, new IntPtr(hitTest), screenLParam);
+    }
+
+    internal static bool IsWithinDoubleClickThreshold(
+        int prevX,
+        int prevY,
+        int nextX,
+        int nextY,
+        int elapsedMs,
+        int doubleClickTimeMs,
+        int maxDeltaX,
+        int maxDeltaY)
+    {
+        if (elapsedMs < 0 || elapsedMs > Math.Max(50, doubleClickTimeMs)) return false;
+        return Math.Abs(nextX - prevX) <= Math.Max(2, maxDeltaX)
+            && Math.Abs(nextY - prevY) <= Math.Max(2, maxDeltaY);
+    }
+
+    internal static IntPtr BuildKeyLParam(bool isKeyUp, bool alt)
+    {
+        uint bits = 1u; // repeat count = 1
+        if (alt) bits |= 1u << 29; // context code (Alt key down)
+        if (isKeyUp) bits |= (1u << 30) | (1u << 31); // previous key state + transition state
+        return new IntPtr(unchecked((int)bits));
     }
 
     internal static (uint Message, IntPtr WParam, IntPtr LParam)? TryResolveCtrlEditShortcut(int keyCode)
@@ -1169,7 +1663,7 @@ internal sealed class Win32RemoteWinFormsInputInjector : IRemoteWinFormsInputInj
     public string? ReadClipboardText(StaDispatcher? sta)
     {
         _ = sta;
-        if (!OpenClipboard(IntPtr.Zero)) return null;
+        if (!TryOpenClipboardWithRetry()) return null;
         try
         {
             var handle = GetClipboardData(CfUnicodeText);
@@ -1194,7 +1688,7 @@ internal sealed class Win32RemoteWinFormsInputInjector : IRemoteWinFormsInputInj
     public bool WriteClipboardText(StaDispatcher? sta, string text)
     {
         _ = sta;
-        if (!OpenClipboard(IntPtr.Zero)) return false;
+        if (!TryOpenClipboardWithRetry()) return false;
         try
         {
             EmptyClipboard();
@@ -1234,16 +1728,56 @@ internal sealed class Win32RemoteWinFormsInputInjector : IRemoteWinFormsInputInj
         }
     }
 
-    private static IntPtr ResolveChildTarget(IntPtr rootHwnd, int screenX, int screenY, out int clientX, out int clientY)
+    private static bool TryOpenClipboardWithRetry()
     {
-        var pt = new POINT { X = screenX, Y = screenY };
-        var child = WindowFromPoint(pt);
-        var target = child != IntPtr.Zero && IsChildOrSelf(rootHwnd, child) ? child : rootHwnd;
-        var clientPt = pt;
-        if (ScreenToClient(target, ref clientPt))
+        for (var attempt = 0; attempt < 5; attempt++)
         {
-            clientX = clientPt.X;
-            clientY = clientPt.Y;
+            if (OpenClipboard(IntPtr.Zero)) return true;
+            Thread.Sleep(10);
+        }
+        return false;
+    }
+
+    private static IntPtr ResolveChildTarget(IntPtr rootHwnd, int screenX, int screenY, out IntPtr topWindow, out int clientX, out int clientY)
+    {
+        // H-47: Avoid WindowFromPoint which breaks whenever the host dialog is occluded by another desktop window.
+        // Instead enumerate visible same-thread windows in top-to-bottom z-order and drill down via ChildWindowFromPointEx.
+        topWindow = rootHwnd;
+        var threadId = GetWindowThreadProcessId(rootHwnd, out _);
+        if (threadId != 0)
+        {
+            var found = IntPtr.Zero;
+            EnumThreadWindows(threadId, (candidate, _) =>
+            {
+                if (!IsWindowVisible(candidate) || IsIconic(candidate)) return true;
+                if (!GetWindowRect(candidate, out var r)) return true;
+                if (screenX >= r.Left && screenX < r.Right && screenY >= r.Top && screenY < r.Bottom)
+                {
+                    found = candidate;
+                    return false;
+                }
+                return true;
+            }, IntPtr.Zero);
+            if (found != IntPtr.Zero)
+                topWindow = found;
+        }
+
+        var target = topWindow;
+        var pt = new POINT { X = screenX, Y = screenY };
+        for (var depth = 0; depth < 32; depth++)
+        {
+            var localPt = pt;
+            if (!ScreenToClient(target, ref localPt)) break;
+            var child = ChildWindowFromPointEx(target, localPt, CwpSkipInvisible | CwpSkipDisabled | CwpSkipTransparent);
+            if (child == IntPtr.Zero || child == target) break;
+            target = child;
+        }
+
+        var finalPt = pt;
+        if (ScreenToClient(target, ref finalPt))
+        {
+            clientX = finalPt.X;
+            clientY = finalPt.Y;
         }
         else
         {
@@ -1320,6 +1854,8 @@ internal sealed class Win32RemoteWinFormsInputInjector : IRemoteWinFormsInputInj
         public RECT rcCaret;
     }
 
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
@@ -1331,7 +1867,33 @@ internal sealed class Win32RemoteWinFormsInputInjector : IRemoteWinFormsInputInj
     private static extern bool IsWindow(IntPtr hWnd);
 
     [DllImport("user32.dll")]
-    private static extern IntPtr WindowFromPoint(POINT point);
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumThreadWindows(uint dwThreadId, EnumWindowsProc lpfn, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr ChildWindowFromPointEx(IntPtr hwndParent, POINT pt, uint uFlags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SendMessageTimeout(
+        IntPtr hWnd,
+        uint msg,
+        IntPtr wParam,
+        IntPtr lParam,
+        uint fuFlags,
+        uint uTimeout,
+        out IntPtr lpdwResult);
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetParent(IntPtr hWnd);
@@ -1397,6 +1959,7 @@ internal sealed class RemoteWinFormsStreamSession : IDisposable
     private readonly RequestContext requestContext;
     private readonly IInteractiveDesktopProbe desktopProbe;
     private readonly IRemoteWinFormsWindowCapture windowCapture;
+    private readonly bool ownsWindowCapture;
     private readonly IRemoteWinFormsInputInjector inputInjector;
     private readonly RemoteWinFormsTileEncoder tileEncoder = new();
     private readonly CancellationTokenSource stopCts = new();
@@ -1430,7 +1993,16 @@ internal sealed class RemoteWinFormsStreamSession : IDisposable
         this.requestContext = requestContext ?? throw new ArgumentNullException(nameof(requestContext));
         this.clientDpiScale = clientDpiScale <= 0.1 ? 1.0 : Math.Max(0.25, Math.Min(4.0, clientDpiScale));
         this.desktopProbe = desktopProbe ?? WindowsInteractiveDesktopProbe.Instance;
-        this.windowCapture = windowCapture ?? Win32RemoteWinFormsWindowCapture.Instance;
+        if (windowCapture is null)
+        {
+            this.windowCapture = new Win32RemoteWinFormsWindowCapture();
+            ownsWindowCapture = true;
+        }
+        else
+        {
+            this.windowCapture = windowCapture;
+            ownsWindowCapture = false;
+        }
         this.inputInjector = inputInjector ?? Win32RemoteWinFormsInputInjector.Instance;
         this.captureIntervalMs = Math.Max(16, Math.Min(500, captureIntervalMs));
     }
@@ -1514,28 +2086,49 @@ internal sealed class RemoteWinFormsStreamSession : IDisposable
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(stopCts.Token, requestContext.Token);
             var ct = linked.Token;
             var desktopCheckTicks = 0;
+            var desktopLocked = false;
 
             while (!ct.IsCancellationRequested)
             {
                 try
                 {
-                    // L1: Probe interactive unlocked desktop every 2 ticks (~100 ms) BEFORE PrintWindow so
-                    // mid-session locks terminate immediately without streaming sustained black frames.
-                    if ((desktopCheckTicks++ % 2) == 0)
+                    // L1 + H-47: Probe interactive unlocked desktop every 2 ticks (~100 ms), or every tick while paused on lock.
+                    // Session 0 cannot recover (terminate); transient locks pause capture and recover automatically on unlock.
+                    if (desktopLocked || (desktopCheckTicks++ % 2) == 0)
                     {
                         var desktop = desktopProbe.Probe();
                         if (!desktop.Available)
                         {
+                            if (!desktopLocked)
+                            {
+                                desktopLocked = true;
+                                requestContext.SendEvent(
+                                    new Dictionary<string, object?>(StringComparer.Ordinal)
+                                    {
+                                        ["type"] = "winforms.desktopLocked",
+                                        ["sessionId"] = sessionId,
+                                        ["reason"] = desktop.Reason ?? "Interactive Windows desktop became unavailable."
+                                    },
+                                    droppable: false,
+                                    sensitive: true);
+                            }
+                            if (desktop.IsSession0)
+                                break;
+                            await Task.Delay(captureIntervalMs, ct).ConfigureAwait(false);
+                            continue;
+                        }
+                        if (desktopLocked)
+                        {
+                            desktopLocked = false;
+                            lock (geometryGate) forceFullFrame = true;
                             requestContext.SendEvent(
                                 new Dictionary<string, object?>(StringComparer.Ordinal)
                                 {
-                                    ["type"] = "winforms.desktopLocked",
-                                    ["sessionId"] = sessionId,
-                                    ["reason"] = desktop.Reason ?? "Interactive Windows desktop became unavailable."
+                                    ["type"] = "winforms.desktopUnlocked",
+                                    ["sessionId"] = sessionId
                                 },
                                 droppable: false,
                                 sensitive: true);
-                            break;
                         }
                     }
 
@@ -1593,7 +2186,13 @@ internal sealed class RemoteWinFormsStreamSession : IDisposable
 
                             for (var i = 0; i < events.Count && !ct.IsCancellationRequested; i++)
                             {
-                                requestContext.SendEvent(events[i], droppable: true, sensitive: true);
+                                // H-47: If a droppable tile frame is dropped under backpressure/credit exhaustion,
+                                // immediately request a full keyframe on the next tick so client tiles never desync.
+                                if (!requestContext.TrySendEvent(events[i], droppable: true, sensitive: true))
+                                {
+                                    lock (geometryGate) forceFullFrame = true;
+                                    break;
+                                }
                             }
                         }
                     }
@@ -1613,10 +2212,15 @@ internal sealed class RemoteWinFormsStreamSession : IDisposable
         }
         finally
         {
-            // M2: Reset tileEncoder strictly inside CaptureLoopAsync's finally under lock so Dispose() never races with HasTileChanged.
+            // M2: Reset tileEncoder and dispose owned capture buffers strictly inside CaptureLoopAsync's finally
+            // so Dispose() never races with HasTileChanged or PrintWindow.
             lock (tileEncoderGate)
             {
                 tileEncoder.Reset();
+            }
+            if (ownsWindowCapture && windowCapture is IDisposable disposableCapture)
+            {
+                try { disposableCapture.Dispose(); } catch { }
             }
         }
     }
@@ -1629,6 +2233,10 @@ internal sealed class RemoteWinFormsStreamSession : IDisposable
         if (task is null)
         {
             lock (tileEncoderGate) tileEncoder.Reset();
+            if (ownsWindowCapture && windowCapture is IDisposable disposableCapture)
+            {
+                try { disposableCapture.Dispose(); } catch { }
+            }
             stopCts.Dispose();
             return;
         }

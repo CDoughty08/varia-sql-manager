@@ -19,6 +19,11 @@ internal static class DtsPipelineComReflector
             Assembly = assembly;
             MainPipe = assembly?.GetType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.MainPipe", throwOnError: false);
             ComponentMetaData = assembly?.GetType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.IDTSComponentMetaData100", throwOnError: false);
+            Input = assembly?.GetType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.IDTSInput100", throwOnError: false);
+            InputColumn = assembly?.GetType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.IDTSInputColumn100", throwOnError: false);
+            VirtualInput = assembly?.GetType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.IDTSVirtualInput100", throwOnError: false);
+            VirtualInputColumn = assembly?.GetType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.IDTSVirtualInputColumn100", throwOnError: false);
+            BufferManager = assembly?.GetType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.IDTSBufferManager100", throwOnError: false);
             Output = assembly?.GetType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.IDTSOutput100", throwOnError: false);
             OutputColumn = assembly?.GetType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.IDTSOutputColumn100", throwOnError: false);
             CustomProperty = assembly?.GetType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.IDTSCustomProperty100", throwOnError: false);
@@ -29,6 +34,11 @@ internal static class DtsPipelineComReflector
         public Assembly? Assembly { get; }
         public Type? MainPipe { get; }
         public Type? ComponentMetaData { get; }
+        public Type? Input { get; }
+        public Type? InputColumn { get; }
+        public Type? VirtualInput { get; }
+        public Type? VirtualInputColumn { get; }
+        public Type? BufferManager { get; }
         public Type? Output { get; }
         public Type? OutputColumn { get; }
         public Type? CustomProperty { get; }
@@ -57,8 +67,12 @@ internal static class DtsPipelineComReflector
     {
         if (target is null) return null;
 
-        var direct = target.GetType().GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance);
-        if (direct is not null) return direct.GetValue(target);
+        var targetType = target.GetType();
+        var direct = targetType.GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance);
+        if (direct is not null)
+        {
+            try { return direct.GetValue(target); } catch { }
+        }
 
         if (comInterfaceHint is not null)
         {
@@ -69,9 +83,19 @@ internal static class DtsPipelineComReflector
             }
         }
 
+        // H-46: Also inspect explicit interface implementations on CLR/proxy objects when comInterfaceHint is absent.
+        foreach (var iface in targetType.GetInterfaces())
+        {
+            var ifaceProp = iface.GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance);
+            if (ifaceProp is not null)
+            {
+                try { return ifaceProp.GetValue(target); } catch { }
+            }
+        }
+
         try
         {
-            return target.GetType().InvokeMember(propertyName, BindingFlags.GetProperty | BindingFlags.Public | BindingFlags.Instance, null, target, null);
+            return targetType.InvokeMember(propertyName, BindingFlags.GetProperty | BindingFlags.Public | BindingFlags.Instance, null, target, null);
         }
         catch
         {
@@ -83,12 +107,20 @@ internal static class DtsPipelineComReflector
     {
         if (target is null) return null;
 
-        var direct = target.GetType().GetMethod(methodName, BindingFlags.Public | BindingFlags.Instance, null, argTypes, null);
+        var targetType = target.GetType();
+        var direct = targetType.GetMethod(methodName, BindingFlags.Public | BindingFlags.Instance, null, argTypes, null);
         if (direct is not null) return direct;
 
         if (comInterfaceHint is not null)
         {
             var ifaceMethod = FindInterfaceMethod(comInterfaceHint, methodName, argTypes);
+            if (ifaceMethod is not null) return ifaceMethod;
+        }
+
+        // H-46: Inspect explicit interface implementations on CLR/proxy objects when comInterfaceHint is absent.
+        foreach (var iface in targetType.GetInterfaces())
+        {
+            var ifaceMethod = iface.GetMethod(methodName, BindingFlags.Public | BindingFlags.Instance, null, argTypes, null);
             if (ifaceMethod is not null) return ifaceMethod;
         }
 

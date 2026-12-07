@@ -6,6 +6,7 @@ using System.IO.Compression;
 using System.Text;
 using System.Xml;
 using Varia.SsisHost.Protocol;
+using Varia.SsisHost.Runtime;
 
 namespace Varia.SsisHost.Execution;
 
@@ -160,7 +161,7 @@ internal static class DataViewerTapInjector
             CloseOutput = false
         };
         var sb = new StringBuilder(workingXml.Length + injected.Count * 1024);
-        using (var sw = new StringWriter(sb))
+        using (var sw = new Utf8StringWriter(sb))
         using (var writer = XmlWriter.Create(sw, settings))
         {
             doc.Save(writer);

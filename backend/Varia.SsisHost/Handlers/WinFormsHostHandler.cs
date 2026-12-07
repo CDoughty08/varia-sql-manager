@@ -99,7 +99,9 @@ internal sealed class WinFormsOpenHandler : ISsisHostHandler
             if (targetKind != "task" && targetKind != "component")
                 throw new RequestException("INVALID_PARAMS", "Parameter 'targetKind' must be 'task' or 'component'.");
 
-            var targetBand = ParamValidation.RequireString(parameters, "targetBand", 3, 16);
+            var targetBand = ParamValidation.OptionalString(parameters, "targetBand", 3, 16)
+            ?? WindowsManagedDtsLocator.TryGetConfiguredDefaultBand()
+            ?? throw new RequestException("INVALID_PARAMS", "Parameter 'targetBand' is required.");
             if (targetBand != "15.0" && targetBand != "16.0" && targetBand != "17.0")
                 throw new RequestException("INVALID_PARAMS", "Parameter 'targetBand' must be '15.0', '16.0', or '17.0'.");
 

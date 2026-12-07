@@ -1,5 +1,6 @@
 using System;
 using System.Reflection;
+using System.Runtime.InteropServices;
 
 namespace Varia.SsisHost.Runtime;
 
@@ -58,31 +59,58 @@ internal static class ManagedDtsPackageLoader
         var package = Activator.CreateInstance(packageType);
         if (package is null) return null;
 
-        if (!string.IsNullOrEmpty(packagePassword))
+        var loadedSuccessfully = false;
+        try
         {
-            packageType.GetProperty("PackagePassword", BindingFlags.Public | BindingFlags.Instance)?.SetValue(package, packagePassword);
-        }
+            if (!string.IsNullOrEmpty(packagePassword))
+            {
+                packageType.GetProperty("PackagePassword", BindingFlags.Public | BindingFlags.Instance)?.SetValue(package, packagePassword);
+            }
 
-        foreach (var candidate in packageType.GetMethods(BindingFlags.Public | BindingFlags.Instance))
+            foreach (var candidate in packageType.GetMethods(BindingFlags.Public | BindingFlags.Instance))
+            {
+                if (!string.Equals(candidate.Name, "LoadFromXML", StringComparison.OrdinalIgnoreCase)) continue;
+                var p = candidate.GetParameters();
+                if (p.Length == 2 && p[0].ParameterType == typeof(string))
+                {
+                    candidate.Invoke(package, new object?[] { packageXml, eventsProxy });
+                    loadedSuccessfully = true;
+                    return package;
+                }
+                if (p.Length == 1 && p[0].ParameterType == typeof(string))
+                {
+                    candidate.Invoke(package, new object?[] { packageXml });
+                    loadedSuccessfully = true;
+                    return package;
+                }
+            }
+
+            return null;
+        }
+        finally
         {
-            if (!string.Equals(candidate.Name, "LoadFromXML", StringComparison.OrdinalIgnoreCase)) continue;
-            var p = candidate.GetParameters();
-            if (p.Length == 2 && p[0].ParameterType == typeof(string))
+            if (!loadedSuccessfully)
             {
-                candidate.Invoke(package, new object?[] { packageXml, eventsProxy });
-                return package;
-            }
-            if (p.Length == 1 && p[0].ParameterType == typeof(string))
-            {
-                candidate.Invoke(package, new object?[] { packageXml });
-                return package;
+                ReleasePackageResources(package);
             }
         }
+    }
 
+    internal static void ReleasePackageResources(object? package)
+    {
+        if (package is null) return;
         if (package is IDisposable disposable)
         {
             try { disposable.Dispose(); } catch { }
         }
-        return null;
+        try
+        {
+            if (Marshal.IsComObject(package))
+                Marshal.FinalReleaseComObject(package);
+        }
+        catch
+        {
+            // Ignore COM release errors during failed-load cleanup.
+        }
     }
 }

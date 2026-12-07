@@ -66,10 +66,25 @@ internal sealed class StaDispatcher : IDisposable
             target = marshalControl;
         }
 
+        // H-47: Track Pending (0) -> Running (1) / CancelledBeforeStart (2).
+        // Cancellation cancels immediately ONLY if the STA delegate has not started yet.
+        // Once ShowDialog() or another STA action has started, InvokeAsync waits until it actually returns
+        // so callers never release WinFormsModalTracker while the STA thread is still blocked in ShowDialog().
+        const int StatePending = 0;
+        const int StateRunning = 1;
+        const int StateCancelledBeforeStart = 2;
+        var state = StatePending;
+
         CancellationTokenRegistration registration = default;
         if (cancellationToken.CanBeCanceled)
         {
-            registration = cancellationToken.Register(() => tcs.TrySetCanceled(cancellationToken));
+            registration = cancellationToken.Register(() =>
+            {
+                if (Interlocked.CompareExchange(ref state, StateCancelledBeforeStart, StatePending) == StatePending)
+                {
+                    tcs.TrySetCanceled(cancellationToken);
+                }
+            });
             _ = tcs.Task.ContinueWith(_ => registration.Dispose(), TaskScheduler.Default);
         }
 
@@ -77,12 +92,18 @@ internal sealed class StaDispatcher : IDisposable
         {
             target.BeginInvoke((Action)(() =>
             {
-                if (cancellationToken.IsCancellationRequested || tcs.Task.IsCompleted)
+                if (Interlocked.CompareExchange(ref state, StateRunning, StatePending) != StatePending)
+                {
+                    tcs.TrySetCanceled(cancellationToken);
+                    return;
+                }
+                if (cancellationToken.IsCancellationRequested)
                 {
                     tcs.TrySetCanceled(cancellationToken);
                     return;
                 }
                 try { tcs.TrySetResult(action()); }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { tcs.TrySetCanceled(cancellationToken); }
                 catch (Exception error) { tcs.TrySetException(error); }
             }));
         }

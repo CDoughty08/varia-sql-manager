@@ -20,6 +20,7 @@ public sealed class RemotePolicyConfig
     public const int DefaultPort = 47921;
     public const int DefaultMaxConcurrentRuns = 2;
     public const int MaxAllowedConcurrentRuns = 16;
+    public const int MaxAllowedConcurrentSessions = 32;
     public const long DefaultMaxStagedPayloadBytes = 64L * 1024 * 1024;
     public const long MaxAllowedStagedPayloadBytes = 64L * 1024 * 1024;
     public const int DefaultMaxRunDurationSeconds = 1800;
@@ -43,7 +44,10 @@ public sealed class RemotePolicyConfig
     public List<string> AllowedRoots { get; set; } = [];
     // Accepts plan alias "allowedFileRoots" in JSON configs and merges into AllowedRoots during validation.
     public List<string>? AllowedFileRoots { get; set; }
+    // C-15 (Option A): Empty AllowedRoots fails closed unless explicitly opted out via allowUnrestrictedFilePaths=true.
+    public bool AllowUnrestrictedFilePaths { get; set; }
     public int MaxConcurrentRuns { get; set; } = DefaultMaxConcurrentRuns;
+    public int? MaxConcurrentSessions { get; set; }
     public long MaxStagedPayloadBytes { get; set; } = DefaultMaxStagedPayloadBytes;
     public int MaxRunDurationSeconds { get; set; } = DefaultMaxRunDurationSeconds;
     public int IdleTimeoutSeconds { get; set; } = DefaultIdleTimeoutSeconds;
@@ -51,6 +55,8 @@ public sealed class RemotePolicyConfig
     public bool AllowRemoteWinForms { get; set; }
     public bool AllowLanBind { get; set; }
     public bool AllowExecuteProcess { get; set; }
+    // C-15: Gate SSIS Script Task and Script Component execution (default false).
+    public bool AllowScriptTasks { get; set; }
     public bool AllowPrivateTargetHosts { get; set; }
     public List<string> BlockedTargetHosts { get; set; } = [];
     public string? MappedUserSid { get; set; }
@@ -121,6 +127,10 @@ public sealed class RemotePolicyConfig
 
         if (MaxConcurrentRuns < 1 || MaxConcurrentRuns > MaxAllowedConcurrentRuns)
             throw new PolicyValidationException($"maxConcurrentRuns must be between 1 and {MaxAllowedConcurrentRuns} (got {MaxConcurrentRuns}).");
+
+        var effectiveMaxSessions = MaxConcurrentSessions ?? Math.Clamp(MaxConcurrentRuns * 2, 4, MaxAllowedConcurrentSessions);
+        if (effectiveMaxSessions < 1 || effectiveMaxSessions > MaxAllowedConcurrentSessions)
+            throw new PolicyValidationException($"maxConcurrentSessions must be between 1 and {MaxAllowedConcurrentSessions} (got {effectiveMaxSessions}).");
 
         if (MaxStagedPayloadBytes < 1024 || MaxStagedPayloadBytes > MaxAllowedStagedPayloadBytes)
             throw new PolicyValidationException($"maxStagedPayloadBytes must be between 1024 and {MaxAllowedStagedPayloadBytes} (got {MaxStagedPayloadBytes}).");
@@ -207,7 +217,9 @@ public sealed class RemotePolicyConfig
             Port,
             normalizedMode,
             canonicalRoots,
+            AllowUnrestrictedFilePaths,
             MaxConcurrentRuns,
+            effectiveMaxSessions,
             MaxStagedPayloadBytes,
             MaxRunDurationSeconds,
             IdleTimeoutSeconds,
@@ -215,6 +227,7 @@ public sealed class RemotePolicyConfig
             AllowRemoteWinForms,
             AllowLanBind,
             AllowExecuteProcess,
+            AllowScriptTasks,
             AllowPrivateTargetHosts,
             blockedHosts,
             mappedSid,
@@ -456,7 +469,9 @@ public sealed class ValidatedRemotePolicy
         int port,
         string mode,
         IReadOnlyList<string> allowedRoots,
+        bool allowUnrestrictedFilePaths,
         int maxConcurrentRuns,
+        int maxConcurrentSessions,
         long maxStagedPayloadBytes,
         int maxRunDurationSeconds,
         int idleTimeoutSeconds,
@@ -464,6 +479,7 @@ public sealed class ValidatedRemotePolicy
         bool allowRemoteWinForms,
         bool allowLanBind,
         bool allowExecuteProcess,
+        bool allowScriptTasks,
         bool allowPrivateTargetHosts,
         IReadOnlyList<string> blockedTargetHosts,
         string? mappedUserSid,
@@ -478,7 +494,9 @@ public sealed class ValidatedRemotePolicy
         Port = port;
         Mode = mode;
         AllowedRoots = allowedRoots;
+        AllowUnrestrictedFilePaths = allowUnrestrictedFilePaths;
         MaxConcurrentRuns = maxConcurrentRuns;
+        MaxConcurrentSessions = maxConcurrentSessions;
         MaxStagedPayloadBytes = maxStagedPayloadBytes;
         MaxRunDurationSeconds = maxRunDurationSeconds;
         IdleTimeoutSeconds = idleTimeoutSeconds;
@@ -486,6 +504,7 @@ public sealed class ValidatedRemotePolicy
         AllowRemoteWinForms = allowRemoteWinForms;
         AllowLanBind = allowLanBind;
         AllowExecuteProcess = allowExecuteProcess;
+        AllowScriptTasks = allowScriptTasks;
         AllowPrivateTargetHosts = allowPrivateTargetHosts;
         BlockedTargetHosts = blockedTargetHosts;
         MappedUserSid = mappedUserSid;
@@ -501,7 +520,9 @@ public sealed class ValidatedRemotePolicy
     public int Port { get; }
     public string Mode { get; }
     public IReadOnlyList<string> AllowedRoots { get; }
+    public bool AllowUnrestrictedFilePaths { get; }
     public int MaxConcurrentRuns { get; }
+    public int MaxConcurrentSessions { get; }
     public long MaxStagedPayloadBytes { get; }
     public int MaxRunDurationSeconds { get; }
     public int IdleTimeoutSeconds { get; }
@@ -509,6 +530,7 @@ public sealed class ValidatedRemotePolicy
     public bool AllowRemoteWinForms { get; }
     public bool AllowLanBind { get; }
     public bool AllowExecuteProcess { get; }
+    public bool AllowScriptTasks { get; }
     public bool AllowPrivateTargetHosts { get; }
     public IReadOnlyList<string> BlockedTargetHosts { get; }
     public string? MappedUserSid { get; }
@@ -564,6 +586,29 @@ public sealed class ValidatedRemotePolicy
             return false;
         }
 
+        // C-15: Pre-canonicalization UNC check to prevent outbound SMB/NTLMv2 probes when private targets are blocked
+        // or when AllowedRoots is empty without explicit AllowUnrestrictedFilePaths opt-in.
+        var isRawUnc = trimmed.StartsWith(@"\\", StringComparison.Ordinal) || trimmed.StartsWith("//", StringComparison.Ordinal);
+        if (isRawUnc)
+        {
+            if (!AllowPrivateTargetHosts)
+            {
+                denialReason = "UNC network paths are blocked unless allowPrivateTargetHosts=true.";
+                return false;
+            }
+            if (AllowedRoots.Count == 0 && !AllowUnrestrictedFilePaths)
+            {
+                denialReason = "File and UNC paths are blocked because allowedRoots is empty and allowUnrestrictedFilePaths is false.";
+                return false;
+            }
+        }
+
+        if (AllowedRoots.Count == 0 && !AllowUnrestrictedFilePaths)
+        {
+            denialReason = "File paths are blocked because allowedRoots is empty and allowUnrestrictedFilePaths is false.";
+            return false;
+        }
+
         try
         {
             canonicalPath = RemotePolicyConfig.CanonicalizeRealPath(trimmed);
@@ -574,8 +619,15 @@ public sealed class ValidatedRemotePolicy
             return false;
         }
 
+        if ((canonicalPath.StartsWith(@"\\", StringComparison.Ordinal) || canonicalPath.StartsWith("//", StringComparison.Ordinal))
+            && !AllowPrivateTargetHosts)
+        {
+            denialReason = "Resolved UNC network path is blocked unless allowPrivateTargetHosts=true.";
+            return false;
+        }
+
         if (AllowedRoots.Count == 0)
-            return true;
+            return AllowUnrestrictedFilePaths;
 
         foreach (var root in AllowedRoots)
         {
@@ -661,7 +713,10 @@ public sealed class ValidatedRemotePolicy
         {
             ["VARIA_SSIS_REMOTE_HOST_POLICY"] = "1",
             ["VARIA_SSIS_ALLOW_PRIVATE_TARGETS"] = AllowPrivateTargetHosts ? "1" : "0",
-            ["VARIA_SSIS_ALLOW_EXECUTE_PROCESS"] = AllowExecuteProcess ? "1" : "0"
+            ["VARIA_SSIS_ALLOW_EXECUTE_PROCESS"] = AllowExecuteProcess ? "1" : "0",
+            ["VARIA_SSIS_ALLOW_SCRIPT_TASKS"] = AllowScriptTasks ? "1" : "0",
+            ["VARIA_SSIS_ALLOW_UNRESTRICTED_FILE_PATHS"] = AllowUnrestrictedFilePaths ? "1" : "0",
+            ["VARIA_SSIS_MAX_STAGED_BYTES"] = MaxStagedPayloadBytes.ToString(System.Globalization.CultureInfo.InvariantCulture)
         };
         if (AllowedRoots.Count > 0)
             env["VARIA_SSIS_ALLOWED_ROOTS"] = string.Join(Path.PathSeparator, AllowedRoots);

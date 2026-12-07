@@ -351,10 +351,10 @@ internal sealed class DataViewerSession : IDisposable
     /// row or byte cap: counts rows without per-cell reflection or row allocations while preserving backpressure,
     /// <see cref="TotalRowsSeen"/>, and <c>endOfRowset</c>.
     /// </summary>
-    public void OnCappedBuffer(int rowCount, bool endOfRowset)
+    public void OnCappedBuffer(int rowCount, bool endOfRowset, bool alreadyWaited = false)
     {
         if (IsDetached || runCancelToken.IsCancellationRequested) return;
-        if (!WaitBeforeBuffer()) return;
+        if (!alreadyWaited && !WaitBeforeBuffer()) return;
 
         var bufIdx = Interlocked.Increment(ref bufferIndex);
         var iter = Math.Max(1, Volatile.Read(ref iterationIndex));
@@ -372,10 +372,10 @@ internal sealed class DataViewerSession : IDisposable
     /// Samples a buffer's rows, clamping cells/rows/bytes and strictly chunking every emitted
     /// <c>execution.viewerBatch</c> event under <see cref="MaxBatchWireBytes"/> (192 KiB) with <c>sensitive: true</c>.
     /// </summary>
-    public void OnBufferRows(IReadOnlyList<string?[]> bufferRows, bool endOfRowset)
+    public void OnBufferRows(IReadOnlyList<string?[]> bufferRows, bool endOfRowset, bool alreadyWaited = false)
     {
         if (IsDetached || runCancelToken.IsCancellationRequested) return;
-        if (!WaitBeforeBuffer()) return;
+        if (!alreadyWaited && !WaitBeforeBuffer()) return;
 
         var bufIdx = Interlocked.Increment(ref bufferIndex);
         var iter = Math.Max(1, Volatile.Read(ref iterationIndex));
@@ -622,7 +622,8 @@ internal sealed class DataViewerSession : IDisposable
                 }
                 else
                 {
-                    sendEvent(payload, true, true);
+                    // M-12: Mark endOfRowset terminal batch non-droppable so UI never hangs waiting for stream completion.
+                    sendEvent(payload, !(endOfRowset && isLast), true);
                 }
                 start += take;
                 count = rows.Count - start;
@@ -638,7 +639,10 @@ internal sealed class DataViewerSession : IDisposable
     {
         var size = MeasureMsgPackSize(payload);
         if (size <= maxBatchWireBytes)
-            sendEvent(payload, true, true);
+        {
+            var isEndOfRowset = payload.TryGetValue("endOfRowset", out var eor) && eor is true;
+            sendEvent(payload, !isEndOfRowset, true);
+        }
     }
 
     private Dictionary<string, object?> BuildBatchEnvelope(object rowsObj, int iter, int bufIdx, bool endOfRowset)

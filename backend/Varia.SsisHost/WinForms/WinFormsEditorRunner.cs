@@ -202,11 +202,12 @@ internal sealed class WinFormsEditorRunner
             var component = FindPipelineComponent(dataFlowHost, request.ComponentId, request.ComponentName, pipelineWrapAssembly)
                 ?? throw new RequestException("NOT_FOUND", "Target Data Flow component was not found in the SSIS package.");
 
+            var registeredUiTypes = CollectRegisteredUiTypeNames(app, "PipelineComponentInfos");
             var uiTypeName = ResolveComponentUiTypeName(app, component, pipelineWrapAssembly);
             if (string.IsNullOrWhiteSpace(uiTypeName))
                 throw new RequestException("NOT_FOUND", "This Data Flow component does not declare a native WinForms IDtsComponentUI editor.");
 
-            var uiInstance = InstantiateUi(uiTypeName!, "component", managedDts, designAssembly);
+            var uiInstance = InstantiateUi(uiTypeName!, "component", managedDts, designAssembly, registeredUiTypes);
             (accepted, dialogResultName) = RunComponentUiOnSta(request.SessionId, uiInstance, component, package, serviceProvider, cancellationToken);
         }
         else
@@ -214,11 +215,12 @@ internal sealed class WinFormsEditorRunner
             var taskHost = FindExecutable(package, request.TaskId, request.TaskRefId, request.TaskName)
                 ?? throw new RequestException("NOT_FOUND", "Target task was not found in the SSIS package.");
 
+            var registeredUiTypes = CollectRegisteredUiTypeNames(app, "TaskInfos");
             var uiTypeName = ResolveTaskUiTypeName(app, taskHost);
             if (string.IsNullOrWhiteSpace(uiTypeName))
                 throw new RequestException("NOT_FOUND", "This task does not declare a native WinForms IDtsTaskUI editor.");
 
-            var uiInstance = InstantiateUi(uiTypeName!, "task", managedDts, designAssembly);
+            var uiInstance = InstantiateUi(uiTypeName!, "task", managedDts, designAssembly, registeredUiTypes);
             (accepted, dialogResultName) = RunTaskUiOnSta(request.SessionId, uiInstance, taskHost, serviceProvider, cancellationToken);
         }
 
@@ -311,6 +313,26 @@ internal sealed class WinFormsEditorRunner
 
         dialogForm.HandleCreated += onHandleCreated;
         dialogForm.Shown += onShown;
+        // H-47: Marshal Form.Close() onto the STA dialog directly on cancel (in addition to WM_CLOSE via windowFocus)
+        // so ShowDialog() always exits cleanly before StaDispatcher.InvokeAsync returns and releases modalTracker.
+        using var closeFormReg = cancellationToken.Register(() =>
+        {
+            try
+            {
+                if (!dialogForm.IsDisposed && dialogForm.IsHandleCreated)
+                {
+                    dialogForm.BeginInvoke((Action)(() =>
+                    {
+                        if (!dialogForm.IsDisposed)
+                        {
+                            dialogForm.DialogResult = DialogResult.Cancel;
+                            dialogForm.Close();
+                        }
+                    }));
+                }
+            }
+            catch { }
+        });
         try
         {
             if (dialogForm.IsHandleCreated)
@@ -318,6 +340,8 @@ internal sealed class WinFormsEditorRunner
 
             cancellationToken.ThrowIfCancellationRequested();
             var result = dialogForm.ShowDialog();
+            if (cancellationToken.IsCancellationRequested)
+                throw new OperationCanceledException(cancellationToken);
             return (result == DialogResult.OK, result.ToString());
         }
         finally
@@ -370,7 +394,15 @@ internal sealed class WinFormsEditorRunner
                 {
                     modalTracker.UpdateHandle(sessionId, open.Handle);
                     if (cancellationToken.IsCancellationRequested)
+                    {
                         windowFocus.RequestClose(open.Handle);
+                        try
+                        {
+                            open.DialogResult = DialogResult.Cancel;
+                            open.Close();
+                        }
+                        catch { }
+                    }
                     return;
                 }
             }
@@ -658,24 +690,30 @@ internal sealed class WinFormsEditorRunner
         return null;
     }
 
-    private static string? ResolveTaskUiTypeName(object app, object taskHost)
+    private static HashSet<string> CollectRegisteredUiTypeNames(object app, string collectionPropertyName)
     {
-        var direct = ReadStringProperty(taskHost, "UITypeName");
-        if (!string.IsNullOrWhiteSpace(direct)) return direct;
-
-        var inner = ReadProperty(taskHost, "InnerObject");
-        if (inner is not null)
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (ReadProperty(app, collectionPropertyName) is not IEnumerable infos)
+            return set;
+        foreach (var info in infos)
         {
-            var innerUi = ReadStringProperty(inner, "UITypeName");
-            if (!string.IsNullOrWhiteSpace(innerUi)) return innerUi;
-
-            foreach (var attr in inner.GetType().GetCustomAttributes(inherit: true))
+            if (info is null) continue;
+            var ui = ReadStringProperty(info, "UITypeName");
+            if (!string.IsNullOrWhiteSpace(ui))
             {
-                var attrUi = ReadStringProperty(attr, "UITypeName");
-                if (!string.IsNullOrWhiteSpace(attrUi)) return attrUi;
+                var trimmed = ui!.Trim();
+                set.Add(trimmed);
+                var normalized = NormalizeTypeAndAssembly(trimmed);
+                if (!string.IsNullOrEmpty(normalized))
+                    set.Add(normalized!);
             }
         }
+        return set;
+    }
 
+    private static string? ResolveTaskUiTypeName(object app, object taskHost)
+    {
+        // H-45: Prefer registered TaskInfos catalog over untrusted .dtsx UITypeName attributes!
         var creationName = ReadStringProperty(taskHost, "CreationName");
         if (!string.IsNullOrWhiteSpace(creationName) && ReadProperty(app, "TaskInfos") is IEnumerable taskInfos)
         {
@@ -692,6 +730,22 @@ internal sealed class WinFormsEditorRunner
                 }
             }
         }
+
+        var direct = ReadStringProperty(taskHost, "UITypeName");
+        if (!string.IsNullOrWhiteSpace(direct)) return direct;
+
+        var inner = ReadProperty(taskHost, "InnerObject");
+        if (inner is not null)
+        {
+            var innerUi = ReadStringProperty(inner, "UITypeName");
+            if (!string.IsNullOrWhiteSpace(innerUi)) return innerUi;
+
+            foreach (var attr in inner.GetType().GetCustomAttributes(inherit: true))
+            {
+                var attrUi = ReadStringProperty(attr, "UITypeName");
+                if (!string.IsNullOrWhiteSpace(attrUi)) return attrUi;
+            }
+        }
         return null;
     }
 
@@ -700,9 +754,7 @@ internal sealed class WinFormsEditorRunner
         var compMetaIf = pipelineWrapAssembly?.GetType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.IDTSComponentMetaData100", throwOnError: false);
         var customPropIf = pipelineWrapAssembly?.GetType("Microsoft.SqlServer.Dts.Pipeline.Wrapper.IDTSCustomProperty100", throwOnError: false);
 
-        var direct = ReadComOrClrProperty(componentMetaData, "UITypeName", compMetaIf) as string;
-        if (!string.IsNullOrWhiteSpace(direct)) return direct;
-
+        // H-45: Prefer registered PipelineComponentInfos catalog over untrusted .dtsx UITypeName attributes!
         var classId = ReadComOrClrProperty(componentMetaData, "ComponentClassID", compMetaIf) as string;
         var userComponentType = ReadCustomPropertyString(componentMetaData, "UserComponentTypeName", compMetaIf, customPropIf);
         if ((!string.IsNullOrWhiteSpace(classId) || !string.IsNullOrWhiteSpace(userComponentType))
@@ -720,6 +772,9 @@ internal sealed class WinFormsEditorRunner
                 }
             }
         }
+
+        var direct = ReadComOrClrProperty(componentMetaData, "UITypeName", compMetaIf) as string;
+        if (!string.IsNullOrWhiteSpace(direct)) return direct;
         return null;
     }
 
@@ -737,8 +792,100 @@ internal sealed class WinFormsEditorRunner
         return null;
     }
 
-    private static object InstantiateUi(string uiTypeName, string targetKind, Assembly managedDts, Assembly? designAssembly)
+    internal static bool IsAllowedUiTypeName(
+        string? uiTypeName,
+        IReadOnlyCollection<string>? registeredUiTypes,
+        Assembly? managedDts,
+        Assembly? designAssembly)
     {
+        if (string.IsNullOrWhiteSpace(uiTypeName)) return false;
+        var trimmed = uiTypeName!.Trim();
+        if (trimmed.Length > 512) return false;
+        // Reject path characters, generic-argument smuggling, array/pointer types, or control chars.
+        for (var i = 0; i < trimmed.Length; i++)
+        {
+            var ch = trimmed[i];
+            if (char.IsControl(ch) || ch == '\\' || ch == '/' || ch == ':' || ch == '[' || ch == ']' || ch == '*' || ch == '&')
+                return false;
+        }
+
+        // 1. Registered in ManagedDTS TaskInfos / PipelineComponentInfos (supports installed 3rd-party extensions).
+        if (registeredUiTypes is not null && registeredUiTypes.Count > 0)
+        {
+            var normalized = NormalizeTypeAndAssembly(trimmed);
+            foreach (var registered in registeredUiTypes)
+            {
+                if (string.Equals(registered, trimmed, StringComparison.OrdinalIgnoreCase)
+                    || (!string.IsNullOrEmpty(normalized) && string.Equals(registered, normalized, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+            }
+        }
+
+        var parts = trimmed.Split(',');
+        var simpleTypeName = parts[0].Trim();
+        var assemblySimpleName = parts.Length >= 2 ? parts[1].Trim() : string.Empty;
+
+        // 2. Allowlisted first-party Microsoft SSIS UI assemblies.
+        if (IsAllowlistedSsisUiAssembly(assemblySimpleName))
+            return true;
+
+        // 3. Type defined directly inside the loaded ManagedDTS / Design assembly (also supports offline mock assemblies).
+        if (managedDts is not null)
+        {
+            if ((string.IsNullOrEmpty(assemblySimpleName)
+                    || string.Equals(assemblySimpleName, managedDts.GetName().Name, StringComparison.OrdinalIgnoreCase))
+                && managedDts.GetType(simpleTypeName, throwOnError: false) is not null)
+            {
+                return true;
+            }
+        }
+        if (designAssembly is not null)
+        {
+            if ((string.IsNullOrEmpty(assemblySimpleName)
+                    || string.Equals(assemblySimpleName, designAssembly.GetName().Name, StringComparison.OrdinalIgnoreCase))
+                && designAssembly.GetType(simpleTypeName, throwOnError: false) is not null)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsAllowlistedSsisUiAssembly(string assemblySimpleName)
+    {
+        if (string.IsNullOrWhiteSpace(assemblySimpleName)) return false;
+        return assemblySimpleName.StartsWith("Microsoft.SqlServer.", StringComparison.OrdinalIgnoreCase)
+            || assemblySimpleName.StartsWith("Microsoft.DataTransformationServices.", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? NormalizeTypeAndAssembly(string qualifiedTypeName)
+    {
+        var parts = qualifiedTypeName.Split(',');
+        if (parts.Length < 2) return qualifiedTypeName.Trim();
+        var typePart = parts[0].Trim();
+        var asmPart = parts[1].Trim();
+        return typePart.Length > 0 && asmPart.Length > 0 ? typePart + ", " + asmPart : null;
+    }
+
+    private static object InstantiateUi(
+        string uiTypeName,
+        string targetKind,
+        Assembly managedDts,
+        Assembly? designAssembly,
+        IReadOnlyCollection<string>? registeredUiTypes = null)
+    {
+        // H-45: Validate UITypeName against registered TaskInfos/PipelineComponentInfos or allowlisted SSIS assemblies
+        // BEFORE calling Type.GetType so crafted .dtsx UITypeName attributes cannot load arbitrary .NET assemblies!
+        if (!IsAllowedUiTypeName(uiTypeName, registeredUiTypes, managedDts, designAssembly))
+        {
+            throw new RequestException(
+                "POLICY_UI_TYPE_DENIED",
+                $"WinForms UI type '{uiTypeName}' is not registered in SSIS TaskInfos/PipelineComponentInfos or an allowlisted SSIS assembly.");
+        }
+
         Type? uiType = null;
         Exception? loadError = null;
         try
@@ -755,14 +902,6 @@ internal sealed class WinFormsEditorRunner
             var simpleTypeName = uiTypeName.Split(',')[0].Trim();
             uiType = managedDts.GetType(simpleTypeName, throwOnError: false)
                 ?? designAssembly?.GetType(simpleTypeName, throwOnError: false);
-            if (uiType is null)
-            {
-                foreach (var loaded in AppDomain.CurrentDomain.GetAssemblies())
-                {
-                    uiType = loaded.GetType(simpleTypeName, throwOnError: false);
-                    if (uiType is not null) break;
-                }
-            }
         }
         if (uiType is null)
         {

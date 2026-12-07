@@ -7,6 +7,7 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
+using System.Xml;
 using Microsoft.Win32.SafeHandles;
 
 namespace Varia.SsisRemoteHost;
@@ -19,7 +20,8 @@ public sealed record RemoteAppSessionCreateRequest(
     string? TaskRefId,
     string? TaskName,
     string? ComponentId,
-    string? ComponentName);
+    string? ComponentName,
+    string? PackagePassword = null);
 
 public sealed record RemoteAppSessionAwaitRequest(
     string? SessionId,
@@ -66,6 +68,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
 {
     public const string DefaultPipeName = "Varia.SsisRemoteHost.RemoteWinForms";
     public static readonly TimeSpan DefaultSessionTtl = TimeSpan.FromSeconds(60);
+    public static readonly TimeSpan DefaultCompletedRetentionTtl = TimeSpan.FromSeconds(120);
     public const int MaxPackageXmlBytes = 16 * 1024 * 1024;
     public const long MaxSessionRequestBytes = 24L * 1024 * 1024;
     public const int MaxActiveSessions = 16;
@@ -82,6 +85,8 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
     private readonly TimeProvider timeProvider;
     private readonly string pipeName;
     private readonly TimeSpan sessionTtl;
+    private readonly TimeSpan completedRetentionTtl;
+    private readonly TimeSpan claimedMaxDuration;
 
     private readonly ConcurrentDictionary<string, RemoteAppSessionEntry> sessions = new(StringComparer.Ordinal);
     private CancellationTokenSource? pipeLoopCts;
@@ -96,7 +101,8 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
         IHostEnvironmentProbe? envProbe = null,
         TimeProvider? timeProvider = null,
         string? pipeName = null,
-        TimeSpan? sessionTtl = null)
+        TimeSpan? sessionTtl = null,
+        TimeSpan? completedRetentionTtl = null)
     {
         this.policy = policy ?? throw new ArgumentNullException(nameof(policy));
         this.audit = audit ?? throw new ArgumentNullException(nameof(audit));
@@ -104,6 +110,8 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
         this.timeProvider = timeProvider ?? TimeProvider.System;
         this.pipeName = string.IsNullOrWhiteSpace(pipeName) ? DefaultPipeName : pipeName.Trim();
         this.sessionTtl = sessionTtl ?? DefaultSessionTtl;
+        this.completedRetentionTtl = completedRetentionTtl ?? DefaultCompletedRetentionTtl;
+        claimedMaxDuration = TimeSpan.FromSeconds(Math.Max(60, policy.MaxRunDurationSeconds));
     }
 
     public string PipeName => pipeName;
@@ -237,9 +245,31 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             return new RemoteAppSessionCreateOutcome(false, 400, "INVALID_PARAMS", "Decoded package XML must be between 1 byte and 16 MiB.");
         }
 
+        // H-45: Enforce remote host policy on Tier 2B RDS package XML BEFORE allocating a session!
+        var policyViolation = ValidateRemoteAppPackageXmlPolicy(packageXmlUtf8);
+        if (policyViolation is not null)
+        {
+            CryptographicOperations.ZeroMemory(packageXmlUtf8);
+            var statusCode = policyViolation.Value.Code == "INVALID_PARAMS" ? 400 : 403;
+            audit.Record("remoteapp.create", "denied", clientThumbprint: clientThumbprint, remoteIp: remoteIp, reason: policyViolation.Value.Message);
+            return new RemoteAppSessionCreateOutcome(false, statusCode, policyViolation.Value.Code, policyViolation.Value.Message);
+        }
+
+        byte[]? packagePasswordUtf8 = null;
+        if (!string.IsNullOrEmpty(request.PackagePassword))
+        {
+            if (request.PackagePassword.Length > 4096)
+            {
+                CryptographicOperations.ZeroMemory(packageXmlUtf8);
+                return new RemoteAppSessionCreateOutcome(false, 400, "INVALID_PARAMS", "packagePassword exceeds maximum length.");
+            }
+            packagePasswordUtf8 = Encoding.UTF8.GetBytes(request.PackagePassword);
+        }
+
         if (sessions.Count >= MaxActiveSessions)
         {
             CryptographicOperations.ZeroMemory(packageXmlUtf8);
+            if (packagePasswordUtf8 is not null) CryptographicOperations.ZeroMemory(packagePasswordUtf8);
             return new RemoteAppSessionCreateOutcome(false, 429, "TOO_MANY_SESSIONS", "Maximum concurrent RemoteApp sessions reached.");
         }
 
@@ -255,6 +285,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             targetKind,
             targetBand,
             packageXmlUtf8,
+            packagePasswordUtf8,
             request.TaskId,
             request.TaskRefId,
             request.TaskName,
@@ -429,8 +460,9 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             }
 
             entry.CancelExpiryTimer();
+            entry.ClaimedAtUtc = timeProvider.GetUtcNow();
             claimedEntry = entry;
-            var packageXml = entry.TakeAndZeroPackageXml();
+            var (packageXml, packagePassword) = entry.TakeAndZeroSensitivePayload();
             if (packageXml is null)
             {
                 await WritePipeErrorAsync(pipeStream, "SESSION_ALREADY_CLAIMED", "Session payload was already consumed.", ct).ConfigureAwait(false);
@@ -443,8 +475,10 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
                 ["sessionId"] = entry.SessionId,
                 ["targetKind"] = entry.TargetKind,
                 ["targetBand"] = entry.TargetBand,
-                ["packageXml"] = packageXml
+                ["packageXml"] = packageXml,
+                ["policy"] = BuildPipePolicyMap()
             };
+            if (!string.IsNullOrEmpty(packagePassword)) jobPayload["packagePassword"] = packagePassword;
             if (entry.TaskId is not null) jobPayload["taskId"] = entry.TaskId;
             if (entry.TaskRefId is not null) jobPayload["taskRefId"] = entry.TaskRefId;
             if (entry.TaskName is not null) jobPayload["taskName"] = entry.TaskName;
@@ -466,8 +500,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
                     Changed: false,
                     Cancelled: true,
                     DialogResult: "Cancel");
-                Interlocked.Exchange(ref entry.State, StateCompleted);
-                entry.Completion.TrySetResult(closedOutcome);
+                CompleteSessionAndScheduleEviction(entry, closedOutcome);
                 return new RemoteAppPipeClaimResult(true, null, null);
             }
 
@@ -478,8 +511,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             if (resMap is null)
             {
                 var errOutcome = new RemoteAppSessionAwaitOutcome(false, 502, "INVALID_RESULT", "Invalid result payload returned from Varia.SsisHost.");
-                Interlocked.Exchange(ref entry.State, StateCompleted);
-                entry.Completion.TrySetResult(errOutcome);
+                CompleteSessionAndScheduleEviction(entry, errOutcome);
                 return new RemoteAppPipeClaimResult(true, "INVALID_RESULT", "Invalid pipe result.");
             }
 
@@ -488,8 +520,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
                 var code = resMap.TryGetValue("code", out var c) ? c as string : "BACKEND_ERROR";
                 var msg = resMap.TryGetValue("message", out var m) ? m as string : "RemoteApp WinForms editor failed.";
                 var failOutcome = new RemoteAppSessionAwaitOutcome(false, 502, code, msg);
-                Interlocked.Exchange(ref entry.State, StateCompleted);
-                entry.Completion.TrySetResult(failOutcome);
+                CompleteSessionAndScheduleEviction(entry, failOutcome);
                 return new RemoteAppPipeClaimResult(true, code, msg);
             }
 
@@ -510,16 +541,16 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
                 Warnings: warnings,
                 Errors: errors);
 
-            Interlocked.Exchange(ref entry.State, StateCompleted);
-            entry.Completion.TrySetResult(successOutcome);
+            CompleteSessionAndScheduleEviction(entry, successOutcome);
             return new RemoteAppPipeClaimResult(true, null, null);
         }
         catch (Exception ex)
         {
             if (claimedEntry is not null)
             {
-                Interlocked.Exchange(ref claimedEntry.State, StateCompleted);
-                claimedEntry.Completion.TrySetResult(new RemoteAppSessionAwaitOutcome(false, 502, "PIPE_ERROR", $"RemoteApp pipe session failed ({ex.GetType().Name})."));
+                CompleteSessionAndScheduleEviction(
+                    claimedEntry,
+                    new RemoteAppSessionAwaitOutcome(false, 502, "PIPE_ERROR", $"RemoteApp pipe session failed ({ex.GetType().Name})."));
             }
             return new RemoteAppPipeClaimResult(false, "PIPE_ERROR", ex.Message);
         }
@@ -719,17 +750,206 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr handle);
 
+    private Dictionary<string, object?> BuildPipePolicyMap()
+    {
+        var roots = new List<object?>(policy.AllowedRoots.Count);
+        foreach (var r in policy.AllowedRoots) roots.Add(r);
+        var blocked = new List<object?>(policy.BlockedTargetHosts.Count);
+        foreach (var h in policy.BlockedTargetHosts) blocked.Add(h);
+        return new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["active"] = true,
+            ["allowedRoots"] = roots,
+            ["allowPrivateTargets"] = policy.AllowPrivateTargetHosts,
+            ["allowExecuteProcess"] = policy.AllowExecuteProcess,
+            ["allowScriptTasks"] = policy.AllowScriptTasks,
+            ["allowUnrestrictedFilePaths"] = policy.AllowUnrestrictedFilePaths,
+            ["blockedTargetHosts"] = blocked
+        };
+    }
+
+    private (string Code, string Message)? ValidateRemoteAppPackageXmlPolicy(byte[] packageXmlUtf8)
+    {
+        string xml;
+        try
+        {
+            xml = Encoding.UTF8.GetString(packageXmlUtf8);
+        }
+        catch
+        {
+            return ("INVALID_PARAMS", "Package XML is not valid UTF-8.");
+        }
+
+        if (xml.Length > 0 && xml[0] == '\uFEFF') xml = xml[1..];
+        XmlDocument doc;
+        try
+        {
+            var settings = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                IgnoreComments = true,
+                IgnoreWhitespace = true
+            };
+            using var sr = new StringReader(xml);
+            using var reader = XmlReader.Create(sr, settings);
+            doc = new XmlDocument { XmlResolver = null };
+            doc.Load(reader);
+        }
+        catch (XmlException ex)
+        {
+            return ("INVALID_PARAMS", $"Package XML is malformed: {ex.Message}");
+        }
+
+        // Gate ExecuteProcessTask and ScriptTask / ScriptComponent server-side before allocating an RDS session.
+        var execNodes = doc.SelectNodes("//*[@*[local-name()='CreationName' or local-name()='ExecutableType']]");
+        if (execNodes is not null)
+        {
+            foreach (XmlNode node in execNodes)
+            {
+                var cn = GetAttrLocal(node, "CreationName") ?? string.Empty;
+                var et = GetAttrLocal(node, "ExecutableType") ?? string.Empty;
+                if (!policy.AllowExecuteProcess
+                    && (cn.Contains("ExecuteProcess", StringComparison.OrdinalIgnoreCase)
+                        || et.Contains("ExecuteProcess", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return ("POLICY_TASK_DENIED", "Execute Process Task is disabled by remote host policy (allowExecuteProcess=false).");
+                }
+                if (!policy.AllowScriptTasks
+                    && (cn.Contains("ScriptTask", StringComparison.OrdinalIgnoreCase)
+                        || et.Contains("ScriptTask", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return ("POLICY_TASK_DENIED", "Script Task is disabled by remote host policy (allowScriptTasks=false).");
+                }
+            }
+        }
+
+        if (!policy.AllowScriptTasks)
+        {
+            var comps = doc.SelectNodes("//*[local-name()='component']");
+            if (comps is not null)
+            {
+                foreach (XmlNode comp in comps)
+                {
+                    var classId = GetAttrLocal(comp, "componentClassID") ?? string.Empty;
+                    if (classId.Contains("ScriptComponent", StringComparison.OrdinalIgnoreCase)
+                        || classId.Contains("4F885D04-B578-47B7-94A0-DE9C7DA25EE2", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return ("POLICY_TASK_DENIED", "Data Flow Script Component is disabled by remote host policy (allowScriptTasks=false).");
+                    }
+                }
+            }
+        }
+
+        // Enforce file/UNC containment on file-backed connection managers in XML.
+        var cmNodes = doc.SelectNodes("//*[local-name()='ConnectionManager']");
+        if (cmNodes is not null)
+        {
+            foreach (XmlNode cm in cmNodes)
+            {
+                if (cm.ParentNode is not null && string.Equals(cm.ParentNode.LocalName, "ObjectData", StringComparison.Ordinal))
+                    continue;
+                var cn = (GetAttrLocal(cm, "CreationName") ?? string.Empty).Trim().ToUpperInvariant();
+                var od = cm.SelectSingleNode(".//*[local-name()='ObjectData']/*[local-name()='ConnectionManager']");
+                var rawCs = GetAttrLocal(od, "ConnectionString") ?? GetAttrLocal(cm, "ConnectionString");
+                if (string.IsNullOrWhiteSpace(rawCs)) continue;
+
+                if (cn is "FILE" or "FLATFILE" or "MULTIFILE"
+                    || cn.StartsWith("FILE:", StringComparison.Ordinal)
+                    || cn.StartsWith("FLATFILE:", StringComparison.Ordinal)
+                    || cn.StartsWith("MULTIFILE:", StringComparison.Ordinal))
+                {
+                    var parts = cn == "MULTIFILE" || cn.StartsWith("MULTIFILE:", StringComparison.Ordinal)
+                        ? rawCs.Split('|', StringSplitOptions.RemoveEmptyEntries)
+                        : [rawCs];
+                    foreach (var p in parts)
+                    {
+                        var seg = p.Trim();
+                        if (seg.Length == 0) continue;
+                        if (!policy.TryValidateContainedPath(seg, out _, out var reason))
+                            return ("POLICY_PATH_DENIED", $"RemoteApp package file path denied by host policy: {reason}");
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static string? GetAttrLocal(XmlNode? node, string localName)
+    {
+        if (node?.Attributes is null) return null;
+        foreach (XmlAttribute attr in node.Attributes)
+        {
+            if (string.Equals(attr.LocalName, localName, StringComparison.Ordinal))
+                return attr.Value;
+        }
+        return null;
+    }
+
+    private void CompleteSessionAndScheduleEviction(RemoteAppSessionEntry entry, RemoteAppSessionAwaitOutcome outcome)
+    {
+        entry.CompletedAtUtc = timeProvider.GetUtcNow();
+        Interlocked.Exchange(ref entry.State, StateCompleted);
+        entry.Completion.TrySetResult(outcome);
+
+        // H-45: Evict completed sessions that are never awaited so the 16 session slots and up to 16 MiB UpdatedXml payloads cannot leak permanently.
+        if (sessions.ContainsKey(entry.SessionId))
+        {
+            var cleanupTimer = timeProvider.CreateTimer(
+                static state =>
+                {
+                    var tuple = ((RemoteAppSessionService Service, string Id, RemoteAppSessionEntry Entry))state!;
+                    tuple.Service.OnCompletedRetentionElapsed(tuple.Id, tuple.Entry);
+                },
+                (this, entry.SessionId, entry),
+                completedRetentionTtl,
+                Timeout.InfiniteTimeSpan);
+            entry.AttachCompletionCleanupTimer(cleanupTimer);
+        }
+    }
+
+    private void OnCompletedRetentionElapsed(string sessionId, RemoteAppSessionEntry entry)
+    {
+        if (sessions.TryRemove(sessionId, out var removed))
+        {
+            audit.Record("remoteapp.session.evicted", "ok", clientThumbprint: removed.ClientThumbprint, reason: "Evicted un-awaited completed RemoteApp session after retention TTL.");
+            removed.Dispose();
+        }
+        else
+        {
+            entry.Dispose();
+        }
+    }
+
     private void PurgeExpiredSessions()
     {
         var now = timeProvider.GetUtcNow();
         foreach (var kv in sessions)
         {
             var entry = kv.Value;
-            if (Volatile.Read(ref entry.State) == StatePending && now >= entry.ExpiresAtUtc)
+            var state = Volatile.Read(ref entry.State);
+            if (state == StatePending && now >= entry.ExpiresAtUtc)
             {
                 if (Interlocked.CompareExchange(ref entry.State, StateExpiredOrCancelled, StatePending) == StatePending)
                 {
                     entry.Completion.TrySetResult(new RemoteAppSessionAwaitOutcome(false, 410, "SESSION_EXPIRED", "RemoteApp session expired."));
+                    RemoveAndDispose(kv.Key, entry);
+                }
+            }
+            else if (state is StateCompleted or StateExpiredOrCancelled
+                && entry.CompletedAtUtc.HasValue
+                && now >= entry.CompletedAtUtc.Value + completedRetentionTtl)
+            {
+                RemoveAndDispose(kv.Key, entry);
+            }
+            else if (state == StateClaimed
+                && entry.ClaimedAtUtc.HasValue
+                && now >= entry.ClaimedAtUtc.Value + claimedMaxDuration)
+            {
+                if (Interlocked.CompareExchange(ref entry.State, StateExpiredOrCancelled, StateClaimed) == StateClaimed)
+                {
+                    entry.Completion.TrySetResult(new RemoteAppSessionAwaitOutcome(false, 408, "TIMEOUT", "RemoteApp session exceeded maximum active duration."));
                     RemoveAndDispose(kv.Key, entry);
                 }
             }
@@ -846,7 +1066,9 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
     {
         private readonly object payloadGate = new();
         private byte[]? packageXmlUtf8;
+        private byte[]? packagePasswordUtf8;
         private ITimer? expiryTimer;
+        private ITimer? completionCleanupTimer;
         private bool entryDisposed;
 
         public RemoteAppSessionEntry(
@@ -857,6 +1079,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             string targetKind,
             string targetBand,
             byte[] packageXmlUtf8,
+            byte[]? packagePasswordUtf8,
             string? taskId,
             string? taskRefId,
             string? taskName,
@@ -870,6 +1093,7 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             TargetKind = targetKind;
             TargetBand = targetBand;
             this.packageXmlUtf8 = packageXmlUtf8;
+            this.packagePasswordUtf8 = packagePasswordUtf8;
             TaskId = taskId;
             TaskRefId = taskRefId;
             TaskName = taskName;
@@ -881,6 +1105,8 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
         public string ClientThumbprint { get; }
         public string ExpectedUserSid { get; }
         public DateTimeOffset ExpiresAtUtc { get; }
+        public DateTimeOffset? ClaimedAtUtc { get; set; }
+        public DateTimeOffset? CompletedAtUtc { get; set; }
         public string TargetKind { get; }
         public string TargetBand { get; }
         public string? TaskId { get; }
@@ -892,20 +1118,25 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
         public TaskCompletionSource<RemoteAppSessionAwaitOutcome> Completion { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public string? TakeAndZeroPackageXml()
+        public (string? PackageXml, string? PackagePassword) TakeAndZeroSensitivePayload()
         {
             lock (payloadGate)
             {
-                if (packageXmlUtf8 is null) return null;
-                var bytes = packageXmlUtf8;
+                if (packageXmlUtf8 is null) return (null, null);
+                var xmlBytes = packageXmlUtf8;
+                var pwdBytes = packagePasswordUtf8;
                 packageXmlUtf8 = null;
+                packagePasswordUtf8 = null;
                 try
                 {
-                    return Encoding.UTF8.GetString(bytes);
+                    var xml = Encoding.UTF8.GetString(xmlBytes);
+                    var pwd = pwdBytes is not null ? Encoding.UTF8.GetString(pwdBytes) : null;
+                    return (xml, pwd);
                 }
                 finally
                 {
-                    CryptographicOperations.ZeroMemory(bytes);
+                    CryptographicOperations.ZeroMemory(xmlBytes);
+                    if (pwdBytes is not null) CryptographicOperations.ZeroMemory(pwdBytes);
                 }
             }
         }
@@ -924,6 +1155,20 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
             }
         }
 
+        public void AttachCompletionCleanupTimer(ITimer timer)
+        {
+            lock (payloadGate)
+            {
+                if (entryDisposed)
+                {
+                    timer.Dispose();
+                    return;
+                }
+                completionCleanupTimer?.Dispose();
+                completionCleanupTimer = timer;
+            }
+        }
+
         public void CancelExpiryTimer()
         {
             ITimer? toDispose;
@@ -937,19 +1182,28 @@ public sealed class RemoteAppSessionService : IAsyncDisposable
 
         public void Dispose()
         {
-            ITimer? toDispose;
+            ITimer? toDisposeExpiry;
+            ITimer? toDisposeCleanup;
             lock (payloadGate)
             {
                 entryDisposed = true;
-                toDispose = expiryTimer;
+                toDisposeExpiry = expiryTimer;
                 expiryTimer = null;
+                toDisposeCleanup = completionCleanupTimer;
+                completionCleanupTimer = null;
                 if (packageXmlUtf8 is not null)
                 {
                     CryptographicOperations.ZeroMemory(packageXmlUtf8);
                     packageXmlUtf8 = null;
                 }
+                if (packagePasswordUtf8 is not null)
+                {
+                    CryptographicOperations.ZeroMemory(packagePasswordUtf8);
+                    packagePasswordUtf8 = null;
+                }
             }
-            toDispose?.Dispose();
+            toDisposeExpiry?.Dispose();
+            toDisposeCleanup?.Dispose();
         }
     }
 }

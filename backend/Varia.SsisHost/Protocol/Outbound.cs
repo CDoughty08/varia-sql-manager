@@ -25,6 +25,11 @@ internal sealed class Outbound
 
     public const int MaxDroppableFrames = 1000;
     public const long MaxDroppableBytes = 8 * 1024 * 1024;
+    public const int MaxNonDroppableControlFrames = 4096;
+    public const long MaxNonDroppableControlBytes = 32L * 1024 * 1024;
+    public const int MaxBulkFrames = 1024;
+    public const long MaxBulkBytes = 32L * 1024 * 1024;
+
     private readonly object gate = new();
     private readonly Queue<Outgoing> control = new();
     private readonly Queue<Outgoing> bulk = new();
@@ -32,23 +37,48 @@ internal sealed class Outbound
     private readonly Action onBroken;
     private readonly Thread thread;
     private readonly ManualResetEventSlim stopped = new(false);
+    private readonly int maxNonDroppableFrames;
+    private readonly long maxNonDroppableBytes;
+    private readonly int maxBulkFrames;
+    private readonly long maxBulkBytes;
     private long controlBytes;
+    private long bulkBytes;
     private bool completing;
     private long dropped;
 
-    public Outbound(Stream output, Action onBroken)
+    public Outbound(
+        Stream output,
+        Action onBroken,
+        int maxNonDroppableFrames = MaxNonDroppableControlFrames,
+        long maxNonDroppableBytes = MaxNonDroppableControlBytes,
+        int maxBulkFrames = MaxBulkFrames,
+        long maxBulkBytes = MaxBulkBytes)
     {
         this.output = new BufferedStream(output, 64 * 1024);
         this.onBroken = onBroken;
+        this.maxNonDroppableFrames = Math.Max(1, maxNonDroppableFrames);
+        this.maxNonDroppableBytes = Math.Max(1024, maxNonDroppableBytes);
+        this.maxBulkFrames = Math.Max(1, maxBulkFrames);
+        this.maxBulkBytes = Math.Max(1024, maxBulkBytes);
         thread = new Thread(Run) { Name = "varia-ssishost-writer", IsBackground = true };
         thread.SetApartmentState(ApartmentState.MTA);
     }
 
     public long DroppedFrames => Interlocked.Read(ref dropped);
 
+    public long QueuedControlBytes
+    {
+        get { lock (gate) return controlBytes; }
+    }
+
+    public long QueuedBulkBytes
+    {
+        get { lock (gate) return bulkBytes; }
+    }
+
     public void Start() => thread.Start();
 
-    public bool Control(byte[] frame, bool droppable = false, bool sensitive = false)
+    public bool Control(byte[] frame, bool droppable = false, bool sensitive = false, bool bypassBackpressure = false)
     {
         lock (gate)
         {
@@ -57,30 +87,58 @@ internal sealed class Outbound
                 if (sensitive) SecureBuffer.Zero(frame);
                 return false;
             }
-            if (droppable && (control.Count >= MaxDroppableFrames || controlBytes + frame.Length > MaxDroppableBytes))
+            if (droppable)
             {
-                if (sensitive) SecureBuffer.Zero(frame);
-                dropped++;
-                return false;
+                if (control.Count >= MaxDroppableFrames || controlBytes + frame.Length > MaxDroppableBytes)
+                {
+                    if (sensitive) SecureBuffer.Zero(frame);
+                    dropped++;
+                    return false;
+                }
+            }
+            else if (!bypassBackpressure && Thread.CurrentThread != thread)
+            {
+                while (!completing
+                    && control.Count > 0
+                    && (control.Count >= maxNonDroppableFrames || controlBytes + frame.Length > maxNonDroppableBytes))
+                {
+                    Monitor.Wait(gate);
+                }
+                if (completing)
+                {
+                    if (sensitive) SecureBuffer.Zero(frame);
+                    return false;
+                }
             }
             control.Enqueue(new Outgoing(frame, null, sensitive));
             controlBytes += frame.Length;
-            Monitor.Pulse(gate);
+            Monitor.PulseAll(gate);
         }
         return true;
     }
 
-    public void Bulk(byte[] frame, bool sensitive = false)
+    public bool Bulk(byte[] frame, bool sensitive = false)
     {
         lock (gate)
         {
+            if (Thread.CurrentThread != thread)
+            {
+                while (!completing
+                    && bulk.Count > 0
+                    && (bulk.Count >= maxBulkFrames || bulkBytes + frame.Length > maxBulkBytes))
+                {
+                    Monitor.Wait(gate);
+                }
+            }
             if (completing)
             {
                 if (sensitive) SecureBuffer.Zero(frame);
-                return;
+                return false;
             }
             bulk.Enqueue(new Outgoing(frame, null, sensitive));
-            Monitor.Pulse(gate);
+            bulkBytes += frame.Length;
+            Monitor.PulseAll(gate);
+            return true;
         }
     }
 
@@ -89,7 +147,7 @@ internal sealed class Outbound
         lock (gate)
         {
             completing = true;
-            Monitor.Pulse(gate);
+            Monitor.PulseAll(gate);
         }
         return Thread.CurrentThread == thread || stopped.Wait(timeout);
     }
@@ -110,11 +168,14 @@ internal sealed class Outbound
                         frame = control.Dequeue();
                         controlBytes -= frame.Length;
                         hasFrame = true;
+                        Monitor.PulseAll(gate);
                     }
                     else if (bulk.Count > 0)
                     {
                         frame = bulk.Dequeue();
+                        bulkBytes -= frame.Length;
                         hasFrame = true;
+                        Monitor.PulseAll(gate);
                     }
                     else if (!dirty)
                     {
@@ -156,6 +217,9 @@ internal sealed class Outbound
                 completing = true;
                 DrainZeroLocked(control);
                 DrainZeroLocked(bulk);
+                controlBytes = 0;
+                bulkBytes = 0;
+                Monitor.PulseAll(gate);
             }
             stopped.Set();
             onBroken();
@@ -164,8 +228,12 @@ internal sealed class Outbound
         {
             lock (gate)
             {
+                completing = true;
                 DrainZeroLocked(control);
                 DrainZeroLocked(bulk);
+                controlBytes = 0;
+                bulkBytes = 0;
+                Monitor.PulseAll(gate);
             }
             stopped.Set();
         }

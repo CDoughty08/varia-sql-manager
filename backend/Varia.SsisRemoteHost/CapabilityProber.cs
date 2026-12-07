@@ -89,7 +89,10 @@ public static class CapabilityProber
         var bands = env.ProbeSsisBands();
         var highest = bands.LastOrDefault(b => b.Installed)?.Band;
         var supports64 = bands.Any(b => b.Installed);
-        var supports32 = policy.Allow32BitRuntime && env.Probe32BitRuntimeAvailable();
+        // H-47: Do not advertise Supports32BitRuntime=true when the configured Varia.SsisHost binary is x64-only
+        // (no 32-bit Varia.SsisHost.x86.exe or x86 host PE image exists) even if 32-bit DTExec is installed on disk!
+        var hostSupports32 = Has32BitHostBinary(policy.SsisHostExecutablePath);
+        var supports32 = policy.Allow32BitRuntime && env.Probe32BitRuntimeAvailable() && hostSupports32;
         var oleDb = env.ProbeOleDbProviders();
         var extensions = env.ProbeInstalledExtensions(bands);
         var msdtc = env.ProbeMsdtcAvailable();
@@ -135,6 +138,57 @@ public static class CapabilityProber
             IsInteractiveUserSession: session.IsInteractiveUserSession,
             RdsRemoteAppSupported: session.IsRdsRemoteAppSupported,
             RemoteWinFormsModes: winFormsModes);
+    }
+
+    internal static bool Has32BitHostBinary(string? ssisHostExecutablePath)
+    {
+        if (string.IsNullOrWhiteSpace(ssisHostExecutablePath))
+            return false;
+
+        try
+        {
+            var fullPath = Path.GetFullPath(ssisHostExecutablePath);
+            // If the configured executable itself is an x86 PE image (0x014C), 32-bit hosting is supported.
+            if (File.Exists(fullPath) && IsPeMachineX86(fullPath))
+                return true;
+
+            // Otherwise check for a dedicated sibling 32-bit host binary (Varia.SsisHost.x86.exe).
+            var dir = Path.GetDirectoryName(fullPath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                var x86Sibling = Path.Combine(dir, "Varia.SsisHost.x86.exe");
+                if (File.Exists(x86Sibling) && IsPeMachineX86(x86Sibling))
+                    return true;
+            }
+        }
+        catch
+        {
+            return false;
+        }
+
+        return false;
+    }
+
+    internal static bool IsPeMachineX86(string filePath)
+    {
+        try
+        {
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            if (fs.Length < 0x40) return false;
+            using var br = new BinaryReader(fs);
+            if (br.ReadUInt16() != 0x5A4D) return false; // "MZ"
+            fs.Position = 0x3C;
+            var peOffset = br.ReadInt32();
+            if (peOffset < 0 || peOffset + 6 > fs.Length) return false;
+            fs.Position = peOffset;
+            if (br.ReadUInt32() != 0x00004550) return false; // "PE\0\0"
+            var machine = br.ReadUInt16();
+            return machine == 0x014C; // IMAGE_FILE_MACHINE_I386
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     internal sealed class DefaultHostEnvironmentProbe : IHostEnvironmentProbe
