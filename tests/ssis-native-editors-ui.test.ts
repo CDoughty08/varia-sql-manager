@@ -1,7 +1,10 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
+import type { SsisConnectionManagerView } from '../src/shared/ssis-studio/connections'
 import type { SsisExecutableDto } from '../src/shared/ssis-studio/graph'
 import type { SsisDataFlowComponentDto } from '../src/shared/ssis-studio/dataflow'
 import { registerExpressionEditorHook } from '../src/shared/ssis-studio/expression-hook'
@@ -418,5 +421,103 @@ describe('P2-13: SqlLanguageService active external editable model & reconcile o
     svc.reconcile()
     await Promise.resolve()
     expect(languageClose).toHaveBeenCalledWith('ext-doc-1')
+  })
+})
+
+describe('P1-03: ExecuteSqlEditor -> SsisEditorModal -> PackageDesignerTab initialSql SQL Workbench handoff', () => {
+  const sqlConn: SsisConnectionManagerView = {
+    id: 'conn-sql-1',
+    projectId: 'proj-1',
+    projectName: 'RetailETL',
+    scope: 'project',
+    dtsId: '{AAAA-BBBB-CCCC}',
+    name: 'RetailDW',
+    creationName: 'OLEDB',
+    kind: 'oledb',
+    delayValidation: false,
+    retainSameConnection: false,
+    sanitizedConnectionString: 'Data Source=localhost;Initial Catalog=RetailDW;Integrated Security=SSPI;',
+    hasPassword: false,
+    secretSlotOwnerId: 'proj-1:conn-sql-1',
+    parsedFields: { server: 'localhost', database: 'RetailDW', integratedSecurity: true },
+    propertyExpressions: [],
+    isSqlServerTarget: true
+  }
+
+  function makeSqlObjectDataXml(sourceType: string, sqlSource: string): string {
+    return `<DTS:ObjectData><SQLTask:SqlTaskData SQLTask:Connection="{AAAA-BBBB-CCCC}" SQLTask:SqlStmtSourceType="${sourceType}" SQLTask:SqlStatementSource="${sqlSource}" SQLTask:ResultType="ResultSetType_None" SQLTask:TimeOut="30" SQLTask:BypassPrepare="False" xmlns:SQLTask="www.microsoft.com/sqlserver/dts/tasks/sqltask" /></DTS:ObjectData>`
+  }
+
+  it('forwards DirectInput sqlStatementSource through SsisEditorModal -> ExecuteSqlEditor on Open in SQL Workbench', async () => {
+    const onOpenInSqlWorkbench = vi.fn(async () => {})
+    const executable = makeExec({
+      objectDataXml: makeSqlObjectDataXml('DirectInput', 'SELECT TOP 5 * FROM dbo.Orders')
+    })
+    const { host } = mount(createElement(SsisEditorModal, {
+      target: { kind: 'executable', executable, onApply: vi.fn() },
+      projectId: 'proj-1',
+      packageId: 'pkg-1',
+      connections: [sqlConn],
+      onClose: vi.fn(),
+      onOpenInSqlWorkbench
+    }))
+
+    const jumpBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('button'))
+      .find(btn => btn.textContent?.includes('Open in SQL Workbench'))
+    expect(jumpBtn).toBeTruthy()
+    expect(jumpBtn?.disabled).toBe(false)
+
+    await act(async () => {
+      jumpBtn!.click()
+      await Promise.resolve()
+    })
+
+    expect(onOpenInSqlWorkbench).toHaveBeenCalledTimes(1)
+    expect(onOpenInSqlWorkbench).toHaveBeenCalledWith(sqlConn, 'SELECT TOP 5 * FROM dbo.Orders')
+  })
+
+  it('omits initialSql when SQL Source Type is Variable, FileConnection, or whitespace-only DirectInput', async () => {
+    const cases = [
+      { sourceType: 'Variable', sqlSource: 'User::DynamicSql' },
+      { sourceType: 'FileConnection', sqlSource: 'SqlFileConn' },
+      { sourceType: 'DirectInput', sqlSource: '   \n\t  ' }
+    ] as const
+
+    for (const tc of cases) {
+      const onOpenInSqlWorkbench = vi.fn(async () => {})
+      const executable = makeExec({
+        objectDataXml: makeSqlObjectDataXml(tc.sourceType, tc.sqlSource)
+      })
+      const { host } = mount(createElement(ExecuteSqlEditor, {
+        executable,
+        projectId: 'proj-1',
+        packageId: 'pkg-1',
+        connections: [sqlConn],
+        onApply: vi.fn(),
+        onCancel: vi.fn(),
+        onOpenInSqlWorkbench
+      }))
+
+      const jumpBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('button'))
+        .find(btn => btn.textContent?.includes('Open in SQL Workbench'))
+      expect(jumpBtn).toBeTruthy()
+
+      await act(async () => {
+        jumpBtn!.click()
+        await Promise.resolve()
+      })
+
+      expect(onOpenInSqlWorkbench).toHaveBeenCalledTimes(1)
+      expect(onOpenInSqlWorkbench).toHaveBeenCalledWith(sqlConn, undefined)
+    }
+  })
+
+  it('forwards initialSql inside the single SsisOpenInSqlWorkbenchInput object in PackageDesignerTab and reads plan.initialSql cleanly in App', () => {
+    const pkgSrc = readFileSync(resolve('src/renderer/src/ssis-studio/canvas/PackageDesignerTab.tsx'), 'utf8')
+    const appSrc = readFileSync(resolve('src/renderer/src/App.tsx'), 'utf8')
+
+    expect(pkgSrc).toContain('...(initialSql !== undefined ? { initialSql } : {})')
+    expect(pkgSrc).not.toContain('extraSql?: string')
+    expect(appSrc).toContain("const initialSql = plan.initialSql ?? ''")
   })
 })

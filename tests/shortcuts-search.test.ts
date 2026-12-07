@@ -69,4 +69,17 @@ describe('Shortcuts search', () => {
     expect(commandCount(filterShortcutRows(rows(), 'query.execute'))).toBe(1)
     expect(filterShortcutRows(rows(), '', parseKeySpec('ctrl+alt+shift+f12', 'win32'))).toEqual([])
   })
+  it('includes modified, conflicting, and unbound mouse gestures in chipCounts when supplied', () => {
+    const base = chipCounts(rows())
+    const withGestures = chipCounts(rows(), [
+      { changed: true, problems: [{ code: 'linuxAlt' }], current: ['alt'] },
+      { changed: true, problems: [], current: null },
+      { changed: false, problems: [], current: ['mod'] }
+    ])
+    expect(withGestures).toEqual({
+      modified: base.modified + 2,
+      conflicts: base.conflicts + 1,
+      unbound: base.unbound + 1
+    })
+  })
 })

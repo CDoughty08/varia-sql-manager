@@ -451,4 +451,91 @@ describe('SearchPanel render isolation and HitRow memoization', () => {
     expect(captureLogicalAnchor(anchors, 0)).toBeNull()
     expect(captureLogicalAnchor(anchors, 300)).toEqual({ key: 'k10', offset: -20 })
   })
+
+  it('H20: preserves scroll anchor when unmeasured overscan rows above the viewport measure taller during upward scroll, and renders Clear button in tab mode', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const indexStatus = { state: 'ready' as const, objects: 200, modules: 200, databases: 1, indexed: 1, definitions: true, cut: 0, skipped: [] }
+    // Every hit has a definition line (estimated 46 px in tab mode); simulated actual DOM height is 70 px (+24 px per row).
+    const hits: ObjectSearchHit[] = Array.from({ length: 120 }, (_, i) => ({
+      object: { kind: 'procedure', database: 'AppData', schema: 'dbo', name: `Proc_${i}` },
+      folder: 'storedProcedures',
+      label: `dbo.Proc_${i}`,
+      match: [4, 4] as const,
+      definition: { line: 1, column: 1, preview: `SELECT ${i}`, range: [0, 6] as const, before: false, after: false, matches: 1, cut: false }
+    }))
+    const objectSearch = new FakeSearchStore({
+      documents: {
+        s1: {
+          id: 's1', connectionId: 'c1', text: 'Proc', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false,
+          asked: { text: 'Proc', scope: 'all', types: [], caseSensitive: false, wholeWord: false, regex: false, fuzzy: false },
+          result: { hits, total: hits.length, partial: false, elapsedMs: 3, index: indexStatus },
+          current: 0
+        }
+      },
+      indexes: { c1: { connectionId: 'c1', done: 1, total: 1, objects: 200, status: indexStatus } },
+      paneFocus: 0
+    })
+    const connections = new SnapshotStore([
+      { id: 'c1', server: 'srv-1', displayName: 'srv-1', database: 'master', options: { server: 'srv-1', database: 'master', authentication: 'sql', trustServerCertificate: false }, lost: false }
+    ])
+    const searchDetails = Object.assign(new SnapshotStore({ hidden: true, size: 0.35 }), { show: vi.fn(), setHidden: vi.fn(), setSize: vi.fn() })
+    const workbench = {
+      objectSearch,
+      theme: Object.assign(new SnapshotStore({ type: 'dark' }), { accent: (c: string | undefined) => c }),
+      connections: Object.assign(connections, { get: (id: string) => connections.getSnapshot().find(item => item.id === id), live: () => connections.getSnapshot(), isLive: () => true }),
+      explorer: {},
+      commands: { execute: vi.fn(), reportError: vi.fn() },
+      platform: 'win32',
+      searchDetails,
+      menuTargets: { register: vi.fn() }
+    } as unknown as Workbench
+
+    // Simulate real rendered row height of 70 px (vs 46 px estimate) for all hit <li> rows once mounted.
+    const origOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get(this: HTMLElement) { return this.classList?.contains('object-search-hit') ? 70 : 0 }
+    })
+    cleanups.push(() => {
+      if (origOffsetHeight) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', origOffsetHeight)
+      else Reflect.deleteProperty(HTMLElement.prototype, 'offsetHeight')
+    })
+
+    const root = createRoot(host)
+    await act(async () => {
+      root.render(createElement(WorkbenchProvider, { workbench, children: createElement(SearchPanel, { searchId: 's1', layout: 'tab' }) }))
+    })
+    cleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+
+    // 1. Inline Clear button renders in full tab mode when text is non-empty, matches toggle sizing, clears text, and refocuses input.
+    const clearBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Clear search"]')
+    expect(clearBtn).not.toBeNull()
+    expect(clearBtn?.classList.contains('object-search-toggle')).toBe(true)
+
+    // 2. Scroll down past the initial measured window (rows ~0..23 measured at 70 px; rows 24..119 unmeasured at 46 px).
+    const listEl = host.querySelector<HTMLElement>('[data-search-hits]')!
+    Object.defineProperty(listEl, 'clientHeight', { value: 460, configurable: true })
+    await act(async () => {
+      listEl.scrollTop = 3600
+      listEl.dispatchEvent(new Event('scroll'))
+    })
+    // Now scroll UP into unmeasured rows above the viewport: overscan rows above the anchor measure at 70 px instead of 46 px.
+    // The scroll anchor must shift listEl.scrollTop by the exact height delta above the viewport (no downward visual jump).
+    const scrollTarget = 2600
+    await act(async () => {
+      listEl.scrollTop = scrollTarget
+      listEl.dispatchEvent(new Event('scroll'))
+    })
+    // Unmeasured overscan rows above the viewport grew from 46 px -> 70 px (+24 px each), so scrollTop must have adjusted upward.
+    expect(listEl.scrollTop).toBeGreaterThan(scrollTarget)
+    expect((listEl.scrollTop - scrollTarget) % 24).toBe(0)
+
+    // Clicking Clear search clears the query text and returns focus to the input.
+    const input = host.querySelector<HTMLInputElement>('[data-object-search-focus]')!
+    await act(async () => { clearBtn!.click() })
+    expect(objectSearch.getSnapshot().documents.s1?.text).toBe('')
+    expect(document.activeElement).toBe(input)
+    expect(host.querySelector('button[aria-label="Clear search"]')).toBeNull()
+  })
 })

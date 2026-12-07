@@ -431,7 +431,7 @@ export class ResultsWorkerCore {
 
   private rowBytes(request: Extract<WorkerRequest, { type: 'rowBytes' }>): void {
     if (!this.port) return this.error(request.id, 'PORT_CLOSED', portClosed)
-    if (request.key.generation !== this.generation) return this.error(request.id, 'RESULT_UNAVAILABLE', resultUnavailable)
+    if (this.stale(request.key)) return this.error(request.id, 'RESULT_UNAVAILABLE', resultUnavailable)
     const rid = this.allocate()
     this.sizes.set(rid, request.id)
     this.send({ t: 'rowBytes', rid, generation: request.key.generation, resultId: request.key.resultId, firstRow: request.firstRow, count: request.count, ...(request.key.view === undefined ? {} : { viewId: request.key.view }) })

@@ -46,10 +46,14 @@ export class PlanCanvas {
   private readonly host: PixiCanvasHost
   private readonly world = new Container()
   private readonly edges = new Graphics()
+  private readonly matchedEdges = new Graphics()
   private readonly lodEdges = new Graphics()
   private readonly cards = new Graphics()
   private readonly lodCards = new Graphics()
+  private readonly lodMatchedCards = new Graphics()
   private readonly cardIcons = new Graphics()
+  private readonly matchedCards = new Graphics()
+  private readonly matchedIcons = new Graphics()
   private readonly overlay = new Graphics()
   private readonly labels = new Container()
   private readonly overview = new Graphics()
@@ -60,6 +64,8 @@ export class PlanCanvas {
   private cardsDirty = true
   private lodEdgesDirty = true
   private lodCardsDirty = true
+  private matchedDirty = true
+  private lodMatchedDirty = true
   private overlayDirty = true
   private lastOverlayLowZoom = false
   private edgeWidths: number[] = []
@@ -77,6 +83,7 @@ export class PlanCanvas {
   private index: SpatialIndex<PlacedNode>
   private edgeIndex: SpatialIndex<PlacedEdge>
   private placed: Map<string, PlacedNode>
+  private edgesByChild: Map<string, PlacedEdge[]>
   private camera: Camera
   // An explicit camera, even one equal to the default, replaces the initial Fit.
   private cameraRequested: boolean
@@ -94,6 +101,7 @@ export class PlanCanvas {
     this.index = new SpatialIndex(options.layout.nodes)
     this.placed = new Map(options.layout.nodes.map(node => [node.id, node]))
     this.edgeIndex = new SpatialIndex(options.layout.edges)
+    this.edgesByChild = this.groupEdgesByChild(options.layout.edges)
     this.overviewCells = this.buildOverview(options.layout)
     this.operatorCosts = allOperatorCosts(options.statements)
     this.statementShares = batchStatementCostShares(options.statements)
@@ -110,7 +118,11 @@ export class PlanCanvas {
     this.host = new PixiCanvasHost({
       root: options.root,
       onReady: app => {
-        this.world.addChild(this.edges, this.lodEdges, this.cards, this.lodCards, this.cardIcons, this.overlay, this.labels)
+        this.world.addChild(
+          this.edges, this.matchedEdges, this.lodEdges,
+          this.cards, this.cardIcons, this.matchedCards, this.matchedIcons,
+          this.lodCards, this.lodMatchedCards, this.overlay, this.labels
+        )
         app.stage.addChild(this.world)
         app.stage.addChild(this.overview, this.overviewCamera)
       },
@@ -147,7 +159,8 @@ export class PlanCanvas {
   setFilter(matchedIds?: ReadonlySet<string>): void {
     if (sameFilter(this.matchedIds, matchedIds)) return
     this.matchedIds = matchedIds
-    this.edgesDirty = this.cardsDirty = this.lodEdgesDirty = this.lodCardsDirty = this.overlayDirty = true
+    // Base layers dim via container alpha in O(1); only the matched overlay rebuilds for matchedIds.
+    this.matchedDirty = this.lodMatchedDirty = true
     this.invalidate()
   }
   private markInteractiveZoom(): void {
@@ -166,7 +179,6 @@ export class PlanCanvas {
     this.zoomInteractive = false
   }
   private isDimmed(id: string | undefined): boolean { return this.matchedIds !== undefined && (!id || !this.matchedIds.has(id)) }
-  private isMatched(id: string | undefined): boolean { return this.matchedIds !== undefined && !!id && this.matchedIds.has(id) }
   pan(x: number, y: number): void { this.setCamera({ ...this.camera, x: this.camera.x + x, y: this.camera.y + y }) }
   navigateMinimap(x: number, y: number): void {
     const bounds = this.options.layout.bounds
@@ -181,6 +193,7 @@ export class PlanCanvas {
     this.options.collapsed = collapsed
     if (flowChanged) {
       this.edgesDirty = true
+      this.matchedDirty = true
       this.edgeWidths = []
     }
     this.invalidate()
@@ -205,7 +218,7 @@ export class PlanCanvas {
   colors(colors: CanvasColors): void {
     if (sameColors(this.options.colors, colors)) return
     this.options.colors = colors
-    this.edgesDirty = this.cardsDirty = this.lodEdgesDirty = this.lodCardsDirty = this.overlayDirty = this.overviewDirty = true
+    this.edgesDirty = this.cardsDirty = this.lodEdgesDirty = this.lodCardsDirty = this.matchedDirty = this.lodMatchedDirty = this.overlayDirty = this.overviewDirty = true
     this.invalidate()
   }
   update(statements: readonly PlanStatement[]): void {
@@ -245,6 +258,7 @@ export class PlanCanvas {
         }
       }
     }
+    if (this.edgesDirty || this.cardsDirty) this.matchedDirty = true
     const nextActive = this.collectActiveNodes()
     if (nextActive.length !== this.activeNodes.length || nextActive.some((node, i) => node !== this.activeNodes[i])) {
       this.activeNodes = nextActive
@@ -259,11 +273,12 @@ export class PlanCanvas {
     this.index = new SpatialIndex(layout.nodes)
     this.placed = new Map(layout.nodes.map(node => [node.id, node]))
     this.edgeIndex = new SpatialIndex(layout.edges)
+    this.edgesByChild = this.groupEdgesByChild(layout.edges)
     this.overviewCells = this.buildOverview(layout)
     this.operatorCosts = allOperatorCosts(statements)
     this.statementShares = batchStatementCostShares(statements)
     this.activeNodes = this.collectActiveNodes()
-    this.edgesDirty = this.cardsDirty = this.lodEdgesDirty = this.lodCardsDirty = this.overlayDirty = this.overviewDirty = true
+    this.edgesDirty = this.cardsDirty = this.lodEdgesDirty = this.lodCardsDirty = this.matchedDirty = this.lodMatchedDirty = this.overlayDirty = this.overviewDirty = true
     this.edgeWidths = []; this.edgeColors = []; this.edgeAlphas = []; this.cardWarnings = []; this.cardCostBars = []
     if (this.hovered) {
       const next = this.placed.get(this.hovered.id)
@@ -410,46 +425,88 @@ export class PlanCanvas {
     }
     return active
   }
+  private groupEdgesByChild(edges: readonly PlacedEdge[]): Map<string, PlacedEdge[]> {
+    const map = new Map<string, PlacedEdge[]>()
+    for (const edge of edges) {
+      if (!edge.childId) continue
+      let bucket = map.get(edge.childId)
+      if (!bucket) map.set(edge.childId, bucket = [])
+      bucket.push(edge)
+    }
+    return map
+  }
   private edgeStyle(edge: PlacedEdge, colors: CanvasColors): { color: string; width: number; alpha: number } {
     const node = edge.statement === undefined || edge.index === undefined ? undefined : this.options.statements[edge.statement]?.nodes[edge.index]
     const partial = (this.options.statements[edge.statement!] as { partial?: boolean } | undefined)?.partial
     const flow = node ? rowFlowMetrics(node, partial) : undefined
-    const baseAlpha = flow?.kind === 'estimated' ? 0.65 : 1
     return {
       color: flow?.kind === 'partial' ? colors.warning : colors.muted,
       width: this.options.rowFlow ? quantizeEdgeWidth(flow?.width ?? 1.5) : 1.5,
-      alpha: this.isDimmed(edge.childId) ? baseAlpha * dimmedGraphicAlpha : baseAlpha
+      alpha: flow?.kind === 'estimated' ? 0.65 : 1
+    }
+  }
+  /** Draws edges batched by stroke style so Pixi emits one stroke call per unique (color, width, alpha) bucket. */
+  private drawBatchedEdges(target: Graphics, edges: readonly PlacedEdge[], colors: CanvasColors, recordStyles: boolean): void {
+    target.clear()
+    if (recordStyles) {
+      this.edgeWidths = new Array(edges.length)
+      this.edgeColors = new Array(edges.length)
+      this.edgeAlphas = new Array(edges.length)
+    }
+    const lineBuckets = new Map<string, { color: string; width: number; alpha: number; list: PlacedEdge[] }>()
+    const arrowBuckets = new Map<string, { color: string; alpha: number; list: PlacedEdge[] }>()
+    for (let i = 0; i < edges.length; i++) {
+      const edge = edges[i], style = this.edgeStyle(edge, colors)
+      if (recordStyles) {
+        this.edgeWidths[i] = style.width
+        this.edgeColors[i] = style.color
+        this.edgeAlphas[i] = style.alpha
+      }
+      if (!edge.points[0] || !edge.points[1]) continue
+      const lineKey = `${style.color}|${style.width}|${style.alpha}`
+      let lineBucket = lineBuckets.get(lineKey)
+      if (!lineBucket) lineBuckets.set(lineKey, lineBucket = { color: style.color, width: style.width, alpha: style.alpha, list: [] })
+      lineBucket.list.push(edge)
+      const arrowKey = `${style.color}|${style.alpha}`
+      let arrowBucket = arrowBuckets.get(arrowKey)
+      if (!arrowBucket) arrowBuckets.set(arrowKey, arrowBucket = { color: style.color, alpha: style.alpha, list: [] })
+      arrowBucket.list.push(edge)
+    }
+    for (const bucket of lineBuckets.values()) {
+      for (const edge of bucket.list) {
+        const start = edge.points[0]
+        target.moveTo(start.x, start.y)
+        for (let p = 1; p < edge.points.length; p++) target.lineTo(edge.points[p].x, edge.points[p].y)
+      }
+      target.stroke({ color: bucket.color, width: bucket.width, alpha: bucket.alpha })
+    }
+    for (const bucket of arrowBuckets.values()) {
+      for (const edge of bucket.list) {
+        const start = edge.points[0], next = edge.points[1]
+        const angle = Math.atan2(next.y - start.y, next.x - start.x), dx = Math.cos(angle), dy = Math.sin(angle)
+        target.moveTo(start.x + dx * 6 - dy * 4, start.y + dy * 6 + dx * 4).lineTo(start.x, start.y)
+          .lineTo(start.x + dx * 6 + dy * 4, start.y + dy * 6 - dx * 4)
+      }
+      target.stroke({ color: bucket.color, width: 1.5, alpha: bucket.alpha })
     }
   }
   private rebuildEdges(colors: CanvasColors): void {
-    this.edges.clear()
-    const edges = this.options.layout.edges
-    this.edgeWidths = new Array(edges.length)
-    this.edgeColors = new Array(edges.length)
-    this.edgeAlphas = new Array(edges.length)
-    for (let i = 0; i < edges.length; i++) {
-      const edge = edges[i], style = this.edgeStyle(edge, colors)
-      this.edgeWidths[i] = style.width
-      this.edgeColors[i] = style.color
-      this.edgeAlphas[i] = style.alpha
-      const start = edge.points[0], next = edge.points[1]
-      if (!start || !next) continue
-      this.edges.moveTo(start.x, start.y)
-      for (let p = 1; p < edge.points.length; p++) this.edges.lineTo(edge.points[p].x, edge.points[p].y)
-      this.edges.stroke({ color: style.color, width: style.width, alpha: style.alpha })
-      const angle = Math.atan2(next.y - start.y, next.x - start.x), dx = Math.cos(angle), dy = Math.sin(angle)
-      this.edges.moveTo(start.x + dx * 6 - dy * 4, start.y + dy * 6 + dx * 4).lineTo(start.x, start.y)
-        .lineTo(start.x + dx * 6 + dy * 4, start.y + dy * 6 - dx * 4).stroke({ color: style.color, width: 1.5, alpha: style.alpha })
-    }
+    this.drawBatchedEdges(this.edges, this.options.layout.edges, colors, true)
     this.edgesDirty = false
   }
   private rebuildCards(colors: CanvasColors): void {
     this.cards.clear()
     this.cardIcons.clear()
-    for (const section of this.options.layout.statements) this.cards.rect(section.x, section.y, section.width, section.height).stroke({ color: colors.border, width: 1 })
+    if (this.options.layout.statements.length > 0) {
+      for (const section of this.options.layout.statements) this.cards.rect(section.x, section.y, section.width, section.height)
+      this.cards.stroke({ color: colors.border, width: 1 })
+    }
     const nodes = this.options.layout.nodes
     this.cardWarnings = new Array(nodes.length)
     this.cardCostBars = new Array(nodes.length)
+    const normalCards: PlacedNode[] = []
+    const warningCards: PlacedNode[] = []
+    const costBars: { x: number; y: number; width: number }[] = []
     for (let i = 0; i < nodes.length; i++) {
       const placed = nodes[i]
       const node = this.options.statements[placed.statement]?.nodes[placed.index]
@@ -459,23 +516,85 @@ export class PlanCanvas {
       const costBar = pct !== undefined ? Math.round(pct) : -1
       this.cardWarnings[i] = hasWarning
       this.cardCostBars[i] = costBar
-      const dimmed = this.isDimmed(node.id)
-      const matched = this.isMatched(node.id)
-      const cardAlpha = dimmed ? dimmedGraphicAlpha : 1
-      const borderColor = matched ? (hasWarning ? colors.warning : colors.accent) : hasWarning ? colors.warning : colors.border
-      this.cards.roundRect(placed.x, placed.y, placed.width, placed.height, radii.sm.px)
-        .fill({ color: colors.card, alpha: cardAlpha })
-        .stroke({ color: borderColor, width: matched ? 1.5 : 1, alpha: cardAlpha })
-      if (matched) {
-        this.cards.roundRect(placed.x, placed.y, placed.width, placed.height, radii.sm.px).fill({ color: colors.accent, alpha: 0.12 })
-      }
+      if (hasWarning) warningCards.push(placed)
+      else normalCards.push(placed)
       if (costBar > 0) {
-        const barWidth = Math.max(2, Math.round((placed.width - 8) * Math.min(100, costBar) / 100))
-        this.cards.rect(placed.x + 4, placed.y + placed.height - 3, barWidth, 2).fill({ color: colors.accent, alpha: dimmed ? 0.55 * dimmedGraphicAlpha : 0.55 })
+        costBars.push({ x: placed.x + 4, y: placed.y + placed.height - 3, width: Math.max(2, Math.round((placed.width - 8) * Math.min(100, costBar) / 100)) })
       }
-      this.cardIcons.context.save().translate(placed.x + 8, placed.y + 7).path(iconPaths.get(operatorIcon(node.physicalOp, node.logicalOp))!).stroke({ color: colors.text, width: iconStroke, alpha: dimmed ? dimmedAlpha : 1 }).restore()
+      this.cardIcons.context.save().translate(placed.x + 8, placed.y + 7).path(iconPaths.get(operatorIcon(node.physicalOp, node.logicalOp))!).stroke({ color: colors.text, width: iconStroke, alpha: 1 }).restore()
+    }
+    if (normalCards.length > 0 || warningCards.length > 0) {
+      for (const placed of normalCards) this.cards.roundRect(placed.x, placed.y, placed.width, placed.height, radii.sm.px)
+      for (const placed of warningCards) this.cards.roundRect(placed.x, placed.y, placed.width, placed.height, radii.sm.px)
+      this.cards.fill({ color: colors.card, alpha: 1 })
+    }
+    if (normalCards.length > 0) {
+      for (const placed of normalCards) this.cards.roundRect(placed.x, placed.y, placed.width, placed.height, radii.sm.px)
+      this.cards.stroke({ color: colors.border, width: 1 })
+    }
+    if (warningCards.length > 0) {
+      for (const placed of warningCards) this.cards.roundRect(placed.x, placed.y, placed.width, placed.height, radii.sm.px)
+      this.cards.stroke({ color: colors.warning, width: 1 })
+    }
+    if (costBars.length > 0) {
+      for (const bar of costBars) this.cards.rect(bar.x, bar.y, bar.width, 2)
+      this.cards.fill({ color: colors.accent, alpha: 0.55 })
     }
     this.cardsDirty = false
+  }
+  /** Rebuilds only the matched overlay layers in O(|matchedIds|) without touching base layers. */
+  private rebuildMatched(colors: CanvasColors): void {
+    this.matchedEdges.clear()
+    this.matchedCards.clear()
+    this.matchedIcons.clear()
+    const matchedIds = this.matchedIds
+    if (!matchedIds || matchedIds.size === 0) {
+      this.matchedDirty = false
+      return
+    }
+    const edges: PlacedEdge[] = []
+    const accentCards: PlacedNode[] = []
+    const warningCards: PlacedNode[] = []
+    const costBars: { x: number; y: number; width: number }[] = []
+    for (const id of matchedIds) {
+      const childEdges = this.edgesByChild.get(id)
+      if (childEdges) for (const edge of childEdges) edges.push(edge)
+      const placed = this.placed.get(id)
+      if (!placed) continue
+      const node = this.options.statements[placed.statement]?.nodes[placed.index]
+      if (!node) continue
+      if (node.warnings.length > 0) warningCards.push(placed)
+      else accentCards.push(placed)
+      const pct = this.operatorCosts.get(node.id)?.statementPct
+      const costBar = pct !== undefined ? Math.round(pct) : -1
+      if (costBar > 0) {
+        costBars.push({ x: placed.x + 4, y: placed.y + placed.height - 3, width: Math.max(2, Math.round((placed.width - 8) * Math.min(100, costBar) / 100)) })
+      }
+      this.matchedIcons.context.save().translate(placed.x + 8, placed.y + 7).path(iconPaths.get(operatorIcon(node.physicalOp, node.logicalOp))!).stroke({ color: colors.text, width: iconStroke, alpha: 1 }).restore()
+    }
+    if (edges.length > 0) this.drawBatchedEdges(this.matchedEdges, edges, colors, false)
+    if (accentCards.length > 0 || warningCards.length > 0) {
+      // Opaque card fill covers the dimmed base card + icon underneath, followed by the subtle accent tint.
+      for (const placed of accentCards) this.matchedCards.roundRect(placed.x, placed.y, placed.width, placed.height, radii.sm.px)
+      for (const placed of warningCards) this.matchedCards.roundRect(placed.x, placed.y, placed.width, placed.height, radii.sm.px)
+      this.matchedCards.fill({ color: colors.card, alpha: 1 })
+      for (const placed of accentCards) this.matchedCards.roundRect(placed.x, placed.y, placed.width, placed.height, radii.sm.px)
+      for (const placed of warningCards) this.matchedCards.roundRect(placed.x, placed.y, placed.width, placed.height, radii.sm.px)
+      this.matchedCards.fill({ color: colors.accent, alpha: 0.12 })
+    }
+    if (accentCards.length > 0) {
+      for (const placed of accentCards) this.matchedCards.roundRect(placed.x, placed.y, placed.width, placed.height, radii.sm.px)
+      this.matchedCards.stroke({ color: colors.accent, width: 1.5 })
+    }
+    if (warningCards.length > 0) {
+      for (const placed of warningCards) this.matchedCards.roundRect(placed.x, placed.y, placed.width, placed.height, radii.sm.px)
+      this.matchedCards.stroke({ color: colors.warning, width: 1.5 })
+    }
+    if (costBars.length > 0) {
+      for (const bar of costBars) this.matchedCards.rect(bar.x, bar.y, bar.width, 2)
+      this.matchedCards.fill({ color: colors.accent, alpha: 0.55 })
+    }
+    this.matchedDirty = false
   }
   private rebuildLodEdges(colors: CanvasColors): void {
     this.lodEdges.clear()
@@ -487,7 +606,7 @@ export class PlanCanvas {
       for (let p = 1; p < edge.points.length; p++) this.lodEdges.lineTo(edge.points[p].x, edge.points[p].y)
       drawn = true
     }
-    if (drawn) this.lodEdges.stroke({ color: colors.muted, width: 1.5, alpha: this.matchedIds ? dimmedGraphicAlpha : 1 })
+    if (drawn) this.lodEdges.stroke({ color: colors.muted, width: 1.5, alpha: 1 })
     this.lodEdgesDirty = false
   }
   private rebuildLodCards(colors: CanvasColors): void {
@@ -497,22 +616,25 @@ export class PlanCanvas {
       this.lodCards.stroke({ color: colors.border, width: 1 })
     }
     if (this.options.layout.nodes.length) {
-      if (!this.matchedIds) {
-        for (const placed of this.options.layout.nodes) this.lodCards.rect(placed.x, placed.y, placed.width, placed.height)
-        this.lodCards.fill(colors.card)
-      } else {
-        let hasDimmed = false, hasMatched = false
-        for (const placed of this.options.layout.nodes) {
-          if (!this.matchedIds.has(placed.id)) { this.lodCards.rect(placed.x, placed.y, placed.width, placed.height); hasDimmed = true }
-        }
-        if (hasDimmed) this.lodCards.fill({ color: colors.card, alpha: dimmedGraphicAlpha })
-        for (const placed of this.options.layout.nodes) {
-          if (this.matchedIds.has(placed.id)) { this.lodCards.rect(placed.x, placed.y, placed.width, placed.height); hasMatched = true }
-        }
-        if (hasMatched) this.lodCards.fill({ color: colors.accent, alpha: 0.85 })
-      }
+      for (const placed of this.options.layout.nodes) this.lodCards.rect(placed.x, placed.y, placed.width, placed.height)
+      this.lodCards.fill(colors.card)
     }
     this.lodCardsDirty = false
+  }
+  private rebuildLodMatchedCards(colors: CanvasColors): void {
+    this.lodMatchedCards.clear()
+    const matchedIds = this.matchedIds
+    if (matchedIds && matchedIds.size > 0) {
+      let drawn = false
+      for (const id of matchedIds) {
+        const placed = this.placed.get(id)
+        if (!placed) continue
+        this.lodMatchedCards.rect(placed.x, placed.y, placed.width, placed.height)
+        drawn = true
+      }
+      if (drawn) this.lodMatchedCards.fill({ color: colors.accent, alpha: 0.85 })
+    }
+    this.lodMatchedDirty = false
   }
   private rebuildOverlay(colors: CanvasColors, lowZoom: boolean): void {
     this.overlay.clear()
@@ -542,17 +664,30 @@ export class PlanCanvas {
     if (this.textStyle.fill !== colors.text) this.textStyle.fill = colors.text
     if (this.mutedStyle.fill !== colors.muted) this.mutedStyle.fill = colors.muted
     snapWorldPosition(this.world, this.camera, this.app.renderer.resolution)
+    const filtering = this.matchedIds !== undefined
+    const baseAlpha = filtering ? dimmedGraphicAlpha : 1
+    this.edges.alpha = baseAlpha
+    this.cards.alpha = baseAlpha
+    this.cardIcons.alpha = filtering ? dimmedAlpha : 1
+    this.lodEdges.alpha = baseAlpha
+    this.lodCards.alpha = baseAlpha
     this.edges.visible = !lowZoom
+    this.matchedEdges.visible = !lowZoom && filtering
     this.cards.visible = !lowZoom
     this.cardIcons.visible = !lowZoom && this.camera.scale >= 0.35
+    this.matchedCards.visible = !lowZoom && filtering
+    this.matchedIcons.visible = !lowZoom && filtering && this.camera.scale >= 0.35
     this.lodEdges.visible = lowZoom
     this.lodCards.visible = lowZoom
+    this.lodMatchedCards.visible = lowZoom && filtering
     if (lowZoom) {
       if (this.lodEdgesDirty) this.rebuildLodEdges(colors)
       if (this.lodCardsDirty) this.rebuildLodCards(colors)
+      if (filtering && this.lodMatchedDirty) this.rebuildLodMatchedCards(colors)
     } else {
       if (this.edgesDirty) this.rebuildEdges(colors)
       if (this.cardsDirty) this.rebuildCards(colors)
+      if (filtering && this.matchedDirty) this.rebuildMatched(colors)
     }
     if (this.overlayDirty || this.lastOverlayLowZoom !== lowZoom) this.rebuildOverlay(colors, lowZoom)
     this.pool.begin()

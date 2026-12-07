@@ -1,7 +1,7 @@
 import type { AgentRole } from '../../../shared/agent/profile.ts'
 import type { ExplorerNode as WireNode, VariaApi } from '../../../shared/contracts'
 import { cloudEngineEditions, explorerLimits, filterProperties, folderFilterFor, folderSpecs, kindSpecs, nodeStatuses, parentKinds, serverEngineOf, systemFolderIds, type FolderId, type FilterProperty, type NodeKind, type NodeStatus, type ServerEngine } from '../../../shared/explorer/catalog.ts'
-import { displayText, insertTextFor, refKey, type ExplorerFilter, type ExplorerNodeRef, type ExplorerTarget, type ObjectRef, type ParentRef } from '../../../shared/explorer/refs.ts'
+import { displayText, insertTextFor, refKey, type DateFilter, type ExplorerFilter, type ExplorerNodeRef, type ExplorerTarget, type ObjectRef, type ParentRef } from '../../../shared/explorer/refs.ts'
 import { isBigQueryPropertyKind } from '../../../shared/bigquery/objects'
 import { bigQueryProjectSchema } from '../../../shared/connections'
 import { isPeekKind } from '../../../shared/explorer/peek.ts'
@@ -115,6 +115,19 @@ export function selectionContextOf(target: ExplorerTarget | undefined, row: { re
     ...actionContextValues(actionMenuState(target)),
     ...ssisVerbContextValues(ssisVerbMenuState(target?.kind))
   }
+}
+/** Structural equality for two folder filters, independent of property insertion order. */
+function sameExplorerFilter(a: ExplorerFilter | undefined, b: ExplorerFilter | undefined): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  for (const property of filterProperties) {
+    const left = a[property], right = b[property]
+    if (left === right) continue
+    if (!left || !right) return false
+    if (left.op !== right.op || left.value !== right.value) return false
+    if (property === 'created' && (left as DateFilter).value2 !== (right as DateFilter).value2) return false
+  }
+  return true
 }
 export type RefreshScope = 'server' | 'databases' | 'other'
 export type ExplorerServiceLimits = LoaderLimits & ExplorerLimitValues<'pageSize' | 'folderCap' | 'nodeBudget' | 'siblingLoads' | 'filters' | 'loadingRowDelayMs' | 'deleteSlice'>
@@ -1146,6 +1159,7 @@ export class ExplorerService extends SnapshotStore<ExplorerSnapshot> implements 
     }
     const key = refKey(node.connectionId, node.ref)
     let map = this.filters.get(node.connectionId)
+    if (sameExplorerFilter(map?.get(key), filter)) return
     if (filter) {
       if (!map?.has(key) && this.filterCount >= this.limits.filters) throw new Error(`Object Explorer keeps at most ${this.limits.filters} filters. Remove one first.`)
       if (!map) { map = new Map(); this.filters.set(node.connectionId, map) }

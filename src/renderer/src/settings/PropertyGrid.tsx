@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { memo, type ReactNode } from 'react'
 import { propertyGridAttribute, visibleGridRows } from './grid-rows'
 import Icon from '../Icon'
 import Switch from '../kit/Switch'
@@ -79,7 +79,7 @@ function Control({ row, id, error, onFocus, onChange, autoFocus, fieldSize }: { 
  * SSMS's property grid: categories, then one row per property with its name and value. A changed value is marked, and a
  * greyed row cannot change. Stateless: the dialog owns the draft, the focused row and which rows are expanded.
  */
-export default function PropertyGrid({ label, groups, order = 'categorized', idPrefix, fieldSize, focused, errors, onFocusRow, onHoverRow, onChange, onResetRow, onToggle, renderLabel = text => text, autoFocus }: PropertyGridProps) {
+const PropertyGrid = memo(function PropertyGrid({ label, groups, order = 'categorized', idPrefix, fieldSize, focused, errors, onFocusRow, onHoverRow, onChange, onResetRow, onToggle, renderLabel = text => text, autoFocus }: PropertyGridProps) {
   const shown = visibleGridRows(groups, order)
   const first = shown[0]?.rows[0]?.key
   return <div className="options-list" role="group" aria-label={label} {...{ [propertyGridAttribute]: '' }} onPointerLeave={() => onHoverRow?.(undefined)}>
@@ -89,7 +89,7 @@ export default function PropertyGrid({ label, groups, order = 'categorized', idP
       {group.rows.map(row => {
         const error = errors?.get(row.key), id = controlId(row.key, idPrefix)
         const name = <label htmlFor={id} title={row.label}>{renderLabel(row.label)}</label>
-        return <div key={row.key} className="options-row" data-focused={row.key === focused || undefined} data-changed={row.changed || undefined} data-child={row.parent !== undefined || undefined} onPointerDown={() => onFocusRow(row.key)} onPointerEnter={() => onHoverRow?.(row.key)}>
+        return <div key={row.key} className="options-row" data-focused={row.key === focused || undefined} data-changed={row.changed || undefined} data-parent={row.expanded !== undefined || undefined} data-child={row.parent !== undefined || undefined} onPointerDown={() => onFocusRow(row.key)} onPointerEnter={() => onHoverRow?.(row.key)}>
           <span className="options-row-name">
             {row.changed && <span className="options-row-dot" aria-hidden="true" />}
             {row.expanded === undefined ? name : <span className="property-parent">
@@ -98,11 +98,15 @@ export default function PropertyGrid({ label, groups, order = 'categorized', idP
           </span>
           <div className="options-row-control">
             <Control row={row} id={id} error={error} onFocus={() => onFocusRow(row.key)} onChange={text => onChange(row.key, text)} autoFocus={autoFocus && row.key === first} fieldSize={fieldSize} />
-            {onResetRow && row.changed && <button type="button" className="ui-button icon-button options-row-reset" aria-label={`Reset ${row.label}`} title={`Reset ${row.label} to default`} tabIndex={-1} onClick={event => { event.stopPropagation(); onResetRow(row.key) }}><Icon name="discard" /></button>}
+            {onResetRow && (row.changed
+              ? <button type="button" className="ui-button icon-button options-row-reset" aria-label={`Reset ${row.label}`} title={`Reset ${row.label} to default`} onClick={event => { event.stopPropagation(); onResetRow(row.key) }}><Icon name="discard" /></button>
+              : <span className="options-row-reset-slot" aria-hidden="true" />)}
           </div>
           {error && <span className="options-field-error" id={id + '-error'}>{error}</span>}
         </div>
       })}
     </div>)}
   </div>
-}
+})
+
+export default PropertyGrid

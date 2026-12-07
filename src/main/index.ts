@@ -517,12 +517,12 @@ function resetRendererState({ relaunch = true, replacePage = false } = {}): void
   sessionCheckpoint = replacePage && checkpoint && (checkpoint.kind === 'disk' || checkpoint.record.documents.length || checkpoint.record.workspace?.targets.length)
     ? { ...checkpoint, generation: rendererGeneration } : undefined
   longRuns = noLongRuns
-  // Abort any open message box before destroying popouts that may parent it.
+  // Close any open native context menu and abort any open message box before destroying popouts that may parent them.
+  menuBridge.reset()
+  contextMenus.close()
   oneDialog.reset()
   // A popout's content belongs to the page that opened it.
   popouts.closeAll()
-  menuBridge.reset()
-  contextMenus.close()
   endPreview()
   resultsPort?.reset()
   resultsJobs?.reset()
@@ -568,8 +568,21 @@ function pageDialog<T>(show: (window: BrowserWindow, signal?: AbortSignal) => Pr
     if (!parent || parent.isDestroyed()) return cancelled
     if (parent.isMinimized()) parent.restore()
     const release = parent === main ? undefined : popouts.attachDialog(parent)
-    try { return await show(parent, signal) }
-    finally { release?.() }
+    let settled = false
+    let onClosed: (() => void) | undefined
+    try {
+      return await new Promise<T>((resolve, reject) => {
+        onClosed = () => { if (!settled) { settled = true; resolve(cancelled) } }
+        parent.once('closed', onClosed)
+        show(parent, signal).then(
+          value => { if (!settled) { settled = true; resolve(value) } },
+          error => { if (!settled) { settled = true; reject(error) } }
+        )
+      })
+    } finally {
+      if (onClosed && !parent.isDestroyed()) parent.removeListener('closed', onClosed)
+      release?.()
+    }
   }, cancelled, abortable).then(answer => asked === rendererGeneration ? answer : cancelled)
 }
 
@@ -1556,7 +1569,7 @@ app.whenReady().then(async () => {
   credentialRequestsPending = () => hasPendingCredentialRequests(savedPasswords) || !!connectionOpen?.mutationPending
   connectionOpen = new ConnectionOpenService({
     authentication: connectionAuthentication, savedPasswords, connections: history,
-    generation: () => backend.current?.generation,
+    generation: () => backend.readyGeneration,
     open: async (params, generation, signal) => {
       const requestId = randomUUID(), load = connectionRequests.begin(requestId)
       const cancel = () => { connectionRequests.cancel([requestId]) }
@@ -1565,7 +1578,11 @@ app.whenReady().then(async () => {
       try {
         const payload = await withBigQueryCredential(params) as ConnectionOptions
         assertOpenForMethod('connections.connect')
-        return await validateOpenedConnection(await backend.request('connections.connect', payload, { generation, onSent: load.sent }), generation, handle => backend.request('connections.disconnect', { connectionId: handle.id }, { generation: handle.generation }))
+        const opened = await backend.request('connections.connect', payload, { generation, onSent: load.sent }).catch(error => {
+          if (error instanceof BackendError && error.code === 'RESULT_UNAVAILABLE') throw new BackendError('BACKEND_UNAVAILABLE', 'Wait for the SQL backend to become ready.')
+          throw error
+        })
+        return await validateOpenedConnection(opened, generation, handle => backend.request('connections.disconnect', { connectionId: handle.id }, { generation: handle.generation }))
       }
       finally { signal.removeEventListener('abort', cancel); load.end() }
     },
@@ -1578,14 +1595,23 @@ app.whenReady().then(async () => {
   const library = connectionLibrary({ connections: connectionStore, savedPasswords, bigQuery: bigQueryStore })
   // Wait for profile migration and initial theme before any store reads migrated files or the window/menu is created.
   await Promise.all([migrated, appearanceReady])
-  // AutoRecover's copies older than Keep AutoRecover information for go before the page can list them; with settings
-  // unreadable, or a retention reset because settings.json was invalid, nothing is deleted under a retention the user
-  // may have changed.
-  void recovery.purge(retentionDays(settings))
-  // Hot exit's quarantined sessions and interrupted writes hold query text too: they go by the same retention.
-  // The job records are read after the purge, which removes interrupted writes in the same folder and so must run alone;
-  // records made meanwhile merge in, and nothing is written until the read succeeds.
-  void openSession.purge(retentionDays(settings)).catch(() => {}).then(() => jobRecords.load()).catch(() => {})
+  // Resolve retention once outside both stores' serial locks so startup reads/takes never queue behind settings.json I/O.
+  // AutoRecover's copies older than Keep AutoRecover information for go once settings resolve; with settings unreadable
+  // or retention reset, nothing is deleted under a retention the user may have changed.
+  const startupRetention = retentionDays(settings).catch(() => undefined)
+  void startupRetention.then(days => days === undefined ? undefined : recovery.purge(Promise.resolve(days))).catch(() => {})
+  // Defer hot-exit leftover purge off the varia:session-take critical path so session restoration does not wait behind
+  // directory scans; only remove temp files older than startupTime so live jobRecords atomic writes are never touched.
+  const startupTime = Date.now()
+  let releaseSessionPurge: (() => void) | undefined
+  const readyForSessionPurge = hotExitAvailable ? new Promise<void>(resolve => {
+    const fallbackTimer = setTimeout(() => releaseSessionPurge?.(), 5_000)
+    fallbackTimer.unref?.()
+    releaseSessionPurge = () => { clearTimeout(fallbackTimer); releaseSessionPurge = undefined; resolve() }
+  }) : Promise.resolve()
+  void Promise.all([readyForSessionPurge, startupRetention]).then(([, days]) =>
+    days === undefined ? undefined : openSession.purge(Promise.resolve(days), { tempBeforeMs: startupTime })
+  ).catch(() => {}).then(() => jobRecords.load()).catch(() => {})
   appearance.onDidChange(applyAppearance)
   nativeTheme.on('updated', () => appearance.systemChanged())
   handle('varia:backend-state-get', () => backend.state)
@@ -1974,8 +2000,12 @@ app.whenReady().then(async () => {
         try {
           assertOpenForMethod(method)
           if (method === 'actions.execute') bindingMutation = connectionOpen?.beginBindingMutation(validated as RpcMethods['actions.execute']['params'])
+          const mutationGeneration = bindingMutation ? backend.readyGeneration : undefined
           result = await backend.request(method as RpcMethod, prepared.params as never, { ...effectiveQueryId !== undefined ? { onEvent: (queryEvent: import('../shared/contracts').QueryEvent) => { jobs?.event(queryEvent); results.queryEvent(effectiveQueryId, queryEvent) } }
-            : load ? { onSent: load.sent, ...progress ? { onActionProgress: progress.event } : {}, ...indexing ? { onIndexProgress: indexing.event } : {} } : {}, ...bindingMutation ? { generation: backend.current?.generation } : named ? { generation: named.generation } : {} })
+            : load ? { onSent: load.sent, ...progress ? { onActionProgress: progress.event } : {}, ...indexing ? { onIndexProgress: indexing.event } : {} } : {}, ...bindingMutation ? { generation: mutationGeneration } : named ? { generation: named.generation } : {} }).catch(error => {
+            if (bindingMutation && error instanceof BackendError && error.code === 'RESULT_UNAVAILABLE') throw new BackendError('BACKEND_UNAVAILABLE', 'The SQL backend is not running.')
+            throw error
+          })
         } finally {
           jobs?.end()
           load?.end()
@@ -2144,7 +2174,7 @@ app.whenReady().then(async () => {
       // Nothing was restored, so a previous page's pins are reachable only through a live handle or pending request.
       if (generation === rendererGeneration && generation === pageGeneration) connectionOpen?.retainTargets([])
       throw error
-    }
+    } finally { releaseSessionPurge?.() }
     if (generation !== rendererGeneration || generation !== pageGeneration) return { documents: [], activeIndex: -1, problems: [] }
     connectionOpen?.retainTargets(record?.workspace?.targets.map(target => target.id) ?? [])
     if (record?.workspace) {
@@ -2369,18 +2399,21 @@ app.whenReady().then(async () => {
   // The page has handled every unsaved query. On macOS a window close leaves the app running, as macOS apps do.
   ipcMain.handle('varia:close-window', async event => {
     if (!trusted(event)) return
-    connectionSession.assertCurrent(pageGeneration)
+    const generation = pageGeneration
+    connectionSession.assertCurrent(generation)
     closeApproved = true
-    // Every query was saved, discarded or kept by hot exit, so AutoRecover's copies of this page's go, before the app can
-    // exit. A close that kept nothing leaves nothing for the next start to reopen.
+    // Clear any unkept session and re-verify close eligibility before discarding AutoRecover copies, so an aborted
+    // close (failed session clear or concurrent pin/page change) never loses AutoRecover files.
     try {
-      await recovery.discardOwned(pageGeneration).catch(() => {})
-      if (!connectionSession.holds(pageGeneration)) {
+      if (!connectionSession.holds(generation)) {
         // This page's own file without a current capture holds pins main no longer has: the close waits until it is gone.
-        if (openSession.keptBy(pageGeneration)) await openSession.clear()
+        if (openSession.keptBy(generation)) await openSession.clear()
         else await openSession.clear().catch(() => {})
       }
-      connectionSession.assertCurrent(pageGeneration)
+      connectionSession.assertCurrent(generation)
+      if (generation !== pageGeneration || generation !== rendererGeneration) throw new Error('The workbench changed while closing.')
+      await recovery.discardOwned(generation).catch(() => {})
+      if (generation !== pageGeneration || generation !== rendererGeneration) throw new Error('The workbench changed while closing.')
       if (closeAction(process.platform, closeIntent) === 'closeWindow') mainWindow?.close()
       else app.quit()
     } catch (error) { closeApproved = false; throw error }
@@ -2477,7 +2510,7 @@ function startUpdater(settingsLoaded: Promise<unknown>): void {
     currentVersion: app.getVersion(), kind: target.kind, arch: process.arch, enabled: app.isPackaged || !!feed,
     feedUrl: feed ? new URL(updateManifestName, feed).href : updateFeedUrl,
     assetUrl: feed ? (version, name) => new URL(`download/v${encodeURIComponent(version)}/${encodeURIComponent(name)}`, feed).href : assetUrl,
-    fetch: async (url, init) => { await proxySet; return network.fetch(url, { ...init, cache: 'no-store', redirect: 'follow' }) }, secureOnly: !feed,
+    fetch: async (url, init) => { await proxySet; return network.fetch(url, { ...init, cache: 'no-store', redirect: init.redirect ?? 'manual' }) }, secureOnly: !feed,
     downloadDir: target.downloadDir, privateDir: target.privateDir,
     ...(target.staging ? { staging: helperStaging(target.staging, { env: process.env, record: stagingRecord() }) } : {}),
     settings: () => ({ checkAutomatically: settings.current()['environment.updates.checkAutomatically'], downloadAutomatically: settings.current()['environment.updates.downloadAutomatically'] }),
@@ -2497,7 +2530,7 @@ async function installArmedUpdate(): Promise<void> {
     else if (armed.staged && updateTarget?.staging) {
       // The swap could not be started: Restart to Update still restarts, into this version, which reports the failure
       // and installs the release with the installer instead (applyStaged left the record).
-      try { await applyStaged(updateTarget.staging, { version: armed.version, currentVersion: app.getVersion(), pid: process.pid }, { env: relaunchEnv(process.env), record: stagingRecord() }) }
+      try { await applyStaged(updateTarget.staging, { version: armed.version, currentVersion: app.getVersion(), pid: process.pid, sha512: armed.sha512 }, { env: relaunchEnv(process.env), record: stagingRecord() }) }
       catch { app.relaunch() }
     }
     else await applyUpdate(kind, armed.file, armed.version, { env: process.env, currentVersion: app.getVersion() })

@@ -455,7 +455,7 @@ it('H25/H26/M1: reuses layout worker across collapse/expand, isolates zoom label
     expect(zoomButton().textContent).toBe('75%')
     expect(viewerRenders).toBe(rendersBeforeZoom)
 
-    // M1: typing a search query passes matchedIds to PlanCanvas.setFilter.
+    // M1 + P6: typing a search query debounces before passing matchedIds to PlanCanvas.setFilter.
     const searchInput = localHost.querySelector<HTMLInputElement>('input[aria-label="Find plan operators"]')!
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
@@ -463,9 +463,11 @@ it('H25/H26/M1: reuses layout worker across collapse/expand, isolates zoom label
       searchInput.dispatchEvent(new Event('input', { bubbles: true }))
       searchInput.dispatchEvent(new Event('change', { bubbles: true }))
     })
-    const lastFilter = mocks.setFilter.mock.lastCall?.[0] as ReadonlySet<string> | undefined
-    expect(lastFilter).toBeDefined()
-    expect([...lastFilter!]).toEqual(['s1:1'])
+    await vi.waitFor(() => {
+      const lastFilter = mocks.setFilter.mock.lastCall?.[0] as ReadonlySet<string> | undefined
+      expect(lastFilter).toBeDefined()
+      expect([...lastFilter!]).toEqual(['s1:1'])
+    })
     // While Outline is open, the collapsed-outline filter pill is hidden.
     expect(localHost.querySelector('.plan-filter-pill')).toBeNull()
 

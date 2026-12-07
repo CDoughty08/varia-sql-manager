@@ -508,7 +508,7 @@ export default function App() {
       if (event.type === 'activity.connectRequested') triggerConnect({ kind: 'monitor', engine: 'sqlserver' })
       if (event.type === 'ssis.openInSqlWorkbench') {
         const { plan } = event
-        const initialSql = (plan as { readonly initialSql?: string }).initialSql ?? ''
+        const initialSql = plan.initialSql ?? ''
         const wantServer = normalizeSsisServerName(plan.server)
         const wantAuth = plan.authentication
         const wantUser = plan.user?.trim().toLowerCase() ?? ''
