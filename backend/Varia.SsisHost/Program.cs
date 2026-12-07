@@ -137,7 +137,10 @@ internal static class Program
         var installedServiceSid = string.IsNullOrWhiteSpace(configuredServiceSid)
             ? TryLookupInstalledRemoteHostServiceAccountSid()
             : null;
-        if (!IsTrustedPipeServerSid(serverSid, currentUserSid, configuredServiceSid, serverGroupSids, installedServiceSid))
+        var expectedVirtualServiceSid = string.IsNullOrWhiteSpace(configuredServiceSid)
+            ? TryLookupVariaVirtualServiceSid()
+            : null;
+        if (!IsTrustedPipeServerSid(serverSid, currentUserSid, configuredServiceSid, serverGroupSids, installedServiceSid, expectedVirtualServiceSid))
         {
             Console.Error.WriteLine("varia-ssishost: refused untrusted RemoteApp Named Pipe server identity.");
             return 4;
@@ -153,10 +156,13 @@ internal static class Program
         string? currentUserSid,
         string? configuredServiceSid,
         IReadOnlyCollection<string>? serverGroupSids = null,
-        string? installedServiceAccountSid = null)
+        string? installedServiceAccountSid = null,
+        string? expectedVirtualServiceSid = null)
     {
         if (string.IsNullOrWhiteSpace(serverSid)) return false;
         var sid = serverSid!.Trim();
+
+        // 1. Explicit allowlist via VARIA_SSIS_REMOTE_HOST_SERVICE_SID overrides all defaults.
         if (!string.IsNullOrWhiteSpace(configuredServiceSid))
         {
             foreach (var part in configuredServiceSid!.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries))
@@ -167,43 +173,44 @@ internal static class Program
             return false;
         }
 
+        // 2. Same-user interactive/local session mode.
         if (!string.IsNullOrWhiteSpace(currentUserSid)
             && string.Equals(sid, currentUserSid!.Trim(), StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
+        // 3. Exact installed VariaSsisRemoteHost Windows service account SID (from HKLM\...\Services\VariaSsisRemoteHost\ObjectName).
         if (!string.IsNullOrWhiteSpace(installedServiceAccountSid)
             && string.Equals(sid, installedServiceAccountSid!.Trim(), StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
-        // Standard Windows service / elevated admin accounts that legitimately host VariaSsisRemoteHost.
-        if (string.Equals(sid, "S-1-5-19", StringComparison.OrdinalIgnoreCase) // NT AUTHORITY\LOCAL SERVICE
-            || string.Equals(sid, "S-1-5-20", StringComparison.OrdinalIgnoreCase) // NT AUTHORITY\NETWORK SERVICE
-            || string.Equals(sid, "S-1-5-18", StringComparison.OrdinalIgnoreCase) // NT AUTHORITY\SYSTEM
-            || string.Equals(sid, "S-1-5-32-544", StringComparison.OrdinalIgnoreCase) // BUILTIN\Administrators
-            || sid.StartsWith("S-1-5-80-", StringComparison.OrdinalIgnoreCase)) // NT SERVICE\* virtual service SIDs
+        // 4. Exact virtual service SID for NT SERVICE\VariaSsisRemoteHost (never wildcard S-1-5-80-* or S-1-5-6!).
+        if (!string.IsNullOrWhiteSpace(expectedVirtualServiceSid))
         {
-            return true;
-        }
-
-        // H-45: Dedicated non-SYSTEM Windows service accounts / gMSAs (S-1-5-21-...) running as a Windows Service
-        // carry NT AUTHORITY\SERVICE (S-1-5-6) or NT SERVICE\* (S-1-5-80-*) in their enabled token group SIDs,
-        // whereas arbitrary interactive RDS users never carry those service SIDs.
-        if (serverGroupSids is not null)
-        {
-            foreach (var g in serverGroupSids)
+            var pinnedVirtualSid = expectedVirtualServiceSid!.Trim();
+            if (string.Equals(sid, pinnedVirtualSid, StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (serverGroupSids is not null)
             {
-                if (string.IsNullOrWhiteSpace(g)) continue;
-                var trimmedGroup = g.Trim();
-                if (string.Equals(trimmedGroup, "S-1-5-6", StringComparison.OrdinalIgnoreCase)
-                    || trimmedGroup.StartsWith("S-1-5-80-", StringComparison.OrdinalIgnoreCase))
+                foreach (var g in serverGroupSids)
                 {
-                    return true;
+                    if (!string.IsNullOrWhiteSpace(g)
+                        && string.Equals(g.Trim(), pinnedVirtualSid, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
                 }
             }
+        }
+
+        // 5. LocalSystem / BUILTIN\Administrators (never wildcard S-1-5-6, S-1-5-80-*, S-1-5-19, or S-1-5-20!).
+        if (string.Equals(sid, "S-1-5-18", StringComparison.OrdinalIgnoreCase) // NT AUTHORITY\SYSTEM
+            || string.Equals(sid, "S-1-5-32-544", StringComparison.OrdinalIgnoreCase)) // BUILTIN\Administrators
+        {
+            return true;
         }
 
         return false;
@@ -233,10 +240,24 @@ internal static class Program
             if (string.IsNullOrWhiteSpace(objName)) return null;
             var trimmed = objName!.Trim();
             if (string.Equals(trimmed, "LocalSystem", StringComparison.OrdinalIgnoreCase))
-                return null;
+                return "S-1-5-18";
             if (trimmed.StartsWith(@".\", StringComparison.Ordinal))
                 trimmed = Environment.MachineName + trimmed.Substring(1);
             var account = new NTAccount(trimmed);
+            var sid = account.Translate(typeof(SecurityIdentifier)) as SecurityIdentifier;
+            return sid?.Value;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string? TryLookupVariaVirtualServiceSid()
+    {
+        try
+        {
+            var account = new NTAccount(@"NT SERVICE\VariaSsisRemoteHost");
             var sid = account.Translate(typeof(SecurityIdentifier)) as SecurityIdentifier;
             return sid?.Value;
         }
@@ -459,7 +480,10 @@ internal static class Program
                 // because RDS-launched RemoteApp processes do not inherit Varia.SsisRemoteHost's environment variables!).
                 var effectivePolicy = ResolvePipeRemotePolicy(jobMap);
                 Handlers.MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(packageXml!, packagePassword);
-                RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(packageXml!, effectivePolicy);
+                RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(
+                    packageXml!,
+                    effectivePolicy,
+                    allowEncryptedForPostLoadValidation: customRunner is null);
 
                 if (customRunner is not null)
                 {
@@ -570,7 +594,15 @@ internal static class Program
                 allowUnrestrictedFilePaths: allowUnrestricted);
         }
 
-        return RemoteHostPolicyOptions.FromEnvironment();
+        // H-45: Fail CLOSED (deny-all remote host policy) when "policy" is omitted in pipe mode!
+        return new RemoteHostPolicyOptions(
+            remoteHostPolicyActive: true,
+            allowedRoots: Array.Empty<string>(),
+            allowPrivateTargets: false,
+            allowExecuteProcess: false,
+            blockedTargetHosts: Array.Empty<string>(),
+            allowScriptTasks: false,
+            allowUnrestrictedFilePaths: false);
     }
 
     internal static byte[] EncodePipeMap(Dictionary<string, object?> map, bool sensitive)

@@ -827,8 +827,8 @@ internal sealed class WinFormsEditorRunner
         var simpleTypeName = parts[0].Trim();
         var assemblySimpleName = parts.Length >= 2 ? parts[1].Trim() : string.Empty;
 
-        // 2. Allowlisted first-party Microsoft SSIS UI assemblies.
-        if (IsAllowlistedSsisUiAssembly(assemblySimpleName))
+        // 2. Allowlisted first-party Microsoft SSIS UI assemblies (MUST carry Microsoft SQL Server PublicKeyToken!).
+        if (IsAllowlistedSsisUiAssembly(parts))
             return true;
 
         // 3. Type defined directly inside the loaded ManagedDTS / Design assembly (also supports offline mock assemblies).
@@ -854,11 +854,29 @@ internal sealed class WinFormsEditorRunner
         return false;
     }
 
-    private static bool IsAllowlistedSsisUiAssembly(string assemblySimpleName)
+    private static bool IsAllowlistedSsisUiAssembly(string[] typeNameParts)
     {
+        if (typeNameParts is null || typeNameParts.Length < 3) return false;
+        var assemblySimpleName = typeNameParts[1].Trim();
         if (string.IsNullOrWhiteSpace(assemblySimpleName)) return false;
-        return assemblySimpleName.StartsWith("Microsoft.SqlServer.", StringComparison.OrdinalIgnoreCase)
+        var matchesPrefix = assemblySimpleName.StartsWith("Microsoft.SqlServer.", StringComparison.OrdinalIgnoreCase)
             || assemblySimpleName.StartsWith("Microsoft.DataTransformationServices.", StringComparison.OrdinalIgnoreCase);
+        if (!matchesPrefix) return false;
+
+        for (var i = 2; i < typeNameParts.Length; i++)
+        {
+            var seg = typeNameParts[i].Trim();
+            var eq = seg.IndexOf('=');
+            if (eq <= 0) continue;
+            var key = seg.Substring(0, eq).Trim();
+            var val = seg.Substring(eq + 1).Trim();
+            if (string.Equals(key, "PublicKeyToken", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(val, WindowsManagedDtsLocator.PublicKeyToken, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static string? NormalizeTypeAndAssembly(string qualifiedTypeName)

@@ -34,6 +34,7 @@ public static class Wave6HostAuditChecks
         CheckM12PerformanceAndGuarantees(check);
         CheckM43ResourceAndLifecycleFixes(check);
         CheckM45CreditAndOutboundBackpressure(check);
+        CheckRound2HostAdversarialFixes(check);
     }
 
     private static bool ContainsOrdinalIgnoreCase(string haystack, string needle) =>
@@ -289,8 +290,12 @@ public static class Wave6HostAuditChecks
             "H-45: Unregistered third-party UITypeName blocked");
         check(WinFormsEditorRunner.IsAllowedUiTypeName("Good.Ui, GoodAsm, Version=1.0.0.0", new[] { "Good.Ui, GoodAsm" }, null, null),
             "H-45: Registered TaskInfos/PipelineComponentInfos UITypeName allowed");
-        check(WinFormsEditorRunner.IsAllowedUiTypeName("Microsoft.DataTransformationServices.Tasks.ExecuteSQLTask.ExecuteSQLTaskUI, Microsoft.DataTransformationServices.Tasks.ExecuteSQLTaskUI, Version=16.0.0.0", null, null, null),
-            "H-45: First-party allowlisted SSIS UI assembly allowed");
+        check(WinFormsEditorRunner.IsAllowedUiTypeName("Microsoft.DataTransformationServices.Tasks.ExecuteSQLTask.ExecuteSQLTaskUI, Microsoft.DataTransformationServices.Tasks.ExecuteSQLTaskUI, Version=16.0.0.0, Culture=neutral, PublicKeyToken=89845dcd8080cc91", null, null, null),
+            "H-45: First-party allowlisted SSIS UI assembly with Microsoft PublicKeyToken allowed");
+        check(!WinFormsEditorRunner.IsAllowedUiTypeName("Microsoft.DataTransformationServices.Tasks.ExecuteSQLTask.ExecuteSQLTaskUI, Microsoft.DataTransformationServices.Tasks.ExecuteSQLTaskUI, Version=16.0.0.0", null, null, null),
+            "H-45: Prefix-matching SSIS UI assembly WITHOUT PublicKeyToken=89845dcd8080cc91 blocked");
+        check(!WinFormsEditorRunner.IsAllowedUiTypeName("Microsoft.SqlServer.Spoof.EvilUI, Microsoft.SqlServer.Spoof, Version=1.0.0.0, Culture=neutral, PublicKeyToken=deadbeefdeadbeef", null, null, null),
+            "H-45: Prefix-matching SSIS UI assembly with wrong PublicKeyToken blocked");
 
         // 2. Tier 2B RDS pipe policy propagation.
         var pipeJob = new Dictionary<string, object?>(StringComparer.Ordinal)
@@ -310,18 +315,36 @@ public static class Wave6HostAuditChecks
         check(resolved.RemoteHostPolicyActive && resolved.AllowedRoots.Count == 1 && !resolved.AllowScriptTasks && !resolved.AllowUnrestrictedFilePaths,
             "H-45: RDS pipe job policy map resolves into active RemoteHostPolicyOptions");
 
-        // 3. Non-SYSTEM Windows Service SID trust (service token group S-1-5-6 / S-1-5-80-* accepted; foreign RDS user rejected).
+        // 3. Strict pinned pipe server SID trust (no wildcard S-1-5-6 / S-1-5-80-* / S-1-5-19 / S-1-5-20).
         var currentUserSid = "S-1-5-21-1111111111-2222222222-3333333333-1001";
         var foreignRdsUserSid = "S-1-5-21-1111111111-2222222222-3333333333-1002";
         var serviceAccountSid = "S-1-5-21-1111111111-2222222222-3333333333-1099";
+        var pinnedVirtualSid = "S-1-5-80-2000000001-2000000002-2000000003-2000000004-2000000005";
+        var unrelatedVirtualSid = "S-1-5-80-999999999-999999999-999999999-999999999-999999999";
         check(HostProgram.IsTrustedPipeServerSid("S-1-5-18", currentUserSid, null), "H-45: SYSTEM pipe server SID trusted");
         check(HostProgram.IsTrustedPipeServerSid(currentUserSid, currentUserSid, null), "H-45: Same-user pipe server SID trusted");
-        check(HostProgram.IsTrustedPipeServerSid(serviceAccountSid, currentUserSid, null, new[] { "S-1-5-6" }),
-            "H-45: Non-SYSTEM service account with SERVICE group SID (S-1-5-6) trusted");
-        check(HostProgram.IsTrustedPipeServerSid(serviceAccountSid, currentUserSid, null, new[] { "S-1-5-80-1234567890" }),
-            "H-45: Non-SYSTEM virtual service account (NT SERVICE S-1-5-80-*) trusted");
+        check(HostProgram.IsTrustedPipeServerSid(serviceAccountSid, currentUserSid, null, null, installedServiceAccountSid: serviceAccountSid),
+            "H-45: Exact installed VariaSsisRemoteHost service account SID trusted");
+        check(HostProgram.IsTrustedPipeServerSid(pinnedVirtualSid, currentUserSid, null, null, null, expectedVirtualServiceSid: pinnedVirtualSid),
+            "H-45: Exact NT SERVICE\\VariaSsisRemoteHost virtual service SID trusted");
+        check(!HostProgram.IsTrustedPipeServerSid(serviceAccountSid, currentUserSid, null, new[] { "S-1-5-6" }),
+            "H-45: Wildcard SERVICE group SID (S-1-5-6) rejected");
+        check(!HostProgram.IsTrustedPipeServerSid(unrelatedVirtualSid, currentUserSid, null, new[] { unrelatedVirtualSid }, null, expectedVirtualServiceSid: pinnedVirtualSid),
+            "H-45: Unrelated NT SERVICE virtual SID (S-1-5-80-*) rejected");
+        check(!HostProgram.IsTrustedPipeServerSid("S-1-5-19", currentUserSid, null), "H-45: Unpinned LOCAL SERVICE (S-1-5-19) rejected");
+        check(!HostProgram.IsTrustedPipeServerSid("S-1-5-20", currentUserSid, null), "H-45: Unpinned NETWORK SERVICE (S-1-5-20) rejected");
         check(!HostProgram.IsTrustedPipeServerSid(foreignRdsUserSid, currentUserSid, null, new[] { "S-1-5-32-545" }),
             "H-45: Foreign non-service RDS user SID rejected");
+
+        // 4. ResolvePipeRemotePolicy fails CLOSED (deny-all) when "policy" key is absent!
+        var failClosedPolicy = HostProgram.ResolvePipeRemotePolicy(new Dictionary<string, object?>(StringComparer.Ordinal));
+        check(failClosedPolicy.RemoteHostPolicyActive
+            && failClosedPolicy.AllowedRoots.Count == 0
+            && !failClosedPolicy.AllowPrivateTargets
+            && !failClosedPolicy.AllowExecuteProcess
+            && !failClosedPolicy.AllowScriptTasks
+            && !failClosedPolicy.AllowUnrestrictedFilePaths,
+            "H-45: ResolvePipeRemotePolicy fails closed (deny-all) when 'policy' is omitted in pipe payload");
     }
 
     private static void CheckH46ComRcwProxies(Action<bool, string> check)
@@ -537,13 +560,25 @@ public static class Wave6HostAuditChecks
                 "H-47: Unlock recovery immediately resumes streaming with fullFrame=true");
         }
 
-        // 4. Non-client hit-testing, double-click threshold, Alt key lParam, and doubleClick handler kind.
-        var closeCmd = Win32RemoteWinFormsInputInjector.TryMapNonClientMouse("mouseUp", "left", 20 /* HTCLOSE */, 500, 10);
+        // 4. Non-client hit-testing, matched NC button tracking, tooltip/transparent exclusion, double-click threshold, Alt key lParam.
+        var closeCmd = Win32RemoteWinFormsInputInjector.TryMapNonClientMouse("mouseUp", "left", 20 /* HTCLOSE */, 500, 10, pressedNcHit: 20);
         check(closeCmd.HasValue && closeCmd.Value.Message == 0x0112 /* WM_SYSCOMMAND */ && closeCmd.Value.WParam == new IntPtr(0xF060 /* SC_CLOSE */),
-            "H-47: HTCLOSE mouseUp maps to WM_SYSCOMMAND SC_CLOSE");
-        var minCmd = Win32RemoteWinFormsInputInjector.TryMapNonClientMouse("mouseUp", "left", 8 /* HTMINBUTTON */, 450, 10);
+            "H-47: Matched HTCLOSE mouseUp maps to WM_SYSCOMMAND SC_CLOSE");
+        check(Win32RemoteWinFormsInputInjector.TryMapNonClientMouse("mouseUp", "left", 20 /* HTCLOSE */, 500, 10, pressedNcHit: 0) is null,
+            "H-47: Unmatched HTCLOSE mouseUp does NOT fire SC_CLOSE");
+        check(Win32RemoteWinFormsInputInjector.TryMapNonClientMouse("mouseDown", "left", 20 /* HTCLOSE */, 500, 10) is null,
+            "H-47: Left mouseDown on HTCLOSE does not post blocking WM_NCLBUTTONDOWN");
+        check(Win32RemoteWinFormsInputInjector.TryMapNonClientMouse("mouseDown", "left", 2 /* HTCAPTION */, 200, 10) is null,
+            "H-47: Left mouseDown on HTCAPTION does not post blocking WM_NCLBUTTONDOWN");
+        var minCmd = Win32RemoteWinFormsInputInjector.TryMapNonClientMouse("mouseUp", "left", 8 /* HTMINBUTTON */, 450, 10, pressedNcHit: 8);
         check(minCmd.HasValue && minCmd.Value.Message == 0x0112 && minCmd.Value.WParam == new IntPtr(0xF020),
-            "H-47: HTMINBUTTON mouseUp maps to WM_SYSCOMMAND SC_MINIMIZE");
+            "H-47: Matched HTMINBUTTON mouseUp maps to WM_SYSCOMMAND SC_MINIMIZE");
+        check(Win32RemoteWinFormsInputInjector.ShouldSkipHitTestWindow("tooltips_class32", 0),
+            "H-47: Hit-testing skips tooltips_class32 windows");
+        check(Win32RemoteWinFormsInputInjector.ShouldSkipHitTestWindow("Button", 0x00000020 /* WS_EX_TRANSPARENT */),
+            "H-47: Hit-testing skips WS_EX_TRANSPARENT windows");
+        check(!Win32RemoteWinFormsInputInjector.ShouldSkipHitTestWindow("Button", 0),
+            "H-47: Hit-testing retains normal visible controls");
         var capDbl = Win32RemoteWinFormsInputInjector.TryMapNonClientMouse("doubleClick", "left", 2 /* HTCAPTION */, 200, 10);
         check(capDbl.HasValue && capDbl.Value.Message == 0x00A3 /* WM_NCLBUTTONDBLCLK */,
             "H-47: HTCAPTION doubleClick maps to WM_NCLBUTTONDBLCLK");
@@ -893,6 +928,472 @@ public static class Wave6HostAuditChecks
             gateWrite.Set();
             check(blockedTask.Wait(TimeSpan.FromSeconds(3)) && blockedTask.Result, "M-45: Outbound.Bulk unblocks immediately as writer drains");
             check(outbound.Complete(TimeSpan.FromSeconds(3)), "M-45: Outbound completes cleanly after backpressure drain");
+        }
+    }
+
+    private static void CheckRound2HostAdversarialFixes(Action<bool, string> check)
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "varia-r2-host-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var rootedPolicy = new RemoteHostPolicyOptions(
+                remoteHostPolicyActive: true,
+                allowedRoots: new[] { tempRoot },
+                allowPrivateTargets: false,
+                allowExecuteProcess: false,
+                blockedTargetHosts: new[] { "blocked.example.com" },
+                allowScriptTasks: false,
+                allowUnrestrictedFilePaths: false);
+
+            var unrestrictedNetworkPolicy = new RemoteHostPolicyOptions(
+                remoteHostPolicyActive: true,
+                allowedRoots: Array.Empty<string>(),
+                allowPrivateTargets: false,
+                allowExecuteProcess: false,
+                blockedTargetHosts: Array.Empty<string>(),
+                allowScriptTasks: false,
+                allowUnrestrictedFilePaths: true);
+
+            var allowPrivatePolicy = new RemoteHostPolicyOptions(
+                remoteHostPolicyActive: true,
+                allowedRoots: new[] { tempRoot },
+                allowPrivateTargets: true,
+                allowExecuteProcess: false,
+                blockedTargetHosts: Array.Empty<string>(),
+                allowScriptTasks: false,
+                allowUnrestrictedFilePaths: false);
+
+            // R2 #1a: Variable-sourced task paths blocked in FileSystemTask, XMLTask, WmiDataReaderTask, WebServiceTask.
+            var varTaskPayloads = new (string Label, string Xml)[]
+            {
+                ("FileSystemTask TaskIsSourceVariable", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executables><DTS:Executable DTS:CreationName=\"Microsoft.FileSystemTask\"><DTS:ObjectData><FileSystemData TaskIsSourceVariable=\"True\" TaskSourcePath=\"User::Src\" /></DTS:ObjectData></DTS:Executable></DTS:Executables></DTS:Executable>"),
+                ("FileSystemTask TaskIsDestinationVariable", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executables><DTS:Executable DTS:CreationName=\"Microsoft.FileSystemTask\"><DTS:ObjectData><FileSystemData TaskIsDestinationVariable=\"True\" TaskDestinationPath=\"User::Dst\" /></DTS:ObjectData></DTS:Executable></DTS:Executables></DTS:Executable>"),
+                ("XMLTask SourceType=Variable", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executables><DTS:Executable DTS:CreationName=\"Microsoft.XMLTask\"><DTS:ObjectData><XMLTaskData SourceType=\"Variable\" Source=\"User::XmlPath\" /></DTS:ObjectData></DTS:Executable></DTS:Executables></DTS:Executable>"),
+                ("XMLTask DestinationType=Variable", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executables><DTS:Executable DTS:CreationName=\"Microsoft.XMLTask\"><DTS:ObjectData><XMLTaskData DestinationType=\"Variable\" Destination=\"User::OutPath\" /></DTS:ObjectData></DTS:Executable></DTS:Executables></DTS:Executable>"),
+                ("WmiDataReaderTask DestinationType=Variable", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executables><DTS:Executable DTS:CreationName=\"Microsoft.WmiDataReaderTask\"><DTS:ObjectData><WMIDataReaderTaskData WmiConnectionName=\"PublicWmi\" DestinationType=\"Variable\" Destination=\"User::WmiOut\" /></DTS:ObjectData></DTS:Executable></DTS:Executables></DTS:Executable>"),
+                ("WmiDataReaderTask WqlQuerySourceType=Variable", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executables><DTS:Executable DTS:CreationName=\"Microsoft.WmiDataReaderTask\"><DTS:ObjectData><WMIDataReaderTaskData WmiConnectionName=\"PublicWmi\" WqlQuerySourceType=\"Variable\" WqlQuerySource=\"User::Query\" /></DTS:ObjectData></DTS:Executable></DTS:Executables></DTS:Executable>"),
+                ("WebServiceTask OutputType=Variable", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executables><DTS:Executable DTS:CreationName=\"Microsoft.WebServiceTask\"><DTS:ObjectData><WSTaskData OutputType=\"Variable\" OutputLocation=\"User::WsOut\" /></DTS:ObjectData></DTS:Executable></DTS:Executables></DTS:Executable>")
+            };
+            foreach (var (label, xml) in varTaskPayloads)
+            {
+                check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(xml, rootedPolicy)) == "POLICY_PATH_DENIED",
+                    $"R2-#1: {label} blocked under EnforceFilePaths");
+                check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(xml, unrestrictedNetworkPolicy)) == "SSRF_BLOCKED",
+                    $"R2-#1: {label} blocked under network policy when AllowUnrestrictedFilePaths=true");
+            }
+
+            // R2 #1b: Relative, root-relative, drive-relative, and NT-prefix paths cannot bypass AllowedRoots!
+            var trickyPaths = new[] { @"..\secret.txt", @"\Windows\win.ini", @"C:secret.txt", @"\??\C:\Windows\win.ini", "secret.txt" };
+            foreach (var badPath in trickyPaths)
+            {
+                var fsXml = $"<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executables><DTS:Executable DTS:CreationName=\"Microsoft.FileSystemTask\"><DTS:ObjectData><FileSystemData TaskSourcePath=\"{badPath}\" /></DTS:ObjectData></DTS:Executable></DTS:Executables></DTS:Executable>";
+                check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(fsXml, rootedPolicy)) == "POLICY_PATH_DENIED",
+                    $"R2-#1: FileSystemTask rejects non-absolute/NT path '{badPath}'");
+
+                var exprXml = $"<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executables><DTS:Executable DTS:CreationName=\"Microsoft.FileSystemTask\"><DTS:PropertyExpression DTS:Name=\"TaskSourcePath\">\"{badPath.Replace(@"\", @"\\")}\"</DTS:PropertyExpression></DTS:Executable></DTS:Executables></DTS:Executable>";
+                check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(exprXml, rootedPolicy)) == "POLICY_PATH_DENIED",
+                    $"R2-#1: Literal PropertyExpression rejects non-absolute/NT path '{badPath}'");
+            }
+
+            // R2 #2: Nested <HttpConnection>/<FtpConnection>/<SmtpConnection>/<WmiConnection>, ProxyURL, ODATA, ODBC FILEDSN/SAVEFILE, DataSource.
+            var nestedConnPayloads = new (string Label, string Xml)[]
+            {
+                ("Nested HttpConnection ProxyURL", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:ConnectionManagers><DTS:ConnectionManager DTS:CreationName=\"HTTP\"><DTS:ObjectData><DTS:ConnectionManager><DTS:HttpConnection DTS:ServerURL=\"https://93.184.216.34/api\" DTS:ProxyURL=\"http://169.254.169.254:80\" /></DTS:ConnectionManager></DTS:ObjectData></DTS:ConnectionManager></DTS:ConnectionManagers></DTS:Executable>"),
+                ("Nested FtpConnection ServerName", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:ConnectionManagers><DTS:ConnectionManager DTS:CreationName=\"FTP\"><DTS:ObjectData><DTS:ConnectionManager><DTS:FtpConnection DTS:ServerName=\"10.0.0.5\" /></DTS:ConnectionManager></DTS:ObjectData></DTS:ConnectionManager></DTS:ConnectionManagers></DTS:Executable>"),
+                ("Nested SmtpConnection SmtpServer", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:ConnectionManagers><DTS:ConnectionManager DTS:CreationName=\"SMTP\"><DTS:ObjectData><DTS:ConnectionManager><DTS:SmtpConnection DTS:SmtpServer=\"127.0.0.1\" /></DTS:ConnectionManager></DTS:ObjectData></DTS:ConnectionManager></DTS:ConnectionManagers></DTS:Executable>"),
+                ("Nested WmiConnection ServerName", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:ConnectionManagers><DTS:ConnectionManager DTS:CreationName=\"WMI\"><DTS:ObjectData><DTS:ConnectionManager><DTS:WmiConnection DTS:ServerName=\"\\\\10.0.0.9\" /></DTS:ConnectionManager></DTS:ObjectData></DTS:ConnectionManager></DTS:ConnectionManagers></DTS:Executable>")
+            };
+            foreach (var (label, xml) in nestedConnPayloads)
+            {
+                check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(xml, rootedPolicy)) == "SSRF_BLOCKED",
+                    $"R2-#2: {label} blocked with SSRF_BLOCKED");
+            }
+
+            // Post-load InnerObject.ProxyUrl reflection check.
+            var fakeHttpPkg = new MockManagedPackage(new object[]
+            {
+                new MockManagedConnectionManager("HTTP", "https://93.184.216.34/api", new MockHttpInnerObject("http://169.254.169.254:80"))
+            }, Array.Empty<object>());
+            check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidateLoadedManagedDtsPackage(fakeHttpPkg, rootedPolicy)) == "SSRF_BLOCKED",
+                "R2-#2: Post-load ValidateLoadedManagedDtsPackage reflects InnerObject.ProxyUrl and blocks metadata SSRF");
+
+            check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidateConnectionManagerForPolicy("ODATA", "Service Document Url=http://169.254.169.254/odata", rootedPolicy)) == "SSRF_BLOCKED",
+                "R2-#2: ODATA 'Service Document Url' enforced against SSRF");
+            check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidateConnectionManagerForPolicy("ODBC", @"FILEDSN=C:\Windows\win.ini", rootedPolicy)) == "POLICY_PATH_DENIED",
+                "R2-#2: ODBC FILEDSN enforced against AllowedRoots");
+            check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidateConnectionManagerForPolicy("ODBC", @"FILEDSN=\\10.0.0.5\share\evil.dsn", rootedPolicy)) == "SSRF_BLOCKED",
+                "R2-#2: ODBC FILEDSN UNC enforced against SSRF");
+            check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidateConnectionManagerForPolicy("ODBC", @"SAVEFILE=C:\Windows\out.dsn", rootedPolicy)) == "POLICY_PATH_DENIED",
+                "R2-#2: ODBC SAVEFILE enforced against AllowedRoots");
+            check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidateConnectionManagerForPolicy("OLEDB", "Provider=MSOLEDBSQL;DataSource=10.0.0.5;Initial Catalog=master", rootedPolicy)) == "SSRF_BLOCKED",
+                "R2-#2: OLEDB 'DataSource' (no space) enforced against SSRF");
+
+            // R2 #25: WMI ServerName=\\. maps to 127.0.0.1 before DNS lookup.
+            check(RemoteHostPolicyGuard.TryExtractSqlOrNetworkHost(@"\\.", out var wmiHost, out var isLocal) && wmiHost == "127.0.0.1" && isLocal,
+                $"R2-#25: TryExtractSqlOrNetworkHost('\\\\.') maps to 127.0.0.1 (got '{wmiHost}')");
+            check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidateConnectionManagerForPolicy("WMI", @"ServerName=\\.;Namespace=\root\cimv2", allowPrivatePolicy)) is null,
+                "R2-#25: Default SSIS WMI ServerName=\\\\. succeeds when AllowPrivateTargets=true (no DNS_FAILED)");
+            check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidateConnectionManagerForPolicy("WMI", @"ServerName=\\.;Namespace=\root\cimv2", rootedPolicy)) == "SSRF_BLOCKED",
+                "R2-#25: Default SSIS WMI ServerName=\\\\. blocked as loopback when AllowPrivateTargets=false");
+
+            // R2 #6: Legacy <DTS:Property> format, <EncryptedData> root fail-closed, and sibling PackageItems in .ispac!
+            var legacyScriptXml =
+                "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\">" +
+                "  <DTS:Executable><DTS:Property DTS:Name=\"CreationName\">Microsoft.SqlServer.Dts.Tasks.ScriptTask.ScriptTask</DTS:Property></DTS:Executable>" +
+                "</DTS:Executable>";
+            check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(legacyScriptXml, rootedPolicy)) == "POLICY_TASK_DENIED",
+                "R2-#6: Legacy <DTS:Property DTS:Name=\"CreationName\"> ScriptTask blocked");
+
+            var legacyHttpXml =
+                "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\">" +
+                "  <DTS:ConnectionManager><DTS:Property DTS:Name=\"CreationName\">HTTP</DTS:Property>" +
+                "    <DTS:ObjectData><DTS:ConnectionManager><DTS:Property DTS:Name=\"ConnectionString\">http://169.254.169.254/meta</DTS:Property></DTS:ConnectionManager></DTS:ObjectData>" +
+                "  </DTS:ConnectionManager>" +
+                "</DTS:Executable>";
+            check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(legacyHttpXml, rootedPolicy)) == "SSRF_BLOCKED",
+                "R2-#6: Legacy <DTS:Property DTS:Name=\"ConnectionString\"> HTTP SSRF blocked");
+
+            var encryptedRootXml = "<EncryptedData xmlns=\"http://www.w3.org/2001/04/xmlenc#\"><CipherData><CipherValue>AAAA</CipherValue></CipherData></EncryptedData>";
+            check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(encryptedRootXml, rootedPolicy)) == "POLICY_TASK_DENIED",
+                "R2-#6: <EncryptedData> root fails closed on XML-only policy check");
+            check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(encryptedRootXml, rootedPolicy, allowEncryptedForPostLoadValidation: true)) is null,
+                "R2-#6: <EncryptedData> root defers only when caller guarantees post-load decrypted validation");
+
+            var cleanEntryPkg = new MockManagedPackage(Array.Empty<object>(), Array.Empty<object>());
+            var evilSiblingPkg = new MockManagedPackage(Array.Empty<object>(), new object[] { new MockManagedExecutable("Microsoft.ExecuteProcess") });
+            var mockProject = new MockManagedProject(new object[]
+            {
+                new MockPackageItem("Entry.dtsx", cleanEntryPkg),
+                new MockPackageItem("Sibling.dtsx", evilSiblingPkg)
+            });
+            check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidateLoadedManagedDtsProject(mockProject, cleanEntryPkg, rootedPolicy)) == "POLICY_TASK_DENIED",
+                "R2-#6: ValidateLoadedManagedDtsProject validates ALL sibling PackageItems (blocks unvalidated ExecuteProcess in sibling .dtsx)");
+
+            // R2 #7: Dynamic task PropertyExpressions blocked for SSRF even when AllowUnrestrictedFilePaths=true!
+            var dynSsrfExprPayloads = new (string Label, string Xml)[]
+            {
+                ("WebServiceTask WSDLFile", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executables><DTS:Executable DTS:CreationName=\"Microsoft.WebServiceTask\"><DTS:PropertyExpression DTS:Name=\"WSDLFile\">@[User::WsdlUrl]</DTS:PropertyExpression></DTS:Executable></DTS:Executables></DTS:Executable>"),
+                ("WebServiceTask HttpConnectionName", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executables><DTS:Executable DTS:CreationName=\"Microsoft.WebServiceTask\"><DTS:PropertyExpression DTS:Name=\"HttpConnectionName\">@[User::HttpConn]</DTS:PropertyExpression></DTS:Executable></DTS:Executables></DTS:Executable>"),
+                ("WmiDataReaderTask WmiConnectionName", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executables><DTS:Executable DTS:CreationName=\"Microsoft.WmiDataReaderTask\"><DTS:ObjectData><WMIDataReaderTaskData WmiConnectionName=\"PublicWmi\" /></DTS:ObjectData><DTS:PropertyExpression DTS:Name=\"WmiConnectionName\">@[User::WmiConn]</DTS:PropertyExpression></DTS:Executable></DTS:Executables></DTS:Executable>"),
+                ("FtpTask RemotePath", "<DTS:Executable xmlns:DTS=\"www.microsoft.com/SqlServer/Dts\"><DTS:Executables><DTS:Executable DTS:CreationName=\"Microsoft.FtpTask\"><DTS:PropertyExpression DTS:Name=\"RemotePath\">@[User::FtpPath]</DTS:PropertyExpression></DTS:Executable></DTS:Executables></DTS:Executable>")
+            };
+            foreach (var (label, xml) in dynSsrfExprPayloads)
+            {
+                check(TryRunPolicyCheck(() => RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(xml, unrestrictedNetworkPolicy)) == "SSRF_BLOCKED",
+                    $"R2-#7: Dynamic {label} PropertyExpression blocked with SSRF_BLOCKED even when AllowUnrestrictedFilePaths=true");
+            }
+
+            // R2 #4: FrameKind.Cancel during credit-blocked essential event completes promptly with ZERO deadlock!
+            {
+                using var toHostS = new AnonymousPipeServerStream(PipeDirection.Out);
+                using var toHostC = new AnonymousPipeClientStream(PipeDirection.In, toHostS.ClientSafePipeHandle);
+                using var toMainS = new AnonymousPipeServerStream(PipeDirection.In);
+                using var toMainC = new AnonymousPipeClientStream(PipeDirection.Out, toMainS.ClientSafePipeHandle);
+
+                var cancelDispatcher = new CreditTestDispatcher();
+                var exit = -1;
+                var host = new ProtocolHost(
+                    toHostC,
+                    toMainC,
+                    () => cancelDispatcher,
+                    new HostOptions { Exit = c => exit = c, Diagnostic = _ => { } });
+
+                var hostTask = Task.Run(() => host.Run());
+                var mainReader = new FrameReader(toMainS, FrameDirection.ToMain, ProtocolLimits.ResponseBody);
+
+                var hello = MsgPackWriter.EncodeControl(new Dictionary<string, object?> { ["versions"] = new List<object?> { 2L, 2L }, ["generation"] = 1L });
+                WriteFrame(toHostS, FrameKind.Hello, 0, 0, hello);
+                check(mainReader.Read()?.Header.Kind == FrameKind.Hello, "R2-#4: Cancel-deadlock test HELLO succeeded");
+
+                var req = MsgPackWriter.EncodeControl(new Dictionary<string, object?>
+                {
+                    ["method"] = "test.credit",
+                    ["params"] = new Dictionary<string, object?>(),
+                    ["credit"] = 65536L
+                });
+                WriteFrame(toHostS, FrameKind.Request, 1, 30000, req);
+                check(cancelDispatcher.WaitingForCredit.Wait(TimeSpan.FromSeconds(5)), "R2-#4: Handler blocked waiting for credit on essential event");
+
+                // Drain initial droppable events, then send FrameKind.Cancel (User=1) while essential event is blocked on credit!
+                for (var i = 0; i < cancelDispatcher.InitialEventsSent; i++)
+                    mainReader.Read();
+
+                WriteFrame(toHostS, FrameKind.Cancel, 1, 1, Array.Empty<byte>());
+
+                var readRespTask = Task.Run(() =>
+                {
+                    for (var i = 0; i < 16; i++)
+                    {
+                        var f = mainReader.Read();
+                        if (!f.HasValue) return (Frame?)null;
+                        if (f.Value.Header.Kind == FrameKind.Response && f.Value.Header.Id == 1)
+                            return f;
+                    }
+                    return null;
+                });
+
+                check(readRespTask.Wait(TimeSpan.FromSeconds(3)) && readRespTask.Result.HasValue,
+                    "R2-#4: FrameKind.Cancel during credit-blocked essential event delivered CANCELLED response with zero deadlock");
+                var respMap = readRespTask.Result.HasValue ? MsgPackReader.DecodeControl(readRespTask.Result.Value.Body) as Dictionary<string, object?> : null;
+                var errMap = respMap?.TryGetValue("error", out var eo) == true ? eo as Dictionary<string, object?> : null;
+                check((string?)errMap?["code"] == "CANCELLED", $"R2-#4: Response error code is CANCELLED (got '{errMap?["code"]}')");
+
+                toHostS.Dispose();
+                check(hostTask.Wait(TimeSpan.FromSeconds(5)) && exit == 0, "R2-#4: ProtocolHost exited cleanly after Cancel-under-credit-block");
+            }
+
+            // R2 #24: Outbound Heartbeat priority lane drains PONG ahead of queued control event bursts!
+            {
+                using var gateFirstWrite = new ManualResetEventSlim(false);
+                using var firstWriteEntered = new ManualResetEventSlim(false);
+                var recorded = new List<byte[]>();
+                using var recStream = new RecordingGatedStream(firstWriteEntered, gateFirstWrite, recorded);
+                var outbound = new Outbound(recStream, () => { }, maxNonDroppableFrames: 64, maxNonDroppableBytes: 1024 * 1024);
+                outbound.Start();
+
+                var filler = Frames.Encode(FrameKind.Event, 1, 0, new byte[64]);
+                outbound.Control(filler, droppable: false);
+                check(firstWriteEntered.Wait(TimeSpan.FromSeconds(3)), "R2-#24: Writer thread blocked on first write");
+
+                // Enqueue 5 control events, then enqueue a PONG heartbeat!
+                for (var i = 0; i < 5; i++)
+                    outbound.Control(Frames.Encode(FrameKind.Event, (uint)(i + 2), 0, new byte[64]), droppable: false);
+                var pong = Frames.Encode(FrameKind.Pong, 0, 777, Array.Empty<byte>());
+                outbound.Heartbeat(pong);
+
+                gateFirstWrite.Set();
+                check(outbound.Complete(TimeSpan.FromSeconds(3)), "R2-#24: Outbound drained cleanly");
+
+                // Parse written frames from recorded byte chunks.
+                using var combined = new MemoryStream();
+                foreach (var chunk in recorded) combined.Write(chunk, 0, chunk.Length);
+                combined.Position = 0;
+                var fr = new FrameReader(combined, FrameDirection.ToMain, ProtocolLimits.ResponseBody);
+                var f1 = fr.Read();
+                var f2 = fr.Read();
+                check(f1.HasValue && f1.Value.Header.Kind == FrameKind.Event
+                    && f2.HasValue && f2.Value.Header.Kind == FrameKind.Pong && f2.Value.Header.Arg == 777,
+                    $"R2-#24: PONG heartbeat drained immediately ahead of queued control events (2nd frame was {f2?.Header.Kind} arg={f2?.Header.Arg})");
+            }
+
+            // R2 #22: IsolatedIconWorker ReflectionOnlyAssemblyResolve resolves referenced attribute assembly for [DtsTask(IconResource=...)].
+            {
+                var pluginDir = Path.Combine(tempRoot, "icon-plugin");
+                Directory.CreateDirectory(pluginDir);
+                var depName = "MockAttrDep_" + Guid.NewGuid().ToString("N");
+                var depDll = Path.Combine(pluginDir, depName + ".dll");
+                var depAb = AppDomain.CurrentDomain.DefineDynamicAssembly(new AssemblyName(depName), AssemblyBuilderAccess.Save, pluginDir);
+                var depMb = depAb.DefineDynamicModule(depName + ".dll", depName + ".dll");
+                var attrTb = depMb.DefineType("Mock.DtsTaskAttribute", TypeAttributes.Public | TypeAttributes.Class, typeof(Attribute));
+                attrTb.DefineDefaultConstructor(MethodAttributes.Public);
+                var iconField = attrTb.DefineField("_iconResource", typeof(string), FieldAttributes.Private);
+                var iconProp = attrTb.DefineProperty("IconResource", PropertyAttributes.None, typeof(string), Type.EmptyTypes);
+                var getter = attrTb.DefineMethod("get_IconResource", MethodAttributes.Public | MethodAttributes.SpecialName, typeof(string), Type.EmptyTypes);
+                var gil = getter.GetILGenerator();
+                gil.Emit(OpCodes.Ldarg_0);
+                gil.Emit(OpCodes.Ldfld, iconField);
+                gil.Emit(OpCodes.Ret);
+                var setter = attrTb.DefineMethod("set_IconResource", MethodAttributes.Public | MethodAttributes.SpecialName, typeof(void), new[] { typeof(string) });
+                var sil = setter.GetILGenerator();
+                sil.Emit(OpCodes.Ldarg_0);
+                sil.Emit(OpCodes.Ldarg_1);
+                sil.Emit(OpCodes.Stfld, iconField);
+                sil.Emit(OpCodes.Ret);
+                iconProp.SetGetMethod(getter);
+                iconProp.SetSetMethod(setter);
+                var attrType = attrTb.CreateType()!;
+                depAb.Save(depName + ".dll");
+
+                var pngPath = Path.Combine(pluginDir, "MockPlugin.Task.png");
+                using (var bmp = new Bitmap(16, 16, PixelFormat.Format32bppArgb))
+                {
+                    using (var g = Graphics.FromImage(bmp)) g.Clear(Color.Teal);
+                    bmp.Save(pngPath, ImageFormat.Png);
+                }
+
+                var pluginName = "MockTaskPlugin_" + Guid.NewGuid().ToString("N");
+                var pluginDll = Path.Combine(pluginDir, pluginName + ".dll");
+                var pluginAb = AppDomain.CurrentDomain.DefineDynamicAssembly(new AssemblyName(pluginName), AssemblyBuilderAccess.Save, pluginDir);
+                var pluginMb = pluginAb.DefineDynamicModule(pluginName + ".dll", pluginName + ".dll");
+                pluginAb.AddResourceFile("MockPlugin.Task.png", "MockPlugin.Task.png");
+                var taskTb = pluginMb.DefineType("MockPlugin.SampleTask", TypeAttributes.Public | TypeAttributes.Class);
+                var cab = new CustomAttributeBuilder(
+                    attrType.GetConstructor(Type.EmptyTypes)!,
+                    Array.Empty<object>(),
+                    new[] { attrType.GetProperty("IconResource")! },
+                    new object[] { "MockPlugin.Task.png" });
+                taskTb.SetCustomAttribute(cab);
+                taskTb.CreateType();
+                pluginAb.Save(pluginName + ".dll");
+
+                var setup = new AppDomainSetup { ApplicationBase = AppDomain.CurrentDomain.SetupInformation.ApplicationBase };
+                var testDomain = AppDomain.CreateDomain("Varia.Test.IconResolve." + Guid.NewGuid().ToString("N"), null, setup);
+                try
+                {
+                    var worker = (ComponentIconExtractor.IsolatedIconWorker)testDomain.CreateInstanceAndUnwrap(
+                        typeof(ComponentIconExtractor.IsolatedIconWorker).Assembly.FullName!,
+                        typeof(ComponentIconExtractor.IsolatedIconWorker).FullName!);
+                    var extracted = worker.TryExtract(new[] { pluginDll }, "MockPlugin.SampleTask", null, null);
+                    check(!string.IsNullOrEmpty(extracted) && extracted!.StartsWith("data:image/png;base64,", StringComparison.Ordinal),
+                        "R2-#22: IsolatedIconWorker resolves referenced attribute assembly via ReflectionOnlyAssemblyResolve and extracts IconResource");
+                }
+                finally
+                {
+                    try { AppDomain.Unload(testDomain); } catch { }
+                }
+            }
+
+            // R2 #30: DtsPipelineComReflector.TryLoadCompanionAssembly falls back to SDK folder & verifies PublicKeyToken.
+            {
+                var verifiedAsmName = new AssemblyName($"Microsoft.SqlServer.DTSPipelineWrap, Version=16.0.0.0, Culture=neutral, PublicKeyToken={WindowsManagedDtsLocator.PublicKeyToken}");
+                var bogusAsmName = new AssemblyName("Microsoft.SqlServer.DTSPipelineWrap, Version=16.0.0.0, Culture=neutral, PublicKeyToken=deadbeefdeadbeef");
+                var sentinelAsm = typeof(Wave6HostAuditChecks).Assembly;
+                var loaded = DtsPipelineComReflector.TryLoadCompanionAssembly(
+                    "Microsoft.SqlServer.DTSPipelineWrap",
+                    "16.0",
+                    tryLoadByFullName: _ => null,
+                    findSdkFile: (folder, name) => folder == "160" && name == "Microsoft.SqlServer.DTSPipelineWrap" ? @"C:\FakeSdk\Microsoft.SqlServer.DTSPipelineWrap.dll" : null,
+                    readAssemblyName: _ => verifiedAsmName,
+                    loadFromPath: _ => sentinelAsm);
+                check(ReferenceEquals(loaded, sentinelAsm), "R2-#30: TryLoadCompanionAssembly falls back to verified SDK folder when GAC lookup misses");
+
+                var rejected = DtsPipelineComReflector.TryLoadCompanionAssembly(
+                    "Microsoft.SqlServer.DTSPipelineWrap",
+                    "16.0",
+                    tryLoadByFullName: _ => null,
+                    findSdkFile: (_, _) => @"C:\FakeSdk\Spoof.dll",
+                    readAssemblyName: _ => bogusAsmName,
+                    loadFromPath: _ => sentinelAsm);
+                check(rejected is null, "R2-#30: TryLoadCompanionAssembly rejects SDK assembly with wrong PublicKeyToken");
+            }
+
+            // R2 #31: PackTilesIntoBoundedEvents boundary seq (126->127, 254->255, 65534->65535) never exceeds maxEventBytes!
+            {
+                var boundaries = new long[] { 126, 254, 65534 };
+                foreach (var startSeq in boundaries)
+                {
+                    var tile1 = new EncodedTile(0, 0, 64, 64, "png", new string('A', 200));
+                    var tile2 = new EncodedTile(64, 0, 64, 64, "png", new string('B', 200));
+                    var tile1Bytes = RemoteWinFormsTileEncoder.ComputeExactTileMsgPackBytes(tile1);
+                    // Choose maxEventBytes equal to exact single-tile size at startSeq + 1 so startSeq + 2 would overrun by +1/+2 bytes!
+                    var maxBytes = RemoteWinFormsTileEncoder.ComputeExactFrameEnvelopeBytes(
+                        "sess-bound", startSeq + 1, 640, 480, 96, 0, 0, tileCount: 1, totalTileBytes: tile1Bytes);
+                    var seq = startSeq;
+                    var dropped = new List<Rectangle>();
+                    var packed = RemoteWinFormsTileEncoder.PackTilesIntoBoundedEvents(
+                        new[] { tile1, tile2 },
+                        "sess-bound",
+                        ref seq,
+                        isFullFrame: true,
+                        width: 640,
+                        height: 480,
+                        dpi: 96,
+                        virtualOriginX: 0,
+                        virtualOriginY: 0,
+                        maxEventBytes: maxBytes,
+                        droppedRects: dropped);
+
+                    var allWithinBound = true;
+                    foreach (var ev in packed)
+                    {
+                        if (RemoteWinFormsTileEncoder.MeasureMsgPackSize(ev) > maxBytes)
+                            allWithinBound = false;
+                    }
+                    check(allWithinBound && packed.Count == 1 && dropped.Count == 1,
+                        $"R2-#31: PackTilesIntoBoundedEvents at seq boundary {startSeq}->{startSeq + 1} never overruns maxEventBytes (packed={packed.Count}, dropped={dropped.Count})");
+                }
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    private sealed class MockManagedProject
+    {
+        public MockManagedProject(object[] packageItems) => PackageItems = packageItems;
+        public object[] PackageItems { get; }
+    }
+
+    private sealed class MockPackageItem
+    {
+        public MockPackageItem(string name, object package) { Name = name; StreamName = name; Package = package; }
+        public string Name { get; }
+        public string StreamName { get; }
+        public object Package { get; }
+    }
+
+    private sealed class MockManagedPackage
+    {
+        public MockManagedPackage(object[] connections, object[] executables)
+        {
+            Connections = connections;
+            Executables = executables;
+        }
+        public object[] Connections { get; }
+        public object[] Executables { get; }
+    }
+
+    private sealed class MockManagedConnectionManager
+    {
+        public MockManagedConnectionManager(string creationName, string connStr, object? innerObject)
+        {
+            CreationName = creationName;
+            ConnectionString = connStr;
+            InnerObject = innerObject;
+        }
+        public string CreationName { get; }
+        public string ConnectionString { get; }
+        public object? InnerObject { get; }
+    }
+
+    private sealed class MockHttpInnerObject
+    {
+        public MockHttpInnerObject(string proxyUrl) => ProxyUrl = proxyUrl;
+        public string ProxyUrl { get; }
+    }
+
+    private sealed class MockManagedExecutable
+    {
+        public MockManagedExecutable(string creationName) => CreationName = creationName;
+        public string CreationName { get; }
+    }
+
+    private sealed class RecordingGatedStream : Stream
+    {
+        private readonly ManualResetEventSlim entered;
+        private readonly ManualResetEventSlim release;
+        private readonly List<byte[]> chunks;
+        private int writes;
+
+        public RecordingGatedStream(ManualResetEventSlim entered, ManualResetEventSlim release, List<byte[]> chunks)
+        {
+            this.entered = entered;
+            this.release = release;
+            this.chunks = chunks;
+        }
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => 0;
+        public override long Position { get => 0; set { } }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            var copy = new byte[count];
+            Buffer.BlockCopy(buffer, offset, copy, 0, count);
+            lock (chunks) chunks.Add(copy);
+            if (Interlocked.Increment(ref writes) == 1)
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(5));
+            }
         }
     }
 

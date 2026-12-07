@@ -815,7 +815,7 @@ internal sealed class ValidateHandler : ISsisHostHandler
                 MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(standaloneXml, packagePassword);
 
                 // H3: Enforce remote-host AllowedRoots & AllowExecuteProcess before loading ManagedDTS.
-                RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(standaloneXml, effectivePolicy);
+                RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(standaloneXml, effectivePolicy, allowEncryptedForPostLoadValidation: true);
             }
             else
             {
@@ -824,7 +824,7 @@ internal sealed class ValidateHandler : ISsisHostHandler
 
                 if (effectivePolicy.RemoteHostPolicyActive)
                 {
-                    RemoteHostPolicyGuard.ValidateProjectArchiveForPolicy(ownedBytes, ownedLength, effectivePolicy);
+                    RemoteHostPolicyGuard.ValidateProjectArchiveForPolicy(ownedBytes, ownedLength, effectivePolicy, allowEncryptedForPostLoadValidation: true);
                 }
             }
 
@@ -1160,8 +1160,11 @@ internal sealed class ValidateHandler : ISsisHostHandler
                     return ("failed", "ManagedDTS could not load package XML in memory.", "SSIS_RUNTIME_ERROR");
             }
 
-            // H3: Post-load / post-decrypt runtime inspection before Validate() opens connections.
-            RemoteHostPolicyGuard.ValidateLoadedManagedDtsPackage(loadedPackage, effectivePolicy);
+            // H3 + C-15: Post-load / post-decrypt runtime inspection across entry package and ALL sibling project packages before Validate() opens connections.
+            if (loadedProject is not null)
+                RemoteHostPolicyGuard.ValidateLoadedManagedDtsProject(loadedProject, loadedPackage, effectivePolicy, eventsProxy);
+            else
+                RemoteHostPolicyGuard.ValidateLoadedManagedDtsPackage(loadedPackage, effectivePolicy);
 
             if (token.IsCancellationRequested)
                 return ("cancelled", "SSIS package validation was cancelled before starting.", null);

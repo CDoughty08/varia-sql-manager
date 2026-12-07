@@ -343,9 +343,9 @@ public sealed class PairingService : IDisposable
                 return new PairingEnrollOutcome(false, 403, "CLIENT_REVOKED", "Client certificate has been revoked or is no longer authorized.");
             }
 
-            // H-45: Enforce per-client-lineage renewal rate limit so a compromised cert cannot mint unbounded shadow certs.
+            // H-45: Check per-client-lineage renewal rate limit WITHOUT burning quota before CSR validation succeeds.
             var lineageId = string.IsNullOrWhiteSpace(oldRecord.LineageId) ? oldThumb : oldRecord.LineageId!;
-            if (!CheckClientRenewalRateLimitLocked(lineageId, now))
+            if (!HasClientRenewalQuotaLocked(lineageId, now))
             {
                 audit.Record("client.renewed", "denied", clientThumbprint: oldThumb, remoteIp: remoteIp, reason: "Per-client renewal rate limit exceeded.");
                 return new PairingEnrollOutcome(false, 429, "RATE_LIMITED", $"Too many certificate renewals for this client (limit {MaxRenewalsPerWindow} per hour).");
@@ -371,10 +371,20 @@ public sealed class PairingService : IDisposable
                     issued.NotAfter.ToUniversalTime(),
                     LineageId: lineageId);
 
-                // H-45: Atomically replace oldThumb with newThumb (1-for-1 rotation) so old certs cannot stay valid as shadow certs.
+                // H-45: Atomically replace oldThumb with newThumb (1-for-1 rotation) with rollback if disk persistence fails.
                 pairedClients.Remove(oldThumb);
                 pairedClients[newThumb] = record;
-                SaveClientsLocked();
+                try
+                {
+                    SaveClientsLocked();
+                }
+                catch
+                {
+                    pairedClients.Remove(newThumb);
+                    pairedClients[oldThumb] = oldRecord;
+                    throw;
+                }
+                RecordClientRenewalLocked(lineageId, now);
 
                 audit.Record(
                     "client.renewed",
@@ -395,7 +405,17 @@ public sealed class PairingService : IDisposable
         }
     }
 
-    private bool CheckClientRenewalRateLimitLocked(string lineageId, DateTimeOffset now)
+    private bool HasClientRenewalQuotaLocked(string lineageId, DateTimeOffset now)
+    {
+        if (!clientRenewalWindows.TryGetValue(lineageId, out var window))
+            return true;
+        var cutoff = now.Subtract(RenewalRateWindow);
+        while (window.Count > 0 && window.Peek() < cutoff)
+            window.Dequeue();
+        return window.Count < MaxRenewalsPerWindow;
+    }
+
+    private void RecordClientRenewalLocked(string lineageId, DateTimeOffset now)
     {
         if (!clientRenewalWindows.TryGetValue(lineageId, out var window))
         {
@@ -405,10 +425,7 @@ public sealed class PairingService : IDisposable
         var cutoff = now.Subtract(RenewalRateWindow);
         while (window.Count > 0 && window.Peek() < cutoff)
             window.Dequeue();
-        if (window.Count >= MaxRenewalsPerWindow)
-            return false;
         window.Enqueue(now);
-        return true;
     }
 
     public bool IsThumbprintAuthorized(string? thumbprintSha256)

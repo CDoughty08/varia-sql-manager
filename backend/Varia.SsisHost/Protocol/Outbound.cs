@@ -31,6 +31,7 @@ internal sealed class Outbound
     public const long MaxBulkBytes = 32L * 1024 * 1024;
 
     private readonly object gate = new();
+    private readonly Queue<Outgoing> priority = new();
     private readonly Queue<Outgoing> control = new();
     private readonly Queue<Outgoing> bulk = new();
     private readonly Stream output;
@@ -41,6 +42,7 @@ internal sealed class Outbound
     private readonly long maxNonDroppableBytes;
     private readonly int maxBulkFrames;
     private readonly long maxBulkBytes;
+    private long priorityBytes;
     private long controlBytes;
     private long bulkBytes;
     private bool completing;
@@ -66,6 +68,11 @@ internal sealed class Outbound
 
     public long DroppedFrames => Interlocked.Read(ref dropped);
 
+    public long QueuedPriorityBytes
+    {
+        get { lock (gate) return priorityBytes; }
+    }
+
     public long QueuedControlBytes
     {
         get { lock (gate) return controlBytes; }
@@ -77,6 +84,45 @@ internal sealed class Outbound
     }
 
     public void Start() => thread.Start();
+
+    /// <summary>
+    /// Enqueues a high-priority heartbeat frame (e.g. PONG) ahead of control and bulk queues so heartbeats
+    /// can never be starved behind multi-megabyte non-droppable event bursts.
+    /// </summary>
+    public bool Heartbeat(byte[] frame)
+    {
+        lock (gate)
+        {
+            if (completing) return false;
+            priority.Enqueue(new Outgoing(frame, null, sensitive: false));
+            priorityBytes += frame.Length;
+            Monitor.PulseAll(gate);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Waits for non-droppable control queue capacity without holding caller locks, aborting immediately on cancellation.
+    /// </summary>
+    public bool WaitForControlCapacity(int frameLength, CancellationToken token = default, Func<bool>? shouldAbort = null)
+    {
+        if (Thread.CurrentThread == thread) return true;
+        using var reg = token.CanBeCanceled
+            ? token.Register(() => { lock (gate) Monitor.PulseAll(gate); })
+            : default;
+        lock (gate)
+        {
+            while (!completing
+                && !token.IsCancellationRequested
+                && !(shouldAbort?.Invoke() ?? false)
+                && control.Count > 0
+                && (control.Count >= maxNonDroppableFrames || controlBytes + frameLength > maxNonDroppableBytes))
+            {
+                Monitor.Wait(gate, 100);
+            }
+            return !completing && !token.IsCancellationRequested && !(shouldAbort?.Invoke() ?? false);
+        }
+    }
 
     public bool Control(byte[] frame, bool droppable = false, bool sensitive = false, bool bypassBackpressure = false)
     {
@@ -163,7 +209,14 @@ internal sealed class Outbound
                 var hasFrame = false;
                 lock (gate)
                 {
-                    if (control.Count > 0)
+                    if (priority.Count > 0)
+                    {
+                        frame = priority.Dequeue();
+                        priorityBytes -= frame.Length;
+                        hasFrame = true;
+                        Monitor.PulseAll(gate);
+                    }
+                    else if (control.Count > 0)
                     {
                         frame = control.Dequeue();
                         controlBytes -= frame.Length;
@@ -215,8 +268,10 @@ internal sealed class Outbound
             lock (gate)
             {
                 completing = true;
+                DrainZeroLocked(priority);
                 DrainZeroLocked(control);
                 DrainZeroLocked(bulk);
+                priorityBytes = 0;
                 controlBytes = 0;
                 bulkBytes = 0;
                 Monitor.PulseAll(gate);
@@ -229,8 +284,10 @@ internal sealed class Outbound
             lock (gate)
             {
                 completing = true;
+                DrainZeroLocked(priority);
                 DrainZeroLocked(control);
                 DrainZeroLocked(bulk);
+                priorityBytes = 0;
                 controlBytes = 0;
                 bulkBytes = 0;
                 Monitor.PulseAll(gate);

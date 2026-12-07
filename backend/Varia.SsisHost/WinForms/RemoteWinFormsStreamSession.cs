@@ -772,7 +772,7 @@ internal sealed class RemoteWinFormsTileEncoder
         return 5;
     }
 
-    private static IReadOnlyList<Dictionary<string, object?>> PackTilesIntoBoundedEvents(
+    internal static IReadOnlyList<Dictionary<string, object?>> PackTilesIntoBoundedEvents(
         IReadOnlyList<EncodedTile> tiles,
         string sessionId,
         ref long seq,
@@ -818,19 +818,13 @@ internal sealed class RemoteWinFormsTileEncoder
         }
 
         // M-12: Exact O(1) MsgPack wire-size calculation replaces 2 redundant MeasureMsgPackSize serializations
-        // per tile/batch (3x MsgPack encode -> 1x wire encode only).
+        // per tile/batch (3x MsgPack encode -> 1x wire encode only). Compute singleTotalBytes using the EXACT
+        // target batch sequence number (seq + 2 when flushing current batch first) so there is zero +1..2 byte
+        // overrun at MsgPack varint boundaries (126->127, 254->255, 65534->65535).
         for (var i = 0; i < tiles.Count; i++)
         {
             var tile = tiles[i];
             var tileBytes = ComputeExactTileMsgPackBytes(tile);
-            var singleTotalBytes = ComputeExactFrameEnvelopeBytes(
-                sessionId, seq + 1, width, height, dpi, virtualOriginX, virtualOriginY, tileCount: 1, totalTileBytes: tileBytes);
-
-            if (singleTotalBytes > maxEventBytes)
-            {
-                droppedRects.Add(new Rectangle(tile.X, tile.Y, tile.Width, tile.Height));
-                continue;
-            }
 
             if (batch.Count > 0)
             {
@@ -845,9 +839,43 @@ internal sealed class RemoteWinFormsTileEncoder
                     tileCount: batch.Count + 1,
                     totalTileBytes: currentBatchTileBytes + tileBytes);
 
-                if (projectedTotalBytes > maxEventBytes)
+                if (projectedTotalBytes <= maxEventBytes)
                 {
-                    FlushCurrentBatch(ref seq);
+                    batch.Add(tile.ToWireMap());
+                    currentBatchTileBytes += tileBytes;
+                    continue;
+                }
+
+                // Tile does not fit in current batch; verify it fits alone in the post-flush batch (seq + 2)
+                // before flushing so an oversized tile does not fragment the current batch or exceed maxEventBytes.
+                var singleAfterFlushBytes = ComputeExactFrameEnvelopeBytes(
+                    sessionId,
+                    seq + 2,
+                    width,
+                    height,
+                    dpi,
+                    virtualOriginX,
+                    virtualOriginY,
+                    tileCount: 1,
+                    totalTileBytes: tileBytes);
+
+                if (singleAfterFlushBytes > maxEventBytes)
+                {
+                    droppedRects.Add(new Rectangle(tile.X, tile.Y, tile.Width, tile.Height));
+                    continue;
+                }
+
+                FlushCurrentBatch(ref seq);
+            }
+            else
+            {
+                var singleTotalBytes = ComputeExactFrameEnvelopeBytes(
+                    sessionId, seq + 1, width, height, dpi, virtualOriginX, virtualOriginY, tileCount: 1, totalTileBytes: tileBytes);
+
+                if (singleTotalBytes > maxEventBytes)
+                {
+                    droppedRects.Add(new Rectangle(tile.X, tile.Y, tile.Width, tile.Height));
+                    continue;
                 }
             }
 
@@ -1412,12 +1440,17 @@ internal sealed class Win32RemoteWinFormsInputInjector : IRemoteWinFormsInputInj
     private const int VkControl = 0x11;
     private const int VkMenu = 0x12;
 
+    private const int GwlExStyle = -20;
+    private const int WsExTransparent = 0x00000020;
+
     private readonly object clickGate = new();
     private IntPtr lastClickTarget;
     private string? lastClickButton;
     private int lastClickX;
     private int lastClickY;
     private long lastClickTickMs;
+    private IntPtr pressedNcWindow;
+    private int pressedNcHit;
 
     public bool InjectInput(IntPtr hwnd, RemoteWinFormsInputCommand command, MappedWindowPoint point)
     {
@@ -1466,20 +1499,66 @@ internal sealed class Win32RemoteWinFormsInputInjector : IRemoteWinFormsInputInj
                 }
 
                 // H-47: Handle non-client area clicks ([X] close, titlebar, min/max, borders) via WM_NCHITTEST.
+                // Track pressed NC button on mouseDown so SC_CLOSE/SC_MINIMIZE/SC_MAXIMIZE only fire on matched
+                // mouseDown+mouseUp, and never post raw WM_NCLBUTTONDOWN (which enters a blocking Win32 modal loop on STA).
+                var isLeftButton = string.IsNullOrEmpty(command.Button) || command.Button == "left";
+                IntPtr prevPressedNcWindow = IntPtr.Zero;
+                int prevPressedNcHit = 0;
+                if (command.Kind == "mouseUp" && isLeftButton)
+                {
+                    lock (clickGate)
+                    {
+                        prevPressedNcWindow = pressedNcWindow;
+                        prevPressedNcHit = pressedNcHit;
+                        pressedNcWindow = IntPtr.Zero;
+                        pressedNcHit = 0;
+                    }
+                }
+                else if (command.Kind == "mouseDown" && isLeftButton)
+                {
+                    lock (clickGate)
+                    {
+                        pressedNcWindow = IntPtr.Zero;
+                        pressedNcHit = 0;
+                    }
+                }
+
                 if (target == topWindow)
                 {
                     var screenLParam = RemoteWinFormsCoordinateMapper.PackLParam(point.ScreenX, point.ScreenY);
                     if (SendMessageTimeout(topWindow, WmNcHitTest, IntPtr.Zero, screenLParam, SmtoAbortIfHung, 50, out var htPtr) != IntPtr.Zero)
                     {
                         var hitTest = unchecked((int)htPtr.ToInt64());
-                        var effectiveKind = isDoubleClick ? "doubleClick" : command.Kind;
-                        var ncMapped = TryMapNonClientMouse(effectiveKind, command.Button, hitTest, point.ScreenX, point.ScreenY);
-                        if (ncMapped.HasValue)
+                        if (hitTest > 0 && hitTest != HtClient)
                         {
-                            var (ncMsg, ncWParam, ncLParam) = ncMapped.Value;
-                            if (command.Kind == "mouseDown" || isDoubleClick)
+                            var effectiveKind = isDoubleClick ? "doubleClick" : command.Kind;
+                            if (effectiveKind == "mouseDown" && isLeftButton)
+                            {
+                                if (hitTest == HtClose || hitTest == HtMinButton || hitTest == HtMaxButton)
+                                {
+                                    lock (clickGate)
+                                    {
+                                        pressedNcWindow = topWindow;
+                                        pressedNcHit = hitTest;
+                                    }
+                                }
                                 PostMessage(topWindow, WmActivate, new IntPtr(WaClickActive), IntPtr.Zero);
-                            return PostMessage(topWindow, ncMsg, ncWParam, ncLParam);
+                                return true;
+                            }
+
+                            var matchedNcHit = prevPressedNcWindow == topWindow ? prevPressedNcHit : 0;
+                            var ncMapped = TryMapNonClientMouse(effectiveKind, command.Button, hitTest, point.ScreenX, point.ScreenY, matchedNcHit);
+                            if (ncMapped.HasValue)
+                            {
+                                var (ncMsg, ncWParam, ncLParam) = ncMapped.Value;
+                                if (command.Kind == "mouseDown" || isDoubleClick)
+                                    PostMessage(topWindow, WmActivate, new IntPtr(WaClickActive), IntPtr.Zero);
+                                return PostMessage(topWindow, ncMsg, ncWParam, ncLParam);
+                            }
+
+                            // Left mouseUp on NC area without matching mouseDown (or non-button NC area) is consumed cleanly without firing SC_CLOSE.
+                            if (effectiveKind == "mouseUp" && isLeftButton)
+                                return true;
                         }
                     }
                 }
@@ -1577,17 +1656,24 @@ internal sealed class Win32RemoteWinFormsInputInjector : IRemoteWinFormsInputInj
         string? button,
         int hitTest,
         int screenX,
-        int screenY)
+        int screenY,
+        int pressedNcHit = 0)
     {
         if (hitTest <= 0 || hitTest == HtClient) return null;
         var screenLParam = RemoteWinFormsCoordinateMapper.PackLParam(screenX, screenY);
         var isLeft = string.IsNullOrEmpty(button) || button == "left";
 
+        // H-47: Never post raw WM_NCLBUTTONDOWN — DefWindowProc enters a blocking Win32 modal tracking loop on the STA thread.
+        if (kind == "mouseDown" && isLeft)
+            return null;
+
         if (kind == "mouseUp" && isLeft)
         {
+            if (pressedNcHit != hitTest) return null;
             if (hitTest == HtClose) return (WmSysCommand, new IntPtr(ScClose), screenLParam);
             if (hitTest == HtMinButton) return (WmSysCommand, new IntPtr(ScMinimize), screenLParam);
             if (hitTest == HtMaxButton) return (WmSysCommand, new IntPtr(ScMaximize), screenLParam);
+            return null;
         }
 
         uint msg;
@@ -1603,6 +1689,13 @@ internal sealed class Win32RemoteWinFormsInputInjector : IRemoteWinFormsInputInj
             return null;
 
         return (msg, new IntPtr(hitTest), screenLParam);
+    }
+
+    internal static bool ShouldSkipHitTestWindow(string? className, int exStyle)
+    {
+        if ((exStyle & WsExTransparent) != 0)
+            return true;
+        return Win32RemoteWinFormsWindowCapture.IsTooltipClassName(className);
     }
 
     internal static bool IsWithinDoubleClickThreshold(
@@ -1750,6 +1843,7 @@ internal sealed class Win32RemoteWinFormsInputInjector : IRemoteWinFormsInputInj
             EnumThreadWindows(threadId, (candidate, _) =>
             {
                 if (!IsWindowVisible(candidate) || IsIconic(candidate)) return true;
+                if (IsHitTestExcludedWindow(candidate)) return true;
                 if (!GetWindowRect(candidate, out var r)) return true;
                 if (screenX >= r.Left && screenX < r.Right && screenY >= r.Top && screenY < r.Bottom)
                 {
@@ -1856,8 +1950,23 @@ internal sealed class Win32RemoteWinFormsInputInjector : IRemoteWinFormsInputInj
 
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
+    private static bool IsHitTestExcludedWindow(IntPtr hwnd)
+    {
+        var exStyle = GetWindowLong(hwnd, GwlExStyle);
+        var sb = new StringBuilder(128);
+        var len = GetClassName(hwnd, sb, sb.Capacity);
+        var className = len > 0 ? sb.ToString(0, len) : null;
+        return ShouldSkipHitTestWindow(className, exStyle);
+    }
+
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
 
     [DllImport("user32.dll")]
     private static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);

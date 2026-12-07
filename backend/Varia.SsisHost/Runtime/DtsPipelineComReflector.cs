@@ -45,19 +45,94 @@ internal static class DtsPipelineComReflector
         public Type? ManagedComponentWrapper { get; }
     }
 
-    public static Assembly? TryLoadCompanionAssembly(string simpleName, string band)
+    public static Assembly? TryLoadCompanionAssembly(
+        string simpleName,
+        string band,
+        Func<string, Assembly?>? tryLoadByFullName = null,
+        Func<string, string, string?>? findSdkFile = null,
+        Func<string, AssemblyName?>? readAssemblyName = null,
+        Func<string, Assembly?>? loadFromPath = null)
     {
+        var loadGac = tryLoadByFullName ?? DefaultTryLoadByFullName;
+        var locateSdk = findSdkFile ?? DefaultFindSdkCompanionFile;
+        var getAsmName = readAssemblyName ?? DefaultReadAssemblyName;
+        var loadFrom = loadFromPath ?? DefaultLoadFrom;
+
         foreach (var entry in WindowsManagedDtsLocator.SupportedBands)
         {
             if (!string.Equals(entry.Band, band, StringComparison.Ordinal)) continue;
             var strongName = $"{simpleName}, Version={entry.AssemblyVersion}, Culture=neutral, PublicKeyToken={WindowsManagedDtsLocator.PublicKeyToken}";
-            try { return Assembly.Load(new AssemblyName(strongName)); }
-            catch (Exception ex) when (ex is FileNotFoundException || ex is FileLoadException || ex is BadImageFormatException)
+            var gacAssembly = loadGac(strongName);
+            if (gacAssembly is not null) return gacAssembly;
+
+            // H-46: Fallback to SSIS SDK Assemblies folder when the companion assembly is not installed in the GAC.
+            var sdkPath = locateSdk(entry.SqlFolder, simpleName);
+            if (sdkPath is not null)
             {
-                return null;
+                var identity = getAsmName(sdkPath);
+                if (IsVerifiedCompanionIdentity(identity, simpleName, entry.MajorVersion))
+                {
+                    return loadFrom(sdkPath);
+                }
             }
+            return null;
         }
         return null;
+    }
+
+    internal static bool IsVerifiedCompanionIdentity(AssemblyName? name, string expectedSimpleName, int expectedMajor)
+    {
+        if (name is null) return false;
+        if (!string.Equals(name.Name, expectedSimpleName, StringComparison.OrdinalIgnoreCase)) return false;
+        if (name.Version is null || name.Version.Major != expectedMajor) return false;
+        if (name.ProcessorArchitecture == ProcessorArchitecture.X86) return false;
+        var token = name.GetPublicKeyToken();
+        if (token is null || token.Length != 8) return false;
+        var hex = BitConverter.ToString(token).Replace("-", string.Empty).ToLowerInvariant();
+        return string.Equals(hex, WindowsManagedDtsLocator.PublicKeyToken, StringComparison.Ordinal);
+    }
+
+    private static Assembly? DefaultTryLoadByFullName(string strongName)
+    {
+        try { return Assembly.Load(new AssemblyName(strongName)); }
+        catch (Exception ex) when (ex is FileNotFoundException || ex is FileLoadException || ex is BadImageFormatException)
+        {
+            return null;
+        }
+    }
+
+    private static string? DefaultFindSdkCompanionFile(string sqlFolder, string simpleName)
+    {
+        var roots = new[]
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)
+        };
+        foreach (var root in roots)
+        {
+            if (string.IsNullOrEmpty(root)) continue;
+            var candidate = Path.Combine(root, "Microsoft SQL Server", sqlFolder, "SDK", "Assemblies", simpleName + ".dll");
+            if (File.Exists(candidate)) return candidate;
+        }
+        return null;
+    }
+
+    private static AssemblyName? DefaultReadAssemblyName(string path)
+    {
+        try { return AssemblyName.GetAssemblyName(path); }
+        catch (Exception ex) when (ex is FileNotFoundException || ex is FileLoadException || ex is BadImageFormatException || ex is IOException || ex is UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static Assembly? DefaultLoadFrom(string path)
+    {
+        try { return Assembly.LoadFrom(path); }
+        catch (Exception ex) when (ex is FileNotFoundException || ex is FileLoadException || ex is BadImageFormatException || ex is IOException)
+        {
+            return null;
+        }
     }
 
     public static PipelineWrapInterfaces TryLoadPipelineWrap(string band) =>

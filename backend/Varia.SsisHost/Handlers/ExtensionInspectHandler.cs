@@ -121,7 +121,7 @@ internal sealed class ExtensionInspectHandler : ISsisHostHandler
             MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(packageXml, packagePassword);
 
             // P0-06: Enforce remote-host AllowedRoots and AllowExecuteProcess policy before loading ManagedDTS or XML.
-            RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(packageXml, effectivePolicy);
+            RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(packageXml, effectivePolicy, allowEncryptedForPostLoadValidation: true);
 
             var outcome = ExtensionReflectionCore.Inspect(
                 runtimeLoader,
@@ -246,7 +246,7 @@ internal sealed class ExtensionApplyHandler : ISsisHostHandler
                 effectivePolicy);
 
             MetadataRefreshHandler.ValidatePackageEncryptionFailClosed(packageXml, packagePassword);
-            RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(packageXml, effectivePolicy);
+            RemoteHostPolicyGuard.ValidatePackageXmlForPolicy(packageXml, effectivePolicy, allowEncryptedForPostLoadValidation: true);
 
             var outcome = ExtensionReflectionCore.ApplyAndValidate(
                 runtimeLoader,
@@ -1252,8 +1252,9 @@ internal static class ExtensionReflectionCore
                         new List<Dictionary<string, object?>> { MakeDiag("SSIS_RUNTIME_ERROR", "error", "Could not instantiate ManagedDTS design-time component wrapper.") },
                         "Could not instantiate ManagedDTS design-time component wrapper.");
                 }
-                var setProp = DtsPipelineComReflector.FindMethod(designTime, "SetComponentProperty", new[] { typeof(string), typeof(object) }, wrap.ManagedComponentWrapper);
-                if (setProp is null)
+                var isComWrapper = designTime.GetType().IsCOMObject;
+                if (!isComWrapper
+                    && DtsPipelineComReflector.FindMethod(designTime, "SetComponentProperty", new[] { typeof(string), typeof(object) }, wrap.ManagedComponentWrapper) is null)
                 {
                     return MakeManagedApplyFailure(
                         new List<Dictionary<string, object?>> { MakeDiag("SSIS_RUNTIME_ERROR", "error", "Design-time component wrapper does not expose SetComponentProperty.") },
@@ -1279,7 +1280,12 @@ internal static class ExtensionReflectionCore
                 {
                     try
                     {
-                        setProp.Invoke(designTime, new[] { upd.Name, upd.Value });
+                        DtsPipelineComReflector.InvokeMethod(
+                            designTime,
+                            "SetComponentProperty",
+                            new[] { typeof(string), typeof(object) },
+                            new object?[] { upd.Name, upd.Value },
+                            wrap.ManagedComponentWrapper);
                         changedCount++;
                     }
                     catch (Exception ex)
@@ -1445,22 +1451,22 @@ internal static class ExtensionReflectionCore
         DtsPipelineComReflector.PipelineWrapInterfaces? wrap = null)
     {
         var wrapperIf = wrap?.ManagedComponentWrapper;
-        var acquire = DtsPipelineComReflector.FindMethod(designTime, "AcquireConnections", new[] { typeof(object) }, wrapperIf);
-        var reinit = DtsPipelineComReflector.FindMethod(designTime, "ReinitializeMetaData", Type.EmptyTypes, wrapperIf);
-        var validate = DtsPipelineComReflector.FindMethod(designTime, "Validate", Type.EmptyTypes, wrapperIf);
-        var release = DtsPipelineComReflector.FindMethod(designTime, "ReleaseConnections", Type.EmptyTypes, wrapperIf);
+        var isCom = designTime.GetType().IsCOMObject;
         var acquired = false;
         try
         {
-            if (acquire is not null)
+            if (isCom || DtsPipelineComReflector.FindMethod(designTime, "AcquireConnections", new[] { typeof(object) }, wrapperIf) is not null)
             {
-                acquire.Invoke(designTime, new object?[] { null });
+                DtsPipelineComReflector.InvokeMethod(designTime, "AcquireConnections", new[] { typeof(object) }, new object?[] { null }, wrapperIf);
                 acquired = true;
             }
-            reinit?.Invoke(designTime, null);
-            if (validate is not null)
+            if (isCom || DtsPipelineComReflector.FindMethod(designTime, "ReinitializeMetaData", Type.EmptyTypes, wrapperIf) is not null)
             {
-                var statusObj = validate.Invoke(designTime, null);
+                DtsPipelineComReflector.InvokeMethod(designTime, "ReinitializeMetaData", Type.EmptyTypes, null, wrapperIf);
+            }
+            if (isCom || DtsPipelineComReflector.FindMethod(designTime, "Validate", Type.EmptyTypes, wrapperIf) is not null)
+            {
+                var statusObj = DtsPipelineComReflector.InvokeMethod(designTime, "Validate", Type.EmptyTypes, null, wrapperIf);
                 var statusText = statusObj?.ToString() ?? string.Empty;
                 var isValid = statusObj is null
                     || string.Equals(statusText, "VS_ISVALID", StringComparison.OrdinalIgnoreCase)
@@ -1481,9 +1487,9 @@ internal static class ExtensionReflectionCore
         }
         finally
         {
-            if (acquired && release is not null)
+            if (acquired && (isCom || DtsPipelineComReflector.FindMethod(designTime, "ReleaseConnections", Type.EmptyTypes, wrapperIf) is not null))
             {
-                try { release.Invoke(designTime, null); } catch { /* ignore release cleanup errors */ }
+                try { DtsPipelineComReflector.InvokeMethod(designTime, "ReleaseConnections", Type.EmptyTypes, null, wrapperIf); } catch { /* ignore release cleanup errors */ }
             }
         }
     }
