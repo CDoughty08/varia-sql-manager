@@ -160,6 +160,12 @@ function inferSymbolKindForMatch(match: SsisSolutionSearchMatch): SsisSymbolKind
   return 'auto'
 }
 
+const emptyMatches: readonly SsisSolutionSearchMatch[] = []
+
+function rowKeyOf(groupKey: string, idx: number, match: SsisSolutionSearchMatch): string {
+  return `${groupKey}:${idx}:${match.locationLabel}:${match.target.line ?? 0}:${match.target.column ?? 0}`
+}
+
 export default function SsisSearchDock({
   mode,
   query,
@@ -181,8 +187,25 @@ export default function SsisSearchDock({
   onClose
 }: SsisSearchDockProps) {
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const resultsRef = useRef<HTMLDivElement | null>(null)
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set())
-  const [activeIndex, setActiveIndex] = useState(0)
+  const [activeRowKey, setActiveRowKey] = useState<string | null>(null)
+  const [executedMeta, setExecutedMeta] = useState<{
+    readonly result: SsisSolutionSearchResult | null
+    readonly query: string
+    readonly mode: 'search' | 'references'
+  }>(() => ({ result, query, mode }))
+
+  const latestQueryModeRef = useRef({ query, mode })
+  latestQueryModeRef.current = { query, mode }
+
+  useEffect(() => {
+    setExecutedMeta({
+      result,
+      query: latestQueryModeRef.current.query,
+      mode: latestQueryModeRef.current.mode
+    })
+  }, [result])
 
   useEffect(() => {
     if (focusToken > 0 && inputRef.current) {
@@ -191,14 +214,70 @@ export default function SsisSearchDock({
     }
   }, [focusToken])
 
-  const matches = result?.matches ?? []
+  // Ignore stale results from a different mode until a new search completes in the active mode.
+  const activeResult = result && executedMeta.result === result && executedMeta.mode !== mode
+    ? null
+    : result
+  const executedQuery = activeResult && executedMeta.result === activeResult
+    ? executedMeta.query
+    : query
+  const matches = activeResult?.matches ?? emptyMatches
   const groups = useMemo(() => groupMatches(matches), [matches])
   const categorySet = useMemo(() => new Set(categories), [categories])
 
+  const visibleRows = useMemo(() => {
+    const flat: { readonly key: string; readonly match: SsisSolutionSearchMatch }[] = []
+    for (const group of groups) {
+      if (collapsedGroups.has(group.key)) continue
+      for (let idx = 0; idx < group.matches.length; idx++) {
+        const match = group.matches[idx]!
+        flat.push({ key: rowKeyOf(group.key, idx, match), match })
+      }
+    }
+    return flat
+  }, [groups, collapsedGroups])
+
   useEffect(() => {
-    setActiveIndex(0)
-    setCollapsedGroups(new Set())
-  }, [result])
+    setCollapsedGroups(prev => (prev.size === 0 ? prev : new Set()))
+    const firstGroup = groups[0]
+    const firstMatch = firstGroup?.matches[0]
+    const nextKey = firstGroup && firstMatch ? rowKeyOf(firstGroup.key, 0, firstMatch) : null
+    setActiveRowKey(prev => (prev === nextKey ? prev : nextKey))
+  }, [activeResult, groups])
+
+  const effectiveActiveRowKey = useMemo(() => {
+    if (visibleRows.length === 0) return null
+    if (activeRowKey && visibleRows.some(r => r.key === activeRowKey)) return activeRowKey
+    return visibleRows[0]!.key
+  }, [visibleRows, activeRowKey])
+
+  const handleResultsKeyDown = useCallback((event: React.KeyboardEvent) => {
+    if (visibleRows.length === 0) return
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End' && event.key !== 'Enter') {
+      return
+    }
+    const curIdx = effectiveActiveRowKey ? visibleRows.findIndex(r => r.key === effectiveActiveRowKey) : -1
+    if (event.key === 'Enter') {
+      const targetRow = curIdx >= 0 ? visibleRows[curIdx] : visibleRows[0]
+      if (targetRow && event.target === resultsRef.current) {
+        event.preventDefault()
+        onNavigate(targetRow.match)
+      }
+      return
+    }
+    event.preventDefault()
+    let nextIdx = 0
+    if (event.key === 'Home') nextIdx = 0
+    else if (event.key === 'End') nextIdx = visibleRows.length - 1
+    else if (event.key === 'ArrowDown') nextIdx = curIdx >= 0 ? (curIdx + 1) % visibleRows.length : 0
+    else nextIdx = curIdx >= 0 ? (curIdx - 1 + visibleRows.length) % visibleRows.length : visibleRows.length - 1
+    const nextRow = visibleRows[nextIdx]
+    if (nextRow) {
+      setActiveRowKey(nextRow.key)
+      const btn = resultsRef.current?.querySelector<HTMLElement>(`[data-ssis-search-row-key="${CSS.escape(nextRow.key)}"]`)
+      btn?.focus()
+    }
+  }, [visibleRows, effectiveActiveRowKey, onNavigate])
 
   const toggleCategory = useCallback((id: SsisSearchCategory | 'all') => {
     if (id === 'all') {
@@ -233,8 +312,6 @@ export default function SsisSearchDock({
     event.preventDefault()
     onRunSearch()
   }
-
-  let flatIndex = -1
 
   return <section className="ssis-search-dock" aria-label="SSIS Solution Search">
     <form className="ssis-dock-bar ssis-search-toolbar" onSubmit={handleSubmit}>
@@ -274,7 +351,7 @@ export default function SsisSearchDock({
         <input
           ref={inputRef}
           type="text"
-          className="ui-input ssis-search-input"
+          className="ui-field ssis-search-input"
           value={query}
           maxLength={ssisSearchLimits.maxPatternChars}
           placeholder={mode === 'references'
@@ -282,6 +359,15 @@ export default function SsisSearchDock({
             : 'Search SQL, expressions, variables, params, connections, components, scripts…'}
           aria-label={mode === 'references' ? 'Symbol to find references for' : 'Search SSIS solution'}
           onChange={e => onOptionsChange({ query: e.target.value })}
+          onKeyDown={e => {
+            if (e.key === 'ArrowDown' && visibleRows.length > 0) {
+              e.preventDefault()
+              const firstKey = effectiveActiveRowKey ?? visibleRows[0]!.key
+              setActiveRowKey(firstKey)
+              const btn = resultsRef.current?.querySelector<HTMLElement>(`[data-ssis-search-row-key="${CSS.escape(firstKey)}"]`)
+              ;(btn ?? resultsRef.current)?.focus()
+            }
+          }}
         />
         {mode === 'search' && <div className="ssis-search-flags" role="group" aria-label="Match options">
           <button
@@ -329,7 +415,7 @@ export default function SsisSearchDock({
       {mode === 'references' && <label className="ssis-toolbar-field">
         <span>Kind</span>
         <select
-          className="ui-select ssis-compact-select"
+          className="ui-field ssis-compact-select"
           aria-label="Reference symbol kind"
           value={symbolKind}
           onChange={e => {
@@ -344,7 +430,7 @@ export default function SsisSearchDock({
       {loadedProjects.length > 1 && <label className="ssis-toolbar-field">
         <span>Project</span>
         <select
-          className="ui-select ssis-compact-select"
+          className="ui-field ssis-compact-select"
           aria-label="Filter by project"
           value={projectId ?? ''}
           onChange={e => {
@@ -358,7 +444,7 @@ export default function SsisSearchDock({
       </label>}
 
       <button type="submit" className="ui-button primary ssis-search-submit" disabled={loading || !query.trim()}>
-        <Icon name={loading ? 'loading' : 'search'} />
+        <Icon name={loading ? 'loading' : 'search'} spin={loading} />
         <span>{mode === 'references' ? 'Find Refs' : 'Search'}</span>
       </button>
 
@@ -399,30 +485,30 @@ export default function SsisSearchDock({
         </button>
       })}
       <span className="ssis-toolbar-grow" />
-      {result && <span className="ssis-search-stats" role="status">
-        {result.totalMatches} {result.totalMatches === 1 ? 'match' : 'matches'}
-        {result.truncated ? ` (capped at ${ssisSearchLimits.maxMatches})` : ''}
+      {activeResult && <span className="ssis-search-stats" role="status">
+        {activeResult.totalMatches} {activeResult.totalMatches === 1 ? 'match' : 'matches'}
+        {activeResult.truncated ? ` (capped at ${ssisSearchLimits.maxMatches})` : ''}
         {' · '}
-        {result.filesIndexed} {result.filesIndexed === 1 ? 'file' : 'files'}
-        {result.fromCache ? ' · cached' : ''}
-        {` · ${result.elapsedMs} ms`}
+        {activeResult.filesIndexed} {activeResult.filesIndexed === 1 ? 'file' : 'files'}
+        {activeResult.fromCache ? ' · cached' : ''}
+        {` · ${activeResult.elapsedMs} ms`}
       </span>}
     </div>}
 
-    {mode === 'references' && result && <div className="ssis-search-categories">
+    {mode === 'references' && activeResult && <div className="ssis-search-categories">
       <span className="ssis-pill accent">
         <Icon name="references" />
-        <span>{result.normalizedSymbol || query}</span>
+        <span>{activeResult.normalizedSymbol || executedQuery}</span>
       </span>
-      {result.symbolKind && <span className="ssis-pill neutral">{symbolKindLabels[result.symbolKind]}</span>}
+      {activeResult.symbolKind && <span className="ssis-pill neutral">{symbolKindLabels[activeResult.symbolKind]}</span>}
       <span className="ssis-toolbar-grow" />
       <span className="ssis-search-stats" role="status">
-        {result.totalMatches} {result.totalMatches === 1 ? 'reference' : 'references'}
-        {result.truncated ? ` (capped at ${ssisSearchLimits.maxMatches})` : ''}
+        {activeResult.totalMatches} {activeResult.totalMatches === 1 ? 'reference' : 'references'}
+        {activeResult.truncated ? ` (capped at ${ssisSearchLimits.maxMatches})` : ''}
         {' · '}
-        {result.filesIndexed} {result.filesIndexed === 1 ? 'file' : 'files'}
-        {result.fromCache ? ' · cached' : ''}
-        {` · ${result.elapsedMs} ms`}
+        {activeResult.filesIndexed} {activeResult.filesIndexed === 1 ? 'file' : 'files'}
+        {activeResult.fromCache ? ' · cached' : ''}
+        {` · ${activeResult.elapsedMs} ms`}
       </span>
     </div>}
 
@@ -431,26 +517,33 @@ export default function SsisSearchDock({
       <span>{error}</span>
     </div>}
 
-    {result && result.lockedProjectsSkipped.length > 0 && <div className="ssis-inline-banner is-warn" role="status">
+    {activeResult && activeResult.lockedProjectsSkipped.length > 0 && <div className="ssis-inline-banner is-warn" role="status">
       <Icon name="lock" />
       <span>
-        Skipped {result.lockedProjectsSkipped.length} locked {result.lockedProjectsSkipped.length === 1 ? 'project' : 'projects'}:{' '}
-        {result.lockedProjectsSkipped.join(', ')}. Unlock in Solution Explorer to include in search.
+        Skipped {activeResult.lockedProjectsSkipped.length} locked {activeResult.lockedProjectsSkipped.length === 1 ? 'project' : 'projects'}:{' '}
+        {activeResult.lockedProjectsSkipped.join(', ')}. Unlock in Solution Explorer to include in search.
       </span>
     </div>}
 
-    {result && result.timedOut && <div className="ssis-inline-banner is-warn" role="status">
+    {activeResult && activeResult.timedOut && <div className="ssis-inline-banner is-warn" role="status">
       <Icon name="warning" />
       <span>Regular expression match exceeded the {ssisSearchLimits.regexTimeoutMs} ms timeout. Showing partial matches.</span>
     </div>}
 
-    {result && result.filesTruncated && <div className="ssis-inline-banner is-info" role="status">
+    {activeResult && activeResult.filesTruncated && <div className="ssis-inline-banner is-info" role="status">
       <Icon name="info" />
       <span>Indexed the first {ssisSearchLimits.maxFiles.toLocaleString('en-US')} files in the solution. Narrow the project filter for complete results.</span>
     </div>}
 
-    <div className="ssis-search-results" role="region" aria-label="Search results">
-      {!result && !loading && !error && <div className="ssis-search-empty">
+    <div
+      ref={resultsRef}
+      className="ssis-search-results"
+      role="region"
+      aria-label="Search results"
+      tabIndex={visibleRows.length > 0 ? 0 : undefined}
+      onKeyDown={handleResultsKeyDown}
+    >
+      {!activeResult && !loading && !error && <div className="ssis-search-empty">
         <Icon name={mode === 'references' ? 'references' : 'search'} />
         <div>
           <strong>{mode === 'references' ? 'Impact Analysis & Find All References' : 'Search across the entire SSIS solution'}</strong>
@@ -462,14 +555,14 @@ export default function SsisSearchDock({
         </div>
       </div>}
 
-      {result && matches.length === 0 && !loading && <div className="ssis-search-empty">
+      {activeResult && matches.length === 0 && !loading && <div className="ssis-search-empty">
         <Icon name="info" />
         <div>
           <strong>No matches found</strong>
           <p>
             {mode === 'references'
-              ? `No declarations or usages of "${result.normalizedSymbol || query}" were found in loaded unlocked projects.`
-              : `No items matched "${query}" with the active filters.`}
+              ? `No declarations or usages of "${activeResult.normalizedSymbol || executedQuery}" were found in loaded unlocked projects.`
+              : `No items matched "${executedQuery}" with the active filters.`}
           </p>
         </div>
       </div>}
@@ -492,10 +585,8 @@ export default function SsisSearchDock({
 
           {!collapsed && <div className="ssis-search-group-rows" role="list">
             {group.matches.map((match, idx) => {
-              flatIndex++
-              const rowIndex = flatIndex
-              const isSelected = rowIndex === activeIndex
-              const key = `${group.key}:${idx}:${match.locationLabel}:${match.target.line ?? 0}:${match.target.column ?? 0}`
+              const key = rowKeyOf(group.key, idx, match)
+              const isSelected = key === effectiveActiveRowKey
               return <div
                 key={key}
                 role="listitem"
@@ -504,8 +595,10 @@ export default function SsisSearchDock({
                 <button
                   type="button"
                   className="ssis-search-row-main"
+                  data-ssis-search-row-key={key}
+                  onFocus={() => setActiveRowKey(key)}
                   onClick={() => {
-                    setActiveIndex(rowIndex)
+                    setActiveRowKey(key)
                     onNavigate(match)
                   }}
                 >

@@ -339,20 +339,59 @@ export function computeCriticalPath(spans: readonly RawPerfInterval[]): {
       dp[i] = weights[i]!
     }
 
+    // O(N log N) sweep-line DP using coordinate-compressed Fenwick tree over endedAtMs.
+    // Preserves exact tie-breaking with the previous O(N^2) loop (highest dp[i] > 0, smallest i on tie).
+    const sortedEnds = ordered.map(s => s.endedAtMs).filter(Number.isFinite).sort((a, b) => a - b)
+    const uniqueEnds: number[] = []
+    for (let i = 0; i < sortedEnds.length; i++) {
+      const v = sortedEnds[i]!
+      if (uniqueEnds.length === 0 || uniqueEnds[uniqueEnds.length - 1] !== v) {
+        uniqueEnds.push(v)
+      }
+    }
+    const m = uniqueEnds.length
+    const bitVal = new Float64Array(m + 1)
+    const bitIdx = new Int32Array(m + 1).fill(-1)
+
+    const upperBound = (target: number): number => {
+      if (!Number.isFinite(target)) return 0
+      let lo = 0
+      let hi = m
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1
+        if (uniqueEnds[mid]! <= target) lo = mid + 1
+        else hi = mid
+      }
+      return lo
+    }
+
+    const tol = ssisPerfLimits.precedenceToleranceMs
     for (let j = 0; j < n; j++) {
-      let bestPrev = -1
+      const limit = ordered[j]!.startedAtMs + tol
+      let q = upperBound(limit)
       let bestVal = 0
-      for (let i = 0; i < j; i++) {
-        if (ordered[i]!.endedAtMs <= ordered[j]!.startedAtMs + ssisPerfLimits.precedenceToleranceMs) {
-          if (dp[i]! > bestVal) {
-            bestVal = dp[i]!
-            bestPrev = i
-          }
+      let bestPrev = -1
+      while (q > 0) {
+        const v = bitVal[q]!
+        const idx = bitIdx[q]!
+        if (v > bestVal || (v === bestVal && v > 0 && idx >= 0 && (bestPrev < 0 || idx < bestPrev))) {
+          bestVal = v
+          bestPrev = idx
         }
+        q -= q & -q
       }
       if (bestPrev >= 0) {
         dp[j] = bestVal + weights[j]!
         prev[j] = bestPrev
+      }
+      let pos = upperBound(ordered[j]!.endedAtMs)
+      const val = dp[j]!
+      while (pos > 0 && pos <= m) {
+        if (val > bitVal[pos]!) {
+          bitVal[pos] = val
+          bitIdx[pos] = j
+        }
+        pos += pos & -pos
       }
     }
 
@@ -646,12 +685,22 @@ export function buildLocalPerfSnapshot(input: {
     }
 
     const seenPathKeys = new Set<string>()
-    const compInfo = new Map<string, { rows: number; task: SsisNodePerfStat | null }>()
+    const compInfo = new Map<string, { compName: string; rows: number; task: SsisNodePerfStat | null }>()
+    const taskMaxRows = new Map<string, number>()
+    let unmatchedMaxRows = 0
     for (const rc of Object.values(input.pathRowCounts)) {
       const pKey = `${rc.pathId ?? rc.pathName ?? ''}|${rc.sourceName ?? ''}|${rc.destName ?? ''}`
       if (seenPathKeys.has(pKey)) continue
       seenPathKeys.add(pKey)
       const matchedTask = findDataFlowTaskForPath(rc)
+      if (rc.rows > 0) {
+        if (matchedTask) {
+          const tKey = matchedTask.nodeId.toLowerCase()
+          taskMaxRows.set(tKey, Math.max(taskMaxRows.get(tKey) ?? 0, rc.rows))
+        } else {
+          unmatchedMaxRows = Math.max(unmatchedMaxRows, rc.rows)
+        }
+      }
       if (rc.sourceName && rc.destName) {
         dataFlowPaths.push({
           taskName: matchedTask?.executableName ?? input.packageName,
@@ -663,26 +712,32 @@ export function buildLocalPerfSnapshot(input: {
           buffers: 0
         })
       }
+      const taskKey = matchedTask?.nodeId.toLowerCase() ?? ''
       if (rc.sourceName) {
-        const prev = compInfo.get(rc.sourceName)
-        compInfo.set(rc.sourceName, { rows: Math.max(prev?.rows ?? 0, rc.rows), task: prev?.task ?? matchedTask })
+        const cKey = `${taskKey}\0${rc.sourceName.toLowerCase()}`
+        const prev = compInfo.get(cKey)
+        compInfo.set(cKey, { compName: rc.sourceName, rows: Math.max(prev?.rows ?? 0, rc.rows), task: prev?.task ?? matchedTask })
       }
       if (rc.destName) {
-        const prev = compInfo.get(rc.destName)
-        compInfo.set(rc.destName, { rows: Math.max(prev?.rows ?? 0, rc.rows), task: prev?.task ?? matchedTask })
+        const cKey = `${taskKey}\0${rc.destName.toLowerCase()}`
+        const prev = compInfo.get(cKey)
+        compInfo.set(cKey, { compName: rc.destName, rows: Math.max(prev?.rows ?? 0, rc.rows), task: prev?.task ?? matchedTask })
       }
     }
     if (compInfo.size > 0) {
       const maxCompRows = Math.max(1, ...[...compInfo.values()].map(v => v.rows))
-      if (totalRowsProcessed === 0) totalRowsProcessed = maxCompRows
-      for (const [compName, { rows, task }] of compInfo) {
+      let sumTaskRows = unmatchedMaxRows
+      for (const rows of taskMaxRows.values()) sumTaskRows += rows
+      if (totalRowsProcessed === 0) totalRowsProcessed = sumTaskRows > 0 ? sumTaskRows : maxCompRows
+      for (const { compName, rows, task } of compInfo.values()) {
         const compDurationMs = task && task.totalDurationMs > 0 ? task.totalDurationMs : totalDurationMs
         const compMinStart = task ? task.minStartMs : 0
         const compMaxEnd = task ? task.maxEndMs : totalDurationMs
         const rps = compDurationMs > 0 ? Math.round((rows * 1000 / compDurationMs) * 100) / 100 : null
         const { intensity, heatTier } = computeHeatScore(rows, maxCompRows, task?.status ?? input.status, false)
+        const scopedNodeId = task ? `${task.nodeId}::${compName}` : compName
         nodeMetrics.push({
-          nodeId: compName,
+          nodeId: scopedNodeId,
           matchedNodeId: compName,
           parentNodeId: task?.nodeId ?? null,
           surface: 'dataFlow',
@@ -1070,17 +1125,22 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
     }
 
     const seenPathKeys = new Set<string>()
-    const compInfo = new Map<string, { rows: number; task: LiveNodeAgg | null }>()
+    const compInfo = new Map<string, { compName: string; rows: number; task: LiveNodeAgg | null }>()
     const taskMaxRows = new Map<string, number>()
+    let unmatchedMaxRows = 0
 
     for (const rc of Object.values(input.pathRowCounts)) {
       const pKey = `${rc.pathId ?? rc.pathName ?? ''}|${rc.sourceName ?? ''}|${rc.destName ?? ''}`
       if (seenPathKeys.has(pKey)) continue
       seenPathKeys.add(pKey)
       const matchedTask = findDataFlowTaskForPath(rc)
-      if (matchedTask && rc.rows > 0) {
-        const tKey = matchedTask.nodeId.toLowerCase()
-        taskMaxRows.set(tKey, Math.max(taskMaxRows.get(tKey) ?? 0, rc.rows))
+      if (rc.rows > 0) {
+        if (matchedTask) {
+          const tKey = matchedTask.nodeId.toLowerCase()
+          taskMaxRows.set(tKey, Math.max(taskMaxRows.get(tKey) ?? 0, rc.rows))
+        } else {
+          unmatchedMaxRows = Math.max(unmatchedMaxRows, rc.rows)
+        }
       }
       if (rc.sourceName && rc.destName) {
         dataFlowPaths.push({
@@ -1093,13 +1153,16 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
           buffers: 0
         })
       }
+      const taskKey = matchedTask?.nodeId.toLowerCase() ?? ''
       if (rc.sourceName) {
-        const prev = compInfo.get(rc.sourceName)
-        compInfo.set(rc.sourceName, { rows: Math.max(prev?.rows ?? 0, rc.rows), task: prev?.task ?? matchedTask })
+        const cKey = `${taskKey}\0${rc.sourceName.toLowerCase()}`
+        const prev = compInfo.get(cKey)
+        compInfo.set(cKey, { compName: rc.sourceName, rows: Math.max(prev?.rows ?? 0, rc.rows), task: prev?.task ?? matchedTask })
       }
       if (rc.destName) {
-        const prev = compInfo.get(rc.destName)
-        compInfo.set(rc.destName, { rows: Math.max(prev?.rows ?? 0, rc.rows), task: prev?.task ?? matchedTask })
+        const cKey = `${taskKey}\0${rc.destName.toLowerCase()}`
+        const prev = compInfo.get(cKey)
+        compInfo.set(cKey, { compName: rc.destName, rows: Math.max(prev?.rows ?? 0, rc.rows), task: prev?.task ?? matchedTask })
       }
     }
 
@@ -1112,15 +1175,18 @@ export function buildLiveLocalPerfSnapshot(input: BuildLiveLocalPerfSnapshotInpu
 
     if (compInfo.size > 0) {
       const maxCompRows = Math.max(1, ...[...compInfo.values()].map(v => v.rows))
-      totalRowsFromDataFlow = maxCompRows
-      for (const [compName, { rows, task }] of compInfo) {
+      let sumTaskRows = unmatchedMaxRows
+      for (const rows of taskMaxRows.values()) sumTaskRows += rows
+      totalRowsFromDataFlow = sumTaskRows > 0 ? sumTaskRows : maxCompRows
+      for (const { compName, rows, task } of compInfo.values()) {
         const compDurationMs = task && task.totalDurationMs > 0 ? task.totalDurationMs : totalDurationMs
         const compMinStart = task ? task.minStartMs : 0
         const compMaxEnd = task ? task.maxEndMs : totalDurationMs
         const rps = computePerfRowsPerSec(rows, compDurationMs)
         const { intensity, heatTier } = computeHeatScore(rows, maxCompRows, task?.status ?? input.status, false)
+        const scopedNodeId = task ? `${task.nodeId}::${compName}` : compName
         dataFlowComponentMetrics.push({
-          nodeId: compName,
+          nodeId: scopedNodeId,
           matchedNodeId: compName,
           parentNodeId: task?.nodeId ?? null,
           surface: 'dataFlow',

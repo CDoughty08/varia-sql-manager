@@ -1,6 +1,6 @@
 // Calm Pro Parallel Container Gantt Timeline Dock (PR 7F + PR 8B live streaming).
 // Pure HTML/CSS flex tracks using React text nodes and Icon.tsx exclusively (no inline SVG, no color literals).
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { IconId } from '../../../shared/icons'
 import {
   formatDeltaPercent,
@@ -260,19 +260,28 @@ export default function ExecutionTimelineDock({
   const isLive = snapshot?.isLive === true
   const shouldTick = isLive && snapshot?.status !== 'paused'
   const [liveExtraMs, setLiveExtraMs] = useState(0)
+  const anchorMsRef = useRef(Date.now())
+
+  const runKey = snapshot ? `${snapshot.source}:${snapshot.runId ?? snapshot.executionId ?? ''}` : ''
+  useEffect(() => {
+    setCollapsedKeys(new Set())
+  }, [runKey])
+
+  useEffect(() => {
+    anchorMsRef.current = Date.now()
+    setLiveExtraMs(0)
+  }, [snapshot])
 
   useEffect(() => {
     if (!shouldTick) {
       setLiveExtraMs(0)
       return
     }
-    const anchorMs = Date.now()
-    setLiveExtraMs(0)
     const handle = setInterval(() => {
-      setLiveExtraMs(Math.max(0, Date.now() - anchorMs))
+      setLiveExtraMs(Math.max(0, Date.now() - anchorMsRef.current))
     }, 100)
     return () => clearInterval(handle)
-  }, [shouldTick, snapshot])
+  }, [shouldTick])
 
   const rows = useMemo(
     () => (snapshot ? buildTimelineRows(snapshot, criticalOnly, collapsedKeys) : []),
@@ -451,7 +460,9 @@ export default function ExecutionTimelineDock({
 
     {snapshot.warnings.length > 0 && <div className="ssis-gantt-warning-strip" role="status">
       <Icon name="info" />
-      <span>{snapshot.warnings[0]}</span>
+      <div className="ssis-gantt-warning-list">
+        {snapshot.warnings.map((warning, idx) => <span key={idx}>{warning}</span>)}
+      </div>
     </div>}
 
     <div className="ssis-gantt-ruler-row">

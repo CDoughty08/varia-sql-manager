@@ -87,16 +87,39 @@ export default function SsisPerfImportModal({
   const [importing, setImporting] = useState(false)
   const [error, setError] = useState('')
   const dialogRef = useRef<HTMLDivElement | null>(null)
+  const onListCatalogRef = useRef(onListCatalog)
+  onListCatalogRef.current = onListCatalog
+  const wasOpenRef = useRef(false)
+  const runsSeqRef = useRef(0)
+  const openRef = useRef(open)
+  openRef.current = open
 
+  // Initialize modal state strictly on open: false -> true (or packageName change while open), never wiping runs on background connection list updates (P1-19).
+  useEffect(() => {
+    const justOpened = open && !wasOpenRef.current
+    wasOpenRef.current = open
+    if (!open) {
+      runsSeqRef.current += 1
+      return
+    }
+    if (justOpened) {
+      setPkgName(normalizePackageFileName(packageName))
+      setError('')
+      setRuns([])
+      setRunsLoadedOnce(false)
+      setSelectedExecId(null)
+      setConnectionId(prev => (prev && connections.some(c => c.id === prev) ? prev : (connections[0]?.id ?? '')))
+    }
+  }, [open, packageName, connections])
+
+  // Keep selected connection valid if the connection list changes while open without clearing runs for unchanged connections.
   useEffect(() => {
     if (!open) return
-    setPkgName(normalizePackageFileName(packageName))
-    setError('')
-    setRuns([])
-    setRunsLoadedOnce(false)
-    setSelectedExecId(null)
-    setConnectionId(prev => (prev && connections.some(c => c.id === prev) ? prev : (connections[0]?.id ?? '')))
-  }, [open, packageName, connections])
+    setConnectionId(prev => {
+      if (prev && connections.some(c => c.id === prev)) return prev
+      return connections[0]?.id ?? ''
+    })
+  }, [open, connections])
 
   useEffect(() => {
     if (!open || !connectionId) {
@@ -106,7 +129,7 @@ export default function SsisPerfImportModal({
     let cancelled = false
     setCatalogLoading(true)
     setError('')
-    void onListCatalog(connectionId).then(list => {
+    void onListCatalogRef.current(connectionId).then(list => {
       if (cancelled) return
       setFolders(list)
       // Auto-select matching deployed project/folder when found.
@@ -127,16 +150,18 @@ export default function SsisPerfImportModal({
         matchedProject = list[0]!.projects[0]?.name ?? defaultProjectName
       }
       setFolderName(matchedFolder)
-      if (matchedProject) setProjectName(matchedProject)
+      setProjectName(list.length > 0 ? matchedProject : defaultProjectName)
       setCatalogLoading(false)
     }).catch(err => {
       if (cancelled) return
       setFolders([])
+      setFolderName('')
+      setProjectName(defaultProjectName)
       setCatalogLoading(false)
       setError(err instanceof Error ? err.message : 'Could not browse SSISDB catalog folders.')
     })
     return () => { cancelled = true }
-  }, [open, connectionId, defaultProjectName, onListCatalog])
+  }, [open, connectionId, defaultProjectName])
 
   const projectsInFolder = useMemo(() => {
     const f = folders.find(item => item.name === folderName)
@@ -145,6 +170,7 @@ export default function SsisPerfImportModal({
 
   const handleLoadRuns = async () => {
     if (!connectionId || !folderName.trim() || !projectName.trim() || !pkgName.trim()) return
+    const seq = ++runsSeqRef.current
     setRunsLoading(true)
     setError('')
     try {
@@ -154,6 +180,7 @@ export default function SsisPerfImportModal({
         projectName: projectName.trim(),
         packageName: pkgName.trim()
       })
+      if (seq !== runsSeqRef.current || !openRef.current) return
       if (!res.catalogAvailable) {
         setRuns([])
         setRunsLoadedOnce(true)
@@ -166,12 +193,13 @@ export default function SsisPerfImportModal({
         setSelectedExecId(res.runs[0]?.executionId ?? null)
       }
     } catch (err) {
+      if (seq !== runsSeqRef.current || !openRef.current) return
       setRuns([])
       setRunsLoadedOnce(true)
       setSelectedExecId(null)
       setError(err instanceof Error ? err.message : 'Could not load SSISDB execution history.')
     } finally {
-      setRunsLoading(false)
+      if (seq === runsSeqRef.current) setRunsLoading(false)
     }
   }
 
@@ -192,6 +220,7 @@ export default function SsisPerfImportModal({
         executionId: targetExecId,
         packageId
       }, serverLabel)
+      if (!openRef.current) return
       onImported(snapshot)
       onClose()
     } catch (err) {
@@ -203,7 +232,9 @@ export default function SsisPerfImportModal({
 
   if (!open) return null
 
-  return <div className="ssis-modal-backdrop" role="presentation" onClick={onClose}>
+  const guardedClose = () => { if (!importing) onClose() }
+
+  return <div className="ssis-modal-backdrop" role="presentation" onClick={guardedClose}>
     <div
       ref={dialogRef}
       tabIndex={-1}
@@ -225,7 +256,7 @@ export default function SsisPerfImportModal({
           <Icon name="history" />
           <span>Import SSISDB Execution Run</span>
         </div>
-        <button type="button" className="ui-button icon-button" aria-label="Close Import SSISDB Run" onClick={onClose}>
+        <button type="button" className="ui-button icon-button" aria-label="Close Import SSISDB Run" disabled={importing} onClick={guardedClose}>
           <Icon name="close" />
         </button>
       </div>
@@ -370,7 +401,7 @@ export default function SsisPerfImportModal({
       </div>
 
       <div className="ssis-modal-footer">
-        <button type="button" className="ui-button" data-control-variant="secondary" onClick={onClose}>
+        <button type="button" className="ui-button" data-control-variant="secondary" disabled={importing} onClick={guardedClose}>
           Cancel
         </button>
         <button

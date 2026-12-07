@@ -149,19 +149,46 @@ function lookupNodeStatus(
   return undefined
 }
 
-interface CorrelationContext {
-  readonly metricByAlias: Map<string, SsisPerfNodeMetricView>
-  readonly knownByAlias: Map<string, ExecutionOutputKnownNode>
-  readonly dfCompByAlias: Map<string, { readonly name: string; readonly rows: number; readonly taskId?: string }>
-  readonly hasKnownCatalog: boolean
-  readonly packageNameNorm: string
+export interface ExecutionOutputBaseBucket {
+  readonly key: string
+  readonly label: string
+  readonly nodeId?: string
+  readonly explicitNodeId: boolean
+  readonly known?: ExecutionOutputKnownNode
+  readonly rawSources: readonly string[]
+  readonly rawSourceNorms: readonly string[]
+  readonly totalEntryCount: number
+  readonly totalErrorCount: number
+  readonly totalWarningCount: number
+  readonly visibleErrorCount: number
+  readonly visibleWarningCount: number
+  readonly maxRows: number
+  readonly hasRows: boolean
+  readonly hostOrigin?: string
+  readonly entries: readonly ExecutionOutputLogEntry[]
+  readonly entryKeys: readonly string[]
+  readonly isSystemSource: boolean
+  readonly isPackageSource: boolean
 }
 
-function createCorrelationContext(
-  packageName: string,
-  perfSnapshot: SsisPerfSnapshot | null | undefined,
-  knownNodes: readonly ExecutionOutputKnownNode[] | undefined
-): CorrelationContext {
+export interface ExecutionOutputBaseResult {
+  readonly buckets: readonly ExecutionOutputBaseBucket[]
+  readonly visibleEntries: readonly ExecutionOutputLogEntry[]
+  readonly visibleEntryKeys: readonly string[]
+  readonly rowKeyByEntry: ReadonlyMap<ExecutionOutputLogEntry, string>
+  readonly bucketKeyByEntryKey: ReadonlyMap<string, string>
+  readonly hasKnownCatalog: boolean
+  readonly packageName: string
+}
+
+interface MetricCorrelationContext {
+  readonly metricByAlias: Map<string, SsisPerfNodeMetricView>
+  readonly dfCompByAlias: Map<string, { readonly name: string; readonly rows: number; readonly taskId?: string }>
+}
+
+function createMetricCorrelationContext(
+  perfSnapshot: SsisPerfSnapshot | null | undefined
+): MetricCorrelationContext {
   const metricByAlias = new Map<string, SsisPerfNodeMetricView>()
   const addMetricAlias = (raw: string | null | undefined, metric: SsisPerfNodeMetricView) => {
     const key = normalizeAlias(raw)
@@ -174,21 +201,6 @@ function createCorrelationContext(
       addMetricAlias(m.executablePath, m)
       addMetricAlias(m.executableName, m)
       addMetricAlias(tailSegment(m.executablePath), m)
-    }
-  }
-
-  const knownByAlias = new Map<string, ExecutionOutputKnownNode>()
-  const addKnownAlias = (raw: string | null | undefined, node: ExecutionOutputKnownNode) => {
-    const key = normalizeAlias(raw)
-    if (key && !knownByAlias.has(key)) knownByAlias.set(key, node)
-  }
-  if (knownNodes) {
-    for (const node of knownNodes) {
-      addKnownAlias(node.id, node)
-      addKnownAlias(node.dtsId, node)
-      addKnownAlias(node.refId, node)
-      addKnownAlias(node.objectName, node)
-      addKnownAlias(tailSegment(node.refId), node)
     }
   }
 
@@ -211,113 +223,321 @@ function createCorrelationContext(
     }
   }
 
-  return {
-    metricByAlias,
-    knownByAlias,
-    dfCompByAlias,
-    hasKnownCatalog: knownNodes !== undefined,
-    packageNameNorm: normalizeAlias(packageName)
-  }
+  return { metricByAlias, dfCompByAlias }
 }
 
-function resolveEntryCorrelation(
-  entry: ExecutionOutputLogEntry,
-  ctx: CorrelationContext,
-  nodeStatuses: Readonly<Record<string, SsisNodeExecutionStatus>> | undefined,
-  packageName: string
-): {
-  readonly key: string
-  readonly label: string
-  readonly nodeId?: string
-  readonly metric?: SsisPerfNodeMetricView
-  readonly known?: ExecutionOutputKnownNode
-  readonly dfComp?: { readonly name: string; readonly rows: number; readonly taskId?: string }
-  readonly jumpTarget: ExecutionOutputJumpTarget | null
-} {
-  const entryNodeNorm = normalizeAlias(entry.nodeId)
-  const sourceTrimmed = entry.source.trim()
-  const sourceNorm = normalizeAlias(sourceTrimmed)
-  const sourceTailNorm = normalizeAlias(tailSegment(sourceTrimmed))
+/**
+ * Stage 1 grouping: scans log entries once per [entries, filter, search, packageName, knownNodes],
+ * completely decoupled from high-frequency perfSnapshot / nodeStatuses ticks.
+ */
+export function buildBaseExecutionOutputGroups(input: {
+  readonly entries: readonly ExecutionOutputLogEntry[]
+  readonly filter: OutputFilter
+  readonly search: string
+  readonly packageName: string
+  readonly knownNodes?: readonly ExecutionOutputKnownNode[]
+}): ExecutionOutputBaseResult {
+  const knownByAlias = new Map<string, ExecutionOutputKnownNode>()
+  const addKnownAlias = (raw: string | null | undefined, node: ExecutionOutputKnownNode) => {
+    const key = normalizeAlias(raw)
+    if (key && !knownByAlias.has(key)) knownByAlias.set(key, node)
+  }
+  if (input.knownNodes) {
+    for (const node of input.knownNodes) {
+      addKnownAlias(node.id, node)
+      addKnownAlias(node.dtsId, node)
+      addKnownAlias(node.refId, node)
+      addKnownAlias(node.objectName, node)
+      addKnownAlias(tailSegment(node.refId), node)
+    }
+  }
 
-  const metric = (entryNodeNorm ? ctx.metricByAlias.get(entryNodeNorm) : undefined)
-    ?? (sourceNorm ? ctx.metricByAlias.get(sourceNorm) : undefined)
-    ?? (sourceTailNorm ? ctx.metricByAlias.get(sourceTailNorm) : undefined)
+  const hasKnownCatalog = input.knownNodes !== undefined
+  const packageNameNorm = normalizeAlias(input.packageName)
+  const queryLower = input.search.trim().toLowerCase()
 
-  const isDataFlowMetric = metric?.surface === 'dataFlow'
+  interface MutableBucket {
+    readonly key: string
+    readonly label: string
+    readonly nodeId?: string
+    readonly explicitNodeId: boolean
+    readonly known?: ExecutionOutputKnownNode
+    readonly rawSources: Set<string>
+    readonly rawSourceNorms: Set<string>
+    totalEntryCount: number
+    totalErrorCount: number
+    totalWarningCount: number
+    visibleErrorCount: number
+    visibleWarningCount: number
+    maxRows: number
+    hasRows: boolean
+    hostOrigin?: string
+    readonly entries: ExecutionOutputLogEntry[]
+    readonly entryKeys: string[]
+    isSystemSource: boolean
+    isPackageSource: boolean
+  }
 
-  // Never let a Control Flow executable with a colliding name shadow a Data Flow component metric.
-  const known = isDataFlowMetric
-    ? undefined
-    : ((entryNodeNorm ? ctx.knownByAlias.get(entryNodeNorm) : undefined)
-      ?? (metric?.matchedNodeId ? ctx.knownByAlias.get(normalizeAlias(metric.matchedNodeId)) : undefined)
-      ?? (metric?.nodeId ? ctx.knownByAlias.get(normalizeAlias(metric.nodeId)) : undefined)
-      ?? (sourceNorm ? ctx.knownByAlias.get(sourceNorm) : undefined)
-      ?? (sourceTailNorm ? ctx.knownByAlias.get(sourceTailNorm) : undefined))
+  const buckets = new Map<string, MutableBucket>()
+  const visibleEntries: ExecutionOutputLogEntry[] = []
+  const visibleEntryKeys: string[] = []
+  const rowKeyByEntry = new Map<ExecutionOutputLogEntry, string>()
+  const bucketKeyByEntryKey = new Map<string, string>()
+  const seenKeyCounts = new Map<string, number>()
 
-  const dfComp = (sourceNorm ? ctx.dfCompByAlias.get(sourceNorm) : undefined)
-    ?? (sourceTailNorm ? ctx.dfCompByAlias.get(sourceTailNorm) : undefined)
+  for (const entry of input.entries) {
+    const baseKey = `${entry.hostOrigin ?? ''}:${entry.seq}:${entry.timestamp}`
+    const dupCount = seenKeyCounts.get(baseKey) ?? 0
+    seenKeyCounts.set(baseKey, dupCount + 1)
+    const rowKey = dupCount === 0 ? baseKey : `${baseKey}#${dupCount}`
+    rowKeyByEntry.set(entry, rowKey)
 
-  const resolvedNodeId = isDataFlowMetric
-    ? (metric.matchedNodeId ?? metric.nodeId)
-    : (entry.nodeId?.trim()
-      || known?.id
-      || (metric && metric.kind !== 'Package' ? (metric.matchedNodeId ?? metric.nodeId) : undefined)
-      || undefined)
+    const entryNodeNorm = normalizeAlias(entry.nodeId)
+    const sourceTrimmed = entry.source.trim()
+    const sourceNorm = normalizeAlias(sourceTrimmed)
+    const sourceTailNorm = normalizeAlias(tailSegment(sourceTrimmed))
 
-  // Use a single stable canonical key that does not churn when perfSnapshot arrives mid-run:
-  // Control Flow nodes key on known.id (when catalog is present), explicit entry.nodeId, or normalized source;
-  // Data Flow component metrics stay on src:<id> so they neither churn on perfSnapshot arrival nor collide with Control Flow node:<id>.
-  const key = isDataFlowMetric
-    ? `src:${normalizeAlias(metric.matchedNodeId ?? metric.nodeId)}`
-    : known
+    const known = (entryNodeNorm ? knownByAlias.get(entryNodeNorm) : undefined)
+      ?? (sourceNorm ? knownByAlias.get(sourceNorm) : undefined)
+      ?? (sourceTailNorm ? knownByAlias.get(sourceTailNorm) : undefined)
+
+    const resolvedNodeId = entry.nodeId?.trim() || known?.id || undefined
+    const key = known
       ? `node:${normalizeAlias(known.id)}`
       : entryNodeNorm
         ? `node:${entryNodeNorm}`
-        : `src:${sourceTailNorm || sourceNorm || ctx.packageNameNorm || 'package'}`
+        : `src:${sourceTailNorm || sourceNorm || packageNameNorm || 'package'}`
 
-  const label = isDataFlowMetric
-    ? (metric.executableName || sourceTrimmed || packageName || 'Package')
-    : (known?.objectName
-      || metric?.executableName
-      || sourceTrimmed
-      || packageName
-      || 'Package')
+    const label = known?.objectName || sourceTrimmed || input.packageName || 'Package'
+    const isSystemSource = sourceNorm === 'varia.ssishost' || sourceNorm === ''
+    const isPackageSource = sourceNorm === packageNameNorm || sourceNorm === 'package'
 
-  let jumpTarget: ExecutionOutputJumpTarget | null = null
-  const isSystemSource = sourceNorm === 'varia.ssishost' || sourceNorm === ''
-  const isPackageSource = sourceNorm === ctx.packageNameNorm || sourceNorm === 'package'
-
-  if (metric && metric.kind !== 'Package') {
-    jumpTarget = {
-      nodeId: isDataFlowMetric ? (metric.matchedNodeId ?? metric.nodeId) : (known?.id ?? metric.matchedNodeId ?? metric.nodeId),
-      surface: metric.surface,
-      ...(metric.dataFlowTaskId ? { dataFlowTaskId: metric.dataFlowTaskId } : {})
+    let bucket = buckets.get(key)
+    if (!bucket) {
+      bucket = {
+        key,
+        label,
+        ...(resolvedNodeId ? { nodeId: resolvedNodeId } : {}),
+        explicitNodeId: Boolean(entry.nodeId?.trim()),
+        ...(known ? { known } : {}),
+        rawSources: new Set<string>(),
+        rawSourceNorms: new Set<string>(),
+        totalEntryCount: 0,
+        totalErrorCount: 0,
+        totalWarningCount: 0,
+        visibleErrorCount: 0,
+        visibleWarningCount: 0,
+        maxRows: 0,
+        hasRows: false,
+        entries: [],
+        entryKeys: [],
+        isSystemSource,
+        isPackageSource
+      }
+      buckets.set(key, bucket)
     }
-  } else if (known) {
-    jumpTarget = { nodeId: known.id, surface: 'controlFlow' }
-  } else if (dfComp) {
-    jumpTarget = {
-      nodeId: dfComp.name,
-      surface: 'dataFlow',
-      ...(dfComp.taskId ? { dataFlowTaskId: dfComp.taskId } : {})
+
+    if (entry.hostOrigin) {
+      if (!bucket.hostOrigin || isRemoteHostOrigin(entry.hostOrigin)) {
+        bucket.hostOrigin = entry.hostOrigin
+      }
     }
-  } else if (entry.nodeId?.trim()) {
-    jumpTarget = { nodeId: entry.nodeId.trim(), surface: 'controlFlow' }
-  } else if (!isSystemSource && lookupNodeStatus(nodeStatuses, [sourceTrimmed])) {
-    jumpTarget = { nodeId: sourceTrimmed, surface: 'controlFlow' }
-  } else if (!ctx.hasKnownCatalog && !isSystemSource && !isPackageSource) {
-    jumpTarget = { nodeId: sourceTrimmed, surface: 'controlFlow' }
+
+    if (sourceTrimmed) {
+      bucket.rawSources.add(sourceTrimmed)
+      if (sourceNorm) bucket.rawSourceNorms.add(sourceNorm)
+      if (sourceTailNorm) bucket.rawSourceNorms.add(sourceTailNorm)
+    }
+    bucket.totalEntryCount++
+    if (entry.level === 'error') bucket.totalErrorCount++
+    else if (entry.level === 'warning') bucket.totalWarningCount++
+
+    if (entry.rows !== undefined && Number.isFinite(entry.rows) && entry.rows >= 0) {
+      bucket.hasRows = true
+      if (entry.rows > bucket.maxRows) bucket.maxRows = entry.rows
+    }
+
+    bucketKeyByEntryKey.set(rowKey, key)
+
+    if (matchesFilter(entry.level, input.filter) && matchesSearch(entry, queryLower, bucket.label)) {
+      bucket.entries.push(entry)
+      bucket.entryKeys.push(rowKey)
+      visibleEntries.push(entry)
+      visibleEntryKeys.push(rowKey)
+      if (entry.level === 'error') bucket.visibleErrorCount++
+      else if (entry.level === 'warning') bucket.visibleWarningCount++
+    }
+  }
+
+  const outBuckets: ExecutionOutputBaseBucket[] = []
+  for (const b of buckets.values()) {
+    if (b.entries.length === 0) continue
+    outBuckets.push({
+      key: b.key,
+      label: b.label,
+      ...(b.nodeId ? { nodeId: b.nodeId } : {}),
+      explicitNodeId: b.explicitNodeId,
+      ...(b.known ? { known: b.known } : {}),
+      rawSources: [...b.rawSources],
+      rawSourceNorms: [...b.rawSourceNorms],
+      totalEntryCount: b.totalEntryCount,
+      totalErrorCount: b.totalErrorCount,
+      totalWarningCount: b.totalWarningCount,
+      visibleErrorCount: b.visibleErrorCount,
+      visibleWarningCount: b.visibleWarningCount,
+      maxRows: b.maxRows,
+      hasRows: b.hasRows,
+      ...(b.hostOrigin ? { hostOrigin: b.hostOrigin } : {}),
+      entries: b.entries,
+      entryKeys: b.entryKeys,
+      isSystemSource: b.isSystemSource,
+      isPackageSource: b.isPackageSource
+    })
   }
 
   return {
-    key,
-    label,
-    ...(resolvedNodeId ? { nodeId: resolvedNodeId } : {}),
-    ...(metric ? { metric } : {}),
-    ...(known ? { known } : {}),
-    ...(dfComp ? { dfComp } : {}),
-    jumpTarget
+    buckets: outBuckets,
+    visibleEntries,
+    visibleEntryKeys,
+    rowKeyByEntry,
+    bucketKeyByEntryKey,
+    hasKnownCatalog,
+    packageName: input.packageName
   }
+}
+
+/**
+ * Stage 2 enrichment: O(groups) pass that overlays live nodeStatuses & perfSnapshot metrics
+ * onto pre-grouped buckets without re-scanning log entries.
+ */
+export function enrichExecutionOutputGroups(
+  base: ExecutionOutputBaseResult,
+  input: {
+    readonly status: SsisExecutionStatus
+    readonly nodeStatuses?: Readonly<Record<string, SsisNodeExecutionStatus>>
+    readonly perfSnapshot?: SsisPerfSnapshot | null
+  }
+): {
+  readonly groups: readonly ExecutionOutputGroup[]
+  readonly visibleEntries: readonly ExecutionOutputLogEntry[]
+  readonly jumpTargetByBucketKey: ReadonlyMap<string, ExecutionOutputJumpTarget>
+} {
+  const ctx = createMetricCorrelationContext(input.perfSnapshot)
+  const groups: ExecutionOutputGroup[] = []
+  const jumpTargetByBucketKey = new Map<string, ExecutionOutputJumpTarget>()
+
+  for (const b of base.buckets) {
+    let metric: SsisPerfNodeMetricView | undefined
+    if (b.nodeId) {
+      metric = ctx.metricByAlias.get(normalizeAlias(b.nodeId))
+    }
+    if (!metric) {
+      for (const norm of b.rawSourceNorms) {
+        const hit = ctx.metricByAlias.get(norm)
+        if (hit) {
+          metric = hit
+          break
+        }
+      }
+    }
+
+    const dataFlowMetric = metric?.surface === 'dataFlow' ? metric : undefined
+    let dfComp: { readonly name: string; readonly rows: number; readonly taskId?: string } | undefined
+    for (const norm of b.rawSourceNorms) {
+      const hit = ctx.dfCompByAlias.get(norm)
+      if (hit) {
+        dfComp = hit
+        break
+      }
+    }
+
+    const resolvedNodeId = dataFlowMetric
+      ? (dataFlowMetric.matchedNodeId ?? dataFlowMetric.nodeId)
+      : (b.nodeId || (metric && metric.kind !== 'Package' ? (metric.matchedNodeId ?? metric.nodeId) : undefined))
+
+    const effectiveKey = dataFlowMetric
+      ? `src:${normalizeAlias(dataFlowMetric.matchedNodeId ?? dataFlowMetric.nodeId)}`
+      : b.key
+
+    const effectiveLabel = dataFlowMetric
+      ? (dataFlowMetric.executableName || b.label)
+      : (b.known?.objectName || metric?.executableName || b.label)
+
+    const liveStatus = lookupNodeStatus(input.nodeStatuses, [
+      resolvedNodeId,
+      b.known?.id,
+      b.known?.dtsId,
+      b.known?.refId,
+      b.known?.objectName,
+      metric?.matchedNodeId,
+      metric?.nodeId,
+      metric?.executablePath,
+      metric?.executableName,
+      effectiveLabel,
+      ...b.rawSources
+    ])
+
+    let jumpTarget: ExecutionOutputJumpTarget | null = null
+    if (metric && metric.kind !== 'Package') {
+      jumpTarget = {
+        nodeId: dataFlowMetric ? (dataFlowMetric.matchedNodeId ?? dataFlowMetric.nodeId) : (b.known?.id ?? metric.matchedNodeId ?? metric.nodeId),
+        surface: metric.surface,
+        ...(metric.dataFlowTaskId ? { dataFlowTaskId: metric.dataFlowTaskId } : {})
+      }
+    } else if (b.known && !dataFlowMetric) {
+      jumpTarget = { nodeId: b.known.id, surface: 'controlFlow' }
+    } else if (dfComp) {
+      jumpTarget = {
+        nodeId: dfComp.name,
+        surface: 'dataFlow',
+        ...(dfComp.taskId ? { dataFlowTaskId: dfComp.taskId } : {})
+      }
+    } else if (b.explicitNodeId && b.nodeId) {
+      jumpTarget = { nodeId: b.nodeId, surface: 'controlFlow' }
+    } else if (!b.isSystemSource && b.rawSources[0] && lookupNodeStatus(input.nodeStatuses, b.rawSources)) {
+      jumpTarget = { nodeId: b.rawSources[0], surface: 'controlFlow' }
+    } else if (!base.hasKnownCatalog && !b.isSystemSource && !b.isPackageSource && b.rawSources[0]) {
+      jumpTarget = { nodeId: b.rawSources[0], surface: 'controlFlow' }
+    }
+
+    if (jumpTarget) {
+      jumpTargetByBucketKey.set(b.key, jumpTarget)
+    }
+
+    const groupStatus = resolveGroupStatus(liveStatus, metric?.status, b.totalErrorCount, input.status)
+
+    const metricRows = metric?.rowsProcessed ?? undefined
+    const dfRows = dfComp?.rows
+    const resolvedRows = Math.max(
+      b.hasRows ? b.maxRows : -1,
+      metricRows !== undefined && metricRows !== null && metricRows > 0 ? metricRows : -1,
+      dfRows !== undefined && dfRows > 0 ? dfRows : -1
+    )
+
+    const durationMs = metric && metric.totalDurationMs > 0 ? metric.totalDurationMs : undefined
+    const executionCount = metric && metric.executionCount > 1 ? metric.executionCount : undefined
+    const hostOrigin = b.hostOrigin ?? metric?.hostOrigin ?? undefined
+
+    groups.push({
+      key: effectiveKey,
+      label: effectiveLabel,
+      ...(resolvedNodeId ? { nodeId: resolvedNodeId } : {}),
+      status: groupStatus,
+      ...(hostOrigin ? { hostOrigin } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(resolvedRows >= 0 ? { rowsProcessed: resolvedRows } : {}),
+      ...(executionCount !== undefined ? { executionCount } : {}),
+      errorCount: b.visibleErrorCount,
+      warningCount: b.visibleWarningCount,
+      totalErrorCount: b.totalErrorCount,
+      totalWarningCount: b.totalWarningCount,
+      totalEntryCount: b.totalEntryCount,
+      entries: b.entries,
+      jumpTarget
+    })
+  }
+
+  return { groups, visibleEntries: base.visibleEntries, jumpTargetByBucketKey }
 }
 
 function resolveGroupStatus(
@@ -350,140 +570,24 @@ export function buildExecutionOutputGroups(input: {
   readonly visibleEntries: readonly ExecutionOutputLogEntry[]
   readonly jumpTargetBySeq: ReadonlyMap<string, ExecutionOutputJumpTarget>
 } {
-  const ctx = createCorrelationContext(input.packageName, input.perfSnapshot, input.knownNodes)
-  const queryLower = input.search.trim().toLowerCase()
-
-  interface MutableBucket {
-    readonly key: string
-    readonly label: string
-    readonly nodeId?: string
-    readonly metric?: SsisPerfNodeMetricView
-    readonly known?: ExecutionOutputKnownNode
-    readonly dfComp?: { readonly name: string; readonly rows: number; readonly taskId?: string }
-    jumpTarget: ExecutionOutputJumpTarget | null
-    readonly rawSources: Set<string>
-    totalEntryCount: number
-    totalErrorCount: number
-    totalWarningCount: number
-    visibleErrorCount: number
-    visibleWarningCount: number
-    maxRows: number
-    hasRows: boolean
-    hostOrigin?: string
-    readonly entries: ExecutionOutputLogEntry[]
-  }
-
-  const buckets = new Map<string, MutableBucket>()
-  const visibleEntries: ExecutionOutputLogEntry[] = []
+  const base = buildBaseExecutionOutputGroups({
+    entries: input.entries,
+    filter: input.filter,
+    search: input.search,
+    packageName: input.packageName,
+    knownNodes: input.knownNodes
+  })
+  const enriched = enrichExecutionOutputGroups(base, {
+    status: input.status,
+    nodeStatuses: input.nodeStatuses,
+    perfSnapshot: input.perfSnapshot
+  })
   const jumpTargetBySeq = new Map<string, ExecutionOutputJumpTarget>()
-
-  for (const entry of input.entries) {
-    const corr = resolveEntryCorrelation(entry, ctx, input.nodeStatuses, input.packageName)
-    let bucket = buckets.get(corr.key)
-    if (!bucket) {
-      bucket = {
-        key: corr.key,
-        label: corr.label,
-        ...(corr.nodeId ? { nodeId: corr.nodeId } : {}),
-        ...(corr.metric ? { metric: corr.metric } : {}),
-        ...(corr.known ? { known: corr.known } : {}),
-        ...(corr.dfComp ? { dfComp: corr.dfComp } : {}),
-        jumpTarget: corr.jumpTarget,
-        rawSources: new Set<string>(),
-        totalEntryCount: 0,
-        totalErrorCount: 0,
-        totalWarningCount: 0,
-        visibleErrorCount: 0,
-        visibleWarningCount: 0,
-        maxRows: 0,
-        hasRows: false,
-        ...(corr.metric?.hostOrigin ? { hostOrigin: corr.metric.hostOrigin } : {}),
-        entries: []
-      }
-      buckets.set(corr.key, bucket)
-    } else if (!bucket.jumpTarget && corr.jumpTarget) {
-      bucket.jumpTarget = corr.jumpTarget
-    }
-
-    if (entry.hostOrigin) {
-      if (!bucket.hostOrigin || isRemoteHostOrigin(entry.hostOrigin)) {
-        bucket.hostOrigin = entry.hostOrigin
-      }
-    }
-
-    if (entry.source.trim()) bucket.rawSources.add(entry.source.trim())
-    bucket.totalEntryCount++
-    if (entry.level === 'error') bucket.totalErrorCount++
-    else if (entry.level === 'warning') bucket.totalWarningCount++
-
-    if (entry.rows !== undefined && Number.isFinite(entry.rows) && entry.rows >= 0) {
-      bucket.hasRows = true
-      if (entry.rows > bucket.maxRows) bucket.maxRows = entry.rows
-    }
-
-    if (corr.jumpTarget) {
-      jumpTargetBySeq.set(`${entry.seq}:${entry.timestamp}`, corr.jumpTarget)
-    }
-
-    if (matchesFilter(entry.level, input.filter) && matchesSearch(entry, queryLower, bucket.label)) {
-      bucket.entries.push(entry)
-      visibleEntries.push(entry)
-      if (entry.level === 'error') bucket.visibleErrorCount++
-      else if (entry.level === 'warning') bucket.visibleWarningCount++
-    }
+  for (const [entryKey, bucketKey] of base.bucketKeyByEntryKey) {
+    const target = enriched.jumpTargetByBucketKey.get(bucketKey)
+    if (target) jumpTargetBySeq.set(entryKey, target)
   }
-
-  const groups: ExecutionOutputGroup[] = []
-  for (const b of buckets.values()) {
-    if (b.entries.length === 0) continue
-
-    const liveStatus = lookupNodeStatus(input.nodeStatuses, [
-      b.nodeId,
-      b.known?.id,
-      b.known?.dtsId,
-      b.known?.refId,
-      b.known?.objectName,
-      b.metric?.matchedNodeId,
-      b.metric?.nodeId,
-      b.metric?.executablePath,
-      b.metric?.executableName,
-      b.label,
-      ...b.rawSources
-    ])
-
-    const groupStatus = resolveGroupStatus(liveStatus, b.metric?.status, b.totalErrorCount, input.status)
-
-    const metricRows = b.metric?.rowsProcessed ?? undefined
-    const dfRows = b.dfComp?.rows
-    const resolvedRows = Math.max(
-      b.hasRows ? b.maxRows : -1,
-      metricRows !== undefined && metricRows !== null && metricRows > 0 ? metricRows : -1,
-      dfRows !== undefined && dfRows > 0 ? dfRows : -1
-    )
-
-    const durationMs = b.metric && b.metric.totalDurationMs > 0 ? b.metric.totalDurationMs : undefined
-    const executionCount = b.metric && b.metric.executionCount > 1 ? b.metric.executionCount : undefined
-
-    groups.push({
-      key: b.key,
-      label: b.label,
-      ...(b.nodeId ? { nodeId: b.nodeId } : {}),
-      status: groupStatus,
-      ...(b.hostOrigin ? { hostOrigin: b.hostOrigin } : {}),
-      ...(durationMs !== undefined ? { durationMs } : {}),
-      ...(resolvedRows >= 0 ? { rowsProcessed: resolvedRows } : {}),
-      ...(executionCount !== undefined ? { executionCount } : {}),
-      errorCount: b.visibleErrorCount,
-      warningCount: b.visibleWarningCount,
-      totalErrorCount: b.totalErrorCount,
-      totalWarningCount: b.totalWarningCount,
-      totalEntryCount: b.totalEntryCount,
-      entries: b.entries,
-      jumpTarget: b.jumpTarget
-    })
-  }
-
-  return { groups, visibleEntries, jumpTargetBySeq }
+  return { groups: enriched.groups, visibleEntries: enriched.visibleEntries, jumpTargetBySeq }
 }
 
 function groupStatusMeta(status: OutputGroupStatus): {
@@ -519,6 +623,9 @@ async function copyTextViaBridge(text: string, onCopyText?: (text: string) => Pr
 
 const SCROLL_PAUSE_THRESHOLD_PX = 24
 const SCROLL_RESUME_THRESHOLD_PX = 8
+const VIRTUAL_ROW_HEIGHT_PX = 24
+const VIRTUAL_OVERSCAN_ROWS = 20
+const VIRTUALIZE_THRESHOLD_ROWS = 80
 
 export default function ExecutionOutputLog({
   status,
@@ -544,9 +651,11 @@ export default function ExecutionOutputLog({
   const [searchOverrides, setSearchOverrides] = useState<Readonly<Record<string, boolean>>>({})
   const [copiedAll, setCopiedAll] = useState(false)
   const [copiedRowKey, setCopiedRowKey] = useState<string | null>(null)
+  const [scrollState, setScrollState] = useState<{ readonly top: number; readonly height: number }>({ top: 0, height: 0 })
 
-  const lastEntryKey = entries.length > 0
-    ? `${entries[entries.length - 1]!.seq}:${entries[entries.length - 1]!.timestamp}`
+  const lastEntry = entries.length > 0 ? entries[entries.length - 1] : undefined
+  const lastEntryKey = lastEntry
+    ? `${lastEntry.hostOrigin ?? ''}:${lastEntry.seq}:${lastEntry.timestamp}:${entries.length}`
     : ''
 
   const bodyRef = useRef<HTMLDivElement | null>(null)
@@ -561,8 +670,24 @@ export default function ExecutionOutputLog({
 
   useEffect(() => {
     mountedRef.current = true
+    const el = bodyRef.current
+    let ro: ResizeObserver | undefined
+    if (el) {
+      const h = el.clientHeight
+      if (h > 0) setScrollState(prev => (prev.height === h ? prev : { top: el.scrollTop, height: h }))
+      if (typeof ResizeObserver === 'function') {
+        ro = new ResizeObserver(() => {
+          const cur = bodyRef.current
+          if (!cur) return
+          const nextH = cur.clientHeight
+          setScrollState(prev => (prev.height === nextH ? prev : { top: cur.scrollTop, height: nextH }))
+        })
+        ro.observe(el)
+      }
+    }
     return () => {
       mountedRef.current = false
+      ro?.disconnect()
       if (copyAllTimerRef.current) clearTimeout(copyAllTimerRef.current)
       if (copyRowTimerRef.current) clearTimeout(copyRowTimerRef.current)
       if (scrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
@@ -584,27 +709,43 @@ export default function ExecutionOutputLog({
     setSearchOverrides({})
   }, [search])
 
-  const rowEventCount = useMemo(
-    () => entries.reduce((acc, e) => acc + (e.level === 'rows' ? 1 : 0), 0),
-    [entries]
-  )
-  const infoEventCount = useMemo(
-    () => entries.reduce((acc, e) => acc + (e.level === 'info' || e.level === 'progress' ? 1 : 0), 0),
-    [entries]
-  )
+  // Derive tab counts directly from buffered entries so counts always match rows displayed on click,
+  // even after Clear or 2,000-entry ring buffer eviction.
+  const bufferedCounts = useMemo(() => {
+    let errors = 0
+    let warnings = 0
+    let info = 0
+    let rows = 0
+    for (let i = 0; i < entries.length; i++) {
+      const level = entries[i]!.level
+      if (level === 'error') errors++
+      else if (level === 'warning') warnings++
+      else if (level === 'rows') rows++
+      else if (level === 'info' || level === 'progress') info++
+    }
+    return { errors, warnings, info, rows }
+  }, [entries])
 
-  const { groups, visibleEntries, jumpTargetBySeq } = useMemo(
-    () => buildExecutionOutputGroups({
+  // Stage 1: O(entries) grouping decoupled from live perfSnapshot & nodeStatuses ticks.
+  const baseGrouped = useMemo(
+    () => buildBaseExecutionOutputGroups({
       entries,
       filter,
       search,
-      status,
       packageName,
-      nodeStatuses,
-      perfSnapshot,
       knownNodes
     }),
-    [entries, filter, search, status, packageName, nodeStatuses, perfSnapshot, knownNodes]
+    [entries, filter, search, packageName, knownNodes]
+  )
+
+  // Stage 2: O(groups) enrichment overlaying live nodeStatuses & perfSnapshot metrics.
+  const { groups, visibleEntries, jumpTargetByBucketKey } = useMemo(
+    () => enrichExecutionOutputGroups(baseGrouped, {
+      status,
+      nodeStatuses,
+      perfSnapshot
+    }),
+    [baseGrouped, status, nodeStatuses, perfSnapshot]
   )
 
   const hasHybridOrigins = useMemo(
@@ -657,6 +798,11 @@ export default function ExecutionOutputLog({
     programmaticScrollRef.current = true
     el.scrollTop = el.scrollHeight
     lastScrollTopRef.current = el.scrollTop
+    if (el.clientHeight > 0) {
+      setScrollState(prev => (prev.top === el.scrollTop && prev.height === el.clientHeight
+        ? prev
+        : { top: el.scrollTop, height: el.clientHeight }))
+    }
     if (scrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(scrollRafRef.current)
       scrollRafRef.current = null
@@ -671,22 +817,26 @@ export default function ExecutionOutputLog({
     }
   }, [])
 
-  // Auto-scroll to latest entries while Follow is locked on during active streaming,
-  // including when the 2,000-entry ring buffer slides at constant length or when switching viewMode.
+  // Auto-scroll to latest entries ONLY when new entries actually arrive or viewMode switches
+  // (never yank scroll when typing in search/filter or receiving perfSnapshot-only updates).
   useEffect(() => {
     const entryAdvanced = lastEntryKey !== prevLastEntryKeyRef.current
     const viewSwitched = viewMode !== prevViewModeRef.current
     prevLastEntryKeyRef.current = lastEntryKey
     prevViewModeRef.current = viewMode
-    const isLive = status === 'running' || status === 'starting' || status === 'paused'
-    if (follow && (isLive || entryAdvanced || viewSwitched)) {
+    if (follow && (entryAdvanced || viewSwitched)) {
       scrollToLatest()
     }
-  }, [lastEntryKey, visibleEntries.length, viewMode, follow, status, scrollToLatest])
+  }, [lastEntryKey, viewMode, follow, scrollToLatest])
 
   const handleBodyScroll = useCallback(() => {
     const el = bodyRef.current
     if (!el) return
+    if (el.clientHeight > 0) {
+      setScrollState(prev => (prev.top === el.scrollTop && prev.height === el.clientHeight
+        ? prev
+        : { top: el.scrollTop, height: el.clientHeight }))
+    }
     if (programmaticScrollRef.current) {
       // Ignore the async scroll event caused by our own scrollTop assignment,
       // while immediately honoring a real user scroll that moves scrollTop away.
@@ -699,8 +849,9 @@ export default function ExecutionOutputLog({
     }
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
     const scrolledDown = el.scrollTop > lastScrollTopRef.current
+    const scrolledUp = el.scrollTop < lastScrollTopRef.current - 1
     lastScrollTopRef.current = el.scrollTop
-    if (follow && distanceFromBottom > SCROLL_PAUSE_THRESHOLD_PX) {
+    if (follow && ((scrolledUp && distanceFromBottom > 4) || distanceFromBottom > SCROLL_PAUSE_THRESHOLD_PX)) {
       setFollow(false)
     } else if (!follow && scrolledDown && distanceFromBottom <= SCROLL_RESUME_THRESHOLD_PX && el.scrollHeight > el.clientHeight) {
       setFollow(true)
@@ -805,18 +956,24 @@ export default function ExecutionOutputLog({
           role="tab"
           aria-selected={filter === 'error'}
           className={`ssis-exec-filter-btn${filter === 'error' ? ' is-active' : ''}`}
+          title={errorCount > bufferedCounts.errors
+            ? `${bufferedCounts.errors.toLocaleString()} buffered errors (${errorCount.toLocaleString()} total observed)`
+            : undefined}
           onClick={() => setFilter('error')}
         >
-          Errors ({errorCount})
+          Errors ({bufferedCounts.errors})
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={filter === 'warning'}
           className={`ssis-exec-filter-btn${filter === 'warning' ? ' is-active' : ''}`}
+          title={warningCount > bufferedCounts.warnings
+            ? `${bufferedCounts.warnings.toLocaleString()} buffered warnings (${warningCount.toLocaleString()} total observed)`
+            : undefined}
           onClick={() => setFilter('warning')}
         >
-          Warnings ({warningCount})
+          Warnings ({bufferedCounts.warnings})
         </button>
         <button
           type="button"
@@ -825,7 +982,7 @@ export default function ExecutionOutputLog({
           className={`ssis-exec-filter-btn${filter === 'info' ? ' is-active' : ''}`}
           onClick={() => setFilter('info')}
         >
-          Info ({infoEventCount})
+          Info ({bufferedCounts.info})
         </button>
         <button
           type="button"
@@ -834,7 +991,7 @@ export default function ExecutionOutputLog({
           className={`ssis-exec-filter-btn${filter === 'rows' ? ' is-active' : ''}`}
           onClick={() => setFilter('rows')}
         >
-          Row Counts ({rowEventCount})
+          Row Counts ({bufferedCounts.rows})
         </button>
       </div>
 
@@ -976,79 +1133,118 @@ export default function ExecutionOutputLog({
             </div>
 
             {expanded && <div className="ssis-exec-group-entries">
-              {group.entries.map(entry => {
-                const rowKey = `${entry.seq}:${entry.timestamp}`
-                const isCopied = copiedRowKey === rowKey
-                return <div
-                  key={rowKey}
-                  className={`ssis-exec-log-row is-grouped-entry is-${entry.level}`}
-                >
-                  <span className="ssis-exec-log-ts">{formatLogTime(entry.timestamp)}</span>
-                  <span className="ssis-exec-log-lvl">{entry.level.toUpperCase()}</span>
-                  <span className="ssis-exec-log-msg">
-                    {entry.hostOrigin && isRemoteHostOrigin(entry.hostOrigin) && <span
-                      className="ssis-exec-log-origin is-remote"
-                      data-testid="ssis-exec-entry-host-origin"
+              {(() => {
+                const useVirtual = scrollState.height > 0 && group.entries.length > VIRTUALIZE_THRESHOLD_ROWS
+                const startIdx = useVirtual
+                  ? Math.max(0, Math.floor(scrollState.top / VIRTUAL_ROW_HEIGHT_PX) - VIRTUAL_OVERSCAN_ROWS)
+                  : 0
+                const visibleSpan = useVirtual
+                  ? Math.ceil(scrollState.height / VIRTUAL_ROW_HEIGHT_PX) + VIRTUAL_OVERSCAN_ROWS * 2
+                  : group.entries.length
+                const endIdx = useVirtual
+                  ? Math.min(group.entries.length, startIdx + visibleSpan)
+                  : group.entries.length
+                const slice = useVirtual ? group.entries.slice(startIdx, endIdx) : group.entries
+                const topPad = useVirtual ? startIdx * VIRTUAL_ROW_HEIGHT_PX : 0
+                const bottomPad = useVirtual ? Math.max(0, (group.entries.length - endIdx) * VIRTUAL_ROW_HEIGHT_PX) : 0
+                return <>
+                  {topPad > 0 && <div className="ssis-exec-virtual-spacer" style={{ height: `${topPad}px` }} aria-hidden="true" />}
+                  {slice.map((entry, offset) => {
+                    const rowKey = baseGrouped.rowKeyByEntry.get(entry) ?? `${entry.hostOrigin ?? ''}:${entry.seq}:${entry.timestamp}:${startIdx + offset}`
+                    const isCopied = copiedRowKey === rowKey
+                    return <div
+                      key={rowKey}
+                      className={`ssis-exec-log-row is-grouped-entry is-${entry.level}`}
                     >
-                      {formatHostOriginBadge(entry.hostOrigin)}
-                    </span>}
-                    {entry.message}
-                    {entry.rows !== undefined && <span className="ssis-exec-log-rows">{entry.rows.toLocaleString()} rows</span>}
-                  </span>
-                  <button
-                    type="button"
-                    className={`ui-button icon-button ssis-exec-row-copy${isCopied ? ' is-copied' : ''}`}
-                    title={isCopied ? 'Copied' : 'Copy log entry'}
-                    aria-label={isCopied ? 'Copied log entry' : `Copy log entry from ${entry.source}`}
-                    onClick={() => { void handleCopyRow(entry, rowKey) }}
-                  >
-                    <Icon name={isCopied ? 'check' : 'copy'} />
-                  </button>
-                </div>
-              })}
+                      <span className="ssis-exec-log-ts">{formatLogTime(entry.timestamp)}</span>
+                      <span className="ssis-exec-log-lvl">{entry.level.toUpperCase()}</span>
+                      <span className="ssis-exec-log-msg">
+                        {entry.hostOrigin && isRemoteHostOrigin(entry.hostOrigin) && <span
+                          className="ssis-exec-log-origin is-remote"
+                          data-testid="ssis-exec-entry-host-origin"
+                        >
+                          {formatHostOriginBadge(entry.hostOrigin)}
+                        </span>}
+                        {entry.message}
+                        {entry.rows !== undefined && <span className="ssis-exec-log-rows">{entry.rows.toLocaleString()} rows</span>}
+                      </span>
+                      <button
+                        type="button"
+                        className={`ui-button icon-button ssis-exec-row-copy${isCopied ? ' is-copied' : ''}`}
+                        title={isCopied ? 'Copied' : 'Copy log entry'}
+                        aria-label={isCopied ? 'Copied log entry' : `Copy log entry from ${entry.source}`}
+                        onClick={() => { void handleCopyRow(entry, rowKey) }}
+                      >
+                        <Icon name={isCopied ? 'check' : 'copy'} />
+                      </button>
+                    </div>
+                  })}
+                  {bottomPad > 0 && <div className="ssis-exec-virtual-spacer" style={{ height: `${bottomPad}px` }} aria-hidden="true" />}
+                </>
+              })()}
             </div>}
           </div>
         })}
       </div> : <div className="ssis-exec-flat-list" data-testid="ssis-exec-flat-list">
-        {visibleEntries.map(entry => {
-          const rowKey = `${entry.seq}:${entry.timestamp}`
-          const jumpTarget = jumpTargetBySeq.get(rowKey) ?? null
-          const isCopied = copiedRowKey === rowKey
-          return <div
-            key={rowKey}
-            className={`ssis-exec-log-row is-flat-entry is-${entry.level}`}
-          >
-            <span className="ssis-exec-log-ts">{formatLogTime(entry.timestamp)}</span>
-            <span className="ssis-exec-log-lvl">{entry.level.toUpperCase()}</span>
-            {onJumpToNode && jumpTarget ? <button
-              type="button"
-              className="ssis-exec-log-src is-jumpable"
-              title={`Jump to ${entry.source} on ${jumpTarget.surface === 'dataFlow' ? 'Data Flow' : 'Control Flow'} canvas`}
-              onClick={() => onJumpToNode(jumpTarget.nodeId, jumpTarget.surface, jumpTarget.dataFlowTaskId)}
-            >
-              {entry.source}
-            </button> : <span className="ssis-exec-log-src" title={entry.source}>{entry.source}</span>}
-            <span className="ssis-exec-log-msg">
-              {entry.hostOrigin && (hasHybridOrigins || isRemoteHostOrigin(entry.hostOrigin)) && <span
-                className={`ssis-exec-log-origin ${isRemoteHostOrigin(entry.hostOrigin) ? 'is-remote' : 'is-local'}`}
-                data-testid="ssis-exec-entry-host-origin"
+        {(() => {
+          const useVirtual = scrollState.height > 0 && visibleEntries.length > VIRTUALIZE_THRESHOLD_ROWS
+          const startIdx = useVirtual
+            ? Math.max(0, Math.floor(scrollState.top / VIRTUAL_ROW_HEIGHT_PX) - VIRTUAL_OVERSCAN_ROWS)
+            : 0
+          const visibleSpan = useVirtual
+            ? Math.ceil(scrollState.height / VIRTUAL_ROW_HEIGHT_PX) + VIRTUAL_OVERSCAN_ROWS * 2
+            : visibleEntries.length
+          const endIdx = useVirtual
+            ? Math.min(visibleEntries.length, startIdx + visibleSpan)
+            : visibleEntries.length
+          const slice = useVirtual ? visibleEntries.slice(startIdx, endIdx) : visibleEntries
+          const topPad = useVirtual ? startIdx * VIRTUAL_ROW_HEIGHT_PX : 0
+          const bottomPad = useVirtual ? Math.max(0, (visibleEntries.length - endIdx) * VIRTUAL_ROW_HEIGHT_PX) : 0
+          return <>
+            {topPad > 0 && <div className="ssis-exec-virtual-spacer" style={{ height: `${topPad}px` }} aria-hidden="true" />}
+            {slice.map((entry, offset) => {
+              const rowKey = baseGrouped.rowKeyByEntry.get(entry) ?? `${entry.hostOrigin ?? ''}:${entry.seq}:${entry.timestamp}:${startIdx + offset}`
+              const bucketKey = baseGrouped.bucketKeyByEntryKey.get(rowKey)
+              const jumpTarget = bucketKey ? (jumpTargetByBucketKey.get(bucketKey) ?? null) : null
+              const isCopied = copiedRowKey === rowKey
+              return <div
+                key={rowKey}
+                className={`ssis-exec-log-row is-flat-entry is-${entry.level}`}
               >
-                {formatHostOriginBadge(entry.hostOrigin)}
-              </span>}
-              {entry.message}
-              {entry.rows !== undefined && <span className="ssis-exec-log-rows">{entry.rows.toLocaleString()} rows</span>}
-            </span>
-            <button
-              type="button"
-              className={`ui-button icon-button ssis-exec-row-copy${isCopied ? ' is-copied' : ''}`}
-              title={isCopied ? 'Copied' : 'Copy log entry'}
-              aria-label={isCopied ? 'Copied log entry' : `Copy log entry from ${entry.source}`}
-              onClick={() => { void handleCopyRow(entry, rowKey) }}
-            >
-              <Icon name={isCopied ? 'check' : 'copy'} />
-            </button>
-          </div>
-        })}
+                <span className="ssis-exec-log-ts">{formatLogTime(entry.timestamp)}</span>
+                <span className="ssis-exec-log-lvl">{entry.level.toUpperCase()}</span>
+                {onJumpToNode && jumpTarget ? <button
+                  type="button"
+                  className="ssis-exec-log-src is-jumpable"
+                  title={`Jump to ${entry.source} on ${jumpTarget.surface === 'dataFlow' ? 'Data Flow' : 'Control Flow'} canvas`}
+                  onClick={() => onJumpToNode(jumpTarget.nodeId, jumpTarget.surface, jumpTarget.dataFlowTaskId)}
+                >
+                  {entry.source}
+                </button> : <span className="ssis-exec-log-src" title={entry.source}>{entry.source}</span>}
+                <span className="ssis-exec-log-msg">
+                  {entry.hostOrigin && (hasHybridOrigins || isRemoteHostOrigin(entry.hostOrigin)) && <span
+                    className={`ssis-exec-log-origin ${isRemoteHostOrigin(entry.hostOrigin) ? 'is-remote' : 'is-local'}`}
+                    data-testid="ssis-exec-entry-host-origin"
+                  >
+                    {formatHostOriginBadge(entry.hostOrigin)}
+                  </span>}
+                  {entry.message}
+                  {entry.rows !== undefined && <span className="ssis-exec-log-rows">{entry.rows.toLocaleString()} rows</span>}
+                </span>
+                <button
+                  type="button"
+                  className={`ui-button icon-button ssis-exec-row-copy${isCopied ? ' is-copied' : ''}`}
+                  title={isCopied ? 'Copied' : 'Copy log entry'}
+                  aria-label={isCopied ? 'Copied log entry' : `Copy log entry from ${entry.source}`}
+                  onClick={() => { void handleCopyRow(entry, rowKey) }}
+                >
+                  <Icon name={isCopied ? 'check' : 'copy'} />
+                </button>
+              </div>
+            })}
+            {bottomPad > 0 && <div className="ssis-exec-virtual-spacer" style={{ height: `${bottomPad}px` }} aria-hidden="true" />}
+          </>
+        })()}
       </div>}
     </div>
   </div>

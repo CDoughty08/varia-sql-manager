@@ -127,7 +127,7 @@ export function RunHistoryChart({ history, height, label, selected, onOpen }: {
     const element = plot.current, last = element?.querySelector<HTMLElement>('.ssis-history-bar:last-of-type')
     setCrowded(!!element && !!last && last.offsetLeft + last.offsetWidth > element.clientWidth - crowdedEnd)
   }, [])
-  useLayoutEffect(measure, [bars, measure])
+  useLayoutEffect(measure, [barIds, measure])
   useEffect(() => {
     const element = plot.current
     if (!element) return
