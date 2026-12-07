@@ -37,7 +37,8 @@ import { registerSsisStudioGraphIpc } from './graph'
 import { registerSsisStudioWinFormsIpc, type SsisWinFormsService } from './winforms'
 import { registerSsisStudioDataFlowIpc } from './dataflow'
 import { registerSsisStudioExecutionIpc, type SsisExecutionService } from './execution'
-import { registerSsisStudioDeployIpc } from './deploy-handlers'
+import { registerSsisStudioDeployIpc, type SsisDeployCoordinator } from './deploy-handlers'
+import type { SsisScriptEditorHost } from './script-lang-ipc'
 import { registerSsisStudioExtensionsIpc, type SsisExtensionsService } from './extensions'
 import { registerSsisStudioDiagnosticsIpc, type SsisDiagnosticsService } from './diagnostics'
 import { registerSsisStudioSearchIpc } from './search'
@@ -63,10 +64,11 @@ export interface SsisStudioIpcDeps {
   readonly portability?: SsisPortabilityService
   readonly plugins?: SsisPluginsService
   readonly remoteHosts?: Omit<SsisStudioRemoteHostsIpcDeps, 'ipcMain' | 'trusted'>
+  readonly scriptEditor?: Pick<SsisScriptEditorHost, 'reset'>
   readonly trust?: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
-  readonly buildRunner?: Pick<ScriptBuildRunner, 'runTierABuild'> & Partial<Pick<ScriptBuildRunner, 'runTierBBuild'>>
+  readonly buildRunner?: Pick<ScriptBuildRunner, 'runTierABuild'> & Partial<Pick<ScriptBuildRunner, 'runTierBBuild' | 'cancel'>>
   readonly bundledSdkDir?: string
-  readonly hostMetadata?: Pick<SsisHostMetadataClient, 'supported' | 'refreshMetadata'>
+  readonly hostMetadata?: Pick<SsisHostMetadataClient, 'supported' | 'refreshMetadata'> & Partial<Pick<SsisHostMetadataClient, 'supportsMetadataRefresh'>>
   readonly providerOfConnection?: (connectionId: string) => ProviderId | undefined
   readonly onWorkspaceChanged?: (snapshot: SsisWorkspaceSnapshot) => void
   readonly onRecentChanged?: (items: readonly SsisRecentView[]) => void
@@ -106,8 +108,9 @@ export async function promptExternalProjectAuthorization(
  * Modular registration seam for all `varia:ssis-studio-*` IPC channels.
  * Every channel verifies `trusted(event)` and validates inputs with strict zod schemas accepting opaque IDs only.
  */
-export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
+export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): { readonly deployCoordinator: SsisDeployCoordinator } {
   const { ipcMain, trusted, getWindow, session } = deps
+  const deployCoordinator = registerSsisStudioDeployIpc(deps)
 
   const register = <T>(channel: string, action: (arg: unknown) => Promise<T> | T, fallback: string): void => {
     ipcMain.handle(channel, async (event, arg): Promise<ApiResult<T>> => {
@@ -175,6 +178,8 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
   register('varia:ssis-studio-close-solution', () => {
     deps.execution?.scrubDataViewers()
     deps.diff?.reset()
+    deployCoordinator.clear()
+    deps.scriptEditor?.reset()
     return session.closeSolution()
   }, 'Could not close SSIS solution.')
 
@@ -185,6 +190,16 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
 
   register('varia:ssis-studio-unload-project', async arg => {
     const { projectId } = ssisProjectIdSchema.parse(arg)
+    if (deps.execution) {
+      try {
+        const ctx = session.resolveConnectionProject(projectId)
+        for (const pkg of ctx.packages) {
+          deps.execution.scrubDataViewers({ packageId: pkg.id })
+        }
+      } catch {
+        // Project may already be locked or unloaded; proceed with unload.
+      }
+    }
     return session.unloadProject(projectId)
   }, 'Could not unload SSIS project.')
 
@@ -381,7 +396,6 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
   if (deps.execution) {
     registerSsisStudioExecutionIpc({ ipcMain, trusted, execution: deps.execution })
   }
-  registerSsisStudioDeployIpc(deps)
   registerSsisStudioSearchIpc(deps)
   registerSsisStudioEnvMatrixIpc(deps)
   registerSsisStudioBlueprintsIpc(deps)
@@ -404,4 +418,6 @@ export function registerSsisStudioIpc(deps: SsisStudioIpcDeps): void {
   if (deps.remoteHosts) {
     registerSsisStudioRemoteHostsIpc({ ipcMain, trusted, ...deps.remoteHosts })
   }
+
+  return { deployCoordinator }
 }

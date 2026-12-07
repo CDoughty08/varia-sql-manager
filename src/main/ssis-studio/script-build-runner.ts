@@ -1,8 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { open as fsOpen, readdir as fsReaddir, stat as fsStat } from 'node:fs/promises'
-import { dirname, extname, join, relative, sep } from 'node:path'
-import { canonicalizeWorkspaceRoot, nativeRealpath, resolveContainedPath } from '../ssis-workspace-registry'
+import { dirname, extname, relative, sep } from 'node:path'
+import { canonicalizeWorkspaceRoot, nativeRealpath, resolveContainedChild, resolveContainedPath } from '../ssis-workspace-registry'
 import {
   ssisScriptBuildLimits,
   ssisScriptBuildRequestSchema,
@@ -118,15 +118,13 @@ async function collectSortedFilesForHash(
   for (const entry of entries) {
     if (out.length >= 512 || visitedDirs.size >= MAX_HASH_VISITED_DIRS) break
     if (hashSkippedDirs.has(entry.name.toLowerCase())) continue
-    const relFromRoot = relative(canonicalRoot, join(currentDir, entry.name))
-    const resolved = await resolveContainedPath(canonicalRoot, relFromRoot)
-    const info = await fsStat(resolved)
-    if (info.isDirectory()) {
-      await collectSortedFilesForHash(canonicalRoot, baseDir, resolved, depth + 1, predicate, out, visitedDirs)
-    } else if (info.isFile()) {
-      const relFromBase = relative(baseDir, resolved).replace(/\\/g, '/')
+    const child = await resolveContainedChild(canonicalRoot, currentDir, entry.name)
+    if (child.isDirectory) {
+      await collectSortedFilesForHash(canonicalRoot, baseDir, child.canonicalPath, depth + 1, predicate, out, visitedDirs)
+    } else if (child.isFile) {
+      const relFromBase = relative(baseDir, child.canonicalPath).replace(/\\/g, '/')
       if (predicate(relFromBase, entry.name)) {
-        out.push({ rel: relFromBase, abs: resolved })
+        out.push({ rel: relFromBase, abs: child.canonicalPath })
       }
     }
   }

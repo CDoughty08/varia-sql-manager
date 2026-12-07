@@ -85,12 +85,14 @@ export interface HybridExecutionCoordinatorOptions {
   readonly maxStagedPayloads?: number
   readonly stagedPayloadTtlMs?: number
   readonly leafShutdownGraceMs?: number
+  readonly remoteStopTimeoutMs?: number
 }
 
 const DEFAULT_REMOTE_INLINE_THRESHOLD_BYTES = 1_500_000
 const DEFAULT_MAX_STAGED_PAYLOADS = 4
 const DEFAULT_STAGED_PAYLOAD_TTL_MS = 5 * 60_000
 const DEFAULT_LEAF_SHUTDOWN_GRACE_MS = 5_000
+const DEFAULT_REMOTE_STOP_TIMEOUT_MS = 2_000
 
 const hybridOverrideEntrySchema = z.object({
   dataType: z.string().min(1).max(ssisHostHybridLimits.maxOverrideDataTypeChars),
@@ -219,8 +221,10 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
   private readonly maxStagedPayloads: number
   private readonly stagedPayloadTtlMs: number
   private readonly leafShutdownGraceMs: number
+  private readonly remoteStopTimeoutMs: number
   private readonly stagedPayloads = new Map<string, StagedHybridPayload>()
   private readonly activeRuns = new Map<string, ActiveHybridRun>()
+  private stagingEpoch = 0
 
   constructor(
     private readonly localProvider: HybridLocalProviderLike,
@@ -232,6 +236,7 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
     this.maxStagedPayloads = Math.max(1, options.maxStagedPayloads ?? DEFAULT_MAX_STAGED_PAYLOADS)
     this.stagedPayloadTtlMs = Math.max(50, options.stagedPayloadTtlMs ?? DEFAULT_STAGED_PAYLOAD_TTL_MS)
     this.leafShutdownGraceMs = Math.max(50, options.leafShutdownGraceMs ?? DEFAULT_LEAF_SHUTDOWN_GRACE_MS)
+    this.remoteStopTimeoutMs = Math.max(50, options.remoteStopTimeoutMs ?? Math.min(this.leafShutdownGraceMs, DEFAULT_REMOTE_STOP_TIMEOUT_MS))
   }
 
   get sharedFileRoots(): readonly string[] {
@@ -318,7 +323,12 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
     if (this.stagedPayloads.size >= this.maxStagedPayloads) {
       throw new Error(`Hybrid Split staging cache exceeded limit of ${this.maxStagedPayloads} pending snapshots.`)
     }
+    const epoch = this.stagingEpoch
     const staged = await this.localProvider.stageSnapshot(bytes, options)
+    if (epoch !== this.stagingEpoch) {
+      await this.localProvider.abortStage?.(staged.stageId, { generation: staged.generation }).catch(() => {})
+      throw new Error('Hybrid Split snapshot staging was cancelled during shutdown.')
+    }
     // M6: Retain a bounded in-memory copy with an .unref()'d TTL timer that zeroes abandoned buffers automatically.
     const copy = Buffer.from(bytes)
     const timer = setTimeout(() => {
@@ -471,11 +481,36 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
             }
           },
           onEvent: (raw, bytes) => {
-            const parsedLeaf = hybridLeafRequestEventSchema.safeParse(raw)
-            if (parsedLeaf.success && parsedLeaf.data.runId === activeRun.runId) {
-              const leafTask = this.dispatchRemoteLeaf(activeRun, parsedLeaf.data, options.onEvent)
-              activeRun.remoteLeafPromises.add(leafTask)
-              void leafTask.finally(() => activeRun.remoteLeafPromises.delete(leafTask))
+            if (raw && typeof raw === 'object' && (raw as { type?: unknown }).type === 'execution.hybridLeafRequest') {
+              const parsedLeaf = hybridLeafRequestEventSchema.safeParse(raw)
+              if (parsedLeaf.success && parsedLeaf.data.runId === activeRun.runId) {
+                const leafTask = this.dispatchRemoteLeaf(activeRun, parsedLeaf.data, options.onEvent)
+                activeRun.remoteLeafPromises.add(leafTask)
+                void leafTask.finally(() => activeRun.remoteLeafPromises.delete(leafTask))
+                return true
+              }
+              // Fail closed: immediately complete the rejected hybrid leaf request with ok: false
+              // so Varia.Ssis.Runner never deadlocks waiting on a callback that will never arrive.
+              const rec = raw as Record<string, unknown>
+              const rawRunId = typeof rec.runId === 'string' ? rec.runId : activeRun.runId
+              const rawProxyCallId = typeof rec.proxyCallId === 'string' && rec.proxyCallId.length > 0 && rec.proxyCallId.length <= 64
+                ? rec.proxyCallId
+                : undefined
+              if (rawProxyCallId && rawRunId === activeRun.runId) {
+                const detail = parsedLeaf.success
+                  ? 'Hybrid leaf request runId mismatch.'
+                  : `Rejected invalid hybridLeafRequest payload: ${parsedLeaf.error.issues[0]?.message ?? 'schema validation failed'}.`
+                const failTask = this.localProvider.completeHybridLeaf({
+                  runId: activeRun.runId,
+                  proxyCallId: rawProxyCallId,
+                  ok: false,
+                  hostOrigin: activeRun.remoteHostOrigin,
+                  durationMs: 0,
+                  errorMessage: detail
+                }, { generation: activeRun.localGeneration }).then(() => {}, () => {})
+                activeRun.remoteLeafPromises.add(failTask)
+                void failTask.finally(() => activeRun.remoteLeafPromises.delete(failTask))
+              }
               return true
             }
             return options.onEvent?.(tagEventWithOrigin(raw, HYBRID_LOCAL_ORIGIN), bytes)
@@ -514,9 +549,12 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
     options?: SsisHostRequestOptions
   ): Promise<SsisHostMethods['ssisHost.exec.stop']['result']> {
     const activeRun = this.activeRuns.get(params.runId)
+    const remoteStops: Promise<unknown>[] = []
     if (activeRun) {
       activeRun.stopping = true
-      const remoteStops: Promise<unknown>[] = []
+      if (activeRun.localGeneration !== undefined && activeRun.localRequestId !== undefined) {
+        this.localProvider.cancel?.(activeRun.localGeneration, activeRun.localRequestId, cancelReasons.user)
+      }
       for (const leaf of activeRun.activeRemoteLeaves.values()) {
         leaf.cancelled = true
         if (leaf.generation !== undefined && leaf.requestId !== undefined) {
@@ -529,9 +567,27 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
           ).catch(() => {})
         )
       }
-      await Promise.allSettled(remoteStops)
     }
-    return this.localProvider.stopExecution(params, options)
+
+    // Dispatch local stop immediately in parallel with bounded-timeout remote stops so hung remote RPCs never block local cancellation.
+    const localStopPromise = this.localProvider.stopExecution(params, options)
+    if (remoteStops.length === 0) {
+      return localStopPromise
+    }
+
+    let remoteTimer: ReturnType<typeof setTimeout> | undefined
+    const boundedRemoteStops = Promise.race([
+      Promise.allSettled(remoteStops).then(() => {}),
+      new Promise<void>(resolve => {
+        remoteTimer = setTimeout(resolve, this.remoteStopTimeoutMs)
+        remoteTimer.unref?.()
+      })
+    ]).finally(() => {
+      if (remoteTimer !== undefined) clearTimeout(remoteTimer)
+    })
+
+    const [localResult] = await Promise.all([localStopPromise, boundedRemoteStops])
+    return localResult
   }
 
   async controlDataViewer(
@@ -630,6 +686,7 @@ export class HybridExecutionCoordinator implements ISsisExecutionProvider {
    * is removed or reconfigured — NEVER stopping the shared `localProvider` used by other targets.
    */
   async disposeRemote(): Promise<void> {
+    this.stagingEpoch++
     for (const cached of this.stagedPayloads.values()) {
       clearTimeout(cached.timer)
       cached.bytes.fill(0)

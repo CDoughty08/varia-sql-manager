@@ -55,6 +55,11 @@ export interface SsisHostExecutionTransport {
     params: SsisHostMethods['ssisHost.exec.viewerControl']['params'],
     options?: SsisHostRequestOptions
   ): Promise<SsisHostMethods['ssisHost.exec.viewerControl']['result']>
+  /**
+   * Optional router hook returning a run-pinned transport bound strictly to the provider resolved at `start()` time
+   * so mid-run target switches never reroute control, cancel, abortStage, or fallback restart to another provider.
+   */
+  resolveExecutionTransport?(): SsisHostExecutionTransport | undefined
   cancel(generation: number, id: number, reason: CancelReason): void
   restart?(): Promise<void>
   stop(): Promise<void>
@@ -100,6 +105,7 @@ interface PendingWideRow {
 }
 
 interface ActiveRunEntry {
+  readonly host: SsisHostExecutionTransport
   snapshot: SsisActiveExecutionSnapshot
   generation?: number
   requestId?: number
@@ -305,7 +311,8 @@ export class SsisHostExecutionClient {
       )
     }
 
-    const host = this.deps.host
+    const rawHost = this.deps.host
+    const host = rawHost?.resolveExecutionTransport ? rawHost.resolveExecutionTransport() : rawHost
     if (!host || !host.supported) {
       return {
         supported: false,
@@ -361,6 +368,7 @@ export class SsisHostExecutionClient {
       const done = new Promise<void>(resolve => { resolveDone = resolve })
 
       const entry: ActiveRunEntry = {
+        host,
         snapshot: {
           runId,
           packageId: params.packageId,
@@ -398,10 +406,10 @@ export class SsisHostExecutionClient {
 
   async resume(runId: string): Promise<SsisResumeExecutionResult> {
     const entry = this.activeByRunId.get(runId)
-    const host = this.deps.host
-    if (!entry || !host || !host.supported) {
+    if (!entry) {
       return { runId, resumed: false, found: false }
     }
+    const host = entry.host
     return host.resumeExecution(
       { runId },
       entry.generation !== undefined ? { generation: entry.generation } : {}
@@ -410,40 +418,38 @@ export class SsisHostExecutionClient {
 
   async stop(runId: string): Promise<SsisStopExecutionResult> {
     const entry = this.activeByRunId.get(runId)
-    const host = this.deps.host
     if (!entry) {
       return { runId, stopped: false, found: false }
     }
     entry.stopping = true
+    const host = entry.host
 
-    if (host && host.supported) {
-      // 1. Send Protocol v2 CANCEL frame on the active request ID immediately.
-      if (entry.generation !== undefined && entry.requestId !== undefined) {
-        host.cancel(entry.generation, entry.requestId, cancelReasons.user)
-      }
-      // 2. Also send ssisHost.exec.stop so the Pause-at-Start gate & OnQueryCancel flag trip synchronously.
-      await host.stopExecution(
-        { runId },
-        entry.generation !== undefined ? { generation: entry.generation } : {}
-      ).catch(() => {})
+    // Always dispatch stop/cancel/restart strictly to the provider pinned when this run started,
+    // even if the user switched execution targets or disconnected another target mid-run.
+    if (entry.generation !== undefined && entry.requestId !== undefined) {
+      host.cancel(entry.generation, entry.requestId, cancelReasons.user)
+    }
+    await host.stopExecution(
+      { runId },
+      entry.generation !== undefined ? { generation: entry.generation } : {}
+    ).catch(() => {})
 
-      // 3. Wait up to stopGraceMs for graceful settlement; if still stuck in a COM call, fall back to restart/kill.
-      if (!entry.settled) {
-        let timer: ReturnType<typeof setTimeout> | undefined
-        const timedOut = await Promise.race([
-          entry.done.then(() => false),
-          new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(true), this.stopGraceMs) })
-        ])
-        if (timer) clearTimeout(timer)
-        if (timedOut && !entry.settled) {
-          try {
-            if (typeof host.restart === 'function') await host.restart()
-            else await host.stop()
-          } catch {
-            // Host already closed.
-          }
-          return { runId, stopped: true, found: true, forced: true }
+    // Wait up to stopGraceMs for graceful settlement; if still stuck in a COM call, fall back to restart/kill on the pinned host.
+    if (!entry.settled) {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const timedOut = await Promise.race([
+        entry.done.then(() => false),
+        new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(true), this.stopGraceMs) })
+      ])
+      if (timer) clearTimeout(timer)
+      if (timedOut && !entry.settled) {
+        try {
+          if (typeof host.restart === 'function') await host.restart()
+          else await host.stop()
+        } catch {
+          // Host already closed.
         }
+        return { runId, stopped: true, found: true, forced: true }
       }
     }
 
@@ -452,11 +458,10 @@ export class SsisHostExecutionClient {
 
   async controlDataViewer(input: SsisDataViewerControlInput): Promise<SsisDataViewerControlResult> {
     const entry = this.activeByRunId.get(input.runId)
-    const host = this.deps.host
-    if (!entry || !host || !host.supported || !host.controlDataViewer) {
+    if (!entry || !entry.host.controlDataViewer) {
       return { runId: input.runId, viewerId: input.viewerId, action: input.action, applied: false, found: false, state: 'not_found' }
     }
-    return host.controlDataViewer(
+    return entry.host.controlDataViewer(
       { runId: input.runId, viewerId: input.viewerId, action: input.action },
       entry.generation !== undefined ? { generation: entry.generation } : {}
     )

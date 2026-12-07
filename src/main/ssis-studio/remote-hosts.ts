@@ -1,7 +1,6 @@
 import { execFile as execFileCb } from 'node:child_process'
 import { createHash, generateKeyPairSync, randomUUID, sign as cryptoSign, timingSafeEqual } from 'node:crypto'
-import { existsSync, statSync } from 'node:fs'
-import { mkdir, readFile } from 'node:fs/promises'
+import { access, mkdir, readFile, stat } from 'node:fs/promises'
 import { connect as http2Connect, type ClientHttp2Session, type ClientHttp2Stream, type SecureClientSessionOptions } from 'node:http2'
 import { connect as netConnect, isIP } from 'node:net'
 import { hostname as osHostname } from 'node:os'
@@ -33,6 +32,7 @@ import {
   type SsisRemoteHostTransport
 } from '../../shared/ssis-studio/remote-hosts.ts'
 import { quarantine, readJsonFile, writeJsonAtomic } from '../json-file'
+import { profilePathsRefused } from '../sandbox-guard'
 import type { SecretCipher } from '../secret-cipher'
 import { SshTunnelRunner, type ActiveSshTunnel } from './ssh-tunnel'
 
@@ -356,6 +356,8 @@ export interface RemoteHostRegistryDeps {
   readonly sshRunner?: SshTunnelRunner
   readonly onHostsChanged?: (snapshot: SsisRemoteHostsSnapshot) => void
   readonly now?: () => number
+  readonly smokeProfile?: string | null
+  readonly pathsRefused?: boolean
 }
 
 function computeStatusFromExpiry(baseStatus: SsisRemoteHostStatus, certExpiresAtUtc: string, nowMs: number): SsisRemoteHostStatus {
@@ -483,8 +485,11 @@ export class RemoteHostRegistry {
   private readonly sshRunner: SshTunnelRunner
   private readonly onHostsChanged?: (snapshot: SsisRemoteHostsSnapshot) => void
   private readonly now: () => number
+  private readonly pathsRefused: boolean
   private records = new Map<string, StoredRemoteHostRecord>()
   private loaded = false
+  private loading: Promise<void> | undefined
+  private persistQueue: Promise<void> = Promise.resolve()
 
   constructor(deps: RemoteHostRegistryDeps) {
     this.filePath = deps.filePath
@@ -492,6 +497,7 @@ export class RemoteHostRegistry {
     this.sshRunner = deps.sshRunner ?? new SshTunnelRunner()
     this.onHostsChanged = deps.onHostsChanged
     this.now = deps.now ?? (() => Date.now())
+    this.pathsRefused = deps.pathsRefused ?? profilePathsRefused(deps.smokeProfile ?? null)
   }
 
   get tunnels(): SshTunnelRunner {
@@ -500,29 +506,38 @@ export class RemoteHostRegistry {
 
   async load(): Promise<SsisRemoteHostsSnapshot> {
     if (!this.loaded) {
-      this.loaded = true
-      const read = await readJsonFile(this.filePath, MAX_STORE_BYTES)
-      if (read.kind === 'invalid') {
-        await quarantine(this.filePath).catch(() => {})
-      } else if (read.kind === 'ok' && read.value && typeof read.value === 'object') {
-        const parsed = read.value as Partial<StoredRemoteHostsFile>
-        if (parsed.version === 1 && Array.isArray(parsed.hosts) && parsed.hosts.length <= ssisRemoteHostLimits.maxHosts) {
-          let sawCorrupt = false
-          for (const rawRec of parsed.hosts) {
-            const valid = validateStoredHostRecord(rawRec)
-            if (valid) this.records.set(valid.id, valid)
-            else sawCorrupt = true
-          }
-          if (sawCorrupt) {
-            await quarantine(this.filePath).catch(() => {})
-            await this.persist().catch(() => {})
-          }
-        } else {
-          await quarantine(this.filePath).catch(() => {})
-        }
+      if (!this.loading) {
+        this.loading = this.loadFromDisk()
+          .then(() => { this.loaded = true })
+          .finally(() => { this.loading = undefined })
       }
+      await this.loading
     }
     return this.getSnapshot()
+  }
+
+  private async loadFromDisk(): Promise<void> {
+    if (this.pathsRefused) return
+    const read = await readJsonFile(this.filePath, MAX_STORE_BYTES)
+    if (read.kind === 'invalid') {
+      await quarantine(this.filePath).catch(() => {})
+    } else if (read.kind === 'ok' && read.value && typeof read.value === 'object') {
+      const parsed = read.value as Partial<StoredRemoteHostsFile>
+      if (parsed.version === 1 && Array.isArray(parsed.hosts) && parsed.hosts.length <= ssisRemoteHostLimits.maxHosts) {
+        let sawCorrupt = false
+        for (const rawRec of parsed.hosts) {
+          const valid = validateStoredHostRecord(rawRec)
+          if (valid) this.records.set(valid.id, valid)
+          else sawCorrupt = true
+        }
+        if (sawCorrupt) {
+          await quarantine(this.filePath).catch(() => {})
+          await this.persist().catch(() => {})
+        }
+      } else {
+        await quarantine(this.filePath).catch(() => {})
+      }
+    }
   }
 
   async getSnapshot(): Promise<SsisRemoteHostsSnapshot> {
@@ -1186,12 +1201,17 @@ export class RemoteHostRegistry {
     await this.notifyChanged()
   }
 
-  private async persist(): Promise<void> {
-    const payload: StoredRemoteHostsFile = {
-      version: 1,
-      hosts: [...this.records.values()]
-    }
-    await writeJsonAtomic(this.filePath, payload, MAX_STORE_BYTES, 'Remote SSIS hosts registry exceeds maximum size.', { mode: 0o600 })
+  private persist(): Promise<void> {
+    if (this.pathsRefused) return Promise.resolve()
+    const next = this.persistQueue.then(async () => {
+      const payload: StoredRemoteHostsFile = {
+        version: 1,
+        hosts: [...this.records.values()]
+      }
+      await writeJsonAtomic(this.filePath, payload, MAX_STORE_BYTES, 'Remote SSIS hosts registry exceeds maximum size.', { mode: 0o600 })
+    })
+    this.persistQueue = next.catch(() => {})
+    return next
   }
 
   private async notifyChanged(): Promise<void> {
@@ -1208,6 +1228,7 @@ export interface LocalWindowsRemoteHostManagerDeps {
   readonly platform?: NodeJS.Platform
   readonly dataDir?: string
   readonly stateFilePath?: string
+  readonly smokeProfile?: string | null
   readonly defaultExecutablePaths?: readonly string[]
   readonly execFile?: (file: string, args: readonly string[]) => Promise<{ stdout: string; stderr: string }>
   readonly probeRunning?: (host: string, port: number) => Promise<boolean>
@@ -1269,11 +1290,14 @@ export class LocalWindowsRemoteHostManager {
   private readonly policyPath: string
   private readonly stateFilePath: string
   private readonly defaultExePaths: readonly string[]
+  private readonly pathsRefused: boolean
   private readonly runCli: (file: string, args: readonly string[]) => Promise<{ stdout: string; stderr: string }>
   private readonly probeRunning: (host: string, port: number) => Promise<boolean>
   private customExePath?: string
   private enabledState = false
   private stateLoaded = false
+  private stateLoading: Promise<void> | undefined
+  private stateWriteQueue: Promise<void> = Promise.resolve()
 
   constructor(deps: LocalWindowsRemoteHostManagerDeps = {}) {
     this.platform = deps.platform ?? process.platform
@@ -1284,6 +1308,7 @@ export class LocalWindowsRemoteHostManager {
       join(this.dataDir, 'Varia.SsisRemoteHost.exe'),
       join(process.cwd(), 'artifacts', 'remote-host', 'Varia.SsisRemoteHost.exe')
     ]
+    this.pathsRefused = profilePathsRefused(deps.smokeProfile ?? null)
     this.runCli = deps.execFile ?? (async (file, args) => {
       const res = await execFileAsync(file, [...args], { windowsHide: true, timeout: 15_000, maxBuffer: 2 * 1024 * 1024 })
       return { stdout: String(res.stdout ?? ''), stderr: String(res.stderr ?? '') }
@@ -1293,12 +1318,20 @@ export class LocalWindowsRemoteHostManager {
 
   private async ensureStateLoaded(): Promise<void> {
     if (this.stateLoaded) return
-    this.stateLoaded = true
+    if (!this.stateLoading) {
+      this.stateLoading = this.loadStateFromDisk()
+        .then(() => { this.stateLoaded = true })
+        .finally(() => { this.stateLoading = undefined })
+    }
+    await this.stateLoading
+  }
+
+  private async loadStateFromDisk(): Promise<void> {
     const read = await readJsonFile(this.stateFilePath, 64 * 1024)
     if (read.kind !== 'ok' || !read.value || typeof read.value !== 'object') return
     const raw = read.value as Partial<PersistedLocalRemoteHostState>
     if (raw.version !== 1) return
-    if (typeof raw.executablePath === 'string' && isValidRemoteHostExecutablePath(raw.executablePath)) {
+    if (!this.pathsRefused && typeof raw.executablePath === 'string' && isValidRemoteHostExecutablePath(raw.executablePath)) {
       this.customExePath = raw.executablePath.trim()
     }
     if (typeof raw.enabled === 'boolean') {
@@ -1306,29 +1339,42 @@ export class LocalWindowsRemoteHostManager {
     }
   }
 
-  private async saveState(): Promise<void> {
-    const payload: PersistedLocalRemoteHostState = {
-      version: 1,
-      ...(this.customExePath ? { executablePath: this.customExePath } : {}),
-      enabled: this.enabledState
-    }
-    await writeJsonAtomic(this.stateFilePath, payload, 64 * 1024, 'Local remote host state exceeds size limit.', { mode: 0o600 })
+  private saveState(): Promise<void> {
+    const next = this.stateWriteQueue.then(async () => {
+      const payload: PersistedLocalRemoteHostState = {
+        version: 1,
+        ...(this.customExePath ? { executablePath: this.customExePath } : {}),
+        enabled: this.enabledState
+      }
+      await writeJsonAtomic(this.stateFilePath, payload, 64 * 1024, 'Local remote host state exceeds size limit.', { mode: 0o600 })
+    })
+    this.stateWriteQueue = next.catch(() => {})
+    return next
   }
 
-  private isRegularExeFile(candidate: string): boolean {
+  private async isRegularExeFile(candidate: string): Promise<boolean> {
     try {
-      return existsSync(candidate) && statSync(candidate).isFile()
+      return (await stat(candidate)).isFile()
     } catch {
       return false
     }
   }
 
-  private resolveExecutablePath(): string | undefined {
-    if (this.customExePath && isValidRemoteHostExecutablePath(this.customExePath) && this.isRegularExeFile(this.customExePath)) {
+  private async policyFileExists(): Promise<boolean> {
+    try {
+      await access(this.policyPath)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private async resolveExecutablePath(): Promise<string | undefined> {
+    if (this.customExePath && isValidRemoteHostExecutablePath(this.customExePath) && await this.isRegularExeFile(this.customExePath)) {
       return this.customExePath
     }
     for (const candidate of this.defaultExePaths) {
-      if (this.isRegularExeFile(candidate)) return candidate
+      if (await this.isRegularExeFile(candidate)) return candidate
     }
     return undefined
   }
@@ -1412,7 +1458,7 @@ export class LocalWindowsRemoteHostManager {
     await this.ensureStateLoaded()
     const policy = await this.readPolicy()
     const { clients, revokedCount } = await this.readPairedClients()
-    const exePath = this.resolveExecutablePath()
+    const exePath = await this.resolveExecutablePath()
     if (!exePath) {
       return {
         supported: true,
@@ -1433,7 +1479,7 @@ export class LocalWindowsRemoteHostManager {
     const enabled = this.enabledState || running
 
     try {
-      const args = existsSync(this.policyPath) ? ['--status', '--policy', this.policyPath] : ['--status']
+      const args = (await this.policyFileExists()) ? ['--status', '--policy', this.policyPath] : ['--status']
       const { stdout } = await this.runCli(exePath, args)
       const parsed = JSON.parse(stdout) as Record<string, unknown>
       const caps = parseCapabilitiesPayload(parsed.capabilities as Record<string, unknown> | undefined)
@@ -1477,7 +1523,7 @@ export class LocalWindowsRemoteHostManager {
       if (!isValidRemoteHostExecutablePath(candidate)) {
         throw new Error('Executable path must be an absolute local Windows drive path whose filename is Varia.SsisRemoteHost.exe (UNC, device, ADS, and traversal paths are rejected).')
       }
-      if (!this.isRegularExeFile(candidate)) {
+      if (!(await this.isRegularExeFile(candidate))) {
         throw new Error('Configured Varia.SsisRemoteHost.exe path does not point to an existing regular file.')
       }
       this.customExePath = candidate
@@ -1530,9 +1576,9 @@ export class LocalWindowsRemoteHostManager {
 
   async armPairing(ttlMinutes = 10): Promise<SsisLocalRemoteHostPairingCode> {
     await this.ensureStateLoaded()
-    const exePath = this.requireWindowsExecutable()
+    const exePath = await this.requireWindowsExecutable()
     const args = ['--pair', '--ttl-minutes', String(Math.max(1, Math.min(60, ttlMinutes)))]
-    if (existsSync(this.policyPath)) args.push('--policy', this.policyPath)
+    if (await this.policyFileExists()) args.push('--policy', this.policyPath)
     const { stdout } = await this.runCli(exePath, args)
     const parsed = JSON.parse(stdout) as Record<string, unknown>
     const pairingUri = String(parsed.pairingUri ?? '')
@@ -1546,17 +1592,17 @@ export class LocalWindowsRemoteHostManager {
 
   async revokeClient(thumbprintSha256: string): Promise<SsisLocalRemoteHostStatus> {
     await this.ensureStateLoaded()
-    const exePath = this.requireWindowsExecutable()
+    const exePath = await this.requireWindowsExecutable()
     const normalized = normalizeSha256Fingerprint(thumbprintSha256)
     const args = ['--revoke-client', normalized]
-    if (existsSync(this.policyPath)) args.push('--policy', this.policyPath)
+    if (await this.policyFileExists()) args.push('--policy', this.policyPath)
     await this.runCli(exePath, args)
     return this.getStatus()
   }
 
   async installMode(mode: SsisRemoteHostMode, account?: string): Promise<SsisLocalRemoteHostStatus> {
     await this.ensureStateLoaded()
-    const exePath = this.requireWindowsExecutable()
+    const exePath = await this.requireWindowsExecutable()
     let args: string[]
     if (mode === 'windowsService') {
       const trimmedAccount = (account ?? '').trim()
@@ -1567,7 +1613,7 @@ export class LocalWindowsRemoteHostManager {
     } else {
       args = ['--install-user-session']
     }
-    if (existsSync(this.policyPath)) args.push('--policy', this.policyPath)
+    if (await this.policyFileExists()) args.push('--policy', this.policyPath)
     await this.runCli(exePath, args)
     this.enabledState = true
     await this.saveState()
@@ -1576,7 +1622,7 @@ export class LocalWindowsRemoteHostManager {
 
   async uninstallMode(mode: SsisRemoteHostMode): Promise<SsisLocalRemoteHostStatus> {
     await this.ensureStateLoaded()
-    const exePath = this.requireWindowsExecutable()
+    const exePath = await this.requireWindowsExecutable()
     const args = [mode === 'windowsService' ? '--uninstall-service' : '--uninstall-user-session']
     await this.runCli(exePath, args)
     this.enabledState = false
@@ -1584,11 +1630,11 @@ export class LocalWindowsRemoteHostManager {
     return this.getStatus()
   }
 
-  private requireWindowsExecutable(): string {
+  private async requireWindowsExecutable(): Promise<string> {
     if (this.platform !== 'win32') {
       throw new Error('Local Windows Remote Execution Host management is only available on Windows.')
     }
-    const exePath = this.resolveExecutablePath()
+    const exePath = await this.resolveExecutablePath()
     if (!exePath) {
       throw new Error('Varia.SsisRemoteHost.exe was not found. Download the standalone remote host archive and configure its path first.')
     }

@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { basename, dirname, extname, join } from 'node:path'
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, SaveDialogOptions } from 'electron'
@@ -7,7 +7,6 @@ import type { ErrorCode } from '../../shared/ipc/wire/protocol'
 import { exportText, type PageAt, type TextColumn, type TextFormat } from '../../shared/results/text-writer'
 import type { SsisHostTargetBand } from '../../shared/ssis-host/methods'
 import type { SsisTargetServerVersion } from '../../shared/ssis-studio/contracts.ts'
-import { ssisDiagnosticsLimits } from '../../shared/ssis-studio/diagnostics.ts'
 import {
   ssisDataViewerControlSchema,
   ssisDataViewerExportSchema,
@@ -33,6 +32,7 @@ import {
 import type { SsisHostExecutionClient } from '../ssis-host/execution-client'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { SsisExecutionRouter } from './execution-router'
+import { materializeProjectStream } from './project-stream'
 import type { SsisStudioSessionService } from './session'
 
 export class SsisExecutionUntrustedError extends Error {
@@ -77,7 +77,10 @@ interface StoredViewerBuffer {
   columns: SsisDataViewerColumn[]
   rows: (string | null)[][]
   byteSize: number
+  bytesCapped: boolean
 }
+
+const MAX_TOMBSTONED_VIEWERS = 2048
 
 const numericSsisTypes = new Set([
   'DT_I1', 'DT_I2', 'DT_I4', 'DT_I8',
@@ -193,6 +196,8 @@ async function writeExportAtomic(targetPath: string, data: Uint8Array): Promise<
  */
 export class SsisDataViewerBufferStore {
   private readonly buffers = new Map<string, StoredViewerBuffer>()
+  private readonly tombstonedKeys = new Set<string>()
+  private readonly tombstonedRuns = new Set<string>()
   private totalBytes = 0
 
   get totalBufferedBytes(): number {
@@ -208,12 +213,26 @@ export class SsisDataViewerBufferStore {
     readonly columns: readonly SsisDataViewerColumn[]
     readonly rows: readonly (readonly (string | null)[])[]
     readonly byteSize: number
+    readonly bytesCapped: boolean
   } | undefined {
     return this.buffers.get(`${runId}:${viewerId}`)
   }
 
+  private rememberTombstone(set: Set<string>, key: string): void {
+    set.add(key)
+    if (set.size > MAX_TOMBSTONED_VIEWERS) {
+      const oldest = set.keys().next().value
+      if (oldest !== undefined) set.delete(oldest)
+    }
+  }
+
+  private isTombstoned(runId: string, viewerId: string): boolean {
+    return this.tombstonedRuns.has(runId) || this.tombstonedKeys.has(`${runId}:${viewerId}`)
+  }
+
   recordEvent(event: SsisExecutionEvent): void {
     if (event.type === 'viewerMeta') {
+      if (this.isTombstoned(event.runId, event.viewerId)) return
       const key = `${event.runId}:${event.viewerId}`
       const existing = this.buffers.get(key)
       const cols = event.columns.slice(0, ssisDataViewerLimits.maxColumns)
@@ -228,13 +247,15 @@ export class SsisDataViewerBufferStore {
           pathName: event.pathName,
           columns: [...cols],
           rows: [],
-          byteSize: 0
+          byteSize: 0,
+          bytesCapped: false
         })
       }
       return
     }
 
     if (event.type === 'viewerBatch') {
+      if (this.isTombstoned(event.runId, event.viewerId)) return
       const key = `${event.runId}:${event.viewerId}`
       let buf = this.buffers.get(key)
       if (!buf) {
@@ -245,13 +266,17 @@ export class SsisDataViewerBufferStore {
           pathName: event.viewerId,
           columns: [],
           rows: [],
-          byteSize: 0
+          byteSize: 0,
+          bytesCapped: false
         }
         this.buffers.set(key, buf)
       }
 
       for (const rawRow of event.rows) {
-        if (buf.rows.length >= ssisDataViewerLimits.maxRowsPerViewer) break
+        if (buf.rows.length >= ssisDataViewerLimits.maxRowsPerViewer) {
+          buf.bytesCapped = true
+          break
+        }
         const colLimit = buf.columns.length > 0 ? buf.columns.length : Math.min(rawRow.length, ssisDataViewerLimits.maxColumns)
         const clampedRow: (string | null)[] = new Array(colLimit)
         let rowBytes = 16
@@ -268,7 +293,10 @@ export class SsisDataViewerBufferStore {
             rowBytes += Buffer.byteLength(cell, 'utf8') + 4
           }
         }
-        if (this.totalBytes + rowBytes > ssisDataViewerLimits.maxBufferBytes) break
+        if (this.totalBytes + rowBytes > ssisDataViewerLimits.maxBufferBytes) {
+          buf.bytesCapped = true
+          break
+        }
         buf.rows.push(clampedRow)
         buf.byteSize += rowBytes
         this.totalBytes += rowBytes
@@ -277,15 +305,23 @@ export class SsisDataViewerBufferStore {
   }
 
   scrub(filter?: SsisDataViewerScrubInput): number {
+    if (filter?.runId && filter?.viewerId) {
+      this.rememberTombstone(this.tombstonedKeys, `${filter.runId}:${filter.viewerId}`)
+    } else if (filter?.runId) {
+      this.rememberTombstone(this.tombstonedRuns, filter.runId)
+    }
+
     let removed = 0
     for (const [key, buf] of [...this.buffers.entries()]) {
       const matchRun = !filter?.runId || buf.runId === filter.runId
       const matchViewer = !filter?.viewerId || buf.viewerId === filter.viewerId
       const matchPkg = !filter?.packageId || buf.packageId === filter.packageId
       if (matchRun && matchViewer && matchPkg) {
+        this.rememberTombstone(this.tombstonedKeys, key)
         this.totalBytes = Math.max(0, this.totalBytes - buf.byteSize)
-        buf.rows.length = 0
-        buf.columns.length = 0
+        // Detach array refs rather than mutating in place so concurrent export snapshots stay immutable.
+        buf.rows = []
+        buf.columns = []
         buf.byteSize = 0
         this.buffers.delete(key)
         removed++
@@ -409,10 +445,10 @@ export class SsisExecutionService {
     const targetBand = targetBandFor(target.targetServerVersion)
     const hasViewers = !!input.dataViewers && input.dataViewers.length > 0
 
-    // 4. When Data Viewers are attached to a project-deployment package, route through PR 7G's in-memory
-    //    `buildValidationProjectStream` (ProtectionLevelOverride: ServerStorage, 64 MiB cap) so Varia.SsisHost
-    //    splices taps inside the in-memory .ispac zip before Project.OpenProject(MemoryStream).
-    if (hasViewers && target.projectId && this.deps.session.resolveConnectionProject) {
+    // 4. Route ALL non-standalone Project-Deployment packages through PR 7G's in-memory
+    //    `buildValidationProjectStream` (ProtectionLevelOverride: ServerStorage, 64 MiB cap) so `$Project::*`
+    //    parameters and project `.conmgr` connections stay intact (with or without attached Data Viewers).
+    if (target.projectId && this.deps.session.resolveConnectionProject) {
       const proj = this.deps.session.resolveConnectionProject(target.projectId)
       if (!proj.isStandalone) {
         const streamMeta = await this.deps.session.invokeBackend('ssisStudio.diagnostics.buildValidationProjectStream', {
@@ -425,7 +461,10 @@ export class SsisExecutionService {
 
         let ispacBytes: Buffer | undefined
         try {
-          ispacBytes = await this.materializeProjectStream(streamMeta)
+          ispacBytes = await materializeProjectStream(
+            (method, params, reqId) => this.deps.session.invokeBackend(method, params, reqId),
+            streamMeta
+          )
           const packageName = basename(streamMeta.packageEntryName, '.dtsx') || streamMeta.packageEntryName
           return await this.deps.client.start({
             trusted: true,
@@ -441,7 +480,7 @@ export class SsisExecutionService {
             pauseAtStart: input.pauseAtStart === true,
             workspaceRoot: target.canonicalRoot,
             ...(hybridMode ? { hybridMode } : {}),
-            dataViewers: input.dataViewers
+            ...(hasViewers ? { dataViewers: input.dataViewers } : {})
           })
         } finally {
           ispacBytes?.fill(0)
@@ -495,21 +534,36 @@ export class SsisExecutionService {
       throw new Error('No buffered Data Viewer data is available to export for this viewer.')
     }
 
-    if (input.headerColumn !== undefined && input.headerColumn >= buf.columns.length) {
+    // Snapshot immutable columns and rows BEFORE awaiting the OS save dialog so concurrent scrub()
+    // or live batch arrivals cannot mutate or corrupt the exported data (TOCTOU protection).
+    const columnsSnapshot = [...buf.columns]
+    const rowsSnapshot = buf.rows.slice()
+    const pathNameSnapshot = buf.pathName
+
+    if (input.headerColumn !== undefined && input.headerColumn >= columnsSnapshot.length) {
       throw new Error('Selected transpose header column is out of range.')
     }
 
-    const rowOrder = input.rowOrder
-    if (rowOrder) {
-      for (let i = 0; i < rowOrder.length; i++) {
-        const idx = rowOrder[i]!
-        if (idx < 0 || idx >= buf.rows.length) {
-          throw new Error('Export row order contains an out-of-range row index.')
+    let effectiveRowOrder: readonly number[] | undefined
+    let droppedByBufferCap = 0
+    if (input.rowOrder) {
+      const clamped: number[] = []
+      for (let i = 0; i < input.rowOrder.length; i++) {
+        const idx = input.rowOrder[i]!
+        if (!Number.isInteger(idx) || idx < 0) {
+          throw new Error('Export row order contains an invalid row index.')
         }
+        if (idx >= rowsSnapshot.length) {
+          // Main enforces a 32 MiB global byte cap that may truncate earlier than the renderer's row list.
+          droppedByBufferCap++
+          continue
+        }
+        clamped.push(idx)
       }
+      effectiveRowOrder = clamped
     }
 
-    const suggested = sanitizeExportFileName(input.suggestedName ?? `${buf.pathName || 'DataViewer'}_sample`)
+    const suggested = sanitizeExportFileName(input.suggestedName ?? `${pathNameSnapshot || 'DataViewer'}_sample`)
     const preferredFormat: SsisDataViewerExportFormat = input.format ?? 'csv'
     const chosen = this.deps.chooseExportFile
       ? await this.deps.chooseExportFile(suggested, preferredFormat)
@@ -520,15 +574,15 @@ export class SsisExecutionService {
     const transposed = input.transposed === true
     const headers = input.includeHeaders ?? true
     const nullText: 'empty' | 'NULL' = input.nullText ?? (format === 'csv' ? 'empty' : 'NULL')
-    const textColumns = toTextColumns(buf.columns)
-    const totalRows = rowOrder ? rowOrder.length : buf.rows.length
+    const textColumns = toTextColumns(columnsSnapshot)
+    const totalRows = effectiveRowOrder ? effectiveRowOrder.length : rowsSnapshot.length
 
     let cachedPage: ViewerExportPage | undefined
     const pageAt: PageAt = (row: number): ViewerExportPage => {
       if (cachedPage && row >= cachedPage.firstRow && row < cachedPage.firstRow + cachedPage.rowCount) {
         return cachedPage
       }
-      cachedPage = buildViewerPage(buf.rows, buf.columns.length, rowOrder, row, EXPORT_PAGE_ROWS)
+      cachedPage = buildViewerPage(rowsSnapshot, columnsSnapshot.length, effectiveRowOrder, row, EXPORT_PAGE_ROWS)
       return cachedPage
     }
 
@@ -555,7 +609,7 @@ export class SsisExecutionService {
         rows: writer.rows,
         bytes: bytes.byteLength,
         transposed,
-        capped: writer.capped
+        capped: writer.capped + droppedByBufferCap
       }
     } finally {
       bytes.fill(0)
@@ -601,66 +655,6 @@ export class SsisExecutionService {
       path: picked.filePath,
       format: formatFromExtension(picked.filePath, preferredFormat)
     }
-  }
-
-  private async materializeProjectStream(meta: {
-    readonly totalBytes: number
-    readonly sha256: string
-    readonly chunked: boolean
-    readonly ispacBase64?: string | null
-    readonly streamId?: string | null
-    readonly chunkCount?: number | null
-  }): Promise<Buffer> {
-    if (meta.totalBytes <= 0 || meta.totalBytes > ssisDiagnosticsLimits.maxStreamBytes) {
-      throw new Error('In-memory execution project stream exceeds the 64 MiB limit.')
-    }
-
-    let assembled: Buffer
-    if (!meta.chunked) {
-      if (!meta.ispacBase64) throw new Error('Execution project stream response was empty.')
-      assembled = Buffer.from(meta.ispacBase64, 'base64')
-    } else {
-      const streamId = meta.streamId
-      const chunkCount = meta.chunkCount ?? 0
-      if (!streamId || chunkCount <= 0) {
-        throw new Error('Chunked execution project stream metadata was incomplete.')
-      }
-
-      const chunks: Buffer[] = []
-      let collected = 0
-      try {
-        for (let i = 0; i < chunkCount; i++) {
-          const chunk = await this.deps.session.invokeBackend('ssisStudio.diagnostics.readValidationProjectStreamChunk', {
-            streamId,
-            chunkIndex: i
-          })
-          const buf = Buffer.from(chunk.dataBase64, 'base64')
-          collected += buf.byteLength
-          if (collected > ssisDiagnosticsLimits.maxStreamBytes) {
-            buf.fill(0)
-            throw new Error('Chunked execution project stream exceeded the 64 MiB limit.')
-          }
-          chunks.push(buf)
-        }
-        assembled = Buffer.concat(chunks, collected)
-      } catch (error) {
-        await this.deps.session.invokeBackend('ssisStudio.diagnostics.readValidationProjectStreamChunk', {
-          streamId,
-          chunkIndex: 0,
-          abort: true
-        }).catch(() => {})
-        throw error
-      } finally {
-        for (const buf of chunks) buf.fill(0)
-      }
-    }
-
-    const digest = createHash('sha256').update(assembled).digest('hex')
-    if (assembled.byteLength !== meta.totalBytes || digest !== meta.sha256.toLowerCase()) {
-      assembled.fill(0)
-      throw new Error('In-memory execution project stream integrity verification failed.')
-    }
-    return assembled
   }
 }
 

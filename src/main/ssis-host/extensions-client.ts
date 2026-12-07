@@ -10,7 +10,11 @@ import {
 import type { SsisHostSupervisor } from './supervisor'
 
 export interface SsisHostExtensionsClientDeps {
-  readonly host: Pick<SsisHostSupervisor, 'supported' | 'request'>
+  readonly host: Pick<SsisHostSupervisor, 'supported' | 'request'> & {
+    readonly activeTargetId?: string
+    readonly supportsListExtensions?: boolean
+  }
+  readonly getActiveTargetId?: () => string | undefined
   readonly now?: () => number
 }
 
@@ -37,7 +41,7 @@ export class SsisHostExtensionsClient {
   }
 
   get supported(): boolean {
-    return this.deps.host.supported
+    return this.deps.host.supported && this.deps.host.supportsListExtensions !== false
   }
 
   clearCache(): void {
@@ -47,7 +51,7 @@ export class SsisHostExtensionsClient {
   }
 
   async listExtensions(options: HostListExtensionsOptions = {}): Promise<SsisExtensionsCatalogResult> {
-    if (!this.deps.host.supported) {
+    if (!this.supported) {
       return {
         supported: false,
         installed: false,
@@ -57,11 +61,12 @@ export class SsisHostExtensionsClient {
         truncated: false,
         cached: false,
         reason: 'windows-only',
-        message: 'Installed SSIS component discovery requires Windows with a local SQL Server Integration Services runtime.'
+        message: 'Installed SSIS component discovery requires Windows with a local SQL Server Integration Services runtime or a paired Remote Windows host.'
       }
     }
 
-    const cacheKey = `${options.targetBand ?? 'auto'}:${options.includeBuiltIn ? 'all' : 'ext'}`
+    const activeTargetId = this.deps.getActiveTargetId?.() ?? this.deps.host.activeTargetId ?? 'default'
+    const cacheKey = `${activeTargetId}:${options.targetBand ?? 'auto'}:${options.includeBuiltIn ? 'all' : 'ext'}`
     if (!options.forceRefresh) {
       const hit = this.cache.get(cacheKey)
       if (hit) {

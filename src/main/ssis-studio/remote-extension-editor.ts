@@ -1,4 +1,5 @@
-import { gzipSync } from 'node:zlib'
+import { promisify } from 'node:util'
+import { gzip } from 'node:zlib'
 import { basename } from 'node:path'
 import type { SsisHostTargetBand } from '../../shared/ssis-host/methods'
 import type { SsisTargetServerVersion } from '../../shared/ssis-studio/contracts.ts'
@@ -10,7 +11,10 @@ import type {
 } from '../../shared/ssis-studio/remote-hosts.ts'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { SsisExecutionRouter } from './execution-router'
+import { materializeProjectStream } from './project-stream'
 import type { SsisStudioSessionService } from './session'
+
+const gzipAsync = promisify(gzip)
 
 const INLINE_THRESHOLD_BYTES = 1_500_000
 const GZIP_APPLY_THRESHOLD_BYTES = 1_500_000
@@ -79,27 +83,12 @@ export class SsisRemoteExtensionEditorService {
             ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
             ...(target.projectKey ? { projectKey: target.projectKey } : {})
           })
-          if (!streamMeta.chunked && streamMeta.ispacBase64) {
-            payloadBytes = Buffer.from(streamMeta.ispacBase64, 'base64')
-            kind = 'project'
-            packageEntryName = streamMeta.packageEntryName || basename(target.canonicalPath)
-          } else if (streamMeta.chunked && streamMeta.streamId && (streamMeta.chunkCount ?? 0) > 0) {
-            const chunks: Buffer[] = []
-            try {
-              for (let i = 0; i < (streamMeta.chunkCount ?? 0); i++) {
-                const part = await this.deps.session.invokeBackend('ssisStudio.diagnostics.readValidationProjectStreamChunk', {
-                  streamId: streamMeta.streamId,
-                  chunkIndex: i
-                })
-                chunks.push(Buffer.from(part.dataBase64, 'base64'))
-              }
-              payloadBytes = Buffer.concat(chunks)
-              kind = 'project'
-              packageEntryName = streamMeta.packageEntryName || basename(target.canonicalPath)
-            } finally {
-              for (const c of chunks) c.fill(0)
-            }
-          }
+          payloadBytes = await materializeProjectStream(
+            (method, params, reqId) => this.deps.session.invokeBackend(method, params, reqId),
+            streamMeta
+          )
+          kind = 'project'
+          packageEntryName = streamMeta.packageEntryName || basename(target.canonicalPath)
         }
       } catch {
         // Fall back to direct package XML inspection below.
@@ -241,7 +230,7 @@ export class SsisRemoteExtensionEditorService {
         let gzBytes: Buffer | undefined
         try {
           const useGzip = outBytes.byteLength > GZIP_APPLY_THRESHOLD_BYTES
-          gzBytes = useGzip ? gzipSync(outBytes) : undefined
+          gzBytes = useGzip ? await gzipAsync(outBytes) : undefined
           const persisted = await this.deps.session.invokeBackend('ssisStudio.applyPackageXml', {
             ...(target.solutionSessionId ? { solutionSessionId: target.solutionSessionId } : {}),
             ...(target.projectKey ? { projectKey: target.projectKey } : {}),

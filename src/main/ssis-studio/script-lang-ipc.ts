@@ -13,6 +13,7 @@ import {
 } from '../../shared/ssis-lang-host/methods'
 import type { SsisTargetServerVersion } from '../../shared/ssis-studio/contracts.ts'
 import {
+  ssisScriptBuildCancelSchema,
   ssisScriptBuildTierASchema,
   ssisScriptBuildTierBSchema,
   ssisScriptCloseSchema,
@@ -22,6 +23,7 @@ import {
   ssisScriptSaveFileSchema,
   ssisScriptSetTierSchema,
   ssisScriptUpdateSchema,
+  type SsisScriptBuildCancelInput,
   type SsisScriptBuildTierAInput,
   type SsisScriptBuildTierBInput,
   type SsisScriptCloseInput,
@@ -51,7 +53,7 @@ import {
   type SsisStudioScriptMainMethods
 } from '../../shared/ssis-studio/scripts.ts'
 import type { ScriptLangSupervisor } from '../ssis-lang-host'
-import { canonicalizeWorkspaceRoot, nativeRealpath, resolveContainedPath, SsisPathViolationError, type SsisWorkspaceRegistry } from '../ssis-workspace-registry'
+import { canonicalizeWorkspaceRoot, nativeRealpath, resolveContainedChild, resolveContainedPath, SsisPathViolationError, type SsisWorkspaceRegistry } from '../ssis-workspace-registry'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { ScriptBuildRunner } from './script-build-runner'
 
@@ -66,7 +68,7 @@ export interface SsisScriptEditorHostDeps {
   readonly scriptLang: Pick<ScriptLangSupervisor, 'request' | 'state'>
   readonly registry: Pick<SsisWorkspaceRegistry, 'get'>
   readonly trust: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
-  readonly buildRunner?: Pick<ScriptBuildRunner, 'runTierABuild'> & Partial<Pick<ScriptBuildRunner, 'runTierBBuild'>>
+  readonly buildRunner?: Pick<ScriptBuildRunner, 'runTierABuild'> & Partial<Pick<ScriptBuildRunner, 'runTierBBuild' | 'cancel'>>
   readonly backend?: SsisScriptBackendClient
   readonly bundledSdkDir?: string
 }
@@ -167,12 +169,21 @@ function isSharedScriptSourcePath(normalizedPath: string): boolean {
 }
 
 const maxEnumerateDepth = 16
+const maxVisitedDirs = 512
 const maxCSharpFileBytes = scriptLangLimits.maxFileChars * 4
 const skippedFolders = new Set(['.git', 'bin', 'obj', 'node_modules'])
 
+function normalizeVisitedDirKey(absPath: string): string {
+  return process.platform === 'linux' ? absPath : absPath.toLowerCase()
+}
+
+function isParentRelative(rel: string): boolean {
+  return rel === '..' || rel.startsWith('../') || rel.startsWith('..\\')
+}
+
 function isStrictlyInside(parentDir: string, candidatePath: string): boolean {
   const rel = relative(parentDir, candidatePath)
-  return rel !== '' && !rel.startsWith('..') && !rel.includes(':') && !rel.startsWith('/') && !rel.startsWith('\\')
+  return rel !== '' && !isParentRelative(rel) && !rel.includes(':') && !rel.startsWith('/') && !rel.startsWith('\\')
 }
 
 function isGeneratedReadOnlyFile(relativePath: string): boolean {
@@ -201,32 +212,36 @@ async function enumerateCSharpFiles(
   currentDir: string,
   depth: number,
   maxTotalFiles: number,
-  out: EnumeratedSourceFile[]
+  out: EnumeratedSourceFile[],
+  visitedDirs: Set<string> = new Set<string>()
 ): Promise<void> {
   if (depth > maxEnumerateDepth) {
     throw new SsisPathViolationError(`Directory depth exceeds maximum of ${maxEnumerateDepth}.`)
   }
+  const dirKey = normalizeVisitedDirKey(currentDir)
+  if (visitedDirs.has(dirKey) || visitedDirs.size >= maxVisitedDirs) return
+  visitedDirs.add(dirKey)
+
   const entries = await readdir(currentDir, { withFileTypes: true })
   entries.sort((a, b) => a.name.localeCompare(b.name, 'en'))
   for (const entry of entries) {
+    if (visitedDirs.size >= maxVisitedDirs) break
     if (skippedFolders.has(entry.name.toLowerCase())) continue
-    const candidateRel = relative(canonicalRoot, join(currentDir, entry.name))
-    const resolved = await resolveContainedPath(canonicalRoot, candidateRel)
-    if (!isStrictlyInside(baseDir, resolved)) {
+    const child = await resolveContainedChild(canonicalRoot, currentDir, entry.name)
+    if (!isStrictlyInside(baseDir, child.canonicalPath)) {
       throw new SsisPathViolationError(`Path '${entry.name}' escapes its containing script or shared library directory.`)
     }
-    const info = await stat(resolved)
-    if (info.isDirectory()) {
-      await enumerateCSharpFiles(canonicalRoot, baseDir, resolved, depth + 1, maxTotalFiles, out)
-    } else if (info.isFile() && extname(entry.name).toLowerCase() === '.cs') {
+    if (child.isDirectory) {
+      await enumerateCSharpFiles(canonicalRoot, baseDir, child.canonicalPath, depth + 1, maxTotalFiles, out, visitedDirs)
+    } else if (child.isFile && extname(entry.name).toLowerCase() === '.cs') {
       if (out.length >= maxTotalFiles) {
         throw new Error(`Script exceeds maximum of ${scriptLangLimits.maxFilesPerSession} source files.`)
       }
-      if (info.size > maxCSharpFileBytes) {
+      if (child.size > maxCSharpFileBytes) {
         throw new Error(`File '${entry.name}' exceeds maximum size limit (${maxCSharpFileBytes} bytes).`)
       }
-      const relFromBase = relative(baseDir, resolved).replace(/\\/g, '/')
-      out.push({ relativePath: relFromBase, canonicalPath: resolved, size: info.size })
+      const relFromBase = relative(baseDir, child.canonicalPath).replace(/\\/g, '/')
+      out.push({ relativePath: relFromBase, canonicalPath: child.canonicalPath, size: child.size })
     }
   }
 }
@@ -397,8 +412,8 @@ export class SsisScriptEditorHost {
       const relScriptToLib = relative(scriptDir, libDir)
       const overlapsScriptDir =
         relLibToScript === ''
-        || (!relLibToScript.startsWith('..') && !relLibToScript.includes(':'))
-        || (!relScriptToLib.startsWith('..') && !relScriptToLib.includes(':'))
+        || (!isParentRelative(relLibToScript) && !relLibToScript.includes(':'))
+        || (!isParentRelative(relScriptToLib) && !relScriptToLib.includes(':'))
       if (overlapsScriptDir) continue
       const libNameRaw = targetStat.isDirectory() ? basename(libDir) : basename(resolvedTarget, extname(resolvedTarget))
       const libName = sanitizeIdentifier(libNameRaw, 'SharedLib')
@@ -984,6 +999,15 @@ export class SsisScriptEditorHost {
     }
   }
 
+  async cancelBuild(rawInput: SsisScriptBuildCancelInput): Promise<{ readonly buildId: string; readonly cancelled: boolean }> {
+    const input = ssisScriptBuildCancelSchema.parse(rawInput)
+    if (!this.deps.buildRunner?.cancel) {
+      return { buildId: input.buildId, cancelled: false }
+    }
+    const cancelled = await this.deps.buildRunner.cancel(input.buildId)
+    return { buildId: input.buildId, cancelled }
+  }
+
   reset(): void {
     this.sessions.clear()
   }
@@ -1040,5 +1064,6 @@ export function registerSsisScriptLangIpc(deps: SsisScriptLangIpcDeps): void {
   register('varia:ssis-studio-script-close', arg => host.closeSession(arg as SsisScriptCloseInput), 'Could not close C# script session.')
   register('varia:ssis-studio-script-build-tiera', arg => host.buildTierA(arg as SsisScriptBuildTierAInput), 'Could not build Tier A C# script.')
   register('varia:ssis-studio-script-build-tierb', arg => host.buildTierB(arg as SsisScriptBuildTierBInput), `Could not build Tier B (${defaultTierBDisplayName} Proxy) C# script.`)
+  register('varia:ssis-studio-script-build-cancel', arg => host.cancelBuild(arg as SsisScriptBuildCancelInput), 'Could not cancel C# script build.')
   register('varia:ssis-studio-script-set-tier', arg => host.setScriptTier(arg as SsisScriptSetTierInput), 'Could not switch script execution tier.')
 }

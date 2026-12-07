@@ -20,7 +20,7 @@ import {
   type SsisTierBMigrationPreviewInput
 } from '../../shared/ssis-studio/portability.ts'
 import type { ScriptLangSupervisor } from '../ssis-lang-host'
-import { canonicalizeWorkspaceRoot, resolveContainedPath } from '../ssis-workspace-registry'
+import { canonicalizeWorkspaceRoot, resolveContainedChild, resolveContainedPath } from '../ssis-workspace-registry'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { SsisExecutionRouter } from './execution-router'
 import type { SsisStudioSessionService } from './session'
@@ -164,35 +164,32 @@ async function collectScriptSourceFiles(
       if (entry.isSymbolicLink()) {
         throw new Error(`Refusing to follow symbolic link '${entry.name}' inside script folder.`)
       }
-      const fullPath = join(dir, entry.name)
-      const preStat = await lstat(fullPath)
-      if (preStat.isSymbolicLink()) {
-        throw new Error(`Refusing to follow symbolic link '${entry.name}' inside script folder.`)
+      if (skippedFolders.has(entry.name.toLowerCase())) {
+        const skipInfo = await lstat(join(dir, entry.name))
+        if (skipInfo.isSymbolicLink()) {
+          throw new Error(`Refusing to follow symbolic link '${entry.name}' inside script folder.`)
+        }
+        if (skipInfo.isDirectory()) continue
       }
-      const relFromRoot = relative(canonicalRoot, fullPath).replace(/\\/g, '/')
-      const contained = await resolveContainedPath(canonicalRoot, relFromRoot)
-      const entryStat = await lstat(contained)
-      if (entryStat.isSymbolicLink()) {
-        throw new Error(`Refusing to follow symbolic link '${entry.name}' inside script folder.`)
-      }
-      if (entryStat.isDirectory()) {
+      const child = await resolveContainedChild(canonicalRoot, dir, entry.name, {}, { rejectSymlinks: true })
+      if (child.isDirectory) {
         if (skippedFolders.has(entry.name.toLowerCase())) continue
-        await walk(contained, depth + 1)
+        await walk(child.canonicalPath, depth + 1)
         continue
       }
-      if (!entryStat.isFile()) continue
+      if (!child.isFile) continue
       const ext = extname(entry.name).toLowerCase()
       if (ext !== '.cs' && ext !== '.vb') continue
 
-      const rel = relative(resolvedSourceDir, contained).replace(/\\/g, '/')
-      if (!rel || rel.startsWith('..') || isGeneratedScriptFile(rel)) continue
+      const rel = relative(resolvedSourceDir, child.canonicalPath).replace(/\\/g, '/')
+      if (!rel || rel === '..' || rel.startsWith('../') || isGeneratedScriptFile(rel)) continue
       if (files.length >= scriptLangLimits.maxFilesPerSession) {
         throw new Error(`Script folder exceeds the maximum of ${scriptLangLimits.maxFilesPerSession} source files for Tier B migration.`)
       }
-      if (entryStat.size > scriptLangLimits.maxFileChars * 4) {
+      if (child.size > scriptLangLimits.maxFileChars * 4) {
         throw new Error(`Script file '${rel}' exceeds the maximum supported size for Tier B migration.`)
       }
-      const content = await readFile(contained, 'utf8')
+      const content = await readFile(child.canonicalPath, 'utf8')
       if (content.length > scriptLangLimits.maxFileChars) {
         throw new Error(`Script file '${rel}' exceeds the ${scriptLangLimits.maxFileChars} character limit for Tier B migration.`)
       }
@@ -339,7 +336,7 @@ export class SsisPortabilityService {
     const ctx = this.deps.session.resolveConnectionProject(input.projectId)
     const canonicalRoot = await canonicalizeWorkspaceRoot(ctx.canonicalRoot)
 
-    if (this.deps.trust && !(await this.deps.trust.isTrusted(canonicalRoot))) {
+    if (!this.deps.trust || !(await this.deps.trust.isTrusted(canonicalRoot))) {
       throw new SsisPortabilityUntrustedError()
     }
 
