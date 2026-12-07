@@ -207,6 +207,88 @@ public static class DataFlowComponentCatalog
         return sb.ToString();
     }
 
+    /// <summary>
+    /// Extracts bracketed <c>[ColumnName]</c> column references from an SSIS friendly expression while skipping
+    /// double-quoted SSIS string literals (<c>"..."</c> with <c>\"</c> / <c>\\</c> escapes) and <c>@[...]</c> variables.
+    /// </summary>
+    public static List<string> ExtractFriendlyExpressionColumnNames(string? expression)
+    {
+        var results = new List<string>();
+        if (string.IsNullOrEmpty(expression) || !expression.Contains('[', StringComparison.Ordinal))
+        {
+            return results;
+        }
+
+        var i = 0;
+        while (i < expression.Length)
+        {
+            var ch = expression[i];
+            if (ch == '"')
+            {
+                i = SkipSsisStringLiteral(expression, i);
+                continue;
+            }
+
+            if (ch == '[')
+            {
+                var isVariable = i > 0 && expression[i - 1] == '@';
+                var close = expression.IndexOf(']', i + 1);
+                if (close > i + 1)
+                {
+                    if (!isVariable)
+                    {
+                        var colRef = expression[(i + 1)..close].Trim();
+                        if (!string.IsNullOrEmpty(colRef) && !colRef.Contains("::", StringComparison.Ordinal))
+                        {
+                            results.Add(colRef);
+                        }
+                    }
+                    i = close + 1;
+                    continue;
+                }
+            }
+
+            i++;
+        }
+
+        return results;
+    }
+
+    /// <summary>
+    /// Resolves effective column data type and facets, falling back to DTSX2 <c>cachedDataType</c>/<c>cached*</c>
+    /// attributes in <see cref="DtsxPipelineColumn.UnknownAttributes"/> when <see cref="DtsxPipelineColumn.DataType"/>
+    /// is unset (without resurrecting stale cached facets after an explicit type change).
+    /// </summary>
+    public static (string? DataType, int? Length, int? Precision, int? Scale, int? CodePage) ResolveColumnTypeFacets(DtsxPipelineColumn col)
+    {
+        if (!string.IsNullOrWhiteSpace(col.DataType))
+        {
+            return (col.DataType, col.Length, col.Precision, col.Scale, col.CodePage);
+        }
+
+        string? cachedDt = null;
+        int? cachedLen = null;
+        int? cachedPrec = null;
+        int? cachedScale = null;
+        int? cachedCp = null;
+        foreach (var (k, v) in col.UnknownAttributes)
+        {
+            var local = k.LocalName;
+            if (local.Equals("cachedDataType", StringComparison.OrdinalIgnoreCase)) cachedDt = v;
+            else if (local.Equals("cachedLength", StringComparison.OrdinalIgnoreCase) && int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out var l)) cachedLen = l;
+            else if (local.Equals("cachedPrecision", StringComparison.OrdinalIgnoreCase) && int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out var p)) cachedPrec = p;
+            else if (local.Equals("cachedScale", StringComparison.OrdinalIgnoreCase) && int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out var s)) cachedScale = s;
+            else if (local.Equals("cachedCodePage", StringComparison.OrdinalIgnoreCase) && int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out var cp)) cachedCp = cp;
+        }
+
+        return (
+            string.IsNullOrWhiteSpace(cachedDt) ? null : cachedDt,
+            col.Length ?? cachedLen,
+            col.Precision ?? cachedPrec,
+            col.Scale ?? cachedScale,
+            col.CodePage ?? cachedCp);
+    }
+
     private static int SkipSsisStringLiteral(string text, int openQuoteIndex)
     {
         var i = openQuoteIndex + 1;

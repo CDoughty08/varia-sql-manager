@@ -115,7 +115,10 @@ export function focusFacts<E extends FocusElement>(element: E | null, editor: Fo
     agentStepsFocus: !!element.closest('[data-agent-steps]') && !element.closest('.monaco-editor'),
     // The Flow view's graph: its steps' accessible tree, which keeps focus while the canvas draws (Enter edits, Delete deletes the step).
     agentFlowFocus: !!element.closest('[data-agent-flow]'),
-    ssisCanvasFocus: !!element.closest('[data-ssis-canvas]')
+    // M-13: Treat toolbar, selection bar, Toolbox, and Lineage panel inside an active SSIS canvas designer tab
+    // as canvas focus (while excluding open modal dialogs so shortcuts never fire behind a modal).
+    ssisCanvasFocus: !element.closest('[role="dialog"], .modal-backdrop, .ssis-editor-backdrop, .ssis-expr-backdrop, .ssis-winforms-backdrop')
+      && (!!element.closest('[data-ssis-canvas]') || !!element.closest('[data-ssis-designer="canvas"]'))
   }
 }
 

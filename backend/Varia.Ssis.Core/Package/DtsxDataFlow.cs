@@ -670,17 +670,24 @@ public sealed class DtsxDataFlowPipeline
         if (string.Equals(elementName, "inputColumn", StringComparison.Ordinal))
         {
             // DTSX2 <inputColumn> elements only permit cached* type attributes, never bare dataType/length/precision/scale/codePage.
-            var cachedDataType = !string.IsNullOrWhiteSpace(col.DataType)
+            // When col.DataType is explicitly set, its facets (Length/Precision/Scale/CodePage) are authoritative and must not
+            // resurrect stale cached* values from UnknownAttributes after a type change (H-16).
+            var hasExplicitType = !string.IsNullOrWhiteSpace(col.DataType);
+            var cachedDataType = hasExplicitType
                 ? col.DataType
                 : TryGetUnknownAttrIgnoreCase(col.UnknownAttributes, "cachedDataType");
-            var cachedLength = col.Length?.ToString(CultureInfo.InvariantCulture)
-                ?? TryGetUnknownAttrIgnoreCase(col.UnknownAttributes, "cachedLength");
-            var cachedPrecision = col.Precision?.ToString(CultureInfo.InvariantCulture)
-                ?? TryGetUnknownAttrIgnoreCase(col.UnknownAttributes, "cachedPrecision");
-            var cachedScale = col.Scale?.ToString(CultureInfo.InvariantCulture)
-                ?? TryGetUnknownAttrIgnoreCase(col.UnknownAttributes, "cachedScale");
-            var cachedCodePage = col.CodePage?.ToString(CultureInfo.InvariantCulture)
-                ?? TryGetUnknownAttrIgnoreCase(col.UnknownAttributes, "cachedCodePage");
+            var cachedLength = hasExplicitType
+                ? col.Length?.ToString(CultureInfo.InvariantCulture)
+                : (col.Length?.ToString(CultureInfo.InvariantCulture) ?? TryGetUnknownAttrIgnoreCase(col.UnknownAttributes, "cachedLength"));
+            var cachedPrecision = hasExplicitType
+                ? col.Precision?.ToString(CultureInfo.InvariantCulture)
+                : (col.Precision?.ToString(CultureInfo.InvariantCulture) ?? TryGetUnknownAttrIgnoreCase(col.UnknownAttributes, "cachedPrecision"));
+            var cachedScale = hasExplicitType
+                ? col.Scale?.ToString(CultureInfo.InvariantCulture)
+                : (col.Scale?.ToString(CultureInfo.InvariantCulture) ?? TryGetUnknownAttrIgnoreCase(col.UnknownAttributes, "cachedScale"));
+            var cachedCodePage = hasExplicitType
+                ? col.CodePage?.ToString(CultureInfo.InvariantCulture)
+                : (col.CodePage?.ToString(CultureInfo.InvariantCulture) ?? TryGetUnknownAttrIgnoreCase(col.UnknownAttributes, "cachedCodePage"));
 
             if (!string.IsNullOrWhiteSpace(cachedDataType)) el.Add(new XAttribute("cachedDataType", cachedDataType));
             if (!string.IsNullOrWhiteSpace(cachedLength)) el.Add(new XAttribute("cachedLength", cachedLength));

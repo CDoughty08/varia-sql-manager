@@ -1,6 +1,6 @@
 // Interactive Column Lineage & Diagnostics Inspector Panel for SSIS Studio Data Flow (PR 3B).
 // Zero inline <svg> and zero Unicode symbol/arrow glyphs (renders all icons via <Icon /> per tests/icons.test.ts).
-import { useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import type {
   SsisColumnTraceDto,
   SsisDataFlowComponentDto,
@@ -11,6 +11,7 @@ import type {
 import Icon from '../../Icon'
 
 export interface ColumnLineagePanelProps {
+  readonly taskKey?: string
   readonly components: readonly SsisDataFlowComponentDto[]
   readonly tracesByLineageId: Readonly<Record<string, SsisColumnTraceDto>>
   readonly diagnostics: readonly SsisDataFlowDiagnosticDto[]
@@ -47,7 +48,8 @@ function hopToneClass(hopKind: SsisLineageHopDto['hopKind']): string {
   }
 }
 
-export default function ColumnLineagePanel({
+const ColumnLineagePanel = memo(function ColumnLineagePanel({
+  taskKey,
   components,
   tracesByLineageId,
   diagnostics,
@@ -61,6 +63,11 @@ export default function ColumnLineagePanel({
 }: ColumnLineagePanelProps) {
   const [filter, setFilter] = useState('')
   const [panelTab, setPanelTab] = useState<'lineage' | 'diagnostics'>('lineage')
+
+  // M-14: Reset stale column search filter when switching Data Flow tasks.
+  useEffect(() => {
+    setFilter('')
+  }, [taskKey])
 
   const activeTrace = activeLineageId ? tracesByLineageId[activeLineageId] ?? null : null
 
@@ -101,6 +108,18 @@ export default function ColumnLineagePanel({
     () => (selectedComponentId ? components.find(c => c.id === selectedComponentId) ?? null : null),
     [components, selectedComponentId]
   )
+
+  const filteredSelectedColumns = useMemo(() => {
+    if (!selectedComp) return []
+    const q = filter.trim().toLowerCase()
+    if (!q) return selectedComp.columns
+    return selectedComp.columns.filter(col =>
+      col.name.toLowerCase().includes(q)
+      || (col.formattedType ?? '').toLowerCase().includes(q)
+      || (col.lineageId ?? '').toLowerCase().includes(q)
+      || (col.originalName?.toLowerCase().includes(q) ?? false)
+    )
+  }, [selectedComp, filter])
 
   const errorCount = diagnostics.filter(d => d.severity === 'error').length
   const warnCount = diagnostics.filter(d => d.severity === 'warning').length
@@ -173,6 +192,28 @@ export default function ColumnLineagePanel({
     </div>}
 
     {panelTab === 'lineage' ? <div className="ssis-lineage-body">
+      {/* M-14: Keep column search visible at the top of the Lineage tab so wide selected components never push it off-screen */}
+      <div className="ssis-toolbox-search-row">
+        <div className="ssis-search-box">
+          <Icon name="search" />
+          <input
+            type="search"
+            value={filter}
+            placeholder="Search columns or origin…"
+            aria-label="Search pipeline columns"
+            onChange={event => setFilter(event.target.value)}
+          />
+          {filter && <button
+            type="button"
+            className="ui-button icon-button ssis-search-clear"
+            aria-label="Clear column search"
+            onClick={() => setFilter('')}
+          >
+            <Icon name="close" />
+          </button>}
+        </div>
+      </div>
+
       {/* Active Trace Summary & Ordered Hop-by-Hop Chain */}
       {activeTrace && <section className="ssis-lineage-trace-card" aria-label="Active Column Lineage trace">
         <div className="ssis-lineage-trace-top">
@@ -254,35 +295,39 @@ export default function ColumnLineagePanel({
         </div>
       </section>}
 
-      {/* Selected Component Quick Column List */}
+      {/* Selected Component Quick Column List (filtered by active search, L-04 defined count pill) */}
       {selectedComp && <section className="ssis-lineage-section" aria-label={`Columns in ${selectedComp.name}`}>
         <div className="ssis-lineage-sec-head">
           <span>Selected: {selectedComp.name}</span>
-          <span className="ssis-toolbox-cat-count">{selectedComp.columns.length}</span>
+          <span className="ssis-toolbox-count">
+            {filter.trim() ? `${filteredSelectedColumns.length}/${selectedComp.columns.length}` : selectedComp.columns.length}
+          </span>
         </div>
-        {selectedComp.columns.length === 0 ? <div className="ssis-lineage-empty">No columns declared on this component.</div> : <div className="ssis-lineage-list">
-          {selectedComp.columns.map(col => {
-            const isActive = activeLineageId === col.lineageId
-            const trace = tracesByLineageId[col.lineageId]
-            return <button
-              key={`${selectedComp.id}:${col.lineageId}`}
-              type="button"
-              disabled={!trace}
-              title={trace ? `Trace lineage for ${col.name}` : `No lineage trace available for ${col.name}`}
-              className={`ssis-lineage-item${isActive ? ' is-active' : ''}${col.hasBrokenLineage ? ' is-broken' : ''}`}
-              onClick={() => { if (trace) onSelectLineage(isActive ? null : col.lineageId) }}
-            >
-              <code className="ssis-lineage-col-name">{col.name}</code>
-              <span className="ssis-lineage-col-type">{col.formattedType}</span>
-              {col.hasBrokenLineage && <span className="ssis-pill err">Broken</span>}
-              {col.isErrorColumn && <span className="ssis-pill err">Error</span>}
-              {col.isRenamed && <span className="ssis-pill warn">Alias</span>}
-              {trace
-                ? <span className="ssis-lineage-hops-count">{trace.highlightedComponentIds.length} hops</span>
-                : <span className="ssis-pill neutral">Untraced</span>}
-            </button>
-          })}
-        </div>}
+        {selectedComp.columns.length === 0 ? <div className="ssis-lineage-empty">No columns declared on this component.</div>
+          : filteredSelectedColumns.length === 0 ? <div className="ssis-lineage-empty">No matching columns on {selectedComp.name}.</div>
+            : <div className="ssis-lineage-list">
+              {filteredSelectedColumns.map(col => {
+                const isActive = activeLineageId === col.lineageId
+                const trace = tracesByLineageId[col.lineageId]
+                return <button
+                  key={`${selectedComp.id}:${col.lineageId}`}
+                  type="button"
+                  disabled={!trace}
+                  title={trace ? `Trace lineage for ${col.name}` : `No lineage trace available for ${col.name}`}
+                  className={`ssis-lineage-item${isActive ? ' is-active' : ''}${col.hasBrokenLineage ? ' is-broken' : ''}`}
+                  onClick={() => { if (trace) onSelectLineage(isActive ? null : col.lineageId) }}
+                >
+                  <code className="ssis-lineage-col-name">{col.name}</code>
+                  <span className="ssis-lineage-col-type">{col.formattedType}</span>
+                  {col.hasBrokenLineage && <span className="ssis-pill err">Broken</span>}
+                  {col.isErrorColumn && <span className="ssis-pill err">Error</span>}
+                  {col.isRenamed && <span className="ssis-pill warn">Alias</span>}
+                  {trace
+                    ? <span className="ssis-lineage-hops-count">{trace.highlightedComponentIds.length} hops</span>
+                    : <span className="ssis-pill neutral">Untraced</span>}
+                </button>
+              })}
+            </div>}
       </section>}
 
       {/* All Pipeline Columns Explorer */}
@@ -296,26 +341,6 @@ export default function ColumnLineagePanel({
           >
             Clear
           </button>}
-        </div>
-        <div className="ssis-toolbox-search-row">
-          <div className="ssis-search-box">
-            <Icon name="search" />
-            <input
-              type="search"
-              value={filter}
-              placeholder="Search columns or origin…"
-              aria-label="Search pipeline columns"
-              onChange={event => setFilter(event.target.value)}
-            />
-            {filter && <button
-              type="button"
-              className="ui-button icon-button ssis-search-clear"
-              aria-label="Clear column search"
-              onClick={() => setFilter('')}
-            >
-              <Icon name="close" />
-            </button>}
-          </div>
         </div>
         <div className="ssis-lineage-list">
           {allTraces.length === 0 ? (totalTraceCount > 0 && filter.trim() ? <div className="ssis-lineage-empty">
@@ -384,4 +409,6 @@ export default function ColumnLineagePanel({
       </div>}
     </div>}
   </aside>
-}
+})
+
+export default ColumnLineagePanel

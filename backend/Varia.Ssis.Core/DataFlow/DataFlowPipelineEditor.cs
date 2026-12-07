@@ -173,41 +173,118 @@ public static class DataFlowPipelineEditor
         }
 
         var claimed = new HashSet<DtsxPipelineComponent>(ReferenceEqualityComparer.Instance);
-        var mergedComponents = new List<DtsxPipelineComponent>(incomingComponents.Count);
+        var seenIncomingIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenIncomingRefIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var matchedExisting = new DtsxPipelineComponent?[incomingComponents.Count];
 
-        foreach (var edit in incomingComponents)
+        for (var i = 0; i < incomingComponents.Count; i++)
         {
-            DtsxPipelineComponent? existing = null;
-            if (!string.IsNullOrWhiteSpace(edit.RefId)) existingByRefId.TryGetValue(edit.RefId, out existing);
-            if (existing is null && !string.IsNullOrWhiteSpace(edit.Id)) existingById.TryGetValue(edit.Id, out existing);
-            if (existing is not null && !claimed.Add(existing))
+            var edit = incomingComponents[i];
+            if (!string.IsNullOrWhiteSpace(edit.RefId) && !seenIncomingRefIds.Add(edit.RefId))
                 throw new SsisCoreException(SsisErrorCodes.InvalidFormat, $"Duplicate component reference '{edit.Name}'.");
+            if (!string.IsNullOrWhiteSpace(edit.Id) && !seenIncomingIds.Add(edit.Id))
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, $"Duplicate component reference '{edit.Name}'.");
+        }
 
+        // Pass 1: Match by stable Id first so a renamed component (same Id, new RefId) claims its
+        // original DtsxPipelineComponent before a newly added component reusing the old RefId can collide (C-08).
+        for (var i = 0; i < incomingComponents.Count; i++)
+        {
+            var edit = incomingComponents[i];
+            if (!string.IsNullOrWhiteSpace(edit.Id)
+                && existingById.TryGetValue(edit.Id, out var byId)
+                && claimed.Add(byId))
+            {
+                matchedExisting[i] = byId;
+            }
+        }
+        // Pass 2: Match remaining edits by RefId.
+        for (var i = 0; i < incomingComponents.Count; i++)
+        {
+            if (matchedExisting[i] is not null) continue;
+            var edit = incomingComponents[i];
+            if (!string.IsNullOrWhiteSpace(edit.RefId)
+                && existingByRefId.TryGetValue(edit.RefId, out var byRef)
+                && claimed.Add(byRef))
+            {
+                matchedExisting[i] = byRef;
+            }
+        }
+
+        var mergedComponents = new List<DtsxPipelineComponent>(incomingComponents.Count);
+        var matchedPreExisting = new List<DtsxPipelineComponent>();
+        var renamedCompRefIds = new List<(string OldRefId, string NewRefId)>();
+        var seenEffectiveIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenEffectiveRefIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // Pass A: Rewrite own structural identity fields (Id/RefId/ExternalMetadataColumnId) on renamed matched components
+        // and collect all rename pairs BEFORE running the single simultaneous lineage/expression pass.
+        for (var i = 0; i < incomingComponents.Count; i++)
+        {
+            var edit = incomingComponents[i];
+            var existing = matchedExisting[i];
+            if (existing is null) continue;
+
+            var oldRefId = existing.RefId;
+            var nextRefId = !string.IsNullOrWhiteSpace(edit.RefId) ? edit.RefId : oldRefId;
+            if (!string.IsNullOrWhiteSpace(oldRefId)
+                && !string.IsNullOrWhiteSpace(nextRefId)
+                && !oldRefId.Equals(nextRefId, StringComparison.OrdinalIgnoreCase))
+            {
+                CascadeComponentStructuralIdentity(existing, oldRefId, nextRefId);
+                renamedCompRefIds.Add((oldRefId, nextRefId));
+            }
+            matchedPreExisting.Add(existing);
+        }
+
+        // Pass B: Rewrite ALL LineageId and UnknownElements expression references across matched pre-existing components
+        // ONCE in a single simultaneous longest-prefix pass BEFORE applying detailed edits (prevents double-rewriting
+        // A -> B -> C or A <-> B and never touches newly created components reusing an old RefId, C-08).
+        if (renamedCompRefIds.Count > 0)
+        {
+            CascadeLineageAndExpressionReferencesOnce(matchedPreExisting, renamedCompRefIds);
+        }
+
+        // Pass C: Apply component metadata/column/property edits and create newly added components.
+        for (var i = 0; i < incomingComponents.Count; i++)
+        {
+            var edit = incomingComponents[i];
+            var existing = matchedExisting[i];
+
+            DtsxPipelineComponent comp;
             if (existing is not null)
             {
+                var nextRefId = !string.IsNullOrWhiteSpace(edit.RefId) ? edit.RefId : existing.RefId;
                 existing.Name = edit.Name;
                 if (edit.Description is not null) existing.Description = edit.Description;
-                if (!string.IsNullOrWhiteSpace(edit.RefId)) existing.RefId = edit.RefId;
+                if (!string.IsNullOrWhiteSpace(nextRefId)) existing.RefId = nextRefId;
                 if (edit.OutputColumns is { Count: > 0 })
                 {
                     ApplyOutputColumnUpdates(existing, edit.OutputColumns);
                 }
                 ApplyDetailedComponentEdits(existing, edit);
-                mergedComponents.Add(existing);
+                comp = existing;
             }
             else
             {
                 var compRefId = !string.IsNullOrWhiteSpace(edit.RefId)
                     ? edit.RefId
                     : $"{taskRef}\\{edit.Name}";
-                var created = CreateDefaultComponent(compRefId, edit.Id, edit.Name, edit.ComponentClassId, edit.Description);
+                var created = CreateDefaultComponent(compRefId, edit.Id, edit.Name, edit.ComponentClassId, edit.Description, edit.Properties);
                 if (edit.OutputColumns is { Count: > 0 })
                 {
                     ApplyOutputColumnUpdates(created, edit.OutputColumns);
                 }
                 ApplyDetailedComponentEdits(created, edit);
-                mergedComponents.Add(created);
+                comp = created;
             }
+
+            if (!string.IsNullOrWhiteSpace(comp.Id) && !seenEffectiveIds.Add(comp.Id))
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, $"Duplicate component identifier '{comp.Id}'.");
+            if (!string.IsNullOrWhiteSpace(comp.RefId) && !seenEffectiveRefIds.Add(comp.RefId))
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, $"Duplicate component reference '{comp.RefId}'.");
+
+            mergedComponents.Add(comp);
         }
 
         var existingPathByRef = new Dictionary<string, DtsxPipelinePath>(StringComparer.OrdinalIgnoreCase);
@@ -218,16 +295,52 @@ public static class DataFlowPipelineEditor
             if (!string.IsNullOrWhiteSpace(path.Id)) existingPathById.TryAdd(path.Id, path);
         }
 
-        var claimedPaths = new HashSet<DtsxPipelinePath>(ReferenceEqualityComparer.Instance);
-        var mergedPaths = new List<DtsxPipelinePath>(incomingPaths.Count);
+        var seenIncomingPathIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenIncomingPathRefIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < incomingPaths.Count; i++)
         {
             var pEdit = incomingPaths[i];
-            DtsxPipelinePath? existing = null;
-            if (!string.IsNullOrWhiteSpace(pEdit.RefId)) existingPathByRef.TryGetValue(pEdit.RefId, out existing);
-            if (existing is null && !string.IsNullOrWhiteSpace(pEdit.Id)) existingPathById.TryGetValue(pEdit.Id, out existing);
-            if (existing is not null && !claimedPaths.Add(existing))
+            if (!string.IsNullOrWhiteSpace(pEdit.Id) && !seenIncomingPathIds.Add(pEdit.Id))
                 throw new SsisCoreException(SsisErrorCodes.InvalidFormat, $"Duplicate pipeline path reference '{pEdit.Name}'.");
+            if (!string.IsNullOrWhiteSpace(pEdit.RefId) && !seenIncomingPathRefIds.Add(pEdit.RefId))
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, $"Duplicate pipeline path reference '{pEdit.Name}'.");
+        }
+
+        // 2-pass Id-first path matching (mirrors component matching so renamed paths claim their original instance first, C-08).
+        var claimedPaths = new HashSet<DtsxPipelinePath>(ReferenceEqualityComparer.Instance);
+        var matchedPaths = new DtsxPipelinePath?[incomingPaths.Count];
+        for (var i = 0; i < incomingPaths.Count; i++)
+        {
+            var pEdit = incomingPaths[i];
+            if (!string.IsNullOrWhiteSpace(pEdit.Id)
+                && existingPathById.TryGetValue(pEdit.Id, out var byId)
+                && claimedPaths.Add(byId))
+            {
+                matchedPaths[i] = byId;
+            }
+        }
+        for (var i = 0; i < incomingPaths.Count; i++)
+        {
+            if (matchedPaths[i] is not null) continue;
+            var pEdit = incomingPaths[i];
+            if (!string.IsNullOrWhiteSpace(pEdit.RefId)
+                && existingPathByRef.TryGetValue(pEdit.RefId, out var byRef)
+                && claimedPaths.Add(byRef))
+            {
+                matchedPaths[i] = byRef;
+            }
+        }
+
+        var mergedPaths = new List<DtsxPipelinePath>(incomingPaths.Count);
+        var pathCascadeEntries = new List<(DtsxPipelinePath Path, bool WasExisting, string? PreEditStartId, string? PreEditEndId)>(incomingPaths.Count);
+        var seenEffectivePathIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenEffectivePathRefIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < incomingPaths.Count; i++)
+        {
+            var pEdit = incomingPaths[i];
+            var existing = matchedPaths[i];
+            var preEditStartId = existing?.StartId;
+            var preEditEndId = existing?.EndId;
 
             var pathName = string.IsNullOrWhiteSpace(pEdit.Name) ? $"Path {i + 1}" : pEdit.Name;
             var pathRefId = !string.IsNullOrWhiteSpace(pEdit.RefId)
@@ -243,13 +356,27 @@ public static class DataFlowPipelineEditor
             target.Name = pathName;
             target.StartId = pEdit.StartId;
             target.EndId = pEdit.EndId;
+
+            if (!string.IsNullOrWhiteSpace(target.Id) && !seenEffectivePathIds.Add(target.Id))
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, $"Duplicate pipeline path identifier '{target.Id}'.");
+            if (!string.IsNullOrWhiteSpace(target.RefId) && !seenEffectivePathRefIds.Add(target.RefId))
+                throw new SsisCoreException(SsisErrorCodes.InvalidFormat, $"Duplicate pipeline path reference '{target.RefId}'.");
+
             mergedPaths.Add(target);
+            pathCascadeEntries.Add((target, existing is not null, preEditStartId, preEditEndId));
         }
 
         pipeline.Components.Clear();
         pipeline.Components.AddRange(mergedComponents);
         pipeline.Paths.Clear();
         pipeline.Paths.AddRange(mergedPaths);
+
+        // Cascade stale path endpoints in a single simultaneous pass so chained/swapped renames (A -> B, B -> C or A <-> B)
+        // remap every existing path cleanly while newly created paths targeting a live endpoint stay untouched (C-08).
+        if (renamedCompRefIds.Count > 0)
+        {
+            CascadePathEndpointsOnce(pipeline.Components, pathCascadeEntries, renamedCompRefIds);
+        }
     }
 
     /// <summary>
@@ -408,7 +535,8 @@ public static class DataFlowPipelineEditor
         string id,
         string name,
         string componentClassId,
-        string? description)
+        string? description,
+        IReadOnlyList<DataFlowPropertyEdit>? initialProperties = null)
     {
         var isManagedAssemblyType = componentClassId.Contains(',', StringComparison.Ordinal);
         var comp = new DtsxPipelineComponent
@@ -419,7 +547,14 @@ public static class DataFlowPipelineEditor
             ComponentClassId = isManagedAssemblyType ? "Microsoft.ManagedComponentHost" : componentClassId,
             Description = description,
         };
-        if (isManagedAssemblyType)
+        if (initialProperties is { Count: > 0 })
+        {
+            // Apply incoming properties (e.g. UserComponentTypeName for Library Scripts / Extensions)
+            // BEFORE DataFlowComponentCatalog.Classify so default inputs/outputs match the real role (C-07).
+            ApplyComponentProperties(comp, initialProperties);
+        }
+        if (isManagedAssemblyType
+            && !comp.Properties.Any(p => p.Name.Equals("UserComponentTypeName", StringComparison.OrdinalIgnoreCase)))
         {
             comp.Properties.Add(new DtsxComponentProperty
             {
@@ -434,24 +569,41 @@ public static class DataFlowPipelineEditor
 
         if (role != DataFlowComponentRole.Source)
         {
-            var inName = kind == "MergeJoin" ? "Merge Join Left Input" : $"{displayLabel} Input";
-            var inRef = $"{refId}.Inputs[{inName}]";
-            comp.Inputs.Add(new DtsxComponentInput
+            if (kind == "UnionAll")
             {
-                Id = inRef,
-                RefId = inRef,
-                Name = inName,
-                HasSideEffects = role == DataFlowComponentRole.Destination,
-            });
-            if (kind == "MergeJoin")
+                for (var idx = 1; idx <= 2; idx++)
+                {
+                    var inName = $"Union All Input {idx}";
+                    var inRef = $"{refId}.Inputs[{inName}]";
+                    comp.Inputs.Add(new DtsxComponentInput
+                    {
+                        Id = inRef,
+                        RefId = inRef,
+                        Name = inName,
+                    });
+                }
+            }
+            else
             {
-                var rightRef = $"{refId}.Inputs[Merge Join Right Input]";
+                var inName = kind == "MergeJoin" ? "Merge Join Left Input" : $"{displayLabel} Input";
+                var inRef = $"{refId}.Inputs[{inName}]";
                 comp.Inputs.Add(new DtsxComponentInput
                 {
-                    Id = rightRef,
-                    RefId = rightRef,
-                    Name = "Merge Join Right Input",
+                    Id = inRef,
+                    RefId = inRef,
+                    Name = inName,
+                    HasSideEffects = role == DataFlowComponentRole.Destination,
                 });
+                if (kind == "MergeJoin")
+                {
+                    var rightRef = $"{refId}.Inputs[Merge Join Right Input]";
+                    comp.Inputs.Add(new DtsxComponentInput
+                    {
+                        Id = rightRef,
+                        RefId = rightRef,
+                        Name = "Merge Join Right Input",
+                    });
+                }
             }
         }
 
@@ -459,7 +611,12 @@ public static class DataFlowPipelineEditor
 
         if (role != DataFlowComponentRole.Destination)
         {
-            var outName = kind == "Lookup" ? "Lookup Match Output" : $"{displayLabel} Output";
+            var outName = kind switch
+            {
+                "Lookup" => "Lookup Match Output",
+                "Multicast" => "Multicast Output 1",
+                _ => $"{displayLabel} Output",
+            };
             var outRef = $"{refId}.Outputs[{outName}]";
             comp.Outputs.Add(new DtsxComponentOutput
             {
@@ -904,5 +1061,263 @@ public static class DataFlowPipelineEditor
                 propsEl.Add(el);
             }
         }
+    }
+
+    /// <summary>
+    /// Cascades a renamed/reparented Data Flow Task's <c>RefId</c> prefix across all inner components,
+    /// connections, inputs, outputs, columns, lineage references, expressions, and paths (H-10).
+    /// </summary>
+    public static void CascadeTaskRefIdPrefix(DtsxDataFlowPipeline pipeline, string oldPrefix, string newPrefix)
+    {
+        ArgumentNullException.ThrowIfNull(pipeline);
+        if (string.IsNullOrWhiteSpace(oldPrefix)
+            || string.IsNullOrWhiteSpace(newPrefix)
+            || oldPrefix.Equals(newPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        foreach (var comp in pipeline.Components)
+        {
+            CascadeComponentStructuralIdentity(comp, oldPrefix, newPrefix);
+        }
+        CascadeLineageAndExpressionReferencesOnce(pipeline.Components, [(oldPrefix, newPrefix)]);
+
+        foreach (var path in pipeline.Paths)
+        {
+            path.Id = RewriteRefIdPrefix(path.Id, oldPrefix, newPrefix);
+            path.RefId = RewriteRefIdPrefix(path.RefId, oldPrefix, newPrefix);
+            path.StartId = RewriteRefIdPrefix(path.StartId, oldPrefix, newPrefix);
+            path.EndId = RewriteRefIdPrefix(path.EndId, oldPrefix, newPrefix);
+        }
+    }
+
+    private static (string OldRefId, string NewRefId)[] OrderRenamePairs(
+        IReadOnlyList<(string OldRefId, string NewRefId)> renamedPairs) =>
+        renamedPairs
+            .Where(p => !string.IsNullOrWhiteSpace(p.OldRefId) && !string.IsNullOrWhiteSpace(p.NewRefId)
+                && !p.OldRefId.Equals(p.NewRefId, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(p => p.OldRefId.Length)
+            .ToArray();
+
+    private static string RewritePrefixSimultaneously(
+        string value,
+        (string OldRefId, string NewRefId)[] ordered)
+    {
+        if (string.IsNullOrEmpty(value)) return value;
+        foreach (var (oldPrefix, newPrefix) in ordered)
+        {
+            if (value.Equals(oldPrefix, StringComparison.OrdinalIgnoreCase)) return newPrefix;
+            if (value.Length > oldPrefix.Length
+                && value.StartsWith(oldPrefix, StringComparison.OrdinalIgnoreCase)
+                && (value[oldPrefix.Length] == '\\' || value[oldPrefix.Length] == '.'))
+            {
+                return string.Concat(newPrefix, value.AsSpan(oldPrefix.Length));
+            }
+        }
+        return value;
+    }
+
+    private static void CascadeLineageAndExpressionReferencesOnce(
+        IReadOnlyList<DtsxPipelineComponent> matchedPreExisting,
+        IReadOnlyList<(string OldRefId, string NewRefId)> renamedPairs)
+    {
+        var ordered = OrderRenamePairs(renamedPairs);
+        if (ordered.Length == 0) return;
+
+        string RewriteOnce(string value) => RewritePrefixSimultaneously(value, ordered);
+
+        void RewriteElementsOnce(List<XElement> elements)
+        {
+            foreach (var el in elements)
+            {
+                if (el.Name.LocalName.Equals("properties", StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (var prop in el.Elements())
+                    {
+                        if (prop.Name.LocalName.Equals("property", StringComparison.OrdinalIgnoreCase))
+                            RewritePropertyOnce(prop);
+                    }
+                }
+                else if (el.Name.LocalName.Equals("property", StringComparison.OrdinalIgnoreCase))
+                {
+                    RewritePropertyOnce(el);
+                }
+            }
+        }
+
+        void RewritePropertyOnce(XElement prop)
+        {
+            if (prop.HasElements) return;
+            var propName = prop.Attribute("name")?.Value;
+            if (string.IsNullOrWhiteSpace(propName)) return;
+            var val = prop.Value;
+            if (string.IsNullOrWhiteSpace(val)) return;
+
+            if (propName.Equals("Expression", StringComparison.OrdinalIgnoreCase))
+            {
+                var tokens = DataFlowComponentCatalog.ExtractExpressionLineageIds(val);
+                if (tokens.Count == 0) return;
+                Dictionary<string, string>? remap = null;
+                foreach (var tok in tokens)
+                {
+                    var updated = RewriteOnce(tok);
+                    if (!string.Equals(updated, tok, StringComparison.Ordinal))
+                    {
+                        remap ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                        remap[tok] = updated;
+                    }
+                }
+                if (remap is not null)
+                    prop.Value = DataFlowComponentCatalog.RemapExpressionLineageIds(val, remap);
+                return;
+            }
+
+            if (DataFlowComponentCatalog.LineageBearingPropertyNames.Contains(propName))
+            {
+                var trimmed = val.Trim();
+                if (trimmed.StartsWith("#{", StringComparison.Ordinal) && trimmed.EndsWith("}", StringComparison.Ordinal) && trimmed.Length > 3)
+                {
+                    var inner = trimmed[2..^1];
+                    var updated = RewriteOnce(inner);
+                    if (!string.Equals(updated, inner, StringComparison.Ordinal))
+                        prop.Value = $"#{{{updated}}}";
+                }
+                else
+                {
+                    var updated = RewriteOnce(trimmed);
+                    if (!string.Equals(updated, trimmed, StringComparison.Ordinal))
+                        prop.Value = updated;
+                }
+            }
+        }
+
+        foreach (var comp in matchedPreExisting)
+        {
+            foreach (var inp in comp.Inputs)
+            {
+                RewriteElementsOnce(inp.UnknownElements);
+                foreach (var col in inp.InputColumns)
+                {
+                    if (!string.IsNullOrWhiteSpace(col.LineageId))
+                        col.LineageId = RewriteOnce(col.LineageId);
+                    RewriteElementsOnce(col.UnknownElements);
+                }
+            }
+
+            foreach (var output in comp.Outputs)
+            {
+                RewriteElementsOnce(output.UnknownElements);
+                foreach (var col in output.OutputColumns)
+                {
+                    if (!string.IsNullOrWhiteSpace(col.LineageId))
+                        col.LineageId = RewriteOnce(col.LineageId);
+                    RewriteElementsOnce(col.UnknownElements);
+                }
+            }
+        }
+    }
+
+    private static void CascadePathEndpointsOnce(
+        IReadOnlyList<DtsxPipelineComponent> mergedComponents,
+        IReadOnlyList<(DtsxPipelinePath Path, bool WasExisting, string? PreEditStartId, string? PreEditEndId)> pathEntries,
+        IReadOnlyList<(string OldRefId, string NewRefId)> renamedPairs)
+    {
+        var ordered = OrderRenamePairs(renamedPairs);
+        if (ordered.Length == 0) return;
+
+        var liveEndpoints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var comp in mergedComponents)
+        {
+            foreach (var inp in comp.Inputs)
+            {
+                if (!string.IsNullOrWhiteSpace(inp.RefId)) liveEndpoints.Add(inp.RefId);
+                if (!string.IsNullOrWhiteSpace(inp.Id)) liveEndpoints.Add(inp.Id);
+            }
+            foreach (var output in comp.Outputs)
+            {
+                if (!string.IsNullOrWhiteSpace(output.RefId)) liveEndpoints.Add(output.RefId);
+                if (!string.IsNullOrWhiteSpace(output.Id)) liveEndpoints.Add(output.Id);
+            }
+        }
+
+        foreach (var (path, wasExisting, preEditStartId, preEditEndId) in pathEntries)
+        {
+            if (wasExisting)
+            {
+                // For an existing matched path: rewrite StartId/EndId iff the caller left it unchanged (stale pre-rename value).
+                // If the caller already explicitly updated the endpoint, preserve the caller's value untouched.
+                if (!string.IsNullOrWhiteSpace(path.StartId)
+                    && string.Equals(path.StartId, preEditStartId, StringComparison.OrdinalIgnoreCase))
+                {
+                    path.StartId = RewritePrefixSimultaneously(path.StartId, ordered);
+                }
+                if (!string.IsNullOrWhiteSpace(path.EndId)
+                    && string.Equals(path.EndId, preEditEndId, StringComparison.OrdinalIgnoreCase))
+                {
+                    path.EndId = RewritePrefixSimultaneously(path.EndId, ordered);
+                }
+            }
+            else
+            {
+                // For a newly created path: only remap endpoints that do NOT already resolve to a live endpoint
+                // (so a new path wired to a brand-new component reusing an old RefId is never hijacked).
+                if (!string.IsNullOrWhiteSpace(path.StartId) && !liveEndpoints.Contains(path.StartId))
+                    path.StartId = RewritePrefixSimultaneously(path.StartId, ordered);
+                if (!string.IsNullOrWhiteSpace(path.EndId) && !liveEndpoints.Contains(path.EndId))
+                    path.EndId = RewritePrefixSimultaneously(path.EndId, ordered);
+            }
+        }
+    }
+
+    private static void CascadeComponentStructuralIdentity(DtsxPipelineComponent comp, string oldPrefix, string newPrefix)
+    {
+        comp.Id = RewriteRefIdPrefix(comp.Id, oldPrefix, newPrefix);
+        comp.RefId = RewriteRefIdPrefix(comp.RefId, oldPrefix, newPrefix);
+
+        foreach (var conn in comp.Connections)
+        {
+            conn.Id = RewriteRefIdPrefix(conn.Id, oldPrefix, newPrefix);
+            conn.RefId = RewriteRefIdPrefix(conn.RefId, oldPrefix, newPrefix);
+        }
+
+        foreach (var inp in comp.Inputs)
+        {
+            inp.Id = RewriteRefIdPrefix(inp.Id, oldPrefix, newPrefix);
+            inp.RefId = RewriteRefIdPrefix(inp.RefId, oldPrefix, newPrefix);
+            foreach (var col in inp.InputColumns) RewriteColumnStructuralIdentity(col, oldPrefix, newPrefix);
+            foreach (var col in inp.ExternalMetadataColumns) RewriteColumnStructuralIdentity(col, oldPrefix, newPrefix);
+        }
+
+        foreach (var output in comp.Outputs)
+        {
+            output.Id = RewriteRefIdPrefix(output.Id, oldPrefix, newPrefix);
+            output.RefId = RewriteRefIdPrefix(output.RefId, oldPrefix, newPrefix);
+            if (!string.IsNullOrWhiteSpace(output.SynchronousInputId))
+                output.SynchronousInputId = RewriteRefIdPrefix(output.SynchronousInputId, oldPrefix, newPrefix);
+            foreach (var col in output.OutputColumns) RewriteColumnStructuralIdentity(col, oldPrefix, newPrefix);
+            foreach (var col in output.ExternalMetadataColumns) RewriteColumnStructuralIdentity(col, oldPrefix, newPrefix);
+        }
+    }
+
+    private static void RewriteColumnStructuralIdentity(DtsxPipelineColumn col, string oldPrefix, string newPrefix)
+    {
+        col.Id = RewriteRefIdPrefix(col.Id, oldPrefix, newPrefix);
+        col.RefId = RewriteRefIdPrefix(col.RefId, oldPrefix, newPrefix);
+        if (!string.IsNullOrWhiteSpace(col.ExternalMetadataColumnId))
+            col.ExternalMetadataColumnId = RewriteRefIdPrefix(col.ExternalMetadataColumnId, oldPrefix, newPrefix);
+    }
+
+    private static string RewriteRefIdPrefix(string value, string oldPrefix, string newPrefix)
+    {
+        if (string.IsNullOrEmpty(value)) return value;
+        if (value.Equals(oldPrefix, StringComparison.OrdinalIgnoreCase)) return newPrefix;
+        if (value.Length > oldPrefix.Length
+            && value.StartsWith(oldPrefix, StringComparison.OrdinalIgnoreCase)
+            && (value[oldPrefix.Length] == '\\' || value[oldPrefix.Length] == '.'))
+        {
+            return string.Concat(newPrefix, value.AsSpan(oldPrefix.Length));
+        }
+        return value;
     }
 }

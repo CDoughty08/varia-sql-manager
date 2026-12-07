@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 namespace Varia.Ssis.Core.DataFlow;
@@ -105,12 +104,6 @@ public static partial class DataFlowSchemaPropagator
     private const int MaxChanges = 2_048;
     private const int MaxChangeIdChars = 256;
     private const int MaxExpressionPreviewChars = 240;
-
-    [GeneratedRegex(@"#\{([^}]+)\}|#(\d+)\b", RegexOptions.NonBacktracking, matchTimeoutMilliseconds: 250)]
-    private static partial Regex LineageRefInExpressionRegex();
-
-    [GeneratedRegex(@"\[([^\]]+)\]", RegexOptions.NonBacktracking, matchTimeoutMilliseconds: 250)]
-    private static partial Regex BracketColumnInExpressionRegex();
 
     private sealed record ColumnTypeSpec(
         string? DataType,
@@ -2373,10 +2366,10 @@ public static partial class DataFlowSchemaPropagator
 
         if (!string.IsNullOrWhiteSpace(rawExpr))
         {
-            foreach (Match m in LineageRefInExpressionRegex().Matches(rawExpr))
+            foreach (var rawRef in DataFlowComponentCatalog.ExtractExpressionLineageIds(rawExpr))
             {
                 checkedAnyRaw = true;
-                var refLid = (m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value).Trim();
+                var refLid = rawRef.Trim();
                 if (string.IsNullOrWhiteSpace(refLid)) continue;
 
                 if (!arriving.TryGetValue(refLid, out var upCol))
@@ -2451,9 +2444,8 @@ public static partial class DataFlowSchemaPropagator
                 .GroupBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
 
-            foreach (Match m in BracketColumnInExpressionRegex().Matches(friendlyExpr))
+            foreach (var colRef in DataFlowComponentCatalog.ExtractFriendlyExpressionColumnNames(friendlyExpr))
             {
-                var colRef = m.Groups[1].Value.Trim();
                 if (string.IsNullOrWhiteSpace(colRef) || colRef.Contains("::", StringComparison.Ordinal)) continue;
 
                 if (removedByName.TryGetValue(colRef, out var removedSnap) && !arrivingByName.ContainsKey(colRef))
@@ -2754,11 +2746,8 @@ public static partial class DataFlowSchemaPropagator
 
     private static ColumnTypeSpec ReadInputCachedType(DtsxPipelineColumn col)
     {
-        var dt = !string.IsNullOrWhiteSpace(col.DataType) ? col.DataType : TryGetUnknownAttr(col.UnknownAttributes, "cachedDataType");
-        var len = col.Length ?? TryParseInt(TryGetUnknownAttr(col.UnknownAttributes, "cachedLength"));
-        var prec = col.Precision ?? TryParseInt(TryGetUnknownAttr(col.UnknownAttributes, "cachedPrecision"));
-        var scale = col.Scale ?? TryParseInt(TryGetUnknownAttr(col.UnknownAttributes, "cachedScale"));
-        var cp = col.CodePage ?? TryParseInt(TryGetUnknownAttr(col.UnknownAttributes, "cachedCodePage"));
+        // H-16: Delegate to ResolveColumnTypeFacets so explicit col.DataType changes never resurrect stale cached* UnknownAttributes.
+        var (dt, len, prec, scale, cp) = DataFlowComponentCatalog.ResolveColumnTypeFacets(col);
         return new ColumnTypeSpec(dt, len, prec, scale, cp);
     }
 

@@ -23,9 +23,12 @@ export interface SsisCanvasCommandHandler {
   autoLayout(): void
   renameSelected(nodeId?: string): void
   toggleDisable(nodeId?: string): void
+  setDisabled?(disabled: boolean, nodeId?: string): void
   toggleCollapse(nodeId?: string): void
+  setCollapsed?(collapsed: boolean, nodeId?: string): void
   setConstraintValue(value: SsisConstraintValue, constraintId?: string): void
   toggleConstraintLogicalAnd(constraintId?: string): void
+  setConstraintLogicalAnd?(logicalAnd: boolean, constraintId?: string): void
   openEventHandlers(targetNodeId?: string): void
   editSelected?(targetNodeId?: string, targetConstraintId?: string): void
   openWinFormsEditor?(nodeId?: string): void
@@ -34,6 +37,7 @@ export interface SsisCanvasCommandHandler {
   canDetachScript?(targetNodeId?: string): boolean
   detachScriptToLocalCopy?(targetNodeId?: string): void
   attachDataViewer?(targetPathId?: string): void
+  isEventHandlerScope?(): boolean
 }
 
 let activeDataViewerFindHandler: (() => void) | undefined
@@ -52,9 +56,16 @@ export function triggerSsisDataViewerFind(): void {
 let activeController: SsisCanvasCommandHandler | undefined
 const controllersByPackage = new Map<string, SsisCanvasCommandHandler>()
 
-export function registerSsisCanvasController(controller: SsisCanvasCommandHandler): () => void {
+export function registerSsisCanvasController(
+  controller: SsisCanvasCommandHandler,
+  options?: { readonly activate?: boolean }
+): () => void {
   controllersByPackage.set(controller.packageId, controller)
-  activeController = controller
+  // H-09: Never let a background package tab's re-render hijack activeController;
+  // only activate when explicitly requested, first-registered, or updating the already-active package.
+  if (!activeController || activeController.packageId === controller.packageId || options?.activate === true) {
+    activeController = controller
+  }
   return () => {
     if (controllersByPackage.get(controller.packageId) === controller) {
       controllersByPackage.delete(controller.packageId)
@@ -70,9 +81,29 @@ export function activateSsisCanvasController(packageId: string): void {
   if (found) activeController = found
 }
 
+function resolveFocusedController(): SsisCanvasCommandHandler | undefined {
+  if (typeof document === 'undefined') return undefined
+  const active = document.activeElement
+  if (!(active instanceof Element)) return undefined
+  // Prefer inner Data Flow controller when focus is inside a Data Flow surface, then enclosing package tab (H-09).
+  const controllerHost = active.closest('[data-ssis-controller-id]')
+  const controllerId = controllerHost?.getAttribute('data-ssis-controller-id')
+  if (controllerId) {
+    const found = controllersByPackage.get(controllerId)
+    if (found) return found
+  }
+  const pkgHost = active.closest('[data-ssis-package-id]')
+  const pkgId = pkgHost?.getAttribute('data-ssis-package-id')
+  if (pkgId) {
+    const found = controllersByPackage.get(pkgId)
+    if (found) return found
+  }
+  return undefined
+}
+
 export function getSsisCanvasController(packageId?: string): SsisCanvasCommandHandler | undefined {
   if (packageId) return controllersByPackage.get(packageId) ?? activeController
-  return activeController
+  return resolveFocusedController() ?? activeController
 }
 
 // Clean extension slot for PR 3B's PixiJS Data Flow canvas & Column Lineage view.
@@ -94,6 +125,9 @@ export interface SsisDataFlowSlotProps {
   readonly portabilityTiers?: Readonly<Record<string, SsisPortabilityTier>>
   readonly focusComponentId?: string | null
   readonly focusComponentSeq?: number
+  readonly onDirtyStateChange?: (hasDirty: boolean) => void
+  readonly flushDirtySessionsRef?: { current: (() => Promise<boolean>) | null }
+  readonly externalReloadSeq?: number
 }
 
 export type SsisDataFlowRenderer = (props: SsisDataFlowSlotProps) => ReactNode

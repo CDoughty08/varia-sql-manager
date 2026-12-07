@@ -9,7 +9,10 @@ import {
   type SsisDataFlowComponentEditDto,
   type SsisDataFlowComponentKind,
   type SsisDataFlowDiagnosticDto,
+  type SsisDataFlowEndpointDto,
   type SsisDataFlowGraphDto,
+  type SsisDataFlowInputDetailDto,
+  type SsisDataFlowOutputDetailDto,
   type SsisDataFlowPathDto,
   type SsisDataFlowPathEditDto,
   type SsisDataFlowRole
@@ -17,7 +20,7 @@ import {
 import type { SsisExtensionComponentView } from '../../../../shared/ssis-studio/extensions'
 import type { SsisCanvasLayoutDto, SsisNodeGeometryDto } from '../../../../shared/ssis-studio/graph'
 import type { Rect } from '../../plans/geometry'
-import type { Point } from './ControlFlowGraph'
+import { isValidSsisObjectName, placeCanvasAnnotations, type PlacedCanvasAnnotation, type Point } from './ControlFlowGraph'
 
 export const DF_CARD_WIDTH = 246
 export const DF_CARD_HEADER_HEIGHT = 56
@@ -71,6 +74,7 @@ export interface PlacedDataFlowPath {
   readonly mid: Point
   readonly endAngle: number
   readonly badgeText: string
+  readonly bounds: Rect
 }
 
 export interface DataFlowScene {
@@ -79,6 +83,7 @@ export interface DataFlowScene {
   readonly paths: readonly PlacedDataFlowPath[]
   readonly pathById: ReadonlyMap<string, PlacedDataFlowPath>
   readonly nonErrorOutCountBySource: ReadonlyMap<string, number>
+  readonly annotations?: readonly PlacedCanvasAnnotation[]
   readonly bounds: Rect
 }
 
@@ -331,7 +336,9 @@ export function buildDataFlowScene(
   layout: SsisCanvasLayoutDto,
   diagnostics: readonly SsisDataFlowDiagnosticDto[] = []
 ): DataFlowScene {
-  const defaults = computeDefaultPositions(components, paths)
+  // M-07: Skip full topological auto-layout & redundant layoutColumnPills when all components already have saved geometry.
+  const needsDefaults = components.some(comp => !(layout.nodes[comp.refId] ?? layout.nodes[comp.id]))
+  const defaults = needsDefaults ? computeDefaultPositions(components, paths) : undefined
   const diagCounts = new Map<string, { errors: number; warnings: number }>()
   for (const diag of diagnostics) {
     if (!diag.componentId) continue
@@ -346,7 +353,7 @@ export function buildDataFlowScene(
 
   for (const comp of components) {
     const geom = layout.nodes[comp.refId] ?? layout.nodes[comp.id]
-    const fallback = defaults.get(comp.id) ?? { x: 64, y: 64 }
+    const fallback = defaults?.get(comp.id) ?? { x: 64, y: 64 }
     const x = geom ? Math.round(geom.x) : Math.round(fallback.x)
     const y = geom ? Math.round(geom.y) : Math.round(fallback.y)
     const width = geom && geom.width >= 180 ? Math.round(geom.width) : DF_CARD_WIDTH
@@ -380,6 +387,17 @@ export function buildDataFlowScene(
     if (comp.refId && comp.refId !== comp.id) componentById.set(comp.refId, placed)
   }
 
+  // M-23: Precompute parallel-path counts between (src, dst, isError) so multi-output paths fan cleanly instead of stacking.
+  const pairCounts = new Map<string, number>()
+  for (const path of paths) {
+    const src = componentById.get(path.sourceComponentId)
+    const dst = componentById.get(path.targetComponentId)
+    if (!src || !dst) continue
+    const key = `${src.id}->${dst.id}:${path.isErrorOutput ? '1' : '0'}`
+    pairCounts.set(key, (pairCounts.get(key) ?? 0) + 1)
+  }
+  const pairSeen = new Map<string, number>()
+
   const placedPaths: PlacedDataFlowPath[] = []
   const pathById = new Map<string, PlacedDataFlowPath>()
 
@@ -389,12 +407,29 @@ export function buildDataFlowScene(
     if (!src || !dst) continue
 
     const isError = path.isErrorOutput
-    const p0: Point = isError
+    const pairKey = `${src.id}->${dst.id}:${isError ? '1' : '0'}`
+    const parallelCount = pairCounts.get(pairKey) ?? 1
+    const parallelIdx = pairSeen.get(pairKey) ?? 0
+    pairSeen.set(pairKey, parallelIdx + 1)
+    const parallelOffset = parallelCount > 1 ? (parallelIdx - (parallelCount - 1) / 2) * 28 : 0
+
+    const baseP0: Point = isError
       ? (src.errorOutputPort ?? { x: src.x + src.width / 2, y: src.y + src.height })
       : (src.dataOutputPort ?? { x: src.x + src.width, y: src.y + DF_CARD_HEADER_HEIGHT / 2 })
-    const p3: Point = isError && dst.y > src.y + src.height - 8
+    const baseP3: Point = isError && dst.y > src.y + src.height - 8
       ? { x: Math.round(dst.x + dst.width / 2), y: dst.y }
       : (dst.inputPort ?? { x: dst.x, y: dst.y + DF_CARD_HEADER_HEIGHT / 2 })
+
+    const p0: Point = parallelOffset === 0
+      ? baseP0
+      : isError
+        ? { x: Math.round(baseP0.x + parallelOffset * 0.4), y: baseP0.y }
+        : { x: baseP0.x, y: Math.round(Math.max(src.y + 12, Math.min(src.y + src.height - 12, baseP0.y + parallelOffset * 0.4))) }
+    const p3: Point = parallelOffset === 0
+      ? baseP3
+      : isError
+        ? { x: Math.round(baseP3.x + parallelOffset * 0.4), y: baseP3.y }
+        : { x: baseP3.x, y: Math.round(Math.max(dst.y + 12, Math.min(dst.y + dst.height - 12, baseP3.y + parallelOffset * 0.4))) }
 
     let cp1: Point
     let cp2: Point
@@ -405,8 +440,8 @@ export function buildDataFlowScene(
 
     if (isError) {
       const dy = Math.max(40, Math.abs(p3.y - p0.y) * 0.5)
-      cp1 = { x: p0.x, y: p0.y + dy }
-      cp2 = { x: p3.x, y: p3.y - dy }
+      cp1 = { x: p0.x + parallelOffset, y: p0.y + dy }
+      cp2 = { x: p3.x + parallelOffset, y: p3.y - dy }
       samples = []
       const steps = 20
       for (let i = 0; i <= steps; i++) samples.push(cubicPoint(p0, cp1, cp2, p3, i / steps))
@@ -415,8 +450,8 @@ export function buildDataFlowScene(
       endAngle = Math.atan2(tangent.y, tangent.x)
     } else if (p3.x >= p0.x + 24) {
       const dx = Math.max(44, (p3.x - p0.x) * 0.45)
-      cp1 = { x: p0.x + dx, y: p0.y }
-      cp2 = { x: p3.x - dx, y: p3.y }
+      cp1 = { x: p0.x + dx, y: p0.y + parallelOffset }
+      cp2 = { x: p3.x - dx, y: p3.y + parallelOffset }
       samples = []
       const steps = 20
       for (let i = 0; i <= steps; i++) samples.push(cubicPoint(p0, cp1, cp2, p3, i / steps))
@@ -432,9 +467,9 @@ export function buildDataFlowScene(
           rowBottom = Math.max(rowBottom, other.y + other.height)
         }
       }
-      const corridorY = Math.round((rowBottom + dst.y) / 2)
-      const exitX = p0.x + 28
-      const entryX = p3.x - 28
+      const corridorY = Math.round((rowBottom + dst.y) / 2 + parallelOffset * 0.5)
+      const exitX = p0.x + 28 + Math.round(parallelOffset * 0.25)
+      const entryX = p3.x - 28 - Math.round(parallelOffset * 0.25)
       cp1 = { x: exitX, y: corridorY }
       cp2 = { x: entryX, y: corridorY }
       samples = buildRoundedCorridorSamples([
@@ -450,9 +485,9 @@ export function buildDataFlowScene(
       endAngle = 0
     } else {
       // True horizontal back-edge overlapping vertically: loop underneath both cards
-      const loopY = Math.max(src.y + src.height, dst.y + dst.height) + 46
-      cp1 = { x: p0.x + 68, y: loopY }
-      cp2 = { x: p3.x - 68, y: loopY }
+      const loopY = Math.max(src.y + src.height, dst.y + dst.height) + 46 + Math.round(Math.abs(parallelOffset) * 0.6)
+      cp1 = { x: p0.x + 68, y: loopY + parallelOffset * 0.4 }
+      cp2 = { x: p3.x - 68, y: loopY + parallelOffset * 0.4 }
       samples = []
       const steps = 20
       for (let i = 0; i <= steps; i++) samples.push(cubicPoint(p0, cp1, cp2, p3, i / steps))
@@ -461,13 +496,34 @@ export function buildDataFlowScene(
       endAngle = Math.atan2(tangent.y, tangent.x)
     }
 
+    const srcNonErrCount = src.component.outputs.filter(o => !o.isErrorOut).length
     const badgeText = isError
       ? (path.sourceOutputName || 'Error Output')
       : path.conditionExpression
         ? 'fx'
-        : path.carriedLineageIds.length > 0
-          ? `${path.carriedLineageIds.length} cols`
-          : ''
+        : srcNonErrCount > 1 && path.sourceOutputName
+          ? path.sourceOutputName
+          : path.carriedLineageIds.length > 0
+            ? `${path.carriedLineageIds.length} cols`
+            : ''
+
+    // M-07: Precompute path bounding box once per scene for O(1) viewport culling & hit-test rejection.
+    let eMinX = Math.min(p0.x, p3.x, mid.x)
+    let eMinY = Math.min(p0.y, p3.y, mid.y)
+    let eMaxX = Math.max(p0.x, p3.x, mid.x)
+    let eMaxY = Math.max(p0.y, p3.y, mid.y)
+    for (const pt of samples) {
+      if (pt.x < eMinX) eMinX = pt.x
+      if (pt.y < eMinY) eMinY = pt.y
+      if (pt.x > eMaxX) eMaxX = pt.x
+      if (pt.y > eMaxY) eMaxY = pt.y
+    }
+    const edgeBounds: Rect = {
+      x: eMinX - 48,
+      y: eMinY - 24,
+      width: Math.max(96, eMaxX - eMinX + 96),
+      height: Math.max(48, eMaxY - eMinY + 48)
+    }
 
     const placedEdge: PlacedDataFlowPath = {
       id: path.id,
@@ -480,11 +536,14 @@ export function buildDataFlowScene(
       ...(routedViaSamples ? { routedViaSamples: true } : {}),
       mid,
       endAngle,
-      badgeText
+      badgeText,
+      bounds: edgeBounds
     }
     placedPaths.push(placedEdge)
     pathById.set(path.id, placedEdge)
   }
+
+  const placedAnnotations = placeCanvasAnnotations(layout)
 
   // Compute scene bounding box
   let minX = Infinity
@@ -505,8 +564,14 @@ export function buildDataFlowScene(
       maxY = Math.max(maxY, pt.y)
     }
   }
+  for (const ann of placedAnnotations) {
+    minX = Math.min(minX, ann.x)
+    minY = Math.min(minY, ann.y)
+    maxX = Math.max(maxX, ann.x + ann.width)
+    maxY = Math.max(maxY, ann.y + ann.height)
+  }
 
-  const bounds: Rect = placedComponents.length > 0
+  const bounds: Rect = Number.isFinite(minX)
     ? { x: minX - 48, y: minY - 48, width: Math.max(320, maxX - minX + 96), height: Math.max(220, maxY - minY + 96) }
     : { x: 0, y: 0, width: 640, height: 360 }
 
@@ -519,14 +584,17 @@ export function buildDataFlowScene(
     }
   }
 
-  return { components: placedComponents, componentById, paths: placedPaths, pathById, nonErrorOutCountBySource, bounds }
+  return { components: placedComponents, componentById, paths: placedPaths, pathById, nonErrorOutCountBySource, annotations: placedAnnotations, bounds }
 }
 
 export function hitTestDataFlowScene(scene: DataFlowScene, worldX: number, worldY: number): DataFlowHitTarget {
-  // 1. Column pills (top priority so clicking a pill directly triggers Column Lineage trace,
-  //    and clicking the `+N more` overflow badge opens the full column list for that component!)
+  // 1. Column pills (bbox-rejected per component before scanning pills, M-07)
   for (let i = scene.components.length - 1; i >= 0; i--) {
     const comp = scene.components[i]!
+    if (comp.pills.length === 0) continue
+    if (worldX < comp.x || worldX > comp.x + comp.width || worldY < comp.y + DF_CARD_HEADER_HEIGHT || worldY > comp.y + comp.height) {
+      continue
+    }
     for (const pill of comp.pills) {
       const r = pill.rect
       if (worldX >= r.x && worldX <= r.x + r.width && worldY >= r.y && worldY <= r.y + r.height) {
@@ -545,6 +613,9 @@ export function hitTestDataFlowScene(scene: DataFlowScene, worldX: number, world
   const portHitRSq = portHitR * portHitR
   for (let i = scene.components.length - 1; i >= 0; i--) {
     const comp = scene.components[i]!
+    if (worldX < comp.x - portHitR || worldX > comp.x + comp.width + portHitR || worldY < comp.y - portHitR || worldY > comp.y + comp.height + portHitR) {
+      continue
+    }
     if (comp.dataOutputPort) {
       const dx = worldX - comp.dataOutputPort.x
       const dy = worldY - comp.dataOutputPort.y
@@ -570,7 +641,7 @@ export function hitTestDataFlowScene(scene: DataFlowScene, worldX: number, world
     }
   }
 
-  // 4. Paths (midpoint pill box hit-test + cubic Bézier polyline hit-test, P2-11)
+  // 4. Paths (midpoint pill box hit-test + bbox-rejected cubic Bézier polyline hit-test, M-07)
   for (let i = scene.paths.length - 1; i >= 0; i--) {
     const edge = scene.paths[i]!
     const pillHalfW = edge.badgeText ? Math.max(38, Math.ceil(edge.badgeText.length * 3.8) + 18) : 34
@@ -582,6 +653,10 @@ export function hitTestDataFlowScene(scene: DataFlowScene, worldX: number, world
   let bestPathId: string | null = null
   let bestDistSq = maxDistSq
   for (const edge of scene.paths) {
+    const eb = edge.bounds
+    if (worldX < eb.x || worldX > eb.x + eb.width || worldY < eb.y || worldY > eb.y + eb.height) {
+      continue
+    }
     for (let i = 1; i < edge.samples.length; i++) {
       const dSq = distToSegmentSq(worldX, worldY, edge.samples[i - 1]!, edge.samples[i]!)
       if (dSq <= bestDistSq) {
@@ -650,6 +725,73 @@ export function autoLayoutDataFlowOnly(
   return { ...layout, nodes: nextNodes }
 }
 
+function allocateUniqueComponentIdentity(
+  components: readonly SsisDataFlowComponentDto[],
+  baseName: string,
+  taskRefId: string,
+  startSuffix = 1
+): { readonly name: string; readonly refId: string } {
+  const takenNames = new Set(components.map(c => c.name.toLowerCase()))
+  const takenRefs = new Set<string>()
+  for (const c of components) {
+    if (c.id) takenRefs.add(c.id.toLowerCase())
+    if (c.refId) takenRefs.add(c.refId.toLowerCase())
+  }
+  let name = baseName
+  let refId = `${taskRefId}\\${name}`
+  let n = startSuffix
+  while (takenNames.has(name.toLowerCase()) || takenRefs.has(refId.toLowerCase())) {
+    name = `${baseName} ${n++}`
+    refId = `${taskRefId}\\${name}`
+  }
+  return { name, refId }
+}
+
+function buildInputDetailsFromEndpoints(
+  inputs: readonly SsisDataFlowEndpointDto[],
+  hasSideEffects: boolean
+): readonly SsisDataFlowInputDetailDto[] {
+  return inputs.map(inp => ({
+    id: inp.id,
+    refId: inp.refId,
+    name: inp.name,
+    ...(hasSideEffects ? { hasSideEffects: true } : {}),
+    inputColumns: [],
+    externalMetadataColumns: []
+  }))
+}
+
+function buildOutputDetailsFromEndpoints(
+  outputs: readonly SsisDataFlowEndpointDto[]
+): readonly SsisDataFlowOutputDetailDto[] {
+  return outputs.map(out => ({
+    id: out.id,
+    refId: out.refId,
+    name: out.name,
+    isErrorOut: out.isErrorOut,
+    ...(out.synchronousInputId ? { synchronousInputId: out.synchronousInputId } : {}),
+    outputColumns: out.isErrorOut
+      ? [
+          {
+            id: `${out.refId}.Columns[ErrorCode]`,
+            refId: `${out.refId}.Columns[ErrorCode]`,
+            name: 'ErrorCode',
+            lineageId: `${out.refId}.Columns[ErrorCode]`,
+            dataType: 'i4'
+          },
+          {
+            id: `${out.refId}.Columns[ErrorColumn]`,
+            refId: `${out.refId}.Columns[ErrorColumn]`,
+            name: 'ErrorColumn',
+            lineageId: `${out.refId}.Columns[ErrorColumn]`,
+            dataType: 'i4'
+          }
+        ]
+      : [],
+    externalMetadataColumns: []
+  }))
+}
+
 export function addDataFlowComponentFromToolbox(
   state: DataFlowModelState,
   kind: SsisDataFlowComponentKind,
@@ -657,14 +799,7 @@ export function addDataFlowComponentFromToolbox(
   taskRefId: string
 ): { readonly state: DataFlowModelState; readonly created: SsisDataFlowComponentDto } {
   const spec = dataFlowToolboxItemForKind(kind)
-  const existingNames = new Set(state.components.map(c => c.name.toLowerCase()))
-  let name = spec.defaultName
-  let n = 1
-  while (existingNames.has(name.toLowerCase())) {
-    name = `${spec.defaultName} ${n++}`
-  }
-
-  const refId = `${taskRefId}\\${name}`
+  const { name, refId } = allocateUniqueComponentIdentity(state.components, spec.defaultName, taskRefId, 1)
   const isAsync = kind === 'Aggregate' || kind === 'MergeJoin' || kind === 'Sort' || kind === 'UnionAll'
   const inputs: SsisDataFlowComponentDto['inputs'] = spec.role === 'Source'
     ? []
@@ -713,7 +848,11 @@ export function addDataFlowComponentFromToolbox(
 
   const outputs: SsisDataFlowComponentDto['outputs'][number][] = []
   if (spec.role !== 'Destination') {
-    const outName = kind === 'Lookup' ? 'Lookup Match Output' : `${spec.label} Output`
+    const outName = kind === 'Lookup'
+      ? 'Lookup Match Output'
+      : kind === 'Multicast'
+        ? 'Multicast Output 1'
+        : `${spec.label} Output`
     outputs.push({
       id: `${refId}.Outputs[${outName}]`,
       refId: `${refId}.Outputs[${outName}]`,
@@ -722,6 +861,17 @@ export function addDataFlowComponentFromToolbox(
       ...(syncInputId ? { synchronousInputId: syncInputId } : {}),
       columnCount: 0
     })
+    // H-17: Lookup from toolbox includes both Match and No Match outputs so secondary branches wire cleanly.
+    if (kind === 'Lookup') {
+      outputs.push({
+        id: `${refId}.Outputs[Lookup No Match Output]`,
+        refId: `${refId}.Outputs[Lookup No Match Output]`,
+        name: 'Lookup No Match Output',
+        isErrorOut: false,
+        ...(syncInputId ? { synchronousInputId: syncInputId } : {}),
+        columnCount: 0
+      })
+    }
   }
   if (!['Multicast', 'UnionAll', 'RowCount', 'Sort', 'Aggregate', 'MergeJoin'].includes(kind)) {
     const errName = `${spec.label} Error Output`
@@ -735,6 +885,10 @@ export function addDataFlowComponentFromToolbox(
     })
   }
 
+  // C-07: Populate inputDetails & outputDetails on creation so toComponentEdits() persists exact endpoints on Save.
+  const inputDetails = buildInputDetailsFromEndpoints(inputs, spec.role === 'Destination')
+  const outputDetails = buildOutputDetailsFromEndpoints(outputs)
+
   const created: SsisDataFlowComponentDto = {
     id: refId,
     refId,
@@ -745,6 +899,8 @@ export function addDataFlowComponentFromToolbox(
     displayLabel: spec.label,
     inputs,
     outputs,
+    inputDetails,
+    outputDetails,
     columns: []
   }
 
@@ -791,14 +947,7 @@ export function addDataFlowExtensionFromToolbox(
       : 'Other'
   const baseName = extension.name.trim() || 'Custom Component'
 
-  const existingNames = new Set(state.components.map(c => c.name.toLowerCase()))
-  let name = baseName
-  let n = 1
-  while (existingNames.has(name.toLowerCase())) {
-    name = `${baseName} ${n++}`
-  }
-
-  const refId = `${taskRefId}\\${name}`
+  const { name, refId } = allocateUniqueComponentIdentity(state.components, baseName, taskRefId, 1)
   const inputs: SsisDataFlowComponentDto['inputs'] = role === 'Source' ? [] : [{
     id: `${refId}.Inputs[${baseName} Input]`,
     refId: `${refId}.Inputs[${baseName} Input]`,
@@ -838,6 +987,10 @@ export function addDataFlowExtensionFromToolbox(
     ? [{ name: 'UserComponentTypeName', dataType: 'System.String', value: extension.creationName }]
     : undefined
 
+  // C-07: Populate inputDetails & outputDetails so extension paths never break on Save.
+  const inputDetails = buildInputDetailsFromEndpoints(inputs, role === 'Destination')
+  const outputDetails = buildOutputDetailsFromEndpoints(outputs)
+
   const created: SsisDataFlowComponentDto = {
     id: refId,
     refId,
@@ -850,6 +1003,8 @@ export function addDataFlowExtensionFromToolbox(
     ...(extension.description ? { description: extension.description } : {}),
     inputs,
     outputs,
+    inputDetails,
+    outputDetails,
     columns: [],
     ...(properties ? { properties } : {})
   }
@@ -890,39 +1045,106 @@ export function addDataFlowPath(
   const dst = state.components.find(c => c.id === toCompId || c.refId === toCompId)
   if (!src || !dst) return { state }
 
-  // P2-11: Strictly match requested output kind (never silently fall back to wrong port via `?? src.outputs[0]`).
-  const outEp = src.outputs.find(o => o.isErrorOut === isErrorOutput)
+  let nextComponents = state.components
+
+  // H-17: Pick the next unoccupied output matching isErrorOutput; auto-expand Multicast outputs when all are wired.
+  const occupiedOutputIds = new Set(state.paths.map(p => p.startId))
+  const matchingOutputs = src.outputs.filter(o => o.isErrorOut === isErrorOutput)
+  let outEp = matchingOutputs.find(o => !occupiedOutputIds.has(o.id))
+  if (!outEp) {
+    if (!isErrorOutput && src.kind === 'Multicast') {
+      const srcRef = src.refId || src.id
+      const syncInputId = src.inputs[0]?.refId ?? src.inputs[0]?.id
+      let nextNum = matchingOutputs.length + 1
+      let outputName = `Multicast Output ${nextNum}`
+      let candidateId = `${srcRef}.Outputs[${outputName}]`
+      while (src.outputs.some(o =>
+        o.id === candidateId || o.name.toLowerCase() === outputName.toLowerCase()
+      )) {
+        nextNum += 1
+        outputName = `Multicast Output ${nextNum}`
+        candidateId = `${srcRef}.Outputs[${outputName}]`
+      }
+      const newOutput: SsisDataFlowEndpointDto = {
+        id: candidateId,
+        refId: candidateId,
+        name: outputName,
+        isErrorOut: false,
+        ...(syncInputId ? { synchronousInputId: syncInputId } : {}),
+        columnCount: 0
+      }
+      const newOutputDetail: SsisDataFlowOutputDetailDto = {
+        id: candidateId,
+        refId: candidateId,
+        name: outputName,
+        isErrorOut: false,
+        ...(syncInputId ? { synchronousInputId: syncInputId } : {}),
+        outputColumns: [],
+        externalMetadataColumns: []
+      }
+      outEp = newOutput
+      nextComponents = nextComponents.map(c => {
+        if (c.id !== src.id) return c
+        const baseDetails = c.outputDetails ?? buildOutputDetailsFromEndpoints(c.outputs)
+        return {
+          ...c,
+          outputs: [...c.outputs, newOutput],
+          outputDetails: [...baseDetails, newOutputDetail]
+        }
+      })
+    } else if (matchingOutputs.length > 1 || src.kind === 'Lookup' || src.kind === 'ConditionalSplit') {
+      // Multi-output component with all declared outputs already wired: never attach duplicate startId path.
+      return { state }
+    } else if (matchingOutputs.length === 1) {
+      outEp = matchingOutputs[0]
+    }
+  }
   if (!outEp) return { state }
 
-  // P2-11: Support multi-input transforms (MergeJoin, UnionAll, etc.) by picking the first free input,
-  // or auto-expanding UnionAll with a new `Union All Input N` endpoint when all existing inputs are occupied.
+  // P2-11 & C-07: Support multi-input transforms (MergeJoin, UnionAll, etc.) by picking the first free input,
+  // or auto-expanding UnionAll with a new `Union All Input N` endpoint in BOTH `inputs` and `inputDetails`!
   const occupiedInputIds = new Set(state.paths.map(p => p.endId))
-  let inEp = dst.inputs.find(inp => !occupiedInputIds.has(inp.id))
-  let nextComponents = state.components
+  const currentDst = nextComponents.find(c => c.id === dst.id) ?? dst
+  let inEp = currentDst.inputs.find(inp => !occupiedInputIds.has(inp.id))
   if (!inEp) {
-    if (dst.kind === 'UnionAll') {
-      const dstRef = dst.refId || dst.id
-      let nextNum = dst.inputs.length + 1
+    if (currentDst.kind === 'UnionAll') {
+      const dstRef = currentDst.refId || currentDst.id
+      let nextNum = currentDst.inputs.length + 1
       let inputName = `Union All Input ${nextNum}`
       let candidateId = `${dstRef}.Inputs[${inputName}]`
-      while (dst.inputs.some(inp =>
+      while (currentDst.inputs.some(inp =>
         inp.id === candidateId || inp.name.toLowerCase() === inputName.toLowerCase()
       )) {
         nextNum += 1
         inputName = `Union All Input ${nextNum}`
         candidateId = `${dstRef}.Inputs[${inputName}]`
       }
-      const newInput = {
+      const newInput: SsisDataFlowEndpointDto = {
         id: candidateId,
         refId: candidateId,
         name: inputName,
         isErrorOut: false,
         columnCount: 0
       }
+      const newInputDetail: SsisDataFlowInputDetailDto = {
+        id: candidateId,
+        refId: candidateId,
+        name: inputName,
+        inputColumns: [],
+        externalMetadataColumns: []
+      }
       inEp = newInput
-      nextComponents = state.components.map(c => c.id === dst.id ? { ...c, inputs: [...c.inputs, newInput] } : c)
-    } else if (dst.inputs.length > 0 && dst.kind !== 'MergeJoin') {
-      inEp = dst.inputs[0]
+      nextComponents = nextComponents.map(c => {
+        if (c.id !== currentDst.id) return c
+        const baseDetails = c.inputDetails ?? buildInputDetailsFromEndpoints(c.inputs, c.role === 'Destination')
+        return {
+          ...c,
+          inputs: [...c.inputs, newInput],
+          inputDetails: [...baseDetails, newInputDetail]
+        }
+      })
+    } else if (currentDst.inputs.length > 0 && currentDst.kind !== 'MergeJoin') {
+      inEp = currentDst.inputs[0]
     }
   }
   if (!inEp) return { state }
@@ -930,7 +1152,13 @@ export function addDataFlowPath(
   // Prevent exact duplicate output -> input path
   if (state.paths.some(p => p.startId === outEp.id && p.endId === inEp.id)) return { state }
 
-  const name = `${outEp.name} -> ${dst.name}`
+  const baseName = `${outEp.name} -> ${currentDst.name}`
+  const existingPathNames = new Set(state.paths.map(p => p.name.toLowerCase()))
+  let name = baseName
+  let suffix = 2
+  while (existingPathNames.has(name.toLowerCase())) {
+    name = `${baseName} (${suffix++})`
+  }
   const refId = `${taskRefId}.Paths[${name}]`
   const created: SsisDataFlowPathDto = {
     id: refId,
@@ -941,7 +1169,7 @@ export function addDataFlowPath(
     sourceComponentId: src.id,
     sourceOutputId: outEp.id,
     sourceOutputName: outEp.name,
-    targetComponentId: dst.id,
+    targetComponentId: currentDst.id,
     targetInputId: inEp.id,
     targetInputName: inEp.name,
     isErrorOutput: outEp.isErrorOut,
@@ -1018,12 +1246,108 @@ export function renameDataFlowComponent(
   newName: string
 ): DataFlowModelState {
   const trimmed = newName.trim()
-  if (!trimmed) return state
+  if (!isValidSsisObjectName(trimmed)) return state
   const target = state.components.find(c => c.id === componentId)
   if (!target || target.name === trimmed) return state
   if (state.components.some(c => c.id !== componentId && c.name.toLowerCase() === trimmed.toLowerCase())) {
     return state
   }
+
+  // C-08: Cascade refId prefix onto component endpoints, paths, and layout keys while keeping stable `id`
+  // so backend MergePipelineEdits matches existing XML losslessly and subsequent adds never collide.
+  const oldRefId = target.refId
+  let newRefId = oldRefId
+  if (oldRefId) {
+    const slash = oldRefId.lastIndexOf('\\')
+    const candidate = slash >= 0 ? `${oldRefId.slice(0, slash + 1)}${trimmed}` : trimmed
+    const refCollides = state.components.some(
+      c => c.id !== componentId && (c.refId.toLowerCase() === candidate.toLowerCase() || c.id.toLowerCase() === candidate.toLowerCase())
+    )
+    if (!refCollides) newRefId = candidate
+  }
+
+  const cascadePrefix = (value: string): string => {
+    if (!oldRefId || !newRefId || oldRefId === newRefId) return value
+    if (value === oldRefId) return newRefId
+    if (value.startsWith(`${oldRefId}\\`)) return `${newRefId}${value.slice(oldRefId.length)}`
+    if (value.startsWith(`${oldRefId}.`)) return `${newRefId}${value.slice(oldRefId.length)}`
+    return value
+  }
+  const cascadeOpt = (value: string | undefined): string | undefined => (value ? cascadePrefix(value) : value)
+
+  const cascadeColDetail = <T extends { readonly id?: string; readonly refId?: string; readonly lineageId?: string; readonly externalMetadataColumnId?: string }>(col: T): T => ({
+    ...col,
+    ...(col.id ? { id: cascadePrefix(col.id) } : {}),
+    ...(col.refId ? { refId: cascadePrefix(col.refId) } : {}),
+    ...(col.lineageId ? { lineageId: cascadePrefix(col.lineageId) } : {}),
+    ...(col.externalMetadataColumnId ? { externalMetadataColumnId: cascadePrefix(col.externalMetadataColumnId) } : {})
+  })
+
+  const nextComponents = state.components.map(c => {
+    if (c.id !== componentId) return c
+    return {
+      ...c,
+      name: trimmed,
+      refId: newRefId,
+      inputs: c.inputs.map(inp => ({
+        ...inp,
+        id: cascadePrefix(inp.id),
+        refId: cascadePrefix(inp.refId)
+      })),
+      outputs: c.outputs.map(out => ({
+        ...out,
+        id: cascadePrefix(out.id),
+        refId: cascadePrefix(out.refId),
+        ...(out.synchronousInputId ? { synchronousInputId: cascadePrefix(out.synchronousInputId) } : {})
+      })),
+      ...(c.connections ? {
+        connections: c.connections.map(conn => ({
+          ...conn,
+          ...(conn.id ? { id: cascadePrefix(conn.id) } : {}),
+          ...(conn.refId ? { refId: cascadePrefix(conn.refId) } : {})
+        }))
+      } : {}),
+      ...(c.inputDetails ? {
+        inputDetails: c.inputDetails.map(d => ({
+          ...d,
+          id: cascadePrefix(d.id),
+          ...(d.refId ? { refId: cascadePrefix(d.refId) } : {}),
+          inputColumns: d.inputColumns.map(cascadeColDetail),
+          externalMetadataColumns: d.externalMetadataColumns.map(cascadeColDetail)
+        }))
+      } : {}),
+      ...(c.outputDetails ? {
+        outputDetails: c.outputDetails.map(d => ({
+          ...d,
+          id: cascadePrefix(d.id),
+          ...(d.refId ? { refId: cascadePrefix(d.refId) } : {}),
+          ...(d.synchronousInputId ? { synchronousInputId: cascadePrefix(d.synchronousInputId) } : {}),
+          outputColumns: d.outputColumns.map(cascadeColDetail),
+          externalMetadataColumns: d.externalMetadataColumns.map(cascadeColDetail)
+        }))
+      } : {})
+    }
+  })
+
+  const nextPaths = oldRefId && newRefId && oldRefId !== newRefId
+    ? state.paths.map(p => ({
+        ...p,
+        startId: cascadePrefix(p.startId),
+        endId: cascadePrefix(p.endId),
+        sourceOutputId: cascadePrefix(p.sourceOutputId),
+        targetInputId: cascadePrefix(p.targetInputId)
+      }))
+    : state.paths
+
+  let nextLayout = state.layout
+  if (oldRefId && newRefId && oldRefId !== newRefId) {
+    const nextNodes: Record<string, SsisNodeGeometryDto> = {}
+    for (const [k, geom] of Object.entries(state.layout.nodes)) {
+      nextNodes[cascadeOpt(k) ?? k] = geom
+    }
+    nextLayout = { ...state.layout, nodes: nextNodes }
+  }
+
   let nextTraces = state.tracesByLineageId
   if (state.tracesByLineageId) {
     const updated: Record<string, SsisColumnTraceDto> = {}
@@ -1038,7 +1362,9 @@ export function renameDataFlowComponent(
   }
   return {
     ...state,
-    components: state.components.map(c => c.id === componentId ? { ...c, name: trimmed } : c),
+    components: nextComponents,
+    paths: nextPaths,
+    layout: nextLayout,
     ...(nextTraces !== undefined ? { tracesByLineageId: nextTraces } : {})
   }
 }
@@ -1051,13 +1377,174 @@ export function replaceDataFlowComponent(
   const existing = state.components.find(c => c.id === updated.id)
   if (!existing) return state
   const trimmedName = updated.name.trim()
-  const collides = !trimmedName || state.components.some(
+  const collides = !isValidSsisObjectName(trimmedName) || state.components.some(
     c => c.id !== updated.id && c.name.toLowerCase() === trimmedName.toLowerCase()
   )
-  const safeUpdated = collides ? { ...updated, name: existing.name } : { ...updated, name: trimmedName }
+  // C-08: Merge the editor's updated component payload FIRST (preserving existing.name & existing.refId),
+  // then run renameDataFlowComponent so edited inputs/outputs/details/connections cascade in lockstep
+  // with paths, layout keys, and traces instead of overwriting renamed endpoints back to the old refId.
+  const mergedComp: SsisDataFlowComponentDto = {
+    ...updated,
+    name: existing.name,
+    refId: existing.refId
+  }
+  const mergedState: DataFlowModelState = {
+    ...state,
+    components: state.components.map(c => c.id === updated.id ? mergedComp : c)
+  }
+  if (!collides && existing.name !== trimmedName) {
+    return renameDataFlowComponent(mergedState, updated.id, trimmedName)
+  }
+  return mergedState
+}
+
+/**
+ * H-10 / H-11: Rekeys every component, endpoint, column detail, path, layout node, trace, and diagnostic
+ * in a Data Flow model when its owning Data Flow Task (or an enclosing container) is renamed or reparented.
+ */
+export function rekeyDataFlowModelForTaskRename(
+  state: DataFlowModelState,
+  oldTaskRefId: string,
+  newTaskRefId: string
+): DataFlowModelState {
+  if (!oldTaskRefId || !newTaskRefId || oldTaskRefId === newTaskRefId) return state
+  const oldLower = oldTaskRefId.toLowerCase()
+  const cascade = (value: string): string => {
+    if (!value) return value
+    const lower = value.toLowerCase()
+    if (lower === oldLower) return newTaskRefId
+    if (lower.startsWith(oldLower)) {
+      const nextCh = value[oldTaskRefId.length]
+      if (nextCh === '\\' || nextCh === '.') {
+        return newTaskRefId + value.slice(oldTaskRefId.length)
+      }
+    }
+    return value
+  }
+  const cascadeColDetail = <T extends {
+    readonly id?: string
+    readonly refId?: string
+    readonly lineageId?: string
+    readonly externalMetadataColumnId?: string
+  }>(col: T): T => ({
+    ...col,
+    ...(col.id ? { id: cascade(col.id) } : {}),
+    ...(col.refId ? { refId: cascade(col.refId) } : {}),
+    ...(col.lineageId ? { lineageId: cascade(col.lineageId) } : {}),
+    ...(col.externalMetadataColumnId ? { externalMetadataColumnId: cascade(col.externalMetadataColumnId) } : {})
+  })
+
+  const nextComponents = state.components.map(c => ({
+    ...c,
+    id: cascade(c.id),
+    refId: cascade(c.refId),
+    inputs: c.inputs.map(inp => ({
+      ...inp,
+      id: cascade(inp.id),
+      refId: cascade(inp.refId)
+    })),
+    outputs: c.outputs.map(out => ({
+      ...out,
+      id: cascade(out.id),
+      refId: cascade(out.refId),
+      ...(out.synchronousInputId ? { synchronousInputId: cascade(out.synchronousInputId) } : {})
+    })),
+    columns: c.columns.map(col => ({
+      ...col,
+      lineageId: cascade(col.lineageId),
+      componentId: cascade(col.componentId),
+      originComponentId: cascade(col.originComponentId)
+    })),
+    ...(c.connections ? {
+      connections: c.connections.map(conn => ({
+        ...conn,
+        ...(conn.id ? { id: cascade(conn.id) } : {}),
+        ...(conn.refId ? { refId: cascade(conn.refId) } : {})
+      }))
+    } : {}),
+    ...(c.inputDetails ? {
+      inputDetails: c.inputDetails.map(d => ({
+        ...d,
+        id: cascade(d.id),
+        ...(d.refId ? { refId: cascade(d.refId) } : {}),
+        inputColumns: d.inputColumns.map(cascadeColDetail),
+        externalMetadataColumns: d.externalMetadataColumns.map(cascadeColDetail)
+      }))
+    } : {}),
+    ...(c.outputDetails ? {
+      outputDetails: c.outputDetails.map(d => ({
+        ...d,
+        id: cascade(d.id),
+        ...(d.refId ? { refId: cascade(d.refId) } : {}),
+        ...(d.synchronousInputId ? { synchronousInputId: cascade(d.synchronousInputId) } : {}),
+        outputColumns: d.outputColumns.map(cascadeColDetail),
+        externalMetadataColumns: d.externalMetadataColumns.map(cascadeColDetail)
+      }))
+    } : {})
+  }))
+
+  const nextPaths = state.paths.map(p => ({
+    ...p,
+    id: cascade(p.id),
+    refId: cascade(p.refId),
+    startId: cascade(p.startId),
+    endId: cascade(p.endId),
+    sourceComponentId: cascade(p.sourceComponentId),
+    sourceOutputId: cascade(p.sourceOutputId),
+    targetComponentId: cascade(p.targetComponentId),
+    targetInputId: cascade(p.targetInputId),
+    carriedLineageIds: p.carriedLineageIds.map(cascade)
+  }))
+
+  const nextNodes: Record<string, SsisNodeGeometryDto> = {}
+  for (const [k, geom] of Object.entries(state.layout.nodes)) {
+    nextNodes[cascade(k)] = geom
+  }
+
+  let nextTraces: Record<string, SsisColumnTraceDto> | undefined
+  if (state.tracesByLineageId) {
+    nextTraces = {}
+    for (const [lid, trace] of Object.entries(state.tracesByLineageId)) {
+      const nextLid = cascade(lid)
+      nextTraces[nextLid] = {
+        ...trace,
+        lineageId: cascade(trace.lineageId),
+        originComponentId: cascade(trace.originComponentId),
+        upstreamComponentIds: trace.upstreamComponentIds.map(cascade),
+        downstreamComponentIds: trace.downstreamComponentIds.map(cascade),
+        highlightedComponentIds: trace.highlightedComponentIds.map(cascade),
+        highlightedPathIds: trace.highlightedPathIds.map(cascade),
+        errorBranchPathIds: trace.errorBranchPathIds.map(cascade),
+        highlightedLineageIds: trace.highlightedLineageIds.map(cascade),
+        hops: trace.hops.map(h => ({
+          ...h,
+          componentId: cascade(h.componentId),
+          lineageId: cascade(h.lineageId)
+        })),
+        diagnostics: trace.diagnostics.map(d => ({
+          ...d,
+          ...(d.componentId ? { componentId: cascade(d.componentId) } : {}),
+          ...(d.pathId ? { pathId: cascade(d.pathId) } : {}),
+          ...(d.lineageId ? { lineageId: cascade(d.lineageId) } : {})
+        }))
+      }
+    }
+  }
+
+  const nextDiagnostics = state.diagnostics?.map(d => ({
+    ...d,
+    ...(d.componentId ? { componentId: cascade(d.componentId) } : {}),
+    ...(d.pathId ? { pathId: cascade(d.pathId) } : {}),
+    ...(d.lineageId ? { lineageId: cascade(d.lineageId) } : {})
+  }))
+
   return {
     ...state,
-    components: state.components.map(c => c.id === updated.id ? safeUpdated : c)
+    components: nextComponents,
+    paths: nextPaths,
+    layout: { ...state.layout, nodes: nextNodes },
+    ...(nextTraces !== undefined ? { tracesByLineageId: nextTraces } : {}),
+    ...(nextDiagnostics !== undefined ? { diagnostics: nextDiagnostics } : {})
   }
 }
 
@@ -1216,6 +1703,24 @@ export class DataFlowHistory {
     }
   }
 
+  /** H-14: Syncs backend-canonicalized components/paths/traces/diagnostics in-place after save without altering revisions. */
+  replaceCanonicalModelInPlace(patch: Partial<DataFlowModelState>): void {
+    const cur = this.entries[this.index]!
+    this.entries[this.index] = {
+      ...cur,
+      model: { ...cur.model, ...patch }
+    }
+  }
+
+  /** H-10 / H-11: Rekeys every snapshot in this task's undo history when the owning task or container is renamed/reparented. */
+  rekeyTaskRefIdInPlace(oldTaskRefId: string, newTaskRefId: string): void {
+    if (!oldTaskRefId || !newTaskRefId || oldTaskRefId === newTaskRefId) return
+    this.entries = this.entries.map(entry => ({
+      ...entry,
+      model: rekeyDataFlowModelForTaskRename(entry.model, oldTaskRefId, newTaskRefId)
+    }))
+  }
+
   reset(model: DataFlowModelState): void {
     this.nextLogical = 0
     this.nextLayout = 0
@@ -1270,17 +1775,28 @@ export function addLibraryScriptComponentToDataFlow(
   position: Point,
   taskRefId: string
 ): { readonly state: DataFlowModelState; readonly created: SsisDataFlowComponentDto } {
-  const existingNames = new Set(state.components.map(c => c.name.toLowerCase()))
   const baseName = spec.displayName.trim() || 'Script Component'
-  let name = baseName
-  let n = 2
-  while (existingNames.has(name.toLowerCase())) {
-    name = `${baseName} ${n++}`
-  }
-
-  const refId = `${taskRefId}\\${name}`
+  const { name, refId } = allocateUniqueComponentIdentity(state.components, baseName, taskRefId, 2)
   const inputRef = `${refId}.Inputs[Input 0]`
   const outputRef = `${refId}.Outputs[Output 0]`
+  const inputs: SsisDataFlowEndpointDto[] = [{
+    id: inputRef,
+    refId: inputRef,
+    name: 'Input 0',
+    isErrorOut: false,
+    columnCount: 0
+  }]
+  const outputs: SsisDataFlowEndpointDto[] = [{
+    id: outputRef,
+    refId: outputRef,
+    name: 'Output 0',
+    isErrorOut: false,
+    synchronousInputId: inputRef,
+    columnCount: 0
+  }]
+  // C-07: Populate inputDetails & outputDetails so Library Script components preserve Input 0 / Output 0 on Save.
+  const inputDetails = buildInputDetailsFromEndpoints(inputs, false)
+  const outputDetails = buildOutputDetailsFromEndpoints(outputs)
   const created: SsisDataFlowComponentDto = {
     id: refId,
     refId,
@@ -1289,21 +1805,10 @@ export function addLibraryScriptComponentToDataFlow(
     kind: 'ScriptComponent',
     role: 'Transform',
     displayLabel: 'Script Component',
-    inputs: [{
-      id: inputRef,
-      refId: inputRef,
-      name: 'Input 0',
-      isErrorOut: false,
-      columnCount: 0
-    }],
-    outputs: [{
-      id: outputRef,
-      refId: outputRef,
-      name: 'Output 0',
-      isErrorOut: false,
-      synchronousInputId: inputRef,
-      columnCount: 0
-    }],
+    inputs,
+    outputs,
+    inputDetails,
+    outputDetails,
     columns: [],
     properties: [
       { name: 'UserComponentTypeName', value: 'Microsoft.ScriptComponentHost', dataType: 'System.String' },

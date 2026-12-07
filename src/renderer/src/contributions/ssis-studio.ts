@@ -141,28 +141,42 @@ export function ssisStudioContribution({ commands, ssisStudio }: { readonly comm
     commands.register('ssisCanvas.disable', {
       run: args => {
         const target = ssisCanvasOf(args)
-        getSsisCanvasController(target?.packageId)?.toggleDisable(target?.nodeId)
+        const ctrl = getSsisCanvasController(target?.packageId)
+        if (ctrl?.setDisabled) ctrl.setDisabled(true, target?.nodeId)
+        else ctrl?.toggleDisable(target?.nodeId)
       }
     }),
     commands.register('ssisCanvas.enable', {
       run: args => {
         const target = ssisCanvasOf(args)
-        getSsisCanvasController(target?.packageId)?.toggleDisable(target?.nodeId)
+        const ctrl = getSsisCanvasController(target?.packageId)
+        if (ctrl?.setDisabled) ctrl.setDisabled(false, target?.nodeId)
+        else ctrl?.toggleDisable(target?.nodeId)
       }
     }),
     commands.register('ssisCanvas.collapseContainer', {
       run: args => {
         const target = ssisCanvasOf(args)
-        getSsisCanvasController(target?.packageId)?.toggleCollapse(target?.nodeId)
+        const ctrl = getSsisCanvasController(target?.packageId)
+        if (ctrl?.setCollapsed) ctrl.setCollapsed(true, target?.nodeId)
+        else ctrl?.toggleCollapse(target?.nodeId)
       }
     }),
     commands.register('ssisCanvas.expandContainer', {
       run: args => {
         const target = ssisCanvasOf(args)
-        getSsisCanvasController(target?.packageId)?.toggleCollapse(target?.nodeId)
+        const ctrl = getSsisCanvasController(target?.packageId)
+        if (ctrl?.setCollapsed) ctrl.setCollapsed(false, target?.nodeId)
+        else ctrl?.toggleCollapse(target?.nodeId)
       }
     }),
     commands.register('ssisCanvas.openEventHandlers', {
+      when: args => {
+        const target = ssisCanvasOf(args)
+        if (target?.scopeKey?.includes('.EventHandlers[')) return false
+        const ctrl = getSsisCanvasController(target?.packageId)
+        return !!ctrl && !ctrl.isEventHandlerScope?.()
+      },
       run: args => {
         const target = ssisCanvasOf(args)
         getSsisCanvasController(target?.packageId)?.openEventHandlers(target?.nodeId)
@@ -192,13 +206,17 @@ export function ssisStudioContribution({ commands, ssisStudio }: { readonly comm
     commands.register('ssisCanvas.constraintLogicalOr', {
       run: args => {
         const target = ssisCanvasOf(args)
-        getSsisCanvasController(target?.packageId)?.toggleConstraintLogicalAnd(target?.constraintId)
+        const ctrl = getSsisCanvasController(target?.packageId)
+        if (ctrl?.setConstraintLogicalAnd) ctrl.setConstraintLogicalAnd(false, target?.constraintId)
+        else ctrl?.toggleConstraintLogicalAnd(target?.constraintId)
       }
     }),
     commands.register('ssisCanvas.constraintLogicalAnd', {
       run: args => {
         const target = ssisCanvasOf(args)
-        getSsisCanvasController(target?.packageId)?.toggleConstraintLogicalAnd(target?.constraintId)
+        const ctrl = getSsisCanvasController(target?.packageId)
+        if (ctrl?.setConstraintLogicalAnd) ctrl.setConstraintLogicalAnd(true, target?.constraintId)
+        else ctrl?.toggleConstraintLogicalAnd(target?.constraintId)
       }
     }),
     commands.register('ssisCanvas.edit', {
@@ -257,12 +275,24 @@ export function ssisStudioContribution({ commands, ssisStudio }: { readonly comm
     }),
     // SSIS Studio Solution Library & Cross-Project Blueprints commands (PR 6B)
     commands.register('ssisCanvas.saveAsBlueprint', {
+      when: args => {
+        const target = ssisCanvasOf(args)
+        if (target?.scopeKey?.includes('.EventHandlers[')) return false
+        const ctrl = getSsisCanvasController(target?.packageId)
+        return !!ctrl?.saveAsBlueprint && !ctrl.isEventHandlerScope?.()
+      },
       run: args => {
         const target = ssisCanvasOf(args)
         getSsisCanvasController(target?.packageId)?.saveAsBlueprint?.(target?.nodeId)
       }
     }),
     commands.register('ssisCanvas.insertBlueprint', {
+      when: args => {
+        const target = ssisCanvasOf(args)
+        if (target?.scopeKey?.includes('.EventHandlers[')) return false
+        const ctrl = getSsisCanvasController(target?.packageId)
+        return !!ctrl?.insertBlueprint && !ctrl.isEventHandlerScope?.()
+      },
       run: args => {
         const target = ssisCanvasOf(args)
         getSsisCanvasController(target?.packageId)?.insertBlueprint?.()

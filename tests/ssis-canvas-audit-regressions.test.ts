@@ -620,7 +620,7 @@ describe('P1-33, P1-34, P2-27: SsisCanvasEngine performance, quantized zoom, eng
     root.dispatchEvent(new PointerEvent('pointerup', { pointerId: 5, button: 0, clientX: 200, clientY: 160 }))
     expect(onPreviewDrag).not.toHaveBeenCalled()
     expect(onCommitDrag).toHaveBeenCalledTimes(1)
-    expect(onCommitDrag).toHaveBeenCalledWith(80, 40, undefined)
+    expect(onCommitDrag).toHaveBeenCalledWith(80, 40, undefined, new Set(['t1']))
     // Only overlayLayer cleared during drag (1 clear/frame, not 5 layers/frame), and 0 grid circles
     // (at most a couple of port dots before the 4px drag threshold is crossed)!
     expect(perfHooks.circleCalls).toBeLessThanOrEqual(4)
@@ -862,7 +862,7 @@ describe('P1-26, P2-02, P2-04, P2-08: Interactive SchemaPropagationDrawer, Colum
     expect(minimapSrc).toContain('dragMappingRef')
     expect(minimapSrc).toContain('onLostPointerCapture')
     expect(minimapSrc).toContain('edge.routedViaSamples')
-    expect(minimapSrc).toContain('[scene, dataFlowScene, activeLineage, camera, viewportWidth, viewportHeight, selectedNodes, colors]')
+    expect(minimapSrc).toContain('[scene, dataFlowScene, activeLineage, camera, viewportWidth, viewportHeight, selectedNodes, colors, drawNow]')
 
     const onNavigate = vi.fn()
     const host = document.createElement('div')

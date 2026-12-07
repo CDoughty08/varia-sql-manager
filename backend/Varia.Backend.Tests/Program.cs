@@ -291,6 +291,12 @@ if (args is [SsisSchemaPropagationChecks.Argument])
     Console.WriteLine("Passed " + passed + " SSIS schema propagation checks.");
     return;
 }
+if (args is [SsisWave3AuditChecks.Argument])
+{
+    await SsisWave3AuditChecks.RunAsync(Check, json);
+    Console.WriteLine("Passed " + passed + " SSIS Wave 3 audit checks.");
+    return;
+}
 if (args is [SsisScriptProxyProtocolChecks.Argument])
 {
     await SsisScriptProxyProtocolChecks.RunAsync(Check);
@@ -975,6 +981,7 @@ if (liveGroup is null)
         ("SsisOperations", Sync(() => SsisOperationsChecks.Run(Check))),
         ("SsisCore", Sync(() => SsisCoreChecks.Run(Check))),
         ("SsisCoreAudit", () => SsisCoreAuditChecks.RunAsync(Check)),
+        ("SsisWave3Audit", () => SsisWave3AuditChecks.RunAsync(Check, json)),
         ("SsisWave4Audit", () => SsisWave4AuditChecks.RunAsync(Check, json)),
         ("SsisCrypto", Sync(() => SsisCryptoChecks.Run(Check))),
         ("SsisStudio", () => SsisStudioChecks.RunAsync(Check, json)),

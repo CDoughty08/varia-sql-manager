@@ -1,6 +1,6 @@
 // Categorized SSIS Control Flow Toolbox with drag-and-drop, double-click insertion,
 // and dynamically discovered Installed Extensions (PR 3A + PR 3C-5).
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ssisControlFlowToolbox,
   type SsisExecutableKind,
@@ -54,7 +54,7 @@ function extensionIconFor(item: SsisExtensionTaskView): 'cloud' | 'plug' {
   return 'plug'
 }
 
-export default function Toolbox({
+const Toolbox = memo(function Toolbox({
   onInsert,
   onInsertExtension,
   onInsertSharedScript,
@@ -71,8 +71,15 @@ export default function Toolbox({
   const gestures = useOptionalWorkbench()?.gestures ?? gesturesFor('win32')
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState<Readonly<Record<string, boolean>>>({})
+  const [searchCollapsed, setSearchCollapsed] = useState<Readonly<Record<string, boolean>>>({})
   const [openPopoverKey, setOpenPopoverKey] = useState<string | null>(null)
   const asideRef = useRef<HTMLElement>(null)
+
+  const trimmedQuery = query.trim()
+
+  useEffect(() => {
+    setSearchCollapsed({})
+  }, [trimmedQuery])
 
   useEffect(() => {
     if (!openPopoverKey) return
@@ -88,14 +95,19 @@ export default function Toolbox({
     }
   }, [openPopoverKey])
 
-  const trimmedQuery = query.trim()
-
   const grouped = useMemo(() => {
     const q = query.trim().toLowerCase()
     const map = new Map<SsisToolboxCategory, SsisToolboxItem[]>()
     for (const cat of categoryOrder) map.set(cat, [])
     for (const item of ssisControlFlowToolbox) {
-      if (q && !item.label.toLowerCase().includes(q) && !item.description.toLowerCase().includes(q)) continue
+      if (
+        q
+        && !item.label.toLowerCase().includes(q)
+        && !item.description.toLowerCase().includes(q)
+        && !item.category.toLowerCase().includes(q)
+        && !item.creationName.toLowerCase().includes(q)
+        && !item.kind.toLowerCase().includes(q)
+      ) continue
       map.get(item.category)!.push(item)
     }
     return categoryOrder
@@ -138,17 +150,23 @@ export default function Toolbox({
   }, [blueprints, query])
 
   const toggleSection = (key: string) => {
-    setCollapsed(prev => ({ ...prev, [key]: !prev[key] }))
+    if (trimmedQuery) {
+      setSearchCollapsed(prev => ({ ...prev, [key]: !prev[key] }))
+    } else {
+      setCollapsed(prev => ({ ...prev, [key]: !prev[key] }))
+    }
   }
 
-  const showLibrarySection = onInsertSharedScript !== undefined
-    || onInsertBlueprint !== undefined
-    || filteredSharedScripts.length > 0
-    || filteredBlueprints.length > 0
+  const isSectionCollapsed = (key: string): boolean => (
+    trimmedQuery ? !!searchCollapsed[key] : !!collapsed[key]
+  )
+
+  // M-14: Only show Solution Library when Control Flow supports inserting shared scripts or blueprints (hidden on Event Handlers).
+  const showLibrarySection = onInsertSharedScript !== undefined || onInsertBlueprint !== undefined
   const libraryCount = filteredSharedScripts.length + filteredBlueprints.length
-  const libraryCollapsed = !trimmedQuery && !!collapsed[SOLUTION_LIBRARY_SECTION_KEY]
+  const libraryCollapsed = isSectionCollapsed(SOLUTION_LIBRARY_SECTION_KEY)
   const showExtensionsSection = onScanExtensions !== undefined || extensions !== undefined
-  const extCollapsed = !trimmedQuery && !!collapsed[EXTENSIONS_SECTION_KEY]
+  const extCollapsed = isSectionCollapsed(EXTENSIONS_SECTION_KEY)
   const hasAnyMatches = grouped.length > 0 || filteredExtensions.length > 0 || libraryCount > 0
 
   return <aside
@@ -252,6 +270,7 @@ export default function Toolbox({
                 }}
                 onDoubleClick={event => { if (canInsert) onInsertSharedScript!(script, gestures.matches('ssisLibrary.insertCopy', event) ? 'copy' : 'linked') }}
                 onKeyDown={event => {
+                  if ((event.target as HTMLElement | null)?.closest('button')) return
                   if (canInsert && (event.key === 'Enter' || event.key === ' ')) {
                     event.preventDefault()
                     onInsertSharedScript!(script, gestures.matches('ssisLibrary.insertCopy', event) ? 'copy' : 'linked')
@@ -274,6 +293,9 @@ export default function Toolbox({
                   aria-label={`Insert mode for ${script.name}`}
                   aria-expanded={popoverOpen}
                   title="Choose Insert Linked or Insert as Copy (Template)"
+                  onKeyDown={ev => {
+                    if (ev.key === 'Enter' || ev.key === ' ') ev.stopPropagation()
+                  }}
                   onClick={ev => {
                     ev.stopPropagation()
                     setOpenPopoverKey(prev => (prev === popoverKey ? null : popoverKey))
@@ -356,7 +378,7 @@ export default function Toolbox({
       </section>}
 
       {grouped.map(group => {
-        const isCollapsed = !trimmedQuery && !!collapsed[group.category]
+        const isCollapsed = isSectionCollapsed(group.category)
         return <section key={group.category} className="ssis-toolbox-section">
           <button
             type="button"
@@ -504,4 +526,6 @@ export default function Toolbox({
       </section>}
     </div>
   </aside>
-}
+})
+
+export default Toolbox
