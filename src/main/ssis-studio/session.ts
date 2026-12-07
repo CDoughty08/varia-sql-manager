@@ -76,8 +76,10 @@ export interface SsisStudioSessionDeps {
   readonly onRecentChanged?: (items: readonly SsisRecentView[]) => void
   readonly onConnectionSecretSet?: (projectId: string, ownerId: string, value: string) => void
   readonly onProjectSecretsCleared?: (projectId?: string) => void
-  /** Invoked whenever the active workspace is closed, replaced, or reset so sibling services clear cached state. */
-  readonly onWorkspaceClosed?: () => void
+  /** Invoked whenever the active workspace is closed, replaced, or reset so sibling services stop runs and clear cached state. */
+  readonly onWorkspaceClosed?: () => void | Promise<void>
+  /** Invoked whenever a loaded project is unloaded or re-locked so its active runs and Roslyn sessions are stopped. */
+  readonly onProjectUnloaded?: (projectId: string, packageIds: readonly string[]) => void | Promise<void>
 }
 
 interface ActiveProjectRecord {
@@ -180,6 +182,10 @@ export class SsisStudioSessionService {
 
   getActiveWorkspaceRoot(): string | undefined {
     return this.active.canonicalRoot
+  }
+
+  hasOpenWorkspace(): boolean {
+    return this.active.kind !== 'none'
   }
 
   async listRecent(): Promise<readonly SsisRecentView[]> {
@@ -370,7 +376,7 @@ export class SsisStudioSessionService {
     const sessionId = this.active.solutionSessionId
     this.deps.vault.scrubAllSessions()
     this.deps.onProjectSecretsCleared?.()
-    this.deps.onWorkspaceClosed?.()
+    await Promise.resolve(this.deps.onWorkspaceClosed?.()).catch(() => {})
     this.deps.registry.clearWorkspaceHandles()
     this.active = emptyWorkspaceState()
 
@@ -401,8 +407,10 @@ export class SsisStudioSessionService {
 
   async unloadProject(projectId: string): Promise<SsisWorkspaceSnapshot> {
     const record = this.requireProject(projectId)
+    const packageIds = record.summary.packages.map(pkg => pkg.id)
     this.deps.vault.scrubProjectSession(projectId)
     this.deps.onProjectSecretsCleared?.(projectId)
+    await Promise.resolve(this.deps.onProjectUnloaded?.(projectId, packageIds)).catch(() => {})
     if (this.active.solutionSessionId) {
       await this.requestBackend('ssisStudio.unloadProject', {
         solutionSessionId: this.active.solutionSessionId,
@@ -518,8 +526,10 @@ export class SsisStudioSessionService {
       for (const rec of this.active.projects.values()) {
         const hash = canonicalPathHash(rec.handle.canonicalPath, this.deps.registry.platform)
         if (rec.projectKey === removed.projectKey && hash === removed.pathHash) {
+          const packageIds = rec.summary.packages.map(pkg => pkg.id)
           this.deps.vault.scrubProjectSession(rec.handle.id)
           this.deps.onProjectSecretsCleared?.(rec.handle.id)
+          await Promise.resolve(this.deps.onProjectUnloaded?.(rec.handle.id, packageIds)).catch(() => {})
           if (this.active.solutionSessionId) {
             await this.requestBackend('ssisStudio.unloadProject', {
               solutionSessionId: this.active.solutionSessionId,
@@ -549,8 +559,10 @@ export class SsisStudioSessionService {
     await this.deps.vault.clear()
     for (const rec of this.active.projects.values()) {
       if (rec.summary.vaultUnlocked) {
+        const packageIds = rec.summary.packages.map(pkg => pkg.id)
         this.deps.vault.scrubProjectSession(rec.handle.id)
         this.deps.onProjectSecretsCleared?.(rec.handle.id)
+        await Promise.resolve(this.deps.onProjectUnloaded?.(rec.handle.id, packageIds)).catch(() => {})
         if (this.active.solutionSessionId) {
           await this.requestBackend('ssisStudio.unloadProject', {
             solutionSessionId: this.active.solutionSessionId,
@@ -1182,7 +1194,7 @@ export class SsisStudioSessionService {
       }
       if (priorKind !== 'none') {
         this.deps.onProjectSecretsCleared?.()
-        this.deps.onWorkspaceClosed?.()
+        await Promise.resolve(this.deps.onWorkspaceClosed?.()).catch(() => {})
       }
       const keepIds = this.collectWorkspaceHandleIds(nextActive)
       keepIds.add(handle.id)

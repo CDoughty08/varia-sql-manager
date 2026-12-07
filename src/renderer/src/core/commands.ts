@@ -1,5 +1,6 @@
 import { commandAllowsProvider, commandAllowsWorkspace, commandDescriptor, isCommandId, paletteLabel, type CommandId } from '../../../shared/commands/catalog'
 import { contextRecord, type ContextKeys } from '../../../shared/commands/context-keys'
+import type { WorkspaceId } from '../../../shared/workspace'
 import { explorerNodeProvider } from '../../../shared/providers'
 import { compileWhen, evaluateWhen } from '../../../shared/commands/when'
 import { onUnexpectedError } from './errors'
@@ -39,11 +40,17 @@ export class CommandService extends SnapshotStore<CommandSnapshot> implements Di
   private handlersChanged = new Emitter<void>()
   private readonly state: () => ContextKeys
   private readonly modalOpen: () => boolean
-  constructor(options: { state?: () => ContextKeys; modalOpen?: () => boolean } = {}) {
+  private readonly workspace?: () => WorkspaceId
+  constructor(options: { state?: () => ContextKeys; modalOpen?: () => boolean; workspace?: () => WorkspaceId } = {}) {
     super({ error: '' })
     this.state = options.state ?? (() => unknownState)
     this.modalOpen = options.modalOpen ?? (() => false)
+    this.workspace = options.workspace
   }
+  /** Notifies enablement subscribers when the effective workspace flips (e.g. focusing a popout SQL window while the main window is in SSIS Studio). */
+  notifyWorkspaceChanged(): void { this.handlersChanged.emit() }
+  /** Effective workspace for `args`: honours explicit `args.state.activeWorkspace`, else the active window's workspace override (`'sql'` in popouts), else the main window's workspace. */
+  effectiveWorkspace(args?: CommandArgs): WorkspaceId { return this.stateFor(args).activeWorkspace }
   register(id: CommandId, handler: CommandHandler): Disposable {
     if (this.handlers.has(id)) throw new Error(`Command already registered: ${id}`)
     this.handlers.set(id, handler)
@@ -92,7 +99,14 @@ export class CommandService extends SnapshotStore<CommandSnapshot> implements Di
     try { return evaluateWhen(compileWhen(toggled), this.stateFor(args)) } catch (error) { onUnexpectedError(error); return false }
   }
   /** The keys a command's precondition reads: the workbench's, with those its menu target stands in (`CommandArgs.state`). */
-  private stateFor(args: CommandArgs | undefined) { return args?.state ? { ...this.state(), ...args.state } : this.state() }
+  private stateFor(args: CommandArgs | undefined): ContextKeys {
+    const base = this.state()
+    const merged = args?.state ? { ...base, ...args.state } : base
+    const effectiveWorkspace = args?.state?.activeWorkspace ?? this.workspace?.()
+    return effectiveWorkspace && effectiveWorkspace !== merged.activeWorkspace
+      ? { ...merged, activeWorkspace: effectiveWorkspace }
+      : merged
+  }
   async run(id: CommandId, args?: CommandArgs): Promise<void> {
     const handler = this.handlers.get(id)
     if (!handler) throw new Error(`Unknown command: ${id}`)

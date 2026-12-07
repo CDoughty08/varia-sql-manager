@@ -137,8 +137,9 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
   // Live run turning on or off by itself unmounts the panel (or disables its radio) under the keyboard focus: it goes to the Show switch, and
   // the change is said. The focus is read as this render starts, before the commit takes the panel away.
   const sideRef = useRef<HTMLDivElement>(null), toolbarRef = useRef<HTMLDivElement>(null)
+  const ownerDoc = sideRef.current?.ownerDocument ?? toolbarRef.current?.ownerDocument ?? document
   const focusWasIn = useRef(false)
-  focusWasIn.current = !!document.activeElement && (!!sideRef.current?.contains(document.activeElement) || !!toolbarRef.current?.contains(document.activeElement))
+  focusWasIn.current = !!ownerDoc.activeElement && (!!sideRef.current?.contains(ownerDoc.activeElement) || !!toolbarRef.current?.contains(ownerDoc.activeElement))
   const shownBefore = useRef(shown)
   const [showNotice, setShowNotice] = useState('')
   useLayoutEffect(() => {
@@ -147,8 +148,9 @@ export default function JobStepsFlow({ state, model, draft, editable, service, s
     shownBefore.current = shown
     if (was !== 'live' && shown !== 'live') return
     setShowNotice(`Showing ${shown === 'live' ? 'Live run' : shown === 'last' ? 'Run' : 'Steps'}.`)
-    const active = document.activeElement as HTMLElement | null
-    if (focusWasIn.current && (!active || active === document.body || !active.isConnected || (active as HTMLButtonElement).disabled))
+    const doc = sideRef.current?.ownerDocument ?? toolbarRef.current?.ownerDocument ?? document
+    const active = doc.activeElement as HTMLElement | null
+    if (focusWasIn.current && (!active || active === doc.body || !active.isConnected || (active as HTMLButtonElement).disabled))
       toolbarRef.current?.querySelector<HTMLElement>(`[data-show="${shown}"]`)?.focus()
   }, [shown])
   const canvasModel: FlowCanvasModel = useMemo(() => {

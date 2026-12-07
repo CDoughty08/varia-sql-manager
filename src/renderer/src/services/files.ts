@@ -1,4 +1,4 @@
-import type { ApiResult, DocumentKind, OpenedFiles, OpenSqlFile, SqlFile, VariaApi } from '../../../shared/contracts'
+import type { ApiResult, DocumentKind, OpenedFiles, OpenSqlFile, OpenSsisLaunchFile, SqlFile, VariaApi } from '../../../shared/contracts'
 import { lineEndingLabel } from '../../../shared/files/encoding'
 import { parseCrossEngineSql } from '../../../shared/multi-query'
 import { SnapshotStore } from '../core/store'
@@ -34,6 +34,8 @@ export interface FileServiceOptions {
   readonly hotExit?: (final?: boolean, cache?: KeptSessionCache) => KeptSession | undefined
   /** Dirty SSIS Studio documents that must be confirmed or saved before the window closes. */
   readonly ssisDirty?: SsisDirtyCloseGuard
+  /** SSIS Studio files (.sln, .slnx, .dtproj, .dtsx, .ispac) received via drag-and-drop, CLI, or OS open-file. */
+  readonly onSsisLaunchFiles?: (files: readonly OpenSsisLaunchFile[]) => Promise<void> | void
 }
 /** The file banner: an error, or a warning that changes nothing (a file whose line endings were mixed). */
 export interface FileSnapshot { readonly error: string; readonly kind: 'error' | 'warning' }
@@ -100,7 +102,7 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
    * file already open activates its tab, and ids no tab claims are released. What could not be opened is reported, and
    * mixed line endings get a notice.
    */
-  private async openFiles({ files, errors }: OpenedFiles, target: QueryDocument | undefined): Promise<void> {
+  private async openFiles({ files, errors, ssisFiles }: OpenedFiles, target: QueryDocument | undefined): Promise<void> {
     const mixed: string[] = []
     try {
       if (this.disposed) return
@@ -118,7 +120,16 @@ export class FileService extends SnapshotStore<FileSnapshot> implements Disposab
         if (file.mixedEol) mixed.push(`Line endings in ${file.name} were mixed; it will be saved with ${lineEndingLabel(file.eol)} line endings.`)
       }
     } finally { await this.releaseUnclaimed(files) }
-    if (errors.length) throw new Error([...errors, ...mixed].join(' '))
+    const allErrors = [...errors]
+    if (!this.disposed && ssisFiles?.length) {
+      if (this.options.onSsisLaunchFiles) {
+        try { await this.options.onSsisLaunchFiles(ssisFiles) }
+        catch (error) { allErrors.push(error instanceof Error ? error.message : 'Could not open SSIS file.') }
+      } else {
+        allErrors.push('SSIS Studio is unavailable in this session.')
+      }
+    }
+    if (allErrors.length) throw new Error([...allErrors, ...mixed].join(' '))
     // Visual Studio asks; this is a notice, and the text opens with one kind of line ending, which Save writes.
     if (mixed.length) this.reportError(mixed.join(' '), 'warning')
   }

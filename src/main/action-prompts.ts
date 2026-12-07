@@ -18,6 +18,11 @@ export const noLongRuns: LongRunState = Object.freeze({ runs: [], total: 0, serv
 export const parseLongRuns = (value: unknown): LongRunState => longRunStateSchema.parse(value)
 /** The reload prompt's detail: the running work it would stop, first, then what AutoRecover keeps. */
 export const reloadDetail = (runs: LongRunState, loss: string): string => [longRunMessages.reload(runs), loss].filter(Boolean).join('\n\n')
+/** Extra warning appended to the reload prompt when an SSIS Studio workspace is open. */
+export const ssisReloadWarningSuffix = (hasOpenWorkspace: boolean): string =>
+  hasOpenWorkspace
+    ? '\n\nUnsaved SSIS Studio edits (packages, Data Flows, Project.params, variables, and C# scripts) will be discarded and running SSIS packages will be stopped.'
+    : ''
 /** The Restart SQL Backend prompt's detail: the running work it would stop, first, then the connections it closes. */
 export const restartDetail = (runs: LongRunState, connections: number, bigQuery = false): string => [
   longRunMessages.restart(runs),

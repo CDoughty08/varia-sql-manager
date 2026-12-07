@@ -3,7 +3,7 @@ import { providerAllows, providersOf } from '../../../shared/providers'
 import type { IconId } from '../../../shared/icons'
 import { contextRecord, type ContextKeys, type TargetKeys } from '../../../shared/commands/context-keys'
 import type { KeybindingLabel, Platform } from '../../../shared/commands/keybindings'
-import { assignMnemonics, buildMenuModel, pruneMenu, submenuTitle, submenus, trimSeparators, type DynamicSubmenu, type MenuEntry, type MenuId, type SubmenuId } from '../../../shared/commands/menus'
+import { assignMnemonics, buildMenuModel, menubarIds, pruneMenu, submenuTitle, submenus, trimSeparators, type DynamicSubmenu, type MenuEntry, type MenuId, type SubmenuId } from '../../../shared/commands/menus'
 import type { ScriptAsTitleKey } from '../../../shared/scripting/catalog.ts'
 import { evaluateWhen } from '../../../shared/commands/when'
 import { commandTitle, type SettingsValues } from '../../../shared/settings/catalog'
@@ -99,7 +99,10 @@ export function resolveMenu(menu: MenuId, options: ResolveOptions): readonly Res
   let separators = 0
 
   const command = (id: CommandId, title: string, extra: { mnemonic?: string | null; key: string; toggle?: boolean; args?: CommandArgs; enabled?: boolean; checked?: boolean; radio?: true; icon?: null }): Draft => {
-    const itemArgs = extra.args ?? args, icon = extra.toggle || extra.radio || extra.icon === null ? undefined : commandDescriptor(id).icon
+    const itemArgs = extra.args
+      ? (args?.state ? { ...extra.args, state: { ...args.state, ...extra.args.state } } : extra.args)
+      : args
+    const icon = extra.toggle || extra.radio || extra.icon === null ? undefined : commandDescriptor(id).icon
     const keybinding = guarded(() => keybindings.lookup(id), undefined)
     const checked = extra.toggle ? guarded(() => commands.isToggled(id, itemArgs), false) : extra.checked
     return {
@@ -121,10 +124,14 @@ export function resolveMenu(menu: MenuId, options: ResolveOptions): readonly Res
     if (item.kind === 'submenu') return { kind: 'submenu', key: item.key, title: item.title, mnemonic: item.mnemonic, items: finish(dynamic(item.items)) }
     return command(item.id, item.title, item)
   })
+  const isMenubar = (menubarIds as readonly MenuId[]).includes(menu)
   const level = (entries: readonly MenuEntry[], depth: number): Draft[] => pruneMenu(entries, keep, children, depth).map((entry): Draft => {
     // `keep` has already dropped roles.
     if (entry.kind === 'separator' || entry.kind === 'role') return { kind: 'separator' }
-    if (entry.kind === 'command') return command(entry.id, commandTitle(entry.id, options.settings, entry.title), { key: entry.nativeId, mnemonic: entry.mnemonic, toggle: entry.toggle })
+    if (entry.kind === 'command') {
+      const dynamicTitle = isMenubar ? guarded(() => commands.titleFor?.(entry.id, args), undefined) : undefined
+      return command(entry.id, dynamicTitle ?? commandTitle(entry.id, options.settings, entry.title), { key: entry.nativeId, mnemonic: entry.mnemonic, toggle: entry.toggle })
+    }
     const provider = entry.dynamic && options.dynamic?.[entry.dynamic]
     const provided = provider ? guarded(() => provider(options.args), []) : []
     // Dynamic items share the level with the catalogue's, so `finish` assigns their mnemonics together.

@@ -26,7 +26,7 @@ import type {
   SsisRemoteWinFormsResizeResult
 } from '../../../shared/ssis-studio/remote-winforms'
 import { applyRemoteWinFormsEvent, type RemoteWinFormsSessionView } from './RemoteWinFormsModal'
-import type { ApiResult, SsisStudioApi, VariaApi } from '../../../shared/contracts'
+import type { ApiResult, OpenSsisLaunchFile, SsisStudioApi, VariaApi } from '../../../shared/contracts'
 import type {
   SsisCreateProjectInput,
   SsisPickedFolder,
@@ -319,6 +319,7 @@ export interface SsisStudioSnapshot {
   readonly connectionEditor: SsisConnectionEditorState | null
   readonly openPackages: readonly SsisOpenPackageRef[]
   readonly activePackageId: string | null
+  readonly activePanelId: string | null
   readonly activeScriptSession: SsisScriptEditorSession | null
   readonly activeScriptDiagnostics: readonly ScriptLangDiagnosticItem[]
   readonly activeScriptBuildOutcome: SsisScriptTierABuildOutcome | null
@@ -391,7 +392,7 @@ export function emptySsisWorkspace(platform: string = 'win32'): SsisWorkspaceSna
 const emptyVault: SsisVaultListResult = { available: false, entries: [] }
 const emptyRemoteHosts: SsisRemoteHostsSnapshot = { hosts: [], secretStorageAvailable: true }
 
-type SsisStudioConfirmApi = Pick<VariaApi, 'confirmClose'> & { readonly ssisStudio?: SsisStudioApi; readonly platform?: string }
+type SsisStudioConfirmApi = Pick<VariaApi, 'confirmClose'> & { readonly confirmAction?: VariaApi['confirmAction']; readonly ssisStudio?: SsisStudioApi; readonly platform?: string }
 
 interface DirtyEntry {
   readonly doc: SsisDirtyDocument
@@ -520,6 +521,7 @@ class SsisContextStore extends SnapshotStore<SsisStudioContextState> {
  */
 export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> implements Disposable {
   private disposed = false
+  private workspaceEverOpened = false
   private busyCount = 0
   private connectionsRefreshSeq = 0
   private extensionsSeq = 0
@@ -542,6 +544,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   private readonly contextStore: SsisContextStore
   private longRunsService: Pick<LongRunService, 'begin'> | undefined
   private readonly activeLocalLongRuns = new Map<string, Disposable>()
+  private stagedLaunchIspac: SsisPickedIspacFile | null = null
+  private panelCloseHandler: ((panelId: string) => Promise<boolean> | boolean) | null = null
 
   readonly context: ExternalStore<SsisStudioContextState>
 
@@ -562,7 +566,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
 
   constructor(
     private readonly api: SsisStudioConfirmApi,
-    private readonly workspace?: Pick<WorkspaceService, 'switchTo'>,
+    private readonly workspace?: Pick<WorkspaceService, 'switchTo'> & { readonly ssisEnabled?: boolean },
     private readonly events?: { emit(event: WorkbenchEvent): void }
   ) {
     const initialWorkspace = emptySsisWorkspace(api.platform)
@@ -596,6 +600,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       connectionEditor: null,
       openPackages: [],
       activePackageId: null,
+      activePanelId: null,
       activeScriptSession: null,
       activeScriptDiagnostics: [],
       activeScriptBuildOutcome: null,
@@ -713,7 +718,18 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     this.shadowSnapshot = null
     this.pendingExecNotify = false
     this.cancelPendingExecFlush()
-    this.publish({ ...base, ...update })
+    const next = { ...base, ...update }
+    this.publish(next)
+    if (
+      next.dirtyDocuments !== base.dirtyDocuments
+      || next.activePackageId !== base.activePackageId
+      || next.activePanelId !== base.activePanelId
+      || next.activeScriptSession !== base.activeScriptSession
+      || next.semanticDiffOpen !== base.semanticDiffOpen
+      || next.selectedNodeKey !== base.selectedNodeKey
+    ) {
+      this.contextStore.set({ ...this.contextStore.getSnapshot() })
+    }
   }
 
   private shadowSnapshot: SsisStudioSnapshot | null = null
@@ -776,6 +792,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   }
 
   private applyWorkspace(workspace: SsisWorkspaceSnapshot): void {
+    if (workspace.kind !== 'none') this.workspaceEverOpened = true
     const current = this.getSnapshot()
     const unlockStillValid = current.unlockModalProjectId && workspace.projects.some(p => p.id === current.unlockModalProjectId && p.state === 'locked')
       ? current.unlockModalProjectId
@@ -802,7 +819,6 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     }
     if (solutionChanged) {
       this.tombstonedViewers.clear()
-      this.tombstonedRunPackages.clear()
     }
     const openPackages = current.openPackages.filter(pkg => validPackageIds.has(pkg.id))
     const activePackageId = current.activePackageId && validPackageIds.has(current.activePackageId)
@@ -835,7 +851,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     let executionsChanged = false
     if (workspaceCleared) {
       if (Object.keys(current.executionsByPackage).length > 0) {
-        for (const exec of Object.values(current.executionsByPackage)) {
+        for (const [pkgId, exec] of Object.entries(current.executionsByPackage)) {
+          this.tombstonedRunPackages.add(`${exec.runId}\0${pkgId}`)
           this.releaseLocalLongRun(exec.runId)
         }
         nextExecutions = {}
@@ -844,9 +861,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     } else if (Object.keys(current.executionsByPackage).length > 0) {
       const pruned: Record<string, SsisPackageExecutionState> = {}
       for (const [pkgId, exec] of Object.entries(current.executionsByPackage)) {
-        if (validPackageIds.has(pkgId)) {
+        if (validPackageIds.has(pkgId) && !solutionChanged) {
           pruned[pkgId] = exec
         } else {
+          this.tombstonedRunPackages.add(`${exec.runId}\0${pkgId}`)
           this.releaseLocalLongRun(exec.runId)
           executionsChanged = true
         }
@@ -1048,6 +1066,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       ...(solutionChanged ? {
         filter: '',
         selectedNodeKey: null,
+        activePanelId: null,
         activeTab: 'overview',
         testingConnectionIds: [],
         sharedScripts: [],
@@ -1119,7 +1138,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     }
   }
 
-  private async confirmDirtyDocs(docs: readonly SsisDirtyDocument[]): Promise<boolean> {
+  private async confirmDirtyDocs(docs: readonly SsisDirtyDocument[], options?: { readonly commitDiscard?: boolean }): Promise<boolean> {
+    const commitDiscard = options?.commitDiscard ?? true
     const discardedIds: string[] = []
     for (const doc of docs) {
       const decision = unwrap(await this.api.confirmClose(doc.name))
@@ -1138,31 +1158,36 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         discardedIds.push(doc.id)
       }
     }
-    // Only strip discarded docs from dirtyMap once every prompt succeeded (cancelling a later doc keeps earlier docs dirty).
-    for (const id of discardedIds) {
-      this.markDocumentClean(id)
+    if (commitDiscard) {
+      // Only strip discarded docs from dirtyMap once every prompt succeeded (cancelling a later doc keeps earlier docs dirty).
+      for (const id of discardedIds) {
+        this.markDocumentClean(id)
+      }
     }
     return true
   }
 
-  /** Confirms all dirty SSIS documents (used before disabling SSIS Studio or replacing workspace). */
+  /** Confirms active package runs and all dirty SSIS documents (used before disabling SSIS Studio; deactivate() clears dirtyMap once disabling commits). */
   async confirmAllDirty(): Promise<boolean> {
     try {
-      return await this.confirmDirty()
+      if (!await this.confirmActiveExecutions()) return false
+      return await this.confirmDirty(undefined, { commitDiscard: false })
     } catch (error) {
       this.patch({ error: error instanceof Error ? error.message : 'Could not confirm unsaved SSIS Studio changes.' })
       return false
     }
   }
 
-  /** Resets transient UI modals, active script session, search, and live data viewer buffers before SSIS Studio disables/unmounts (P0-03). */
+  /** Resets transient UI modals, active script session, search, active runs, and live data viewer buffers before SSIS Studio disables/unmounts (P0-03). */
   async deactivate(): Promise<void> {
     if (this.disposed) return
     const snap = this.getSnapshot()
+    this.stagedLaunchIspac = null
     if (this.activeSearchRequestId) {
       void this.cancelRequest(this.activeSearchRequestId)
       this.activeSearchRequestId = null
     }
+    await this.stopActiveExecutions()
     for (const pkgId of Object.keys(snap.liveViewersByPackage)) {
       this.detachActiveDataViewers(pkgId)
       this.scrubDataViewers(pkgId)
@@ -1171,6 +1196,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     this.dirtyMap.clear()
     this.patch({
       dirtyDocuments: [],
+      activePanelId: null,
       unlockModalProjectId: null,
       vaultModalOpen: false,
       remoteHostsModalOpen: false,
@@ -1199,9 +1225,9 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     }
   }
 
-  private async confirmDirty(projectId?: string): Promise<boolean> {
+  private async confirmDirty(projectId?: string, options?: { readonly commitDiscard?: boolean }): Promise<boolean> {
     const docs = this.getSnapshot().dirtyDocuments.filter(doc => !projectId || doc.projectId === projectId)
-    return this.confirmDirtyDocs(docs)
+    return this.confirmDirtyDocs(docs, options)
   }
 
   private async confirmDirtyScript(sessionId: string): Promise<boolean> {
@@ -1253,6 +1279,223 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
 
   private syncDirtyList(): void {
     this.patch({ dirtyDocuments: [...this.dirtyMap.values()].map(entry => entry.doc) })
+  }
+
+  private packageIdsForProject(projectId: string): Set<string> {
+    const proj = this.getSnapshot().workspace.projects.find(p => p.id === projectId)
+    return new Set(proj?.packages.map(pkg => pkg.id) ?? [])
+  }
+
+  private activeExecutionEntries(projectId?: string): [string, SsisPackageExecutionState][] {
+    const snap = this.getSnapshot()
+    const targetPackages = projectId ? this.packageIdsForProject(projectId) : null
+    return Object.entries(snap.executionsByPackage).filter(([pkgId, exec]) => (
+      (!targetPackages || targetPackages.has(pkgId))
+      && (exec.status === 'running' || exec.status === 'paused' || exec.status === 'starting')
+    ))
+  }
+
+  private packageDisplayName(packageId: string): string {
+    const snap = this.getSnapshot()
+    const open = snap.openPackages.find(p => p.id === packageId)
+    if (open) return open.name
+    if (snap.workspace.standalonePackage?.id === packageId) return snap.workspace.standalonePackage.name
+    for (const proj of snap.workspace.projects) {
+      const found = proj.packages.find(p => p.id === packageId)
+      if (found) return found.name
+    }
+    return packageId
+  }
+
+  /** Prompts before stopping running/paused SSIS packages on close, unload, or workspace switch. */
+  private async confirmActiveExecutions(projectId?: string): Promise<boolean> {
+    const active = this.activeExecutionEntries(projectId)
+    if (active.length === 0) return true
+    if (!this.api.confirmAction) return true
+    const names: string[] = []
+    for (const [pkgId] of active) {
+      const label = this.packageDisplayName(pkgId)
+      if (label && !names.includes(label)) names.push(label)
+      if (names.length >= 5) break
+    }
+    const result = await this.api.confirmAction({ prompt: 'ssisStopRuns', facts: { count: active.length, names } })
+    return !this.disposed && result.ok && result.value === 'stop'
+  }
+
+  /** Stops running/paused local or remote SSIS executions (for all packages or one project), tombstones them, scrubs viewers, and releases LongRun handles. */
+  private async stopActiveExecutions(projectId?: string): Promise<void> {
+    const toStop = this.activeExecutionEntries(projectId)
+    if (toStop.length === 0) return
+    const stopCalls: Promise<unknown>[] = []
+    for (const [pkgId, exec] of toStop) {
+      this.tombstonedRunPackages.add(`${exec.runId}\0${pkgId}`)
+      this.detachActiveDataViewers(pkgId)
+      this.scrubDataViewers(pkgId)
+      this.releaseLocalLongRun(exec.runId)
+      if (this.api.ssisStudio?.stopExecution) {
+        stopCalls.push(this.api.ssisStudio.stopExecution({ runId: exec.runId }).catch(() => {}))
+      }
+    }
+    if (stopCalls.length > 0) await Promise.allSettled(stopCalls)
+  }
+
+  /** Updates the active Dockview panel id so File › Save and File › Close Tab act on the actual active tab. */
+  setActivePanel(panelId: string | null): void {
+    const cur = this.getSnapshot()
+    const nextPkgId = panelId?.startsWith('ssis-pkg-')
+      ? panelId.slice('ssis-pkg-'.length)
+      : cur.activePackageId
+    const validPkgId = nextPkgId && cur.openPackages.some(p => p.id === nextPkgId) ? nextPkgId : cur.activePackageId
+    if (cur.activePanelId === panelId && cur.activePackageId === validPkgId) return
+    this.patch({ activePanelId: panelId, activePackageId: validPkgId })
+  }
+
+  /** Registers the shell's panel-close callback for Dockview-only tabs (Project.params, Env Matrix, Variables dock). */
+  registerPanelCloseHandler(handler: (panelId: string) => Promise<boolean> | boolean): Disposable {
+    this.panelCloseHandler = handler
+    return {
+      dispose: () => {
+        if (this.panelCloseHandler === handler) this.panelCloseHandler = null
+      }
+    }
+  }
+
+  private activeDirtyIds(): string[] {
+    const snap = this.getSnapshot()
+    const panelId = snap.activePanelId
+    if (panelId) {
+      if (
+        panelId === 'ssis-start'
+        || panelId === 'ssis-explorer'
+        || panelId === 'ssis-search-dock'
+        || panelId === 'ssis-semantic-diff'
+        || panelId.startsWith('ssis-env-matrix-')
+      ) {
+        return []
+      }
+      if (panelId === 'ssis-script') {
+        if (!snap.activeScriptSession) return []
+        const prefix = `ssis-script:${snap.activeScriptSession.sessionId}:`
+        return snap.dirtyDocuments.filter(doc => doc.id.startsWith(prefix)).map(doc => doc.id)
+      }
+      if (panelId.startsWith('ssis-pkg-')) {
+        const pkgId = panelId.slice('ssis-pkg-'.length)
+        const dfPrefix = `df:${pkgId}:`
+        return snap.dirtyDocuments.filter(doc => doc.id === `pkg:${pkgId}` || doc.id.startsWith(dfPrefix)).map(doc => doc.id)
+      }
+      if (panelId.startsWith('ssis-params-')) {
+        const projectId = panelId.slice('ssis-params-'.length)
+        return snap.dirtyDocuments.filter(doc => doc.id === `ssis-params:${projectId}`).map(doc => doc.id)
+      }
+      if (panelId === 'ssis-variables-dock') {
+        const varDocs = snap.dirtyDocuments.filter(doc => doc.id.startsWith('ssis-vars:'))
+        if (snap.activePackageId) {
+          const matched = varDocs.filter(doc => doc.id === `ssis-vars:${snap.activePackageId}`)
+          if (matched.length > 0) return matched.map(doc => doc.id)
+        }
+        return varDocs.map(doc => doc.id)
+      }
+    }
+    const ids: string[] = []
+    if (snap.activeScriptSession) {
+      const prefix = `ssis-script:${snap.activeScriptSession.sessionId}:`
+      for (const doc of snap.dirtyDocuments) if (doc.id.startsWith(prefix)) ids.push(doc.id)
+      return ids
+    }
+    if (snap.activePackageId) {
+      const pkgId = snap.activePackageId
+      const dfPrefix = `df:${pkgId}:`
+      for (const doc of snap.dirtyDocuments) {
+        if (doc.id === `pkg:${pkgId}` || doc.id.startsWith(dfPrefix) || doc.id === `ssis-vars:${pkgId}`) ids.push(doc.id)
+      }
+      if (ids.length > 0) return ids
+    }
+    if (snap.selectedNodeKey) {
+      const key = snap.selectedNodeKey
+      for (const doc of snap.dirtyDocuments) {
+        if (doc.projectId && key.includes(doc.projectId)) ids.push(doc.id)
+      }
+      if (ids.length > 0) return ids
+    }
+    return snap.dirtyDocuments.length === 1 ? [snap.dirtyDocuments[0].id] : []
+  }
+
+  canSaveActive(): boolean {
+    return this.activeDirtyIds().length > 0
+  }
+
+  async saveActive(): Promise<boolean> {
+    const ids = this.activeDirtyIds()
+    if (ids.length === 0) return false
+    let allSaved = true
+    for (const id of ids) {
+      if (!await this.dirtyCloseGuard.saveDocument(id)) allSaved = false
+    }
+    return allSaved
+  }
+
+  hasDirtyDocuments(): boolean {
+    return this.getSnapshot().dirtyDocuments.length > 0
+  }
+
+  async saveAllDirty(): Promise<boolean> {
+    const docs = [...this.getSnapshot().dirtyDocuments]
+    if (docs.length === 0) return false
+    let allSaved = true
+    for (const doc of docs) {
+      if (!await this.dirtyCloseGuard.saveDocument(doc.id)) allSaved = false
+    }
+    return allSaved
+  }
+
+  canCloseActive(): boolean {
+    const snap = this.getSnapshot()
+    const panelId = snap.activePanelId
+    if (panelId) {
+      if (panelId === 'ssis-start' || panelId === 'ssis-explorer') return false
+      if (panelId === 'ssis-script') return !!snap.activeScriptSession
+      if (panelId === 'ssis-semantic-diff') return snap.semanticDiffOpen
+      if (panelId === 'ssis-search-dock') return snap.searchDockOpen
+      if (panelId.startsWith('ssis-pkg-')) return snap.openPackages.some(p => p.id === panelId.slice('ssis-pkg-'.length))
+      return panelId.startsWith('ssis-params-') || panelId.startsWith('ssis-env-matrix-') || panelId === 'ssis-variables-dock'
+    }
+    return !!(snap.activeScriptSession || snap.semanticDiffOpen || snap.activePackageId)
+  }
+
+  async closeActiveTab(): Promise<boolean> {
+    const snap = this.getSnapshot()
+    const panelId = snap.activePanelId
+    if (panelId) {
+      if (panelId === 'ssis-start' || panelId === 'ssis-explorer') return false
+      if (panelId === 'ssis-script') return snap.activeScriptSession ? this.closeScript() : false
+      if (panelId === 'ssis-semantic-diff') {
+        if (!snap.semanticDiffOpen) return false
+        this.closeSemanticDiff()
+        return true
+      }
+      if (panelId === 'ssis-search-dock') {
+        if (!snap.searchDockOpen) return false
+        this.closeSearchDock()
+        return true
+      }
+      if (panelId.startsWith('ssis-pkg-')) return this.closePackageGuarded(panelId.slice('ssis-pkg-'.length))
+      if (panelId.startsWith('ssis-params-') || panelId.startsWith('ssis-env-matrix-') || panelId === 'ssis-variables-dock') {
+        if (this.panelCloseHandler) return await this.panelCloseHandler(panelId)
+        if (panelId.startsWith('ssis-params-')) {
+          return this.confirmDirtyDocument(`ssis-params:${panelId.slice('ssis-params-'.length)}`)
+        }
+        if (panelId === 'ssis-variables-dock') {
+          const docs = snap.dirtyDocuments.filter(doc => doc.id.startsWith('ssis-vars:'))
+          return this.confirmDirtyDocs(docs)
+        }
+        return true
+      }
+      return false
+    }
+    if (snap.activeScriptSession) return this.closeScript()
+    if (snap.semanticDiffOpen) { this.closeSemanticDiff(); return true }
+    if (snap.activePackageId) return this.closePackageGuarded(snap.activePackageId)
+    return false
   }
 
   setFilter(filter: string): void { this.patch({ filter }) }
@@ -1503,6 +1746,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     this.patch({
       openPackages: exists ? cur.openPackages : [...cur.openPackages, pkg],
       activePackageId: pkg.id,
+      activePanelId: `ssis-pkg-${pkg.id}`,
       packageActivationSeq: cur.packageActivationSeq + 1
     })
   }
@@ -1521,7 +1765,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const cur = this.getSnapshot()
     const openPackages = cur.openPackages.filter(item => item.id !== packageId)
     const activePackageId = cur.activePackageId === packageId ? (openPackages[openPackages.length - 1]?.id ?? null) : cur.activePackageId
-    this.patch({ openPackages, activePackageId })
+    const activePanelId = cur.activePanelId === `ssis-pkg-${packageId}`
+      ? (activePackageId ? `ssis-pkg-${activePackageId}` : null)
+      : cur.activePanelId
+    this.patch({ openPackages, activePackageId, activePanelId })
   }
 
   async closePackageGuarded(packageId: string): Promise<boolean> {
@@ -1650,7 +1897,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     if (!ssis) return undefined
     this.workspace?.switchTo('ssis')
     return this.runBusy(async () => {
-      if (this.getSnapshot().workspace.kind !== 'none' && !await this.confirmDirty()) return undefined
+      if (this.getSnapshot().workspace.kind !== 'none') {
+        if (!await this.confirmActiveExecutions()) return undefined
+        if (!await this.confirmDirty(undefined, { commitDiscard: false })) return undefined
+      }
       const opened = unwrap(await ssis.openSolutionDialog())
       if (opened) {
         this.dirtyMap.clear()
@@ -1667,7 +1917,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     if (!ssis) return undefined
     this.workspace?.switchTo('ssis')
     return this.runBusy(async () => {
-      if (this.getSnapshot().workspace.kind !== 'none' && !await this.confirmDirty()) return undefined
+      if (this.getSnapshot().workspace.kind !== 'none') {
+        if (!await this.confirmActiveExecutions()) return undefined
+        if (!await this.confirmDirty(undefined, { commitDiscard: false })) return undefined
+      }
       const opened = unwrap(await ssis.openStandaloneDialog())
       if (opened) {
         this.dirtyMap.clear()
@@ -1684,7 +1937,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     if (!ssis) return undefined
     this.workspace?.switchTo('ssis')
     return this.runBusy(async () => {
-      if (this.getSnapshot().workspace.kind !== 'none' && !await this.confirmDirty()) return undefined
+      if (this.getSnapshot().workspace.kind !== 'none') {
+        if (!await this.confirmActiveExecutions()) return undefined
+        if (!await this.confirmDirty(undefined, { commitDiscard: false })) return undefined
+      }
       const opened = unwrap(await ssis.openRecent(id))
       if (opened) {
         this.dirtyMap.clear()
@@ -1693,6 +1949,63 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         await this.refreshSideLists()
       }
       return opened ?? undefined
+    })
+  }
+
+  /**
+   * Opens SSIS files received from OS drag-and-drop, CLI arguments, second-instance launch, or macOS open-file.
+   * Always routes through active-run + dirty guards BEFORE switching workspaces (Option A), and discards unused main tokens.
+   */
+  async openLaunchFiles(files: readonly OpenSsisLaunchFile[]): Promise<void> {
+    if (this.disposed || files.length === 0) return
+    const ssis = this.api.ssisStudio
+    if (!ssis) throw new Error('SSIS Studio is unavailable in this session.')
+    const discardUnused = (keepToken?: string) => {
+      const tokens = files.filter(f => f.kind !== 'ispac' && f.token !== keepToken).map(f => f.token)
+      if (tokens.length > 0 && ssis.discardLaunchFiles) void ssis.discardLaunchFiles(tokens).catch(() => {})
+    }
+    if (this.workspace && this.workspace.ssisEnabled === false) {
+      discardUnused()
+      throw new Error('Enable SSIS Studio in Tools › Options to open SSIS files.')
+    }
+    const priority: Readonly<Record<OpenSsisLaunchFile['kind'], number>> = { solution: 0, project: 1, package: 2, ispac: 3 }
+    const primary = [...files].sort((a, b) => priority[a.kind] - priority[b.kind])[0]
+    if (!primary) return
+    if (primary.kind === 'ispac') {
+      // Opening ImportSsisdbModal is non-destructive; importProject() guards dirty docs and active runs on commit.
+      if (this.workspace && !this.workspace.switchTo('ssis')) {
+        discardUnused()
+        throw new Error('Enable SSIS Studio in Tools › Options to open SSIS files.')
+      }
+      discardUnused()
+      this.stagedLaunchIspac = { fileId: primary.token, displayName: primary.name, sizeBytes: primary.byteLength ?? 0 }
+      this.openImportModal()
+      this.patch({ notice: `Staged ${primary.name} for import — choose Local .ispac File and click Choose .ispac… in Import Project.` })
+      return
+    }
+    if (!ssis.openLaunchFile) {
+      discardUnused()
+      throw new Error('SSIS Studio launch handoff is unavailable in this session.')
+    }
+    await this.runBusy(async () => {
+      if (this.getSnapshot().workspace.kind !== 'none') {
+        if (!await this.confirmActiveExecutions() || !await this.confirmDirty(undefined, { commitDiscard: false })) {
+          discardUnused()
+          return
+        }
+      }
+      if (this.workspace && !this.workspace.switchTo('ssis')) {
+        discardUnused()
+        throw new Error('Enable SSIS Studio in Tools › Options to open SSIS files.')
+      }
+      discardUnused(primary.token)
+      const opened = unwrap(await ssis.openLaunchFile!(primary.token))
+      if (opened) {
+        this.dirtyMap.clear()
+        this.syncDirtyList()
+        this.applyWorkspace(opened)
+        await this.refreshSideLists()
+      }
     })
   }
 
@@ -1718,7 +2031,9 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const ssis = this.api.ssisStudio
     if (!ssis || this.getSnapshot().workspace.kind === 'none') return
     await this.runBusy(async () => {
-      if (!await this.confirmDirty()) return
+      if (!await this.confirmActiveExecutions()) return
+      if (!await this.confirmDirty(undefined, { commitDiscard: false })) return
+      await this.stopActiveExecutions()
       const next = unwrap(await ssis.closeSolution())
       this.dirtyMap.clear()
       this.syncDirtyList()
@@ -1726,6 +2041,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       this.patch({
         filter: '',
         selectedNodeKey: null,
+        activePanelId: null,
         activeScriptSession: null,
         activeScriptDiagnostics: [],
         activeScriptBuildOutcome: null,
@@ -1749,7 +2065,9 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const ssis = this.api.ssisStudio
     if (!ssis) return
     await this.runBusy(async () => {
-      if (!await this.confirmDirty(projectId)) return
+      if (!await this.confirmActiveExecutions(projectId)) return
+      if (!await this.confirmDirty(projectId, { commitDiscard: false })) return
+      await this.stopActiveExecutions(projectId)
       const next = unwrap(await ssis.unloadProject(projectId))
       for (const [id, entry] of [...this.dirtyMap.entries()]) {
         if (entry.doc.projectId === projectId) this.dirtyMap.delete(id)
@@ -1808,7 +2126,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const ssis = this.api.ssisStudio
     if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
     const replacesWorkspace = input.mode === 'newSolution' && this.getSnapshot().workspace.kind !== 'none'
-    if (replacesWorkspace && !await this.confirmDirty()) {
+    if (replacesWorkspace && !await this.confirmActiveExecutions()) {
+      throw new Error('Cancelled: stop running SSIS packages first.')
+    }
+    if (replacesWorkspace && !await this.confirmDirty(undefined, { commitDiscard: false })) {
       throw new Error('Cancelled: save or discard unsaved SSIS Studio changes first.')
     }
     const next = unwrap(await ssis.createProject(input))
@@ -1840,8 +2161,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       const matchingProject = vaultEntry
         ? snap.workspace.projects.find(p => p.projectKey === vaultEntry.projectKey || p.name === vaultEntry.projectName)
         : undefined
-      // Only confirm dirty docs for the affected open project (do not prompt for unrelated open workspaces when forgetting a closed solution's vault entry).
-      if (matchingProject && !await this.confirmDirty(matchingProject.id)) return
+      // Only confirm active runs & dirty docs for the affected open project (do not prompt for unrelated open workspaces when forgetting a closed solution's vault entry).
+      if (matchingProject && !await this.confirmActiveExecutions(matchingProject.id)) return
+      if (matchingProject && !await this.confirmDirty(matchingProject.id, { commitDiscard: false })) return
+      if (matchingProject) await this.stopActiveExecutions(matchingProject.id)
       const next = unwrap(await ssis.forgetProjectPassword(entryId))
       if (matchingProject) {
         for (const [id, entry] of [...this.dirtyMap.entries()]) {
@@ -1858,7 +2181,9 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const ssis = this.api.ssisStudio
     if (!ssis) return
     await this.runBusy(async () => {
-      if (!await this.confirmDirty()) return
+      if (!await this.confirmActiveExecutions()) return
+      if (!await this.confirmDirty(undefined, { commitDiscard: false })) return
+      await this.stopActiveExecutions()
       const next = unwrap(await ssis.clearVault())
       this.dirtyMap.clear()
       this.syncDirtyList()
@@ -1926,7 +2251,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
           }
         }
         const opened = unwrap(await ssis.openScript!(input))
-        this.patch({ activeScriptSession: opened, activeScriptDiagnostics: [], activeScriptBuildOutcome: null })
+        this.patch({ activeScriptSession: opened, activeScriptDiagnostics: [], activeScriptBuildOutcome: null, activePanelId: 'ssis-script' })
         return opened
       })
     } finally {
@@ -1939,7 +2264,9 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     diagnostics: readonly ScriptLangDiagnosticItem[] = [],
     buildOutcome: SsisScriptTierABuildOutcome | null = null
   ): void {
-    this.patch({ activeScriptSession: session, activeScriptDiagnostics: diagnostics, activeScriptBuildOutcome: buildOutcome })
+    const cur = this.getSnapshot()
+    const activePanelId = session ? 'ssis-script' : (cur.activePanelId === 'ssis-script' ? (cur.activePackageId ? `ssis-pkg-${cur.activePackageId}` : null) : cur.activePanelId)
+    this.patch({ activeScriptSession: session, activeScriptDiagnostics: diagnostics, activeScriptBuildOutcome: buildOutcome, activePanelId })
   }
 
   async closeScript(): Promise<boolean> {
@@ -1947,7 +2274,9 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     if (!prev) return true
     if (!await this.confirmDirtyScript(prev.sessionId)) return false
     const ssis = this.api.ssisStudio
-    this.patch({ activeScriptSession: null, activeScriptDiagnostics: [], activeScriptBuildOutcome: null })
+    const cur = this.getSnapshot()
+    const activePanelId = cur.activePanelId === 'ssis-script' ? (cur.activePackageId ? `ssis-pkg-${cur.activePackageId}` : null) : cur.activePanelId
+    this.patch({ activeScriptSession: null, activeScriptDiagnostics: [], activeScriptBuildOutcome: null, activePanelId })
     if (ssis?.closeScriptSession) {
       await ssis.closeScriptSession({ sessionId: prev.sessionId }).catch(() => {})
     }
@@ -2424,6 +2753,11 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   }
 
   private reduceExecutionEventBatch(initialSnap: SsisStudioSnapshot, events: readonly SsisExecutionEvent[]): SsisStudioSnapshot {
+    const validPackageIds = new Set<string>()
+    if (initialSnap.workspace.standalonePackage) validPackageIds.add(initialSnap.workspace.standalonePackage.id)
+    for (const proj of initialSnap.workspace.projects) {
+      if (proj.state === 'loaded') for (const pkg of proj.packages) validPackageIds.add(pkg.id)
+    }
     let execMap: Record<string, SsisPackageExecutionState> | null = null
     let perfMap: Record<string, SsisPerfSnapshot> | null = null
     let liveViewersMap: Record<string, Readonly<Record<string, SsisLiveDataViewerState>>> | null = null
@@ -2433,6 +2767,14 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const getLiveViewersMap = () => liveViewersMap ?? (liveViewersMap = { ...initialSnap.liveViewersByPackage })
 
     for (const event of events) {
+      const stalePackage = initialSnap.workspace.kind !== 'none'
+        ? !validPackageIds.has(event.packageId)
+        : this.workspaceEverOpened
+      const tombstonedRun = this.tombstonedRunPackages.has(`${event.runId}\0${event.packageId}`)
+      if (stalePackage || tombstonedRun) {
+        if (event.type === 'completed') this.releaseLocalLongRun(event.runId)
+        continue
+      }
       if (event.type === 'viewerMeta' || event.type === 'viewerBatch' || event.type === 'viewerStatus') {
         if (this.isViewerTombstoned(event.runId, event.viewerId, event.packageId)) continue
         const liveAll = getLiveViewersMap()
@@ -2847,6 +3189,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   }
 
   openDeployModal(projectId?: string): void {
+    this.workspace?.switchTo('ssis')
     const snap = this.getSnapshot()
     const resolved = projectId
       ?? snap.workspace.projects.find(p => p.state === 'loaded' && p.startup)?.id
@@ -2860,10 +3203,12 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   }
 
   openImportModal(): void {
+    this.workspace?.switchTo('ssis')
     this.patch({ importModalOpen: true, error: '' })
   }
 
   closeImportModal(): void {
+    this.stagedLaunchIspac = null
     this.patch({ importModalOpen: false })
   }
 
@@ -2892,6 +3237,11 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   }
 
   async pickIspacFile(): Promise<SsisPickedIspacFile | null> {
+    if (this.stagedLaunchIspac) {
+      const staged = this.stagedLaunchIspac
+      this.stagedLaunchIspac = null
+      return staged
+    }
     const ssis = this.api.ssisStudio
     if (!ssis?.pickIspacFile) throw new Error('Local .ispac picker is unavailable in this session.')
     return unwrap(await ssis.pickIspacFile())
@@ -2901,7 +3251,10 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const ssis = this.api.ssisStudio
     if (!ssis?.importProject) throw new Error('SSIS project importer is unavailable in this session.')
     const replacesWorkspace = input.openAfterImport !== false && this.getSnapshot().workspace.kind !== 'none'
-    if (replacesWorkspace && !await this.confirmDirty()) {
+    if (replacesWorkspace && !await this.confirmActiveExecutions()) {
+      throw new Error('Import cancelled: stop running SSIS packages first.')
+    }
+    if (replacesWorkspace && !await this.confirmDirty(undefined, { commitDiscard: false })) {
       throw new Error('Import cancelled: save or discard unsaved SSIS Studio changes first.')
     }
     const res = unwrap(await ssis.importProject(input))
@@ -2977,6 +3330,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const nextQuery = initial?.query !== undefined ? initial.query : cur.searchQuery
     this.patch({
       searchDockOpen: true,
+      activePanelId: 'ssis-search-dock',
       searchMode: nextMode,
       searchQuery: nextQuery,
       ...(initial?.symbolKind !== undefined ? { searchSymbolKind: initial.symbolKind } : {}),
@@ -2995,7 +3349,11 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       void this.cancelRequest(this.activeSearchRequestId)
       this.activeSearchRequestId = null
     }
-    this.patch({ searchDockOpen: false, searchLoading: false })
+    const cur = this.getSnapshot()
+    const activePanelId = cur.activePanelId === 'ssis-search-dock'
+      ? (cur.activePackageId ? `ssis-pkg-${cur.activePackageId}` : null)
+      : cur.activePanelId
+    this.patch({ searchDockOpen: false, searchLoading: false, activePanelId })
   }
 
   setSearchOptions(patch: {
@@ -3203,6 +3561,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   }
 
   openBlueprintUpdateModal(filter?: SsisBlueprintCheckUpdatesInput): void {
+    this.workspace?.switchTo('ssis')
     this.patch({
       blueprintUpdateModalOpen: true,
       blueprintUpdateFilter: filter && (filter.packageId || filter.blueprintName) ? filter : null
@@ -3429,18 +3788,23 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   }
 
   openSemanticDiff(target?: { readonly projectId?: string; readonly packageId?: string; readonly relativePath?: string; readonly initialMode?: SsisDiffMode }): void {
+    this.workspace?.switchTo('ssis')
     const current = this.getSnapshot()
     this.patch({
       semanticDiffOpen: true,
       semanticDiffSeq: current.semanticDiffSeq + 1,
-      semanticDiffTarget: target ?? null
+      semanticDiffTarget: target ?? null,
+      activePanelId: 'ssis-semantic-diff'
     })
   }
 
   closeSemanticDiff(): void {
     const current = this.getSnapshot()
     if (!current.semanticDiffOpen) return
-    this.patch({ semanticDiffOpen: false, semanticDiffTarget: null })
+    const activePanelId = current.activePanelId === 'ssis-semantic-diff'
+      ? (current.activePackageId ? `ssis-pkg-${current.activePackageId}` : null)
+      : current.activePanelId
+    this.patch({ semanticDiffOpen: false, semanticDiffTarget: null, activePanelId })
   }
 
   async getDiffContext(input?: SsisDiffContextInput): Promise<SsisGitDiffContextResult> {
@@ -3664,6 +4028,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   }
 
   openRemoteHostsModal(): void {
+    this.workspace?.switchTo('ssis')
     this.patch({ remoteHostsModalOpen: true })
     void this.refreshRemoteHosts()
   }
@@ -3730,6 +4095,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
   private pluginsRefreshSeq = 0
 
   openPluginsModal(): void {
+    this.workspace?.switchTo('ssis')
     this.patch({ pluginsModalOpen: true })
     void this.refreshPlugins()
   }
@@ -4069,6 +4435,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     this.pendingExecNotify = false
     this.tombstonedViewers.clear()
     this.tombstonedRunPackages.clear()
+    this.stagedLaunchIspac = null
+    this.panelCloseHandler = null
     this.releaseAllLocalLongRuns()
     this.livePerfRunsByPackage.clear()
     this.packageNodeMetaByPackage.clear()
