@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CommandId } from '../src/shared/commands/catalog'
 import { platforms } from '../src/shared/commands/keybindings'
-import type { DatabaseInfo } from '../src/shared/contracts'
+import type { ApiResult, DatabaseInfo } from '../src/shared/contracts'
 import { databaseItems, noDefaultDataset } from '../src/renderer/src/contributions/query'
 import { CommandHistory, historyKey } from '../src/renderer/src/quickinput/history'
 import { QuickInputService, quickInputLimits, type QuickPickItem, type QuickPickOptions } from '../src/renderer/src/quickinput/QuickInputService'
@@ -1010,9 +1010,34 @@ describe('server and database pickers', () => {
     targets.update(tab.id, { connectionId: 'server-b' })
     quickInput.accept()
     expect(documents.get(tab.id)?.database).toBe('master')
+    // A connection whose list is not cached yet reports the backend failure.
     api.databases.mockResolvedValue({ ok: false, error: 'The server went away.' })
+    connections.add(connectionInfo('server-c'), connectionOptions)
+    targets.update(tab.id, { connectionId: 'server-c' })
     await commands.execute('query.changeDatabase', undefined, 'keybinding')
     await settle()
     expect(view()).toMatchObject({ rows: [], message: { text: 'Could not load databases: The server went away.', severity: 'error' } })
+  })
+  it('uses cached databaseList immediately on Ctrl+U and honours AbortSignal when cancelled mid-load', async () => {
+    const { commands, quickInput, view, connections, documents, api } = palette()
+    let resolvePending!: (result: ApiResult<DatabaseInfo[]>) => void
+    api.databases.mockImplementationOnce(() => new Promise(resolve => { resolvePending = resolve }))
+    connections.add(connectionInfo('server-a'), connectionOptions)
+    documents.create('a.sql', '', 'master', 'server-a')
+    // Opening Ctrl+U while initial load is still in flight coalesces onto that load (1 call, not 2).
+    await commands.execute('query.changeDatabase', undefined, 'keybinding')
+    expect(view()).toMatchObject({ ariaLabel: 'Change Database', loading: true })
+    expect(api.databases).toHaveBeenCalledTimes(1)
+    // Cancelling the picker aborts the waiter without leaving it open when the load later finishes.
+    quickInput.hide('cancel')
+    expect(view().visible).toBe(false)
+    resolvePending({ ok: true, value: [{ name: 'master', isSystem: true, isSnapshot: false }, { name: 'AppData', isSystem: false, isSnapshot: false }] })
+    await settle()
+    expect(view().visible).toBe(false)
+    // Now cached: subsequent Ctrl+U opens synchronously with zero loading spinner and zero extra backend round-trips.
+    await commands.execute('query.changeDatabase', undefined, 'keybinding')
+    expect(view()).toMatchObject({ visible: true, loading: false })
+    expect(view().rows.map(row => row.item.label)).toEqual(['master', 'AppData'])
+    expect(api.databases).toHaveBeenCalledTimes(1)
   })
 })

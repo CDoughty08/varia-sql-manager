@@ -1143,4 +1143,57 @@ describe('ExplorerPane & ExplorerTree multi-select pointer, keyboard, ARIA, and 
     })
     expect(workbench.explorer.getSnapshot().multiSelected).toEqual([s2, s1])
   })
+
+  it('coalesces rapid ExplorerTree scroll bursts into a single rAF update landing on the final scroll offset', async () => {
+    const harness = createExplorerHarness('win32', () => ({
+      nodes: Array.from({ length: 40 }, (_, i) => ({
+        kind: 'database' as const, label: `db_${i}`, icon: 'database' as const, hasChildren: false,
+        ref: { type: 'object' as const, object: { kind: 'database' as const, name: `db_${i}` } }
+      })),
+      elapsedMs: 1, total: 40
+    }))
+    const { workbench } = harness
+    connectSql(workbench, 'burst-sql-1')
+    connectSql(workbench, 'burst-sql-2')
+    workbench.explorer.settle()
+    const s1 = serverRowId(workbench, 'burst-sql-1')
+    await workbench.explorer.toggleOpen(s1, false)
+    workbench.explorer.settle()
+
+    const { host, tree } = await mountExplorerPane(harness)
+    const el = tree()
+    const rafCallbacks: FrameRequestCallback[] = []
+    const origRaf = window.requestAnimationFrame
+    const origCancel = window.cancelAnimationFrame
+    const rafMap = new Map<number, FrameRequestCallback>()
+    let nextId = 1
+    window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      const id = nextId++
+      rafMap.set(id, cb)
+      rafCallbacks.push(cb)
+      return id
+    }) as typeof window.requestAnimationFrame
+    window.cancelAnimationFrame = ((id: number) => { rafMap.delete(id) }) as typeof window.cancelAnimationFrame
+    try {
+      // Fire 20 scroll events inside one frame: only 1 rAF should be scheduled and no pinned band should synchronously appear mid-burst.
+      await act(async () => {
+        for (let i = 1; i <= 20; i++) {
+          el.scrollTop = i * 13
+          el.dispatchEvent(new Event('scroll'))
+        }
+      })
+      expect(rafMap.size).toBe(1)
+      expect(host.querySelector('.explorer-pin-band .explorer-pinned-server')).toBeNull()
+      // Flushing the single rAF commits the final scrollTop (260), pinning burst-sql-1.
+      await act(async () => {
+        const pending = [...rafMap.values()]
+        rafMap.clear()
+        for (const cb of pending) cb(performance.now())
+      })
+      expect(host.querySelector('.explorer-pin-band .explorer-pinned-server')).not.toBeNull()
+    } finally {
+      window.requestAnimationFrame = origRaf
+      window.cancelAnimationFrame = origCancel
+    }
+  })
 })

@@ -118,6 +118,7 @@
 - **Native dialogs in popouts and cleaner file-save errors:** Native prompts and file choosers now attach to the active query or panel popout window (restoring a minimized parent instead of hiding behind it), and file-save permission, lock, read-only, or disk-full failures show plain sentences instead of raw system errors naming temporary files.
 - **Hot exit for oversized unsaved tabs:** Oversized unsaved tabs past the per-document character limit now fall back to the close prompt instead of failing to save the session and blocking window close, and close-time session capture avoids duplicate reads and large temporary memory allocations.
 - **In-place save fallback for hard-linked files and restricted folders:** Saving continues to use atomic temp-file replacement for normal files, and now falls back to a targeted in-place write when saving an existing writable hard-linked file (`nlink > 1`) or when temp-file creation is denied (`EACCES`/`EPERM`) on an existing writable file.
+- **Shortcuts All-view gesture filtering and Getting Started section search:** Filtering in Tools › Options › Environment › Shortcuts (`All` view) now applies `@modified`, `@conflicts`, `@unbound`, `@source:`, `@scope:`, and `@command:` tokens to mouse gestures and includes gesture changes in the Modified, Conflicts, and Unbound chip counts; Help › Getting Started search now also matches guide section titles.
 
 #### Connections
 
@@ -127,6 +128,7 @@
 - **Request timeout reporting:** Requests whose deadline expires while cancelling now reliably report a timeout error instead of a cancellation.
 - **Locked and expired SQL login errors:** Locked or expired SQL Server login errors now prompt for credentials instead of reporting a network failure.
 - **Interactive Connect waits for active document tasks:** Interactive Connect now waits for an active main-window document task before adopting a newly opened connection and shows connection errors inside the dialog.
+- **Connect filter matches environment tags and clarifies empty filter states:** Filtering saved SQL Server and BigQuery connections in Connect now matches environment labels and badge tags (`PROD`, `DEV`, `STAGING`, `TEST`, and custom labels) as well as `SQL Server`, and empty filtered Favorites, Recent Connections, and Registered Servers lists now say `"No matching ..."` instead of `"No favorite/recent connections"` or `"No registered servers..."`.
 
 #### Queries
 
@@ -134,6 +136,7 @@
 - **Safer Coordinated Transaction commit barrier:** Coordinated Transaction now verifies every parked SQL Server session (confirming statistics output is off and an active, committable transaction is open) in a cancellable preparation step before issuing commits, and decouples the final commit step from Stop so a late cancel cannot split commits across servers.
 - **Accurate multi-server result alignment and target labels:** Multi-server Combined and Compare views now align result sets by statement order within each batch and iteration instead of arrival order, skipping auto-combine with an explicit warning when a batch errors or returns differing result-set counts across servers. Connections that share a display label are automatically disambiguated in Combined and Messages pills.
 - **Smoother execution plans and query toolbar:** Live and streaming execution plans now update their layout in place without flashing or recreating the canvas, linked plan comparisons pan and zoom smoothly together, and the query bar's elapsed timer updates in isolation (every 100 ms under a minute, every 1 s thereafter).
+- **Instant cached Change Database (`Ctrl+U`) with cancellation:** Change Database now reuses the connection's cached database list immediately instead of triggering an uncancellable round-trip on every open, and coalesces and cancels in-flight loads when dismissed.
 
 #### Results grids
 
@@ -158,6 +161,7 @@
 - **More responsive editor lookups and Search Objects with large indexes:** Saved Search Objects index parts now load in the background so IntelliSense completion and lookups honour their wait limits instead of blocking while reading from disk. Search Objects also skips redundant memory checks while searching large or partially cached indexes, and BigQuery indexing avoids unnecessary memory scans while loading dataset details.
 - **Skip redundant hit row redraws:** Search Objects now skips re-rendering unchanged hit rows while typing or indexing.
 - **Accurate Search Objects matching and recovery:** Fuzzy Match now honours Match Case, defers to `*`/`?` wildcards, and matches 3-part `database.schema.object` and `project.dataset.object` names; Regular Expression searches without a literal `.` now match qualified `schema.object` labels; Whole Word handles leading and trailing dots (such as `.Sales` and `dbo.`); and pending typing timers or failed search requests clear cleanly without leaving the search pane stuck on "Searching…" or stalling All Servers fanout.
+- **Steady Search Objects upward scrolling, inline tab Clear button, and faster multi-server/cold batches:** Scrolling up through variable-height virtualized Search Objects results now preserves the viewport anchor as unmeasured rows above the viewport settle, the Search Objects tab now includes an inline Clear (`×`) button matching Object Explorer's search bar, and cold-search patch application and All Servers hit lookup run in linear time without per-hit group reallocations.
 
 #### Object Explorer
 
@@ -167,6 +171,7 @@
 - **Credential scripting warning:** Scripting a credential with CREATE or DROP and CREATE now shows a warning that SQL Server does not store the secret in catalog views and that SECRET must be supplied before running.
 - **Unreachable servers no longer stall Object Explorer for healthy servers:** Object Explorer now opens backend connections outside the global execution gate with a 15-second connect timeout and guarantees every idle server at least one concurrent slot (up to 16 total) in both the renderer and backend so stalled servers cannot starve healthy ones.
 - **Explorer filters, empty first pages, and Table Properties scripting:** Object Explorer's `Does not contain` Owner filter now preserves objects with a `NULL` owner, folders whose first page is empty with more pages available stay expanded to load page 2, and Table Properties Script delivery no longer fails when an edit supersedes an in-flight preview.
+- **No-op unchanged Explorer filters and smoother tree scrolling:** Confirming Filter Settings with an unchanged filter no longer detaches children, collapses subtrees, or reloads from SQL Server, and Object Explorer coalesces rapid scroll bursts per animation frame instead of forcing synchronous layout flushes on every scroll event.
 
 #### Integration Services
 

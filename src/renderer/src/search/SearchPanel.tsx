@@ -804,6 +804,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
   const askedKeyRef = useRef<string | undefined>(undefined)
   const shownJumpSeq = useRef<number | undefined>(undefined)
   const prevListData = useRef<{ readonly result: unknown; readonly collapsed: unknown; readonly servers: unknown }>({ result: undefined, collapsed: undefined, servers: undefined })
+  const prevHeightsVersion = useRef(heightsVersion)
   // Build the positioned item + stop layout once per result/collapse/measured-height change (never on keystrokes or unrelated index ticks).
   const layoutModel = useMemo<SearchListLayout>(() => {
     const empty: SearchListLayout = {
@@ -950,6 +951,8 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
     const hits = list.current
     const dataChanged = prevListData.current.result !== state?.result || prevListData.current.collapsed !== state?.collapsed || prevListData.current.servers !== state?.servers
     prevListData.current = { result: state?.result, collapsed: state?.collapsed, servers: state?.servers }
+    const heightsChanged = prevHeightsVersion.current !== heightsVersion
+    prevHeightsVersion.current = heightsVersion
     const queryChanged = askedKey !== askedKeyRef.current
     askedKeyRef.current = askedKey
     if (queryChanged) {
@@ -981,7 +984,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
       const targetStop = stopIndex !== undefined ? layoutModel.stops[stopIndex] : undefined
       if (virtualized && targetStop) scrollStopIntoView(targetStop)
       else hitElements.current.get(current)?.scrollIntoView({ block: 'nearest' })
-    } else if (!queryChanged && dataChanged) {
+    } else if (!queryChanged && (dataChanged || heightsChanged)) {
       if (virtualized) {
         if (hits && scrollAnchor.current && hits.scrollTop > 0) {
           const newTop = layoutModel.anchorTopByKey.get(scrollAnchor.current.key)
@@ -993,11 +996,11 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
             }
           }
         }
-      } else {
+      } else if (dataChanged) {
         applyScrollAnchor(hits, scrollAnchor.current)
       }
     }
-    if (dataChanged || queryChanged) {
+    if (dataChanged || queryChanged || heightsChanged || selectionChanged) {
       scrollAnchor.current = virtualized
         ? captureLogicalAnchor(layoutModel.anchors, hits ? Math.round(hits.scrollTop) : 0)
         : captureScrollAnchor(hits)
@@ -1360,7 +1363,7 @@ export default function SearchPanel({ searchId, layout, inputRef, onLeave, optio
           <Icon name="search" />
           <input ref={inputRef} type="text" data-object-search-focus aria-label={pane ? 'Search in Object Explorer' : 'Search objects'} placeholder={state.regex ? 'Regular expression' : pane ? 'Search objects' : 'Object name or text in definitions'}
             maxLength={objectSearchLimits.text} spellCheck={false} autoComplete="off" value={state.text} onChange={event => set({ text: event.target.value })} onKeyDown={onInputKey} />
-          {pane && state.text && <button type="button" className="icon-button" tabIndex={-1} aria-label="Clear search" title="Clear search (Escape)" onClick={() => { set({ text: '' }); root.current?.querySelector<HTMLElement>('[data-object-search-focus]')?.focus() }}><Icon name="close" /></button>}
+          {state.text && <button type="button" className="icon-button" tabIndex={-1} aria-label="Clear search" title="Clear search (Escape)" onClick={() => { set({ text: '' }); root.current?.querySelector<HTMLElement>('[data-object-search-focus]')?.focus() }}><Icon name="close" /></button>}
           {pane ? <SearchPopover label={`Search options${optionsActive ? ': active' : ''}`} title="Search options" icon="settings-gear" compact active={optionsActive}>
             {(['caseSensitive', 'wholeWord', 'regex'] as const).map((key, index) => <label key={key} className="object-search-check">
               <input type="checkbox" checked={state[key]} onChange={() => set({ [key]: !state[key] })} /><span>{['Match Case', 'Match Whole Word', 'Use Regular Expression'][index]}</span>

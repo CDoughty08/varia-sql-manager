@@ -552,6 +552,45 @@ describe('Shortcuts page', () => {
     await click(button('Remove'))
     expect(latest.bindings).toEqual([])
   })
+  it('shows gesture rows for @modified, @conflicts, @unbound, @source:, @scope:, @command: in All view and reflects gestures in chip counts', async () => {
+    // On Linux, Alt+Drag for Insert Server Name produces a conflict warning; Off for Peek on Hover makes it unbound.
+    const gestureDraft = file([], { gestures: { 'explorer.dropServerName': 'alt', 'explorer.peekHover': 'off' } })
+    const baseUnbound = host.querySelectorAll('.chip').length
+    expect(baseUnbound).toBe(0)
+    await act(() => root.render(createElement(ShortcutsPage, { draft: gestureDraft, stored: emptyShortcutFile, onChange: () => {}, platform: 'linux', files: service })))
+    const chipCount = (label: string) => {
+      const chip = [...host.querySelectorAll<HTMLButtonElement>('.chip')].find(item => item.textContent?.includes(label))
+      return Number(chip?.querySelector('.chip-count')?.textContent ?? NaN)
+    }
+    const baseRows = commandRows(emptyShortcutFile, 'linux')
+    const baseUnboundCommands = baseRows.filter(row => !row.bindings.some(binding => binding.source !== 'removed')).length
+    expect(chipCount('Modified')).toBe(2)
+    expect(chipCount('Conflicts')).toBe(1)
+    expect(chipCount('Unbound')).toBe(baseUnboundCommands + 1)
+
+    const gestureTitles = () => [...host.querySelectorAll<HTMLElement>('tr.shortcuts-gesture .shortcuts-command-title')].map(el => el.textContent)
+    await search('@modified')
+    expect(gestureTitles()).toEqual(expect.arrayContaining(['Insert Server Name', 'Peek on Hover']))
+    expect(gestureTitles()).toHaveLength(2)
+    await search('@conflicts')
+    expect(gestureTitles()).toEqual(['Insert Server Name'])
+    await search('@unbound')
+    expect(gestureTitles()).toEqual(['Peek on Hover'])
+    await search('@source:user')
+    expect(gestureTitles()).toEqual(expect.arrayContaining(['Insert Server Name', 'Peek on Hover']))
+    await search('@scope:grid')
+    expect(gestureTitles().length).toBeGreaterThan(0)
+    await search('@command:explorer.peek')
+    expect(gestureTitles()).toEqual(['Peek on Hover'])
+
+    // Switching to Keyboard view excludes gestures from chip counts and table rows.
+    await search('')
+    await click([...host.querySelectorAll('[role="radio"]')].find(item => item.textContent === 'Keyboard'))
+    expect(chipCount('Modified')).toBe(0)
+    expect(chipCount('Conflicts')).toBe(0)
+    expect(chipCount('Unbound')).toBe(baseUnboundCommands)
+    expect(host.querySelectorAll('tr.shortcuts-gesture')).toHaveLength(0)
+  })
   it('memoizes commandRows across search keystrokes, hides Record Keys in Mouse view, and blocks scrim pointerdown', async () => {
     const spy = vi.spyOn(shortcutDraftModule, 'commandRows')
     const store = <T>(value: T) => ({ getSnapshot: () => value, subscribe: () => () => {} })

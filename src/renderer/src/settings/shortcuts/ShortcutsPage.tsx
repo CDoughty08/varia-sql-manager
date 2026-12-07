@@ -10,7 +10,7 @@ import { Chip, ChipGroup } from '../../kit/Chip'
 import Segmented from '../../kit/Segmented'
 import CaptureField, { KeyCaps, type CaptureSource } from './CaptureField'
 import { Sheet } from './ConflictSheet'
-import { gestureRows, type LinkedSettings } from './gesture-rows'
+import { filterGestureRows, gestureRows, type LinkedSettings } from './gesture-rows'
 import ImportPreview, { type ImportMode } from './ImportPreview'
 import Inspector, { captureFieldId } from './Inspector'
 import MouseView from './MouseView'
@@ -97,13 +97,17 @@ export default function ShortcutsPage({ draft, stored, onChange, platform, files
   const parsed = useMemo(() => parseShortcutQuery(searched), [searched])
   const groups = useMemo(() => filterShortcutRows(rows, searched, activeRecording && record.length ? record : undefined), [rows, searched, activeRecording, record])
   const multiCursorModifier = linked?.multiCursorModifier
+  const allGestures = useMemo(
+    () => view === 'all' ? gestureRows(draft, platform, '', multiCursorModifier ? { multiCursorModifier } : undefined) : [],
+    [view, draft, platform, multiCursorModifier]
+  )
   const gestures = useMemo(
-    () => view === 'all' && showsKind(parsed, 'mouse') && !(activeRecording && record.length) && !parsed.tokens.some(token => token.name !== 'kind')
-      ? gestureRows(draft, platform, searched, multiCursorModifier ? { multiCursorModifier } : undefined) : [],
-    [view, parsed, activeRecording, record.length, draft, platform, searched, multiCursorModifier]
+    () => view === 'all' && showsKind(parsed, 'mouse') && !(activeRecording && record.length)
+      ? filterGestureRows(allGestures, searched) : [],
+    [view, parsed, activeRecording, record.length, allGestures, searched]
   )
   const platformRows = useMemo(() => byPlatform ? Object.fromEntries(allPlatforms.map(item => [item, new Map(commandRows(draft, item).map(row => [row.id, row]))])) as unknown as Record<Platform, ReadonlyMap<CommandId, CommandRow>> : undefined, [byPlatform, draft])
-  const counts = useMemo(() => chipCounts(rows), [rows])
+  const counts = useMemo(() => chipCounts(rows, allGestures), [rows, allGestures])
   const problems = useMemo(() => draftProblems(draft, platform, effective), [draft, platform, effective])
   const shownCommands = commandCount(groups)
   // The table's order: with Show other platforms, one row a command.
