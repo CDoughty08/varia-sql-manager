@@ -35,6 +35,7 @@ public static class Wave6HostAuditChecks
         CheckM43ResourceAndLifecycleFixes(check);
         CheckM45CreditAndOutboundBackpressure(check);
         CheckRound2HostAdversarialFixes(check);
+        CheckM41ProxyBatchCodecMultiFrameAsyncOutput(check);
     }
 
     private static bool ContainsOrdinalIgnoreCase(string haystack, string needle) =>
@@ -1649,5 +1650,119 @@ public static class Wave6HostAuditChecks
     {
         public IReadOnlyList<ManagedDtsBandInfo> ProbeBands() => Array.Empty<ManagedDtsBandInfo>();
         public Assembly LoadBand(string band) => throw new FileNotFoundException($"Band {band} not installed.");
+    }
+
+    private static void CheckM41ProxyBatchCodecMultiFrameAsyncOutput(Action<bool, string> check)
+    {
+        var schema = new[]
+        {
+            new Varia.Ssis.ScriptProxyShim.ShimColumnSchema(0, "Id", 1, Varia.Ssis.ScriptProxyShim.ShimDataType.DT_I4),
+        };
+        var input = new FakeShimBufferAdapter(schema, new object?[] { 10, 20, 30 });
+        var output = new FakeShimBufferAdapter(schema, Array.Empty<object?>());
+
+        using var c2sServer = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.None);
+        using var s2cServer = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None);
+        using var c2sClient = new AnonymousPipeClientStream(PipeDirection.In, c2sServer.GetClientHandleAsString());
+        using var s2cClient = new AnonymousPipeClientStream(PipeDirection.Out, s2cServer.GetClientHandleAsString());
+
+        var clientPipe = new SplitDuplexStream(s2cServer, c2sServer);
+        var serverPipe = new SplitDuplexStream(c2sClient, s2cClient);
+
+        var serverTask = Task.Run(() =>
+        {
+            var receivedBatches = 0;
+            while (Varia.Ssis.ScriptProxyShim.ProxyBatchCodec.TryReadFrame(serverPipe, out var kind, out _, out var payload))
+            {
+                if (kind != Varia.Ssis.ScriptProxyShim.ShimMessageKind.BatchInput)
+                {
+                    throw new InvalidDataException("Unexpected kind: " + kind);
+                }
+                receivedBatches++;
+                Varia.Ssis.ScriptProxyShim.ProxyBatchCodec.DecodeBatch(payload, out var inSchema, out var inRows, out var eos);
+
+                // Emit 2 output rows per input row split across multiple frames (1 row per frame + terminal frame)
+                // to exercise FrameFlagMoreFrames + flags=0 lockstep framing on both non-EOS and EOS BatchInputs.
+                var expanded = new List<Varia.Ssis.ScriptProxyShim.ShimRow>();
+                foreach (var r in inRows)
+                {
+                    var v = Convert.ToInt32(r.Values[0]);
+                    var o1 = new Varia.Ssis.ScriptProxyShim.ShimRow(1); o1.SetValue(0, v * 10 + 1);
+                    var o2 = new Varia.Ssis.ScriptProxyShim.ShimRow(1); o2.SetValue(0, v * 10 + 2);
+                    expanded.Add(o1);
+                    expanded.Add(o2);
+                }
+
+                // Chunk into frames of 2 rows: intermediate frames carry FrameFlagMoreFrames, final carries flags=0.
+                for (var i = 0; i < expanded.Count; i += 2)
+                {
+                    var slice = expanded.Skip(i).Take(2).ToList();
+                    var isLast = i + 2 >= expanded.Count;
+                    var outBytes = Varia.Ssis.ScriptProxyShim.ProxyBatchCodec.EncodeBatch(inSchema, slice, isLast && eos);
+                    ushort flags = isLast ? (ushort)0 : Varia.Ssis.ScriptProxyShim.ProxyBatchCodec.FrameFlagMoreFrames;
+                    Varia.Ssis.ScriptProxyShim.ProxyBatchCodec.WriteFrame(
+                        serverPipe,
+                        Varia.Ssis.ScriptProxyShim.ShimMessageKind.BatchOutput,
+                        outBytes,
+                        flags);
+                }
+                if (eos) break;
+            }
+            return receivedBatches;
+        });
+
+        var pumped = Varia.Ssis.ScriptProxyShim.ProxyBatchCodec.PumpBatches(clientPipe, input, output, batchSize: 2);
+        var serverBatches = serverTask.GetAwaiter().GetResult();
+        var actualValues = output.WrittenValues.Select(Convert.ToInt32).ToArray();
+        var expectedValues = new[] { 101, 102, 201, 202, 301, 302 };
+        check(pumped == 3 && serverBatches == 2 && output.SawEndOfRowset && actualValues.SequenceEqual(expectedValues),
+            $"M-41: ProxyBatchCodec.PumpBatches receives multi-frame FrameFlagMoreFrames async outputs across multiple BatchInputs without desync (batches={serverBatches}, rows=[{string.Join(",", actualValues)}])");
+    }
+
+    private sealed class FakeShimBufferAdapter : Varia.Ssis.ScriptProxyShim.ISsisPipelineBufferAdapter
+    {
+        private readonly object?[] _readValues;
+        private int _index = -1;
+        public List<object?> WrittenValues { get; } = new List<object?>();
+        public bool SawEndOfRowset { get; private set; }
+        public IReadOnlyList<Varia.Ssis.ScriptProxyShim.ShimColumnSchema> Schema { get; }
+        public bool EndOfRowset => _index >= _readValues.Length - 1;
+
+        public FakeShimBufferAdapter(IReadOnlyList<Varia.Ssis.ScriptProxyShim.ShimColumnSchema> schema, object?[] readValues)
+        {
+            Schema = schema;
+            _readValues = readValues;
+        }
+
+        public bool NextRow()
+        {
+            _index++;
+            return _index < _readValues.Length;
+        }
+        public bool IsNull(int columnIndex) => _readValues[_index] is null;
+        public object? GetValue(int columnIndex) => _readValues[_index];
+        public void AddRow() => WrittenValues.Add(null);
+        public void SetValue(int columnIndex, object? value) => WrittenValues[WrittenValues.Count - 1] = value;
+        public void SetNull(int columnIndex) => WrittenValues[WrittenValues.Count - 1] = null;
+        public void DirectRow(int outputId) { }
+        public void DirectRowToError(int errorCode, int errorColumn, int errorOutputId) { }
+        public void SetEndOfRowset() => SawEndOfRowset = true;
+    }
+
+    private sealed class SplitDuplexStream : Stream
+    {
+        private readonly Stream _read;
+        private readonly Stream _write;
+        public SplitDuplexStream(Stream read, Stream write) { _read = read; _write = write; }
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() => _write.Flush();
+        public override int Read(byte[] buffer, int offset, int count) => _read.Read(buffer, offset, count);
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => _write.Write(buffer, offset, count);
     }
 }
