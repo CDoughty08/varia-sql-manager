@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, createElement, type ComponentProps } from 'react'
 import { createRoot } from 'react-dom/client'
-import ConnectDialog from '../src/renderer/src/ConnectDialog'
+import ConnectDialog, { sqlRowText } from '../src/renderer/src/ConnectDialog'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
 import type { Workbench } from '../src/renderer/src/core/workbench'
 import type { ConnectionLibrary, ConnectionProfile, ConnectionProfileInput } from '../src/shared/connections'
@@ -1211,5 +1211,47 @@ describe('Connect v2 sidebar deduplication, filter clear and Undo', () => {
     const updated = { ...saved, favorite: true }
     await act(async () => pending.resolve({ ok: true, value: { library: { version: 1, profiles: [updated] }, savedPasswords: [] } }))
     expect(document.activeElement).toBe(view.button('Remove favorite'))
+  })
+  it('filters SQL Server and BigQuery connections by environment name/badge and engine, and shows zero-match empty states', async () => {
+    const prodFav: ConnectionProfile = { id: id(30), options: { ...connectionDefaults('win32'), server: 'db-alpha', displayName: 'Primary', environment: 'Production' }, favorite: true, registered: true }
+    const devRecent: ConnectionProfile = { id: id(31), options: { ...connectionDefaults('win32'), server: 'db-beta', displayName: 'Sandbox', environment: 'Development' }, favorite: false, registered: false, lastConnected: '2026-11-11T10:00:00.000Z' }
+    const customRecent: ConnectionProfile = { id: id(32), options: { ...connectionDefaults('win32'), server: 'db-gamma', displayName: 'Regional', environment: 'QA-East' }, favorite: false, registered: false, lastConnected: '2026-11-10T10:00:00.000Z' }
+    expect(sqlRowText(prodFav)).toMatch(/Production.*PROD.*SQL Server/)
+    expect(sqlRowText(devRecent)).toMatch(/Development.*DEV.*SQL Server/)
+    expect(sqlRowText(customRecent)).toContain('QA-East')
+
+    const view = await mount(undefined, { profiles: [prodFav, devRecent, customRecent] })
+    const filterInput = view.host.querySelector<HTMLInputElement>('input[aria-label="Filter connections"]')!
+    const setFilter = async (text: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(filterInput, text)
+        filterInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    const shownNames = () => [...view.host.querySelectorAll('.connection-choice strong')].map(el => el.textContent)
+
+    // Filter by visible environment badge label (PROD, DEV), full name, custom label, and engine name.
+    await setFilter('PROD')
+    expect(shownNames()).toEqual(['Primary'])
+    await setFilter('dev')
+    expect(shownNames()).toEqual(['Sandbox'])
+    await setFilter('QA-East')
+    expect(shownNames()).toEqual(['Regional'])
+    await setFilter('SQL Server')
+    expect(shownNames()).toEqual(['Primary', 'Sandbox', 'Regional'])
+
+    // Zero-match filter shows "No matching ..." instead of "No favorite/recent connections".
+    await setFilter('zzz-no-match')
+    expect(shownNames()).toEqual([])
+    const empties = [...view.host.querySelectorAll('.connection-empty')].map(el => el.textContent)
+    expect(empties).toEqual(['No matching favorite connections', 'No matching recent connections'])
+
+    // Browse -> Registered Servers zero-match state shows "No matching registered servers.".
+    await act(async () => view.button('Browse').click())
+    const scope = view.host.querySelector<HTMLSelectElement>('#browse-scope')!
+    await act(async () => { scope.value = 'registered'; scope.dispatchEvent(new Event('change', { bubbles: true })) })
+    expect(view.host.querySelector('.connection-empty')?.textContent).toBe('No matching registered servers.')
+    await setFilter('PROD')
+    expect(shownNames()).toEqual(['Primary'])
   })
 })

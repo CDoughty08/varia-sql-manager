@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CommandId } from '../src/shared/commands/catalog'
 import { platforms } from '../src/shared/commands/keybindings'
-import type { DatabaseInfo } from '../src/shared/contracts'
+import type { ApiResult, DatabaseInfo } from '../src/shared/contracts'
 import { databaseItems, noDefaultDataset } from '../src/renderer/src/contributions/query'
 import { CommandHistory, historyKey } from '../src/renderer/src/quickinput/history'
 import { QuickInputService, quickInputLimits, type QuickPickItem, type QuickPickOptions } from '../src/renderer/src/quickinput/QuickInputService'
@@ -1010,9 +1010,57 @@ describe('server and database pickers', () => {
     targets.update(tab.id, { connectionId: 'server-b' })
     quickInput.accept()
     expect(documents.get(tab.id)?.database).toBe('master')
+    // A connection whose list is not cached yet reports the backend failure.
     api.databases.mockResolvedValue({ ok: false, error: 'The server went away.' })
+    connections.add(connectionInfo('server-c'), connectionOptions)
+    targets.update(tab.id, { connectionId: 'server-c' })
     await commands.execute('query.changeDatabase', undefined, 'keybinding')
     await settle()
     expect(view()).toMatchObject({ rows: [], message: { text: 'Could not load databases: The server went away.', severity: 'error' } })
+  })
+  it('uses cached databaseList immediately on Ctrl+U and honours AbortSignal when cancelled mid-load', async () => {
+    const { commands, quickInput, view, connections, documents, api } = palette()
+    let resolvePending!: (result: ApiResult<DatabaseInfo[]>) => void
+    api.databases.mockImplementationOnce(() => new Promise(resolve => { resolvePending = resolve }))
+    connections.add(connectionInfo('server-a'), connectionOptions)
+    documents.create('a.sql', '', 'master', 'server-a')
+    // Opening Ctrl+U while initial load is still in flight coalesces onto that load (1 call, not 2).
+    await commands.execute('query.changeDatabase', undefined, 'keybinding')
+    expect(view()).toMatchObject({ ariaLabel: 'Change Database', loading: true })
+    expect(api.databases).toHaveBeenCalledTimes(1)
+    // Cancelling the picker aborts the waiter without leaving it open when the load later finishes.
+    quickInput.hide('cancel')
+    expect(view().visible).toBe(false)
+    resolvePending({ ok: true, value: [{ name: 'master', isSystem: true, isSnapshot: false }, { name: 'AppData', isSystem: false, isSnapshot: false }] })
+    await settle()
+    expect(view().visible).toBe(false)
+    // Now cached: subsequent Ctrl+U opens synchronously with zero loading spinner and zero extra backend round-trips.
+    await commands.execute('query.changeDatabase', undefined, 'keybinding')
+    expect(view()).toMatchObject({ visible: true, loading: false })
+    expect(view().rows.map(row => row.item.label)).toEqual(['master', 'AppData'])
+    expect(api.databases).toHaveBeenCalledTimes(1)
+  })
+  it('uses cached BigQuery datasets immediately on Ctrl+U with <no default dataset> and refuses disconnecting cache', async () => {
+    const { commands, quickInput, view, connections, documents, api } = palette()
+    api.databases.mockResolvedValue({ ok: true, value: [{ name: 'analytics', isSystem: false, isSnapshot: false }] })
+    connections.add({ ...connectionInfo('bq-cached'), serverVersion: 'BigQuery', providerId: 'bigquery' }, { provider: 'bigquery', project: 'varia-alpha', authentication: 'gcloud' })
+    await settle()
+    expect(api.databases).toHaveBeenCalledTimes(1)
+    const tab = documents.create('bq.sql', '', 'analytics', 'bq-cached')
+    await commands.execute('query.changeDatabase', undefined, 'keybinding')
+    expect(view()).toMatchObject({ visible: true, loading: false })
+    expect(view().rows.map(row => row.item.label)).toEqual([noDefaultDataset, 'analytics'])
+    expect(api.databases).toHaveBeenCalledTimes(1)
+    quickInput.hide('cancel')
+
+    // A disconnecting SQL handle still holds its rollback cache in databaseList, but Ctrl+U and ensure() must not serve it.
+    const targetId = '00000000-0000-4000-8000-000000000022', connId = '00000000-0000-4000-8000-000000000072'
+    const attempt = connections.beginConnect(connectionOptions, 1, targetId)!
+    connections.accept(connectionInfo(connId), connectionOptions, targetId, { principal: { provider: 'sqlserver', authentication: 'sql', id: 'reader' } }, attempt)
+    await settle()
+    documents.update(tab.id, { connectionId: connId, database: 'master' })
+    connections.connectionTargets.beginDisconnect(targetId, crypto.randomUUID())
+    expect(await commands.execute('query.changeDatabase', undefined, 'keybinding')).toBe(false)
+    expect(view().visible).toBe(false)
   })
 })

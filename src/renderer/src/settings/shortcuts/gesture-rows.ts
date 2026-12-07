@@ -140,6 +140,11 @@ export function gestureRows(draft: ShortcutFile, platform: Platform, search: str
   if (linked) rows.push(linkedRow(platform, linked))
   rows.sort((a, b) => groupOrder(a.kind) - groupOrder(b.kind))
   // The page's own parser, so its token syntax and its length cap hold here too.
+  return filterGestureRows(rows, search)
+}
+
+/** Filters precomputed gesture rows with the Shortcuts page's search text (words and `@` tokens). */
+export function filterGestureRows(rows: readonly GestureRow[], search: string): readonly GestureRow[] {
   const { words, tokens } = parseShortcutQuery(search)
   return words.length || tokens.length ? rows.filter(row => matches(row, words, tokens)) : rows
 }
