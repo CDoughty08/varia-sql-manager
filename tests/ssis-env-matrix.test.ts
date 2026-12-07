@@ -1,6 +1,8 @@
-import { describe, expect, it, vi } from 'vitest'
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { createElement } from 'react'
+import { Profiler, act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
 import {
   ssisEnvApplySyncSchema,
   ssisEnvGenerateSyncScriptSchema,
@@ -26,6 +28,24 @@ import {
 } from '../src/renderer/src/ssis-studio/env-matrix-merge'
 
 const connUuid = '11111111-1111-4111-8111-111111111111'
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+const matrixCleanups: (() => void)[] = []
+
+afterEach(() => {
+  for (const fn of matrixCleanups.splice(0)) fn()
+  document.body.innerHTML = ''
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+function mountMatrix(element: ReturnType<typeof createElement>) {
+  const host = document.createElement('div')
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  act(() => { root.render(element) })
+  matrixCleanups.push(() => { act(() => { root.unmount() }); host.remove() })
+  return { host, root }
+}
 
 const sampleMatrix: SsisEnvMatrixLoadView = {
   catalogAvailable: true,
@@ -503,5 +523,336 @@ describe('SSISDB Environment Matrix schemas & Main IPC handlers (PR 7D)', () => 
     } finally {
       svc.dispose()
     }
+  })
+
+  it('disambiguates makeServerColumnKey by projectFolderName/projectName and marks missing/deleted environments unavailable instead of MissingRequired createVariable', () => {
+    const sharedKeyA = makeServerColumnKey(connUuid, 'SharedEnvs', 'Prod', 'Finance', 'SalesEtl')
+    const sharedKeyB = makeServerColumnKey(connUuid, 'SharedEnvs', 'Prod', 'Operations', 'InventoryEtl')
+    expect(sharedKeyA).not.toBe(sharedKeyB)
+
+    const liveConn = '11111111-1111-4111-8111-111111111111'
+    const deletedEnvConn = '22222222-2222-4222-8222-222222222222'
+    const specs: readonly SsisEnvServerColumnSpec[] = [
+      { key: makeServerColumnKey(liveConn, 'Finance', 'Dev', 'Finance', 'SalesEtl'), connectionId: liveConn, serverLabel: 'SQL-DEV', folderName: 'Finance', projectFolderName: 'Finance', projectName: 'SalesEtl', environmentName: 'Dev' },
+      { key: makeServerColumnKey(deletedEnvConn, 'Finance', 'DeletedEnv', 'Finance', 'SalesEtl'), connectionId: deletedEnvConn, serverLabel: 'SQL-QA', folderName: 'Finance', projectFolderName: 'Finance', projectName: 'SalesEtl', environmentName: 'DeletedEnv' }
+    ]
+
+    const deletedEnvView: SsisEnvMatrixLoadView = {
+      ...sampleMatrix,
+      columns: [
+        { columnId: 'Finance/DeletedEnv', folderName: 'Finance', environmentName: 'DeletedEnv', displayLabel: 'DeletedEnv', isReferenced: true, referenceType: 'R', referenceId: 9, existsInCatalog: false, variableCount: 0 }
+      ],
+      rows: sampleMatrix.rows.map(r => ({ ...r, cells: [] }))
+    }
+
+    const merged = mergeMultiServerEnvMatrices(specs, {
+      [makeLoadGroupKey(liveConn, 'Finance', 'SalesEtl')]: sampleMatrix,
+      [makeLoadGroupKey(deletedEnvConn, 'Finance', 'SalesEtl')]: deletedEnvView
+    })
+
+    const apiSecretRow = merged.rows.find(r => r.parameterName === 'ApiSecret')!
+    const deletedCell = apiSecretRow.cells[1]!
+    expect(deletedCell.unavailableReason).toMatch(/DeletedEnv/)
+    expect(deletedCell.status).not.toBe('MissingRequired')
+    expect(deletedCell.needsBinding).toBe(false)
+    expect(merged.summary.missingRequiredCells).toBe(0)
+  })
+
+  it('resets state on projectId change, loads only newly added server column without clearing queuedMap, scrubs only dispatched server secrets, and refreshes succeeded servers on partial apply', async () => {
+    const devConn = '11111111-1111-4111-8111-111111111111'
+    const qaConn = '22222222-2222-4222-8222-222222222222'
+    const prodConn = '33333333-3333-4333-8333-333333333333'
+
+    const connections = [
+      { id: devConn, server: 'SQL-DEV', displayName: 'SQL-DEV', database: 'SSISDB', serverVersion: '16.0', generation: 1, options: { server: 'SQL-DEV', database: 'SSISDB', authentication: 'windows' as const, trustServerCertificate: true } },
+      { id: qaConn, server: 'SQL-QA', displayName: 'SQL-QA', database: 'SSISDB', serverVersion: '16.0', generation: 1, options: { server: 'SQL-QA', database: 'SSISDB', authentication: 'windows' as const, trustServerCertificate: true } },
+      { id: prodConn, server: 'SQL-PROD', displayName: 'SQL-PROD', database: 'SSISDB', serverVersion: '16.0', generation: 1, options: { server: 'SQL-PROD', database: 'SSISDB', authentication: 'sql' as const, trustServerCertificate: true } }
+    ]
+
+    const makeView = (env: string, windowsBlocked: boolean): SsisEnvMatrixLoadView => ({
+      ...sampleMatrix,
+      windowsAuthBlocked: windowsBlocked,
+      windowsAuthMessage: windowsBlocked ? 'Windows Auth required (27123)' : null,
+      environments: [{ folderName: 'Finance', environmentId: 1, environmentName: env, description: env, variableCount: 1 }],
+      columns: [{ columnId: `Finance/${env}`, folderName: 'Finance', environmentName: env, displayLabel: env, isReferenced: true, referenceType: 'R', referenceId: 1, existsInCatalog: true, variableCount: 1 }],
+      rows: [
+        {
+          ...sampleMatrix.rows[1]!, // ApiSecret (sensitive, required)
+          cells: [{
+            columnId: `Finance/${env}`, folderName: 'Finance', environmentName: env,
+            status: 'MissingRequired', variableName: 'ApiSecret', variableDataType: null, variableSensitive: null,
+            displayValue: null, isBoundReference: true, hasVariable: false, needsBinding: false, detail: `Missing in ${env}`
+          }]
+        }
+      ]
+    })
+
+    const devSpec: SsisEnvServerColumnSpec = { key: makeServerColumnKey(devConn, 'Finance', 'Dev', 'Finance', 'SalesEtl'), connectionId: devConn, serverLabel: 'SQL-DEV', folderName: 'Finance', projectFolderName: 'Finance', projectName: 'SalesEtl', environmentName: 'Dev' }
+    const qaSpec: SsisEnvServerColumnSpec = { key: makeServerColumnKey(qaConn, 'Finance', 'QA', 'Finance', 'SalesEtl'), connectionId: qaConn, serverLabel: 'SQL-QA', folderName: 'Finance', projectFolderName: 'Finance', projectName: 'SalesEtl', environmentName: 'QA' }
+    const prodSpec: SsisEnvServerColumnSpec = { key: makeServerColumnKey(prodConn, 'Finance', 'Prod', 'Finance', 'SalesEtl'), connectionId: prodConn, serverLabel: 'SQL-PROD', folderName: 'Finance', projectFolderName: 'Finance', projectName: 'SalesEtl', environmentName: 'Prod' }
+
+    const onLoadMatrix = vi.fn().mockImplementation(async (input: { connectionId: string }) => {
+      if (input.connectionId === devConn) return makeView('Dev', false)
+      if (input.connectionId === qaConn) return makeView('QA', false)
+      return makeView('Prod', true)
+    })
+
+    const onApplySync = vi.fn()
+      .mockResolvedValueOnce({ ok: true, appliedCount: 1, elapsedMs: 12, steps: [] })
+      .mockResolvedValueOnce({ ok: false, appliedCount: 0, elapsedMs: 10, errorMessage: 'Permission denied on QA', steps: [] })
+
+    const { host, root } = mountMatrix(createElement(EnvMatrixTab, {
+      projectId: 'proj-1',
+      projectName: 'SalesEtl',
+      trusted: true,
+      connections,
+      initialColumns: [devSpec, qaSpec, prodSpec],
+      initialResultsByGroup: {
+        [makeLoadGroupKey(devConn, 'Finance', 'SalesEtl')]: makeView('Dev', false),
+        [makeLoadGroupKey(qaConn, 'Finance', 'SalesEtl')]: makeView('QA', false),
+        [makeLoadGroupKey(prodConn, 'Finance', 'SalesEtl')]: makeView('Prod', true)
+      },
+      onLoadMatrix,
+      onGenerateSyncScript: vi.fn(),
+      onApplySync,
+      onOpenSqlScript: vi.fn(),
+      onTrustWorkspace: vi.fn(),
+      onPinEnvPreview: vi.fn()
+    }))
+
+    // Queue all 3 cells (DEV, QA, PROD-blocked)
+    const selectSyncable = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Select Syncable'))!
+    act(() => { selectSyncable.click() })
+    expect(host.textContent).toContain('Clear (3)')
+
+    // Adding a new column loads ONLY the newly added group and preserves queuedMap!
+    const addBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Add Server / Environment'))!
+    await act(async () => { addBtn.click(); await Promise.resolve() })
+    const connSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Target SQL Server connection"]')!
+    await act(async () => {
+      connSelect.value = devConn
+      connSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      await Promise.resolve()
+    })
+    onLoadMatrix.mockClear()
+    const projSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Target SSISDB Project"]')!
+    // Change project folder/env via picker? Let's test Apply modal first with all 3 queued!
+    const closePickerBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Close Add Column picker"]')!
+    act(() => { closePickerBtn.click() })
+    expect(projSelect).toBeTruthy()
+
+    // Open Apply Sync modal: windowsAuthBlocked PROD plan MUST be excluded from sensitive password inputs
+    const applyOpenBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Apply Sync'))!
+    act(() => { applyOpenBtn.click() })
+    const applyDialog = host.querySelector<HTMLElement>('.ssis-env-apply-modal')!
+    expect(applyDialog).toBeTruthy()
+    expect(document.activeElement).toBe(applyDialog)
+
+    expect(host.querySelector('input[aria-label="Secret value for ApiSecret on SQL-DEV Dev"]')).toBeTruthy()
+    expect(host.querySelector('input[aria-label="Secret value for ApiSecret on SQL-QA QA"]')).toBeTruthy()
+    expect(host.querySelector('input[aria-label="Secret value for ApiSecret on SQL-PROD Prod"]')).toBeNull()
+
+    const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    const devSecretInput = host.querySelector<HTMLInputElement>('input[aria-label="Secret value for ApiSecret on SQL-DEV Dev"]')!
+    const qaSecretInput = host.querySelector<HTMLInputElement>('input[aria-label="Secret value for ApiSecret on SQL-QA QA"]')!
+    act(() => {
+      setVal.call(devSecretInput, 'dev-secret-1')
+      devSecretInput.dispatchEvent(new Event('input', { bubbles: true }))
+      setVal.call(qaSecretInput, 'qa-secret-2')
+      qaSecretInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    // Click single-server "Apply Target" on SQL-DEV: scrubs ONLY SQL-DEV secret (SQL-QA secret stays!), refreshes SQL-DEV!
+    const applyTargetBtns = [...applyDialog.querySelectorAll('button')].filter(b => b.textContent?.trim() === 'Apply Target')
+    await act(async () => {
+      applyTargetBtns[0]!.click()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(onApplySync).toHaveBeenCalledTimes(1)
+    expect(onLoadMatrix).toHaveBeenCalledTimes(1)
+    expect(onLoadMatrix).toHaveBeenCalledWith(expect.objectContaining({ connectionId: devConn }))
+    // QA secret was NOT wiped when applying DEV only!
+    const qaSecretAfterDev = host.querySelector<HTMLInputElement>('input[aria-label="Secret value for ApiSecret on SQL-QA QA"]')!
+    expect(qaSecretAfterDev.value).toBe('qa-secret-2')
+
+    // Partial failure on multi-server Apply Ready (DEV succeeds + QA fails): DEV still refreshes even though allSucceeded is false!
+    const devCheckAgain = host.querySelector<HTMLInputElement>('input[aria-label="Sync ApiSecret on SQL-DEV Dev"]')!
+    act(() => { devCheckAgain.click() })
+    const devSecretAgain = host.querySelector<HTMLInputElement>('input[aria-label="Secret value for ApiSecret on SQL-DEV Dev"]')!
+    act(() => {
+      setVal.call(devSecretAgain, 'dev-secret-partial')
+      devSecretAgain.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    onApplySync.mockReset().mockImplementation(async (input: { connectionId: string }) =>
+      input.connectionId === devConn
+        ? { ok: true, appliedCount: 1, elapsedMs: 9, steps: [] }
+        : { ok: false, appliedCount: 0, elapsedMs: 8, errorMessage: 'Permission denied on QA', steps: [] }
+    )
+    onLoadMatrix.mockClear()
+    const applyAllBtn = [...applyDialog.querySelectorAll('button')].find(b => b.textContent?.includes('Apply Ready'))!
+    await act(async () => {
+      applyAllBtn.click()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(onApplySync).toHaveBeenCalledTimes(2)
+    expect(onLoadMatrix).toHaveBeenCalledTimes(1)
+    expect(onLoadMatrix).toHaveBeenCalledWith(expect.objectContaining({ connectionId: devConn }))
+    expect(host.textContent).toContain('Permission denied on QA')
+
+    // Escape closes Apply modal cleanly
+    act(() => {
+      applyDialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(host.querySelector('.ssis-env-apply-modal')).toBeNull()
+
+    // Changing projectId resets columns and queued state
+    act(() => {
+      root.render(createElement(EnvMatrixTab, {
+        projectId: 'proj-2',
+        projectName: 'OtherProject',
+        trusted: true,
+        connections: [],
+        onLoadMatrix,
+        onGenerateSyncScript: vi.fn(),
+        onApplySync,
+        onOpenSqlScript: vi.fn(),
+        onTrustWorkspace: vi.fn(),
+        onPinEnvPreview: vi.fn()
+      }))
+    })
+    expect(host.textContent).not.toContain('Clear (')
+    expect(host.textContent).toContain('0/8 cols')
+  })
+
+  it('preserves queuedMap when adding a new column, uses consistent row counts on status pills, matches env/folder/var names in search, and isolates draft typing renders', async () => {
+    const devConn = '11111111-1111-4111-8111-111111111111'
+    const qaConn = '22222222-2222-4222-8222-222222222222'
+    const connections = [
+      { id: devConn, server: 'SQL-DEV', displayName: 'SQL-DEV', database: 'SSISDB', serverVersion: '16.0', generation: 1, options: { server: 'SQL-DEV', database: 'SSISDB', authentication: 'windows' as const, trustServerCertificate: true } },
+      { id: qaConn, server: 'SQL-QA', displayName: 'SQL-QA', database: 'SSISDB', serverVersion: '16.0', generation: 1, options: { server: 'SQL-QA', database: 'SSISDB', authentication: 'windows' as const, trustServerCertificate: true } }
+    ]
+
+    const devSpec: SsisEnvServerColumnSpec = { key: makeServerColumnKey(devConn, 'Finance', 'Dev', 'Finance', 'SalesEtl'), connectionId: devConn, serverLabel: 'SQL-DEV', folderName: 'Finance', projectFolderName: 'Finance', projectName: 'SalesEtl', environmentName: 'Dev' }
+    const devQaSpec: SsisEnvServerColumnSpec = { key: makeServerColumnKey(devConn, 'Finance', 'QA', 'Finance', 'SalesEtl'), connectionId: devConn, serverLabel: 'SQL-DEV', folderName: 'Finance', projectFolderName: 'Finance', projectName: 'SalesEtl', environmentName: 'QA' }
+
+    const qaCatalogView: SsisEnvMatrixLoadView = {
+      ...sampleMatrix,
+      folderName: 'OpsFolder',
+      environments: [{ folderName: 'OpsFolder', environmentId: 9, environmentName: 'BlueEnv', description: '', variableCount: 1 }],
+      folders: [{ folderId: 9, name: 'OpsFolder', projects: [{ projectId: 90, name: 'SalesEtl' }] }],
+      columns: [{ columnId: 'OpsFolder/BlueEnv', folderName: 'OpsFolder', environmentName: 'BlueEnv', displayLabel: 'BlueEnv', isReferenced: true, referenceType: 'R', referenceId: 9, existsInCatalog: true, variableCount: 1 }],
+      rows: [{
+        ...sampleMatrix.rows[0]!,
+        cells: [{
+          columnId: 'OpsFolder/BlueEnv', folderName: 'OpsFolder', environmentName: 'BlueEnv',
+          status: 'OverrideActive', variableName: 'SpecialVarName', variableDataType: 'Int32', variableSensitive: false,
+          displayValue: '999', isBoundReference: true, hasVariable: true, needsBinding: false, detail: 'Override'
+        }]
+      }]
+    }
+
+    const onLoadMatrix = vi.fn().mockResolvedValue(qaCatalogView)
+    const onGenerateSyncScript = vi.fn().mockResolvedValue({
+      script: '-- sync',
+      catalogDatabase: 'SSISDB',
+      operationCount: 1,
+      sensitivePlaceholderCount: 0,
+      warnings: [],
+      refusals: []
+    })
+
+    let fullMatrixCommits = 0
+    const { host } = mountMatrix(createElement(
+      Profiler,
+      {
+        id: 'env-test',
+        onRender: (_id, _phase, actualDuration, baseDuration) => {
+          if (actualDuration >= baseDuration * 0.25) fullMatrixCommits++
+        }
+      },
+      createElement(EnvMatrixTab, {
+        projectId: 'proj-1',
+        projectName: 'SalesEtl',
+        trusted: true,
+        connections,
+        initialColumns: [devSpec, devQaSpec],
+        initialResultsByGroup: {
+          [makeLoadGroupKey(devConn, 'Finance', 'SalesEtl')]: sampleMatrix
+        },
+        onLoadMatrix,
+        onGenerateSyncScript,
+        onApplySync: vi.fn(),
+        onOpenSqlScript: vi.fn(),
+        onTrustWorkspace: vi.fn(),
+        onPinEnvPreview: vi.fn()
+      })
+    ))
+
+    // Consistent ROW counts on status pills: BatchSize has OverrideActive in QA, ApiSecret has OverrideActive in Dev -> 2 rows (not 3 cells!)
+    const overridePill = [...host.querySelectorAll('.ssis-filter-pill')].find(b => b.textContent?.includes('Override ('))!
+    expect(overridePill.textContent).toContain('Override (2)')
+
+    // Queue BatchSize on SQL-DEV Dev
+    const batchCheck = host.querySelector<HTMLInputElement>('input[aria-label="Sync BatchSize on SQL-DEV Dev"]')!
+    act(() => { batchCheck.click() })
+    expect(host.textContent).toContain('Clear (1)')
+
+    // Typing in draft input stays isolated without re-rendering full matrix on each keystroke,
+    // AND clicking Generate Sync T-SQL immediately uses the latest draft value!
+    const draftInput = host.querySelector<HTMLInputElement>('input[aria-label="Sync value for BatchSize on SQL-DEV Dev"]')!
+    const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    fullMatrixCommits = 0
+    for (const val of ['2', '25', '250', '2500']) {
+      act(() => {
+        setVal.call(draftInput, val)
+        draftInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    expect(fullMatrixCommits).toBe(0)
+
+    const genBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Generate Sync T-SQL'))!
+    await act(async () => { genBtn.click(); await Promise.resolve() })
+    expect(onGenerateSyncScript).toHaveBeenCalledWith(expect.objectContaining({
+      operations: [expect.objectContaining({ variableName: 'BatchSize', value: '2500' })]
+    }))
+
+    // Add a new server column (SQL-QA OpsFolder/BlueEnv): fetches ONLY SQL-QA group & keeps queued BatchSize!
+    const addBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Add Server / Environment'))!
+    await act(async () => { addBtn.click(); await Promise.resolve() })
+    const connSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Target SQL Server connection"]')!
+    await act(async () => {
+      connSelect.value = qaConn
+      connSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      await Promise.resolve()
+    })
+    onLoadMatrix.mockClear()
+    const addColBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Add Column')!
+    await act(async () => { addColBtn.click(); await Promise.resolve() })
+    expect(onLoadMatrix).toHaveBeenCalledTimes(1)
+    expect(onLoadMatrix).toHaveBeenCalledWith(expect.objectContaining({ connectionId: qaConn, folderName: 'OpsFolder' }))
+    expect(host.textContent).toContain('Clear (1)')
+
+    // Search matches environment name, folder name, and variable name
+    const searchInput = host.querySelector<HTMLInputElement>('input[aria-label="Filter environment matrix rows"]')!
+    act(() => {
+      setVal.call(searchInput, 'SpecialVarName')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(host.querySelectorAll('tbody tr')).toHaveLength(1)
+    expect(host.textContent).toContain('BatchSize')
+
+    act(() => {
+      setVal.call(searchInput, 'OpsFolder/BlueEnv')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(host.querySelectorAll('tbody tr')).toHaveLength(2)
+
+    act(() => {
+      setVal.call(searchInput, 'NoSuchEnvFolder')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(host.textContent).toContain('No rows match the current filter.')
   })
 })

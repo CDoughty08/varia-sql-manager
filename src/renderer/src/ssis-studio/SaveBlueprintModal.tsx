@@ -57,6 +57,7 @@ export default function SaveBlueprintModal({
   const [description, setDescription] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [nameTouched, setNameTouched] = useState(false)
   const [returnFocus] = useState(focusToReturn)
   const nameInputRef = useRef<HTMLInputElement | null>(null)
   const aliveRef = useRef(true)
@@ -75,9 +76,11 @@ export default function SaveBlueprintModal({
   }
 
   const nameValidation = validateBlueprintFolderName(name)
+  const inlineNameError = nameValidation && (nameTouched || name.length > 0) ? nameValidation : null
 
   const handleSubmit = async () => {
     if (busy) return
+    setNameTouched(true)
     const validationErr = validateBlueprintFolderName(name)
     if (validationErr) {
       setError(validationErr)
@@ -177,9 +180,16 @@ export default function SaveBlueprintModal({
               value={name}
               disabled={busy}
               maxLength={ssisBlueprintLimits.maxNameChars}
+              aria-invalid={inlineNameError ? true : undefined}
+              aria-describedby={inlineNameError ? 'ssis-bp-name-error' : undefined}
               placeholder="e.g. AuditLogSequence or CleanseCustomerFlow"
-              onChange={event => { setName(event.target.value); setError('') }}
+              onChange={event => { setName(event.target.value); setNameTouched(true); setError('') }}
+              onBlur={() => setNameTouched(true)}
             />
+            {inlineNameError && <span id="ssis-bp-name-error" className="ssis-bp-error" role="alert">
+              <Icon name="warning" />
+              <span>{inlineNameError}</span>
+            </span>}
           </div>
 
           <div className="ssis-form-field ssis-bp-version-field">
@@ -211,7 +221,7 @@ export default function SaveBlueprintModal({
           />
         </div>
 
-        {error && <div className="ssis-bp-error" role="alert">
+        {error && error !== inlineNameError && <div className="ssis-bp-error" role="alert">
           <Icon name="warning" />
           <span>{error}</span>
         </div>}
@@ -225,7 +235,7 @@ export default function SaveBlueprintModal({
           type="submit"
           className="ui-button"
           data-control-variant="primary"
-          disabled={busy || !!nameValidation}
+          disabled={busy}
         >
           <Icon name={busy ? 'loading' : 'save'} spin={busy} />
           <span>{busy ? 'Saving Blueprint…' : 'Save Blueprint'}</span>

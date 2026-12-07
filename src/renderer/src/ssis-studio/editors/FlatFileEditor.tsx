@@ -22,6 +22,7 @@ export interface FlatFileEditorProps {
   readonly connections: readonly SsisConnectionManagerView[]
   readonly onApply: (updated: SsisDataFlowComponentDto) => void
   readonly onCancel: () => void
+  readonly onDirtyChange?: (dirty: boolean) => void
 }
 
 export default function FlatFileEditor(props: FlatFileEditorProps) {
@@ -146,12 +147,13 @@ function FlatFileSourceForm({ component, connections, onApply, onCancel }: FlatF
   </div>
 }
 
-function FlatFileDestinationForm({ component, upstreamColumns, connections, onApply, onCancel }: FlatFileEditorProps) {
+function FlatFileDestinationForm({ component, upstreamColumns, connections, onApply, onCancel, onDirtyChange }: FlatFileEditorProps) {
   const [config, setConfig] = useState<FlatFileDestinationConfig>(() => parseFlatFileDestinationConfig(component))
   const ffConns = connections.filter(c => c.kind === 'flatfile' || c.kind === 'file')
   const pickerConns = ffConns.length > 0 ? ffConns : connections
 
   const addMapping = () => {
+    onDirtyChange?.(true)
     const col = upstreamColumns[config.mappings.length] ?? upstreamColumns[0]
     const next: DestinationColumnMapping = {
       id: `ff-map-${crypto.randomUUID()}`,
@@ -164,6 +166,7 @@ function FlatFileDestinationForm({ component, upstreamColumns, connections, onAp
   }
 
   const updateMapping = (id: string, patch: Partial<DestinationColumnMapping>) => {
+    onDirtyChange?.(true)
     setConfig(prev => ({
       ...prev,
       mappings: prev.mappings.map(m => m.id === id ? { ...m, ...patch } : m)
@@ -171,6 +174,7 @@ function FlatFileDestinationForm({ component, upstreamColumns, connections, onAp
   }
 
   const removeMapping = (id: string) => {
+    onDirtyChange?.(true)
     setConfig(prev => ({ ...prev, mappings: prev.mappings.filter(m => m.id !== id) }))
   }
 

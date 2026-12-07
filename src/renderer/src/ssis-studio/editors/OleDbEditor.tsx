@@ -27,6 +27,7 @@ export interface OleDbEditorProps {
   readonly connections: readonly SsisConnectionManagerView[]
   readonly onApply: (updated: SsisDataFlowComponentDto) => void
   readonly onCancel: () => void
+  readonly onDirtyChange?: (dirty: boolean) => void
 }
 
 export default function OleDbEditor(props: OleDbEditorProps) {
@@ -36,9 +37,10 @@ export default function OleDbEditor(props: OleDbEditorProps) {
   return <OleDbSourceForm {...props} />
 }
 
-function OleDbSourceForm({ component, connections, onApply, onCancel }: OleDbEditorProps) {
+function OleDbSourceForm({ component, connections, onApply, onCancel, onDirtyChange }: OleDbEditorProps) {
   const [tab, setTab] = useState<'connection' | 'columns'>('connection')
   const [config, setConfig] = useState<OleDbSourceConfig>(() => parseOleDbSourceConfig(component))
+  const [timeoutText, setTimeoutText] = useState(() => String(parseOleDbSourceConfig(component).commandTimeout))
 
   const oleDbConnections = connections.filter(c => c.kind === 'oledb' || c.kind === 'custom')
   const pickerConns = oleDbConnections.length > 0 ? oleDbConnections : connections
@@ -124,15 +126,27 @@ function OleDbSourceForm({ component, connections, onApply, onCancel }: OleDbEdi
           <label className="ssis-ed-field">
             <span className="ssis-ed-label">Command Timeout (sec)</span>
             <input
-              type="number"
+              type="text"
+              inputMode="numeric"
               className="ui-field"
               aria-label="OLE DB Source Timeout"
-              min={0}
-              max={86400}
-              value={config.commandTimeout}
+              value={timeoutText}
               onChange={e => {
-                const n = Number.parseInt(e.target.value, 10)
-                setConfig(prev => ({ ...prev, commandTimeout: Number.isFinite(n) && n >= 0 ? n : 0 }))
+                const raw = e.target.value
+                setTimeoutText(raw)
+                const trimmed = raw.trim()
+                if (trimmed === '') return
+                const n = Number.parseInt(trimmed, 10)
+                if (Number.isFinite(n) && n >= 0) {
+                  setConfig(prev => ({ ...prev, commandTimeout: Math.min(86400, n) }))
+                }
+              }}
+              onBlur={() => {
+                const trimmed = timeoutText.trim()
+                const n = trimmed === '' ? 0 : Number.parseInt(trimmed, 10)
+                const next = Number.isFinite(n) && n >= 0 ? Math.min(86400, n) : config.commandTimeout
+                setConfig(prev => ({ ...prev, commandTimeout: next }))
+                setTimeoutText(String(next))
               }}
             />
           </label>
@@ -169,7 +183,10 @@ function OleDbSourceForm({ component, connections, onApply, onCancel }: OleDbEdi
             value={config.sqlCommand}
             connection={matchedConnection}
             connectionName={matchedConnection?.name || config.connectionManagerRef || undefined}
-            onChange={sql => setConfig(prev => ({ ...prev, sqlCommand: sql }))}
+            onChange={sql => {
+              onDirtyChange?.(true)
+              setConfig(prev => ({ ...prev, sqlCommand: sql }))
+            }}
           />
         </div>}
 
@@ -231,14 +248,30 @@ function OleDbSourceForm({ component, connections, onApply, onCancel }: OleDbEdi
   </div>
 }
 
-function OleDbDestinationForm({ component, upstreamColumns, connections, onApply, onCancel }: OleDbEditorProps) {
+function OleDbDestinationForm({ component, upstreamColumns, connections, onApply, onCancel, onDirtyChange }: OleDbEditorProps) {
   const [tab, setTab] = useState<'connection' | 'mappings'>('connection')
   const [config, setConfig] = useState<OleDbDestinationConfig>(() => parseOleDbDestinationConfig(component))
+  const [commitSizeText, setCommitSizeText] = useState(() => String(parseOleDbDestinationConfig(component).fastLoadMaxInsertCommitSize))
 
   const oleDbConnections = connections.filter(c => c.kind === 'oledb' || c.kind === 'custom')
   const pickerConns = oleDbConnections.length > 0 ? oleDbConnections : connections
 
+  const matchedConnection = useMemo(() => {
+    const ref = config.connectionManagerRef.trim().toLowerCase()
+    const id = (config.connectionManagerId ?? '').trim().toLowerCase()
+    if (!ref && !id) return undefined
+    return connections.find(c => {
+      const fullRef = `${c.scope === 'project' ? 'Project' : 'Package'}.ConnectionManagers[${c.name}]`.toLowerCase()
+      return (ref && (fullRef === ref || c.name.toLowerCase() === ref || c.dtsId.toLowerCase() === ref))
+        || (id && (formatDfConnectionManagerId(c).toLowerCase() === id || c.dtsId.toLowerCase() === id))
+    })
+  }, [config.connectionManagerRef, config.connectionManagerId, connections])
+
+  const isFastLoadMode = config.accessMode === 'FastLoad' || config.accessMode === 'OpenRowsetFromVariableFastLoad'
+  const isVariableMode = config.accessMode === 'OpenRowsetFromVariable' || config.accessMode === 'OpenRowsetFromVariableFastLoad'
+
   const addMapping = () => {
+    onDirtyChange?.(true)
     const col = upstreamColumns[config.mappings.length] ?? upstreamColumns[0]
     const next: DestinationColumnMapping = {
       id: `od-map-${crypto.randomUUID()}`,
@@ -251,6 +284,7 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, onApply
   }
 
   const autoMapByName = () => {
+    onDirtyChange?.(true)
     const extByLower = new Map(config.externalColumns.map(c => [c.name.toLowerCase(), c]))
     const mapped: DestinationColumnMapping[] = upstreamColumns.map((col, idx) => {
       const ext = extByLower.get(col.name.toLowerCase())
@@ -266,6 +300,7 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, onApply
   }
 
   const updateMapping = (id: string, patch: Partial<DestinationColumnMapping>) => {
+    onDirtyChange?.(true)
     setConfig(prev => ({
       ...prev,
       mappings: prev.mappings.map(m => m.id === id ? { ...m, ...patch } : m)
@@ -273,6 +308,7 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, onApply
   }
 
   const removeMapping = (id: string) => {
+    onDirtyChange?.(true)
     setConfig(prev => ({ ...prev, mappings: prev.mappings.filter(m => m.id !== id) }))
   }
 
@@ -341,11 +377,29 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, onApply
               onChange={e => setConfig(prev => ({ ...prev, accessMode: e.target.value as OleDbDestAccessMode }))}
             >
               {oleDbDestAccessModes.map(m => <option key={m} value={m}>
-                {m === 'FastLoad' ? 'Table or view — Fast Load' : 'Table or view (OpenRowset)'}
+                {m === 'FastLoad'
+                  ? 'Table or view — Fast Load'
+                  : m === 'OpenRowset'
+                    ? 'Table or view (OpenRowset)'
+                    : m === 'OpenRowsetFromVariable'
+                      ? 'Table name or view name variable'
+                      : m === 'OpenRowsetFromVariableFastLoad'
+                        ? 'Table name or view name variable — Fast Load'
+                        : 'SQL command'}
               </option>)}
             </select>
           </label>
-          <label className="ssis-ed-field">
+          {isVariableMode ? <label className="ssis-ed-field">
+            <span className="ssis-ed-label">Target Table Variable (OpenRowsetVariable)</span>
+            <input
+              type="text"
+              className="ui-field ssis-ed-mono"
+              aria-label="Target table variable"
+              placeholder="User::TargetTable"
+              value={config.openRowsetVariable ?? ''}
+              onChange={e => setConfig(prev => ({ ...prev, openRowsetVariable: e.target.value }))}
+            />
+          </label> : config.accessMode !== 'SqlCommand' ? <label className="ssis-ed-field">
             <span className="ssis-ed-label">Target Table or View (OpenRowset)</span>
             <input
               type="text"
@@ -355,10 +409,24 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, onApply
               value={config.openRowset}
               onChange={e => setConfig(prev => ({ ...prev, openRowset: e.target.value }))}
             />
-          </label>
+          </label> : <div />}
         </div>
 
-        {config.accessMode === 'FastLoad' && <div className="ssis-ed-card">
+        {config.accessMode === 'SqlCommand' && <div className="ssis-ed-field ssis-ed-field-grow ssis-ed-sql-field">
+          <span className="ssis-ed-label">SQL Command (T-SQL)</span>
+          <MonacoSqlField
+            ariaLabel="OLE DB Destination SQL Command"
+            value={config.sqlCommand ?? ''}
+            connection={matchedConnection}
+            connectionName={matchedConnection?.name || config.connectionManagerRef || undefined}
+            onChange={sql => {
+              onDirtyChange?.(true)
+              setConfig(prev => ({ ...prev, sqlCommand: sql }))
+            }}
+          />
+        </div>}
+
+        {isFastLoadMode && <div className="ssis-ed-card">
           <div className="ssis-ed-card-title">Fast Load Options</div>
           <div className="ssis-ed-checks-row">
             <label className="ssis-ed-check">
@@ -383,11 +451,11 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, onApply
             <label className="ssis-ed-field">
               <span className="ssis-ed-label">Rows per batch</span>
               <input
-                type="number"
+                type="text"
+                inputMode="numeric"
                 className="ui-field ssis-ed-mono"
                 aria-label="Rows per batch"
                 placeholder="(default)"
-                min={1}
                 value={config.fastLoadRowsPerBatch}
                 onChange={e => setConfig(prev => ({ ...prev, fastLoadRowsPerBatch: e.target.value }))}
               />
@@ -395,14 +463,27 @@ function OleDbDestinationForm({ component, upstreamColumns, connections, onApply
             <label className="ssis-ed-field">
               <span className="ssis-ed-label">Maximum insert commit size</span>
               <input
-                type="number"
+                type="text"
+                inputMode="numeric"
                 className="ui-field ssis-ed-mono"
                 aria-label="Maximum insert commit size"
-                min={0}
-                value={config.fastLoadMaxInsertCommitSize}
+                value={commitSizeText}
                 onChange={e => {
-                  const n = Number.parseInt(e.target.value, 10)
-                  setConfig(prev => ({ ...prev, fastLoadMaxInsertCommitSize: Number.isFinite(n) && n >= 0 ? n : 2147483647 }))
+                  const raw = e.target.value
+                  setCommitSizeText(raw)
+                  const trimmed = raw.trim()
+                  if (trimmed === '') return
+                  const n = Number.parseInt(trimmed, 10)
+                  if (Number.isFinite(n) && n >= 0) {
+                    setConfig(prev => ({ ...prev, fastLoadMaxInsertCommitSize: n }))
+                  }
+                }}
+                onBlur={() => {
+                  const trimmed = commitSizeText.trim()
+                  const n = trimmed === '' ? 2147483647 : Number.parseInt(trimmed, 10)
+                  const next = Number.isFinite(n) && n >= 0 ? n : config.fastLoadMaxInsertCommitSize
+                  setConfig(prev => ({ ...prev, fastLoadMaxInsertCommitSize: next }))
+                  setCommitSizeText(String(next))
                 }}
               />
             </label>

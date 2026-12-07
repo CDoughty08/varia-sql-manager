@@ -18,6 +18,7 @@ export interface ConditionalSplitEditorProps {
   readonly packageId: string
   readonly onApply: (updated: SsisDataFlowComponentDto) => void
   readonly onCancel: () => void
+  readonly onDirtyChange?: (dirty: boolean) => void
 }
 
 export default function ConditionalSplitEditor({
@@ -26,7 +27,8 @@ export default function ConditionalSplitEditor({
   projectId,
   packageId,
   onApply,
-  onCancel
+  onCancel,
+  onDirtyChange
 }: ConditionalSplitEditorProps) {
   const [config, setConfig] = useState<ConditionalSplitConfig>(() => parseConditionalSplitConfig(component))
 
@@ -40,6 +42,7 @@ export default function ConditionalSplitEditor({
   )
 
   const addBranch = () => {
+    onDirtyChange?.(true)
     const idx = config.branches.length + 1
     const next: ConditionalSplitBranch = {
       id: `cs-${crypto.randomUUID()}`,
@@ -50,6 +53,7 @@ export default function ConditionalSplitEditor({
   }
 
   const updateBranch = (id: string, patch: Partial<ConditionalSplitBranch>) => {
+    onDirtyChange?.(true)
     setConfig(prev => ({
       ...prev,
       branches: prev.branches.map(b => b.id === id ? { ...b, ...patch } : b)
@@ -57,6 +61,7 @@ export default function ConditionalSplitEditor({
   }
 
   const removeBranch = (id: string) => {
+    onDirtyChange?.(true)
     setConfig(prev => ({
       ...prev,
       branches: prev.branches.filter(b => b.id !== id)
@@ -66,6 +71,7 @@ export default function ConditionalSplitEditor({
   const moveBranch = (index: number, delta: -1 | 1) => {
     const target = index + delta
     if (target < 0 || target >= config.branches.length) return
+    onDirtyChange?.(true)
     setConfig(prev => {
       const next = [...prev.branches]
       const [item] = next.splice(index, 1)

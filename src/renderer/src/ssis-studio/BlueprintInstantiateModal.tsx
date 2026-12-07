@@ -8,6 +8,7 @@ import type {
   SsisBlueprintSummaryView
 } from '../../../shared/ssis-studio/blueprints'
 import type { SsisConnectionManagerView } from '../../../shared/ssis-studio/connections'
+import { formatDfConnectionManagerId } from '../../../shared/ssis-studio/editor-codecs'
 import { focusToReturn, returnFocusTo } from '../core/focus'
 import Icon from '../Icon'
 import { trapFocus } from '../trap-focus'
@@ -87,51 +88,65 @@ export default function BlueprintInstantiateModal({
   const [colSelection, setColSelection] = useState<Readonly<Record<string, string>>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [submitted, setSubmitted] = useState(false)
   const [returnFocus] = useState(focusToReturn)
   const formRef = useRef<HTMLFormElement | null>(null)
   const aliveRef = useRef(true)
+  const initDepsRef = useRef({ blueprint, connections, availableParameters, availableVariables, upstreamColumns })
+  initDepsRef.current = { blueprint, connections, availableParameters, availableVariables, upstreamColumns }
 
   useEffect(() => {
     aliveRef.current = true
+    formRef.current?.focus()
     return () => { aliveRef.current = false }
   }, [])
 
-  // Pre-populate sensible slot defaults whenever the chosen blueprint changes.
+  // Pre-populate sensible slot defaults ONLY when blueprint identity (name/version) changes so parent re-renders never wipe user edits.
+  const blueprintIdentity = `${blueprint.name}::${blueprint.version}`
   useEffect(() => {
+    const {
+      blueprint: bp,
+      connections: conns,
+      availableParameters: params,
+      availableVariables: vars,
+      upstreamColumns: cols
+    } = initDepsRef.current
+
     const nextConns: Record<string, string> = {}
-    for (const slot of blueprint.slots.connections) {
-      const match = defaultConnectionForSlot(slot.name, slot.originalRefId, connections)
+    for (const slot of bp.slots.connections) {
+      const match = defaultConnectionForSlot(slot.name, slot.originalRefId, conns)
       if (match) nextConns[slot.name] = match.id
     }
     setConnSelection(nextConns)
 
     const nextParams: Record<string, string> = {}
-    for (const slot of blueprint.slots.parameters) {
+    for (const slot of bp.slots.parameters) {
       const bareName = slot.name.includes('::') ? slot.name.slice(slot.name.lastIndexOf('::') + 2) : slot.name
       const preferred = (slot.originalRef
-        ? availableParameters.find(p => p.toLowerCase() === slot.originalRef!.toLowerCase())
+        ? params.find(p => p.toLowerCase() === slot.originalRef!.toLowerCase())
         : undefined)
-        ?? availableParameters.find(p => p.toLowerCase().endsWith(`::${bareName.toLowerCase()}`))
+        ?? params.find(p => p.toLowerCase().endsWith(`::${bareName.toLowerCase()}`))
       nextParams[slot.name] = preferred ?? slot.defaultValue ?? slot.originalRef ?? `$Project::${bareName}`
     }
     setParamSelection(nextParams)
 
     const nextVars: Record<string, string> = {}
-    for (const slot of blueprint.slots.variables) {
-      const preferred = availableVariables.find(v => v.toLowerCase().endsWith(`::${slot.name.toLowerCase()}`))
+    for (const slot of bp.slots.variables) {
+      const preferred = vars.find(v => v.toLowerCase().endsWith(`::${slot.name.toLowerCase()}`))
       nextVars[slot.name] = preferred ?? slot.defaultValue ?? slot.originalRef ?? `User::${slot.name}`
     }
     setVarSelection(nextVars)
 
     const nextCols: Record<string, string> = {}
-    for (const slot of blueprint.slots.inputColumns) {
-      const match = upstreamColumns.find(c => c.columnName.toLowerCase() === slot.name.toLowerCase())
-        ?? upstreamColumns[0]
+    for (const slot of bp.slots.inputColumns) {
+      const match = cols.find(c => c.columnName.toLowerCase() === slot.name.toLowerCase())
+        ?? cols[0]
       if (match) nextCols[slot.name] = match.key
     }
     setColSelection(nextCols)
     setError('')
-  }, [blueprint, connections, availableParameters, availableVariables, upstreamColumns])
+    setSubmitted(false)
+  }, [blueprintIdentity])
 
   const connById = useMemo(
     () => new Map(connections.map(c => [c.id, c])),
@@ -177,6 +192,7 @@ export default function BlueprintInstantiateModal({
 
   const handleSubmit = async () => {
     if (busy) return
+    setSubmitted(true)
     if (missingRequired.length > 0) {
       setError(`Bind all required slots before inserting: ${missingRequired.join(', ')}.`)
       return
@@ -187,7 +203,9 @@ export default function BlueprintInstantiateModal({
       const conn = connById.get(connSelection[slot.name] ?? '')
       if (conn) {
         connectionBindings[slot.name] = {
-          connectionManagerId: conn.dtsId || conn.id,
+          connectionManagerId: blueprint.kind === 'dataFlow'
+            ? formatDfConnectionManagerId(conn)
+            : (conn.dtsId || conn.id),
           connectionManagerRefId: buildConnectionRefId(conn)
         }
       }
@@ -264,6 +282,7 @@ export default function BlueprintInstantiateModal({
   return <div className="ssis-bp-backdrop" onClick={event => { if (event.target === event.currentTarget) close() }}>
     <form
       ref={formRef}
+      tabIndex={-1}
       className="connection-modal ssis-modal ssis-bp-modal is-wide"
       role="dialog"
       aria-modal="true"
@@ -375,6 +394,7 @@ export default function BlueprintInstantiateModal({
                   <select
                     className="ui-field"
                     aria-label={`Bind connection ${slot.name}`}
+                    aria-invalid={submitted && slot.required && !connById.has(connSelection[slot.name] ?? '') ? true : undefined}
                     value={connSelection[slot.name] ?? ''}
                     disabled={busy}
                     onChange={event => {
@@ -420,6 +440,7 @@ export default function BlueprintInstantiateModal({
                   className="ui-field"
                   list="ssis-bp-param-list"
                   aria-label={`Bind parameter ${slot.name}`}
+                  aria-invalid={submitted && slot.required && !(paramSelection[slot.name] ?? '').trim() ? true : undefined}
                   value={paramSelection[slot.name] ?? ''}
                   disabled={busy}
                   placeholder="$Project::ParameterName"
@@ -454,6 +475,7 @@ export default function BlueprintInstantiateModal({
                   className="ui-field"
                   list="ssis-bp-var-list"
                   aria-label={`Bind variable ${slot.name}`}
+                  aria-invalid={submitted && slot.required && !(varSelection[slot.name] ?? '').trim() ? true : undefined}
                   value={varSelection[slot.name] ?? ''}
                   disabled={busy}
                   placeholder="User::VariableName"
@@ -485,6 +507,7 @@ export default function BlueprintInstantiateModal({
                   <select
                     className="ui-field"
                     aria-label={`Bind input column ${slot.name}`}
+                    aria-invalid={submitted && slot.required && !colByKey.has(colSelection[slot.name] ?? '') ? true : undefined}
                     value={colSelection[slot.name] ?? ''}
                     disabled={busy}
                     onChange={event => {
@@ -510,9 +533,12 @@ export default function BlueprintInstantiateModal({
           </section>
         )}
 
-        {error && <div className="ssis-bp-error" role="alert">
+        {error ? <div className="ssis-bp-error" role="alert">
           <Icon name="warning" />
           <span>{error}</span>
+        </div> : missingRequired.length > 0 && <div className="ssis-bp-error" role="status">
+          <Icon name="warning" />
+          <span>Bind all required slots before inserting: {missingRequired.join(', ')}.</span>
         </div>}
       </div>
 
@@ -524,7 +550,7 @@ export default function BlueprintInstantiateModal({
           type="submit"
           className="ui-button"
           data-control-variant="primary"
-          disabled={busy || missingRequired.length > 0}
+          disabled={busy}
         >
           <Icon name={busy ? 'loading' : 'insert'} spin={busy} />
           <span>{busy ? 'Inserting…' : 'Insert Blueprint'}</span>

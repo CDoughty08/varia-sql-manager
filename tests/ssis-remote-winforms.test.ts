@@ -385,6 +385,41 @@ describe('PR 8B-3 — Tier 2A Protocol, Sensitive Frame Zeroing & Canvas Player'
     expect(paintedXs).toEqual([0, 256, 512])
     expect(fakeCanvas.width).toBe(1024)
     expect(fakeCanvas.height).toBe(768)
+
+    // P0-17: Full-frame resize MUST wait until all tiles finish async createImageBitmap decode before changing canvas width/height.
+    const eventsOrder: string[] = []
+    let backingWidth = 800
+    let backingHeight = 600
+    const orderCanvas = {
+      get width() { return backingWidth },
+      set width(v: number) { backingWidth = v; eventsOrder.push(`resizeW:${v}`) },
+      get height() { return backingHeight },
+      set height(v: number) { backingHeight = v; eventsOrder.push(`resizeH:${v}`) },
+      getContext: () => ({
+        drawImage: (_bmp: unknown, x: number) => { eventsOrder.push(`draw:${x}`) }
+      })
+    } as unknown as HTMLCanvasElement
+    const origCreate2 = globalThis.createImageBitmap
+    ;(globalThis as unknown as { createImageBitmap: unknown }).createImageBitmap = vi.fn(async () => {
+      eventsOrder.push('decode')
+      return { close: vi.fn() } as unknown as ImageBitmap
+    })
+    try {
+      const count = await drainTileBatchesToCanvas(orderCanvas, [{
+        revision: 1,
+        fullFrame: true,
+        width: 1200,
+        height: 900,
+        tiles: [
+          { x: 0, y: 0, width: 600, height: 900, format: 'png', dataBase64: tinyPngBase64 },
+          { x: 600, y: 0, width: 600, height: 900, format: 'png', dataBase64: tinyPngBase64 }
+        ]
+      }])
+      expect(count).toBe(2)
+      expect(eventsOrder).toEqual(['decode', 'decode', 'resizeW:1200', 'resizeH:900', 'draw:0', 'draw:600'])
+    } finally {
+      ;(globalThis as unknown as { createImageBitmap: unknown }).createImageBitmap = origCreate2
+    }
   })
 })
 
@@ -782,6 +817,8 @@ describe('PR 8B-3 — Approved UX Surfaces (RemoteExtensionEditorModal & RemoteW
       onClose: () => {}
     }))
     expect(tier2AHtml).toContain('ssis-rwf-canvas')
+    expect(tier2AHtml).not.toMatch(/<canvas[^>]*\bwidth=/)
+    expect(tier2AHtml).not.toMatch(/<canvas[^>]*\bheight=/)
     expect(tier2AHtml).toContain('Explicit Clipboard Bridge')
     expect(tier2AHtml).toContain('interactive Windows host desktop')
     expect(tier2AHtml).toContain('Tier 2A · PNG Tiles ≤ 192 KiB')
