@@ -89,7 +89,7 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
             throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Root element of .dtsx package must be <DTS:Executable> or <EncryptedData>.");
         }
 
-        RejectUnsupportedPackageProtection(root);
+        RejectUnsupportedPackageProtection(root, passwordUtf8);
         DecryptNestedPackageElements(root, passwordUtf8);
         NormalizeDecryptedPackageParameters(root);
         return SsisXml.WriteCanonical(doc);
@@ -514,9 +514,11 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
             return SsisXml.WriteCanonical(SsisXml.CreateCanonicalDocument(shell));
         }
 
-        // EncryptSensitiveWithPassword in project .conmgr uses SSIS:Salt / SSIS:IV / SSIS:Algorithm on <DTS:Password>.
+        // EncryptSensitiveWithPassword in project .conmgr uses SSIS:Salt / SSIS:IV / SSIS:Algorithm on
+        // <DTS:Password>, <DTS:ServerPassword>, <DTS:ProxyPassword>, <DTS:FtpPassword>, <DTS:SmtpPassword>,
+        // and any explicitly sensitive leaf elements.
         var passwordElements = root.Descendants()
-            .Where(el => (el.Name == SsisNamespaces.Dts + "Password" || IsExplicitlySensitiveLeaf(el))
+            .Where(el => IsSensitivePackageLeafToEncrypt(el)
                 && !HasSsisEncryptionAttributes(el)
                 && !IsEncryptedDataElement(el)
                 && !string.IsNullOrEmpty(el.Value))
@@ -724,7 +726,9 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
     public SsisDecryptedIspac DecryptIspac(Stream ispacStream, ReadOnlySpan<char> password)
     {
         ArgumentNullException.ThrowIfNull(ispacStream);
-        var passwordUtf8 = SsisCryptoPrimitives.EncodePasswordUtf8(password);
+        // Unencrypted archives (DontSaveSensitive / ServerStorage with zero encrypted payloads) can be read with an
+        // empty password; any encrypted element or password-protected archive fails closed in DeriveKey / protection check.
+        var passwordUtf8 = password.IsEmpty ? [] : SsisCryptoPrimitives.EncodePasswordUtf8(password);
         try
         {
             using var archive = new ZipArchive(ispacStream, ZipArchiveMode.Read, leaveOpen: true);
@@ -945,12 +949,19 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
         }
 
         var protAttr = FindLocalAttribute(ssisProject, "ProtectionLevel");
-        if (SsisEnumParsing.TryParseProtectionLevel(protAttr, out var parsedProt)
-            && parsedProt is SsisProtectionLevel.EncryptSensitiveWithUserKey
-                or SsisProtectionLevel.EncryptAllWithUserKey
-                or SsisProtectionLevel.ServerStorage)
+        if (SsisEnumParsing.TryParseProtectionLevel(protAttr, out var parsedProt))
         {
-            throw new SsisCoreException(SsisCryptoErrorCodes.UnsupportedProtectionLevel, "Project protection level is not password-based.");
+            if (parsedProt is SsisProtectionLevel.EncryptSensitiveWithUserKey
+                or SsisProtectionLevel.EncryptAllWithUserKey)
+            {
+                throw new SsisCoreException(SsisCryptoErrorCodes.UnsupportedProtectionLevel, "Project protection level is not password-based.");
+            }
+            if (passwordUtf8.IsEmpty
+                && parsedProt is SsisProtectionLevel.EncryptSensitiveWithPassword
+                    or SsisProtectionLevel.EncryptAllWithPassword)
+            {
+                throw new SsisCoreException(SsisCryptoErrorCodes.InvalidPassword, "SSIS protection password cannot be empty.");
+            }
         }
 
         if (HasSsisEncryptionAttributes(ssisProject))
@@ -1625,119 +1636,45 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
                 continue;
             }
 
-            if (TryExtractAndStripConnectionStringPassword(connStrAttr.Value, out var extractedPassword, out var sanitizedConnectionString))
+            if (ConnectionStringSanitizer.TryExtractAndStripSensitiveKeys(connStrAttr.Value, out var extractedSecrets, out var sanitizedConnectionString))
             {
                 connStrAttr.Value = sanitizedConnectionString;
-                var hasExistingPasswordNode = cmEl.Elements()
-                    .Any(e => e.Name == SsisNamespaces.Dts + "Password" || IsEncryptedDataElement(e));
-                if (!hasExistingPasswordNode && extractedPassword.Length > 0)
+                var emittedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var (rawKey, secretValue) in extractedSecrets)
                 {
-                    cmEl.Add(new XElement(
-                        SsisNamespaces.Dts + "Password",
-                        new XAttribute(SsisNamespaces.Dts + "Name", "Password"),
-                        new XAttribute("Sensitive", "1"),
-                        extractedPassword));
-                }
-            }
-        }
-    }
-
-    private static bool TryExtractAndStripConnectionStringPassword(
-        string connectionString,
-        out string password,
-        out string sanitizedConnectionString)
-    {
-        password = string.Empty;
-        sanitizedConnectionString = connectionString;
-        var foundPasswordKey = false;
-        var kept = new List<string>();
-        var i = 0;
-
-        while (i < connectionString.Length)
-        {
-            var start = i;
-            char? quote = null;
-            while (i < connectionString.Length)
-            {
-                var ch = connectionString[i];
-                if (quote is not null)
-                {
-                    if (ch == quote.Value)
+                    if (secretValue.Length == 0)
                     {
-                        if (i + 1 < connectionString.Length && connectionString[i + 1] == quote.Value)
-                        {
-                            i += 2;
-                            continue;
-                        }
-                        quote = null;
-                    }
-                }
-                else if (ch is '"' or '\'')
-                {
-                    quote = ch;
-                }
-                else if (ch == ';')
-                {
-                    break;
-                }
-                i++;
-            }
-
-            var rawSegment = connectionString[start..i];
-            var segment = rawSegment.Trim();
-            if (i < connectionString.Length && connectionString[i] == ';')
-            {
-                i++;
-            }
-
-            if (segment.Length == 0)
-            {
-                continue;
-            }
-
-            var eq = segment.IndexOf('=');
-            if (eq > 0)
-            {
-                var key = segment[..eq].Trim();
-                if (key.Equals("Password", StringComparison.OrdinalIgnoreCase)
-                    || key.Equals("Pwd", StringComparison.OrdinalIgnoreCase))
-                {
-                    foundPasswordKey = true;
-                    var rawVal = segment[(eq + 1)..].Trim();
-                    if (rawVal.Length >= 2 && ((rawVal[0] == '"' && rawVal[^1] == '"') || (rawVal[0] == '\'' && rawVal[^1] == '\'')))
-                    {
-                        var q = rawVal[0];
-                        rawVal = rawVal[1..^1].Replace(new string(q, 2), q.ToString(), StringComparison.Ordinal);
+                        continue;
                     }
 
-                    if (rawVal.Length > 0 && password.Length == 0)
+                    var isPrimaryPassword = rawKey.Equals("Password", StringComparison.OrdinalIgnoreCase)
+                        || rawKey.Equals("Pwd", StringComparison.OrdinalIgnoreCase);
+                    var nameAttr = isPrimaryPassword ? "Password" : rawKey;
+                    if (!emittedNames.Add(nameAttr))
                     {
-                        password = rawVal;
+                        continue;
                     }
-                    continue;
+
+                    var hasExistingNode = isPrimaryPassword
+                        ? cmEl.Elements().Any(e =>
+                            (e.Name == SsisNamespaces.Dts + "Password"
+                                && (e.Attribute(SsisNamespaces.Dts + "Name")?.Value is null or "Password"))
+                            || IsEncryptedDataElement(e))
+                        : cmEl.Elements().Any(e =>
+                            e.Name == SsisNamespaces.Dts + "Password"
+                            && string.Equals(e.Attribute(SsisNamespaces.Dts + "Name")?.Value, nameAttr, StringComparison.OrdinalIgnoreCase));
+
+                    if (!hasExistingNode)
+                    {
+                        cmEl.Add(new XElement(
+                            SsisNamespaces.Dts + "Password",
+                            new XAttribute(SsisNamespaces.Dts + "Name", nameAttr),
+                            new XAttribute("Sensitive", "1"),
+                            secretValue));
+                    }
                 }
             }
-
-            kept.Add(rawSegment);
         }
-
-        if (!foundPasswordKey)
-        {
-            return false;
-        }
-
-        if (kept.Count == 0)
-        {
-            sanitizedConnectionString = string.Empty;
-        }
-        else
-        {
-            var hadTrailingSemicolon = connectionString.TrimEnd().EndsWith(';');
-            var joined = string.Join(';', kept);
-            sanitizedConnectionString = hadTrailingSemicolon && !joined.EndsWith(';') ? joined + ";" : joined;
-        }
-
-        return true;
     }
 
     private static XElement CloneStandaloneElement(XElement element)
@@ -1830,7 +1767,7 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
         }
     }
 
-    private static void RejectUnsupportedPackageProtection(XElement root)
+    private static void RejectUnsupportedPackageProtection(XElement root, ReadOnlySpan<byte> passwordUtf8)
     {
         if (HasDpapiEncryptedMarker(root))
         {
@@ -1840,14 +1777,23 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
         }
 
         var protAttr = root.Attribute(SsisNamespaces.Dts + "ProtectionLevel")?.Value;
-        if (protAttr is not null && SsisEnumParsing.TryParseProtectionLevel(protAttr, out var parsed)
-            && parsed is SsisProtectionLevel.EncryptSensitiveWithUserKey
-                or SsisProtectionLevel.EncryptAllWithUserKey
-                or SsisProtectionLevel.ServerStorage)
+        if (protAttr is not null && SsisEnumParsing.TryParseProtectionLevel(protAttr, out var parsed))
         {
-            throw new SsisCoreException(
-                SsisCryptoErrorCodes.UnsupportedProtectionLevel,
-                "Package protection level is not password-based.");
+            if (parsed is SsisProtectionLevel.EncryptSensitiveWithUserKey
+                or SsisProtectionLevel.EncryptAllWithUserKey)
+            {
+                throw new SsisCoreException(
+                    SsisCryptoErrorCodes.UnsupportedProtectionLevel,
+                    "Package protection level is not password-based.");
+            }
+            if (passwordUtf8.IsEmpty
+                && parsed is SsisProtectionLevel.EncryptSensitiveWithPassword
+                    or SsisProtectionLevel.EncryptAllWithPassword)
+            {
+                throw new SsisCoreException(
+                    SsisCryptoErrorCodes.InvalidPassword,
+                    "SSIS protection password cannot be empty.");
+            }
         }
     }
 
@@ -1889,7 +1835,9 @@ public sealed class SsisPasswordCryptoProvider : ISsisPasswordCrypto
 
         if (element.Name == SsisNamespaces.Dts + "Password"
             || element.Name == SsisNamespaces.Dts + "ServerPassword"
-            || element.Name == SsisNamespaces.Dts + "ProxyPassword")
+            || element.Name == SsisNamespaces.Dts + "ProxyPassword"
+            || element.Name == SsisNamespaces.Dts + "FtpPassword"
+            || element.Name == SsisNamespaces.Dts + "SmtpPassword")
         {
             return !string.IsNullOrEmpty(element.Value);
         }

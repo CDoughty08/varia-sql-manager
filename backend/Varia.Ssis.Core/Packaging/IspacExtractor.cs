@@ -29,7 +29,8 @@ public static class IspacExtractor
         long TotalUncompressedBytes,
         SsisProtectionLevel ProtectionLevel,
         SsisTargetServerVersion TargetServerVersion,
-        string ProjectName);
+        string ProjectName,
+        IReadOnlyDictionary<string, bool>? PackageEntryPoints = null);
 
     /// <summary>
     /// Validates a destination root path BEFORE creating any directory on disk: rejects UNC/device/ADS/NUL/
@@ -290,14 +291,22 @@ public static class IspacExtractor
                 Name = pkgName,
                 RelativePath = pkgName,
                 DtsId = pkg.DtsId,
-                EntryPoint = true,
+                EntryPoint = archive.PackageEntryPoints is not null
+                    && archive.PackageEntryPoints.TryGetValue(pkgName, out var entryPoint)
+                        ? entryPoint
+                        : true,
             });
         }
 
-        // 4. Write <ProjectName>.dtproj
+        // 4. Write <ProjectName>.dtproj (encrypting via EncryptDtprojXml when preserving password protection).
         var dtprojFileName = projectName + ".dtproj";
         var dtprojPath = SsisPathGuard.ResolveContainedPath(projectFolder, dtprojFileName);
-        IspacBuilder.WriteUtf8Atomic(dtprojPath, SsisProjectSerializer.Write(ssisProject));
+        var outDtprojXml = SsisProjectSerializer.Write(ssisProject);
+        if (preservePasswordEncryption)
+        {
+            outDtprojXml = provider.EncryptDtprojXml(outDtprojXml, request.Password.AsSpan(), effectiveLevel, SsisCipherAlgorithm.Aes256Cbc);
+        }
+        IspacBuilder.WriteUtf8Atomic(dtprojPath, outDtprojXml);
 
         // 5. Write optional <ProjectName>.sln
         string? solutionPath = null;
@@ -375,14 +384,13 @@ public static class IspacExtractor
             foreach (var entry in archive.Entries)
             {
                 var rawName = entry.FullName;
-                ValidateArchiveEntryName(rawName, seenNames);
-
-                var normalizedName = SsisPathGuard.NormalizeRelativeSsisPath(rawName);
+                var normalizedName = ValidateAndNormalizeArchiveEntryName(rawName, seenNames);
                 var text = ReadEntryBoundedUtf8(entry, normalizedName, maxUncompressedBytes, ref totalDecompressed);
 
-                if (normalizedName.Equals(IspacLimits.ContentTypesEntryName, StringComparison.OrdinalIgnoreCase))
+                if (IspacLimits.IsOpcMetadataEntry(normalizedName)
+                    || normalizedName.Equals(IspacLimits.ContentTypesEntryName, StringComparison.OrdinalIgnoreCase))
                 {
-                    // Parse via hardened SsisXml to ensure well-formed XML with zero DTD/XXE.
+                    // Parse via hardened SsisXml to ensure well-formed XML with zero DTD/XXE; do not write OPC metadata parts to disk.
                     _ = SsisXml.Parse(text);
                 }
                 else if (normalizedName.Equals(IspacLimits.ProjectManifestEntryName, StringComparison.OrdinalIgnoreCase))
@@ -433,7 +441,7 @@ public static class IspacExtractor
                     static (x, pw, c) => c.DecryptPackageXml(x, pw.AsSpan()));
             }
 
-            var (projectName, protectionLevel, targetVersion) = ParseManifestMetadata(manifestXml);
+            var (projectName, protectionLevel, targetVersion, packageEntryPoints) = ParseManifestMetadata(manifestXml);
 
             return new ExtractedArchiveContents(
                 ManifestXml: manifestXml,
@@ -443,7 +451,8 @@ public static class IspacExtractor
                 TotalUncompressedBytes: totalDecompressed,
                 ProtectionLevel: protectionLevel,
                 TargetServerVersion: targetVersion,
-                ProjectName: projectName);
+                ProjectName: projectName,
+                PackageEntryPoints: packageEntryPoints);
         }
         catch (InvalidDataException)
         {
@@ -451,7 +460,10 @@ public static class IspacExtractor
         }
     }
 
-    internal static void ValidateArchiveEntryName(string rawEntryName, HashSet<string> seenNames)
+    internal static void ValidateArchiveEntryName(string rawEntryName, HashSet<string> seenNames) =>
+        _ = ValidateAndNormalizeArchiveEntryName(rawEntryName, seenNames);
+
+    internal static string ValidateAndNormalizeArchiveEntryName(string rawEntryName, HashSet<string> seenNames)
     {
         if (string.IsNullOrWhiteSpace(rawEntryName))
         {
@@ -464,9 +476,22 @@ public static class IspacExtractor
             throw new SsisCoreException(IspacLimits.DisallowedEntryErrorCode, $"Archive contains disallowed directory entry '{rawEntryName}'.");
         }
 
-        var normalized = SsisPathGuard.NormalizeRelativeSsisPath(rawEntryName);
+        // Reject percent-encoded control characters, path separators, or drive/ADS colons before URI unescaping.
+        if (rawEntryName.Contains("%00", StringComparison.OrdinalIgnoreCase)
+            || rawEntryName.Contains("%2f", StringComparison.OrdinalIgnoreCase)
+            || rawEntryName.Contains("%5c", StringComparison.OrdinalIgnoreCase)
+            || rawEntryName.Contains("%3a", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new SsisCoreException(SsisErrorCodes.PathViolation, $"Archive entry '{rawEntryName}' contains disallowed percent-encoded path characters.");
+        }
 
-        if (!IspacLimits.IsAllowlistedEntry(normalized))
+        var unescaped = rawEntryName.Contains('%', StringComparison.Ordinal)
+            ? Uri.UnescapeDataString(rawEntryName)
+            : rawEntryName;
+
+        var normalized = SsisPathGuard.NormalizeRelativeSsisPath(unescaped);
+
+        if (!IspacLimits.IsAllowlistedEntry(normalized) && !IspacLimits.IsOpcMetadataEntry(normalized))
         {
             throw new SsisCoreException(
                 IspacLimits.DisallowedEntryErrorCode,
@@ -479,6 +504,8 @@ public static class IspacExtractor
                 IspacLimits.DuplicateEntryErrorCode,
                 $"Archive contains duplicate entry '{normalized}'.");
         }
+
+        return normalized;
     }
 
     private static string ReadEntryBoundedUtf8(
@@ -541,13 +568,14 @@ public static class IspacExtractor
         return decrypt(rawXml, password, crypto);
     }
 
-    private static (string ProjectName, SsisProtectionLevel ProtectionLevel, SsisTargetServerVersion TargetVersion) ParseManifestMetadata(string manifestXml)
+    private static (string ProjectName, SsisProtectionLevel ProtectionLevel, SsisTargetServerVersion TargetVersion, Dictionary<string, bool> PackageEntryPoints) ParseManifestMetadata(string manifestXml)
     {
         var doc = SsisXml.Parse(manifestXml);
         var root = doc.Root ?? throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Empty @Project.manifest XML.");
         var projectName = "ImportedSsisProject";
         var protectionLevel = SsisProtectionLevel.DontSaveSensitive;
         var targetVersion = SsisTargetServerVersion.SqlServer2022;
+        var packageEntryPoints = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
 
         var protAttr = root.Attributes().FirstOrDefault(a => a.Name.LocalName == "ProtectionLevel")?.Value;
         if (SsisEnumParsing.TryParseProtectionLevel(protAttr, out var parsedRootProt))
@@ -576,6 +604,29 @@ public static class IspacExtractor
             }
         }
 
-        return (projectName, protectionLevel, targetVersion);
+        var packagesEl = root.Elements().FirstOrDefault(e => e.Name.LocalName == "Packages");
+        if (packagesEl is not null)
+        {
+            foreach (var pkgEl in packagesEl.Elements().Where(e => e.Name.LocalName == "Package"))
+            {
+                var rawPkgName = pkgEl.Attributes().FirstOrDefault(a => a.Name.LocalName == "Name")?.Value;
+                if (string.IsNullOrWhiteSpace(rawPkgName))
+                {
+                    continue;
+                }
+
+                var unescapedName = rawPkgName.Contains('%', StringComparison.Ordinal)
+                    ? Uri.UnescapeDataString(rawPkgName)
+                    : rawPkgName;
+                var pkgFileName = Path.GetFileName(unescapedName.Replace('\\', '/'));
+                var entryPointAttr = pkgEl.Attributes().FirstOrDefault(a => a.Name.LocalName == "EntryPoint")?.Value;
+                var entryPoint = entryPointAttr is null
+                    || entryPointAttr == "1"
+                    || entryPointAttr.Equals("true", StringComparison.OrdinalIgnoreCase);
+                packageEntryPoints[pkgFileName] = entryPoint;
+            }
+        }
+
+        return (projectName, protectionLevel, targetVersion, packageEntryPoints);
     }
 }

@@ -222,6 +222,11 @@ internal static class SsisCryptoPrimitives
         SsisCipherAlgorithm algorithm,
         Span<byte> destinationKey)
     {
+        if (passwordUtf8.IsEmpty)
+        {
+            throw new SsisCoreException(SsisCryptoErrorCodes.InvalidPassword, "SSIS protection password cannot be empty.");
+        }
+
         switch (algorithm)
         {
             case SsisCipherAlgorithm.Aes256Cbc:

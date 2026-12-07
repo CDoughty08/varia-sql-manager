@@ -520,6 +520,12 @@ public static class SsisExpressionEngine
             }
             if (left.IsNumeric && right.IsNumeric) return PromoteNumeric(left, right);
             if (left.IsBoolean && right.IsBoolean) return SsisDataType.Bool;
+            if (left.IsTime && right.IsTime)
+            {
+                return left.Kind == SsisDataTypeKind.DbTime2 || right.Kind == SsisDataTypeKind.DbTime2
+                    ? SsisDataType.DbTime2()
+                    : SsisDataType.DbTime;
+            }
             if (left.IsDateTime && right.IsDateTime)
             {
                 return left.Kind == SsisDataTypeKind.DbTimestampOffset || right.Kind == SsisDataTypeKind.DbTimestampOffset
@@ -810,6 +816,24 @@ public static class SsisExpressionEngine
             var promoted = PromoteNumeric(l.DataType, r.DataType);
             if (l.IsNull || r.IsNull) return SsisValue.Null(promoted);
 
+            if (l.DataType.Kind == SsisDataTypeKind.UI8 || r.DataType.Kind == SsisDataTypeKind.UI8)
+            {
+                var ul = l.RawValue is ulong lu
+                    ? lu
+                    : unchecked((ulong)Convert.ToInt64(l.RawValue, CultureInfo.InvariantCulture));
+                var ur = r.RawValue is ulong ru
+                    ? ru
+                    : unchecked((ulong)Convert.ToInt64(r.RawValue, CultureInfo.InvariantCulture));
+                var ures = op switch
+                {
+                    "&" => ul & ur,
+                    "|" => ul | ur,
+                    "^" => ul ^ ur,
+                    _ => 0UL
+                };
+                return new SsisValue(SsisDataType.UI8, ures);
+            }
+
             var il = Convert.ToInt64(l.RawValue, CultureInfo.InvariantCulture);
             var ir = Convert.ToInt64(r.RawValue, CultureInfo.InvariantCulture);
             var res = op switch
@@ -887,11 +911,26 @@ public static class SsisExpressionEngine
                         .CompareTo(Convert.ToInt64(r.RawValue, CultureInfo.InvariantCulture));
                 }
             }
+            else if (l.DataType.IsTime && r.DataType.IsTime)
+            {
+                var tl = l.RawValue is TimeSpan tsL ? tsL : TimeSpan.Zero;
+                var tr = r.RawValue is TimeSpan tsR ? tsR : TimeSpan.Zero;
+                cmp = tl.CompareTo(tr);
+            }
             else if (l.DataType.IsDateTime && r.DataType.IsDateTime)
             {
-                var dl = ToDateTime(l);
-                var dr = ToDateTime(r);
-                cmp = dl.CompareTo(dr);
+                if (l.RawValue is DateTimeOffset || r.RawValue is DateTimeOffset)
+                {
+                    var dtoL = ToDateTimeOffset(l);
+                    var dtoR = ToDateTimeOffset(r);
+                    cmp = dtoL.CompareTo(dtoR);
+                }
+                else
+                {
+                    var dl = ToDateTime(l);
+                    var dr = ToDateTime(r);
+                    cmp = dl.CompareTo(dr);
+                }
             }
             else if (l.DataType.Kind == SsisDataTypeKind.Guid && r.DataType.Kind == SsisDataTypeKind.Guid)
             {
@@ -1359,15 +1398,25 @@ public static class SsisExpressionEngine
             if (l.IsNumeric && r.IsNumeric) return true;
             if (l.IsString && r.IsString) return true;
             if (l.IsBoolean && r.IsBoolean) return true;
+            if (l.IsTime && r.IsTime) return true;
             if (l.IsDateTime && r.IsDateTime) return true;
             if (l.Kind == SsisDataTypeKind.Guid && r.Kind == SsisDataTypeKind.Guid) return true;
             return false;
         }
 
+        private static DateTimeOffset ToDateTimeOffset(SsisValue v) => v.RawValue switch
+        {
+            DateTimeOffset dto => dto,
+            DateTime dt => dt.Kind == DateTimeKind.Unspecified
+                ? new DateTimeOffset(dt, TimeSpan.Zero)
+                : new DateTimeOffset(dt),
+            _ => DateTimeOffset.MinValue
+        };
+
         private static DateTime ToDateTime(SsisValue v) => v.RawValue switch
         {
             DateTime dt => dt,
-            DateTimeOffset dto => dto.DateTime,
+            DateTimeOffset dto => dto.UtcDateTime,
             _ => DateTime.MinValue
         };
 

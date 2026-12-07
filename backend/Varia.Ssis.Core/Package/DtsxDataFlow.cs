@@ -656,14 +656,55 @@ public sealed class DtsxDataFlowPipeline
         if (!string.IsNullOrEmpty(col.Name)) el.Add(new XAttribute("name", col.Name));
         if (col.LineageId is not null) el.Add(new XAttribute("lineageId", col.LineageId));
         if (col.CachedName is not null) el.Add(new XAttribute("cachedName", col.CachedName));
-        if (col.DataType is not null) el.Add(new XAttribute("dataType", col.DataType));
-        if (col.Length is not null) el.Add(new XAttribute("length", col.Length.Value.ToString(CultureInfo.InvariantCulture)));
-        if (col.Precision is not null) el.Add(new XAttribute("precision", col.Precision.Value.ToString(CultureInfo.InvariantCulture)));
-        if (col.Scale is not null) el.Add(new XAttribute("scale", col.Scale.Value.ToString(CultureInfo.InvariantCulture)));
-        if (col.CodePage is not null) el.Add(new XAttribute("codePage", col.CodePage.Value.ToString(CultureInfo.InvariantCulture)));
+
+        if (string.Equals(elementName, "inputColumn", StringComparison.Ordinal))
+        {
+            // DTSX2 <inputColumn> elements only permit cached* type attributes, never bare dataType/length/precision/scale/codePage.
+            var cachedDataType = !string.IsNullOrWhiteSpace(col.DataType)
+                ? col.DataType
+                : TryGetUnknownAttrIgnoreCase(col.UnknownAttributes, "cachedDataType");
+            var cachedLength = col.Length?.ToString(CultureInfo.InvariantCulture)
+                ?? TryGetUnknownAttrIgnoreCase(col.UnknownAttributes, "cachedLength");
+            var cachedPrecision = col.Precision?.ToString(CultureInfo.InvariantCulture)
+                ?? TryGetUnknownAttrIgnoreCase(col.UnknownAttributes, "cachedPrecision");
+            var cachedScale = col.Scale?.ToString(CultureInfo.InvariantCulture)
+                ?? TryGetUnknownAttrIgnoreCase(col.UnknownAttributes, "cachedScale");
+            var cachedCodePage = col.CodePage?.ToString(CultureInfo.InvariantCulture)
+                ?? TryGetUnknownAttrIgnoreCase(col.UnknownAttributes, "cachedCodePage");
+
+            if (!string.IsNullOrWhiteSpace(cachedDataType)) el.Add(new XAttribute("cachedDataType", cachedDataType));
+            if (!string.IsNullOrWhiteSpace(cachedLength)) el.Add(new XAttribute("cachedLength", cachedLength));
+            if (!string.IsNullOrWhiteSpace(cachedPrecision)) el.Add(new XAttribute("cachedPrecision", cachedPrecision));
+            if (!string.IsNullOrWhiteSpace(cachedScale)) el.Add(new XAttribute("cachedScale", cachedScale));
+            if (!string.IsNullOrWhiteSpace(cachedCodePage)) el.Add(new XAttribute("cachedCodePage", cachedCodePage));
+        }
+        else
+        {
+            if (col.DataType is not null) el.Add(new XAttribute("dataType", col.DataType));
+            if (col.Length is not null) el.Add(new XAttribute("length", col.Length.Value.ToString(CultureInfo.InvariantCulture)));
+            if (col.Precision is not null) el.Add(new XAttribute("precision", col.Precision.Value.ToString(CultureInfo.InvariantCulture)));
+            if (col.Scale is not null) el.Add(new XAttribute("scale", col.Scale.Value.ToString(CultureInfo.InvariantCulture)));
+            if (col.CodePage is not null) el.Add(new XAttribute("codePage", col.CodePage.Value.ToString(CultureInfo.InvariantCulture)));
+        }
+
         if (col.ExternalMetadataColumnId is not null) el.Add(new XAttribute("externalMetadataColumnId", col.ExternalMetadataColumnId));
         if (col.UsageType is not null) el.Add(new XAttribute("usageType", col.UsageType));
-        WriteUnknownAttributes(el, col.UnknownAttributes);
+
+        if (string.Equals(elementName, "inputColumn", StringComparison.Ordinal))
+        {
+            foreach (var (name, value) in col.UnknownAttributes)
+            {
+                if (IsInputColumnTypeAttr(name.LocalName)) continue;
+                if (el.Attribute(name) is null)
+                {
+                    el.Add(new XAttribute(name, value));
+                }
+            }
+        }
+        else
+        {
+            WriteUnknownAttributes(el, col.UnknownAttributes);
+        }
 
         foreach (var unknown in col.UnknownElements)
         {
@@ -678,6 +719,30 @@ public sealed class DtsxDataFlowPipeline
 
         return el;
     }
+
+    private static string? TryGetUnknownAttrIgnoreCase(Dictionary<XName, string> attrs, string localName)
+    {
+        foreach (var (k, v) in attrs)
+        {
+            if (k.LocalName.Equals(localName, StringComparison.OrdinalIgnoreCase))
+            {
+                return v;
+            }
+        }
+        return null;
+    }
+
+    private static bool IsInputColumnTypeAttr(string localName) =>
+        localName.Equals("dataType", StringComparison.OrdinalIgnoreCase)
+        || localName.Equals("length", StringComparison.OrdinalIgnoreCase)
+        || localName.Equals("precision", StringComparison.OrdinalIgnoreCase)
+        || localName.Equals("scale", StringComparison.OrdinalIgnoreCase)
+        || localName.Equals("codePage", StringComparison.OrdinalIgnoreCase)
+        || localName.Equals("cachedDataType", StringComparison.OrdinalIgnoreCase)
+        || localName.Equals("cachedLength", StringComparison.OrdinalIgnoreCase)
+        || localName.Equals("cachedPrecision", StringComparison.OrdinalIgnoreCase)
+        || localName.Equals("cachedScale", StringComparison.OrdinalIgnoreCase)
+        || localName.Equals("cachedCodePage", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsSensitiveProperty(DtsxComponentProperty prop)
     {

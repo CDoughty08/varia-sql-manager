@@ -343,11 +343,34 @@ public static class DataFlowPipelineEditor
     private static void ApplyOutputColumnUpdates(DtsxPipelineComponent component, IReadOnlyList<DataFlowColumnEdit> updates)
     {
         var primaryOut = component.Outputs.FirstOrDefault(o => !o.IsErrorOut);
-        if (primaryOut is null) return;
         foreach (var upd in updates)
         {
+            DtsxComponentOutput? targetOut = null;
+            if (!string.IsNullOrWhiteSpace(upd.OutputId))
+            {
+                var outKey = upd.OutputId.Trim();
+                targetOut = component.Outputs.FirstOrDefault(o =>
+                    string.Equals(o.Id, outKey, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(o.RefId, outKey, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(o.Name, outKey, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(DataFlowComponentCatalog.ResolveOutputKey(o), outKey, StringComparison.OrdinalIgnoreCase));
+            }
+            else
+            {
+                if (!string.IsNullOrWhiteSpace(upd.LineageId))
+                {
+                    targetOut = component.Outputs.FirstOrDefault(o =>
+                        o.OutputColumns.Any(c =>
+                            !string.IsNullOrWhiteSpace(c.LineageId)
+                            && string.Equals(c.LineageId, upd.LineageId, StringComparison.OrdinalIgnoreCase)));
+                }
+                targetOut ??= primaryOut;
+            }
+
+            if (targetOut is null) continue;
+
             var existing = !string.IsNullOrWhiteSpace(upd.LineageId)
-                ? primaryOut.OutputColumns.FirstOrDefault(c =>
+                ? targetOut.OutputColumns.FirstOrDefault(c =>
                     !string.IsNullOrWhiteSpace(c.LineageId)
                     && string.Equals(c.LineageId, upd.LineageId, StringComparison.OrdinalIgnoreCase))
                 : null;
@@ -362,9 +385,9 @@ public static class DataFlowPipelineEditor
             }
             else if (!string.IsNullOrWhiteSpace(upd.Name))
             {
-                var outRef = DataFlowComponentCatalog.ResolveOutputKey(primaryOut);
+                var outRef = DataFlowComponentCatalog.ResolveOutputKey(targetOut);
                 var colRef = $"{outRef}.Columns[{upd.Name}]";
-                primaryOut.OutputColumns.Add(new DtsxPipelineColumn
+                targetOut.OutputColumns.Add(new DtsxPipelineColumn
                 {
                     Id = colRef,
                     RefId = colRef,

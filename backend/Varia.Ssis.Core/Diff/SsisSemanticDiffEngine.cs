@@ -152,65 +152,6 @@ public static class SsisSemanticDiffEngine
     private const int MaxObjectDataEntries = 1024;
     private const int MaxPropertyValueChars = 256 * 1024;
 
-    private static readonly HashSet<string> BuiltInSensitiveKeys = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "Password",
-        "Pwd",
-        "UserPassword",
-        "User Password",
-        "AccountKey",
-        "Account Key",
-        "AccessKey",
-        "Access Key",
-        "AccessToken",
-        "Access Token",
-        "AuthToken",
-        "Auth Token",
-        "SharedAccessSignature",
-        "Shared Access Signature",
-        "SharedAccessKey",
-        "Shared Access Key",
-        "ClientSecret",
-        "Client Secret",
-        "Client_Secret",
-        "UserSecret",
-        "User Secret",
-        "SecretKey",
-        "Secret Key",
-        "ApiKey",
-        "Api Key",
-        "API_KEY",
-        "Token",
-        "Secret",
-        "PrivateKey",
-        "Private Key",
-        "PrivateKeyPassword",
-        "Private Key Password",
-        "Passphrase",
-        "ServiceAccountKey",
-        "ServiceAccountJson",
-        "EncryptedData",
-        "CipherValue",
-        "Salt",
-        "IV",
-    };
-
-    private static readonly string[] BuiltInSensitiveKeySuffixes =
-    [
-        "password",
-        "pwd",
-        "passphrase",
-        "secret",
-        "secretkey",
-        "token",
-        "apikey",
-        "accesskey",
-        "accountkey",
-        "privatekey",
-        "sharedaccesssignature",
-        "sharedaccesskey",
-    ];
-
     private static readonly HashSet<string> SqlLikePropertyNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "SqlStatementSource",
@@ -302,9 +243,9 @@ public static class SsisSemanticDiffEngine
         return effectiveKind switch
         {
             SemanticDiffFileKinds.Dtsx => DiffDtsx(beforeContent, afterContent, fileStatus, password, effectiveHints, effectiveCrypto, effectiveLimits),
-            SemanticDiffFileKinds.Dtproj => DiffDtproj(beforeContent, afterContent, fileStatus, effectiveHints.ConfigLoaded, effectiveLimits),
-            SemanticDiffFileKinds.Params => DiffProjectParams(beforeContent, afterContent, fileStatus, effectiveHints.ConfigLoaded, effectiveLimits),
-            SemanticDiffFileKinds.Conmgr => DiffConnectionManagerFile(beforeContent, afterContent, fileStatus, effectiveHints, effectiveLimits),
+            SemanticDiffFileKinds.Dtproj => DiffDtproj(beforeContent, afterContent, fileStatus, password, effectiveHints.ConfigLoaded, effectiveCrypto, effectiveLimits),
+            SemanticDiffFileKinds.Params => DiffProjectParams(beforeContent, afterContent, fileStatus, password, effectiveHints.ConfigLoaded, effectiveCrypto, effectiveLimits),
+            SemanticDiffFileKinds.Conmgr => DiffConnectionManagerFile(beforeContent, afterContent, fileStatus, password, effectiveHints, effectiveCrypto, effectiveLimits),
             _ => DiffScriptFile(beforeContent, afterContent, relativePath, fileStatus, effectiveHints.ConfigLoaded),
         };
     }
@@ -403,13 +344,16 @@ public static class SsisSemanticDiffEngine
         // 2. Executables & Containers + Control Flow Canvas Overlay
         var cfCanvas = DiffControlFlow(beforeRoot, afterRoot, hints, items, out var dataFlowCanvases);
 
-        // 3. Variables
+        // 3. Event Handlers (package-level and container/executable-level)
+        DiffEventHandlers(beforeRoot, afterRoot, hints, items, dataFlowCanvases);
+
+        // 4. Variables (package-level, container/task-scoped, and event-handler-scoped)
         DiffVariables(beforeRoot, afterRoot, items);
 
-        // 4. Package Parameters
+        // 5. Package Parameters
         DiffPackageParameters(beforeRoot, afterRoot, items);
 
-        // 5. Package Connection Managers
+        // 6. Package Connection Managers
         DiffPackageConnectionManagers(beforeRoot, afterRoot, hints, items);
 
         var (added, modified, removed) = CountItemChanges(items);
@@ -1244,13 +1188,30 @@ public static class SsisSemanticDiffEngine
                 }
             }
 
-            // Outputs & OutputColumns (lineageId metadata + expressions)
+            // Outputs, Output properties (e.g. Conditional Split branch expressions), & OutputColumns (lineageId metadata + expressions)
             var outputsEl = comp.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("outputs", StringComparison.OrdinalIgnoreCase));
             if (outputsEl is not null)
             {
                 foreach (var outputEl in outputsEl.Elements())
                 {
                     var outputName = (string?)outputEl.Attribute("name") ?? "Output";
+
+                    // Direct <output><properties> (Conditional Split Expression, FriendlyExpression, EvaluationOrder, IsDefaultOut, etc.)
+                    var outPropsEl = outputEl.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("properties", StringComparison.OrdinalIgnoreCase));
+                    if (outPropsEl is not null)
+                    {
+                        foreach (var op in outPropsEl.Elements())
+                        {
+                            if (!op.Name.LocalName.Equals("property", StringComparison.OrdinalIgnoreCase)) continue;
+                            var opName = (string?)op.Attribute("name");
+                            if (string.IsNullOrWhiteSpace(opName)) continue;
+                            var isSens = IsSensitiveElement(op) || IsSensitivePropertyName(opName, classId, hints);
+                            props[$"Output.{outputName}.{opName}"] = isSens
+                                ? SensitiveValue(op.ToString(SaveOptions.DisableFormatting), opName)
+                                : MaybeRedactConnectionStringValue(opName, op.Value);
+                        }
+                    }
+
                     var outColsEl = outputEl.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("outputColumns", StringComparison.OrdinalIgnoreCase));
                     if (outColsEl is null) continue;
                     foreach (var col in outColsEl.Elements())
@@ -1451,45 +1412,194 @@ public static class SsisSemanticDiffEngine
         }
     }
 
+    private sealed record ExtractedEventHandler(
+        string MatchKey,
+        string DisplayName,
+        string ScopeLabel,
+        XElement Element,
+        Dictionary<string, NormalizedValue> Properties);
+
+    private static void DiffEventHandlers(
+        XElement? beforeRoot,
+        XElement? afterRoot,
+        ComponentHintsConfig hints,
+        List<SemanticDiffItem> items,
+        List<SemanticDiffDataFlowCanvas> dataFlowCanvases)
+    {
+        var beforeHandlers = new Dictionary<string, ExtractedEventHandler>(StringComparer.OrdinalIgnoreCase);
+        var afterHandlers = new Dictionary<string, ExtractedEventHandler>(StringComparer.OrdinalIgnoreCase);
+        var order = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (beforeRoot is not null) CollectEventHandlers(beforeRoot, "Package", hints, beforeHandlers, order, seen);
+        if (afterRoot is not null) CollectEventHandlers(afterRoot, "Package", hints, afterHandlers, order, seen);
+
+        foreach (var key in order)
+        {
+            var hasB = beforeHandlers.TryGetValue(key, out var bEh);
+            var hasA = afterHandlers.TryGetValue(key, out var aEh);
+            var label = (aEh ?? bEh)!.DisplayName;
+
+            if (hasA && !hasB)
+            {
+                var changes = DiffNormalizedPropertyMaps(new Dictionary<string, NormalizedValue>(StringComparer.OrdinalIgnoreCase), aEh!.Properties, "EventHandler", hints);
+                items.Add(new SemanticDiffItem($"eh:{key}", "eventHandler", label, SemanticDiffChangeKinds.Added, "Event Handler", null, null, null, $"Added event handler ({aEh.ScopeLabel})", changes));
+                DiffControlFlow(null, aEh.Element, hints, items, out var ehDfs);
+                dataFlowCanvases.AddRange(ehDfs);
+            }
+            else if (hasB && !hasA)
+            {
+                var changes = DiffNormalizedPropertyMaps(bEh!.Properties, new Dictionary<string, NormalizedValue>(StringComparer.OrdinalIgnoreCase), "EventHandler", hints);
+                items.Add(new SemanticDiffItem($"eh:{key}", "eventHandler", label, SemanticDiffChangeKinds.Removed, "Event Handler", null, null, null, $"Removed event handler ({bEh.ScopeLabel})", changes));
+                DiffControlFlow(bEh.Element, null, hints, items, out var ehDfs);
+                dataFlowCanvases.AddRange(ehDfs);
+            }
+            else if (hasB && hasA)
+            {
+                var changes = DiffNormalizedPropertyMaps(bEh!.Properties, aEh!.Properties, "EventHandler", hints);
+                var countBefore = items.Count;
+                DiffControlFlow(bEh.Element, aEh.Element, hints, items, out var ehDfs);
+                dataFlowCanvases.AddRange(ehDfs);
+                var childChanges = items.Count - countBefore;
+                if (changes.Count > 0 || childChanges > 0)
+                {
+                    var summary = changes.Count > 0 && childChanges > 0
+                        ? $"{changes.Count} {(changes.Count == 1 ? "property" : "properties")} and {childChanges} nested {(childChanges == 1 ? "item" : "items")} changed"
+                        : changes.Count > 0
+                            ? $"{changes.Count} {(changes.Count == 1 ? "property" : "properties")} changed"
+                            : $"{childChanges} nested {(childChanges == 1 ? "item" : "items")} changed";
+                    items.Add(new SemanticDiffItem($"eh:{key}", "eventHandler", label, SemanticDiffChangeKinds.Modified, "Event Handler", null, null, null, summary, changes));
+                }
+            }
+        }
+    }
+
+    private static void CollectEventHandlers(
+        XElement owner,
+        string scopeLabel,
+        ComponentHintsConfig hints,
+        Dictionary<string, ExtractedEventHandler> map,
+        List<string> order,
+        HashSet<string> seen)
+    {
+        var ehContainer = owner.Element(SsisNamespaces.Dts + "EventHandlers") ?? owner.Element("EventHandlers");
+        if (ehContainer is not null)
+        {
+            foreach (var eh in ehContainer.Elements())
+            {
+                if (!eh.Name.LocalName.Equals("EventHandler", StringComparison.OrdinalIgnoreCase)) continue;
+                var eventName = GetDtsAttr(eh, "EventName") ?? GetDtsAttr(eh, "ObjectName") ?? "EventHandler";
+                var refId = GetDtsAttr(eh, "refId");
+                var dtsId = GetDtsAttr(eh, "DTSID");
+                var matchKey = !string.IsNullOrWhiteSpace(refId)
+                    ? refId.Trim()
+                    : !string.IsNullOrWhiteSpace(dtsId)
+                        ? $"{scopeLabel}:{eventName}:{dtsId.Trim()}"
+                        : $"{scopeLabel}:{eventName}";
+                var displayName = scopeLabel == "Package" ? eventName : $"{scopeLabel} › {eventName}";
+
+                var props = new Dictionary<string, NormalizedValue>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["EventName"] = PlainValue(eventName, "EventName"),
+                    ["Scope"] = PlainValue(scopeLabel, "Scope"),
+                };
+                if (GetDtsAttr(eh, "Disabled") is { } disabled) props["Disabled"] = PlainValue(disabled, "Disabled");
+                if (GetDtsAttr(eh, "Description") is { } desc) props["Description"] = PlainValue(desc, "Description");
+                CollectPropertyExpressions(eh, props, "Expression.");
+
+                map[matchKey] = new ExtractedEventHandler(matchKey, displayName, scopeLabel, eh, props);
+                if (seen.Add(matchKey)) order.Add(matchKey);
+            }
+        }
+
+        var execsEl = owner.Element(SsisNamespaces.Dts + "Executables") ?? owner.Element("Executables");
+        if (execsEl is null) return;
+        foreach (var child in execsEl.Elements())
+        {
+            if (!child.Name.LocalName.Equals("Executable", StringComparison.OrdinalIgnoreCase)) continue;
+            var childName = GetDtsAttr(child, "ObjectName") ?? GetDtsAttr(child, "refId") ?? "Executable";
+            var childScope = scopeLabel == "Package" ? childName : $"{scopeLabel}\\{childName}";
+            CollectEventHandlers(child, childScope, hints, map, order, seen);
+        }
+    }
+
     private static Dictionary<string, Dictionary<string, NormalizedValue>> ExtractVariables(XElement? root)
     {
         var map = new Dictionary<string, Dictionary<string, NormalizedValue>>(StringComparer.OrdinalIgnoreCase);
         if (root is null) return map;
-        var varsEl = root.Element(SsisNamespaces.Dts + "Variables") ?? root.Element("Variables");
-        if (varsEl is null) return map;
+        CollectVariablesRecursive(root, scopeLabel: null, map);
+        return map;
+    }
 
-        foreach (var v in varsEl.Elements())
+    private static void CollectVariablesRecursive(
+        XElement owner,
+        string? scopeLabel,
+        Dictionary<string, Dictionary<string, NormalizedValue>> map)
+    {
+        var varsEl = owner.Element(SsisNamespaces.Dts + "Variables") ?? owner.Element("Variables");
+        if (varsEl is not null)
         {
-            if (!v.Name.LocalName.Equals("Variable", StringComparison.OrdinalIgnoreCase)) continue;
-            var ns = GetDtsAttr(v, "Namespace") ?? "User";
-            var name = GetDtsAttr(v, "ObjectName") ?? "Variable";
-            var fullName = $"{ns}::{name}";
-            var isSensitive = IsSensitiveElement(v);
-            var props = new Dictionary<string, NormalizedValue>(StringComparer.OrdinalIgnoreCase)
+            foreach (var v in varsEl.Elements())
             {
-                ["Namespace"] = PlainValue(ns, "Namespace"),
-                ["ObjectName"] = PlainValue(name, "ObjectName"),
-            };
+                if (!v.Name.LocalName.Equals("Variable", StringComparison.OrdinalIgnoreCase)) continue;
+                var ns = GetDtsAttr(v, "Namespace") ?? "User";
+                var name = GetDtsAttr(v, "ObjectName") ?? "Variable";
+                var fullName = string.IsNullOrEmpty(scopeLabel) ? $"{ns}::{name}" : $"{scopeLabel}::{ns}::{name}";
+                var isSensitive = IsSensitiveElement(v);
+                var props = new Dictionary<string, NormalizedValue>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["Namespace"] = PlainValue(ns, "Namespace"),
+                    ["ObjectName"] = PlainValue(name, "ObjectName"),
+                };
+                if (!string.IsNullOrEmpty(scopeLabel))
+                {
+                    props["Scope"] = PlainValue(scopeLabel, "Scope");
+                }
 
-            if (GetDtsAttr(v, "EvaluateAsExpression") is { } evalExpr) props["EvaluateAsExpression"] = PlainValue(evalExpr, "EvaluateAsExpression");
-            if (GetDtsAttr(v, "Expression") is { } expr) props["Expression"] = MaybeRedactConnectionStringValue("Expression", expr);
-            if (GetDtsAttr(v, "ReadOnly") is { } ro) props["ReadOnly"] = PlainValue(ro, "ReadOnly");
-            if (isSensitive) props["Sensitive"] = PlainValue("True", "Sensitive");
+                if (GetDtsAttr(v, "EvaluateAsExpression") is { } evalExpr) props["EvaluateAsExpression"] = PlainValue(evalExpr, "EvaluateAsExpression");
+                if (GetDtsAttr(v, "Expression") is { } expr) props["Expression"] = MaybeRedactConnectionStringValue("Expression", expr);
+                if (GetDtsAttr(v, "ReadOnly") is { } ro) props["ReadOnly"] = PlainValue(ro, "ReadOnly");
+                if (isSensitive) props["Sensitive"] = PlainValue("True", "Sensitive");
 
-            var valEl = v.Element(SsisNamespaces.Dts + "VariableValue") ?? v.Element("VariableValue");
-            if (valEl is not null)
-            {
-                if (GetDtsAttr(valEl, "DataType") is { } dt) props["DataType"] = PlainValue(dt, "DataType");
-                var valSensitive = isSensitive || IsSensitiveElement(valEl) || valEl.Descendants().Any(IsEncryptedDataElement);
-                props["Value"] = valSensitive
-                    ? SensitiveValue(valEl.ToString(SaveOptions.DisableFormatting), "Value")
-                    : MaybeRedactConnectionStringValue(name, valEl.Value);
+                var valEl = v.Element(SsisNamespaces.Dts + "VariableValue") ?? v.Element("VariableValue");
+                if (valEl is not null)
+                {
+                    if (GetDtsAttr(valEl, "DataType") is { } dt) props["DataType"] = PlainValue(dt, "DataType");
+                    var valSensitive = isSensitive || IsSensitiveElement(valEl) || valEl.Descendants().Any(IsEncryptedDataElement);
+                    props["Value"] = valSensitive
+                        ? SensitiveValue(valEl.ToString(SaveOptions.DisableFormatting), "Value")
+                        : MaybeRedactConnectionStringValue(name, valEl.Value);
+                }
+
+                map[fullName] = props;
             }
-
-            map[fullName] = props;
         }
 
-        return map;
+        // Recurse into child executables (Sequence, ForLoop, ForEachLoop, tasks)
+        var execsEl = owner.Element(SsisNamespaces.Dts + "Executables") ?? owner.Element("Executables");
+        if (execsEl is not null)
+        {
+            foreach (var child in execsEl.Elements())
+            {
+                if (!child.Name.LocalName.Equals("Executable", StringComparison.OrdinalIgnoreCase)) continue;
+                var childName = GetDtsAttr(child, "ObjectName") ?? GetDtsAttr(child, "refId") ?? "Executable";
+                var childScope = string.IsNullOrEmpty(scopeLabel) ? childName : $"{scopeLabel}\\{childName}";
+                CollectVariablesRecursive(child, childScope, map);
+            }
+        }
+
+        // Recurse into event handlers
+        var ehEl = owner.Element(SsisNamespaces.Dts + "EventHandlers") ?? owner.Element("EventHandlers");
+        if (ehEl is not null)
+        {
+            foreach (var eh in ehEl.Elements())
+            {
+                if (!eh.Name.LocalName.Equals("EventHandler", StringComparison.OrdinalIgnoreCase)) continue;
+                var eventName = GetDtsAttr(eh, "EventName") ?? GetDtsAttr(eh, "ObjectName") ?? "EventHandler";
+                var ehScope = string.IsNullOrEmpty(scopeLabel) ? $"EventHandler[{eventName}]" : $"{scopeLabel}\\EventHandler[{eventName}]";
+                CollectVariablesRecursive(eh, ehScope, map);
+            }
+        }
     }
 
     private static void DiffPackageParameters(XElement? beforeRoot, XElement? afterRoot, List<SemanticDiffItem> items)
@@ -1644,11 +1754,14 @@ public static class SsisSemanticDiffEngine
         string? beforeXml,
         string? afterXml,
         string fileStatus,
+        string? password,
         bool hintsLoaded,
+        ISsisPasswordCrypto crypto,
         SsisXmlLimits limits)
     {
-        var beforeDoc = string.IsNullOrWhiteSpace(beforeXml) ? null : SsisXml.Parse(beforeXml, limits).Root;
-        var afterDoc = string.IsNullOrWhiteSpace(afterXml) ? null : SsisXml.Parse(afterXml, limits).Root;
+        var wasEncrypted = false;
+        var beforeDoc = ParseDtprojRoot(beforeXml, password, crypto, limits, ref wasEncrypted);
+        var afterDoc = ParseDtprojRoot(afterXml, password, crypto, limits, ref wasEncrypted);
 
         var items = new List<SemanticDiffItem>();
 
@@ -1663,24 +1776,59 @@ public static class SsisSemanticDiffEngine
 
         DiffNamedSet(ExtractDtprojNamedItems(beforeDoc, "Package"), ExtractDtprojNamedItems(afterDoc, "Package"), "package", "Package", items);
         DiffNamedSet(ExtractDtprojNamedItems(beforeDoc, "ConnectionManager"), ExtractDtprojNamedItems(afterDoc, "ConnectionManager"), "connectionManager", "Project Connection", items);
-        DiffNamedSet(ExtractDtprojNamedItems(beforeDoc, "Configuration"), ExtractDtprojNamedItems(afterDoc, "Configuration"), "configuration", "Configuration", items);
+        DiffDtprojConfigurations(beforeDoc, afterDoc, items);
 
         var (added, modified, removed) = CountItemChanges(items);
         var effectiveStatus = fileStatus == SemanticDiffChangeKinds.Modified && added == 0 && modified == 0 && removed == 0
             ? SemanticDiffChangeKinds.Unchanged
             : fileStatus;
 
-        return new SemanticDiffResult(SemanticDiffFileKinds.Dtproj, effectiveStatus, hintsLoaded, false, added, modified, removed, items, null, [], null);
+        return new SemanticDiffResult(SemanticDiffFileKinds.Dtproj, effectiveStatus, hintsLoaded, wasEncrypted, added, modified, removed, items, null, [], null);
+    }
+
+    private static XElement? ParseDtprojRoot(
+        string? xml,
+        string? password,
+        ISsisPasswordCrypto crypto,
+        SsisXmlLimits limits,
+        ref bool wasEncrypted)
+    {
+        if (string.IsNullOrWhiteSpace(xml)) return null;
+        var root = SsisXml.Parse(xml, limits).Root;
+        if (root is null) return null;
+
+        var encryptedEl = root.DescendantsAndSelf().FirstOrDefault(e => IsEncryptedDataElement(e) || HasSsisEncryptionAttributes(e));
+        if (encryptedEl is not null)
+        {
+            wasEncrypted = true;
+            if (!string.IsNullOrEmpty(password) && crypto is SsisPasswordCryptoProvider provider)
+            {
+                try
+                {
+                    var decryptedXml = provider.DecryptDtprojXml(xml, password.AsSpan());
+                    return SsisXml.Parse(decryptedXml, limits).Root ?? root;
+                }
+                catch (SsisCoreException ex) when (ex.Code == SsisCryptoErrorCodes.InvalidPassword)
+                {
+                    throw new SsisCoreException(
+                        "ENCRYPTED_PACKAGE_LOCKED",
+                        "The supplied password could not unlock this encrypted .dtproj project. Unlock the project to view its semantic diff.",
+                        ex);
+                }
+            }
+        }
+
+        return root;
     }
 
     private static Dictionary<string, NormalizedValue> ExtractDtprojMetadata(XElement? root)
     {
         var map = new Dictionary<string, NormalizedValue>(StringComparer.OrdinalIgnoreCase);
         if (root is null) return map;
-        foreach (var el in root.Descendants())
+        foreach (var el in root.Elements())
         {
             var local = el.Name.LocalName;
-            if (local is "DeploymentModel" or "TargetServerVersion" or "ProtectionLevel" or "Run64BitRuntime" or "ProjectName" or "Name" or "DatabaseName" or "ServerName")
+            if (local is "DeploymentModel" or "TargetServerVersion" or "ProtectionLevel" or "ProductVersion" or "SchemaVersion" or "ProjectGuid" or "ProjectName" or "DatabaseName" or "ServerName")
             {
                 if (!el.HasElements && !string.IsNullOrWhiteSpace(el.Value))
                 {
@@ -1688,7 +1836,83 @@ public static class SsisSemanticDiffEngine
                 }
             }
         }
+
+        // Also capture top-level <SSIS:Project> properties (outside <Configurations>)
+        foreach (var prop in root.Descendants().Where(e => e.Name.LocalName.Equals("Property", StringComparison.OrdinalIgnoreCase)))
+        {
+            var propName = (string?)prop.Attribute(SsisNamespaces.Ssis + "Name") ?? (string?)prop.Attribute("Name");
+            if (propName is "Name" or "ProtectionLevel" or "TargetServerVersion" or "Description"
+                && !prop.HasElements
+                && !string.IsNullOrWhiteSpace(prop.Value))
+            {
+                map.TryAdd(propName, PlainValue(prop.Value.Trim(), propName));
+            }
+        }
+
         return map;
+    }
+
+    private static void DiffDtprojConfigurations(
+        XElement? beforeRoot,
+        XElement? afterRoot,
+        List<SemanticDiffItem> items)
+    {
+        var beforeConfigs = ExtractDtprojConfigurations(beforeRoot);
+        var afterConfigs = ExtractDtprojConfigurations(afterRoot);
+        var allNames = afterConfigs.Keys.Union(beforeConfigs.Keys, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(n => n, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var cfgName in allNames)
+        {
+            var hasB = beforeConfigs.TryGetValue(cfgName, out var bProps);
+            var hasA = afterConfigs.TryGetValue(cfgName, out var aProps);
+            if (hasA && !hasB)
+            {
+                var changes = DiffNormalizedPropertyMaps(new Dictionary<string, NormalizedValue>(StringComparer.OrdinalIgnoreCase), aProps!, "Configuration", ComponentHintsConfig.Empty);
+                items.Add(new SemanticDiffItem($"configuration:{cfgName}", "configuration", cfgName, SemanticDiffChangeKinds.Added, "Configuration", null, null, null, "Added Configuration", changes));
+            }
+            else if (hasB && !hasA)
+            {
+                var changes = DiffNormalizedPropertyMaps(bProps!, new Dictionary<string, NormalizedValue>(StringComparer.OrdinalIgnoreCase), "Configuration", ComponentHintsConfig.Empty);
+                items.Add(new SemanticDiffItem($"configuration:{cfgName}", "configuration", cfgName, SemanticDiffChangeKinds.Removed, "Configuration", null, null, null, "Removed Configuration", changes));
+            }
+            else if (hasB && hasA)
+            {
+                var changes = DiffNormalizedPropertyMaps(bProps!, aProps!, "Configuration", ComponentHintsConfig.Empty);
+                if (changes.Count > 0)
+                {
+                    items.Add(new SemanticDiffItem($"configuration:{cfgName}", "configuration", cfgName, SemanticDiffChangeKinds.Modified, "Configuration", null, null, null, $"{changes.Count} {(changes.Count == 1 ? "option" : "options")} changed", changes));
+                }
+            }
+        }
+    }
+
+    private static Dictionary<string, Dictionary<string, NormalizedValue>> ExtractDtprojConfigurations(XElement? root)
+    {
+        var configs = new Dictionary<string, Dictionary<string, NormalizedValue>>(StringComparer.OrdinalIgnoreCase);
+        if (root is null) return configs;
+
+        foreach (var cfgEl in root.Descendants().Where(e => e.Name.LocalName.Equals("Configuration", StringComparison.OrdinalIgnoreCase)))
+        {
+            var cfgName = cfgEl.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("Name", StringComparison.OrdinalIgnoreCase))?.Value?.Trim();
+            if (string.IsNullOrWhiteSpace(cfgName)) continue;
+
+            var props = new Dictionary<string, NormalizedValue>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Name"] = PlainValue(cfgName, "Name"),
+            };
+
+            var optionsEl = cfgEl.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("Options", StringComparison.OrdinalIgnoreCase));
+            if (optionsEl is not null)
+            {
+                var entryCount = 0;
+                WalkObjectDataElement(optionsEl, string.Empty, "Configuration", ComponentHintsConfig.Empty, props, depth: 0, ref entryCount);
+            }
+
+            configs[cfgName] = props;
+        }
+
+        return configs;
     }
 
     private static HashSet<string> ExtractDtprojNamedItems(XElement? root, string elementLocalName)
@@ -1737,12 +1961,14 @@ public static class SsisSemanticDiffEngine
         string? beforeXml,
         string? afterXml,
         string fileStatus,
+        string? password,
         bool hintsLoaded,
+        ISsisPasswordCrypto crypto,
         SsisXmlLimits limits)
     {
         var wasEncrypted = false;
-        var beforeMap = ExtractProjectParamsMap(beforeXml, limits, ref wasEncrypted);
-        var afterMap = ExtractProjectParamsMap(afterXml, limits, ref wasEncrypted);
+        var beforeMap = ExtractProjectParamsMap(beforeXml, password, crypto, limits, ref wasEncrypted);
+        var afterMap = ExtractProjectParamsMap(afterXml, password, crypto, limits, ref wasEncrypted);
 
         var items = new List<SemanticDiffItem>();
         foreach (var name in afterMap.Keys.Union(beforeMap.Keys, StringComparer.OrdinalIgnoreCase).OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
@@ -1779,6 +2005,8 @@ public static class SsisSemanticDiffEngine
 
     private static Dictionary<string, Dictionary<string, NormalizedValue>> ExtractProjectParamsMap(
         string? xml,
+        string? password,
+        ISsisPasswordCrypto crypto,
         SsisXmlLimits limits,
         ref bool wasEncrypted)
     {
@@ -1787,6 +2015,31 @@ public static class SsisSemanticDiffEngine
 
         var root = SsisXml.Parse(xml, limits).Root;
         if (root is null) return map;
+
+        if (IsEncryptedDataElement(root) || HasSsisEncryptionAttributes(root))
+        {
+            wasEncrypted = true;
+            if (string.IsNullOrEmpty(password))
+            {
+                throw new SsisCoreException(
+                    "ENCRYPTED_PACKAGE_LOCKED",
+                    "Project.params is encrypted with EncryptAllWithPassword. Unlock the project to view its semantic diff.");
+            }
+            try
+            {
+                var provider = crypto as SsisPasswordCryptoProvider ?? SsisPasswordCryptoProvider.Instance;
+                var decryptedXml = provider.DecryptProjectParamsXml(xml, password.AsSpan());
+                root = SsisXml.Parse(decryptedXml, limits).Root
+                    ?? throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Decrypted Project.params root element was empty.");
+            }
+            catch (SsisCoreException ex) when (ex.Code == SsisCryptoErrorCodes.InvalidPassword)
+            {
+                throw new SsisCoreException(
+                    "ENCRYPTED_PACKAGE_LOCKED",
+                    "The supplied password could not unlock this EncryptAllWithPassword Project.params file. Unlock the project to view its semantic diff.",
+                    ex);
+            }
+        }
 
         foreach (var paramEl in root.Descendants().Where(e => e.Name.LocalName.Equals("Parameter", StringComparison.OrdinalIgnoreCase)))
         {
@@ -1821,7 +2074,7 @@ public static class SsisSemanticDiffEngine
 
             if (valuePropEl is not null)
             {
-                var encryptedChild = valuePropEl.Descendants().Any(IsEncryptedDataElement);
+                var encryptedChild = valuePropEl.Descendants().Any(IsEncryptedDataElement) || HasSsisEncryptionAttributes(valuePropEl);
                 if (encryptedChild) wasEncrypted = true;
                 var sensitiveVal = isSensitive || encryptedChild || IsSensitiveElement(valuePropEl);
                 props["Value"] = sensitiveVal
@@ -1839,18 +2092,14 @@ public static class SsisSemanticDiffEngine
         string? beforeXml,
         string? afterXml,
         string fileStatus,
+        string? password,
         ComponentHintsConfig hints,
+        ISsisPasswordCrypto crypto,
         SsisXmlLimits limits)
     {
         var wasEncrypted = false;
-        var beforeRoot = string.IsNullOrWhiteSpace(beforeXml) ? null : SsisXml.Parse(beforeXml, limits).Root;
-        var afterRoot = string.IsNullOrWhiteSpace(afterXml) ? null : SsisXml.Parse(afterXml, limits).Root;
-
-        if ((beforeRoot?.DescendantsAndSelf().Any(IsEncryptedDataElement) ?? false)
-            || (afterRoot?.DescendantsAndSelf().Any(IsEncryptedDataElement) ?? false))
-        {
-            wasEncrypted = true;
-        }
+        var beforeRoot = ParseConmgrRoot(beforeXml, password, crypto, limits, ref wasEncrypted);
+        var afterRoot = ParseConmgrRoot(afterXml, password, crypto, limits, ref wasEncrypted);
 
         var beforeProps = beforeRoot is null ? new Dictionary<string, NormalizedValue>(StringComparer.OrdinalIgnoreCase) : ExtractConnectionManagerProps(beforeRoot, hints);
         var afterProps = afterRoot is null ? new Dictionary<string, NormalizedValue>(StringComparer.OrdinalIgnoreCase) : ExtractConnectionManagerProps(afterRoot, hints);
@@ -1871,6 +2120,50 @@ public static class SsisSemanticDiffEngine
             : fileStatus;
 
         return new SemanticDiffResult(SemanticDiffFileKinds.Conmgr, effectiveStatus, hints.ConfigLoaded, wasEncrypted, added, modified, removed, items, null, [], null);
+    }
+
+    private static XElement? ParseConmgrRoot(
+        string? xml,
+        string? password,
+        ISsisPasswordCrypto crypto,
+        SsisXmlLimits limits,
+        ref bool wasEncrypted)
+    {
+        if (string.IsNullOrWhiteSpace(xml)) return null;
+        var root = SsisXml.Parse(xml, limits).Root
+            ?? throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Empty .conmgr XML document.");
+
+        if (IsEncryptedDataElement(root) || HasSsisEncryptionAttributes(root))
+        {
+            wasEncrypted = true;
+            if (string.IsNullOrEmpty(password))
+            {
+                throw new SsisCoreException(
+                    "ENCRYPTED_PACKAGE_LOCKED",
+                    "This connection manager (.conmgr) is encrypted with EncryptAllWithPassword. Unlock the project to view its semantic diff.");
+            }
+            try
+            {
+                var provider = crypto as SsisPasswordCryptoProvider ?? SsisPasswordCryptoProvider.Instance;
+                var decryptedXml = provider.DecryptConnectionManagerXml(xml, password.AsSpan());
+                return SsisXml.Parse(decryptedXml, limits).Root
+                    ?? throw new SsisCoreException(SsisErrorCodes.InvalidFormat, "Decrypted .conmgr root element was empty.");
+            }
+            catch (SsisCoreException ex) when (ex.Code == SsisCryptoErrorCodes.InvalidPassword)
+            {
+                throw new SsisCoreException(
+                    "ENCRYPTED_PACKAGE_LOCKED",
+                    "The supplied password could not unlock this EncryptAllWithPassword .conmgr file. Unlock the project to view its semantic diff.",
+                    ex);
+            }
+        }
+
+        if (root.Descendants().Any(e => IsEncryptedDataElement(e) || HasSsisEncryptionAttributes(e)))
+        {
+            wasEncrypted = true;
+        }
+
+        return root;
     }
 
     // =========================================================================
@@ -1973,7 +2266,7 @@ public static class SsisSemanticDiffEngine
             var propName = GetDtsAttr(exprEl, "Name") ?? "Expression";
             var isSensitive = IsSensitiveElement(exprEl)
                 || exprEl.Descendants().Any(IsEncryptedDataElement)
-                || IsSensitiveConnectionStringKey(propName);
+                || ConnectionStringSanitizer.IsSensitivePropertyName(propName);
             map[$"{prefix}{propName}"] = isSensitive
                 ? SensitiveValue(exprEl.ToString(SaveOptions.DisableFormatting), propName)
                 : MaybeRedactConnectionStringValue(propName, exprEl.Value);
@@ -2334,11 +2627,11 @@ public static class SsisSemanticDiffEngine
     {
         if (string.IsNullOrWhiteSpace(name)) return false;
         var trimmed = name.Trim();
-        if (BuiltInSensitiveKeys.Contains(trimmed))
+        if (ConnectionStringSanitizer.IsSensitivePropertyName(trimmed))
         {
             return true;
         }
-        // Strictly additive Layer 4 extraSensitiveProperties (can NEVER un-redact BuiltInSensitiveKeys)
+        // Strictly additive Layer 4 extraSensitiveProperties (can NEVER un-redact built-in sensitive keys)
         return hints.IsExtraSensitive(componentType, trimmed);
     }
 
@@ -2356,9 +2649,19 @@ public static class SsisSemanticDiffEngine
             {
                 return true;
             }
+            if (attr.Name.LocalName.Equals("Salt", StringComparison.OrdinalIgnoreCase)
+                || attr.Name.LocalName.Equals("IV", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
         }
         return false;
     }
+
+    private static bool HasSsisEncryptionAttributes(XElement el) =>
+        el.Attributes().Any(a =>
+            a.Name.LocalName.Equals("Salt", StringComparison.OrdinalIgnoreCase)
+            || a.Name.LocalName.Equals("IV", StringComparison.OrdinalIgnoreCase));
 
     private static bool IsEncryptedDataElement(XElement el) =>
         el.Name.LocalName.Equals("EncryptedData", StringComparison.OrdinalIgnoreCase)
@@ -2373,159 +2676,18 @@ public static class SsisSemanticDiffEngine
     private static NormalizedValue MaybeRedactConnectionStringValue(string propertyName, string rawValue)
     {
         if (!propertyName.Contains("ConnectionString", StringComparison.OrdinalIgnoreCase)
-            && !LooksLikeConnectionString(rawValue))
+            && !ConnectionStringSanitizer.LooksLikeConnectionStringWithSecret(rawValue, requireMultipleOrSemicolon: true))
         {
             return PlainValue(rawValue, propertyName);
         }
 
-        var parts = SplitConnectionStringSegments(rawValue);
-        var redactedParts = new List<string>(parts.Count);
-        var hadSecret = false;
-        foreach (var part in parts)
-        {
-            var eq = FindUnquotedEquals(part);
-            if (eq <= 0)
-            {
-                redactedParts.Add(part);
-                continue;
-            }
-            var key = part[..eq].Trim();
-            if (IsSensitiveConnectionStringKey(key))
-            {
-                hadSecret = true;
-                redactedParts.Add($"{key}={RedactedValueMarker}");
-            }
-            else
-            {
-                redactedParts.Add(part);
-            }
-        }
-
+        var display = ConnectionStringSanitizer.RedactSensitiveKeys(rawValue, RedactedValueMarker, out var hadSecret);
         if (!hadSecret)
         {
             return PlainValue(rawValue, propertyName);
         }
 
-        var display = string.Join(";", redactedParts);
         return new NormalizedValue(display, IsSensitive: false, RawHash: Sha256Hex(rawValue), PropertyNameHint: propertyName);
-    }
-
-    private static bool LooksLikeConnectionString(string value)
-    {
-        if (string.IsNullOrWhiteSpace(value) || !value.Contains('=', StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        var parts = SplitConnectionStringSegments(value);
-        var keyValueCount = 0;
-        var hasSecretKey = false;
-        foreach (var part in parts)
-        {
-            var eq = FindUnquotedEquals(part);
-            if (eq <= 0) continue;
-            var key = part[..eq].Trim();
-            if (key.Length == 0) continue;
-            keyValueCount++;
-            if (IsSensitiveConnectionStringKey(key))
-            {
-                hasSecretKey = true;
-            }
-        }
-
-        return hasSecretKey && (keyValueCount >= 2 || value.Contains(';', StringComparison.Ordinal));
-    }
-
-    /// <summary>Splits a connection string on unquoted semicolons so quoted passwords containing ';' never leak, while still splitting outer-quoted SSIS expressions.</summary>
-    private static List<string> SplitConnectionStringSegments(string raw)
-    {
-        var segments = new List<string>();
-        var start = 0;
-        var seenEquals = false;
-        char quote = '\0';
-
-        for (var i = 0; i < raw.Length; i++)
-        {
-            var ch = raw[i];
-            if (quote != '\0')
-            {
-                if (ch == quote)
-                {
-                    // Doubled quote escape inside quoted value (e.g. "" or '')
-                    if (i + 1 < raw.Length && raw[i + 1] == quote)
-                    {
-                        i++;
-                        continue;
-                    }
-                    quote = '\0';
-                }
-                continue;
-            }
-
-            if (ch == '=' && !seenEquals)
-            {
-                seenEquals = true;
-            }
-            else if (seenEquals && (ch == '"' || ch == '\''))
-            {
-                quote = ch;
-            }
-            else if (ch == ';')
-            {
-                segments.Add(raw[start..i]);
-                start = i + 1;
-                seenEquals = false;
-            }
-        }
-
-        segments.Add(raw[start..]);
-        return segments;
-    }
-
-    private static int FindUnquotedEquals(string segment)
-    {
-        char quote = '\0';
-        for (var i = 0; i < segment.Length; i++)
-        {
-            var ch = segment[i];
-            if (quote != '\0')
-            {
-                if (ch == quote)
-                {
-                    if (i + 1 < segment.Length && segment[i + 1] == quote) { i++; continue; }
-                    quote = '\0';
-                }
-                continue;
-            }
-            if (ch == '"' || ch == '\'') quote = ch;
-            else if (ch == '=') return i;
-        }
-        return -1;
-    }
-
-    private static bool IsSensitiveConnectionStringKey(string key)
-    {
-        if (string.IsNullOrWhiteSpace(key)) return false;
-        var trimmed = key.Trim();
-        if (BuiltInSensitiveKeys.Contains(trimmed)) return true;
-
-        var sb = new StringBuilder(trimmed.Length);
-        foreach (var ch in trimmed)
-        {
-            if (char.IsLetterOrDigit(ch)) sb.Append(char.ToLowerInvariant(ch));
-        }
-        var norm = sb.ToString();
-        if (norm.Length == 0) return false;
-        if (BuiltInSensitiveKeys.Contains(norm)) return true;
-
-        foreach (var suffix in BuiltInSensitiveKeySuffixes)
-        {
-            if (norm.Equals(suffix, StringComparison.Ordinal) || norm.EndsWith(suffix, StringComparison.Ordinal))
-            {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static string ExtractLeafPropertyName(string path)

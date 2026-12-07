@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using System.Xml.Linq;
 
 namespace Varia.Ssis.Core.DataFlow;
@@ -11,6 +13,222 @@ public enum DataFlowComponentRole
 
 public static class DataFlowComponentCatalog
 {
+    /// <summary>
+    /// Canonical set of SSIS Data Flow property names that carry direct column lineage/column ID references
+    /// across Data Conversion, Aggregate, Merge Join, Sort, Copy Column, Unpivot, and Lookup transforms.
+    /// </summary>
+    public static readonly IReadOnlySet<string> LineageBearingPropertyNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "SourceInputColumnLineageID",
+        "InputColumnLineageID",
+        "OutputColumnLineageID",
+        "AggregationColumnId",
+        "SortColumnId",
+        "CopyColumnId",
+        "DestinationColumn",
+        "InputColumnID",
+        "SourceColumn",
+        "CopyFromReferenceColumn",
+        "JoinToReferenceColumn",
+    };
+
+    /// <summary>
+    /// Priority-ordered output-column property names that link a derived/transformed output column
+    /// back to its upstream input column lineage ID.
+    /// </summary>
+    public static readonly string[] SourceLineagePropertyPriority =
+    [
+        "SourceInputColumnLineageID",
+        "InputColumnLineageID",
+        "AggregationColumnId",
+        "SortColumnId",
+        "CopyColumnId",
+        "InputColumnID",
+        "SourceColumn",
+    ];
+
+    public static string? GetFirstSourceLineagePropertyValue(IReadOnlyList<XElement> unknownElements)
+    {
+        foreach (var propName in SourceLineagePropertyPriority)
+        {
+            var value = GetElementPropertyValue(unknownElements, propName);
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                return value;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Extracts <c>#{...}</c> and <c>#123</c> lineage references from an SSIS expression while skipping
+    /// double-quoted SSIS string literals (<c>"..."</c> with <c>\"</c> / <c>\\</c> escapes).
+    /// </summary>
+    public static List<string> ExtractExpressionLineageIds(string? expression)
+    {
+        var results = new List<string>();
+        if (string.IsNullOrEmpty(expression) || !expression.Contains('#', StringComparison.Ordinal))
+        {
+            return results;
+        }
+
+        var i = 0;
+        while (i < expression.Length)
+        {
+            var ch = expression[i];
+            if (ch == '"')
+            {
+                i = SkipSsisStringLiteral(expression, i);
+                continue;
+            }
+
+            if (ch == '#')
+            {
+                if (i + 1 < expression.Length && expression[i + 1] == '{')
+                {
+                    var close = expression.IndexOf('}', i + 2);
+                    if (close > i + 2)
+                    {
+                        var token = expression[(i + 2)..close].Trim();
+                        if (!string.IsNullOrEmpty(token))
+                        {
+                            results.Add(token);
+                        }
+                        i = close + 1;
+                        continue;
+                    }
+                }
+                else if (i + 1 < expression.Length && char.IsAsciiDigit(expression[i + 1]))
+                {
+                    var digitStart = i + 1;
+                    var j = digitStart;
+                    while (j < expression.Length && char.IsAsciiDigit(expression[j]))
+                    {
+                        j++;
+                    }
+                    if (j == expression.Length || !IsWordChar(expression[j]))
+                    {
+                        results.Add(expression[digitStart..j]);
+                        i = j;
+                        continue;
+                    }
+                }
+            }
+
+            i++;
+        }
+
+        return results;
+    }
+
+    /// <summary>
+    /// Remaps <c>#{...}</c> and <c>#123</c> lineage references in an SSIS expression in a single pass
+    /// while skipping double-quoted SSIS string literals (<c>"..."</c> with <c>\"</c> / <c>\\</c> escapes).
+    /// </summary>
+    public static string RemapExpressionLineageIds(string expression, IReadOnlyDictionary<string, string> lineageIdMap)
+    {
+        if (string.IsNullOrEmpty(expression) || lineageIdMap.Count == 0 || !expression.Contains('#', StringComparison.Ordinal))
+        {
+            return expression;
+        }
+
+        StringBuilder? sb = null;
+        var lastCopied = 0;
+        var i = 0;
+
+        while (i < expression.Length)
+        {
+            var ch = expression[i];
+            if (ch == '"')
+            {
+                i = SkipSsisStringLiteral(expression, i);
+                continue;
+            }
+
+            if (ch == '#')
+            {
+                if (i + 1 < expression.Length && expression[i + 1] == '{')
+                {
+                    var close = expression.IndexOf('}', i + 2);
+                    if (close > i + 2)
+                    {
+                        var token = expression[(i + 2)..close];
+                        if (lineageIdMap.TryGetValue(token, out var replacement))
+                        {
+                            sb ??= new StringBuilder(expression.Length + 32);
+                            sb.Append(expression, lastCopied, i - lastCopied);
+                            sb.Append("#{").Append(replacement).Append('}');
+                            lastCopied = close + 1;
+                        }
+                        i = close + 1;
+                        continue;
+                    }
+                }
+                else if (i + 1 < expression.Length && char.IsAsciiDigit(expression[i + 1]))
+                {
+                    var digitStart = i + 1;
+                    var j = digitStart;
+                    while (j < expression.Length && char.IsAsciiDigit(expression[j]))
+                    {
+                        j++;
+                    }
+                    if (j == expression.Length || !IsWordChar(expression[j]))
+                    {
+                        var numeric = expression[digitStart..j];
+                        if (lineageIdMap.TryGetValue(numeric, out var replacement))
+                        {
+                            sb ??= new StringBuilder(expression.Length + 32);
+                            sb.Append(expression, lastCopied, i - lastCopied);
+                            if (int.TryParse(replacement, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+                            {
+                                sb.Append('#').Append(replacement);
+                            }
+                            else
+                            {
+                                sb.Append("#{").Append(replacement).Append('}');
+                            }
+                            lastCopied = j;
+                        }
+                        i = j;
+                        continue;
+                    }
+                }
+            }
+
+            i++;
+        }
+
+        if (sb is null)
+        {
+            return expression;
+        }
+
+        sb.Append(expression, lastCopied, expression.Length - lastCopied);
+        return sb.ToString();
+    }
+
+    private static int SkipSsisStringLiteral(string text, int openQuoteIndex)
+    {
+        var i = openQuoteIndex + 1;
+        while (i < text.Length)
+        {
+            var ch = text[i];
+            if (ch == '\\' && i + 1 < text.Length)
+            {
+                i += 2;
+                continue;
+            }
+            if (ch == '"')
+            {
+                return i + 1;
+            }
+            i++;
+        }
+        return text.Length;
+    }
+
+    private static bool IsWordChar(char ch) => char.IsLetterOrDigit(ch) || ch == '_';
+
     private static readonly Dictionary<string, (string Kind, DataFlowComponentRole Role, string DisplayLabel)> KnownClassIds =
         new(StringComparer.OrdinalIgnoreCase)
         {

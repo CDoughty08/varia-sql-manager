@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
+using Varia.Ssis.Core.DataFlow;
 using Varia.Ssis.Core.Scripts;
 
 namespace Varia.Ssis.Core.Blueprints;
@@ -26,20 +27,8 @@ public static partial class BlueprintInstantiator
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
-    [GeneratedRegex(@"#\{([^}]+)\}|#(\d+)\b")]
-    private static partial Regex LineageExpressionRefRegex();
-
     [GeneratedRegex(@"@\[(\$Project|\$Package|User)::([A-Za-z_][A-Za-z0-9_]*)\]|(\$Project|\$Package|User)::([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_])", RegexOptions.IgnoreCase)]
     private static partial Regex ParamOrVarRefRegex();
-
-    private static readonly HashSet<string> LineageBearingPropertyNames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "SourceInputColumnLineageID",
-        "OutputColumnLineageID",
-        "SourceColumn",
-        "CopyFromReferenceColumn",
-        "JoinToReferenceColumn",
-    };
 
     private static readonly HashSet<string> ExpressionPropertyNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -578,11 +567,22 @@ public static partial class BlueprintInstantiator
                         {
                             inCol.LineageId = boundUpstream.LineageId.Trim();
                             inCol.CachedName = boundUpstream.ColumnName;
-                            if (!string.IsNullOrWhiteSpace(boundUpstream.DataType)) inCol.DataType = boundUpstream.DataType;
-                            if (boundUpstream.Length is not null) inCol.Length = boundUpstream.Length;
-                            if (boundUpstream.Precision is not null) inCol.Precision = boundUpstream.Precision;
-                            if (boundUpstream.Scale is not null) inCol.Scale = boundUpstream.Scale;
-                            if (boundUpstream.CodePage is not null) inCol.CodePage = boundUpstream.CodePage;
+                            if (!string.IsNullOrWhiteSpace(boundUpstream.DataType))
+                            {
+                                inCol.DataType = boundUpstream.DataType;
+                                inCol.Length = boundUpstream.Length;
+                                inCol.Precision = boundUpstream.Precision;
+                                inCol.Scale = boundUpstream.Scale;
+                                inCol.CodePage = boundUpstream.CodePage;
+                            }
+                            else
+                            {
+                                if (boundUpstream.Length is not null) inCol.Length = boundUpstream.Length;
+                                if (boundUpstream.Precision is not null) inCol.Precision = boundUpstream.Precision;
+                                if (boundUpstream.Scale is not null) inCol.Scale = boundUpstream.Scale;
+                                if (boundUpstream.CodePage is not null) inCol.CodePage = boundUpstream.CodePage;
+                            }
+                            SyncInputColumnCachedTypeAttrs(inCol);
                         }
                         else if (lineageIdMap.TryGetValue(oldLid, out var mappedLid))
                         {
@@ -1211,14 +1211,14 @@ public static partial class BlueprintInstantiator
         WriteUtf8Atomic(targetDir, manifestPath, SsisScriptManifestSerializer.Write(manifest));
     }
 
-    private static void RemapComponentProperty(
+    internal static void RemapComponentProperty(
         DtsxComponentProperty prop,
         Dictionary<string, string> lineageIdMap,
         Dictionary<string, string> refTextRebindMap)
     {
         if (prop.Value is not null)
         {
-            if (LineageBearingPropertyNames.Contains(prop.Name))
+            if (DataFlowComponentCatalog.LineageBearingPropertyNames.Contains(prop.Name))
             {
                 prop.Value = RemapDirectLineageOrExpression(prop.Value, lineageIdMap);
             }
@@ -1245,7 +1245,7 @@ public static partial class BlueprintInstantiator
         }
     }
 
-    private static void RemapColumnUnknownElements(
+    internal static void RemapColumnUnknownElements(
         List<XElement> elements,
         Dictionary<string, string> lineageIdMap,
         Dictionary<string, string> refTextRebindMap)
@@ -1267,7 +1267,7 @@ public static partial class BlueprintInstantiator
             {
                 var propName = node.Attribute("name")?.Value ?? node.Name.LocalName;
                 var val = node.Value;
-                if (LineageBearingPropertyNames.Contains(propName))
+                if (DataFlowComponentCatalog.LineageBearingPropertyNames.Contains(propName))
                 {
                     val = RemapDirectLineageOrExpression(val, lineageIdMap);
                 }
@@ -1286,7 +1286,8 @@ public static partial class BlueprintInstantiator
             {
                 if (string.IsNullOrEmpty(attr.Value)) continue;
                 var val = attr.Value;
-                if (attr.Name.LocalName.Contains("LineageID", StringComparison.OrdinalIgnoreCase))
+                if (attr.Name.LocalName.Contains("LineageID", StringComparison.OrdinalIgnoreCase)
+                    || DataFlowComponentCatalog.LineageBearingPropertyNames.Contains(attr.Name.LocalName))
                 {
                     val = RemapDirectLineageOrExpression(val, lineageIdMap);
                 }
@@ -1322,37 +1323,8 @@ public static partial class BlueprintInstantiator
         return RemapExpressionLineageIds(value, lineageIdMap);
     }
 
-    internal static string RemapExpressionLineageIds(string expression, Dictionary<string, string> lineageIdMap)
-    {
-        if (string.IsNullOrEmpty(expression) || lineageIdMap.Count == 0 || !expression.Contains('#'))
-        {
-            return expression;
-        }
-
-        // Single-pass Regex.Replace ensures a remapped numeric ID (e.g. #10 -> #11) is NEVER double-remapped if #11 -> #12!
-        return LineageExpressionRefRegex().Replace(expression, match =>
-        {
-            if (match.Groups[1].Success)
-            {
-                var token = match.Groups[1].Value;
-                if (lineageIdMap.TryGetValue(token, out var replacement))
-                {
-                    return $"#{{{replacement}}}";
-                }
-                return match.Value;
-            }
-            if (match.Groups[2].Success)
-            {
-                var numeric = match.Groups[2].Value;
-                if (lineageIdMap.TryGetValue(numeric, out var replacement))
-                {
-                    return IsNumericId(replacement) ? $"#{replacement}" : $"#{{{replacement}}}";
-                }
-                return match.Value;
-            }
-            return match.Value;
-        });
-    }
+    internal static string RemapExpressionLineageIds(string expression, Dictionary<string, string> lineageIdMap) =>
+        DataFlowComponentCatalog.RemapExpressionLineageIds(expression, lineageIdMap);
 
     private static void ValidateRequiredSlots(
         BlueprintManifest manifest,
@@ -1659,6 +1631,33 @@ public static partial class BlueprintInstantiator
         var i = 2;
         while (!existing.Add($"{clean} {i}")) i++;
         return $"{clean} {i}";
+    }
+
+    private static void SyncInputColumnCachedTypeAttrs(DtsxPipelineColumn col)
+    {
+        SetOrRemoveUnknownAttr(col.UnknownAttributes, "cachedDataType", col.DataType);
+        SetOrRemoveUnknownAttr(col.UnknownAttributes, "cachedLength", col.Length?.ToString(CultureInfo.InvariantCulture));
+        SetOrRemoveUnknownAttr(col.UnknownAttributes, "cachedPrecision", col.Precision?.ToString(CultureInfo.InvariantCulture));
+        SetOrRemoveUnknownAttr(col.UnknownAttributes, "cachedScale", col.Scale?.ToString(CultureInfo.InvariantCulture));
+        SetOrRemoveUnknownAttr(col.UnknownAttributes, "cachedCodePage", col.CodePage?.ToString(CultureInfo.InvariantCulture));
+        SetOrRemoveUnknownAttr(col.UnknownAttributes, "dataType", null);
+        SetOrRemoveUnknownAttr(col.UnknownAttributes, "length", null);
+        SetOrRemoveUnknownAttr(col.UnknownAttributes, "precision", null);
+        SetOrRemoveUnknownAttr(col.UnknownAttributes, "scale", null);
+        SetOrRemoveUnknownAttr(col.UnknownAttributes, "codePage", null);
+    }
+
+    private static void SetOrRemoveUnknownAttr(Dictionary<XName, string> attrs, string localName, string? value)
+    {
+        var existingKey = attrs.Keys.FirstOrDefault(k => k.LocalName.Equals(localName, StringComparison.OrdinalIgnoreCase));
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            if (existingKey is not null) attrs.Remove(existingKey);
+        }
+        else
+        {
+            attrs[existingKey ?? XName.Get(localName)] = value;
+        }
     }
 
     private static string FormatDtsGuid(Guid guid) =>

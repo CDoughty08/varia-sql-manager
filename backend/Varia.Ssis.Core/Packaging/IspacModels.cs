@@ -64,6 +64,36 @@ public static class IspacLimits
         return normalizedEntryName.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase)
             || normalizedEntryName.EndsWith(".conmgr", StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>
+    /// Returns <see langword="true"/> for standard OPC package metadata parts (<c>_rels/.rels</c>,
+    /// <c>_rels/*.rels</c>, <c>docProps/*.xml</c>) emitted by SSDT / <c>System.IO.Packaging</c>.
+    /// </summary>
+    public static bool IsOpcMetadataEntry(string normalizedEntryName)
+    {
+        if (string.IsNullOrWhiteSpace(normalizedEntryName))
+        {
+            return false;
+        }
+
+        var parts = normalizedEntryName.Split('/');
+        if (parts.Length != 2 || string.IsNullOrWhiteSpace(parts[1]))
+        {
+            return false;
+        }
+
+        if (parts[0].Equals("_rels", StringComparison.OrdinalIgnoreCase))
+        {
+            return parts[1].EndsWith(".rels", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (parts[0].Equals("docProps", StringComparison.OrdinalIgnoreCase))
+        {
+            return parts[1].EndsWith(".xml", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return false;
+    }
 }
 
 /// <summary>
