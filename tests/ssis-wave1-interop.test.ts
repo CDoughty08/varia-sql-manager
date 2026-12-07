@@ -471,6 +471,19 @@ describe('M-27: Menubar Query hiding, SSIS File > Save/Save All/Close, and BigQu
     expect(service.canSaveActive()).toBe(false)
     expect(service.canCloseActive()).toBe(false)
     expect(await service.closeActiveTab()).toBe(false)
+
+    // openSearchDock / closeSearchDock sync activePanelId so canCloseActive/canSaveActive stay accurate.
+    service.openPackage({ id: 'pkg-1', name: 'Load.dtsx', projectId: 'proj-1' })
+    const dirtyAgain = service.registerDirtyDocument({ id: 'pkg:pkg-1', name: 'Load.dtsx', projectId: 'proj-1', revision: 2 }, async () => true)
+    cleanups.push(() => dirtyAgain.dispose())
+    service.openSearchDock({ mode: 'search' })
+    expect(service.getSnapshot().activePanelId).toBe('ssis-search-dock')
+    expect(service.canSaveActive()).toBe(false)
+    expect(service.canCloseActive()).toBe(true)
+    expect(await service.closeActiveTab()).toBe(true)
+    expect(service.getSnapshot().searchDockOpen).toBe(false)
+    expect(service.getSnapshot().activePanelId).toBe('ssis-pkg-pkg-1')
+    expect(service.canSaveActive()).toBe(true)
   })
 })
 
@@ -640,23 +653,78 @@ describe('H-01 & H-04 & H-08: SsisStudioService teardown, Roslyn reset, modal wo
     execListener?.({ type: 'started', runId: 'run-1', packageId: 'pkg-1', packageName: 'Load.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1234, skippedExecutableIds: [] })
 
     // User cancels active-run confirmation on closeSolution -> run stays alive, closeSolution not called.
+    const dirtyReg = service.registerDirtyDocument({ id: 'pkg:pkg-1', name: 'Load.dtsx', projectId: 'proj-1', revision: 1 }, async () => true)
+    cleanups.push(() => dirtyReg.dispose())
     await service.closeSolution()
     expect(confirmAction).toHaveBeenCalledWith({ prompt: 'ssisStopRuns', facts: { count: 1, names: ['Load.dtsx'] } })
     expect(stopExecution).not.toHaveBeenCalled()
     expect(closeSolution).not.toHaveBeenCalled()
     expect(service.getSnapshot().executionsByPackage['pkg-1']?.status).toBe('running')
+    expect(service.getSnapshot().dirtyDocuments.map(d => d.id)).toEqual(['pkg:pkg-1'])
 
-    // User accepts stop on launch, but openLaunchFile fails -> existing running package must NOT have been killed prematurely.
+    // User accepts stop on launch + discards dirty doc, but openLaunchFile fails -> existing run AND dirtyDocuments stay intact.
     confirmAction.mockResolvedValueOnce({ ok: true as const, value: 'stop' as never })
     await service.openLaunchFiles([{ token: 'bad-tok', kind: 'solution', name: 'Bad.sln' }])
     expect(openLaunchFile).toHaveBeenCalledWith('bad-tok')
     expect(stopExecution).not.toHaveBeenCalled()
     expect(service.getSnapshot().executionsByPackage['pkg-1']?.status).toBe('running')
+    expect(service.getSnapshot().dirtyDocuments.map(d => d.id)).toEqual(['pkg:pkg-1'])
 
     // Verify ssisStopRuns prompt defaults safely to Cancel.
     const box = actionPromptBox({ prompt: 'ssisStopRuns', facts: { count: 2, names: ['Load.dtsx', 'Dim.dtsx'] } })
     expect(box.defaultId).toBe(box.cancelId)
     expect(box.detail).toContain('Load.dtsx, Dim.dtsx')
+  })
+
+  it('keeps dirtyDocuments intact when openSolution dialog is cancelled and avoids double-prompting on .ispac drop', async () => {
+    let execListener: ((event: SsisExecutionEvent) => void) | undefined
+    const confirmClose = vi.fn(async () => ({ ok: true as const, value: 'discard' as const }))
+    const confirmAction = vi.fn(async () => ({ ok: true as const, value: 'stop' as const }))
+    const openSolutionDialog = vi.fn(async () => ({ ok: true as const, value: null }))
+    const importProject = vi.fn(async () => ({ ok: true as const, value: { workspace: makeWorkspace({ name: 'Imported.sln' }) } }))
+    const service = new SsisStudioService({
+      platform: 'win32',
+      confirmClose,
+      confirmAction,
+      ssisStudio: {
+        getWorkspace: async () => ({ ok: true, value: makeWorkspace() }),
+        listRecent: async () => ({ ok: true, value: [] }),
+        listVault: async () => ({ ok: true, value: { entries: [] } }),
+        onWorkspaceChanged: () => () => {},
+        onRecentChanged: () => () => {},
+        openSolutionDialog,
+        importProject,
+        onExecutionEvent: (cb: (event: SsisExecutionEvent) => void) => { execListener = cb; return () => { execListener = undefined } }
+      } as never
+    })
+    cleanups.push(() => service.dispose())
+
+    await vi.waitFor(() => expect(service.getSnapshot().workspace.kind).toBe('solution'))
+    const dirtyReg = service.registerDirtyDocument({ id: 'pkg:pkg-1', name: 'Load.dtsx', projectId: 'proj-1', revision: 1 }, async () => true)
+    cleanups.push(() => dirtyReg.dispose())
+    execListener?.({ type: 'started', runId: 'run-2', packageId: 'pkg-1', packageName: 'Load.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1234, skippedExecutableIds: [] })
+
+    // User clicks Discard + Stop, then cancels OS file picker -> dirtyDocuments MUST remain intact.
+    await service.openSolution()
+    expect(openSolutionDialog).toHaveBeenCalledTimes(1)
+    expect(service.getSnapshot().dirtyDocuments.map(d => d.id)).toEqual(['pkg:pkg-1'])
+
+    // Dropping .ispac opens Import modal WITHOUT pre-prompting; cancelling modal preserves dirty state and avoids double prompt.
+    confirmClose.mockClear()
+    confirmAction.mockClear()
+    await service.openLaunchFiles([{ token: 'ispac-tok-2', kind: 'ispac', name: 'Drop.ispac', byteLength: 2048 }])
+    expect(service.getSnapshot().importModalOpen).toBe(true)
+    expect(confirmAction).not.toHaveBeenCalled()
+    expect(confirmClose).not.toHaveBeenCalled()
+    expect(service.getSnapshot().dirtyDocuments.map(d => d.id)).toEqual(['pkg:pkg-1'])
+    service.closeImportModal()
+    expect(service.getSnapshot().dirtyDocuments.map(d => d.id)).toEqual(['pkg:pkg-1'])
+
+    // Committing importProject prompts active-runs + dirty docs exactly once.
+    await service.importProject({ sourceKind: 'ispac', ispacFileId: 'ispac-tok-2', targetFolderId: 'f1', openAfterImport: true } as never)
+    expect(confirmAction).toHaveBeenCalledTimes(1)
+    expect(confirmClose).toHaveBeenCalledTimes(1)
+    expect(service.getSnapshot().dirtyDocuments).toEqual([])
   })
 
   it('routes OS-launched SSIS files through dirtyCloseGuard before switching workspace, discards cancelled tokens, and stages .ispac files', async () => {

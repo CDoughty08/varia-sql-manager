@@ -1138,7 +1138,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     }
   }
 
-  private async confirmDirtyDocs(docs: readonly SsisDirtyDocument[]): Promise<boolean> {
+  private async confirmDirtyDocs(docs: readonly SsisDirtyDocument[], options?: { readonly commitDiscard?: boolean }): Promise<boolean> {
+    const commitDiscard = options?.commitDiscard ?? true
     const discardedIds: string[] = []
     for (const doc of docs) {
       const decision = unwrap(await this.api.confirmClose(doc.name))
@@ -1157,18 +1158,20 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
         discardedIds.push(doc.id)
       }
     }
-    // Only strip discarded docs from dirtyMap once every prompt succeeded (cancelling a later doc keeps earlier docs dirty).
-    for (const id of discardedIds) {
-      this.markDocumentClean(id)
+    if (commitDiscard) {
+      // Only strip discarded docs from dirtyMap once every prompt succeeded (cancelling a later doc keeps earlier docs dirty).
+      for (const id of discardedIds) {
+        this.markDocumentClean(id)
+      }
     }
     return true
   }
 
-  /** Confirms all dirty SSIS documents and active package runs (used before disabling SSIS Studio or replacing workspace). */
+  /** Confirms active package runs and all dirty SSIS documents (used before disabling SSIS Studio; deactivate() clears dirtyMap once disabling commits). */
   async confirmAllDirty(): Promise<boolean> {
     try {
-      if (!await this.confirmDirty()) return false
-      return await this.confirmActiveExecutions()
+      if (!await this.confirmActiveExecutions()) return false
+      return await this.confirmDirty(undefined, { commitDiscard: false })
     } catch (error) {
       this.patch({ error: error instanceof Error ? error.message : 'Could not confirm unsaved SSIS Studio changes.' })
       return false
@@ -1222,9 +1225,9 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     }
   }
 
-  private async confirmDirty(projectId?: string): Promise<boolean> {
+  private async confirmDirty(projectId?: string, options?: { readonly commitDiscard?: boolean }): Promise<boolean> {
     const docs = this.getSnapshot().dirtyDocuments.filter(doc => !projectId || doc.projectId === projectId)
-    return this.confirmDirtyDocs(docs)
+    return this.confirmDirtyDocs(docs, options)
   }
 
   private async confirmDirtyScript(sessionId: string): Promise<boolean> {
@@ -1895,8 +1898,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     this.workspace?.switchTo('ssis')
     return this.runBusy(async () => {
       if (this.getSnapshot().workspace.kind !== 'none') {
-        if (!await this.confirmDirty()) return undefined
         if (!await this.confirmActiveExecutions()) return undefined
+        if (!await this.confirmDirty(undefined, { commitDiscard: false })) return undefined
       }
       const opened = unwrap(await ssis.openSolutionDialog())
       if (opened) {
@@ -1915,8 +1918,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     this.workspace?.switchTo('ssis')
     return this.runBusy(async () => {
       if (this.getSnapshot().workspace.kind !== 'none') {
-        if (!await this.confirmDirty()) return undefined
         if (!await this.confirmActiveExecutions()) return undefined
+        if (!await this.confirmDirty(undefined, { commitDiscard: false })) return undefined
       }
       const opened = unwrap(await ssis.openStandaloneDialog())
       if (opened) {
@@ -1935,8 +1938,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     this.workspace?.switchTo('ssis')
     return this.runBusy(async () => {
       if (this.getSnapshot().workspace.kind !== 'none') {
-        if (!await this.confirmDirty()) return undefined
         if (!await this.confirmActiveExecutions()) return undefined
+        if (!await this.confirmDirty(undefined, { commitDiscard: false })) return undefined
       }
       const opened = unwrap(await ssis.openRecent(id))
       if (opened) {
@@ -1951,7 +1954,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
 
   /**
    * Opens SSIS files received from OS drag-and-drop, CLI arguments, second-instance launch, or macOS open-file.
-   * Always routes through dirty + active-run guards BEFORE switching workspaces (Option A), and discards unused main tokens.
+   * Always routes through active-run + dirty guards BEFORE switching workspaces (Option A), and discards unused main tokens.
    */
   async openLaunchFiles(files: readonly OpenSsisLaunchFile[]): Promise<void> {
     if (this.disposed || files.length === 0) return
@@ -1969,12 +1972,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const primary = [...files].sort((a, b) => priority[a.kind] - priority[b.kind])[0]
     if (!primary) return
     if (primary.kind === 'ispac') {
-      if (this.getSnapshot().workspace.kind !== 'none') {
-        if (!await this.confirmDirty() || !await this.confirmActiveExecutions()) {
-          discardUnused()
-          return
-        }
-      }
+      // Opening ImportSsisdbModal is non-destructive; importProject() guards dirty docs and active runs on commit.
       if (this.workspace && !this.workspace.switchTo('ssis')) {
         discardUnused()
         throw new Error('Enable SSIS Studio in Tools › Options to open SSIS files.')
@@ -1991,7 +1989,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     }
     await this.runBusy(async () => {
       if (this.getSnapshot().workspace.kind !== 'none') {
-        if (!await this.confirmDirty() || !await this.confirmActiveExecutions()) {
+        if (!await this.confirmActiveExecutions() || !await this.confirmDirty(undefined, { commitDiscard: false })) {
           discardUnused()
           return
         }
@@ -2033,8 +2031,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const ssis = this.api.ssisStudio
     if (!ssis || this.getSnapshot().workspace.kind === 'none') return
     await this.runBusy(async () => {
-      if (!await this.confirmDirty()) return
       if (!await this.confirmActiveExecutions()) return
+      if (!await this.confirmDirty(undefined, { commitDiscard: false })) return
       await this.stopActiveExecutions()
       const next = unwrap(await ssis.closeSolution())
       this.dirtyMap.clear()
@@ -2067,8 +2065,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const ssis = this.api.ssisStudio
     if (!ssis) return
     await this.runBusy(async () => {
-      if (!await this.confirmDirty(projectId)) return
       if (!await this.confirmActiveExecutions(projectId)) return
+      if (!await this.confirmDirty(projectId, { commitDiscard: false })) return
       await this.stopActiveExecutions(projectId)
       const next = unwrap(await ssis.unloadProject(projectId))
       for (const [id, entry] of [...this.dirtyMap.entries()]) {
@@ -2128,11 +2126,11 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const ssis = this.api.ssisStudio
     if (!ssis) throw new Error('SSIS Studio IPC is unavailable.')
     const replacesWorkspace = input.mode === 'newSolution' && this.getSnapshot().workspace.kind !== 'none'
-    if (replacesWorkspace && !await this.confirmDirty()) {
-      throw new Error('Cancelled: save or discard unsaved SSIS Studio changes first.')
-    }
     if (replacesWorkspace && !await this.confirmActiveExecutions()) {
       throw new Error('Cancelled: stop running SSIS packages first.')
+    }
+    if (replacesWorkspace && !await this.confirmDirty(undefined, { commitDiscard: false })) {
+      throw new Error('Cancelled: save or discard unsaved SSIS Studio changes first.')
     }
     const next = unwrap(await ssis.createProject(input))
     if (!this.disposed) {
@@ -2163,9 +2161,9 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       const matchingProject = vaultEntry
         ? snap.workspace.projects.find(p => p.projectKey === vaultEntry.projectKey || p.name === vaultEntry.projectName)
         : undefined
-      // Only confirm dirty docs for the affected open project (do not prompt for unrelated open workspaces when forgetting a closed solution's vault entry).
-      if (matchingProject && !await this.confirmDirty(matchingProject.id)) return
+      // Only confirm active runs & dirty docs for the affected open project (do not prompt for unrelated open workspaces when forgetting a closed solution's vault entry).
       if (matchingProject && !await this.confirmActiveExecutions(matchingProject.id)) return
+      if (matchingProject && !await this.confirmDirty(matchingProject.id, { commitDiscard: false })) return
       if (matchingProject) await this.stopActiveExecutions(matchingProject.id)
       const next = unwrap(await ssis.forgetProjectPassword(entryId))
       if (matchingProject) {
@@ -2183,8 +2181,8 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const ssis = this.api.ssisStudio
     if (!ssis) return
     await this.runBusy(async () => {
-      if (!await this.confirmDirty()) return
       if (!await this.confirmActiveExecutions()) return
+      if (!await this.confirmDirty(undefined, { commitDiscard: false })) return
       await this.stopActiveExecutions()
       const next = unwrap(await ssis.clearVault())
       this.dirtyMap.clear()
@@ -3253,11 +3251,11 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const ssis = this.api.ssisStudio
     if (!ssis?.importProject) throw new Error('SSIS project importer is unavailable in this session.')
     const replacesWorkspace = input.openAfterImport !== false && this.getSnapshot().workspace.kind !== 'none'
-    if (replacesWorkspace && !await this.confirmDirty()) {
-      throw new Error('Import cancelled: save or discard unsaved SSIS Studio changes first.')
-    }
     if (replacesWorkspace && !await this.confirmActiveExecutions()) {
       throw new Error('Import cancelled: stop running SSIS packages first.')
+    }
+    if (replacesWorkspace && !await this.confirmDirty(undefined, { commitDiscard: false })) {
+      throw new Error('Import cancelled: save or discard unsaved SSIS Studio changes first.')
     }
     const res = unwrap(await ssis.importProject(input))
     if (res.workspace) {
@@ -3332,6 +3330,7 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
     const nextQuery = initial?.query !== undefined ? initial.query : cur.searchQuery
     this.patch({
       searchDockOpen: true,
+      activePanelId: 'ssis-search-dock',
       searchMode: nextMode,
       searchQuery: nextQuery,
       ...(initial?.symbolKind !== undefined ? { searchSymbolKind: initial.symbolKind } : {}),
@@ -3350,7 +3349,11 @@ export class SsisStudioService extends SnapshotStore<SsisStudioSnapshot> impleme
       void this.cancelRequest(this.activeSearchRequestId)
       this.activeSearchRequestId = null
     }
-    this.patch({ searchDockOpen: false, searchLoading: false })
+    const cur = this.getSnapshot()
+    const activePanelId = cur.activePanelId === 'ssis-search-dock'
+      ? (cur.activePackageId ? `ssis-pkg-${cur.activePackageId}` : null)
+      : cur.activePanelId
+    this.patch({ searchDockOpen: false, searchLoading: false, activePanelId })
   }
 
   setSearchOptions(patch: {
