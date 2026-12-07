@@ -389,33 +389,34 @@ public sealed class TierBScriptTaskRunner : ISsisTaskRunner
             if (dllBinary is not null && dllSafeFileName is not null)
             {
                 var tempDir = Path.Combine(Path.GetTempPath(), "varia-ssis-script-" + Guid.NewGuid().ToString("N"));
-                if (!OperatingSystem.IsWindows())
+                try
                 {
-                    Directory.CreateDirectory(tempDir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-                }
-                else
-                {
-                    Directory.CreateDirectory(tempDir);
-                }
+                    DataFlow.EncryptedSpillStore.CreateOwnerOnlyDirectory(tempDir);
 
-                foreach (var item in scriptProject.BinaryItems)
-                {
-                    var safeName = SanitizeBinaryItemFileName(item.Name);
-                    // Never stage a duplicate copy of Varia.Ssis.ScriptSdk.dll or Microsoft DtsFacade shims next to the worker DLL.
-                    if (safeName.Equals("Varia.Ssis.ScriptSdk.dll", StringComparison.OrdinalIgnoreCase)
-                        || ManagedDtsFacadeHost.RequiredShimFileNames.Contains(safeName, StringComparer.OrdinalIgnoreCase))
+                    foreach (var item in scriptProject.BinaryItems)
                     {
-                        continue;
+                        var safeName = SanitizeBinaryItemFileName(item.Name);
+                        // Never stage a duplicate copy of Varia.Ssis.ScriptSdk.dll or Microsoft DtsFacade shims next to the worker DLL.
+                        if (safeName.Equals("Varia.Ssis.ScriptSdk.dll", StringComparison.OrdinalIgnoreCase)
+                            || ManagedDtsFacadeHost.RequiredShimFileNames.Contains(safeName, StringComparer.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                        var stagedPath = ResolveContainedStageFile(tempDir, safeName);
+                        File.WriteAllBytes(stagedPath, item.Bytes);
                     }
-                    var stagedPath = ResolveContainedStageFile(tempDir, safeName);
-                    File.WriteAllBytes(stagedPath, item.Bytes);
+
+                    var scan = IlPortabilityScanner.ScanBytes(dllBinary.Bytes, dllSafeFileName);
+                    var isTierA = scan.ReferencedDtsTypes.Any(t =>
+                        t.StartsWith("Microsoft.SqlServer.Dts.Tasks.ScriptTask.", StringComparison.Ordinal));
+
+                    return (ResolveContainedStageFile(tempDir, dllSafeFileName), tempDir, readOnlyVars, readWriteVars, isTierA);
                 }
-
-                var scan = IlPortabilityScanner.ScanBytes(dllBinary.Bytes, dllSafeFileName);
-                var isTierA = scan.ReferencedDtsTypes.Any(t =>
-                    t.StartsWith("Microsoft.SqlServer.Dts.Tasks.ScriptTask.", StringComparison.Ordinal));
-
-                return (ResolveContainedStageFile(tempDir, dllSafeFileName), tempDir, readOnlyVars, readWriteVars, isTierA);
+                catch
+                {
+                    TryDeleteTempDirectory(tempDir);
+                    throw;
+                }
             }
         }
 

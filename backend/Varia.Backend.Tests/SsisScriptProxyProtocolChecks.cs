@@ -24,6 +24,7 @@ static class SsisScriptProxyProtocolChecks
         CheckTierBProjectStagerAndSharedLibHardening(check);
         CheckOfflineTierBWorkerRestoreAndBuild(check);
         await CheckRoslynSdkRefsProviderFromDllAndNupkgAsync(check);
+        await CheckWave6ScriptSdkAndProxyStreamingFixesAsync(check);
     }
 
     private static void CheckAll32SsisDataTypesRoundTrip(Action<bool, string> check)
@@ -1283,6 +1284,91 @@ static class SsisScriptProxyProtocolChecks
             RowCount++;
             TotalAmount += row.GetDecimal("Amount");
         }
+    }
+
+    private enum SampleStatusEnum
+    {
+        Pending = 1,
+        Complete = 2,
+    }
+
+    private sealed class ExpandingAsyncTransform(int factor) : VariaTransformComponent<SsisRow>
+    {
+        public override void ProcessInputRow(SsisRow row, VariaOutputBuffer<SsisRow>? outputBuffer)
+        {
+            for (var i = 0; i < factor; i++)
+            {
+                var outRow = outputBuffer!.AddRow();
+                outRow[0] = (int)row[0]! * 100 + i;
+            }
+        }
+    }
+
+    private static async Task CheckWave6ScriptSdkAndProxyStreamingFixesAsync(Action<bool, string> check)
+    {
+        // M-41: SsisVariableBag.Get<T> supports Nullable<T>, Guid, Enum, TimeSpan, DateTimeOffset.
+        var g = Guid.Parse("12345678-1234-5678-9abc-1234567890ab");
+        var bag = new SsisVariableBag(new Dictionary<string, object?>
+        {
+            ["User::OptInt"] = 42,
+            ["User::NullInt"] = null,
+            ["User::IdGuid"] = g.ToString(),
+            ["User::StatusStr"] = "Complete",
+            ["User::StatusNum"] = 1,
+            ["User::Dur"] = "01:02:03",
+        });
+        check(bag.Get<int?>("User::OptInt") == 42
+            && bag.Get<int?>("User::NullInt") is null
+            && bag.Get<Guid>("User::IdGuid") == g
+            && bag.Get<Guid?>("User::IdGuid") == g
+            && bag.Get<SampleStatusEnum>("User::StatusStr") == SampleStatusEnum.Complete
+            && bag.Get<SampleStatusEnum>("User::StatusNum") == SampleStatusEnum.Pending
+            && bag.Get<TimeSpan>("User::Dur") == new TimeSpan(1, 2, 3),
+            "M-41: SsisVariableBag.Get<T> converts Nullable<T>, Guid, Enum, and TimeSpan without crashing");
+
+        // M-41: ProxyWorkerHost async transform streams intermediate BatchOutput frames when output exceeds BatchSize.
+        var schema = new List<SsisColumnSchema> { new(0, "Id", 10, SsisDataType.DT_I4) };
+        using var duplex = new DuplexMemoryStream();
+        var comp = new ExpandingAsyncTransform(factor: 5); // 2 input rows -> 10 output rows with batchSize=4 -> 3 frames (4+4+2)
+        var workerTask = ProxyWorkerHost.RunTransformOverStreamAsync(comp, duplex.ServerEnd, []);
+
+        var preReq = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            componentName = "ExpandingAsync",
+            inputColumns = schema,
+            outputColumns = schema,
+            variables = new Dictionary<string, object?>(),
+            readOnlyVariables = Array.Empty<string>(),
+            connections = Array.Empty<object>(),
+            isAsynchronousOutput = true,
+            batchSize = 4,
+        });
+        SsisBatchCodec.WriteFrame(duplex.ClientEnd, ProxyMessageKind.ComponentPreExecute, preReq);
+        check(SsisBatchCodec.ReadFrame(duplex.ClientEnd) is { Kind: ProxyMessageKind.Ack }, "M-41: Async streaming PreExecute Ack");
+
+        var r0 = new SsisRow(schema) { [0] = 1 };
+        var r1 = new SsisRow(schema) { [0] = 2 };
+        SsisBatchCodec.WriteFrame(duplex.ClientEnd, ProxyMessageKind.BatchInput, SsisBatchCodec.EncodeBatch(schema, [r0, r1], endOfRowset: true));
+
+        var frameCount = 0;
+        var totalRows = 0;
+        var sawEnd = false;
+        while (!sawEnd)
+        {
+            var f = SsisBatchCodec.ReadFrame(duplex.ClientEnd);
+            if (f is null || f.Value.Kind != ProxyMessageKind.BatchOutput) break;
+            frameCount++;
+            var decoded = SsisBatchCodec.DecodeBatch(f.Value.Payload);
+            totalRows += decoded.Rows.Count;
+            sawEnd = decoded.EndOfRowset;
+        }
+        check(frameCount == 3 && totalRows == 10 && sawEnd,
+            $"M-41: ProxyWorkerHost async transform streams multiple BatchOutput frames when exceeding BatchSize (frames={frameCount}, rows={totalRows})");
+
+        SsisBatchCodec.WriteFrame(duplex.ClientEnd, ProxyMessageKind.ComponentPostExecute, []);
+        check(SsisBatchCodec.ReadFrame(duplex.ClientEnd) is { Kind: ProxyMessageKind.Ack }, "M-41: Async streaming PostExecute Ack");
+        SsisBatchCodec.WriteFrame(duplex.ClientEnd, ProxyMessageKind.Shutdown, []);
+        check(await workerTask == 0, "M-41: Async streaming worker shut down cleanly");
     }
 
     private sealed class DuplexMemoryStream : IDisposable

@@ -37,7 +37,7 @@ public sealed class OdbcSourceOperator : IPipelineOperator
         try
         {
             await using var cmd = conn.CreateCommand();
-            if (commandTimeout > 0) cmd.CommandTimeout = commandTimeout;
+            if (commandTimeout >= 0) cmd.CommandTimeout = commandTimeout;
             cmd.CommandText = sql;
 
             await using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.Default, cancellationToken).ConfigureAwait(false);

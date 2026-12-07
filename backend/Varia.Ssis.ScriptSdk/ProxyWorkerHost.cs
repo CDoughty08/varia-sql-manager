@@ -298,16 +298,28 @@ public static class ProxyWorkerHost
                     try
                     {
                         var (schema, rows, endOfRowset) = SsisBatchCodec.DecodeBatchTyped<TRow>(payload);
+                        var flushedAsyncBatches = 0;
                         VariaOutputBuffer<TRow>? asyncBuffer = isAsyncOutput
-                            ? new VariaOutputBuffer<TRow>(context.OutputColumns, maxRowsPerBatch: context.BatchSize)
+                            ? new VariaOutputBuffer<TRow>(
+                                context.OutputColumns,
+                                maxRowsPerBatch: context.BatchSize,
+                                flushBatch: batch =>
+                                {
+                                    var encoded = SsisBatchCodec.EncodeBatch(context.OutputColumns, batch.Cast<SsisRow>().ToArray(), endOfRowset: false);
+                                    SsisBatchCodec.WriteFrame(stream, ProxyMessageKind.BatchOutput, encoded);
+                                    flushedAsyncBatches++;
+                                })
                             : null;
 
                         component.ProcessBatch(rows, asyncBuffer, context);
 
                         if (asyncBuffer is not null)
                         {
-                            var outBytes = SsisBatchCodec.EncodeBatch(context.OutputColumns, asyncBuffer.Rows.Cast<SsisRow>().ToArray(), endOfRowset);
-                            await SsisBatchCodec.WriteFrameAsync(stream, ProxyMessageKind.BatchOutput, outBytes, cancellationToken: cancellationToken).ConfigureAwait(false);
+                            if (asyncBuffer.Count > 0 || flushedAsyncBatches == 0 || endOfRowset)
+                            {
+                                var outBytes = SsisBatchCodec.EncodeBatch(context.OutputColumns, asyncBuffer.Rows.Cast<SsisRow>().ToArray(), endOfRowset);
+                                await SsisBatchCodec.WriteFrameAsync(stream, ProxyMessageKind.BatchOutput, outBytes, cancellationToken: cancellationToken).ConfigureAwait(false);
+                            }
                         }
                         else
                         {

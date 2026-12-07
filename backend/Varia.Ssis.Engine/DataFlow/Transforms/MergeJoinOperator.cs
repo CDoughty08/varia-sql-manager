@@ -134,53 +134,115 @@ public sealed class MergeJoinOperator : IPipelineOperator
             }
             else
             {
-                // Equal key group: collect all consecutive matching rows from left and right to emit full M x N matches.
-                var leftGroup = new PipelineBatch(leftIn.Channel.Schema, 16);
+                // H-43: Equal key group — never buffer the left group in RAM! Stream left rows against the right group,
+                // and spill the right group to AES-256-GCM encrypted temp disk if it exceeds SpillMemoryBudgetBytes.
+                var memBudget = Math.Max(4096L, context.SpillMemoryBudgetBytes);
                 var anchorLeft = new PipelineBatch(leftIn.Channel.Schema, 1);
                 anchorLeft.AppendRowCopy(leftCursor.Batch!, leftCursor.Row);
 
-                var leftRows = new List<PipelineBatch>();
-                while (hasLeft && PipelineValueComparer.CompareRowsByKeys(anchorLeft, 0, leftCursor.Batch!, leftCursor.Row, leftKeySlice) == 0)
-                {
-                    if (leftGroup.IsFull)
-                    {
-                        leftRows.Add(leftGroup);
-                        leftGroup = new PipelineBatch(leftIn.Channel.Schema, 64);
-                    }
-                    leftGroup.AppendRowCopy(leftCursor.Batch!, leftCursor.Row);
-                    hasLeft = await leftCursor.MoveNextAsync(cancellationToken).ConfigureAwait(false);
-                }
-                if (leftGroup.RowCount > 0) leftRows.Add(leftGroup);
-
-                var rightGroup = new PipelineBatch(rightIn.Channel.Schema, 16);
                 var anchorRight = new PipelineBatch(rightIn.Channel.Schema, 1);
                 anchorRight.AppendRowCopy(rightCursor.Batch!, rightCursor.Row);
 
                 var rightRows = new List<PipelineBatch>();
-                while (hasRight && PipelineValueComparer.CompareRowsByKeys(anchorRight, 0, rightCursor.Batch!, rightCursor.Row, rightKeySlice) == 0)
-                {
-                    if (rightGroup.IsFull)
-                    {
-                        rightRows.Add(rightGroup);
-                        rightGroup = new PipelineBatch(rightIn.Channel.Schema, 64);
-                    }
-                    rightGroup.AppendRowCopy(rightCursor.Batch!, rightCursor.Row);
-                    hasRight = await rightCursor.MoveNextAsync(cancellationToken).ConfigureAwait(false);
-                }
-                if (rightGroup.RowCount > 0) rightRows.Add(rightGroup);
+                var rightGroup = new PipelineBatch(rightIn.Channel.Schema, 16);
+                long rightBufferedBytes = 0;
+                EncryptedSpillPartition? rightSpill = null;
 
-                foreach (var lb in leftRows)
+                try
                 {
-                    for (var lr = 0; lr < lb.RowCount; lr++)
+                    while (hasRight && PipelineValueComparer.CompareRowsByKeys(anchorRight, 0, rightCursor.Batch!, rightCursor.Row, rightKeySlice) == 0)
                     {
-                        foreach (var rb in rightRows)
+                        if (rightGroup.IsFull)
                         {
-                            for (var rr = 0; rr < rb.RowCount; rr++)
+                            rightBufferedBytes += Math.Max(1, rightGroup.EstimatedBytes);
+                            if (rightSpill is not null)
                             {
-                                await EmitCombinedAsync(lb, lr, rb, rr).ConfigureAwait(false);
+                                rightSpill.WriteBatch(rightGroup);
+                            }
+                            else
+                            {
+                                rightRows.Add(rightGroup);
+                                if (rightBufferedBytes >= memBudget)
+                                {
+                                    rightSpill = context.SpillStore.CreatePartition(rightIn.Channel.Schema);
+                                    foreach (var rb in rightRows)
+                                    {
+                                        rightSpill.WriteBatch(rb);
+                                    }
+                                    rightRows.Clear();
+                                    rightBufferedBytes = 0;
+                                }
+                            }
+                            rightGroup = new PipelineBatch(rightIn.Channel.Schema, 256);
+                        }
+                        rightGroup.AppendRowCopy(rightCursor.Batch!, rightCursor.Row);
+                        hasRight = await rightCursor.MoveNextAsync(cancellationToken).ConfigureAwait(false);
+                    }
+
+                    if (rightGroup.RowCount > 0)
+                    {
+                        if (rightSpill is not null)
+                        {
+                            rightSpill.WriteBatch(rightGroup);
+                        }
+                        else
+                        {
+                            rightRows.Add(rightGroup);
+                        }
+                    }
+
+                    if (rightSpill is null)
+                    {
+                        // Fast path: right group fits in RAM; stream each matching left row directly with zero left buffering!
+                        while (hasLeft && PipelineValueComparer.CompareRowsByKeys(anchorLeft, 0, leftCursor.Batch!, leftCursor.Row, leftKeySlice) == 0)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            var lb = leftCursor.Batch!;
+                            var lr = leftCursor.Row;
+                            foreach (var rb in rightRows)
+                            {
+                                for (var rr = 0; rr < rb.RowCount; rr++)
+                                {
+                                    await EmitCombinedAsync(lb, lr, rb, rr).ConfigureAwait(false);
+                                }
+                            }
+                            hasLeft = await leftCursor.MoveNextAsync(cancellationToken).ConfigureAwait(false);
+                        }
+                    }
+                    else
+                    {
+                        // Spilled right group: stream left rows in bounded chunks so RAM stays strictly bounded
+                        // while minimizing encrypted spill decryption passes over the right group.
+                        var leftChunkCap = Math.Min(batchCap, 512);
+                        while (hasLeft && PipelineValueComparer.CompareRowsByKeys(anchorLeft, 0, leftCursor.Batch!, leftCursor.Row, leftKeySlice) == 0)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            var leftChunk = new PipelineBatch(leftIn.Channel.Schema, leftChunkCap);
+                            while (hasLeft
+                                && !leftChunk.IsFull
+                                && PipelineValueComparer.CompareRowsByKeys(anchorLeft, 0, leftCursor.Batch!, leftCursor.Row, leftKeySlice) == 0)
+                            {
+                                leftChunk.AppendRowCopy(leftCursor.Batch!, leftCursor.Row);
+                                hasLeft = await leftCursor.MoveNextAsync(cancellationToken).ConfigureAwait(false);
+                            }
+
+                            foreach (var rb in rightSpill.ReadAllBatches())
+                            {
+                                cancellationToken.ThrowIfCancellationRequested();
+                                for (var lr = 0; lr < leftChunk.RowCount; lr++)
+                                {
+                                    for (var rr = 0; rr < rb.RowCount; rr++)
+                                    {
+                                        await EmitCombinedAsync(leftChunk, lr, rb, rr).ConfigureAwait(false);
+                                    }
+                                }
                             }
                         }
                     }
+                }
+                finally
+                {
+                    rightSpill?.Dispose();
                 }
             }
         }

@@ -29,7 +29,9 @@ public sealed record FlatFileFormatSpec(
     string ColumnDelimiter,
     int HeaderRowsToSkip,
     bool ColumnNamesInFirstDataRow,
-    IReadOnlyList<FlatFileColumnSpec> Columns);
+    IReadOnlyList<FlatFileColumnSpec> Columns,
+    bool Unicode = false,
+    string HeaderRowDelimiter = "\r\n");
 
 /// <summary>
 /// Parses SSIS <c>FLATFILE</c> connection manager XML metadata (format, code page, text qualifier,
@@ -124,11 +126,13 @@ public static partial class FlatFileFormatParser
             Encoding: encoding,
             CodePage: codePage,
             TextQualifier: textQualifier,
-            RowDelimiter: string.IsNullOrEmpty(rowDelim) ? "\r\n" : rowDelim,
+            RowDelimiter: format == FlatFileFormatKind.FixedWidth ? string.Empty : (string.IsNullOrEmpty(rowDelim) ? "\r\n" : rowDelim),
             ColumnDelimiter: string.IsNullOrEmpty(defaultColDelim) ? "," : defaultColDelim,
             HeaderRowsToSkip: headerRowsToSkip,
             ColumnNamesInFirstDataRow: colNamesInFirstRow,
-            Columns: columns);
+            Columns: columns,
+            Unicode: unicode,
+            HeaderRowDelimiter: string.IsNullOrEmpty(headerRowDelimiter) ? "\r\n" : headerRowDelimiter);
     }
 
     public static string DecodeDelimiter(string raw)

@@ -340,6 +340,11 @@ public sealed class SsisEngineExecutor
         };
 
         var nodeOutcomes = new ConcurrentDictionary<int, ExecutableOutcome>();
+        var edgeEvalCache = new bool?[executables.Count][];
+        for (var i = 0; i < executables.Count; i++)
+        {
+            edgeEvalCache[i] = new bool?[incoming[i].Count];
+        }
         var started = new bool[executables.Count];
         var containerErrors = 0;
         var failParentTriggered = false;
@@ -357,13 +362,16 @@ public sealed class SsisEngineExecutor
                     return new ContainerOutcome(SsisExecutionStatus.Cancelled, containerErrors, "Execution cancelled.");
                 }
 
-                // Launch any executable whose incoming constraints are resolved and satisfied.
+                // Evaluate readiness (and cache any newly completed incoming edges) across ALL unstarted nodes
+                // before launching any newly ready tasks so downstream siblings cannot race to mutate variables
+                // before outgoing edges from just-completed executables are evaluated.
                 var launchedAny = false;
+                List<int>? readyToLaunch = null;
                 for (var i = 0; i < executables.Count; i++)
                 {
                     if (started[i]) continue;
 
-                    var readiness = EvaluateIncomingReadiness(i, incoming[i], incomingSourceIdx[i], nodeOutcomes, scope, state);
+                    var readiness = EvaluateIncomingReadiness(i, incoming[i], incomingSourceIdx[i], edgeEvalCache[i], nodeOutcomes, scope, state);
                     if (readiness == NodeReadiness.Waiting)
                     {
                         continue;
@@ -379,14 +387,21 @@ public sealed class SsisEngineExecutor
                         continue;
                     }
 
-                    // Readiness == Ready
-                    var execIndex = i;
-                    var exec = executables[i];
-                    launchedAny = true;
-                    runningTasks[execIndex] = RunWithSemaphoreAsync(
-                        concurrencyGate,
-                        () => ExecuteNodeAsync(exec, containerNodeId, scope, ancestors, state, runners, cancellationToken),
-                        cancellationToken);
+                    readyToLaunch ??= [];
+                    readyToLaunch.Add(i);
+                }
+
+                if (readyToLaunch is not null)
+                {
+                    foreach (var execIndex in readyToLaunch)
+                    {
+                        var exec = executables[execIndex];
+                        launchedAny = true;
+                        runningTasks[execIndex] = RunWithSemaphoreAsync(
+                            concurrencyGate,
+                            () => ExecuteNodeAsync(exec, containerNodeId, scope, ancestors, state, runners, cancellationToken),
+                            cancellationToken);
+                    }
                 }
 
                 if (runningTasks.Count == 0)
@@ -490,8 +505,26 @@ public sealed class SsisEngineExecutor
             return new ExecutableOutcome(SsisExecutionStatus.Succeeded, Skipped: false, Disabled: true, FailParentOnFailure: false, FailPackageOnFailure: false, ErrorMessage: null);
         }
 
-        // Evaluate property expressions dynamically before executing this node.
+        // Define System::TaskName / System::TaskID on nodeScope BEFORE evaluating property expressions
+        // so PropertyExpressions referencing @[System::TaskName] or @[System::TaskID] see this executable's values.
         var nodeScope = state.CreateChildScope(exec.ObjectName, parentScope, exec.Variables);
+        nodeScope.Define(new SsisRuntimeVariable
+        {
+            Namespace = "System",
+            Name = "TaskName",
+            DataType = SsisDataType.Wstr(260),
+            Value = exec.ObjectName,
+            ReadOnly = true,
+        });
+        nodeScope.Define(new SsisRuntimeVariable
+        {
+            Namespace = "System",
+            Name = "TaskID",
+            DataType = SsisDataType.Wstr(64),
+            Value = exec.DtsId,
+            ReadOnly = true,
+        });
+
         Dictionary<string, SsisValue> propOverrides;
         try
         {
@@ -532,24 +565,6 @@ public sealed class SsisEngineExecutor
         var childAncestors = new List<AncestorFrame>(parentAncestors.Count + 1);
         childAncestors.AddRange(parentAncestors);
         childAncestors.Add(new AncestorFrame(nodeId, exec.DtsId, exec.ObjectName, exec.EventHandlers, nodeScope));
-
-        // Update System::TaskName / System::TaskID in this node's scope.
-        nodeScope.Define(new SsisRuntimeVariable
-        {
-            Namespace = "System",
-            Name = "TaskName",
-            DataType = SsisDataType.Wstr(260),
-            Value = exec.ObjectName,
-            ReadOnly = true,
-        });
-        nodeScope.Define(new SsisRuntimeVariable
-        {
-            Namespace = "System",
-            Name = "TaskID",
-            DataType = SsisDataType.Wstr(64),
-            Value = exec.DtsId,
-            ReadOnly = true,
-        });
 
         SsisExecutionStatus status;
         string? errorMessage = null;
@@ -828,6 +843,7 @@ public sealed class SsisEngineExecutor
                     $"For Loop '{exec.ObjectName}' exceeded maximum safety iteration limit ({maxSafetyIterations}).");
             }
 
+            var remainingMaxErrors = maxErrors > 0 ? Math.Max(1, maxErrors - totalErrors) : 0;
             var iterOutcome = await ExecuteDagAsync(
                 exec.ObjectName,
                 nodeId,
@@ -836,7 +852,7 @@ public sealed class SsisEngineExecutor
                 scope,
                 ancestors,
                 maxConcurrent,
-                maxErrors,
+                remainingMaxErrors,
                 state,
                 runners,
                 cancellationToken).ConfigureAwait(false);
@@ -845,9 +861,12 @@ public sealed class SsisEngineExecutor
             {
                 return new ContainerOutcome(SsisExecutionStatus.Cancelled, totalErrors, iterOutcome.ErrorMessage);
             }
-            if (iterOutcome.Status == SsisExecutionStatus.Failed)
+            var iterErrors = iterOutcome.ErrorCount > 0
+                ? iterOutcome.ErrorCount
+                : (iterOutcome.Status == SsisExecutionStatus.Failed ? 1 : 0);
+            if (iterErrors > 0 || iterOutcome.FailParentTriggered)
             {
-                totalErrors += Math.Max(1, iterOutcome.ErrorCount);
+                totalErrors += iterErrors;
                 firstError ??= iterOutcome.ErrorMessage;
                 if (iterOutcome.FailParentTriggered || (maxErrors > 0 && totalErrors >= maxErrors))
                 {
@@ -907,6 +926,7 @@ public sealed class SsisEngineExecutor
                 }
             }
 
+            var remainingMaxErrors = maxErrors > 0 ? Math.Max(1, maxErrors - totalErrors) : 0;
             var iterOutcome = await ExecuteDagAsync(
                 exec.ObjectName,
                 nodeId,
@@ -915,7 +935,7 @@ public sealed class SsisEngineExecutor
                 scope,
                 ancestors,
                 maxConcurrent,
-                maxErrors,
+                remainingMaxErrors,
                 state,
                 runners,
                 cancellationToken).ConfigureAwait(false);
@@ -924,9 +944,12 @@ public sealed class SsisEngineExecutor
             {
                 return new ContainerOutcome(SsisExecutionStatus.Cancelled, totalErrors, iterOutcome.ErrorMessage);
             }
-            if (iterOutcome.Status == SsisExecutionStatus.Failed)
+            var iterErrors = iterOutcome.ErrorCount > 0
+                ? iterOutcome.ErrorCount
+                : (iterOutcome.Status == SsisExecutionStatus.Failed ? 1 : 0);
+            if (iterErrors > 0 || iterOutcome.FailParentTriggered)
             {
-                totalErrors += Math.Max(1, iterOutcome.ErrorCount);
+                totalErrors += iterErrors;
                 firstError ??= iterOutcome.ErrorMessage;
                 if (iterOutcome.FailParentTriggered || (maxErrors > 0 && totalErrors >= maxErrors))
                 {
@@ -1027,7 +1050,8 @@ public sealed class SsisEngineExecutor
 
         var rawDirectory = props.TryGetValue("Folder", out var folderVal) ? folderVal
             : props.TryGetValue("Directory", out var dirVal) ? dirVal : string.Empty;
-        var fileSpec = props.TryGetValue("FileSpec", out var specVal) && !string.IsNullOrWhiteSpace(specVal) ? specVal : "*.*";
+        var fileSpec = props.TryGetValue("FileSpec", out var specVal) && !string.IsNullOrWhiteSpace(specVal) ? specVal.Trim() : "*.*";
+        ValidateForEachFileSpec(fileSpec, exec.ObjectName);
         var format = props.TryGetValue("FileNameRetrievalFormat", out var fmtVal) && int.TryParse(fmtVal, out var f) ? f : 0;
         var recurse = props.TryGetValue("Recurse", out var recVal) && (recVal == "1" || recVal == "-1" || recVal.Equals("true", StringComparison.OrdinalIgnoreCase));
 
@@ -1057,7 +1081,19 @@ public sealed class SsisEngineExecutor
         var rows = new List<object?[]>(files.Length);
         foreach (var file in files)
         {
+            // Enforce both configured engine root containment AND strict containment within the enumerated directory.
             var safeFile = state.ResolveSafeEnginePath(file, $"ForEach File Enumerator '{exec.ObjectName}' file");
+            try
+            {
+                safeFile = SsisPathGuard.ResolveContainedPath(directory, safeFile, allowRoot: false);
+            }
+            catch (SsisCoreException ex)
+            {
+                throw new SsisEngineException(
+                    SsisEngineErrorCodes.PathSecurityError,
+                    $"ForEach File Enumerator '{exec.ObjectName}' file escapes configured directory: {ex.Message}",
+                    ex);
+            }
             var projected = format switch
             {
                 1 => Path.GetFileName(safeFile),
@@ -1067,6 +1103,26 @@ public sealed class SsisEngineExecutor
             rows.Add([projected]);
         }
         return rows;
+    }
+
+    private static void ValidateForEachFileSpec(string fileSpec, string execName)
+    {
+        for (var i = 0; i < fileSpec.Length; i++)
+        {
+            var ch = fileSpec[i];
+            if (char.IsControl(ch) || ch is '/' or '\\' or ':')
+            {
+                throw new SsisEngineException(
+                    SsisEngineErrorCodes.PathSecurityError,
+                    $"ForEach File Enumerator '{execName}': FileSpec '{fileSpec}' contains illegal path separator or drive/control character.");
+            }
+        }
+        if (fileSpec.Contains("..", StringComparison.Ordinal))
+        {
+            throw new SsisEngineException(
+                SsisEngineErrorCodes.PathSecurityError,
+                $"ForEach File Enumerator '{execName}': FileSpec '{fileSpec}' cannot contain parent directory traversal ('..').");
+        }
     }
 
     private static List<object?[]> EnumerateStaticItems(XElement? objectData)
@@ -1339,9 +1395,11 @@ public sealed class SsisEngineExecutor
                     cancellationToken: cancellationToken).ConfigureAwait(false);
             }
 
-            // Check System::Propagate after handler execution: false stops bubbling to parent containers!
-            if (handlerScope.TryGetLocal("System::Propagate", out var propVar)
-                && propVar?.Value is bool shouldPropagate
+            // Check System::Propagate after handler execution (evaluating EvaluateAsExpression if configured):
+            // false stops bubbling to parent containers!
+            if (handlerScope.TryGetLocal("System::Propagate", out _)
+                && state.TryGetVariableValue(handlerScope, "System::Propagate", out var propVal)
+                && propVal is bool shouldPropagate
                 && !shouldPropagate)
             {
                 break;
@@ -1372,6 +1430,7 @@ public sealed class SsisEngineExecutor
         int nodeIndex,
         List<DtsxPrecedenceConstraint> incomingConstraints,
         List<int> sourceIndices,
+        bool?[] edgeEvalCache,
         ConcurrentDictionary<int, ExecutableOutcome> outcomes,
         SsisVariableScope scope,
         SsisExecutionRuntimeState state)
@@ -1398,14 +1457,23 @@ public sealed class SsisEngineExecutor
             else hasOrGroup = true;
 
             var srcIdx = sourceIndices[i];
-            if (!outcomes.TryGetValue(srcIdx, out var srcOutcome))
+            bool satisfied;
+            if (edgeEvalCache[i].HasValue)
             {
-                if (isAnd) andWaiting = true;
-                else orWaiting = true;
-                continue;
+                satisfied = edgeEvalCache[i]!.Value;
             }
+            else
+            {
+                if (!outcomes.TryGetValue(srcIdx, out var srcOutcome))
+                {
+                    if (isAnd) andWaiting = true;
+                    else orWaiting = true;
+                    continue;
+                }
 
-            var satisfied = !srcOutcome.Skipped && EvaluateConstraint(c, srcOutcome, scope, state);
+                satisfied = !srcOutcome.Skipped && EvaluateConstraint(c, srcOutcome, scope, state);
+                edgeEvalCache[i] = satisfied;
+            }
             if (isAnd)
             {
                 if (!satisfied)

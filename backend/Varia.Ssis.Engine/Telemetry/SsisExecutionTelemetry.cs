@@ -153,6 +153,10 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
 {
     public const int MaxSpans = 2_000;
     public const int MaxNodeStats = 2_000;
+    public const int MaxEvents = 5_000;
+    public const int MaxNodeStates = 5_000;
+    public const int MaxLatestNodeStates = 2_000;
+    public const int MaxPathRowCounts = 2_000;
     public const int MaxSourceChars = 260;
     public const int MaxMessageChars = 2_048;
 
@@ -171,6 +175,8 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
     private long _nextSeq;
     private long _totalSpanCount;
     private bool _spansTruncated;
+    private bool _eventsTruncated;
+    private bool _nodeStatesTruncated;
     private int _errorCount;
     private int _warningCount;
 
@@ -194,6 +200,8 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
     public long ElapsedMs => _clock.ElapsedMilliseconds;
     public int ErrorCount { get { lock (_gate) return _errorCount; } }
     public int WarningCount { get { lock (_gate) return _warningCount; } }
+    public bool EventsTruncated { get { lock (_gate) return _eventsTruncated; } }
+    public bool NodeStatesTruncated { get { lock (_gate) return _nodeStatesTruncated; } }
 
     public void RegisterSecret(string? secret)
     {
@@ -224,7 +232,14 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
                 Code: code,
                 Rows: rows,
                 HostOrigin: string.IsNullOrWhiteSpace(hostOrigin) ? null : Clip(hostOrigin!, 160));
-            _events.Add(entry);
+            if (_events.Count < MaxEvents)
+            {
+                _events.Add(entry);
+            }
+            else
+            {
+                _eventsTruncated = true;
+            }
         }
 
         _downstream?.OnEvent(entry);
@@ -271,8 +286,15 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
                 EndedAtMs: effectiveEnd,
                 HostOrigin: string.IsNullOrWhiteSpace(hostOrigin) ? null : Clip(hostOrigin!, 160));
 
-            _nodeStates.Add(update);
-            if (key.Length > 0)
+            if (_nodeStates.Count < MaxNodeStates)
+            {
+                _nodeStates.Add(update);
+            }
+            else
+            {
+                _nodeStatesTruncated = true;
+            }
+            if (key.Length > 0 && (_latestNodeStates.ContainsKey(key) || _latestNodeStates.Count < MaxLatestNodeStates))
             {
                 _latestNodeStates[key] = update;
             }
@@ -307,7 +329,10 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
         {
             _iterationCounts.TryGetValue(nodeId, out var prevIter);
             var iter = prevIter + 1;
-            _iterationCounts[nodeId] = iter;
+            if (_iterationCounts.ContainsKey(nodeId) || _iterationCounts.Count < MaxNodeStats)
+            {
+                _iterationCounts[nodeId] = iter;
+            }
             _totalSpanCount++;
 
             var spanIdBase = nodeId.Length <= MaxSourceChars ? nodeId : nodeId[..MaxSourceChars];
@@ -421,7 +446,7 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
                 DestName: string.IsNullOrWhiteSpace(destName) ? null : Clip(destName!, MaxSourceChars),
                 Rows: effectiveRows,
                 Active: active);
-            if (key.Length > 0)
+            if (key.Length > 0 && (_pathRowCounts.ContainsKey(key) || _pathRowCounts.Count < MaxPathRowCounts))
             {
                 _pathRowCounts[key] = item;
             }
@@ -486,7 +511,14 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
                 Source = Clip(ScrubLocked(entry.Source), MaxSourceChars),
                 Message = Clip(ScrubLocked(entry.Message), MaxMessageChars),
             };
-            _events.Add(normalized);
+            if (_events.Count < MaxEvents)
+            {
+                _events.Add(normalized);
+            }
+            else
+            {
+                _eventsTruncated = true;
+            }
         }
         _downstream?.OnEvent(normalized);
     }
@@ -501,13 +533,30 @@ public sealed class SsisExecutionTelemetryCollector : ISsisExecutionTelemetrySin
 
         lock (_gate)
         {
-            _nodeStates.Add(update);
-            if (key.Length > 0)
+            if (_nodeStates.Count < MaxNodeStates)
+            {
+                _nodeStates.Add(update);
+            }
+            else
+            {
+                _nodeStatesTruncated = true;
+            }
+            if (key.Length > 0 && (_latestNodeStates.ContainsKey(key) || _latestNodeStates.Count < MaxLatestNodeStates))
             {
                 _latestNodeStates[key] = update;
             }
         }
         _downstream?.OnNodeState(update);
+    }
+
+    void ISsisExecutionTelemetrySink.OnPathRowCount(PathRowCountItem item)
+    {
+        RecordPathRowCount(item.PathId, item.PathName, item.SourceName, item.DestName, item.Rows, item.Active);
+    }
+
+    void ISsisExecutionTelemetrySink.OnDataViewerEvent(DataViewerEventEnvelope envelope)
+    {
+        EmitDataViewerEvent(envelope);
     }
 
     void ISsisExecutionTelemetrySink.OnPerfSpan(ExecutionPerfSpan span)
