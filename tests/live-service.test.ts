@@ -489,19 +489,14 @@ describe('LiveService', () => {
     expect(fake.updates).toHaveLength(2)
   })
 
-  it('flushes discrete probe changes immediately while debouncing interval-only changes, and clears what a change drops', async () => {
+  it('flushes probe interval and discrete changes immediately while coalescing same-turn updates, and clears what a change drops', async () => {
     makeService()
     const handle = service.open(spec(['debug.synthetic.table', 'debug.synthetic.status']), owner().value)
     const fake = client.last
     deliver(fake, opened(fake))
-    // Interval-only changes debounce by settingsDebounceMs and coalesce into one update.
+    // M5: discrete <select> interval changes flush immediately (no 150 ms typing debounce) while coalescing same-turn calls.
     handle.setProbe('debug.synthetic.status', { intervalMs: 3000 })
-    vi.advanceTimersByTime(100)
     handle.setProbe('debug.synthetic.table', { intervalMs: 5000 })
-    vi.advanceTimersByTime(149)
-    await settle()
-    expect(fake.updates).toEqual([])
-    vi.advanceTimersByTime(1)
     await settle()
     expect(fake.updates).toEqual([{ probes: [{ probe: 'debug.synthetic.table', intervalMs: 5000 }, { probe: 'debug.synthetic.status', intervalMs: 3000 }] }])
     // Discrete user clicks (sort, view, filter, paused) notify listeners immediately and flush on microtask without waiting 150 ms.
@@ -524,7 +519,6 @@ describe('LiveService', () => {
     expect(handle.getSnapshot().probes['debug.synthetic.table'].intervalMs).toBe(1000)
     // Intervals are clamped to the probe's own minimum: below it is the minimum, which changes nothing here.
     handle.setProbe('debug.synthetic.status', { intervalMs: 500 })
-    vi.advanceTimersByTime(150)
     await settle()
     expect(fake.updates.at(-1)).toEqual({ probes: [{ probe: 'debug.synthetic.status', intervalMs: 1000 }] })
     // Track sends the keys with a fresh sequence number each time, and drops keys longer than the limit; a list the next
@@ -546,6 +540,62 @@ describe('LiveService', () => {
     options.sort![0].descending = false
     expect(handle.probeOptions('debug.synthetic.table')?.sort?.[0].descending).toBe(true)
     expect(handle.probeOptions('debug.synthetic.log')).toBeUndefined()
+  })
+
+  it('H19: counts stale from unpause when a paused probe is turned on later, never flashing stale immediately', async () => {
+    makeService()
+    const handle = service.open({
+      source: 'debug.synthetic', connectionId: 'c1',
+      probes: [{ probe: 'debug.synthetic.status', intervalMs: 1000 }, { probe: 'debug.synthetic.table', intervalMs: 2000, paused: true }]
+    }, owner().value)
+    const fake = client.last
+    deliver(fake, opened(fake))
+    expect(handle.getSnapshot().probes['debug.synthetic.table'].state).toBe('paused')
+    // More than 2x interval (4000 ms) passes while the probe is paused (switching Activity Monitor panes later).
+    vi.advanceTimersByTime(10_000)
+    handle.setProbe('debug.synthetic.table', { paused: false })
+    await settle()
+    expect(handle.getSnapshot().probes['debug.synthetic.table'].state).toBe('fresh')
+    // Still fresh just before 2x interval from unpause, then turns stale at 2x interval.
+    vi.advanceTimersByTime(3999)
+    expect(handle.getSnapshot().probes['debug.synthetic.table'].state).toBe('fresh')
+    vi.advanceTimersByTime(1)
+    expect(handle.getSnapshot().probes['debug.synthetic.table'].state).toBe('stale')
+  })
+
+  it('M20: correlates argsState per probe so unrelated in-flight ticks do not mark pending args as applied', async () => {
+    makeService()
+    const handle = service.open(spec(['debug.synthetic.table']), owner().value)
+    const fake = client.last
+    deliver(fake, opened(fake))
+    const tableDesc = (id: number) => ({ table: 0, revision: id, descriptor: descriptor(id) })
+    const sendTick = (seq: number, resorted?: boolean) => deliver(fake, {
+      type: 'live.tick', seq, sampledAt: seq * 1000,
+      samples: [{ probe: 'debug.synthetic.table', costMs: resorted ? 0 : 1, effectiveIntervalMs: 1000, ...resorted ? { resorted: true } : {}, tables: [tableDesc(seq)] }]
+    })
+    sendTick(1)
+    expect(handle.argsState?.('debug.synthetic.table')).toEqual({ seq: 0, appliedSeq: 0 })
+    // Hold live.update in flight: an unrelated periodic tick arrives before the backend processes the new args.
+    fake.hold = true
+    handle.setArgs({ scope: 'all' })
+    await settle()
+    expect(handle.argsState?.('debug.synthetic.table')).toEqual({ seq: 1, appliedSeq: 0 })
+    sendTick(2)
+    expect(handle.argsState?.('debug.synthetic.table')).toEqual({ seq: 1, appliedSeq: 0 })
+    // A recomputed (resorted) tick arriving while that live.update is in flight marks argsSeq 1 applied.
+    sendTick(3, true)
+    expect(handle.argsState?.('debug.synthetic.table')).toEqual({ seq: 1, appliedSeq: 1 })
+    fake.held.shift()!()
+    await settle()
+    // For a non-recomputing args change, appliedSeq advances on the first periodic tick after live.update succeeds.
+    handle.setArgs({ scope: 'mine' })
+    await settle()
+    expect(handle.argsState?.('debug.synthetic.table')).toEqual({ seq: 2, appliedSeq: 1 })
+    fake.held.shift()!()
+    await settle()
+    expect(handle.argsState?.('debug.synthetic.table')).toEqual({ seq: 2, appliedSeq: 1 })
+    sendTick(4)
+    expect(handle.argsState?.('debug.synthetic.table')).toEqual({ seq: 2, appliedSeq: 2 })
   })
 
   it('gives a table the keys its tracked rows answer, its departed rows, and an append segment\'s roll and restart', async () => {

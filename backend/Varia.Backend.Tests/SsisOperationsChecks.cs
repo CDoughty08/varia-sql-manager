@@ -25,6 +25,7 @@ internal static class SsisOperationsChecks
         Window(check);
         Rows(check);
         Failures(check);
+        Recompute(check);
     }
 
     private static void Catalogue(Action<bool, string> check)
@@ -434,5 +435,58 @@ internal static class SsisOperationsChecks
         var next = reader.Table().Refiltered;
         check(first && !steady && !reset && taken.Package?.Contains("b.dtsx", StringComparison.Ordinal) == true && afterFailure && !next,
             "new Operations filters mark the next rows returned refiltered, through a failed sample, and a Reset or a steady sample never does");
+    }
+
+    /// <summary>H7: narrowing Kind/Status/Text/Window on an untruncated Operations window recomputes in memory with zero SQL;
+    /// widening or a truncated window falls back to a SQL reread.</summary>
+    private static void Recompute(Action<bool, string> check)
+    {
+        var catalog = SsisCatalog.Current;
+        var spec = LiveCatalog.Current.Probes[LiveSql.OperationsProbe];
+        var due = new LiveDue(new LiveProbeState(spec, 5000), null, null, null, null, new Dictionary<int, LiveTrackArgs>());
+
+        var reader = new SsisOperationsReader(catalog, new SsisOperationsLiveArgs(WindowHours: 24, Limit: 100), () => "SSISDB");
+        var seeded = new[]
+        {
+            Operation(10, 4, created: Now.AddMinutes(-30), type: 200, folder: "Finance"),
+            Operation(9, 7, created: Now.AddMinutes(-90), type: 200, folder: "Finance"),
+            Operation(8, 2, created: Now.AddMinutes(-10), type: 101, folder: "Sales")
+        };
+        reader.SeedCacheForTest(seeded, Now, 1000, capped: false);
+
+        // Narrowing by kind, status, or shorter window recomputes in memory without SQL reread.
+        var narrowPlan = reader.ApplyArgs(new SsisOperationsLiveArgs(Kinds: ["execution"], Statuses: [4], WindowHours: 1, Limit: 100));
+        var sample = reader.Recompute(due);
+        var ids = sample?.Tables[0].Rows.Select(row => row.Cells[0].Text).ToList() ?? [];
+        check(narrowPlan.Recomputes.SequenceEqual([LiveSql.OperationsProbe]) && narrowPlan.Rereads?.Count == 0
+            && sample?.Tables[0].Refiltered == true && ids.SequenceEqual(["10"]),
+            $"narrowing Operations filters on an untruncated window recomputes in memory: [{string.Join(",", ids)}]");
+
+        // Clearing back to the fetched superset (unfiltered 24h) ALSO recomputes in memory without SQL reread.
+        var clearPlan = reader.ApplyArgs(new SsisOperationsLiveArgs(WindowHours: 24, Limit: 100));
+        var restored = reader.Recompute(due);
+        var allIds = restored?.Tables[0].Rows.Select(row => row.Cells[0].Text).ToList() ?? [];
+        check(clearPlan.Recomputes.SequenceEqual([LiveSql.OperationsProbe]) && clearPlan.Rereads?.Count == 0
+            && allIds.SequenceEqual(["10", "9", "8"]),
+            $"clearing back to the fetched Operations superset recomputes in memory: [{string.Join(",", allIds)}]");
+
+        // Changing a text filter (SQL collation) or widening past the fetched window (48h > 24h) requires a SQL reread.
+        var textPlan = reader.ApplyArgs(new SsisOperationsLiveArgs(Folder: "Finance", WindowHours: 24, Limit: 100));
+        check(textPlan.Recomputes.Count == 0 && textPlan.Rereads?.SequenceEqual([LiveSql.OperationsProbe]) == true
+            && reader.Recompute(due) is null,
+            "changing a collation-sensitive text filter falls back to SQL reread");
+
+        reader.SeedCacheForTest(seeded, Now, 1000, capped: false);
+        var widenPlan = reader.ApplyArgs(new SsisOperationsLiveArgs(Folder: "Finance", WindowHours: 48, Limit: 100));
+        check(widenPlan.Recomputes.Count == 0 && widenPlan.Rereads?.SequenceEqual([LiveSql.OperationsProbe]) == true
+            && reader.Recompute(due) is null,
+            "widening past the fetched Operations window falls back to SQL reread");
+
+        // A truncated (capped) window cannot recompute in memory even when narrowing.
+        var cappedReader = new SsisOperationsReader(catalog, new SsisOperationsLiveArgs(WindowHours: 24, Limit: 100), () => "SSISDB");
+        cappedReader.SeedCacheForTest(seeded, Now, 1000, capped: true);
+        var cappedPlan = cappedReader.ApplyArgs(new SsisOperationsLiveArgs(Statuses: [4], WindowHours: 24, Limit: 100));
+        check(cappedPlan.Recomputes.Count == 0 && cappedPlan.Rereads?.SequenceEqual([LiveSql.OperationsProbe]) == true,
+            "a truncated Operations window falls back to SQL reread even when narrowing");
     }
 }

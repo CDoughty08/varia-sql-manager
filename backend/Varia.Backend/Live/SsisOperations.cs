@@ -36,6 +36,23 @@ internal sealed record SsisOperationsFilter(int[]? Types, bool Other, int[]? Sta
 
     /// <summary>Whether a status passes the status filter (every status without one).</summary>
     public bool Keeps(int status) => Statuses is null || Array.IndexOf(Statuses, status) >= 0;
+
+    /// <summary>Whether an operation type passes the kind filter (every type without one; Other matches types no kind names).</summary>
+    public bool MatchesType(int type, SsisCatalog catalog) =>
+        Types is null
+        || Array.IndexOf(Types, type) >= 0
+        || Other && !catalog.OperationKinds.Values.Any(codes => codes.Contains(type));
+
+    /// <summary>Whether every operation matching <paramref name="next"/> is guaranteed to be held in an untruncated window
+    /// fetched under this filter (open operations are always fetched regardless of status or window).</summary>
+    public bool Covers(SsisOperationsFilter next, SsisCatalog catalog) =>
+        next.WindowHours <= WindowHours
+        && (Types is null || next.Types is not null && (!next.Other || Other) && next.Types.All(type => Array.IndexOf(Types, type) >= 0))
+        && (Statuses is null || next.Statuses is not null && next.Statuses.All(status => Array.IndexOf(Statuses, status) >= 0 || catalog.OpenStatuses.Contains(status)))
+        && string.Equals(Folder, next.Folder, StringComparison.Ordinal)
+        && string.Equals(Project, next.Project, StringComparison.Ordinal)
+        && string.Equals(Package, next.Package, StringComparison.Ordinal)
+        && string.Equals(Caller, next.Caller, StringComparison.Ordinal);
 }
 
 /// <summary>Checks ssis.operations' args as main's schema does (src/shared/ssis/schema.ts ssisOperationsArgsSchema).</summary>
@@ -98,12 +115,19 @@ internal sealed class SsisOperationsWindow(SsisCatalog catalog, LiveSettleJson s
     /// <summary>The baseline asked for is a rebase of the same window on the same server: its settled id still holds.</summary>
     private bool rebase;
     private DateTimeOffset since = DateTimeOffset.MinValue;
+    private DateTimeOffset lastServerNow = DateTimeOffset.MinValue;
     /// <summary>Where the next sample's turn of open ids starts (more than one sample's worth take turns).</summary>
     private long refreshFrom = long.MaxValue;
 
     public SsisOperationsFilter Filter { get; private set; } = SsisOperationsFilter.Of(null, catalog);
     /// <summary>The next sample reads the window from scratch (the first, new filters, a lost connection).</summary>
     public bool NeedsBaseline { get; private set; } = true;
+    /// <summary>Whether a baseline has populated this window since the last reset.</summary>
+    public bool HasData { get; private set; }
+    /// <summary>Whether the window hit its SQL take or row limit, so narrowing in memory could miss older operations.</summary>
+    public bool Truncated { get; private set; }
+    /// <summary>The server clock from the latest Baseline or Merge.</summary>
+    public DateTimeOffset LastServerNow => lastServerNow;
     /// <summary>Every id up to this one is final: the next sample reads the ones above it.</summary>
     public long SettledId => settled;
     /// <summary>The rows a sample reads at most: the shown ones and as many followed unseen.</summary>
@@ -124,6 +148,8 @@ internal sealed class SsisOperationsWindow(SsisCatalog catalog, LiveSettleJson s
     {
         Filter = filter;
         NeedsBaseline = true;
+        HasData = false;
+        Truncated = false;
         rebase = false;
     }
 
@@ -131,6 +157,8 @@ internal sealed class SsisOperationsWindow(SsisCatalog catalog, LiveSettleJson s
     public void Reset()
     {
         NeedsBaseline = true;
+        HasData = false;
+        Truncated = false;
         rebase = false;
     }
 
@@ -162,7 +190,7 @@ internal sealed class SsisOperationsWindow(SsisCatalog catalog, LiveSettleJson s
     /// null when the login sees no operation) settles like an id first seen now. A rebase keeps the settled id it had when that
     /// is higher (the catalog's high-water mark, in a filtered view), so the reads and the tiles' watermarks after it stay a
     /// range above the newest operations.</summary>
-    public void Baseline(IReadOnlyList<SsisOperation> read, DateTimeOffset serverNow, long nowMs, long? highWater = null)
+    public void Baseline(IReadOnlyList<SsisOperation> read, DateTimeOffset serverNow, long nowMs, long? highWater = null, bool capped = false)
     {
         rows.Clear();
         seen.Clear();
@@ -175,14 +203,17 @@ internal sealed class SsisOperationsWindow(SsisCatalog catalog, LiveSettleJson s
         rebase = false;
         foreach (var row in read) if (row.Id > settled) seen[row.Id] = (ticks, nowMs);
         Mark(highWater, nowMs);
-        Trim(serverNow);
+        lastServerNow = serverNow;
+        var limitHit = Trim(serverNow);
+        Truncated = capped || limitHit;
+        HasData = true;
         baselinedAt = nowMs;
         NeedsBaseline = false;
     }
 
     /// <summary>One later sample: the rows read above the settled id, the open ids it asked for with what came back, and the
     /// catalog's high-water mark.</summary>
-    public void Merge(IReadOnlyList<SsisOperation> read, IReadOnlyCollection<long> asked, IReadOnlyList<SsisOperationUpdate> updates, DateTimeOffset serverNow, long nowMs, long? highWater = null)
+    public void Merge(IReadOnlyList<SsisOperation> read, IReadOnlyCollection<long> asked, IReadOnlyList<SsisOperationUpdate> updates, DateTimeOffset serverNow, long nowMs, long? highWater = null, bool capped = false)
     {
         ticks++;
         var found = new HashSet<long>();
@@ -199,7 +230,9 @@ internal sealed class SsisOperationsWindow(SsisCatalog catalog, LiveSettleJson s
         }
         Mark(highWater, nowMs);
         Settle(nowMs);
-        Trim(serverNow);
+        lastServerNow = serverNow;
+        var limitHit = Trim(serverNow);
+        Truncated |= capped || limitHit;
     }
 
     private void Mark(long? highWater, long nowMs)
@@ -226,15 +259,27 @@ internal sealed class SsisOperationsWindow(SsisCatalog catalog, LiveSettleJson s
     /// Operation acts on, so a busy hour of finished ones never hides it), then drops what the window neither shows nor follows:
     /// an ended operation the status filter hides, created before its hours by the server's clock, or past the limit, and the
     /// oldest of the open ones it follows unseen past the limit.</summary>
-    private void Trim(DateTimeOffset serverNow)
+    private bool Trim(DateTimeOffset serverNow)
     {
         since = serverNow.AddHours(-Filter.WindowHours);
         shown.Clear();
         var newest = rows.Values.Reverse().ToList();
-        foreach (var row in newest) if (shown.Count < Filter.Limit && Open(row) && Shown(row)) shown.Add(row.Id);
-        foreach (var row in newest) if (shown.Count < Filter.Limit && !Open(row) && Shown(row)) shown.Add(row.Id);
+        var limitHit = false;
+        foreach (var row in newest)
+        {
+            if (!Open(row) || !Shown(row)) continue;
+            if (shown.Count < Filter.Limit) shown.Add(row.Id);
+            else limitHit = true;
+        }
+        foreach (var row in newest)
+        {
+            if (Open(row) || !Shown(row)) continue;
+            if (shown.Count < Filter.Limit) shown.Add(row.Id);
+            else limitHit = true;
+        }
         var followed = 0;
         foreach (var row in newest) if (!shown.Contains(row.Id) && (!Open(row) || ++followed > Filter.Limit)) rows.Remove(row.Id);
+        return limitHit;
     }
 
     /// <summary>The operations shown, as table rows, newest first, in the catalogue's column order: labels for codes, times to the
@@ -244,6 +289,22 @@ internal sealed class SsisOperationsWindow(SsisCatalog catalog, LiveSettleJson s
     {
         var list = new List<LiveRow>(shown.Count);
         foreach (var row in rows.Values.Reverse()) if (shown.Contains(row.Id)) list.Add(Row(row));
+        return list;
+    }
+
+    /// <summary>Projects the window's held operations through a narrower in-memory filter without mutating the SQL baseline.</summary>
+    public List<LiveRow> RowsFor(SsisOperationsFilter filter, DateTimeOffset serverNow, out long newestId)
+    {
+        var cutoff = serverNow.AddHours(-filter.WindowHours);
+        bool Matches(SsisOperation row) => filter.MatchesType(row.Type, catalog) && filter.Keeps(row.Status)
+            && (Open(row) || row.Created is { } created && created >= cutoff);
+        var picked = new HashSet<long>();
+        var newest = rows.Values.Reverse().ToList();
+        foreach (var row in newest) if (picked.Count < filter.Limit && Open(row) && Matches(row)) picked.Add(row.Id);
+        foreach (var row in newest) if (picked.Count < filter.Limit && !Open(row) && Matches(row)) picked.Add(row.Id);
+        newestId = picked.DefaultIfEmpty().Max();
+        var list = new List<LiveRow>(picked.Count);
+        foreach (var row in newest) if (picked.Contains(row.Id)) list.Add(Row(row));
         return list;
     }
 
@@ -375,8 +436,15 @@ internal sealed class SsisOperationsReader(SsisCatalog catalog, SsisOperationsLi
     private readonly SsisOperationsWindow window = new(catalog, SsisOperationsWindow.CatalogueSettle, catalog.Limit("operationsRebaseMs"));
     private readonly SsisOperationsWatermarks watermarks = new(catalog.Limit("operationsCountMs"), catalog.Limit("operationsRebaseMs"));
     private readonly Func<long> now = clock ?? (() => Environment.TickCount64);
-    private SsisOperationsFilter pending = SsisOperationsFilter.Of(args, catalog);
+    private readonly SsisOperationsFilter initial = SsisOperationsFilter.Of(args, catalog);
+    private SsisOperationsFilter? pendingValue;
+    private SsisOperationsFilter? displayValue;
+    private SsisOperationsFilter? fetchedValue;
+    private SsisOperationsFilter pending { get => pendingValue ?? initial; set => pendingValue = value; }
+    private SsisOperationsFilter display { get => displayValue ?? initial; set => displayValue = value; }
+    private SsisOperationsFilter fetched { get => fetchedValue ?? initial; set => fetchedValue = value; }
     private bool changed = true;
+    private bool canCache;
     /// <summary>The window is read anew under new filters: its next written rows name no departed row (LiveReaderTable.Refiltered).</summary>
     private bool refiltering;
     private string? prologue;
@@ -385,6 +453,8 @@ internal sealed class SsisOperationsReader(SsisCatalog catalog, SsisOperationsLi
     public string? Prologue => prologue;
     internal SsisOperationsWindow Window => window;
     internal SsisOperationsWatermarks Watermarks => watermarks;
+
+    private bool CanRecomputeLocked(SsisOperationsFilter next) => canCache && !changed && fetched.Covers(next, catalog);
 
     public async Task<(int Spid, bool ServerState)> SessionAsync(SqlConnection connection, string scopePrologue, string permission, CancellationToken token)
     {
@@ -406,18 +476,65 @@ internal sealed class SsisOperationsReader(SsisCatalog catalog, SsisOperationsLi
         : profile.EngineEdition != 5 && profile.EngineEdition != 8 && profile.Major is > 0 and < 13 ? ("NOT_SUPPORTED", "The SSIS Catalog needs SQL Server 2016 or later.")
         : null;
 
-    public void Apply(object value)
+    public LiveArgsPlan ApplyArgs(object value)
     {
+        var next = SsisOperationsFilter.Of((SsisOperationsLiveArgs)value, catalog);
         lock (gate)
         {
-            pending = SsisOperationsFilter.Of((SsisOperationsLiveArgs)value, catalog);
+            if (CanRecomputeLocked(next))
+            {
+                display = next;
+                return new([LiveSql.OperationsProbe], []);
+            }
+            pending = display = next;
             changed = true;
+            canCache = false;
+            return new([], [LiveSql.OperationsProbe]);
+        }
+    }
+
+    public IReadOnlyCollection<string> Recomputes(object value)
+    {
+        var next = SsisOperationsFilter.Of((SsisOperationsLiveArgs)value, catalog);
+        lock (gate) return CanRecomputeLocked(next) ? [LiveSql.OperationsProbe] : [];
+    }
+
+    public IReadOnlyCollection<string>? Rereads(object value)
+    {
+        var next = SsisOperationsFilter.Of((SsisOperationsLiveArgs)value, catalog);
+        lock (gate) return CanRecomputeLocked(next) ? [] : [LiveSql.OperationsProbe];
+    }
+
+    public void Apply(object value)
+    {
+        var next = SsisOperationsFilter.Of((SsisOperationsLiveArgs)value, catalog);
+        lock (gate)
+        {
+            pending = display = next;
+            changed = true;
+            canCache = false;
         }
     }
 
     public void Reset()
     {
-        lock (gate) changed = true;
+        lock (gate)
+        {
+            pending = display;
+            changed = true;
+            canCache = false;
+        }
+    }
+
+    public LiveReaderSample? Recompute(LiveDue item)
+    {
+        if (item.Probe.Spec.Id != LiveSql.OperationsProbe) return null;
+        lock (gate)
+        {
+            if (!CanRecomputeLocked(display)) return null;
+            var rows = window.RowsFor(display, window.LastServerNow, out _);
+            return new(null, [new(0, rows, Refiltered: true)], []);
+        }
     }
 
     public async Task<LiveReaderSample> ReadAsync(SqlConnection connection, string scopePrologue, LiveDue item, Func<string, string, string>? testText, CancellationToken token)
@@ -440,15 +557,22 @@ internal sealed class SsisOperationsReader(SsisCatalog catalog, SsisOperationsLi
         var tiles = catalog.OperationTiles;
         var values = new double?[tiles.Count];
         long? lowestOpen, lowestCreated, highWater, lowestRecent = null;
+        var firstReadCount = 0;
+        var openReadCount = 0;
         await using (var reader = await command.ExecuteReaderAsync(token).ConfigureAwait(false))
         {
             while (await reader.ReadAsync(token).ConfigureAwait(false)) read.Add(Operation(reader));
+            firstReadCount = read.Count;
             await reader.NextResultAsync(token).ConfigureAwait(false);
             if (baseline)
             {
                 // The open operations of any age, which the newest finished ones may have crowded out of the first read.
                 var held = read.Select(row => row.Id).ToHashSet();
-                while (await reader.ReadAsync(token).ConfigureAwait(false)) if (Operation(reader) is var row && held.Add(row.Id)) read.Add(row);
+                while (await reader.ReadAsync(token).ConfigureAwait(false))
+                {
+                    openReadCount++;
+                    if (Operation(reader) is var row && held.Add(row.Id)) read.Add(row);
+                }
                 await reader.NextResultAsync(token).ConfigureAwait(false);
             }
             while (await reader.ReadAsync(token).ConfigureAwait(false))
@@ -480,15 +604,55 @@ internal sealed class SsisOperationsReader(SsisCatalog catalog, SsisOperationsLi
                 counts = fresh;
             }
         }
-        if (baseline) window.Baseline(read, serverNow, at, highWater);
-        else window.Merge(read, open, updates, serverNow, at, highWater);
+        var capped = baseline ? firstReadCount >= window.Take || openReadCount >= window.Take : firstReadCount >= window.Take;
+        SsisOperationsFilter active;
+        List<LiveRow> tableRows;
+        long newest;
+        bool refiltered;
+        lock (gate)
+        {
+            if (baseline) window.Baseline(read, serverNow, at, highWater, capped);
+            else window.Merge(read, open, updates, serverNow, at, highWater, capped);
+            fetched = window.Filter;
+            canCache = window.HasData && !window.Truncated;
+            // If the cache grew past the limit while showing a narrower in-memory filter, schedule SQL to narrow on the next tick.
+            if (!canCache && !ReferenceEquals(display, window.Filter))
+            {
+                pending = display;
+                changed = true;
+            }
+            active = display;
+            refiltered = refiltering;
+            refiltering = false;
+            if (ReferenceEquals(active, window.Filter))
+            {
+                tableRows = window.Rows();
+                newest = window.Newest;
+            }
+            else
+            {
+                tableRows = window.RowsFor(active, serverNow, out newest);
+            }
+        }
         if (count) watermarks.Counted(lowestRecent, window.SettledId, at);
         // A clock gone back reaches 24-hour rows below the watermark: the next sample counts them all again.
         watermarks.Opened(lowestOpen, lowestCreated, window.SettledId, serverNow);
         // The final tiles repeat their last count between reads.
         for (var i = 0; i < tiles.Count; i++) if (tiles[i].LastHours is not null) values[i] = i < counts.Length ? counts[i] : null;
         var raw = new LiveRawSample(null, null, values, new double?[values.Length]);
-        return new(raw, [Table()], [], Status: [new LiveStatus("newest", window.Newest)]);
+        return new(raw, [new LiveReaderTable(0, tableRows, Refiltered: refiltered)], [], Status: [new LiveStatus("newest", newest)]);
+    }
+
+    /// <summary>Seeds the reader's cached window state (offline checks only).</summary>
+    internal void SeedCacheForTest(IReadOnlyList<SsisOperation> read, DateTimeOffset serverNow, long nowMs, bool capped = false)
+    {
+        lock (gate)
+        {
+            var filter = Take();
+            window.Baseline(read, serverNow, nowMs, capped: capped);
+            fetched = filter;
+            canCache = window.HasData && !window.Truncated;
+        }
     }
 
     /// <summary>The filters a sample reads under: new ones (the subscribe args' at the first sample, then live.update's; never a

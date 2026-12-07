@@ -152,6 +152,7 @@
 - **Re-attached BigQuery ORDER BY queries keep their row order:** Re-attaching to a BigQuery query with a top-level ORDER BY (or unknown SQL text) now reads through a single Storage Read stream during initial load, Load into memory, and Save Results As instead of interleaving up to four streams.
 - **More resilient multi-project BigQuery Coordinated Transaction commits:** Ephemeral BigQuery Coordinated Transaction commits now retry retryable unsent refusals (HTTP 429, `rateLimitExceeded`, and transient pre-send transport errors) across the full commit budget instead of aborting after 3 attempts while peers are committing.
 - **BigQuery properties cancellation and routine parameter filtering:** Superseded or closed BigQuery metadata reads in Search Objects, Peek, and Properties now cancel in-flight requests cleanly, and filtering routine parameters matches implicit `IN` modes and unnamed parameters.
+- **Instant BigQuery Job History filtering and Clear filters:** Filtering loaded BigQuery Job History rows by state, type, statement, Started from Varia, search text, or cost display now recomputes immediately in memory (including while paused) without firing redundant REST refreshes, and **Clear filters** now clears active or drafted Search text without blur-committing drafts on chip or Clear clicks.
 
 #### Search Objects
 
@@ -171,12 +172,14 @@
 #### Integration Services
 
 - **Clearer SSIS Execute Package and catalog action errors:** If Execute Package fails or is stopped after creating an execution, the error now names the created execution ID, and unexpected errors during SSIS action steps record failed and skipped steps and run Create Catalog cleanup cleanly.
+- **Instant SSIS Operations and Execution filtering:** Narrowing untruncated SSIS Operations or live Execution message/task filters now recomputes immediately in memory without stalling while paused or load-guarded (and triggers an immediate SQL reread only when widening or truncated); finished untruncated executions filter messages locally even while disconnected; and **Clear filters** / chip clicks no longer blur-commit uncommitted text drafts.
 
 #### SQL Server Agent
 
 - **Faster, more reliable Log File Viewer history loading:** Log File Viewer no longer sends extra requests when a history row's message already fits in the grid, and reading full truncated messages without sysadmin now narrows the query to that step and date so older rows load reliably.
 - **Lower idle msdb load and memory use for SQL Server Agent history:** Job history and Job Activity Monitor's Last Run drawer now reuse cached history rows across idle ticks when no job is running and last-run metadata is unchanged (forcing a full re-read every 4th tick, on manual refresh, or on filter changes), and Log File Viewer releases its cached history rows while paused or idle without shortening searchable messages while active.
 - **Immediate Activity Monitor and SQL Server Agent filtering:** Activity Monitor filters, Recent Expensive Queries ranking (across all eligible queries before slicing to the top 200), and Job Activity Monitor view/search filters now recompute immediately in memory without re-querying SQL Server (including while paused); Job Activity Monitor's Between retries tile stays mutually exclusive with Running/Failed/Disabled tiles; Clear filters no longer blur-commits uncommitted filter drafts; and Log File Viewer disables Outcome and Step # in error-log-only mode while debouncing and clamping Step # inputs above 1,000.
+- **Smoother Activity Monitor, SQL Agent History, Log File Viewer, and Schedules filtering:** Switching Activity Monitor panes after opening no longer flashes a false Stale badge, refresh-interval changes apply immediately, Resource Waits / Data File I/O pending filter notices correlate cleanly with backend updates, `Is not blank` live column filters are preserved when reopening a popover with zero blanks, clearing search boxes to empty applies immediately without a 300 ms delay (and EmptyState **Clear filters** clears uncommitted drafts), Agent Job History switches All/Failed in one round-trip and skips wasted re-renders and sparkline ring reallocations on routine live ticks, Log File Viewer counts checked jobs in O(N) time, Job Activity Monitor's status tile respects blank/non-blank filters, and non-sysadmin Schedules filtering matches loaded Used by job names.
 
 ## [0.10.1] - 2026-12-04
 

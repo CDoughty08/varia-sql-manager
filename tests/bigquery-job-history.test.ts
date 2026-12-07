@@ -591,4 +591,39 @@ describe('Job History documents', () => {
     expect(await commands.execute('bigquery.jobHistory', { bigQueryJobs: { connectionId: 'bq1', jobs: [{ jobId: 'job_7', location: 'US' }] } }, 'api')).not.toBe(false)
     expect(service.get(id)?.filters.jobs).toEqual([{ jobId: 'job_7', location: 'US' }])
   })
+  it('H9 + H12: sends refresh only on listing/expand changes, counts search text as an active filter, and clears both filters and text', () => {
+    const { service, handle } = history()
+    const id = service.open('bq1')
+    const h = handle()
+    const setArgs = vi.spyOn(h, 'setArgs')
+
+    // H9: state, type, statement, varia, and collapse changes omit { refresh: true } so the backend recomputes in memory.
+    service.update(id, current => ({ ...current, states: ['failed'] }))
+    expect(setArgs).toHaveBeenLastCalledWith(expect.objectContaining({ states: ['failed'] }), undefined)
+    service.update(id, current => ({ ...current, types: ['query'], statements: ['SELECT'], varia: true }))
+    expect(setArgs).toHaveBeenLastCalledWith(expect.objectContaining({ types: ['query'], statements: ['SELECT'], varia: true }), undefined)
+    // Scope, range, pinned, and newly expanded scripts pass { refresh: true }.
+    service.setScope(id, 'all')
+    expect(setArgs).toHaveBeenLastCalledWith(expect.objectContaining({ scope: 'all' }), { refresh: true })
+    service.update(id, current => ({ ...current, hours: 168 }))
+    expect(setArgs).toHaveBeenLastCalledWith(expect.objectContaining({ hours: 168 }), { refresh: true })
+    service.toggleExpanded(id, { jobId: 'script_1', location: 'US' })
+    expect(setArgs).toHaveBeenLastCalledWith(expect.objectContaining({ expand: [{ jobId: 'script_1', location: 'US' }] }), { refresh: true })
+    // Collapsing an expanded script needs no REST refresh.
+    service.toggleExpanded(id, { jobId: 'script_1', location: 'US' })
+    expect(setArgs).toHaveBeenLastCalledWith(expect.not.objectContaining({ expand: expect.anything() }), undefined)
+
+    // H12: active filter count includes non-empty search text, and clearFilters clears both filters and text in one call.
+    expect(jobHistoryActiveFilters(defaultJobHistoryFilters, '')).toBe(0)
+    expect(jobHistoryActiveFilters(defaultJobHistoryFilters, '   ')).toBe(0)
+    expect(jobHistoryActiveFilters(defaultJobHistoryFilters, 'orders')).toBe(1)
+    service.setText(id, 'orders')
+    expect(service.get(id)?.text).toBe('orders')
+    service.clearFilters(id)
+    expect(service.get(id)?.text).toBe('')
+    expect(service.get(id)?.filters.states).toEqual([])
+    expect(service.get(id)?.filters.types).toEqual([])
+    expect(service.get(id)?.filters.statements).toEqual([])
+    expect(service.get(id)?.filters.varia).toBe(false)
+  })
 })

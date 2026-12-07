@@ -123,11 +123,21 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
   }
   refresh(id: string): void { this.views.get(id)?.handle.refresh() }
 
-  /** All or Failed runs. */
+  /** All or Failed runs: immediately shows matching held runs and pre-selects the newest one so the backend returns both
+   *  the filtered run list and its steps in one round-trip without flashing stale Succeeded runs or a Skeleton. */
   setFailedOnly(id: string, failedOnly: boolean): void {
     const state = this.get(id)
     if (!state || state.failedOnly === failedOnly) return
-    this.patch(id, { failedOnly, pinned: false })
+    const nextRuns = failedOnly ? state.runs.filter(run => run.tone === 'error') : state.spark
+    const nextSelected = nextRuns[0]?.key
+    const keepSteps = sameRun(nextSelected, state.selected)
+    this.patch(id, {
+      failedOnly,
+      pinned: false,
+      runs: nextRuns,
+      selected: nextSelected,
+      ...keepSteps ? {} : { steps: [], stepsFor: undefined, stepsCut: undefined, step: undefined, message: undefined, notice: undefined }
+    })
     this.settling.set(id, 0)
     this.sendArgs(id)
   }
@@ -154,12 +164,21 @@ export class JobHistoryService extends SnapshotStore<JobHistorySnapshot> impleme
       : !view.failedOnly && !view.pinned && (liveStep ?? 1) <= 1
     return { ...run ? { run } : {}, rows: run && known ? view.steps : [], known }
   }
-  /** Flow's Live run: the selection follows the newest run (the running one) again, under All, so its rows are the ones read. */
+  /** Flow's Live run: the selection follows the newest run (the running one) again, under All, selecting already-loaded runs[0]
+   *  via in-memory recompute rather than forcing a full SQL poll. */
   followNewest(id: string): void {
     const state = this.get(id)
     if (!state) return
     if (state.failedOnly) { this.setFailedOnly(id, false); return }
-    if (state.pinned) { this.patch(id, { pinned: false }); this.refresh(id) }
+    if (!state.pinned) return
+    const newest = state.runs[0]?.key
+    if (sameRun(newest, state.selected)) { this.patch(id, { pinned: false }); return }
+    if (newest) {
+      this.patch(id, { pinned: false, selected: newest, steps: [], stepsFor: undefined, stepsCut: undefined, step: undefined, message: undefined, notice: undefined })
+      this.sendArgs(id)
+      return
+    }
+    this.patch(id, { pinned: false })
   }
   /** Shows a row's whole message in the detail. */
   selectStep(id: string, instance: number): void {

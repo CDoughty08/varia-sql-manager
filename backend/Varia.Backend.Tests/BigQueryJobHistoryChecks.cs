@@ -40,6 +40,7 @@ internal static class BigQueryJobHistoryChecks
         await CapAndStallAsync(check, key);
         await RangeAsync(check, key);
         await FiltersAsync(check, key);
+        await RecomputeAsync(check, key);
         await SinceBoundAsync(check, key);
         await FailuresAsync(check, key);
         await DetailsAsync(check, key);
@@ -878,6 +879,48 @@ internal static class BigQueryJobHistoryChecks
         var retried = await SampleAsync(whole);
         check(broken.Errors.Count > 0 && retried.Errors.Count == 0 && loaded.Listings().Count > beforeRetry && Status(retried, "held") is 270 && Rows(retried) == 270,
             $"after a failed sample a filter change lists again rather than write from what is held ({loaded.Listings().Count - beforeRetry} listings)");
+    }
+
+    /// <summary>H9: filter, text-search, price and collapse changes on a loaded range recompute in memory with zero REST calls
+    /// (including while paused or load-guarded) and never hurry a redundant refresh; listing/expand changes classify as rereads.</summary>
+    static async Task RecomputeAsync(Action<bool, string> check, JsonObject key)
+    {
+        using var harness = new Harness();
+        await harness.ConnectAsync(key);
+        var small = new Busy(harness.Now, 40, 60_000L);
+        harness.Fake.On("GET", Jobs, small.Answer);
+        using var sampler = harness.Sampler(new("mine", Hours: 24));
+        check(!((ILiveSampler)sampler).CanRecomputeProbe(BigQueryJobsSampler.Probe), "bigquery.jobs does not recompute before initial load lands");
+        var initial = await SampleAsync(sampler);
+        check(((ILiveSampler)sampler).CanRecomputeProbe(BigQueryJobsSampler.Probe), "bigquery.jobs declares probe recompute support for text search once loaded");
+        var listed = harness.Listings().Count;
+        // Filter-only change (States): ApplyArgs classifies as Recompute with no Rereads, and Recompute writes in memory with 0 REST calls.
+        var filterPlan = sampler.ApplyArgs(new BigQueryJobHistoryArgs("mine", Hours: 24, States: ["failed"]));
+        var recomputed = sampler.Recompute([(Due(), false)]);
+        var afterFilter = harness.Listings().Count;
+        check(filterPlan.Recomputes.SequenceEqual([BigQueryJobsSampler.Probe]) && filterPlan.Rereads?.Count == 0
+            && recomputed.Errors.Count == 0 && recomputed.Samples is [{ Resorted: true, Status: null }]
+            && Rows(recomputed) == 4 && afterFilter == listed && !sampler.Hurry(BigQueryJobsSampler.Probe),
+            $"loaded range filter change recomputes in memory with 0 REST calls, schema-valid resorted sample (no status), and no hurry (rows={Rows(recomputed)}, rest={afterFilter - listed})");
+        // Widening back to all states and toggling prices also recompute in memory with 0 REST calls.
+        var widenPlan = sampler.ApplyArgs(new BigQueryJobHistoryArgs("mine", Hours: 24, Prices: false));
+        var widened = sampler.Recompute([(Due(), false)]);
+        check(widenPlan.Recomputes.SequenceEqual([BigQueryJobsSampler.Probe]) && Rows(widened) == 40 && harness.Listings().Count == listed,
+            $"widening filters or toggling prices recomputes in memory with 0 REST calls (rows={Rows(widened)}, rest={harness.Listings().Count - listed})");
+        // Text search via LiveFilterArgs recomputes in memory with 0 REST calls (even while paused).
+        var searchDue = new LiveDue(new LiveProbeState(LiveCatalog.Current.Probes[BigQueryJobsSampler.Probe], 5000), null, null, null, null, new Dictionary<int, LiveTrackArgs>(), Filter: new LiveFilterArgs(Text: "busy_0"));
+        var searched = sampler.Recompute([(searchDue, false)]);
+        check(searched.Errors.Count == 0 && Rows(searched) == 1 && harness.Listings().Count == listed,
+            $"text search recomputes in memory with 0 REST calls (rows={Rows(searched)}, rest={harness.Listings().Count - listed})");
+        // Scope, range, pinned, or newly expanded script changes classify as Rereads.
+        var rangePlan = sampler.ApplyArgs(new BigQueryJobHistoryArgs("mine", Hours: 168));
+        var scopePlan = sampler.ApplyArgs(new BigQueryJobHistoryArgs("all", Hours: 24));
+        var expandPlan = sampler.ApplyArgs(new BigQueryJobHistoryArgs("mine", Hours: 24, Expand: [new("busy_0", "US")]));
+        check(rangePlan.Recomputes.Count == 0 && rangePlan.Rereads?.Contains(BigQueryJobsSampler.Probe) == true
+            && scopePlan.Recomputes.Count == 0 && scopePlan.Rereads?.Contains(BigQueryJobsSampler.Probe) == true
+            && expandPlan.Recomputes.Count == 0 && expandPlan.Rereads?.Contains(BigQueryJobsSampler.Probe) == true,
+            "range, scope and newly expanded script changes classify as REST rereads rather than in-memory recomputes");
+        _ = initial;
     }
 
     /// <summary>BigQuery's refusals reach the probe as their liveErrorCodes.</summary>

@@ -242,6 +242,10 @@ function FilterBox({ id, value, clearSeq, onCommit, onDraft }: {
     const timer = window.setTimeout(() => commit.current(draft), 300)
     return () => window.clearTimeout(timer)
   }, [draft, value])
+  const change = (next: string) => {
+    setDraft(next)
+    if (next === '' && value !== '') onCommit('')
+  }
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') { event.preventDefault(); onCommit(draft) }
     else if (event.key === 'Escape' && draft !== value) { event.preventDefault(); event.stopPropagation(); setDraft(value) }
@@ -250,7 +254,7 @@ function FilterBox({ id, value, clearSeq, onCommit, onDraft }: {
   return <span className="activity-filter-box">
     <Icon name="search" />
     <label htmlFor={inputId} className="visually-hidden">Filter jobs</label>
-    <input id={inputId} type="search" spellCheck={false} placeholder="Filter jobs" value={draft} maxLength={128} onChange={event => setDraft(event.target.value)} onKeyDown={keyDown}
+    <input id={inputId} type="search" spellCheck={false} placeholder="Filter jobs" value={draft} maxLength={128} onChange={event => change(event.target.value)} onKeyDown={keyDown}
       onBlur={() => { if (draft !== value) onCommit(draft) }} />
   </span>
 }
@@ -593,7 +597,7 @@ export default function JobActivityMonitor({ documentId }: { readonly documentId
               {rows === 0 && <EmptyState className="agent-jobs-empty" icon="agent-activity"
                 title={filtersOn ? 'No jobs match the filters' : 'No jobs'}
                 detail={filtersOn ? 'Clear the filters to see every job this login can see.' : 'msdb shows this login no SQL Server Agent jobs: a SQLAgentUserRole member sees only the jobs it owns.'}
-                actions={filtersOn ? [{ label: 'Clear filters', run: () => service.clearFilters(documentId), primary: true }] : []} />}
+                actions={filtersOn ? [{ label: 'Clear filters', run: () => { setClearSeq(seq => seq + 1); service.clearFilters(documentId) }, primary: true }] : []} />}
             </>}
         </div>
         {override && <p className="agent-jobs-note" role="note">Status: {override}. The Status column shows msdb's last reading.</p>}

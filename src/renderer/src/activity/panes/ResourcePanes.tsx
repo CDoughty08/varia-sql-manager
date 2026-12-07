@@ -27,10 +27,11 @@ const cutForMemory = 'cut to stay inside the memory budget'
 const waitNouns = { waitCategories: 'wait category', waitTypes: 'wait type' } as const
 const nounPlural = (count: number, noun: string) => count === 1 ? noun : noun.endsWith('y') ? noun.slice(0, -1) + 'ies' : noun + 's'
 const nextSample = 'from the next sample'
+const updatingFilter = 'updating…'
 
 /** What a resources pane knows beyond a table's facts. `rated` is false on a sample without rates (the first after a start,
  *  resume, restart or cleared statistics: the backend then has no interval, so no rate, latency or tone); `pending` is true
- *  while the rows shown predate the filter just chosen, which the backend applies from its next sample. */
+ *  while the rows shown predate the filter just chosen, until the backend recomputes or delivers a sample with it. */
 export interface ResourceFacts extends TableFacts {
   readonly rated?: boolean
   readonly pending?: boolean
@@ -39,7 +40,7 @@ export interface ResourceFacts extends TableFacts {
 /** Resource Waits' status line: the categories or types shown, what is hidden, and why the list may be short. */
 export function waitsStatus(filter: WaitsFilter, { rows, truncated, live, waiting, refused, rated = true, pending = false }: ResourceFacts): string {
   if (rows === undefined) return refused ? 'Wait statistics cannot be read on this server.' : paneWaitingText[waiting]
-  const benign = pending ? [`benign waits ${filter.hideBenign ? 'hidden' : 'shown'} ${nextSample}`] : filter.hideBenign ? ['benign waits hidden'] : []
+  const benign = pending ? [`benign waits ${filter.hideBenign ? 'hidden' : 'shown'}`, updatingFilter] : filter.hideBenign ? ['benign waits hidden'] : []
   if (rows === 0) return pending ? [live ? 'No waits in the interval' : 'No waits in the last sample', ...benign].join(' · ') : live ? 'No waits in the interval.' : 'No waits in the last sample.'
   const parts = [`${formatCount(rows)} ${nounPlural(rows, waitNouns[filter.table])}`, ...benign]
   if (!rated) parts.push(`rates ${nextSample}`)
@@ -63,7 +64,7 @@ export function filesStatus(filter: FilesFilter, { rows, truncated, live, waitin
   const counted = (count: number) => `${formatCount(count)} ${plural(count, 'file')}`
   const view = filter.view === 'all' ? [] : [`${fileViewTitles[filter.view]} only`]
   // Rows from before a new view or threshold are not what the view's words would say, so the line then only counts them.
-  if (pending) return [rows === 0 ? 'No files' : counted(rows), ...view, `${thresholds} ${nextSample}`].join(' · ')
+  if (pending) return [rows === 0 ? 'No files' : counted(rows), ...view, thresholds, updatingFilter].join(' · ')
   const empty = live ? emptyFiles[filter.view].live : emptyFiles[filter.view].last
   if (!rated) return [rows !== 0 ? counted(rows) : filter.view === 'overThreshold' ? 'No latencies yet' : empty, ...view, thresholds, `latencies and tones ${nextSample}`].join(' · ')
   if (rows === 0) return [empty, thresholds].join(' · ')
@@ -81,15 +82,30 @@ export function resourceEmptyNote(pane: WaitsFilter['table'] | 'fileIo', facts: 
   return facts.rated === false ? 'Latencies arrive with the next sample: files over the warning threshold appear then.' : 'No file reached the latency warning threshold in the interval.'
 }
 
-/** True while the rows shown predate the filter `key` names: from the render the key changes until the table's result does
- *  (the backend applies live.update args from its next sample, which brings a new result). React's state-from-render pattern. */
-export function usePendingFilter(key: string, resultId: number | undefined): boolean {
-  const [seen, setSeen] = useState<{ readonly key: string; readonly resultId: number | undefined }>({ key, resultId: undefined })
-  if (seen.key !== key) {
-    setSeen({ key, resultId })
-    return resultId !== undefined
+/** True while the rows shown predate the filter `key` names: correlates against live.update args sequencing when available
+ *  so an unrelated in-flight periodic tick cannot clear pending prematurely, falling back to resultId when a fake handle has no argsState. */
+export function usePendingFilter(key: string, resultId: number | undefined, args?: { readonly seq: number; readonly appliedSeq: number }): boolean {
+  const [seen, setSeen] = useState<{ readonly key: string; readonly appliedKey: string; readonly resultId: number | undefined; readonly targetSeq: number | undefined }>({
+    key, appliedKey: key, resultId: undefined, targetSeq: undefined
+  })
+  const isPending = (state: typeof seen): boolean => {
+    if (resultId === undefined) return false
+    if (state.targetSeq !== undefined && args !== undefined) return args.appliedSeq < state.targetSeq
+    return state.resultId === resultId
   }
-  return resultId !== undefined && seen.resultId === resultId
+  if (seen.key !== key) {
+    if (key === seen.appliedKey && resultId !== undefined) {
+      setSeen({ key, appliedKey: key, resultId: undefined, targetSeq: undefined })
+      return false
+    }
+    const targetSeq = args !== undefined && args.seq > args.appliedSeq ? args.seq : undefined
+    const next = { key, appliedKey: seen.appliedKey, resultId, targetSeq }
+    setSeen(next)
+    return resultId !== undefined && (args === undefined || targetSeq !== undefined)
+  }
+  const pending = isPending(seen)
+  if (!pending && seen.appliedKey !== key) setSeen({ key, appliedKey: key, resultId: undefined, targetSeq: undefined })
+  return pending
 }
 
 // wait.signal has a value on every sample with rates and none on one without (ActivityResourceRows); the files' rates start
@@ -105,7 +121,7 @@ function useTable(handle: LiveHandle, snapshot: LiveSnapshot, table: ResourceTab
   const index = resourceTableIndex(table)
   const current = handle.table(probe, index)
   const problem = paneProblem(snapshot.probes[probe], index)
-  const pending = usePendingFilter(filterKey, handle.table(probe, resourceTableIndex(sampleTable))?.descriptor.resultId)
+  const pending = usePendingFilter(filterKey, handle.table(probe, resourceTableIndex(sampleTable))?.descriptor.resultId, handle.argsState?.(probe))
   return {
     problem, hasRows: !!current,
     facts: {

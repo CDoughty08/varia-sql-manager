@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.Data.SqlClient;
+using Varia.Backend.Live;
 using Varia.Backend.Protocol;
 using Varia.Backend.Ssis;
 
@@ -158,5 +159,36 @@ internal static class SsisExecutionChecks
         check(refused.Error is { Code: "NOT_SUPPORTED" } && linux.Error is { Code: "NOT_SUPPORTED" } && old.Opens == 0 && refused.Model is null
             && oldRuns.Error is { Code: "NOT_SUPPORTED" } && kerberos.Error is { Code: "AUTH_KERBEROS" } && kerberosRuns.Error is { Code: "AUTH_KERBEROS" } && host.Opens == 2,
             "the run page's and package step's reads on a server without a catalog answer NOT_SUPPORTED without connecting, and a sign-in failure is a value");
+
+        // H7: live Execution message/task filters recompute in memory when the message window is untruncated and covered.
+        var spec = LiveCatalog.Current.Probes[LiveSql.ExecutionLiveProbe];
+        var due = new LiveDue(new LiveProbeState(spec, 2000), null, null, null, null, new Dictionary<int, LiveTrackArgs>());
+        var liveReader = new SsisExecutionReader(catalog, new SsisExecutionLiveArgs(48213, null, null), () => "SSISDB");
+        var messages = new[]
+        {
+            new SsisLiveMessage(3, new DateTimeOffset(2026, 11, 15, 2, 32, 0, TimeSpan.Zero), 120, 40, "Load facts", "Daily.dtsx", "OnError", "\\Daily\\Load facts", -10, "Boom"),
+            new SsisLiveMessage(2, new DateTimeOffset(2026, 11, 15, 2, 31, 30, TimeSpan.Zero), 555, 40, "Load facts", "Daily.dtsx", "Custom", "\\Daily\\Load facts", null, "Custom event"),
+            new SsisLiveMessage(1, new DateTimeOffset(2026, 11, 15, 2, 31, 0, TimeSpan.Zero), 70, 40, "Rebuild", "Daily.dtsx", "OnInformation", "\\Daily\\Rebuild", null, "Info")
+        };
+        liveReader.SeedCacheForTest(messages, 1000, more: false);
+        var errPlan = liveReader.ApplyArgs(new SsisExecutionLiveArgs(48213, [120], "Load facts"));
+        var errSample = liveReader.Recompute(due);
+        var otherPlan = liveReader.ApplyArgs(new SsisExecutionLiveArgs(48213, [-1], null));
+        var otherSample = liveReader.Recompute(due);
+        var allPlan = liveReader.ApplyArgs(new SsisExecutionLiveArgs(48213, null, null));
+        var allSample = liveReader.Recompute(due);
+        check(errPlan.Recomputes.SequenceEqual([LiveSql.ExecutionLiveProbe]) && errPlan.Rereads?.Count == 0
+            && errSample?.Tables[0].Refiltered == true && errSample.Tables[0].Rows.Select(row => row.Cells[7].Text).SequenceEqual(["3"])
+            && otherPlan.Recomputes.SequenceEqual([LiveSql.ExecutionLiveProbe]) && otherSample?.Tables[0].Rows.Select(row => row.Cells[7].Text).SequenceEqual(["2"]) == true
+            && allPlan.Recomputes.SequenceEqual([LiveSql.ExecutionLiveProbe]) && allSample?.Tables[0].Rows.Select(row => row.Cells[7].Text).SequenceEqual(["3", "2", "1"]) == true,
+            "live Execution reader recomputes message types (including -1 Other) and task source in memory when untruncated");
+
+        var truncatedReader = new SsisExecutionReader(catalog, new SsisExecutionLiveArgs(48213, null, null), () => "SSISDB");
+        truncatedReader.SeedCacheForTest(messages, 1000, more: true);
+        var truncatedPlan = truncatedReader.ApplyArgs(new SsisExecutionLiveArgs(48213, [120], null));
+        var differentExec = liveReader.ApplyArgs(new SsisExecutionLiveArgs(48214, null, null));
+        check(truncatedPlan.Recomputes.Count == 0 && truncatedPlan.Rereads?.SequenceEqual([LiveSql.ExecutionLiveProbe]) == true
+            && differentExec.Recomputes.Count == 0 && differentExec.Rereads?.SequenceEqual([LiveSql.ExecutionLiveProbe]) == true,
+            "truncated Execution window or a different executionId falls back to SQL reread");
     }
 }

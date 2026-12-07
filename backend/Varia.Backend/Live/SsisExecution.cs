@@ -102,12 +102,12 @@ internal sealed class SsisExecutionMessageWindow(SsisCatalog catalog, LiveSettle
         }
     }
 
-    public LiveReaderTable ToTable()
+    public LiveReaderTable ToTable(Func<SsisLiveMessage, bool>? predicate = null, bool forceRefilter = false)
     {
-        var refiltered = refiltering;
+        var refiltered = refiltering || forceRefilter;
         refiltering = false;
         var list = new List<LiveRow>(rows.Count);
-        foreach (var row in rows.Values.Reverse()) list.Add(FormatRow(row));
+        foreach (var row in rows.Values.Reverse()) if (predicate is null || predicate(row)) list.Add(FormatRow(row));
         return new(0, list, Refiltered: refiltered);
     }
 
@@ -150,11 +150,27 @@ internal sealed partial class SsisExecutionReader(SsisCatalog catalog, SsisExecu
     private readonly SsisExecutionMessageWindow window = new(catalog, LiveCatalog.Current.Probes[LiveSql.ExecutionLiveProbe].Tables[0].Settle ?? new(2, 5000), catalog.Limit("executionMessages"));
     private readonly Func<long> now = clock ?? (() => Environment.TickCount64);
     private SsisExecutionLiveArgs current = args;
+    private SsisExecutionLiveArgs fetched = args;
+    private SsisExecutionLiveArgs display = args;
     private bool changed;
+    private bool hasRead;
     private string? prologue;
     private int finalTicks;
 
     public string? Prologue => prologue;
+
+    internal static bool Covers(SsisExecutionLiveArgs source, SsisExecutionLiveArgs next) =>
+        source.ExecutionId == next.ExecutionId
+        && (source.Types is null || next.Types is not null && next.Types.All(type => Array.IndexOf(source.Types, type) >= 0))
+        && (source.Source is null || string.Equals(source.Source, next.Source, StringComparison.OrdinalIgnoreCase));
+
+    internal static bool Matches(SsisLiveMessage row, SsisExecutionLiveArgs filter, SsisCatalog catalog) =>
+        (filter.Source is null || string.Equals(row.Source, filter.Source, StringComparison.OrdinalIgnoreCase))
+        && (filter.Types is null
+            || Array.IndexOf(filter.Types, row.Type) >= 0
+            || filter.Types.Any(code => code < 0) && !catalog.MessageTypes.ContainsKey(row.Type));
+
+    private bool CanRecomputeLocked(SsisExecutionLiveArgs next) => hasRead && !changed && !window.Truncated && Covers(fetched, next);
 
     [GeneratedRegex(@"\b(100|[1-9]?[0-9])\s*(?:%|percent\b)|\bpercent\s+complete\D{0,6}(100|[1-9]?[0-9])\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex PercentPattern();
@@ -206,19 +222,79 @@ internal sealed partial class SsisExecutionReader(SsisCatalog catalog, SsisExecu
         : profile.EngineEdition != 5 && profile.EngineEdition != 8 && profile.Major is > 0 and < 13 ? ("NOT_SUPPORTED", "The SSIS Catalog needs SQL Server 2016 or later.")
         : null;
 
-    public void Apply(object value)
+    public LiveArgsPlan ApplyArgs(object value)
     {
+        var next = (SsisExecutionLiveArgs)value;
         lock (gate)
         {
-            current = (SsisExecutionLiveArgs)value;
+            if (CanRecomputeLocked(next))
+            {
+                display = next;
+                return new([LiveSql.ExecutionLiveProbe], []);
+            }
+            current = display = next;
             changed = true;
+            hasRead = false;
+            finalTicks = 0;
+            return new([], [LiveSql.ExecutionLiveProbe]);
+        }
+    }
+
+    public IReadOnlyCollection<string> Recomputes(object value)
+    {
+        var next = (SsisExecutionLiveArgs)value;
+        lock (gate) return CanRecomputeLocked(next) ? [LiveSql.ExecutionLiveProbe] : [];
+    }
+
+    public IReadOnlyCollection<string>? Rereads(object value)
+    {
+        var next = (SsisExecutionLiveArgs)value;
+        lock (gate) return CanRecomputeLocked(next) ? [] : [LiveSql.ExecutionLiveProbe];
+    }
+
+    public void Apply(object value)
+    {
+        var next = (SsisExecutionLiveArgs)value;
+        lock (gate)
+        {
+            current = display = next;
+            changed = true;
+            hasRead = false;
             finalTicks = 0;
         }
     }
 
     public void Reset()
     {
-        lock (gate) changed = true;
+        lock (gate)
+        {
+            current = display;
+            changed = true;
+            hasRead = false;
+        }
+    }
+
+    public LiveReaderSample? Recompute(LiveDue item)
+    {
+        if (item.Probe.Spec.Id != LiveSql.ExecutionLiveProbe) return null;
+        lock (gate)
+        {
+            if (!CanRecomputeLocked(display)) return null;
+            return new(null, [window.ToTable(row => Matches(row, display, catalog), forceRefilter: true)], []);
+        }
+    }
+
+    /// <summary>Seeds the reader's message cache (offline checks only).</summary>
+    internal void SeedCacheForTest(IReadOnlyList<SsisLiveMessage> read, long nowMs, bool more = false)
+    {
+        lock (gate)
+        {
+            window.Reset(refilter: false);
+            window.Merge(read, nowMs, more);
+            fetched = current;
+            hasRead = true;
+            changed = false;
+        }
     }
 
     public async Task<LiveReaderSample> ReadAsync(SqlConnection connection, string scopePrologue, LiveDue item, Func<string, string, string>? testText, CancellationToken token)
@@ -341,7 +417,26 @@ internal sealed partial class SsisExecutionReader(SsisCatalog catalog, SsisExecu
             }
         }
 
-        window.Merge(readMessages, now(), moreMessages);
+        LiveReaderTable messagesTable;
+        bool truncated;
+        lock (gate)
+        {
+            window.Merge(readMessages, now(), moreMessages);
+            fetched = filter;
+            hasRead = true;
+            truncated = window.Truncated;
+            // If the window truncated while displaying a narrower in-memory filter, schedule SQL to narrow on the next tick.
+            if (truncated && !ReferenceEquals(display, fetched))
+            {
+                current = display;
+                changed = true;
+                hasRead = false;
+            }
+            var active = display;
+            messagesTable = ReferenceEquals(active, fetched)
+                ? window.ToTable()
+                : window.ToTable(row => Matches(row, active, catalog));
+        }
 
         var openRun = catalog.OpenStatuses.Contains(status);
         if (!openRun) finalTicks++; else finalTicks = 0;
@@ -390,7 +485,7 @@ internal sealed partial class SsisExecutionReader(SsisCatalog catalog, SsisExecu
             new("stoppedBy", stoppedBy is { Length: > 128 } sb ? sb[..128] : (stoppedBy ?? "")),
             new("now", serverNow),
             new("totalRows", totalRows),
-            new("truncated", window.Truncated ? 1 : 0),
+            new("truncated", truncated ? 1 : 0),
             new("tasksTruncated", tasksTruncated ? 1 : 0),
             new("settled", settled ? 1 : 0),
             new("errors", errorCount),
@@ -398,6 +493,6 @@ internal sealed partial class SsisExecutionReader(SsisCatalog catalog, SsisExecu
             new("totalMessages", totalMessages)
         };
 
-        return new(null, [window.ToTable(), new(1, taskRows), new(2, dataFlowRows), new(3, countRows)], [], Status: statusList);
+        return new(null, [messagesTable, new(1, taskRows), new(2, dataFlowRows), new(3, countRows)], [], Status: statusList);
     }
 }

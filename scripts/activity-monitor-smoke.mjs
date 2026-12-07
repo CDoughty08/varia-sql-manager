@@ -513,16 +513,16 @@ try {
   await expect.poll(async () => (await calls('live.update')).length).toBeGreaterThan(overOffUpdates)
   await refreshNow.click()
   await expect(monitor().getByText('5 files · warning at 20 ms, error at 50 ms', { exact: true })).toBeVisible(nextSample)
-  // Paused, a chip or a threshold setting changes the args at once, but the rows wait for a sample, so the status line
-  // counts them and says the view and thresholds apply from the next one. The settings reach an open monitor.
+  // Paused, a chip or a threshold setting changes the args at once; while the rows predate the filter, the status line
+  // counts them and says they are updating. The settings reach an open monitor.
   const pause = monitor().getByRole('button', { name: 'Pause', exact: true })
   await pause.click()
   await expect(livePill(monitor())).toHaveText('Paused')
   await fileTools.getByRole('button', { name: 'Log', exact: true }).click()
-  await expect(monitor().getByText('5 files · Log only · warning at 20 ms, error at 50 ms from the next sample', { exact: true })).toBeVisible()
+  await expect(monitor().getByText('5 files · Log only · warning at 20 ms, error at 50 ms · updating…', { exact: true })).toBeVisible()
   await expect.poll(async () => (await calls('live.update')).some(call => JSON.stringify(call.params.args ?? {}).includes('"fileView":"log"'))).toBe(true)
   expect(await page.evaluate(() => window.varia.updateSettings({ 'activityMonitor.fileLatencyWarningMs': 70 }))).toMatchObject({ ok: true })
-  await expect(monitor().getByText('5 files · Log only · warning at 70 ms, error at 70 ms from the next sample', { exact: true })).toBeVisible()
+  await expect(monitor().getByText('5 files · Log only · warning at 70 ms, error at 70 ms · updating…', { exact: true })).toBeVisible()
   await expect.poll(async () => (await calls('live.update')).some(call => JSON.stringify(call.params.args ?? {}).includes('"latencyWarningMs":70,"latencyErrorMs":50'))).toBe(true)
   // Resumed, the first sample has no interval: Log's rows without latencies or tones, and the line says when they come.
   await pause.click()

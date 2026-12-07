@@ -412,6 +412,31 @@ describe('Integration Services Operations documents', () => {
     expect(service.get(id)?.filters.limit).toBe(5000)
     expect(handle().args.at(-1)).toEqual({ kinds: ['execution'], windowHours: 24, limit: 5000 })
   })
+  it('H7: sends refresh only when Operations filters widen past the fetched window or the window is truncated', () => {
+    const { operations: service, handle } = operations()
+    const id = service.open('c1', 'operations')
+    const h = handle()
+    const setArgs = vi.spyOn(h, 'setArgs')
+    // Seed an untruncated table so the fetched superset (unfiltered 24h) is known in memory.
+    h.tables.set('ssis.operations.list:0', { descriptor: { rowsAvailable: 3, truncated: false, columns: [] } } as never)
+    h.deliver({ type: 'live.tick', seq: 1, sampledAt: 1000, samples: [{ probe: 'ssis.operations.list', costMs: 1, effectiveIntervalMs: 2000 }] })
+    // Narrowing by kind, status or shorter window omits { refresh: true } so the backend recomputes in memory.
+    service.update(id, current => ({ ...current, kinds: ['execution'], statuses: [4], windowHours: 1 }))
+    expect(setArgs).toHaveBeenLastCalledWith({ kinds: ['execution'], statuses: [4], windowHours: 1, limit: 1000 }, undefined)
+    // Clearing back within the fetched 24h superset also omits { refresh: true }.
+    service.clearFilters(id)
+    expect(setArgs).toHaveBeenLastCalledWith({ windowHours: 1, limit: 1000 }, undefined)
+    // Changing a collation-sensitive text filter or widening past the fetched 24h window passes { refresh: true }.
+    service.update(id, current => ({ ...current, folder: 'Finance' }))
+    expect(setArgs).toHaveBeenLastCalledWith({ folder: 'Finance', windowHours: 1, limit: 1000 }, { refresh: true })
+    service.update(id, current => ({ ...current, windowHours: 168 }))
+    expect(setArgs).toHaveBeenLastCalledWith({ folder: 'Finance', windowHours: 168, limit: 1000 }, { refresh: true })
+    // When the table is truncated, even narrowing passes { refresh: true }.
+    h.tables.set('ssis.operations.list:0', { descriptor: { rowsAvailable: 1000, truncated: 'rowLimit', columns: [] } } as never)
+    h.deliver({ type: 'live.tick', seq: 2, sampledAt: 2000, samples: [{ probe: 'ssis.operations.list', costMs: 1, effectiveIntervalMs: 2000 }] })
+    service.update(id, current => ({ ...current, statuses: [4] }))
+    expect(setArgs).toHaveBeenLastCalledWith({ statuses: [4], folder: 'Finance', windowHours: 168, limit: 1000 }, { refresh: true })
+  })
 })
 
 describe('Integration Services Operations document view', () => {

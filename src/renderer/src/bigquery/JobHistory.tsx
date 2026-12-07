@@ -36,23 +36,30 @@ const paneActions: readonly { readonly action: JobHistoryAction; readonly comman
 ]
 
 /** A filter field whose typing waits for Enter or leaving the field (each change lists or searches again); Escape puts back
- *  what applies. */
-function CommitField({ id, label, value, onCommit, type = 'text', placeholder, maxLength = 128, size }: {
-  readonly id: string; readonly label: string; readonly value: string; readonly onCommit: (text: string) => void; readonly type?: 'text' | 'search' | 'datetime-local'
+ *  what applies, and clearing a search box to empty applies at once. */
+function CommitField({ id, label, value, draft: controlledDraft, onDraft, clearSeq, onCommit, type = 'text', placeholder, maxLength = 128, size }: {
+  readonly id: string; readonly label: string; readonly value: string; readonly draft?: string; readonly onDraft?: (text: string) => void; readonly clearSeq?: number
+  readonly onCommit: (text: string) => void; readonly type?: 'text' | 'search' | 'datetime-local'
   readonly placeholder?: string; readonly maxLength?: number
   /** Wider than the default 14 characters: medium fits a short list such as its placeholder, wide a search. */
   readonly size?: 'medium' | 'wide'
 }) {
-  const [draft, setDraft] = useState(value)
-  useEffect(() => setDraft(value), [value])
+  const [localDraft, setLocalDraft] = useState(value)
+  useEffect(() => { if (controlledDraft === undefined) setLocalDraft(value) }, [value, clearSeq, controlledDraft])
+  const draft = controlledDraft ?? localDraft
+  const setDraft = onDraft ?? setLocalDraft
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') { event.preventDefault(); onCommit(draft) }
     else if (event.key === 'Escape' && draft !== value) { event.preventDefault(); event.stopPropagation(); setDraft(value) }
   }
+  const change = (next: string) => {
+    setDraft(next)
+    if (type === 'search' && next === '' && value !== '') onCommit('')
+  }
   return <span className="ssis-filter-field">
     <label htmlFor={id}>{label}</label>
     <input id={id} type={type} spellCheck={false} value={draft} maxLength={maxLength} placeholder={placeholder} className={size ? `bq-jobs-field-${size}` : undefined}
-      onChange={event => setDraft(event.target.value)} onKeyDown={keyDown} onBlur={() => { if (draft !== value) onCommit(draft) }} />
+      onChange={event => change(event.target.value)} onKeyDown={keyDown} onBlur={() => { if (draft !== value) onCommit(draft) }} />
   </span>
 }
 
@@ -62,21 +69,35 @@ const localText = (ms: number) => { const date = new Date(ms); return `${date.ge
 const dayMs = 24 * 60 * 60 * 1000
 
 /** The filter bar: states and types as chips, the range, Started from Varia, the filter box and Clear filters. */
-function Filters({ state, service }: { readonly state: JobHistoryState; readonly service: JobHistoryService }) {
+function Filters({ state, service, clearSeq, onClear }: { readonly state: JobHistoryState; readonly service: JobHistoryService; readonly clearSeq: number; readonly onClear: () => void }) {
   const { filters, id } = state
+  const committedStatements = filters.statements.join(', ')
+  const [statementsDraft, setStatementsDraft] = useState(committedStatements)
+  const [searchDraft, setSearchDraft] = useState(state.text)
+  useEffect(() => setStatementsDraft(committedStatements), [committedStatements, clearSeq])
+  useEffect(() => setSearchDraft(state.text), [state.text, clearSeq])
+  const hasDraft = statementsDraft !== committedStatements || searchDraft !== state.text
+  const withDrafts = (current: JobHistoryState['filters']): JobHistoryState['filters'] =>
+    statementsDraft !== committedStatements ? { ...current, statements: parseStatements(statementsDraft) } : current
+  const flushSearch = () => { if (searchDraft !== state.text) service.setText(id, searchDraft) }
+  const updateWithDrafts = (change: (current: JobHistoryState['filters']) => JobHistoryState['filters']) => {
+    service.update(id, current => change(withDrafts(current)))
+    flushSearch()
+  }
   const toggle = <T extends string>(list: readonly T[], value: T): T[] => list.includes(value) ? list.filter(item => item !== value) : [...list, value]
   const rangeValue = filters.custom ? 'custom' : String(filters.hours ?? 24)
+  const preventBlur = (event: { preventDefault(): void }) => event.preventDefault()
   return <div className="ssis-filters" role="group" aria-label="Filters">
-    <div className="ssis-filter-row">
+    <div className="ssis-filter-row" onMouseDown={preventBlur}>
       <span className="ssis-filter-label" aria-hidden="true">State</span>
       <ChipGroup label="State">
-        {jobHistoryStates.map(value => <Chip key={value} label={jobHistoryStateLabels[value]} pressed={filters.states.includes(value)} onToggle={() => service.update(id, current => ({ ...current, states: toggle(current.states, value) }))} />)}
+        {jobHistoryStates.map(value => <Chip key={value} label={jobHistoryStateLabels[value]} pressed={filters.states.includes(value)} onToggle={() => updateWithDrafts(current => ({ ...current, states: toggle(current.states, value) }))} />)}
       </ChipGroup>
     </div>
-    <div className="ssis-filter-row">
+    <div className="ssis-filter-row" onMouseDown={preventBlur}>
       <span className="ssis-filter-label" aria-hidden="true">Type</span>
       <ChipGroup label="Type">
-        {jobHistoryTypes.map(value => <Chip key={value} label={jobHistoryTypeLabels[value]} pressed={filters.types.includes(value)} onToggle={() => service.update(id, current => ({ ...current, types: toggle(current.types, value) }))} />)}
+        {jobHistoryTypes.map(value => <Chip key={value} label={jobHistoryTypeLabels[value]} pressed={filters.types.includes(value)} onToggle={() => updateWithDrafts(current => ({ ...current, types: toggle(current.types, value) }))} />)}
       </ChipGroup>
     </div>
     <div className="ssis-filter-fields">
@@ -86,33 +107,34 @@ function Filters({ state, service }: { readonly state: JobHistoryState; readonly
           if (event.target.value === 'custom') {
             // Custom starts as the last 24 hours, which the From and To fields then change.
             const now = Date.now(), custom = customRange(now - dayMs, now, now)!
-            service.update(id, ({ hours: _hours, ...current }) => ({ ...current, custom }))
+            updateWithDrafts(({ hours: _hours, ...current }) => ({ ...current, custom }))
             return
           }
           const hours = Number(event.target.value) as JobHistoryHours
-          service.update(id, ({ custom: _custom, ...current }) => ({ ...current, hours }))
+          updateWithDrafts(({ custom: _custom, ...current }) => ({ ...current, hours }))
         }}>
           {jobHistoryRanges.map(range => <option key={range.hours} value={range.hours}>{range.label}</option>)}
           <option value="custom">Custom…</option>
         </select>
       </span>
       {filters.custom && <>
-        <CommitField id={`${id}-jobs-from`} label="From" type="datetime-local" value={localText(filters.custom.from)} onCommit={text => {
+        <CommitField id={`${id}-jobs-from`} label="From" type="datetime-local" value={localText(filters.custom.from)} clearSeq={clearSeq} onCommit={text => {
           const custom = filters.custom && moveCustomRange(filters.custom, 'from', new Date(text).getTime(), Date.now())
           if (custom) service.update(id, current => ({ ...current, custom }))
         }} />
-        <CommitField id={`${id}-jobs-to`} label="To" type="datetime-local" value={localText(filters.custom.to)} onCommit={text => {
+        <CommitField id={`${id}-jobs-to`} label="To" type="datetime-local" value={localText(filters.custom.to)} clearSeq={clearSeq} onCommit={text => {
           const custom = filters.custom && moveCustomRange(filters.custom, 'to', new Date(text).getTime(), Date.now())
           if (custom) service.update(id, current => ({ ...current, custom }))
         }} />
       </>}
-      <CommitField id={`${id}-jobs-statements`} label="Statements" value={filters.statements.join(', ')} placeholder="SELECT, MERGE" maxLength={2048} size="medium"
+      <CommitField id={`${id}-jobs-statements`} label="Statements" value={committedStatements} draft={statementsDraft} onDraft={setStatementsDraft} placeholder="SELECT, MERGE" maxLength={2048} size="medium"
         onCommit={text => { const statements = parseStatements(text); service.update(id, current => ({ ...current, statements })) }} />
-      <label className="checkbox-label"><input type="checkbox" checked={filters.varia} onChange={event => { const varia = event.target.checked; service.update(id, current => ({ ...current, varia })) }} />Started from Varia</label>
-      <CommitField id={`${id}-jobs-search`} label="Search" type="search" value={state.text} placeholder="Job ID, user, destination, SQL" size="wide" onCommit={text => service.setText(id, text)} />
+      <label className="checkbox-label"><input type="checkbox" checked={filters.varia} onChange={event => { const varia = event.target.checked; updateWithDrafts(current => ({ ...current, varia })) }} />Started from Varia</label>
+      <CommitField id={`${id}-jobs-search`} label="Search" type="search" value={state.text} draft={searchDraft} onDraft={setSearchDraft} placeholder="Job ID, user, destination, SQL" size="wide" onCommit={text => service.setText(id, text)} />
       {filters.jobs?.length ? <span className="bq-jobs-pinned">{filters.jobs.length === 1 ? `Job ${filters.jobs[0].jobId}` : `${filters.jobs.length} jobs`}
-        <button type="button" aria-label="Show every job" onClick={() => service.update(id, ({ jobs: _jobs, ...current }) => current)}><Icon name="close" /></button></span> : null}
-      <button type="button" className="ssis-filter-clear" disabled={jobHistoryActiveFilters(filters) === 0} onClick={() => service.clearFilters(id)}><Icon name="clear-all" />Clear filters</button>
+        <button type="button" aria-label="Show every job" onMouseDown={preventBlur} onClick={() => updateWithDrafts(({ jobs: _jobs, ...current }) => current)}><Icon name="close" /></button></span> : null}
+      <button type="button" className="ssis-filter-clear" disabled={jobHistoryActiveFilters(filters, state.text) === 0 && !hasDraft} onMouseDown={preventBlur}
+        onClick={() => { setStatementsDraft(''); setSearchDraft(''); onClear() }}><Icon name="clear-all" />Clear filters</button>
     </div>
   </div>
 }
@@ -246,6 +268,8 @@ export default function JobHistory({ documentId }: { readonly documentId: string
   const { values } = useServiceSnapshot(workbench.settings)
   const state = documents[documentId]
   const handle = service.handle(documentId)
+  const [clearSeq, setClearSeq] = useState(0)
+  const clearAll = () => { setClearSeq(seq => seq + 1); service.clearFilters(documentId) }
   const live = useSyncExternalStore(handle?.subscribe ?? noSubscribe, handle?.getSnapshot ?? noLiveSnapshot, handle?.getSnapshot ?? noLiveSnapshot)
   // A row pressed outside the active row (inside a multi-row selection) rides in the target: the menu acts on its job.
   const menuTarget = useMenuTarget<HTMLDivElement>((element, from) => {
@@ -268,7 +292,7 @@ export default function JobHistory({ documentId }: { readonly documentId: string
     { command: 'bigquery.pauseJobs' as const, args: { tabId: documentId }, label: 'Pause' }
   ]
   const stale = !end && (probe?.state === 'stale' || probe?.state === 'failing') ? { since: probe.lastSampleAt ?? Date.now() } : undefined
-  const filtered = jobHistoryActiveFilters(state.filters) > 0 || !!state.text
+  const filtered = jobHistoryActiveFilters(state.filters, state.text) > 0
   const scopeLabel = `${documentId}-jobs-scope`
   return <DocumentFrame id={`bq-jobs-${documentId}`} title={jobHistoryTitle} subtitle={state.filters.scope === 'all' ? 'All users' : 'My jobs'}
     crumbs={[{ label: state.label }, { label: state.project, title: `${state.project}, the billing project` }]}
@@ -287,7 +311,7 @@ export default function JobHistory({ documentId }: { readonly documentId: string
         : <div className="ssis-notice" role="status"><Icon name="info" /><span className="ssis-notice-text">{state.notice.text}</span><button type="button" aria-label="Dismiss notice" onClick={() => service.dismissNotice(documentId)}><Icon name="close" /></button></div>)}
       {end ? <Ended end={end} onRetry={() => service.refresh(documentId)} /> : <>
         {failure && <InlineError role="status" message={failure.message} code={failure.code} actions={[{ label: 'Retry', run: () => service.refresh(documentId) }]} />}
-        <Filters state={state} service={service} />
+        <Filters state={state} service={service} clearSeq={clearSeq} onClear={clearAll} />
         <StatusLine state={state} />
         <div className="bq-jobs-body">
           <div className="agent-jobs-grid" ref={menuTarget}>
@@ -296,7 +320,7 @@ export default function JobHistory({ documentId }: { readonly documentId: string
             {rows === 0 && <EmptyState className="agent-jobs-empty" icon="history"
               title={filtered ? 'No jobs match the filters' : state.filters.scope === 'all' ? 'No jobs in this range' : 'You ran no jobs in this range'}
               detail="Job History lists the billing project's jobs from BigQuery's own job history, which keeps 180 days."
-              actions={filtered ? [{ label: 'Clear filters', run: () => { service.clearFilters(documentId); service.setText(documentId, '') }, primary: true }]
+              actions={filtered ? [{ label: 'Clear filters', run: clearAll, primary: true }]
                 : [{ label: 'Choose range', run: () => document.getElementById(rangeFieldId(documentId))?.focus() }]} />}
           </div>
           {state.detailsOpen && <Details state={state} service={service} prices={prices} />}

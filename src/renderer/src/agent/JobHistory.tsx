@@ -5,17 +5,19 @@
 // keep every state; this only draws it.
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import type { AgentJobDocumentModel } from '../../../shared/actions/agent-job.ts'
-import { historyRunKeyText } from '../../../shared/agent/history.ts'
+import { agentHistoryProbe, historyRunKeyText } from '../../../shared/agent/history.ts'
 import {
   durationText, durationWords, elapsedSeconds, invokedBy, jobHistoryLimits, lastStepOf, runIsInProgress, runningSteps, runProgress, runSummary, sameRun, sparkSamples, ssisExecutionId,
   type JobHistoryRun, type JobHistoryStep, type JobUsual
 } from '../../../shared/agent/job-history.ts'
 import { stampText } from '../../../shared/agent/jobs.ts'
 import type { StatusTone } from '../../../shared/theme/tones'
-import { useServiceSnapshot, useWorkbench } from '../core/WorkbenchContext'
+import type { ExternalStore } from '../core/types'
+import { useServiceSelector, useWorkbench } from '../core/WorkbenchContext'
 import Icon from '../Icon'
 import { ChartView, type ChartSeries } from '../live/ChartView'
-import { MetricRing } from '../live/ring'
+import type { LiveSnapshot } from '../live/LiveService'
+import { MetricRing, type RingReader } from '../live/ring'
 import { chartCategorical, chartSeriesColors } from '../../../shared/theme/charts'
 import InlineError from '../kit/InlineError'
 import ResizableSplit from '../kit/ResizableSplit'
@@ -43,12 +45,100 @@ export const jobHistoryCopy = {
 
 /** The sparkline's series (AG-10): each run's duration over a faint fill, and the usual time as a gray line. */
 const sparkSeries: readonly ChartSeries[] = [{ index: 0, label: 'Duration', color: chartCategorical[0], style: 'area' }, { index: 1, label: 'Usual', color: chartSeriesColors.at(-1)! }]
+
+const noLiveStore: ExternalStore<LiveSnapshot | undefined> = { subscribe: () => () => {}, getSnapshot: () => undefined }
+/** Primitive key of the live handle fields `JobHistory` renders (stream failure/end only), so routine ticks do not re-render it. */
+function liveEndKey(snapshot: LiveSnapshot | undefined): string {
+  if (!snapshot) return ''
+  const probe = snapshot.probes[agentHistoryProbe]?.error
+  const code = snapshot.status === 'ended' ? snapshot.ended?.code ?? snapshot.error?.code : probe?.code
+  if (!code && snapshot.status !== 'ended') return ''
+  if (snapshot.status === 'ended' && snapshot.ended && snapshot.ended.ended !== 'failed') return ''
+  return `${code ?? ''}|${probe?.message ?? snapshot.ended?.message ?? snapshot.error?.message ?? ''}`
+}
+
+/** Fixed-capacity ring updated in place across sparkline refreshes so ChartView never reallocates typed arrays per tick. */
+export class SparkRing implements RingReader {
+  readonly capacity: number
+  readonly series: number
+  private readonly times: Float64Array
+  private readonly values: Float64Array
+  private readonly flagsData: Uint8Array
+  private lengthValue = 0
+  private revisionValue = 0
+
+  constructor(capacity: number, series: number) {
+    this.capacity = MetricRing.clampCapacity(capacity)
+    this.series = series
+    this.times = new Float64Array(this.capacity)
+    this.values = new Float64Array(this.capacity * series)
+    this.flagsData = new Uint8Array(this.capacity)
+  }
+
+  get length(): number { return this.lengthValue }
+  get revision(): number { return this.revisionValue }
+  get lastTime(): number | undefined { return this.lengthValue === 0 ? undefined : this.times[this.lengthValue - 1] }
+
+  replace(samples: readonly { readonly time: number; readonly values: readonly (number | null)[] }[]): void {
+    const start = Math.max(0, samples.length - this.capacity)
+    const count = samples.length - start
+    let last = Number.NEGATIVE_INFINITY
+    for (let i = 0; i < count; i++) {
+      const sample = samples[start + i]!
+      const time = sample.time >= last ? sample.time : last
+      last = time
+      this.times[i] = time
+      this.flagsData[i] = 0
+      const base = i * this.series
+      for (let s = 0; s < this.series; s++) {
+        const value = sample.values[s]
+        this.values[base + s] = typeof value === 'number' && Number.isFinite(value) ? value : Number.NaN
+      }
+    }
+    this.lengthValue = count
+    this.revisionValue++
+  }
+
+  time(index: number): number { return this.times[index]! }
+  value(index: number, series: number): number { return this.values[index * this.series + series]! }
+  flags(index: number): number { return this.flagsData[index]! }
+
+  indexAt(time: number): number { return this.search(time, false) }
+
+  range(from: number, to: number): { first: number; count: number } {
+    const first = this.indexAt(from)
+    const end = to < from ? first : this.search(to, true)
+    return { first, count: Math.max(0, end - first) }
+  }
+
+  minMax(series: number, first: number, count: number): [number, number] {
+    let min = Number.POSITIVE_INFINITY, max = Number.NEGATIVE_INFINITY
+    const end = Math.min(this.lengthValue, first + count)
+    for (let index = Math.max(0, first); index < end; index++) {
+      const value = this.values[index * this.series + series]!
+      if (value < min) min = value
+      if (value > max) max = value
+    }
+    return min > max ? [Number.NaN, Number.NaN] : [min, max]
+  }
+
+  private search(time: number, after: boolean): number {
+    let low = 0, high = this.lengthValue
+    while (low < high) {
+      const middle = (low + high) >>> 1, at = this.times[middle]!
+      if (at < time || (after && at === time)) low = middle + 1
+      else high = middle
+    }
+    return low
+  }
+}
+
 /** The run durations, newest last, with the usual time as a line, drawn through ChartView like every chart (AG-10), from a ring of the runs
  *  the view read; it redraws when they change, with no timer of its own. */
 function Sparkline({ runs, usual }: { readonly runs: readonly JobHistoryRun[]; readonly usual?: number }) {
   const { theme, live } = useWorkbench()
   const rootRef = useRef<HTMLDivElement>(null), canvasRef = useRef<HTMLCanvasElement>(null), viewRef = useRef<ChartView | undefined>(undefined)
-  const ringRef = useRef<MetricRing | undefined>(undefined)
+  const ringRef = useRef<SparkRing | undefined>(undefined)
   const { samples, top, label } = sparkSamples(runs, usual)
   const shown = samples.length > 0
   useLayoutEffect(() => {
@@ -68,9 +158,8 @@ function Sparkline({ runs, usual }: { readonly runs: readonly JobHistoryRun[]; r
   useLayoutEffect(() => {
     const view = viewRef.current
     if (!view) return
-    const ring = new MetricRing(jobHistoryLimits.sparkRuns, sparkSeries.length)
-    for (const sample of samples) ring.push(sample.time, sample.values)
-    ringRef.current = ring
+    const ring = ringRef.current ?? (ringRef.current = new SparkRing(jobHistoryLimits.sparkRuns, sparkSeries.length))
+    ring.replace(samples)
     const last = samples.at(-1)?.time ?? 0
     view.setTitle(label)
     view.setSeries(sparkSeries, { unit: 'seconds', min: 0, max: top })
@@ -185,13 +274,12 @@ function RunDetail({ state, model, run, service }: { readonly state: JobDocument
 export default function JobHistory({ state, model, service }: { readonly state: JobDocumentState; readonly model: AgentJobDocumentModel; readonly service: JobDocumentService }) {
   const { logViewer, commands, documents: tabs } = useWorkbench()
   const history = service.history
-  const { documents } = useServiceSnapshot(history)
+  const view = useServiceSelector(history, snap => snap.documents[state.id])
   const jobId = model.job?.jobId
   useEffect(() => { if (jobId) history.attach(state.id, jobId) }, [history, state.id, jobId])
   const handle = history.handle(state.id)
-  // The view's own state (an error ending it) redraws the section too.
-  useServiceSnapshot<unknown>(handle ?? history)
-  const view = documents[state.id]
+  // Re-render on live handle updates only when the stream failure/end state changes, not on every periodic tick.
+  useServiceSelector(handle ?? noLiveStore, liveEndKey)
   if (!jobId) return null
   if (!history.available()) return <p className="field-note">History is not available here.</p>
   const ended = history.ended(state.id)

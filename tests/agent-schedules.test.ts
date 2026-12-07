@@ -425,6 +425,10 @@ describe('the Schedules document', () => {
     schedules.select(id, '3')
     await settled()
     expect(schedules.jobsOf(id, 3)?.map(job => job.name)).toEqual(['Backup'])
+    // M7: non-sysadmin filtering matches loaded scheduleJobs ("Used by") even when model.links is absent.
+    const state = schedules.get(id)!
+    expect(visibleSchedules(state.model, 'all', 'Backup', state.scheduleJobs).map(row => row.id)).toEqual([3])
+    expect(visibleSchedules(state.model, 'all', 'Backup').map(row => row.id)).toEqual([])
     expect(schedules.canDelete(id)).toBe(false)
     schedules.select(id, '1')
     schedules.askDelete(id)

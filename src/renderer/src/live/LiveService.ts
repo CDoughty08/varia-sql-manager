@@ -148,7 +148,7 @@ export interface LiveHandle extends ExternalStore<LiveSnapshot>, Disposable {
   readonly id: string
   readonly source: LiveSourceId
   readonly ownerKey: string
-  /** Changes a probe's settings; changes within 150 ms go as one update. A member present as undefined drops that
+  /** Changes a probe's settings; multiple synchronous calls coalesce into one update. A member present as undefined drops that
    *  setting (sort, view, filter) or restores the default interval. */
   setProbe(probe: LiveProbeId, patch: LiveProbeOptions): void
   /** Replaces the source's arguments (live.update `args`): the subscription, its history and its state carry on, and a
@@ -169,6 +169,9 @@ export interface LiveHandle extends ExternalStore<LiveSnapshot>, Disposable {
   /** A metrics probe's history, for charts; read only. */
   ring(probe: LiveProbeId): MetricRing | undefined
   table(probe: LiveProbeId, index?: number): LiveTable | undefined
+  /** The latest setArgs sequence number (`seq`) and the highest one already reflected in `probe`'s table (`appliedSeq`),
+   *  so a pane can tell whether the rows on screen predate a filter change without clearing on an unrelated in-flight tick. */
+  argsState?(probe: LiveProbeId): { readonly seq: number; readonly appliedSeq: number }
   /** Each applied tick, synchronously, before it is acknowledged. */
   onTick(listener: (tick: AppliedTick) => void): Disposable
   /** The service resized this view's rings (the history setting, the memory all views share, an interval change), which
@@ -542,6 +545,10 @@ class Handle implements LiveHandle {
    *  seq alone, and while one sample runs the grid may send many (each active row of a held Down arrow). */
   private readonly trackHistory = new Map<string, { seq: number; keys: readonly string[] }[]>()
   private args: LiveArgs | undefined
+  private argsSeq = 0
+  private argsAckSeq = 0
+  private argsInFlightSeq = 0
+  private readonly probeArgsApplied = new Map<LiveProbeId, number>()
   private refreshOnArgs = false
   private refreshArgsSeq = 0
   private readonly whileHidden: 'statusOnly' | undefined
@@ -572,7 +579,6 @@ class Handle implements LiveHandle {
   private pauseTimer: unknown
   private dormantTimer: unknown
   private staleTimer: unknown
-  private debounceTimer: unknown
   private retryTimer: unknown
   private retries = 0
   /** When the pending hidden timers started, so a change of their delays counts from then. */
@@ -797,6 +803,7 @@ class Handle implements LiveHandle {
       if (series > 0 && !this.rings.has(probe.probe)) { this.rings.set(probe.probe, new MetricRing(2, series)); rings = true }
     }
     if (this.status === 'connecting') this.status = this.runningStatus(record)
+    if (this.args === record.sent.args) this.argsAckSeq = Math.max(this.argsAckSeq, this.argsSeq)
     if (rings) this.service.rebalance()
     record.becameReady(true)
   }
@@ -838,6 +845,10 @@ class Handle implements LiveHandle {
           probe: sample.probe, index: entry.table, mode: 'snapshot', descriptor: entry.descriptor, handle: this.service.client.open(entry.descriptor), revision: entry.revision,
           ...entry.diff ? { diff: entry.diff } : {}, ...entry.tracked ? { tracked: { ...entry.tracked, ...keys ? { keys } : {} } } : {}, ...entry.departed ? { departed: entry.departed } : {}
         })
+      }
+      if (sample.tables?.length || sample.append?.length) {
+        const applied = sample.resorted && this.argsInFlightSeq > 0 ? this.argsInFlightSeq : this.argsAckSeq
+        if (applied > (this.probeArgsApplied.get(sample.probe) ?? 0)) this.probeArgsApplied.set(sample.probe, applied)
       }
       for (const entry of sample.append ?? []) {
         this.setTable(sample.probe, {
@@ -1129,6 +1140,7 @@ class Handle implements LiveHandle {
         if (!ready) return
         const wanted = this.desired()
         const patch = this.patchFor(record.sent, wanted)
+        const argsSeq = this.argsSeq
         const refreshSeq = this.refreshArgsSeq
         const wantRefresh = this.refreshOnArgs && !!patch?.args && !this.pausedNow()
         const merged = wantRefresh ? { ...patch, refresh: true as const } : patch
@@ -1137,6 +1149,7 @@ class Handle implements LiveHandle {
         for (const [key, track] of tracks) this.remember(key, track.seq, track.keys)
         if (!update) {
           if (this.refreshArgsSeq === refreshSeq) this.refreshOnArgs = false
+          if (this.args === record.sent.args && !record.refused) this.argsAckSeq = Math.max(this.argsAckSeq, argsSeq)
           // The view came back to what the backend runs: a refusal no longer matters.
           if (record.refused) this.accepted(record)
           return
@@ -1144,10 +1157,15 @@ class Handle implements LiveHandle {
         const sent: Sent = { paused: wanted.paused, virtual: record.sent.virtual && wanted.paused, args: this.args, probes: new Map([...wanted.probes].map(([probe, settings]) => [probe, { ...settings }])) }
         this.counts.updates++
         this.counts.lastPatch = update
+        if (patch?.args) this.argsInFlightSeq = argsSeq
         const result = await record.live.update(update)
+        if (this.argsInFlightSeq === argsSeq) this.argsInFlightSeq = 0
         if (record !== this.stream) continue
         if (!result.ok) { this.refused(record, result); return }
-        if (patch?.args && this.refreshArgsSeq === refreshSeq) this.refreshOnArgs = false
+        if (patch?.args) {
+          if (this.refreshArgsSeq === refreshSeq) this.refreshOnArgs = false
+          this.argsAckSeq = Math.max(this.argsAckSeq, argsSeq)
+        }
         record.sent = sent
         for (const [key, track] of tracks) record.tracked.set(key, track.seq)
         this.accepted(record, result.value)
@@ -1213,23 +1231,25 @@ class Handle implements LiveHandle {
       else Object.assign(next, { [key]: patch[key] })
     }
     const interval = next.intervalMs !== settings.intervalMs
+    const unpaused = settings.paused && !next.paused
     const discrete = next.paused !== settings.paused || !sameSort(next.sort, settings.sort) || next.view !== settings.view || !sameFilter(next.filter, settings.filter)
     this.settings.set(probe, next)
     if (interval) this.service.rebalance()
     if (!interval && !discrete) return
-    // Reflect the updated probe state immediately in snapshots so discrete controls (sort headers, rank chips, view tiles) do not lag behind clicks.
-    this.changed()
-    this.clearTimer('debounceTimer')
-    if (discrete) {
-      this.queueSync()
-      return
+    if (unpaused) {
+      const runtime = this.runtime.get(probe)
+      if (runtime && runtime.since !== undefined) runtime.since = this.service.now()
     }
-    this.debounceTimer = this.service.timers.setTimeout(() => { this.debounceTimer = undefined; this.queueSync() }, liveServiceLimits.settingsDebounceMs)
+    this.armStale()
+    // Reflect the updated probe state immediately in snapshots so discrete controls (interval pickers, sort headers, rank chips, view tiles) do not lag behind clicks.
+    this.changed()
+    this.queueSync()
   }
 
   setArgs(args: LiveArgs, options?: { readonly refresh?: boolean }): void {
     if (this.disposed) return
     this.args = args
+    this.argsSeq++
     if (options?.refresh) { this.refreshOnArgs = true; this.refreshArgsSeq++ }
     this.queueSync()
   }
@@ -1307,6 +1327,9 @@ class Handle implements LiveHandle {
 
   ring(probe: LiveProbeId): MetricRing | undefined { return this.rings.get(probe) }
   table(probe: LiveProbeId, index = 0): LiveTable | undefined { return this.tables.get(probe)?.get(index) }
+  argsState(probe: LiveProbeId): { readonly seq: number; readonly appliedSeq: number } {
+    return { seq: this.argsSeq, appliedSeq: this.probeArgsApplied.get(probe) ?? 0 }
+  }
 
   onTick(listener: (tick: AppliedTick) => void): Disposable {
     this.tickListeners.add(listener)
@@ -1345,7 +1368,7 @@ class Handle implements LiveHandle {
     this.disposed = true
     this.stopOwner()
     this.stop()
-    for (const timer of ['pauseTimer', 'dormantTimer', 'staleTimer', 'debounceTimer', 'retryTimer'] as const) this.clearTimer(timer)
+    for (const timer of ['pauseTimer', 'dormantTimer', 'staleTimer', 'retryTimer'] as const) this.clearTimer(timer)
     // A finished source's last tables were kept for the view; nothing reads them now.
     if (this.kept.length) void this.service.client.release(this.kept)
     this.kept = []
@@ -1432,7 +1455,7 @@ class Handle implements LiveHandle {
     })
   }
 
-  private clearTimer(name: 'pauseTimer' | 'dormantTimer' | 'staleTimer' | 'debounceTimer' | 'retryTimer'): void {
+  private clearTimer(name: 'pauseTimer' | 'dormantTimer' | 'staleTimer' | 'retryTimer'): void {
     if (name === 'pauseTimer') this.pauseArmedAt = undefined
     if (name === 'dormantTimer') this.dormantArmedAt = undefined
     if (this[name] === undefined) return

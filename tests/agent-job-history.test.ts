@@ -213,7 +213,9 @@ describe("the job document's History section", () => {
     expect(jobDocuments.history.get(id)).toMatchObject({ stepsFor: `${job}:19`, step: undefined })
     expect(jobDocuments.history.get(id)?.steps.map(item => item.stepId)).toEqual([0, 1])
     jobDocuments.history.setFailedOnly(id, true)
-    expect(history()!.args.at(-1)).toEqual({ jobs: [job], usual: true, outcome: 'failed', run: { job, instance: 19 } })
+    // H10: switching to Failed drops stale Succeeded selection instead of sending a Succeeded run under Failed.
+    expect(history()!.args.at(-1)).toEqual({ jobs: [job], usual: true, outcome: 'failed' })
+    expect(jobDocuments.history.get(id)?.runs).toEqual([])
     // With Failed on, the sparkline keeps the runs read with no filter; the picked run gone from the list, the newest is selected.
     await deliver({ 0: table(0, [runRow(18, { runOutcome: 'Failed', runTone: 'error' })]) })
     expect(jobDocuments.history.get(id)).toMatchObject({ selected: { instance: 18 }, pinned: false })
@@ -337,14 +339,19 @@ describe("the History section's service on its own", () => {
     const failed = (instance: number) => runRow(instance, { runOutcome: 'Failed', runTone: 'error' })
     await deliver({ 0: table(0, [runRow(21), failed(20), runRow(19)]), 1: table(1, []), 3: table(3, []) })
     history.setFailedOnly('d1', true)
+    // H10: switching to Failed immediately filters held runs to failed and pre-selects the newest failed run in one setArgs.
+    expect(history.get('d1')?.runs.map(item => item.key.instance)).toEqual([20])
+    expect(history.get('d1')?.selected).toEqual({ job, instance: 20 })
     // A sample from before Failed (it lists runs that did not fail) is dropped; the next is the filtered one.
     await deliver({ 0: table(0, [runRow(21), failed(20), runRow(19)]) })
-    expect(history.get('d1')?.runs.map(item => item.key.instance)).toEqual([21, 20, 19])
+    expect(history.get('d1')?.runs.map(item => item.key.instance)).toEqual([20])
     await deliver({ 0: table(0, [failed(20)]) })
     expect(history.get('d1')?.runs.map(item => item.key.instance)).toEqual([20])
     expect(history.get('d1')?.spark.map(item => item.key.instance)).toEqual([21, 20, 19])
-    // Back to All: a sample of failed runs only may be from before, so the sparkline keeps the unfiltered runs until a sample shows more.
+    // Back to All: restores spark runs and pre-selects newest in one round-trip while keeping sparkline intact until unfiltered sample arrives.
     history.setFailedOnly('d1', false)
+    expect(history.get('d1')?.runs.map(item => item.key.instance)).toEqual([21, 20, 19])
+    expect(history.get('d1')?.selected).toEqual({ job, instance: 21 })
     await deliver({ 0: table(0, [failed(20)]) })
     expect(history.get('d1')?.spark.map(item => item.key.instance)).toEqual([21, 20, 19])
     await deliver({ 0: table(0, [runRow(22), runRow(21), failed(20), runRow(19)]) })
@@ -418,5 +425,38 @@ describe("the History section's service on its own", () => {
       await deliver({ 0: table(0, [runRow(25)]), 1: table(1, [stepRow(25, 0)]), 3: table(3, []) })
       expect(history.get('d1')?.runs).toHaveLength(1)
     } finally { errorSpy.mockRestore() }
+  })
+  it('H10: toggles All <-> Failed in one round-trip with pre-selected run and followNewest selects loaded runs[0] without SQL poll', async () => {
+    const { history, live, connect, deliver } = service()
+    connect('c1')
+    history.attach('d1', job)
+    const failed = (instance: number) => runRow(instance, { runOutcome: 'Failed', runTone: 'error' })
+    await deliver({ 0: table(0, [runRow(22), failed(20), runRow(19)]), 1: table(1, [stepRow(22, 0)]), 3: table(3, []) })
+    await deliver({ 1: table(1, [stepRow(22, 0)]) })
+    const argsBefore = live.handles[0].args.length
+    history.setFailedOnly('d1', true)
+    expect(live.handles[0].args).toHaveLength(argsBefore + 1)
+    expect(live.handles[0].args.at(-1)).toEqual({ jobs: [job], usual: true, outcome: 'failed', run: { job, instance: 20 } })
+    expect(history.get('d1')?.runs.map(item => item.key.instance)).toEqual([20])
+    expect(history.get('d1')?.selected).toEqual({ job, instance: 20 })
+    // Backend answers both filtered runs and step rows in one round-trip: no second setArgs fires.
+    await deliver({ 0: table(0, [failed(20)]), 1: table(1, [stepRow(20, 0), stepRow(18, 1, { stepTone: 'error', stepOutcome: 'Failed' })]) })
+    expect(live.handles[0].args).toHaveLength(argsBefore + 1)
+    expect(history.get('d1')?.stepsFor).toBe(`${job}:20`)
+
+    // Toggle back to All: pre-selects newest from spark (22) in one round-trip.
+    history.setFailedOnly('d1', false)
+    expect(live.handles[0].args).toHaveLength(argsBefore + 2)
+    expect(live.handles[0].args.at(-1)).toEqual({ jobs: [job], usual: true, run: { job, instance: 22 } })
+    await deliver({ 0: table(0, [runRow(22), failed(20), runRow(19)]), 1: table(1, [stepRow(22, 0)]) })
+    expect(live.handles[0].args).toHaveLength(argsBefore + 2)
+
+    // Pin an older run then followNewest: selects already-loaded runs[0] via setArgs with zero refresh() SQL polls.
+    history.selectRun('d1', { job, instance: 19 })
+    const refreshesBefore = live.handles[0].refreshes
+    history.followNewest('d1')
+    expect(live.handles[0].refreshes).toBe(refreshesBefore)
+    expect(history.get('d1')).toMatchObject({ pinned: false, selected: { job, instance: 22 } })
+    expect(live.handles[0].args.at(-1)).toEqual({ jobs: [job], usual: true, run: { job, instance: 22 } })
   })
 })

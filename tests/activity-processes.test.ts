@@ -239,4 +239,11 @@ describe('Recent Expensive Queries pane', () => {
     expect(recentQueriesEmpty(facts({ live: false }), undefined)).toBeUndefined()
     expect(recentQueriesEmpty(facts({}), { kind: 'failing', message: 'Blocked.' })).toBeUndefined()
   })
+  it('H16: keeps nonBlanks filter offered in live-filter popover when nulls === 0 so reopening does not drop it', () => {
+    const list = facetList(0, { column: 'database', values: [{ text: 'master', count: 5 }] }, { nonBlanks: true })
+    // With 0 blanks in the facet, (Blanks) must remain offered (blanks: false, not undefined) while nonBlanks is active.
+    expect(list.ticked()).toEqual({ values: ['master'], unticked: [], all: true, blanks: false })
+    // Reopening the popover and clicking OK without changing ticks must preserve { nonBlanks: true } instead of dropping it.
+    expect(liveCondition({ kind: 'list', list }, list.texts, 100)).toEqual({ filter: { nonBlanks: true } })
+  })
 })

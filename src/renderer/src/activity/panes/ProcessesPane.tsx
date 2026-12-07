@@ -108,6 +108,10 @@ function FilterBox({ id, value, clearSeq, onCommit, onDraft }: { readonly id: st
     const timer = window.setTimeout(() => commit.current(draft), 300)
     return () => window.clearTimeout(timer)
   }, [draft, value])
+  const change = (next: string) => {
+    setDraft(next)
+    if (next === '' && value !== '') onCommit('')
+  }
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') { event.preventDefault(); onCommit(draft) }
     else if (event.key === 'Escape' && draft !== value) { event.preventDefault(); event.stopPropagation(); setDraft(value) }
@@ -117,7 +121,7 @@ function FilterBox({ id, value, clearSeq, onCommit, onDraft }: { readonly id: st
     <Icon name="search" />
     <label htmlFor={inputId} className="visually-hidden">Filter sessions</label>
     <input id={inputId} type="search" spellCheck={false} placeholder="Filter sessions" value={draft} maxLength={activityLimits.filterText}
-      title={`Matches ${(sessions.textColumns ?? []).map(columnCaption).join(', ')}`} onChange={event => setDraft(event.target.value)} onKeyDown={keyDown}
+      title={`Matches ${(sessions.textColumns ?? []).map(columnCaption).join(', ')}`} onChange={event => change(event.target.value)} onKeyDown={keyDown}
       onBlur={() => { if (draft !== value) onCommit(draft) }} />
   </span>
 }

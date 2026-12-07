@@ -31,9 +31,15 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
     private readonly LiveTableSet tables;
     private readonly Lock gate = new();
     private BigQueryJobHistoryArgs pending;
+    private BigQueryJobHistoryArgs activeArgs;
     private View view;
     /// <summary>The running sample's stop for new args (under <see cref="gate"/>): Apply cancels it.</summary>
     private CancellationTokenSource? superseding;
+    /// <summary>Mirrored under <see cref="gate"/> so ApplyArgs/CanRecomputeProbe can classify without racing SampleAsync.</summary>
+    private bool landed;
+    private bool lastFailed;
+    /// <summary>Whether the cancellation of <see cref="superseding"/> was for a pure in-memory filter change.</summary>
+    private bool cancelForFilterOnly;
     /// <summary>The last sample left nothing open and nothing to load (read by the subscription after the sample).</summary>
     private volatile bool idle;
     /// <summary>The last sample should be followed at once: the range is still loading and the sample made progress, or new args
@@ -135,7 +141,7 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
         this.service = service;
         this.connectionId = connectionId;
         tables = new LiveTableSet(store, subscriptionId, limits);
-        pending = args ?? new BigQueryJobHistoryArgs("mine");
+        pending = activeArgs = args ?? new BigQueryJobHistoryArgs("mine");
         view = new(pending);
     }
 
@@ -145,15 +151,85 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
     public bool IsIdle(string probe) => idle;
     public bool Hurry(string probe) => hurry;
 
-    /// <summary>New args: the sample under way stops (its pages so far are kept) and writes under them.</summary>
-    public void Apply(object value)
+    private bool CanRecomputeArgsLocked(BigQueryJobHistoryArgs next)
     {
+        if (!landed || lastFailed || !next.SameListing(activeArgs)) return false;
+        var currentExpand = activeArgs.Expand?.Select(job => job.JobId).ToHashSet(StringComparer.Ordinal);
+        return (next.Expand ?? []).All(job => currentExpand is not null && currentExpand.Contains(job.JobId));
+    }
+
+    public bool CanRecomputeProbe(string probe)
+    {
+        if (probe != Probe) return false;
+        lock (gate) return landed && !lastFailed;
+    }
+
+    public IReadOnlyCollection<string> Recomputes(object value)
+    {
+        lock (gate) return CanRecomputeArgsLocked((BigQueryJobHistoryArgs)value) ? [Probe] : [];
+    }
+
+    public IReadOnlyCollection<string>? Rereads(object value)
+    {
+        lock (gate) return CanRecomputeArgsLocked((BigQueryJobHistoryArgs)value) ? [] : [Probe];
+    }
+
+    /// <summary>Atomically classifies new args as in-memory recompute vs. REST refresh and commits them.</summary>
+    public LiveArgsPlan ApplyArgs(object value)
+    {
+        var next = (BigQueryJobHistoryArgs)value;
+        bool canRecompute;
         lock (gate)
         {
-            pending = (BigQueryJobHistoryArgs)value;
+            canRecompute = CanRecomputeArgsLocked(next);
+            pending = next;
+            cancelForFilterOnly = canRecompute;
             // Off the update's lock: the cancellation's callbacks end HTTP requests.
             if (superseding is { } running) _ = running.CancelAsync();
         }
+        return canRecompute ? new([Probe], []) : new([], [Probe]);
+    }
+
+    /// <summary>New args: the sample under way stops (its pages so far are kept) and writes under them.</summary>
+    public void Apply(object value)
+    {
+        var next = (BigQueryJobHistoryArgs)value;
+        lock (gate)
+        {
+            cancelForFilterOnly = CanRecomputeArgsLocked(next);
+            pending = next;
+            // Off the update's lock: the cancellation's callbacks end HTTP requests.
+            if (superseding is { } running) _ = running.CancelAsync();
+        }
+    }
+
+    /// <summary>Rebuilds the jobs snapshot in memory from held jobs when only filters, prices, text search or collapsed
+    /// scripts changed (zero REST calls; works while paused or load-guarded).</summary>
+    public LiveSampleBatch Recompute(IReadOnlyList<(LiveDue Due, bool Resort)> probes, bool beginTick = true)
+    {
+        BigQueryJobHistoryArgs args;
+        lock (gate)
+        {
+            args = pending;
+            if (!view.Landed || failed || !CanRecomputeArgsLocked(args))
+                return new([], [], Unrecomputed: [.. probes.Where(entry => entry.Due.Probe.Spec.Id == Probe).Select(entry => entry.Due.Probe.Spec.Id)]);
+        }
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        Retarget(args, now);
+        lock (gate) activeArgs = view.Args;
+        if (beginTick) tables.BeginTick();
+        var samples = new List<LiveSample>();
+        var errors = new List<LiveProbeError>();
+        foreach (var (item, _) in probes)
+        {
+            if (item.Probe.Spec.Id != Probe) continue;
+            var rows = Rows(view, now);
+            var write = tables.Snapshot(item.Probe.Spec, 0).Write(rows, new(item.Sort, item.Filter, null, item.Tracks.GetValueOrDefault(0), Refiltered: true));
+            // Resorted samples must carry only snapshot tables (no status/metrics) per main's live.tick schema.
+            if (write.Sample is { } table) samples.Add(new LiveSample(Probe, 0, item.EffectiveIntervalMs, Tables: [table], Resorted: true));
+            if (write.Budget) errors.Add(LiveErrors.Create(Probe, "BUDGET", LiveErrors.BudgetMessage) with { Tables = [0] });
+        }
+        return new(samples, errors);
     }
 
     public Task<LiveOpening> OpenAsync(IReadOnlyList<LiveProbeState> probes, IReadOnlyList<LiveCursor> resume, CancellationToken token) =>
@@ -202,16 +278,18 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
         {
             args = pending;
             superseding = stop;
+            cancelForFilterOnly = false;
         }
         try
         {
-            // Filters alone changed on a view that has rows: they are written now, before any listing, and the next sample (asked
-            // for at once) refreshes.
+            // Filters alone changed on a view that has rows: they are written now, before any listing, without hurrying a
+            // redundant REST refresh when the range is already loaded.
             // Not after a failure (the retry must reach BigQuery, so the back-off holds), nor for a newly expanded script, whose
             // statements are read by the refresh.
             var expanded = view.Args.Expand?.Select(job => job.JobId).ToHashSet(StringComparer.Ordinal) ?? [];
             var quick = view.Landed && !failed && !ReferenceEquals(args, view.Args) && args.SameListing(view.Args) && (args.Expand ?? []).All(job => expanded.Contains(job.JobId));
             Retarget(args, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            lock (gate) { activeArgs = view.Args; landed = view.Landed; }
             tables.BeginTick();
             var samples = new List<LiveSample>();
             var errors = new List<LiveProbeError>();
@@ -231,7 +309,7 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
                 throttled = null;
                 try
                 {
-                    if (quick) (loading, superseded) = (!view.Loaded, true);
+                    if (quick) loading = !view.Loaded;
                     else
                     {
                         loading = !await RefreshAsync(connection, view, item.BudgetMs, budget.Token);
@@ -277,32 +355,28 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
                 failed = failure is not null;
                 if (failure is not null)
                 {
+                    lock (gate) { lastFailed = true; landed = view.Landed; }
                     errors.Add(failure);
                     idle = hurry = false;
                     continue;
                 }
                 var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                var filterOnlyCancel = false;
                 if (superseded)
                 {
-                    lock (gate) args = pending;
+                    lock (gate) { args = pending; filterOnlyCancel = cancelForFilterOnly; }
                     Retarget(args, now);
                 }
+                lock (gate) { activeArgs = view.Args; landed = view.Landed; lastFailed = false; }
                 var rows = Rows(view, now);
                 // Idle only once nothing followed is open; the status line counts what the filters show.
                 idle = !loading && !view.Held.Values.Any(job => job.Open) && view.Children.Values.All(children => !children.Items.Any(child => child.Open));
-                // Back to back while the range loads, unless the sample made no progress (a stalled network backs off instead).
-                hurry = superseded || loading && !view.Loaded && Interlocked.Read(ref answers) != answered;
-                var shown = view.Held.Values.Where(job => Shown(view.Args, job)).ToList();
-                var open = shown.Count(job => job.Open);
-                var unreachable = string.Join(", ", view.Unreachable);
-                var (progress, reached) = Progress(view, now);
-                var status = new List<LiveStatus>
-                {
-                    new("held", shown.Count), new("more", view.More ? 1 : 0), new("loading", loading || !view.Loaded ? 1 : 0),
-                    new("unreachable", unreachable.Length <= 128 ? unreachable : unreachable[..127] + "…"), new("open", open), new("allUsersDenied", view.AllUsersDenied ? 1 : 0),
-                    new("progress", progress), new("reached", reached)
-                };
-                var write = tables.Snapshot(item.Probe.Spec, 0).Write(rows, new(item.Sort, item.Filter, null, item.Tracks.GetValueOrDefault(0)));
+                // Back to back while the range loads (when progress was made or quick-filtered mid-load), or when superseded by a
+                // new listing/expand; never hurry a redundant REST refresh for a filter-only change on a loaded range.
+                hurry = superseded && (!filterOnlyCancel || !view.Loaded)
+                    || !view.Loaded && (quick || loading && Interlocked.Read(ref answers) != answered);
+                var status = StatusOf(view, loading || !view.Loaded, now);
+                var write = tables.Snapshot(item.Probe.Spec, 0).Write(rows, new(item.Sort, item.Filter, null, item.Tracks.GetValueOrDefault(0), Refiltered: quick || superseded));
                 var cost = (int)Math.Min(int.MaxValue, Environment.TickCount64 - started);
                 samples.Add(new LiveSample(Probe, cost, item.Probe.IntervalMs, item.ElapsedMs, item.Gap, item.Skipped, null, write.Sample is { } table ? [table] : null, null, status));
                 if (write.Budget)
@@ -318,6 +392,20 @@ internal sealed class BigQueryJobsSampler : ILiveSampler
         {
             lock (gate) superseding = null;
         }
+    }
+
+    private static List<LiveStatus> StatusOf(View state, bool loading, long now)
+    {
+        var shown = state.Held.Values.Where(job => Shown(state.Args, job)).ToList();
+        var open = shown.Count(job => job.Open);
+        var unreachable = string.Join(", ", state.Unreachable);
+        var (progress, reached) = Progress(state, now);
+        return
+        [
+            new("held", shown.Count), new("more", state.More ? 1 : 0), new("loading", loading ? 1 : 0),
+            new("unreachable", unreachable.Length <= 128 ? unreachable : unreachable[..127] + "…"), new("open", open), new("allUsersDenied", state.AllUsersDenied ? 1 : 0),
+            new("progress", progress), new("reached", reached)
+        ];
     }
 
     /// <summary>How much of the range is loaded (0 to 100, by creation time) and the creation time back to which every job is

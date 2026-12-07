@@ -379,7 +379,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
       return
     }
     const current = state.columnFilters.find(filter => filter.column === 'status')
-    const on = current?.values?.length === 1 && current.values[0] === applies.status && !current.exclude
+    const on = isStatusTileFilter(current, applies.status)
     // Activating the Between retries tile clears any conflicting view tile (Running / Failed / Disabled).
     if (!on && state.view !== 'all') this.setView(id, 'all')
     this.setColumnFilter(id, 'status', on ? undefined : { values: [applies.status] })
@@ -389,7 +389,7 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     if (!state) return false
     if ('view' in applies) return state.view === applies.view
     const current = state.columnFilters.find(filter => filter.column === 'status')
-    return current?.values?.length === 1 && current.values[0] === applies.status && !current.exclude
+    return isStatusTileFilter(current, applies.status)
   }
   clearColumnFilters(id: string): void {
     if (this.get(id)?.columnFilters.length) this.setState(id, { columnFilters: [] })
@@ -789,4 +789,9 @@ export class JobActivityService extends SnapshotStore<JobActivitySnapshot> imple
     this.put(next)
   }
   private put(state: JobActivityState): void { this.publish({ documents: { ...this.getSnapshot().documents, [state.id]: state } }) }
+}
+
+/** Whether a Status column filter matches only the single status of a KPI tile (neither excluded nor combined with blanks). */
+function isStatusTileFilter(filter: AgentJobColumnFilter | undefined, status: string): boolean {
+  return filter?.values?.length === 1 && filter.values[0] === status && !filter.exclude && !filter.blanks && !filter.nonBlanks
 }
