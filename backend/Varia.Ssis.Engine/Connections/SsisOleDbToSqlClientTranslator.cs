@@ -391,6 +391,7 @@ public static class SsisOleDbToSqlClientTranslator
         var pairs = new List<(string Key, string Value)>();
         var current = new StringBuilder(input.Length);
         char? quote = null;
+        var inBraces = false;
         var seenEquals = false;
         var atValueStart = false;
 
@@ -411,7 +412,22 @@ public static class SsisOleDbToSqlClientTranslator
         for (var i = 0; i < input.Length; i++)
         {
             var ch = input[i];
-            if (quote is not null)
+            if (inBraces)
+            {
+                current.Append(ch);
+                if (ch == '}')
+                {
+                    if (i + 1 < input.Length && input[i + 1] == '}')
+                    {
+                        current.Append(input[++i]);
+                    }
+                    else
+                    {
+                        inBraces = false;
+                    }
+                }
+            }
+            else if (quote is not null)
             {
                 current.Append(ch);
                 if (ch == quote.Value)
@@ -443,6 +459,12 @@ public static class SsisOleDbToSqlClientTranslator
             else if (atValueStart && ch is '"' or '\'')
             {
                 quote = ch;
+                atValueStart = false;
+                current.Append(ch);
+            }
+            else if (atValueStart && ch == '{')
+            {
+                inBraces = true;
                 atValueStart = false;
                 current.Append(ch);
             }

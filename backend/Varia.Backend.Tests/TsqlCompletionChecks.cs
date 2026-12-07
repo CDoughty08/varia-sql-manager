@@ -477,6 +477,19 @@ internal static class TsqlCompletionChecks
             check(cteHoverBeforeEnd is not null && cteHoverBeforeEnd.Contents.Contains("Gross", StringComparison.Ordinal),
                 "hover resolves CTE projected column on last statement before unterminated END");
 
+            // Middle table segment hover (at == 1) in 3-part schema.table.column expressions.
+            var midTableHover = HoverAt("SELECT dbo.Ord|ers.id FROM dbo.Orders");
+            var midTableCtx = TsqlScopeReader.ReadHover("SELECT dbo.Orders.id FROM dbo.Orders", new(0, 14), "Sales");
+            var midTableTiers = TsqlHoverService.TouchedTiers(midTableCtx);
+            check(midTableHover is not null && midTableHover.Contents.Contains("Orders", StringComparison.Ordinal)
+                && midTableHover.Contents.Contains("Table", StringComparison.Ordinal)
+                && midTableTiers.TryGetValue("Sales", out var salesTier) && salesTier.HasFlag(Varia.Backend.Search.IndexLedgerTier.Children),
+                $"hover on middle table segment of 3-part schema.table.column resolves table hover and requests active DB children: {midTableHover?.Contents}");
+            var dbSchemaObjHover = HoverAt("SELECT Sales.db|o.Orders FROM dbo.Orders");
+            check(dbSchemaObjHover is not null && dbSchemaObjHover.Contents.Contains("dbo", StringComparison.Ordinal)
+                && dbSchemaObjHover.Contents.Contains("Schema", StringComparison.Ordinal),
+                $"hover on middle schema segment of 3-part db.schema.object still resolves schema hover: {dbSchemaObjHover?.Contents}");
+
             var derivedBeforeEnd = Complete("BEGIN\nSELECT d.| FROM (SELECT o.id, o.total AS Gross FROM dbo.Orders o) AS d\nEND");
             check(Has(derivedBeforeEnd, "[id]") && Has(derivedBeforeEnd, "[Gross]") && !Has(derivedBeforeEnd, "[customer_id]"),
                 "derived table projected columns complete on last statement before unterminated END");

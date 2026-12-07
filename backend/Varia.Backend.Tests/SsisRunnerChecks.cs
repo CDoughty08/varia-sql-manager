@@ -33,7 +33,43 @@ static class SsisRunnerChecks
         await RunRpcPipeChecksAsync(check).ConfigureAwait(false);
         await RunCliChecksAsync(check).ConfigureAwait(false);
         await RunRound1HardeningChecksAsync(check).ConfigureAwait(false);
+        RunWave6SecretScrubberChecks(check);
         await RunSpawnedRunnerSmokeChecksAsync(check).ConfigureAwait(false);
+    }
+
+    private static void RunWave6SecretScrubberChecks(Action<bool, string> check)
+    {
+        var scrubbed = RunnerSecretScrubber.Scrub(
+            "ApiKey=sk-live-987654; ServerPassword={my}}pass;x}; Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abc_123; url=https://svc:SuperPass42@api.example.com/v1");
+        check(!scrubbed.Contains("sk-live-987654", StringComparison.Ordinal)
+            && !scrubbed.Contains("my}}pass", StringComparison.Ordinal)
+            && !scrubbed.Contains("eyJhbGciOiJIUzI1NiJ9", StringComparison.Ordinal)
+            && !scrubbed.Contains("SuperPass42", StringComparison.Ordinal)
+            && scrubbed.Contains("https://svc:***@api.example.com/v1", StringComparison.Ordinal),
+            $"M-39: RunnerSecretScrubber redacts ApiKey, brace-quoted ServerPassword, Bearer token, and URL userinfo (got '{scrubbed}')");
+
+        // Apostrophe inside unquoted preceding value must not swallow subsequent Password segment.
+        var extracted = RunnerSecretScrubber.ExtractConnectionSecrets("Server=O'ConnorSrv;Password=SecretAfterApostrophe;User=sa");
+        check(extracted.Contains("SecretAfterApostrophe", StringComparer.Ordinal),
+            "M-39: RunnerSecretScrubber.ExtractConnectionSecrets handles apostrophes in unquoted values");
+
+        var braceExtracted = RunnerSecretScrubber.ExtractConnectionSecrets("Driver={SQL};Pwd={p@ss;word}}1};Uid=sa");
+        check(braceExtracted.Contains("p@ss;word}1", StringComparer.Ordinal),
+            "M-39: RunnerSecretScrubber.ExtractConnectionSecrets unquotes ODBC brace-quoted passwords");
+
+        // Round 2: api-key, authorization=, longest-first scrubbing, and URL userinfo extraction.
+        var hyphenScrubbed = RunnerSecretScrubber.Scrub("api-key=hk-secret-123; authorization=Basic dXNlcjpwYXNz");
+        check(!hyphenScrubbed.Contains("hk-secret-123", StringComparison.Ordinal)
+            && !hyphenScrubbed.Contains("dXNlcjpwYXNz", StringComparison.Ordinal),
+            $"M-39: RunnerSecretScrubber redacts api-key and authorization= (got '{hyphenScrubbed}')");
+
+        var longestFirst = RunnerSecretScrubber.Scrub("token=abc_super_long_tail", ["abc", "abc_super_long_tail"]);
+        check(!longestFirst.Contains("_super_long_tail", StringComparison.Ordinal),
+            $"M-39: RunnerSecretScrubber scrubs longest secrets first to prevent tail leakage (got '{longestFirst}')");
+
+        var urlExtracted = RunnerSecretScrubber.ExtractConnectionSecrets("https://svc:UrlPass99!@api.example.com/v1");
+        check(urlExtracted.Contains("UrlPass99!", StringComparer.Ordinal),
+            "M-39: RunnerSecretScrubber.ExtractConnectionSecrets extracts URL userinfo passwords");
     }
 
     private static async Task RunRpcPipeChecksAsync(Action<bool, string> check)

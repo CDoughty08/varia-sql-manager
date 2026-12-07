@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Xml;
 using Varia.SsisHost.Protocol;
+using Varia.SsisHost.Runtime;
 
 namespace Varia.SsisHost.Execution;
 
@@ -136,7 +137,7 @@ internal static class SubsetPackageMutator
             CloseOutput = false
         };
         var sb = new StringBuilder(packageXml.Length + 256);
-        using (var sw = new StringWriter(sb))
+        using (var sw = new Utf8StringWriter(sb))
         using (var writer = XmlWriter.Create(sw, settings))
         {
             doc.Save(writer);
@@ -248,8 +249,12 @@ internal static class SubsetPackageMutator
                 // Re-enable matched executables and their ancestor containers (matching MutateForSubset),
                 // while preserving explicitly disabled descendants inside a selected container.
                 var isMatched = matched.Contains(entry.Exec);
-                if ((isMatched || ancestors.Contains(entry.Exec)) && disableProp?.CanWrite == true)
-                    disableProp.SetValue(entry.Exec, false);
+                if (isMatched || ancestors.Contains(entry.Exec))
+                {
+                    if (disableProp?.CanWrite == true)
+                        disableProp.SetValue(entry.Exec, false);
+                    ClearRuntimeDisableExpression(entry.Exec);
+                }
                 if (isMatched)
                 {
                     selectedOut.Add(primary);
@@ -258,6 +263,7 @@ internal static class SubsetPackageMutator
             else
             {
                 if (disableProp?.CanWrite == true) disableProp.SetValue(entry.Exec, true);
+                ClearRuntimeDisableExpression(entry.Exec);
                 if (!string.IsNullOrEmpty(primary)) skippedOut.Add(primary);
             }
         }
@@ -411,8 +417,60 @@ internal static class SubsetPackageMutator
         return null;
     }
 
+    private static void ClearRuntimeDisableExpression(object executable)
+    {
+        var setExpr = executable.GetType().GetMethod(
+            "SetExpression",
+            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance,
+            binder: null,
+            types: new[] { typeof(string), typeof(string) },
+            modifiers: null);
+        if (setExpr is null) return;
+
+        foreach (var propName in new[] { "Disable", "Disabled" })
+        {
+            try
+            {
+                setExpr.Invoke(executable, new object?[] { propName, null });
+            }
+            catch
+            {
+                try { setExpr.Invoke(executable, new object?[] { propName, string.Empty }); } catch { }
+            }
+        }
+    }
+
+    private static void RemoveDisablePropertyExpressions(XmlElement element)
+    {
+        List<XmlNode>? toRemove = null;
+        foreach (XmlNode child in element.ChildNodes)
+        {
+            if (child is not XmlElement propExpr || !string.Equals(propExpr.LocalName, "PropertyExpression", StringComparison.Ordinal))
+                continue;
+            var propName = propExpr.GetAttribute("Name", DtsNamespace);
+            if (string.IsNullOrEmpty(propName)) propName = propExpr.GetAttribute("DTS:Name");
+            if (string.IsNullOrEmpty(propName)) propName = propExpr.GetAttribute("Name");
+            if (string.Equals(propName, "Disable", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(propName, "Disabled", StringComparison.OrdinalIgnoreCase))
+            {
+                toRemove ??= new List<XmlNode>();
+                toRemove.Add(propExpr);
+            }
+        }
+
+        if (toRemove is not null)
+        {
+            for (var i = 0; i < toRemove.Count; i++)
+                element.RemoveChild(toRemove[i]);
+        }
+    }
+
     private static void SetDisabled(XmlElement element, bool disabled)
     {
+        // M-43: Always remove Disable/Disabled PropertyExpressions on mutated executables so runtime
+        // expressions cannot re-disable subset-included tasks/containers or re-enable skipped tasks.
+        RemoveDisablePropertyExpressions(element);
+
         // Check if legacy <DTS:Property DTS:Name="Disabled"> exists as a direct child.
         XmlElement? legacyProp = null;
         foreach (XmlNode child in element.ChildNodes)

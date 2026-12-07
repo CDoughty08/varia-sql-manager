@@ -2242,5 +2242,47 @@ internal static partial class BigQueryExecutionChecks
             check(settled && fired == 1 && freed && blocks.Calls.Count(call => call.First == remote.BlockRows) == 1,
                 $"a block evicted between the read-ahead's choice and its fetch is not fetched, and nothing stays charged: {settled} {cached} {fired} {store.WindowCacheBytes} {blocks.Calls.Count(call => call.First == remote.BlockRows)}");
         }
+        // Cancellation callbacks in RemoteResult.Dispose and Forget run outside lock(gate) so cross-thread re-entry never deadlocks.
+        {
+            var store = new ResultStore(1L << 30, 1L << 29);
+            var fetchStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var callbackUnlocked = false;
+            RemoteResult? remoteRef = null;
+            var remote = RemoteResult.Create(store, 1, OneText, 16_384 * 20, false, CostPerRow(10), 16L << 20, new SemaphoreSlim(4),
+                async (firstRow, rows, writer, token) =>
+                {
+                    if (firstRow > 0)
+                    {
+                        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                        using var reg = token.Register(() =>
+                        {
+                            // Cross-thread read of ViewerCount takes RemoteResult.gate; would deadlock if Cancel ran inside lock(gate).
+                            var done = false;
+                            var probe = new Thread(() => { _ = remoteRef!.ViewerCount; done = true; }) { IsBackground = true };
+                            probe.Start();
+                            Volatile.Write(ref callbackUnlocked, probe.Join(TimeSpan.FromSeconds(15)) && done);
+                            cancelled.TrySetResult();
+                        });
+                        fetchStarted.TrySetResult();
+                        await cancelled.Task;
+                        token.ThrowIfCancellationRequested();
+                    }
+                    await new Blocks().Fetch(firstRow, rows, writer, token);
+                });
+            remoteRef = remote;
+            await ReadRemote(remote, 0, 10, viewer: 7);
+            await fetchStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            remote.Forget(7);
+            await WaitUntilAsync(() => remote.FetchingBlocks() == 0, 15_000);
+            var forgetUnlocked = Volatile.Read(ref callbackUnlocked);
+            Volatile.Write(ref callbackUnlocked, false);
+            fetchStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await ReadRemote(remote, 0, 10, viewer: 8);
+            await fetchStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            remote.Dispose();
+            var disposeUnlocked = Volatile.Read(ref callbackUnlocked);
+            check(forgetUnlocked && disposeUnlocked,
+                $"RemoteResult cancels read-ahead and disposal tokens outside lock(gate): forget={forgetUnlocked} dispose={disposeUnlocked}");
+        }
     }
 }

@@ -316,31 +316,38 @@ public static class ManagedDtsFacadeHost
             context);
 
         var (variables, modifiedNames) = BuildDtsVariables(context, readOnlyVars: [], readWriteVars: [], includeAllUserVars: true);
-        var connections = BuildDtsConnections(context);
+        var (connections, leasedConnections) = BuildDtsConnections(context, cancellationToken);
         var events = new FacadeEventsBridge(context.Executable.ObjectName, cancellationToken);
         var logging = new FacadeLoggingBridge(events);
         var dispenser = new VariableDispenser(variables);
 
-        var (outcome, completed, weakRef) = await InvokeCustomTaskInCollectibleAlcAsync(
-            fullPath,
-            assemblyBytes,
-            shimDir,
-            context.Executable.ObjectName,
-            targetTypeName,
-            context.Executable.RawObjectData,
-            connections,
-            dispenser,
-            events,
-            logging,
-            context.RuntimeState.Options.ScriptStopGracePeriod,
-            cancellationToken).ConfigureAwait(false);
-
-        if (completed)
+        try
         {
-            FlushEventsAndVariables(context, events, variables, modifiedNames, outcome.Succeeded);
-        }
+            var (outcome, completed, weakRef) = await InvokeCustomTaskInCollectibleAlcAsync(
+                fullPath,
+                assemblyBytes,
+                shimDir,
+                context.Executable.ObjectName,
+                targetTypeName,
+                context.Executable.RawObjectData,
+                connections,
+                dispenser,
+                events,
+                logging,
+                context.RuntimeState.Options.ScriptStopGracePeriod,
+                cancellationToken).ConfigureAwait(false);
 
-        return new DtsFacadeExecutionResult(outcome, scan, weakRef);
+            if (completed)
+            {
+                FlushEventsAndVariables(context, events, variables, modifiedNames, outcome.Succeeded);
+            }
+
+            return new DtsFacadeExecutionResult(outcome, scan, weakRef);
+        }
+        finally
+        {
+            await DisposeLeasedConnectionsAsync(leasedConnections).ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -370,26 +377,33 @@ public static class ManagedDtsFacadeHost
 
         var includeAll = readOnlyVariables.Count == 0 && readWriteVariables.Count == 0;
         var (variables, modifiedNames) = BuildDtsVariables(context, readOnlyVariables, readWriteVariables, includeAll);
-        var connections = BuildDtsConnections(context);
+        var (connections, leasedConnections) = BuildDtsConnections(context, cancellationToken);
         var events = new FacadeEventsBridge(context.Executable.ObjectName, cancellationToken);
         var logging = new FacadeLoggingBridge(events);
         var scriptModel = new ScriptObjectModel(variables, connections, events, logging);
 
-        var (outcome, completed, weakRef) = await InvokeTierAScriptInCollectibleAlcAsync(
-            fullPath,
-            assemblyBytes,
-            shimDir,
-            context.Executable.ObjectName,
-            scriptModel,
-            context.RuntimeState.Options.ScriptStopGracePeriod,
-            cancellationToken).ConfigureAwait(false);
-
-        if (completed)
+        try
         {
-            FlushEventsAndVariables(context, events, variables, modifiedNames, outcome.Succeeded);
-        }
+            var (outcome, completed, weakRef) = await InvokeTierAScriptInCollectibleAlcAsync(
+                fullPath,
+                assemblyBytes,
+                shimDir,
+                context.Executable.ObjectName,
+                scriptModel,
+                context.RuntimeState.Options.ScriptStopGracePeriod,
+                cancellationToken).ConfigureAwait(false);
 
-        return new DtsFacadeExecutionResult(outcome, scan, weakRef);
+            if (completed)
+            {
+                FlushEventsAndVariables(context, events, variables, modifiedNames, outcome.Succeeded);
+            }
+
+            return new DtsFacadeExecutionResult(outcome, scan, weakRef);
+        }
+        finally
+        {
+            await DisposeLeasedConnectionsAsync(leasedConnections).ConfigureAwait(false);
+        }
     }
 
     private static (string FullPath, byte[] AssemblyBytes, string ShimDir, IlPortabilityScanResult Scan) ValidateAssemblyPreLoad(
@@ -753,20 +767,105 @@ public static class ManagedDtsFacadeHost
         return (vars, modified);
     }
 
-    private static DtsConnections BuildDtsConnections(SsisTaskExecutionContext context)
+    private static (DtsConnections Connections, System.Collections.Concurrent.ConcurrentDictionary<System.Data.Common.DbConnection, byte> LeasedConnections)
+        BuildDtsConnections(SsisTaskExecutionContext context, CancellationToken cancellationToken)
     {
         var list = new DtsConnections();
-        var descriptors = context.RuntimeState.Connections.BuildScriptDescriptors(
-            expr => context.RuntimeState.EvaluateStringExpression(expr, context.Scope));
-        foreach (var desc in descriptors.Values)
+        var leased = new System.Collections.Concurrent.ConcurrentDictionary<System.Data.Common.DbConnection, byte>();
+
+        foreach (var def in context.RuntimeState.Connections.Definitions)
         {
-            list.Add(new ConnectionManager(
-                id: desc.Name,
-                name: desc.Name,
-                creationName: desc.CreationName,
-                connectionString: desc.ConnectionString));
+            Connections.ResolvedSsisConnection? resolved = null;
+            string connStr;
+            try
+            {
+                resolved = context.RuntimeState.Connections.ResolveDocument(
+                    def,
+                    expr => context.RuntimeState.EvaluateStringExpression(expr, context.Scope));
+                connStr = resolved.ConnectionString;
+                if (resolved.TranslationWarnings is { Count: > 0 })
+                {
+                    foreach (var warning in resolved.TranslationWarnings)
+                    {
+                        context.RuntimeState.Telemetry.EmitLog(
+                            "warning",
+                            context.Executable.ObjectName,
+                            $"Connection '{resolved.Name}': {warning}");
+                    }
+                }
+            }
+            catch (SsisEngineException)
+            {
+                connStr = def.ConnectionString ?? string.Empty;
+            }
+
+            var capturedResolved = resolved;
+            Func<object?, object?>? acquireHandler = null;
+            Action<object?>? releaseHandler = null;
+
+            if (capturedResolved is not null
+                && capturedResolved.Kind is Connections.SsisEngineConnectionKind.SqlServer or Connections.SsisEngineConnectionKind.Odbc)
+            {
+                acquireHandler = _ =>
+                {
+                    var factoryOverride = context.RuntimeState.Options.DbConnectionFactoryOverride;
+                    if (factoryOverride is not null)
+                    {
+                        var overridden = factoryOverride(capturedResolved, cancellationToken).GetAwaiter().GetResult();
+                        if (overridden.State != System.Data.ConnectionState.Open)
+                        {
+                            overridden.Open();
+                        }
+                        leased.TryAdd(overridden, 0);
+                        return overridden;
+                    }
+
+                    var (dbConn, isRetained) = context.RuntimeState.Connections
+                        .AcquireDbConnectionAsync(capturedResolved, cancellationToken)
+                        .GetAwaiter()
+                        .GetResult();
+                    if (!isRetained)
+                    {
+                        leased.TryAdd(dbConn, 0);
+                    }
+                    return dbConn;
+                };
+
+                releaseHandler = obj =>
+                {
+                    if (obj is System.Data.Common.DbConnection dbConn && leased.TryRemove(dbConn, out _))
+                    {
+                        try { dbConn.Dispose(); } catch { }
+                    }
+                };
+            }
+
+            var cm = new ConnectionManager(
+                id: string.IsNullOrWhiteSpace(def.DtsId) ? def.ObjectName : def.DtsId,
+                name: def.ObjectName,
+                creationName: def.CreationName,
+                connectionString: connStr,
+                acquireHandler: acquireHandler,
+                releaseHandler: releaseHandler)
+            {
+                RetainSameConnection = capturedResolved?.RetainSameConnection ?? def.RetainSameConnection,
+            };
+            list.Add(cm);
         }
-        return list;
+
+        return (list, leased);
+    }
+
+    private static async System.Threading.Tasks.Task DisposeLeasedConnectionsAsync(
+        System.Collections.Concurrent.ConcurrentDictionary<System.Data.Common.DbConnection, byte> leased)
+    {
+        foreach (var dbConn in leased.Keys)
+        {
+            if (leased.TryRemove(dbConn, out _))
+            {
+                try { await dbConn.DisposeAsync().ConfigureAwait(false); } catch { }
+            }
+        }
     }
 
     private static void FlushEventsAndVariables(

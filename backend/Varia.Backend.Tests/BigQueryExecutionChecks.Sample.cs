@@ -92,6 +92,26 @@ internal static partial class BigQueryExecutionChecks
         check(big == "ok" && bigSet is { Residence: "memory" } && bigSet.RowsStored < 3000 && bigSet.Truncated is not null
             && harness.Service.Results.Find(id)!.Budget.Stopped == TruncationReason.None,
             $"a first-rows sample past the budget keeps the rows read and never stops its source: {big} {bigMessage} {bigResult?.Status} {bigSet?.RowsStored} {bigSet?.Truncated} {harness.Service.Results.Find(id)!.Budget.Stopped}");
+        // Rate limits (HTTP 429 / rateLimitExceeded) on tabledata.list back off and retry, then fail QUOTA if exhausted.
+        harness.Service.BigQuery.RetryDelay = TimeSpan.FromMilliseconds(1);
+        harness.Jobs.TableDataStatus = 0;
+        lock (harness.Jobs.TableDataReplies)
+        {
+            harness.Jobs.TableDataReplies.Enqueue(429);
+            harness.Jobs.TableDataReplies.Enqueue(429);
+        }
+        var readsBeforeRetry = harness.Jobs.TableReads.Count;
+        var (retried, retriedResult, _, retriedMessage) = await Run(harness, "results.remoteQuery", Sample(id, 50, "first"));
+        var retriedSet = retriedResult?.ResultSets.SingleOrDefault();
+        check(retried == "ok" && retriedResult?.Status == "completed" && retriedSet is { Residence: "memory", RowsStored: 50 }
+            && harness.Jobs.TableReads.Count - readsBeforeRetry >= 3,
+            $"a first-rows sample retries HTTP 429 rateLimitExceeded with backoff: {retried} {retriedMessage} {retriedResult?.Status} rows={retriedSet?.RowsStored} reads={harness.Jobs.TableReads.Count - readsBeforeRetry}");
+        harness.Service.RateLimitAttempts = 2;
+        harness.Jobs.TableDataStatus = 429;
+        var (exhausted, exhaustedResult, _, exhaustedMessage) = await Run(harness, "results.remoteQuery", Sample(id, 50, "first"));
+        harness.Jobs.TableDataStatus = 0;
+        check(exhausted == "ok" && exhaustedResult is { Status: "failed", Error.Code: "QUOTA" },
+            $"a first-rows sample fails QUOTA after exhausting rate-limit retries: {exhausted} {exhaustedMessage} {exhaustedResult?.Status} {exhaustedResult?.Error?.Code}");
         // An expired table answers REMOTE_EXPIRED.
         harness.Jobs.TableDataStatus = 404;
         var (gone, goneResult, _, goneMessage) = await Run(harness, "results.remoteQuery", Sample(id, 100, "first"));

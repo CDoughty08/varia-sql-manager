@@ -380,7 +380,8 @@ internal sealed partial class SqlService
                     var finished = await bigQuery.GetJobAsync(connection, project, jobId, location, token);
                     summary = JobSummary(project, location, jobId, finished);
                     events.Job(JobEvent(project, jobId, location, "done", BigQueryTransaction.None));
-                    var columns = BigQueryColumnPlan.From(page.Schema) ?? throw new RequestException("BACKEND_ERROR", "BigQuery answered the query without columns.");
+                    var cellCaps = CellCaps.Resolve(window.Args.MaxTextChars, window.Args.MaxDocumentChars, window.Args.MaxBinaryBytes);
+                    var columns = BigQueryColumnPlan.From(page.Schema, cellCaps) ?? throw new RequestException("BACKEND_ERROR", "BigQuery answered the query without columns.");
                     var total = page.TotalRows ?? 0;
                     derived = store.Open(set.Budget, set.Index, set.BatchNumber, set.Iteration, "rows", columns.Columns, columns.Wires,
                         lengths: columns.Lengths, derived: true, name: kind == "rerun" ? set.ResultName : null,

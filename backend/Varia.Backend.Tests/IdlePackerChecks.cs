@@ -704,5 +704,20 @@ internal static class IdlePackerChecks
             "the backend process's policy packs shown results idle for 30 s and makes room for refused rows");
         service.Dispose();
         check(service.Results.RoomMaker is null, "and stops making room when the service ends");
+
+        // ResultPacker.Dispose disposes its AutoResetEvent cleanly (started or unstarted), is idempotent, and tolerates late Poke().
+        var disposeStore = new ResultStore(16L << 20, 8L << 20) { Packing = PagePacking.OnRequest };
+        var disposeVis = new ResultVisibility(id => disposeStore.Find(id) is not null);
+        var unstarted = new ResultPacker(disposeStore, disposeVis);
+        unstarted.Dispose();
+        unstarted.Dispose();
+        unstarted.Poke();
+        var started = new ResultPacker(disposeStore, disposeVis);
+        started.Start();
+        started.Poke();
+        started.Dispose();
+        started.Dispose();
+        started.Poke();
+        check(!started.Running, "ResultPacker.Dispose disposes wake cleanly on started and unstarted instances, is idempotent, and ignores late Poke()");
     }
 }

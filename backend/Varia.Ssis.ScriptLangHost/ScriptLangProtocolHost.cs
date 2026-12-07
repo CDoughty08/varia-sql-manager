@@ -39,6 +39,8 @@ internal sealed class ScriptLangProtocolHost
     private readonly TimeSpan drainTimeout;
     private readonly ConcurrentDictionary<uint, InFlightRequest> inFlight = new();
     private readonly ConcurrentDictionary<Task, byte> work = new();
+    private readonly object sessionOrderGate = new();
+    private readonly Dictionary<string, Task> sessionMutationTails = new(StringComparer.Ordinal);
     private ScriptLangDispatcher? dispatcher;
     private int responseLimit = ProtocolLimits.ResponseBody;
     private int exitCode = -1;
@@ -210,16 +212,54 @@ internal sealed class ScriptLangProtocolHost
 
         var req = new InFlightRequest(header.Id, header.Arg, OnRequestCancelled);
         inFlight[header.Id] = req;
-        var task = Task.Run(() => ExecuteRequestAsync(req, method, body, start, length));
+
+        var sessionId = TryExtractSessionId(body.AsSpan(start, length));
+        Task? waitBeforeDispatch = null;
+        TaskCompletionSource? mutationBarrier = null;
+
+        if (sessionId is not null)
+        {
+            if (IsSessionMutationMethod(method))
+            {
+                mutationBarrier = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                lock (sessionOrderGate)
+                {
+                    sessionMutationTails.TryGetValue(sessionId, out waitBeforeDispatch);
+                    sessionMutationTails[sessionId] = mutationBarrier.Task;
+                }
+            }
+            else
+            {
+                lock (sessionOrderGate)
+                {
+                    sessionMutationTails.TryGetValue(sessionId, out waitBeforeDispatch);
+                }
+            }
+        }
+
+        var task = Task.Run(() => ExecuteRequestAsync(req, method, body, start, length, waitBeforeDispatch, mutationBarrier, sessionId));
         work[task] = 0;
         _ = task.ContinueWith(done => work.TryRemove(done, out _), TaskScheduler.Default);
         return null;
     }
 
-    private async Task ExecuteRequestAsync(InFlightRequest req, string method, byte[] body, int start, int length)
+    private async Task ExecuteRequestAsync(
+        InFlightRequest req,
+        string method,
+        byte[] body,
+        int start,
+        int length,
+        Task? waitBeforeDispatch,
+        TaskCompletionSource? mutationBarrier,
+        string? sessionId)
     {
         try
         {
+            if (waitBeforeDispatch is not null)
+            {
+                await waitBeforeDispatch.WaitAsync(req.Token).ConfigureAwait(false);
+            }
+
             JsonElement parameters;
             try { parameters = JsonBridge.ParseControl(body.AsSpan(start, length)); }
             catch (ProtocolException) { throw new ScriptLangException(ScriptLangErrorCodes.InvalidParams, "Invalid request parameters."); }
@@ -240,9 +280,88 @@ internal sealed class ScriptLangProtocolHost
         }
         finally
         {
+            if (mutationBarrier is not null)
+            {
+                CompleteMutationBarrier(waitBeforeDispatch, mutationBarrier, sessionId);
+            }
             inFlight.TryRemove(req.Id, out _);
             req.Dispose();
         }
+    }
+
+    private void CompleteMutationBarrier(Task? waitBeforeDispatch, TaskCompletionSource mutationBarrier, string? sessionId)
+    {
+        if (waitBeforeDispatch is not null && !waitBeforeDispatch.IsCompleted)
+        {
+            // This request was cancelled while a prior mutation for the same session was still running.
+            // Preserve strict FIFO ordering for subsequent mutations by releasing our barrier only after the prior finishes.
+            _ = waitBeforeDispatch.ContinueWith(
+                (_, state) =>
+                {
+                    var (barrier, sid) = ((TaskCompletionSource, string?))state!;
+                    barrier.TrySetResult();
+                    PruneSessionMutationTail(sid, barrier.Task);
+                },
+                (mutationBarrier, sessionId),
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            return;
+        }
+
+        mutationBarrier.TrySetResult();
+        PruneSessionMutationTail(sessionId, mutationBarrier.Task);
+    }
+
+    private void PruneSessionMutationTail(string? sessionId, Task completedTail)
+    {
+        if (sessionId is null)
+        {
+            return;
+        }
+        lock (sessionOrderGate)
+        {
+            if (sessionMutationTails.TryGetValue(sessionId, out var current) && ReferenceEquals(current, completedTail))
+            {
+                sessionMutationTails.Remove(sessionId);
+            }
+        }
+    }
+
+    private static bool IsSessionMutationMethod(string method) =>
+        method is ScriptLangMethodNames.OpenSession
+            or ScriptLangMethodNames.UpdateDocument
+            or ScriptLangMethodNames.CloseSession;
+
+    private static string? TryExtractSessionId(ReadOnlySpan<byte> paramsBytes)
+    {
+        try
+        {
+            var reader = new MsgPackReader(paramsBytes);
+            var count = reader.ReadMapHeader();
+            for (var i = 0; i < count; i++)
+            {
+                var key = reader.ReadStringUtf8();
+                if (key.SequenceEqual("sessionId"u8))
+                {
+                    if (reader.PeekType() == MsgPackType.String)
+                    {
+                        var value = reader.ReadStringUtf8();
+                        if (value.Length is > 0 and <= 128)
+                        {
+                            return Encoding.UTF8.GetString(value);
+                        }
+                    }
+                    return null;
+                }
+                reader.Skip();
+            }
+        }
+        catch (ProtocolException)
+        {
+            // Defer malformed parameter reporting to ExecuteRequestAsync.
+        }
+        return null;
     }
 
     private void OnRequestCancelled(InFlightRequest req, bool expired)

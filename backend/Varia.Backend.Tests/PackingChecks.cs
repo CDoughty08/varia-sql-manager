@@ -65,6 +65,7 @@ internal static class PackingChecks
         KeepsRaw(check);
         Cache(check);
         UnpacksWhole(check);
+        UnpackAllRaces(check);
         ViewReads(check);
         Service(check);
     }
@@ -353,6 +354,113 @@ internal static class PackingChecks
         check(filled && refused && big.HasPacked && big.SealedSnapshot().All(page => page.Stored is PackedPage) && read.Length > 0 && tight.UsedBytes == used
             && tight.PackingSnapshot().CacheBytes == 0,
             "a refused unpack changes nothing, and the result still reads, unpacked for the read alone: a full budget keeps no cached page");
+    }
+
+    private static void UnpackAllRaces(Action<bool, string> check)
+    {
+        static RemoteResult DummyRemote(ResultStore store, ResultSetBuffer set) =>
+            RemoteResult.Create(store, set.ResultId, set.Wires, set.RowsAvailable, false, 100, 16L << 20, new SemaphoreSlim(4), (_, _, _, _) => Task.CompletedTask);
+
+        // 1. UnpackAll racing with Demote while pinned: packedBytes/packedLogical never go negative and budget returns cleanly.
+        {
+            var store = Store(PagePacking.OnRequest);
+            var set = Filled(store, "race-demote", 60_000);
+            set.Pack();
+            var demoted = 0;
+            using (var pin = set.Pin())
+            {
+                store.Unpacking = () =>
+                {
+                    if (Interlocked.Exchange(ref demoted, 1) == 0)
+                        store.Demote(set, DummyRemote(store, set), set.RowsAvailable);
+                };
+                set.TryUnpackAll();
+                store.Unpacking = null;
+            }
+            var mem = set.Memory();
+            var snap = store.PackingSnapshot();
+            store.Release(set.ResultId);
+            check(demoted == 1 && set.IsRemote && mem.Packed == 0 && mem.PackedLogical == 0 && !mem.Whole
+                && snap.PackedBytes == 0 && snap.PackedLogicalBytes == 0 && store.UsedBytes == 0 && set.Budget.UsedBytes == 0,
+                $"UnpackAll racing with Demote keeps packed counters and budget consistent: demoted={demoted} packed={mem.Packed}/{snap.PackedBytes} used={store.UsedBytes}/{set.Budget.UsedBytes}");
+        }
+
+        // 2. UnpackAll cancelled (catch path) after Demote: packDone stays false and reservation returns untouched.
+        {
+            var store = Store(PagePacking.OnRequest);
+            var set = Filled(store, "race-demote-cancel", 60_000);
+            set.Pack();
+            using var cts = new CancellationTokenSource();
+            var demoted = 0;
+            var cancelled = false;
+            using (var pin = set.Pin())
+            {
+                store.Unpacking = () =>
+                {
+                    if (Interlocked.Exchange(ref demoted, 1) == 0)
+                    {
+                        store.Demote(set, DummyRemote(store, set), set.RowsAvailable);
+                        cts.Cancel();
+                    }
+                };
+                try { set.TryUnpackAll(cts.Token); }
+                catch (OperationCanceledException) { cancelled = true; }
+                store.Unpacking = null;
+            }
+            var mem = set.Memory();
+            var snap = store.PackingSnapshot();
+            store.Release(set.ResultId);
+            check(demoted == 1 && cancelled && !mem.Whole && mem.Packed == 0 && snap.PackedBytes == 0 && store.UsedBytes == 0 && set.Budget.UsedBytes == 0,
+                $"cancelled UnpackAll after Demote does not restore packDone or corrupt budget: cancelled={cancelled} whole={mem.Whole} used={store.UsedBytes}/{set.Budget.UsedBytes}");
+        }
+
+        // 3. UnpackAll racing with Release while pinned: no budget leak or negative packed bytes when the pin ends.
+        {
+            var store = Store(PagePacking.OnRequest);
+            var set = Filled(store, "race-release", 60_000);
+            set.Pack();
+            var released = 0;
+            using (var pin = set.Pin())
+            {
+                store.Unpacking = () =>
+                {
+                    if (Interlocked.Exchange(ref released, 1) == 0)
+                        store.Release(set.ResultId);
+                };
+                set.TryUnpackAll();
+                store.Unpacking = null;
+            }
+            var snap = store.PackingSnapshot();
+            check(released == 1 && set.IsReleased && snap.PackedBytes == 0 && snap.PackedLogicalBytes == 0 && store.UsedBytes == 0 && set.Budget.UsedBytes == 0,
+                $"UnpackAll racing with Release frees all bytes cleanly on unpin: packed={snap.PackedBytes} used={store.UsedBytes}/{set.Budget.UsedBytes}");
+        }
+
+        // 4. UnpackAll racing with Demote followed by Promote (revision change): stale pages discarded, counters exact.
+        {
+            var store = Store(PagePacking.OnRequest);
+            var set = Filled(store, "race-demote-promote", 60_000);
+            set.Pack();
+            var switched = 0;
+            using (var pin = set.Pin())
+            {
+                store.Unpacking = () =>
+                {
+                    if (Interlocked.Exchange(ref switched, 1) == 0)
+                    {
+                        store.Demote(set, DummyRemote(store, set), set.RowsAvailable);
+                        set.Promote(set.RowsAvailable);
+                    }
+                };
+                set.TryUnpackAll();
+                store.Unpacking = null;
+            }
+            var mem = set.Memory();
+            var snap = store.PackingSnapshot();
+            store.Release(set.ResultId);
+            check(switched == 1 && !set.IsRemote && mem.Packed == 0 && mem.PackedLogical == 0 && snap.PackedBytes == 0 && snap.PackedLogicalBytes == 0
+                && store.UsedBytes == 0 && set.Budget.UsedBytes == 0,
+                $"UnpackAll racing with Demote+Promote discards stale pages cleanly: packed={mem.Packed}/{snap.PackedBytes} used={store.UsedBytes}/{set.Budget.UsedBytes}");
+        }
     }
 
     private static void ViewReads(Action<bool, string> check)

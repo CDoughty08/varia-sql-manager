@@ -199,6 +199,13 @@ public sealed class PipelineOperatorContext
                 Component.Name,
                 $"Translated OLE DB provider '{resolved.OriginalProvider}' to Microsoft.Data.SqlClient for connection '{resolved.Name}'.");
         }
+        if (resolved.TranslationWarnings is { Count: > 0 })
+        {
+            foreach (var warning in resolved.TranslationWarnings)
+            {
+                TaskContext.RuntimeState.Telemetry.EmitLog("warning", Component.Name, warning);
+            }
+        }
 
         var factoryOverride = TaskContext.RuntimeState.Options.DbConnectionFactoryOverride;
         if (factoryOverride is not null)

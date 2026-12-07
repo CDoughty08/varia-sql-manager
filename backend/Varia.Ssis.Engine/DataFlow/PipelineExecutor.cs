@@ -536,17 +536,57 @@ public sealed class PipelineExecutor
                 var explicitSchema = PipelineSchema.FromOutputColumns(output.OutputColumns, lineageSeedStart: nextSyntheticLineageId);
                 nextSyntheticLineageId += Math.Max(1, output.OutputColumns.Count);
                 // If Sort has explicit output columns referencing upstream SortColumnId, preserve source lineage link
+                // AND propagate NewSortKeyPosition / NewComparisonFlags from input columns onto output schema so
+                // downstream Merge and MergeJoin operators observe the sorted order.
                 if (node.Kind == "Sort" && primaryInSchema is not null)
                 {
+                    var sortMetaByLineage = new Dictionary<string, (int Pos, int Flags)>(StringComparer.OrdinalIgnoreCase);
+                    var sortMetaByName = new Dictionary<string, (int Pos, int Flags)>(StringComparer.OrdinalIgnoreCase);
+                    var primaryIn = node.Component.Inputs.FirstOrDefault();
+                    if (primaryIn is not null)
+                    {
+                        foreach (var ic in primaryIn.InputColumns)
+                        {
+                            var posStr = PipelineOperatorContext.GetColumnProperty(ic, "NewSortKeyPosition");
+                            if (!int.TryParse(posStr, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var pos) || pos == 0)
+                            {
+                                continue;
+                            }
+                            var flagsStr = PipelineOperatorContext.GetColumnProperty(ic, "NewComparisonFlags");
+                            int.TryParse(flagsStr, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var flags);
+                            var normLin = DataConversionOperator.UnwrapLineageSyntax(ic.LineageId ?? string.Empty);
+                            if (!string.IsNullOrWhiteSpace(normLin))
+                            {
+                                sortMetaByLineage[normLin] = (pos, flags);
+                            }
+                            var colName = ic.CachedName ?? ic.Name;
+                            if (!string.IsNullOrWhiteSpace(colName))
+                            {
+                                sortMetaByName.TryAdd(colName, (pos, flags));
+                            }
+                        }
+                    }
+
                     var linked = new List<PipelineColumnDef>(explicitSchema.Count);
                     for (var i = 0; i < explicitSchema.Count; i++)
                     {
                         var oc = output.OutputColumns[i];
                         var srcId = PipelineOperatorContext.GetColumnProperty(oc, "SortColumnId");
                         var col = explicitSchema[i];
+                        string? normSrcId = null;
                         if (!string.IsNullOrWhiteSpace(srcId))
                         {
-                            col = col with { SourceColumnLineageId = DataConversionOperator.UnwrapLineageSyntax(srcId) };
+                            normSrcId = DataConversionOperator.UnwrapLineageSyntax(srcId);
+                            col = col with { SourceColumnLineageId = normSrcId };
+                        }
+                        if (col.SortKeyPosition == 0)
+                        {
+                            if ((normSrcId is not null && sortMetaByLineage.TryGetValue(normSrcId, out var sm))
+                                || (!string.IsNullOrWhiteSpace(col.LineageId) && sortMetaByLineage.TryGetValue(DataConversionOperator.UnwrapLineageSyntax(col.LineageId), out sm))
+                                || sortMetaByName.TryGetValue(col.Name, out sm))
+                            {
+                                col = col with { SortKeyPosition = sm.Pos, ComparisonFlags = sm.Flags };
+                            }
                         }
                         linked.Add(col);
                     }
@@ -559,7 +599,57 @@ public sealed class PipelineExecutor
             }
             else if (primaryInSchema is not null)
             {
-                node.OutputSchemas[outKey] = primaryInSchema;
+                if (node.Kind == "Sort")
+                {
+                    var sortMetaByLineage = new Dictionary<string, (int Pos, int Flags)>(StringComparer.OrdinalIgnoreCase);
+                    var sortMetaByName = new Dictionary<string, (int Pos, int Flags)>(StringComparer.OrdinalIgnoreCase);
+                    var primaryIn = node.Component.Inputs.FirstOrDefault();
+                    if (primaryIn is not null)
+                    {
+                        foreach (var ic in primaryIn.InputColumns)
+                        {
+                            var posStr = PipelineOperatorContext.GetColumnProperty(ic, "NewSortKeyPosition");
+                            if (!int.TryParse(posStr, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var pos) || pos == 0)
+                            {
+                                continue;
+                            }
+                            var flagsStr = PipelineOperatorContext.GetColumnProperty(ic, "NewComparisonFlags");
+                            int.TryParse(flagsStr, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var flags);
+                            var normLin = DataConversionOperator.UnwrapLineageSyntax(ic.LineageId ?? string.Empty);
+                            if (!string.IsNullOrWhiteSpace(normLin)) sortMetaByLineage[normLin] = (pos, flags);
+                            var colName = ic.CachedName ?? ic.Name;
+                            if (!string.IsNullOrWhiteSpace(colName)) sortMetaByName.TryAdd(colName, (pos, flags));
+                        }
+                    }
+
+                    if (sortMetaByLineage.Count > 0 || sortMetaByName.Count > 0)
+                    {
+                        var sortedCols = new List<PipelineColumnDef>(primaryInSchema.Count);
+                        for (var i = 0; i < primaryInSchema.Count; i++)
+                        {
+                            var col = primaryInSchema[i];
+                            if (sortMetaByLineage.TryGetValue(DataConversionOperator.UnwrapLineageSyntax(col.LineageId), out var sm)
+                                || sortMetaByName.TryGetValue(col.Name, out sm))
+                            {
+                                col = col with { SortKeyPosition = sm.Pos, ComparisonFlags = sm.Flags };
+                            }
+                            else
+                            {
+                                col = col with { SortKeyPosition = 0, ComparisonFlags = 0 };
+                            }
+                            sortedCols.Add(col);
+                        }
+                        node.OutputSchemas[outKey] = new PipelineSchema(sortedCols);
+                    }
+                    else
+                    {
+                        node.OutputSchemas[outKey] = primaryInSchema;
+                    }
+                }
+                else
+                {
+                    node.OutputSchemas[outKey] = primaryInSchema;
+                }
             }
             else
             {

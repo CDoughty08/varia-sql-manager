@@ -36,6 +36,17 @@ internal sealed class WindowsManagedDtsLocator : IManagedDtsLocator
 {
     public const string ManagedDtsSimpleName = "Microsoft.SqlServer.ManagedDTS";
     public const string PublicKeyToken = "89845dcd8080cc91";
+    public const string DefaultBandEnvVar = "VARIA_SSIS_DEFAULT_BAND";
+
+    /// <summary>Returns the configured default band from VARIA_SSIS_DEFAULT_BAND (set by remote ?band= query param) when valid, or null.</summary>
+    public static string? TryGetConfiguredDefaultBand()
+    {
+        var configured = Environment.GetEnvironmentVariable(DefaultBandEnvVar)?.Trim();
+        return configured is "15.0" or "16.0" or "17.0" ? configured : null;
+    }
+
+    /// <summary>Resolves the default ManagedDTS band, honoring VARIA_SSIS_DEFAULT_BAND before falling back to 16.0.</summary>
+    public static string ResolveDefaultBand() => TryGetConfiguredDefaultBand() ?? "16.0";
 
     internal static readonly (string Band, string SqlVersion, string AssemblyVersion, int MajorVersion, string SqlFolder)[] SupportedBands =
     {

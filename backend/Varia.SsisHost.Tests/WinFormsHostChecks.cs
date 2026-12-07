@@ -476,7 +476,7 @@ public static class WinFormsHostChecks
                     ctx).GetAwaiter().GetResult();
             }
             catch (RequestException ex) { errCode = ex.Code; }
-            check(errCode == "INVALID_PARAMS", $"Non-UI UITypeName rejected with INVALID_PARAMS (got '{errCode}')");
+            check(errCode == "POLICY_UI_TYPE_DENIED", $"Unregistered non-UI UITypeName rejected before Type.GetType with POLICY_UI_TYPE_DENIED (got '{errCode}')");
             check(!TrapNonUiType.ConstructorInvoked, "Non-UI UITypeName rejected BEFORE Activator.CreateInstance runs constructor");
             check(MockRuntimeFacade.LastLoadedPackage?.Disposed == true, "Package disposed after INVALID_PARAMS rejection");
         }
@@ -639,6 +639,20 @@ public static class WinFormsHostChecks
         saveIl.Emit(OpCodes.Call, typeof(MockRuntimeFacade).GetMethod(nameof(MockRuntimeFacade.SaveToXml))!);
         saveIl.Emit(OpCodes.Ret);
 
+        var getTaskInfos = appBuilder.DefineMethod("get_TaskInfos", MethodAttributes.Public | MethodAttributes.SpecialName, typeof(IReadOnlyList<MockCatalogInfo>), Type.EmptyTypes);
+        var tiIl = getTaskInfos.GetILGenerator();
+        tiIl.Emit(OpCodes.Call, typeof(MockRuntimeFacade).GetMethod(nameof(MockRuntimeFacade.GetTaskInfos))!);
+        tiIl.Emit(OpCodes.Ret);
+        var tiProp = appBuilder.DefineProperty("TaskInfos", PropertyAttributes.None, typeof(IReadOnlyList<MockCatalogInfo>), Type.EmptyTypes);
+        tiProp.SetGetMethod(getTaskInfos);
+
+        var getCompInfos = appBuilder.DefineMethod("get_PipelineComponentInfos", MethodAttributes.Public | MethodAttributes.SpecialName, typeof(IReadOnlyList<MockCatalogInfo>), Type.EmptyTypes);
+        var ciIl = getCompInfos.GetILGenerator();
+        ciIl.Emit(OpCodes.Call, typeof(MockRuntimeFacade).GetMethod(nameof(MockRuntimeFacade.GetPipelineComponentInfos))!);
+        ciIl.Emit(OpCodes.Ret);
+        var ciProp = appBuilder.DefineProperty("PipelineComponentInfos", PropertyAttributes.None, typeof(IReadOnlyList<MockCatalogInfo>), Type.EmptyTypes);
+        ciProp.SetGetMethod(getCompInfos);
+
         appBuilder.CreateType();
         return ab;
     }
@@ -659,9 +673,31 @@ public static class WinFormsHostChecks
         public static readonly ManualResetEventSlim ReleaseDialog = new(false);
     }
 
+    public sealed class MockCatalogInfo
+    {
+        public MockCatalogInfo(string creationName, string uiTypeName)
+        {
+            CreationName = creationName;
+            UITypeName = uiTypeName;
+        }
+
+        public string CreationName { get; }
+        public string UITypeName { get; }
+    }
+
     public static class MockRuntimeFacade
     {
         public static MockPackage? LastLoadedPackage { get; private set; }
+
+        public static IReadOnlyList<MockCatalogInfo> GetTaskInfos() => new[]
+        {
+            new MockCatalogInfo("Mock.SqlTask", typeof(MockTaskUi).AssemblyQualifiedName!)
+        };
+
+        public static IReadOnlyList<MockCatalogInfo> GetPipelineComponentInfos() => new[]
+        {
+            new MockCatalogInfo("Mock.OleDbSource", typeof(MockComponentUi).AssemblyQualifiedName!)
+        };
 
         public static MockPackage LoadFromXml(string xml, object? events)
         {
