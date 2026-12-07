@@ -27,6 +27,20 @@ export interface MessagesDocument {
   readonly firstErrorLine?: number
 }
 
+export interface MessagesDocumentView {
+  readonly lineCount: number
+  readonly spans: readonly MessageLineSpan[]
+  readonly errorSpans: readonly MessageLineSpan[]
+  readonly firstErrorLine?: number
+}
+
+export interface MessagesDocumentDelta {
+  /** Text to append at the end of the Monaco model (includes a leading LF when prior lines existed). */
+  readonly text: string
+  /** Newly added spans with 1-based line numbers offset after the prior lines. */
+  readonly spans: readonly MessageLineSpan[]
+}
+
 export interface LineRange {
   readonly startLineNumber: number
   readonly endLineNumber: number
@@ -53,6 +67,80 @@ function countLineBreaks(text: string): number {
   let count = 0
   for (let at = text.indexOf('\n'); at !== -1; at = text.indexOf('\n', at + 1)) count++
   return count
+}
+
+/**
+ * Incremental builder for the Monaco Messages editor document.
+ * Append-only streaming batches run in O(delta) without re-joining prior text or rebuilding prior spans;
+ * `getText()` joins all segments lazily only when creating a fresh model or performing a full reset.
+ */
+export class MessagesDocumentBuilder implements MessagesDocumentView {
+  private readonly segments: string[] = []
+  private readonly mutableSpans: MessageLineSpan[] = []
+  private readonly mutableErrorSpans: MessageLineSpan[] = []
+  private nextLine = 1
+  private firstError: number | undefined
+  private cachedText: string | undefined
+
+  get lineCount(): number { return this.segments.length === 0 ? 0 : this.nextLine - 1 }
+  get spans(): readonly MessageLineSpan[] { return this.mutableSpans }
+  get errorSpans(): readonly MessageLineSpan[] { return this.mutableErrorSpans }
+  get firstErrorLine(): number | undefined { return this.firstError }
+
+  getText(): string {
+    return this.cachedText ??= this.segments.join('\n')
+  }
+
+  append(items: readonly IndexedMessage[], targetLabels?: ReadonlyMap<string, string>): MessagesDocumentDelta {
+    if (items.length === 0) return { text: '', spans: [] }
+    const hadSegments = this.segments.length > 0
+    const addedSegments: string[] = []
+    const addedSpans: MessageLineSpan[] = []
+    for (const { entry, originalIndex } of items) {
+      const label = targetLabels && entry.targetKey ? (targetLabels.get(entry.targetKey) ?? entry.targetKey) : undefined
+      const formatted = formatEntryText(entry, label)
+      const startLine = this.nextLine
+      const endLine = startLine + countLineBreaks(formatted.text)
+      const span: MessageLineSpan = {
+        originalIndex,
+        startLine,
+        endLine,
+        kind: entry.kind,
+        ...entry.line !== undefined ? { line: entry.line } : {},
+        ...entry.dialect !== undefined ? { dialect: entry.dialect } : {},
+        ...entry.targetKey !== undefined ? { targetKey: entry.targetKey } : {},
+        targetPrefixLength: formatted.targetPrefixLength,
+        isTruncationNotice: entry.kind === 'info' && typeof entry.text === 'string' && entry.text.startsWith(truncationPrefix)
+      }
+      this.mutableSpans.push(span)
+      addedSpans.push(span)
+      if (entry.kind === 'error') {
+        this.mutableErrorSpans.push(span)
+        if (this.firstError === undefined) this.firstError = startLine
+      }
+      this.segments.push(formatted.text)
+      addedSegments.push(formatted.text)
+      this.nextLine = endLine + 1
+    }
+    this.cachedText = undefined
+    const joined = addedSegments.join('\n')
+    return { text: hadSegments ? '\n' + joined : joined, spans: addedSpans }
+  }
+
+  appendTail(tail: readonly string[]): string {
+    if (tail.length === 0) return ''
+    const hadSegments = this.segments.length > 0
+    const addedSegments: string[] = []
+    for (const line of tail) {
+      const normalized = normalizeMessageText(line)
+      this.segments.push(normalized)
+      addedSegments.push(normalized)
+      this.nextLine += 1 + countLineBreaks(normalized)
+    }
+    this.cachedText = undefined
+    const joined = addedSegments.join('\n')
+    return hadSegments ? '\n' + joined : joined
+  }
 }
 
 /**

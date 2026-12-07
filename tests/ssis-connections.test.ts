@@ -732,9 +732,13 @@ describe('Calm Pro Connection Managers UI & cross-workspace SQL Workbench bridge
     expect(testCallArg.draft?.secretSlotOwnerId).not.toBe(sampleConnections[0].secretSlotOwnerId)
     expect(testCallArg.draft?.secretSlotOwnerId).toContain('draft-')
 
-    // 3. Click Cancel -> scrubs ephemeral draft slot without saving or modifying live slot.
+    // 3. Click Cancel while dirty -> shows unsaved-changes confirmation guard before discarding draft slot.
     const cancelBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Cancel')!
     await act(async () => { cancelBtn.click() })
+    expect(onClose).not.toHaveBeenCalled()
+    expect(host.querySelector('[role="alertdialog"]')).not.toBeNull()
+    const discardBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Discard & Close'))!
+    await act(async () => { discardBtn.click() })
     expect(onDiscardDraft).toHaveBeenCalledWith(sampleProject.id, testCallArg.draft?.secretSlotOwnerId)
     expect(onSave).not.toHaveBeenCalled()
     expect(onClose).toHaveBeenCalledTimes(1)

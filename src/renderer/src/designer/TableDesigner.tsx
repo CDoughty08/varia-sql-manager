@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { memo, useCallback, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { columnPropertySpecs, designerCommandEntries, designerStrings, designerToolbar, tablePropertySpecs, type DesignerCommandId } from '../../../shared/designer/catalog.ts'
 import { identityAllowed, parseTypeText } from '../../../shared/designer/type-text.ts'
 import { useCommandsEnabled, useKeybindingLabel } from '../core/useCommand'
@@ -11,6 +11,7 @@ import DesignerGrid, { typeChoices } from './DesignerGrid'
 import { parameterRows, type DesignerRow, type DesignerState, type TableDesignerService } from './TableDesignerService'
 
 const yesNo = [{ value: 'Yes', label: 'Yes' }, { value: 'No', label: 'No' }] as const
+const typeChoiceItems = typeChoices.map(choice => ({ value: choice, label: choice }))
 const commands = designerCommandEntries()
 const spec = (id: string) => columnPropertySpecs.find(item => item.id === id)!
 const tableSpec = (id: string) => tablePropertySpecs.find(item => item.id === id)!
@@ -25,7 +26,7 @@ function parameter(row: DesignerRow, property: 'length' | 'precision' | 'scale',
 }
 
 /** Column Properties for a row: General, then Table Designer's Identity Specification, as SSMS groups them. */
-export function columnGroups(state: DesignerState, row: DesignerRow | undefined, editable: boolean, locked: boolean): GridGroup[] {
+export function columnGroups(state: Pick<DesignerState, 'identityExpanded'>, row: DesignerRow | undefined, editable: boolean, locked: boolean): GridGroup[] {
   if (!row) return []
   const system = row.type?.system ?? /^\s*([A-Za-z_][A-Za-z0-9_]*)/.exec(row.typeText)?.[1]?.toLowerCase()
   // While the text names no type (a length being typed), the name it starts with still decides the parameter rows.
@@ -37,7 +38,7 @@ export function columnGroups(state: DesignerState, row: DesignerRow | undefined,
   const general = [
     base('name', 'text', row.name),
     base('allowNulls', 'choice', row.allowNulls ? 'Yes' : 'No', !editable || locked, { choices: yesNo }),
-    base('dataType', 'combo', row.typeText, !editable, { choices: typeChoices.map(choice => ({ value: choice, label: choice })) }),
+    base('dataType', 'combo', row.typeText, !editable, { choices: typeChoiceItems }),
     ...params.length ? [base('length', 'text', parameter(row, 'length', params.precision))] : [],
     ...params.precision ? [base('precision', 'text', parameter(row, 'precision', params.precision))] : [],
     ...params.scale ? [base('scale', 'text', parameter(row, 'scale', params.precision))] : []
@@ -51,20 +52,20 @@ export function columnGroups(state: DesignerState, row: DesignerRow | undefined,
   return [{ label: 'General', rows: general }, { label: 'Table Designer', rows: identity }]
 }
 
-function Toolbar({ state }: { state: DesignerState }) {
+const Toolbar = memo(function Toolbar({ id, propertiesVisible }: { id: string; propertiesVisible: boolean }) {
   const { commands: service } = useWorkbench()
   const removable = useCommandsEnabled([{ id: 'tableDesigner.removePrimaryKey' }])[0]
-  const ids: DesignerCommandId[] = designerToolbar.map(id => id === 'tableDesigner.setPrimaryKey' && removable ? 'tableDesigner.removePrimaryKey' : id)
-  const enabled = useCommandsEnabled(ids.map(id => ({ id, args: { tabId: state.id } })))
+  const ids: DesignerCommandId[] = designerToolbar.map(cmd => cmd === 'tableDesigner.setPrimaryKey' && removable ? 'tableDesigner.removePrimaryKey' : cmd)
+  const enabled = useCommandsEnabled(ids.map(cmd => ({ id: cmd, args: { tabId: id } })))
   const properties = useKeybindingLabel('tableDesigner.properties')
   return <div className="table-designer-toolbar" role="toolbar" aria-label="Table Designer">
-    {ids.map((id, index) => <button key={id} className="icon-button" aria-label={commands[id].title} title={commands[id].title} disabled={!enabled[index]}
-      onClick={() => void service.execute(id, { tabId: state.id }, 'toolbar')}>{commands[id].icon && <Icon name={commands[id].icon} />}</button>)}
+    {ids.map((cmd, index) => <button key={cmd} className="icon-button" aria-label={commands[cmd].title} title={commands[cmd].title} disabled={!enabled[index]}
+      onClick={() => void service.execute(cmd, { tabId: id }, 'toolbar')}>{commands[cmd].icon && <Icon name={commands[cmd].icon} />}</button>)}
     <span className="toolbar-divider" />
-    <button className="icon-button" aria-label="Properties" aria-pressed={state.propertiesVisible} title={properties ? `Properties (${properties.text})` : 'Properties'}
-      onClick={() => void service.execute('tableDesigner.properties', { tabId: state.id }, 'toolbar')}><Icon name="settings-gear" /></button>
+    <button className="icon-button" aria-label="Properties" aria-pressed={propertiesVisible} title={properties ? `Properties (${properties.text})` : 'Properties'}
+      onClick={() => void service.execute('tableDesigner.properties', { tabId: id }, 'toolbar')}><Icon name="settings-gear" /></button>
   </div>
-}
+})
 
 /**
  * A table designer document: the toolbar strip, the error or saved bar, the column grid, the splitter, Column Properties,
@@ -74,14 +75,47 @@ export default function TableDesigner({ documentId }: { documentId: string }) {
   const workbench = useWorkbench()
   const service = workbench.designers
   const { designers } = useServiceSnapshot(service)
-  useServiceSnapshot(service.context)
   const state = designers[documentId]
   const [split, setSplit] = useState(0.55)
   const [focusedProperty, setFocusedProperty] = useState<string>()
+  const [focusedTableProperty, setFocusedTableProperty] = useState<string>()
   const content = useRef<HTMLDivElement | null>(null)
+  const hasState = !!state
   const row = state ? state.rows[state.current.row] : undefined
   const editable = !!state && service.canEdit(state.id)
-  const columnRows = useMemo(() => state ? columnGroups(state, row, editable, !!row && service.nullsLocked(state, row)) : [], [state, row, editable, service])
+  const locked = !!state && !!row && service.nullsLocked(state, row)
+  const identityExpanded = state?.identityExpanded ?? true
+  const columnRows = useMemo(() => hasState ? columnGroups({ identityExpanded }, row, editable, locked) : [], [hasState, identityExpanded, row, editable, locked])
+  const identityColumn = useMemo(() => state?.rows.find(item => item.identity)?.name ?? '', [state?.rows])
+  const tableName = state?.name ?? ''
+  const databaseName = state?.database ?? ''
+  const schemaName = state?.schema ?? ''
+  const serverName = state?.server ?? ''
+  const tableModel = state?.model
+  const tableGroups = useMemo<GridGroup[]>(() => !hasState ? [] : [
+    { label: '(Identity)', rows: [
+      { key: 'tableName', label: tableSpec('tableName').label, description: tableSpec('tableName').description, control: 'text', value: tableName, changed: false, disabled: !editable },
+      { key: 'databaseName', label: tableSpec('databaseName').label, description: tableSpec('databaseName').description, control: 'readonly', value: databaseName, changed: false, disabled: true },
+      { key: 'schema', label: tableSpec('schema').label, description: tableSpec('schema').description, control: 'choice', value: schemaName, changed: false, disabled: !editable || !tableModel,
+        choices: (tableModel?.schemas.includes(schemaName) ? tableModel.schemas : [schemaName, ...tableModel?.schemas ?? []]).map(schema => ({ value: schema, label: schema })) },
+      { key: 'serverName', label: tableSpec('serverName').label, description: tableSpec('serverName').description, control: 'readonly', value: serverName, changed: false, disabled: true }
+    ] },
+    { label: 'Table Designer', rows: [
+      { key: 'identityColumn', label: tableSpec('identityColumn').label, description: tableSpec('identityColumn').description, control: 'readonly', value: identityColumn, changed: false, disabled: true },
+      { key: 'dataSpace', label: tableSpec('dataSpace').label, description: tableSpec('dataSpace').description, control: 'readonly', value: tableModel?.defaultFilegroup ?? '', changed: false, disabled: true }
+    ] }
+  ], [hasState, tableName, databaseName, schemaName, serverName, tableModel, identityColumn, editable])
+  const currentRowRef = useRef(state?.current.row ?? 0)
+  currentRowRef.current = state?.current.row ?? 0
+  const toggleIdentity = useCallback(() => service.toggleIdentity(documentId), [service, documentId])
+  const changeColumnProperty = useCallback(
+    (key: string, text: string) => service.setColumnProperty(documentId, currentRowRef.current, key as Parameters<TableDesignerService['setColumnProperty']>[2], text),
+    [service, documentId]
+  )
+  const changeTableProperty = useCallback(
+    (key: string, text: string) => service.setTableProperty(documentId, key as 'tableName' | 'schema', text),
+    [service, documentId]
+  )
   if (!state) return <div className="table-designer" />
   const drag = (event: ReactPointerEvent<HTMLDivElement>) => {
     const box = content.current?.getBoundingClientRect()
@@ -93,23 +127,9 @@ export default function TableDesigner({ documentId }: { documentId: string }) {
   const splitterKey = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown') { event.preventDefault(); setSplit(value => Math.min(0.85, Math.max(0.15, value + (event.key === 'ArrowUp' ? -0.05 : 0.05)))) }
   }
-  const identity = state.rows.find(item => item.identity)
-  const tableGroups: GridGroup[] = [
-    { label: '(Identity)', rows: [
-      { key: 'tableName', label: tableSpec('tableName').label, description: tableSpec('tableName').description, control: 'text', value: state.name, changed: false, disabled: !editable },
-      { key: 'databaseName', label: tableSpec('databaseName').label, description: tableSpec('databaseName').description, control: 'readonly', value: state.database, changed: false, disabled: true },
-      { key: 'schema', label: tableSpec('schema').label, description: tableSpec('schema').description, control: 'choice', value: state.schema, changed: false, disabled: !editable || !state.model,
-        choices: (state.model?.schemas.includes(state.schema) ? state.model.schemas : [state.schema, ...state.model?.schemas ?? []]).map(schema => ({ value: schema, label: schema })) },
-      { key: 'serverName', label: tableSpec('serverName').label, description: tableSpec('serverName').description, control: 'readonly', value: state.server, changed: false, disabled: true }
-    ] },
-    { label: 'Table Designer', rows: [
-      { key: 'identityColumn', label: tableSpec('identityColumn').label, description: tableSpec('identityColumn').description, control: 'readonly', value: identity?.name ?? '', changed: false, disabled: true },
-      { key: 'dataSpace', label: tableSpec('dataSpace').label, description: tableSpec('dataSpace').description, control: 'readonly', value: state.model?.defaultFilegroup ?? '', changed: false, disabled: true }
-    ] }
-  ]
   const prompt = state.prompt
   return <div className="table-designer" data-designer={state.id}>
-    <Toolbar state={state} />
+    <Toolbar id={state.id} propertiesVisible={state.propertiesVisible} />
     {state.phase === 'loading' && <div className="table-designer-bar" role="status">Reading the database…</div>}
     {state.phase === 'saving' && <div className="table-designer-bar" role="status">Saving the table… <button onClick={() => void workbench.commands.execute('tableDesigner.stop', { tabId: state.id }, 'toolbar')}>Stop</button></div>}
     {state.error && <div className="table-designer-bar error" role="alert"><span>{state.error}</span>{state.phase !== 'loadFailed' && <button aria-label="Dismiss" onClick={() => service.dismissError(state.id)}><Icon name="close" /></button>}</div>}
@@ -128,14 +148,15 @@ export default function TableDesigner({ documentId }: { documentId: string }) {
             <button className="icon-button" aria-label="Alphabetical" aria-pressed={state.order === 'alphabetical'} title="Alphabetical" onClick={() => service.setOrder(state.id, 'alphabetical')}><Icon name="case-sensitive" /></button>
           </div>
           {row ? <PropertyGrid label="Column Properties" groups={columnRows} order={state.order} idPrefix={`${state.id}-column-`} focused={focusedProperty} onFocusRow={setFocusedProperty}
-            onToggle={() => service.toggleIdentity(state.id)} onChange={(key, text) => service.setColumnProperty(state.id, state.current.row, key as Parameters<TableDesignerService['setColumnProperty']>[2], text)} />
+            onToggle={toggleIdentity} onChange={changeColumnProperty} />
             : <p className="table-designer-empty">Select a column to see its properties.</p>}
           {focusedProperty && row && <p className="table-designer-description">{columnPropertySpecs.find(item => item.id === focusedProperty)?.description}</p>}
         </section>
       </div>
       {state.propertiesVisible && <aside className="table-designer-properties" aria-label="Properties">
         <div className="table-designer-section-head"><span>Properties</span></div>
-        <PropertyGrid label="Properties" groups={tableGroups} idPrefix={`${state.id}-table-`} onFocusRow={() => {}} onChange={(key, text) => service.setTableProperty(state.id, key as 'tableName' | 'schema', text)} />
+        <PropertyGrid label="Properties" groups={tableGroups} idPrefix={`${state.id}-table-`} focused={focusedTableProperty} onFocusRow={setFocusedTableProperty} onChange={changeTableProperty} />
+        {focusedTableProperty && <p className="table-designer-description">{tablePropertySpecs.find(item => item.id === focusedTableProperty)?.description}</p>}
       </aside>}
     </div>
     {prompt?.kind === 'chooseName' && <ChooseName state={state} service={service} value={prompt.value} error={prompt.error} />}

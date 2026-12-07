@@ -459,6 +459,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 /* Only the widgets take input; the document-level host never covers the panels underneath it. Keep it below toasts,
    popovers, docking guides, dialogs, the palette, and menus. Monaco owns widget sizing and viewport placement. */
 .editor-overflow-widgets.monaco-editor { position: fixed; inset: 0; z-index: 12000; background: transparent; pointer-events: none; }
+.editor-overflow-widgets.monaco-editor.ssis-modal-overflow-widgets { z-index: 20200; }
 .editor-overflow-widgets > div > * { pointer-events: auto; }
 /* A bookmark in the indicator (glyph) margin: Edit › Bookmarks. */
 .monaco-editor .varia-bookmark { color: var(--varia-editorBookmark-foreground); }
@@ -622,8 +623,8 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .options-row-controls input.options-text { flex: 1; min-width: 0; width: auto; }
 .options-sign-in-actions .options-hint { flex: 1; margin: 0; }
 .options-sign-in-actions .options-row-controls { justify-content: flex-end; }
-.options-row-controls > .options-row-reset { order: 2; margin-left: auto; flex: none; }
-.options-row-reset { width: 22px; height: 22px; color: var(--varia-descriptionForeground); }
+.options-row-controls > .options-row-reset, .options-row-controls > .options-row-reset-slot { order: 2; margin-left: auto; flex: none; width: 22px; height: 22px; min-height: 22px; }
+.options-row-reset { color: var(--varia-descriptionForeground); }
 .options-row-reset:hover { color: var(--varia-foreground); }
 .options-control { width: 100%; }
 .options-hint { font-size: var(--varia-size-xs); line-height: var(--varia-line-xs); color: var(--varia-descriptionForeground); text-align: left; overflow-wrap: anywhere; }
@@ -764,11 +765,11 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .options-row label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .options-row-control { display: flex; align-items: center; justify-content: flex-start; gap: var(--varia-space-1); min-width: 0; }
 .options-row-control > .ui-field { flex: 1; width: auto; min-width: 0; }
-.options-row-control > .options-row-reset { margin-left: auto; }
+.options-row-control > .options-row-reset, .options-row-control > .options-row-reset-slot { margin-left: auto; flex: none; width: 22px; height: 22px; min-height: 22px; }
 .options-row[data-focused] { background: var(--varia-list-inactiveSelectionBackground); }
 .options-row [data-changed] { font-weight: 700; }
 .options-row[data-changed] .options-row-name label { font-weight: 600; }
-.options-row:has(:disabled) .options-row-name, .options-row :disabled:not(.ui-field) { color: var(--varia-disabledForeground); }
+.options-row:not([data-parent]):has(:disabled) .options-row-name, .options-row :disabled:not(.ui-field) { color: var(--varia-disabledForeground); }
 .options-description { flex-shrink: 0; height: 72px; overflow-y: auto; padding: 8px 20px; border-top: 1px solid var(--varia-dialog-separatorBackground); background: var(--varia-sideBar-background); overflow-wrap: anywhere; }
 .options-description-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
 .options-description-notes { font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
@@ -781,7 +782,7 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
   .options-pages [aria-selected="true"], .options-row[data-focused], .options-form-row[data-focused] { outline: 1px solid CanvasText; outline-offset: -1px; }
   .options-row-dot, .options-pages [role="treeitem"][data-modified]::before { background: CanvasText; forced-color-adjust: none; }
   .options-theme-card[aria-checked="true"] { border-color: Highlight; outline: 1px solid Highlight; outline-offset: -1px; }
-  .options-row:has(:disabled) .options-row-name, .options-row :disabled:not(.ui-field), .options-form-row[data-disabled] { color: GrayText; }
+  .options-row:not([data-parent]):has(:disabled) .options-row-name, .options-row :disabled:not(.ui-field), .options-form-row[data-disabled] { color: GrayText; }
   .options-dialog mark { color: Highlight; }
 }
 /* Tools › Options › Environment › Shortcuts: a table of the shortcuts of every command above SSMS's inspector. */
@@ -3094,9 +3095,10 @@ button.ui-button[aria-pressed="true"] { background: var(--varia-list-activeSelec
 .connection-modal.sub-dialog:has(.table-designer-script) { width: min(720px, calc(100vw - 48px)); }
 .designer-grid { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: var(--varia-size-sm); background: var(--varia-resultsGrid-background); color: var(--varia-resultsGrid-foreground); outline: none; }
 .designer-grid:focus-visible { outline: 1px solid var(--varia-focusBorder); outline-offset: -1px; }
-.designer-grid-head { display: grid; grid-template-columns: 22px minmax(120px, 2fr) minmax(110px, 1.4fr) 84px; background: var(--varia-resultsGrid-headerBackground); color: var(--varia-resultsGrid-headerForeground); border-bottom: 1px solid var(--varia-resultsGrid-gridlines); }
+.designer-grid-head { position: sticky; top: 0; z-index: 1; display: grid; grid-template-columns: 22px minmax(120px, 2fr) minmax(110px, 1.4fr) 84px; min-width: 336px; background: var(--varia-resultsGrid-headerBackground); color: var(--varia-resultsGrid-headerForeground); border-bottom: 1px solid var(--varia-resultsGrid-gridlines); }
 .designer-grid-head > span { padding: 3px 6px; border-right: 1px solid var(--varia-resultsGrid-gridlines); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .designer-grid-body { flex: 1; min-height: 0; overflow: auto; }
+.designer-grid-rows { position: relative; min-width: 336px; }
 .designer-row { position: absolute; left: 0; right: 0; display: grid; grid-template-columns: 22px minmax(120px, 2fr) minmax(110px, 1.4fr) 84px; border-bottom: 1px solid var(--varia-resultsGrid-gridlines); box-sizing: border-box; }
 .designer-selector { display: flex; align-items: center; justify-content: center; background: var(--varia-resultsGrid-headerBackground); color: var(--varia-resultsGrid-rowNumberForeground); border-right: 1px solid var(--varia-resultsGrid-gridlines); }
 .designer-row[data-selected] .designer-selector, .designer-row[data-selected] .designer-cell { background: var(--varia-resultsGrid-selectionBackground); color: var(--varia-resultsGrid-selectionForeground); }
@@ -6570,6 +6572,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 
 .ssis-script-split { flex: 1; min-height: 0; display: grid; grid-template-columns: 224px minmax(0, 1fr); }
 .ssis-script-split.has-inspector { grid-template-columns: 224px minmax(0, 1fr) 304px; }
+.ssis-script-inspector-slot { display: contents; }
+.ssis-script-inspector-slot[hidden] { display: none; }
 .ssis-linked-pill { gap: 5px; font-weight: 600; }
 
 /* PR 6A: Declared Binding Contract Inspector & Shared Scripts Solution Explorer (Calm Pro) */
@@ -6732,7 +6736,7 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-footer-dot { opacity: 0.45; }
 
 /* Re-Imagined Calm Pro SSIS Expression Editor Modal */
-.ssis-expr-backdrop { z-index: 900; }
+.ssis-expr-backdrop { z-index: 21000; }
 .ssis-expr-modal { width: min(880px, calc(100vw - 32px)); max-height: calc(100vh - 36px); display: flex; flex-direction: column; overflow: hidden; }
 .ssis-expr-header { flex: none; }
 .ssis-expr-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: var(--varia-space-3); padding: var(--varia-space-3) var(--varia-space-4); }
@@ -7096,8 +7100,8 @@ button.messages-filter-pill[aria-pressed="true"], button.messages-filter-pill[ar
 .ssis-prop-footer-note { display: inline-flex; align-items: center; gap: 6px; font-size: var(--varia-size-xs); color: var(--varia-descriptionForeground); }
 .ssis-prop-footer-actions { display: inline-flex; align-items: center; gap: var(--varia-space-2); }
 
-/* PR 3C-1 & PR 3C-4: Native Calm Pro SSIS Control Flow & Data Flow Editors (strictly var(--varia-*) tokens; z-index < ExpressionEditorModal 900) */
-.ssis-editor-backdrop { z-index: 800; }
+/* PR 3C-1 & PR 3C-4: Native Calm Pro SSIS Control Flow & Data Flow Editors (strictly var(--varia-*) tokens; same primary modal layer as .modal-backdrop 20000, below ExpressionEditorModal 21000 and MenuService 30000) */
+.ssis-editor-backdrop { z-index: 20000; }
 .ssis-editor-modal { width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 40px); display: flex; flex-direction: column; overflow: hidden; }
 .ssis-editor-modal.is-wide { width: min(1060px, calc(100vw - 32px)); }
 .ssis-editor-header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--varia-space-2); }
@@ -11158,12 +11162,12 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
 .ssis-port-migration-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 980;
+  z-index: 20500;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: var(--varia-widget-shadow);
+  background: var(--varia-dialog-backdropBackground);
 }
 .ssis-port-migration-modal {
   width: min(1040px, calc(100vw - 48px));
@@ -11986,6 +11990,39 @@ button.ssis-rhosts-tab.is-active:hover:not(:disabled) {
   font-size: var(--varia-size-xs);
   color: var(--varia-descriptionForeground);
   line-height: 1.3;
+}
+.ssis-ext-empty-filter {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--varia-space-2);
+  padding: var(--varia-space-4);
+  text-align: center;
+  font-size: var(--varia-size-xs);
+  color: var(--varia-descriptionForeground);
+  border: 1px dashed var(--varia-panel-border);
+  border-radius: var(--varia-radius-sm);
+  background: var(--varia-sideBar-background);
+}
+.ssis-rhost-secret-row {
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+}
+.ssis-rhost-secret-row .ui-field {
+  flex: 1;
+  min-width: 0;
+}
+.ssis-bp-col-manual {
+  display: flex;
+  align-items: center;
+  gap: var(--varia-space-1);
+  width: 100%;
+}
+.ssis-bp-col-manual .ui-field {
+  flex: 1;
+  min-width: 0;
 }
 
 /* PR 8B-3 — Tier 2 Remote WinForms Escape Hatch Modal (2A PNG-Tile Stream & 2B RDS RemoteApp) */

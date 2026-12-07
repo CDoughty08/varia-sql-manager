@@ -54,7 +54,7 @@ export function remoteFilter(item: { readonly filter: ViewFilter | ResolvedViewF
 
 export interface RemoteViewDeps {
   readonly api: Pick<VariaApi, 'remoteQuery' | 'cancel'>
-  readonly client: Pick<ResultClient, 'open' | 'onQueryEvent'>
+  readonly client: Pick<ResultClient, 'open' | 'onQueryEvent' | 'applySummary'>
   /** The free estimate and the cost prompts (BigQueryCostService.beforeRemote): the estimate when it may run, else undefined. */
   readonly estimate: (tabId: string, remote: RemoteDryRun, signal?: AbortSignal) => Promise<BigQueryDryRunResult | undefined>
   readonly newId?: () => string
@@ -131,7 +131,10 @@ export class RemoteViews {
       }
       const descriptor = summary.resultSets[0] ?? (summary.status === 'completed' ? opened : undefined)
       if (summary.status !== 'completed' || !descriptor) throw new ResultError((summary.error?.code ?? 'BACKEND_ERROR') as ResultError['code'], summary.error?.message ?? 'BigQuery did not answer the query.')
-      return { descriptor, handle: this.deps.client.open(descriptor) }
+      const handle = this.deps.client.open(descriptor)
+      // Settle the result immediately from the completed summary instead of waiting for resultSet.closed over the worker port.
+      this.deps.client.applySummary({ ...summary, resultSets: [descriptor], planSets: [] })
+      return { descriptor, handle }
     } finally {
       signal.removeEventListener('abort', cancel)
       events.dispose()

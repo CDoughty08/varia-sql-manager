@@ -192,20 +192,28 @@ function buildDiffDataFlowDtos(canvas: SsisDiffDataFlowCanvasDto): {
 
 interface DiffCanvasPreviewProps {
   readonly mode: 'controlFlow' | 'dataFlow'
+  readonly surfaceIdentity: string
   readonly controlFlow?: SsisDiffControlFlowCanvasDto
   readonly dataFlow?: SsisDiffDataFlowCanvasDto
   readonly selectedNodeId: string | null
   readonly onSelectNode: (nodeId: string) => void
 }
 
-function DiffCanvasPreview({ mode, controlFlow, dataFlow, selectedNodeId, onSelectNode }: DiffCanvasPreviewProps) {
+function defaultCanvasSurfaceFor(res: SsisSemanticDiffResultDto | null | undefined): 'controlFlow' | string {
+  if (!res) return 'controlFlow'
+  if (res.controlFlowCanvas) return 'controlFlow'
+  if (res.dataFlowCanvases.length > 0) return res.dataFlowCanvases[0]!.taskId
+  return 'controlFlow'
+}
+
+function DiffCanvasPreview({ mode, surfaceIdentity, controlFlow, dataFlow, selectedNodeId, onSelectNode }: DiffCanvasPreviewProps) {
   const workbench = useOptionalWorkbench()
   const platform = workbench?.platform ?? 'win32'
   const colors = useDiffCanvasColors()
   const hostRef = useRef<HTMLDivElement | null>(null)
   const engineRef = useRef<SsisCanvasEngine | undefined>(undefined)
   const engineOptionsRef = useRef<SsisCanvasOptions | null>(null)
-  const prevModeRef = useRef(mode)
+  const prevSurfaceIdentityRef = useRef(surfaceIdentity)
   const [webglFailed, setWebglFailed] = useState(false)
 
   const cfScene = useMemo(() => {
@@ -328,8 +336,8 @@ function DiffCanvasPreview({ mode, controlFlow, dataFlow, selectedNodeId, onSele
       engineOptionsRef.current = options
       const engine = new EngineClass(options)
       engineRef.current = engine
-      prevModeRef.current = cur.mode
-      syncEngineToLatest(engine, false)
+      prevSurfaceIdentityRef.current = surfaceIdentity
+      syncEngineToLatest(engine, true)
     }).catch(() => {
       if (!cancelled) setWebglFailed(true)
     })
@@ -345,10 +353,10 @@ function DiffCanvasPreview({ mode, controlFlow, dataFlow, selectedNodeId, onSele
   useEffect(() => {
     const engine = engineRef.current
     if (!engine) return
-    const modeChanged = prevModeRef.current !== mode
-    prevModeRef.current = mode
-    syncEngineToLatest(engine, modeChanged)
-  }, [mode, cfScene, dfScene, selectedSet, emptySet, overlays, syncEngineToLatest])
+    const surfaceChanged = prevSurfaceIdentityRef.current !== surfaceIdentity
+    prevSurfaceIdentityRef.current = surfaceIdentity
+    syncEngineToLatest(engine, surfaceChanged)
+  }, [mode, surfaceIdentity, cfScene, dfScene, selectedSet, emptySet, overlays, syncEngineToLatest])
 
   useEffect(() => {
     engineRef.current?.colors(colors)
@@ -597,11 +605,18 @@ export default function SemanticDiffView({
   const [selectedScalarPath, setSelectedScalarPath] = useState<string | null>(null)
   const [activeCodePropPath, setActiveCodePropPath] = useState<string | null>(null)
   const [manualMonacoPropPath, setManualMonacoPropPath] = useState<string | null>(null)
-  const [canvasSurface, setCanvasSurface] = useState<'controlFlow' | string>('controlFlow')
+  const [canvasSurface, setCanvasSurface] = useState<'controlFlow' | string>(() => defaultCanvasSurfaceFor(initialResult))
   const [langOverrides, setLangOverrides] = useState<Readonly<Record<string, SsisDiffLanguage>>>({})
   const refsListId = useId()
 
   const mountedRef = useRef(true)
+  const modeRef = useRef(mode)
+  modeRef.current = mode
+  const selectedFileRef = useRef(selectedFile)
+  selectedFileRef.current = selectedFile
+  const diffResultRef = useRef(diffResult)
+  diffResultRef.current = diffResult
+  const runCompareForFileRef = useRef<((file: SsisGitChangedFile, overrideMode?: SsisDiffMode, overrideBase?: string) => Promise<void>) | null>(null)
   const contextSeqRef = useRef(0)
   const compareSeqRef = useRef(0)
   const branchSeqRef = useRef(0)
@@ -641,6 +656,7 @@ export default function SemanticDiffView({
     }
     const restored = modeStateRef.current[nextMode]
     setMode(nextMode)
+    setFileFilter('')
     setDiffLoading(false)
     setBranchLoading(false)
     setPrLoading(false)
@@ -649,7 +665,7 @@ export default function SemanticDiffView({
     setDiffResult(restored?.diffResult ?? null)
     setSelectedItemId(restored?.selectedItemId ?? null)
     setChangeFilter(restored?.changeFilter ?? 'all')
-    setCanvasSurface(restored?.canvasSurface ?? 'controlFlow')
+    setCanvasSurface(restored?.canvasSurface ?? defaultCanvasSurfaceFor(restored?.diffResult))
     setSelectedScalarPath(null)
     setActiveCodePropPath(null)
     setManualMonacoPropPath(null)
@@ -683,7 +699,7 @@ export default function SemanticDiffView({
     return out
   }, [workspace])
 
-  const loadContext = useCallback(async (baseRef?: string) => {
+  const loadContext = useCallback(async (baseRef?: string, opts?: { readonly reconcileCurrentDiff?: boolean }) => {
     if (!onGetContext) return
     const seq = ++contextSeqRef.current
     setContextLoading(true)
@@ -705,8 +721,25 @@ export default function SemanticDiffView({
           : ctx.refs[0]!.shortName
         setBranchBaseRef(prev => (prev === 'main' && !hasMain ? defaultBase : prev))
       }
-      if (!ctx.trusted || !ctx.isGitRepo) {
-        // Keep user on Working Tree only if they explicitly chose it, or suggest Local File smoothly
+      if (opts?.reconcileCurrentDiff && modeRef.current === 'workingTree') {
+        const curFile = selectedFileRef.current
+        const curPath = curFile?.relativePath ?? diffResultRef.current?.relativePath
+        const match = curPath
+          ? ctx.changedFiles.find(f => f.relativePath.toLowerCase() === curPath.toLowerCase())
+          : undefined
+        if (match && runCompareForFileRef.current) {
+          void runCompareForFileRef.current(match, 'workingTree', baseRef)
+        } else if (curFile || diffResultRef.current) {
+          compareSeqRef.current += 1
+          setDiffLoading(false)
+          setDiffResult(null)
+          setSelectedFile(null)
+          setSelectedItemId(null)
+          setSelectedScalarPath(null)
+          setActiveCodePropPath(null)
+          setManualMonacoPropPath(null)
+          setCanvasSurface('controlFlow')
+        }
       }
     } catch (err) {
       if (!mountedRef.current || contextSeqRef.current !== seq) return
@@ -722,16 +755,19 @@ export default function SemanticDiffView({
     }
   }, [initialContext, loadContext, onGetContext])
 
-  const activeChangedFiles = useMemo<readonly SsisGitChangedFile[]>(() => {
-    const raw = mode === 'branchToBranch'
+  const rawChangedFiles = useMemo<readonly SsisGitChangedFile[]>(() => (
+    mode === 'branchToBranch'
       ? (branchResult?.changedFiles ?? [])
       : mode === 'prLink'
         ? (prResolution?.changedFiles ?? [])
         : (context?.changedFiles ?? [])
+  ), [mode, branchResult, prResolution, context])
+
+  const activeChangedFiles = useMemo<readonly SsisGitChangedFile[]>(() => {
     const q = fileFilter.trim().toLowerCase()
-    if (!q) return raw
-    return raw.filter(f => f.relativePath.toLowerCase().includes(q) || f.fileName.toLowerCase().includes(q))
-  }, [mode, branchResult, prResolution, context, fileFilter])
+    if (!q) return rawChangedFiles
+    return rawChangedFiles.filter(f => f.relativePath.toLowerCase().includes(q) || f.fileName.toLowerCase().includes(q))
+  }, [rawChangedFiles, fileFilter])
 
   const runCompareForFile = useCallback(async (
     file: SsisGitChangedFile,
@@ -785,7 +821,7 @@ export default function SemanticDiffView({
       if (!mountedRef.current || compareSeqRef.current !== seq) return
       setDiffResult(res)
       setChangeFilter('all')
-      setCanvasSurface('controlFlow')
+      setCanvasSurface(defaultCanvasSurfaceFor(res))
       const firstItem = res.items[0]
       setSelectedItemId(firstItem?.id ?? null)
       setSelectedScalarPath(null)
@@ -798,6 +834,7 @@ export default function SemanticDiffView({
       if (mountedRef.current && compareSeqRef.current === seq) setDiffLoading(false)
     }
   }, [activeProjectId, branchResult, mode, onCompare, prResolution, useMergeBase, workingBaseRef])
+  runCompareForFileRef.current = runCompareForFile
 
   // Auto-compare initial target package in workingTree mode if opened from Solution Explorer
   const initialTriggeredRef = useRef(false)
@@ -826,7 +863,7 @@ export default function SemanticDiffView({
           if (!mountedRef.current || compareSeqRef.current !== seq) return
           setDiffResult(res)
           setChangeFilter('all')
-          setCanvasSurface('controlFlow')
+          setCanvasSurface(defaultCanvasSurfaceFor(res))
           setSelectedItemId(res.items[0]?.id ?? null)
           setSelectedScalarPath(null)
           setActiveCodePropPath(null)
@@ -966,7 +1003,7 @@ export default function SemanticDiffView({
       if (!mountedRef.current || compareSeqRef.current !== seq) return
       setDiffResult(res)
       setChangeFilter('all')
-      setCanvasSurface('controlFlow')
+      setCanvasSurface(defaultCanvasSurfaceFor(res))
       setSelectedItemId(res.items[0]?.id ?? null)
       setSelectedScalarPath(null)
       setActiveCodePropPath(null)
@@ -1014,11 +1051,22 @@ export default function SemanticDiffView({
 
   const monacoTargetProp = manualMonacoProp ?? activeCodeProp
 
+  const effectiveCanvasSurface = useMemo<'controlFlow' | string>(() => {
+    if (!diffResult) return 'controlFlow'
+    if (canvasSurface === 'controlFlow') {
+      if (diffResult.controlFlowCanvas) return 'controlFlow'
+      if (diffResult.dataFlowCanvases.length > 0) return diffResult.dataFlowCanvases[0]!.taskId
+      return 'controlFlow'
+    }
+    if (diffResult.dataFlowCanvases.some(df => df.taskId === canvasSurface)) return canvasSurface
+    return defaultCanvasSurfaceFor(diffResult)
+  }, [canvasSurface, diffResult])
+
   const activeDataFlowCanvas = useMemo(
-    () => (canvasSurface !== 'controlFlow'
-      ? diffResult?.dataFlowCanvases.find(df => df.taskId === canvasSurface)
+    () => (effectiveCanvasSurface !== 'controlFlow'
+      ? diffResult?.dataFlowCanvases.find(df => df.taskId === effectiveCanvasSurface)
       : undefined),
-    [canvasSurface, diffResult]
+    [effectiveCanvasSurface, diffResult]
   )
 
   const selectDiffItem = useCallback((item: SsisSemanticDiffItemDto) => {
@@ -1096,14 +1144,14 @@ export default function SemanticDiffView({
               onChange={event => {
                 const next = event.target.value
                 setWorkingBaseRef(next)
-                void loadContext(next)
+                void loadContext(next, { reconcileCurrentDiff: true })
               }}
             >
               {refOptions.map(ref => <option key={ref} value={ref}>{ref}</option>)}
             </select>
           </label>
-          <button type="button" className="ui-button" data-control-variant="secondary" disabled={contextLoading} onClick={() => void loadContext(workingBaseRef)}>
-            <Icon name="refresh" />
+          <button type="button" className="ui-button" data-control-variant="secondary" disabled={contextLoading} onClick={() => void loadContext(workingBaseRef, { reconcileCurrentDiff: true })}>
+            <Icon name="refresh" spin={contextLoading} />
             <span>Refresh</span>
           </button>
         </>}
@@ -1140,7 +1188,7 @@ export default function SemanticDiffView({
             <span>Merge-base (...)</span>
           </label>
           <button type="button" className="ui-button primary" disabled={branchLoading || !branchBaseRef.trim() || !branchHeadRef.trim()} onClick={() => void handleCompareBranches()}>
-            <Icon name="git-compare" />
+            <Icon name={branchLoading ? 'loading' : 'git-compare'} spin={branchLoading} />
             <span>{branchLoading ? 'Comparing…' : 'Compare Branches'}</span>
           </button>
         </>}
@@ -1168,7 +1216,7 @@ export default function SemanticDiffView({
             />
           </label>
           <button type="button" className="ui-button primary" data-testid="ssis-diff-load-pr-btn" disabled={prLoading || !prInput.trim()} onClick={() => void handleLoadPrDiff()}>
-            <Icon name="cloud-download" />
+            <Icon name={prLoading ? 'loading' : 'cloud-download'} spin={prLoading} />
             <span>{prLoading ? 'Loading PR…' : 'Load PR Diff'}</span>
           </button>
         </>}
@@ -1259,7 +1307,9 @@ export default function SemanticDiffView({
               ? 'Paste a PR URL or #N above and click Load PR Diff.'
               : mode === 'branchToBranch' && !branchResult
                 ? 'Choose Base & Head branches and click Compare Branches.'
-                : 'No changed SSIS files found.'}
+                : fileFilter.trim() && rawChangedFiles.length > 0
+                  ? `No changed files match "${fileFilter.trim()}".`
+                  : 'No changed SSIS files found.'}
           </div> : activeChangedFiles.map(file => {
             const active = selectedFile?.relativePath === file.relativePath
             return <button
@@ -1283,7 +1333,7 @@ export default function SemanticDiffView({
 
       <main className="ssis-diff-main">
         {diffLoading ? <div className="ssis-diff-empty-state">
-          <Icon name="loading" />
+          <Icon name="loading" spin />
           <span>Computing 4-layer semantic SSIS diff…</span>
         </div> : !diffResult ? <div className="ssis-diff-empty-state">
           <Icon name="git-compare" />
@@ -1342,8 +1392,8 @@ export default function SemanticDiffView({
                 {diffResult.controlFlowCanvas && <button
                   type="button"
                   role="tab"
-                  aria-selected={canvasSurface === 'controlFlow'}
-                  className={`ssis-diff-surface-tab${canvasSurface === 'controlFlow' ? ' is-active' : ''}`}
+                  aria-selected={effectiveCanvasSurface === 'controlFlow'}
+                  className={`ssis-diff-surface-tab${effectiveCanvasSurface === 'controlFlow' ? ' is-active' : ''}`}
                   onClick={() => setCanvasSurface('controlFlow')}
                 >
                   <Icon name="ssis-controlflow" />
@@ -1355,8 +1405,8 @@ export default function SemanticDiffView({
                     key={df.taskId}
                     type="button"
                     role="tab"
-                    aria-selected={canvasSurface === df.taskId}
-                    className={`ssis-diff-surface-tab${canvasSurface === df.taskId ? ' is-active' : ''}`}
+                    aria-selected={effectiveCanvasSurface === df.taskId}
+                    className={`ssis-diff-surface-tab${effectiveCanvasSurface === df.taskId ? ' is-active' : ''}`}
                     onClick={() => setCanvasSurface(df.taskId)}
                   >
                     <Icon name="ssis-dataflow" />
@@ -1366,7 +1416,8 @@ export default function SemanticDiffView({
                 ))}
               </div>
               <DiffCanvasPreview
-                mode={canvasSurface === 'controlFlow' ? 'controlFlow' : 'dataFlow'}
+                mode={effectiveCanvasSurface === 'controlFlow' ? 'controlFlow' : 'dataFlow'}
+                surfaceIdentity={`${diffResult.relativePath ?? ''}::${diffResult.beforeLabel ?? ''}::${diffResult.afterLabel ?? ''}::${effectiveCanvasSurface}`}
                 controlFlow={diffResult.controlFlowCanvas ?? undefined}
                 dataFlow={activeDataFlowCanvas}
                 selectedNodeId={selectedItem?.canvasNodeId ?? null}
@@ -1423,7 +1474,7 @@ export default function SemanticDiffView({
                 {!selectedItem ? <div className="ssis-diff-empty-list">Select a semantic change on the left to inspect properties.</div> : <>
                   <div className="ssis-diff-detail-hdr">
                     <strong>{selectedItem.name}</strong>
-                    <span className={`ssis-pill ${selectedItem.changeKind === 'added' ? 'ok' : selectedItem.changeKind === 'removed' ? 'warn' : 'info'}`}>
+                    <span className={`ssis-pill ${selectedItem.changeKind === 'added' ? 'ok' : selectedItem.changeKind === 'removed' ? 'error' : 'warn'}`}>
                       {selectedItem.changeKind}
                     </span>
                     {selectedItem.objectType && <span className="ssis-pill neutral">{selectedItem.objectType}</span>}

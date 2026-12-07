@@ -165,8 +165,9 @@ export function availableWidth(head: HTMLElement, element: HTMLElement, view: Wi
  * and tight (`fold >= 2`) regimes are measured once per content change and cached across container resizes, observing
  * only the container (`head` and its direct children) to avoid `ResizeObserver` feedback loops and `aria-pressed` churn.
  */
-function useToolbarFold(): (element: HTMLDivElement | null) => void {
+function useToolbarFold(contentKey: string): (element: HTMLDivElement | null) => void {
   const toolbar = useRef<HTMLDivElement | null>(null)
+  const remeasureRef = useRef<(() => void) | undefined>(undefined)
   useLayoutEffect(() => {
     const element = toolbar.current, head = element?.parentElement
     if (!element || !head) return
@@ -178,11 +179,20 @@ function useToolbarFold(): (element: HTMLDivElement | null) => void {
     let tightGain = 0
     let lastFold = -1
     let lastHeadDisplay = ''
+    let pendingFrame: number | undefined
+    let pendingRemeasure = false
+    const cancelPending = () => {
+      if (pendingFrame === undefined) return
+      view?.cancelAnimationFrame(pendingFrame)
+      pendingFrame = undefined
+      pendingRemeasure = false
+    }
     const updateMoreStop = (fold: number) => {
       const more = element.querySelector<HTMLButtonElement>('.results-more')
       if (more) more.tabIndex = resolveMoreTabIndex(element, fold)
     }
     const fit = (remeasure = false) => {
+      cancelPending()
       const prevFold = lastFold
       const headDisplay = view?.getComputedStyle(head).display ?? ''
       const modeChanged = lastHeadDisplay !== '' && headDisplay !== lastHeadDisplay
@@ -234,6 +244,23 @@ function useToolbarFold(): (element: HTMLDivElement | null) => void {
       if (fold !== prevFold || forceMeasure) updateMoreStop(fold)
       lastFold = fold
     }
+    const scheduleFit = (remeasure: boolean) => {
+      pendingRemeasure ||= remeasure
+      if (pendingFrame !== undefined) return
+      if (!view?.requestAnimationFrame) {
+        const next = pendingRemeasure
+        pendingRemeasure = false
+        fit(next)
+        return
+      }
+      pendingFrame = view.requestAnimationFrame(() => {
+        const next = pendingRemeasure
+        pendingFrame = undefined
+        pendingRemeasure = false
+        fit(next)
+      })
+    }
+    remeasureRef.current = () => scheduleFit(true)
     fit(true)
     let watched: { dispose(): void } | undefined
     const watch = () => {
@@ -242,21 +269,40 @@ function useToolbarFold(): (element: HTMLDivElement | null) => void {
       watched = observeResize([head, ...head.children], () => fit(false))
     }
     watch()
-    const headObserver = view ? new view.MutationObserver(() => { watch(); fit(true) }) : undefined
+    const headObserver = view ? new view.MutationObserver(() => { watch(); scheduleFit(true) }) : undefined
     headObserver?.observe(head, { childList: true })
-    // Toolbar content changes (Headers appearing, choice chip activating, search count changing, disabled toggling)
-    // never tear down ResizeObserver and ignore `aria-pressed` toggles that cannot change layout width.
+    // Ignore high-frequency text ticks (search match counts, polite live-region announcements) and aria-pressed toggles;
+    // coalesce structural/width-changing mutations (Headers appearing, choice chips activating) onto one rAF.
+    const isIgnoredTarget = (target: Node): boolean => {
+      const el = target.nodeType === 1 ? target as Element : target.parentElement
+      return !!el?.closest?.('.results-search-count, .visually-hidden, [role="status"]')
+    }
     const toolbarObserver = view ? new view.MutationObserver(records => {
-      const disabledOnly = records.every(record => record.type === 'attributes' && record.attributeName === 'disabled')
+      const relevant = records.filter(record => !isIgnoredTarget(record.target))
+      if (relevant.length === 0) return
+      const disabledOnly = relevant.every(record => record.type === 'attributes' && record.attributeName === 'disabled')
       if (disabledOnly) { updateMoreStop(Math.max(0, lastFold)); return }
-      fit(true)
+      scheduleFit(true)
     }) : undefined
-    toolbarObserver?.observe(element, { childList: true, subtree: true, characterData: true, attributeFilter: ['data-active', 'disabled'] })
+    toolbarObserver?.observe(element, { childList: true, subtree: true, attributeFilter: ['data-active', 'disabled'] })
     const fonts = head.ownerDocument.fonts
-    const onFonts = () => fit(true)
+    const onFonts = () => scheduleFit(true)
     fonts?.addEventListener?.('loadingdone', onFonts)
-    return () => { fonts?.removeEventListener?.('loadingdone', onFonts); headObserver?.disconnect(); toolbarObserver?.disconnect(); watched?.dispose() }
+    return () => {
+      remeasureRef.current = undefined
+      cancelPending()
+      fonts?.removeEventListener?.('loadingdone', onFonts)
+      headObserver?.disconnect()
+      toolbarObserver?.disconnect()
+      watched?.dispose()
+    }
   }, [])
+  const mountedKey = useRef(contentKey)
+  useLayoutEffect(() => {
+    if (mountedKey.current === contentKey) return
+    mountedKey.current = contentKey
+    remeasureRef.current?.()
+  }, [contentKey])
   return useCallback((element: HTMLDivElement | null) => { toolbar.current = element }, [])
 }
 
@@ -503,7 +549,7 @@ export default function ResultsToolbar({ tabId }: { tabId: string }) {
     event.preventDefault()
     items[next].focus()
   }
-  const fold = useToolbarFold()
+  const fold = useToolbarFold(`${whitespace}|${sortText}|${turned ? headers : ''}`)
   return <div ref={fold} className="results-toolbar" role="toolbar" aria-label="Results tools" onKeyDown={keyDown}>
     <ResultsSearchBox tabId={tabId} disabled={gridDisabled} />
     <ToolbarChoiceMenu label="White space" icon="whitespace" choices={whitespaceChoices} current={whitespace} defaultMode="none" first foldClass="results-space" disabled={gridDisabled}
