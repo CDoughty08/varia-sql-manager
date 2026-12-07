@@ -56,7 +56,7 @@ import { searchContribution } from '../contributions/search'
 import ResultsWorker from '../results/results.worker.ts?worker'
 import { GridStats } from '../grid/stats'
 import { PaneService } from '../services/panes'
-import { WorkspaceService } from '../services/workspace'
+import { WorkspaceService, withSqlWorkspace } from '../services/workspace'
 import { workspaceContribution } from '../contributions/workspace'
 import { SsisStudioService } from '../ssis-studio/SsisStudioService'
 import { ssisStudioContribution } from '../contributions/ssis-studio'
@@ -1207,11 +1207,11 @@ export function createWorkbench(api: VariaApi, monaco: typeof Monaco, theme: The
     backendContribution(workbench),
     helpContribution({
       commands, events, notifications,
-      help: { open: guideId => { if (workspace.active !== 'sql') workspace.switchTo('sql'); help.open(guideId) } }
+      help: { open: withSqlWorkspace(workspace, guideId => help.open(guideId)) }
     }, api),
     updatesContribution({
       commands, notifications, updates,
-      releaseNotes: { open: version => { if (workspace.active !== 'sql') workspace.switchTo('sql'); releaseNotes.open(version) } } as typeof releaseNotes
+      releaseNotes: { open: withSqlWorkspace(workspace, version => releaseNotes.open(version)) } as typeof releaseNotes
     }, api),
     scriptingContribution(workbench),
     actionsContribution(workbench),

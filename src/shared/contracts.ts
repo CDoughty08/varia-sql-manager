@@ -1743,6 +1743,7 @@ export interface SsisStudioApi {
   openSolutionDialog(): Promise<ApiResult<SsisWorkspaceSnapshot | null>>
   openStandaloneDialog(): Promise<ApiResult<SsisWorkspaceSnapshot | null>>
   openLaunchFile?(token: string): Promise<ApiResult<SsisWorkspaceSnapshot | null>>
+  discardLaunchFiles?(tokens: readonly string[]): Promise<ApiResult<void>>
   pickProjectFolder(): Promise<ApiResult<SsisPickedFolder | null>>
   createProject(input: SsisCreateProjectInput): Promise<ApiResult<SsisWorkspaceSnapshot>>
   closeSolution(): Promise<ApiResult<SsisWorkspaceSnapshot>>

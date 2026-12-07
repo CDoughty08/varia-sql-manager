@@ -111,7 +111,10 @@ function menuItems(menu: MenuId, model: ApplicationMenuModel, actions: Applicati
   return pruneMenu(entries(menu), () => true, entries).flatMap((entry): MenuItemConstructorOptions[] => {
     if (entry.kind === 'separator') return [{ type: 'separator' }]
     if (entry.kind === 'role') return [{ role: entry.role }]
-    if (entry.kind === 'command') return commandItems(entry, actions, platform, model.title?.(entry.id, entry.title) ?? entry.title, rules)
+    if (entry.kind === 'command') {
+      const workspaceTitle = model.workspace === 'ssis' && entry.id === 'file.close' ? 'Close Tab' : entry.title
+      return commandItems(entry, actions, platform, model.title?.(entry.id, workspaceTitle) ?? workspaceTitle, rules)
+    }
     const commands = menuItems(entry.id, model, actions, platform)
     const dynamic = entry.dynamic === 'theme' ? themeItems(themeMenuModel(model.theme), actions, platform) : entry.dynamic === 'recentFiles' ? recentItems(model.recentFiles ?? recentFilesMenuModel([], platform), actions, platform) : []
     return [{ id: entry.nativeId, label: entry.title, submenu: [...commands, ...(commands.length && dynamic.length ? [{ type: 'separator' as const }] : []), ...dynamic] }]

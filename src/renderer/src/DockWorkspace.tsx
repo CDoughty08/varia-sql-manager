@@ -1,7 +1,7 @@
 import { createContext, forwardRef, memo, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { DockviewDefaultTab, DockviewReact, themeDark, themeLight, type DockviewApi, type DockviewGroupPanel, type DockviewReadyEvent, type IDockviewPanelHeaderProps, type IDockviewPanelProps, type Position } from 'dockview-react'
-import { canPopOut, defaultWorkspaceLayout, dockReference, emptyLayoutState, hidesHeader, isOutputPane, outputIndex, outputPaneIds, paneIds, paneTitles, parseWorkspaceLayout, withoutHeaderState, type LayoutLoad, type LayoutState, type OutputPaneId, type PaneId, type PopoutLayout, type PopoutPaneId, type WorkspaceLayout } from '../../shared/layouts'
+import { canPopOut, defaultWorkspaceLayout, dockReference, emptyLayoutState, hidesHeader, isOutputPane, mergeHiddenPopoutLayout, outputIndex, outputPaneIds, paneIds, paneTitles, parseWorkspaceLayout, withoutHeaderState, type LayoutLoad, type LayoutState, type OutputPaneId, type PaneId, type PopoutLayout, type PopoutPaneId, type WorkspaceLayout } from '../../shared/layouts'
 import { popoutLimits } from '../../shared/popouts'
 import type { ThemeType } from '../../shared/theme/types'
 import { DockingGuides } from './docking-guides'
@@ -496,8 +496,7 @@ const DockWorkspace = forwardRef<WorkspaceHandle, DockWorkspaceProps>(function D
       if (!api || !stateRef.current.current) return
       // Main SQL workspace is hidden behind SSIS Studio: preserve its last good grid sizes while persisting live popout window changes.
       const popped = popoutsRef.current.map(record => ({ id: record.id, panes: [...record.panes], active: record.active, bounds: windowBounds(record) }))
-      const { windows: _prevWindows, ...gridOnly } = stateRef.current.current
-      const next = { ...stateRef.current, current: parseWorkspaceLayout({ ...gridOnly, ...(popped.length ? { windows: popped } : {}) }) }
+      const next = { ...stateRef.current, current: mergeHiddenPopoutLayout(stateRef.current.current, popped) }
       stateRef.current = next
       await persist(next)
       return

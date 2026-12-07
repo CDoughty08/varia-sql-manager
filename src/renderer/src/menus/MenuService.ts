@@ -55,7 +55,7 @@ export function themeMenuItems(theme: Pick<ThemeState, 'preference' | 'themes'>)
 
 export interface MenuServiceOptions {
   readonly platform: Platform
-  readonly commands: Pick<CommandService, 'isEnabled' | 'isToggled' | 'execute' | 'onWillExecute' | 'reportError'>
+  readonly commands: Pick<CommandService, 'isEnabled' | 'isToggled' | 'execute' | 'onWillExecute' | 'reportError'> & Partial<Pick<CommandService, 'titleFor'>>
   /** Static and state keys, for menu conditions and enablement. */
   readonly context: { getState(): ContextKeys }
   readonly keybindings: { lookup(id: CommandId): KeybindingLabel | undefined }
@@ -198,7 +198,9 @@ export class MenuService implements Disposable {
     const baseArgs = target ? argsFor(target) : undefined
     const args = isPopout && baseState.activeWorkspace !== 'sql'
       ? { ...baseArgs, state: { ...baseArgs?.state, activeWorkspace: 'sql' as const } }
-      : baseArgs
+      : isMenubar && (this.inPopout() || baseState.activeWorkspace !== 'sql')
+        ? { ...baseArgs, state: { ...baseArgs?.state, activeWorkspace: baseState.activeWorkspace } }
+        : baseArgs
     return resolveMenu(menu, {
       platform, state, commands, keybindings, dynamic: { ...this.options.dynamic, theme: () => themeMenuItems(theme.state), recentFiles: () => recentFileMenuItems(this.options.recentFiles?.getSnapshot() ?? [], platform) }, settings: this.options.settings?.(),
       ...(target ? { target: targetKeys(target) } : {}),

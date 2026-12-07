@@ -49,6 +49,8 @@ export class CommandService extends SnapshotStore<CommandSnapshot> implements Di
   }
   /** Notifies enablement subscribers when the effective workspace flips (e.g. focusing a popout SQL window while the main window is in SSIS Studio). */
   notifyWorkspaceChanged(): void { this.handlersChanged.emit() }
+  /** Effective workspace for `args`: honours explicit `args.state.activeWorkspace`, else the active window's workspace override (`'sql'` in popouts), else the main window's workspace. */
+  effectiveWorkspace(args?: CommandArgs): WorkspaceId { return this.stateFor(args).activeWorkspace }
   register(id: CommandId, handler: CommandHandler): Disposable {
     if (this.handlers.has(id)) throw new Error(`Command already registered: ${id}`)
     this.handlers.set(id, handler)

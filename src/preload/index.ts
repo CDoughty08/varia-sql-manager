@@ -306,6 +306,7 @@ const api: VariaApi = {
     openSolutionDialog: () => ipcRenderer.invoke('varia:ssis-studio-open-solution-dialog'),
     openStandaloneDialog: () => ipcRenderer.invoke('varia:ssis-studio-open-standalone-dialog'),
     openLaunchFile: token => ipcRenderer.invoke('varia:ssis-studio-open-launch', { token }),
+    discardLaunchFiles: tokens => ipcRenderer.invoke('varia:ssis-studio-discard-launch', { tokens }),
     pickProjectFolder: () => ipcRenderer.invoke('varia:ssis-studio-pick-folder'),
     createProject: input => ipcRenderer.invoke('varia:ssis-studio-create-project', input),
     closeSolution: () => ipcRenderer.invoke('varia:ssis-studio-close-solution'),

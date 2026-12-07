@@ -6,6 +6,21 @@ import { serverItems } from '../contributions/query'
 
 const running = (entry: WatchedEntry) => entry.phase.phase === 'starting' || entry.phase.phase === 'running'
 
+/** Opens Job Activity Monitor in SQL Workbench, switching workspaces if SSIS Studio is active. */
+export function openAgentJobActivity(
+  workspace: { readonly active: string; switchTo(id: 'sql' | 'ssis'): boolean },
+  jobActivity: { open(connectionId: string): unknown },
+  reportError: (message: string) => void,
+  connectionId: string
+): void {
+  try {
+    if (workspace.active !== 'sql') workspace.switchTo('sql')
+    jobActivity.open(connectionId)
+  } catch (error) {
+    reportError(error instanceof Error ? error.message : 'Job Activity Monitor could not open.')
+  }
+}
+
 /**
  * The status bar's SQL Server Agent items (AG-3): the newest job this window started, with Stop while it runs and Dismiss,
  * and how many more there are; and, in its own item, Agent stopped (or its XPs off) on a server a Job Activity Monitor or a
@@ -30,12 +45,7 @@ export default function AgentJobStatus() {
   if (!newest && !down.size) return null
   const xpsOnly = [...down.values()].every(value => value === 'xpsOff')
   // One server down: its monitor; several: a picker of those servers.
-  const open = (connectionId: string) => {
-    try {
-      if (workspace.active !== 'sql') workspace.switchTo('sql')
-      jobActivity.open(connectionId)
-    } catch (error) { commands.reportError(error instanceof Error ? error.message : 'Job Activity Monitor could not open.') }
-  }
+  const open = (connectionId: string) => openAgentJobActivity(workspace, jobActivity, message => commands.reportError(message), connectionId)
   const openDown = () => {
     const choices = connections.liveSqlServer().filter(connection => down.has(connection.id))
     if (down.size === 1 || choices.length <= 1) { open(choices[0]?.id ?? [...down.keys()][0]); return }

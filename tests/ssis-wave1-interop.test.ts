@@ -1,24 +1,32 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { actionPromptBox } from '../src/shared/actions/prompts'
 import { commandAllowsWorkspace, type CommandId } from '../src/shared/commands/catalog'
 import { contextRecord } from '../src/shared/commands/context-keys'
+import { defaultWorkspaceLayout, mergeHiddenPopoutLayout } from '../src/shared/layouts'
+import { ssisReloadWarningSuffix } from '../src/main/action-prompts'
 import { applicationMenuTemplate, type ApplicationMenuActions } from '../src/main/application-menu'
 import { NativeMenuBridge, type MenuLike } from '../src/main/native-menu'
 import { SsisScriptEditorHost } from '../src/main/ssis-studio/script-lang-ipc'
 import { CommandService } from '../src/renderer/src/core/commands'
 import { KeybindingService } from '../src/renderer/src/core/keybindings'
 import { computeMenuState, MenuStatePublisher } from '../src/renderer/src/core/menu-state'
+import { shouldPreventWorkbenchUnload, withSqlWorkspace } from '../src/renderer/src/services/workspace'
+import { countLiveSqlConnections } from '../src/renderer/src/services/connection-availability'
 import { editContribution } from '../src/renderer/src/contributions/edit'
 import { filesContribution } from '../src/renderer/src/contributions/files'
 import { helpContribution } from '../src/renderer/src/contributions/help'
+import { paletteContribution } from '../src/renderer/src/contributions/palette'
 import { updatesContribution } from '../src/renderer/src/contributions/updates'
 import { MenuTargetService } from '../src/renderer/src/menus/targets'
+import { MenuService } from '../src/renderer/src/menus/MenuService'
 import { busyRequestNotice, planConnectRequest } from '../src/renderer/src/connect-form'
 import { CatalogPropertiesService } from '../src/renderer/src/ssis/CatalogPropertiesService'
 import { SsisWatchedService } from '../src/renderer/src/ssis/SsisWatchedService'
+import { openWatchedSsisExecution } from '../src/renderer/src/ssis/SsisExecutionStatus'
+import { openAgentJobActivity } from '../src/renderer/src/agent/AgentJobStatus'
 import { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import { registerSsisCanvasController } from '../src/renderer/src/ssis-studio/canvas/canvas-registry'
 import { keepFocusIn } from '../src/renderer/src/ssis/SsisProperties'
-import { isBigQueryConnection, isLiveConnection } from '../src/renderer/src/services/connection-availability'
 import { LongRunService } from '../src/renderer/src/services/long-runs'
 import type { LiveConnection } from '../src/renderer/src/services/connections'
 import type { SsisWorkspaceSnapshot } from '../src/shared/ssis-studio/contracts'
@@ -108,32 +116,35 @@ describe('C-01 & C-02: SSIS Studio workspace command scoping', () => {
     }
   })
 
-  it('switches to SQL workspace when Help or Release Notes tabs open from SSIS Studio', async () => {
-    let active: 'sql' | 'ssis' = 'ssis'
+  it('switches to SQL workspace via withSqlWorkspace when Help or Release Notes tabs open from SSIS Studio', async () => {
+    const workspace = {
+      active: 'ssis' as 'sql' | 'ssis',
+      switchTo(next: 'sql' | 'ssis') { this.active = next; return true }
+    }
     const openedHelp: string[] = []
     const openedNotes: (string | undefined)[] = []
-    const commands = new CommandService({ state: () => contextRecord('win32', { activeWorkspace: active }) })
+    const commands = new CommandService({ state: () => contextRecord('win32', { activeWorkspace: workspace.active }) })
     cleanups.push(() => commands.dispose())
     const h = helpContribution({
       commands,
       events: { emit: () => {} } as never,
-      help: { open: id => { if (active !== 'sql') active = 'sql'; openedHelp.push(id ?? '') } }
+      help: { open: withSqlWorkspace(workspace, (id?: string) => { openedHelp.push(id ?? '') }) }
     }, { clearEntraTokenCache: vi.fn(), openProductLink: vi.fn() })
     const u = updatesContribution({
       commands,
       notifications: { notify: () => {} } as never,
       updates: { getSnapshot: () => ({ status: 'idle' }), subscribe: () => () => {} } as never,
-      releaseNotes: { open: (v?: string) => { if (active !== 'sql') active = 'sql'; openedNotes.push(v) } } as never
+      releaseNotes: { open: withSqlWorkspace(workspace, (v?: string) => { openedNotes.push(v) }) } as never
     }, { checkForUpdates: vi.fn(), downloadUpdate: vi.fn(), restartToUpdate: vi.fn(), openReleasesPage: vi.fn() })
     cleanups.push(() => h.dispose(), () => u.dispose())
 
     expect(await commands.execute('help.gettingStarted', undefined, 'menu')).toBe(true)
-    expect(active).toBe('sql')
+    expect(workspace.active).toBe('sql')
     expect(openedHelp).toEqual([''])
 
-    active = 'ssis'
+    workspace.active = 'ssis'
     expect(await commands.execute('help.releaseNotes', { releaseVersion: '0.10.1' }, 'menu')).toBe(true)
-    expect(active).toBe('sql')
+    expect(workspace.active).toBe('sql')
     expect(openedNotes).toEqual(['0.10.1'])
   })
 })
@@ -194,6 +205,126 @@ describe('C-03: Popout SQL window commands, keybindings, and context menus while
     publisher.flush()
     expect((sent[0] as { checked: string[] }).checked).toContain('workspace.switchSsis')
   })
+
+  it('keeps popout file.save/saveAll/close and F1 Command Palette in SQL workspace while main is in SSIS Studio', async () => {
+    const sqlSaved: string[] = []
+    const ssisSaved: string[] = []
+    let popoutActive = true
+    const commands = new CommandService({
+      state: () => contextRecord('win32', { activeWorkspace: 'ssis', hasActiveDocument: true, anyDocumentDirty: true, activeDocumentIsQuery: true, activeDocumentConnected: true, ssisSolutionOpen: true }),
+      workspace: () => (popoutActive ? 'sql' : 'ssis')
+    })
+    cleanups.push(() => commands.dispose())
+    const fSub = filesContribution({
+      files: {
+        canRun: () => true,
+        canSave: () => true,
+        save: async () => { sqlSaved.push('save'); return true },
+        canSaveAll: () => true,
+        saveAll: async () => { sqlSaved.push('saveAll'); return true },
+        canClose: () => true,
+        close: async () => { sqlSaved.push('close'); return true },
+        closeMany: vi.fn(), newFile: vi.fn(), open: vi.fn(), openRecent: vi.fn()
+      } as never,
+      commands,
+      documents: { getSnapshot: () => ({ documents: [{ id: 'tab-1' }], activeId: 'tab-1' }), get: () => undefined, active: { id: 'tab-1' }, canReopenClosed: () => false, reopenClosed: vi.fn(), defaultDatabase: () => 'master', focusActive: vi.fn() } as never,
+      context: { get: () => contextRecord('win32', { activeWorkspace: 'ssis', ssisSolutionOpen: true }) },
+      explorer: { queryTarget: () => undefined },
+      connections: { get: () => undefined },
+      ssisStudio: {
+        canSaveActive: () => false,
+        saveActive: async () => { ssisSaved.push('save'); return true },
+        hasDirtyDocuments: () => false,
+        saveAllDirty: async () => { ssisSaved.push('saveAll'); return true },
+        canCloseActive: () => false,
+        closeActiveTab: async () => { ssisSaved.push('close'); return true }
+      }
+    }, { writeClipboardText: vi.fn(), revealSqlFile: vi.fn() })
+    cleanups.push(() => fSub.dispose())
+
+    // Popout SQL window active: filesContribution must route to SQL files, never SSIS Studio.
+    expect(commands.isEnabled('file.save')).toBe(true)
+    expect(commands.titleFor('file.close')).toBeUndefined()
+    expect(await commands.execute('file.save', undefined, 'toolbar')).toBe(true)
+    expect(await commands.execute('file.saveAll', undefined, 'toolbar')).toBe(true)
+    expect(await commands.execute('file.close', undefined, 'toolbar')).toBe(true)
+    expect(sqlSaved).toEqual(['save', 'saveAll', 'close'])
+    expect(ssisSaved).toEqual([])
+
+    // Main window active in SSIS Studio: dynamic title becomes "Close Tab".
+    popoutActive = false
+    expect(commands.titleFor('file.close')).toBe('Close Tab')
+
+    // Command Palette in popout SQL window lists SQL-only commands while main is in SSIS Studio.
+    popoutActive = true
+    commands.register('query.execute', { run: () => {} })
+    const shownPalettes: Array<{ items: readonly { id: string }[] }> = []
+    const pSub = paletteContribution({
+      commands,
+      keybindings: { lookup: () => undefined },
+      quickInput: { show: (req: { items: readonly { id: string }[] }) => { shownPalettes.push(req) } },
+      documents: { getSnapshot: () => ({ documents: [], activeId: '' }), subscribe: () => () => {} },
+      connections: { getSnapshot: () => [], get: () => undefined },
+      explorer: { getSnapshot: () => ({}) },
+      events: { subscribe: () => ({ dispose: () => {} }) },
+      history: { rank: () => 0, record: () => {} },
+      recentFiles: { getSnapshot: () => [] },
+      workspace: { active: 'ssis' }
+    } as never)
+    cleanups.push(() => pSub.dispose())
+    expect(await commands.execute('workbench.showCommands', undefined, 'keybinding')).toBe(true)
+    expect(shownPalettes[0]?.items.some(item => item.id === 'query.execute')).toBe(true)
+  })
+
+  it('pins main menubar resolution to SSIS workspace and renders File > Close Tab even after popout focus', async () => {
+    const ssisService = new SsisStudioService({
+      platform: 'win32',
+      confirmClose: vi.fn(async () => ({ ok: true as const, value: 'discard' as const })),
+      ssisStudio: {
+        getWorkspace: async () => ({ ok: true as const, value: makeWorkspace() }),
+        listRecent: async () => ({ ok: true as const, value: [] }),
+        listVault: async () => ({ ok: true as const, value: { available: false, entries: [] } }),
+        onWorkspaceChanged: () => () => {},
+        onRecentChanged: () => () => {}
+      } as never
+    })
+    cleanups.push(() => ssisService.dispose())
+    await vi.waitFor(() => expect(ssisService.getSnapshot().workspace.kind).toBe('solution'))
+    ssisService.openPackage({ id: 'pkg-1', name: 'Load.dtsx', projectId: 'proj-1' })
+
+    const baseState = contextRecord('win32', { activeWorkspace: 'ssis', ssisSolutionOpen: true })
+    // Simulate a popout SQL window having been focused right before clicking main menubar.
+    const commands = new CommandService({ state: () => baseState, workspace: () => 'sql' })
+    cleanups.push(() => commands.dispose())
+    const fSub = filesContribution({
+      files: { canRun: () => true, canSave: () => false, save: vi.fn(), canSaveAll: () => false, saveAll: vi.fn(), canClose: () => false, close: vi.fn(), closeMany: vi.fn(), newFile: vi.fn(), open: vi.fn(), openRecent: vi.fn() } as never,
+      commands,
+      documents: { getSnapshot: () => ({ documents: [], activeId: '' }), get: () => undefined, active: undefined, canReopenClosed: () => false, reopenClosed: vi.fn(), defaultDatabase: () => 'master', focusActive: vi.fn() } as never,
+      context: { get: () => baseState },
+      explorer: { queryTarget: () => undefined },
+      connections: { get: () => undefined },
+      ssisStudio: ssisService
+    }, { writeClipboardText: vi.fn(), revealSqlFile: vi.fn() })
+    cleanups.push(() => fSub.dispose())
+
+    const menus = new MenuService({
+      platform: 'win32',
+      commands,
+      context: { getState: () => baseState },
+      keybindings: { lookup: () => undefined },
+      theme: { state: { revision: 0, preference: { version: 1, mode: 'dark', darkTheme: 'varia-dark', lightTheme: 'varia-light' }, active: { id: 'varia-dark', name: 'Varia Dark', type: 'dark', colors: {}, monaco: { base: 'vs-dark', inherit: true, rules: [], colors: {} } }, fallback: false, themes: [], problems: [], problemsOmitted: 0, noticeId: 0 }, preview: () => {}, endPreview: () => {}, receive: () => {}, reload: async () => {}, openFolder: async () => {} } as never,
+      focus: { capture: () => undefined, restore: () => {} },
+      modalOpen: () => false
+    })
+    cleanups.push(() => menus.dispose())
+
+    const items = menus.resolve('file')
+    const closeItem = items.find(item => item.kind === 'command' && item.id === 'file.close')
+    expect(closeItem).toBeDefined()
+    expect(closeItem?.kind === 'command' && closeItem.title).toBe('Close Tab')
+    expect(closeItem?.kind === 'command' && closeItem.enabled).toBe(true)
+    expect(closeItem?.kind === 'command' && closeItem.args?.state?.activeWorkspace).toBe('ssis')
+  })
 })
 
 describe('M-27: Menubar Query hiding, SSIS File > Save/Save All/Close, and BigQuery count exclusion', () => {
@@ -229,6 +360,10 @@ describe('M-27: Menubar Query hiding, SSIS File > Save/Save All/Close, and BigQu
     const ssisMenus = applicationMenuTemplate({ theme, workspace: 'ssis' }, actions, 'darwin')
     expect(sqlMenus.some(item => item.id === 'menu.query')).toBe(true)
     expect(ssisMenus.some(item => item.id === 'menu.query')).toBe(false)
+    const sqlFileSub = (sqlMenus.find(item => item.id === 'menu.file')?.submenu ?? []) as { id?: string; label?: string }[]
+    const ssisFileSub = (ssisMenus.find(item => item.id === 'menu.file')?.submenu ?? []) as { id?: string; label?: string }[]
+    expect(sqlFileSub.find(item => item.id === 'file.close')?.label).toBe('Close Query')
+    expect(ssisFileSub.find(item => item.id === 'file.close')?.label).toBe('Close Tab')
 
     const builtWorkspaces: string[] = []
     const bridge = new NativeMenuBridge({
@@ -277,15 +412,65 @@ describe('M-27: Menubar Query hiding, SSIS File > Save/Save All/Close, and BigQu
     expect(closed).toEqual(['active'])
   })
 
-  it('excludes BigQuery live connections from SSIS Studio SQL Server connection count', () => {
+  it('excludes BigQuery live connections via countLiveSqlConnections used by Shell StartPage', () => {
     const sqlConn: LiveConnection = { ...connectionInfo('sql-1'), options: blankSql }
     const bqConn: LiveConnection = {
       ...connectionInfo('bq-1'),
       providerId: 'bigquery',
       options: { provider: 'bigquery', project: 'proj-a', authentication: 'gcloud' }
     }
-    const count = [sqlConn, bqConn].filter(c => isLiveConnection(c) && !isBigQueryConnection(c)).length
-    expect(count).toBe(1)
+    const lostSql: LiveConnection = { ...connectionInfo('sql-2'), lost: true, options: blankSql }
+    expect(countLiveSqlConnections([sqlConn, bqConn, lostSql])).toBe(1)
+  })
+
+  it('routes SsisStudioService File > Save and File > Close Tab to the actual active Dockview panel', async () => {
+    const savedDocs: string[] = []
+    const closedPanels: string[] = []
+    const service = new SsisStudioService({
+      platform: 'win32',
+      confirmClose: vi.fn(async () => ({ ok: true as const, value: 'discard' as const })),
+      ssisStudio: {
+        getWorkspace: async () => ({ ok: true, value: makeWorkspace() }),
+        listRecent: async () => ({ ok: true, value: [] }),
+        listVault: async () => ({ ok: true, value: { entries: [] } }),
+        onWorkspaceChanged: () => () => {},
+        onRecentChanged: () => () => {}
+      } as never
+    })
+    cleanups.push(() => service.dispose())
+    const closeHandler = service.registerPanelCloseHandler(panelId => { closedPanels.push(panelId); return true })
+    cleanups.push(() => closeHandler.dispose())
+
+    await vi.waitFor(() => expect(service.getSnapshot().workspace.kind).toBe('solution'))
+    service.openPackage({ id: 'pkg-1', name: 'Load.dtsx', projectId: 'proj-1' })
+    service.setActiveScriptSession({ sessionId: 'sess-1', projectId: 'proj-1', scriptName: 'Main.cs', sourcePath: 'Main.cs', trusted: true, files: [], tier: 'A' } as never)
+    const pkgDirty = service.registerDirtyDocument({ id: 'pkg:pkg-1', name: 'Load.dtsx', projectId: 'proj-1', revision: 1 }, async () => { savedDocs.push('pkg-1'); return true })
+    const paramsDirty = service.registerDirtyDocument({ id: 'ssis-params:proj-1', name: 'Project.params', projectId: 'proj-1', revision: 1 }, async () => { savedDocs.push('params-1'); return true })
+    cleanups.push(() => pkgDirty.dispose(), () => paramsDirty.dispose())
+
+    // Focus package tab while Script session stays open in the background.
+    service.setActivePanel('ssis-pkg-pkg-1')
+    expect(service.canSaveActive()).toBe(true)
+    expect(await service.saveActive()).toBe(true)
+    expect(savedDocs).toEqual(['pkg-1'])
+    expect(service.canCloseActive()).toBe(true)
+    expect(await service.closeActiveTab()).toBe(true)
+    expect(service.getSnapshot().openPackages).toEqual([])
+    expect(service.getSnapshot().activeScriptSession?.sessionId).toBe('sess-1')
+
+    // Focus Project.params panel: Save saves Project.params and Close Tab invokes panelCloseHandler.
+    service.setActivePanel('ssis-params-proj-1')
+    expect(service.canSaveActive()).toBe(true)
+    expect(await service.saveActive()).toBe(true)
+    expect(savedDocs).toEqual(['pkg-1', 'params-1'])
+    expect(await service.closeActiveTab()).toBe(true)
+    expect(closedPanels).toEqual(['ssis-params-proj-1'])
+
+    // Start Page & Solution Explorer are permanent and cannot be closed.
+    service.setActivePanel('ssis-start')
+    expect(service.canSaveActive()).toBe(false)
+    expect(service.canCloseActive()).toBe(false)
+    expect(await service.closeActiveTab()).toBe(false)
   })
 })
 
@@ -422,9 +607,63 @@ describe('H-01 & H-04 & H-08: SsisStudioService teardown, Roslyn reset, modal wo
     expect(switched).toEqual(['ssis', 'ssis', 'ssis', 'ssis', 'ssis', 'ssis'])
   })
 
-  it('routes OS-launched SSIS files through dirtyCloseGuard (Option A) before opening via opaque token', async () => {
+  it('confirms before stopping active SSIS runs on close/unload/launch and keeps runs alive if launch fails', async () => {
+    let execListener: ((event: SsisExecutionEvent) => void) | undefined
+    const confirmAction = vi.fn(async () => ({ ok: true as const, value: 'cancel' as const }))
+    const stopExecution = vi.fn(async () => ({ ok: true as const, value: { stopped: true } }))
+    const closeSolution = vi.fn(async () => ({
+      ok: true as const,
+      value: { kind: 'none' as const, name: '', displayLocation: '', trusted: false, vaultAvailable: true, hostState: { supported: true, status: 'standby' as const }, projects: [] }
+    }))
+    const openLaunchFile = vi.fn(async () => ({ ok: false as const, error: 'Corrupt .sln file.' }))
+    const discardLaunchFiles = vi.fn(async () => ({ ok: true as const, value: undefined }))
+    const service = new SsisStudioService({
+      platform: 'win32',
+      confirmClose: vi.fn(async () => ({ ok: true as const, value: 'discard' as const })),
+      confirmAction,
+      ssisStudio: {
+        getWorkspace: async () => ({ ok: true, value: makeWorkspace() }),
+        listRecent: async () => ({ ok: true, value: [] }),
+        listVault: async () => ({ ok: true, value: { entries: [] } }),
+        onWorkspaceChanged: () => () => {},
+        onRecentChanged: () => () => {},
+        closeSolution,
+        stopExecution,
+        openLaunchFile,
+        discardLaunchFiles,
+        onExecutionEvent: (cb: (event: SsisExecutionEvent) => void) => { execListener = cb; return () => { execListener = undefined } }
+      } as never
+    })
+    cleanups.push(() => service.dispose())
+
+    await vi.waitFor(() => expect(service.getSnapshot().workspace.kind).toBe('solution'))
+    execListener?.({ type: 'started', runId: 'run-1', packageId: 'pkg-1', packageName: 'Load.dtsx', scope: 'package', targetBand: '16.0', ssisHostPid: 1234, skippedExecutableIds: [] })
+
+    // User cancels active-run confirmation on closeSolution -> run stays alive, closeSolution not called.
+    await service.closeSolution()
+    expect(confirmAction).toHaveBeenCalledWith({ prompt: 'ssisStopRuns', facts: { count: 1, names: ['Load.dtsx'] } })
+    expect(stopExecution).not.toHaveBeenCalled()
+    expect(closeSolution).not.toHaveBeenCalled()
+    expect(service.getSnapshot().executionsByPackage['pkg-1']?.status).toBe('running')
+
+    // User accepts stop on launch, but openLaunchFile fails -> existing running package must NOT have been killed prematurely.
+    confirmAction.mockResolvedValueOnce({ ok: true as const, value: 'stop' as never })
+    await service.openLaunchFiles([{ token: 'bad-tok', kind: 'solution', name: 'Bad.sln' }])
+    expect(openLaunchFile).toHaveBeenCalledWith('bad-tok')
+    expect(stopExecution).not.toHaveBeenCalled()
+    expect(service.getSnapshot().executionsByPackage['pkg-1']?.status).toBe('running')
+
+    // Verify ssisStopRuns prompt defaults safely to Cancel.
+    const box = actionPromptBox({ prompt: 'ssisStopRuns', facts: { count: 2, names: ['Load.dtsx', 'Dim.dtsx'] } })
+    expect(box.defaultId).toBe(box.cancelId)
+    expect(box.detail).toContain('Load.dtsx, Dim.dtsx')
+  })
+
+  it('routes OS-launched SSIS files through dirtyCloseGuard before switching workspace, discards cancelled tokens, and stages .ispac files', async () => {
     const confirmClose = vi.fn<() => Promise<{ ok: true; value: 'save' | 'discard' | 'cancel' }>>(async () => ({ ok: true, value: 'cancel' }))
     const openLaunchFile = vi.fn(async () => ({ ok: true as const, value: makeWorkspace({ name: 'Next.sln' }) }))
+    const discardLaunchFiles = vi.fn(async () => ({ ok: true as const, value: undefined }))
+    const pickIspacFileIpc = vi.fn(async () => ({ ok: true as const, value: null }))
     const switched: string[] = []
     const service = new SsisStudioService({
       platform: 'win32',
@@ -435,26 +674,40 @@ describe('H-01 & H-04 & H-08: SsisStudioService teardown, Roslyn reset, modal wo
         listVault: async () => ({ ok: true, value: { entries: [] } }),
         onWorkspaceChanged: () => () => {},
         onRecentChanged: () => () => {},
-        openLaunchFile
+        openLaunchFile,
+        discardLaunchFiles,
+        pickIspacFile: pickIspacFileIpc
       } as never
-    }, { switchTo: ws => { switched.push(ws); return true } })
+    }, { switchTo: ws => { switched.push(ws); return true }, ssisEnabled: true })
     cleanups.push(() => service.dispose())
 
     await vi.waitFor(() => expect(service.getSnapshot().workspace.kind).toBe('solution'))
     const dirtyReg = service.registerDirtyDocument({ id: 'pkg:pkg-1', name: 'Load.dtsx', projectId: 'proj-1', revision: 1 }, async () => true)
     cleanups.push(() => dirtyReg.dispose())
 
-    // Cancelled by dirtyCloseGuard: must NOT call openLaunchFile.
+    // Cancelled by dirtyCloseGuard: must NOT switch workspace, must NOT call openLaunchFile, and MUST discard token.
     await service.openLaunchFiles([{ token: 'tok-1', kind: 'solution', name: 'Next.sln' }])
     expect(confirmClose).toHaveBeenCalledWith('Load.dtsx')
     expect(openLaunchFile).not.toHaveBeenCalled()
-    expect(switched).toEqual(['ssis'])
+    expect(switched).toEqual([])
+    expect(discardLaunchFiles).toHaveBeenCalledWith(['tok-1'])
 
-    // Accepted discard: opens via opaque token.
+    // Accepted discard: switches workspace after confirmation and opens via opaque token.
     confirmClose.mockResolvedValueOnce({ ok: true, value: 'discard' })
-    await service.openLaunchFiles([{ token: 'tok-1', kind: 'solution', name: 'Next.sln' }])
-    expect(openLaunchFile).toHaveBeenCalledWith('tok-1')
+    await service.openLaunchFiles([{ token: 'tok-2', kind: 'solution', name: 'Next.sln' }])
+    expect(switched).toEqual(['ssis'])
+    expect(openLaunchFile).toHaveBeenCalledWith('tok-2')
     expect(service.getSnapshot().workspace.name).toBe('Next.sln')
+
+    // Dropped .ispac stages fileId so pickIspacFile() consumes it without opening an OS dialog, and closeImportModal() clears it.
+    await service.openLaunchFiles([{ token: 'ispac-tok-1', kind: 'ispac', name: 'ETL.ispac', byteLength: 4096 }])
+    expect(service.getSnapshot().importModalOpen).toBe(true)
+    const staged = await service.pickIspacFile()
+    expect(staged).toEqual({ fileId: 'ispac-tok-1', displayName: 'ETL.ispac', sizeBytes: 4096 })
+    expect(pickIspacFileIpc).not.toHaveBeenCalled()
+    // Next pick falls back to IPC dialog.
+    await service.pickIspacFile()
+    expect(pickIspacFileIpc).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -546,6 +799,57 @@ describe('H-02, H-05, H-06 & M-36: SSISDB reconnect rebinding, bridge ConnectDia
     expect(openLive).toHaveBeenCalledTimes(2)
   })
 
+  it('resumes SsisWatchedService polling when LiveHandle ends before connectionsChanged and refreshes rebound connection on stop', async () => {
+    let connList: LiveConnection[] = [{ ...connectionInfo('conn-1'), targetId: 'target-1', options: blankSql }]
+    const connListeners = new Set<() => void>()
+    const statusListeners: Array<() => void> = []
+    let handleStatus: 'live' | 'ended' = 'live'
+    const refreshCalls: string[] = []
+    const openLive = vi.fn(({ connectionId }: { connectionId: string }) => ({
+      getSnapshot: () => ({ status: handleStatus }),
+      onTick: () => ({ dispose: () => {} }),
+      subscribe: (fn: () => void) => { statusListeners.push(fn); return () => {} },
+      refresh: () => { refreshCalls.push(connectionId) },
+      dispose: () => {}
+    }))
+    let resolveStop!: () => void
+    const executeSsis = vi.fn(() => new Promise<{ ok: true; value: { ok: true } }>(resolve => {
+      resolveStop = () => resolve({ ok: true, value: { ok: true } })
+    }))
+    const watched = new SsisWatchedService({
+      api: { executeSsis: executeSsis as never },
+      live: { open: openLive as never },
+      connections: {
+        getSnapshot: () => connList,
+        subscribe: fn => { connListeners.add(fn); return () => connListeners.delete(fn) }
+      }
+    })
+    cleanups.push(() => watched.dispose())
+
+    watched.watch({ connectionId: 'conn-1', server: 'srv', label: 'srv', executionId: 99, folder: 'F', project: 'P', package: 'Pkg.dtsx' })
+    // LiveHandle ends BEFORE connectionsChanged runs.
+    handleStatus = 'ended'
+    statusListeners.forEach(fn => fn())
+    await Promise.resolve()
+    expect(watched.getSnapshot().runs[0].phase).toBe('unknown')
+
+    // Reconnect on replacement conn-2 -> must resume polling despite stopStatus having flipped phase first.
+    handleStatus = 'live'
+    connList = [{ ...connectionInfo('conn-2'), displayName: 'srv-2', targetId: 'target-1', options: blankSql }]
+    connListeners.forEach(fn => fn())
+    expect(watched.getSnapshot().runs[0]).toMatchObject({ connectionId: 'conn-2', phase: 'running' })
+    expect(openLive).toHaveBeenCalledTimes(2)
+
+    // stop() while rebinding to conn-3 refreshes conn-3's live handle after await completes.
+    const key = watched.getSnapshot().runs[0].key
+    const stopPromise = watched.stop(key)
+    connList = [{ ...connectionInfo('conn-3'), displayName: 'srv-3', targetId: 'target-1', options: blankSql }]
+    connListeners.forEach(fn => fn())
+    resolveStop()
+    await stopPromise
+    expect(refreshCalls).toEqual(['conn-3'])
+  })
+
   it('plans bridge ConnectDialog requests with options & pendingBridgeSql even when ConnectDialog is already open', () => {
     const bridgeOptions: ProviderConnectionOptions = { ...blankSql, server: 'etl-prod', database: 'DW' }
     const opened = planConnectRequest(false, false, 1, {
@@ -575,5 +879,65 @@ describe('H-02, H-05, H-06 & M-36: SSISDB reconnect rebinding, bridge ConnectDia
     }
     keepFocusIn(frame as unknown as HTMLElement)
     expect(focused).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('C-04, H-03 & M-36: Unload guard, status bar SQL switching, and hidden DockWorkspace popout flush', () => {
+  it('blocks workbench reload on dirty SSIS documents or active ssis.localRun long runs and appends SSIS reload warning', () => {
+    const clean = { exiting: false, unsavedFill: false, hasDirtySqlDocuments: false, liveConnectionCount: 0, dirtySsisDocumentCount: 0, activeLongRunCount: 0 }
+    expect(shouldPreventWorkbenchUnload(clean)).toBe(false)
+    expect(shouldPreventWorkbenchUnload({ ...clean, dirtySsisDocumentCount: 1 })).toBe(true)
+    expect(shouldPreventWorkbenchUnload({ ...clean, activeLongRunCount: 1 })).toBe(true)
+    expect(shouldPreventWorkbenchUnload({ ...clean, dirtySsisDocumentCount: 2, activeLongRunCount: 1, exiting: true })).toBe(false)
+    expect(ssisReloadWarningSuffix(false)).toBe('')
+    expect(ssisReloadWarningSuffix(true)).toContain('Unsaved SSIS Studio edits')
+    expect(ssisReloadWarningSuffix(true)).toContain('running SSIS packages will be stopped')
+  })
+
+  it('switches workspace to SQL before opening watched SSIS execution or Job Activity Monitor from status bar pills', () => {
+    const workspace = { active: 'ssis', switchTo: vi.fn((id: 'sql' | 'ssis') => { workspace.active = id; return true }) }
+    const openExecution = vi.fn()
+    const reportError = vi.fn()
+    openWatchedSsisExecution(workspace, { openExecution }, reportError, { connectionId: 'conn-1', executionId: 77 })
+    expect(workspace.switchTo).toHaveBeenCalledWith('sql')
+    expect(openExecution).toHaveBeenCalledWith('conn-1', 77)
+    expect(reportError).not.toHaveBeenCalled()
+
+    workspace.active = 'ssis'
+    workspace.switchTo.mockClear()
+    const openJobActivity = vi.fn()
+    openAgentJobActivity(workspace, { open: openJobActivity }, reportError, 'conn-2')
+    expect(workspace.switchTo).toHaveBeenCalledWith('sql')
+    expect(openJobActivity).toHaveBeenCalledWith('conn-2')
+    expect(reportError).not.toHaveBeenCalled()
+  })
+
+  it('preserves hidden main-window SQL grid layout while updating or clearing popped-out windows', () => {
+    const base = defaultWorkspaceLayout(1280, 720)
+    // Simulate a layout where `plan` has been popped out of the main grid into a popout window.
+    const gridWithoutPlan = JSON.parse(JSON.stringify(base))
+    delete gridWithoutPlan.panels.plan
+    const stripPlan = (node: { type: string; data: unknown }) => {
+      if (node.type === 'leaf') {
+        const g = node.data as { views: string[]; activeView?: string }
+        g.views = g.views.filter(v => v !== 'plan')
+        if (g.activeView === 'plan') g.activeView = g.views[0]
+      } else if (node.type === 'branch') {
+        for (const child of node.data as { type: string; data: unknown }[]) stripPlan(child)
+      }
+    }
+    stripPlan(gridWithoutPlan.grid.root)
+    const popId = '11111111-1111-4111-8111-111111111111'
+    const withPopout = mergeHiddenPopoutLayout(gridWithoutPlan, [{
+      id: popId, panes: ['plan'], active: 'plan', bounds: { x: 100, y: 120, width: 640, height: 480 }
+    }])
+    expect(withPopout.grid).toEqual(gridWithoutPlan.grid)
+    expect(withPopout.windows).toHaveLength(1)
+    expect(withPopout.windows?.[0]?.id).toBe(popId)
+
+    // Closing the last popout while main SQL workspace is hidden removes `windows` without touching `grid`.
+    const cleared = mergeHiddenPopoutLayout(withPopout, [])
+    expect(cleared.grid).toEqual(gridWithoutPlan.grid)
+    expect(cleared.windows).toBeUndefined()
   })
 })

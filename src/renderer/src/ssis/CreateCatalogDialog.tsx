@@ -8,6 +8,7 @@ import DialogFooter from '../kit/DialogFooter'
 import { trapFocus } from '../trap-focus'
 import type { OpenCreateCatalog } from './CreateCatalogService'
 import { findInWindows, returnFocusTo } from '../core/focus'
+import { windows } from '../core/windows'
 
 /** The steps Create Catalog will run on this server: CLR only when it is off. */
 function plannedSteps(open: OpenCreateCatalog): readonly string[] {
@@ -29,7 +30,9 @@ export default function CreateCatalogDialog() {
     if (open) { shown.current = true; return }
     if (!shown.current) return
     shown.current = false
-    if (!document.activeElement || document.activeElement === document.body) returnFocusTo(findInWindows('[data-explorer-tree]'))
+    const active = windows.activeElement()
+    const body = windows.activeDocument()?.body ?? document.body
+    if (!active || active === body) returnFocusTo(findInWindows('[data-explorer-tree]'))
   }, [open])
   if (!open) return null
   const close = () => {

@@ -95,7 +95,7 @@ import { homedir, userInfo } from 'node:os'
 import { parseWorkspaceLayout } from '../shared/layouts'
 import { cancelNotesText, jobPromptAnswer, rememberedJobAnswer, runningJobPrompt, runningJobRequestSchema, sessionPrompt, sessionPromptRequestSchema } from '../shared/sessions'
 import { confirmOpenConnectionsSchema, openConnectionsAnswer, openConnectionsBox } from './open-connections'
-import { actionMessageBox, actionPromptAnswer, confirmActionBox, noLongRuns, parseLongRuns, reloadDetail, restartDetail } from './action-prompts'
+import { actionMessageBox, actionPromptAnswer, confirmActionBox, noLongRuns, parseLongRuns, reloadDetail, restartDetail, ssisReloadWarningSuffix } from './action-prompts'
 import type { LongRunState } from '../shared/long-runs.ts'
 import { isBigQueryOptions } from '../shared/connections'
 import { maxClipboardText, type ApiResult, type BigQueryConnectionOptions, type ConnectionOptions, type OpenedFiles, type OpenSqlFile, type OpenSsisLaunchFile, type ProviderConnectionOptions, type QueryEvent, type QueryMultiResult, type QueryResult, type RecoveredDocument, type ReloadAnswer, type RpcMethod, type RpcMethods } from '../shared/contracts'
@@ -616,6 +616,7 @@ function openError(error: unknown): string {
  */
 const pendingSsisLaunchFiles = new Map<string, { readonly path: string; readonly kind: 'solution' | 'project' | 'package' }>()
 const ssisLaunchTokenSchema = z.object({ token: z.string().min(1).max(128) }).strict()
+const ssisDiscardLaunchSchema = z.object({ tokens: z.array(z.string().min(1).max(128)).max(64) }).strict()
 
 const droppedPathPolicy = () => ({ userData: app.getPath('userData'), home: homedir(), env: process.env, platform: process.platform })
 async function openPaths(paths: readonly string[], folderOrDropped?: string | ReadonlySet<string>): Promise<OpenedFiles> {
@@ -1007,9 +1008,7 @@ function createWindow(place: { bounds?: Rectangle; maximized?: boolean } = {}): 
     const keepsPins = checkpoint?.kind === 'reload' && checkpoint.record.documents.length > 0
     const keepsQueries = checkpoint?.kind === 'reload' && checkpoint.record.documents.some(tab => !tab.pinned)
     const abandon = () => { if (sessionCheckpoint === checkpoint) sessionCheckpoint = undefined }
-    const ssisReloadSuffix = ssisStudioSession?.hasOpenWorkspace()
-      ? '\n\nUnsaved SSIS Studio edits (packages, Data Flows, Project.params, variables, and C# scripts) will be discarded and running SSIS packages will be stopped.'
-      : ''
+    const ssisReloadSuffix = ssisReloadWarningSuffix(!!ssisStudioSession?.hasOpenWorkspace())
     void oneDialog(signal => window.isDestroyed() ? Promise.resolve({ response: 1 }) : dialog.showMessageBox(window, { type: 'warning', title: 'Reload workbench', message: 'Reload Varia SQL Manager?', detail: reloadDetail(longRuns, lossDetailsFor(pageGeneration, keepsQueries ? 'session' : keepsPins ? 'pins' : undefined).reload) + ssisReloadSuffix, buttons: ['Reload', 'Cancel'], defaultId: 1, cancelId: 1, noLink: true, signal }),
       { response: 1 }, true).then(({ response }) => {
       if (response !== 0 || window.isDestroyed() || generation !== rendererGeneration) { abandon(); return }
@@ -1323,11 +1322,16 @@ app.whenReady().then(async () => {
     },
     onProjectUnloaded: async (projectId, packageIds) => {
       const pkgSet = new Set(packageIds)
+      const tasks: Promise<unknown>[] = []
       if (pkgSet.size > 0 && ssisExecution) {
         const runs = ssisExecution.getActiveRuns().filter(run => pkgSet.has(run.packageId))
-        await Promise.allSettled(runs.map(run => ssisExecution!.stop(run.runId)))
+        tasks.push(...runs.map(run => ssisExecution!.stop(run.runId)))
         for (const pkgId of pkgSet) ssisExecution.scrubDataViewers({ packageId: pkgId })
       }
+      if (ssisScriptBuildRunner) tasks.push(ssisScriptBuildRunner.killAll(false))
+      if (ssisWinForms) tasks.push(ssisWinForms.reset())
+      if (ssisRemoteWinFormsClient) tasks.push(ssisRemoteWinFormsClient.cleanupAll())
+      if (tasks.length > 0) await Promise.allSettled(tasks)
       ssisScriptEditorHost?.closeSessionsForProject(projectId)
     }
   })
@@ -1502,6 +1506,16 @@ app.whenReady().then(async () => {
       return { ok: true, value: snapshot }
     } catch (error) {
       return { ok: false, error: errorMessage(error, 'Could not open the SSIS file.') }
+    }
+  })
+  ipcMain.handle('varia:ssis-studio-discard-launch', async (event, arg) => {
+    if (!trusted(event)) return { ok: false, error: 'Untrusted IPC sender.' }
+    try {
+      const { tokens } = ssisDiscardLaunchSchema.parse(arg)
+      for (const token of tokens) pendingSsisLaunchFiles.delete(token)
+      return { ok: true, value: undefined }
+    } catch (error) {
+      return { ok: false, error: errorMessage(error, 'Could not discard SSIS launch handles.') }
     }
   })
   // Tools › Options › Environment › Network (docs/network.md): each backend use's proxy route, with Automatic resolved by

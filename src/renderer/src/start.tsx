@@ -41,6 +41,7 @@ import { WorkbenchProvider } from './core/WorkbenchContext'
 import { ShortcutsService } from './core/ShortcutsService'
 import { toPlatform } from '../../shared/commands/keybindings'
 import { domThemeTarget, ThemeService } from './services/theme'
+import { shouldPreventWorkbenchUnload } from './services/workspace'
 import { SettingsService } from './settings/SettingsService'
 import { ShellErrorBoundary, ShellFaultProbe } from './ShellFailure'
 import Tile from './kit/Tile'
@@ -130,13 +131,16 @@ export async function start(root: Root): Promise<void> {
     if (workbench.files.exiting) return
     const refreshed = window.varia.hotExit ? window.varia.refreshReloadPins(workbench.reloadPins) : undefined
     if (refreshed && !refreshed.ok) workbench.commands.reportError(refreshed.error)
-    else if (
-      !workbench.documents.getSnapshot().unsavedFill
-      && !workbench.documents.getSnapshot().documents.some(document => document.dirty)
-      && !workbench.connections.live().length
-      && !workbench.ssisStudio.dirtyCloseGuard.dirtyDocuments().length
-      && !workbench.longRuns.getSnapshot().runs.length
-    ) return
+    const docsSnap = workbench.documents.getSnapshot()
+    if (!shouldPreventWorkbenchUnload({
+      exiting: workbench.files.exiting,
+      unsavedFill: !!docsSnap.unsavedFill,
+      hasDirtySqlDocuments: docsSnap.documents.some(document => document.dirty),
+      liveConnectionCount: workbench.connections.live().length,
+      dirtySsisDocumentCount: workbench.ssisStudio.dirtyCloseGuard.dirtyDocuments().length,
+      activeLongRunCount: workbench.longRuns.getSnapshot().runs.length,
+      ...(refreshed && !refreshed.ok ? { reloadPinRefreshError: refreshed.error } : {})
+    })) return
     event.preventDefault()
     event.returnValue = true
   })

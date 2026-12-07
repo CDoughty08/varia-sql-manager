@@ -28,7 +28,7 @@ export function filesContribution({ files, commands, documents, context, explore
   // The tab menu, or a key pressed on a focused tab (Delete, Ctrl+W), names its tab; otherwise the active document.
   const tabOf = (context?: CommandArgs) => context?.tabId ?? documents.getSnapshot().activeId
   const fileOf = (context?: CommandArgs) => documents.get(tabOf(context))?.file
-  const inSsis = (args?: CommandArgs) => (args?.state?.activeWorkspace ?? context.get().activeWorkspace) === 'ssis'
+  const inSsis = (args?: CommandArgs) => (typeof commands.effectiveWorkspace === 'function' ? commands.effectiveWorkspace(args) : (args?.state?.activeWorkspace ?? context.get().activeWorkspace)) === 'ssis'
   // SSMS's procedure shortcuts are T-SQL: never opened on a BigQuery connection.
   const refused = (sqlServer: boolean, connectionId: string | undefined) => {
     if (!sqlServer || !connectionId) return false
@@ -103,6 +103,7 @@ export function filesContribution({ files, commands, documents, context, explore
     // AutoRecover's copies at once, whatever its interval (main asks as Windows ends the session); nothing while AutoRecover is off.
     commands.register('file.autoRecoverNow', { run: () => recovery?.flush() }),
     commands.register('file.close', {
+      title: args => inSsis(args) && !args?.tabId ? 'Close Tab' : undefined,
       when: args => inSsis(args) && !args?.tabId ? !!ssisStudio?.canCloseActive() : files.canClose(tabOf(args)),
       run: async args => { if (inSsis(args) && !args?.tabId) { await ssisStudio?.closeActiveTab(); return } await files.close(tabOf(args)) }
     }),

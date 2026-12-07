@@ -145,7 +145,8 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
       failure = result.value.error.message
     }
     this.update(key, { stopping: undefined, ...failure ? { error: `Stop failed: ${failure}` } : {} })
-    if (!failure) this.views.get(entry.connectionId)?.handle.refresh()
+    const currentConnectionId = this.getSnapshot().runs.find(item => item.key === key)?.connectionId ?? entry.connectionId
+    if (!failure) this.views.get(currentConnectionId)?.handle.refresh()
   }
 
   private follow(connectionId: string): void {
@@ -177,9 +178,13 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
     if (handle.getSnapshot().status === 'ended') {
       ended = true
       handle.dispose()
-      const runs = this.getSnapshot().runs.map(entry =>
-        entry.connectionId === connectionId && isActive(entry) ? { ...entry, phase: 'unknown' as const } : entry
-      )
+      const runs = this.getSnapshot().runs.map(entry => {
+        if (entry.connectionId === connectionId && isActive(entry)) {
+          this.interruptedKeys.add(entry.key)
+          return { ...entry, phase: 'unknown' as const }
+        }
+        return entry
+      })
       this.publish({ runs })
       return
     }
@@ -216,9 +221,13 @@ export class SsisWatchedService extends SnapshotStore<SsisWatchedSnapshot> imple
         if (this.disposed || this.views.get(connectionId)?.handle !== handle) return
         this.views.get(connectionId)?.stop()
         this.views.delete(connectionId)
-        const runs = this.getSnapshot().runs.map(entry =>
-          entry.connectionId === connectionId && isActive(entry) ? { ...entry, phase: 'unknown' as const } : entry
-        )
+        const runs = this.getSnapshot().runs.map(entry => {
+          if (entry.connectionId === connectionId && isActive(entry)) {
+            this.interruptedKeys.add(entry.key)
+            return { ...entry, phase: 'unknown' as const }
+          }
+          return entry
+        })
         this.publish({ runs })
       })
     })

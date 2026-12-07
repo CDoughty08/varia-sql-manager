@@ -78,10 +78,13 @@ export function paletteContribution(workbench: PaletteWorkbench, history = new C
   let found: { readonly text: string; readonly hits: ReadonlyMap<string, { readonly connectionId: string; readonly hit: ObjectSearchHit }> } = { text: '', hits: new Map() }
   /** What the open Search's SSIS solution rows stand for, by row id, and the text they answer. */
   let ssisFound: { readonly text: string; readonly hits: ReadonlyMap<string, SsisSolutionSearchMatch> } = { text: '', hits: new Map() }
-  const isSsisWorkspace = () => workbench.workspace?.active === 'ssis' && !!workbench.ssisStudio
+  const effectiveWorkspace = () => typeof (commands as { effectiveWorkspace?: () => string }).effectiveWorkspace === 'function'
+    ? (commands as { effectiveWorkspace: () => 'sql' | 'ssis' }).effectiveWorkspace()
+    : (workbench.workspace?.active ?? 'sql')
+  const isSsisWorkspace = () => effectiveWorkspace() === 'ssis' && !!workbench.ssisStudio
 
   const commandItems = (): QuickPickItem[] => {
-    const activeWorkspace = workbench.workspace?.active ?? 'sql'
+    const activeWorkspace = effectiveWorkspace()
     return commandIds.filter(id => commandDescriptor(id).palette !== false && commands.has(id) && commandAllowsWorkspace(id, activeWorkspace)).map(id => {
       // Titles follow settings ("Select Top 50 Rows") and the selection a shared verb acts on ("Enable Job" for a job, "Enable Login" for a login).
       const command = commandDescriptor(id), title = commands.titleFor(id) ?? commandTitle(id, workbench.settings?.getSnapshot().values), label = command.category ? `${command.category}: ${title}` : title
