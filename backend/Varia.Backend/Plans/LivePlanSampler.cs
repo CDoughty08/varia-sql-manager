@@ -62,7 +62,7 @@ internal sealed class LivePlanSampler(ILiveHost host, LiveGates gates, string co
             command.CommandText = LivePlanSql.For(profile?.EngineEdition, profile?.Major);
             command.Parameters.Add("@spid", SqlDbType.Int).Value = target.Spid;
             command.Parameters.Add("@client", SqlDbType.UniqueIdentifier).Value = target.ServerConnectionId;
-            using var cancel = budget.Token.Register(() => { try { command.Cancel(); } catch (Exception e) when (e is SqlException or InvalidOperationException) { } });
+            using var cancel = budget.Token.Register(() => Cancel(command));
             await using var reader = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, budget.Token);
             if (!await reader.ReadAsync(budget.Token) || reader.GetInt32(0) != 1)
                 return Error("PERMISSION_DENIED", profile?.EngineEdition == 5 ? "Live Plan requires VIEW DATABASE STATE or an administrator on this Azure SQL tier." : LiveErrors.PermissionMessage);
@@ -74,7 +74,12 @@ internal sealed class LivePlanSampler(ILiveHost host, LiveGates gates, string co
             int length;
             while ((length = await text.ReadAsync(buffer.AsMemory(), budget.Token)) > 0)
             {
-                if (xml.Length + length > MaxXml) return Error("NOT_SUPPORTED", "This live plan exceeds the 1,048,576-character sampling limit. Captured actual plans remain available after execution.");
+                if (xml.Length + length > MaxXml)
+                {
+                    // Cancel before disposing the partially consumed reader so disposal does not drain a multi-MB LOB over TDS.
+                    Cancel(command);
+                    return Error("NOT_SUPPORTED", "This live plan exceeds the 1,048,576-character sampling limit. Captured actual plans remain available after execution.");
+                }
                 xml.Append(buffer, 0, length);
             }
             var document = PlanParser.Parse(new StringReader(xml.ToString()), budget.Token, includeDiagnostics: false);
@@ -105,6 +110,12 @@ internal sealed class LivePlanSampler(ILiveHost host, LiveGates gates, string co
 
         LiveSampleBatch Phase(string phase) => new([new(Probe, (int)clock.ElapsedMilliseconds, 0, Status: [new("phase", phase)])], []);
         LiveSampleBatch Error(string code, string message) => new([], [LiveErrors.Create(Probe, code, message)]);
+    }
+
+    private static void Cancel(SqlCommand command)
+    {
+        try { command.Cancel(); }
+        catch (Exception e) when (e is SqlException or InvalidOperationException) { }
     }
     public void Apply(object value) { if (value is not LivePlanArgs next || next != args) throw new RequestException("INVALID_PARAMS", "A live plan cannot change its query identity."); }
     internal static string Signature(LivePlanTarget target, PlanDocument document) => JsonSerializer.Serialize(new

@@ -312,11 +312,100 @@ internal static class SqlLanguageChecks
             var afterHover = standalone.FingerprintComputations;
             check(afterComplete == 1 && afterHover == 2,
                 "standalone TsqlLanguageService computes SHA-256 once per completion/hover request instead of twice: afterComplete=" + afterComplete + ", afterHover=" + afterHover);
+
+            // H6e: Cancellation callbacks in LanguageServiceBroker and TsqlLanguageService run outside lock(gate) so cross-thread re-entry never deadlocks.
+            static bool ProbeOffThread(Action probe)
+            {
+                var done = false;
+                var thread = new Thread(() => { probe(); done = true; }) { IsBackground = true };
+                thread.Start();
+                return thread.Join(TimeSpan.FromSeconds(15)) && done;
+            }
+            var callbackProvider = new CancelProbeProvider("sqlserver");
+            using (var cancelBroker = new LanguageServiceBroker([callbackProvider]))
+            {
+                callbackProvider.OnCancel = () => ProbeOffThread(() => cancelBroker.ActiveDatabases(fpConn));
+                var cancelDoc = Guid.NewGuid().ToString();
+                var diagTask = cancelBroker.DiagnosticsAsync(new LanguageDiagnosticsRequest(cancelDoc, 1, "SELECT 1", ctx), default);
+                await callbackProvider.Started.Task.WaitAsync(CheckWait);
+                // Foreground completion preempts background diagnostics; its cancel callback must acquire broker.gate from another thread.
+                await cancelBroker.CompleteAsync(new LanguageRequest(cancelDoc, 2, "SELECT 1", ctx, new(0, 8)), default);
+                try { await diagTask; } catch (RequestException) { }
+                var preemptUnlocked = callbackProvider.CallbackSucceeded;
+
+                callbackProvider.ResetProbe();
+                var closeDoc = Guid.NewGuid().ToString();
+                var inflight = cancelBroker.DiagnosticsAsync(new LanguageDiagnosticsRequest(closeDoc, 1, "SELECT 1", ctx), default);
+                await callbackProvider.Started.Task.WaitAsync(CheckWait);
+                await cancelBroker.CloseAsync(closeDoc, default);
+                try { await inflight; } catch (RequestException) { }
+                var closeUnlocked = callbackProvider.CallbackSucceeded;
+                check(preemptUnlocked && closeUnlocked,
+                    $"LanguageServiceBroker cancels tokens outside lock(gate): preempt={preemptUnlocked} close={closeUnlocked}");
+            }
+
+            var svcStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var svcUnlocked = false;
+            TsqlLanguageService? svcRef = null;
+            using (var cancelSvc = new TsqlLanguageService(
+                refreshIndex: async (_, ct) =>
+                {
+                    var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    using var reg = ct.Register(() =>
+                    {
+                        Volatile.Write(ref svcUnlocked, ProbeOffThread(() => svcRef!.Reset()));
+                        cancelled.TrySetResult();
+                    });
+                    svcStarted.TrySetResult();
+                    await cancelled.Task;
+                    ct.ThrowIfCancellationRequested();
+                    return true;
+                }))
+            {
+                svcRef = cancelSvc;
+                var svcDoc = Guid.NewGuid().ToString();
+                var refreshTask = cancelSvc.RefreshAsync(new LanguageRefreshRequest(svcDoc, 1, "SELECT 1", ctx), default);
+                await svcStarted.Task.WaitAsync(CheckWait);
+                await cancelSvc.CloseAsync(svcDoc, default);
+                try { await refreshTask; } catch (RequestException) { }
+                check(Volatile.Read(ref svcUnlocked), "TsqlLanguageService cancels active document tokens outside lock(gate)");
+            }
         }
         finally
         {
             fpIndex.Dispose();
         }
+    }
+
+    private sealed class CancelProbeProvider(string id) : ILanguageServiceProvider
+    {
+        public string Id { get; } = id;
+        public TaskCompletionSource Started { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Func<bool>? OnCancel { get; set; }
+        private bool callbackSucceeded;
+        public bool CallbackSucceeded => Volatile.Read(ref callbackSucceeded);
+        public void ResetProbe() { Started = new(TaskCreationOptions.RunContinuationsAsynchronously); Volatile.Write(ref callbackSucceeded, false); }
+        public LanguageProviderStatus Status() => new(Id, true, true, true, Refresh: true, Diagnostics: true);
+        public Task<LanguageCompletionResult> CompleteAsync(LanguageRequest request, CancellationToken token) => Task.FromResult(new LanguageCompletionResult([], false));
+        public Task<LanguageHover?> HoverAsync(LanguageRequest request, CancellationToken token) => Task.FromResult<LanguageHover?>(null);
+        public async Task<LanguageDiagnosticResult> DiagnosticsAsync(LanguageDiagnosticsRequest request, CancellationToken token)
+        {
+            var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var reg = token.Register(() =>
+            {
+                Volatile.Write(ref callbackSucceeded, OnCancel?.Invoke() ?? false);
+                cancelled.TrySetResult();
+            });
+            Started.TrySetResult();
+            await cancelled.Task;
+            token.ThrowIfCancellationRequested();
+            return new(request.Version, []);
+        }
+        public Task<LanguageRefreshResult> RefreshAsync(LanguageRefreshRequest request, CancellationToken token) => Task.FromResult(new LanguageRefreshResult(true));
+        public Task<LanguageCloseResult> CloseAsync(string documentId, CancellationToken token) => Task.FromResult(new LanguageCloseResult(true));
+        public Task ForgetConnectionAsync(string id) => Task.CompletedTask;
+        public void Reset() { }
+        public void Dispose() { }
     }
 
     private sealed class StubProvider(string id) : ILanguageServiceProvider

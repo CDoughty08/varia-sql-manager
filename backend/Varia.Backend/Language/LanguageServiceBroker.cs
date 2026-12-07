@@ -119,26 +119,36 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
         if (request.Context is null || !providers.TryGetValue(request.Context.ProviderId, out var provider) || !provider.Status().Refresh)
             throw new RequestException("INVALID_PARAMS", "This database language provider does not support cache refresh.");
         var fingerprint = TextFingerprint(request.Text);
-        lock (gate)
+        List<CancellationTokenSource>? toCancel = null;
+        Task<LanguageRefreshResult> task;
+        try
         {
-            if (documents.TryGetValue(request.DocumentId, out var binding) && !binding.Closing)
+            lock (gate)
             {
-                if (binding.Context is not null && binding.Context != request.Context)
-                    throw new RequestException("STALE", "The language refresh refers to an older connection context.");
-                if (request.Version < binding.Version || request.Version == binding.Version && binding.TextFingerprint is not null && fingerprint != binding.TextFingerprint)
-                    throw new RequestException("STALE", "The language refresh refers to an older document version.");
-                binding.Epoch++;
-                CancelBindingLocked(binding);
+                if (documents.TryGetValue(request.DocumentId, out var binding) && !binding.Closing)
+                {
+                    if (binding.Context is not null && binding.Context != request.Context)
+                        throw new RequestException("STALE", "The language refresh refers to an older connection context.");
+                    if (request.Version < binding.Version || request.Version == binding.Version && binding.TextFingerprint is not null && fingerprint != binding.TextFingerprint)
+                        throw new RequestException("STALE", "The language refresh refers to an older document version.");
+                    binding.Epoch++;
+                    CollectBindingCancelsLocked(binding, ref toCancel);
+                }
+                // Queue under the gate: subsequent completion/hover requests cannot overtake the refresh. Requests
+                // already queued before the epoch changed are discarded when they reach their document gate.
+                var document = new LanguageRequest(request.DocumentId, request.Version, request.Text, request.Context, new(0, 0));
+                toCancel ??= [];
+                task = RequestAsync(document, token, (provider, _, fp, refreshToken) => provider.RefreshAsync(request, refreshToken, fp),
+                    precomputedFingerprint: fingerprint, deferInitialCancel: toCancel);
             }
-            // Queue under the gate: subsequent completion/hover requests cannot overtake the refresh. Requests
-            // already queued before the epoch changed are discarded when they reach their document gate.
-            var document = new LanguageRequest(request.DocumentId, request.Version, request.Text, request.Context, new(0, 0));
-            return RequestAsync(document, token, (provider, _, fp, refreshToken) => provider.RefreshAsync(request, refreshToken, fp), precomputedFingerprint: fingerprint);
         }
+        finally { CancelAll(toCancel); }
+        return task;
     }
 
     private async Task<T> RequestAsync<T>(LanguageRequest request, CancellationToken token, Func<ILanguageServiceProvider, IDisposable?, string?, CancellationToken, Task<T>> run,
-        bool background = false, LanguagePrepassKind? prepassKind = null, TimeSpan? remainingDeadline = null, string? precomputedFingerprint = null)
+        bool background = false, LanguagePrepassKind? prepassKind = null, TimeSpan? remainingDeadline = null, string? precomputedFingerprint = null,
+        List<CancellationTokenSource>? deferInitialCancel = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(25));
@@ -159,10 +169,12 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
         long resetBefore = 0;
         try
         {
+            var deferred = deferInitialCancel;
             while (true)
             {
                 Task? closing;
                 Task? reclaimed = null;
+                List<CancellationTokenSource>? toCancel = deferred;
                 lock (gate)
                 {
                     ObjectDisposedException.ThrowIf(disposed, this);
@@ -187,7 +199,7 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
                             if (reclaimed is null)
                             {
                                 if (idle is not { } oldest) throw new RequestException("BUSY", "Too many SQL language documents are open. Close unused query tabs.");
-                                reclaimed = BeginClose(oldest.Id, oldest.Binding);
+                                reclaimed = BeginCloseLocked(oldest.Id, oldest.Binding, ref toCancel);
                             }
                         }
                         else
@@ -235,11 +247,13 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
                             foreach (var pending in binding.Background.ToArray())
                             {
                                 pending.Preempted = true;
-                                pending.Cancellation.Cancel();
+                                (toCancel ??= []).Add(pending.Cancellation);
                             }
                         }
                     }
                 }
+                if (deferred is null) CancelAll(toCancel);
+                else deferred = null;
                 if (closing is null) break;
                 if (reclaimed is not null)
                 {
@@ -258,6 +272,7 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
                 // Run the provider's pre-pass outside gate, binding.Serial and binding.Foreground so cold-tier waits
                 // never block other requests on the document or preempt background analysis while waiting.
                 prepassState = await provider.PrepassAsync(request, prepassKind.Value, deadline.Token, remainingDeadline, fingerprint);
+                List<CancellationTokenSource>? toCancel = null;
                 lock (gate)
                 {
                     UnregisterPrepassLocked(ref prepassRegistered, ref prepassConnectionId, deadline);
@@ -274,9 +289,10 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
                     foreach (var pending in binding.Background.ToArray())
                     {
                         pending.Preempted = true;
-                        pending.Cancellation.Cancel();
+                        (toCancel ??= []).Add(pending.Cancellation);
                     }
                 }
+                CancelAll(toCancel);
             }
 
             await binding.Serial.WaitAsync(deadline.Token);
@@ -292,6 +308,7 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
                 binding.Version = request.Version; binding.TextFingerprint = fingerprint;
             }
             List<ILanguageServiceProvider>? toClose = null;
+            List<CancellationTokenSource>? supersededCancels = null;
             lock (gate)
             {
                 if (binding.Provider is { } previous && !ReferenceEquals(previous, provider))
@@ -302,9 +319,10 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
                 if (toClose is not null)
                 {
                     foreach (var (prepassToken, entry) in binding.PrepassTokens.ToArray())
-                        if (toClose.Contains(entry.Provider)) { entry.Superseded = true; prepassToken.Cancel(); }
+                        if (toClose.Contains(entry.Provider)) { entry.Superseded = true; (supersededCancels ??= []).Add(prepassToken); }
                 }
             }
+            CancelAll(supersededCancels);
             if (toClose is not null)
             {
                 foreach (var previous in toClose)
@@ -389,10 +407,20 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
         connectionId = null;
     }
 
-    private static void CancelBindingLocked(Binding binding)
+    private static void CollectBindingCancelsLocked(Binding binding, ref List<CancellationTokenSource>? toCancel)
     {
-        binding.Active?.Cancel();
-        foreach (var prepass in binding.PrepassTokens.Keys.ToArray()) prepass.Cancel();
+        if (binding.Active is { } active) (toCancel ??= []).Add(active);
+        foreach (var prepass in binding.PrepassTokens.Keys) (toCancel ??= []).Add(prepass);
+    }
+
+    private static void CancelAll(List<CancellationTokenSource>? sources)
+    {
+        if (sources is null) return;
+        foreach (var source in sources)
+        {
+            try { source.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
     }
 
     internal async Task<LanguageCloseResult> CloseAsync(string id, CancellationToken token)
@@ -400,20 +428,22 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
         ValidateId(id);
         Binding? binding;
         Task<LanguageCloseResult> cleanup;
+        List<CancellationTokenSource>? toCancel = null;
         lock (gate)
         {
             if (!documents.TryGetValue(id, out binding)) return new(false);
-            cleanup = BeginClose(id, binding);
+            cleanup = BeginCloseLocked(id, binding, ref toCancel);
         }
+        CancelAll(toCancel);
         try { return await cleanup.WaitAsync(TimeSpan.FromSeconds(5), token); }
         catch (TimeoutException) { return new(true); } // Accepted: marked closed immediately; bounded cleanup finishes in the background.
     }
 
     /// <summary>Marks the document closed and starts its cleanup, once. Called under the gate.</summary>
-    private Task<LanguageCloseResult> BeginClose(string id, Binding binding)
+    private Task<LanguageCloseResult> BeginCloseLocked(string id, Binding binding, ref List<CancellationTokenSource>? toCancel)
     {
         binding.Closing = true;
-        CancelBindingLocked(binding);
+        CollectBindingCancelsLocked(binding, ref toCancel);
         if (binding.CloseTask is null)
         {
             binding.CloseTask = Task.Run(() => CloseCoreAsync(id, binding));
@@ -467,11 +497,13 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
 
     internal void Reset()
     {
+        List<CancellationTokenSource>? toCancel = null;
         lock (gate)
         {
             resetCount++;
-            foreach (var binding in documents.Values) CancelBindingLocked(binding);
+            foreach (var binding in documents.Values) CollectBindingCancelsLocked(binding, ref toCancel);
         }
+        CancelAll(toCancel);
         foreach (var provider in providers.Values) provider.Reset();
     }
 
@@ -492,7 +524,14 @@ internal sealed class LanguageServiceBroker(IEnumerable<ILanguageServiceProvider
 
     public void Dispose()
     {
-        lock (gate) { disposed = true; foreach (var binding in documents.Values) CancelBindingLocked(binding); documents.Clear(); }
+        List<CancellationTokenSource>? toCancel = null;
+        lock (gate)
+        {
+            disposed = true;
+            foreach (var binding in documents.Values) CollectBindingCancelsLocked(binding, ref toCancel);
+            documents.Clear();
+        }
+        CancelAll(toCancel);
         foreach (var provider in providers.Values) provider.Dispose();
     }
 }

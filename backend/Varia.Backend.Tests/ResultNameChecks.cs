@@ -230,5 +230,19 @@ internal static class ResultNameChecks
         // The columns have names of their own, so the descriptor's own members are looked at.
         check(named.Describe().Name == "Open orders" && (string?)JsonNode.Parse(namedJson)!["name"] == "Open orders" && unnamed.Describe().Name is null
             && !JsonNode.Parse(unnamedJson)!.AsObject().ContainsKey("name"), "a set's descriptor carries its name, and one without a name leaves the field out");
+
+        // Reusable large-stack parse worker keeps the same thread identity across calls, and BatchHasExecuteStatementAsync memoizes per SqlBatch.
+        var firstTid = ResultNames.OnParseThreadAsync(() => Environment.CurrentManagedThreadId).GetAwaiter().GetResult();
+        var secondTid = ResultNames.OnParseThreadAsync(() => Environment.CurrentManagedThreadId).GetAwaiter().GetResult();
+        check(firstTid == secondTid && firstTid != Environment.CurrentManagedThreadId,
+            $"ResultNames.OnParseThreadAsync reuses one dedicated large-stack worker thread: {firstTid} == {secondTid}");
+        var selectBatch = new SqlBatch("SELECT 1; UPDATE dbo.Orders SET Status = 'Done' WHERE Id = 1;", 1, 1);
+        var execBatch = new SqlBatch("SELECT 1; EXEC dbo.DoWork;", 1, 1);
+        var firstSelectTask = Varia.Backend.MultiQuery.SqlServerMultiRunner.BatchHasExecuteStatementAsync(selectBatch, CancellationToken.None);
+        var hasSelectExec = firstSelectTask.GetAwaiter().GetResult();
+        var secondSelectTask = Varia.Backend.MultiQuery.SqlServerMultiRunner.BatchHasExecuteStatementAsync(selectBatch, CancellationToken.None);
+        var hasExec = Varia.Backend.MultiQuery.SqlServerMultiRunner.BatchHasExecuteStatementAsync(execBatch, CancellationToken.None).GetAwaiter().GetResult();
+        check(!hasSelectExec && hasExec && ReferenceEquals(firstSelectTask, secondSelectTask),
+            "BatchHasExecuteStatementAsync detects EXEC accurately and memoizes its completed task per SqlBatch");
     }
 }

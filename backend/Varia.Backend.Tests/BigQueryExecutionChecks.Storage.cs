@@ -736,6 +736,20 @@ internal static partial class BigQueryExecutionChecks
                 $"a stream that stays unreachable is tried a bounded number of times, then fails as the network: {result?.Error?.Code} {storage.Reads.Count}");
         }
 
+        // After advancing past batch 0, the retry counter resets to 1 (not 0), so ReadAttempts=2 allows exactly 1 retry at the new offset.
+        (jobs, storage) = Numbers(1000, 250);
+        storage.ReadFault = (request, index) => (request.Offset == 0 && index == 1) || request.Offset == 250 ? Rpc(StatusCode.Unavailable, "RST_STREAM") : null;
+        using (var harness = StorageHarness(jobs, storage))
+        {
+            harness.Service.BigQuery.ReadAttempts = 2;
+            harness.Service.BigQuery.RetryDelay = TimeSpan.FromMilliseconds(1);
+            await harness.ConnectAsync();
+            var (code, result, _) = await harness.Execute("SELECT n, s FROM t ORDER BY n");
+            var resumedAt250 = storage.Reads.Count(r => r.Offset == 250);
+            check(code == "ok" && result is { Status: "failed", Error.Code: "CONNECTION_LOST" } && resumedAt250 == 1,
+                $"Storage Read resets retry attempt to 1 (not 0) after a successful batch: ReadAttempts=2 did {resumedAt250} retry at offset 250, status={result?.Status}/{result?.Error?.Code}");
+        }
+
         // A column whose Arrow type is not its kind's reads as NULL with the read-error flag, and one message names it.
         var schema = new Schema([new("n", DoubleType.Default, true), new("s", StringType.Default, true)], null);
         var batches = Enumerable.Range(0, 1200).Chunk(400).Select(chunk => new RecordBatch(schema, [Primitive(DoubleType.Default, [.. chunk.Select(i => (double?)i)]), Strings(chunk.Select(i => "r" + i))], chunk.Length)).ToList();

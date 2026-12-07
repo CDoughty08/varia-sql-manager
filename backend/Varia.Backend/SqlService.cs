@@ -1903,10 +1903,24 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                         capture = new ActualPlanCapture(observer, profile.EngineEdition == 5, open: Open);
                         await Open(observer, setup.Token);
                         if (await capture.StartAsync(captureSpid, connection.ClientConnectionId, profile.Major, args.TimeoutSeconds, setup.Token) is { } unavailable)
+                        {
                             messages.Add(unavailable);
+                            if (!capture.Started)
+                            {
+                                using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                                if (await capture.CloseAsync(cleanup.Token) is { } notice) messages.Add(notice);
+                                capture = null;
+                            }
+                        }
                     }
                     catch (Exception error) when (error is SqlException or RequestException or InvalidOperationException or OperationCanceledException or IOException)
                     {
+                        if (capture is not null)
+                        {
+                            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                            await capture.CloseAsync(cleanup.Token);
+                            capture = null;
+                        }
                         token.ThrowIfCancellationRequested();
                         messages.Add(ActualPlanCapture.StartFailedMessage);
                     }
@@ -2060,11 +2074,11 @@ internal sealed partial class SqlService : IRequestDispatcher, IExplorerHost, IS
                                                 // A plan is told by its first row, and is that row: a set of more rows under a plan's column name is rows.
                                                 var planRow = plan?.IsPlan == true && currentSet.RowsRead == 1;
                                                 if (!ResultSetTally.Stores(args.DiscardResults, args.MaxRows, storedRows, planRow)) { currentSet.Skip(TruncationReason.RowLimit); continue; }
-                                                var builder = currentSet.BeginRow(synchronized: true);
+                                                var builder = currentSet.BeginRow(synchronized: plan!.HasLong, out var lockBuilder);
                                                 if (builder is null) continue;
                                                 skipped = false;
                                                 int truncatedCells;
-                                                try { truncatedCells = plan!.ReadRow(reader, builder, warn, token, currentSet.SyncRoot); }
+                                                try { truncatedCells = plan.ReadRow(reader, builder, warn, token, lockBuilder ? currentSet.SyncRoot : null); }
                                                 catch { currentSet.AbortRow(); throw; }
                                                 var sealedBefore = currentSet.SealedPages;
                                                 // A row the budget refuses waits, outside every lock, while packing complete results can make

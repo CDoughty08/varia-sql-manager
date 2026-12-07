@@ -219,13 +219,13 @@ internal sealed partial class SqlService
                         throw;
                     }
                     offset += response.RowCount;
-                    attempt = 0;
+                    attempt = 1;
                 }
                 return;
             }
             catch (Exception error) when (attempt < bigQuery.ReadAttempts && BigQueryService.TransientRead(error, token))
             {
-                await Task.Delay(bigQuery.ReadBackoff(Math.Max(1, attempt)), token);
+                await Task.Delay(bigQuery.ReadBackoff(attempt), token);
             }
             catch (Grpc.Core.RpcException error) when (!token.IsCancellationRequested) { throw BigQueryService.ReadFailure(error, session.Project); }
         }
