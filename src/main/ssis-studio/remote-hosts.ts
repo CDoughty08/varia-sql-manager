@@ -1,11 +1,11 @@
 import { execFile as execFileCb } from 'node:child_process'
 import { createHash, generateKeyPairSync, randomUUID, sign as cryptoSign, timingSafeEqual } from 'node:crypto'
-import { access, mkdir, readFile, stat } from 'node:fs/promises'
+import { access, lstat, mkdir, readFile, stat } from 'node:fs/promises'
 import { connect as http2Connect, type ClientHttp2Session, type ClientHttp2Stream, type SecureClientSessionOptions } from 'node:http2'
 import { connect as netConnect, isIP } from 'node:net'
 import { hostname as osHostname } from 'node:os'
-import { join } from 'node:path'
-import type { TLSSocket } from 'node:tls'
+import { isAbsolute, join } from 'node:path'
+import { connect as tlsConnect, type DetailedPeerCertificate, type PeerCertificate, type TLSSocket } from 'node:tls'
 import { promisify } from 'node:util'
 import {
   isValidAllowedRootPath,
@@ -34,6 +34,15 @@ import {
 import { quarantine, readJsonFile, writeJsonAtomic } from '../json-file'
 import { profilePathsRefused } from '../sandbox-guard'
 import type { SecretCipher } from '../secret-cipher'
+import { scrubSsisHostEnv } from '../ssis-host/spawn-spec'
+import {
+  isRootedSyntax,
+  nativeRealpath,
+  SsisPathViolationError,
+  validateRawPathSyntax,
+  verifyNoUnsafeSymlinksBeforeRealpath,
+  type SsisPathGuardDeps
+} from '../ssis-workspace-registry'
 import { SshTunnelRunner, type ActiveSshTunnel } from './ssh-tunnel'
 
 const execFileAsync = promisify(execFileCb)
@@ -140,21 +149,29 @@ export function generateEcdsaP256KeyAndCsr(label: string): {
 // Pinned TLS 1.3 + HTTP/2 Client (Mandatory Server SHA-256 Fingerprint Pinning)
 // ============================================================================
 
-export function verifyPinnedServerCert(socket: TLSSocket, expectedSha256Hex: string): void {
-  const peer = socket.getPeerCertificate(false)
+export function verifyPinnedServerCertPeer(
+  peer: Pick<PeerCertificate | DetailedPeerCertificate, 'raw'> | undefined,
+  expectedSha256Hex: string
+): Error | undefined {
   if (!peer || !peer.raw || peer.raw.byteLength === 0) {
-    throw new Error('Remote host did not present a TLS server certificate.')
+    return new Error('Remote host did not present a TLS server certificate.')
   }
   const actualHex = createHash('sha256').update(peer.raw).digest('hex')
   const expectedHex = normalizeSha256Fingerprint(expectedSha256Hex)
   if (actualHex.length !== 64 || expectedHex.length !== 64) {
-    throw new Error('Invalid pinned server certificate SHA-256 fingerprint.')
+    return new Error('Invalid pinned server certificate SHA-256 fingerprint.')
   }
   const a = Buffer.from(actualHex, 'hex')
   const b = Buffer.from(expectedHex, 'hex')
   if (a.length !== b.length || !timingSafeEqual(a, b)) {
-    throw new Error(`Remote host TLS certificate fingerprint mismatch (expected ${expectedHex.slice(0, 16)}…, got ${actualHex.slice(0, 16)}…).`)
+    return new Error(`Remote host TLS certificate fingerprint mismatch (expected ${expectedHex.slice(0, 16)}…, got ${actualHex.slice(0, 16)}…).`)
   }
+  return undefined
+}
+
+export function verifyPinnedServerCert(socket: TLSSocket, expectedSha256Hex: string): void {
+  const err = verifyPinnedServerCertPeer(socket.getPeerCertificate(false), expectedSha256Hex)
+  if (err) throw err
 }
 
 export interface PinnedHttp2ConnectOptions {
@@ -170,59 +187,100 @@ export interface PinnedHttp2ConnectOptions {
 /**
  * Opens an authenticated TLS 1.3 HTTP/2 client session with mandatory constant-time SHA-256
  * server certificate pinning (enforced on EVERY connection — both direct mTLS and SSH tunnel!).
+ *
+ * Security (L-07):
+ * - Whenever mTLS client credentials are presented, `caCertPem` is REQUIRED and `rejectUnauthorized: true`
+ *   verifies the server chain against the pinned host CA inside OpenSSL DURING the TLS 1.3 handshake
+ *   BEFORE the client certificate is ever transmitted, while `checkServerIdentity` enforces exact
+ *   constant-time SHA-256 leaf fingerprint pinning synchronously during TLS verification.
+ * - For initial unauthenticated pairing (no client cert / no CA yet), `createConnection` verifies the
+ *   SHA-256 leaf fingerprint on TLS `secureConnect` before HTTP/2 sends its connection preface or pairing token.
  */
 export function connectPinnedHttp2(options: PinnedHttp2ConnectOptions): Promise<ClientHttp2Session> {
+  if (options.clientCertPem && !options.caCertPem) {
+    return Promise.reject(new Error('Pinned host CA certificate is required for mTLS connections.'))
+  }
   const authorityHost = options.host.includes(':') && !options.host.startsWith('[')
     ? `[${options.host}]`
     : options.host
   const url = `https://${authorityHost}:${options.port}`
   const timeoutMs = options.timeoutMs ?? 15_000
+  const hasPinnedCa = Boolean(options.caCertPem)
 
   return new Promise<ClientHttp2Session>((resolve, reject) => {
     let settled = false
-    const done = (err?: Error, session?: ClientHttp2Session) => {
+    let session: ClientHttp2Session | undefined
+    const done = (err?: Error, sess?: ClientHttp2Session) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
       if (err) reject(err)
-      else resolve(session!)
+      else resolve(sess!)
     }
 
-    const connectOpts: SecureClientSessionOptions = {
+    const socket = tlsConnect({
+      host: options.host,
+      port: options.port,
       minVersion: 'TLSv1.3',
       maxVersion: 'TLSv1.3',
-      // Host uses a self-signed per-host CA; trust is enforced strictly via exact SHA-256 leaf fingerprint pinning below.
-      rejectUnauthorized: false,
-      checkServerIdentity: () => undefined,
+      rejectUnauthorized: hasPinnedCa,
+      checkServerIdentity: (_host, peerCert) => verifyPinnedServerCertPeer(peerCert, options.serverFingerprintSha256),
       ALPNProtocols: ['h2'],
       ...(options.clientCertPem ? { cert: options.clientCertPem } : {}),
       ...(options.clientKeyPem ? { key: options.clientKeyPem } : {}),
       ...(options.caCertPem ? { ca: options.caCertPem } : {})
-    }
+    })
 
-    const session = http2Connect(url, connectOpts)
     const timer = setTimeout(() => {
-      try { session.destroy() } catch { /* ignore */ }
+      try { session?.destroy() } catch { /* ignore */ }
+      try { socket.destroy() } catch { /* ignore */ }
       done(new Error(`Timed out connecting to remote SSIS host ${options.host}:${options.port}.`))
     }, timeoutMs)
 
-    session.once('error', err => {
-      try { session.destroy() } catch { /* ignore */ }
+    const onSocketError = (err: unknown) => {
+      try { socket.destroy() } catch { /* ignore */ }
       done(err instanceof Error ? err : new Error(String(err)))
-    })
-
-    session.once('close', () => {
+    }
+    const onSocketClose = () => {
       done(new Error(`Remote SSIS host ${options.host}:${options.port} closed the TLS 1.3 connection during handshake.`))
-    })
+    }
 
-    session.once('connect', (_sess, socket) => {
-      try {
-        verifyPinnedServerCert(socket as TLSSocket, options.serverFingerprintSha256)
-        done(undefined, session)
-      } catch (pinError) {
-        try { session.destroy() } catch { /* ignore */ }
-        done(pinError instanceof Error ? pinError : new Error('Server certificate pin verification failed.'))
+    socket.once('error', onSocketError)
+    socket.once('close', onSocketClose)
+
+    socket.once('secureConnect', () => {
+      if (settled) {
+        try { socket.destroy() } catch { /* ignore */ }
+        return
       }
+      try {
+        verifyPinnedServerCert(socket, options.serverFingerprintSha256)
+      } catch (pinError) {
+        socket.removeListener('error', onSocketError)
+        socket.removeListener('close', onSocketClose)
+        try { socket.destroy() } catch { /* ignore */ }
+        done(pinError instanceof Error ? pinError : new Error('Server certificate pin verification failed.'))
+        return
+      }
+
+      // Hand the already-verified TLS 1.3 socket to HTTP/2 only AFTER CA + SHA-256 pin verification succeeded.
+      socket.removeListener('error', onSocketError)
+      socket.removeListener('close', onSocketClose)
+
+      const connectOpts: SecureClientSessionOptions = {
+        createConnection: () => socket
+      }
+      session = http2Connect(url, connectOpts)
+      session.once('error', err => {
+        try { session?.destroy() } catch { /* ignore */ }
+        done(err instanceof Error ? err : new Error(String(err)))
+      })
+      session.once('close', () => {
+        done(new Error(`Remote SSIS host ${options.host}:${options.port} closed the TLS 1.3 connection during handshake.`))
+      })
+      session.once('connect', () => {
+        done(undefined, session)
+      })
     })
   })
 }
@@ -1230,8 +1288,15 @@ export interface LocalWindowsRemoteHostManagerDeps {
   readonly stateFilePath?: string
   readonly smokeProfile?: string | null
   readonly defaultExecutablePaths?: readonly string[]
-  readonly execFile?: (file: string, args: readonly string[]) => Promise<{ stdout: string; stderr: string }>
+  readonly execFile?: (
+    file: string,
+    args: readonly string[],
+    options?: { readonly env?: NodeJS.ProcessEnv }
+  ) => Promise<{ stdout: string; stderr: string }>
   readonly probeRunning?: (host: string, port: number) => Promise<boolean>
+  readonly pickExecutablePath?: () => Promise<string | null>
+  readonly pathGuardDeps?: SsisPathGuardDeps
+  readonly env?: NodeJS.ProcessEnv
 }
 
 interface PersistedLocalRemoteHostState {
@@ -1291,6 +1356,8 @@ export class LocalWindowsRemoteHostManager {
   private readonly stateFilePath: string
   private readonly defaultExePaths: readonly string[]
   private readonly pathsRefused: boolean
+  private readonly pathGuardDeps: SsisPathGuardDeps
+  private readonly pickExecutablePathFn?: () => Promise<string | null>
   private readonly runCli: (file: string, args: readonly string[]) => Promise<{ stdout: string; stderr: string }>
   private readonly probeRunning: (host: string, port: number) => Promise<boolean>
   private customExePath?: string
@@ -1309,10 +1376,22 @@ export class LocalWindowsRemoteHostManager {
       join(process.cwd(), 'artifacts', 'remote-host', 'Varia.SsisRemoteHost.exe')
     ]
     this.pathsRefused = profilePathsRefused(deps.smokeProfile ?? null)
-    this.runCli = deps.execFile ?? (async (file, args) => {
-      const res = await execFileAsync(file, [...args], { windowsHide: true, timeout: 15_000, maxBuffer: 2 * 1024 * 1024 })
+    this.pathGuardDeps = deps.pathGuardDeps ?? { platform: this.platform }
+    this.pickExecutablePathFn = deps.pickExecutablePath
+    const sourceEnv = deps.env
+    this.runCli = async (file, args) => {
+      const scrubbedEnv = scrubSsisHostEnv(sourceEnv ?? process.env)
+      if (deps.execFile) {
+        return deps.execFile(file, args, { env: scrubbedEnv })
+      }
+      const res = await execFileAsync(file, [...args], {
+        windowsHide: true,
+        timeout: 15_000,
+        maxBuffer: 2 * 1024 * 1024,
+        env: scrubbedEnv
+      })
       return { stdout: String(res.stdout ?? ''), stderr: String(res.stderr ?? '') }
-    })
+    }
     this.probeRunning = deps.probeRunning ?? ((host, port) => probeTcpReachable(host, port))
   }
 
@@ -1358,12 +1437,52 @@ export class LocalWindowsRemoteHostManager {
     return next
   }
 
-  private async isRegularExeFile(candidate: string): Promise<boolean> {
-    try {
-      return (await stat(candidate)).isFile()
-    } catch {
-      return false
+  /**
+   * Validates and canonicalizes a local `Varia.SsisRemoteHost.exe` path:
+   * - Pre-realpath syntax validation (`validateRawPathSyntax`) + optional strict Windows drive/basename check.
+   * - Pre-realpath multi-hop symlink inspection (`verifyNoUnsafeSymlinksBeforeRealpath`) and non-symlink `lstat`.
+   * - Canonicalization via `nativeRealpath`, followed by post-realpath UNC/syntax/non-symlink/regular-file checks.
+   */
+  private async validateExecutableCandidate(candidate: string, requireWindowsDrive: boolean): Promise<string> {
+    const trimmed = candidate.trim()
+    const guardPlatform = this.pathGuardDeps.platform ?? this.platform
+    const ls = this.pathGuardDeps.lstat ?? (p => lstat(p))
+    const rp = this.pathGuardDeps.realpath ?? nativeRealpath
+    const st = this.pathGuardDeps.stat ?? (p => stat(p))
+
+    if (requireWindowsDrive && !isValidRemoteHostExecutablePath(trimmed)) {
+      throw new SsisPathViolationError('Executable path must be an absolute local Windows drive path whose filename is Varia.SsisRemoteHost.exe (UNC, device, ADS, and traversal paths are rejected).')
     }
+    validateRawPathSyntax(trimmed, true, guardPlatform)
+    if (!isRootedSyntax(trimmed, guardPlatform) && !isAbsolute(trimmed)) {
+      throw new SsisPathViolationError('Executable path must be an absolute local file path.')
+    }
+
+    await verifyNoUnsafeSymlinksBeforeRealpath(trimmed, this.pathGuardDeps)
+
+    const rawInfo = await ls(trimmed)
+    if (rawInfo.isSymbolicLink()) {
+      throw new SsisPathViolationError('Symbolic links are prohibited for Varia.SsisRemoteHost.exe.')
+    }
+
+    const canonical = await rp(trimmed)
+    validateRawPathSyntax(canonical, true, guardPlatform)
+    if (canonical.startsWith('\\\\') || canonical.startsWith('//')) {
+      throw new SsisPathViolationError('Network/UNC paths are prohibited for Varia.SsisRemoteHost.exe.')
+    }
+    if (requireWindowsDrive && !isValidRemoteHostExecutablePath(canonical)) {
+      throw new SsisPathViolationError('Resolved executable path must be an absolute local Windows path ending in Varia.SsisRemoteHost.exe.')
+    }
+
+    const canonicalLstat = await ls(canonical)
+    if (canonicalLstat.isSymbolicLink()) {
+      throw new SsisPathViolationError('Resolved Varia.SsisRemoteHost.exe path must not be a symbolic link.')
+    }
+    const info = await st(canonical)
+    if (!info.isFile()) {
+      throw new SsisPathViolationError('Configured Varia.SsisRemoteHost.exe path does not point to an existing regular file.')
+    }
+    return canonical
   }
 
   private async policyFileExists(): Promise<boolean> {
@@ -1376,13 +1495,37 @@ export class LocalWindowsRemoteHostManager {
   }
 
   private async resolveExecutablePath(): Promise<string | undefined> {
-    if (this.customExePath && isValidRemoteHostExecutablePath(this.customExePath) && await this.isRegularExeFile(this.customExePath)) {
-      return this.customExePath
+    if (this.customExePath) {
+      const validated = await this.validateExecutableCandidate(this.customExePath, true).catch(() => undefined)
+      if (validated) return validated
     }
+    const requireWinDrive = process.platform === 'win32'
     for (const candidate of this.defaultExePaths) {
-      if (await this.isRegularExeFile(candidate)) return candidate
+      const validated = await this.validateExecutableCandidate(candidate, requireWinDrive).catch(() => undefined)
+      if (validated) return validated
     }
     return undefined
+  }
+
+  /** Configures `Varia.SsisRemoteHost.exe` strictly from a main-process OS `showOpenDialog` selection. */
+  async configureExecutableFromDialogPath(rawPath: string): Promise<SsisLocalRemoteHostStatus> {
+    if (this.platform !== 'win32') return this.getStatus()
+    await this.ensureStateLoaded()
+    const canonical = await this.validateExecutableCandidate(rawPath, true)
+    this.customExePath = canonical
+    await this.saveState()
+    return this.getStatus()
+  }
+
+  async pickExecutable(picker?: () => Promise<string | null>): Promise<SsisLocalRemoteHostStatus | null> {
+    if (this.platform !== 'win32') return this.getStatus()
+    const pick = picker ?? this.pickExecutablePathFn
+    if (!pick) {
+      throw new Error('Native file picker is unavailable for selecting Varia.SsisRemoteHost.exe.')
+    }
+    const selected = await pick()
+    if (!selected) return null
+    return this.configureExecutableFromDialogPath(selected)
   }
 
   private async readRawPolicyObject(): Promise<Record<string, unknown>> {
@@ -1524,16 +1667,8 @@ export class LocalWindowsRemoteHostManager {
     if (this.platform !== 'win32') return this.getStatus()
     await this.ensureStateLoaded()
 
-    if (input.executablePath !== undefined) {
-      const candidate = input.executablePath.trim()
-      if (!isValidRemoteHostExecutablePath(candidate)) {
-        throw new Error('Executable path must be an absolute local Windows drive path whose filename is Varia.SsisRemoteHost.exe (UNC, device, ADS, and traversal paths are rejected).')
-      }
-      if (!(await this.isRegularExeFile(candidate))) {
-        throw new Error('Configured Varia.SsisRemoteHost.exe path does not point to an existing regular file.')
-      }
-      this.customExePath = candidate
-      await this.saveState()
+    if ('executablePath' in (input as Record<string, unknown>) && (input as Record<string, unknown>).executablePath !== undefined) {
+      throw new SsisPathViolationError('Varia.SsisRemoteHost.exe cannot be set via raw IPC path; use the native OS file picker dialog.')
     }
 
     const existingRaw = await this.readRawPolicyObject()

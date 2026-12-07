@@ -221,7 +221,8 @@ export class RemoteWindowsExecutionProvider implements ISsisExecutionProvider {
     params: SsisHostMethods['ssisHost.connection.test']['params'],
     options: SsisHostRequestOptions = {}
   ): Promise<SsisHostMethods['ssisHost.connection.test']['result']> {
-    return this.request('ssisHost.connection.test', params, { ...(params.targetBand ? { targetBand: params.targetBand } : {}), ...options })
+    const { workspaceRoot: _workspaceRoot, ...remoteParams } = params
+    return this.request('ssisHost.connection.test', remoteParams, { ...(params.targetBand ? { targetBand: params.targetBand } : {}), ...options })
   }
 
   listExtensions(

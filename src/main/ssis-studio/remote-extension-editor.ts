@@ -148,7 +148,7 @@ export class SsisRemoteExtensionEditorService {
         supported: true,
         targetId: provider.targetId,
         targetLabel: provider.label,
-        isRemote: provider.kind === 'remoteWindows',
+        isRemote: provider.kind === 'remoteWindows' || provider.kind === 'hybridSplit',
         remoteWinFormsModes: caps.remoteWinFormsModes ?? [],
         inspect: inspectResult
       }

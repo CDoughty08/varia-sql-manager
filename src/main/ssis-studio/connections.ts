@@ -63,6 +63,8 @@ export interface SsisSavedPasswordLookup {
 export interface SsisConnectionsServiceDeps {
   readonly session: Pick<SsisStudioSessionService, 'resolveConnectionProject' | 'refreshProjectSummary'> & {
     readonly requestTrackedBackend?: SsisStudioSessionService['requestTrackedBackend']
+    readonly clearStagedSecret?: SsisStudioSessionService['clearStagedSecret']
+    readonly rekeyStagedSecret?: SsisStudioSessionService['rekeyStagedSecret']
   }
   readonly backend: SsisBackendClient
   readonly trust: Pick<SsisWorkspaceTrustStore, 'isTrusted'>
@@ -149,6 +151,18 @@ export class SsisConnectionsService {
     this.cache.clear()
   }
 
+  /** Returns all currently staged connection password entries for main-process backend restart replay (never sent to renderer). */
+  sessionSecretEntries(): Array<readonly [projectId: string, ownerId: string, value: string]> {
+    const entries: Array<readonly [string, string, string]> = []
+    for (const [key, buf] of this.sessionSecretBuffers.entries()) {
+      if (buf.byteLength === 0) continue
+      const sep = key.indexOf('\0')
+      if (sep <= 0) continue
+      entries.push([key.slice(0, sep), key.slice(sep + 1), buf.toString('utf8')])
+    }
+    return entries
+  }
+
   private scrubSecretKey(key: string): void {
     const existing = this.sessionSecretBuffers.get(key)
     if (existing) {
@@ -227,13 +241,18 @@ export class SsisConnectionsService {
     const mapped = this.mapDto(ctx, result.connection)
     if (input.clearPassword) {
       this.scrubSecretKey(`${input.projectId}\0${mapped.view.secretSlotOwnerId}`)
-      if (input.secretSlotOwnerId) this.scrubSecretKey(`${input.projectId}\0${input.secretSlotOwnerId}`)
+      this.deps.session.clearStagedSecret?.(ctx.projectId, 'connectionPassword', mapped.view.secretSlotOwnerId)
+      if (input.secretSlotOwnerId) {
+        this.scrubSecretKey(`${input.projectId}\0${input.secretSlotOwnerId}`)
+        this.deps.session.clearStagedSecret?.(ctx.projectId, 'connectionPassword', input.secretSlotOwnerId)
+      }
     } else if (input.secretSlotOwnerId && input.secretSlotOwnerId !== mapped.view.secretSlotOwnerId) {
       const staged = this.readSessionSecret(input.projectId, input.secretSlotOwnerId)
       if (staged) {
         this.rememberSessionSecret(input.projectId, mapped.view.secretSlotOwnerId, staged)
         this.scrubSecretKey(`${input.projectId}\0${input.secretSlotOwnerId}`)
       }
+      this.deps.session.rekeyStagedSecret?.(ctx.projectId, 'connectionPassword', input.secretSlotOwnerId, mapped.view.secretSlotOwnerId)
     }
 
     const projectCache = this.cache.get(input.projectId) ?? new Map<string, CachedConnectionEntry>()
@@ -266,6 +285,7 @@ export class SsisConnectionsService {
 
     if (entry) {
       this.scrubSecretKey(`${input.projectId}\0${entry.view.secretSlotOwnerId}`)
+      this.deps.session.clearStagedSecret?.(ctx.projectId, 'connectionPassword', entry.view.secretSlotOwnerId)
       this.cache.get(input.projectId)?.delete(input.connectionManagerId)
     }
     if (res.deleted && !ctx.isStandalone) {
@@ -303,6 +323,7 @@ export class SsisConnectionsService {
       this.rememberSessionSecret(input.projectId, mapped.view.secretSlotOwnerId, oldSecret)
       this.scrubSecretKey(`${input.projectId}\0${entry.view.secretSlotOwnerId}`)
     }
+    this.deps.session.rekeyStagedSecret?.(ctx.projectId, 'connectionPassword', entry.view.secretSlotOwnerId, mapped.view.secretSlotOwnerId)
     const projectCache = this.cache.get(input.projectId) ?? new Map<string, CachedConnectionEntry>()
     projectCache.delete(input.connectionManagerId)
     projectCache.set(mapped.view.id, mapped)

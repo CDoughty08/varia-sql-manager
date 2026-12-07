@@ -212,7 +212,7 @@ describe('PR 5A zod schemas & deploy-handlers main orchestration', () => {
       providerOfConnection: () => 'sqlserver'
     })
 
-    await expect(coord.registerPickedIspacFile('\\\\attacker\\share\\evil.ispac')).rejects.toThrow(/local file/i)
+    await expect(coord.registerPickedIspacFile('\\\\attacker\\share\\evil.ispac')).rejects.toThrow(/UNC/i)
     await expect(coord.registerPickedIspacFile(join(dir, 'evil.exe'))).rejects.toThrow(/\.ispac/i)
 
     const picked = await coord.registerPickedIspacFile(ispacFile)

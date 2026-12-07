@@ -1744,6 +1744,8 @@ export interface SsisStudioApi {
   openStandaloneDialog(): Promise<ApiResult<SsisWorkspaceSnapshot | null>>
   openLaunchFile?(token: string): Promise<ApiResult<SsisWorkspaceSnapshot | null>>
   discardLaunchFiles?(tokens: readonly string[]): Promise<ApiResult<void>>
+  restoreSessionWorkspace?(token: string): Promise<ApiResult<SsisWorkspaceSnapshot | null>>
+  discardSessionRestore?(token: string): Promise<ApiResult<void>>
   pickProjectFolder(): Promise<ApiResult<SsisPickedFolder | null>>
   createProject(input: SsisCreateProjectInput): Promise<ApiResult<SsisWorkspaceSnapshot>>
   closeSolution(): Promise<ApiResult<SsisWorkspaceSnapshot>>
@@ -1835,6 +1837,7 @@ export interface SsisStudioApi {
   removeRemoteHost?(hostId: string): Promise<ApiResult<{ readonly removed: boolean }>>
   getLocalRemoteHostStatus?(): Promise<ApiResult<SsisLocalRemoteHostStatus>>
   updateLocalRemoteHostPolicy?(input: SsisLocalRemoteHostPolicyUpdateInput): Promise<ApiResult<SsisLocalRemoteHostStatus>>
+  pickLocalRemoteHostExecutable?(): Promise<ApiResult<SsisLocalRemoteHostStatus | null>>
   armLocalRemoteHostPairing?(ttlMinutes?: number): Promise<ApiResult<SsisLocalRemoteHostPairingCode>>
   revokeLocalRemoteHostClient?(thumbprintSha256: string): Promise<ApiResult<SsisLocalRemoteHostStatus>>
   installLocalRemoteHost?(input: { readonly mode: SsisRemoteHostMode; readonly account?: string }): Promise<ApiResult<SsisLocalRemoteHostStatus>>

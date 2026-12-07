@@ -1,3 +1,5 @@
+import { stat } from 'node:fs/promises'
+import { isAbsolute } from 'node:path'
 import { dialog, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent } from 'electron'
 import type { ApiResult } from '../../shared/contracts'
 import type { ErrorCode } from '../../shared/ipc/wire/protocol'
@@ -15,6 +17,14 @@ import {
   type SsisPluginsRemoveInput,
   type SsisPluginsSnapshot
 } from '../../shared/ssis-studio/plugins.ts'
+import {
+  isRootedSyntax,
+  nativeRealpath,
+  SsisPathViolationError,
+  validateRawPathSyntax,
+  verifyNoUnsafeSymlinksBeforeRealpath,
+  type SsisPathGuardDeps
+} from '../ssis-workspace-registry'
 import type { SsisWorkspaceTrustStore } from '../ssis-workspace-trust'
 import type { SsisStudioSessionService } from './session'
 
@@ -34,6 +44,7 @@ export interface SsisPluginsServiceDeps {
   readonly getWindow?: () => BrowserWindow | null
   readonly pickArchivePath?: () => Promise<string | null>
   readonly storeRoot?: string
+  readonly pathGuardDeps?: SsisPathGuardDeps
 }
 
 export interface SsisStudioPluginsIpcDeps {
@@ -110,9 +121,30 @@ export class SsisPluginsService {
     pinToWorkspace = true
   ): Promise<{ readonly plugin: SsisPluginEntry }> {
     const { workspaceRoot } = await this.requireTrustedWorkspace('installing SSIS plugin bundles')
+    const pathDeps = this.deps.pathGuardDeps ?? {}
+    const platform = pathDeps.platform ?? process.platform
+    const rp = pathDeps.realpath ?? nativeRealpath
+    const st = pathDeps.stat ?? (p => stat(p))
+
+    validateRawPathSyntax(archivePath, true, platform)
+    if (!isRootedSyntax(archivePath, platform) && !isAbsolute(archivePath)) {
+      throw new SsisPathViolationError('Selected plugin archive path must be an absolute local file path.')
+    }
+    await verifyNoUnsafeSymlinksBeforeRealpath(archivePath, pathDeps)
+
+    const canonicalArchivePath = await rp(archivePath)
+    validateRawPathSyntax(canonicalArchivePath, true, platform)
+    if (canonicalArchivePath.startsWith('\\\\') || canonicalArchivePath.startsWith('//')) {
+      throw new SsisPathViolationError('Network/UNC plugin archive paths are prohibited.')
+    }
+    const info = await st(canonicalArchivePath)
+    if (!info.isFile()) {
+      throw new SsisPathViolationError('Selected plugin archive path is not a regular file.')
+    }
+
     const effectiveRoot = workspaceRootOverride ?? workspaceRoot
     return this.deps.session.invokeBackend('ssisStudio.plugins.install', {
-      archivePath,
+      archivePath: canonicalArchivePath,
       workspaceTrusted: true,
       workspaceRoot: effectiveRoot,
       pinToWorkspace,
