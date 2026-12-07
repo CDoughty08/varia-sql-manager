@@ -1294,12 +1294,35 @@ internal sealed class SsisMetadataRefreshService
         return normalized[start..end].Trim();
     }
 
+    internal static bool IsExplicitProjectConnectionRef(DtsxComponentConnection? connRef)
+    {
+        if (connRef is null) return false;
+        if (!string.IsNullOrWhiteSpace(connRef.ConnectionManagerId)
+            && connRef.ConnectionManagerId.Trim().EndsWith(":external", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        if (!string.IsNullOrWhiteSpace(connRef.ConnectionManagerRefId))
+        {
+            var trimmed = connRef.ConnectionManagerRefId.Trim();
+            if (trimmed.StartsWith("Project.ConnectionManagers[", StringComparison.OrdinalIgnoreCase)
+                || trimmed.EndsWith(":external", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     internal static bool MatchesConnectionRef(ConnectionManagerDocument cm, DtsxComponentConnection connRef)
     {
         if (!string.IsNullOrWhiteSpace(connRef.ConnectionManagerId) && !string.IsNullOrWhiteSpace(cm.DtsId))
         {
-            if (StripExternalSuffix(cm.DtsId).Equals(StripExternalSuffix(connRef.ConnectionManagerId), StringComparison.OrdinalIgnoreCase))
-                return true;
+            // When both explicit DTSIDs are present, treat GUID equality as authoritative — never let
+            // a same-named connection in another scope hijack a contradicting DTSID.
+            return StripExternalSuffix(cm.DtsId).Equals(
+                StripExternalSuffix(connRef.ConnectionManagerId),
+                StringComparison.OrdinalIgnoreCase);
         }
 
         if (!string.IsNullOrWhiteSpace(connRef.ConnectionManagerRefId))
@@ -1335,6 +1358,7 @@ internal sealed class SsisMetadataRefreshService
         SsisStudioRefreshMetadataArgs args)
     {
         var connRef = component.Connections.FirstOrDefault();
+        var explicitProjectRef = IsExplicitProjectConnectionRef(connRef);
         string? projectDir = null;
         string? resolvedDtproj = null;
         if (!string.IsNullOrWhiteSpace(args.ProjectPath))
@@ -1347,7 +1371,7 @@ internal sealed class SsisMetadataRefreshService
             }
         }
 
-        if (connRef is not null)
+        if (!explicitProjectRef && connRef is not null)
         {
             var pkgMatch = package.ConnectionManagers.FirstOrDefault(cm => MatchesConnectionRef(cm, connRef));
             if (pkgMatch is not null)

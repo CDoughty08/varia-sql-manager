@@ -839,7 +839,7 @@ public static class IspacBuilder
         SsisCipherAlgorithm algorithm,
         ISsisPasswordCrypto crypto)
     {
-        if (targetLevel == SsisProtectionLevel.DontSaveSensitive)
+        if (targetLevel is SsisProtectionLevel.DontSaveSensitive or SsisProtectionLevel.ServerStorage)
         {
             return ProjectParamsSerializer.Write(doc, stripSensitive: true);
         }
@@ -861,7 +861,7 @@ public static class IspacBuilder
         SsisCipherAlgorithm algorithm,
         ISsisPasswordCrypto crypto)
     {
-        if (targetLevel == SsisProtectionLevel.DontSaveSensitive)
+        if (targetLevel is SsisProtectionLevel.DontSaveSensitive or SsisProtectionLevel.ServerStorage)
         {
             return ConnectionManagerSerializer.Write(doc, stripSensitive: true);
         }
@@ -884,7 +884,7 @@ public static class IspacBuilder
         SsisCipherAlgorithm algorithm,
         ISsisPasswordCrypto crypto)
     {
-        var stripSensitive = targetLevel == SsisProtectionLevel.DontSaveSensitive;
+        var stripSensitive = targetLevel is SsisProtectionLevel.DontSaveSensitive or SsisProtectionLevel.ServerStorage;
         var xml = DtsxSerializer.Write(package, saveMode, stripSensitive: stripSensitive);
         if (targetLevel is SsisProtectionLevel.EncryptSensitiveWithPassword or SsisProtectionLevel.EncryptAllWithPassword)
         {

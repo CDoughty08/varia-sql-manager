@@ -629,10 +629,17 @@ public sealed class PluginBundleStore
 
     /// <summary>
     /// Removes an installed plugin version from <see cref="StoreRoot"/> and unpins it from
-    /// <c>.varia/plugins.lock.json</c> only when <paramref name="workspaceTrusted"/> is true.
+    /// <c>.varia/plugins.lock.json</c>. Refuses execution when <paramref name="workspaceTrusted"/> is false.
     /// </summary>
     public bool RemovePlugin(string id, string version, string? workspaceRoot = null, bool workspaceTrusted = false)
     {
+        if (!workspaceTrusted)
+        {
+            throw new SsisCoreException(
+                PluginErrorCodes.UntrustedWorkspace,
+                "Cannot remove SSIS plugin bundles in Restricted (Untrusted) Mode. Trust the workspace first.");
+        }
+
         PluginManifestValidator.ValidateSlug(id, "id");
         PluginManifestValidator.ValidateSlug(version, "version");
 

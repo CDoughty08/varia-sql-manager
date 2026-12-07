@@ -90,6 +90,13 @@ public static partial class SsisPathGuard
             {
                 throw Refused("File path must not contain parent directory traversal ('..').");
             }
+            var trimmedEnd = seg.TrimEnd('.', ' ');
+            var dotIdx = trimmedEnd.IndexOf('.');
+            var stem = dotIdx >= 0 ? trimmedEnd[..dotIdx] : trimmedEnd;
+            if (WindowsReservedNames.Contains(stem))
+            {
+                throw Refused($"Windows reserved device name '{stem}' is prohibited.");
+            }
         }
 
         if (HasUnsafeLinkChain(filePath))

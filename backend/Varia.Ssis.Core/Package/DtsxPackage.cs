@@ -1018,6 +1018,10 @@ public static class DtsxSerializer
             }
             else
             {
+                foreach (var (attrName, attrVal) in v.UnknownValueAttributes.OrderBy(pair => pair.Key.ToString(), StringComparer.Ordinal))
+                {
+                    if (valueEl.Attribute(attrName) is null) valueEl.Add(new XAttribute(attrName, attrVal));
+                }
                 valueEl.Value = v.Value;
             }
 

@@ -471,6 +471,7 @@ public static class SsisEnvSyncScriptGenerator
                         continue;
                     }
 
+                    var envFolderTrimmed = op.EnvironmentFolderName?.Trim();
                     string refType;
                     if (!string.IsNullOrWhiteSpace(op.ReferenceType))
                     {
@@ -484,8 +485,8 @@ public static class SsisEnvSyncScriptGenerator
                     }
                     else
                     {
-                        refType = !string.IsNullOrWhiteSpace(op.EnvironmentFolderName)
-                            && !string.Equals(op.EnvironmentFolderName.Trim(), op.FolderName, StringComparison.OrdinalIgnoreCase)
+                        refType = !string.IsNullOrWhiteSpace(envFolderTrimmed)
+                            && !string.Equals(envFolderTrimmed, op.FolderName.Trim(), StringComparison.OrdinalIgnoreCase)
                             ? "A"
                             : "R";
                     }
@@ -493,15 +494,28 @@ public static class SsisEnvSyncScriptGenerator
                     string envFolderArg;
                     if (refType == "A")
                     {
-                        if (!ValidateIdentifier(op.EnvironmentFolderName, MaxIdentifierChars))
+                        if (!ValidateIdentifier(envFolderTrimmed, MaxIdentifierChars))
                         {
                             refusals.Add(new SsisEnvSyncRefusal(i, "INVALID_ENVIRONMENT_FOLDER", "Absolute environment references require a valid environment folder name (1..128 characters)."));
                             continue;
                         }
-                        envFolderArg = QuoteNString(op.EnvironmentFolderName!);
+                        envFolderArg = QuoteNString(envFolderTrimmed!);
                     }
                     else
                     {
+                        if (!string.IsNullOrWhiteSpace(envFolderTrimmed))
+                        {
+                            if (!ValidateIdentifier(envFolderTrimmed, MaxIdentifierChars))
+                            {
+                                refusals.Add(new SsisEnvSyncRefusal(i, "INVALID_ENVIRONMENT_FOLDER", "Environment folder name must be 1..128 characters with no NUL."));
+                                continue;
+                            }
+                            if (!string.Equals(envFolderTrimmed, op.FolderName.Trim(), StringComparison.OrdinalIgnoreCase))
+                            {
+                                refusals.Add(new SsisEnvSyncRefusal(i, "INVALID_REFERENCE_TYPE", $"Relative environment reference cannot target a different folder '{envFolderTrimmed}'; use referenceType 'A'."));
+                                continue;
+                            }
+                        }
                         envFolderArg = "NULL";
                     }
 

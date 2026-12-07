@@ -7,6 +7,7 @@ using Varia.Backend.Live;
 using Varia.Backend.Ssis;
 using Varia.Backend.SsisStudio;
 using Varia.Ssis.Core;
+using Varia.Ssis.Core.Blueprints;
 using Varia.Ssis.Core.Crypto;
 using Varia.Ssis.Core.Deployment;
 using Varia.Ssis.Core.Expressions;
@@ -365,6 +366,46 @@ internal static class SsisWave4AuditChecks
         check(Regex.Matches(rewrittenAttrDtsx, Regex.Escape(aes256Uri)).Count == 2,
             "C-12: DtsxSerializer.Write preserves attribute-form DTS:Algorithm on both PackageParameter and Variable");
 
+        // 2c. Non-sensitive DtsxVariable preserves UnknownValueAttributes on round-trip.
+        var nonSensAttrDtsx = """
+            <?xml version="1.0"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="NonSensVarAttr" DTS:DTSID="{BBBB0003-0000-0000-0000-000000000001}" DTS:PackageFormatVersion="8" DTS:ProtectionLevel="0">
+              <DTS:Variables>
+                <DTS:Variable DTS:Namespace="User" DTS:ObjectName="PlainVar" DTS:DTSID="{BBBB0003-0000-0000-0000-000000000002}">
+                  <DTS:VariableValue DTS:DataType="8" DTS:CustomMeta="keep-me">hello</DTS:VariableValue>
+                </DTS:Variable>
+              </DTS:Variables>
+            </DTS:Executable>
+            """;
+        var parsedNonSens = DtsxSerializer.Parse(nonSensAttrDtsx);
+        var rewrittenNonSens = DtsxSerializer.Write(parsedNonSens, DtsxSaveMode.CleanGit);
+        check(rewrittenNonSens.Contains("CustomMeta=\"keep-me\"", StringComparison.Ordinal),
+            "C-12: DtsxSerializer.Write preserves UnknownValueAttributes on non-sensitive DtsxVariable");
+
+        // 2d. BlueprintExporter clears Algorithm and UnknownValueAttributes on stripped sensitive variables.
+        var bpPkg = DtsxSerializer.Parse("""
+            <?xml version="1.0"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="BpStripPkg" DTS:DTSID="{BBBB0004-0000-0000-0000-000000000001}" DTS:PackageFormatVersion="8" DTS:ProtectionLevel="2">
+              <DTS:Executables>
+                <DTS:Executable DTS:refId="Package\Seq" DTS:CreationName="STOCK:SEQUENCE" DTS:ExecutableType="STOCK:SEQUENCE" DTS:ObjectName="Seq" DTS:DTSID="{BBBB0004-0000-0000-0000-000000000002}">
+                  <DTS:Variables>
+                    <DTS:Variable DTS:Namespace="User" DTS:ObjectName="SecretVar" DTS:DTSID="{BBBB0004-0000-0000-0000-000000000003}" DTS:Sensitive="1">
+                      <DTS:VariableValue DTS:DataType="8" DTS:Sensitive="1" DTS:Salt="AAAA" DTS:IV="BBBB" DTS:Algorithm="http://www.w3.org/2001/04/xmlenc#aes256-cbc" DTS:CustomEnc="meta">CIPHER</DTS:VariableValue>
+                    </DTS:Variable>
+                  </DTS:Variables>
+                </DTS:Executable>
+              </DTS:Executables>
+            </DTS:Executable>
+            """);
+        var bpExported = BlueprintExporter.ExportControlFlow(
+            bpPkg,
+            ["{BBBB0004-0000-0000-0000-000000000002}"],
+            new BlueprintExportOptions("StripCheck", "desc", "1.0.0"));
+        check(!bpExported.FragmentXml.Contains("aes256-cbc", StringComparison.Ordinal)
+            && !bpExported.FragmentXml.Contains("CustomEnc", StringComparison.Ordinal)
+            && !bpExported.FragmentXml.Contains("CIPHER", StringComparison.Ordinal),
+            "C-12: BlueprintExporter clears Algorithm, UnknownValueAttributes, and sensitive payload from exported blueprints");
+
         // 3. SavePackageVariablesHandler preserves Algorithm on an unchanged sensitive variable.
         var root = CreateTempDir("c12-handler");
         try
@@ -472,6 +513,87 @@ internal static class SsisWave4AuditChecks
             var diskText = File.ReadAllText(pkgPath, Encoding.UTF8);
             check(!diskText.Contains("SuperSecretServerPass!", StringComparison.Ordinal) && diskText.Contains("sql02", StringComparison.Ordinal),
                 "H-35: SaveConnectionHandler updates ServerStorage package without leaking staged plaintext password to disk");
+
+            // 3. IspacBuilder strips sensitive values across Project.params, .conmgr, and .dtsx when building ServerStorage .ispac.
+            var projDir = Path.Combine(root, "ServerStorageProj");
+            Directory.CreateDirectory(projDir);
+            var pkgId = "{CCCC0002-0000-0000-0000-000000000001}";
+            var cmId = "{CCCC0002-0000-0000-0000-000000000002}";
+            var ssProj = new SsisProject
+            {
+                Name = "ServerStorageProj",
+                ProjectGuid = Guid.NewGuid().ToString("D").ToUpperInvariant(),
+                DeploymentModel = SsisDeploymentModel.Project,
+                TargetServerVersion = SsisTargetServerVersion.SqlServer2022,
+                ProtectionLevel = SsisProtectionLevel.ServerStorage,
+            };
+            ssProj.Packages.Add(new SsisProjectPackageEntry { Name = "Pkg.dtsx", RelativePath = "Pkg.dtsx", DtsId = pkgId, EntryPoint = true });
+            ssProj.ConnectionManagers.Add(new SsisProjectConnectionEntry { Name = "Db.conmgr", RelativePath = "Db.conmgr", DtsId = cmId });
+            var dtprojPath = Path.Combine(projDir, "ServerStorageProj.dtproj");
+            File.WriteAllText(dtprojPath, SsisProjectSerializer.Write(ssProj), Utf8NoBom);
+
+            var ppDoc = new ProjectParamsDocument();
+            ppDoc.Parameters.Add(new SsisProjectParameter { Id = "{CCCC0002-0000-0000-0000-000000000003}", Name = "ApiKey", DataType = 18, Sensitive = true, Value = "PlainParamSecret!" });
+            File.WriteAllText(Path.Combine(projDir, "Project.params"), ProjectParamsSerializer.Write(ppDoc, stripSensitive: false), Utf8NoBom);
+
+            var cmDoc = new ConnectionManagerDocument { DtsId = cmId, RefId = "Project.ConnectionManagers[Db]", ObjectName = "Db", CreationName = "OLEDB", ConnectionString = "Data Source=sql01;User ID=sa;Password=PlainConmgrSecret!;" };
+            File.WriteAllText(Path.Combine(projDir, "Db.conmgr"), ConnectionManagerSerializer.Write(cmDoc, stripSensitive: false), Utf8NoBom);
+
+            var ssPkg = new DtsxPackage { ObjectName = "Pkg", DtsId = pkgId, ProtectionLevel = SsisProtectionLevel.ServerStorage, PackageFormatVersion = 8 };
+            ssPkg.ConnectionManagers.Add(new ConnectionManagerDocument { DtsId = "{CCCC0002-0000-0000-0000-000000000004}", RefId = "Package.ConnectionManagers[Local]", ObjectName = "Local", CreationName = "OLEDB", ConnectionString = "Data Source=sql02;User ID=sa;Password=PlainPkgConnSecret!;" });
+            ssPkg.Variables.Add(new DtsxVariable { ObjectName = "SecretVar", Namespace = "User", DtsId = "{CCCC0002-0000-0000-0000-000000000005}", DataType = 8, Sensitive = true, Value = "PlainVarSecret!" });
+            File.WriteAllText(Path.Combine(projDir, "Pkg.dtsx"), DtsxSerializer.Write(ssPkg, DtsxSaveMode.CleanGit, stripSensitive: false), Utf8NoBom);
+
+            var built = IspacBuilder.Build(new IspacBuildRequest(root, dtprojPath, ProtectionLevelOverride: SsisProtectionLevel.ServerStorage));
+            using (var zip = ZipFile.OpenRead(built.IspacPath))
+            {
+                var allEntriesText = new StringBuilder();
+                foreach (var entry in zip.Entries)
+                {
+                    using var sr = new StreamReader(entry.Open(), Encoding.UTF8);
+                    allEntriesText.AppendLine(sr.ReadToEnd());
+                }
+                var combined = allEntriesText.ToString();
+                check(!combined.Contains("PlainParamSecret!", StringComparison.Ordinal)
+                    && !combined.Contains("PlainConmgrSecret!", StringComparison.Ordinal)
+                    && !combined.Contains("PlainPkgConnSecret!", StringComparison.Ordinal)
+                    && !combined.Contains("PlainVarSecret!", StringComparison.Ordinal),
+                    "H-35: IspacBuilder strips plaintext secrets across Project.params, .conmgr, and .dtsx on ServerStorage builds");
+            }
+
+            // 4. IspacExtractor strips sensitive values when extracting ServerStorage/DontSaveSensitive .ispac with CleanGitMode=false.
+            var tamperedIspac = Path.Combine(root, "tampered-serverstorage.ispac");
+            using (var zip = ZipFile.Open(tamperedIspac, ZipArchiveMode.Create))
+            {
+                void WriteEntry(string name, string content)
+                {
+                    var e = zip.CreateEntry(name);
+                    using var sw = new StreamWriter(e.Open(), Utf8NoBom);
+                    sw.Write(content);
+                }
+                WriteEntry("[Content_Types].xml", "<?xml version=\"1.0\" encoding=\"utf-8\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"dtsx\" ContentType=\"text/xml\" /><Default Extension=\"conmgr\" ContentType=\"text/xml\" /><Default Extension=\"params\" ContentType=\"text/xml\" /><Default Extension=\"manifest\" ContentType=\"text/xml\" /></Types>");
+                WriteEntry("@Project.manifest", "<?xml version=\"1.0\"?><SSIS:Project xmlns:SSIS=\"www.microsoft.com/SqlServer/SSIS\" SSIS:ProtectionLevel=\"ServerStorage\"><SSIS:Properties><SSIS:Property SSIS:Name=\"Name\">ExtractProj</SSIS:Property><SSIS:Property SSIS:Name=\"ProtectionLevel\">ServerStorage</SSIS:Property></SSIS:Properties><SSIS:Packages><SSIS:Package SSIS:Name=\"Pkg.dtsx\" SSIS:EntryPoint=\"1\" /></SSIS:Packages><SSIS:ConnectionManagers><SSIS:ConnectionManager SSIS:Name=\"Db.conmgr\" /></SSIS:ConnectionManagers></SSIS:Project>");
+                WriteEntry("Project.params", ProjectParamsSerializer.Write(ppDoc, stripSensitive: false));
+                WriteEntry("Db.conmgr", ConnectionManagerSerializer.Write(cmDoc, stripSensitive: false));
+                WriteEntry("Pkg.dtsx", DtsxSerializer.Write(ssPkg, DtsxSaveMode.CleanGit, stripSensitive: false));
+            }
+            var extractDest = Path.Combine(root, "extracted");
+            Directory.CreateDirectory(extractDest);
+            var extracted = IspacExtractor.ImportToWorkspace(new IspacImportRequest(
+                IspacPath: tamperedIspac,
+                DestinationRoot: extractDest,
+                ProjectNameOverride: "ExtractProj",
+                CleanGitMode: false,
+                ExtractScripts: false));
+            var extractedDir = Path.GetDirectoryName(extracted.ProjectFilePath)!;
+            var extParams = File.ReadAllText(Path.Combine(extractedDir, "Project.params"), Encoding.UTF8);
+            var extConmgr = File.ReadAllText(Path.Combine(extractedDir, "Db.conmgr"), Encoding.UTF8);
+            var extPkg = File.ReadAllText(Path.Combine(extractedDir, "Pkg.dtsx"), Encoding.UTF8);
+            check(!extParams.Contains("PlainParamSecret!", StringComparison.Ordinal)
+                && !extConmgr.Contains("PlainConmgrSecret!", StringComparison.Ordinal)
+                && !extPkg.Contains("PlainPkgConnSecret!", StringComparison.Ordinal)
+                && !extPkg.Contains("PlainVarSecret!", StringComparison.Ordinal),
+                "H-35: IspacExtractor with CleanGitMode=false strips plaintext secrets on non-encrypted ServerStorage/DontSaveSensitive archives");
         }
         finally
         {
@@ -504,8 +626,11 @@ internal static class SsisWave4AuditChecks
 
             var encAll = provider.EncryptDtprojXml(rawDtprojXml, "Pass#123".AsSpan(), SsisProtectionLevel.EncryptAllWithPassword);
             var parsedEncAll = SsisProjectSerializer.Parse(encAll, "ProtProj");
-            check(parsedEncAll.ProtectionLevel == SsisProtectionLevel.EncryptAllWithPassword,
-                "H-36(1): EncryptDtprojXml(EncryptAllWithPassword) updates <SSIS:Property SSIS:Name='ProtectionLevel'>");
+            var decryptedEncAll = provider.DecryptDtprojXml(encAll, "Pass#123".AsSpan());
+            var parsedDecryptedEncAll = SsisProjectSerializer.Parse(decryptedEncAll, "ProtProj");
+            check(parsedEncAll.ProtectionLevel == SsisProtectionLevel.EncryptAllWithPassword
+                && parsedDecryptedEncAll.ProtectionLevel == SsisProtectionLevel.EncryptAllWithPassword,
+                "H-36(1): EncryptDtprojXml(EncryptAllWithPassword) updates both outer and decrypted inner <SSIS:Property SSIS:Name='ProtectionLevel'>");
 
             // Part 2: Package-Deployment + EncryptSensitiveWithPassword zero-secret create & unlock succeeds cleanly.
             var pkgModelRes = (SsisStudioCreateProjectResult)await dispatcher.DispatchAsync(
@@ -562,6 +687,32 @@ internal static class SsisWave4AuditChecks
             }
             check(threw && !Directory.Exists(Path.Combine(root, "OrphanCheckProj")),
                 "H-36(2): CreateProject rolls back and removes newly created project directory on failure");
+
+            // Part 2 rollback into a PRE-EXISTING empty project directory must still remove created files!
+            var preExistingEmptyDir = Path.Combine(root, "PreExistingEmptyProj");
+            Directory.CreateDirectory(preExistingEmptyDir);
+            var threwExisting = false;
+            try
+            {
+                await failDispatcher.DispatchAsync(
+                    "ssisStudio.createProject",
+                    JsonSerializer.SerializeToElement(new SsisStudioCreateProjectArgs(
+                        RootPath: root,
+                        ProjectName: "PreExistingEmptyProj",
+                        DeploymentModel: "Project",
+                        TargetServerVersion: "SQLServer2022",
+                        ProtectionLevel: "EncryptAllWithPassword",
+                        Password: "Boom!Password",
+                        CleanGitMode: true), json),
+                    json,
+                    CancellationToken.None);
+            }
+            catch
+            {
+                threwExisting = true;
+            }
+            check(threwExisting && Directory.Exists(preExistingEmptyDir) && !Directory.EnumerateFileSystemEntries(preExistingEmptyDir).Any(),
+                "H-36(2): CreateProject rolls back all created files when projectDir already existed as an empty directory");
 
             // Part 3: SaveProjectParamsHandler protection level change propagates to .dtproj, Project.params, .dtsx, AND .conmgr.
             var projRes = (SsisStudioCreateProjectResult)await dispatcher.DispatchAsync(
@@ -650,6 +801,46 @@ internal static class SsisWave4AuditChecks
             check(pkgDowngraded.ProtectionLevel == SsisProtectionLevel.DontSaveSensitive
                 && !SsisProjectInspector.HasEncryptedXml(XDocument.Parse(conmgrDowngraded)),
                 "H-36(3): downgrading back to DontSaveSensitive decrypts .dtsx and .conmgr consistently");
+
+            // Part 3 rollback: a mid-migration write failure on Package.dtsx restores Project.params to original bytes.
+            if (OperatingSystem.IsWindows())
+            {
+                var origParamsBytes = File.ReadAllBytes(Path.Combine(syncDir, "Project.params"));
+                var origDtprojBytes = File.ReadAllBytes(projRes.ProjectPath);
+                var migrationFailed = false;
+                using (new FileStream(Path.Combine(syncDir, "Package.dtsx"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    try
+                    {
+                        await dispatcher.DispatchAsync(
+                            "ssisStudio.saveProjectParams",
+                            JsonSerializer.SerializeToElement(new SsisStudioSaveProjectParamsArgs(
+                                SolutionSessionId: projRes.SolutionSessionId,
+                                RootPath: root,
+                                ProjectPath: projRes.ProjectPath,
+                                ProjectKey: projRes.ProjectGuid,
+                                ProtectionLevel: "EncryptAllWithPassword",
+                                Parameters:
+                                [
+                                    new SsisStudioProjectParamWriteDto(null, "EnvName", null, 18, false, false, "RolledBack", false, "Env")
+                                ]), json),
+                            json,
+                            CancellationToken.None);
+                    }
+                    catch (IOException)
+                    {
+                        migrationFailed = true;
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        migrationFailed = true;
+                    }
+                }
+                check(migrationFailed
+                    && File.ReadAllBytes(Path.Combine(syncDir, "Project.params")).SequenceEqual(origParamsBytes)
+                    && File.ReadAllBytes(projRes.ProjectPath).SequenceEqual(origDtprojBytes),
+                    "H-36(3): SaveProjectParamsHandler rolls back already-written Project.params on mid-migration write failure");
+            }
         }
         finally
         {
@@ -803,7 +994,24 @@ internal static class SsisWave4AuditChecks
             && comparison.Rows[0].Cells[0].Status == SsisEnvCellStatus.OverrideActive,
             "H-38(1): SsisEnvMatrixComparer merges object_type=20 project parameters when local .dtproj name != catalog project name");
 
-        // 2. CreateEnvironmentReference script generation ('R' and 'A') + lint + service dispatch.
+        // 1b. Sorting keeps all object_type=20 project params in one alphabetical group by ParameterName regardless of ObjectName.
+        var sortComp = SsisEnvMatrixComparer.Compare(
+            projectFolderName: "ProdFolder",
+            localParameters:
+            [
+                new SsisEnvLocalParam(20, "ZZZ_Local", "AlphaParam", "String", true, false, false, true, "1", string.Empty),
+            ],
+            remoteParameters:
+            [
+                new SsisEnvRemoteParam(20, "AAA_Remote", "BetaParam", "String", false, false, "2", "2", "V", true, null),
+            ],
+            references: [],
+            selectedEnvironments: [],
+            environmentVariables: []);
+        check(sortComp.Rows.Count == 2 && sortComp.Rows[0].ParameterName == "AlphaParam" && sortComp.Rows[1].ParameterName == "BetaParam",
+            "H-38(1b): SsisEnvMatrixComparer sorts object_type=20 rows by ParameterName without splitting by mismatched ObjectName");
+
+        // 2. CreateEnvironmentReference script generation ('R' and 'A'), trimming, cross-folder 'R' refusal + lint + service dispatch.
         var scriptResult = SsisEnvSyncScriptGenerator.Generate(
             [
                 new SsisEnvSyncOperation(
@@ -817,7 +1025,7 @@ internal static class SsisWave4AuditChecks
                     FolderName: "ETL",
                     ProjectName: "SalesLoad",
                     EnvironmentName: "SharedProd",
-                    EnvironmentFolderName: "SharedEnvs",
+                    EnvironmentFolderName: "  SharedEnvs  ",
                     ReferenceType: "A"),
             ],
             "SSISDB");
@@ -828,7 +1036,21 @@ internal static class SsisWave4AuditChecks
             && scriptResult.Script.Contains("@environment_folder_name = NULL", StringComparison.Ordinal)
             && scriptResult.Script.Contains("@reference_type = 'A'", StringComparison.Ordinal)
             && scriptResult.Script.Contains("@environment_folder_name = N'SharedEnvs'", StringComparison.Ordinal),
-            "H-38(2): CreateEnvironmentReference generates valid relative ('R') and absolute ('A') catalog.create_environment_reference T-SQL");
+            "H-38(2): CreateEnvironmentReference generates valid trimmed relative ('R') and absolute ('A') catalog.create_environment_reference T-SQL");
+
+        var refusedCrossFolderR = SsisEnvSyncScriptGenerator.Generate(
+            [
+                new SsisEnvSyncOperation(
+                    Kind: SsisEnvSyncOpKind.CreateEnvironmentReference,
+                    FolderName: "ETL",
+                    ProjectName: "SalesLoad",
+                    EnvironmentName: "SharedProd",
+                    EnvironmentFolderName: "OtherFolder",
+                    ReferenceType: "R"),
+            ],
+            "SSISDB");
+        check(refusedCrossFolderR.OperationCount == 0 && refusedCrossFolderR.Refusals.Any(r => r.Code == "INVALID_REFERENCE_TYPE"),
+            "H-38(2): CreateEnvironmentReference refuses ReferenceType='R' when EnvironmentFolderName targets a different folder");
 
         var lintIssues = SsisEnvMatrixSql.LintAll();
         check(lintIssues.Count == 0,
@@ -900,10 +1122,13 @@ internal static class SsisWave4AuditChecks
         var cmProd = new ConnectionManagerDocument { DtsId = "{11111111-1111-1111-1111-111111111111}", RefId = "Package.ConnectionManagers[Prod]", ObjectName = "Prod", CreationName = "OLEDB" };
         var refProdWarehouse = new DtsxComponentConnection { Name = "OleDbConnection", ConnectionManagerRefId = "Package.ConnectionManagers[ProdWarehouse]" };
         var refProdExact = new DtsxComponentConnection { Name = "OleDbConnection", ConnectionManagerRefId = "Package.ConnectionManagers[Prod]:external" };
+        var refMismatchedGuid = new DtsxComponentConnection { Name = "OleDbConnection", ConnectionManagerId = "{22222222-2222-2222-2222-222222222222}:external", ConnectionManagerRefId = "Project.ConnectionManagers[Prod]:external" };
         check(!SsisMetadataRefreshService.MatchesConnectionRef(cmProd, refProdWarehouse),
             "H-40(1): MatchesConnectionRef rejects substring collision ('ProdWarehouse' != 'Prod')");
         check(SsisMetadataRefreshService.MatchesConnectionRef(cmProd, refProdExact),
             "H-40(1): MatchesConnectionRef matches exact parsed ConnectionManagers[Prod] with :external suffix");
+        check(!SsisMetadataRefreshService.MatchesConnectionRef(cmProd, refMismatchedGuid),
+            "H-40(1): MatchesConnectionRef does not fall back to name match when both DTSIDs exist and differ");
 
         var root = CreateTempDir("h40");
         try
@@ -1026,7 +1251,17 @@ internal static class SsisWave4AuditChecks
             check(sqlRes.Ok && capturedConnStr is not null && capturedConnStr.Contains("PkgScopedPass!55", StringComparison.Ordinal),
                 "H-40(2): RefreshMetadataAsync resolves package-scoped session password for SQL connection manager");
 
-            // 3. Project-scoped Flat File .conmgr inside EncryptAllWithPassword .dtproj resolves cleanly.
+            // 3. Project-scoped Flat File .conmgr inside EncryptAllWithPassword .dtproj resolves cleanly,
+            //    even when a same-named package connection manager exists!
+            pkg.ConnectionManagers.Add(new ConnectionManagerDocument
+            {
+                DtsId = "{E0000001-0000-0000-0000-000000000099}",
+                RefId = "Package.ConnectionManagers[OrdersCsv]",
+                ObjectName = "OrdersCsv",
+                CreationName = "FLATFILE",
+                ConnectionString = "EncMetaProj/nonexistent-wrong-pkg-file.csv",
+            });
+            File.WriteAllText(pkgPath, DtsxSerializer.Write(pkg, DtsxSaveMode.CleanGit), Utf8NoBom);
             var flatRes = await svc.RefreshMetadataAsync(new SsisStudioRefreshMetadataArgs(
                 RootPath: root,
                 PackagePath: "EncMetaProj/Load.dtsx",
@@ -1037,7 +1272,7 @@ internal static class SsisWave4AuditChecks
                 SolutionSessionId: sessionId,
                 ProjectKey: proj.ProjectGuid), CancellationToken.None);
             check(flatRes.Ok && flatRes.Engine == "flatfile" && flatRes.UpdatedColumnCount == 2,
-                "H-40(3): RefreshMetadataAsync decrypts EncryptAllWithPassword .dtproj and resolves project .conmgr Flat File path");
+                "H-40(3): RefreshMetadataAsync prefers project .conmgr for Project.ConnectionManagers[X]:external even when same-named package connection exists");
         }
         finally
         {
@@ -1058,8 +1293,9 @@ internal static class SsisWave4AuditChecks
         check(stmts.Length == 5, $"M-08: ExecutionLive reduced from 7 statements to 5 statements (got {stmts.Length})");
         check(eventMsgScans == 2, $"M-08: ExecutionLive reduced [catalog].[event_messages] scans from 4 to 2 (got {eventMsgScans})");
         check(sql.Contains("GROUP BY GROUPING SETS", StringComparison.OrdinalIgnoreCase)
-            && !sql.Contains("ROW_NUMBER()", StringComparison.OrdinalIgnoreCase),
-            "M-08: ExecutionLive uses single-pass GROUP BY GROUPING SETS without ROW_NUMBER() sort");
+            && !sql.Contains("ROW_NUMBER()", StringComparison.OrdinalIgnoreCase)
+            && sql.Contains("CASE WHEN MIN(CASE WHEN m.message_type = 30 THEN m.message_time END) IS NULL THEN 1 ELSE 0 END", StringComparison.OrdinalIgnoreCase),
+            "M-08: ExecutionLive uses single-pass GROUP BY GROUPING SETS without ROW_NUMBER() sort and sorts NULL pre_time after active tasks");
     }
 
     private static void CheckM09PerfAnalyzerDisambiguationAndLoopedSpans(Action<bool, string> check)
@@ -1130,6 +1366,17 @@ internal static class SsisWave4AuditChecks
         var parPar = SsisPerfAnalyzer.ComputePeakParallelism(parLoopSpans);
         check(parPar == 2 && parCrit.CriticalPathMs == 6_000,
             $"M-09(3): parallel aggregated looped tasks yield PeakParallelism=2 and CriticalPathMs=6000 (got par={parPar}, crit={parCrit.CriticalPathMs})");
+
+        // 4. Aggregated sub-millisecond looped tasks (Runs=10, DurationMs=0) do not inflate critical path or parallelism to wall time.
+        var zeroMsLoopSpans = new List<SsisPerfRawSpan>
+        {
+            new("z1", "FastA", "Loop1", StartedAtMs: 0, EndedAtMs: 10_000, DurationMs: 0, IsContainer: false, Runs: 10),
+            new("z2", "FastB", "Loop1", StartedAtMs: 0, EndedAtMs: 10_000, DurationMs: 0, IsContainer: false, Runs: 10),
+        };
+        var zeroCrit = SsisPerfAnalyzer.ComputeCriticalPath(zeroMsLoopSpans);
+        var zeroPar = SsisPerfAnalyzer.ComputePeakParallelism(zeroMsLoopSpans);
+        check(zeroCrit.CriticalPathMs == 0 && zeroPar == 1,
+            $"M-09(4): looped sub-ms tasks (Runs=10, DurationMs=0) keep CriticalPathMs=0 and PeakParallelism=1 (got crit={zeroCrit.CriticalPathMs}, par={zeroPar})");
     }
 
     private static async Task CheckM22SearchCacheKeyStandalonePasswordAndDiffDeployAsync(Action<bool, string> check, JsonSerializerOptions json)
@@ -1191,13 +1438,18 @@ internal static class SsisWave4AuditChecks
             check(searchRes.Matches.Count >= 1 && searchRes.LockedProjectsSkipped.Count == 0,
                 "M-22(2): SsisSearchQueryHandler decrypts standalone encrypted package using cached session password");
 
-            // 3. DiffDeployArgs round-trips CompiledScripts cleanly.
-            var diffArgs = new SsisStudioDiffDeployArgs(
-                ConnectionId: Guid.NewGuid().ToString("D"),
-                CompiledScripts: [new SsisStudioCompiledScriptRefDto("Pkg.dtsx", "target1", "bin/ST_1.dll", "tierA", "ST_1.dll")]);
-            var rt = JsonSerializer.Deserialize<SsisStudioDiffDeployArgs>(JsonSerializer.Serialize(diffArgs, json), json);
-            check(rt?.CompiledScripts is { Count: 1 } && rt.CompiledScripts[0].AssemblyName == "ST_1.dll",
-                "M-22(3): SsisStudioDiffDeployArgs carries CompiledScripts through JSON contract");
+            // 3. SsisDeployService.LoadCompiledScriptInputs loads real compiled script bytes for DiffDeploy/BuildIspac.
+            var binDir = Path.Combine(root, "staged-bin");
+            Directory.CreateDirectory(binDir);
+            var asmFile = Path.Combine(binDir, "ST_1.dll");
+            File.WriteAllBytes(asmFile, [0x4D, 0x5A, 0x90, 0x00, 0x03]);
+            var loadedScripts = SsisDeployService.LoadCompiledScriptInputs(
+                root,
+                [new SsisStudioCompiledScriptRefDto("Pkg.dtsx", "target1", "staged-bin/ST_1.dll", "tierA", "ST_1.dll")]);
+            check(loadedScripts is { Count: 1 }
+                && loadedScripts[0].AssemblyName == "ST_1.dll"
+                && loadedScripts[0].CompiledAssemblyBytes.Length == 5,
+                "M-22(3): SsisDeployService.LoadCompiledScriptInputs loads compiled script assembly bytes end-to-end for DiffDeploy");
         }
         finally
         {
@@ -1277,13 +1529,17 @@ internal static class SsisWave4AuditChecks
             }
             check(untrustedBlocked, "M-39(3): RemovePluginHandler blocks plugin removal when WorkspaceTrusted is false");
 
-            // 4. PluginBundleStore.InstallFromArchive / ValidateLocalRegularFilePath rejects UNC, device, ADS, and '..'
+            // 4. PluginBundleStore.InstallFromArchive / ValidateLocalRegularFilePath rejects UNC, device, ADS, '..' and Windows reserved device names
             var badPaths = new[]
             {
                 @"\\evil-server\share\plugin.zip",
                 @"\\?\C:\temp\plugin.zip",
                 Path.Combine(root, "plugin.zip:Zone.Identifier"),
                 Path.Combine(root, "..", "escape.zip"),
+                Path.Combine(root, "CON.zip"),
+                Path.Combine(root, "NUL"),
+                Path.Combine(root, "COM1.zip"),
+                Path.Combine(root, "LPT1.zip"),
             };
             var allRejected = true;
             foreach (var bad in badPaths)
@@ -1298,7 +1554,19 @@ internal static class SsisWave4AuditChecks
                     // Expected
                 }
             }
-            check(allRejected, "M-39(4): SsisPathGuard.ValidateLocalRegularFilePath rejects UNC, device, ADS, and '..' traversal paths");
+            check(allRejected, "M-39(4): SsisPathGuard.ValidateLocalRegularFilePath rejects UNC, device, ADS, '..', and Windows reserved device names");
+
+            // 5. PluginBundleStore.RemovePlugin itself enforces UntrustedWorkspace defense-in-depth.
+            var storeDirectBlocked = false;
+            try
+            {
+                new PluginBundleStore(Path.Combine(root, "plugins")).RemovePlugin("sample.plugin", "1.0.0", root, workspaceTrusted: false);
+            }
+            catch (SsisCoreException ex) when (ex.Code == PluginErrorCodes.UntrustedWorkspace)
+            {
+                storeDirectBlocked = true;
+            }
+            check(storeDirectBlocked, "M-39(5): PluginBundleStore.RemovePlugin enforces UntrustedWorkspace defense-in-depth");
         }
         finally
         {

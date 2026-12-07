@@ -124,7 +124,7 @@ internal sealed class SsisStudioDispatcher : IDisposable
         Register(new GetBlueprintHandler());
         Register(new SaveBlueprintHandler(State));
         Register(new InstantiateBlueprintHandler(State));
-        Register(new DeleteBlueprintHandler());
+        Register(new DeleteBlueprintHandler(State));
         Register(new InsertSharedScriptHandler(State));
         Register(new CheckBlueprintUpdatesHandler(State));
         Register(new PreviewBlueprintReapplyHandler(State));

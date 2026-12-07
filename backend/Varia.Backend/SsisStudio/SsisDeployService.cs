@@ -884,7 +884,7 @@ internal sealed class SsisDeployService
         }
     }
 
-    private static List<IspacCompiledScriptInput>? LoadCompiledScriptInputs(
+    internal static List<IspacCompiledScriptInput>? LoadCompiledScriptInputs(
         string canonicalRoot,
         List<SsisStudioCompiledScriptRefDto>? refs)
     {

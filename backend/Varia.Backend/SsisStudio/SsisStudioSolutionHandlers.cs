@@ -560,6 +560,8 @@ internal sealed class CreateProjectHandler(SsisStudioWorkspaceState state) : ISs
         var slnExistedBefore = solutionFilePath is not null && File.Exists(solutionFilePath);
         string? originalSlnText = slnExistedBefore ? File.ReadAllText(solutionFilePath!, Encoding.UTF8) : null;
         string? sessionIdForRollback = null;
+        var createdFiles = new List<string>();
+        var createdDirs = new List<string>();
         var projectGuid = Guid.NewGuid().ToString("D").ToUpperInvariant();
         var packageDtsId = "{" + Guid.NewGuid().ToString("D").ToUpperInvariant() + "}";
 
@@ -619,19 +621,24 @@ internal sealed class CreateProjectHandler(SsisStudioWorkspaceState state) : ISs
             }
 
             File.WriteAllText(dtprojPath, dtprojXml, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            createdFiles.Add(dtprojPath);
+            if (!File.Exists(packagePath)) createdFiles.Add(packagePath);
             File.WriteAllText(packagePath, packageXml, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 
             if (paramsXml is not null)
             {
                 var paramsPath = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, "Project.params");
+                if (!File.Exists(paramsPath)) createdFiles.Add(paramsPath);
                 File.WriteAllText(paramsPath, paramsXml, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
             }
 
             if (args.CleanGitMode)
             {
                 var variaDir = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, ".varia");
+                if (!Directory.Exists(variaDir)) createdDirs.Add(variaDir);
                 Directory.CreateDirectory(variaDir);
                 var sidecarPath = SsisPathGuard.ResolveContainedPath(canonicalProjectDir, ".varia/Package.dtsx.varia.json");
+                if (!File.Exists(sidecarPath)) createdFiles.Add(sidecarPath);
                 var sidecar = new VariaLayoutSidecar { PackageName = "Package", SchemaVersion = VariaLayoutSidecar.CurrentSchemaVersion };
                 File.WriteAllText(sidecarPath, VariaLayoutSerializer.WriteJson(sidecar), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 
@@ -639,6 +646,7 @@ internal sealed class CreateProjectHandler(SsisStudioWorkspaceState state) : ISs
                 if (!File.Exists(gitignorePath))
                 {
                     const string cleanGitIgnore = "bin/\nobj/\n*.dtproj.user\n*.suo\n*.ispac\n.vs/\n";
+                    createdFiles.Add(gitignorePath);
                     File.WriteAllText(gitignorePath, cleanGitIgnore, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
                 }
             }
@@ -703,6 +711,24 @@ internal sealed class CreateProjectHandler(SsisStudioWorkspaceState state) : ISs
             if (!projectDirExisted && Directory.Exists(projectDir))
             {
                 try { Directory.Delete(projectDir, recursive: true); } catch { }
+            }
+            else
+            {
+                // Even if projectDir already existed (e.g. an empty pre-created folder), remove every file
+                // and subdirectory created during this failed operation so nothing is orphaned on disk.
+                for (var i = createdFiles.Count - 1; i >= 0; i--)
+                {
+                    try { if (File.Exists(createdFiles[i])) File.Delete(createdFiles[i]); } catch { }
+                }
+                for (var i = createdDirs.Count - 1; i >= 0; i--)
+                {
+                    try
+                    {
+                        if (Directory.Exists(createdDirs[i]) && !Directory.EnumerateFileSystemEntries(createdDirs[i]).Any())
+                            Directory.Delete(createdDirs[i], recursive: false);
+                    }
+                    catch { }
+                }
             }
             if (solutionFilePath is not null)
             {

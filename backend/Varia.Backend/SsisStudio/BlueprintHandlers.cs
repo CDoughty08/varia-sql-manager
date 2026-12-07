@@ -321,7 +321,7 @@ internal sealed class SaveBlueprintHandler(SsisStudioWorkspaceState state) : ISs
 {
     public string MethodName => "ssisStudio.blueprints.save";
 
-    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var args = SsisStudioLimits.Deserialize<SsisStudioBlueprintsSaveArgs>(parameters, json);
@@ -352,6 +352,9 @@ internal sealed class SaveBlueprintHandler(SsisStudioWorkspaceState state) : ISs
         var resolvedPkg = SsisPathGuard.ResolveContainedPath(canonicalRoot, args.PackagePath);
         if (!resolvedPkg.EndsWith(".dtsx", StringComparison.OrdinalIgnoreCase))
             throw new RequestException("INVALID_PARAMS", "Package path must end with .dtsx.");
+        var safeBlueprintName = BlueprintStore.ValidateBlueprintName(args.Name);
+        var blueprintDir = BlueprintStore.ResolveBlueprintDirectory(canonicalRoot, safeBlueprintName);
+        using var fileLock = await state.AcquireFileLocksAsync([resolvedPkg, blueprintDir], token).ConfigureAwait(false);
 
         var projectConnections = BlueprintDtoMapper.LoadProjectConnections(canonicalRoot, args.ProjectPath);
         var exportOptions = new BlueprintExportOptions(
@@ -398,9 +401,9 @@ internal sealed class SaveBlueprintHandler(SsisStudioWorkspaceState state) : ISs
             exported.Layout,
             exported.EmbeddedScriptFiles);
 
-        return Task.FromResult<object>(new SsisStudioBlueprintsSaveResult(
+        return new SsisStudioBlueprintsSaveResult(
             Saved: true,
-            Blueprint: BlueprintDtoMapper.ToSummaryDto(savedSummary)));
+            Blueprint: BlueprintDtoMapper.ToSummaryDto(savedSummary));
     }
 }
 
@@ -609,19 +612,24 @@ internal sealed class InstantiateBlueprintHandler(SsisStudioWorkspaceState state
     }
 }
 
-internal sealed class DeleteBlueprintHandler : ISsisStudioHandler
+internal sealed class DeleteBlueprintHandler(SsisStudioWorkspaceState state) : ISsisStudioHandler
 {
     public string MethodName => "ssisStudio.blueprints.delete";
 
-    public Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
+    public async Task<object> HandleAsync(JsonElement parameters, JsonSerializerOptions json, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var args = SsisStudioLimits.Deserialize<SsisStudioBlueprintsDeleteArgs>(parameters, json);
         SsisStudioLimits.RequireBounded(args.RootPath, "rootPath", SsisStudioLimits.MaxPathChars);
         SsisStudioLimits.RequireBounded(args.Name, "name", BlueprintLimits.MaxNameChars);
 
-        var deleted = BlueprintStore.DeleteBlueprint(args.RootPath, args.Name);
-        return Task.FromResult<object>(new SsisStudioBlueprintsDeleteResult(Deleted: deleted));
+        var canonicalRoot = SsisPathGuard.CanonicalizeRoot(args.RootPath);
+        var safeBlueprintName = BlueprintStore.ValidateBlueprintName(args.Name);
+        var blueprintDir = BlueprintStore.ResolveBlueprintDirectory(canonicalRoot, safeBlueprintName);
+        using var fileLock = await state.AcquireFileLockAsync(blueprintDir, token).ConfigureAwait(false);
+
+        var deleted = BlueprintStore.DeleteBlueprint(canonicalRoot, safeBlueprintName);
+        return new SsisStudioBlueprintsDeleteResult(Deleted: deleted);
     }
 }
 

@@ -383,7 +383,7 @@ public static class SsisEnvMatrixComparer
         var allParamKeys = localByKey.Keys
             .Union(remoteByKey.Keys)
             .OrderBy(k => k.ObjectType)
-            .ThenBy(k => k.ObjectName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(k => k.ObjectType == 20 ? string.Empty : k.ObjectName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(k => k.ParameterName, StringComparer.OrdinalIgnoreCase)
             .ToList();
 

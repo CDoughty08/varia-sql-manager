@@ -134,7 +134,7 @@ internal static partial class LiveSql
             + "GROUP BY GROUPING SETS ((m.message_type), (LEFT(m.package_path, @chars + 1)))\n"
             + "HAVING GROUPING(m.message_type) = 0\n"
             + "    OR (LEFT(m.package_path, @chars + 1) IS NOT NULL AND MAX(CASE WHEN m.message_type IN (30, 40, 60, 130) THEN 1 ELSE 0 END) = 1)\n"
-            + "ORDER BY GROUPING(m.message_type), m.message_type, MIN(CASE WHEN m.message_type = 30 THEN m.message_time END), LEFT(m.package_path, @chars + 1);\n"
+            + "ORDER BY GROUPING(m.message_type), m.message_type, CASE WHEN MIN(CASE WHEN m.message_type = 30 THEN m.message_time END) IS NULL THEN 1 ELSE 0 END, MIN(CASE WHEN m.message_type = 30 THEN m.message_time END), LEFT(m.package_path, @chars + 1);\n"
             + "SELECT TOP (@take) m.event_message_id, m.message_time, m.message_type, m.message_source_type, m.message_source_name, m.package_name, m.event_name,\n"
             + "    LEFT(m.execution_path, @chars + 1), m.message_code, LEFT(m.message, @chars + 1)\n"
             + "FROM [catalog].[event_messages] AS m\n"

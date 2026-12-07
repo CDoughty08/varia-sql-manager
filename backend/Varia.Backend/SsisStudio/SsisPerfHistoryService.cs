@@ -488,8 +488,9 @@ internal static class SsisPerfAnalyzer
             var s = ordered[i];
             var wall = Math.Max(0L, s.EndedAtMs - s.StartedAtMs);
             // For aggregated multi-iteration loop rows (Runs > 1), use cumulative execution DurationMs
-            // rather than wall = MAX(end) - MIN(start) so idle gaps between iterations do not inflate critical path.
-            weights[i] = s.Runs > 1 && s.DurationMs > 0 ? s.DurationMs : Math.Max(s.DurationMs, wall);
+            // (including 0ms for sub-millisecond looped tasks) rather than wall = MAX(end) - MIN(start)
+            // so idle gaps between iterations never inflate critical path.
+            weights[i] = s.Runs > 1 ? Math.Max(0L, s.DurationMs) : Math.Max(s.DurationMs, wall);
             dp[i] = weights[i];
             prev[i] = -1;
         }
@@ -574,8 +575,12 @@ internal static class SsisPerfAnalyzer
     private static long EffectiveFirstIterationEndMs(SsisPerfRawSpan s)
     {
         var wall = Math.Max(0L, s.EndedAtMs - s.StartedAtMs);
-        if (s.Runs > 1 && s.DurationMs > 0 && wall > s.DurationMs)
+        if (s.Runs > 1 && wall > s.DurationMs)
         {
+            if (s.DurationMs <= 0)
+            {
+                return s.StartedAtMs;
+            }
             var avgIterMs = Math.Max(1L, (long)Math.Ceiling(s.DurationMs / (double)s.Runs));
             return Math.Min(s.EndedAtMs, s.StartedAtMs + avgIterMs);
         }
