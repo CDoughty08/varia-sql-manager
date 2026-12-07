@@ -464,6 +464,8 @@ public sealed class SsisHostChildBackendFactory : ISessionBackendFactory
         };
         foreach (var kv in policy.BuildChildPolicyEnvironment())
             startInfo.Environment[kv.Key] = kv.Value;
+        if (!string.IsNullOrWhiteSpace(targetBand))
+            startInfo.Environment["VARIA_SSIS_DEFAULT_BAND"] = targetBand.Trim();
 
         var proc = new Process { StartInfo = startInfo };
         if (!proc.Start())
@@ -779,6 +781,9 @@ public sealed class RemoteSessionBridge
     private readonly RemoteAuditLogger audit;
     private readonly ISessionBackendFactory backendFactory;
     private readonly SemaphoreSlim runSlots;
+    private readonly SemaphoreSlim sessionSlots;
+    private readonly object stagedBudgetGate = new();
+    private long globalStagedReservedBytes;
     private int activeSessions;
     private int activeRuns;
 
@@ -794,10 +799,208 @@ public sealed class RemoteSessionBridge
         this.audit = audit ?? throw new ArgumentNullException(nameof(audit));
         this.backendFactory = backendFactory ?? new SsisHostChildBackendFactory();
         runSlots = new SemaphoreSlim(policy.MaxConcurrentRuns, policy.MaxConcurrentRuns);
+        sessionSlots = new SemaphoreSlim(policy.MaxConcurrentSessions, policy.MaxConcurrentSessions);
     }
 
     public int ActiveSessions => Volatile.Read(ref activeSessions);
     public int ActiveRuns => Volatile.Read(ref activeRuns);
+    public long GlobalStagedReservedBytes { get { lock (stagedBudgetGate) return globalStagedReservedBytes; } }
+
+    public IDisposable? TryAcquireSessionLease()
+    {
+        if (!sessionSlots.Wait(0))
+            return null;
+        return new SessionSlotLease(sessionSlots);
+    }
+
+    private sealed class SessionSlotLease(SemaphoreSlim semaphore) : IDisposable
+    {
+        private int released;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref released, 1) == 0)
+                semaphore.Release();
+        }
+    }
+
+    internal enum StageConsumeKind
+    {
+        Consumer = 0,
+        Abort = 1,
+        Commit = 2
+    }
+
+    internal sealed class SessionStageTracker(RemoteSessionBridge owner) : IDisposable
+    {
+        private readonly Dictionary<uint, long> pendingBegins = new();
+        private readonly Dictionary<string, (long DeclaredBytes, long UploadedBytes)> activeStages = new(StringComparer.Ordinal);
+        private readonly Dictionary<uint, (string StageId, StageConsumeKind Kind)> pendingConsumes = new();
+
+        public int PendingConsumeCount
+        {
+            get { lock (owner.stagedBudgetGate) return pendingConsumes.Count; }
+        }
+
+        public bool TryReserveStageBegin(uint reqId, long declaredBytes)
+        {
+            if (declaredBytes <= 0) return false;
+            lock (owner.stagedBudgetGate)
+            {
+                if (owner.globalStagedReservedBytes + declaredBytes > owner.policy.MaxStagedPayloadBytes)
+                    return false;
+                owner.globalStagedReservedBytes += declaredBytes;
+                pendingBegins[reqId] = declaredBytes;
+                return true;
+            }
+        }
+
+        public void OnStageBeginCompleted(uint reqId, string? stageId)
+        {
+            lock (owner.stagedBudgetGate)
+            {
+                if (!pendingBegins.Remove(reqId, out var reserved)) return;
+                if (!string.IsNullOrWhiteSpace(stageId))
+                {
+                    activeStages[stageId!] = (reserved, 0L);
+                }
+                else
+                {
+                    owner.globalStagedReservedBytes = Math.Max(0L, owner.globalStagedReservedBytes - reserved);
+                }
+            }
+        }
+
+        public bool TryAcceptChunk(string? stageId, long chunkBytes, out string? errorMessage)
+        {
+            errorMessage = null;
+            if (chunkBytes <= 0) return true;
+            lock (owner.stagedBudgetGate)
+            {
+                if (string.IsNullOrWhiteSpace(stageId))
+                {
+                    errorMessage = "Stage chunk requires a valid stageId.";
+                    return false;
+                }
+                if (!activeStages.TryGetValue(stageId!, out var info))
+                {
+                    // Unknown stageId will be rejected by StageStore, but bound chunk size regardless.
+                    if (chunkBytes > owner.policy.MaxStagedPayloadBytes)
+                    {
+                        errorMessage = $"Stage chunk exceeds maxStagedPayloadBytes ({owner.policy.MaxStagedPayloadBytes} bytes).";
+                        return false;
+                    }
+                    return true;
+                }
+                if (info.UploadedBytes + chunkBytes > info.DeclaredBytes
+                    || info.UploadedBytes + chunkBytes > owner.policy.MaxStagedPayloadBytes)
+                {
+                    errorMessage = $"Uploaded stage chunks exceed declared/policy maxStagedPayloadBytes ({owner.policy.MaxStagedPayloadBytes} bytes).";
+                    return false;
+                }
+                activeStages[stageId!] = (info.DeclaredBytes, info.UploadedBytes + chunkBytes);
+                return true;
+            }
+        }
+
+        public void TrackStageConsumption(uint reqId, string? stageId, StageConsumeKind kind = StageConsumeKind.Consumer)
+        {
+            if (string.IsNullOrWhiteSpace(stageId)) return;
+            lock (owner.stagedBudgetGate)
+            {
+                pendingConsumes[reqId] = (stageId!, kind);
+            }
+        }
+
+        /// <summary>
+        /// Cleans up pending bookkeeping when a request was rejected locally BEFORE forwarding to child
+        /// (e.g., CONCURRENCY_LIMIT or policy denial): releases any failed stage.begin reservation and removes
+        /// pendingConsumes[reqId] WITHOUT releasing activeStages[stageId] since the child never touched it.
+        /// </summary>
+        public void OnRequestRejectedLocally(uint reqId)
+        {
+            lock (owner.stagedBudgetGate)
+            {
+                if (pendingBegins.Remove(reqId, out var leakedBegin))
+                {
+                    owner.globalStagedReservedBytes = Math.Max(0L, owner.globalStagedReservedBytes - leakedBegin);
+                }
+                pendingConsumes.Remove(reqId);
+            }
+        }
+
+        /// <summary>
+        /// Processes a completed response from the child SsisHost. Only releases <c>DeclaredBytes</c> when the
+        /// child actually consumed or deleted the stage (never on pre-consumption param-validation errors, and
+        /// for <c>ssisHost.stage.commit</c> only when a failed SHA-256 commit or NOT_FOUND deleted the stage).
+        /// </summary>
+        public void OnRequestCompleted(uint reqId, Dictionary<string, object?>? responseMap = null, bool forceReleaseStage = false)
+        {
+            lock (owner.stagedBudgetGate)
+            {
+                if (pendingBegins.Remove(reqId, out var leakedBegin))
+                {
+                    owner.globalStagedReservedBytes = Math.Max(0L, owner.globalStagedReservedBytes - leakedBegin);
+                }
+
+                if (!pendingConsumes.Remove(reqId, out var pending))
+                    return;
+
+                var shouldRelease = forceReleaseStage || ShouldReleaseStageFromResponse(pending.Kind, responseMap);
+                if (shouldRelease && activeStages.Remove(pending.StageId, out var info))
+                {
+                    owner.globalStagedReservedBytes = Math.Max(0L, owner.globalStagedReservedBytes - info.DeclaredBytes);
+                }
+            }
+        }
+
+        private static bool ShouldReleaseStageFromResponse(StageConsumeKind kind, Dictionary<string, object?>? responseMap)
+        {
+            if (responseMap is null) return false;
+            var hasError = responseMap.TryGetValue("error", out var errObj) && errObj is Dictionary<string, object?>;
+            if (!hasError)
+            {
+                // Successful stage.commit keeps the assembled stage alive in child StageStore;
+                // successful stage.abort or consumer handler consumed/aborted it.
+                return kind != StageConsumeKind.Commit;
+            }
+
+            var errMap = (Dictionary<string, object?>)errObj!;
+            var errCode = errMap.TryGetValue("code", out var cObj) ? cObj as string : null;
+            var errMsg = errMap.TryGetValue("message", out var mObj) ? mObj as string : null;
+
+            if (string.Equals(errCode, "NOT_FOUND", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            if (kind == StageConsumeKind.Commit)
+            {
+                // StageStore.Commit deletes the staged entry on SHA-256 digest mismatch!
+                return !string.IsNullOrEmpty(errMsg)
+                    && (errMsg.Contains("SHA-256", StringComparison.OrdinalIgnoreCase)
+                        || errMsg.Contains("digest", StringComparison.OrdinalIgnoreCase));
+            }
+
+            // On any other error (e.g. INVALID_PARAMS / UNTRUSTED_WORKSPACE / BUSY before StageStore.Abort),
+            // do NOT prematurely zero out globalStagedReservedBytes while child StageStore may still hold it.
+            return false;
+        }
+
+        public void Dispose()
+        {
+            lock (owner.stagedBudgetGate)
+            {
+                long toRelease = 0;
+                foreach (var v in pendingBegins.Values) toRelease += v;
+                foreach (var v in activeStages.Values) toRelease += v.DeclaredBytes;
+                pendingBegins.Clear();
+                activeStages.Clear();
+                pendingConsumes.Clear();
+                if (toRelease > 0)
+                    owner.globalStagedReservedBytes = Math.Max(0L, owner.globalStagedReservedBytes - toRelease);
+            }
+        }
+    }
+
+    internal SessionStageTracker CreateStageTrackerForTests() => new(this);
 
     public async Task BridgeAsync(
         Stream clientInput,
@@ -806,8 +1009,36 @@ public sealed class RemoteSessionBridge
         string clientSubject,
         string remoteIp,
         string? targetBand,
-        CancellationToken requestAborted)
+        CancellationToken requestAborted,
+        IDisposable? preAcquiredSessionLease = null,
+        Func<bool>? isClientAuthorized = null)
     {
+        IDisposable? ownedLease = null;
+        if (preAcquiredSessionLease is null)
+        {
+            ownedLease = TryAcquireSessionLease();
+            if (ownedLease is null)
+            {
+                audit.Record(
+                    "policy.denied",
+                    "denied",
+                    clientThumbprint: clientThumbprint,
+                    clientSubject: clientSubject,
+                    remoteIp: remoteIp,
+                    reason: $"Concurrent /v2/rpc session limit reached (maxConcurrentSessions={policy.MaxConcurrentSessions}).");
+                var goAway = RemoteProtocolV2.EncodeGoAwayFrame(
+                    "TOO_MANY_SESSIONS",
+                    $"Maximum concurrent RPC sessions reached ({policy.MaxConcurrentSessions}).");
+                try
+                {
+                    await clientOutput.WriteAsync(goAway, CancellationToken.None).ConfigureAwait(false);
+                    await clientOutput.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                catch { }
+                return;
+            }
+        }
+
         var sessionId = Guid.NewGuid().ToString("N")[..16];
         Interlocked.Increment(ref activeSessions);
         audit.Record(
@@ -821,6 +1052,7 @@ public sealed class RemoteSessionBridge
         ISessionBackend? backend = null;
         var activeSessionRuns = new ConcurrentDictionary<uint, ActiveRunEntry>();
         var pendingMethods = new ConcurrentDictionary<uint, string>();
+        using var stageTracker = new SessionStageTracker(this);
         using var clientWriteLock = new SemaphoreSlim(1, 1);
         using var hostWriteLock = new SemaphoreSlim(1, 1);
         using var idleCts = new CancellationTokenSource();
@@ -848,6 +1080,8 @@ public sealed class RemoteSessionBridge
                 remoteIp,
                 activeSessionRuns,
                 pendingMethods,
+                stageTracker,
+                isClientAuthorized,
                 ResetIdleTimer,
                 linkedCts);
 
@@ -861,6 +1095,7 @@ public sealed class RemoteSessionBridge
                 remoteIp,
                 activeSessionRuns,
                 pendingMethods,
+                stageTracker,
                 ResetIdleTimer,
                 linkedCts.Token);
 
@@ -906,6 +1141,7 @@ public sealed class RemoteSessionBridge
             if (backend is not null)
                 await backend.DisposeAsync().ConfigureAwait(false);
 
+            ownedLease?.Dispose();
             Interlocked.Decrement(ref activeSessions);
             audit.Record(
                 "session.closed",
@@ -929,6 +1165,8 @@ public sealed class RemoteSessionBridge
         string remoteIp,
         ConcurrentDictionary<uint, ActiveRunEntry> activeSessionRuns,
         ConcurrentDictionary<uint, string> pendingMethods,
+        SessionStageTracker stageTracker,
+        Func<bool>? isClientAuthorized,
         Action resetIdle,
         CancellationTokenSource linkedCts)
     {
@@ -970,6 +1208,27 @@ public sealed class RemoteSessionBridge
 
                 if (!maybeFrame.HasValue)
                     break;
+
+                // H-45: Re-verify client trust/revocation on every incoming frame so revoked certs terminate live /v2/rpc streams immediately.
+                if (isClientAuthorized is not null && !isClientAuthorized())
+                {
+                    if (maybeFrame.Value.Body.Length > 0)
+                        CryptographicOperations.ZeroMemory(maybeFrame.Value.Body);
+                    audit.Record(
+                        "connection.revoked_mid_stream",
+                        "denied",
+                        clientThumbprint: clientThumbprint,
+                        clientSubject: clientSubject,
+                        remoteIp: remoteIp,
+                        sessionId: sessionId,
+                        reason: "Client certificate revoked while /v2/rpc stream was active.");
+                    await SendToClientLockedAsync(
+                        clientOutput,
+                        clientWriteLock,
+                        RemoteProtocolV2.EncodeGoAwayFrame("CLIENT_REVOKED", "Client certificate has been revoked."),
+                        CancellationToken.None).ConfigureAwait(false);
+                    break;
+                }
 
                 resetIdle();
                 var frame = maybeFrame.Value;
@@ -1111,9 +1370,14 @@ public sealed class RemoteSessionBridge
                         }
 
                         var denial = EvaluateRequestPolicy(method, paramMap, out var isExecRun, out var pkgName, out var payloadHash);
+                        if (denial is null)
+                        {
+                            denial = EnforceStagedBudget(frame.Header.Id, method, paramMap, stageTracker);
+                        }
                         if (denial is not null)
                         {
                             pendingMethods.TryRemove(frame.Header.Id, out _);
+                            stageTracker.OnRequestRejectedLocally(frame.Header.Id);
                             audit.Record(
                                 "policy.denied",
                                 "denied",
@@ -1137,6 +1401,7 @@ public sealed class RemoteSessionBridge
                             if (!TryAcquireRunSlot())
                             {
                                 pendingMethods.TryRemove(frame.Header.Id, out _);
+                                stageTracker.OnRequestRejectedLocally(frame.Header.Id);
                                 var msg = $"Remote host concurrency limit reached (maxConcurrentRuns={policy.MaxConcurrentRuns}).";
                                 audit.Record(
                                     "policy.denied",
@@ -1169,6 +1434,7 @@ public sealed class RemoteSessionBridge
                                 runEntry.Dispose();
                                 ReleaseRunSlot();
                                 pendingMethods.TryRemove(frame.Header.Id, out _);
+                                stageTracker.OnRequestRejectedLocally(frame.Header.Id);
                                 await SendToClientLockedAsync(
                                     clientOutput,
                                     clientWriteLock,
@@ -1250,6 +1516,7 @@ public sealed class RemoteSessionBridge
         string remoteIp,
         ConcurrentDictionary<uint, ActiveRunEntry> activeSessionRuns,
         ConcurrentDictionary<uint, string> pendingMethods,
+        SessionStageTracker stageTracker,
         Action resetIdle,
         CancellationToken ct)
     {
@@ -1273,6 +1540,7 @@ public sealed class RemoteSessionBridge
                     if (frame.Header.Kind == RemoteFrameKind.Response)
                     {
                         pendingMethods.TryRemove(frame.Header.Id, out _);
+                        stageTracker.OnRequestCompleted(frame.Header.Id, responseMap: null, forceReleaseStage: false);
                         if (activeSessionRuns.TryRemove(frame.Header.Id, out var oversizeEntry))
                         {
                             oversizeEntry.Dispose();
@@ -1306,14 +1574,30 @@ public sealed class RemoteSessionBridge
                 {
                     if (frame.Header.Kind == RemoteFrameKind.Response)
                     {
+                        var respMap = RemoteProtocolV2.TryDecodeControlMap(frame.Body);
                         if (pendingMethods.TryRemove(frame.Header.Id, out var method))
+                        {
                             invokeZeroHook = SensitiveResponseMethods.Contains(method);
+                            if (method is "ssisHost.stage.begin" or "stage.upload")
+                            {
+                                var stageResult = respMap?.TryGetValue("result", out var srObj) == true ? srObj as Dictionary<string, object?> : null;
+                                var createdStageId = stageResult?.TryGetValue("stageId", out var sidObj) == true ? sidObj as string : null;
+                                stageTracker.OnStageBeginCompleted(frame.Header.Id, createdStageId);
+                            }
+                            else
+                            {
+                                stageTracker.OnRequestCompleted(frame.Header.Id, respMap);
+                            }
+                        }
+                        else
+                        {
+                            stageTracker.OnRequestCompleted(frame.Header.Id, respMap);
+                        }
 
                         if (activeSessionRuns.TryRemove(frame.Header.Id, out var entry))
                         {
                             entry.Dispose();
                             ReleaseRunSlot();
-                            var respMap = RemoteProtocolV2.TryDecodeControlMap(frame.Body);
                             var hasError = respMap?.ContainsKey("error") == true;
                             var resultMap = respMap?.TryGetValue("result", out var rObj) == true ? rObj as Dictionary<string, object?> : null;
                             var okFlag = resultMap?.TryGetValue("ok", out var okObj) == true && okObj is bool b && b;
@@ -1357,6 +1641,105 @@ public sealed class RemoteSessionBridge
         catch (IOException) { }
     }
 
+    private (string Code, string Message)? EnforceStagedBudget(
+        uint reqId,
+        string method,
+        Dictionary<string, object?> parameters,
+        SessionStageTracker stageTracker)
+    {
+        if (method is "ssisHost.stage.begin" or "stage.upload")
+        {
+            if (parameters.TryGetValue("totalBytes", out var tbObj) && TryReadPositiveInt64(tbObj, out var totalBytes))
+            {
+                if (!stageTracker.TryReserveStageBegin(reqId, totalBytes))
+                {
+                    return ("TOO_LARGE", $"Cumulative staged payloads across active stages would exceed maxStagedPayloadBytes ({policy.MaxStagedPayloadBytes} bytes).");
+                }
+            }
+            return null;
+        }
+
+        if (method == "ssisHost.stage.chunk")
+        {
+            var stageId = parameters.TryGetValue("stageId", out var sidObj) ? sidObj as string : null;
+            long chunkBytes = 0;
+            if (parameters.TryGetValue("dataBase64", out var b64Obj) && b64Obj is string b64)
+                chunkBytes = ComputeBase64DecodedByteLength(b64);
+            else if (parameters.TryGetValue("data", out var binObj) && binObj is byte[] raw)
+                chunkBytes = raw.Length;
+
+            if (!stageTracker.TryAcceptChunk(stageId, chunkBytes, out var errMsg))
+                return ("TOO_LARGE", errMsg ?? "Stage chunk exceeds staged payload budget.");
+            return null;
+        }
+
+        if (method == "ssisHost.stage.commit")
+        {
+            if (parameters.TryGetValue("stageId", out var sidObj) && sidObj is string stageId && !string.IsNullOrWhiteSpace(stageId))
+            {
+                stageTracker.TrackStageConsumption(reqId, stageId, StageConsumeKind.Commit);
+            }
+            return null;
+        }
+
+        if (method == "ssisHost.stage.abort")
+        {
+            if (parameters.TryGetValue("stageId", out var sidObj) && sidObj is string stageId && !string.IsNullOrWhiteSpace(stageId))
+            {
+                stageTracker.TrackStageConsumption(reqId, stageId, StageConsumeKind.Abort);
+            }
+            return null;
+        }
+
+        if (method is "ssisHost.exec.run"
+            or "exec.run"
+            or "ssisHost.exec.validate"
+            or "validate"
+            or "ssisHost.metadata.refresh"
+            or "ssisHost.winforms.open"
+            or "winforms.open"
+            or "ssisHost.extensions.inspect"
+            or "ssisHost.extensions.applyAndValidate")
+        {
+            if (parameters.TryGetValue("stageId", out var sidObj) && sidObj is string stageId && !string.IsNullOrWhiteSpace(stageId))
+            {
+                stageTracker.TrackStageConsumption(reqId, stageId, StageConsumeKind.Consumer);
+            }
+        }
+
+        return null;
+    }
+
+    internal static long ComputeBase64DecodedByteLength(string? b64)
+    {
+        if (string.IsNullOrEmpty(b64)) return 0;
+        var end = b64.Length;
+        while (end > 0 && char.IsWhiteSpace(b64[end - 1])) end--;
+        var start = 0;
+        while (start < end && char.IsWhiteSpace(b64[start])) start++;
+        var effectiveLen = end - start;
+        if (effectiveLen <= 0) return 0;
+
+        var padding = 0;
+        if (b64[end - 1] == '=')
+        {
+            padding = 1;
+            if (effectiveLen >= 2 && b64[end - 2] == '=')
+                padding = 2;
+        }
+        var decoded = ((long)effectiveLen * 3L) / 4L - padding;
+        return decoded > 0 ? decoded : 0;
+    }
+
+    private static bool TryReadPositiveInt64(object? raw, out long value)
+    {
+        if (raw is long l && l > 0) { value = l; return true; }
+        if (raw is int i && i > 0) { value = i; return true; }
+        if (raw is ulong ul && ul > 0 && ul <= long.MaxValue) { value = (long)ul; return true; }
+        value = 0;
+        return false;
+    }
+
     private (string Code, string Message)? EvaluateRequestPolicy(
         string method,
         Dictionary<string, object?> parameters,
@@ -1384,7 +1767,7 @@ public sealed class RemoteSessionBridge
 
         if (parameters.TryGetValue("packageXmlBase64", out var xmlObj) && xmlObj is string xmlB64)
         {
-            var approxBytes = (xmlB64.Length * 3L) / 4L;
+            var approxBytes = ComputeBase64DecodedByteLength(xmlB64);
             if (approxBytes > policy.MaxStagedPayloadBytes)
                 return ("TOO_LARGE", $"Inline payload exceeds maxStagedPayloadBytes ({policy.MaxStagedPayloadBytes} bytes).");
             var utf8Bytes = Encoding.UTF8.GetBytes(xmlB64);

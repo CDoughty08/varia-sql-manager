@@ -134,15 +134,34 @@ public sealed class ScriptSourceOperator : IPipelineOperator
             });
 
         instance.PreExecute(compCtx);
-        instance.CreateNewOutputRows(buffer, compCtx);
-        buffer.SetEndOfRowset();
-        if (buffer.Count > 0)
+        var primaryFailed = false;
+        try
         {
-            compCtx.CancellationToken.ThrowIfCancellationRequested();
-            emitBatch(PipelineBatch.FromScriptRows(outSchema, buffer.Rows));
-            total += buffer.Count;
+            instance.CreateNewOutputRows(buffer, compCtx);
+            buffer.SetEndOfRowset();
+            if (buffer.Count > 0)
+            {
+                compCtx.CancellationToken.ThrowIfCancellationRequested();
+                emitBatch(PipelineBatch.FromScriptRows(outSchema, buffer.Rows));
+                total += buffer.Count;
+            }
         }
-        instance.PostExecute(compCtx);
+        catch
+        {
+            primaryFailed = true;
+            throw;
+        }
+        finally
+        {
+            if (primaryFailed)
+            {
+                try { instance.PostExecute(compCtx); } catch { }
+            }
+            else
+            {
+                instance.PostExecute(compCtx);
+            }
+        }
 
         return total;
     }

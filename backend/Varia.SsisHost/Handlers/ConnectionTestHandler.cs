@@ -785,7 +785,7 @@ internal sealed class ConnectionTestHandler : ISsisHostHandler
                 Code: "SSIS_RUNTIME_MISSING");
         }
 
-        var band = request.TargetBand ?? "16.0";
+        var band = request.TargetBand ?? WindowsManagedDtsLocator.ResolveDefaultBand();
         return await RunBoundedSyncProviderTestAsync(() =>
         {
             try

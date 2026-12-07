@@ -62,6 +62,8 @@ public static class SsisBatchCodec
     public const int MaxRowsPerBatch = 100_000;
     /// <summary>Maximum single BLOB or variable-length field payload (32 MiB).</summary>
     public const int MaxCellBytes = 32 * 1024 * 1024;
+    /// <summary>Frame header flag indicating additional <see cref="ProxyMessageKind.BatchOutput"/> frames follow for the current <see cref="ProxyMessageKind.BatchInput"/>.</summary>
+    public const ushort FrameFlagMoreFrames = 0x0001;
 
     private static readonly long[] ScaleDivisors =
     [

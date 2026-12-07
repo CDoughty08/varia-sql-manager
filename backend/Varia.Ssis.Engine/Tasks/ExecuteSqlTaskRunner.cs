@@ -57,6 +57,9 @@ public sealed class ExecuteSqlTaskRunner : ISsisTaskRunner
         }
 
         var timeout = TaskXmlHelper.ParseInt(TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, sqlDataEl, "TimeOut"), 0);
+        var isStoredProc = TaskXmlHelper.ParseBool(
+            TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, sqlDataEl, "IsStoredProcedure"),
+            defaultValue: false);
         var resultType = TaskXmlHelper.GetOverrideOrAttr(context.PropertyOverrides, sqlDataEl, "ResultType") ?? "ResultSetType_None";
         var paramBindings = ParseParameterBindings(sqlDataEl);
         var resultBindings = ParseResultBindings(sqlDataEl);
@@ -71,6 +74,13 @@ public sealed class ExecuteSqlTaskRunner : ISsisTaskRunner
                 "information",
                 context.Executable.ObjectName,
                 $"Translated OLE DB provider '{resolvedConn.OriginalProvider}' to Microsoft.Data.SqlClient for connection '{resolvedConn.Name}'.");
+        }
+        if (resolvedConn.TranslationWarnings is { Count: > 0 })
+        {
+            foreach (var warning in resolvedConn.TranslationWarnings)
+            {
+                context.RuntimeState.Telemetry.EmitLog("warning", context.Executable.ObjectName, warning);
+            }
         }
 
         DbConnection dbConn;
@@ -94,7 +104,7 @@ public sealed class ExecuteSqlTaskRunner : ISsisTaskRunner
             var effectiveSql = sqlText;
             var isSqlServer = resolvedConn.Kind == SsisEngineConnectionKind.SqlServer;
             TsqlParameterRewriteResult? rewritten = null;
-            if (isSqlServer)
+            if (isSqlServer && !isStoredProc)
             {
                 rewritten = TsqlParameterRewriter.RewritePositionalParameters(sqlText);
                 effectiveSql = rewritten.RewrittenSql;
@@ -102,6 +112,10 @@ public sealed class ExecuteSqlTaskRunner : ISsisTaskRunner
 
             using var cmd = dbConn.CreateCommand();
             cmd.CommandText = effectiveSql;
+            if (isStoredProc)
+            {
+                cmd.CommandType = CommandType.StoredProcedure;
+            }
             // In SSIS Execute SQL Task, TimeOut=0 explicitly means infinite timeout (no 30s default).
             if (timeout >= 0)
             {
@@ -263,8 +277,25 @@ public sealed class ExecuteSqlTaskRunner : ISsisTaskRunner
         bool isSqlServer,
         SsisTaskExecutionContext context)
     {
+        // M-41: ODBC/positional '?' drivers bind strictly by DbParameterCollection order, so sort numeric
+        // ParameterName ordinals (e.g. "0", "1", "2") when XML declares bindings out of order.
+        IEnumerable<ParameterBindingDef> orderedBindings = bindings;
+        if (!isSqlServer && bindings.Count > 1)
+        {
+            orderedBindings = bindings
+                .Select((b, idx) => (
+                    Binding: b,
+                    HasOrdinal: int.TryParse(b.ParameterName, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ord),
+                    Ordinal: int.TryParse(b.ParameterName, NumberStyles.Integer, CultureInfo.InvariantCulture, out var o2) ? o2 : int.MaxValue,
+                    Index: idx))
+                .OrderBy(x => x.HasOrdinal ? 0 : 1)
+                .ThenBy(x => x.Ordinal)
+                .ThenBy(x => x.Index)
+                .Select(x => x.Binding);
+        }
+
         var bound = new List<(ParameterBindingDef, DbParameter)>(bindings.Count);
-        foreach (var b in bindings)
+        foreach (var b in orderedBindings)
         {
             var p = cmd.CreateParameter();
             // On CommandType.Text, Microsoft.Data.SqlClient omits ParameterDirection.ReturnValue from sp_executesql
@@ -303,6 +334,24 @@ public sealed class ExecuteSqlTaskRunner : ISsisTaskRunner
                 && IsVariableLengthDbType(p.DbType))
             {
                 p.Size = 4000;
+            }
+
+            // M-41: Output/InputOutput Decimal/Currency parameters default to Scale=0 in SqlClient unless set explicitly.
+            if (p.Direction is ParameterDirection.Output or ParameterDirection.InputOutput
+                && p.DbType is DbType.Decimal or DbType.Currency)
+            {
+                byte prec = p.DbType == DbType.Currency ? (byte)19 : (byte)38;
+                byte scale = p.DbType == DbType.Currency ? (byte)4 : (byte)10;
+                if (p.DbType == DbType.Decimal
+                    && context.Scope.TryResolve(b.VariableName, out var boundVar)
+                    && boundVar is not null
+                    && boundVar.DataType.IsDecimalLike
+                    && boundVar.DataType.Scale is > 10 and <= 38)
+                {
+                    scale = (byte)Math.Min(boundVar.DataType.Scale.Value, prec);
+                }
+                p.Precision = prec;
+                p.Scale = scale;
             }
 
             if (b.Direction is ParameterDirection.Input or ParameterDirection.InputOutput)

@@ -20,7 +20,9 @@ public sealed class AdoNetDestinationOperator : IPipelineOperator
             ?? throw new SsisEngineException(SsisEngineErrorCodes.DataFlowFailed, $"ADO.NET Destination '{context.Component.Name}' is missing TableOrViewName.");
         var quotedTable = SqlIdentifierQuoter.QuoteMultipartTable(tableName, useDoubleQuotes: false);
         var useBulk = context.GetBoolProperty("UseBulkInsertWhenPossible", true);
-        var batchSize = Math.Max(1, context.GetIntProperty("BatchSize", PipelineBatch.DefaultBufferMaxRows));
+        // In SSIS ADO.NET Destination, BatchSize == 0 commits all rows as a single atomic transaction.
+        var rawBatchSize = context.GetIntProperty("BatchSize", 0);
+        var batchSize = rawBatchSize > 0 ? rawBatchSize : 0;
         var timeout = context.GetIntProperty("CommandTimeout", 30);
 
         var errorOut = context.GetErrorOutput();
@@ -61,29 +63,49 @@ public sealed class AdoNetDestinationOperator : IPipelineOperator
             var errColMap = errorOut is not null ? PipelineBatch.BuildColumnMap(input.Schema, errSchema) : null;
             PipelineBatch? errorBatch = errorOut is not null ? new PipelineBatch(errSchema, Math.Min(context.ComputeBatchCapacity(errSchema), 2_048)) : null;
 
-            await foreach (var batch in input.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            if (useBulk && !useRowLevelErrorHandling && conn is SqlConnection sqlConn)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (batch.RowCount == 0) continue;
-
-                if (useBulk && !useRowLevelErrorHandling && conn is SqlConnection sqlConn)
+                await using var streamingReader = new StreamingPipelineDataReader(input.Reader, input.Schema, mappings);
+                var bulkTimeout = timeout >= 0 ? timeout : 30;
+                if (batchSize <= 0)
                 {
-                    using var bulkCopy = new SqlBulkCopy(sqlConn)
+                    await using var tx = (SqlTransaction)await sqlConn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+                    using var bulkCopy = new SqlBulkCopy(sqlConn, SqlBulkCopyOptions.Default, tx)
                     {
                         DestinationTableName = quotedTable,
-                        BatchSize = batchSize,
-                        BulkCopyTimeout = timeout > 0 ? timeout : 30,
+                        BatchSize = 0,
+                        BulkCopyTimeout = bulkTimeout,
                     };
-                    foreach (var (srcCol, destCol, _) in mappings)
+                    for (var i = 0; i < mappings.Count; i++)
                     {
-                        bulkCopy.ColumnMappings.Add(srcCol, destCol);
+                        bulkCopy.ColumnMappings.Add(i, mappings[i].DestinationColumn);
                     }
-                    using var reader = new PipelineBatchDataReader(batch, mappings);
-                    await bulkCopy.WriteToServerAsync(reader, cancellationToken).ConfigureAwait(false);
-                    total += batch.RowCount;
+                    await bulkCopy.WriteToServerAsync(streamingReader, cancellationToken).ConfigureAwait(false);
+                    await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
                 }
                 else
                 {
+                    using var bulkCopy = new SqlBulkCopy(sqlConn, SqlBulkCopyOptions.UseInternalTransaction, externalTransaction: null)
+                    {
+                        DestinationTableName = quotedTable,
+                        BatchSize = batchSize,
+                        BulkCopyTimeout = bulkTimeout,
+                    };
+                    for (var i = 0; i < mappings.Count; i++)
+                    {
+                        bulkCopy.ColumnMappings.Add(i, mappings[i].DestinationColumn);
+                    }
+                    await bulkCopy.WriteToServerAsync(streamingReader, cancellationToken).ConfigureAwait(false);
+                }
+                total = streamingReader.TotalRowsRead;
+            }
+            else
+            {
+                await foreach (var batch in input.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (batch.RowCount == 0) continue;
+
                     var (inserted, nextErrBatch) = await OleDbDestinationOperator.InsertBatchParameterizedAsync(
                         conn,
                         quotedTable,

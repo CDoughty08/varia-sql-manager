@@ -166,6 +166,7 @@ namespace Varia.Ssis.ScriptProxyShim
         public const int MaxColumns = 4096;
         public const int MaxRowsPerBatch = 100_000;
         public const int MaxCellBytes = 32 * 1024 * 1024;
+        public const ushort FrameFlagMoreFrames = 0x0001;
 
         private static readonly long[] ScaleDivisors =
         {
@@ -603,43 +604,51 @@ namespace Varia.Ssis.ScriptProxyShim
             var encoded = EncodeBatch(schema, batch, endOfRowset);
             WriteFrame(pipeStream, ShimMessageKind.BatchInput, encoded);
 
-            if (!TryReadFrame(pipeStream, out var replyKind, out _, out var replyPayload))
+            while (true)
             {
-                throw new EndOfStreamException("Tier B script proxy closed pipe before answering batch.");
-            }
-            if (replyKind == ShimMessageKind.Error)
-            {
-                throw new InvalidOperationException("Tier B script proxy error: " + Encoding.UTF8.GetString(replyPayload));
-            }
-            if (output != null)
-            {
-                if (replyKind != ShimMessageKind.BatchOutput)
+                if (!TryReadFrame(pipeStream, out var replyKind, out var replyFlags, out var replyPayload))
                 {
-                    throw new InvalidDataException($"Expected BatchOutput reply from Tier B script proxy, received {replyKind}.");
+                    throw new EndOfStreamException("Tier B script proxy closed pipe before answering batch.");
                 }
-                DecodeBatch(replyPayload, out var outSchema, out var outRows, out _);
-                for (var r = 0; r < outRows.Count; r++)
+                if (replyKind == ShimMessageKind.Error)
                 {
-                    var outRow = outRows[r];
-                    output.AddRow();
-                    for (var c = 0; c < outSchema.Length; c++)
+                    throw new InvalidOperationException("Tier B script proxy error: " + Encoding.UTF8.GetString(replyPayload));
+                }
+                if (output != null)
+                {
+                    if (replyKind != ShimMessageKind.BatchOutput)
                     {
-                        if (outRow.Nulls[c]) output.SetNull(c);
-                        else output.SetValue(c, outRow.Values[c]);
+                        throw new InvalidDataException($"Expected BatchOutput reply from Tier B script proxy, received {replyKind}.");
                     }
-                    if (outRow.DirectedOutputId < 0)
+                    DecodeBatch(replyPayload, out var outSchema, out var outRows, out _);
+                    for (var r = 0; r < outRows.Count; r++)
                     {
-                        output.DirectRowToError(outRow.ErrorCode, outRow.ErrorColumn, outRow.DirectedOutputId);
-                    }
-                    else if (outRow.DirectedOutputId > 0)
-                    {
-                        output.DirectRow(outRow.DirectedOutputId);
+                        var outRow = outRows[r];
+                        output.AddRow();
+                        for (var c = 0; c < outSchema.Length; c++)
+                        {
+                            if (outRow.Nulls[c]) output.SetNull(c);
+                            else output.SetValue(c, outRow.Values[c]);
+                        }
+                        if (outRow.DirectedOutputId < 0)
+                        {
+                            output.DirectRowToError(outRow.ErrorCode, outRow.ErrorColumn, outRow.DirectedOutputId);
+                        }
+                        else if (outRow.DirectedOutputId > 0)
+                        {
+                            output.DirectRow(outRow.DirectedOutputId);
+                        }
                     }
                 }
-            }
-            else if (replyKind != ShimMessageKind.Ack && replyKind != ShimMessageKind.BatchOutput)
-            {
-                throw new InvalidDataException($"Expected Ack or BatchOutput reply from Tier B script proxy, received {replyKind}.");
+                else if (replyKind != ShimMessageKind.Ack && replyKind != ShimMessageKind.BatchOutput)
+                {
+                    throw new InvalidDataException($"Expected Ack or BatchOutput reply from Tier B script proxy, received {replyKind}.");
+                }
+
+                if ((replyFlags & FrameFlagMoreFrames) == 0)
+                {
+                    break;
+                }
             }
         }
 

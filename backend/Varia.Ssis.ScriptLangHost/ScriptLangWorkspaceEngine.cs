@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Text;
 using System.Xml;
-using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -32,6 +31,15 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         languageVersion: LanguageVersion.Preview,
         documentationMode: DocumentationMode.None,
         kind: SourceCodeKind.Script);
+
+    private static readonly XmlReaderSettings XmlDocReaderSettings = new()
+    {
+        DtdProcessing = DtdProcessing.Prohibit,
+        XmlResolver = null,
+        MaxCharactersInDocument = 64 * 1024,
+        IgnoreComments = true,
+        IgnoreProcessingInstructions = true,
+    };
 
     private static readonly SymbolDisplayFormat HoverDisplayFormat = new(
         globalNamespaceStyle: SymbolDisplayGlobalNamespaceStyle.Omitted,
@@ -84,6 +92,7 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
     private readonly object sessionsGate = new();
     private readonly HashSet<string> openingSessions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, SessionState> sessions = new(StringComparer.Ordinal);
+    private long directiveValidationParseCount;
     private bool disposed;
 
     public ScriptLangWorkspaceEngine(
@@ -105,6 +114,12 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
     public int ActiveSessions => sessions.Count;
     public int MaxSessions => maxSessions;
     public bool AnalyzersEnabled => false;
+
+    /// <summary>
+    /// Number of times directive validation had to invoke the fallback Roslyn Script parse because a line
+    /// matched a candidate <c>#r</c> or <c>#load</c> prefix (0 for normal C# edits).
+    /// </summary>
+    public long DirectiveValidationParseCount => Volatile.Read(ref directiveValidationParseCount);
 
     public ScriptLangHealthResponse GetHealth() => new(
         Runtime: System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
@@ -339,6 +354,13 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
             var projectIdKey = ScriptLangPathGuard.ValidateProjectId(request.ProjectId);
             var relativePath = ScriptLangPathGuard.NormalizeRelativePath(request.RelativePath);
             var content = request.Content ?? string.Empty;
+            if (request.DocumentVersion is < 0)
+            {
+                throw new ScriptLangException(ScriptLangErrorCodes.InvalidParams, "DocumentVersion must be >= 0.");
+            }
+
+            // Capture arrival sequence before validation so a slower older edit can never overwrite a faster newer edit.
+            var editSequence = session.NextEditSequence();
 
             ValidateContentAndDirectives(relativePath, content, ct);
 
@@ -354,6 +376,29 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
                 if (session.ReadOnlyDocs.Contains(key))
                 {
                     throw new ScriptLangException(ScriptLangErrorCodes.InvalidParams, $"Generated file '{relativePath}' is read-only.");
+                }
+
+                var isStale = false;
+                if (request.DocumentVersion is { } docVersion)
+                {
+                    if (session.LastAppliedDocumentVersion.TryGetValue(key, out var appliedDocVersion)
+                        && docVersion <= appliedDocVersion)
+                    {
+                        isStale = true;
+                    }
+                }
+                else if (session.LastAppliedEditSequence.TryGetValue(key, out var appliedSeq)
+                    && editSequence < appliedSeq)
+                {
+                    isStale = true;
+                }
+
+                if (isStale)
+                {
+                    return Task.FromResult(new ScriptLangUpdateDocumentResponse(
+                        SessionId: session.SessionId,
+                        Version: session.Version,
+                        FileCount: session.DocLookup.Count));
                 }
 
                 var previousLength = session.DocCharLengths.TryGetValue(key, out var existingLen) ? existingLen : 0;
@@ -393,6 +438,14 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
 
                 session.DocCharLengths[key] = content.Length;
                 session.TotalChars = nextTotalChars;
+                if (!session.LastAppliedEditSequence.TryGetValue(key, out var prevSeq) || editSequence > prevSeq)
+                {
+                    session.LastAppliedEditSequence[key] = editSequence;
+                }
+                if (request.DocumentVersion is { } appliedVersion)
+                {
+                    session.LastAppliedDocumentVersion[key] = appliedVersion;
+                }
                 session.Version++;
 
                 return Task.FromResult(new ScriptLangUpdateDocumentResponse(
@@ -588,58 +641,104 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
             var prefix = ExtractIdentifierPrefix(text, position);
             var memberTarget = TryFindMemberAccessContainer(root, semanticModel, text, position, ct);
 
-            var candidates = new List<ScriptLangCompletionItem>();
-            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var candidates = new List<CompletionCandidate>(256);
+            var seenSymbols = new HashSet<SymbolDedupeKey>();
 
             if (memberTarget.IsMemberAccess)
             {
                 if (memberTarget.Container is not null)
                 {
-                    var symbols = semanticModel.LookupSymbols(
-                        position: memberTarget.LookupPosition,
-                        container: memberTarget.Container,
-                        includeReducedExtensionMethods: true);
+                    var symbols = memberTarget.Mode switch
+                    {
+                        MemberAccessMode.NamespaceMember => semanticModel.LookupNamespacesAndTypes(
+                            position: memberTarget.LookupPosition,
+                            container: memberTarget.Container),
+                        MemberAccessMode.StaticTypeMember => semanticModel.LookupSymbols(
+                            position: memberTarget.LookupPosition,
+                            container: memberTarget.Container,
+                            includeReducedExtensionMethods: false),
+                        _ => semanticModel.LookupSymbols(
+                            position: memberTarget.LookupPosition,
+                            container: memberTarget.Container,
+                            includeReducedExtensionMethods: true),
+                    };
 
-                    AddSymbolCompletions(symbols, prefix, memberTarget.InstanceAccess, candidates, seen, ct);
+                    CollectSymbolCandidates(symbols, prefix, memberTarget.Mode, candidates, seenSymbols, ct);
                 }
             }
             else
             {
                 var symbols = semanticModel.LookupSymbols(position);
-                AddSymbolCompletions(symbols, prefix, instanceOnly: false, candidates, seen, ct);
+                CollectSymbolCandidates(symbols, prefix, MemberAccessMode.Any, candidates, seenSymbols, ct);
 
                 var nsAndTypes = semanticModel.LookupNamespacesAndTypes(position);
-                AddSymbolCompletions(nsAndTypes, prefix, instanceOnly: false, candidates, seen, ct);
+                CollectSymbolCandidates(nsAndTypes, prefix, MemberAccessMode.Any, candidates, seenSymbols, ct);
 
                 foreach (var kw in CSharpKeywords)
                 {
-                    if (!MatchesPrefix(kw, prefix) || !seen.Add("kw:" + kw))
+                    if (!MatchesPrefix(kw, prefix))
                     {
                         continue;
                     }
-                    candidates.Add(new ScriptLangCompletionItem(
+                    candidates.Add(new CompletionCandidate(
+                        Symbol: null,
                         Label: kw,
-                        Kind: "keyword",
-                        Detail: "C# keyword",
-                        Documentation: null,
-                        InsertText: kw,
+                        PrefixRankValue: PrefixRank(kw, prefix),
                         SortOrder: 90));
                 }
             }
 
-            var sorted = candidates
-                .OrderBy(c => PrefixRank(c.Label, prefix))
-                .ThenBy(c => c.SortOrder)
-                .ThenBy(c => c.Label, StringComparer.OrdinalIgnoreCase)
-                .ToList();
-
-            var isIncomplete = sorted.Count > ScriptLangLimits.MaxCompletions;
-            if (isIncomplete)
+            candidates.Sort(static (a, b) =>
             {
-                sorted = sorted.Take(ScriptLangLimits.MaxCompletions).ToList();
+                var cmp = a.PrefixRankValue.CompareTo(b.PrefixRankValue);
+                if (cmp != 0)
+                {
+                    return cmp;
+                }
+                cmp = a.SortOrder.CompareTo(b.SortOrder);
+                if (cmp != 0)
+                {
+                    return cmp;
+                }
+                return StringComparer.OrdinalIgnoreCase.Compare(a.Label, b.Label);
+            });
+
+            var isIncomplete = candidates.Count > ScriptLangLimits.MaxCompletions;
+            var limit = Math.Min(candidates.Count, ScriptLangLimits.MaxCompletions);
+            var items = new List<ScriptLangCompletionItem>(limit);
+
+            // Format display signatures and parse XML docs ONLY for the <= MaxCompletions ranked winners.
+            for (var i = 0; i < limit; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var candidate = candidates[i];
+                if (candidate.Symbol is { } sym)
+                {
+                    var kind = MapCompletionKind(sym);
+                    var detail = sym.ToDisplayString(CompletionDetailFormat);
+                    var doc = ExtractXmlDocSummary(sym.GetDocumentationCommentXml(cancellationToken: ct));
+
+                    items.Add(new ScriptLangCompletionItem(
+                        Label: candidate.Label,
+                        Kind: kind,
+                        Detail: detail,
+                        Documentation: doc,
+                        InsertText: candidate.Label,
+                        SortOrder: candidate.SortOrder));
+                }
+                else
+                {
+                    items.Add(new ScriptLangCompletionItem(
+                        Label: candidate.Label,
+                        Kind: "keyword",
+                        Detail: "C# keyword",
+                        Documentation: null,
+                        InsertText: candidate.Label,
+                        SortOrder: candidate.SortOrder));
+                }
             }
 
-            return new ScriptLangCompleteResponse(session.SessionId, version, sorted, isIncomplete);
+            return new ScriptLangCompleteResponse(session.SessionId, version, items, isIncomplete);
         }
         catch (ObjectDisposedException)
         {
@@ -1118,9 +1217,16 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
                 $"File '{relativePath}' exceeds maximum length of {maxFileChars:N0} characters.");
         }
 
-        // Parse with SourceCodeKind.Script strictly for directive inspection so whitespace-separated directives
-        // (`# r "..."`, `#   load "..."`) are caught accurately while multiline string literals and block comments
-        // containing `#r`/`#load` text are never falsely rejected. AdhocWorkspace stays SourceCodeKind.Regular.
+        // Fast zero-allocation pre-scan: avoid double-parsing every file as SourceCodeKind.Script + Regular
+        // on every keystroke when no line even starts with a candidate `#r` or `#load` prefix.
+        if (!MayContainScriptDirective(content.AsSpan()))
+        {
+            return;
+        }
+
+        // Only when a line starts with `#\s*(r|load)` do we parse with SourceCodeKind.Script to distinguish
+        // real directives from `#r`/`#load` lines inside multiline string literals or block comments.
+        Interlocked.Increment(ref directiveValidationParseCount);
         var scriptTree = CSharpSyntaxTree.ParseText(content, ScriptDirectiveCheckParseOptions, path: relativePath, cancellationToken: ct);
         var root = scriptTree.GetRoot(ct);
         foreach (var trivia in root.DescendantTrivia(descendIntoTrivia: true))
@@ -1133,6 +1239,77 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
                     $"C# scripting directives (#r / #load) are forbidden in '{relativePath}'.");
             }
         }
+    }
+
+    private static bool MayContainScriptDirective(ReadOnlySpan<char> content)
+    {
+        var searchStart = 0;
+        while (searchStart < content.Length)
+        {
+            var relIdx = content[searchStart..].IndexOf('#');
+            if (relIdx < 0)
+            {
+                return false;
+            }
+
+            var hashIdx = searchStart + relIdx;
+            searchStart = hashIdx + 1;
+
+            var lineStart = hashIdx - 1;
+            var onlyHorizontalWs = true;
+            while (lineStart >= 0)
+            {
+                var ch = content[lineStart];
+                if (ch is '\n' or '\r' or '\u0085' or '\u2028' or '\u2029')
+                {
+                    break;
+                }
+                if (!char.IsWhiteSpace(ch) && ch != '\uFEFF')
+                {
+                    onlyHorizontalWs = false;
+                    break;
+                }
+                lineStart--;
+            }
+
+            if (!onlyHorizontalWs)
+            {
+                continue;
+            }
+
+            var after = hashIdx + 1;
+            while (after < content.Length)
+            {
+                var ch = content[after];
+                if (ch is '\n' or '\r' or '\u0085' or '\u2028' or '\u2029' || !char.IsWhiteSpace(ch))
+                {
+                    break;
+                }
+                after++;
+            }
+
+            var rest = content[after..];
+            if (StartsWithDirectiveKeyword(rest, "r") || StartsWithDirectiveKeyword(rest, "load"))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool StartsWithDirectiveKeyword(ReadOnlySpan<char> span, ReadOnlySpan<char> keyword)
+    {
+        if (!span.StartsWith(keyword, StringComparison.Ordinal))
+        {
+            return false;
+        }
+        if (span.Length == keyword.Length)
+        {
+            return true;
+        }
+        var next = span[keyword.Length];
+        return !(char.IsLetterOrDigit(next) || next == '_');
     }
 
     private (SessionState Session, Solution Solution, Document Document, int Version, Dictionary<DocumentId, DocumentKey> ReverseLookup, CancellationToken SessionLifetimeToken) ResolveDocumentSnapshot(
@@ -1191,7 +1368,27 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         return (symbol, token.Span);
     }
 
-    private readonly record struct MemberAccessTarget(bool IsMemberAccess, INamespaceOrTypeSymbol? Container, int LookupPosition, bool InstanceAccess);
+    private enum MemberAccessMode
+    {
+        Any,
+        InstanceMember,
+        StaticTypeMember,
+        NamespaceMember,
+    }
+
+    private readonly record struct MemberAccessTarget(
+        bool IsMemberAccess,
+        INamespaceOrTypeSymbol? Container,
+        int LookupPosition,
+        MemberAccessMode Mode);
+
+    private readonly record struct SymbolDedupeKey(SymbolKind Kind, string Name);
+
+    private readonly record struct CompletionCandidate(
+        ISymbol? Symbol,
+        string Label,
+        int PrefixRankValue,
+        int SortOrder);
 
     private static MemberAccessTarget TryFindMemberAccessContainer(
         SyntaxNode root,
@@ -1213,20 +1410,20 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         }
         if (wsScan <= 0 || text[wsScan - 1] != '.')
         {
-            return new MemberAccessTarget(false, null, position, false);
+            return new MemberAccessTarget(false, null, position, MemberAccessMode.Any);
         }
 
         var dotPos = wsScan - 1;
         var dotToken = root.FindToken(dotPos);
         if (dotToken.Parent is MemberAccessExpressionSyntax memberAccess)
         {
-            var container = ResolveContainerSymbol(semanticModel, memberAccess.Expression, ct, out var isInstance);
-            return new MemberAccessTarget(true, container, dotPos, isInstance);
+            var container = ResolveContainerSymbol(semanticModel, memberAccess.Expression, ct, out var mode);
+            return new MemberAccessTarget(true, container, dotPos, mode);
         }
         if (dotToken.Parent is QualifiedNameSyntax qualifiedName)
         {
-            var container = ResolveContainerSymbol(semanticModel, qualifiedName.Left, ct, out _);
-            return new MemberAccessTarget(true, container, dotPos, false);
+            var container = ResolveContainerSymbol(semanticModel, qualifiedName.Left, ct, out var mode);
+            return new MemberAccessTarget(true, container, dotPos, mode);
         }
 
         // Handle incomplete expression like `foo.` where Roslyn attached the dot to a preceding expression token.
@@ -1242,48 +1439,53 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
             {
                 if (node is ExpressionSyntax expr && expr.Span.End <= dotPos)
                 {
-                    var container = ResolveContainerSymbol(semanticModel, expr, ct, out var isInstance);
+                    var container = ResolveContainerSymbol(semanticModel, expr, ct, out var mode);
                     if (container is not null)
                     {
-                        return new MemberAccessTarget(true, container, dotPos, isInstance);
+                        return new MemberAccessTarget(true, container, dotPos, mode);
                     }
                     break;
                 }
             }
         }
 
-        return new MemberAccessTarget(true, null, dotPos, false);
+        return new MemberAccessTarget(true, null, dotPos, MemberAccessMode.Any);
     }
 
     private static INamespaceOrTypeSymbol? ResolveContainerSymbol(
         SemanticModel semanticModel,
         SyntaxNode expression,
         CancellationToken ct,
-        out bool isInstance)
+        out MemberAccessMode mode)
     {
-        isInstance = false;
+        mode = MemberAccessMode.Any;
         var symbolInfo = semanticModel.GetSymbolInfo(expression, ct);
         var sym = symbolInfo.Symbol ?? symbolInfo.CandidateSymbols.FirstOrDefault();
-        if (sym is INamespaceOrTypeSymbol nsOrType)
+        if (sym is INamespaceSymbol ns)
         {
-            isInstance = false;
-            return nsOrType;
+            mode = MemberAccessMode.NamespaceMember;
+            return ns;
+        }
+        if (sym is ITypeSymbol typeSymbol)
+        {
+            mode = MemberAccessMode.StaticTypeMember;
+            return typeSymbol;
         }
         var typeInfo = semanticModel.GetTypeInfo(expression, ct);
         if (typeInfo.Type is not null && typeInfo.Type.TypeKind != TypeKind.Error)
         {
-            isInstance = true;
+            mode = MemberAccessMode.InstanceMember;
             return typeInfo.Type;
         }
         return null;
     }
 
-    private static void AddSymbolCompletions(
+    private static void CollectSymbolCandidates(
         ImmutableArray<ISymbol> symbols,
         string prefix,
-        bool instanceOnly,
-        List<ScriptLangCompletionItem> target,
-        HashSet<string> seen,
+        MemberAccessMode accessMode,
+        List<CompletionCandidate> target,
+        HashSet<SymbolDedupeKey> seen,
         CancellationToken ct)
     {
         foreach (var sym in symbols)
@@ -1297,31 +1499,50 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
             {
                 continue;
             }
-            if (instanceOnly && sym.IsStatic && !(sym is IMethodSymbol m && m.IsExtensionMethod))
+
+            if (accessMode == MemberAccessMode.StaticTypeMember)
             {
-                continue;
+                // On `TypeName.` only static members (including consts and enum values) and nested types are valid.
+                if (sym is not ITypeSymbol)
+                {
+                    if (!sym.IsStatic)
+                    {
+                        continue;
+                    }
+                    if (sym is IMethodSymbol { MethodKind: MethodKind.ReducedExtension })
+                    {
+                        continue;
+                    }
+                }
             }
+            else if (accessMode == MemberAccessMode.InstanceMember)
+            {
+                // On `instance.` exclude static-only members and nested types/namespaces; reduced extension methods
+                // have IsStatic == false and remain included.
+                if (sym is ITypeSymbol or INamespaceSymbol)
+                {
+                    continue;
+                }
+                if (sym.IsStatic)
+                {
+                    continue;
+                }
+            }
+
             if (!MatchesPrefix(sym.Name, prefix))
             {
                 continue;
             }
 
-            var dedupeKey = $"{sym.Kind}:{sym.Name}";
-            if (!seen.Add(dedupeKey))
+            if (!seen.Add(new SymbolDedupeKey(sym.Kind, sym.Name)))
             {
                 continue;
             }
 
-            var kind = MapCompletionKind(sym);
-            var detail = sym.ToDisplayString(CompletionDetailFormat);
-            var doc = ExtractXmlDocSummary(sym.GetDocumentationCommentXml(cancellationToken: ct));
-
-            target.Add(new ScriptLangCompletionItem(
+            target.Add(new CompletionCandidate(
+                Symbol: sym,
                 Label: sym.Name,
-                Kind: kind,
-                Detail: detail,
-                Documentation: doc,
-                InsertText: sym.Name,
+                PrefixRankValue: PrefixRank(sym.Name, prefix),
                 SortOrder: MapSortOrder(sym)));
         }
     }
@@ -1423,31 +1644,84 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
 
     private static string? ExtractXmlDocSummary(string? xml)
     {
-        if (string.IsNullOrWhiteSpace(xml))
+        if (string.IsNullOrWhiteSpace(xml) || xml.IndexOf("summary", StringComparison.Ordinal) < 0)
         {
             return null;
         }
         try
         {
-            using var reader = XmlReader.Create(new StringReader(xml), new XmlReaderSettings
+            using var reader = XmlReader.Create(new StringReader(xml), XmlDocReaderSettings);
+            while (reader.Read())
             {
-                DtdProcessing = DtdProcessing.Prohibit,
-                XmlResolver = null,
-                MaxCharactersInDocument = 64 * 1024,
-            });
-            var doc = XDocument.Load(reader);
-            var summaryEl = doc.Descendants("summary").FirstOrDefault();
-            if (summaryEl is null)
-            {
-                return null;
+                if (reader.NodeType == XmlNodeType.Element && reader.LocalName == "summary")
+                {
+                    if (reader.IsEmptyElement)
+                    {
+                        return null;
+                    }
+                    var summaryDepth = reader.Depth;
+                    var sb = new StringBuilder(128);
+                    var needSpace = false;
+                    while (reader.Read())
+                    {
+                        if (reader.NodeType == XmlNodeType.EndElement
+                            && reader.Depth == summaryDepth
+                            && reader.LocalName == "summary")
+                        {
+                            break;
+                        }
+
+                        switch (reader.NodeType)
+                        {
+                            case XmlNodeType.Text:
+                            case XmlNodeType.CDATA:
+                            case XmlNodeType.Whitespace:
+                            case XmlNodeType.SignificantWhitespace:
+                                AppendCollapsedText(sb, reader.Value, ref needSpace);
+                                break;
+                            case XmlNodeType.Element:
+                            {
+                                var local = reader.LocalName;
+                                if (local is "see" or "seealso")
+                                {
+                                    var cref = reader.GetAttribute("cref");
+                                    var langword = reader.GetAttribute("langword");
+                                    var innerLabel = reader.IsEmptyElement ? null : ReadElementInnerText(reader, reader.Depth);
+                                    var label = !string.IsNullOrWhiteSpace(innerLabel)
+                                        ? innerLabel
+                                        : FormatCrefLabel(cref ?? langword ?? string.Empty);
+                                    AppendCollapsedText(sb, label, ref needSpace);
+                                }
+                                else if (local is "paramref" or "typeparamref")
+                                {
+                                    var name = reader.GetAttribute("name");
+                                    if (!string.IsNullOrEmpty(name))
+                                    {
+                                        AppendCollapsedText(sb, name, ref needSpace);
+                                    }
+                                }
+                                else if (local == "para" && sb.Length > 0)
+                                {
+                                    needSpace = true;
+                                }
+                                break;
+                            }
+                        }
+
+                        if (sb.Length > 1024)
+                        {
+                            break;
+                        }
+                    }
+
+                    if (sb.Length == 0)
+                    {
+                        return null;
+                    }
+                    return sb.Length > 1024 ? sb.ToString(0, 1024) + "..." : sb.ToString();
+                }
             }
-            var rendered = RenderXmlDocNodes(summaryEl);
-            if (string.IsNullOrWhiteSpace(rendered))
-            {
-                return null;
-            }
-            var collapsed = string.Join(' ', rendered.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-            return collapsed.Length > 1024 ? collapsed[..1024] + "..." : collapsed;
+            return null;
         }
         catch (Exception error) when (error is XmlException or InvalidOperationException)
         {
@@ -1455,44 +1729,63 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         }
     }
 
-    private static string RenderXmlDocNodes(XElement element)
+    private static string ReadElementInnerText(XmlReader reader, int elementDepth)
     {
         var sb = new StringBuilder();
-        foreach (var node in element.Nodes())
+        while (reader.Read())
         {
-            if (node is XText text)
+            if (reader.NodeType == XmlNodeType.EndElement && reader.Depth == elementDepth)
             {
-                sb.Append(text.Value);
+                break;
             }
-            else if (node is XElement child)
+            if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.Whitespace or XmlNodeType.SignificantWhitespace)
             {
-                var local = child.Name.LocalName;
-                if (local is "see" or "seealso")
-                {
-                    var label = child.Value;
-                    if (string.IsNullOrWhiteSpace(label))
-                    {
-                        var cref = child.Attribute("cref")?.Value ?? child.Attribute("langword")?.Value ?? string.Empty;
-                        if (cref.Length > 2 && cref[1] == ':') cref = cref[2..];
-                        var paren = cref.IndexOf('(');
-                        var head = paren >= 0 ? cref[..paren] : cref;
-                        var lastDot = head.LastIndexOf('.');
-                        var shortName = lastDot >= 0 ? head[(lastDot + 1)..] : head;
-                        label = paren >= 0 ? shortName + "()" : shortName;
-                    }
-                    sb.Append(label);
-                }
-                else if (local is "paramref" or "typeparamref")
-                {
-                    sb.Append(child.Attribute("name")?.Value ?? string.Empty);
-                }
-                else
-                {
-                    sb.Append(RenderXmlDocNodes(child));
-                }
+                sb.Append(reader.Value);
             }
         }
         return sb.ToString();
+    }
+
+    private static string FormatCrefLabel(string cref)
+    {
+        if (string.IsNullOrEmpty(cref))
+        {
+            return string.Empty;
+        }
+        if (cref.Length > 2 && cref[1] == ':')
+        {
+            cref = cref[2..];
+        }
+        var paren = cref.IndexOf('(');
+        var head = paren >= 0 ? cref[..paren] : cref;
+        var lastDot = head.LastIndexOf('.');
+        var shortName = lastDot >= 0 ? head[(lastDot + 1)..] : head;
+        return paren >= 0 ? shortName + "()" : shortName;
+    }
+
+    private static void AppendCollapsedText(StringBuilder sb, string text, ref bool needSpace)
+    {
+        foreach (var ch in text)
+        {
+            if (char.IsWhiteSpace(ch))
+            {
+                if (sb.Length > 0)
+                {
+                    needSpace = true;
+                }
+                continue;
+            }
+            if (needSpace && sb.Length > 0)
+            {
+                sb.Append(' ');
+                needSpace = false;
+            }
+            sb.Append(ch);
+            if (sb.Length > 1024)
+            {
+                return;
+            }
+        }
     }
 
     private SessionState GetSession(string? sessionId)
@@ -1558,6 +1851,7 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         long totalChars) : IDisposable
     {
         private readonly CancellationTokenSource lifetimeCts = new();
+        private long nextEditSequence;
         public string SessionId { get; } = sessionId;
         public object Gate { get; } = new();
         public AdhocWorkspace Workspace { get; } = workspace;
@@ -1566,10 +1860,14 @@ public sealed class ScriptLangWorkspaceEngine : IDisposable
         public Dictionary<DocumentId, DocumentKey> ReverseDocLookup { get; } = reverseDocLookup;
         public HashSet<DocumentKey> ReadOnlyDocs { get; } = readOnlyDocs;
         public Dictionary<DocumentKey, int> DocCharLengths { get; } = docCharLengths;
+        public Dictionary<DocumentKey, long> LastAppliedEditSequence { get; } = new();
+        public Dictionary<DocumentKey, long> LastAppliedDocumentVersion { get; } = new();
         public long TotalChars { get; set; } = totalChars;
         public int Version { get; set; } = 1;
         public CancellationToken LifetimeToken => lifetimeCts.Token;
         private int disposedFlag;
+
+        public long NextEditSequence() => Interlocked.Increment(ref nextEditSequence);
 
         public bool IsDisposed => Volatile.Read(ref disposedFlag) != 0;
 

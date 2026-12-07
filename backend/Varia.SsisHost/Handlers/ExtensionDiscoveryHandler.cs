@@ -141,7 +141,7 @@ internal sealed class ExtensionDiscoveryHandler : ISsisHostHandler
             includeBuiltIn = b;
         }
 
-        var resolvedBand = requestedBand ?? ResolveHighestInstalledBand();
+        var resolvedBand = requestedBand ?? WindowsManagedDtsLocator.TryGetConfiguredDefaultBand() ?? ResolveHighestInstalledBand();
         if (resolvedBand is null)
         {
             return Task.FromResult<object>(EmptyResult(
@@ -250,7 +250,7 @@ internal sealed class ExtensionDiscoveryHandler : ISsisHostHandler
     {
         if (maxTotalIconPayloadBytes <= 0) return;
 
-        var extractor = new ComponentIconExtractor();
+        using var extractor = new ComponentIconExtractor();
         var budget = new IconPayloadBudget(maxTotalIconPayloadBytes);
 
         // Pass 1: Prioritize 3rd-party / Feature Pack extensions across all categories so they never starve behind stock items.

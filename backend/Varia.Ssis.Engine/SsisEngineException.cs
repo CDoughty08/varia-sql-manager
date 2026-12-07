@@ -34,4 +34,6 @@ public static class SsisEngineErrorCodes
     public const string UnknownCodePage = "SSIS_UNKNOWN_CODEPAGE";
     public const string SpillQuotaExceeded = "SSIS_SPILL_QUOTA_EXCEEDED";
     public const string SpillCorrupted = "SSIS_SPILL_CORRUPTED";
+    public const string UntrustedWorkspace = "SSIS_UNTRUSTED_WORKSPACE";
+    public const string MemoryBudgetExceeded = "SSIS_MEMORY_BUDGET_EXCEEDED";
 }

@@ -292,7 +292,19 @@ public sealed class VariableDispenser : Wrapper.IDTSVariableDispenser100
                 {
                     throw new DtsRuntimeException($"Variable '{v.QualifiedName}' is read-only and cannot be locked for write.");
                 }
-                locked.Add(v);
+                if (readOnly && !v.ReadOnly)
+                {
+                    locked.Add(new Variable(
+                        name: v.Name,
+                        @namespace: v.Namespace,
+                        value: v.Value,
+                        readOnly: true,
+                        description: v.Description));
+                }
+                else
+                {
+                    locked.Add(v);
+                }
             }
             variables = locked;
         }

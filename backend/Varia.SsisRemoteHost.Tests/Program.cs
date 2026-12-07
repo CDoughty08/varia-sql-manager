@@ -29,6 +29,7 @@ public static class Program
         await RunSuiteAsync("ServiceInstaller opt-in commands & NT AUTHORITY\\SYSTEM hard-refusal", CheckServiceInstallerAsync);
         await RunSuiteAsync("RemoteAuditLogger structured JSONL & strict zero-secret verification", CheckAuditLoggerAsync);
         await RunSuiteAsync("CLI Program (--pair, --status, --revoke-client, --serve SYSTEM refusal)", CheckCliEntrypointAsync);
+        await RunSuiteAsync("Wave 6 RemoteHost audit checks (C-15, H-45, H-47, M-44)", () => Wave6RemoteHostAuditChecks.RunAsync(Check));
         if (OperatingSystem.IsWindows())
         {
             await RunSuiteAsync("SessionJobObject 1-session-to-1-Job-Object child process teardown on disconnect", CheckWindowsJobObjectTeardownAsync);
@@ -789,7 +790,7 @@ public static class Program
             var s0Caps = CapabilityProber.Probe(policyWinFormsEnabled, session0Probe);
             Check(s0Caps.IsSession0 && !s0Caps.IsInteractiveUserSession, "Session 0 reported accurately");
             Check(s0Caps.RemoteWinFormsModes.Count == 0, "Session 0 reports zero remoteWinFormsModes");
-            Check(s0Caps.HighestSsisBand == "17.0" && s0Caps.Supports64BitRuntime && s0Caps.Supports32BitRuntime, "SSIS bands and 64/32-bit runtime reported");
+            Check(s0Caps.HighestSsisBand == "17.0" && s0Caps.Supports64BitRuntime && !s0Caps.Supports32BitRuntime, "SSIS bands and 64-bit reported; 32-bit accurately false without x86 host binary (H-47)");
             Check(s0Caps.InstalledOleDbProviders.Contains("MSOLEDBSQL19") && s0Caps.MsdtcAvailable, "OLE DB providers and MSDTC reported");
 
             // 2. Interactive User-Session -> advertises embedded-stream!

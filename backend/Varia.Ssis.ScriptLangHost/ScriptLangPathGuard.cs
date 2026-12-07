@@ -106,11 +106,56 @@ public static partial class ScriptLangPathGuard
     /// <summary>
     /// Validates an absolute local metadata reference path before loading it as a Roslyn
     /// <see cref="Microsoft.CodeAnalysis.MetadataReference"/>. Rejects UNC, NT device paths, ADS,
-    /// control characters, non-DLL files, missing files, symlinks/reparse points, and non-allowlisted names.
+    /// control characters, non-DLL files, missing files, symlinks/reparse points on the leaf file or
+    /// any ancestor directory, and non-allowlisted names.
     /// </summary>
     public static string ValidateAllowlistedReferencePath(
         string? rawPath,
         IReadOnlySet<string> allowedAssemblyFileNames)
+    {
+        var fullPath = ValidateRawAbsoluteReferencePath(rawPath);
+        if (!fullPath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ScriptLangException(ScriptLangErrorCodes.ReferenceForbidden, "Only .dll metadata reference assemblies are allowed.");
+        }
+
+        var fileName = Path.GetFileName(fullPath);
+        if (!allowedAssemblyFileNames.Contains(fileName))
+        {
+            throw new ScriptLangException(
+                ScriptLangErrorCodes.ReferenceForbidden,
+                $"Metadata reference '{fileName}' is not on the allowlist.");
+        }
+
+        EnsureNoReparsePointsOnFileAndAncestors(fullPath, fileName);
+        return fullPath;
+    }
+
+    /// <summary>
+    /// Validates an absolute local reference or SDK artifact path (DLL, XML doc, or .nupkg),
+    /// rejecting UNC/device/ADS syntax and symlinks/reparse points on the file or any ancestor directory.
+    /// </summary>
+    public static string ValidateSafeReferenceFilePath(string? rawPath)
+    {
+        var fullPath = ValidateRawAbsoluteReferencePath(rawPath);
+        EnsureNoReparsePointsOnFileAndAncestors(fullPath, Path.GetFileName(fullPath));
+        return fullPath;
+    }
+
+    /// <summary>
+    /// Validates an absolute local reference directory path, rejecting UNC/device/ADS syntax and
+    /// symlinks/reparse points on the directory itself or any ancestor directory. Returns <c>null</c>
+    /// when the directory does not exist (and no ancestor is a reparse point).
+    /// </summary>
+    public static string? ValidateSafeReferenceDirectoryIfExists(string? rawDirPath)
+    {
+        var fullDir = ValidateRawAbsoluteReferencePath(rawDirPath);
+        var trimmed = TrimTrailingDirectorySeparators(fullDir);
+        EnsureNoReparsePointsInPathSegments(trimmed, checkLeafAsDirectory: true, out var leafExists);
+        return leafExists ? trimmed : null;
+    }
+
+    private static string ValidateRawAbsoluteReferencePath(string? rawPath)
     {
         if (string.IsNullOrWhiteSpace(rawPath) || rawPath.Length > 2048)
         {
@@ -146,31 +191,166 @@ public static partial class ScriptLangPathGuard
             throw new ScriptLangException(ScriptLangErrorCodes.ReferenceForbidden, "Alternate data streams are forbidden for metadata references.");
         }
 
-        var fullPath = Path.GetFullPath(rawPath);
-        if (!fullPath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new ScriptLangException(ScriptLangErrorCodes.ReferenceForbidden, "Only .dll metadata reference assemblies are allowed.");
-        }
+        return Path.GetFullPath(rawPath);
+    }
 
-        var fileName = Path.GetFileName(fullPath);
-        if (!allowedAssemblyFileNames.Contains(fileName))
-        {
-            throw new ScriptLangException(
-                ScriptLangErrorCodes.ReferenceForbidden,
-                $"Metadata reference '{fileName}' is not on the allowlist.");
-        }
-
-        if (!File.Exists(fullPath))
-        {
-            throw new ScriptLangException(ScriptLangErrorCodes.NotFound, $"Allowlisted metadata reference '{fileName}' was not found.");
-        }
+    /// <summary>
+    /// Validates a candidate reference file path (syntax, ancestor reparse points, and leaf reparse points)
+    /// BEFORE checking existence, so a leaf symlink/reparse point is never followed by <c>File.Exists</c>.
+    /// Returns <see langword="false"/> if the file does not exist; throws <see cref="ScriptLangException"/>
+    /// (<see cref="ScriptLangErrorCodes.ReferenceForbidden"/>) if the path or any ancestor/leaf is unsafe.
+    /// </summary>
+    public static bool TryValidateExistingSafeReferenceFilePath(string rawPath, out string? safeFullPath)
+    {
+        safeFullPath = null;
+        var fullPath = ValidateRawAbsoluteReferencePath(rawPath);
+        EnsureNoReparsePointsInPathSegments(fullPath, checkLeafAsDirectory: false, out _);
 
         var info = new FileInfo(fullPath);
-        if ((info.Attributes & FileAttributes.ReparsePoint) != 0 || info.LinkTarget is not null)
+        if (IsReparsePointOrLink(info, fullPath, isDirectory: false))
         {
             throw new ScriptLangException(ScriptLangErrorCodes.ReferenceForbidden, "Symlink or reparse-point metadata references are forbidden.");
         }
 
-        return fullPath;
+        if (!info.Exists)
+        {
+            return false;
+        }
+
+        safeFullPath = fullPath;
+        return true;
+    }
+
+    private static void EnsureNoReparsePointsOnFileAndAncestors(string fullPath, string displayFileName)
+    {
+        // Walk ancestors top-down BEFORE touching the leaf file so an ancestor junction/symlink
+        // pointing to a UNC share or external location is never traversed by File.Exists.
+        EnsureNoReparsePointsInPathSegments(fullPath, checkLeafAsDirectory: false, out _);
+
+        var info = new FileInfo(fullPath);
+        if (IsReparsePointOrLink(info, fullPath, isDirectory: false))
+        {
+            throw new ScriptLangException(ScriptLangErrorCodes.ReferenceForbidden, "Symlink or reparse-point metadata references are forbidden.");
+        }
+
+        if (!info.Exists)
+        {
+            throw new ScriptLangException(ScriptLangErrorCodes.NotFound, $"Allowlisted metadata reference '{displayFileName}' was not found.");
+        }
+    }
+
+    private static void EnsureNoReparsePointsInPathSegments(string fullPath, bool checkLeafAsDirectory, out bool leafExists)
+    {
+        leafExists = false;
+        var root = Path.GetPathRoot(fullPath);
+        if (string.IsNullOrEmpty(root))
+        {
+            throw new ScriptLangException(ScriptLangErrorCodes.ReferenceForbidden, "Metadata reference path must be rooted.");
+        }
+
+        var remainder = fullPath.Length > root.Length ? fullPath[root.Length..] : string.Empty;
+        var segments = remainder.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+        var dirSegmentCount = checkLeafAsDirectory ? segments.Length : Math.Max(0, segments.Length - 1);
+
+        var current = root;
+        for (var i = 0; i < dirSegmentCount; i++)
+        {
+            current = Path.Combine(current, segments[i]);
+            var dirInfo = new DirectoryInfo(current);
+            if (IsReparsePointOrLink(dirInfo, current, isDirectory: true))
+            {
+                if (IsMacOsSipRootAlias(current, dirInfo.LinkTarget))
+                {
+                    continue;
+                }
+                throw new ScriptLangException(
+                    ScriptLangErrorCodes.ReferenceForbidden,
+                    "Symlink or reparse-point ancestor directories are forbidden for metadata references.");
+            }
+            if (!dirInfo.Exists)
+            {
+                return;
+            }
+        }
+
+        if (checkLeafAsDirectory)
+        {
+            leafExists = Directory.Exists(fullPath);
+        }
+    }
+
+    private static bool IsReparsePointOrLink(FileSystemInfo info, string path, bool isDirectory)
+    {
+        try
+        {
+            if (info.LinkTarget is not null)
+            {
+                return true;
+            }
+        }
+        catch (IOException)
+        {
+            // Fall through to attribute inspection.
+        }
+        catch (UnauthorizedAccessException)
+        {
+            throw new ScriptLangException(
+                ScriptLangErrorCodes.ReferenceForbidden,
+                isDirectory
+                    ? "Unable to verify ancestor directory safety for metadata reference."
+                    : "Unable to verify file safety for metadata reference.");
+        }
+
+        try
+        {
+            var attrs = File.GetAttributes(path);
+            return (attrs & FileAttributes.ReparsePoint) != 0;
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            throw new ScriptLangException(
+                ScriptLangErrorCodes.ReferenceForbidden,
+                isDirectory
+                    ? "Unable to verify ancestor directory safety for metadata reference."
+                    : "Unable to verify file safety for metadata reference.");
+        }
+        catch (IOException)
+        {
+            // Fail closed on any I/O error while inspecting attributes (e.g., broken/unreadable reparse point).
+            throw new ScriptLangException(
+                ScriptLangErrorCodes.ReferenceForbidden,
+                isDirectory
+                    ? "Unable to verify ancestor directory safety for metadata reference."
+                    : "Unable to verify file safety for metadata reference.");
+        }
+    }
+
+    private static bool IsMacOsSipRootAlias(string fullPath, string? linkTarget)
+    {
+        if (!OperatingSystem.IsMacOS() || string.IsNullOrEmpty(linkTarget))
+        {
+            return false;
+        }
+        return (fullPath == "/var" && linkTarget == "private/var")
+            || (fullPath == "/tmp" && linkTarget == "private/tmp")
+            || (fullPath == "/etc" && linkTarget == "private/etc");
+    }
+
+    private static string TrimTrailingDirectorySeparators(string fullPath)
+    {
+        var root = Path.GetPathRoot(fullPath);
+        if (string.IsNullOrEmpty(root) || fullPath.Length <= root.Length)
+        {
+            return fullPath;
+        }
+        return fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }
 }
