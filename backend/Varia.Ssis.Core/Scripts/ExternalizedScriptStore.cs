@@ -938,7 +938,8 @@ public static class ExternalizedScriptStore
                     yield return nested;
                 }
             }
-            else if (resolved.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            else if (resolved.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)
+                || resolved.EndsWith(".vb", StringComparison.OrdinalIgnoreCase))
             {
                 yield return resolved;
             }

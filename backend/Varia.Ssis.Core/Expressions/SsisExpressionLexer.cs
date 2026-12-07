@@ -184,6 +184,14 @@ public static class SsisExpressionLexer
                 {
                     pos++;
                     while (pos < len && (char.IsLetterOrDigit(input[pos]) || input[pos] == '_')) pos++;
+                    if (pos + 2 < len
+                        && input[pos] == ':'
+                        && input[pos + 1] == ':'
+                        && (char.IsLetter(input[pos + 2]) || input[pos + 2] == '_'))
+                    {
+                        pos += 2;
+                        while (pos < len && (char.IsLetterOrDigit(input[pos]) || input[pos] == '_')) pos++;
+                    }
                     tokens.Add(new SsisExpressionToken(SsisExpressionTokenKind.VariableRef, input[start..pos], start, pos - start));
                     continue;
                 }

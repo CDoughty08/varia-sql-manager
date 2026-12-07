@@ -2787,23 +2787,21 @@ public static partial class DataFlowSchemaPropagator
             if (codePage is not null) col.CodePage = codePage;
         }
 
-        if (updateCachedAttrs && HasAnyCachedTypeAttr(col.UnknownAttributes))
+        if (updateCachedAttrs)
         {
+            // DTSX2 <inputColumn> elements store type metadata exclusively in cached* attributes.
             SetOrRemoveUnknownAttr(col.UnknownAttributes, "cachedDataType", col.DataType);
             SetOrRemoveUnknownAttr(col.UnknownAttributes, "cachedLength", col.Length?.ToString(CultureInfo.InvariantCulture));
             SetOrRemoveUnknownAttr(col.UnknownAttributes, "cachedPrecision", col.Precision?.ToString(CultureInfo.InvariantCulture));
             SetOrRemoveUnknownAttr(col.UnknownAttributes, "cachedScale", col.Scale?.ToString(CultureInfo.InvariantCulture));
             SetOrRemoveUnknownAttr(col.UnknownAttributes, "cachedCodePage", col.CodePage?.ToString(CultureInfo.InvariantCulture));
+            SetOrRemoveUnknownAttr(col.UnknownAttributes, "dataType", null);
+            SetOrRemoveUnknownAttr(col.UnknownAttributes, "length", null);
+            SetOrRemoveUnknownAttr(col.UnknownAttributes, "precision", null);
+            SetOrRemoveUnknownAttr(col.UnknownAttributes, "scale", null);
+            SetOrRemoveUnknownAttr(col.UnknownAttributes, "codePage", null);
         }
     }
-
-    private static bool HasAnyCachedTypeAttr(Dictionary<XName, string> attrs) =>
-        attrs.Keys.Any(k =>
-            k.LocalName.Equals("cachedDataType", StringComparison.OrdinalIgnoreCase)
-            || k.LocalName.Equals("cachedLength", StringComparison.OrdinalIgnoreCase)
-            || k.LocalName.Equals("cachedPrecision", StringComparison.OrdinalIgnoreCase)
-            || k.LocalName.Equals("cachedScale", StringComparison.OrdinalIgnoreCase)
-            || k.LocalName.Equals("cachedCodePage", StringComparison.OrdinalIgnoreCase));
 
     private static void SetOrRemoveUnknownAttr(Dictionary<XName, string> attrs, string attrName, string? value)
     {

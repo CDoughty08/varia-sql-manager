@@ -825,23 +825,28 @@ public static class TierBProjectStager
                     private ComponentProxyBridge _bridge;
                     private PipelineBuffer _asyncOutputBuffer;
                     private int _asyncOutputId;
+                    private readonly Dictionary<int, PipelineBuffer> _asyncOutputBuffers = new Dictionary<int, PipelineBuffer>();
+                    private readonly List<int> _asyncOutputOrder = new List<int>();
+                    private readonly HashSet<int> _completedInputs = new HashSet<int>();
                     private bool _isAsyncOutput;
 
                     public override void PreExecute()
                     {
                         base.PreExecute();
+                        _completedInputs.Clear();
                         var inputCols = BuildPrimaryInputSchema(out var isAsync);
                         var outputCols = BuildPrimaryOutputSchema(isAsync);
                         _isAsyncOutput = isAsync;
 
                         var variables = CaptureVariables();
+                        var connections = CaptureConnections();
                         var prePayload = ProxyJsonCodec.EncodeComponentPreExecuteRequest(
                             ComponentMetaData != null ? ComponentMetaData.Name : "ScriptComponent",
                             inputCols,
                             outputCols,
                             variables,
                             DeclaredReadOnlyVariables,
-                            null,
+                            connections,
                             isAsync,
                             ComponentProxyBridge.BatchSize);
 
@@ -864,16 +869,35 @@ public static class TierBProjectStager
                         base.PrimeOutput(Outputs, OutputIDs, Buffers, OutputMap);
                         if (Outputs <= 0 || OutputIDs == null || Buffers == null) return;
 
-                        _asyncOutputId = OutputIDs[0];
-                        _asyncOutputBuffer = Buffers[0];
+                        _asyncOutputBuffers.Clear();
+                        _asyncOutputOrder.Clear();
+                        var count = Math.Min(Outputs, Math.Min(OutputIDs.Length, Buffers.Length));
+                        for (var i = 0; i < count; i++)
+                        {
+                            if (Buffers[i] == null) continue;
+                            _asyncOutputBuffers[OutputIDs[i]] = Buffers[i];
+                            _asyncOutputOrder.Add(OutputIDs[i]);
+                        }
+                        if (_asyncOutputOrder.Count == 0) return;
 
-                        // Script Source (no inputs): pull rows immediately during PrimeOutput.
+                        _asyncOutputId = _asyncOutputOrder[0];
+                        _asyncOutputBuffer = _asyncOutputBuffers[_asyncOutputId];
+
+                        // Script Source (no inputs): pull rows immediately during PrimeOutput and close any secondary async outputs.
                         if (ComponentMetaData != null && ComponentMetaData.InputCollection.Count == 0 && _bridge != null)
                         {
                             var outSchema = BuildAsyncOutputSchema(_asyncOutputId);
                             var outIndexes = GetColumnIndexes(_asyncOutputId);
                             var adapter = new RealPipelineBufferAdapter(_asyncOutputBuffer, outIndexes, outSchema, OutputMap);
                             _bridge.PullSourceBuffer(adapter);
+                            for (var i = 1; i < _asyncOutputOrder.Count; i++)
+                            {
+                                var secondaryBuf = _asyncOutputBuffers[_asyncOutputOrder[i]];
+                                if (secondaryBuf != null && !secondaryBuf.EndOfRowset)
+                                {
+                                    secondaryBuf.SetEndOfRowset();
+                                }
+                            }
                         }
                     }
 
@@ -889,19 +913,79 @@ public static class TierBProjectStager
                             // Destination component
                             _bridge.ProcessPipelineBuffer(inAdapter, null);
                         }
-                        else if (_isAsyncOutput && _asyncOutputBuffer != null)
+                        else if ((_isAsyncOutput || !HasSynchronousOutput(InputID)) && _asyncOutputBuffers.Count > 0)
                         {
-                            // Asynchronous transform
-                            var outSchema = BuildAsyncOutputSchema(_asyncOutputId);
-                            var outIndexes = GetColumnIndexes(_asyncOutputId);
-                            var outAdapter = new RealPipelineBufferAdapter(_asyncOutputBuffer, outIndexes, outSchema, OutputMap);
+                            // Asynchronous transform (supports multi-input and secondary async outputs)
+                            var expectedInputs = ComponentMetaData != null ? ComponentMetaData.InputCollection.Count : 1;
+                            var targetOutId = _asyncOutputId;
+                            var targetOutBuf = _asyncOutputBuffer;
+                            var outSchema = BuildAsyncOutputSchema(targetOutId);
+                            var outIndexes = GetColumnIndexes(targetOutId);
+                            var deferEndOfRowset = expectedInputs > 1;
+                            var outAdapter = new RealPipelineBufferAdapter(targetOutBuf, outIndexes, outSchema, OutputMap, deferEndOfRowset);
                             _bridge.ProcessPipelineBuffer(inAdapter, outAdapter);
+                            if (Buffer.EndOfRowset)
+                            {
+                                _completedInputs.Add(InputID);
+                                if (_completedInputs.Count >= expectedInputs)
+                                {
+                                    for (var i = 0; i < _asyncOutputOrder.Count; i++)
+                                    {
+                                        var asyncBuf = _asyncOutputBuffers[_asyncOutputOrder[i]];
+                                        if (asyncBuf != null && !asyncBuf.EndOfRowset)
+                                        {
+                                            asyncBuf.SetEndOfRowset();
+                                        }
+                                    }
+                                }
+                            }
                         }
                         else
                         {
                             // Synchronous in-place transform
                             _bridge.ProcessSynchronousBuffer(inAdapter);
                         }
+                    }
+
+                    private bool HasSynchronousOutput(int inputId)
+                    {
+                        if (ComponentMetaData == null) return false;
+                        foreach (IDTSOutput100 output in ComponentMetaData.OutputCollection)
+                        {
+                            if (output.SynchronousInputID == inputId) return true;
+                        }
+                        return false;
+                    }
+
+                    private List<ShimConnectionDescriptor> CaptureConnections()
+                    {
+                        var list = new List<ShimConnectionDescriptor>();
+                        if (ComponentMetaData == null || ComponentMetaData.RuntimeConnectionCollection == null) return list;
+                        foreach (IDTSRuntimeConnection100 rc in ComponentMetaData.RuntimeConnectionCollection)
+                        {
+                            if (rc == null) continue;
+                            var connStr = string.Empty;
+                            var creationName = string.Empty;
+                            try
+                            {
+                                var cm = rc.ConnectionManager;
+                                if (cm != null)
+                                {
+                                    connStr = cm.ConnectionString ?? string.Empty;
+                                    creationName = cm.CreationName ?? string.Empty;
+                                }
+                            }
+                            catch
+                            {
+                            }
+                            list.Add(new ShimConnectionDescriptor
+                            {
+                                Name = rc.Name ?? string.Empty,
+                                ConnectionString = connStr,
+                                CreationName = creationName,
+                            });
+                        }
+                        return list;
                     }
 
                     public override void PostExecute()
@@ -1303,16 +1387,19 @@ public static class TierBProjectStager
                         private readonly PipelineBuffer _buffer;
                         private readonly int[] _columnIndexes;
                         private readonly IReadOnlyList<ShimColumnSchema> _schema;
+                        private readonly bool _deferEndOfRowset;
 
                         public RealPipelineBufferAdapter(
                             PipelineBuffer buffer,
                             int[] columnIndexes,
                             IReadOnlyList<ShimColumnSchema> schema,
-                            OutputNameMap outputMap)
+                            OutputNameMap outputMap,
+                            bool deferEndOfRowset = false)
                         {
                             _buffer = buffer;
                             _columnIndexes = columnIndexes;
                             _schema = schema;
+                            _deferEndOfRowset = deferEndOfRowset;
                             _ = outputMap;
                         }
 
@@ -1427,7 +1514,13 @@ public static class TierBProjectStager
                         public void DirectRowToError(int errorCode, int errorColumn, int errorOutputId) =>
                             _buffer.DirectErrorRow(errorOutputId, errorCode, errorColumn);
                         public void AddRow() => _buffer.AddRow();
-                        public void SetEndOfRowset() => _buffer.SetEndOfRowset();
+                        public void SetEndOfRowset()
+                        {
+                            if (!_deferEndOfRowset)
+                            {
+                                _buffer.SetEndOfRowset();
+                            }
+                        }
                     }
                 }
             }
@@ -2036,7 +2129,14 @@ public static class TierBProjectStager
     }
 
     private static string EscapeCSharpString(string value) =>
-        value.Replace("\\", "\\\\").Replace("\"", "\\\"");
+        value
+            .Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("\"", "\\\"", StringComparison.Ordinal)
+            .Replace("\r", "\\r", StringComparison.Ordinal)
+            .Replace("\n", "\\n", StringComparison.Ordinal)
+            .Replace("\u0085", "\\u0085", StringComparison.Ordinal)
+            .Replace("\u2028", "\\u2028", StringComparison.Ordinal)
+            .Replace("\u2029", "\\u2029", StringComparison.Ordinal);
 
     private static void WriteUtf8(string path, string content)
     {

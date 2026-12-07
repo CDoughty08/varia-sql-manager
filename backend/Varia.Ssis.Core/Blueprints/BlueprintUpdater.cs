@@ -867,12 +867,27 @@ public static class BlueprintUpdater
             }
         }
 
-        // Re-attach external outgoing paths and remap downstream lineageIds for matched output columns!
+        // Re-attach external outgoing paths and remap downstream lineageIds for matched output columns (including renamed components)!
         var oldToNewLineageMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var oldMemberByRef = new Dictionary<string, DtsxPipelineComponent>(StringComparer.OrdinalIgnoreCase);
+        foreach (var oldMember in oldMembers)
+        {
+            if (!string.IsNullOrWhiteSpace(oldMember.RefId))
+            {
+                oldMemberByRef.TryAdd(oldMember.RefId, oldMember);
+            }
+        }
+
         foreach (var (oldLid, (oldCompRef, oldOutName, oldColName)) in oldOutputColLineageMap)
         {
-            var matchedComp = expanded.AddedComponents.FirstOrDefault(c => c.RefId.Equals(oldCompRef, StringComparison.OrdinalIgnoreCase));
+            DtsxPipelineComponent? matchedComp = null;
+            if (oldMemberByRef.TryGetValue(oldCompRef, out var oldComp))
+            {
+                matchedComp = MatchNewComponent(oldComp, oldMembers, expanded.AddedComponents);
+            }
+            matchedComp ??= expanded.AddedComponents.FirstOrDefault(c => c.RefId.Equals(oldCompRef, StringComparison.OrdinalIgnoreCase));
             var matchedOut = matchedComp?.Outputs.FirstOrDefault(o => o.Name.Equals(oldOutName, StringComparison.OrdinalIgnoreCase))
+                ?? matchedComp?.Outputs.FirstOrDefault(o => !o.IsErrorOut)
                 ?? matchedComp?.Outputs.FirstOrDefault();
             var matchedCol = matchedOut?.OutputColumns.FirstOrDefault(col => col.Name.Equals(oldColName, StringComparison.OrdinalIgnoreCase));
             if (matchedCol is not null && !string.IsNullOrWhiteSpace(matchedCol.LineageId))
@@ -906,10 +921,15 @@ public static class BlueprintUpdater
 
         if (oldToNewLineageMap.Count > 0)
         {
+            var emptyRefRebind = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var newMemberRefs = new HashSet<string>(expanded.AddedComponents.Select(c => c.RefId), StringComparer.OrdinalIgnoreCase);
             foreach (var downstream in pipeline.Components)
             {
                 if (newMemberRefs.Contains(downstream.RefId)) continue;
+                foreach (var prop in downstream.Properties)
+                {
+                    BlueprintInstantiator.RemapComponentProperty(prop, oldToNewLineageMap, emptyRefRebind);
+                }
                 foreach (var inp in downstream.Inputs)
                 {
                     foreach (var inCol in inp.InputColumns)
@@ -919,8 +939,19 @@ public static class BlueprintUpdater
                         {
                             inCol.LineageId = remapped;
                         }
+                        BlueprintInstantiator.RemapColumnUnknownElements(inCol.UnknownElements, oldToNewLineageMap, emptyRefRebind);
                     }
+                    BlueprintInstantiator.RemapColumnUnknownElements(inp.UnknownElements, oldToNewLineageMap, emptyRefRebind);
                 }
+                foreach (var outp in downstream.Outputs)
+                {
+                    foreach (var outCol in outp.OutputColumns)
+                    {
+                        BlueprintInstantiator.RemapColumnUnknownElements(outCol.UnknownElements, oldToNewLineageMap, emptyRefRebind);
+                    }
+                    BlueprintInstantiator.RemapColumnUnknownElements(outp.UnknownElements, oldToNewLineageMap, emptyRefRebind);
+                }
+                BlueprintInstantiator.RemapColumnUnknownElements(downstream.UnknownElements, oldToNewLineageMap, emptyRefRebind);
             }
         }
 

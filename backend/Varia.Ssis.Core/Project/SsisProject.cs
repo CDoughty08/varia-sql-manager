@@ -8,6 +8,8 @@ public sealed class SsisProjectConfiguration
     public SsisTargetServerVersion TargetServerVersion { get; set; } = SsisTargetServerVersion.SqlServer2022;
     public SsisProtectionLevel ProtectionLevel { get; set; } = SsisProtectionLevel.DontSaveSensitive;
     public Dictionary<string, string> ExtraOptions { get; init; } = new(StringComparer.Ordinal);
+    public List<XElement> ExtraOptionElements { get; init; } = [];
+    public List<XElement> UnknownElements { get; init; } = [];
 }
 
 public sealed class SsisProjectPackageEntry
@@ -39,6 +41,8 @@ public sealed class SsisProject
     public List<SsisProjectPackageEntry> Packages { get; init; } = [];
     public List<SsisProjectConnectionEntry> ConnectionManagers { get; init; } = [];
     public Dictionary<string, string> Properties { get; init; } = new(StringComparer.Ordinal);
+    public Dictionary<XName, string> UnknownSsisProjectAttributes { get; init; } = [];
+    public List<XElement> UnknownSsisProjectElements { get; init; } = [];
     public List<XElement> UnknownTopLevelElements { get; init; } = [];
 }
 
@@ -98,15 +102,31 @@ public static class SsisProjectSerializer
                 new XElement("TargetServerVersion", config.TargetServerVersion.ToDtprojString()),
                 new XElement("ProtectionLevel", config.ProtectionLevel.ToString()));
 
+            var emittedElementNames = new HashSet<string>(
+                config.ExtraOptionElements.Select(e => e.Name.LocalName),
+                StringComparer.Ordinal);
             foreach (var (key, value) in config.ExtraOptions.OrderBy(pair => pair.Key, StringComparer.Ordinal))
             {
-                optionsEl.Add(new XElement(key, value));
+                if (!emittedElementNames.Contains(key))
+                {
+                    optionsEl.Add(new XElement(key, value));
+                }
             }
 
-            configsEl.Add(new XElement(
+            foreach (var optEl in config.ExtraOptionElements)
+            {
+                optionsEl.Add(new XElement(optEl));
+            }
+
+            var cfgEl = new XElement(
                 "Configuration",
                 new XElement("Name", config.Name),
-                optionsEl));
+                optionsEl);
+            foreach (var unknownCfgChild in config.UnknownElements)
+            {
+                cfgEl.Add(new XElement(unknownCfgChild));
+            }
+            configsEl.Add(cfgEl);
         }
         root.Add(configsEl);
 
@@ -161,6 +181,19 @@ public static class SsisProjectSerializer
             }
             ssisProject.Add(connsEl);
 
+            foreach (var (attrName, attrValue) in project.UnknownSsisProjectAttributes)
+            {
+                if (ssisProject.Attribute(attrName) is null)
+                {
+                    ssisProject.Add(new XAttribute(attrName, attrValue));
+                }
+            }
+
+            foreach (var unknownChild in project.UnknownSsisProjectElements)
+            {
+                ssisProject.Add(new XElement(unknownChild));
+            }
+
             var modelSpecific = new XElement(
                 "DeploymentModelSpecificContent",
                 new XElement("Manifest", ssisProject));
@@ -207,7 +240,7 @@ public static class SsisProjectSerializer
         return SsisXml.WriteCanonical(SsisXml.CreateCanonicalDocument(root));
     }
 
-    private static SsisProject ParseDocument(XDocument doc, string? fallbackName)
+    internal static SsisProject ParseDocument(XDocument doc, string? fallbackName)
     {
         var root = doc.Root;
         if (root is null || !root.Name.LocalName.Equals("Project", StringComparison.Ordinal))
@@ -272,10 +305,22 @@ public static class SsisProjectSerializer
                                 protectionLevel = parsedLevel;
                             }
                         }
+                        else if (opt.HasElements || opt.HasAttributes)
+                        {
+                            cfg.ExtraOptionElements.Add(new XElement(opt));
+                        }
                         else
                         {
                             cfg.ExtraOptions[opt.Name.LocalName] = opt.Value;
                         }
+                    }
+                }
+
+                foreach (var cfgChild in cfgEl.Elements())
+                {
+                    if (cfgChild.Name.LocalName is not ("Name" or "Options"))
+                    {
+                        cfg.UnknownElements.Add(new XElement(cfgChild));
                     }
                 }
 
@@ -367,6 +412,23 @@ public static class SsisProjectSerializer
                         RelativePath = rel,
                         DtsId = id,
                     });
+                }
+            }
+
+            foreach (var attr in ssisProject.Attributes())
+            {
+                if (attr.IsNamespaceDeclaration || attr.Name.LocalName == "ProtectionLevel")
+                {
+                    continue;
+                }
+                project.UnknownSsisProjectAttributes[attr.Name] = attr.Value;
+            }
+
+            foreach (var child in ssisProject.Elements())
+            {
+                if (child.Name.LocalName is not ("Properties" or "Packages" or "ConnectionManagers"))
+                {
+                    project.UnknownSsisProjectElements.Add(new XElement(child));
                 }
             }
         }

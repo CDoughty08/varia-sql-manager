@@ -167,13 +167,16 @@ public static class SsisXml
     /// </summary>
     private sealed class BoundedXmlTextReader(TextReader inner, long maxCharacters) : TextReader
     {
+        private const int RingMask = 15;
         private long _charsRead;
         private int _scanState; // 0=normal, 1=in comment, 2=in cdata, 3=in processing instruction
         private readonly char[] _ring = new char[16];
+        private int _ringPos;
         private int _ringCount;
         private bool _inEntityRef;
         private bool _entityOverflow;
-        private readonly StringBuilder _entityBuf = new(16);
+        private readonly char[] _entityChars = new char[64];
+        private int _entityLen;
 
         public override int Peek() => inner.Peek();
 
@@ -191,9 +194,10 @@ public static class SsisXml
         public override int Read(char[] buffer, int index, int count)
         {
             var read = inner.Read(buffer, index, count);
-            for (var i = 0; i < read; i++)
+            var span = buffer.AsSpan(index, read);
+            for (var i = 0; i < span.Length; i++)
             {
-                AccountAndScan(buffer[index + i]);
+                AccountAndScan(span[i]);
             }
             return read;
         }
@@ -215,75 +219,81 @@ public static class SsisXml
                 throw new SsisCoreException(SsisErrorCodes.XmlTooLarge, $"XML document exceeds the maximum length of {maxCharacters} characters.");
             }
 
-            PushRing(ch);
-
-            if (_scanState == 1)
+            _ring[_ringPos] = ch;
+            _ringPos = (_ringPos + 1) & RingMask;
+            if (_ringCount < 16)
             {
-                if (EndsWith("-->"))
+                _ringCount++;
+            }
+
+            if (_scanState != 0)
+            {
+                if (ch == '>')
                 {
-                    _scanState = 0;
-                    _ringCount = 0;
+                    if ((_scanState == 1 && EndsWith("-->"))
+                        || (_scanState == 2 && EndsWith("]]>"))
+                        || (_scanState == 3 && EndsWith("?>")))
+                    {
+                        _scanState = 0;
+                        _ringCount = 0;
+                    }
                 }
                 return;
             }
 
-            if (_scanState == 2)
+            switch (ch)
             {
-                if (EndsWith("]]>"))
-                {
-                    _scanState = 0;
-                    _ringCount = 0;
-                }
-                return;
-            }
-
-            if (_scanState == 3)
-            {
-                if (EndsWith("?>"))
-                {
-                    _scanState = 0;
-                    _ringCount = 0;
-                }
-                return;
-            }
-
-            if (EndsWith("<!--"))
-            {
-                _scanState = 1;
-                _inEntityRef = false;
-                _entityOverflow = false;
-                _ringCount = 0;
-                return;
-            }
-
-            if (EndsWith("<![CDATA["))
-            {
-                _scanState = 2;
-                _inEntityRef = false;
-                _entityOverflow = false;
-                _ringCount = 0;
-                return;
-            }
-
-            if (EndsWith("<?"))
-            {
-                _scanState = 3;
-                _inEntityRef = false;
-                _entityOverflow = false;
-                _ringCount = 0;
-                return;
-            }
-
-            if (EndsWithIgnoreCase("<!DOCTYPE") || EndsWithIgnoreCase("<!ENTITY"))
-            {
-                throw new SsisCoreException(SsisErrorCodes.XmlSecurityViolation, "XML document contains prohibited DTD or entity constructs.");
+                case '-':
+                    if (EndsWith("<!--"))
+                    {
+                        _scanState = 1;
+                        _inEntityRef = false;
+                        _entityOverflow = false;
+                        _ringCount = 0;
+                        return;
+                    }
+                    break;
+                case '[':
+                    if (EndsWith("<![CDATA["))
+                    {
+                        _scanState = 2;
+                        _inEntityRef = false;
+                        _entityOverflow = false;
+                        _ringCount = 0;
+                        return;
+                    }
+                    break;
+                case '?':
+                    if (EndsWith("<?"))
+                    {
+                        _scanState = 3;
+                        _inEntityRef = false;
+                        _entityOverflow = false;
+                        _ringCount = 0;
+                        return;
+                    }
+                    break;
+                case 'E':
+                case 'e':
+                    if (EndsWithIgnoreCase("<!DOCTYPE"))
+                    {
+                        throw new SsisCoreException(SsisErrorCodes.XmlSecurityViolation, "XML document contains prohibited DTD or entity constructs.");
+                    }
+                    break;
+                case 'Y':
+                case 'y':
+                    if (EndsWithIgnoreCase("<!ENTITY"))
+                    {
+                        throw new SsisCoreException(SsisErrorCodes.XmlSecurityViolation, "XML document contains prohibited DTD or entity constructs.");
+                    }
+                    break;
             }
 
             if (ch == '&')
             {
                 _inEntityRef = true;
                 _entityOverflow = false;
-                _entityBuf.Clear();
+                _entityLen = 0;
             }
             else if (_inEntityRef)
             {
@@ -292,8 +302,7 @@ public static class SsisXml
                     _inEntityRef = false;
                     var overflowed = _entityOverflow;
                     _entityOverflow = false;
-                    var name = _entityBuf.ToString();
-                    if (overflowed || !IsAllowedEntityName(name))
+                    if (overflowed || !IsAllowedEntityName(_entityChars.AsSpan(0, _entityLen)))
                     {
                         throw new SsisCoreException(SsisErrorCodes.XmlSecurityViolation, "XML document contains prohibited entity reference.");
                     }
@@ -303,9 +312,9 @@ public static class SsisXml
                     _inEntityRef = false;
                     _entityOverflow = false;
                 }
-                else if (_entityBuf.Length < 64)
+                else if (_entityLen < _entityChars.Length)
                 {
-                    _entityBuf.Append(ch);
+                    _entityChars[_entityLen++] = ch;
                 }
                 else
                 {
@@ -314,26 +323,13 @@ public static class SsisXml
             }
         }
 
-        private void PushRing(char ch)
-        {
-            if (_ringCount < _ring.Length)
-            {
-                _ring[_ringCount++] = ch;
-            }
-            else
-            {
-                Array.Copy(_ring, 1, _ring, 0, _ring.Length - 1);
-                _ring[^1] = ch;
-            }
-        }
-
         private bool EndsWith(string token)
         {
             if (_ringCount < token.Length) return false;
-            var offset = _ringCount - token.Length;
+            var start = (_ringPos - token.Length) & RingMask;
             for (var i = 0; i < token.Length; i++)
             {
-                if (_ring[offset + i] != token[i]) return false;
+                if (_ring[(start + i) & RingMask] != token[i]) return false;
             }
             return true;
         }
@@ -341,19 +337,25 @@ public static class SsisXml
         private bool EndsWithIgnoreCase(string token)
         {
             if (_ringCount < token.Length) return false;
-            var offset = _ringCount - token.Length;
+            var start = (_ringPos - token.Length) & RingMask;
             for (var i = 0; i < token.Length; i++)
             {
-                if (char.ToUpperInvariant(_ring[offset + i]) != char.ToUpperInvariant(token[i])) return false;
+                var c = _ring[(start + i) & RingMask];
+                var t = token[i];
+                if (c != t && char.ToUpperInvariant(c) != t) return false;
             }
             return true;
         }
 
-        private static bool IsAllowedEntityName(string name)
+        private static bool IsAllowedEntityName(ReadOnlySpan<char> name)
         {
             if (name.Length == 0) return true;
             if (name[0] == '#') return true; // numeric character reference
-            return name is "lt" or "gt" or "amp" or "apos" or "quot";
+            return name.SequenceEqual("lt")
+                || name.SequenceEqual("gt")
+                || name.SequenceEqual("amp")
+                || name.SequenceEqual("apos")
+                || name.SequenceEqual("quot");
         }
     }
 

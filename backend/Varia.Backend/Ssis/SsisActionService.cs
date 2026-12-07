@@ -173,20 +173,31 @@ internal sealed class SsisActionService : IDisposable
             var job = Task.Run(() => JobAsync(args, spec, jobSource, progress), CancellationToken.None);
             _ = job.ContinueWith(done => _ = done.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             committedJobs.Track(job, progress);
-            try { return (await job.WaitAsync(source.Token)) with { ElapsedMs = watch.ElapsedMilliseconds }; }
-            // A disconnect or shutdown ends the job's statement too; one that answers Stop itself still says what it removed, within
-            // Stop's bound.
-            catch (OperationCanceledException) when (entry.Forgotten && !token.IsCancellationRequested && progress.Committed)
-            {
-                return (await AfterStopAsync(job, progress, source.Token)) with { ElapsedMs = watch.ElapsedMilliseconds };
-            }
-            catch (OperationCanceledException) when (entry.Forgotten && !token.IsCancellationRequested) { throw new RequestException("CANCELLED", "The operation was cancelled."); }
-            catch (OperationCanceledException) when (token.IsCancellationRequested && !entry.Forgotten)
-            {
-                return (await AfterStopAsync(job, progress, token)) with { ElapsedMs = watch.ElapsedMilliseconds };
-            }
+            return await AwaitJobOutcomeAsync(job, progress, () => entry.Forgotten, source.Token, token, watch);
         }
         finally { running.Unregister(args.RequestId, entry); }
+    }
+
+    internal async Task<SsisExecuteResult> AwaitJobOutcomeAsync(
+        Task<SsisExecuteResult> job,
+        JobProgress progress,
+        Func<bool> isForgotten,
+        CancellationToken sourceToken,
+        CancellationToken requestToken,
+        Stopwatch watch)
+    {
+        try { return (await job.WaitAsync(sourceToken)) with { ElapsedMs = watch.ElapsedMilliseconds }; }
+        // A disconnect or shutdown ends the job's statement too; a committed job (Create Catalog from its restore on)
+        // ALWAYS runs AfterStopAsync even when Stop and disconnect/CancelAll race (both Forgotten and token cancelled).
+        catch (OperationCanceledException) when (progress.Committed)
+        {
+            return (await AfterStopAsync(job, progress, requestToken.IsCancellationRequested ? requestToken : sourceToken)) with { ElapsedMs = watch.ElapsedMilliseconds };
+        }
+        catch (OperationCanceledException) when (isForgotten() && !requestToken.IsCancellationRequested) { throw new RequestException("CANCELLED", "The operation was cancelled."); }
+        catch (OperationCanceledException) when (requestToken.IsCancellationRequested)
+        {
+            return (await AfterStopAsync(job, progress, requestToken)) with { ElapsedMs = watch.ElapsedMilliseconds };
+        }
     }
 
     /// <summary>Stop's reply, and a disconnect's or a shutdown's for a committed job. SQL Server has the attention already (the job's

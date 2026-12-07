@@ -538,7 +538,7 @@ internal static class SsisCryptoChecks
         const string pw = "AdversarialPass!2026";
 
         // 1. Sensitive child ParameterValue without parent DTS:Sensitive, sensitive DTS:Variable / VariableValue,
-        //    inline Password= alongside existing DTS:Password, and preservation of non-Password keys (AccountKey).
+        //    inline Password= alongside existing DTS:Password, and extraction/encryption of AccountKey (P0-04).
         const string edgeDtsx = """
             <?xml version="1.0" encoding="utf-8"?>
             <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:refId="Package" DTS:DTSID="{11111111-0000-0000-0000-000000000001}" DTS:ObjectName="EdgePkg" DTS:ProtectionLevel="0">
@@ -580,20 +580,23 @@ internal static class SsisCryptoChecks
             && !encSens.Contains("ChildSensParamSecret!4", StringComparison.Ordinal)
             && !encSens.Contains("ParentSensVarSecret!5", StringComparison.Ordinal)
             && !encSens.Contains("ChildSensVarSecret!6", StringComparison.Ordinal)
-            && encSens.Contains("AccountKey=KeepAccountKey!77", StringComparison.Ordinal)
-            && encSens.Contains("AccountKey=KeepAccountKey!88", StringComparison.Ordinal),
-            "EncryptSensitiveWithPassword encrypts child-sensitive parameters, sensitive variables, and inline passwords without stripping non-Password keys");
+            && !encSens.Contains("KeepAccountKey!77", StringComparison.Ordinal)
+            && !encSens.Contains("KeepAccountKey!88", StringComparison.Ordinal)
+            && encSens.Contains("Initial Catalog=Db", StringComparison.Ordinal)
+            && encSens.Contains("User ID=u", StringComparison.Ordinal),
+            "EncryptSensitiveWithPassword encrypts child-sensitive parameters, sensitive variables, inline passwords, and AccountKey without stripping non-sensitive keys");
 
         var decSens = crypto.DecryptPackageXml(encSens, pw);
         var decPkg = DtsxSerializer.Parse(decSens);
         check(decSens.Contains("ExistingNodePass!2", StringComparison.Ordinal)
             && decSens.Contains("ExtractedPwd!3", StringComparison.Ordinal)
-            && decSens.Contains("AccountKey=KeepAccountKey!77", StringComparison.Ordinal)
-            && decSens.Contains("AccountKey=KeepAccountKey!88", StringComparison.Ordinal)
+            && decSens.Contains("KeepAccountKey!77", StringComparison.Ordinal)
+            && decSens.Contains("KeepAccountKey!88", StringComparison.Ordinal)
+            && decSens.Contains("Initial Catalog=Db", StringComparison.Ordinal)
             && decPkg.PackageParameters.Single(p => p.ObjectName == "ChildOnlySensitiveParam") is { Sensitive: true, Value: "ChildSensParamSecret!4" }
             && decPkg.Variables.Single(v => v.ObjectName == "ParentSensVar") is { Sensitive: true, Value: "ParentSensVarSecret!5", RawEncryptedElement: null }
             && decPkg.Variables.Single(v => v.ObjectName == "ChildSensVar") is { Sensitive: true, Value: "ChildSensVarSecret!6", RawEncryptedElement: null },
-            "DecryptPackageXml recovers child-sensitive parameters, sensitive variables, and extracted connection passwords");
+            "DecryptPackageXml recovers child-sensitive parameters, sensitive variables, and extracted connection secrets");
 
         // 2. Nested <EncryptedData> inside a wrapper carrying DTS:Salt/DTS:IV (per DtsxPackage.cs:849-855) decrypts cleanly
         var wrappedDoc = SsisXml.Parse(encSens);
