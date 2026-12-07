@@ -22,11 +22,11 @@ export function designerCopyRows(state: Pick<DesignerState, 'rows' | 'selected' 
   const chosen = state.rows.flatMap((row, index) => state.selected.includes(row.key) ? [index] : [])
   const indexes = chosen.length ? chosen : state.rows[state.current.row] ? [state.current.row] : []
   // A cell being edited copies the text it shows, not yet committed.
-  const text = (index: number, column: 'name' | 'type', value: string) => editing?.row === index && editing.column === column ? editing.text : value
-  return { columns: columns.map(column => headers[column]), rows: indexes.map(index => { const row = state.rows[index]; return [text(index, 'name', row.name), text(index, 'type', row.typeText), checkText(row.allowNulls)] }) }
+  const text = (rowKey: number, column: 'name' | 'type', value: string) => editing?.rowKey === rowKey && editing.column === column ? editing.text : value
+  return { columns: columns.map(column => headers[column]), rows: indexes.map(index => { const row = state.rows[index]; return [text(row.key, 'name', row.name), text(row.key, 'type', row.typeText), checkText(row.allowNulls)] }) }
 }
 
-export interface Editing { readonly row: number; readonly column: 'name' | 'type'; readonly text: string }
+export interface Editing { readonly rowKey: number | 'new'; readonly column: 'name' | 'type'; readonly text: string }
 
 /** The rows [first, last) a viewport shows, with overscan, for a scroll offset and height. */
 export function visibleRange(scrollTop: number, height: number, count: number): { readonly first: number; readonly last: number } {
@@ -45,6 +45,7 @@ export default function DesignerGrid({ state, service, editable }: { state: Desi
   const id = state.id
   const root = useRef<HTMLDivElement | null>(null)
   const body = useRef<HTMLDivElement | null>(null)
+  const head = useRef<HTMLDivElement | null>(null)
   const [editing, setEditingState] = useState<Editing>()
   // Read synchronously: Escape, then the blur its refocus causes, must not commit what Escape discarded.
   const live = useRef<Editing | undefined>(undefined)
@@ -52,9 +53,22 @@ export default function DesignerGrid({ state, service, editable }: { state: Desi
   const [view, setView] = useState({ top: 0, height: 400 })
   const copy = useRowCopy(() => designerCopyRows(state, live.current))
   const count = state.rows.length + 1
-  const problems = useMemo(() => TableDesignerService.design(state).problems, [state])
-  const problemAt = (row: number, column: DesignerColumn) => problems.find(problem => problem.row === row && (column === 'name' ? problem.property === 'name'
-    : column === 'type' ? problem.property === 'dataType' || problem.property === 'identity' : problem.property === 'allowNulls'))?.message
+  const problems = useMemo(
+    () => TableDesignerService.design({ rows: state.rows, schema: state.schema, name: state.name, primaryKey: state.primaryKey, model: state.model }).problems,
+    [state.rows, state.schema, state.name, state.primaryKey, state.model]
+  )
+  const problemsByCell = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const problem of problems) {
+      if (problem.row === undefined) continue
+      const column: DesignerColumn = problem.property === 'name' ? 'name'
+        : problem.property === 'dataType' || problem.property === 'identity' ? 'type' : 'nulls'
+      const cellKey = `${problem.row}:${column}`
+      if (!map.has(cellKey)) map.set(cellKey, problem.message)
+    }
+    return map
+  }, [problems])
+  const problemAt = (row: number, column: DesignerColumn) => problemsByCell.get(`${row}:${column}`)
   const menuRef = useMenuTarget<HTMLDivElement>(() => ({ kind: 'tableDesigner', tabId: id }))
   const setRoot = (element: HTMLDivElement | null) => { root.current = element; menuRef(element) }
   const { platform } = useWorkbench()
@@ -62,41 +76,56 @@ export default function DesignerGrid({ state, service, editable }: { state: Desi
   useLayoutEffect(() => {
     const element = body.current
     if (!element) return
-    const measure = () => setView(current => current.height === element.clientHeight ? current : { ...current, height: element.clientHeight })
+    const measure = () => {
+      const headHeight = head.current?.offsetHeight ?? 0
+      const viewportHeight = Math.max(0, element.clientHeight - headHeight)
+      if (viewportHeight > 0) setView(current => current.height === viewportHeight ? current : { ...current, height: viewportHeight })
+    }
     measure()
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : undefined
     observer?.observe(element)
     return () => observer?.disconnect()
   }, [])
-  // The current row stays in view as the keys move it.
+  // The current row stays in view as the keys move it (accounting for the sticky header inside .designer-grid-body).
   useEffect(() => {
     const element = body.current
     if (!element) return
+    const headHeight = head.current?.offsetHeight ?? 0
+    const viewportHeight = Math.max(0, element.clientHeight - headHeight)
     const top = state.current.row * designerRowHeight
     if (top < element.scrollTop) element.scrollTop = top
-    else if (top + designerRowHeight > element.scrollTop + element.clientHeight) element.scrollTop = top + designerRowHeight - element.clientHeight
+    else if (viewportHeight > 0 && top + designerRowHeight > element.scrollTop + viewportHeight) element.scrollTop = top + designerRowHeight - viewportHeight
   }, [state.current.row])
 
   const focusGrid = () => root.current?.focus({ preventScroll: true })
   const begin = (row: number, column: DesignerColumn, text?: string) => {
     if (!editable || column === 'nulls' || (row >= state.rows.length && column !== 'name')) return
     service.setCurrent(id, row, column)
-    const current = row < state.rows.length ? (column === 'name' ? state.rows[row].name : state.rows[row].typeText) : ''
-    setEditing({ row, column, text: text ?? current })
+    const existing = state.rows[row]
+    const current = existing ? (column === 'name' ? existing.name : existing.typeText) : ''
+    setEditing({ rowKey: existing ? existing.key : 'new', column, text: text ?? current })
+  }
+  const commitValue = (value: Editing | undefined) => {
+    if (!value) return
+    const latest = service.get(id)
+    if (!latest) return
+    const index = value.rowKey === 'new' ? latest.rows.length : latest.rows.findIndex(item => item.key === value.rowKey)
+    if (index < 0) return
+    service.setCell(id, index, value.column, value.text)
   }
   const commit = () => {
     const value = live.current
     setEditing(undefined)
-    if (value) service.setCell(id, value.row, value.column, value.text)
+    commitValue(value)
   }
   const move = (row: number, column: DesignerColumn) => service.setCurrent(id, row, column)
-  // Ctrl+S reaches the workbench before the cell's field blurs: Save and Generate Change Script commit what it holds first.
+  // Ctrl+S and row commands reach the service before the cell's field blurs: commit what it holds first.
   useEffect(() => {
     const registration = service.registerEditor(id, () => {
       const value = live.current
       if (!value) return
       setEditing(undefined)
-      service.setCell(id, value.row, value.column, value.text)
+      commitValue(value)
       root.current?.focus({ preventScroll: true })
     })
     return () => registration.dispose()
@@ -161,16 +190,17 @@ export default function DesignerGrid({ state, service, editable }: { state: Desi
 
   return <div ref={setRoot} className="designer-grid" role="grid" aria-label="Columns" aria-rowcount={count + 1} aria-colcount={4} aria-multiselectable="true" tabIndex={0}
     data-designer-focus="" aria-activedescendant={editing ? undefined : activeId} onKeyDown={keyDown} onCopy={copy}>
-    <div className="designer-grid-head" role="row" aria-rowindex={1}>
-      <span className="designer-selector" role="columnheader" aria-label="Row selector" />
-      {columns.map(column => <span key={column} className={`designer-cell designer-${column}`} role="columnheader">{headers[column]}</span>)}
-    </div>
     <div ref={body} className="designer-grid-body" onScroll={scroll}>
-      <div style={{ height: count * designerRowHeight, position: 'relative' }}>
+      <div ref={head} className="designer-grid-head" role="row" aria-rowindex={1}>
+        <span className="designer-selector" role="columnheader" aria-label="Row selector" />
+        {columns.map(column => <span key={column} className={`designer-cell designer-${column}`} role="columnheader">{headers[column]}</span>)}
+      </div>
+      <div className="designer-grid-rows" style={{ height: count * designerRowHeight }}>
         {Array.from({ length: last - first }, (_, offset) => {
           const index = first + offset, row = state.rows[index], placeholder = !row
+          const rowKey: number | 'new' = row ? row.key : 'new'
           const selected = !!row && state.selected.includes(row.key), key = !!row && state.primaryKey.includes(row.key)
-          return <div key={row?.key ?? 'new'} className="designer-row" role="row" aria-rowindex={index + 2} aria-selected={selected} data-selected={selected || undefined}
+          return <div key={rowKey} className="designer-row" role="row" aria-rowindex={index + 2} aria-selected={selected} data-selected={selected || undefined}
             data-current={index === current.row || undefined} style={{ top: index * designerRowHeight, height: designerRowHeight }}>
             <span className="designer-selector" role="rowheader" aria-label={placeholder ? 'New column' : `${row.name || 'Unnamed column'}${key ? ', primary key' : ''}`}
               onPointerDown={event => selector(event, index)}>
@@ -178,7 +208,7 @@ export default function DesignerGrid({ state, service, editable }: { state: Desi
             </span>
             {columns.map(column => {
               const cellId = `${id}-cell-${index}-${column}`, problem = row ? problemAt(index, column) : undefined
-              const isEditing = editing?.row === index && editing.column === column
+              const isEditing = editing?.rowKey === rowKey && editing.column === column
               const common = { id: cellId, role: 'gridcell', 'aria-colindex': columns.indexOf(column) + 2, 'aria-selected': index === current.row && column === current.column,
                 'aria-describedby': problem ? cellId + '-problem' : undefined, 'data-active': (index === current.row && column === current.column) || undefined, 'data-invalid': problem ? true : undefined }
               if (column === 'nulls') {

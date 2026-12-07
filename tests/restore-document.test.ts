@@ -336,6 +336,104 @@ describe('Restore Database as a document', () => {
     expect(setCells(history[0])).toEqual(['log3', 'Database', 'Transaction Log', 'SQLHOST', 'Sales', '3', '56800001', '68800001', '68800001', '43200001', '2026-10-29 21:05:46', '2026-10-29 21:05:46', '2.00 MB', 'CONTOSO\\dba', ''])
     expect(setCells(history[0])).toHaveLength(setColumns.length - 1)
   })
+  it('does not cancel or re-fire RESTORE FILELISTONLY on unrelated draft keystrokes while loading or after failure, and retries on Refresh or set change (H4)', async () => {
+    const f = opened('Sales')
+    let releaseFiles: (() => void) | undefined
+    const fileCalls = () => f.describes().filter(item => item?.kind === 'historyFiles' || item?.kind === 'mediaFiles')
+    await settled()
+    // Switch to Device with a held mediaFiles read.
+    f.api.describeObject.mockImplementation(async params => {
+      const source = params.restore
+      if (source?.kind === 'mediaFiles') {
+        await new Promise<void>(resolve => { releaseFiles = resolve })
+        return { ok: true, value: { elapsedMs: 1, restore: { files, filesTruncated: false } } as ActionDescribeResult }
+      }
+      if (source?.kind === 'devices') return { ok: true, value: { elapsedMs: 1, restore: { server, sets: media, setsTruncated: false } } as ActionDescribeResult }
+      return { ok: true, value: { elapsedMs: 1, restore: { server, historyDatabases: ['Sales'], sets: history, setsTruncated: false } } as ActionDescribeResult }
+    })
+    const beforeFiles = fileCalls().length
+    f.restore.updateDraft(f.id, { source: 'device', devices: ['B:\\Backup\\Sales.bak'] })
+    await settled()
+    expect(f.state().files).toBe('loading')
+    expect(fileCalls().length).toBe(beforeFiles + 1)
+    f.api.cancelObjectActions.mockClear()
+    // Typing Destination or toggling options while FILELISTONLY is in flight must not cancel or restart it.
+    f.restore.updateDraft(f.id, { destination: 'Sales_1' })
+    f.restore.updateDraft(f.id, { destination: 'Sales_12' })
+    f.restore.updateDraft(f.id, { replace: true })
+    await settled()
+    expect(fileCalls().length).toBe(beforeFiles + 1)
+    expect(f.api.cancelObjectActions).not.toHaveBeenCalled()
+    releaseFiles?.()
+    await settled()
+    expect(f.state().files).toBe('ready')
+    // When FILELISTONLY fails, typing unrelated draft fields must not hammer the server; explicit Refresh retries.
+    let shouldFail = true
+    f.api.describeObject.mockImplementation(async params => {
+      const source = params.restore
+      if (source?.kind === 'mediaFiles') {
+        if (shouldFail) return { ok: true, value: { elapsedMs: 1, error: { code: 'SQL_ERROR', message: 'FILELISTONLY failed.' } } as ActionDescribeResult }
+        return { ok: true, value: { elapsedMs: 1, restore: { files, filesTruncated: false } } as ActionDescribeResult }
+      }
+      return { ok: true, value: { elapsedMs: 1, restore: { server, sets: media, setsTruncated: false } } as ActionDescribeResult }
+    })
+    f.restore.refresh(f.id)
+    await settled()
+    expect(f.state().files).toBe('failed')
+    const afterFail = fileCalls().length
+    f.restore.updateDraft(f.id, { destination: 'Sales_new' })
+    f.restore.updateDraft(f.id, { restrictedUser: true })
+    await settled()
+    expect(fileCalls().length).toBe(afterFail)
+    shouldFail = false
+    f.restore.refresh(f.id)
+    await settled()
+    expect(fileCalls().length).toBe(afterFail + 1)
+    expect(f.state().files).toBe('ready')
+  })
+  it('refreshes server facts when refreshing in Device mode with or without devices (H4)', async () => {
+    const f = opened('Sales')
+    await settled()
+    let currentServer: RestoreServerFacts = server
+    f.api.describeObject.mockImplementation(async params => {
+      const source = params.restore
+      if (source?.kind === 'devices') return { ok: true, value: { elapsedMs: 1, restore: { server: currentServer, sets: media, setsTruncated: false } } as ActionDescribeResult }
+      if (source?.kind === 'mediaFiles') return { ok: true, value: { elapsedMs: 1, restore: { files, filesTruncated: false } } as ActionDescribeResult }
+      return { ok: true, value: { elapsedMs: 1, restore: { server: currentServer, historyDatabases: ['Sales'], sets: history, setsTruncated: false } } as ActionDescribeResult }
+    })
+    f.restore.updateDraft(f.id, { source: 'device', devices: ['B:\\Backup\\Sales.bak'] })
+    await settled()
+    expect(f.state().facts.server?.destinations.map(d => d.name)).toEqual(['Sales', 'model'])
+    // Server gains a new database while in Device mode; Refresh must pick up the updated server facts.
+    currentServer = {
+      ...server,
+      destinations: [...server.destinations, { name: 'FreshDb', id: 9, created: '2026-02-01T00:00:00.000', state: 'ONLINE', recoveryModel: 'FULL', sessions: 0 }]
+    }
+    f.restore.refresh(f.id)
+    await settled()
+    expect(f.state().facts.server?.destinations.map(d => d.name)).toEqual(['Sales', 'model', 'FreshDb'])
+    // Refresh in Device mode with no devices selected still refreshes server facts and clears any stale error on success.
+    let failServer = true
+    f.api.describeObject.mockImplementation(async params => {
+      const source = params.restore
+      if (failServer && source?.kind === 'history') return { ok: true, value: { elapsedMs: 1, error: { code: 'SQL_ERROR', message: 'Transient error.' } } as ActionDescribeResult }
+      return { ok: true, value: { elapsedMs: 1, restore: { server: currentServer, historyDatabases: ['Sales'], sets: history, setsTruncated: false } } as ActionDescribeResult }
+    })
+    f.restore.updateDraft(f.id, { devices: [] })
+    await settled()
+    f.restore.refresh(f.id)
+    await settled()
+    expect(f.state().error?.message).toBe('Transient error.')
+    failServer = false
+    currentServer = {
+      ...currentServer,
+      destinations: [...currentServer.destinations, { name: 'AfterEmpty', id: 10, created: '2026-03-01T00:00:00.000', state: 'ONLINE', recoveryModel: 'FULL', sessions: 0 }]
+    }
+    f.restore.refresh(f.id)
+    await settled()
+    expect(f.state().error).toBeUndefined()
+    expect(f.state().facts.server?.destinations.map(d => d.name)).toEqual(['Sales', 'model', 'FreshDb', 'AfterEmpty'])
+  })
 })
 
 describe('the Backup Timeline', () => {

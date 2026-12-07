@@ -188,7 +188,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     if (!state || !this.canEdit(id)) return
     if (rowIndex >= state.rows.length) {
       if (column !== 'name' || value === '') return
-      this.edit(id, { rows: [...state.rows, this.newRow(value)], current: { row: state.rows.length, column } })
+      this.edit(id, { rows: [...state.rows, this.newRow(value)] })
       return
     }
     const row = state.rows[rowIndex]
@@ -236,6 +236,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
   }
   /** SSMS's Set Primary Key: the selected columns become the key, in row order, and stop allowing nulls. */
   setPrimaryKey(id: string): void {
+    this.commitEditor(id)
     const state = this.get(id)
     if (!state || !this.canEdit(id)) return
     const chosen = this.targets(state).filter(row => row.name !== '' || row.typeText !== '')
@@ -245,10 +246,12 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
   }
   /** Remove Primary Key: the table has no key; Allow Nulls stays as it was and can change again. */
   removePrimaryKey(id: string): void {
+    this.commitEditor(id)
     if (this.get(id)?.primaryKey.length && this.canEdit(id)) this.edit(id, { primaryKey: [] })
   }
   /** Insert Column: an empty row above the current one; it becomes a column once it has a name. */
   insertColumn(id: string): void {
+    this.commitEditor(id)
     const state = this.get(id)
     if (!state || !this.canEdit(id)) return
     const at = Math.min(state.current.row, state.rows.length)
@@ -257,6 +260,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
   }
   /** Delete Column: the selected rows, and their place in the key. */
   deleteColumns(id: string): void {
+    this.commitEditor(id)
     const state = this.get(id)
     if (!state || !this.canEdit(id)) return
     const gone = new Set(this.targets(state).map(row => row.key))
@@ -323,9 +327,9 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
   // --- The design --------------------------------------------------------------------------------------------------------
 
   /** The rows that are columns: an empty inserted row (no name, no type) is not one. */
-  static columnRows(state: DesignerState): readonly DesignerRow[] { return state.rows.filter(row => row.name !== '' || row.typeText !== '') }
+  static columnRows(state: Pick<DesignerState, 'rows'>): readonly DesignerRow[] { return state.rows.filter(row => row.name !== '' || row.typeText !== '') }
   /** The design Save sends, and each problem with the row index it is about. */
-  static design(state: DesignerState): { readonly design: TableDesign; readonly problems: readonly (DesignProblem & { readonly row?: number })[] } {
+  static design(state: Pick<DesignerState, 'rows' | 'schema' | 'name' | 'primaryKey' | 'model'>): { readonly design: TableDesign; readonly problems: readonly (DesignProblem & { readonly row?: number })[] } {
     const rows = TableDesignerService.columnRows(state)
     const design: TableDesign = {
       schema: state.schema, name: state.name, primaryKey: state.primaryKey.map(key => rows.findIndex(row => row.key === key)).filter(index => index >= 0),
@@ -664,6 +668,7 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
     if (state) this.options.documents.update(id, { name: designerCaption(state.server, state.database, state.schema, state.name) })
   }
   private publishContext(): void {
+    if (this.disposed) return
     const byDocument: Record<string, DesignerKeys> = {}
     for (const state of Object.values(this.getSnapshot().designers)) {
       const targets = this.targets(state)
@@ -672,7 +677,15 @@ export class TableDesignerService extends SnapshotStore<DesignerSnapshot> implem
         keyRemovable: targets.length > 0 && targets.every(row => state.primaryKey.includes(row.key))
       }
     }
-    this.contextStore.set({ byDocument, saving: this.anySaving })
+    const saving = this.anySaving
+    const current = this.contextStore.getSnapshot()
+    const same = current.saving === saving
+      && Object.keys(byDocument).length === Object.keys(current.byDocument).length
+      && Object.entries(byDocument).every(([id, keys]) => {
+        const was = current.byDocument[id]
+        return !!was && was.editable === keys.editable && was.rowSelected === keys.rowSelected && was.keyRemovable === keys.keyRemovable
+      })
+    if (!same) this.contextStore.set({ byDocument, saving })
   }
   private resolveFolderNodeId(connectionId: string, state: DesignerState, schema: string): number | undefined {
     const explorer = this.options.explorer

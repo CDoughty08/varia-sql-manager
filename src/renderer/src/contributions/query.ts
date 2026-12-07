@@ -33,9 +33,9 @@ export function databaseItems(databases: readonly DatabaseInfo[], datasets = fal
 export const noDefaultDataset = '<no default dataset>'
 
 export function queryContribution(
-  { commands, queries, documents, connections, targets, quickInput, events, backend, settings, costOptOut, costPrompts, multiExecutePrompts, notifications, bigQueryCost }:
+  { commands, queries, documents, connections, targets, quickInput, events, backend, databaseList, settings, costOptOut, costPrompts, multiExecutePrompts, notifications, bigQueryCost }:
     Pick<Workbench, 'commands' | 'queries' | 'documents' | 'connections' | 'targets' | 'quickInput' | 'events' | 'backend'>
-    & Partial<Pick<Workbench, 'settings' | 'costOptOut' | 'costPrompts' | 'multiExecutePrompts' | 'notifications'>>
+    & Partial<Pick<Workbench, 'databaseList' | 'settings' | 'costOptOut' | 'costPrompts' | 'multiExecutePrompts' | 'notifications'>>
     & { readonly bigQueryCost?: Pick<Workbench['bigQueryCost'], 'getSnapshot'> & Partial<Pick<Workbench['bigQueryCost'], 'incompleteWarnings' | 'optOutForTab' | 'tabPrompt' | 'toggleTabPrompt'>> },
   api: Pick<VariaApi, 'databases'> & Partial<Pick<VariaApi, 'bigQueryDryRun'>>
 ): Disposable {
@@ -180,9 +180,26 @@ export function queryContribution(
       const tab = documents.active, connectionId = tab?.connectionId
       if (!tab || !connectionId) return
       const tabId = tab.id, datasets = connections.get(connectionId)?.providerId === 'bigquery'
+      const cached = connections.isLive(connectionId) ? databaseList?.getSnapshot().get(connectionId) : undefined
+      const loadDatabases = async (signal: AbortSignal): Promise<QuickPickItem[]> => {
+        if (signal.aborted) return []
+        if (databaseList) {
+          const databases = await databaseList.ensure(connectionId, signal)
+          return signal.aborted ? [] : databaseItems(databases, datasets)
+        }
+        const databases = await new Promise<DatabaseInfo[]>((resolve, reject) => {
+          const onAbort = () => reject(Object.assign(new Error('Aborted.'), { name: 'AbortError' }))
+          signal.addEventListener('abort', onAbort, { once: true })
+          api.databases(connectionId).then(
+            result => { signal.removeEventListener('abort', onAbort); try { resolve(unwrap(result)) } catch (error) { reject(error) } },
+            error => { signal.removeEventListener('abort', onAbort); reject(error) }
+          )
+        })
+        return signal.aborted ? [] : databaseItems(databases, datasets)
+      }
       quickInput.show({
         ariaLabel: 'Change Database', placeholder: datasets ? 'Select a default dataset for this query' : 'Select a database for this query', noun: datasets ? 'datasets' : 'databases', activeId: tab.database,
-        items: async () => databaseItems(unwrap(await api.databases(connectionId)), datasets),
+        items: cached ? databaseItems(cached, datasets) : loadDatabases,
         onDidAccept: item => {
           // The query may have moved to another server, started running, or be saving while the list loaded.
           if (documents.get(tabId)?.connectionId !== connectionId || queries.isRunning(tabId) || documents.getSnapshot().busy) return
