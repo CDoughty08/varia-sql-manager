@@ -1413,11 +1413,17 @@ export class SsisCanvasEngine {
     const maxLines = Math.max(1, Math.floor((ann.height - padY * 2) / lineH))
 
     const wrapped: string[] = []
-    for (const para of ann.text.split(/\r?\n/)) {
-      const words = para.trim().split(/\s+/).filter(Boolean)
+    let truncated = false
+    const paras = ann.text.split(/\r?\n/)
+    for (let p = 0; p < paras.length; p++) {
+      const words = paras[p]!.trim().split(/\s+/).filter(Boolean)
       if (words.length === 0) {
         if (wrapped.length < maxLines) wrapped.push('')
         continue
+      }
+      if (wrapped.length >= maxLines) {
+        truncated = true
+        break
       }
       let line = words[0]!
       for (let w = 1; w < words.length; w++) {
@@ -1427,17 +1433,21 @@ export class SsisCanvasEngine {
         } else {
           wrapped.push(line)
           line = words[w]!
-          if (wrapped.length >= maxLines) break
+          if (wrapped.length >= maxLines) {
+            truncated = true
+            break
+          }
         }
       }
-      if (wrapped.length < maxLines) wrapped.push(line)
-      if (wrapped.length >= maxLines) break
+      if (!truncated && wrapped.length < maxLines) {
+        wrapped.push(line)
+      }
     }
     const visibleLines = wrapped.slice(0, maxLines)
     for (let i = 0; i < visibleLines.length; i++) {
       const rawLine = visibleLines[i]!
       if (!rawLine) continue
-      const isLast = i === visibleLines.length - 1 && wrapped.length > maxLines
+      const isLast = i === visibleLines.length - 1 && truncated
       const rendered = this.fitText(isLast ? `${rawLine}…` : rawLine, maxW, textStyle)
       putLabel(`ann:${prefix}:${ann.id}:${i}`, rendered, ann.x + padX, ann.y + padY + i * lineH, textStyle, 0, 0.92)
     }

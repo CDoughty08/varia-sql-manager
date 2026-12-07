@@ -67,7 +67,7 @@ export interface ControlFlowCanvasViewProps {
   readonly onDropBlueprint?: (payload: SsisBlueprintDragPayload, position: Point, parentContainerId: string | null) => void
   readonly onDoubleClickNode: (nodeId: string) => void
   readonly onDoubleClickConstraint: (constraintId: string) => void
-  readonly onViewportChanged: (camera: Camera) => void
+  readonly onViewportChanged: (camera: Camera, scopeKey: string) => void
   readonly canvasHandleRef?: React.MutableRefObject<ControlFlowCanvasHandle | null>
   readonly active?: boolean
   readonly emptyMessage?: string
@@ -167,7 +167,11 @@ export default function ControlFlowCanvasView({
   const pendingPanNodeIdRef = useRef<string | null>(null)
   const pendingZoomToFitRef = useRef(false)
   const viewportSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const pendingViewportRef = useRef<Camera | null>(null)
+  const pendingViewportRef = useRef<{
+    readonly camera: Camera
+    readonly scopeKey: string
+    readonly callback: (camera: Camera, scopeKey: string) => void
+  } | null>(null)
   const lastScopeKeyRef = useRef<string>(`${packageId}::${scopeKey}`)
 
   // M-01: Keep live camera/viewport in refs + subscription set so pan/zoom frames trigger ZERO React re-renders.
@@ -251,22 +255,28 @@ export default function ControlFlowCanvasView({
       clearTimeout(viewportSaveTimerRef.current)
       viewportSaveTimerRef.current = null
     }
-    const cam = pendingViewportRef.current
-    if (cam) {
+    const pending = pendingViewportRef.current
+    if (pending) {
       pendingViewportRef.current = null
-      latestRef.current.onViewportChanged(cam)
+      pending.callback(pending.camera, pending.scopeKey)
     }
   }, [])
 
   const scheduleViewportCommit = useCallback((nextCam: Camera) => {
-    pendingViewportRef.current = nextCam
+    // M-02: Capture the originating scopeKey + callback at pan/zoom time so switching
+    // sub-tabs or Event Handler scopes can never flush a stale viewport into the new scope.
+    pendingViewportRef.current = {
+      camera: nextCam,
+      scopeKey: latestRef.current.scopeKey,
+      callback: latestRef.current.onViewportChanged
+    }
     if (viewportSaveTimerRef.current !== null) clearTimeout(viewportSaveTimerRef.current)
     viewportSaveTimerRef.current = setTimeout(() => {
       viewportSaveTimerRef.current = null
-      const cam = pendingViewportRef.current
-      if (cam) {
+      const pending = pendingViewportRef.current
+      if (pending) {
         pendingViewportRef.current = null
-        latestRef.current.onViewportChanged(cam)
+        pending.callback(pending.camera, pending.scopeKey)
       }
     }, 160)
   }, [])
@@ -459,12 +469,9 @@ export default function ControlFlowCanvasView({
       }
       notifyCameraListeners()
     } else if (latestRef.current.executables.length > 0) {
-      if (eng && eng.isReady()) {
-        pendingZoomToFitRef.current = false
-        eng.zoomToFit(false)
-      } else {
-        pendingZoomToFitRef.current = true
-      }
+      // M-04: Always defer zoomToFit to the subsequent scene-update effect so eng.update(scene, ...)
+      // loads the new scope's bounds BEFORE zoomToFit measures them.
+      pendingZoomToFitRef.current = true
     } else {
       pendingZoomToFitRef.current = false
       const resetCam: Camera = { x: 0, y: 0, scale: 1 }
@@ -474,12 +481,15 @@ export default function ControlFlowCanvasView({
     }
   }, [packageId, scopeKey, flushViewportTimer, notifyCameraListeners])
 
-  // M-02: Resync PixiJS surface cleanly when hidden Control Flow canvas becomes visible again.
+  // M-02: Resync PixiJS surface cleanly when hidden Control Flow canvas becomes visible again,
+  // and flush any pending viewport commit immediately when hiding.
   useEffect(() => {
     if (active) {
       engineRef.current?.syncSurface()
+    } else {
+      flushViewportTimer()
     }
-  }, [active])
+  }, [active, flushViewportTimer])
 
   useEffect(() => {
     const eng = engineRef.current
@@ -487,7 +497,7 @@ export default function ControlFlowCanvasView({
     if (eng && eng.isReady()) {
       if (pendingZoomToFitRef.current) {
         pendingZoomToFitRef.current = false
-        eng.zoomToFit()
+        eng.zoomToFit(false)
       }
       const pendingNodeId = pendingPanNodeIdRef.current
       if (pendingNodeId) {

@@ -43,7 +43,7 @@ export interface EventHandlersViewProps {
   readonly resolveTaskIcon?: (executable: SsisExecutableDto) => string | undefined
   readonly onDoubleClickNode: (nodeId: string) => void
   readonly onDoubleClickConstraint: (constraintId: string) => void
-  readonly onViewportChanged: (camera: Camera) => void
+  readonly onViewportChanged: (camera: Camera, scopeKey: string) => void
   readonly canvasHandleRef?: React.MutableRefObject<ControlFlowCanvasHandle | null>
 }
 

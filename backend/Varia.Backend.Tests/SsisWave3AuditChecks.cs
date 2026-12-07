@@ -77,8 +77,8 @@ internal static class SsisWave3AuditChecks
             new("p1", @"Package\DFT.Paths[P1]", "P1", @"Package\DFT\Src1.Outputs[OLE DB Source Output]", @"Package\DFT\Union All.Inputs[Union All Input 1]"),
             new("p2", @"Package\DFT.Paths[P2]", "P2", @"Package\DFT\Src2.Outputs[OLE DB Source Output]", @"Package\DFT\Union All.Inputs[Union All Input 2]"),
             new("p3", @"Package\DFT.Paths[P3]", "P3", @"Package\DFT\Src3.Outputs[OLE DB Source Output]", @"Package\DFT\Union All.Inputs[Union All Input 3]"),
-            new("p4", @"Package\DFT.Paths[P4]", "P4", @"Package\DFT\Union All.Outputs[Union All Output 1]", @"Package\DFT\Library Script.Inputs[Input 0]"),
-            new("p5", @"Package\DFT.Paths[P5]", "P5", @"Package\DFT\Library Script.Outputs[Output 0]", @"Package\DFT\Custom Ext.Inputs[Input]"),
+            new("p4", @"Package\DFT.Paths[P4]", "P4", @"Package\DFT\Union All.Outputs[Union All Output]", @"Package\DFT\Library Script.Inputs[Script Component Input]"),
+            new("p5", @"Package\DFT.Paths[P5]", "P5", @"Package\DFT\Library Script.Outputs[Script Component Output]", @"Package\DFT\Custom Ext.Inputs[Transform Input]"),
         };
 
         DataFlowPipelineEditor.MergePipelineEdits(task, edits, paths);
@@ -92,6 +92,8 @@ internal static class SsisWave3AuditChecks
         var ext = pipeline.Components.First(c => c.Name == "Custom Ext");
         check(ext.Inputs.Count >= 1 && ext.Outputs.Count >= 1, "C-07: newly created Extension component receives default input and output");
         check(pipeline.Paths.Count == 5, "C-07: all 5 paths including 3rd UnionAll path survive save intact");
+        var analysis = DataFlowLineageEngine.Analyze(pipeline);
+        check(!analysis.Diagnostics.Any(d => d.Code == "BROKEN_PATH_ENDPOINT"), $"C-07: DataFlowLineageEngine reports zero BROKEN_PATH_ENDPOINT diagnostics (got {analysis.Diagnostics.Count(d => d.Code == "BROKEN_PATH_ENDPOINT")})");
     }
 
     private static void CheckC08ComponentRenameIdMatchingAndRefIdCascade(Action<bool, string> check)
@@ -137,26 +139,88 @@ internal static class SsisWave3AuditChecks
         var task = DataFlowPipelineEditor.FindDataFlowTask(pkg, @"Package\DFT")!;
         var pipeline = task.DataFlow!;
 
+        // Round 2 BE-1(a): Rename SourceA (id=10) -> SourceB AND add brand-new SourceA (id=99) WITH its own output column & wired path in the same save!
         var edits = new List<DataFlowComponentEdit>
         {
             new("10", @"Package\DFT\SourceB", "SourceB", "Microsoft.OLEDBSource", null),
             new("20", @"Package\DFT\Dest", "Dest", "Microsoft.OLEDBDestination", null),
-            new("99", @"Package\DFT\SourceA", "SourceA", "Microsoft.OLEDBSource", null),
+            new(
+                Id: "99",
+                RefId: @"Package\DFT\SourceA",
+                Name: "SourceA",
+                ComponentClassId: "Microsoft.OLEDBSource",
+                Description: null,
+                OutputColumns: [new DataFlowColumnEdit(@"Package\DFT\SourceA.Outputs[OLE DB Source Output].Columns[NewCol]", "NewCol", "i4", null, null, null, null)]),
+            new("100", @"Package\DFT\Dest2", "Dest2", "Microsoft.OLEDBDestination", null),
         };
         var paths = new List<DataFlowPathEdit>
         {
             new("30", @"Package\DFT.Paths[P1]", "P1", @"Package\DFT\SourceB.Outputs[OLE DB Source Output]", @"Package\DFT\Dest.Inputs[OLE DB Destination Input]"),
+            new("31", @"Package\DFT.Paths[P2]", "P2", @"Package\DFT\SourceA.Outputs[OLE DB Source Output]", @"Package\DFT\Dest2.Inputs[OLE DB Destination Input]"),
         };
 
         DataFlowPipelineEditor.MergePipelineEdits(task, edits, paths);
         var renamed = pipeline.Components.FirstOrDefault(c => c.Id == "10");
         var added = pipeline.Components.FirstOrDefault(c => c.Id == "99");
+        var pathNew = pipeline.Paths.FirstOrDefault(p => p.Id == "31");
         check(renamed is not null && renamed.Name == "SourceB" && renamed.RefId == @"Package\DFT\SourceB", "C-08: existing component matched by Id and renamed to SourceB");
         check(renamed is not null && renamed.Outputs[0].RefId == @"Package\DFT\SourceB.Outputs[OLE DB Source Output]", "C-08: output RefId cascaded to SourceB");
         check(renamed is not null && renamed.Outputs[0].OutputColumns[0].RefId == @"Package\DFT\SourceB.Outputs[OLE DB Source Output].Columns[Id]", "C-08: column RefId cascaded to SourceB");
         check(added is not null && added.Name == "SourceA" && added.RefId == @"Package\DFT\SourceA", "C-08: newly added component reusing old name SourceA does not collide with renamed component");
-        check(pipeline.Paths.Count == 1 && pipeline.Paths[0].StartId == @"Package\DFT\SourceB.Outputs[OLE DB Source Output]", "C-08: path startId resolves cleanly to renamed SourceB output");
+        check(added is not null && added.Outputs[0].OutputColumns[0].LineageId == @"Package\DFT\SourceA.Outputs[OLE DB Source Output].Columns[NewCol]", "C-08: newly added SourceA output column LineageId is NOT corrupted to SourceB");
+        check(pathNew is not null && pathNew.StartId == @"Package\DFT\SourceA.Outputs[OLE DB Source Output]", "C-08: newly wired path from new SourceA is NOT hijacked onto SourceB");
+        check(pipeline.Paths.First(p => p.Id == "30").StartId == @"Package\DFT\SourceB.Outputs[OLE DB Source Output]", "C-08: path startId resolves cleanly to renamed SourceB output");
 
+        // Round 2 BE-1(b): Chained rename (SourceB -> StageMid, SourceA -> SourceB) in one save must NOT double-rewrite SourceA's refs to StageMid!
+        var chainXml = """
+            <?xml version="1.0"?>
+            <DTS:Executable xmlns:DTS="www.microsoft.com/SqlServer/Dts" DTS:ExecutableType="Microsoft.Package" DTS:ObjectName="ChainPkg" DTS:refId="Package">
+              <DTS:Executables>
+                <DTS:Executable DTS:ExecutableType="Microsoft.Pipeline" DTS:ObjectName="DFT" DTS:DTSID="{22222222-2222-2222-2222-222222222223}" DTS:refId="Package\DFT">
+                  <DTS:ObjectData>
+                    <pipeline version="1">
+                      <components>
+                        <component id="1" refId="Package\DFT\A" name="A" componentClassID="Microsoft.OLEDBSource">
+                          <outputs><output id="11" refId="Package\DFT\A.Outputs[Out]" name="Out"><outputColumns><outputColumn id="12" refId="Package\DFT\A.Outputs[Out].Columns[CA]" name="CA" lineageId="Package\DFT\A.Outputs[Out].Columns[CA]" dataType="i4" /></outputColumns></output></outputs>
+                        </component>
+                        <component id="2" refId="Package\DFT\B" name="B" componentClassID="Microsoft.OLEDBSource">
+                          <outputs><output id="21" refId="Package\DFT\B.Outputs[Out]" name="Out"><outputColumns><outputColumn id="22" refId="Package\DFT\B.Outputs[Out].Columns[CB]" name="CB" lineageId="Package\DFT\B.Outputs[Out].Columns[CB]" dataType="i4" /></outputColumns></output></outputs>
+                        </component>
+                        <component id="3" refId="Package\DFT\Sink" name="Sink" componentClassID="Microsoft.UnionAll">
+                          <inputs>
+                            <input id="31" refId="Package\DFT\Sink.Inputs[In1]" name="In1"><inputColumns><inputColumn id="32" cachedName="CA" lineageId="Package\DFT\A.Outputs[Out].Columns[CA]" /></inputColumns></input>
+                            <input id="33" refId="Package\DFT\Sink.Inputs[In2]" name="In2"><inputColumns><inputColumn id="34" cachedName="CB" lineageId="Package\DFT\B.Outputs[Out].Columns[CB]" /></inputColumns></input>
+                          </inputs>
+                        </component>
+                      </components>
+                      <paths>
+                        <path id="p1" refId="Package\DFT.Paths[P1]" name="P1" startId="Package\DFT\A.Outputs[Out]" endId="Package\DFT\Sink.Inputs[In1]" />
+                        <path id="p2" refId="Package\DFT.Paths[P2]" name="P2" startId="Package\DFT\B.Outputs[Out]" endId="Package\DFT\Sink.Inputs[In2]" />
+                      </paths>
+                    </pipeline>
+                  </DTS:ObjectData>
+                </DTS:Executable>
+              </DTS:Executables>
+            </DTS:Executable>
+            """;
+        var chainPkg = DtsxSerializer.Parse(chainXml);
+        var chainTask = DataFlowPipelineEditor.FindDataFlowTask(chainPkg, @"Package\DFT")!;
+        DataFlowPipelineEditor.MergePipelineEdits(
+            chainTask,
+            [
+                new("1", @"Package\DFT\B", "B", "Microsoft.OLEDBSource", null),
+                new("2", @"Package\DFT\C", "C", "Microsoft.OLEDBSource", null),
+                new("3", @"Package\DFT\Sink", "Sink", "Microsoft.UnionAll", null),
+            ],
+            [
+                new("p1", @"Package\DFT.Paths[P1]", "P1", @"Package\DFT\A.Outputs[Out]", @"Package\DFT\Sink.Inputs[In1]"),
+                new("p2", @"Package\DFT.Paths[P2]", "P2", @"Package\DFT\B.Outputs[Out]", @"Package\DFT\Sink.Inputs[In2]"),
+            ]);
+        var sink = chainTask.DataFlow!.Components.First(c => c.Id == "3");
+        check(sink.Inputs[0].InputColumns[0].LineageId == @"Package\DFT\B.Outputs[Out].Columns[CA]", "C-08: chained rename A->B, B->C rewrites A's downstream lineageId once to B (not C)");
+        check(sink.Inputs[1].InputColumns[0].LineageId == @"Package\DFT\C.Outputs[Out].Columns[CB]", "C-08: chained rename A->B, B->C rewrites B's downstream lineageId cleanly to C");
+
+        // Round 2 BE-2: Omitted RefId on a new component colliding with an explicit RefId must be rejected by effective RefId uniqueness check
         var threwDuplicate = false;
         try
         {
@@ -164,7 +228,7 @@ internal static class SsisWave3AuditChecks
                 task,
                 [
                     new("10", @"Package\DFT\Dup", "Dup", "Microsoft.OLEDBSource", null),
-                    new("20", @"Package\DFT\Dup", "Dup", "Microsoft.OLEDBDestination", null),
+                    new("101", "", "Dup", "Microsoft.OLEDBDestination", null),
                 ],
                 []);
         }
@@ -172,7 +236,27 @@ internal static class SsisWave3AuditChecks
         {
             threwDuplicate = true;
         }
-        check(threwDuplicate, "C-08: duplicate component RefId in edit payload rejected with SsisCoreException");
+        check(threwDuplicate, "C-08: duplicate effective component RefId (including omitted RefId) rejected with SsisCoreException");
+
+        var threwDupPath = false;
+        try
+        {
+            DataFlowPipelineEditor.MergePipelineEdits(
+                task,
+                [
+                    new("10", @"Package\DFT\SourceB", "SourceB", "Microsoft.OLEDBSource", null),
+                    new("20", @"Package\DFT\Dest", "Dest", "Microsoft.OLEDBDestination", null),
+                ],
+                [
+                    new("p-dup-1", @"Package\DFT.Paths[Same]", "Same", @"Package\DFT\SourceB.Outputs[OLE DB Source Output]", @"Package\DFT\Dest.Inputs[OLE DB Destination Input]"),
+                    new("p-dup-2", "", "Same", @"Package\DFT\SourceB.Outputs[OLE DB Source Output]", @"Package\DFT\Dest.Inputs[OLE DB Destination Input]"),
+                ]);
+        }
+        catch (SsisCoreException)
+        {
+            threwDupPath = true;
+        }
+        check(threwDupPath, "C-08: duplicate effective path RefId (including omitted RefId) rejected with SsisCoreException");
     }
 
     private static async Task CheckC10ConcurrentPackageAndDataFlowSavesSerializedAsync(Action<bool, string> check, JsonSerializerOptions json)
@@ -516,6 +600,10 @@ internal static class SsisWave3AuditChecks
             var inCol = pkg.Executables[0].DataFlow!.Components[1].Inputs[0].InputColumns[0];
             inCol.DataType = "i4";
             inCol.Length = null;
+            // Round 2 BE-3: DataFlowSchemaPropagator.Plan must NOT resurrect stale cachedLength=50 after DataType changed to i4
+            var propPlan = DataFlowSchemaPropagator.Plan(pkg.Executables[0].DataFlow!, @"Package\DFT Cached\Src");
+            var dstChange = propPlan.Changes.FirstOrDefault(c => c.ComponentId == @"Package\DFT Cached\Dst");
+            check(dstChange is null || dstChange.BeforeType?.Contains("50", StringComparison.Ordinal) != true, $"H-16: DataFlowSchemaPropagator does not resurrect stale cachedLength=50 after explicit DataType change to i4 (beforeType={dstChange?.BeforeType})");
             var rewritten = DtsxSerializer.Write(pkg);
             check(rewritten.Contains("cachedDataType=\"i4\"", StringComparison.Ordinal), "H-16: WriteColumn writes updated cachedDataType=\"i4\"");
             check(!rewritten.Contains("cachedLength=\"50\"", StringComparison.Ordinal), "H-16: WriteColumn does NOT resurrect stale cachedLength=\"50\" when DataType changed to i4");

@@ -16,6 +16,7 @@ import {
   hitTestScene,
   isValidSsisObjectName,
   placeCanvasAnnotations,
+  rekeyDataFlowLayoutsForChanges,
   rekeySidecarLayoutsOnRename,
   renameExecutable,
   setContainerCollapsedLayoutOnly,
@@ -30,7 +31,9 @@ import {
   addLibraryScriptComponentToDataFlow,
   buildDataFlowScene,
   hitTestDataFlowScene,
+  rekeyDataFlowModelForTaskRename,
   renameDataFlowComponent,
+  replaceDataFlowComponent,
   toComponentEdits,
   toPathEdits,
   type DataFlowModelState
@@ -46,7 +49,9 @@ import { ssisStudioContribution } from '../src/renderer/src/contributions/ssis-s
 import { CommandService } from '../src/renderer/src/core/commands'
 import type { SsisStudioService } from '../src/renderer/src/ssis-studio/SsisStudioService'
 import { WorkbenchProvider } from '../src/renderer/src/core/WorkbenchContext'
-import ControlFlowCanvasView from '../src/renderer/src/ssis-studio/canvas/ControlFlowCanvasView'
+import ControlFlowCanvasView, { CanvasZoomPercentButton } from '../src/renderer/src/ssis-studio/canvas/ControlFlowCanvasView'
+import { SsisCanvasEngine } from '../src/renderer/src/ssis-studio/canvas/SsisCanvasEngine'
+import { CanvasTextMetrics, TextStyle } from 'pixi.js'
 import ColumnLineagePanel from '../src/renderer/src/ssis-studio/canvas/ColumnLineagePanel'
 import Toolbox from '../src/renderer/src/ssis-studio/canvas/Toolbox'
 import DataFlowToolbox from '../src/renderer/src/ssis-studio/canvas/DataFlowToolbox'
@@ -835,5 +840,328 @@ describe('Wave 3: M-01, M-05, M-14, L-04 (Panels, Minimap, Pan/Zoom Renders)', (
     expect(typeof ControlFlowCanvasView).toBe('function')
     expect(typeof WorkbenchProvider).toBe('function')
     expect(typeof addExecutableFromToolbox).toBe('function')
+  })
+
+  it('FE-1 (C-08): replaceDataFlowComponent with rename cascades edited inputs/outputs/details AND paths/layout without clobbering endpoints', () => {
+    const empty: DataFlowModelState = { components: [], paths: [], layout: { nodes: {}, annotations: [] } }
+    const s1 = addDataFlowComponentFromToolbox(empty, 'OleDbSource', { x: 40, y: 40 }, 'Package\\DFT')
+    const s2 = addDataFlowComponentFromToolbox(s1.state, 'OleDbDestination', { x: 400, y: 40 }, 'Package\\DFT')
+    const s3 = addDataFlowPath(s2.state, s1.created.id, false, s2.created.id, 'Package\\DFT')
+    const orig = s3.state.components.find(c => c.id === s1.created.id)!
+    const origOutRef = orig.outputs[0]!.refId
+
+    const editedFromModal: SsisDataFlowComponentDto = {
+      ...orig,
+      name: 'Source Renamed',
+      properties: [{ name: 'SqlCommand', value: 'SELECT Id FROM dbo.Users', dataType: 'System.String' }],
+      outputDetails: [{
+        id: origOutRef,
+        refId: origOutRef,
+        name: orig.outputs[0]!.name,
+        isErrorOut: false,
+        outputColumns: [{
+          id: `${origOutRef}.Columns[Id]`,
+          refId: `${origOutRef}.Columns[Id]`,
+          name: 'Id',
+          lineageId: `${origOutRef}.Columns[Id]`,
+          dataType: 'i4'
+        }],
+        externalMetadataColumns: []
+      }]
+    }
+
+    const after = replaceDataFlowComponent(s3.state, editedFromModal)
+    const renamed = after.components.find(c => c.id === orig.id)!
+    expect(renamed.name).toBe('Source Renamed')
+    expect(renamed.refId).toBe('Package\\DFT\\Source Renamed')
+    expect(renamed.properties?.find(p => p.name === 'SqlCommand')?.value).toBe('SELECT Id FROM dbo.Users')
+    expect(renamed.outputs[0]!.refId).toBe('Package\\DFT\\Source Renamed.Outputs[OLE DB Source Output]')
+    expect(renamed.outputDetails?.[0]?.refId).toBe('Package\\DFT\\Source Renamed.Outputs[OLE DB Source Output]')
+    expect(renamed.outputDetails?.[0]?.outputColumns[0]?.refId).toBe('Package\\DFT\\Source Renamed.Outputs[OLE DB Source Output].Columns[Id]')
+    expect(after.paths[0]!.startId).toBe('Package\\DFT\\Source Renamed.Outputs[OLE DB Source Output]')
+    expect(after.paths[0]!.sourceOutputId).toBe('Package\\DFT\\Source Renamed.Outputs[OLE DB Source Output]')
+    expect(after.layout.nodes['Package\\DFT\\Source Renamed']).toBeDefined()
+    expect(after.layout.nodes[orig.refId]).toBeUndefined()
+  })
+
+  it('FE-2 (H-10 / H-11): rekeyDataFlowModelForTaskRename, DataFlowHistory.rekeyTaskRefIdInPlace, and rekeyDataFlowLayoutsForChanges preserve all snapshots and swapped keys', () => {
+    const baseComp: SsisDataFlowComponentDto = {
+      id: '10',
+      refId: 'Package\\DFT\\Src',
+      name: 'Src',
+      componentClassId: 'Microsoft.OLEDBSource',
+      kind: 'OleDbSource',
+      role: 'Source',
+      displayLabel: 'OLE DB Source',
+      inputs: [],
+      outputs: [{
+        id: 'Package\\DFT\\Src.Outputs[OLE DB Source Output]',
+        refId: 'Package\\DFT\\Src.Outputs[OLE DB Source Output]',
+        name: 'OLE DB Source Output',
+        isErrorOut: false,
+        columnCount: 1
+      }],
+      outputDetails: [{
+        id: 'Package\\DFT\\Src.Outputs[OLE DB Source Output]',
+        refId: 'Package\\DFT\\Src.Outputs[OLE DB Source Output]',
+        name: 'OLE DB Source Output',
+        isErrorOut: false,
+        outputColumns: [{
+          id: 'Package\\DFT\\Src.Outputs[OLE DB Source Output].Columns[Id]',
+          refId: 'Package\\DFT\\Src.Outputs[OLE DB Source Output].Columns[Id]',
+          name: 'Id',
+          lineageId: 'Package\\DFT\\Src.Outputs[OLE DB Source Output].Columns[Id]',
+          dataType: 'i4'
+        }],
+        externalMetadataColumns: []
+      }],
+      columns: []
+    }
+    const snap0: DataFlowModelState = {
+      components: [baseComp],
+      paths: [],
+      layout: { nodes: { 'Package\\DFT\\Src': { x: 50, y: 60, width: 246, height: 56 } }, annotations: [] }
+    }
+    const snap1Res = addDataFlowComponentFromToolbox(snap0, 'OleDbDestination', { x: 400, y: 60 }, 'Package\\DFT')
+    const snap1Path = addDataFlowPath(snap1Res.state, baseComp.id, false, snap1Res.created.id, 'Package\\DFT')
+
+    const hist = new DataFlowHistory(snap0)
+    hist.pushLogical(snap1Path.state)
+    hist.rekeyTaskRefIdInPlace('Package\\DFT', 'Package\\Seq\\DFT_Moved')
+
+    // Current snapshot rekeyed (preserving numeric legacy id "10" while cascading synthetic id & refIds)
+    const curSrc = hist.current.components.find(c => c.id === '10')!
+    expect(curSrc.refId).toBe('Package\\Seq\\DFT_Moved\\Src')
+    expect(curSrc.outputs[0]!.refId).toBe('Package\\Seq\\DFT_Moved\\Src.Outputs[OLE DB Source Output]')
+    expect(curSrc.outputDetails?.[0]?.outputColumns[0]?.refId).toBe('Package\\Seq\\DFT_Moved\\Src.Outputs[OLE DB Source Output].Columns[Id]')
+    expect(hist.current.paths[0]!.startId).toBe('Package\\Seq\\DFT_Moved\\Src.Outputs[OLE DB Source Output]')
+    expect(hist.current.layout.nodes['Package\\Seq\\DFT_Moved\\Src']).toEqual({ x: 50, y: 60, width: 246, height: 56 })
+
+    // Undone snapshot in history stack ALSO rekeyed
+    const undone = hist.undo()!
+    expect(undone.components[0]!.refId).toBe('Package\\Seq\\DFT_Moved\\Src')
+    expect(undone.layout.nodes['Package\\Seq\\DFT_Moved\\Src']).toEqual({ x: 50, y: 60, width: 246, height: 56 })
+
+    // Direct pure helper check
+    const rekeyedDirect = rekeyDataFlowModelForTaskRename(snap0, 'Package\\DFT', 'Package\\DFT_2')
+    expect(rekeyedDirect.components[0]!.refId).toBe('Package\\DFT_2\\Src')
+
+    // Simultaneous multi-pair rekeying handles chained renames (A -> B, B -> C) without collision
+    const dataFlows: SsisLayoutSidecarDto['dataFlows'] = {
+      'Package\\A': { nodes: { 'Package\\A\\Src': { x: 10, y: 20, width: 200, height: 56 } }, annotations: [] },
+      'Package\\B': { nodes: { 'Package\\B\\Src': { x: 30, y: 40, width: 200, height: 56 } }, annotations: [] }
+    }
+    const multi = rekeyDataFlowLayoutsForChanges(dataFlows, [
+      { oldRefId: 'Package\\A', newRefId: 'Package\\B' },
+      { oldRefId: 'Package\\B', newRefId: 'Package\\C' }
+    ])
+    expect(multi.changed).toBe(true)
+    expect(multi.dataFlows['Package\\B']?.nodes['Package\\B\\Src']).toEqual({ x: 10, y: 20, width: 200, height: 56 })
+    expect(multi.dataFlows['Package\\C']?.nodes['Package\\C\\Src']).toEqual({ x: 30, y: 40, width: 200, height: 56 })
+    expect(multi.dataFlows['Package\\A']).toBeUndefined()
+  })
+
+  it('FE-4 (M-01 / M-05): CanvasZoomPercentButton skips re-renders on pan, updates on zoom, and Minimap endDrag + matchMedia DPR listener trigger immediate redraws', () => {
+    const listeners = new Set<() => void>()
+    let cam = { x: 0, y: 0, scale: 1 }
+    const cameraSource: MinimapCameraSource = {
+      getCamera: () => cam,
+      getViewportSize: () => ({ width: 960, height: 600 }),
+      subscribe: fn => {
+        listeners.add(fn)
+        return () => listeners.delete(fn)
+      }
+    }
+
+    let zoomRenders = 0
+    const zoomHost = document.createElement('div')
+    document.body.appendChild(zoomHost)
+    const zoomRoot = createRoot(zoomHost)
+    const onResetZoom = vi.fn()
+    act(() => {
+      zoomRoot.render(createElement(
+        Profiler,
+        { id: 'zoom-btn', onRender: () => { zoomRenders += 1 } },
+        createElement(CanvasZoomPercentButton, { cameraSource, onResetZoom })
+      ))
+    })
+    expect(zoomHost.textContent).toBe('100%')
+    const afterMountRenders = zoomRenders
+    // Pure pan (same scale) must cause ZERO React re-renders
+    for (let i = 1; i <= 15; i++) {
+      cam = { x: -i * 25, y: -i * 15, scale: 1 }
+      act(() => { for (const l of listeners) l() })
+    }
+    expect(zoomRenders).toBe(afterMountRenders)
+    // Zoom change updates displayed %
+    cam = { x: -100, y: -50, scale: 1.5 }
+    act(() => { for (const l of listeners) l() })
+    expect(zoomHost.textContent).toBe('150%')
+    act(() => zoomRoot.unmount())
+
+    // Minimap: verify endDrag triggers immediate redraw and matchMedia DPR change redraws at new DPR
+    let dprChangeCb: (() => void) | null = null
+    const origMatchMedia = window.matchMedia
+    const origDpr = window.devicePixelRatio
+    const origGetContext = HTMLCanvasElement.prototype.getContext
+    const ctxCalls = { clearRect: 0, scaleArgs: [] as number[] }
+    const fakeCtx = {
+      save: () => {},
+      restore: () => {},
+      scale: (x: number) => { ctxCalls.scaleArgs.push(x) },
+      clearRect: () => { ctxCalls.clearRect += 1 },
+      fillRect: () => {},
+      strokeRect: () => {},
+      beginPath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      stroke: () => {},
+      set fillStyle(_v: string) {},
+      set strokeStyle(_v: string) {},
+      set lineWidth(_v: number) {}
+    } as unknown as CanvasRenderingContext2D
+    HTMLCanvasElement.prototype.getContext = (() => fakeCtx) as unknown as typeof HTMLCanvasElement.prototype.getContext
+    Object.defineProperty(window, 'devicePixelRatio', { value: 1, configurable: true })
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: true,
+      media: query,
+      addEventListener: (_evt: string, cb: () => void) => { dprChangeCb = cb },
+      removeEventListener: vi.fn()
+    })) as unknown as typeof window.matchMedia
+
+    try {
+      const mmHost = document.createElement('div')
+      document.body.appendChild(mmHost)
+      const mmRoot = createRoot(mmHost)
+      const scene = buildControlFlowScene([makeTask('t1', 'Task 1')], [], { nodes: { 'Package\\Task 1': { x: 40, y: 40, width: 228, height: 64 } }, annotations: [] }, 'Package')
+      const colors = {
+        isDark: true, canvas: '#111', dots: '#222', card: '#1a1a1a', cardHeader: '#202020',
+        containerBg: '#181818', overlay: '#1a1a1a', text: '#fff', textStrong: '#fff', muted: '#aaa',
+        border: '#333', borderStrong: '#555', accent: '#48f', accentSurface: '#235', textAccent: '#8bf',
+        selection: '#358', success: '#2a4', error: '#d33', warning: '#da2', blue: '#48f', purple: '#a6f', teal: '#2ca'
+      }
+      const onNavigate = vi.fn()
+      act(() => {
+        mmRoot.render(createElement(Minimap, { scene, cameraSource, selectedNodes: new Set<string>(), colors, onNavigate }))
+      })
+      const canvas = mmHost.querySelector('canvas')!
+      canvas.setPointerCapture = vi.fn()
+      canvas.releasePointerCapture = vi.fn()
+      canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 172, height: 104, right: 172, bottom: 104, x: 0, y: 0, toJSON: () => ({}) })
+
+      const drawsBeforeDrag = ctxCalls.clearRect
+      act(() => {
+        canvas.dispatchEvent(new PointerEvent('pointerdown', { clientX: 60, clientY: 50, pointerId: 1, bubbles: true }))
+        canvas.dispatchEvent(new PointerEvent('pointerup', { clientX: 80, clientY: 60, pointerId: 1, bubbles: true }))
+      })
+      expect(onNavigate).toHaveBeenCalled()
+      expect(ctxCalls.clearRect).toBeGreaterThan(drawsBeforeDrag)
+
+      // Trigger DPR change via matchMedia listener -> redraws with new devicePixelRatio = 2
+      Object.defineProperty(window, 'devicePixelRatio', { value: 2, configurable: true })
+      const drawsBeforeDpr = ctxCalls.clearRect
+      expect(dprChangeCb).not.toBeNull()
+      act(() => { dprChangeCb?.() })
+      expect(ctxCalls.clearRect).toBeGreaterThan(drawsBeforeDpr)
+      expect(ctxCalls.scaleArgs[ctxCalls.scaleArgs.length - 1]).toBe(2)
+
+      act(() => mmRoot.unmount())
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext
+      window.matchMedia = origMatchMedia
+      Object.defineProperty(window, 'devicePixelRatio', { value: origDpr, configurable: true })
+    }
+  })
+
+  it('FE-5 (M-03 / M-07 / L-01): SsisCanvasEngine caches measure(), scales dot grid smoothly, and appends ellipsis when drawAnnotationNote overflows', () => {
+    const measureSpy = vi.spyOn(CanvasTextMetrics, 'measureText').mockImplementation(text => ({ width: text.length * 7 } as ReturnType<typeof CanvasTextMetrics.measureText>))
+    try {
+      const fakeGraphics = {
+        clear() { return this },
+        rect() { return this },
+        roundRect() { return this },
+        circle() { return this },
+        fill() { return this },
+        stroke() { return this }
+      }
+      const colors = {
+        isDark: true, canvas: '#111', dots: '#222', card: '#1a1a1a', cardHeader: '#202020',
+        containerBg: '#181818', overlay: '#1a1a1a', text: '#fff', textStrong: '#fff', muted: '#aaa',
+        border: '#333', borderStrong: '#555', accent: '#48f', accentSurface: '#235', textAccent: '#8bf',
+        selection: '#358', success: '#2a4', error: '#d33', warning: '#da2', blue: '#48f', purple: '#a6f', teal: '#2ca'
+      }
+      const engine = Object.create(SsisCanvasEngine.prototype) as unknown as {
+        measured: Map<string, number>
+        fitted: Map<string, string>
+        toned: Map<string, TextStyle>
+        styles: { sub: TextStyle }
+        options: { colors: typeof colors; root: HTMLElement }
+        camera: { x: number; y: number; scale: number }
+        containersLayer: typeof fakeGraphics
+        gridTextureKey: string
+        gridTexture: { destroy(destroyBase?: boolean): void }
+        measure(text: string, style: TextStyle): number
+        drawAnnotationNote(
+          ann: { id: string; text: string; x: number; y: number; width: number; height: number },
+          prefix: 'cf' | 'df',
+          putLabel: (key: string, text: string, x: number, y: number, style: TextStyle, anchorX?: number, alpha?: number) => void
+        ): void
+        ensureDotGridTexture(color: string, isDark: boolean, stepMultiplier: number): unknown
+      }
+      engine.measured = new Map()
+      engine.fitted = new Map()
+      engine.toned = new Map()
+      engine.styles = { sub: new TextStyle({ fontFamily: 'sans-serif', fontSize: 11 }) }
+      engine.options = { colors, root: document.createElement('div') }
+      engine.camera = { x: 0, y: 0, scale: 1 }
+      engine.containersLayer = fakeGraphics
+      engine.gridTextureKey = ''
+      engine.gridTexture = { destroy: () => {} }
+
+      // M-07: repeated measure() hits bounded width cache
+      const w1 = engine.measure('Cached Label', engine.styles.sub)
+      const w2 = engine.measure('Cached Label', engine.styles.sub)
+      expect(w1).toBe(w2)
+      expect(measureSpy).toHaveBeenCalledTimes(1)
+
+      // L-01 / FE-5: drawAnnotationNote truncates overflowing multi-line text with a real ellipsis
+      const labels: string[] = []
+      engine.drawAnnotationNote(
+        {
+          id: 'ann-overflow',
+          text: 'Line one text\nLine two text\nLine three hidden text\nLine four hidden text',
+          x: 20,
+          y: 20,
+          width: 220,
+          height: 48
+        },
+        'cf',
+        (_key, text) => { labels.push(text) }
+      )
+      expect(labels.length).toBe(2)
+      expect(labels[labels.length - 1]!.endsWith('…')).toBe(true)
+
+      // M-03: ensureDotGridTexture halves baked dot radius when stepMultiplier doubles (zero 4x area flash)
+      const arcRadii: number[] = []
+      const origGetCtx = HTMLCanvasElement.prototype.getContext
+      HTMLCanvasElement.prototype.getContext = (() => ({
+        clearRect: () => {},
+        beginPath: () => {},
+        arc: (_x: number, _y: number, r: number) => { arcRadii.push(r) },
+        fill: () => {},
+        set fillStyle(_v: string) {},
+        set globalAlpha(_v: number) {}
+      })) as unknown as typeof HTMLCanvasElement.prototype.getContext
+      try {
+        engine.ensureDotGridTexture('#222222', true, 1)
+        engine.ensureDotGridTexture('#222222', true, 2)
+      } finally {
+        HTMLCanvasElement.prototype.getContext = origGetCtx
+      }
+      expect(arcRadii.length).toBe(2)
+      expect(arcRadii[1]).toBeCloseTo(arcRadii[0]! / 2, 5)
+    } finally {
+      measureSpy.mockRestore()
+    }
   })
 })

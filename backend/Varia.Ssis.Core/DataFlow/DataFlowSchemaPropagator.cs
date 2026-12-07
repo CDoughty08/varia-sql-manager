@@ -2746,11 +2746,8 @@ public static partial class DataFlowSchemaPropagator
 
     private static ColumnTypeSpec ReadInputCachedType(DtsxPipelineColumn col)
     {
-        var dt = !string.IsNullOrWhiteSpace(col.DataType) ? col.DataType : TryGetUnknownAttr(col.UnknownAttributes, "cachedDataType");
-        var len = col.Length ?? TryParseInt(TryGetUnknownAttr(col.UnknownAttributes, "cachedLength"));
-        var prec = col.Precision ?? TryParseInt(TryGetUnknownAttr(col.UnknownAttributes, "cachedPrecision"));
-        var scale = col.Scale ?? TryParseInt(TryGetUnknownAttr(col.UnknownAttributes, "cachedScale"));
-        var cp = col.CodePage ?? TryParseInt(TryGetUnknownAttr(col.UnknownAttributes, "cachedCodePage"));
+        // H-16: Delegate to ResolveColumnTypeFacets so explicit col.DataType changes never resurrect stale cached* UnknownAttributes.
+        var (dt, len, prec, scale, cp) = DataFlowComponentCatalog.ResolveColumnTypeFacets(col);
         return new ColumnTypeSpec(dt, len, prec, scale, cp);
     }
 

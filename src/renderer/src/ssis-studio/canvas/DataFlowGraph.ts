@@ -1380,18 +1380,171 @@ export function replaceDataFlowComponent(
   const collides = !isValidSsisObjectName(trimmedName) || state.components.some(
     c => c.id !== updated.id && c.name.toLowerCase() === trimmedName.toLowerCase()
   )
-  const renamedState = !collides && existing.name !== trimmedName
-    ? renameDataFlowComponent(state, updated.id, trimmedName)
-    : state
-  const targetAfterRename = renamedState.components.find(c => c.id === updated.id) ?? existing
-  const safeUpdated: SsisDataFlowComponentDto = {
+  // C-08: Merge the editor's updated component payload FIRST (preserving existing.name & existing.refId),
+  // then run renameDataFlowComponent so edited inputs/outputs/details/connections cascade in lockstep
+  // with paths, layout keys, and traces instead of overwriting renamed endpoints back to the old refId.
+  const mergedComp: SsisDataFlowComponentDto = {
     ...updated,
-    name: collides ? existing.name : trimmedName,
-    refId: targetAfterRename.refId
+    name: existing.name,
+    refId: existing.refId
   }
+  const mergedState: DataFlowModelState = {
+    ...state,
+    components: state.components.map(c => c.id === updated.id ? mergedComp : c)
+  }
+  if (!collides && existing.name !== trimmedName) {
+    return renameDataFlowComponent(mergedState, updated.id, trimmedName)
+  }
+  return mergedState
+}
+
+/**
+ * H-10 / H-11: Rekeys every component, endpoint, column detail, path, layout node, trace, and diagnostic
+ * in a Data Flow model when its owning Data Flow Task (or an enclosing container) is renamed or reparented.
+ */
+export function rekeyDataFlowModelForTaskRename(
+  state: DataFlowModelState,
+  oldTaskRefId: string,
+  newTaskRefId: string
+): DataFlowModelState {
+  if (!oldTaskRefId || !newTaskRefId || oldTaskRefId === newTaskRefId) return state
+  const oldLower = oldTaskRefId.toLowerCase()
+  const cascade = (value: string): string => {
+    if (!value) return value
+    const lower = value.toLowerCase()
+    if (lower === oldLower) return newTaskRefId
+    if (lower.startsWith(oldLower)) {
+      const nextCh = value[oldTaskRefId.length]
+      if (nextCh === '\\' || nextCh === '.') {
+        return newTaskRefId + value.slice(oldTaskRefId.length)
+      }
+    }
+    return value
+  }
+  const cascadeColDetail = <T extends {
+    readonly id?: string
+    readonly refId?: string
+    readonly lineageId?: string
+    readonly externalMetadataColumnId?: string
+  }>(col: T): T => ({
+    ...col,
+    ...(col.id ? { id: cascade(col.id) } : {}),
+    ...(col.refId ? { refId: cascade(col.refId) } : {}),
+    ...(col.lineageId ? { lineageId: cascade(col.lineageId) } : {}),
+    ...(col.externalMetadataColumnId ? { externalMetadataColumnId: cascade(col.externalMetadataColumnId) } : {})
+  })
+
+  const nextComponents = state.components.map(c => ({
+    ...c,
+    id: cascade(c.id),
+    refId: cascade(c.refId),
+    inputs: c.inputs.map(inp => ({
+      ...inp,
+      id: cascade(inp.id),
+      refId: cascade(inp.refId)
+    })),
+    outputs: c.outputs.map(out => ({
+      ...out,
+      id: cascade(out.id),
+      refId: cascade(out.refId),
+      ...(out.synchronousInputId ? { synchronousInputId: cascade(out.synchronousInputId) } : {})
+    })),
+    columns: c.columns.map(col => ({
+      ...col,
+      lineageId: cascade(col.lineageId),
+      componentId: cascade(col.componentId),
+      originComponentId: cascade(col.originComponentId)
+    })),
+    ...(c.connections ? {
+      connections: c.connections.map(conn => ({
+        ...conn,
+        ...(conn.id ? { id: cascade(conn.id) } : {}),
+        ...(conn.refId ? { refId: cascade(conn.refId) } : {})
+      }))
+    } : {}),
+    ...(c.inputDetails ? {
+      inputDetails: c.inputDetails.map(d => ({
+        ...d,
+        id: cascade(d.id),
+        ...(d.refId ? { refId: cascade(d.refId) } : {}),
+        inputColumns: d.inputColumns.map(cascadeColDetail),
+        externalMetadataColumns: d.externalMetadataColumns.map(cascadeColDetail)
+      }))
+    } : {}),
+    ...(c.outputDetails ? {
+      outputDetails: c.outputDetails.map(d => ({
+        ...d,
+        id: cascade(d.id),
+        ...(d.refId ? { refId: cascade(d.refId) } : {}),
+        ...(d.synchronousInputId ? { synchronousInputId: cascade(d.synchronousInputId) } : {}),
+        outputColumns: d.outputColumns.map(cascadeColDetail),
+        externalMetadataColumns: d.externalMetadataColumns.map(cascadeColDetail)
+      }))
+    } : {})
+  }))
+
+  const nextPaths = state.paths.map(p => ({
+    ...p,
+    id: cascade(p.id),
+    refId: cascade(p.refId),
+    startId: cascade(p.startId),
+    endId: cascade(p.endId),
+    sourceComponentId: cascade(p.sourceComponentId),
+    sourceOutputId: cascade(p.sourceOutputId),
+    targetComponentId: cascade(p.targetComponentId),
+    targetInputId: cascade(p.targetInputId),
+    carriedLineageIds: p.carriedLineageIds.map(cascade)
+  }))
+
+  const nextNodes: Record<string, SsisNodeGeometryDto> = {}
+  for (const [k, geom] of Object.entries(state.layout.nodes)) {
+    nextNodes[cascade(k)] = geom
+  }
+
+  let nextTraces: Record<string, SsisColumnTraceDto> | undefined
+  if (state.tracesByLineageId) {
+    nextTraces = {}
+    for (const [lid, trace] of Object.entries(state.tracesByLineageId)) {
+      const nextLid = cascade(lid)
+      nextTraces[nextLid] = {
+        ...trace,
+        lineageId: cascade(trace.lineageId),
+        originComponentId: cascade(trace.originComponentId),
+        upstreamComponentIds: trace.upstreamComponentIds.map(cascade),
+        downstreamComponentIds: trace.downstreamComponentIds.map(cascade),
+        highlightedComponentIds: trace.highlightedComponentIds.map(cascade),
+        highlightedPathIds: trace.highlightedPathIds.map(cascade),
+        errorBranchPathIds: trace.errorBranchPathIds.map(cascade),
+        highlightedLineageIds: trace.highlightedLineageIds.map(cascade),
+        hops: trace.hops.map(h => ({
+          ...h,
+          componentId: cascade(h.componentId),
+          lineageId: cascade(h.lineageId)
+        })),
+        diagnostics: trace.diagnostics.map(d => ({
+          ...d,
+          ...(d.componentId ? { componentId: cascade(d.componentId) } : {}),
+          ...(d.pathId ? { pathId: cascade(d.pathId) } : {}),
+          ...(d.lineageId ? { lineageId: cascade(d.lineageId) } : {})
+        }))
+      }
+    }
+  }
+
+  const nextDiagnostics = state.diagnostics?.map(d => ({
+    ...d,
+    ...(d.componentId ? { componentId: cascade(d.componentId) } : {}),
+    ...(d.pathId ? { pathId: cascade(d.pathId) } : {}),
+    ...(d.lineageId ? { lineageId: cascade(d.lineageId) } : {})
+  }))
+
   return {
-    ...renamedState,
-    components: renamedState.components.map(c => c.id === updated.id ? safeUpdated : c)
+    ...state,
+    components: nextComponents,
+    paths: nextPaths,
+    layout: { ...state.layout, nodes: nextNodes },
+    ...(nextTraces !== undefined ? { tracesByLineageId: nextTraces } : {}),
+    ...(nextDiagnostics !== undefined ? { diagnostics: nextDiagnostics } : {})
   }
 }
 
@@ -1557,6 +1710,15 @@ export class DataFlowHistory {
       ...cur,
       model: { ...cur.model, ...patch }
     }
+  }
+
+  /** H-10 / H-11: Rekeys every snapshot in this task's undo history when the owning task or container is renamed/reparented. */
+  rekeyTaskRefIdInPlace(oldTaskRefId: string, newTaskRefId: string): void {
+    if (!oldTaskRefId || !newTaskRefId || oldTaskRefId === newTaskRefId) return
+    this.entries = this.entries.map(entry => ({
+      ...entry,
+      model: rekeyDataFlowModelForTaskRename(entry.model, oldTaskRefId, newTaskRefId)
+    }))
   }
 
   reset(model: DataFlowModelState): void {

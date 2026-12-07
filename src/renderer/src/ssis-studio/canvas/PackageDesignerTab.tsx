@@ -35,6 +35,7 @@ import {
   listEventHandlerTargets,
   mergeBlueprintIntoControlFlowScope,
   moveNodesLayoutOnly,
+  rekeyDataFlowLayoutsForChanges,
   rekeySidecarLayoutsOnRename,
   renameExecutable,
   reparentExecutables,
@@ -804,59 +805,86 @@ export default function PackageDesignerTab({
     })
   }, [])
 
+  const syncDataFlowsAcrossHistoryStep = useCallback((
+    beforeModel: PackageDesignerModel,
+    afterModel: PackageDesignerModel
+  ): { readonly layout: SsisLayoutSidecarDto; readonly dataFlowsChanged: boolean } => {
+    const authDataFlows = authoritativeLayoutRef.current?.dataFlows
+    if (!authDataFlows) return { layout: afterModel.layout, dataFlowsChanged: false }
+    // H-10 / H-11: Rekey authoritative Data Flow layouts (and their inner component node keys)
+    // whenever Control Flow Undo/Redo renames or reparents a Data Flow Task or ancestor container.
+    const beforeTasks = collectDataFlowTasks(beforeModel.executables, beforeModel.eventHandlers)
+    const afterById = new Map(collectDataFlowTasks(afterModel.executables, afterModel.eventHandlers).map(t => [t.id, t]))
+    const changes: { readonly oldRefId: string; readonly newRefId: string }[] = []
+    for (const prevTask of beforeTasks) {
+      const nextTask = afterById.get(prevTask.id)
+      if (!nextTask) continue
+      const oldRef = prevTask.refId || prevTask.id
+      const newRef = nextTask.refId || nextTask.id
+      if (oldRef && newRef && oldRef !== newRef) {
+        changes.push({ oldRefId: oldRef, newRefId: newRef })
+      }
+    }
+    const { dataFlows, changed } = rekeyDataFlowLayoutsForChanges(authDataFlows, changes)
+    return {
+      layout: { ...afterModel.layout, dataFlows },
+      dataFlowsChanged: changed
+    }
+  }, [])
+
   const handleUndo = useCallback(() => {
     const hist = historyRef.current
     if (!hist) return
-    const beforeLayout = hist.current.layout
+    const beforeModel = hist.current
     const prev = hist.undo()
     if (!prev) return
-    // H-11: Preserve authoritative Data Flow layouts across Control Flow Undo both in authoritativeLayoutRef and hist.current.
-    const mergedLayout: SsisLayoutSidecarDto = authoritativeLayoutRef.current
-      ? { ...prev.layout, dataFlows: authoritativeLayoutRef.current.dataFlows }
-      : prev.layout
+    // H-10 / H-11: Preserve and rekey authoritative Data Flow layouts across Control Flow Undo.
+    const { layout: mergedLayout, dataFlowsChanged } = syncDataFlowsAcrossHistoryStep(beforeModel, prev)
     authoritativeLayoutRef.current = mergedLayout
     hist.replaceLayoutInPlace(mergedLayout)
     const syncedPrev: PackageDesignerModel = { ...prev, layout: mergedLayout }
     setModel(syncedPrev)
     pruneSelectionAgainst(syncedPrev)
     setRevisionTick(t => t + 1)
-    if (!hist.isLayoutDirty) {
+    if (dataFlowsChanged) {
+      scheduleLayoutSave(mergedLayout, { replaceDataFlows: true })
+    } else if (!hist.isLayoutDirty) {
       if (layoutTimerRef.current) {
         clearTimeout(layoutTimerRef.current)
         layoutTimerRef.current = null
       }
       pendingLayoutRef.current = null
-    } else if (prev.layout !== beforeLayout) {
+    } else if (prev.layout !== beforeModel.layout) {
       scheduleLayoutSave(mergedLayout)
     }
-  }, [scheduleLayoutSave, pruneSelectionAgainst])
+  }, [syncDataFlowsAcrossHistoryStep, scheduleLayoutSave, pruneSelectionAgainst])
 
   const handleRedo = useCallback(() => {
     const hist = historyRef.current
     if (!hist) return
-    const beforeLayout = hist.current.layout
+    const beforeModel = hist.current
     const next = hist.redo()
     if (!next) return
-    // H-11: Preserve authoritative Data Flow layouts across Control Flow Redo both in authoritativeLayoutRef and hist.current.
-    const mergedLayout: SsisLayoutSidecarDto = authoritativeLayoutRef.current
-      ? { ...next.layout, dataFlows: authoritativeLayoutRef.current.dataFlows }
-      : next.layout
+    // H-10 / H-11: Preserve and rekey authoritative Data Flow layouts across Control Flow Redo.
+    const { layout: mergedLayout, dataFlowsChanged } = syncDataFlowsAcrossHistoryStep(beforeModel, next)
     authoritativeLayoutRef.current = mergedLayout
     hist.replaceLayoutInPlace(mergedLayout)
     const syncedNext: PackageDesignerModel = { ...next, layout: mergedLayout }
     setModel(syncedNext)
     pruneSelectionAgainst(syncedNext)
     setRevisionTick(t => t + 1)
-    if (!hist.isLayoutDirty) {
+    if (dataFlowsChanged) {
+      scheduleLayoutSave(mergedLayout, { replaceDataFlows: true })
+    } else if (!hist.isLayoutDirty) {
       if (layoutTimerRef.current) {
         clearTimeout(layoutTimerRef.current)
         layoutTimerRef.current = null
       }
       pendingLayoutRef.current = null
-    } else if (next.layout !== beforeLayout) {
+    } else if (next.layout !== beforeModel.layout) {
       scheduleLayoutSave(mergedLayout)
     }
-  }, [scheduleLayoutSave, pruneSelectionAgainst])
+  }, [syncDataFlowsAcrossHistoryStep, scheduleLayoutSave, pruneSelectionAgainst])
 
   const handleDropToolboxItem = useCallback((kind: SsisExecutableKind, position: Point, parentContainerId: string | null) => {
     let createdId = ''
@@ -1136,30 +1164,39 @@ export default function PackageDesignerTab({
     })
   }, [selectedConstraints, activeScope, commitScopeMutation])
 
-  const handleViewportChanged = useCallback((camera: Camera) => {
+  const handleControlFlowViewportChanged = useCallback((camera: Camera) => {
     const hist = historyRef.current
     if (!hist || !graphMeta) return
     const cur = hist.current
     const authDataFlows = authoritativeLayoutRef.current?.dataFlows ?? cur.layout.dataFlows
     const vp = { x: Math.round(camera.x), y: Math.round(camera.y), zoom: Math.round(camera.scale * 1000) / 1000 }
-    let nextLayout: SsisLayoutSidecarDto
-    if (subTab === 'controlFlow') {
-      nextLayout = { ...cur.layout, dataFlows: authDataFlows, controlFlow: { ...cur.layout.controlFlow, viewport: vp } }
-    } else if (subTab === 'eventHandlers' && activeScope) {
-      const existing = cur.layout.eventHandlers[activeScope.scopeKey]
-        ?? (activeScope.handlerId ? cur.layout.eventHandlers[activeScope.handlerId] : undefined)
-        ?? emptyCanvasLayout
-      nextLayout = {
-        ...cur.layout,
-        dataFlows: authDataFlows,
-        eventHandlers: { ...cur.layout.eventHandlers, [activeScope.scopeKey]: { ...existing, viewport: vp } }
-      }
-    } else {
-      return
+    const nextLayout: SsisLayoutSidecarDto = {
+      ...cur.layout,
+      dataFlows: authDataFlows,
+      controlFlow: { ...cur.layout.controlFlow, viewport: vp }
     }
     hist.replaceLayoutInPlace(nextLayout)
     scheduleLayoutSave(nextLayout)
-  }, [graphMeta, subTab, activeScope, scheduleLayoutSave])
+  }, [graphMeta, scheduleLayoutSave])
+
+  const handleEventHandlerViewportChanged = useCallback((camera: Camera, targetScopeKey: string) => {
+    const hist = historyRef.current
+    if (!hist || !graphMeta || !targetScopeKey) return
+    const cur = hist.current
+    const authDataFlows = authoritativeLayoutRef.current?.dataFlows ?? cur.layout.dataFlows
+    const vp = { x: Math.round(camera.x), y: Math.round(camera.y), zoom: Math.round(camera.scale * 1000) / 1000 }
+    const sameActiveScope = activeScope?.scopeKey === targetScopeKey
+    const existing = cur.layout.eventHandlers[targetScopeKey]
+      ?? (sameActiveScope && activeScope.handlerId ? cur.layout.eventHandlers[activeScope.handlerId] : undefined)
+      ?? emptyCanvasLayout
+    const nextLayout: SsisLayoutSidecarDto = {
+      ...cur.layout,
+      dataFlows: authDataFlows,
+      eventHandlers: { ...cur.layout.eventHandlers, [targetScopeKey]: { ...existing, viewport: vp } }
+    }
+    hist.replaceLayoutInPlace(nextLayout)
+    scheduleLayoutSave(nextLayout)
+  }, [graphMeta, activeScope, scheduleLayoutSave])
 
   const handleCreateEventHandler = useCallback((targetId: string, targetRefId: string, eventName: string) => {
     const hist = historyRef.current
@@ -1977,6 +2014,10 @@ export default function PackageDesignerTab({
     setInstantiateRequest({ blueprint, position: pos, targetContainerId })
   }, [getActiveCanvasHandle])
 
+  const handleInsertBlueprintFromToolbox = useCallback((bp: SsisBlueprintSummaryView) => {
+    openBlueprintInstantiateModal(bp)
+  }, [openBlueprintInstantiateModal])
+
   const handleDropBlueprint = useCallback((payload: SsisBlueprintDragPayload, position: Point, parentContainerId: string | null) => {
     if (subTabRef.current !== 'controlFlow') return
     const found = blueprints.find(bp => bp.name.toLowerCase() === payload.name.toLowerCase() && bp.kind === 'controlFlow')
@@ -2701,7 +2742,7 @@ export default function PackageDesignerTab({
         onInsert={handleInsertFromToolbox}
         onInsertExtension={handleInsertExtensionFromToolbox}
         onInsertSharedScript={subTab === 'controlFlow' ? handleInsertSharedScriptFromToolbox : undefined}
-        onInsertBlueprint={subTab === 'controlFlow' ? bp => openBlueprintInstantiateModal(bp) : undefined}
+        onInsertBlueprint={subTab === 'controlFlow' ? handleInsertBlueprintFromToolbox : undefined}
         sharedScripts={sharedScripts}
         blueprints={blueprints}
         onRefreshLibrary={handleRefreshLibrary}
@@ -2749,7 +2790,7 @@ export default function PackageDesignerTab({
               setSelectedConstraints(new Set([constraintId]))
               openConstraintEditor(constraintId)
             }}
-            onViewportChanged={handleViewportChanged}
+            onViewportChanged={handleControlFlowViewportChanged}
             canvasHandleRef={cfCanvasHandleRef}
             emptyMessage="Drag tasks or containers from the SSIS Toolbox onto the canvas, or double-click any item to insert."
           />
@@ -2793,7 +2834,7 @@ export default function PackageDesignerTab({
               setSelectedConstraints(new Set([constraintId]))
               openConstraintEditor(constraintId)
             }}
-            onViewportChanged={handleViewportChanged}
+            onViewportChanged={handleEventHandlerViewportChanged}
             canvasHandleRef={ehCanvasHandleRef}
           />
         </div>}

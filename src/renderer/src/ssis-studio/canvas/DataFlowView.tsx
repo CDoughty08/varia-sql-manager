@@ -563,25 +563,54 @@ export default function DataFlowView({
     activateSession(loaded.taskId, sess)
   }, [activateSession, mergeTaskLayoutIntoSidecar])
 
-  // Keep cached taskSessionsRef in sync when Control Flow renames or deletes Data Flow tasks.
+  // Keep cached taskSessionsRef in sync when Control Flow renames, reparents, or deletes Data Flow tasks (H-10 / H-11).
   useEffect(() => {
     const byId = new Map(dataFlowTasks.map(t => [t.id, t]))
     let dirtyChanged = false
+    const remapTaskRef = (value: string, oldRef: string, newRef: string): string => {
+      if (!value || !oldRef || !newRef || oldRef === newRef) return value
+      const lower = value.toLowerCase()
+      const oldLower = oldRef.toLowerCase()
+      if (lower === oldLower) return newRef
+      if (lower.startsWith(oldLower)) {
+        const nextCh = value[oldRef.length]
+        if (nextCh === '\\' || nextCh === '.') return newRef + value.slice(oldRef.length)
+      }
+      return value
+    }
     for (const [tid, sess] of [...taskSessionsRef.current.entries()]) {
       const liveTask = byId.get(tid)
       if (!liveTask) {
         taskSessionsRef.current.delete(tid)
         dirtyChanged = true
-      } else if (sess.taskMeta.taskName !== liveTask.objectName || sess.taskMeta.taskRefId !== (liveTask.refId || liveTask.id)) {
-        sess.taskMeta = {
-          taskId: liveTask.id,
-          taskName: liveTask.objectName,
-          taskRefId: liveTask.refId || liveTask.id
+      } else {
+        const oldTaskRefId = sess.taskMeta.taskRefId
+        const nextTaskRefId = liveTask.refId || liveTask.id
+        if (sess.taskMeta.taskName !== liveTask.objectName || oldTaskRefId !== nextTaskRefId) {
+          sess.taskMeta = {
+            taskId: liveTask.id,
+            taskName: liveTask.objectName,
+            taskRefId: nextTaskRefId
+          }
+          if (oldTaskRefId && nextTaskRefId && oldTaskRefId !== nextTaskRefId) {
+            sess.history.rekeyTaskRefIdInPlace(oldTaskRefId, nextTaskRefId)
+            sess.selectedComponents = new Set([...sess.selectedComponents].map(id => remapTaskRef(id, oldTaskRefId, nextTaskRefId)))
+            sess.selectedPaths = new Set([...sess.selectedPaths].map(id => remapTaskRef(id, oldTaskRefId, nextTaskRefId)))
+            if (sess.activeLineageId) {
+              sess.activeLineageId = remapTaskRef(sess.activeLineageId, oldTaskRefId, nextTaskRefId)
+            }
+          }
+          if (tid === currentSessionTaskIdRef.current) {
+            setTaskMeta(sess.taskMeta)
+            if (oldTaskRefId && nextTaskRefId && oldTaskRefId !== nextTaskRefId) {
+              setModel(sess.history.current)
+              setSelectedComponents(new Set(sess.selectedComponents))
+              setSelectedPaths(new Set(sess.selectedPaths))
+              setActiveLineageId(sess.activeLineageId)
+            }
+          }
+          dirtyChanged = true
         }
-        if (tid === currentSessionTaskIdRef.current) {
-          setTaskMeta(sess.taskMeta)
-        }
-        dirtyChanged = true
       }
     }
     if (dirtyChanged) syncDirtyRegistrations()

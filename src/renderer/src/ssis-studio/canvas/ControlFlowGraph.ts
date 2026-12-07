@@ -1836,6 +1836,53 @@ export function rekeySidecarLayoutsOnRename(
   return { ...layout, eventHandlers: nextEh, dataFlows: nextDf }
 }
 
+/**
+ * H-10 / H-11: Simultaneously re-keys `dataFlows` sidecar entries and their inner component node keys
+ * across one or more `{ oldRefId, newRefId }` transitions (e.g., Control Flow Undo/Redo of a task/container rename or reparent)
+ * using longest-prefix-first single-pass matching so chained or swapped renames never collide.
+ */
+export function rekeyDataFlowLayoutsForChanges(
+  dataFlows: Readonly<Record<string, SsisCanvasLayoutDto>>,
+  changes: readonly { readonly oldRefId: string; readonly newRefId: string }[]
+): { readonly dataFlows: Readonly<Record<string, SsisCanvasLayoutDto>>; readonly changed: boolean } {
+  const valid = changes
+    .filter(c => c.oldRefId && c.newRefId && c.oldRefId !== c.newRefId)
+    .sort((a, b) => b.oldRefId.length - a.oldRefId.length)
+  if (valid.length === 0) return { dataFlows, changed: false }
+
+  const remap = (ref: string): string => {
+    if (!ref) return ref
+    const lower = ref.toLowerCase()
+    for (const ch of valid) {
+      const oldLower = ch.oldRefId.toLowerCase()
+      if (lower === oldLower) return ch.newRefId
+      if (lower.startsWith(oldLower)) {
+        const nextCh = ref[ch.oldRefId.length]
+        if (nextCh === '\\' || nextCh === '.') {
+          return ch.newRefId + ref.slice(ch.oldRefId.length)
+        }
+      }
+    }
+    return ref
+  }
+
+  let changed = false
+  const next: Record<string, SsisCanvasLayoutDto> = {}
+  for (const [taskKey, canvas] of Object.entries(dataFlows)) {
+    const nextTaskKey = remap(taskKey)
+    let nodesChanged = false
+    const nextNodes: Record<string, SsisNodeGeometryDto> = {}
+    for (const [nodeKey, geom] of Object.entries(canvas.nodes)) {
+      const nextNodeKey = remap(nodeKey)
+      if (nextNodeKey !== nodeKey) nodesChanged = true
+      nextNodes[nextNodeKey] = geom
+    }
+    if (nextTaskKey !== taskKey || nodesChanged) changed = true
+    next[nextTaskKey] = nodesChanged ? { ...canvas, nodes: nextNodes } : canvas
+  }
+  return changed ? { dataFlows: next, changed: true } : { dataFlows, changed: false }
+}
+
 /** Pure layout-only auto-layout: recomputes tidy layered positions for all visible nodes without touching `.dtsx`. */
 export function autoLayoutCanvasOnly(
   executables: readonly SsisExecutableDto[],
