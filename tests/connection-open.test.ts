@@ -1205,4 +1205,82 @@ describe('main connection ownership', () => {
     open.mockRejectedValueOnce(new BackendError('SQL_ERROR', 'A network-related error occurred.', { number: 53, state: 0 }))
     expect(await service.connect(options, request())).toMatchObject({ ok: false, connectionFailure: 'network' })
   })
+
+  // H5: During startup/restart before HELLO completes, readyGeneration is undefined and main must return BACKEND_UNAVAILABLE consistently (never RESULT_UNAVAILABLE).
+  it('returns BACKEND_UNAVAILABLE when readyGeneration is unavailable and main wires backend.readyGeneration (H5)', async () => {
+    const { service, request, generation } = await fixture()
+    generation(undefined)
+    expect(await service.connect(options, request())).toMatchObject({ ok: false, error: { code: 'BACKEND_UNAVAILABLE' } })
+    expect(() => service.beginBindingMutation(passwordMutation(randomUUID()))).toThrow(expect.objectContaining({ code: 'BACKEND_UNAVAILABLE' }))
+    const mainSource = await readFile(join(__dirname, '..', 'src', 'main', 'index.ts'), 'utf8')
+    expect(mainSource).toContain('generation: () => backend.readyGeneration')
+    expect(mainSource).not.toContain('generation: () => backend.current?.generation')
+    expect(mainSource).not.toContain('{ generation: backend.current?.generation }')
+  })
+
+  // H1-A: Database actions (restore/restoreFiles/rename/delete/detach) reconcile post-hoc without blocking unrelated connects/disconnects/close.
+  it('allows concurrent connects, disconnects, and close during database actions while still reconciling binding changes post-hoc (H1-A)', async () => {
+    const { service, request, open, authentication, bindingEvents } = await fixture()
+    const first = request(), connected = await service.connect(options, first)
+    if (!connected.ok) throw connected.error
+    const before = connected.value as ConnectionInfo
+    await service.accept(first.requestId)
+    const restoreTicket = service.beginBindingMutation({ action: 'restore', connectionId: before.id, requestId: randomUUID(), target: { kind: 'database', name: 'Sales' }, database: 'Sales', sources: [{ kind: 'disk', path: 'C:\\backup.bak' }], files: [] } as unknown as ActionExecuteRequest)!
+    expect(restoreTicket).toBeTruthy()
+    expect(service.mutationPending).toBe(false)
+    // Unrelated SQL Server connect and disconnect succeed while Restore Database is running.
+    const other = request()
+    const connectedOther = await service.connect({ ...options, server: 'other-server' }, other)
+    expect(connectedOther.ok).toBe(true)
+    if (!connectedOther.ok) throw connectedOther.error
+    await service.accept(other.requestId)
+    expect(await service.disconnect((connectedOther.value as ConnectionInfo).id)).toEqual({ disconnected: true })
+    // Window close checkpoint is not blocked by an in-flight restore.
+    const checkpoint = new ConnectionSessionCheckpoint(authentication, { write: async () => {}, keptBy: () => false }, () => service.mutationPending)
+    expect(() => checkpoint.assertCurrent(1)).not.toThrow()
+    // When restore completes with a database binding change, post-hoc reconciliation still updates pin, reuse key, and event.
+    await service.finishBindingMutation(restoreTicket, mutationResult(before.id, 1, { newDatabase: 'master' }))
+    expect(bindingEvents).toHaveLength(1)
+    expect(bindingEvents[0].changes[0].options).toEqual(connectionTargetOptions({ ...options, database: 'master' }))
+    expect(open).toHaveBeenCalledTimes(2)
+  })
+
+  // H1-A: BigQuery connects, databases, and disconnects are completely exempt from SQL Server loginProperties binding mutations.
+  it('exempts BigQuery connects and disconnects from SQL Server loginProperties binding mutations (H1-A)', async () => {
+    const { service, request, open, close } = await fixture()
+    const sqlFirst = request(), sqlConnected = await service.connect(options, sqlFirst)
+    if (!sqlConnected.ok) throw sqlConnected.error
+    const sqlHandle = sqlConnected.value as ConnectionInfo
+    await service.accept(sqlFirst.requestId)
+    const bqOptions = { provider: 'bigquery' as const, project: 'proj-alpha', authentication: 'gcloud' as const, dataset: 'sales' }
+    const bqInfo = (): ConnectionInfo => ({ id: randomUUID(), providerId: 'bigquery', server: 'proj-alpha', database: 'sales', serverVersion: 'BigQuery', generation: 1, login: 'alice@example.com', principalId: 'bigquery:user:alice@example.com' })
+    const pwTicket = service.beginBindingMutation(passwordMutation(sqlHandle.id))!
+    expect(service.mutationPending).toBe(true)
+    // SQL Server connect is blocked during loginProperties, while BigQuery connect & disconnect succeed.
+    expect(await service.connect({ ...options, server: 'blocked-sql' }, request())).toMatchObject({ ok: false, error: { code: 'BUSY' } })
+    open.mockResolvedValueOnce(bqInfo())
+    const bqReq = request(), bqConnected = await service.connect(bqOptions, bqReq)
+    expect(bqConnected.ok).toBe(true)
+    if (!bqConnected.ok) throw bqConnected.error
+    await service.accept(bqReq.requestId)
+    expect(await service.disconnect((bqConnected.value as ConnectionInfo).id)).toEqual({ disconnected: true })
+    expect(close).toHaveBeenCalledTimes(1)
+    await service.finishBindingMutation(pwTicket, { steps: [], messages: [], elapsedMs: 1, bindingChanges: [], bindingChangesComplete: true })
+  })
+
+  // M6b-A: A slow connections.databases network call must not hold the binding mutex and block connections.connect.
+  it('does not block connections.connect on the same credential binding while connections.databases awaits its network call (M6b-A)', async () => {
+    const { service, request, open } = await fixture()
+    const dbEntered = deferred<void>(), dbAnswer = deferred<unknown>()
+    const dbLoad = service.databases(options, request(), async () => { dbEntered.resolve(); return dbAnswer.promise })
+    await dbEntered.promise
+    // Connect on the exact same server/login succeeds immediately while connections.databases is still in flight.
+    const connectReq = request()
+    const connected = await service.connect(options, connectReq)
+    expect(connected.ok).toBe(true)
+    expect(open).toHaveBeenCalledTimes(1)
+    await service.accept(connectReq.requestId)
+    dbAnswer.resolve([{ name: 'master' }])
+    expect(await dbLoad).toEqual({ ok: true, value: [{ name: 'master' }] })
+  })
 })
